@@ -1,7 +1,7 @@
 //! Test exec from ext2 filesystem (std version)
 //!
 //! Tests that execv() can load programs from the ext2 filesystem:
-//! - /usr/bin/hello_world should load and run
+//! - /usr/libexec/breenix/hello_world should load and run
 //! - /nonexistent should return ENOENT
 //! - /hello.txt (not executable) should return EACCES
 //! - /usr/libexec/breenix/test (directory) should return ENOTDIR/EACCES
@@ -19,18 +19,18 @@ fn main() {
     let mut tests_failed = 0;
     println!("DEBUG_MARKER_2");
 
-    // Test 1: exec("/usr/bin/hello_world", ...) should succeed
-    println!("Test 1: exec /usr/bin/hello_world");
+    // Test 1: exec("/usr/libexec/breenix/hello_world", ...) should succeed
+    println!("Test 1: exec /usr/libexec/breenix/hello_world");
     match fork() {
         Ok(ForkResult::Child) => {
-            // Child: exec /usr/bin/hello_world from ext2
-            let program = b"/usr/bin/hello_world\0";
-            let arg0 = b"/usr/bin/hello_world\0".as_ptr();
+            // Child: exec /usr/libexec/breenix/hello_world from ext2
+            let program = b"/usr/libexec/breenix/hello_world\0";
+            let arg0 = b"/usr/libexec/breenix/hello_world\0".as_ptr();
             let argv: [*const u8; 2] = [arg0, std::ptr::null()];
 
             let err = execv(program, argv.as_ptr()).unwrap_err();
             // If we get here, exec failed
-            println!("exec /usr/bin/hello_world failed");
+            println!("exec /usr/libexec/breenix/hello_world failed");
             let Error::Os(e) = err;
             println!("exec returned: errno {:?}", e);
             std::process::exit(1);

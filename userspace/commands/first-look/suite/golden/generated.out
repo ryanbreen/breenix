@@ -1,0 +1,7 @@
+ok tail of a file in /proc
+ok tail -c of a file in /proc
+ok tac of a file in /proc
+ok head -c -5 of a file in /proc
+ok od -j of a file in /proc
+ok dd skip in a file in /proc
+ok tail -c of a file in /sys

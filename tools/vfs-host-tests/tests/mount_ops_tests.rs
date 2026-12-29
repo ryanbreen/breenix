@@ -291,8 +291,8 @@ fn mount_points_follow_a_rename_above_them() {
 #[test]
 fn listing_the_mounts_without_memory_is_an_error() {
     let tree = Tree::new();
-    tree.tmpfs(b"a", MountFlags { nosuid: true, nodev: true, ..RW }, b"");
-    let expected = b"none / tmpfs rw 0 0\nnone /a tmpfs rw,nosuid,nodev 0 0\n";
+    tree.tmpfs(b"a b", MountFlags { nosuid: true, nodev: true, ..RW }, b"");
+    let expected = b"tmpfs / tmpfs rw 0 0\nscratch /a\\040b tmpfs rw,nosuid,nodev 0 0\n";
     assert_eq!(registry::mounts_text(0, b"/"), Ok(expected.to_vec()));
     for list in [registry::mounts_text, mount_ops::info] {
         for refused in 1.. {
@@ -355,7 +355,7 @@ fn mountinfo_has_the_manual_pages_fields() {
     let dev = device(id);
     let text = String::from_utf8(mount_ops::info(0, b"/").unwrap()).unwrap();
     let lines: Vec<_> = text.lines().collect();
-    assert!(lines[0].starts_with(&format!("{root} {root} {} / / rw - tmpfs none rw,size=", device(root))), "{text}");
+    assert!(lines[0].starts_with(&format!("{root} {root} {} / / rw - tmpfs tmpfs rw,size=", device(root))), "{text}");
     assert_eq!(
         lines[1..],
         [
@@ -460,7 +460,7 @@ fn a_walk_can_enter_another_namespace_by_a_magic_link() {
         directory(fs.as_ref(), node.ino, name);
     }
     directory(tree.fs.as_ref(), tree.fs.root().unwrap(), b"proc");
-    let proc = registry::mount("/proc", "procfs");
+    let proc = registry::mount("/proc", "proc");
     let copy = Copy::new();
     let new = copy.of(id);
     let put_old = tree.place(new, node.ino, b"old", b"/a/old");
@@ -520,12 +520,12 @@ impl Drop for Caller {
 /// The ids of the three.
 fn two_procs(tree: &Tree) -> (usize, usize, usize) {
     directory(tree.fs.as_ref(), tree.fs.root().unwrap(), b"proc");
-    let proc = registry::mount("/proc", "procfs");
+    let proc = registry::mount("/proc", "proc");
     let a = tree.tmpfs(b"a", RW, b"");
     let (fs, node) = root_of(a);
     directory(fs.as_ref(), node.ino, b"proc");
     let place = tree.place(a, node.ino, b"proc", b"/a/proc");
-    mount_ops::new_virtual(place, "procfs", RW, b"proc".to_vec()).unwrap();
+    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec()).unwrap();
     let inner = registry::list_mounts().into_iter().map(|(id, ..)| id).max().unwrap();
     (proc, a, inner)
 }

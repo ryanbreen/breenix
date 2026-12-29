@@ -730,7 +730,7 @@ if [ -z "$FAIL_REASON" ] && ! $BOOT_TESTS_ONLY; then
         # A bare PTY unlock is NOT evidence of a shell. It used to be accepted
         # here as a proxy, on the assumption that only a shell-spawning service
         # ever unlocks a PTY during boot. The green-program TTY leg
-        # (/bin/tty_oracle) broke that assumption: it calls unlockpt() on every
+        # (/usr/libexec/breenix/tty_oracle) broke that assumption: it calls unlockpt() on every
         # boot, which flipped this phase from its honest #593 red to reporting
         # "PASS (shell spawned)" on a boot with zero shell markers. The proxy is
         # gone; Phase 2 now requires actual shell output, and stays red until

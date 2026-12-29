@@ -35,7 +35,9 @@ struct BootMounts;
 
 impl BootMounts {
     fn checked() -> io::Result<Self> {
-        let table = fs::read_to_string("/proc/mounts")?;
+        // A mount's source has any bytes that mount(2) was given.
+        let table = fs::read("/proc/mounts")?;
+        let table = String::from_utf8_lossy(&table);
         for (path, expected_kind, expected_mode) in [
             ("/", None, "ro"),
             (SOURCE_SYSTEM, Some("ext2"), "ro"),

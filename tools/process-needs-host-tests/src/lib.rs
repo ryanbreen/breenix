@@ -66,7 +66,7 @@ mod capability_rules;
 mod process {
     pub(crate) use crate::capability;
     pub use crate::namespace;
-    pub use crate::capability_rows::{manager, Process, ProcessId, ProcessManager};
+    pub use crate::capability_rows::{manager, ProcessId, ProcessManager};
 }
 mod task {
     pub mod scheduler {

@@ -29,12 +29,12 @@ fn target(pid: i64, setting: bool) -> Result<u64, u64> {
     if pid < 0 {
         return Err(ESRCH as u64);
     }
-    let tid = if pid == 0 { me } else { pid as u64 };
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(ESRCH as u64)?;
-    let (_, target) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
+    let (row, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
+    let number = if pid == 0 { row.as_u64() } else { pid as u64 };
+    let (tid, target) = manager.find_thread_numbered(number).ok_or(ESRCH as u64)?;
     if setting && tid != me {
-        let (_, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
         let euid = caller.cred.euid;
         if !caller.cred.has(crate::process::capability::SYS_NICE) && euid != target.cred.uid && euid != target.cred.euid {
             return Err(EPERM as u64);

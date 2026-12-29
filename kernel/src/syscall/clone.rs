@@ -445,7 +445,7 @@ pub fn sys_clone_thread(
 
     // The child's names, its thread's signal words, its FP state and room in
     // its creator's children, before anything that must be undone.
-    let child_thread_id = crate::task::thread::allocate_thread_id();
+    let child_thread_id = child_pid.as_u64();
     let enomem = || SyscallResult::Err(super::errno::ENOMEM as u64);
     let Ok(thread_name) = crate::task::fallible::try_format(format_args!("clone-child-{}", child_thread_id)) else {
         return enomem();

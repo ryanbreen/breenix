@@ -8,8 +8,10 @@
 //! - `state FD [N...]`: write `key=value` lines describing the process image exec kept,
 //!   including whether each descriptor N is open and at what offset.
 //! - `hold FD`: read FD until end of file, then exit 0.
-//! - `threads FD TID...`: write `pid=` and `ppid=` lines to FD, and for each thread ID TID a
-//!   `tidTID=` line with what tgkill(pid, TID, 0) returns: 0, or `E` and the errno.
+//! - `threads FD TID...`: write `pid=` and `ppid=` lines to FD, the calling thread's ID as
+//!   gettid (`own=`), its register (`register=`), and /proc/self/task (`tasks=`) have it, and
+//!   for each thread ID TID a `tidTID=` line with what tgkill(pid, TID, 0) returns: 0, or `E`
+//!   and the errno.
 //! - `saved REAL SAVED`: switch the effective user ID to REAL and back to SAVED with
 //!   setuid, keeping the real user ID REAL; exit 0 if both succeed, else the step that
 //!   failed (10-15).
@@ -230,11 +232,32 @@ fn state(fd: Fd, fds: &[String]) -> ! {
     process::exit(0)
 }
 
+/// The calling thread's ID as the kernel leaves it for libc
+/// (docs/abi/kernel-user-abi.md). x86-64 has no register for it.
+fn register() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let id: u64;
+        // SAFETY: reads a system register that EL0 may read; no memory is accessed.
+        unsafe { core::arch::asm!("mrs {}, tpidrro_el0", out(reg) id, options(nomem, nostack, preserves_flags)) };
+        id
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        sys(libbreenix::syscall::nr::GETTID, [0; 4]) as u64
+    }
+}
+
 fn threads(fd: Fd, tids: &[String]) -> ! {
     let mut out = String::new();
     let pid = process::getpid().map(|p| p.raw() as i64).unwrap_or(-1);
     let _ = writeln!(out, "pid={pid}");
     let _ = writeln!(out, "ppid={}", sys(nr::GETPPID, [0; 4]));
+    let _ = writeln!(out, "own={}", sys(libbreenix::syscall::nr::GETTID, [0; 4]));
+    let _ = writeln!(out, "register={}", register());
+    let tasks: Vec<String> = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    let _ = writeln!(out, "tasks={}", tasks.join(","));
     let mut pending = 0u64;
     if libbreenix::signal::sigpending(&mut pending).is_err() { process::exit(2) }
     let _ = writeln!(out, "pending={pending:x}");

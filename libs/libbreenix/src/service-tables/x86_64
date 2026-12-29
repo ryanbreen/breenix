@@ -24,6 +24,10 @@ needs = entropy
 [blogd]
 command = /usr/sbin/blogd
 
+# The jobs of crontab(1) and /etc/cron.d.
+[cron]
+command = /usr/sbin/cron -f
+
 # SNTP stays supervised, polls hourly and slews after its first synchronization.
 [ntp]
 command = /usr/sbin/ntp_client

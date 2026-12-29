@@ -142,7 +142,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("root-login-on-vt", "Root logs in with its own password on a numbered terminal under the shipped ROOT_LOGIN no", getty_root_login_on_vt),
         case("logout-reacquires", "After logout the terminal's getty is respawned and prompts again", getty_logout_reacquires),
         case("independent-sessions", "Sessions on two terminals have their own controlling terminals and process groups", getty_independent_sessions),
-        case("held-screen-only-prompt", "With getty holding tty1 for 3 s, its screen shows exactly the cleared login prompt", getty_held_screen_only_prompt),
+        case("held-screen-only-prompt", "With getty holding tty1 for 3 s, its cleared screen shows the text of /etc/issue and the login prompt alone", getty_held_screen_only_prompt),
     ]),
     category("keys", "Switching from the keyboard", &[
         case("alt-fn", "Alt+F1 to F6 switch from a text terminal", keys_alt_fn),
@@ -165,7 +165,7 @@ const VT_GETSTATE: u64 = 0x5603;
 const O_NOCTTY: u32 = 0o400;
 
 // Screen cases use the public root read-back and display/session APIs. No
-// test-only record injector: setsid emits INFO and invalid mmap emits WARN.
+// test-only record injector: a write to /dev/kmsg gives an INFO record and an invalid mmap a WARN.
 type Verdict<T = ()> = Result<T, String>;
 
 fn measured(run: impl FnOnce() -> Verdict) -> CaseResult {
@@ -484,8 +484,7 @@ fn screen_log_view_quiet() -> CaseResult {
         }
         // Both architectures log the root and tombstone census on this read.
         std::fs::read_to_string("/proc/trace/counters").map_err(|e| format!("trace counters: {e}"))?;
-        let marker = marker("log-view")?;
-        std::fs::write("/dev/kmsg", format!("<6>{marker}\n")).map_err(|e| format!("write /dev/kmsg: {e}"))?;
+        let marker = info_record("log-view")?;
 
         let kmsg = std::fs::read_to_string("/proc/kmsg").map_err(|e| format!("kmsg: {e}"))?;
         #[cfg(target_arch = "aarch64")]
@@ -548,10 +547,16 @@ fn screen_cursor_drawn() -> CaseResult {
     })
 }
 
+/// Log a record at INFO, and give its text.
+fn info_record(name: &str) -> Verdict<String> {
+    let text = marker(name)?;
+    std::fs::write("/dev/kmsg", format!("<6>{text}\n")).map_err(|e| format!("write /dev/kmsg: {e}"))?;
+    Ok(text)
+}
+
 fn screen_log_on_tty1() -> CaseResult {
     measured(|| {
-        let sid = libbreenix::process::setsid().map_err(|e| format!("setsid: {e}"))?;
-        wait_for_row(&format!("sys_setsid: process {} created new session", sid.raw())).map(drop)
+        wait_for_row(&info_record("on-tty1")?).map(drop)
     })
 }
 
@@ -563,17 +568,8 @@ fn screen_log_quiet_in_session() -> CaseResult {
         let _ = io::close(fd);
         Error::from_syscall(acquired as i64).map_err(|e| format!("acquire session: {e}"))?;
         pause()?;
-        // A second process creates an INFO record after the session is held.
-        let pid = match libbreenix::process::fork().map_err(|e| format!("fork: {e}"))? {
-            libbreenix::process::ForkResult::Child => {
-                let ok = libbreenix::process::setsid().is_ok();
-                libbreenix::process::exit(if ok { 0 } else { 1 });
-            }
-            libbreenix::process::ForkResult::Parent(pid) => pid,
-        };
-        let mut status = 0;
-        libbreenix::process::waitpid(pid.raw() as i32, &mut status, 0).map_err(|e| format!("waitpid: {e}"))?;
-        require(status == 0, "INFO producer failed")?;
+        // An INFO record after the session is held.
+        let info = info_record("in-session")?;
         // This is a real invalid memory request, refused before any mapping: a WARN record.
         let warn = "sys_mmap: length is 0";
         let warns = || std::fs::read_to_string("/proc/kmsg").map(|log| log.matches(warn).count())
@@ -582,7 +578,6 @@ fn screen_log_quiet_in_session() -> CaseResult {
         let ret = unsafe { raw::syscall6(nr::MMAP, 0, 0, 3, 0x22, u64::MAX, 0) };
         require(ret as i64 == -22, "zero-length mmap did not fail with EINVAL")?;
         // Both records, this WARN a new one, reach the kernel log; then a TTY row is drawn after them.
-        let info = format!("sys_setsid: process {} created new session", pid.raw());
         let mut logged = false;
         for _ in 0..20 {
             let log = std::fs::read_to_string("/proc/kmsg").map_err(|e| format!("root kmsg: {e}"))?;
@@ -1231,9 +1226,9 @@ impl LoginAccount {
         let account = Self { passwd, shadow, shells, password: credentials.password.clone() };
         // No last-change day: shadow(5) makes day 0 a password that must be changed at the next login.
         let (passwd, shadow) = if root {
-            ("root:x:0:0:root:/root:/usr/bin/console-login-shell\n".to_string(), format!("root:{}::0:99999:7:::\n", credentials.hash))
+            ("root:x:0:0:root:/root:/usr/libexec/breenix/console-login-shell\n".to_string(), format!("root:{}::0:99999:7:::\n", credentials.hash))
         } else {
-            (format!("root:x:0:0:root:/root:/bin/bsh\n{LOGIN_NAME}:x:2010:2010:Console suite:/:/usr/bin/console-login-shell\n"),
+            (format!("root:x:0:0:root:/root:/bin/bsh\n{LOGIN_NAME}:x:2010:2010:Console suite:/:/usr/libexec/breenix/console-login-shell\n"),
                 format!("root:!:::::::\n{LOGIN_NAME}:{}::0:99999:7:::\n", credentials.hash))
         };
         std::fs::write("/etc/passwd", passwd).map_err(|e| e.to_string())?;
@@ -1454,10 +1449,10 @@ fn getty_independent_sessions() -> CaseResult {
     })
 }
 
-// Ruling DEV-235: a console getty holds shows the login prompt at the top of a
-// cleared screen, and that prompt alone stays there while it waits for a name.
+// Ruling DEV-235: a console getty holds shows the issue file and the login prompt at the
+// top of a cleared screen, and they alone stay there while it waits for a name.
 // agetty(8) starts a line of its own first (--nonewline leaves that out), as
-// Debian's does with and without an issue file, so the prompt is on row 2.
+// Debian's does with and without an issue file, so the text starts on row 2.
 fn getty_held_screen_only_prompt() -> CaseResult {
     measured(|| {
         let _init = start_gettys()?;
@@ -1467,14 +1462,17 @@ fn getty_held_screen_only_prompt() -> CaseResult {
         let text = vt_text(1)?;
         let rows: Vec<_> = text.lines().map(str::trim_end).collect();
         let shown: Vec<_> = rows.iter().filter(|row| !row.is_empty()).collect();
-        require(rows.get(1) == Some(&"Breenix login:") && shown.len() == 1,
-            &format!("tty1's held login screen shows {shown:?}, the first of them on row {:?}",
+        let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+        let issue = read("/etc/issue")?.replace("\\n", read("/etc/hostname")?.trim_end()).replace("\\l", "tty1");
+        let expected: Vec<_> = issue.lines().map(str::trim_end).filter(|row| !row.is_empty()).chain(["Breenix login:"]).collect();
+        require(rows.get(1) == expected.first() && shown.iter().copied().eq(&expected),
+            &format!("tty1's held login screen shows {shown:?}, the first of them on row {:?}, not {expected:?}",
                 rows.iter().position(|row| !row.is_empty()).map(|row| row + 1)))?;
         let check = screen_check()?;
         identical(&check)?;
-        let displayed: Vec<_> = check.lines().filter(|l| l.starts_with("console row: ")).collect();
-        require(displayed == ["console row: Breenix login:"],
-            &format!("the displayed tty1 rows are {displayed:?}, not the login prompt alone"))?;
+        let displayed: Vec<_> = check.lines().filter_map(|l| l.strip_prefix("console row: ")).collect();
+        require(displayed == expected,
+            &format!("the displayed tty1 rows are {displayed:?}, not {expected:?}"))?;
         activate(1)
     })
 }

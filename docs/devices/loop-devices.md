@@ -15,8 +15,8 @@ regular file, so losetup(8) can attach an image and mount(2) can mount it.
 | `LOOP_CHANGE_FD` | ENOTTY |
 | `LOOP_SET_STATUS` and `LOOP_GET_STATUS`, with the older `struct loop_info` | ENOTTY. Use `LOOP_SET_STATUS64` and `LOOP_GET_STATUS64` |
 
-There is no `/sys/block/loop<N>`, so losetup's `--list` has only what `LOOP_GET_STATUS64` gives: the backing file's
-device and inode, and the name the caller stored.
+`/sys/block/loop<N>/loop` is there while a file is attached, and each user can read it: `backing_file` (the file's
+name now, or `NAME (deleted)`), `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio`. The last two are always 0.
 
 ## Sources
 

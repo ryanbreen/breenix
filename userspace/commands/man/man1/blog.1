@@ -1,0 +1,30 @@
+.TH BLOG 1 "December 2026" "Breenix" "User Commands"
+.SH NAME
+blog \- read logs as they grow
+.SH SYNOPSIS
+.B blog [FILE...]
+.SH DESCRIPTION
+Show each FILE in a tab of a window, or the kernel's log without one.
+.TP
+.B Up, Down, Page Up, Page Down
+Scroll. The letters k and j do it by a line.
+.TP
+.B g, G
+Go to the top, or to the end and follow it.
+.TP
+.B f
+Follow the end, or stop.
+.TP
+.B /
+Search; n and N go to the next match and the one before.
+.TP
+.B Tab
+Go to the next tab, and with Shift to the one before.
+.TP
+.B q
+Quit.
+.SH FILES
+/var/log/kernel.log
+.SH SEE ALSO
+.BR blogd (8),
+.BR dmesg (1)

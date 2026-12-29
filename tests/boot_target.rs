@@ -85,10 +85,10 @@ fn suite_and_probe_lines_parse() {
 
 #[test]
 fn program_lines_carry_an_absolute_path_and_one_word() {
-    let Ok(Target::Program { path, arg }) = parse("program /bin/usb_pointer_check\n") else { panic!("program expected") };
-    assert_eq!((path.as_str(), arg), ("/bin/usb_pointer_check", None));
-    let Ok(Target::Program { path, arg }) = parse("program /bin/usb_pointer_check replay\n") else { panic!("program expected") };
-    assert_eq!((path.as_str(), arg.as_deref()), ("/bin/usb_pointer_check", Some("replay")));
+    let Ok(Target::Program { path, arg }) = parse("program /usr/libexec/breenix/usb_pointer_check\n") else { panic!("program expected") };
+    assert_eq!((path.as_str(), arg), ("/usr/libexec/breenix/usb_pointer_check", None));
+    let Ok(Target::Program { path, arg }) = parse("program /usr/libexec/breenix/usb_pointer_check replay\n") else { panic!("program expected") };
+    assert_eq!((path.as_str(), arg.as_deref()), ("/usr/libexec/breenix/usb_pointer_check", Some("replay")));
     for text in [
         "program\n",
         "program bin/usb_pointer_check\n",

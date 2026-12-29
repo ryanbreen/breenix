@@ -19,10 +19,15 @@ use std::{
 const SYSTEM: &str = "/migrate/system";
 const HOME: &str = "/migrate/home";
 
+/// A mount's source has any bytes that mount(2) was given.
+fn mount_list() -> Result<String, String> {
+    fs::read("/proc/mounts").map(|table| String::from_utf8_lossy(&table).into_owned()).map_err(|error| error.to_string())
+}
+
 pub(super) fn replace_selected_usr(source: &Path) -> Result<Totals, String> {
     let generation = std::env::args().nth(1).filter(|id| valid_id(id))
         .ok_or("replacement boot has no selected root ID")?;
-    let mounts = fs::read_to_string("/proc/mounts").map_err(|error| error.to_string())?;
+    let mounts = mount_list()?;
     let mut storage = mounts.lines().filter_map(|line| {
         let mut fields = line.split_ascii_whitespace().skip(1);
         let (path, kind, mode) = (fields.next()?, fields.next()?, fields.next()?);
@@ -46,7 +51,7 @@ pub(super) struct Upgrade;
 
 impl Upgrade {
     pub(super) fn detect() -> Result<Option<Self>, String> {
-        let mounts = fs::read_to_string("/proc/mounts").map_err(|error| error.to_string())?;
+        let mounts = mount_list()?;
         let required = [("/", "ext2", "ro"), (SYSTEM, "breenfs", "rw"), (HOME, "breenfs", "rw")];
         let mut found = [false; 3];
         for line in mounts.lines() {

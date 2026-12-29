@@ -179,14 +179,10 @@ pub fn validate(root: &Path, name: &str) -> Result<Entry> {
     Ok(status.entry)
 }
 
-/// Look up an account (for a caller's name) without session checks.
+/// Look up an account (for a caller's name) without session checks. Any user may ask: a job of
+/// cron and the sender of a mail ask for their own.
 pub fn account_by_uid(root: &Path, uid: u32) -> Option<Account> {
-    let db = Database::read_for_login(root).ok()?;
-    db.passwd
-        .lines()
-        .filter_map(|l| parse::Passwd::parse(l.as_bytes()))
-        .find(|p| p.uid == uid)
-        .and_then(|p| db.account(std::str::from_utf8(p.fields[0]).ok()?))
+    super::store::account_of(root, uid)
 }
 
 fn raw(n: u64, a: u64, b: u64, c: u64) -> i64 {
@@ -496,6 +492,23 @@ mod tests {
             assert!(!root_may_log_in(&shipped, tty), "{tty}");
         }
         assert!(root_may_log_in(&LoginDefs::parse("ROOT_LOGIN yes\n"), "pts/3"));
+    }
+
+    /// A job of cron asks for its own account, and only root can read the passwords.
+    #[test]
+    fn an_account_is_found_without_the_passwords() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("account-by-uid-{}", std::process::id()));
+        fs::create_dir_all(root.join("etc")).unwrap();
+        for (name, text) in [("passwd", "ua:x:2001:2001::/home/ua:/bin/bsh\n"), ("group", "ua:x:2001:\nus:x:2100:ua\n")] {
+            let path = root.join("etc").join(name);
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let found = account_by_uid(&root, 2001).map(|account| (account.name, account.groups));
+        let missing = account_by_uid(&root, 2002);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((found, missing), (Some(("ua".into(), vec![2001, 2100])), None));
     }
 
     #[test]

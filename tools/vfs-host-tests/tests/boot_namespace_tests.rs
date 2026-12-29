@@ -73,7 +73,7 @@ fn read_only_root_has_writable_breenfs_tmp_and_run() {
     .unwrap();
     assert_eq!(
         mount::mounts_text(0, b"/").unwrap(),
-        b"none / ext2 ro 0 0\nnone /tmp breenfs rw 0 0\nnone /run breenfs rw 0 0\n"
+        b"ext2 / ext2 ro 0 0\nbreenfs /tmp breenfs rw 0 0\nbreenfs /run breenfs rw 0 0\n"
     );
 
     let mut mounted = Vec::new();
@@ -239,7 +239,7 @@ fn volatile_mounts_replace_read_only_generation_binds() {
     .unwrap();
     assert_eq!(
         mount::mounts_text(0, b"/").unwrap(),
-        b"none / ext2 ro 0 0\nnone /tmp breenfs rw 0 0\nnone /run breenfs rw 0 0\n"
+        b"ext2 / ext2 ro 0 0\nbreenfs /tmp breenfs rw 0 0\nbreenfs /run breenfs rw 0 0\n"
     );
     for id in [
         mount::find_mount("/run").unwrap(),

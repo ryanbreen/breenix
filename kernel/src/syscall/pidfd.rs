@@ -157,17 +157,12 @@ fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     let named = ProcessId::new(pid as u64);
     let waits = WAITS.try_call_once(|| Arc::try_new(WaitQueue::new())).map_err(|_| ENOMEM)?.clone();
     let file = crate::process::with_process_manager(|manager| {
-        // A thread is named by its thread ID, or a leader by its PID.
-        let by_thread = thread
-            .then(|| manager.find_process_by_thread(pid as u64))
-            .flatten()
-            .filter(|(_, row)| !row.is_tombstone());
-        let Some((row_pid, row)) = by_thread.or_else(|| manager.get_process(named).map(|row| (named, row))) else {
+        let Some(row) = manager.get_process(named) else {
             return open_target(pid as u64, Row::Gone, thread).and(Err(ESRCH));
         };
-        let group = row.thread_group_id.unwrap_or(row_pid.as_u64());
-        open_target(row_pid.as_u64(), Row::Present { group }, thread)?;
-        Ok(PidFd { pid: row_pid, thread, row: row.signals.thread.clone(), group: row.cpu.clone(), waits })
+        let group = row.thread_group_id.unwrap_or(named.as_u64());
+        open_target(named.as_u64(), Row::Present { group }, thread)?;
+        Ok(PidFd { pid: named, thread, row: row.signals.thread.clone(), group: row.cpu.clone(), waits })
     })
     .ok_or(ESRCH)??;
     let file = Arc::try_new(file).map_err(|_| ENOMEM)?;

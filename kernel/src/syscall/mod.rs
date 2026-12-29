@@ -1191,6 +1191,20 @@ mod xattr_nr {
     pub const FREMOVEXATTR: u64 = 16;
 }
 
+/// A call that the kernel does not have, which is ENOSYS: name each number once
+/// in a boot, as a program that asks for it can ask all day. Those past the
+/// table share its last bit.
+#[cold]
+pub fn unknown_number(number: u64) {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static NAMED: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    let place = number.min(NAMED.len() as u64 * 64 - 1);
+    let bit = 1 << (place % 64);
+    if NAMED[place as usize / 64].fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        crate::serial_println!("[syscall] Unknown syscall {} - returning ENOSYS", number);
+    }
+}
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);

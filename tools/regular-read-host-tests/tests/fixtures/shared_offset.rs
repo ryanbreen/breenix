@@ -108,6 +108,12 @@ mod fs {
         impl DeviceType {
             pub fn seek(self, _: i32) -> Result<u64, i32> { unreachable!() }
         }
+        pub struct Entry { pub name: &'static str, pub ino: u64, pub kind: u8 }
+        /// /dev has `crate::NAMES`; the dots are not among its entries.
+        pub fn directory_entries() -> Result<Vec<Entry>, u64> {
+            crate::listing_begins();
+            Ok(crate::NAMES[2..].iter().map(|name| Entry { name, ino: 1, kind: 0 }).collect())
+        }
         pub mod kmsg {
             pub fn seek(_: &std::sync::atomic::AtomicU64, _: i64, _: i32) -> Result<u64, i32> { unreachable!() }
         }
@@ -167,6 +173,25 @@ mod fs {
                 pub fs: std::sync::Arc<crate::Backend>,
                 pub node: std::sync::Arc<crate::Node>,
             }
+            pub struct DirName<'a> { pub ino: u64, pub kind: u8, pub name: &'a [u8] }
+            #[allow(dead_code)] // Only the scalar fixture lists directories.
+            impl OpenFile {
+                pub fn new(fs: std::sync::Arc<crate::Backend>, node: std::sync::Arc<crate::Node>) -> Self {
+                    Self { fs, node }
+                }
+                pub fn listed(&self) {}
+                /// A stored directory with `crate::NAMES`.
+                pub fn dirent_names(
+                    &self, start: u64,
+                    emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, crate::fs::errno::Errno>,
+                ) -> Result<u64, crate::fs::errno::Errno> {
+                    crate::listing_begins();
+                    for (at, name) in (0..).zip(crate::NAMES).skip(start as usize) {
+                        if !emit(DirName { ino: 1, kind: 0, name: name.as_bytes() }, at + 1)? { return Ok(at) }
+                    }
+                    Ok(crate::NAMES.len() as u64)
+                }
+            }
         }
         pub enum WriteAt { Offset(u64), Append }
         pub struct WriteReq {
@@ -218,13 +243,29 @@ mod ipc {
             PipeWrite(Arc<()>),
             FifoWrite((), Arc<()>, Arc<()>),
             FifoReadWrite((), Arc<()>, Arc<()>),
-            ProcfsDirectory {},
+            ProcfsFile(Arc<ProcfsFile>),
+            ProcfsDirectory { path: String },
+            DevfsDirectory,
+            DevptsDirectory,
+        }
+        impl FdKind {
+            pub fn try_snapshot(&self) -> Result<Self, i32> { Ok(self.clone()) }
+        }
+        /// Named by the seek and pread arms; the fixture opens none.
+        pub struct ProcfsFile;
+        impl ProcfsFile {
+            pub fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
+        }
+        /// The position from the start or from where it was.
+        pub fn seek_from(position: u64, _: Option<u64>, offset: i64, whence: i32) -> Result<u64, u64> {
+            Ok(if whence == 0 { 0 } else { position }.checked_add_signed(offset).unwrap())
         }
 
         pub struct OpenFileDescription {
             flags: u32,
-            /// The /dev/kmsg reader's position, which the lseek arm names.
+            /// The position of a /dev/kmsg reader and of a generated directory.
             pub stream_cursor: std::sync::atomic::AtomicU64,
+            pub listing: crate::ipc::sleep_mutex::SleepMutex<()>,
         }
         impl OpenFileDescription {
             pub fn status_flags(&self) -> u32 { self.flags }
@@ -237,7 +278,9 @@ mod ipc {
         }
         impl FileDescriptor {
             pub fn new(kind: FdKind, flags: u32) -> Self {
-                let description = OpenFileDescription { flags, stream_cursor: Default::default() };
+                let description = OpenFileDescription {
+                    flags, stream_cursor: Default::default(), listing: crate::ipc::sleep_mutex::SleepMutex::new(()),
+                };
                 Self { kind, description: Arc::new(description) }
             }
             pub fn readable(&self) -> bool { true }
@@ -424,6 +467,9 @@ mod syscall {
             copy_to_user(dst, src as u64, len).unwrap();
             len
         }
+        pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
+            copy_to_user(dst, src as u64, len).map_err(|()| errno::EFAULT as u64)
+        }
     }
     pub mod errno {
         pub const ESRCH: i32 = 3;
@@ -431,6 +477,7 @@ mod syscall {
         pub const ENOMEM: i32 = 12;
         pub const EFAULT: i32 = 14;
         pub const EISDIR: i32 = 21;
+        pub const ENOTDIR: i32 = 20;
         pub const EINVAL: i32 = 22;
         pub const ESPIPE: i32 = 29;
     }
@@ -452,11 +499,17 @@ mod syscall {
         pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> {
             unreachable!("each fixture transfer has at least one byte")
         }
+        pub fn pread_generated<E>(
+            _: &crate::ipc::fd::ProcfsFile, _: usize, _: usize, _: impl FnMut(usize, &[u8]) -> Result<(), E>,
+        ) -> Result<u64, u64> {
+            unreachable!()
+        }
         // FILE_HANDLERS
     }
     pub mod calls {
         use super::super::*;
         use crate::fs::vfs::FileSystem;
+        use std::sync::atomic::{AtomicU64, Ordering};
 
         // READ_FILE_AT
 
@@ -479,6 +532,16 @@ mod syscall {
         }
 
         // LSEEK
+        // GETDENTS
+
+        fn node_kind_to_dt(kind: u8) -> u8 { kind }
+        /// The two other generated listings read, list, and move the cookie as /dev's does.
+        fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, len: usize) -> SyscallResult {
+            handle_devfs_getdents64(cookie, dirp, len)
+        }
+        fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, len: usize, _: &str) -> SyscallResult {
+            handle_devfs_getdents64(cookie, dirp, len)
+        }
     }
 }
 
@@ -505,9 +568,24 @@ const O_PATH: u32 = 0x0020_0000;
 struct StubFile;
 impl StubFile {
     fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
+    fn getdents(&self, _: u64, _: usize) -> Result<u64, u64> { unreachable!() }
     fn as_any(&self) -> &dyn std::any::Any { self }
 }
-struct DirectoryFile { position: u64 }
+struct DirectoryFile { open: fs::vfs::file::OpenFile, position: u64 }
+const DT_DIR: u8 = 4;
+
+const NAMES: [&str; 5] = [".", "..", "a", "b", "c"];
+thread_local! {
+    /// Where the thread's next listing says that it has read its position, and waits.
+    static LISTING: RefCell<Option<(SyncSender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+}
+fn listing_begins() {
+    assert_unlocked();
+    if let Some((begun, resume)) = LISTING.with(|slot| slot.take()) {
+        begun.send(()).unwrap();
+        receive(&resume);
+    }
+}
 
 pub struct Node { ino: u64 }
 pub struct Attrs { size: u64, pub flags: u32 }
@@ -736,6 +814,90 @@ fn vector_read_keeps_one_file_and_advances_only_its_cursor() {
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(0));
     DESCRIPTOR.with(|slot| slot.replace(Some(original)));
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(4));
+}
+
+fn stored_directory() -> FdKind {
+    let fs = Arc::new(Backend {
+        bytes: Mutex::new(Vec::new()),
+        pause: Mutex::new(None),
+        entered: mpsc::sync_channel(0).0,
+        resume: Mutex::new(mpsc::sync_channel(0).1),
+    });
+    let open = fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) };
+    FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0 })))
+}
+
+/// The names of one getdents64 call with room for two of `NAMES`.
+fn list_two() -> Vec<String> {
+    let mut bytes = [0u8; 48];
+    let SyscallResult::Ok(count) = syscall::calls::sys_getdents64(3, bytes.as_mut_ptr() as u64, 48) else {
+        panic!("getdents64 failed")
+    };
+    bytes[..count as usize].chunks(24)
+        .map(|record| record[19..].split(|&byte| byte == 0).next().unwrap())
+        .map(|name| String::from_utf8(name.to_vec()).unwrap())
+        .collect()
+}
+
+/// getdents64 calls and seeks through descriptors that dup made follow one
+/// another: each call gets entries of its own, and none undoes another's move.
+#[test]
+fn listings_of_a_duplicated_directory_follow_one_another() {
+    let kinds: [fn() -> FdKind; 4] = [
+        stored_directory,
+        || FdKind::ProcfsDirectory { path: "/proc".into() },
+        || FdKind::DevfsDirectory,
+        || FdKind::DevptsDirectory,
+    ];
+    // While one call lists the first two, a second does `other`, which ends with `at`.
+    let overlap = |kind: FdKind, other: fn() -> Vec<String>, at: u64| {
+        let entry = FileDescriptor::new(kind, 0);
+        let (begun, paused) = mpsc::sync_channel(1);
+        let (resume, ready) = mpsc::sync_channel(1);
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                DESCRIPTOR.with(|slot| slot.replace(Some(entry.clone())));
+                LISTING.with(|slot| slot.replace(Some((begun, ready))));
+                list_two()
+            });
+            receive(&paused);
+            let (events, contender) = mpsc::sync_channel(4);
+            let entry = &entry;
+            let second = scope.spawn(move || {
+                DESCRIPTOR.with(|slot| slot.replace(Some(entry.clone())));
+                EVENTS.with(|slot| slot.replace(Some(events)));
+                let names = other();
+                send(Event::Done);
+                names
+            });
+            let _ = receive(&contender);
+            resume.send(()).unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
+        assert_eq!(first, [".", ".."]);
+        assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(at));
+        second
+    };
+    for kind in kinds {
+        assert_eq!(overlap(kind(), list_two, 4), ["a", "b"]);
+        let seek = || vec![format!("{:?}", syscall::calls::sys_lseek(3, 1, SEEK_CUR))];
+        assert_eq!(overlap(kind(), seek, 3), ["Ok(3)"]);
+    }
+}
+
+/// lseek(2): a duplicate has the original's position, of a generated directory too.
+#[test]
+fn seeking_a_duplicated_virtual_directory_moves_the_original() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for kind in [FdKind::ProcfsDirectory { path: String::new() }, FdKind::DevfsDirectory, FdKind::DevptsDirectory] {
+        let original = FileDescriptor::new(kind, 0);
+        original.description.stream_cursor.store(9, Relaxed);
+        DESCRIPTOR.with(|slot| slot.replace(Some(original.clone())));
+        assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(9));
+        assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_SET), SyscallResult::Ok(0));
+        assert_eq!(original.description.stream_cursor.load(Relaxed), 0);
+    }
 }
 
 /// rtc(4): a read gives one long. Its bytes go to the buffers in turn, and the buffers

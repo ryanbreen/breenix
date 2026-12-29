@@ -447,7 +447,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         StdIo {
             is_nonblocking: bool,
         },
-        Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
+        Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::ProcfsFile>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
         /// /proc/<pid>/comm, or a task's.
@@ -560,8 +560,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                     opened: fd_entry.opened(),
                 },
-                FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
-                FdKind::DevptsDirectory { .. } => WriteOperation::Eisdir,
+                FdKind::DevfsDirectory => WriteOperation::Eisdir,
+                FdKind::DevptsDirectory => WriteOperation::Eisdir,
                 // A description opened O_RDONLY is not writable (EBADF).
                 FdKind::PtyMaster(_) | FdKind::PtySlave(_) if !fd_entry.writable() => WriteOperation::Ebadf,
                 FdKind::PtyMaster(pair) => WriteOperation::PtyMaster {
@@ -581,7 +581,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     use crate::fs::procfs::ProcEntryType;
                     match file.source {
                         ProcEntryType::Sysctl(node) if node.writable() => {
-                            WriteOperation::Sysctl(node, fd_entry.open_description())
+                            WriteOperation::Sysctl(node, file.clone())
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
@@ -684,7 +684,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
-        WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+        WriteOperation::Sysctl(node, file) => match file.write(buffer.len(), |position| node.write(position, &buffer)) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -1459,12 +1459,12 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 }
             }
         }
-        FdKind::DevfsDirectory { .. } => {
+        FdKind::DevfsDirectory => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from /dev directory, use getdents instead");
             SyscallResult::Err(super::errno::EISDIR as u64)
         }
-        FdKind::DevptsDirectory { .. } => {
+        FdKind::DevptsDirectory => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from /dev/pts directory, use getdents instead");
             SyscallResult::Err(super::errno::EISDIR as u64)
@@ -1490,12 +1490,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             }
         }
         FdKind::ProcfsFile(file) => {
-            // A configuration fd opened with privilege can survive its drop or
-            // cross a Unix socket. Recheck the PCI header boundary on read.
-            let end = if !process.cred.has(crate::process::capability::SYS_ADMIN) && matches!(file.source,
-                crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
-                64
-            } else { usize::MAX };
+            let end = file.source.readable_end(process.cred.has(crate::process::capability::SYS_ADMIN));
             let file = file.clone();
             drop(manager_guard);
             match file.read(end, count as usize, |offset, chunk| {
@@ -2172,6 +2167,7 @@ pub fn sys_execv_with_frame(
         // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
+            super::futex::pi_thread_exec(current_thread_id);
         }
         drop(closed);
         result
@@ -2378,6 +2374,7 @@ pub fn sys_execv_with_frame(
         // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
+            super::futex::pi_thread_exec(current_thread_id);
         }
         drop(closed);
         result
@@ -2572,7 +2569,7 @@ pub fn sys_set_tid_address(tidptr: u64) -> SyscallResult {
             process.clear_child_tid = (tidptr != 0).then_some(tidptr);
         }
     });
-    SyscallResult::Ok(thread_id)
+    SyscallResult::Ok(crate::task::thread::current_number().unwrap_or(thread_id))
 }
 
 /// sys_dup2 - Duplicate a file descriptor to a specific number
@@ -3197,6 +3194,10 @@ pub fn sys_poll(fds_ptr: u64, nfds: u64, timeout: i32) -> SyscallResult {
 /// path that runs only on the rare failure is a path whose death goes unnoticed
 /// until the failure arrives and the path stays silent.
 const POLL_TIMEOUT_REPORT_MS: i32 = 120;
+/// The ordinary timeouts still to be reported. Init's poll oracle has two at
+/// boot, which show that the path works; a program that polls all day would
+/// fill the log with the rest.
+static POLL_TIMEOUT_REPORTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(2);
 
 /// Report what the kernel knows at the instant a blocking `poll()` gives up.
 ///
@@ -3230,8 +3231,8 @@ const POLL_TIMEOUT_REPORT_MS: i32 = 120;
 ///   other half: bytes that land in the microseconds between the last scan and
 ///   this report arrived after the poll's deadline, and reporting them would
 ///   make an on-time timeout look like a defect.
-/// * `[POLL_TCP_TIMEOUT]` -- the ordinary case, emitted only for polls that
-///   asked for at least `POLL_TIMEOUT_REPORT_MS`. It carries the publication
+/// * `[POLL_TCP_TIMEOUT]` -- the ordinary case, emitted only for the first two
+///   polls of a boot that asked for at least `POLL_TIMEOUT_REPORT_MS`. It carries the publication
 ///   instant relative to entry, so "the peer had not published yet" is legible
 ///   directly rather than being reconstructed afterwards from two userspace
 ///   stamps and the interleaving of console prints, which is what the #693
@@ -3244,6 +3245,7 @@ pub(super) fn poll_report_timeout(
     timeout_ms: i32,
 ) {
     use crate::ipc::poll::events;
+    use core::sync::atomic::Ordering;
 
     let mut reported_ordinary = false;
     for (i, pollfd) in pollfds.iter().enumerate() {
@@ -3275,6 +3277,10 @@ pub(super) fn poll_report_timeout(
 
         if timeout_ms >= POLL_TIMEOUT_REPORT_MS && !reported_ordinary {
             reported_ordinary = true;
+            let left = |left: u32| left.checked_sub(1);
+            if POLL_TIMEOUT_REPORTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, left).is_err() {
+                continue;
+            }
             if published_in_window {
                 crate::serial_println!(
                     "[POLL_TCP_TIMEOUT] fd={} timeout_ms={} publish=in_window publish_after_entry_us={} rx_len={} revents={:#06x}",
@@ -3888,6 +3894,15 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
     result
 }
 
+/// pread(2) and preadv(2) of a file of /proc or /sys, whose bytes go to `copy`.
+pub(super) fn pread_generated<E>(
+    file: &crate::ipc::fd::ProcfsFile, from: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+) -> Result<u64, u64> {
+    let cred = crate::fs::permissions::Credentials::current(false)?;
+    let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN));
+    file.read_at(from, end, count, copy).map(|copied| copied as u64)
+}
+
 fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
@@ -3900,6 +3915,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     }
     if let Some(device) = super::device_io::Target::of(&entry) {
         return super::iovec::transfer_result(device.pread(&entry, offset, buf_ptr, count));
+    }
+    if let FdKind::ProcfsFile(file) = &entry.kind {
+        if !entry.readable() { return SyscallResult::Err(super::errno::EBADF as u64); }
+        let Ok(from) = usize::try_from(offset) else { return SyscallResult::Err(super::errno::EINVAL as u64) };
+        return super::iovec::transfer_result(pread_generated(file, from, count as usize, |at, chunk| {
+            copy_to_user(buf_ptr + at as u64, chunk.as_ptr() as u64, chunk.len())
+        }));
     }
     drop(entry);
 

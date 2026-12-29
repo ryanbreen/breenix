@@ -9,11 +9,13 @@ use super::loop_channel::Backing;
 use super::loops::{number_of, FileId};
 use super::BlockError;
 use crate::fs::errno::Errno;
+use crate::fs::vfs::held_names::HeldName;
 use crate::fs::vfs::{device_number, FileSystem, VNode, WriteAt, WriteReq};
 use crate::ipc::fd::{FdKind, FileDescriptor, RegularFile};
 use crate::memory::file_map::{DiskFile, MapState};
 use crate::syscall::errno::{EBADF, EINVAL, ENOMEM};
 use crate::task::park::Braked;
+use alloc::sync::Arc;
 use core::sync::atomic::AtomicU64;
 
 pub struct File {
@@ -128,6 +130,10 @@ impl Backing for File {
 
     /// The caller's descriptor, or a copy of it, has the same description, and
     /// any other that can write has one that the file counts.
+    fn name(&self) -> Option<Arc<HeldName>> {
+        self.regular().ok()?.name.clone()
+    }
+
     fn written_elsewhere(&self) -> Result<bool, BlockError> {
         let own = usize::from(self.entry.writable());
         Ok(self.entry.shares_description() || self.regular()?.open.node.map.write_opens() > own)

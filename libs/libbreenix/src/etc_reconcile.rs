@@ -9,6 +9,8 @@ use crate::{accounts::policy, crypto::sha256::sha256};
 
 const RECORD: &str = ".breenix-factory";
 const SERVICES: &str = "breenix/services";
+/// The zone of a machine without /etc/localtime (breengel::local_time).
+const ZONE: &str = "desktop-zone";
 /// The settings of sshd, under the root, and what an image has there.
 const SSHD: &str = "etc/ssh/sshd_config";
 const SSHD_DEFAULT: &[u8] = include_bytes!("ssh/sshd_config");
@@ -118,7 +120,8 @@ fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
             .any(|line| line.split('\t').take(2).eq([hash, name]))
 }
 fn machine_owned(name: &str) -> bool {
-    matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs")
+    matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs" | "subuid" | "subgid"
+        | "hostname" | "fstab" | "localtime" | "network/interfaces" | "nginx/nginx.conf")
         || name.starts_with("ssh/")
         || name.starts_with("sudoers.d/")
 }
@@ -299,6 +302,9 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
         // The default could grant what the waiting policy does not.
         if name == "sudoers" && policy::unusable(root).is_some() { continue; }
+        // Without /etc/localtime the zone is the one in /etc/desktop-zone, and a machine has another
+        // there than the image because somebody chose it.
+        if name == "localtime" && read_kind(&etc.join(ZONE))?.is_some_and(|zone| files.get(ZONE) != Some(&zone)) { continue; }
         let target = |writer: &mut Writer| writer.parents(out, name, true);
         if !exists(&path)? { let target = target(&mut writer)?; writer.write(&target, bytes, *mode)?; continue; }
         if machine_owned(name) { continue; }
@@ -451,6 +457,32 @@ pub fn sshd_settings(root: &Path) -> Result<()> {
     writer.create(&path, SSHD_DEFAULT, 0o644).map(drop)
 }
 
+/// Make each directory, log, and link of the layout table that the machine lacks: what is in /run,
+/// which starts empty, and what an older image did not have. What is there stays as it is. The
+/// reconciliation brings the files and links of /etc.
+fn add_missing(root: &Path, layout: &str) -> Result<()> {
+    for line in layout.lines() {
+        let row: Vec<_> = line.split_whitespace().collect();
+        let (kind, name) = match row[..] {
+            [kind @ ("dir" | "file"), name, _, _, _] | [kind @ "link", name, _] => (kind, name),
+            _ => continue,
+        };
+        let path = root.join(name);
+        if name.starts_with("etc/") || kind != "dir" && !name.starts_with("var/") || exists(&path)? { continue; }
+        if kind == "link" {
+            io(std::os::unix::fs::symlink(row[2], &path), &path)?;
+            continue;
+        }
+        let mode = u32::from_str_radix(row[2], 8).map_err(|_| "invalid layout mode")?;
+        let id = |column: usize| row[column].parse::<u32>().map(Some).map_err(|_| "invalid layout owner");
+        if kind == "dir" { io(fs::create_dir(&path), &path)?; }
+        else { io(OpenOptions::new().write(true).create_new(true).mode(mode).open(&path), &path)?; }
+        io(std::os::unix::fs::chown(&path, id(3)?, id(4)?), &path)?;
+        io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
+    }
+    Ok(())
+}
+
 /// Init's boot work on /etc, /run and /tmp. `layout` is the text of layout.tsv.
 pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     // First, because init starts sshd even if something below fails.
@@ -461,6 +493,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     // edits stay, reported with a .factory sibling. A trial stages them.
     if persistent_root(root).is_some() {
         clear_volatile(root)?;
+        add_missing(root, layout)?;
         let report = selected(root, false)?;
         link_home_commands(root, layout)?;
         return Ok(report);
@@ -487,6 +520,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         }
     }
     clear_volatile(root)?;
+    add_missing(root, layout)?;
     let report = reconcile_selected(root)?;
     link_home_commands(root, layout)?;
     Ok(report)
@@ -534,7 +568,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    fn prepare(root: &Path) -> Result<Report> { super::prepare(root, include_str!("layout.tsv")) }
+    // Only root can give the directories and logs their owners, so a_missing_place_is_made has its own table.
+    fn prepare(root: &Path) -> Result<Report> {
+        let kept: Vec<_> = include_str!("layout.tsv").lines().filter(|row| row.starts_with("home ")).collect();
+        super::prepare(root, &kept.join("\n"))
+    }
     struct Tree(PathBuf);
     impl Tree {
         fn new() -> Self {
@@ -1048,6 +1086,36 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
             assert_eq!(tree.read(scratch), b"not this code's\n");
         }
         assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+    }
+
+    #[test]
+    fn a_missing_place_is_made_and_one_that_is_there_stays() {
+        let tree = Tree::new();
+        let (uid, gid) = fs::metadata(&tree.0).map(|meta| (meta.uid(), meta.gid())).unwrap();
+        fs::create_dir_all(tree.0.join("var/run")).unwrap();
+        fs::create_dir(tree.0.join("mnt")).unwrap();
+        fs::set_permissions(tree.0.join("mnt"), fs::Permissions::from_mode(0o700)).unwrap();
+        let table = format!("dir mnt 0755 {uid} {gid}\ndir run/lock 1777 {uid} {gid}\ndir var/log 0755 {uid} {gid}\n\
+            file var/log/btmp 0600 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\nlink var/lock /run/lock\nlink var/run /run\n");
+        for _ in 0..2 { add_missing(&tree.0, &table).unwrap(); }
+        let mode = |name: &str| fs::symlink_metadata(tree.0.join(name)).unwrap().mode() & 0o7777;
+        assert_eq!([mode("mnt"), mode("run/lock"), mode("var/log/btmp")], [0o700, 0o1777, 0o600]);
+        assert_eq!(fs::read_link(tree.0.join("var/lock")).unwrap(), Path::new("/run/lock"));
+        assert!(fs::symlink_metadata(tree.0.join("var/run")).unwrap().is_dir());
+        assert!(!tree.0.join("etc/fstab").exists(), "the reconciliation brings it with its text");
+    }
+
+    #[test]
+    fn a_chosen_zone_outlasts_the_image_that_brings_localtime() {
+        for (zone, linked) in [(&b"EST5EDT\n"[..], true), (b"UTC0\n", false)] {
+            let tree = Tree::new();
+            tree.factory(ZONE, b"EST5EDT\n");
+            tree.apply("old");
+            tree.put("etc/desktop-zone", zone);
+            std::os::unix::fs::symlink("/zones/New_York", tree.0.join("usr/share/factory/etc/localtime")).unwrap();
+            tree.apply("new");
+            assert_eq!(fs::read_link(tree.0.join("etc/localtime")).is_ok(), linked);
+        }
     }
 
     #[test]

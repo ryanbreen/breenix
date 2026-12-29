@@ -345,6 +345,21 @@ fn current<T>(read: impl FnOnce(&Namespaces) -> T) -> Result<T, u64> {
     }
 }
 
+/// What tells the UTS and IPC namespaces a generated text can depend on from
+/// others: their inode numbers, of which none is given twice. `Credentials`
+/// has the mount namespace.
+pub fn view() -> Result<[u64; 2], u64> {
+    if !any_created() {
+        return Ok([Kind::Uts.inode(), Kind::Ipc.inode()]);
+    }
+    current(|own| {
+        [
+            own.uts.as_ref().map_or(Kind::Uts.inode(), |namespace| namespace.inode),
+            own.ipc.as_ref().map_or(Kind::Ipc.inode(), |namespace| namespace.inode),
+        ]
+    })
+}
+
 /// The IPC objects the caller's calls name.
 pub fn current_ipc() -> Ipc {
     if !any_created() {

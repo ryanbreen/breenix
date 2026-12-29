@@ -28,6 +28,7 @@ use super::loop_abi::{block_size, Info64, Settings};
 use super::loop_channel::{Backing, Channel};
 use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
+use crate::fs::vfs::held_names::HeldName;
 use crate::sync::{IrqSpinLock, SleepLock, SpinLock};
 use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO};
 use alloc::sync::Arc;
@@ -80,6 +81,7 @@ impl Geometry {
 pub struct Attachment {
     number: u8,
     file: FileId,
+    name: Option<Arc<HeldName>>,
     channel: Channel,
     geometry: SpinLock<Geometry>,
     /// Changed only under CONTROL. Autoclear is `State::autoclear`.
@@ -395,6 +397,7 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
     let attachment = Arc::try_new(Attachment {
         number,
         file: id,
+        name: file.name(),
         channel: Channel::new(),
         geometry: SpinLock::new(geometry),
         settings: SpinLock::new(settings),
@@ -735,6 +738,17 @@ pub fn listing(number: u8) -> Option<(u64, u64, bool, Option<&'static Stats>)> {
     let block = u64::from(geometry.block);
     let read_only = geometry.read_only || attachment.marked_read_only.load(Ordering::Acquire);
     Some((geometry.sectors * block, block, read_only, attachment.stats))
+}
+
+/// What `/sys/block/loop<N>/loop` tells of device `number` while it has a
+/// file: the name of the file, and the settings, autoclear as it is now.
+pub fn shown(number: u8) -> Option<(Option<Arc<HeldName>>, Settings)> {
+    let (attachment, autoclear) = {
+        let state = slot(number).lock();
+        (state.attached.clone()?, state.autoclear)
+    };
+    let settings = Settings { autoclear, ..*attachment.settings.lock() };
+    Some((attachment.name.clone(), settings))
 }
 
 // -------------------------------------------------------- threads and caches

@@ -1,0 +1,29 @@
+.TH BTERM 1 "December 2026" "Breenix" "User Commands"
+.SH NAME
+bterm \- a terminal on the desktop
+.SH SYNOPSIS
+.B bterm [\-e PROGRAM [ARGUMENT...]]
+.SH DESCRIPTION
+Run your shell in a window, with more shells in tabs. A tab closes when its shell exits, and the window with
+its last tab. TERM is xterm\-256color.
+.TP
+.B \-e PROGRAM
+Run PROGRAM, found in PATH, in place of a shell. Its tab stays open at its end, and shows how it exited.
+.TP
+.B Command C, Command V
+Copy and paste.
+.TP
+.B Command T, Command N
+Open a tab, or a window.
+.TP
+.B Command W, Command Q
+Close the tab, or quit.
+.TP
+.B Command K
+Clear the screen and the history.
+.TP
+.B Command +, Command \-, Command 0
+Make the text larger, smaller, or its usual size.
+.TP
+.B Shift Page Up, Shift Page Down
+Scroll the history.

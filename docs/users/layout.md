@@ -4,9 +4,19 @@ The implementation for the users effort's `layout` milestone uses
 `libs/libbreenix/src/layout.tsv` for image directories, file metadata and
 executable placement. `scripts/install-layout.sh` consumes it during image
 creation, and `scripts/check-layout.py` compares the resulting ext2 image's
-metadata with its directory and file rows. The installer uses the same table
+metadata with its directory, file, and link rows. The installer uses the same table
 for generation mount-point modes. Test programs and the `test` and `deep`
-fixtures live under `/usr/libexec/breenix`, including the libc suite's applet links.
+fixtures live under `/usr/libexec/breenix`, including the libc suite's applet links, and so do
+the programs that only init, the boot checks, and the suites start. They are no commands of a
+user, so they are not on `PATH`.
+
+Places that a Debian user expects have their Debian names: `/etc/os-release`, `/etc/hostname`,
+`/etc/issue`, `/etc/motd`, `/etc/fstab`, `/etc/localtime`, `/etc/subuid`, `/etc/subgid`,
+`/etc/cron.d`, `/etc/network/interfaces`, `/etc/nginx/nginx.conf`, `/media`, `/mnt`, the
+directories of `/usr/local`, `/var/log/{wtmp,btmp}`, `/var/log/account/pacct`,
+`/var/log/sysstat`, `/var/mail`, and the links `/var/run`, `/var/lock`, and `/var/spool/mail`.
+At boot init makes those that a machine from an older image lacks. It keeps `hostname`,
+`fstab`, `subuid`, `subgid`, and `localtime` as the machine has them.
 
 Each command is one file, in the directory that the table names. Scripts name
 commands by the full paths of Debian, where `/bin` is `/usr/bin`, and `/sbin` is

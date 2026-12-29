@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FixtureInstall(unittest.TestCase):
-    def test_early_programs_are_executable_on_the_command_path(self):
+    def test_test_programs_are_executable_and_off_the_command_path(self):
         with tempfile.TemporaryDirectory() as scratch:
             base = Path(scratch)
             root, binaries = base / 'root', base / 'binaries'
@@ -24,7 +24,7 @@ class FixtureInstall(unittest.TestCase):
                 env=dict(os.environ, BREENIX_EXT2_OWNERS=str(base / 'owners')), check=True)
             for name in names:
                 with self.subTest(name=name):
-                    program = root / 'usr/bin' / name
+                    program = root / 'usr/libexec/breenix' / name
                     self.assertEqual([path for path in root.rglob(name) if not path.is_symlink()], [program])
                     self.assertEqual(program.read_bytes(), name.encode())
                     self.assertTrue(os.access(program, os.X_OK))
@@ -67,7 +67,7 @@ class FixtureInstall(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / 'usr/libexec/breenix/uitest-app_test').read_bytes(), b'app ELF')
             self.assertFalse((root / 'sbin/uitest-app_test').exists())
-            self.assertFalse((root / 'usr/local').exists())
+            self.assertEqual([path for path in (root / 'usr/local').rglob('*') if not path.is_dir()], [])
 
     def test_declared_fixture_stays_at_its_path_after_legacy_migration(self):
         with tempfile.TemporaryDirectory() as scratch:

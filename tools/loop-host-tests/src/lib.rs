@@ -11,6 +11,15 @@ pub mod errno;
 pub mod sync;
 pub mod task;
 
+pub mod fs {
+    pub mod vfs {
+        pub mod held_names {
+            /// The name of an open file.
+            pub struct HeldName(pub &'static str);
+        }
+    }
+}
+
 pub mod syscall {
     pub use crate::errno;
 }

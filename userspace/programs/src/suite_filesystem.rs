@@ -329,7 +329,7 @@ fn mounts_listed() -> CaseResult {
     let mount = Mount::start()?;
     let text = io(fs::read_to_string("/proc/mounts"))?;
     for (path, kind, options) in [("/", root.name(), "rw"), ("/dev", "devfs", "rw"),
-        ("/proc", "procfs", "rw"), (mount.dir.to_str().ok_or("mount path encoding")?, "ufs", "rw")] {
+        ("/proc", "proc", "rw"), (mount.dir.to_str().ok_or("mount path encoding")?, "ufs", "rw")] {
         let matches: Vec<_> = text.lines().filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
             (fields.len() == 6 && fields[1] == path).then_some(fields)

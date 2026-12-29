@@ -1,7 +1,7 @@
 //! The block devices in sysfs (`sysfs_block.rs`): a disk with two partitions,
 //! and a loop device.
 use super::*;
-use crate::sysfs_layout::{BlockDevice, BlockNumber};
+use crate::sysfs_layout::{Attached, BlockDevice, BlockNumber};
 
 const DISK: BlockNumber = BlockNumber { major: 8, minor: 0 };
 const LOOP: BlockNumber = BlockNumber { major: 7, minor: 3 };
@@ -18,6 +18,12 @@ pub fn devices(each: &mut dyn FnMut(&BlockDevice<'_>)) {
         sector: 4096,
         read_ahead_kb: 2048,
         stat: (number != LOOP).then(|| core::array::from_fn(|at| at as u64)),
+        attached: (number == LOOP).then_some(Attached {
+            file: &|| Ok(b"/home/a/disk \xff.img".to_vec()),
+            offset: 512,
+            size_limit: 8192,
+            autoclear: true,
+        }),
     };
     let part = |minor| BlockNumber { major: 259, minor };
     each(&disk("disk0", DISK, DISK, None, 0, 1000));
@@ -73,14 +79,19 @@ fn a_device_has_the_files_that_are_true_of_it() {
     assert_eq!(list(disk, &facts), ["dev", "size", "ro", "stat", "queue", "disk0p1", "disk0p5", "subsystem"]);
     let part = format!("{disk}/disk0p5");
     assert_eq!(list(&part, &facts), ["dev", "size", "ro", "stat", "start", "partition", "subsystem"]);
-    assert_eq!(list("/sys/devices/block/loop3", &facts), ["dev", "size", "ro", "queue", "subsystem"]);
+    assert_eq!(list("/sys/devices/block/loop3", &facts), ["dev", "size", "ro", "queue", "loop", "subsystem"]);
     let file = |name: &str| read(&format!("{part}/{name}"), &facts);
     assert_eq!([file("dev"), file("size"), file("ro"), file("start"), file("partition")], ["259:5\n", "600\n", "0\n", "240\n", "5\n"]);
     assert_eq!(file("stat").split_whitespace().count(), 17);
     assert_eq!(read("/sys/devices/block/loop3/ro", &facts), "1\n");
     assert_eq!(read(&format!("{disk}/queue/logical_block_size"), &facts), "4096\n");
     assert_eq!(read(&format!("{disk}/queue/read_ahead_kb"), &facts), "2048\n");
-    for missing in ["disk0/start", "disk0/partition", "disk0/disk0p1/queue", "loop3/stat", "disk0/disk0p2"] {
+    let attached = "/sys/devices/block/loop3/loop";
+    let names = list(attached, &facts);
+    assert_eq!(names, ["backing_file", "offset", "sizelimit", "autoclear", "partscan", "dio"]);
+    let values: Vec<String> = names.iter().map(|name| read(&format!("{attached}/{name}"), &facts)).collect();
+    assert_eq!(values, ["/home/a/disk \u{fffd}.img\n", "512\n", "8192\n", "1\n", "0\n", "0\n"]);
+    for missing in ["disk0/loop", "disk0/start", "disk0/partition", "disk0/disk0p1/queue", "loop3/stat", "disk0/disk0p2"] {
         assert_eq!(lookup(&format!("/sys/devices/block/{missing}"), &facts), None, "{missing}");
     }
 }

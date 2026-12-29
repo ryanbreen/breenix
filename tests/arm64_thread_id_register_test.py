@@ -10,15 +10,17 @@ kernel source:
   TPIDR_EL0, the thread pointer of the thread being put on the CPU, and no
   other code in the kernel writes either register. A thread therefore keeps
   the ID installed with it until another thread is installed: a signal
-  delivery, a signal return or an exec returns to the same thread and changes
+  delivery or a signal return returns to the same thread and changes
   neither register;
 - each place that puts a thread on a CPU passes that thread's ID with its
-  thread pointer: the thread's own `id()` where the dispatch holds the
-  thread, and `new_id` where it holds the thread's ret-dispatch record, which
-  it looked up by `new_id`. These are a context switch's two restores, a
-  first entry to user mode (a new thread from clone or fork, or a program's
-  first thread), and the ret-based dispatch on the IRQ and inline schedule
-  paths.
+  thread pointer: the thread's own `number()`, which gettid returns, where
+  the dispatch holds the thread, and the `thread_number` of the thread's
+  ret-dispatch record where it holds that. These are a context switch's two
+  restores, a first entry to user mode (a new thread from clone or fork, or a
+  program's first thread), and the ret-based dispatch on the IRQ and inline
+  schedule paths;
+- an exec by a thread that did not begin its process gives it the process's
+  ID, and writes that beside the thread pointer the thread has.
 """
 from pathlib import Path
 import re
@@ -29,8 +31,8 @@ KERNEL = ROOT / 'kernel/src'
 CONTEXT_SWITCH = 'kernel/src/arch_impl/aarch64/context_switch.rs'
 HELPER = 'fn install_thread_registers('
 # Functions that put a thread on a CPU, and the arguments each must pass.
-FROM_THREAD = ('thread.context.tpidr_el0', 'thread.id()')
-FROM_DISPATCH_RECORD = ('tpidr_el0', 'new_id')
+FROM_THREAD = ('thread.context.tpidr_el0', 'thread.number()')
+FROM_DISPATCH_RECORD = ('tpidr_el0', 'thread_number')
 INSTALLERS = {
     'fn restore_kernel_context_inline(': FROM_THREAD,
     'fn restore_userspace_context_inline(': FROM_THREAD,
@@ -38,6 +40,7 @@ INSTALLERS = {
     'pub extern "C" fn check_need_resched_and_switch_arm64(': FROM_DISPATCH_RECORD,
     'extern "C" fn inline_schedule_trampoline(': FROM_DISPATCH_RECORD,
 }
+RENUMBER = 'pub(crate) fn renumber_current_thread('
 WRITE = re.compile(r'\bmsr\s+(tpidr_el0|tpidrro_el0)\b', re.I)
 
 
@@ -101,12 +104,21 @@ class ThreadIdRegister(unittest.TestCase):
                 self.assertTrue(calls, f'{signature} installs no thread registers')
                 for call in calls:
                     self.assertEqual(tuple(part.strip() for part in call), (tls, thread_id))
-                if thread_id == 'new_id':
-                    # The record whose thread pointer is installed is the one
-                    # looked up for new_id.
+                if thread_id == 'thread_number':
+                    # Both come from the record looked up for new_id.
                     self.assertRegex(body, r'inline_ret_dispatch_info_if_ready\(\s*sched,\s*new_id\s*\)')
-                    self.assertRegex(body, r'RetDispatchInfo\s*\{[^}]*\btpidr_el0,[^}]*\}\)\s*=\s*'
-                                           r'ret_dispatch_info')
+                    self.assertRegex(body, r'RetDispatchInfo\s*\{[^}]*\btpidr_el0,\s*thread_number,[^}]*\}\)'
+                                           r'\s*=\s*ret_dispatch_info')
+        record = item(self.context_switch, 'fn take_inline_ret_dispatch_info(')
+        self.assertRegex(record, r'\bthread_number:\s*thread\.number\(\),')
+
+    def test_an_exec_that_renumbers_its_thread_writes_the_new_id(self):
+        renumber = item(self.context_switch, RENUMBER)
+        self.assertRegex(renumber, r'install_thread_registers\(read_tpidr_el0\(\), number\);')
+        scheduler = code_only((KERNEL / 'task/scheduler.rs').read_text())
+        adopt = item(scheduler, 'pub fn adopt_exec_owner(')
+        # A dispatch in between installs the row's number, so that comes first.
+        self.assertLess(adopt.index('thread.owner_pid = Some(pid)'), adopt.index('renumber_current_thread(pid)'))
 
     def test_every_call_names_one_thread(self):
         """A call outside the listed dispatch functions must also pass a
@@ -117,7 +129,7 @@ class ThreadIdRegister(unittest.TestCase):
         helper = item(self.context_switch, HELPER) or ''
         everywhere = self.context_switch.replace(helper, '')
         text = everywhere
-        for signature in INSTALLERS:
+        for signature in (*INSTALLERS, RENUMBER):
             text = text.replace(item(self.context_switch, signature) or '', '')
         for path, source in kernel_sources():
             if path != ROOT / CONTEXT_SWITCH:
@@ -129,7 +141,7 @@ class ThreadIdRegister(unittest.TestCase):
             parts = tuple(part.strip() for part in call.split(','))
             self.assertRegex(parts[0], r'^(\w+)\.context\.tpidr_el0$', call)
             owner = parts[0].split('.', 1)[0]
-            self.assertEqual(parts[1], f'{owner}.id()', call)
+            self.assertEqual(parts[1], f'{owner}.number()', call)
 
 
 if __name__ == '__main__':

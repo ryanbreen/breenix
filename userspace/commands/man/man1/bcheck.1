@@ -1,0 +1,13 @@
+.TH BCHECK 1 "December 2026" "Breenix" "User Commands"
+.SH NAME
+bcheck \- check this computer
+.SH SYNOPSIS
+.B bcheck [\-\-catalog FILE]
+.SH DESCRIPTION
+Run the checks of a catalog, one at a time, and show how each ended. On the desktop it is
+System Check, a window; elsewhere it prints the same results.
+.TP
+.B \-\-catalog FILE
+Take the checks from FILE.
+.SH EXIT STATUS
+1 if a check failed, else 0.

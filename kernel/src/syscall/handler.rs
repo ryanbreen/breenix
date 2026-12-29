@@ -589,7 +589,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         None => match super::dispatch_numbered(syscall_num, [args.0, args.1, args.2, args.3, args.4, args.5]) {
             Some(result) => result,
             None => {
-                log::warn!("Unknown syscall number: {} - returning ENOSYS", syscall_num);
+                super::unknown_number(syscall_num);
                 SyscallResult::Err(super::ErrorCode::NoSys as u64)
             }
         },

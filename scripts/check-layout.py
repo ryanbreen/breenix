@@ -27,6 +27,12 @@ def check(image, table, dev_base=False):
         row = line.split()
         if len(row) == 5 and row[0] == 'bin' and '*' not in row[1]:
             allowed['/' + row[2] + '/' + row[1]] = (int(row[3], 8), 0, int(row[4]))
+        if len(row) == 3 and row[0] == 'link':
+            text = subprocess.run([debugfs, '-R', 'stat /' + row[1], str(image)],
+                                  text=True, capture_output=True, check=True).stdout
+            if not re.search(r'Type:\s+symlink\b', text) or f'"{row[2]}"' not in text:
+                raise ValueError('/' + row[1] + ': built image differs from layout table: ' + text.strip())
+            count += 1
         if len(row) != 5 or row[0] not in ('dir', 'file'):
             continue
         kind, path, mode, uid, gid = row

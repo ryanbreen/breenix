@@ -1,0 +1,6 @@
+ok df names the disk of /
+ok the disk of / is a block device
+ok lsblk shows where it is mounted
+ok mount lists each mount
+ok no mounts without a name
+ok no mounted types that /proc/filesystems lacks

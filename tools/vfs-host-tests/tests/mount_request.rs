@@ -107,7 +107,7 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
     .unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid - tmpfs none rw,size=64k\n\
+        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid - tmpfs tmpfs rw,size=64k\n\
          1 1 0:5 / / ro - breenfs my\\040disk ro\n"
     );
 }

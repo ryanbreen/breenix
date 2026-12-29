@@ -3375,9 +3375,9 @@ fn read_tpidr_el0() -> u64 {
 /// the kernel, not from memory it shares with other threads; libc's malloc
 /// uses that to keep a raw clone out of its creator's thread cache
 /// (docs/abi/kernel-user-abi.md). The five dispatches that put a thread on a
-/// CPU call this, and no other kernel code writes either register, so a
-/// signal delivery, a signal return or an exec, which return to the same
-/// thread, leave both as they were installed.
+/// CPU call this, and so does `renumber_current_thread`. No other kernel code
+/// writes either register, so a signal delivery, a signal return, or any other
+/// exec, which return to the same thread, leave both as they were installed.
 /// claim-lint:ok: tests/arm64_thread_id_register_test.py checks the callers
 /// and the single writer.
 #[inline(always)]
@@ -3391,6 +3391,13 @@ fn install_thread_registers(tpidr_el0: u64, thread_id: u64) {
             options(nomem, nostack, preserves_flags)
         );
     }
+}
+
+/// Exec gave the running thread its process's number
+/// (`scheduler::adopt_exec_owner`, which has stored it, so that a dispatch in
+/// between installs the same): the new program finds it in the register.
+pub(crate) fn renumber_current_thread(number: u64) {
+    install_thread_registers(read_tpidr_el0(), number);
 }
 
 /// The scheduler half of the slot belonging to the CPU that is about to pivot
@@ -3590,6 +3597,7 @@ struct RetDispatchInfo {
     kernel_stack_top: Option<crate::task::thread::VirtAddr>,
     sp_el0: u64,
     tpidr_el0: u64,
+    thread_number: u64,
     resume_sp: u64,
     resume_lr_slot: u64,
     /// `elr_el1` as it stands in the LIVE row, read under the lock. The
@@ -3727,6 +3735,7 @@ fn take_inline_ret_dispatch_info(
         kernel_stack_top: kst,
         sp_el0,
         tpidr_el0,
+        thread_number: thread.number(),
         resume_sp,
         resume_lr_slot,
         live_ctx_elr,
@@ -4382,7 +4391,7 @@ fn restore_kernel_context_inline(
 
     // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
     // correctness - and the thread's ID in TPIDRRO_EL0.
-    install_thread_registers(thread.context.tpidr_el0, thread.id());
+    install_thread_registers(thread.context.tpidr_el0, thread.number());
 
     // Memory barrier to ensure all writes are visible
     core::sync::atomic::fence(Ordering::SeqCst);
@@ -4473,7 +4482,7 @@ fn restore_userspace_context_inline(
 
     // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
     // correctness - and the thread's ID in TPIDRRO_EL0.
-    install_thread_registers(thread.context.tpidr_el0, thread.id());
+    install_thread_registers(thread.context.tpidr_el0, thread.number());
 
     #[cfg(all(
         target_arch = "aarch64",
@@ -4567,7 +4576,7 @@ fn setup_first_entry_inline(thread: &mut Thread, frame: &mut Aarch64ExceptionFra
     // fork children are created started and get theirs from the
     // context-switch restore (restore_userspace_context_inline).
     // claim-lint:ok: tests/arm64_thread_id_register_test.py
-    install_thread_registers(thread.context.tpidr_el0, thread.id());
+    install_thread_registers(thread.context.tpidr_el0, thread.number());
 
     #[cfg(all(
         target_arch = "aarch64",
@@ -5880,6 +5889,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
         kernel_stack_top: kst,
         sp_el0,
         tpidr_el0,
+        thread_number,
         resume_sp,
         resume_lr_slot,
         live_ctx_elr,
@@ -5928,8 +5938,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
                 );
             }
         }
-        // The record was looked up for new_id.
-        install_thread_registers(tpidr_el0, new_id);
+        install_thread_registers(tpidr_el0, thread_number);
         unsafe {
             Aarch64PerCpu::set_dispatch_elr(resume_pc);
         }
@@ -6514,6 +6523,7 @@ extern "C" fn inline_schedule_trampoline(pivot_token: PivotToken) -> ! {
         kernel_stack_top: kst,
         sp_el0,
         tpidr_el0,
+        thread_number,
         resume_sp,
         resume_lr_slot,
         live_ctx_elr,
@@ -6566,8 +6576,7 @@ extern "C" fn inline_schedule_trampoline(pivot_token: PivotToken) -> ! {
                 );
             }
         }
-        // The record was looked up for new_id.
-        install_thread_registers(tpidr_el0, new_id);
+        install_thread_registers(tpidr_el0, thread_number);
 
         inline_schedule_breadcrumb(cpu_id, INLINE_BC_FORCE_UNLOCK_RET, 0);
         drop(guard);
