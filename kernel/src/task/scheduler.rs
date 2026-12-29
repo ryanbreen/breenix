@@ -5959,14 +5959,16 @@ impl Scheduler {
     /// switching to idle, since it is about to wait for an interrupt.
     #[cfg(target_arch = "aarch64")]
     fn send_resched_ipi_toward(&self, target: usize) {
-        let current_cpu = Self::current_cpu_id();
+        self.send_resched_ipi_for(target, false);
+    }
+
+    /// `send_resched_ipi_toward`, for a thread that is `pinned` to `target` or
+    /// that any CPU may take from it (`placement::interrupted_for`).
+    #[cfg(target_arch = "aarch64")]
+    fn send_resched_ipi_for(&self, target: usize, pinned: bool) {
         let online = self.online_cpu_count().min(MAX_CPUS);
-        let cpu = if target < online && self.cpu_is_idle(target) {
-            Some(target)
-        } else {
-            (0..online).find(|&cpu| cpu != target && cpu != current_cpu && self.cpu_is_idle(cpu))
-        };
-        if let Some(cpu) = cpu.filter(|&cpu| cpu != current_cpu) {
+        let idle = |cpu| self.cpu_is_idle(cpu);
+        if let Some(cpu) = placement::interrupted_for(target, Self::current_cpu_id(), online, pinned, idle) {
             send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, cpu);
         }
     }
@@ -8623,6 +8625,8 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
             Placement::Back | Placement::Front => {
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let spawned = thread.id();
+                #[cfg(target_arch = "aarch64")]
+                let pinned = thread.cpu_affinity.is_some_and(|pin| pin.per_cpu_worker);
                 let spot = scheduler.add_thread_inner(thread, room, matches!(placement, Placement::Front));
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 crate::profile::calltrace::record(
@@ -8643,6 +8647,9 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
                     }
                     // Wake a CPU to pick up the new thread immediately rather
                     // than at its next timer tick.
+                    #[cfg(target_arch = "aarch64")]
+                    scheduler.send_resched_ipi_for(spot.cpu, pinned);
+                    #[cfg(target_arch = "x86_64")]
                     scheduler.announce_queued(spot.cpu);
                 }
             }

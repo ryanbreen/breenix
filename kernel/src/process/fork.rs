@@ -448,14 +448,14 @@ pub fn copy_stack_contents(
 
 /// Copy other process state that should be inherited by fork()
 ///
-/// This function copies all process state that a child should inherit from its parent
+/// This function copies the rest of the process state that a child should inherit from its parent
 /// according to POSIX fork() semantics:
 ///
 /// The caller supplies the child's descriptor table before copying this state.
 ///
-/// - **Signal handlers**: Child inherits parent's signal handlers and signal mask.
-///   Pending signals are NOT inherited (child starts with empty pending set per POSIX).
-///   The SignalState::fork() method handles this correctly.
+/// - **Signal handlers**: The mask, with no signal pending, came with the row
+///   (`Process::try_fork_child`). The dispositions are the parent's as of this
+///   hold of the process manager, in which its descriptors are copied too.
 ///
 /// - **Process group ID (pgid)**: Already copied during Process::new() creation in the
 ///   fork path. Verified here for consistency.
@@ -475,11 +475,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // The limits came with the row (`Process::try_fork_child`): the child's
     // address space was built with them, and replacing them here would leave
     // it enforcing other limits than the row reports (#3375 review).
-    // Copy signal state (handlers and mask, NOT pending signals).
-    child_process.signals = parent_process.signals.try_fork().map_err(|_| "fork allocation failed")?;
-    if let Some(thread) = child_process.main_thread.as_mut() {
-        thread.signals = child_process.signals.thread.clone();
-    }
+    child_process.signals.follow_dispositions(&parent_process.signals);
 
     // Verify/correct process group and session IDs.
     if child_process.pgid != parent_process.pgid {

@@ -256,7 +256,8 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // too when it is empty; spans holding a live block stay, with the
         // whole pages of their free extents unmapped and their frames freed
         // (DEV-345(2)), and each arena records its slack for the reading
-        // (DEV-144(2)).
+        // (DEV-144(2)). The kernel stacks kept for the next threads
+        // (`kernel_stack::release_kept`) go with them, 32 pages each.
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);
@@ -278,7 +279,8 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             crate::per_cpu::preemption_release();
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
-            if block.kept != 0 || !magazines || !gpu || !windows || !slab || !spans {
+            let stacks = crate::memory::kernel_stack::release_kept();
+            if block.kept != 0 || !magazines || !gpu || !windows || !slab || !spans || !stacks {
                 return err(EAGAIN);
             }
             SyscallResult::Ok(block.released as u64)

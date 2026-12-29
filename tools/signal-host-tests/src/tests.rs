@@ -269,6 +269,35 @@ fn a_new_thread_starts_with_its_creators_filters() {
     }
 }
 
+/// A fork makes its child's state before it copies the parent's descriptors.
+/// Another thread that ignores SIGPIPE, and then puts a pipe nobody reads on
+/// standard output, may do both in between: the child gets that pipe, so it
+/// ignores SIGPIPE too. What is the forking thread's own stays as it was.
+#[test]
+fn a_fork_child_has_the_dispositions_its_descriptors_came_with() {
+    let action = |handler| SignalAction { handler, mask: 0, flags: 0, restorer: 0 };
+    let mut parent = state();
+    parent.set_handler(SIGPIPE, action(0x1000));
+    parent.set_blocked(sig_mask(SIGUSR1));
+    let mut child = parent.try_fork().unwrap();
+    parent.set_handler(SIGPIPE, action(SIG_IGN));
+    parent.set_handler(SIGTERM, action(0x2000));
+    parent.set_pending(SIGTERM);
+    child.follow_dispositions(&parent);
+    for (sig, handler) in [(SIGPIPE, SIG_IGN), (SIGTERM, 0x2000)] {
+        assert_eq!(child.get_handler(sig).handler, handler);
+        assert_eq!(child.thread.mirror.action(sig).unwrap().handler, handler);
+    }
+    assert_ne!(child.thread.mirror.ignored() & sig_mask(SIGPIPE), 0);
+    child.generate(SIGPIPE, SigInfo::sender(SI_USER, 7, 0), false);
+    assert_eq!((child.pending_set(), child.blocked()), (0, sig_mask(SIGUSR1)));
+    // The fork calls it in the hold that copies the descriptors.
+    let fork = include_str!("../../../kernel/src/process/fork.rs");
+    let copy = &fork[fork.find("pub fn copy_process_state(").unwrap()..];
+    let copy = &copy[..copy.find("\n}\n").unwrap()];
+    assert!(copy.contains("child_process.signals.follow_dispositions(&parent_process.signals);"));
+}
+
 /// A traced thread's tracer sees each signal before anything comes of it: one
 /// that is ignored too, which ends the thread's wait. What it lets through is
 /// next to be delivered, whatever else is pending, and a signal that was kept
