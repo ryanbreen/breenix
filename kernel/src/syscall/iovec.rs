@@ -6,10 +6,11 @@ use super::iovec_range::{positioned_offset, snapshot_vectors, vector_range, IoVe
 use super::user_bytes::{self, gather};
 use super::userptr::{copy_from_user, write_user_prefix};
 use super::SyscallResult;
+use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
 use alloc::vec::Vec;
 use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
-use crate::ipc::fd::{status_flags::O_APPEND, FileDescriptor, RegularFile};
-use crate::ipc::object::IpcFile;
+use crate::ipc::fd::{status_flags::{O_APPEND, O_NONBLOCK}, FileDescriptor, RegularFile};
+use crate::ipc::object::{IpcFile, WriteAt};
 use crate::ipc::FdKind;
 
 /// writev(fd, iov, iovcnt) - Write data from multiple buffers
@@ -30,17 +31,27 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if length == 0 {
         return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, true).map(|()| 0));
     }
-    let entry = match super::metadata::io_entry(fd as i32) {
-        Ok(entry) => Some(entry),
-        Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
-        Err(_) => None,
-    };
-    if let Some(entry) = &entry {
+    match super::metadata::io_entry(fd as i32) {
+        Ok(entry) => transferred(&entry, write_vectors(fd, Some(&entry), vectors, length), IN_MODIFY),
+        Err(error) if error != errno::ESRCH as u64 => SyscallResult::Err(error),
+        Err(_) => write_vectors(fd, None, vectors, length),
+    }
+}
+
+/// Write the `length` bytes of `vectors` to the open file `entry`, which `fd` named when
+/// the call began; without one, to the console of a thread that has no process.
+fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, length: u64) -> SyscallResult {
+    if let Some(entry) = entry {
         if let FdKind::RegularFile(file) = &entry.kind {
             return transfer_result(write_file_vectors(entry, file, &vectors, length as usize));
         }
         if let Some(disk) = open_disk(entry) {
             return transfer_result(write_disk_vectors(entry, disk, &vectors, length as usize));
+        }
+        if let FdKind::Ipc(object) = &entry.kind {
+            if object.goes_on() {
+                return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
+            }
         }
     }
     if length > 0 && length <= crate::ipc::pipe::PIPE_BUF as u64 {
@@ -84,12 +95,12 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     }
 
     let mut total: u64 = 0;
-    for iov in vectors {
+    for iov in &vectors {
         if iov.iov_len == 0 {
             continue;
         }
 
-        match handlers::write_vector(fd, iov.iov_base, iov.iov_len, total == 0) {
+        match handlers::write_vector(entry, fd, iov.iov_base, iov.iov_len, total == 0) {
             SyscallResult::Ok(n) => {
                 total += n;
                 // Short write: stop early (like Linux)
@@ -121,7 +132,7 @@ pub(super) fn scatter(vectors: &[IoVec], data: &[u8]) -> Result<u64, u64> {
 }
 
 /// Copy `data` to the place `at` of the buffers: how much of it they took.
-fn scatter_at(vectors: &[IoVec], at: usize, data: &[u8]) -> usize {
+pub(super) fn scatter_at(vectors: &[IoVec], at: usize, data: &[u8]) -> usize {
     for (addr, span) in vector_range(vectors, at..at + data.len()) {
         let bytes = &data[span.clone()];
         let copied = write_user_prefix(addr, bytes.as_ptr(), bytes.len());
@@ -240,12 +251,29 @@ fn read_record_vectors(entry: &FileDescriptor, device: DeviceType, ptr: u64, cou
     super::device_io::Target::Device(device).read(entry, 0, &vectors, len)
 }
 
+/// The records of a timer, a counter, or a set of signals, over all of the buffers.
+fn read_ipc_records(entry: &FileDescriptor, object: &dyn IpcFile, ptr: u64, count: u64) -> Result<u64, u64> {
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if !entry.readable() {
+        return Err(errno::EBADF as u64);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    let mut done = 0;
+    object.read_records(len, entry.status_flags() & O_NONBLOCK != 0, &mut |bytes| {
+        let copied = scatter_at(&vectors, done, bytes);
+        done += copied;
+        if copied == bytes.len() { Ok(()) } else { Err(errno::EFAULT as u64) }
+    })
+}
+
 pub fn sys_preadv(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
-    transfer_result(transfer_at(fd, ptr, count, offset, false))
+    transfer_at(fd, ptr, count, offset, false)
 }
 
 pub fn sys_pwritev(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
-    transfer_result(transfer_at(fd, ptr, count, offset, true))
+    transfer_at(fd, ptr, count, offset, true)
 }
 
 pub(super) fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
@@ -255,18 +283,27 @@ pub(super) fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
     }
 }
 
-fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Result<u64, u64> {
-    let offset = positioned_offset(offset, count)?;
-    let entry = super::metadata::io_entry(fd)?;
-    if let Some(device) = super::device_io::Target::of(&entry) {
+fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> SyscallResult {
+    let open = positioned_offset(offset, count).and_then(|offset| Ok((offset, super::metadata::io_entry(fd)?)));
+    match open {
+        Ok((offset, entry)) => {
+            let result = transfer_result(transfer_open(&entry, ptr, count, offset, write));
+            transferred(&entry, result, if write { IN_MODIFY } else { IN_ACCESS })
+        }
+        Err(error) => SyscallResult::Err(error),
+    }
+}
+
+fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, write: bool) -> Result<u64, u64> {
+    if let Some(device) = super::device_io::Target::of(entry) {
         device.access(offset as i64, if write { entry.writable() } else { entry.readable() })?;
         let (vectors, len) = user_vectors(ptr, count as u64)?;
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(offset, len, |allowed| gather(&vectors, 0..allowed, false))
+            device.write(offset, len, |part| gather(&vectors, part, false))
         } else {
-            device.read(&entry, offset, &vectors, len)
+            device.read(entry, offset, &vectors, len)
         };
     }
     if let (FdKind::ProcfsFile(file), false) = (&entry.kind, write) {
@@ -330,6 +367,28 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
     }
 }
 
+/// One write of all the buffers, and one read into them (readv(2)), of a file in memory.
+fn write_memory_vectors(
+    entry: &FileDescriptor, object: &dyn IpcFile, vectors: &[IoVec], len: usize,
+) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    let at = if entry.status_flags() & O_APPEND != 0 { WriteAt::End } else { WriteAt::Position };
+    object.write_whole(len, at, &mut |part| gather(vectors, part, false))
+}
+
+fn read_memory_vectors(entry: &FileDescriptor, object: &dyn IpcFile, ptr: u64, count: u64) -> Result<u64, u64> {
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if !entry.readable() {
+        return Err(errno::EBADF as u64);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    object.read_whole(len, &mut |at, bytes| scatter_at(&vectors, at, bytes))
+}
+
 /// readv(fd, iov, iovcnt) - Read data into multiple buffers
 ///
 /// Reads data from the file descriptor into the buffers described by the
@@ -347,20 +406,19 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     }
     match super::metadata::io_entry(fd as i32) {
         Ok(entry) => {
-            if let FdKind::RegularFile(file) = &entry.kind {
-                return transfer_result(read_file_vectors(&entry, file, iov_ptr, iovcnt));
-            }
-            if let Some(disk) = open_disk(&entry) {
-                return transfer_result(read_disk_vectors(&entry, disk, iov_ptr, iovcnt));
-            }
-            if let FdKind::Device(device @ (DeviceType::Kmsg | DeviceType::Rtc)) = entry.kind {
-                return transfer_result(read_record_vectors(&entry, device, iov_ptr, iovcnt));
-            }
+            let result = match read_vectors(&entry, iov_ptr, iovcnt) {
+                Some(result) => transfer_result(result),
+                None => read_each_vector(fd, Some(&entry), iov_ptr, iovcnt),
+            };
+            transferred(&entry, result, IN_ACCESS)
         }
-        Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
-        Err(_) => {}
+        Err(error) if error != errno::ESRCH as u64 => SyscallResult::Err(error),
+        Err(_) => read_each_vector(fd, None, iov_ptr, iovcnt),
     }
+}
 
+/// Read the open file `entry`, which `fd` named when the call began, a buffer at a time.
+fn read_each_vector(fd: u64, entry: Option<&FileDescriptor>, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     let mut total: u64 = 0;
     for i in 0..iovcnt {
         let iov_addr = iov_ptr + i * core::mem::size_of::<IoVec>() as u64;
@@ -373,7 +431,7 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
             continue;
         }
 
-        match handlers::sys_read(fd, iov.iov_base, iov.iov_len) {
+        match handlers::read_vector(entry, fd, iov.iov_base, iov.iov_len, total == 0) {
             SyscallResult::Ok(n) => {
                 total += n;
                 // Short read or EOF: stop early (like Linux)
@@ -391,6 +449,23 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
         }
     }
     SyscallResult::Ok(total)
+}
+
+/// One read into all the buffers, for an open file that has one; None for one that is
+/// read a buffer at a time.
+fn read_vectors(entry: &FileDescriptor, ptr: u64, count: u64) -> Option<Result<u64, u64>> {
+    if let Some(disk) = open_disk(entry) {
+        return Some(read_disk_vectors(entry, disk, ptr, count));
+    }
+    match &entry.kind {
+        FdKind::RegularFile(file) => Some(read_file_vectors(entry, file, ptr, count)),
+        FdKind::Ipc(object) if object.has_records() => Some(read_ipc_records(entry, object.as_ref(), ptr, count)),
+        FdKind::Ipc(object) if object.goes_on() => Some(read_memory_vectors(entry, object.as_ref(), ptr, count)),
+        FdKind::Device(device @ (DeviceType::Kmsg | DeviceType::Rtc)) => {
+            Some(read_record_vectors(entry, *device, ptr, count))
+        }
+        _ => None,
+    }
 }
 
 crate::syscall::plain_data::plain_data! {

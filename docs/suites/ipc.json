@@ -597,6 +597,36 @@
       ]
     },
     {
+      "id": "events",
+      "title": "Descriptors that give events, and memory files",
+      "cases": [
+        {
+          "id": "timerfd",
+          "title": "Timer descriptors answer as on Linux: relative and absolute times, intervals, clocks, reads, and epoll"
+        },
+        {
+          "id": "signalfd",
+          "title": "Signal descriptors answer as on Linux: masks, each field of a signal, threads, forks, and epoll"
+        },
+        {
+          "id": "memfd",
+          "title": "Memory files answer as on Linux: seals, a second open by the name below /proc, and execution"
+        },
+        {
+          "id": "inotify",
+          "title": "Watches of files and folders on the disk give the events that Linux gives, in its order"
+        },
+        {
+          "id": "inotify-memory",
+          "title": "Watches of files and folders in memory give the events that Linux gives, in its order"
+        },
+        {
+          "id": "small",
+          "title": "A new terminal has no size, setfsuid is the thread's own, and fdinfo and /proc/sys say what servers read"
+        }
+      ]
+    },
+    {
       "id": "waits",
       "title": "Waits for a file to be ready",
       "cases": [

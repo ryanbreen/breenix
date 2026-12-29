@@ -220,10 +220,12 @@ pub(crate) fn raise_sigpipe() {
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
         return;
     };
+    // Linux gives it as one that the process sent itself with kill(2).
+    let info = current_sender().info(SI_USER);
     let mut manager_guard = manager();
     if let Some(ref mut manager) = *manager_guard {
         if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
-            process.signals.set_pending(SIGPIPE);
+            process.signals.set_pending_info(SIGPIPE, info);
         }
     }
 }
@@ -583,8 +585,13 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     if !user.may_signal(identity.uid, identity.suid) {
         return Some(SyscallResult::Err(EPERM as u64));
     }
-    let accepts = |signals: &crate::signal::ThreadSignals| {
-        (!signals.blocked.load(Ordering::Relaxed) | signals.wait_set.load(Ordering::Acquire)) & bit != 0
+    let accepts = |signals: &crate::signal::ThreadSignals| signals.accepts() & bit != 0;
+    // A thread that waits to be told of the signal is woken besides the one that
+    // takes it, which the process-manager path does.
+    let told = || {
+        to == Recipient::Process
+            && crate::signal::types::any_waits_to_be_told()
+            && crate::task::scheduler::find_group_signals(tid, |_, member| member.told() & bit != 0).is_some()
     };
     let (recipient, signals, fallback) = match to {
         Recipient::Thread => (tid, signals, false),
@@ -594,42 +601,47 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     if to == Recipient::Process && signals.exec_victim.load(Ordering::Acquire) {
         return None;
     }
+    // One that another row keeps for the process may stand for this one, too.
+    if told() || to == Recipient::Process && !siblings_hold_none_of(recipient, bit) {
+        return None;
+    }
     // Read before the dispositions: an unchanged count after the post shows
     // that no ignore was installed, and the signal discarded, meanwhile.
     let generation = signals.mirror.generation()?;
-    // Discarded at generation when ignored, unless it is blocked and its
-    // action is the default (`SignalState::discards`).
-    if signals.mirror.ignored() & bit != 0 {
-        let action = signals.mirror.action(sig)?;
-        if !(signals.blocked.load(Ordering::Relaxed) & bit != 0 && action.is_default()) {
-            return Some(SyscallResult::Ok(0));
-        }
+    // Discarded at generation when ignored, unless it is blocked
+    // (`SignalState::discards`).
+    if signals.mirror.ignored() & bit != 0 && signals.blocked.load(Ordering::Relaxed) & bit == 0 {
+        return Some(SyscallResult::Ok(0));
     }
     let word = info.fields[0];
-    let posted = signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread);
+    // One is pending already. The row knows whether it was sent to the same of the
+    // thread and the process, and so stands for this one.
+    if !signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread) {
+        return None;
+    }
     // What the choice and the discard check read may have changed before the
     // post was visible: a sibling's sigaction installed ignore, whose discard
     // missed this signal, or, when no thread accepted it, another thread
     // registered a wait for it and found nothing pending (`sys_sigtimedwait`,
-    // whose registration is ordered against this post by the same kind of
-    // fence). Then the signal is taken back, if it is still there, and the
+    // and `ThreadSignals::wait_to_be_told`, whose registration is ordered against
+    // this post by the same kind of fence). Then the signal is taken back, if it is still there, and the
     // process-manager path, which serializes with both, generates it.
     core::sync::atomic::fence(Ordering::SeqCst);
     if to == Recipient::Process && signals.exec_victim.load(Ordering::Acquire) {
         // If exec already drained our post it preserved the signal. Otherwise
         // withdraw it and let PM select the survivor, even if it blocks sig.
-        if !posted || signals.take_sent(sig).is_some() {
+        if signals.take_sent(sig).is_some() {
             return None;
         }
         return Some(SyscallResult::Ok(0));
     }
-    if posted
-        && (signals.mirror.generation() != Some(generation)
-            || (fallback
-                && crate::task::scheduler::find_group_signals(tid, |member, other| {
-                    member != recipient && accepts(other)
-                })
-                .is_some()))
+    if (signals.mirror.generation() != Some(generation)
+        || told()
+        || (fallback
+            && crate::task::scheduler::find_group_signals(tid, |member, other| {
+                member != recipient && accepts(other)
+            })
+            .is_some()))
         && signals.take_sent(sig).is_some()
     {
         return None;
@@ -637,7 +649,8 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     // A stopped process runs nothing until SIGCONT; otherwise the recipient
     // is woken when the signal interrupts it or it waits for it.
     if !signals.mirror.job_stopped()
-        && (signals.mirror.interrupting(&signals) || signals.wait_set.load(Ordering::Acquire) & bit != 0)
+        && (signals.mirror.interrupting(&signals)
+            || (signals.wait_set.load(Ordering::Acquire) | signals.told()) & bit != 0)
     {
         crate::task::scheduler::wake_for_signal(recipient, true);
     }
@@ -770,22 +783,13 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
 
         let recipient = match to {
             Recipient::Thread => target,
-            Recipient::Process => manager
-                .iter_processes()
-                .find(|(pid, p)| {
-                    !p.is_terminated()
-                        && !p.killed_by_exec
-                        && p.thread_group_id.unwrap_or(pid.as_u64()) == group
-                        && (!p.signals.is_blocked(sig)
-                            || p.signals
-                                .thread
-                                .wait_set
-                                .load(core::sync::atomic::Ordering::Acquire)
-                                & sig_mask(sig)
-                                != 0)
-                })
-                .map(|(pid, _)| pid)
-                .unwrap_or(target),
+            Recipient::Process => manager.signal_recipient(target, sig),
+        };
+        let told = if to == Recipient::Process {
+            manager.gather_process_signal(recipient, sig);
+            manager.signal_told(target, sig)
+        } else {
+            None
         };
 
         let Some(process) = manager.get_process(recipient) else {
@@ -804,6 +808,8 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
         };
 
         if let Some(process) = manager.get_process_mut(recipient) {
+            // What was sent before this without the lock is pending before it.
+            process.signals.collect_sent_signals();
             let process_directed = to == Recipient::Process;
             if at_limit || !process.signals.try_generate(sig, info, process_directed) {
                 // sigqueue(3), rt_sigqueueinfo(2), and tgkill(2) fail with
@@ -820,16 +826,11 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
             // A stopped process runs nothing until SIGCONT; what is pending
             // waits for it. Every other wakeup below requires a pending,
             // unblocked, non-ignored disposition.
-            if process.held_by_stop()
-                || (!process.signals.has_deliverable_signals()
-                    && process
-                        .signals
-                        .thread
-                        .wait_set
-                        .load(core::sync::atomic::Ordering::Acquire)
-                        & sig_mask(sig)
-                        == 0)
-            {
+            let waits_for = process.signals.thread.wait_set.load(core::sync::atomic::Ordering::Acquire)
+                | process.signals.thread.told();
+            let recipient_wakes =
+                process.signals.has_deliverable_signals() || waits_for & process.signals.pending() & sig_mask(sig) != 0;
+            if process.held_by_stop() || !recipient_wakes && told.is_none() {
                 return SyscallResult::Ok(0);
             }
             log::debug!(
@@ -840,27 +841,21 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
             );
 
             // Wake up process if blocked (so it can receive the signal)
-            if matches!(process.state, crate::process::ProcessState::Blocked) {
+            if recipient_wakes && matches!(process.state, crate::process::ProcessState::Blocked) {
                 process.set_ready();
                 crate::task::scheduler::set_resched_wanted();
             }
 
-            // Also wake up the thread if it's blocked on a signal (pause() syscall)
-            // We need the thread ID from the process's main thread
-            if let Some(ref thread) = process.main_thread {
-                let thread_id = thread.id;
-                // Release the manager lock before acquiring the scheduler lock
-                // to avoid deadlock
-                drop(manager_guard);
+            // Also wake up the thread if it's blocked on a signal (pause() syscall),
+            // and the one that is to be told of it. We need the thread ID from the
+            // process's main thread.
+            let taker = process.main_thread.as_ref().filter(|_| recipient_wakes).map(|thread| thread.id);
+            // Release the manager lock before acquiring the scheduler lock
+            // to avoid deadlock
+            drop(manager_guard);
+            for thread_id in taker.into_iter().chain(told.filter(|&told| Some(told) != taker)) {
                 crate::task::scheduler::wake_for_signal(thread_id, true);
-                return SyscallResult::Ok(0);
-            } else {
-                log::warn!(
-                    "kill: Process {} has no main_thread - cannot unblock for signal",
-                    target.as_u64()
-                );
             }
-
             SyscallResult::Ok(0)
         } else {
             SyscallResult::Err(3) // ESRCH - No such process
@@ -2290,43 +2285,19 @@ pub fn sys_sigsuspend_with_frame_aarch64(
     sigsuspend(mask_ptr, sigsetsize)
 }
 
-/// Where rt_sigtimedwait took the signal it accepts from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Accepted {
-    /// The row's pending set, under PROCESS_MANAGER; taken after the copy.
-    Row,
-    /// An interval timer's expiry (`ThreadSignals::timer_pending`).
-    #[cfg(target_arch = "x86_64")]
-    Timer,
-    /// A signal kill sent without PROCESS_MANAGER (`ThreadSignals::sent`),
-    /// and whether it was sent to the process.
-    #[cfg(target_arch = "x86_64")]
-    Sent(bool),
-    /// A POSIX timer's signal, taken off its timer once the siginfo was
-    /// copied out.
-    #[cfg(target_arch = "x86_64")]
-    Posix,
-}
-
+/// What rt_sigtimedwait found without PROCESS_MANAGER.
 #[cfg(target_arch = "x86_64")]
-impl Accepted {
-    /// Put back a signal taken without the lock whose siginfo could not be
-    /// copied out, so EFAULT does not consume it.
-    fn give_back(self, signals: &crate::signal::ThreadSignals, sig: u32, info: &SigInfo) {
-        match self {
-            Accepted::Row => {}
-            Accepted::Timer => {
-                signals.timer_pending.fetch_or(sig_mask(sig), core::sync::atomic::Ordering::AcqRel);
-            }
-            Accepted::Sent(process) => signals.restore_sent(sig, info, process),
-            Accepted::Posix => {}
-        }
-    }
+enum Due {
+    /// The signal, taken.
+    Taken(u32, SigInfo),
+    /// A POSIX timer's signal, taken off its timer once the siginfo was copied
+    /// out (`accept_posix_lockless`).
+    Posix(u32),
 }
 
 /// x86_64: whether no other thread of `tid`'s process holds a signal in
-/// `set` that it may hand over (`ProcessManager::route_pending_signals_to`),
-/// read without PROCESS_MANAGER: then there is nothing to route.
+/// `set`, read without PROCESS_MANAGER: then `tid`'s own state has all that wait
+/// for it (`ProcessManager::take_signal`).
 #[cfg(target_arch = "x86_64")]
 fn siblings_hold_none_of(tid: u64, set: u64) -> bool {
     use core::sync::atomic::Ordering;
@@ -2367,17 +2338,20 @@ fn accept_posix_lockless(signals: &crate::signal::ThreadSignals, set: u64, info_
 }
 
 /// x86_64: rt_sigtimedwait's acceptance from the thread's own state, without
-/// PROCESS_MANAGER: the lowest signal of `set` that an interval timer, a
-/// POSIX timer or a lock-free kill made pending here, taken with its siginfo;
-/// a POSIX timer's is only named here (`Accepted::Posix`) and claimed from
-/// its table by `accept_posix_lockless`. Some(None) when none of `set` is
-/// pending; None when the row holds one of them, a POSIX timer's signal and
-/// another instance of the same signal are both due, or one is ignored,
-/// which the process-manager path decides.
+/// PROCESS_MANAGER: the signal of `set` that an interval timer, a POSIX timer
+/// or a lock-free kill made pending here, taken with its siginfo; a POSIX
+/// timer's is only named here (`Due::Posix`) and claimed from its table by
+/// `accept_posix_lockless`. Some(None) when none of `set` is pending; None when
+/// this row or another holds one of them, several are due, a POSIX timer's signal
+/// and another instance of the same signal are, or one is ignored, which the
+/// process-manager path decides (`ProcessManager::take_signal`).
 #[cfg(target_arch = "x86_64")]
-fn accept_lockless(signals: &crate::signal::ThreadSignals, set: u64) -> Option<Option<(u32, SigInfo, Accepted)>> {
+fn accept_lockless(signals: &crate::signal::ThreadSignals, tid: u64, set: u64) -> Option<Option<Due>> {
     use core::sync::atomic::Ordering;
-    if signals.mirror.pending() & set != 0 || signals.posix_retry.load(Ordering::Acquire) {
+    if signals.mirror.pending() & set != 0
+        || signals.posix_retry.load(Ordering::Acquire)
+        || !siblings_hold_none_of(tid, set)
+    {
         return None;
     }
     let posix = signals.posix_pending.load(Ordering::Acquire) & set;
@@ -2387,30 +2361,29 @@ fn accept_lockless(signals: &crate::signal::ThreadSignals, set: u64) -> Option<O
     if due == 0 {
         return Some(None);
     }
-    if due & signals.mirror.ignored() != 0 {
+    if due & signals.mirror.ignored() != 0 || due.count_ones() != 1 {
         return None;
     }
     let sig = due.trailing_zeros() + 1;
-    let bit = sig_mask(sig);
-    if posix & bit != 0 {
-        if (timers | sent) & bit != 0 {
-            return None;
-        }
-        return Some(Some((sig, SigInfo::kernel(), Accepted::Posix)));
+    if posix != 0 {
+        return (timers | sent == 0).then_some(Some(Due::Posix(sig)));
     }
     // The timer's and a kill's instance of one standard signal coalesce into
-    // the first. A kill does not generate a signal a timer already has due
+    // the first, when the kill was sent to the process as the timer's was. A
+    // kill does not post a signal a timer already has due
     // (`ThreadSignals::post_sent`), so when both are here the kill's came
     // first, as `collect_timer_signals` also takes it.
-    if sent & bit != 0 {
+    if sent != 0 {
         let (info, process) = signals.take_sent(sig)?;
-        signals.timer_pending.fetch_and(!bit, Ordering::AcqRel);
-        return Some(Some((sig, info, Accepted::Sent(process))));
+        if process {
+            signals.timer_pending.fetch_and(!due, Ordering::AcqRel);
+        }
+        return Some(Some(Due::Taken(sig, info)));
     }
-    if signals.timer_pending.fetch_and(!bit, Ordering::AcqRel) & bit == 0 {
+    if signals.timer_pending.fetch_and(!due, Ordering::AcqRel) & due == 0 {
         return None;
     }
-    Some(Some((sig, SigInfo::kernel(), Accepted::Timer)))
+    Some(Some(Due::Taken(sig, SigInfo::kernel())))
 }
 
 /// Linux rt_sigtimedwait: accept one signal without invoking its handler.
@@ -2445,40 +2418,52 @@ pub fn sys_sigtimedwait(set_ptr: u64, info_ptr: u64, timeout_ptr: u64, size: u64
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
         return SyscallResult::Err(3);
     };
-    // x86_64: the registration and the acceptance read and take the signal
-    // from the thread's own state without PROCESS_MANAGER when it is a timer
-    // signal or one kill sent without that lock (#1650); a signal on the row,
-    // or one another thread of the process holds, takes the lock.
+    // x86_64: the acceptance takes the signal from the thread's own state
+    // without PROCESS_MANAGER when it is a timer signal or one kill sent
+    // without that lock (#1650); a signal on the row, or one another thread of
+    // the process holds, takes the lock.
     #[cfg(target_arch = "x86_64")]
     let own = crate::per_cpu::current_thread()
         .filter(|thread| thread.id == tid)
         .map(|thread| thread.signals.clone());
-    #[cfg(target_arch = "x86_64")]
-    let registered = own.as_ref().is_some_and(|signals| {
-        signals.wait_set.store(set, Ordering::Release);
-        // Ordered against a lock-free kill's post and its second look at the
-        // threads' wait sets (`send_signal_lockless`): either the kill sees
-        // this wait and takes the process-manager path, or this scan sees
-        // the signal it posted on another thread.
-        core::sync::atomic::fence(Ordering::SeqCst);
-        siblings_hold_none_of(tid, set)
-    });
-    #[cfg(not(target_arch = "x86_64"))]
-    let registered = false;
-    if !registered {
-        let mut guard = manager();
-        let Some(m) = guard.as_mut() else {
-            return SyscallResult::Err(3);
+    // Take one, and copy it out. As on Linux, one whose siginfo cannot be copied
+    // is lost.
+    let accept = || -> Option<SyscallResult> {
+        #[cfg(target_arch = "x86_64")]
+        let quick = match own.as_ref().and_then(|signals| accept_lockless(signals, tid, set)) {
+            Some(Some(Due::Taken(sig, info))) => Some((sig, info)),
+            // A POSIX timer's signal is claimed from the process's timer table,
+            // which holds it until the siginfo is written out, as the lock-free
+            // delivery does (`PosixTimers::try_claim_due`).
+            Some(Some(Due::Posix(sig))) => {
+                match own.as_ref().and_then(|signals| accept_posix_lockless(signals, sig_mask(sig), info_ptr)) {
+                    Some(sig) => return Some(SyscallResult::Ok(sig as u64)),
+                    None => None,
+                }
+            }
+            Some(None) => return None,
+            None => None,
         };
-        let Some((_, p)) = m.find_process_by_thread_mut(tid) else {
-            return SyscallResult::Err(3);
-        };
-        p.signals.thread.wait_set.store(set, Ordering::Release);
-        // As on the lock-free registration above: a lock-free kill's second
-        // look at the wait sets, or this routing's look at what it posted.
-        core::sync::atomic::fence(Ordering::SeqCst);
-        m.route_pending_signals_to(tid);
-    }
+        #[cfg(not(target_arch = "x86_64"))]
+        let quick = None;
+        let (sig, info) =
+            quick.or_else(|| crate::process::with_process_manager(|manager| manager.take_signal(tid, set)).flatten())?;
+        if info_ptr != 0 {
+            if let Err(e) = copy_to_user(info_ptr as *mut crate::signal::LinuxSigInfo, &info.to_linux(sig)) {
+                return Some(SyscallResult::Err(e));
+            }
+        }
+        Some(SyscallResult::Ok(sig as u64))
+    };
+    let Some(signals) = crate::task::thread::current_thread_signals() else {
+        return SyscallResult::Err(3);
+    };
+    signals.wait_set.store(set, Ordering::Release);
+    // Ordered against a lock-free kill's post and its second look at the
+    // threads' wait sets (`send_signal_lockless`): either the kill sees this wait
+    // and takes the process-manager path, or `accept` sees the signal it posted
+    // on another thread.
+    core::sync::atomic::fence(Ordering::SeqCst);
     let result = loop {
         // Stops resume this wait rather than returning a spurious EINTR.
         let interrupted = super::check_signals_for_wait().is_some();
@@ -2489,59 +2474,8 @@ pub fn sys_sigtimedwait(set_ptr: u64, info_ptr: u64, timeout_ptr: u64, size: u64
                 sched.block_current_for_signal();
             }
         });
-        // x86_64: a POSIX timer's signal is claimed from the process's timer
-        // table, which holds it until the siginfo is written out, as the
-        // lock-free delivery does (`PosixTimers::try_claim_due`).
-        #[cfg(target_arch = "x86_64")]
-        let quick = match own.as_ref().and_then(|signals| accept_lockless(signals, set)) {
-            Some(Some((sig, _, Accepted::Posix))) => {
-                match own.as_ref().and_then(|signals| accept_posix_lockless(signals, sig_mask(sig), info_ptr)) {
-                    Some(sig) => break SyscallResult::Ok(sig as u64),
-                    None => None,
-                }
-            }
-            other => other,
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let quick: Option<Option<(u32, SigInfo, Accepted)>> = None;
-        let accepted = match quick {
-            Some(found) => found,
-            None => {
-                let mut guard = manager();
-                let Some((_, p)) = guard.as_mut().and_then(|m| m.find_process_by_thread_mut(tid)) else {
-                    break SyscallResult::Err(3);
-                };
-                p.signals.collect_timer_signals(&p.itimers);
-                let pending = p.signals.pending() & set;
-                if pending == 0 {
-                    None
-                } else {
-                    let sig = pending.trailing_zeros() + 1;
-                    let info = p.signals.next_info(sig);
-                    Some((sig, info, Accepted::Row))
-                }
-            }
-        };
-        if let Some((sig, info, source)) = accepted {
-            if info_ptr != 0 {
-                if let Err(e) = copy_to_user(info_ptr as *mut crate::signal::LinuxSigInfo, &info.to_linux(sig)) {
-                    #[cfg(target_arch = "x86_64")]
-                    if let Some(signals) = own.as_ref() {
-                        source.give_back(signals, sig, &info);
-                    }
-                    break SyscallResult::Err(e);
-                }
-            }
-            // A signal on the row is kept pending through the copy so EFAULT
-            // never consumes it. wait_set prevents another accepting thread
-            // from retargeting it.
-            if source == Accepted::Row {
-                let mut guard = manager();
-                if let Some((_, p)) = guard.as_mut().and_then(|m| m.find_process_by_thread_mut(tid)) {
-                    p.signals.take(sig);
-                }
-            }
-            break SyscallResult::Ok(sig as u64);
+        if let Some(accepted) = accept() {
+            break accepted;
         }
         if interrupted || super::check_signals_for_wait().is_some() {
             break SyscallResult::Err(4);
@@ -2556,7 +2490,11 @@ pub fn sys_sigtimedwait(set_ptr: u64, info_ptr: u64, timeout_ptr: u64, size: u64
         crate::per_cpu::preemption_hold();
     };
     finish_signal_wait(tid);
-    result
+    // One may have been given to this wait after its last look.
+    match result {
+        SyscallResult::Err(4 | 11) => accept().unwrap_or(result),
+        _ => result,
+    }
 }
 
 crate::syscall::plain_data::plain_data! {

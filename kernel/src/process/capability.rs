@@ -93,7 +93,20 @@ pub const SYS_RESOURCE: u32 = 24;
 pub const SYS_TIME: u32 = 25;
 pub const SYS_TTY_CONFIG: u32 = 26;
 pub const MKNOD: u32 = 27;
+const MAC_OVERRIDE: u32 = 32;
 pub const SYSLOG: u32 = 34;
+pub const WAKE_ALARM: u32 = 35;
+
+/// The capabilities that go with file-system user ID 0 ("Effect of user ID
+/// changes on capabilities").
+const FILE_SET: u64 = 1 << CHOWN
+    | 1 << DAC_OVERRIDE
+    | 1 << DAC_READ_SEARCH
+    | 1 << FOWNER
+    | 1 << FSETID
+    | 1 << LINUX_IMMUTABLE
+    | 1 << MKNOD
+    | 1 << MAC_OVERRIDE;
 
 /// Whether `set` holds capability `cap`.
 pub const fn holds(set: u64, cap: u32) -> bool {
@@ -196,6 +209,18 @@ impl Capabilities {
             (0, 1..) => self.effective = 0,
             (1.., 0) => self.effective = self.permitted,
             _ => (),
+        }
+        self
+    }
+
+    /// The sets after the file-system user ID alone changed from `old` to `new`.
+    pub fn after_file_id(mut self, old: u32, new: u32) -> Self {
+        if self.securebits & NO_SETUID_FIXUP == 0 {
+            match (old, new) {
+                (0, 1..) => self.effective &= !FILE_SET,
+                (1.., 0) => self.effective |= self.permitted & FILE_SET,
+                _ => (),
+            }
         }
         self
     }

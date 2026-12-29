@@ -53,7 +53,7 @@ pub mod report;
 pub mod oom_score_adj;
 mod pid_path;
 mod holds;
-pub(crate) use holds::{authorize, follow_dir, follow_fd, held_node, list_held, mounted_object, HeldFd};
+pub(crate) use holds::{authorize, fd_target, follow_dir, follow_fd, held_node, list_held, memfd_link, mounted_object, rendered, HeldFd};
 mod maps;
 pub use pid_path::Hold;
 mod system;
@@ -2603,7 +2603,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
          Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
          LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
-        signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
+        signals.pending_set() & !signals.process_pending | signals.thread_pending(), signals.process_pending, signals.blocked(),
         caps.sets().inheritable, caps.permitted(), caps.effective(), caps.bounding(), caps.ambient(),
         u8::from(process.cred.no_new_privs),
         // 2 is SECCOMP_MODE_FILTER.
@@ -2674,16 +2674,15 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         ppid,
         process.trace.as_ref().filter(|trace| !trace.gone).map_or(0, |trace| trace.tracer.thread.as_u64()),
         state_str,
-        // Real, effective, saved and file-system IDs; the file-system ID
-        // is the effective one.
+        // Real, effective, saved, and file-system IDs.
         process.cred.uid,
         process.cred.euid,
         process.cred.suid,
-        process.cred.euid,
+        process.cred.fsuid,
         process.cred.gid,
         process.cred.egid,
         process.cred.sgid,
-        process.cred.egid,
+        process.cred.fsgid,
         children.as_str(),
         fd_count,
         // The bytes mapped as RLIMIT_AS counts them, of the shared address space.
@@ -3066,7 +3065,7 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
                 pid_path::Pid::Number(pid) => Some(pid),
             };
             Some(pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(holds::program)
-                .and_then(|exe| exe.name.shown()))
+                .and_then(|exe| exe.shown()))
         }
         _ => None,
     }

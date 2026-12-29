@@ -25,6 +25,10 @@ fn ensure_current_address_space() {
 /// How many times the wall clock was set.
 static CLOCK_SETS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn clock_sets() -> u64 {
+    CLOCK_SETS.load(Ordering::SeqCst)
+}
+
 // The scheduler owns both wait publication and clock-change wakeups.
 pub fn realtime_changed() {
     CLOCK_SETS.fetch_add(1, Ordering::SeqCst);

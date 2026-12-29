@@ -44,7 +44,7 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 thread_local! {
-    static NO_MEMORY: Cell<bool> = const { Cell::new(false) };
+    pub static NO_MEMORY: Cell<bool> = const { Cell::new(false) };
     static THREADS: RefCell<BTreeMap<u64, Thread>> = const { RefCell::new(BTreeMap::new()) };
     static READ: Cell<usize> = const { Cell::new(0) };
     static WOKEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
@@ -244,6 +244,19 @@ fn a_timer_signal_goes_to_a_thread_that_accepts_it() {
     arm(&timers, 1_000);
     run();
     assert_eq!((worker.timer_pending.swap(0, Ordering::Relaxed), woken()), (sig_mask(SIGALRM), vec![2]));
+
+    // One that waits to be told of the signal is, whichever thread is to have it.
+    for (blocked, has, wakes) in [(0, worker, vec![1, 2]), (sig_mask(SIGALRM), main, vec![1])] {
+        worker.blocked.store(blocked, Ordering::Relaxed);
+        main.wait_to_be_told(sig_mask(SIGALRM));
+        arm(&timers, 1_000);
+        run();
+        main.wait_to_be_told(0);
+        let mut woken = woken();
+        woken.dedup();
+        assert_eq!((has.timer_pending.swap(0, Ordering::Relaxed), woken), (sig_mask(SIGALRM), wakes));
+    }
+    worker.blocked.store(0, Ordering::Relaxed);
 
     // SIGEV_THREAD_ID names a thread of the process, and of no other.
     timers.posix.due.lock().extend([(None, SIGUSR1), (Some(1), SIGUSR2), (Some(3), SIGUSR2)]);

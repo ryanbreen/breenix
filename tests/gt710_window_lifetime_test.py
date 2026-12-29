@@ -34,7 +34,7 @@ class WindowLifetimes(unittest.TestCase):
             self.assertEqual(body.count('crate::gpu::owner_ended(owner);'), 1)
             self.assertLess(body.index(hook), body.index('crate::gpu::exited_locked('))
             self.assertLess(body.index('crate::gpu::exited_locked('), body.index('crate::gpu::owner_ended(owner);'))
-        body = item(handlers, 'pub fn sys_execv_with_frame(')
+        body = item(handlers, 'pub(crate) fn sys_execv_with_frame(')
         # The production and testing cfg arms must each clean only a committed exec.
         for call in ('crate::window::exec_done_current();', 'crate::gpu::owner_ended(old_gpu_owner);'):
             guarded = (r'if matches!\(result, SyscallResult::Ok\(0\)\) \{\s*'

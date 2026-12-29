@@ -122,9 +122,10 @@ impl Winsize {
         }
     }
 
-    /// Default window size for PTY devices (24x80)
-    pub fn default_pty() -> Self {
-        Self::new(24, 80)
+    /// A new pseudo-terminal's, 0 by 0: no size is known until TIOCSWINSZ sets
+    /// one (ioctl_tty(2)), and a program that is told 0 takes its own default.
+    pub fn unset() -> Self {
+        Self::new(0, 0)
     }
 }
 

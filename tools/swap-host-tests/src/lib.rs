@@ -602,6 +602,6 @@ fn an_open_of_a_proc_file_that_finds_no_memory_is_made_again() {
 
     // The kernel's open goes that way.
     let source = include_str!("../../../kernel/src/syscall/fs.rs");
-    assert!(source.contains("crate::memory::swap::again(refused, || open_procfs(path, flags, through))"));
+    assert!(source.contains("crate::memory::swap::again(refused, || open_procfs(path, flags, through, opened))"));
     assert_eq!(source.matches("open_procfs(").count(), 2, "an open of a proc file goes round the wait");
 }

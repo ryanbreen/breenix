@@ -259,7 +259,13 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             let length = args.1;
             super::mmap::sys_munmap(addr, length)
         }
-        Some(SyscallNumber::Exec) => super::handlers::sys_execv_with_frame(frame, args.0, args.1, args.2),
+        Some(SyscallNumber::Exec) => {
+            super::handlers::sys_execv_with_frame(frame, super::exec::Request::named(args.0), args.1, args.2)
+        }
+        None if syscall_num == super::EXECVEAT_SYSCALL_NUMBER => {
+            let request = super::exec::Request::at(args.0 as i32, args.1, args.4 as u32);
+            super::handlers::sys_execv_with_frame(frame, request, args.2, args.3)
+        }
         Some(SyscallNumber::GetPid) => super::leaf::sys_getpid(),
         Some(SyscallNumber::Getppid) => super::leaf::sys_getppid(),
         Some(SyscallNumber::GetTid) => super::leaf::sys_gettid(),

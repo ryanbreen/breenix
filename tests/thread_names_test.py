@@ -110,7 +110,6 @@ use std::cell::RefCell;
 #[derive(Debug, PartialEq)]
 enum SyscallResult { Ok(u64), Err(u64) }
 thread_local!(static NAMED: RefCell<Vec<(u64, Option<u64>, Vec<u8>)>> = const { RefCell::new(Vec::new()) });
-mod task { pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(9) } } }
 mod fs {
     pub mod procfs {
         #[derive(Clone, Copy)] pub enum Hold { Comm, Limits }
@@ -134,11 +133,9 @@ mod ipc {
 mod process {
     use crate::fs::procfs::{Hold, ProcEntryType::{self, Holds, TaskFile as OfTask}, TaskFile};
     use crate::ipc::{fd::FileDescriptor, FdKind, ProcfsFile};
-    pub struct Table(Vec<FileDescriptor>);
-    impl Table { pub fn get_for_write(&self, fd: i32) -> Option<&FileDescriptor> { self.0.get(fd as usize) } }
+    pub struct Table(pub Vec<FileDescriptor>);
     pub struct Process { pub fd_table: Table }
-    pub struct Manager(Process);
-    impl Manager { pub fn find_process_by_thread(&self, tid: u64) -> Option<(u64, &Process)> { (tid == 9).then_some((40, &self.0)) } }
+    pub struct Manager(pub Process);
     pub fn manager() -> Option<Manager> {
         let open = |source: ProcEntryType, writable| FileDescriptor { kind: FdKind::ProcfsFile(ProcfsFile { source }), writable };
         Some(Manager(Process { fd_table: Table(vec![
@@ -148,10 +145,13 @@ mod process {
         ]) }))
     }
 }
-fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
-fn validate_fd_for_degenerate_transfer(fd: i32, _: bool) -> Result<(), u64> { if fd < 7 { Ok(()) } else { Err(9) } }
+enum Target { Number(u64), Vector { first: bool } }
+fn empty_transfer(fd: i32, _: bool) -> Result<Option<ipc::fd::FileDescriptor>, u64> {
+    process::manager().unwrap().0.fd_table.0.into_iter().nth(fd as usize).map(Some).ok_or(9)
+}
 @FUNCTIONS@
 fn write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    let target = Target::Number(fd);
 @GUARD@
     panic!("not an empty write")
 }

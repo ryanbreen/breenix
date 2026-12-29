@@ -39,14 +39,18 @@ WAKE
         self.assertNotIn('let monotonic_ns = monotonic_ms()', bwm)
 
     def test_descriptor_park_arms_the_exact_deadline_and_accepts_early_readiness(self):
-        park = item(source('kernel/src/syscall/multiplex.rs'), '    pub(super) fn park(')
+        multiplex = source('kernel/src/syscall/multiplex.rs')
+        park = item(multiplex, '    pub(super) fn park(') + item(multiplex, '    fn park_registered(')
         fixture = r'''
 #![allow(dead_code)] // Park has an ARM-only address-space restore branch.
 use std::cell::{Cell,RefCell};
 thread_local!{static NOW:Cell<u64>=const{Cell::new(1_000_999_999)};static DUE:Cell<u64>=const{Cell::new(u64::MAX)};static SCHED:RefCell<task::scheduler::Scheduler>=RefCell::new(task::scheduler::Scheduler{thread:task::scheduler::Thread{state:task::thread::ThreadState::Ready,blocked_in_syscall:false,wake_time_ns:None}});}
 mod time{pub mod wakeup{pub fn arm(d:u64)->bool{crate::DUE.with(|v|v.set(d));true}}}
 mod task{
- pub mod thread{#[derive(PartialEq,Eq)]pub enum ThreadState{BlockedOnIO,Ready}}
+ pub mod thread{#[derive(PartialEq,Eq)]pub enum ThreadState{BlockedOnIO,Ready}
+  pub struct Signals;
+  impl Signals{pub fn wait_to_be_told(&self,_:u64){}}
+  pub fn current_thread_signals()->Option<&'static Signals>{None}}
  pub mod scheduler{
   pub struct Thread{pub state:super::thread::ThreadState,pub blocked_in_syscall:bool,pub wake_time_ns:Option<u64>}
   impl Thread{pub fn set_ready(&mut self){self.state=super::thread::ThreadState::Ready;}}
@@ -62,11 +66,17 @@ mod per_cpu{pub fn preemption_release(){}pub fn preemption_hold(){}}
 fn arch_halt_while_blocked(){let due=DUE.with(Cell::get);NOW.with(|n|n.set(due.min(1_005_000_000)));}
 fn check_signals_for_wait()->Option<()>{None}
 mod handlers{pub fn poll_ensure_address_space(){}}
+mod signalfd{pub fn waiting(_:u64)->(u64,u64){(0,0)}pub fn pass_on(_:u64,_:u64){}}
 mod multiplex{
+ struct WallClockWait;
+ impl WallClockWait{fn moved(&self)->bool{false}}
+ // No signalfd and no timerfd is waited for.
+ struct Asked{signals:u64,due:u64,wall_clock:Option<WallClockWait>}
  const ENOMEM: i32 = 12;
  fn now()->u64{crate::NOW.with(|n|n.get())}
  pub struct WaitSet{pub notified:bool,pub woken:bool}
- impl WaitSet{fn register(&self)->bool{true}fn still_registered(&self)->bool{!self.woken}fn outdated(&self)->bool{false}fn unregister(&self){} PARK }
+ impl WaitSet{fn register(&self)->bool{true}fn still_registered(&self)->bool{!self.woken}fn outdated(&self)->bool{false}fn unregister(&self){}
+  fn asked(&self)->Asked{Asked{signals:0,due:u64::MAX,wall_clock:None}} PARK }
 }
 #[test]fn exact_wake_precedes_the_tick(){
  let deadline=1_002_199_999;

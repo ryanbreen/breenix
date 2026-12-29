@@ -33,6 +33,7 @@ pub mod acl;
 pub mod attributes;
 pub mod xattr;
 pub mod format;
+pub mod gone;
 pub mod held_names;
 #[cfg(feature = "fs_fault_inject")]
 pub mod fault;
@@ -264,6 +265,9 @@ impl Drop for VNode {
     fn drop(&mut self) {
         if *self.readahead_windows.get_mut() {
             crate::memory::file_map::forget_windows(self);
+        }
+        if gone::any() {
+            gone::leave(self);
         }
     }
 }
@@ -656,6 +660,9 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Whether its device's sectors are a file on another filesystem
     /// (`BlockDevice::stacked`).
     fn stacked(&self) -> bool { false }
+    /// Whether its record of an inode shares the size of the inode's VNodes, so
+    /// that one share is left when no VNode is (`gone`).
+    fn keeps_size(&self) -> bool { false }
     /// The disk it is on (`block::claims::Extent::disk`), if it is on one.
     fn disk(&self) -> Option<usize> { None }
     /// The sectors it is on, for a second mount of them to find it.

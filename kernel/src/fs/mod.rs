@@ -24,6 +24,7 @@ filesystems! { ext2, breenfs }
 pub use ext2::lock_race::run_ext2_lock_race_leg;
 pub mod locks;
 pub mod namei;
+pub mod notify;
 pub(crate) mod permissions;
 pub mod procfs;
 pub mod fat;
