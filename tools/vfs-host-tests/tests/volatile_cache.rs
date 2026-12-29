@@ -101,7 +101,7 @@ fn bytes() -> Vec<u8> {
 fn write(fs: &BreenFs<NoWait>, node: &VNode, status: u32) {
     let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
     let written = fs.write(node, request, &bytes()).unwrap().bytes as u64;
-    assert_eq!(synced::file(status, fs, node, written), Ok(bytes().len() as u64));
+    assert_eq!(synced::file(status, fs, node, 0, written), Ok(bytes().len() as u64));
 }
 
 /// The file as the next boot reads it, or None if it has no such name.
@@ -189,7 +189,7 @@ fn a_direct_read_at_or_past_the_end_is_the_end_wherever_it_is() {
     const REFUSED: Result<usize, u64> = Err(errno::EINVAL as u64);
     let (_disk, fs, node) = volume(true);
     let read = |status, at, length: usize| {
-        direct_io::begin_read(status, fs.as_ref(), &node, at, length as u64)?;
+        let length = direct_io::begin_read(status, fs.as_ref(), &node, at, length as u64)? as usize;
         fs.read(&node, at, &mut vec![0; length]).map_err(u64::from)
     };
     for (size, cases) in [

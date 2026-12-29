@@ -33,6 +33,16 @@ mod regular_read;
 mod memory {
     #[path = READAHEAD_PATH]
     pub mod readahead;
+    /// The page cache over this thread's disk: what goes back to it, and the
+    /// pages that the last call was for.
+    pub mod file_map {
+        use crate::{fs::{errno::Errno, vfs::VNode}, Media, SETTLED};
+        pub fn sync_range(_: &VNode, first: u64, last: u64) -> Result<(), Errno> {
+            SETTLED.set(first..last);
+            Media::flush().map_err(Errno)
+        }
+        pub fn advise_dontneed(_: &VNode, first: u64, last: u64) { assert_eq!(SETTLED.take(), first..last); }
+    }
     // The caller's pages are reached directly only while `crate::BLOCKED` is set.
     pub mod address_space {
         pub struct AddressSpace;
@@ -86,8 +96,13 @@ mod fs {
     }
     /// The kernel's open file of a daemon, over a daemon in this process.
     pub mod ufs {
-        use crate::{ipc::sleep_mutex::SleepMutex, Mutex};
+        use crate::ipc::{sleep_mutex::SleepMutex, wait::{wait_on, IpcDeadline, WaitEnd}};
+        use crate::{syscall::{errno::*, synced::OnSignal}, task::waitqueue::WaitQueue, Mutex};
         use std::sync::Arc;
+        #[allow(dead_code)]
+        #[path = UFS_TABLE_PATH]
+        pub mod table;
+        use table::{Error, RequestTable};
         #[allow(dead_code)] // The fixture makes no file and lists no directory.
         #[path = UFS_FILE_PATH]
         pub mod file;
@@ -95,11 +110,21 @@ mod fs {
         #[path = IO_SPLIT_PATH]
         mod io_split;
         pub mod path {
-            use crate::{fs::{attrs::InodeAttrs, permissions::Credentials}, DAEMON};
+            use crate::{fs::{attrs::InodeAttrs, permissions::Credentials}, syscall::synced::OnSignal, DAEMON, SERVER};
             use ufs_abi::{payload::Attr, Op};
             pub fn request(_: u64, op: Op, _: u64, payload: &[u8]) -> Result<Vec<u8>, u64> {
                 crate::assert_unlocked();
                 DAEMON.with(|daemon| daemon.borrow_mut().serve(op, payload)).map_err(|error| error as u64)
+            }
+            /// Through the kernel's request table while the daemon is one that
+            /// takes its time (`SERVER`).
+            pub fn request_until(
+                mount: u64, op: Op, node: u64, payload: &[u8], signal: OnSignal,
+            ) -> Result<Vec<u8>, u64> {
+                if SERVER.with_borrow(Option::is_none) {
+                    return request(mount, op, node, payload);
+                }
+                super::call(mount, ufs_abi::Request { id: 0, op, node, payload }, signal)
             }
             pub fn attrs(attr: Attr) -> InodeAttrs { InodeAttrs::new(attr.mode, attr.uid, attr.gid) }
             pub fn getattr(_: u64, node: u64) -> Result<Attr, u64> {
@@ -111,20 +136,40 @@ mod fs {
             pub fn create(_: u64, _: u64, _: &[u8], _: u32, _: u32) -> Result<(Attr, u64), u64> { unreachable!() }
             pub fn parent_access(_: u64, _: u64, _: &Credentials, _: Option<u32>) -> Result<Attr, u64> { unreachable!() }
         }
-        pub struct Mount { pub id: u64, state: Mutex<State> }
-        struct State { dead: bool, detached: bool, releases: Option<Box<Release>> }
+        type Answer = Result<Vec<u8>, u64>;
+        pub struct Mount { pub id: u64, pub(crate) state: Mutex<State>, callers: WaitQueue }
+        pub(crate) struct State {
+            dead: bool, detached: bool, releases: Option<Box<Release>>,
+            pub requests: RequestTable<Vec<u8>, Arc<Pending>, Answer>,
+        }
+        impl State {
+            fn expire(&mut self) {}
+            fn ended(&self) -> bool { self.dead || self.detached }
+        }
+        fn now_ns() -> u64 { 0 }
+        fn wait_held(_: &WaitQueue, _: u64, blocked: impl Fn() -> bool) -> WaitEnd {
+            if blocked() { crate::Server::step(); }
+            WaitEnd::Woken
+        }
+        fn get(_: u64) -> Result<Arc<Mount>, u64> {
+            Ok(crate::SERVER.with_borrow(|server| server.as_ref().unwrap().mount.clone()))
+        }
+        // UFS_CALL
+        pub fn mount(id: u64) -> Arc<Mount> {
+            let state = State { dead: false, detached: false, releases: None, requests: RequestTable::new() };
+            Arc::new(Mount { id, state: Mutex::new(state), callers: WaitQueue::new() })
+        }
         impl Mount {
             fn defer(&self) {}
+            fn wake(&self) {}
             fn mutation_gate(&self, _: u64) -> Result<Arc<file::Gate>, u64> { Ok(Arc::new(SleepMutex::new(()))) }
         }
         pub struct FileLease { mount: Arc<Mount> }
-        #[allow(dead_code)] // Nobody waits for the answer to a release.
-        struct Pending { answer: Mutex<Option<Result<Vec<u8>, u64>>> }
+        pub(crate) struct Pending { pub answer: Mutex<Option<Answer>> }
         #[allow(dead_code)]
-        struct Release { bytes: Vec<u8>, pending: Arc<Pending>, next: Option<Box<Release>> }
+        pub(crate) struct Release { bytes: Vec<u8>, pending: Arc<Pending>, next: Option<Box<Release>> }
         pub fn open_file(id: u64) -> Result<FileLease, u64> {
-            let state = Mutex::new(State { dead: false, detached: false, releases: None });
-            Ok(FileLease { mount: Arc::new(Mount { id, state }) })
+            Ok(FileLease { mount: mount(id) })
         }
         pub fn may_write(_: u64) -> Result<(), u64> { Ok(()) }
     }
@@ -299,6 +344,7 @@ mod ipc {
         pub mod status_flags {
             pub const O_APPEND: u32 = 0x400;
             pub const O_NONBLOCK: u32 = 0x800;
+            pub const O_DIRECT: u32 = 0x1_0000;
         }
 
         #[allow(dead_code)] // The fixture only uses the open file and its cursor.
@@ -382,7 +428,7 @@ mod ipc {
 
     pub mod wait {
         #[allow(dead_code)]
-        pub enum IpcDeadline { Never }
+        pub enum IpcDeadline { Never, Monotonic(u64) }
         #[allow(dead_code)]
         pub enum WaitEnd { Woken, TimedOut, Interrupted(u64) }
 
@@ -393,6 +439,15 @@ mod ipc {
             blocked: impl FnOnce() -> bool,
         ) -> WaitEnd {
             crate::assert_unlocked();
+            if crate::SERVER.with_borrow(Option::is_some) {
+                return match blocked() {
+                    true if crate::Server::signaled() => {
+                        WaitEnd::Interrupted(crate::syscall::errno::RESTART_CALL as u64)
+                    }
+                    true => { crate::Server::step(); WaitEnd::Woken }
+                    false => WaitEnd::Woken,
+                };
+            }
             let lock = q.state.lock();
             if blocked() {
                 crate::send(crate::Event::Waiting);
@@ -539,13 +594,8 @@ mod syscall {
     pub mod fifo_policy {
         pub fn creation_mode(_: u32, _: &crate::fs::permissions::Credentials, _: u32, _: bool) -> u32 { unreachable!() }
     }
-    /// No descriptor here has O_DIRECT.
-    pub mod direct_io {
-        pub const UNIT: u64 = 512;
-        pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
-        pub fn begin_read(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { Ok(()) }
-        pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
-    }
+    #[path = DIRECT_IO_PATH]
+    pub mod direct_io;
     // The one device call here is readv(2) of the clock, which has one record.
     pub mod device_io {
         use super::iovec_range::{vector_prefix, IoVec};
@@ -720,7 +770,21 @@ fn listing_begins() {
     }
 }
 
-pub struct Node { ino: u64 }
+pub struct Node { ino: u64, filesystem: Cached }
+impl Node {
+    fn new(ino: u64) -> Self { Self { ino, filesystem: Cached } }
+}
+/// The stored files' filesystem as their node has it.
+struct Cached;
+impl Cached {
+    fn advise_dontneed(&self, _: &Node, _: u64, _: u64) {}
+}
+thread_local! {
+    /// The pages that were last written back.
+    static SETTLED: RefCell<std::ops::Range<u64>> = const { RefCell::new(0..0) };
+    /// What another process appends to a stored file as soon as its size was asked for.
+    static GROWS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 pub struct Attrs { size: u64, pub flags: u32 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pause { Read, Append }
@@ -748,7 +812,10 @@ impl Backend {
         if BLOCKED.get().is_some() {
             return Err(fs::errno::Errno(syscall::errno::ENOMEM));
         }
-        Ok(Attrs { size: self.bytes.lock().len() as u64, flags: 0 })
+        let mut bytes = self.bytes.lock();
+        let size = bytes.len() as u64;
+        bytes.append(&mut GROWS.take());
+        Ok(Attrs { size, flags: 0 })
     }
 
     fn read(&self, _: &Node, offset: u64, out: &mut [u8]) -> Result<usize, fs::errno::Errno> {
@@ -776,7 +843,10 @@ impl Backend {
         let offset = match req.at {
             WriteAt::Offset(at) => at,
             WriteAt::Append => bytes.len() as u64,
-            WriteAt::AlignedAppend(unit) => unreachable!("an append in units of {unit}"),
+            WriteAt::AlignedAppend(unit) => {
+                assert!(bytes.len().is_multiple_of(unit as usize));
+                bytes.len() as u64
+            }
         };
         if offset >= req.limit {
             return Err(WriteError::FileSizeLimit);
@@ -799,6 +869,53 @@ thread_local! {
     static SOURCE: RefCell<Option<FileDescriptor>> = const { RefCell::new(None) };
     static MEDIA: RefCell<Media> = const { RefCell::new(Media { cached: 0..0, bad: None, flushes: 0 }) };
     static DAEMON: RefCell<Daemon> = const { RefCell::new(Daemon { bytes: Vec::new(), syncs: false, room: usize::MAX }) };
+    static SERVER: RefCell<Option<Server>> = const { RefCell::new(None) };
+}
+
+/// `DAEMON` as a process of its own, which goes on by one step while a caller
+/// waits: it takes a request, or answers the one that it has, also when nobody
+/// waits for that any more. One step, `signal_at`, is a signal for the caller
+/// instead.
+struct Server {
+    mount: Arc<fs::ufs::Mount>,
+    has: Option<(u64, Vec<u8>)>,
+    signal_at: usize,
+    steps: usize,
+    signaled: bool,
+    /// The bytes of all writes that it was asked for.
+    put: usize,
+}
+
+impl Server {
+    fn start(signal_at: usize) {
+        let mount = fs::ufs::mount(1);
+        SERVER.set(Some(Self { mount, has: None, signal_at, steps: 0, signaled: false, put: 0 }));
+    }
+    fn signaled() -> bool { SERVER.with_borrow(|server| server.as_ref().unwrap().signaled) }
+    fn step() {
+        SERVER.with_borrow_mut(|server| {
+            let server = server.as_mut().unwrap();
+            server.steps += 1;
+            if server.steps == server.signal_at {
+                server.signaled = true;
+                return;
+            }
+            let mut state = server.mount.state.lock();
+            let Some((id, bytes)) = server.has.take() else {
+                server.has = state.requests.take_next();
+                assert!(server.has.is_some(), "a caller waits for nothing");
+                return;
+            };
+            let request = ufs_abi::Request::decode(&bytes).unwrap();
+            if request.op == ufs_abi::Op::Write {
+                server.put += request.payload.len() - 16;
+            }
+            let answer = DAEMON.with_borrow_mut(|daemon| daemon.serve(request.op, request.payload));
+            if let Some((caller, Ok(answer))) = state.requests.complete(id, answer.map_err(|error| error as u64)) {
+                *caller.answer.lock() = Some(answer);
+            }
+        })
+    }
 }
 
 /// The disk below this thread's files. The flush that has the byte `bad` to
@@ -928,7 +1045,7 @@ fn interleave<A: Send, B: Send>(
         resume: Mutex::new(ready),
     });
     let entry = ipc::fd::open(
-        fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node { ino: 1 }) },
+        fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node::new(1)) },
         ipc::fd::status_flags::O_APPEND,
     ).ok().unwrap();
     let (a, b) = std::thread::scope(|scope| {
@@ -1008,7 +1125,7 @@ fn an_error_after_a_direct_copy_reports_the_bytes_that_it_delivered() {
         entered: mpsc::sync_channel(0).0,
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
-    let entry = ipc::fd::open(fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) }, 0).ok().unwrap();
+    let entry = ipc::fd::open(fs::vfs::file::OpenFile { fs, node: Arc::new(Node::new(1)) }, 0).ok().unwrap();
     DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
     let mut buffer = [0u8; 200];
     let mut read = |at: usize| syscall::calls::read(buffer[at..].as_mut_ptr() as u64, 200);
@@ -1032,7 +1149,7 @@ fn vector_read_keeps_one_file_and_advances_only_its_cursor() {
             entered: mpsc::sync_channel(0).0,
             resume: Mutex::new(mpsc::sync_channel(0).1),
         });
-        ipc::fd::open(fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino }) }, 0).ok().unwrap()
+        ipc::fd::open(fs::vfs::file::OpenFile { fs, node: Arc::new(Node::new(ino)) }, 0).ok().unwrap()
     };
     let original = open(b"abcd", 1);
     DESCRIPTOR.with(|slot| slot.replace(Some(original.clone())));
@@ -1058,7 +1175,7 @@ fn stored_directory() -> FdKind {
         entered: mpsc::sync_channel(0).0,
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
-    let open = fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) };
+    let open = fs::vfs::file::OpenFile { fs, node: Arc::new(Node::new(1)) };
     FdKind::Directory(Arc::new(Mutex::new(DirectoryFile { open, position: 0, ended: None })))
 }
 
@@ -1223,7 +1340,7 @@ fn vector_large_transfers_need_no_buffer_of_their_size() {
     });
     fs.bytes.lock().extend_from_slice(b"start");
     let entry = ipc::fd::open(
-        fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) }, ipc::fd::status_flags::O_APPEND,
+        fs::vfs::file::OpenFile { fs, node: Arc::new(Node::new(1)) }, ipc::fd::status_flags::O_APPEND,
     ).ok().unwrap();
     DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
     let data: Vec<u8> = (0..LEN).map(|at| (at % 251) as u8).collect();
@@ -1256,7 +1373,7 @@ fn vector_append_past_what_the_kernel_holds_is_one_short_write() {
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
     let entry = ipc::fd::open(
-        fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node { ino: 1 }) }, ipc::fd::status_flags::O_APPEND,
+        fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node::new(1)) }, ipc::fd::status_flags::O_APPEND,
     ).ok().unwrap();
     DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
     let data: Vec<u8> = (0..HELD + 5000).map(|at| (at % 251) as u8).collect();
@@ -1283,7 +1400,7 @@ fn stored_file(bytes: Vec<u8>, flags: u32) -> (FileDescriptor, Arc<Backend>) {
         entered: mpsc::sync_channel(0).0,
         resume: Mutex::new(mpsc::sync_channel(0).1),
     });
-    let open = fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node { ino: 1 }) };
+    let open = fs::vfs::file::OpenFile { fs: fs.clone(), node: Arc::new(Node::new(1)) };
     (ipc::fd::open(open, flags).ok().unwrap(), fs)
 }
 
@@ -1420,6 +1537,119 @@ fn synced_writes_of_a_served_file_report_a_failed_flush() {
     let first = SyscallResult::Ok(ufs_abi::payload::MAX_WRITE as u64);
     assert_eq!((written(), position(3)), (SyscallResult::Ok(ufs_abi::payload::MAX_WRITE as u64), first));
     assert_eq!(written(), SyscallResult::Err(syscall::errno::ENOSPC as u64));
+}
+
+/// Defect: a signal ended the wait for the answer to a write that the daemon
+/// had, or for the flush after it, and with SA_RESTART the call was made again:
+/// an append put its bytes twice. Now each byte is put once wherever the signal
+/// comes, a count with O_SYNC says that those bytes are on the disk, and a
+/// signal between two requests ends the call there.
+#[test]
+fn a_signal_never_has_the_bytes_of_a_served_file_written_twice() {
+    const AGAIN: SyscallResult = SyscallResult::Err(syscall::errno::RESTART_CALL as u64);
+    let data = pattern();
+    for (flag, at_offset) in [(0, false), (FLAGS[0], false), (FLAGS[1], false), (0, true), (FLAGS[0], true)] {
+        let mut ends = [0; 2];
+        for signal_at in 1.. {
+            DAEMON.set(Daemon { bytes: b"start".to_vec(), syncs: false, room: usize::MAX });
+            MEDIA.set(Media { cached: 0..0, bad: None, flushes: 0 });
+            DESCRIPTOR.set(Some(served_file(flag | O_APPEND)));
+            Server::start(signal_at);
+            let mut done = 0;
+            let mut came = false;
+            while done < WHOLE {
+                let vectors = sixteen(&data[done..]);
+                let (from, count) = (vectors.as_ptr() as u64, vectors.len());
+                let result = if at_offset {
+                    syscall::iovec::sys_pwritev(3, from, count as i32, 5 + done as i64)
+                } else {
+                    syscall::iovec::sys_writev(3, from, count as u64)
+                };
+                // The handler runs, and its return makes the call again or gives the count.
+                let signaled = SERVER.with_borrow_mut(|server| std::mem::take(&mut server.as_mut().unwrap().signaled));
+                came |= signaled;
+                match result {
+                    AGAIN => {
+                        assert!(signaled);
+                        ends[0] += 1;
+                    }
+                    SyscallResult::Ok(bytes) => {
+                        ends[1] += usize::from(signaled && done + (bytes as usize) < WHOLE);
+                        done += bytes as usize;
+                        assert!(flag == 0 || MEDIA.with_borrow(|media| media.cached.is_empty()), "a count without its flush");
+                    }
+                    other => panic!("signal at step {signal_at}: {other:?}"),
+                }
+            }
+            let server = SERVER.take().unwrap();
+            let bytes = DAEMON.with_borrow(|daemon| daemon.bytes.clone());
+            let what = format!("flags {flag:o}, at an offset {at_offset}, signal at step {signal_at}");
+            assert_eq!((server.put, bytes.len()), (WHOLE, 5 + WHOLE), "{what}: bytes put, and in the file");
+            assert!(bytes[5..] == data, "{what}: the file");
+            if !came {
+                break;
+            }
+        }
+        assert!(ends[0] > 0 && ends[1] > 0, "calls made again, and ended by the signal: {ends:?}");
+    }
+}
+
+const O_DIRECT: u32 = ipc::fd::status_flags::O_DIRECT;
+
+/// Defect: with O_DIRECT each piece of sendfile was written back by itself, and
+/// an error there after the first piece gave the count before it. What was
+/// written back is the whole call, once, and its error is the call's.
+#[test]
+fn a_direct_write_reports_a_failed_write_back() {
+    const LEN: usize = 3 * 65536;
+    let data = pattern()[..LEN].to_vec();
+    let vectors = sixteen(&data);
+    for (flag, bad) in [0, FLAGS[0], FLAGS[1]].into_iter().flat_map(|flag| [10, LEN / 2, LEN - 1].map(|bad| (flag, bad))) {
+        for call in ["sendfile", "writev", "append", "pwritev"] {
+            let append = if call == "append" { O_APPEND } else { 0 };
+            let (entry, fs) = stored_file(vec![7; 4096], O_DIRECT | flag | append);
+            DESCRIPTOR.set(Some(entry));
+            SOURCE.set(Some(stored_file(data.clone(), 0).0));
+            syscall::calls::sys_lseek(3, 4096, SEEK_SET);
+            MEDIA.set(Media { cached: 0..0, bad: Some(4096 + bad), flushes: 0 });
+            let write = || match call {
+                "sendfile" => syscall::sendfile::sys_sendfile(3, INPUT, 0, LEN as u64),
+                "pwritev" => syscall::iovec::sys_pwritev(3, vectors.as_ptr() as u64, vectors.len() as i32, 4096),
+                _ => syscall::iovec::sys_writev(3, vectors.as_ptr() as u64, vectors.len() as u64),
+            };
+            assert_eq!(write(), EIO, "{call}, flags {flag:o}, byte {bad}");
+            assert_eq!((position(3), position(INPUT)), (SyscallResult::Ok(4096), SyscallResult::Ok(0)));
+            if call == "append" {
+                continue;
+            }
+            assert_eq!(write(), SyscallResult::Ok(LEN as u64), "{call}, flags {flag:o}, byte {bad}: again");
+            assert!(fs.bytes.lock()[4096..] == data);
+            assert!(MEDIA.with_borrow(|media| media.cached.is_empty()));
+        }
+    }
+}
+
+/// Defect: a read with O_DIRECT at the end of a file was let through at any
+/// position, since nothing is there, and then read what another process had
+/// added meanwhile, at a position that no such read may have. One size decides,
+/// and the read ends there.
+#[test]
+fn a_direct_read_goes_no_further_than_the_size_that_allowed_it() {
+    let buffer = &mut [0u8; 512];
+    for (at, wanted) in [(1300, 0), (1024, 276)] {
+        for call in ["read", "readv", "preadv"] {
+            DESCRIPTOR.set(Some(stored_file(vec![1; 1300], O_DIRECT).0));
+            syscall::calls::sys_lseek(3, at, SEEK_SET);
+            GROWS.set(vec![2; 512]);
+            let vector = [UserVector { base: buffer.as_mut_ptr() as u64, len: 512 }];
+            let read = match call {
+                "read" => syscall::calls::read(buffer.as_mut_ptr() as u64, 512),
+                "readv" => syscall::iovec::sys_readv(3, vector.as_ptr() as u64, 1),
+                _ => syscall::iovec::sys_preadv(3, vector.as_ptr() as u64, 1, at),
+            };
+            assert_eq!(read, SyscallResult::Ok(wanted), "{call} at {at}");
+        }
+    }
 }
 
 #[repr(C)]

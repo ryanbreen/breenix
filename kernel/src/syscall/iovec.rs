@@ -213,7 +213,7 @@ fn read_file_vectors(
     let mut position = file.position.enter()?;
     let atime = entry.updates_atime();
     let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
-    super::direct_io::begin_read(entry.status_flags(), fs, node, *position, len as u64)?;
+    let len = super::direct_io::begin_read(entry.status_flags(), fs, node, *position, len as u64)? as usize;
     let copied = read_into_vectors(fs, node, *position, &vectors, len, atime)?;
     *position += copied;
     Ok(copied)
@@ -351,7 +351,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     if let Some(file) = userspace {
         return if write {
             file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
-                .and_then(|bytes| super::synced::flushed(entry.status_flags(), bytes, |_| file.sync()))
+                .and_then(|bytes| super::synced::flushed(entry.status_flags(), bytes, |_| file.sync_written()))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };
@@ -360,7 +360,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     // The backend sees one contiguous explicit-offset operation, even when
     // userspace supplied several buffers or opened the file with O_APPEND.
     if write {
-        let direct = super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
+        super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
         let cred = crate::fs::permissions::Credentials::current(false)?;
         handlers::write_positional_file(
             fs.as_ref(),
@@ -369,12 +369,11 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             len,
             super::resource::current_fsize(),
             !cred.has(crate::process::capability::FSETID),
-            direct,
             |length| user_bytes::take(&node, &vectors, length, false),
         )
-        .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, bytes))
+        .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, offset, bytes))
     } else {
-        super::direct_io::begin_read(entry.status_flags(), fs.as_ref(), &node, offset, len as u64)?;
+        let len = super::direct_io::begin_read(entry.status_flags(), fs.as_ref(), &node, offset, len as u64)? as usize;
         read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())
     }
 }

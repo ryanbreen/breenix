@@ -7,6 +7,7 @@ use kernel_source::item;
 const HANDLERS: &str = include_str!("../../../kernel/src/syscall/handlers.rs");
 const FS: &str = include_str!("../../../kernel/src/syscall/fs.rs");
 const FD: &str = include_str!("../../../kernel/src/ipc/fd.rs");
+const UFS: &str = include_str!("../../../kernel/src/fs/ufs/mod.rs");
 
 fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     source
@@ -95,6 +96,9 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         )
         .replace("INODE_ATTRS_PATH", &format!("{:?}", kernel.join("fs/attrs.rs")))
         .replace("UFS_FILE_PATH", &format!("{:?}", kernel.join("fs/ufs/file.rs")))
+        .replace("UFS_TABLE_PATH", &format!("{:?}", kernel.join("fs/ufs/table.rs")))
+        .replace("// UFS_CALL", &["call", "table_errno"].map(|name| item(UFS, name)).join("\n"))
+        .replace("DIRECT_IO_PATH", &format!("{:?}", kernel.join("syscall/direct_io.rs")))
         .replace("IO_SPLIT_PATH", &format!("{:?}", kernel.join("fs/ufs/io_split.rs")))
         .replace("OBJECT_PATH", &format!("{:?}", kernel.join("ipc/object.rs")))
         .replace("FD_FLAGS_PATH", &format!("{:?}", kernel.join("ipc/fd_flags.rs")))

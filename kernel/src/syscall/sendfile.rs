@@ -210,7 +210,7 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
                 |position| pieces(source, len, |bytes, first| {
                     super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes.into(), first)
                 }),
-                |bytes| super::synced::file(output.status_flags(), file.open.fs.as_ref(), &file.open.node, bytes),
+                |at, bytes| super::synced::file(output.status_flags(), file.open.fs.as_ref(), &file.open.node, at, bytes),
             )
         }
         (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {

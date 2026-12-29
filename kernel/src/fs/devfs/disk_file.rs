@@ -319,7 +319,7 @@ impl DiskFile {
         synced::whole(
             &mut position,
             |position| self.write_entered(position, data, append),
-            |bytes| synced::flushed(status, bytes, |_| self.sync()),
+            |_, bytes| synced::flushed(status, bytes, |_| self.sync()),
         )
     }
 

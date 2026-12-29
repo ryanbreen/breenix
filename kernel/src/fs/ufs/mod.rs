@@ -17,7 +17,7 @@ use crate::fs::vfs::{disk_mount, mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::process::privilege::{require, Operation};
-use crate::syscall::{errno::*, userptr, SyscallResult};
+use crate::syscall::{errno::*, synced::OnSignal, userptr, SyscallResult};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -159,11 +159,28 @@ pub fn may_write(id: u64) -> Result<(), u64> {
     Ok(crate::fs::vfs::mount::may_write(id as usize)?)
 }
 
+/// `wait_on` until the monotonic time `deadline`, for an operation that cannot
+/// be made again: a signal that a handler catches does not end it. SIGKILL, or
+/// the end of the process, does, with EINTR.
+fn wait_held(q: &WaitQueue, deadline: u64, cond: impl Fn() -> bool) -> WaitEnd {
+    use crate::task::park::{self, WaitEnd as End, WaitMode};
+    match park::wait(q, || !cond(), Some(deadline), WaitMode::Killable) {
+        Ok(End::Killed) | Err(_) => WaitEnd::Interrupted(EINTR as u64),
+        Ok(End::Timeout) => WaitEnd::TimedOut,
+        Ok(End::NoMemory) => {
+            // Not queued: let others run before the caller looks again.
+            park::retry_pause();
+            if now_ns() >= deadline { WaitEnd::TimedOut } else { WaitEnd::Woken }
+        }
+        Ok(_) => WaitEnd::Woken,
+    }
+}
+
 /// Submit a framed operation; the table assigns its id, ignoring the input id.
 /// A caller that finds the table full waits for room, which counts toward the
-/// request's time.
+/// request's time. `signal` says how long a signal ends the wait.
 /// No process, namespace or filesystem guard may be held across this call.
-pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
+pub(crate) fn call(id: u64, request: ufs_abi::Request<'_>, signal: OnSignal) -> Answer {
     let mount = get(id)?;
     if request.payload.len() > ufs_abi::MAX_DATA {
         return Err(EINVAL as u64);
@@ -179,7 +196,12 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
     })
     .map_err(|_| ENOMEM as u64)?;
     let deadline = now_ns().saturating_add(ufs_abi::payload::REQUEST_TIMEOUT_MS * 1_000_000);
-    let deadline_or_wake = IpcDeadline::Monotonic(deadline);
+    // Whether a signal no longer ends the wait.
+    let mut held = !signal.ends(false);
+    let wait = |held: bool, cond: &dyn Fn() -> bool| match held {
+        true => wait_held(&mount.callers, deadline, cond),
+        false => wait_on(&mount.callers, &IpcDeadline::Monotonic(deadline), cond),
+    };
     let submitted = loop {
         {
             let mut state = mount.state.lock();
@@ -194,7 +216,7 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
                     .map_err(table_errno);
             }
         }
-        match wait_on(&mount.callers, &deadline_or_wake, || {
+        match wait(held, &|| {
             let state = mount.state.lock();
             !state.ended() && !state.requests.has_capacity()
         }) {
@@ -209,14 +231,21 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
         if let Some(answer) = pending.answer.lock().take() {
             return answer;
         }
-        match wait_on(&mount.callers, &deadline_or_wake, || pending.answer.lock().is_none()) {
+        match wait(held, &|| pending.answer.lock().is_none()) {
             WaitEnd::Woken => {}
             WaitEnd::TimedOut => {
                 mount.state.lock().expire();
                 mount.wake();
             }
             WaitEnd::Interrupted(errno) => {
-                mount.state.lock().requests.cancel(request_id);
+                {
+                    let mut state = mount.state.lock();
+                    if !held && !signal.ends(state.requests.is_taken(request_id)) {
+                        held = true;
+                        continue;
+                    }
+                    state.requests.cancel(request_id);
+                }
                 mount.wake();
                 return pending.answer.lock().take().unwrap_or(Err(errno));
             }
@@ -289,24 +318,23 @@ impl Endpoint {
                     if state.dead {
                         return Err(ENOTCONN as u64);
                     }
-                    let Some((id, bytes)) = state.requests.peek_next() else {
-                        return Ok(None);
-                    };
-                    if count < bytes.len() {
+                    if state.requests.peek_next().is_some_and(|(_, bytes)| count < bytes.len()) {
                         return Err(EMSGSIZE as u64);
                     }
-                    let mut snapshot = Vec::new();
-                    snapshot
-                        .try_reserve_exact(bytes.len())
-                        .map_err(|_| ENOMEM as u64)?;
-                    snapshot.extend_from_slice(bytes);
-                    snapshot[..8].copy_from_slice(&id.to_le_bytes());
-                    Ok(Some((id, snapshot)))
+                    // Taken before the first byte is copied: a caller that a
+                    // signal ends asks whether the daemon can have it.
+                    Ok(state.requests.take_next())
                 })();
                 mount.callers.notify_all();
-                if let Some((id, bytes)) = record? {
-                    deliver(&bytes)?;
-                    mount.state.lock().requests.mark_sent(id);
+                if let Some((id, mut bytes)) = record? {
+                    if let Some(place) = bytes.get_mut(..8) {
+                        place.copy_from_slice(&id.to_le_bytes());
+                    }
+                    if let Err(error) = deliver(&bytes) {
+                        mount.state.lock().requests.give_back(id, bytes);
+                        mount.readers.notify_all();
+                        return Err(error);
+                    }
                     return Ok(bytes.len() as u64);
                 }
                 drop(serial);

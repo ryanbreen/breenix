@@ -100,7 +100,7 @@ open(2) with `O_DIRECT` passes the page cache by on a regular file of any filesy
 when it returns, and a read comes from there. The offset and the length are multiples of 512, or the call is EINVAL. With
 `O_APPEND` the offset is the end of the file at the moment of the write. A read at or past the end of the file gives 0
 wherever that is, so a program that reads block by block finds the end of a file of any length. Debian's kernel does the
-same.
+same. A write that cannot be put on the disk is an error of the whole call, also of a long sendfile(2).
 Memory needs no alignment. On a disk or a partition itself the flag changes nothing: there is no cache to pass by, and
 transfers of any length are made.
 

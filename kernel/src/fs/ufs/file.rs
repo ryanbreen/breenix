@@ -4,7 +4,7 @@ use super::{
     path, FileLease, Pending, Release,
 };
 use crate::ipc::{fd::status_flags::O_APPEND, object::{Gather, IpcFile}};
-use crate::syscall::{errno::*, synced, userptr};
+use crate::syscall::{errno::*, synced::{self, OnSignal}, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use spin::Mutex;
 use ufs_abi::{
@@ -347,7 +347,7 @@ impl UfsFile {
         payload[..8].copy_from_slice(&self.handle.number.to_le_bytes());
         payload[8..16].copy_from_slice(&at.to_le_bytes());
         payload[16..].copy_from_slice(bytes);
-        let reply = path::request(self.mount, Op::Write, self.node, &payload)?;
+        let reply = path::request_until(self.mount, Op::Write, self.node, &payload, OnSignal::EndsUntilTaken)?;
         let mut r = Reader::new(&reply);
         let n = r.u32().map_err(|_| EIO as u64)? as usize;
         r.finish().map_err(|_| EIO as u64)?;
@@ -368,7 +368,7 @@ impl UfsFile {
                 *position = start + written;
                 Ok(written)
             },
-            |bytes| synced::flushed(status, bytes, |_| self.sync()),
+            |_, bytes| synced::flushed(status, bytes, |_| self.sync_written()),
         );
         *self.position.lock() = position;
         result
@@ -394,11 +394,19 @@ impl UfsFile {
         })
     }
     pub fn sync(&self) -> Result<(), u64> {
-        empty(path::request(
+        self.flush(OnSignal::Ends)
+    }
+    /// The sync that ends a call which has written.
+    pub(crate) fn sync_written(&self) -> Result<(), u64> {
+        self.flush(OnSignal::Waits)
+    }
+    fn flush(&self, signal: OnSignal) -> Result<(), u64> {
+        empty(path::request_until(
             self.mount,
             Op::Fsync,
             self.node,
             &self.handle.number.to_le_bytes(),
+            signal,
         )?)
     }
 }
