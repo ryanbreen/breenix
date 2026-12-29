@@ -10,6 +10,10 @@
 //! crash loops, stops services on request (SIGTERM, then SIGKILL after the
 //! stop timeout), and publishes the state in `/run/breenix/services`.
 //!
+//! A process that lost its parent becomes init's child. Until init reaps one that has ended, it counts
+//! toward its user's limit of processes. So init reaps all that have ended before it writes
+//! anything, does so between two passes too, and logs nothing about those that are no service.
+//!
 //! Each service has a session of its own. When its main process ends and the service is
 //! to start again, or was stopped, init ends the processes that are left in the session
 //! first, in the same way: they can hold the port that the next one needs. It looks at the
@@ -32,6 +36,8 @@ use libbreenix::process::{self, ForkResult};
 use libbreenix::types::{Fd, OwnedFd, Pid};
 use libbreenix::services::{self, AfterExit, Need, Service, Status};
 use libbreenix::signal;
+
+use super::init_wake::Wake;
 
 /// The desktop's one service: bdm, the display manager, which runs the login screen
 /// (bwm and bgreet as `greeter`) and each session. Its output carries bwm's receipts.
@@ -599,12 +605,12 @@ impl Supervisor {
 
     pub fn run(mut self) -> ! {
         let mut watch = if self.publish { super::init_slept::Watch::start() } else { None };
-        let mut wake = super::init_wake::Wake::new()
+        let mut wake = Wake::new()
             .map_err(|e| self.notices.alert(&format!("[init] a look every {TICK_MS} ms, for want of a signal: {e}"))).ok();
         loop {
             if let Some(wake) = &mut wake { wake.lower(); }
             self.tick();
-            let _ = libbreenix::time::sleep_ms(TICK_MS);
+            self.pause(wake.as_mut());
             // A look at the clock alone takes no pass.
             loop {
                 if let Some(watch) = &mut watch { watch.look(); }
@@ -613,6 +619,22 @@ impl Supervisor {
                 if next == Some(0) { break; }
                 let clock = watch.as_ref().map(|watch| watch.next_ms());
                 if wake.sleep(self.readable(), [next, clock].into_iter().flatten().min()) { break; }
+            }
+        }
+    }
+
+    /// Let the time between two passes go by, and reap each child that ends meanwhile.
+    fn pause(&mut self, wake: Option<&mut Wake>) {
+        let Some(wake) = wake else {
+            let _ = libbreenix::time::sleep_ms(TICK_MS);
+            return;
+        };
+        let end = now_ms() + TICK_MS;
+        while let Some(left) = end.checked_sub(now_ms()).filter(|&left| left > 0) {
+            if wake.sleep(core::iter::empty(), Some(left)) {
+                wake.lower();
+                // The next pass finds an error here again.
+                let _ = self.reap_children(None);
             }
         }
     }
@@ -630,7 +652,7 @@ impl Supervisor {
     /// once, and none when only an event brings work.
     fn next_pass(&self) -> Option<u64> {
         const SOON: Option<u64> = Some(0);
-        let unready = (self.publish && !self.shutdown_nonce_ready) || self.sweep_pending || self.moved;
+        let unready = (self.publish && !self.shutdown_nonce_ready) || self.sweep_pending || self.moved || self.changed;
         // A log that could not be written is tried again, and its service's output waits for it.
         if unready || self.shutdown.is_some() || self.entries.iter().any(|e| e.log.as_ref().is_some_and(Log::waits)) {
             return SOON;
@@ -1173,55 +1195,61 @@ impl Supervisor {
         status
     }
 
+    /// One SIGCHLD can tell of several children, so this takes every one that has ended, and only then
+    /// does what follows, which can wait for the disk.
     /// The boolean is true only after waitpid reports ECHILD, not on other errors.
     fn reap_children(&mut self, watched: Option<i32>) -> (Option<i32>, Result<bool, libbreenix::error::Error>) {
         let mut watched_status = None;
         loop {
-            let mut status = 0;
-            let pid = match process::waitpid(-1, &mut status, process::WNOHANG) {
-                Ok(pid) if pid.raw() != 0 => pid.raw() as i32,
-                Ok(_) => return (watched_status, Ok(false)),
-                Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)) => return (watched_status, Ok(true)),
-                Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => continue,
-                Err(e) => return (watched_status, Err(e)),
-            };
-            self.sweep_pending = self.publish;
-            if watched == Some(pid) {
-                watched_status = Some(status);
-                continue;
-            }
-            let now = now_ms();
-            let Some(index) = self.entries.iter().position(|e| e.pid == pid && e.state.is_live()) else {
-                if process::wifsignaled(status) {
-                    self.notices.say(&format!("[init] Process {} killed by signal {}", pid, process::wtermsig(status)));
-                } else {
-                    self.notices.say(&format!("[init] Process {} exited (code {})", pid, process::wexitstatus(status)));
+            let mut ended = Vec::new();
+            let none_left = loop {
+                let mut status = 0;
+                match process::waitpid(-1, &mut status, process::WNOHANG) {
+                    Ok(pid) if pid.raw() != 0 => ended.push((pid.raw() as i32, status)),
+                    Ok(_) => break Ok(false),
+                    Err(libbreenix::error::Error::Os(libbreenix::Errno::ECHILD)) => break Ok(true),
+                    Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => {}
+                    Err(e) => break Err(e),
                 }
-                // It can have been the last of a session, if it was in one at the last look.
-                for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) {
-                    if ended.told.contains(&pid) { ended.look_ms = now; }
-                }
-                continue;
             };
-            self.changed = true;
-            let entry = &mut self.entries[index];
-            entry.pid = 0;
-            entry.last_exit = exit_text(status);
-            entry.ended = Some(Ended { status, at_ms: now, told: Vec::new(), look_ms: now, pause_ms: 0, said: false });
-            // One that is done has done its work, and what it started may be that work: `mount -a` leaves servers.
-            let again = entry.state == State::Stopping
-                || services::after_exit(entry.def.restart, 0, entry.last_exit != "code:0", 0).restart;
-            if !again {
-                self.finish(index, now);
-                continue;
+            let mut service = false;
+            for (pid, status) in ended {
+                self.sweep_pending = self.publish;
+                if watched == Some(pid) {
+                    watched_status = Some(status);
+                    continue;
+                }
+                let now = now_ms();
+                let Some(index) = self.entries.iter().position(|e| e.pid == pid && e.state.is_live()) else {
+                    // It can have been the last of a session, if it was in one at the last look.
+                    for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) {
+                        if ended.told.contains(&pid) { ended.look_ms = now; }
+                    }
+                    continue;
+                };
+                service = true;
+                self.changed = true;
+                let entry = &mut self.entries[index];
+                entry.pid = 0;
+                entry.last_exit = exit_text(status);
+                entry.ended = Some(Ended { status, at_ms: now, told: Vec::new(), look_ms: now, pause_ms: 0, said: false });
+                // One that is done has done its work, and what it started may be that work: `mount -a` leaves servers.
+                let again = entry.state == State::Stopping
+                    || services::after_exit(entry.def.restart, 0, entry.last_exit != "code:0", 0).restart;
+                if !again {
+                    self.finish(index, now);
+                    continue;
+                }
+                if entry.state != State::Stopping {
+                    entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
+                    entry.killed = false;
+                    entry.after_stop = AfterStop::Policy;
+                    entry.set(State::Stopping, now);
+                }
+                self.end_session(index, now);
             }
-            if entry.state != State::Stopping {
-                entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
-                entry.killed = false;
-                entry.after_stop = AfterStop::Policy;
-                entry.set(State::Stopping, now);
-            }
-            self.end_session(index, now);
+            // What such a service left was told to end, and can have ended by now.
+            if !service { return (watched_status, none_left); }
         }
     }
 
