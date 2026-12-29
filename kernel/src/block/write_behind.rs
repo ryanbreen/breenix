@@ -737,8 +737,21 @@ mod tests {
         }
     }
 
-    fn behind(disk: &Disk) -> WriteBehind {
-        WriteBehind::new(disk, SIZE, 64 * SIZE, LEAST, Arc::new(Stopped::new(|| {})), |_| {}).unwrap()
+    /// Ends as a mount does. The next one can be at the same address, and would
+    /// find these blocks in the cache as its own.
+    struct Mount(WriteBehind);
+
+    impl core::ops::Deref for Mount {
+        type Target = WriteBehind;
+        fn deref(&self) -> &WriteBehind { &self.0 }
+    }
+
+    impl Drop for Mount {
+        fn drop(&mut self) { self.0.forget(system_cache()); }
+    }
+
+    fn behind(disk: &Disk) -> Mount {
+        Mount(WriteBehind::new(disk, SIZE, 64 * SIZE, LEAST, Arc::new(Stopped::new(|| {})), |_| {}).unwrap())
     }
 
     fn write(behind: &WriteBehind, disk: &Disk, role: Role, block: u64, byte: u8) -> Result<(), BlockError> {
