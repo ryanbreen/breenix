@@ -9,6 +9,7 @@ pub mod anon_map;
 pub mod fault;
 pub mod fault_ahead;
 pub(crate) mod fault_frames;
+pub(crate) mod foreign;
 pub mod cow_stats;
 pub mod dma;
 pub mod dirty_limit;

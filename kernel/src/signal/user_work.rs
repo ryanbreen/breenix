@@ -113,6 +113,9 @@ struct UserFrame {
     ss: u64,
 }
 
+#[cfg(target_arch = "x86_64")]
+crate::syscall::ptrace::x86_context!(UserFrame, regs);
+
 /// One stash per CPU, written by [`redirect_x86`] and read by
 /// [`x86_user_work_continue`] before it enables interrupts: between the two
 /// this CPU runs only the entry stub's exit, the IRETQ and the entry, each
@@ -221,8 +224,13 @@ extern "C" fn x86_user_work_continue() -> ! {
     // SAFETY: the interrupt's EOI was sent on the way here; this is the
     // thread's own kernel stack, at its baseline.
     unsafe { crate::arch_enable_interrupts() };
-    while deliver_x86(&mut user) {
-        crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+    loop {
+        crate::syscall::ptrace::report(&mut user);
+        if deliver_x86(&mut user) {
+            crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+        } else if !crate::syscall::ptrace::owes_more() {
+            break;
+        }
     }
     // SAFETY: masked from here to the IRETQ.
     unsafe { crate::arch_disable_interrupts() };
@@ -287,6 +295,9 @@ fn deliver_x86(user: &mut UserFrame) -> bool {
     delivery::check_and_fire_alarm(process);
     delivery::collect_itimer_signals(process);
     if !delivery::needs_action_on_return_to_user(process) {
+        if process.signals.restore_wait_mask() {
+            return true;
+        }
         process.signals.clear_quiet_return_hint();
         return false;
     }
@@ -294,7 +305,11 @@ fn deliver_x86(user: &mut UserFrame) -> bool {
         return true;
     }
     if let Some(sig) = delivery::take_fatal_default_signal(process) {
+        let code = delivery::signal_death_exit_code(process, sig);
         drop(guard);
+        if sig != crate::signal::constants::SIGKILL {
+            crate::syscall::ptrace::exiting(code, user);
+        }
         delivery::exit_by_signal_on_syscall_return(sig);
     }
     if let Some(root) = process.cr3_value() {

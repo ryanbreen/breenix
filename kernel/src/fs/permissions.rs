@@ -181,7 +181,10 @@ impl Credentials {
         if flags.noexec || !self.may_acl(attrs, acl, 1) {
             return Err(EACCES);
         }
-        Ok(crate::process::credentials::ExecIdentity::of(attrs, flags.nosuid))
+        Ok(crate::process::credentials::ExecIdentity {
+            unreadable: !self.may_acl(attrs, acl, 4),
+            ..crate::process::credentials::ExecIdentity::of(attrs, flags.nosuid)
+        })
     }
 }
 
@@ -274,6 +277,9 @@ mod tests {
         assert_eq!((found.uid, found.gid), (Some(30), Some(40)));
         let nosuid = MountFlags { nosuid: true, ..MountFlags::default() };
         assert!(!user.may_exec(program, nosuid).unwrap().any());
+        for (mode, unreadable) in [(0o100755, false), (0o100711, true)] {
+            assert_eq!(user.may_exec(attrs(30, 40, mode), nosuid).unwrap().unreadable, unreadable);
+        }
         let noexec = MountFlags { noexec: true, ..MountFlags::default() };
         assert_eq!(user.may_exec(program, noexec).err(), Some(13));
         assert_eq!(Credentials::kernel().may_exec(program, noexec).err(), Some(13));

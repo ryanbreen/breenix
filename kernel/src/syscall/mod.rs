@@ -81,6 +81,7 @@ mod ioprio;
 mod xattr;
 pub(crate) mod plain_data;
 pub mod prctl;
+pub mod ptrace;
 pub mod pty;
 pub mod random;
 pub mod reboot;
@@ -703,6 +704,11 @@ pub fn check_signals_for_wait() -> Option<i32> {
     // decide it without PROCESS_MANAGER, unless the signal is one the row
     // must consume or its disposition is being rewritten.
     let signals = signal_wait_signals()?;
+    if signals.mirror.traced() {
+        // A stop for its tracer comes on the return to user mode, and may be
+        // for a signal that is ignored: the wait ends (`interrupted`).
+        return signals.mirror.interrupting(&signals).then_some(errno::EINTR);
+    }
     if !signals.mirror.stop_possible() {
         let sig = signals.mirror.next_deliverable(&signals)?;
         if signals.mirror.action(sig).is_some_and(|action| action.is_handler())
@@ -752,10 +758,38 @@ pub fn check_signals_for_restartable_wait() -> Option<i32> {
     let tid = signal_wait_thread()?;
     let guard = crate::process::manager();
     let (_, p) = guard.as_ref()?.find_process_by_thread(tid)?;
-    if p.job.stopped.is_none() && !p.signals.has_deliverable_signals() {
+    if !p.held_by_stop() && !p.signals.has_deliverable_signals() {
         return None;
     }
+    p.signals.thread.set_again(crate::signal::types::Again::Restart);
     Some(errno::RESTART_CALL)
+}
+
+/// The error of a wait that `check_signals_for_eintr` or `check_signals_for_wait`
+/// ended, for the current thread: EINTR, because a handler runs or the thread
+/// ends. A traced thread's wait also ends for what only its tracer sees, and is
+/// made once more, as `again` says, if no handler runs. `time` is kept for that
+/// (`kept_time`).
+pub fn interrupted(again: crate::signal::types::Again, time: Option<u64>) -> u64 {
+    let Some(thread) = crate::task::thread::current_thread_signals().filter(|thread| thread.mirror.traced()) else {
+        return errno::EINTR as u64;
+    };
+    thread.set_again(again);
+    if let Some(time) = time {
+        thread.keep_time(time);
+    }
+    errno::RESTART_CALL as u64
+}
+
+/// The time that `interrupted` kept, in the call made once more.
+pub fn kept_time() -> Option<u64> {
+    crate::arch_without_interrupts(|| {
+        #[cfg(target_arch = "x86_64")]
+        let thread = crate::per_cpu::current_thread();
+        #[cfg(target_arch = "aarch64")]
+        let thread = crate::per_cpu_aarch64::current_thread();
+        thread?.signals.kept_time()
+    })
 }
 
 /// Have the current thread make the system call that ends at `end` once more:
@@ -1019,6 +1053,18 @@ pub const CAPSET_SYSCALL_NUMBER: u64 = 91;
 
 /// seccomp(2) (rust-lang libc crate, SYS_seccomp).
 #[cfg(target_arch = "x86_64")]
+pub const PTRACE_SYSCALL_NUMBER: u64 = 101;
+#[cfg(target_arch = "aarch64")]
+pub const PTRACE_SYSCALL_NUMBER: u64 = 117;
+#[cfg(target_arch = "x86_64")]
+pub const PROCESS_VM_READV_SYSCALL_NUMBER: u64 = 310;
+#[cfg(target_arch = "aarch64")]
+pub const PROCESS_VM_READV_SYSCALL_NUMBER: u64 = 270;
+#[cfg(target_arch = "x86_64")]
+pub const PROCESS_VM_WRITEV_SYSCALL_NUMBER: u64 = 311;
+#[cfg(target_arch = "aarch64")]
+pub const PROCESS_VM_WRITEV_SYSCALL_NUMBER: u64 = 271;
+#[cfg(target_arch = "x86_64")]
 pub const SECCOMP_SYSCALL_NUMBER: u64 = 317;
 #[cfg(target_arch = "aarch64")]
 pub const SECCOMP_SYSCALL_NUMBER: u64 = 277;
@@ -1190,6 +1236,11 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         CAPGET_SYSCALL_NUMBER => capability::sys_capget(a[0], a[1]),
         CAPSET_SYSCALL_NUMBER => capability::sys_capset(a[0], a[1]),
         SECCOMP_SYSCALL_NUMBER => seccomp::sys_seccomp(a[0], a[1], a[2]),
+        PTRACE_SYSCALL_NUMBER => ptrace::sys_ptrace(a[0], a[1], a[2], a[3]),
+        PROCESS_VM_READV_SYSCALL_NUMBER | PROCESS_VM_WRITEV_SYSCALL_NUMBER => ptrace::sys_process_vm(
+            ptrace::Transfer { pid: a[0], local: (a[1], a[2]), remote: (a[3], a[4]), flags: a[5] },
+            number == PROCESS_VM_WRITEV_SYSCALL_NUMBER,
+        ),
         PERSONALITY_SYSCALL_NUMBER => personality::sys_personality(a[0]),
         SCHED_SETATTR_SYSCALL_NUMBER => sched::sys_sched_setattr(a[0], a[1], a[2]),
         SCHED_GETATTR_SYSCALL_NUMBER => sched::sys_sched_getattr(a[0], a[1], a[2], a[3]),
@@ -1229,6 +1280,8 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         BREENIX_PRIO_CEILING_SYSCALL_NUMBER => sched::sys_breenix_prio_ceiling(a[0], a[1]),
         SENDMSG_SYSCALL_NUMBER => socket::sys_sendmsg(a[0], a[1], a[2]),
         RECVMSG_SYSCALL_NUMBER => socket::sys_recvmsg(a[0], a[1], a[2]),
+        SENDMMSG_SYSCALL_NUMBER => socket::sys_sendmmsg(a[0], a[1], a[2], a[3]),
+        RECVMMSG_SYSCALL_NUMBER => socket::sys_recvmmsg(a[0], a[1], a[2], a[3], a[4]),
         ACCEPT4_SYSCALL_NUMBER => socket::sys_accept4(a[0], a[1], a[2], a[3]),
         CHROOT_SYSCALL_NUMBER => chroot::sys_chroot(a[0]),
         SETHOSTNAME_SYSCALL_NUMBER => sysinfo::sys_sethostname(a[0], a[1]),
@@ -1269,6 +1322,14 @@ pub const SENDMSG_SYSCALL_NUMBER: u64 = 211;
 pub const RECVMSG_SYSCALL_NUMBER: u64 = 47;
 #[cfg(target_arch = "aarch64")]
 pub const RECVMSG_SYSCALL_NUMBER: u64 = 212;
+#[cfg(target_arch = "x86_64")]
+pub const SENDMMSG_SYSCALL_NUMBER: u64 = 307;
+#[cfg(target_arch = "aarch64")]
+pub const SENDMMSG_SYSCALL_NUMBER: u64 = 269;
+#[cfg(target_arch = "x86_64")]
+pub const RECVMMSG_SYSCALL_NUMBER: u64 = 299;
+#[cfg(target_arch = "aarch64")]
+pub const RECVMMSG_SYSCALL_NUMBER: u64 = 243;
 #[cfg(target_arch = "x86_64")]
 pub const ACCEPT4_SYSCALL_NUMBER: u64 = 288;
 #[cfg(target_arch = "aarch64")]

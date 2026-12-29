@@ -268,6 +268,56 @@ fn a_new_thread_starts_with_its_creators_filters() {
     }
 }
 
+/// A traced thread's tracer sees each signal before anything comes of it: one
+/// that is ignored too, which ends the thread's wait. What it lets through is
+/// next to be delivered, whatever else is pending, and a signal that was kept
+/// only for the tracer goes with it (ptrace(2), "Signal injection and
+/// suppression").
+#[test]
+fn a_tracer_sees_each_signal_first() {
+    let mut s = state();
+    s.set_traced(true);
+    s.generate(SIGWINCH, SigInfo::sender(SI_USER, 7, 0), false);
+    s.generate(SIGTERM, SigInfo::sender(SI_USER, 8, 0), false);
+    assert!(s.has_deliverable_signals(), "a signal the tracer has not seen leaves the wait asleep");
+    assert_eq!(s.next_deliverable_signal(), None, "a signal is delivered before the tracer saw it");
+    assert_eq!(s.next_traced_signal(), Some(SIGTERM));
+    let seen = s.take(SIGTERM);
+    s.pass(SIGTERM, seen);
+    assert_eq!((s.next_traced_signal(), s.next_deliverable_signal()), (None, Some(SIGTERM)));
+    s.take(SIGTERM);
+    assert_eq!(s.next_traced_signal(), Some(SIGWINCH));
+    // One that is ignored does nothing when it is let through.
+    let seen = s.take(SIGWINCH);
+    s.pass(SIGWINCH, seen);
+    assert_eq!((s.pending_set(), s.next_deliverable_signal()), (0, None));
+    // SIGKILL is shown to nobody.
+    s.generate(SIGWINCH, SigInfo::sender(SI_USER, 7, 0), false);
+    s.generate(SIGKILL, SigInfo::sender(SI_USER, 7, 0), false);
+    assert_eq!((s.next_traced_signal(), s.next_deliverable_signal()), (None, Some(SIGKILL)));
+    s.take(SIGKILL);
+    s.set_traced(false);
+    assert_eq!(s.pending_set(), 0, "an ignored signal outlives its tracer");
+}
+
+/// A stop that is owed to the tracer ends a wait as a signal does, and is gone
+/// from what a wait looks at once it has been told.
+#[test]
+fn a_stop_owed_to_the_tracer_ends_a_wait() {
+    let mut s = state();
+    s.set_traced(true);
+    assert!(!s.has_deliverable_signals() && s.thread.mirror.pending() == 0);
+    s.set_owes(true);
+    assert!(s.has_deliverable_signals() && s.thread.mirror.pending() != 0);
+    assert!(s.thread.return_work.load(Ordering::Acquire));
+    assert_eq!((s.pending_set(), s.next_deliverable_signal()), (0, None));
+    s.set_owes(false);
+    assert!(!s.has_deliverable_signals() && s.thread.mirror.pending() == 0);
+    s.set_owes(true);
+    s.set_traced(false);
+    assert!(!s.has_deliverable_signals(), "the stop is owed to nobody");
+}
+
 use crate::seccomp::{Compiler, Insn};
 use crate::signal::timers::TimerSignal;
 use alloc::sync::Arc;

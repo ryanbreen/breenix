@@ -19,6 +19,12 @@ pub struct Process {
     pub job: Job,
 }
 
+impl Process {
+    pub fn held_by_stop(&self) -> bool {
+        self.job.stopped.is_some() && !self.signals.is_traced()
+    }
+}
+
 const TID: u64 = 7;
 
 pub struct Manager(Process);

@@ -35,7 +35,7 @@ pub fn has_deliverable_signals(process: &Process) -> bool {
 #[inline]
 pub fn needs_action_on_return_to_user(process: &Process) -> bool {
     !process.is_terminated()
-        && (has_deliverable_signals(process) || process.job.stopped.is_some())
+        && (has_deliverable_signals(process) || process.held_by_stop())
 }
 
 /// Result of signal delivery
@@ -352,7 +352,7 @@ fn is_default_stop(process: &Process, sig: u32) -> bool {
 pub fn stop_pending_or_in_force(process: &Process) -> bool {
     !process.is_terminated()
         && !sigkill_pending(process)
-        && (process.job.stopped.is_some()
+        && (process.held_by_stop()
             || process
                 .signals
                 .next_deliverable_signal()
@@ -361,11 +361,11 @@ pub fn stop_pending_or_in_force(process: &Process) -> bool {
 
 /// Raise `sig` with `info` for the thread of `process`'s row, whose
 /// instruction faulted, with PROCESS_MANAGER held. Returns whether a handler
-/// will run for it. When none will, the caller ends the process: the
-/// instruction would only fault again.
+/// will run for it, or its tracer is to see it first. When neither, the caller
+/// ends the process: the instruction would only fault again.
 pub fn raise_fault_signal(process: &mut Process, sig: u32, info: SigInfo) -> bool {
     process.signals.raise_unavoidable(sig, info);
-    process.signals.get_handler(sig).is_handler()
+    process.signals.get_handler(sig).is_handler() || process.signals.is_traced()
 }
 
 /// Deliver a signal's default action
@@ -697,6 +697,7 @@ fn deliver_timer_signal_lockless(
     let mirror = &signals.mirror;
     if mirror.pending() != 0
         || mirror.job_stopped()
+        || mirror.traced()
         || signals.posix_retry.load(Ordering::Acquire)
     {
         return false;
@@ -1315,6 +1316,10 @@ pub fn notify_parent_of_job_change_locked(
     manager: &mut ProcessManager,
     notification: &JobNotification,
 ) {
+    // A parent that traces the child hears of the stop from its thread alone.
+    if manager.traces(notification.parent_pid, notification.child_pid) {
+        return;
+    }
     let info = manager.get_process(notification.child_pid).and_then(|child| {
         let (code, status) = match child.job.report? {
             JobReport::Stopped(sig) => (CLD_STOPPED, sig as i32),
@@ -1346,10 +1351,14 @@ pub fn notify_parent_of_job_change_locked(
 }
 
 /// Mark `row` as stopped by `sig`, with PM held: its thread is held on its way
-/// to user mode, and a pending SIGCONT is discarded.
+/// to user mode, or tells its tracer there, and a pending SIGCONT is discarded.
 fn mark_stopped(row: &mut Process, sig: u32) {
     row.job.stopped = Some(sig);
-    row.signals.thread.mirror.set_job_stopped(true);
+    row.signals.thread.mirror.set_job_stopped(row.held_by_stop());
+    if let Some(trace) = row.trace.as_mut() {
+        trace.process_stopped();
+        row.note_trace();
+    }
     row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
     row.signals.clear_pending(SIGCONT);
 }
@@ -1390,6 +1399,9 @@ fn stop_thread_group(
         let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
             continue;
         };
+        if row.signals.is_traced() {
+            continue;
+        }
         if crate::task::scheduler::park_for_stop(thread_id, Some(thread_id) == caller_tid) {
             row.job.parked = true;
         }
@@ -1401,6 +1413,9 @@ fn stop_thread_group(
             let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
                 continue;
             };
+            if row.signals.is_traced() {
+                continue;
+            }
             if scheduler.block_ready_user_thread(thread_id) {
                 row.job.parked = true;
             } else if Some(thread_id) != caller_tid {
@@ -1408,12 +1423,34 @@ fn stop_thread_group(
             }
         }
     });
+    wake_traced(manager, group);
     if let Some(leader) = manager.get_process_mut(ProcessId::new(group)) {
         // The stop replaces a continue the parent has not waited for.
         leader.job.report = None;
         leader.job.report_owed = true;
     }
     complete_stop_report(manager, group, caller_tid);
+}
+
+/// Wake the traced threads of `group` that have something to tell: they do that
+/// on their way to user mode, so their waits end. PM is held, and the scheduler
+/// lock is not.
+fn wake_traced(manager: &ProcessManager, group: u64) {
+    if !crate::process::ptrace::any() {
+        return;
+    }
+    let owes = |row: &&Process| row.trace.as_ref().is_some_and(|trace| trace.owes_stop());
+    for thread in manager.group_rows(group).filter(owes).filter_map(|row| row.main_thread.as_ref()) {
+        crate::task::scheduler::wake_for_signal(thread.id, true);
+    }
+}
+
+/// The thread of `pid`'s row is held in a stop for its tracer, which may be the
+/// last that its process's stop waited for. PM is held.
+pub fn note_thread_held(manager: &mut ProcessManager, pid: ProcessId) {
+    if let Some(group) = manager.thread_group_of(pid) {
+        complete_stop_report(manager, group, None);
+    }
 }
 
 /// The signal that stopped thread group `group`, while it is stopped. Every
@@ -1501,6 +1538,10 @@ pub fn generate_stop_locked(
     if !is_default_stop(process, sig) || process.signals.is_blocked(sig) {
         return false;
     }
+    // A tracer sees the signal first, and may keep it from its process.
+    if manager.group_rows(group).any(|row| row.signals.is_traced()) {
+        return false;
+    }
     // Already stopped: there is nothing more to take or report.
     if group_stop(manager, group).is_some() {
         return true;
@@ -1510,6 +1551,14 @@ pub fn generate_stop_locked(
     }
     stop_thread_group(manager, pid, sig, caller_tid);
     true
+}
+
+/// Tell a traced row that its process was continued.
+fn note_continued(row: &mut Process) {
+    if let Some(trace) = row.trace.as_mut() {
+        trace.process_continued();
+        row.note_trace();
+    }
 }
 
 /// SIGCONT generated for `pid`, with PM held: every pending stop signal of
@@ -1528,6 +1577,7 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
         row.signals.discard_pending(STOP_SIGNALS);
         was_stopped |= row.job.stopped.take().is_some();
         row.signals.thread.mirror.set_job_stopped(false);
+        note_continued(row);
         if core::mem::take(&mut row.job.parked) {
             if let Some(thread) = row.main_thread.as_ref() {
                 let _ = crate::task::scheduler::unblock_thread(thread.id);
@@ -1540,6 +1590,7 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
             row.signals.discard_pending(STOP_SIGNALS);
             was_stopped |= row.job.stopped.take().is_some();
             row.signals.thread.mirror.set_job_stopped(false);
+            note_continued(row);
             if core::mem::take(&mut row.job.parked) {
                 if let Some(thread) = row.main_thread.as_ref() {
                     let _ = scheduler.unblock(thread.id);
@@ -1547,6 +1598,7 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
             }
         }
     });
+    wake_traced(manager, group);
     if !was_stopped {
         return;
     }
@@ -1588,7 +1640,7 @@ pub fn take_stop_locked(manager: &mut ProcessManager, thread_id: u64) -> bool {
         if row.is_terminated() || sigkill_pending(row) {
             return false;
         }
-        if row.job.stopped.is_some() {
+        if row.held_by_stop() {
             return true;
         }
         let stop = row
@@ -1600,9 +1652,16 @@ pub fn take_stop_locked(manager: &mut ProcessManager, thread_id: u64) -> bool {
         };
         row.signals.take(sig);
         let pgid = row.pgid;
+        let traced = row.signals.is_traced();
+        if row.job.stopped.is_some() {
+            // Its tracer let the signal through in a process that is stopped
+            // already: this thread alone tells of the stop again.
+            mark_stopped(row, sig);
+            return false;
+        }
         if sig == SIGSTOP || !manager.process_group_is_orphaned(pgid) {
             stop_thread_group(manager, pid, sig, Some(thread_id));
-            return true;
+            return !traced;
         }
     }
 }
@@ -1958,7 +2017,7 @@ pub fn fatal_default_signal(process: &Process) -> Option<u32> {
         return Some(SIGKILL);
     }
     // A stopped process dies of SIGKILL only; anything else waits for SIGCONT.
-    if process.job.stopped.is_some() {
+    if process.held_by_stop() {
         return None;
     }
     let sig = process.signals.next_deliverable_signal()?;
@@ -2082,6 +2141,9 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
             log::warn!("notify_parent_of_termination_deferred: no process manager");
             return;
         };
+        if manager.held_for_tracer(child_pid) {
+            return;
+        }
         let child_info = manager.get_process(child_pid).map(child_exit_info);
         // A parent that declines zombies reaps the child now; the row is
         // dropped once the guard is released (condition C8).

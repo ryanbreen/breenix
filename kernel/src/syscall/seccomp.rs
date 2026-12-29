@@ -54,7 +54,7 @@ pub fn prctl(option: u32, mode: u64, program: u64) -> Option<SyscallResult> {
         (PR_SET_SECCOMP, MODE_FILTER) => install(program),
         (PR_SET_SECCOMP, _) => Err(EINVAL as u64),
         (PR_GET_SECCOMP, _) => {
-            Ok(if current_thread_signals().is_some_and(|thread| thread.entry.armed()) { MODE_FILTER } else { 0 })
+            Ok(if current_thread_signals().is_some_and(|thread| thread.entry.count() != 0) { MODE_FILTER } else { 0 })
         }
         _ => return None,
     }))
@@ -102,6 +102,8 @@ pub enum Refusal {
     /// Return this value to user mode. It is the filter's, so a value that
     /// means something inside the kernel (RESTART_CALL) has no effect.
     Return(u64),
+    /// Ask the thread's tracer, with this data (`syscall::ptrace`).
+    Trace(u32),
     /// End the calling thread with this exit code.
     End(i32),
 }
@@ -114,6 +116,7 @@ pub fn refusal(thread: &ThreadSignals, number: u64, ip: u64, args: [u64; 6]) -> 
     let process = match thread.entry.verdict(&data(number, ip, args)) {
         Verdict::Allow => return None,
         Verdict::Errno(errno) => return Some(Refusal::Return(i64::from(errno).wrapping_neg() as u64)),
+        Verdict::Trace(data) => return Some(Refusal::Trace(data)),
         Verdict::KillThread => false,
         Verdict::KillProcess => true,
     };

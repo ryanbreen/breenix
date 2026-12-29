@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
-const AF_INET6: u16 = 10;
+pub const AF_INET6: u16 = 10;
 /// sizeof(struct sockaddr_in6): family, port, flow label, address, and scope
 /// (ipv6(7)).
 const INET6_LEN: usize = 28;

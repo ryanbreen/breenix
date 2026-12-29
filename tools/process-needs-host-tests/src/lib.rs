@@ -35,8 +35,20 @@ mod persona;
 mod sched_attr;
 #[path = "../../../kernel/src/task/nice_quantum.rs"]
 mod nice_quantum;
+#[allow(dead_code)] // `EntryHook`'s mark of a traced thread is the kernel's.
 #[path = "../../../kernel/src/process/seccomp.rs"]
 mod seccomp;
+/// ptrace(2): who may trace whom, and the states of a stop (K54). Its tests are
+/// in the module.
+#[path = "../../../kernel/src/process/ptrace.rs"]
+#[allow(dead_code)] // The kernel calls make the rest of its uses.
+mod ptrace;
+#[allow(dead_code)] // `ptrace` uses a few of them.
+#[path = "../../../kernel/src/signal/constants.rs"]
+mod signal_constants;
+mod signal {
+    pub(crate) use crate::signal_constants as constants;
+}
 #[path = "../../../kernel/src/process/namespace.rs"]
 pub mod namespace;
 #[path = "../../../kernel/src/syscall/namespace_rules.rs"]

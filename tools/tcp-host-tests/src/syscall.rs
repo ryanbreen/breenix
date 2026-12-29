@@ -14,6 +14,14 @@ pub enum SyscallResult {
 #[path = "../../../kernel/src/syscall/plain_data.rs"]
 pub mod plain_data;
 
+pub mod time {
+    #[derive(Clone, Copy)]
+    pub struct Timespec {
+        pub tv_sec: i64,
+        pub tv_nsec: i64,
+    }
+}
+
 pub mod userptr {
     pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
         if len != 0 {

@@ -114,7 +114,7 @@ pub(super) fn errno() -> CaseResult {
     as_account(Some(A), || {
         want(mode() == 0, format!("PR_GET_SECCOMP gave {} without a filter", mode()))?;
         reports(&read_text("/proc/self/status")?, "0", "0")?;
-        for action in [KILL_PROCESS, KILL_THREAD, ERRNO, ALLOW] {
+        for action in [KILL_PROCESS, KILL_THREAD, ERRNO, TRACE, ALLOW] {
             ok(&format!("GET_ACTION_AVAIL of {action:#x}"), available(action))?;
         }
         ok("PR_SET_NO_NEW_PRIVS", set_nnp())?;
@@ -370,7 +370,7 @@ pub(super) fn refusals() -> CaseResult {
         let kernel = Program { len: 1, insns: 0xffff_ffff_ffff_f000 as *const Insn };
         refused("instructions at a kernel address", seccomp(SET_MODE_FILTER, 0, &kernel as *const Program as u64), EFAULT)?;
 
-        for action in [TRAP, USER_NOTIF, TRACE, LOG, ERRNO | 1] {
+        for action in [TRAP, USER_NOTIF, LOG, ERRNO | 1] {
             refused(&format!("GET_ACTION_AVAIL of {action:#x}"), available(action), EOPNOTSUPP)?;
         }
         refused("GET_ACTION_AVAIL of a null pointer", seccomp(GET_ACTION_AVAIL, 0, 0), EFAULT)?;

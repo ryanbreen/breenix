@@ -1,7 +1,11 @@
 //! Shared poll/select waits. User buffers are copied before parking, and no
 //! process-manager guard survives a readiness check or a scheduler operation.
 use super::epoll::{EpollInstance, MAX_NESTING};
-use super::{errno::ENOMEM, userptr, SyscallResult};
+use super::{
+    errno::{EINTR, ENOMEM, RESTART_CALL},
+    userptr, SyscallResult,
+};
+use crate::signal::types::Again;
 use crate::ipc::{
     fd::{FdKind, FileDescriptor, MAX_FDS},
     pipe::PipeBuffer,
@@ -411,7 +415,12 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         return Err(9);
     }
     let start = now();
-    let deadline = timeout.map(|n| start.saturating_add(n)).unwrap_or(u64::MAX);
+    let deadline = timeout.map_or(u64::MAX, |n| super::kept_time().unwrap_or_else(|| start.saturating_add(n)));
+    // A traced thread's wait is made once more, unless a handler runs.
+    let ended = || {
+        let again = if select { Again::NoHandler } else { Again::Rest };
+        super::interrupted(again, timeout.map(|_| deadline))
+    };
     loop {
         crate::net::drain_loopback_queue();
         let mut ready = 0;
@@ -451,7 +460,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
             return Ok(0);
         }
         if super::check_signals_for_wait().is_some() {
-            return Err(4);
+            return Err(ended());
         }
         // Sleep on every descriptor's wake source until an event or the
         // actual deadline; one that has no wake to send keeps a short rescan.
@@ -477,7 +486,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
                 }
             })
         });
-        ret?;
+        ret.map_err(|error| if error == EINTR as u64 { ended() } else { error })?;
     }
 }
 
@@ -586,7 +595,7 @@ pub(super) fn with_mask(
     let mut g = crate::process::manager();
     let m = g.as_mut().ok_or(3u64)?;
     let (_, p) = m.find_process_by_thread_mut(tid).ok_or(3u64)?;
-    if ret == Err(4) {
+    if matches!(ret, Err(e) if e == EINTR as u64 || e == RESTART_CALL as u64) {
         p.signals.thread.save_wait_mask(saved);
     } else {
         p.signals.set_blocked(saved);
@@ -595,10 +604,15 @@ pub(super) fn with_mask(
 }
 
 pub(super) fn ppoll(ptr: u64, nfds: u64, ts: u64, mask: u64, size: u64) -> SyscallResult {
-    result(
-        duration(ts, 1_000_000_000)
-            .and_then(|timeout| with_mask(mask, size, || poll_wait(ptr, nfds, timeout))),
-    )
+    let ret = duration(ts, 1_000_000_000)
+        .and_then(|timeout| with_mask(mask, size, || poll_wait(ptr, nfds, timeout)));
+    if ret == Err(RESTART_CALL as u64) {
+        // Unlike poll, it is made once more as it is, with its mask.
+        if let Some(thread) = crate::task::thread::current_thread_signals() {
+            thread.set_again(Again::NoHandler);
+        }
+    }
+    result(ret)
 }
 
 fn select_wait(nfds: i32, ptrs: [u64; 3], timeout: Option<u64>) -> Result<u64, u64> {
