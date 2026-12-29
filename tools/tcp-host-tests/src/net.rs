@@ -22,9 +22,15 @@ mod tcp_ident;
 pub mod socket_rows;
 #[path = "../../../kernel/src/net/ip.rs"]
 pub mod ip;
+#[allow(dead_code)] // No TCP test sends options.
+#[path = "../../../kernel/src/net/ip_options.rs"]
+pub mod ip_options;
 #[allow(dead_code)] // The packets around TCP's segments.
 #[path = "../../../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[allow(dead_code)] // The packets around TCP's segments.
+#[path = "../../../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 
@@ -198,7 +204,7 @@ pub fn send_ipv4_from(
     src_ip: [u8; 4],
     dst_ip: [u8; 4],
     _protocol: u8,
-    _ttl: u8,
+    _: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), &'static str> {
     crate::harness::ip_output(src_ip, dst_ip, payload)
@@ -209,7 +215,7 @@ pub fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
     _: [u8; 6],
-    _: u8,
+    _: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), ()> {
     let _ = crate::harness::ip_output(src, dst, payload);
@@ -234,7 +240,7 @@ pub fn tcp_batch_limit(_dst: [u8; 4]) -> Option<usize> {
 pub fn send_tcp_fragments(
     src: [u8; 4],
     dst: [u8; 4],
-    _ttl: u8,
+    _: ipv6::Marks,
     head: packet::Head,
     fragments: &packet::Fragments,
     mss: Option<u16>,
@@ -262,6 +268,27 @@ pub mod ipv4 {
         pub payload: &'a [u8],
         pub ttl: u8,
         pub tos: u8,
+    }
+    impl Ipv4Packet<'_> {
+        pub fn options(&self) -> Option<super::ip_options::Options> {
+            None
+        }
+    }
+    pub fn is_multicast(addr: [u8; 4]) -> bool {
+        addr[0] & 0xf0 == 0xe0
+    }
+    /// What a datagram socket's packets leave with. None is sent here.
+    #[allow(dead_code)]
+    pub struct Fields<'a> {
+        pub ttl: u8,
+        pub options: &'a super::ip_options::Options,
+        pub link: Option<super::interface::Link>,
+        pub loops: bool,
+    }
+    impl From<super::ipv6::Marks> for Fields<'_> {
+        fn from(marks: super::ipv6::Marks) -> Self {
+            Self { ttl: marks.hop_limit, options: &super::ip_options::Options::NONE, link: None, loops: true }
+        }
     }
 }
 

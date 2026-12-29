@@ -54,12 +54,14 @@ pub mod process {
         pub enum Operation {
             LowPort,
             BindToDevice,
+            NetAdmin,
+            RawSocket,
         }
         pub fn require(operation: Operation) -> Result<(), i32> {
             match operation {
                 Operation::LowPort => unreachable!("the TCP fixture only uses unprivileged ports"),
-                Operation::BindToDevice if super::PRIVILEGED.get() => Ok(()),
-                Operation::BindToDevice => Err(crate::errno::EPERM),
+                _ if super::PRIVILEGED.get() => Ok(()),
+                _ => Err(crate::errno::EPERM),
             }
         }
     }

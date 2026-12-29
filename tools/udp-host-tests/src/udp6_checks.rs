@@ -109,7 +109,7 @@ fn datagrams_cross_this_host_with_their_ancillary_data() {
         (some(3), some(2), (3, 2)), (some(0), some(0), (0, 0)),
     ];
     for (hop_limit, traffic_class, expected) in cases {
-        let marks = Control6 { info: None, hop_limit, traffic_class };
+        let marks = Control6 { hop_limit, traffic_class, ..Control6::default() };
         send_with(&client, b"", Some(at(LOOPBACK, port, 0)), marks).unwrap();
         let msg = received(&server);
         assert_eq!(control(&msg), told(LOOPBACK, Link::Loopback, expected.0, expected.1));

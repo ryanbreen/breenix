@@ -66,6 +66,10 @@ pub mod ethernet;
 pub mod flow;
 #[path = "../../../kernel/src/net/icmp.rs"]
 pub mod icmp;
+#[path = "../../../kernel/src/net/igmp.rs"]
+pub mod igmp;
+#[path = "../../../kernel/src/net/ip_options.rs"]
+pub mod ip_options;
 #[path = "../../../kernel/src/net/ip.rs"]
 pub mod ip;
 #[path = "../../../kernel/src/net/ipv4.rs"]
@@ -85,7 +89,7 @@ pub mod tcp {
     use super::ip::Ip;
     use super::ipv6::Ipv6Packet;
 
-    /// The IPv6 segments handed up, and the errors for this host's.
+    /// The segments handed up, and the errors for this host's.
     pub static SEGMENTS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
     pub static ERRORS: std::sync::Mutex<Vec<(ConnectionId, u32, i32)>> =
         std::sync::Mutex::new(Vec::new());
@@ -103,8 +107,8 @@ pub mod tcp {
         fn record(&self, segment: &[u8]);
     }
     impl Packet for &super::ipv4::Ipv4Packet<'_> {
-        fn record(&self, _: &[u8]) {
-            unreachable!()
+        fn record(&self, segment: &[u8]) {
+            SEGMENTS.lock().unwrap().push(segment.to_vec());
         }
     }
     impl Packet for &Ipv6Packet<'_> {
@@ -189,8 +193,14 @@ pub mod packet {
 }
 #[path = "../../../kernel/src/net/config_rows.rs"]
 pub mod config_rows;
+#[path = "../../../kernel/src/net/fragment.rs"]
+pub mod fragment;
 #[path = "../../../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[path = "../../../kernel/src/net/parts.rs"]
+pub mod parts;
+#[path = "../../../kernel/src/net/reassembly.rs"]
+pub mod reassembly;
 #[path = "../../../kernel/src/net/icmpv6.rs"]
 pub mod icmpv6;
 #[path = "../../../kernel/src/net/inet6.rs"]
@@ -203,6 +213,9 @@ pub mod mld;
 pub mod ndisc;
 #[path = "../../../kernel/src/net/netlink.rs"]
 pub mod netlink;
+#[allow(dead_code)] // The text of the tables, whose rows netlink has too.
+#[path = "../../../kernel/src/net/socket_rows.rs"]
+pub mod socket_rows;
 #[path = "../../../kernel/src/net/own6.rs"]
 pub mod own6;
 #[path = "../../../kernel/src/net/router6.rs"]
@@ -244,6 +257,9 @@ pub mod rtnetlink {
         Ok(Vec::new())
     }
 }
+pub mod sock_diag {
+    pub use super::rtnetlink::answer;
+}
 /// The MTU SIOCSIFMTU set.
 pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);
 /// Set while `lo` is down.
@@ -282,17 +298,43 @@ pub fn enqueue_local_packet(packet: Vec<u8>, link: interface::Link) -> Result<()
     assert_eq!(inet6::handle_local(&packet, link), ipv4::Handled::Done);
     Ok(())
 }
+pub fn send_looped(packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+    enqueue_local_packet(packet, link)
+}
 std::thread_local! {
     /// Run once inside the next output, after UDP has released its socket
     /// state, as another sender on the same socket would run meanwhile.
     pub static DURING_OUTPUT: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         core::cell::RefCell::new(None);
 }
+/// The IPv4 packets sent to the wire, whole, while a check asks for them.
+pub static SENT: std::sync::Mutex<Option<Vec<Vec<u8>>>> = std::sync::Mutex::new(None);
 /// ICMP packets IP output accepted.
 pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// The kernel's IP output as PROBE: Don't Fragment, refused over the MTU.
-pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8]) -> Result<(), TxError> {
-    ip_output_as(src, dst, protocol, ttl, data, pmtu::PROBE)
+pub fn ip_output<'f>(
+    src: [u8; 4],
+    dst: [u8; 4],
+    protocol: u8,
+    fields: impl Into<ipv4::Fields<'f>>,
+    data: &[u8],
+) -> Result<(), TxError> {
+    ip_output_as(src, dst, protocol, fields, data, pmtu::PROBE)
+}
+/// A packet whose sender wrote its header, as the kernel's.
+pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, _: &ipv4::Fields) -> Result<(), TxError> {
+    if !is_local_addr(dst) {
+        SENT.lock().unwrap().as_mut().expect("nobody looks at it").push(packet);
+        return Ok(());
+    }
+    let mut ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
+    ip.link = interface::Link::Loopback;
+    ipv4::handle_loopback_ipv4(&ip);
+    Ok(())
+}
+/// The kernel's, at a time that the checks know.
+pub fn since_midnight() -> u32 {
+    43_200_000
 }
 /// Path MTU estimates, as the kernel's `net/mod.rs` keeps them.
 static PATH_MTU: std::sync::Mutex<pmtu::Table> = std::sync::Mutex::new(pmtu::Table::new());
@@ -318,11 +360,11 @@ pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
 }
 /// The kernel's output in `mode`: DONT and WANT fragment what is over the MTU
 /// (`fragment` and `pmtu` are checked in net-host-tests), DO and PROBE refuse it.
-pub fn ip_output_as(
+pub fn ip_output_as<'f>(
     src: [u8; 4],
     dst: [u8; 4],
     protocol: u8,
-    ttl: u8,
+    fields: impl Into<ipv4::Fields<'f>>,
     data: &[u8],
     mode: u8,
 ) -> Result<(), TxError> {
@@ -332,11 +374,17 @@ pub fn ip_output_as(
     // Whole, as this host receives it: Don't Fragment but under DONT.
     let flags = if mode == pmtu::DONT { 0 } else { 0x4000 };
     let id = ipv4::Ipv4Packet::next_id();
-    let packet = ipv4::Ipv4Packet::try_build_as(src, dst, protocol, ttl, data, id, flags)?;
-    if !is_local_addr(dst) && !is_broadcast_addr(dst) && config().route(dst).is_none() {
+    let fields = fields.into();
+    let leaving = fields.options.leaving(src, dst, is_local_addr, since_midnight());
+    let (dst, link) = (fields.options.first_hop(dst), fields.link);
+    let fields = ipv4::Fields { options: &leaving, ..fields };
+    let packet = ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, data, id, flags)?;
+    let group = ipv4::is_multicast(dst);
+    let link = link.or(config().link_to(dst));
+    if !is_local_addr(dst) && !is_broadcast_addr(dst) && link.is_none() {
         return Err(TxError::NoRoute);
     }
-    let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE;
+    let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE + leaving.len();
     let refused = matches!(
         pmtu::plan(mode, total, config().mtu, path_mtu(dst, mode).min(u32::from(u16::MAX)) as u16),
         pmtu::Send::TooBig(_)
@@ -347,9 +395,15 @@ pub fn ip_output_as(
     if protocol == ipv4::PROTOCOL_ICMP {
         ICMP_OUTPUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
-    if is_local_addr(dst) || is_broadcast_addr(dst) {
+    if !is_local_addr(dst) {
+        if let Some(sent) = SENT.lock().unwrap().as_mut() {
+            sent.push(packet.clone());
+        }
+    }
+    let loops = group && fields.loops && link.is_some_and(|link| igmp::joined(link, dst));
+    if is_local_addr(dst) || is_broadcast_addr(dst) || loops {
         let mut ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
-        if is_local_addr(dst) {
+        if is_local_addr(dst) || link == Some(interface::Link::Loopback) {
             ip.link = interface::Link::Loopback;
         }
         ipv4::handle_loopback_ipv4(&ip);

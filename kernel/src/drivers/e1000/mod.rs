@@ -521,12 +521,12 @@ pub fn mac_address() -> Option<[u8; 6]> {
 }
 
 /// Receive multicast frames to any group, or only those the multicast table array
-/// passes (`nic::set_multicast_promiscuous`).
-pub fn set_all_multicast(all: bool) {
+/// passes, and with `promiscuous` every frame (`nic::set_receive_filter`).
+pub fn set_receive_filter(all: bool, promiscuous: bool) {
     let _guard = crate::net::net_lock_guard();
     let mut slot = DRIVER.lock();
     if let Some(driver) = slot.as_mut() {
-        nic::set_multicast_promiscuous(&mut driver.hw, all);
+        nic::set_receive_filter(&mut driver.hw, all, promiscuous);
     }
 }
 

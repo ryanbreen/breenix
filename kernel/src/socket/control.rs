@@ -1,5 +1,6 @@
 //! The control messages (cmsg(3)) the IP datagram sockets give and take:
-//! SCM_TIMESTAMP (socket(7)), IP_PKTINFO, IP_TTL, and IP_RECVERR (ip(7)), and
+//! SCM_TIMESTAMP and SCM_TIMESTAMPNS (socket(7)), IP_PKTINFO, IP_TTL, IP_TOS,
+//! IP_RECVOPTS, IP_RETOPTS, and IP_RECVERR (ip(7)), and
 //! IPV6_PKTINFO, IPV6_HOPLIMIT, IPV6_TCLASS, and IPV6_RECVERR (ipv6(7), RFC
 //! 3542).
 //! The syscall layer copies them; AF_UNIX's SCM_RIGHTS stay with it.
@@ -8,7 +9,7 @@ use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::syscall::errno::{EINVAL, ENODEV};
 
-/// What a send's IPv6 control messages choose for its packet.
+/// What a send's control messages choose for its packet, but for IP_PKTINFO.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Control6 {
     pub info: Option<PktInfo6>,
@@ -16,6 +17,9 @@ pub struct Control6 {
     /// the socket's options decide.
     pub hop_limit: Option<Option<u8>>,
     pub traffic_class: Option<Option<u8>>,
+    /// What IP_TTL and IP_TOS say, of a packet over IPv4.
+    pub ttl: Option<u8>,
+    pub tos: Option<u8>,
 }
 
 impl Control6 {
@@ -29,14 +33,28 @@ impl Control6 {
         }
         u8::try_from(value).map(Some).map_err(|_| EINVAL)
     }
+
+    /// The value of an IP_TTL message, an int of 1 to 255.
+    pub fn ttl(data: &[u8]) -> Result<u8, i32> {
+        Self::byte(data)?.filter(|ttl| *ttl != 0).ok_or(EINVAL)
+    }
+
+    /// The value of an IP_TOS message, one byte or an int of 0 to 255.
+    pub fn tos(data: &[u8]) -> Result<u8, i32> {
+        match data {
+            [tos] => Ok(*tos),
+            _ => Self::byte(data)?.ok_or(EINVAL),
+        }
+    }
 }
 
 /// The longest message here: IPV6_RECVERR's struct sock_extended_err (16
 /// bytes) and the struct sockaddr_in6 (28) after it.
 const DATA_MAX: usize = 44;
 /// The most a received packet has: its time, its address as each version's
-/// message tells it, its hop limit, its traffic class, and an error.
-const MESSAGES: usize = 6;
+/// message tells it, its hop limit, its traffic class, its options as they came
+/// and as a reply has them, and an error.
+const MESSAGES: usize = 8;
 
 #[derive(Clone, Copy)]
 pub struct Control {

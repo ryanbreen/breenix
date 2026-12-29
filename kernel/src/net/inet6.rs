@@ -5,7 +5,7 @@
 //! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `dhcp6.rs`, `mld.rs`,
 //! `fragment6.rs`, and `ndisc.rs` parse and decide; this file holds their state and carries out what
 //! they ask. `ND` is held only inside `with_nd`, which returns before a packet is
-//! sent, and `PARTS` only to put a fragment in or take a packet out.
+//! sent.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
-use super::fragment6::{self, Fragment, Packets, Piece, Reassembly};
+use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
@@ -24,7 +24,7 @@ use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
-use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, dhcp6, ethernet, igmp, mld, nd_timer, notices, parts, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::socket::paths6;
 use crate::sync::IrqSpinLock;
@@ -40,8 +40,6 @@ const HOP_LIMIT: u8 = 64;
 const ERROR_INTERVAL_MS: u64 = 100;
 
 static ND: IrqSpinLock<Ndisc> = IrqSpinLock::new(Ndisc::new());
-/// The packets whose fragments are coming in.
-static PARTS: IrqSpinLock<Reassembly> = IrqSpinLock::new(Reassembly::new());
 /// Whether `eth0` has an IPv6 address, tentative or not: what receive asks of
 /// each multicast frame before it takes `ND`.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -290,8 +288,9 @@ pub fn refresh() {
         if changed {
             super::apply_multicast_filter();
             if mac.is_none() {
-                let gone = core::mem::replace(&mut *PARTS.lock(), Reassembly::new());
-                drop(gone);
+                parts::forget();
+            } else {
+                igmp::restate();
             }
         }
         let again = wanted();
@@ -317,8 +316,8 @@ pub fn pump() {
     notices::changed();
 }
 
-/// Do what neighbor discovery has due, and give up on packets whose fragments
-/// did not all come. Returns when it next has something.
+/// Do what neighbor discovery and IGMP have due, and give up on packets of either
+/// version whose fragments did not all come. Returns when it next has something.
 pub fn run_due() -> Option<u64> {
     loop {
         let now = now_ms();
@@ -327,17 +326,15 @@ pub fn run_due() -> Option<u64> {
             carry_out(action);
             continue;
         }
-        let (gone, late) = {
-            let mut parts = PARTS.lock();
-            (parts.expire(now), parts.next_due())
-        };
+        let (gone, late) = parts::expire(now);
         match gone {
-            Some(first) => {
+            Some((key, first)) if key.src.is_v4() => parts::report_late4(first),
+            Some((_, first)) => {
                 counters::count6(Mib::IpReasmTimeout);
                 counters::count6(Mib::IpReasmFails);
                 first.iter().for_each(|first| report_late(first));
             }
-            None => return next.into_iter().chain(late).min(),
+            None => return next.into_iter().chain(late).chain(igmp::run_due()).min(),
         }
     }
 }
@@ -556,14 +553,9 @@ fn route_output(
         }
         return packets()?.into_iter().try_for_each(|packet| {
             let len = packet.len();
-            let bytes = ethernet::ETHERNET_HEADER_SIZE + len;
-            let queued = super::enqueue_local_packet(packet, link);
-            counters::LOOPBACK.sent(bytes, queued.is_ok());
-            if queued.is_ok() {
-                counters::LOOPBACK.received(bytes, &[0; 6]);
-                counters::ip6_sent(len, false);
-            }
-            queued
+            super::send_looped(packet, link)?;
+            counters::ip6_sent(len, false);
+            Ok(())
         });
     }
     if ipv6::is_multicast(dst) {
@@ -580,7 +572,10 @@ fn route_output(
         }
         if matches!(sender, Sender::Socket { loop_back: true, .. }) && member {
             let mut packets = packets.into_iter();
-            let copied = packets.try_for_each(|packet| super::enqueue_local_packet(packet, link));
+            let copied = packets.try_for_each(|packet| match link {
+                Link::Loopback => super::send_looped(packet, link),
+                Link::Ethernet => super::enqueue_local_packet(packet, link),
+            });
             if stays {
                 return copied;
             }
@@ -723,15 +718,22 @@ fn handle(ip: &Ipv6Packet) -> Handled {
 
 fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
     match payload {
-        Payload::Upper { next: ipv6::UDP, message, .. } => return udp::handle_udp6(ip, message),
-        // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
-        Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
-        Payload::Upper { next: ipv6::TCP, message, .. } => tcp::handle_tcp(ip, message),
+        Payload::Upper { next: next @ (ipv6::TCP | ipv6::UDP), message, .. } => {
+            // Raw sockets see it beside its protocol.
+            let watchers = Watchers::raw();
+            if next == ipv6::UDP {
+                if udp::handle_udp6(ip, message) == Handled::Retry {
+                    return Handled::Retry;
+                }
+            } else if !ipv6::is_multicast(&ip.dst) {
+                // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
+                tcp::handle_tcp(ip, message);
+            }
+            watchers.deliver(ip, next, message);
+        }
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
         Payload::Other { next, message, pointer } => {
-            let Some(watchers) = Watchers::of(None) else {
-                return Handled::Retry;
-            };
+            let watchers = Watchers::raw();
             if watchers.deliver(ip, next, message) {
                 counters::count6(Mib::IpInDelivers);
             } else {
@@ -770,14 +772,9 @@ fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
         }
         return;
     }
-    let Some(piece) = Piece::of(ip, fragment) else { return };
-    let (packet, due) = {
-        let mut parts = PARTS.lock();
-        (parts.take(ip.src, ip.dst, piece, now_ms()), parts.next_due())
-    };
-    nd_timer::note(due);
-    let Some(packet) = packet else { return };
-    let Some(whole) = packet.whole() else {
+    let Some((key, piece)) = fragment6::piece(ip, fragment) else { return };
+    let Some(packet) = parts::take(key, piece, &fragment6::RULES, now_ms()) else { return };
+    let Some(whole) = fragment6::whole(&packet) else {
         return counters::count6(Mib::IpReasmFails);
     };
     counters::count6(Mib::IpReasmOKs);
@@ -873,6 +870,7 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
                         let id = tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port };
                         tcp::handle_unreachable(&id, seq, quote.cause.errno);
                     }
+                    watchers.report(ip, &quote);
                     tell(remote_port);
                     return Handled::Done;
                 }
@@ -880,6 +878,7 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
                     let handled = udp::udp_icmp6_error(ip, &quote);
                     // What comes again is told of then.
                     if handled == Handled::Done {
+                        watchers.report(ip, &quote);
                         tell(quote.udp().map_or(0, |(_, port, _)| port));
                     }
                     return handled;

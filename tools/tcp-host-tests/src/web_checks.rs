@@ -4,6 +4,8 @@ use crate::errno::{EINVAL, EOPNOTSUPP};
 use crate::harness::{self, data, Flow, PEER_IP, PEER_PORT};
 use crate::net::interface::Link;
 use crate::net::ipv4::Ipv4Packet;
+use crate::net::socket_rows::LISTEN;
+use crate::net::tcp::lookup_probe::{Fixture, Index, VISITS};
 use crate::net::tcp::{self, TcpFlags};
 use crate::net::LOCAL_IP;
 use crate::socket::addr::SockAddr;
@@ -99,10 +101,14 @@ fn a_cork_lets_go_after_200_ms_and_for_nodelay_and_a_fin() {
 
 /// A listener with the option, and a function that brings one client to it.
 fn deferring(port: u16, seconds: i32) -> Arc<Socket> {
+    listening(port, seconds, 8)
+}
+
+fn listening(port: u16, seconds: i32, backlog: i32) -> Arc<Socket> {
     let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap();
     sk.ops().bind(&sk, &SockAddr::Inet { addr: LOCAL_IP, port }).unwrap();
     set(&sk, TCP_DEFER_ACCEPT, seconds).unwrap();
-    sk.ops().listen(&sk, 8).unwrap();
+    sk.ops().listen(&sk, backlog).unwrap();
     sk
 }
 
@@ -114,12 +120,25 @@ fn deliver(peer_port: u16, port: u16, seq: u32, ack: u32, flags: TcpFlags, paylo
     tcp::handle_tcp(&ip, segment.as_slice());
 }
 
+/// A SYN, and what acknowledges its answer.
+fn knock(peer_port: u16, port: u16) -> u32 {
+    deliver(peer_port, port, 100, 0, TcpFlags::syn(), &[]);
+    // An ACK of an earlier connection may come behind it.
+    let mut sent = harness::take_sent(port).into_iter();
+    sent.rfind(|sent| sent.flags & 2 != 0).expect("a SYN+ACK").seq.wrapping_add(1)
+}
+
 /// The three-way handshake, and the acknowledgment the client sends with data.
 fn arrive(peer_port: u16, port: u16) -> u32 {
-    deliver(peer_port, port, 100, 0, TcpFlags::syn(), &[]);
-    let ack = harness::take_sent(port).pop().expect("a SYN+ACK").seq.wrapping_add(1);
+    let ack = knock(peer_port, port);
     deliver(peer_port, port, 101, ack, TcpFlags::ack(), &[]);
     ack
+}
+
+/// How many connections the tables show waiting for accept at `port`.
+fn waiting(port: u16) -> usize {
+    let mut rows = tcp::rows(false).unwrap();
+    rows.find(|(row, _)| (row.local.1, row.state) == (port, LISTEN)).unwrap().0.rx
 }
 
 fn accepted(sk: &Arc<Socket>) -> Option<(Arc<Socket>, u16)> {
@@ -154,6 +173,121 @@ fn a_deferred_connection_waits_for_data_a_fin_or_its_time() {
     harness::advance(1);
     tcp::run_timers();
     assert_eq!(accepted(&sk).map(|(_, peer)| peer), Some(PEER_PORT));
+}
+
+/// Ten SYNs come before the first acknowledgment: no more connections than the
+/// backlog has room for are established. The others go on when there is room.
+#[test]
+fn a_burst_stays_within_the_backlog() {
+    let _serial = harness::lock(5_050_000);
+    let port = 15404;
+    let sk = listening(port, 0, 2);
+    let clients: Vec<_> = (0..10).map(|n| (PEER_PORT + n, knock(PEER_PORT + n, port))).collect();
+    let acknowledge = || clients.iter().for_each(|(peer, ack)| deliver(*peer, port, 101, *ack, TcpFlags::ack(), &[]));
+    let take = || std::iter::from_fn(|| accepted(&sk).map(|(_, peer)| peer - PEER_PORT)).collect::<Vec<_>>();
+    clients.iter().for_each(|(peer, ack)| deliver(*peer, port, 101, *ack, TcpFlags::ack(), &[]));
+    assert_eq!(waiting(port), 3);
+    assert_eq!(harness::take_sent(port), [], "none is reset");
+    assert_eq!(take(), [0, 1, 2]);
+    harness::advance(1_000);
+    tcp::run_timers();
+    let again = harness::take_sent(port).iter().filter(|sent| sent.flags & 2 != 0).count();
+    assert_eq!(again, 7, "the SYN+ACKs come again");
+    acknowledge();
+    assert_eq!((waiting(port), take()), (3, vec![3, 4, 5]));
+}
+
+/// What waits for data is not for accept yet: neither the tables nor the backlog
+/// count it, until its data comes and there is room.
+#[test]
+fn a_deferred_connection_is_not_in_the_backlog() {
+    let _serial = harness::lock(5_060_000);
+    let port = 15405;
+    let sk = listening(port, 5, 1);
+    let clients: Vec<_> = (0..5).map(|n| (PEER_PORT + n, arrive(PEER_PORT + n, port))).collect();
+    let speak = |n: usize| deliver(clients[n].0, port, 101, clients[n].1, TcpFlags::ack(), b"GET /");
+    assert!(waiting(port) == 0 && accepted(&sk).is_none());
+    (0..3).for_each(speak);
+    assert_eq!(waiting(port), 2);
+    let children = [(); 2].map(|()| accepted(&sk).unwrap());
+    assert!(accepted(&sk).is_none());
+    speak(2);
+    assert_eq!(waiting(port), 1);
+    // The time of two is up, and one has room.
+    harness::advance(7_000);
+    tcp::run_timers();
+    assert_eq!(waiting(port), 2);
+    let more = [(); 2].map(|()| accepted(&sk).unwrap());
+    harness::advance(1_000);
+    tcp::run_timers();
+    assert_eq!(waiting(port), 1);
+    drop((children, more));
+}
+
+/// The time of many deferred connections is up at once, on a port with many
+/// others. None of them has the others looked at, with the tables held.
+#[test]
+fn the_end_of_a_deferral_does_not_look_at_the_other_connections() {
+    let _serial = harness::lock(5_070_000);
+    let _fixture = Fixture::new();
+    let port = 15406;
+    let sk = listening(port, 5, 20);
+    let speak = |peer: u16| {
+        let ack = arrive(peer, port);
+        deliver(peer, port, 101, ack, TcpFlags::ack(), b"GET /");
+        accepted(&sk).unwrap().0
+    };
+    let busy: Vec<_> = (0..300).map(|n| speak(2_000 + n)).collect();
+    for n in 0..60 {
+        arrive(3_000 + n, port);
+    }
+    harness::advance(7_000);
+    VISITS.set([0; 3]);
+    tcp::run_timers();
+    let [connections, _, bindings] = VISITS.get();
+    assert_eq!(waiting(port), 21, "one more than the backlog");
+    assert_eq!(bindings, 0);
+    assert!(connections <= 2 * 360, "{connections} looked at");
+    // Nor do a SYN and the end of a handshake, once there is room for them.
+    let taken = [(); 2].map(|()| accepted(&sk).unwrap());
+    VISITS.set([0; 3]);
+    arrive(4_000, port);
+    assert_eq!(VISITS.get()[Index::Bind as usize], 0);
+    drop((busy, taken));
+}
+
+/// Each way in which a connection leaves what waits for accept makes room.
+#[test]
+fn what_no_longer_waits_for_accept_makes_room() {
+    let _serial = harness::lock(5_080_000);
+    let _fixture = Fixture::new();
+    let port = 15407;
+    let sk = listening(port, 0, 1);
+    for round in 0..3 {
+        let peers = [0, 1].map(|n| PEER_PORT + 10 * round + n);
+        let acks = peers.map(|peer| arrive(peer, port));
+        assert_eq!(waiting(port), 2);
+        deliver(PEER_PORT + 500, port, 100, 0, TcpFlags::syn(), &[]);
+        assert_eq!(harness::take_sent(port), [], "accept is behind");
+        // One is reset by its peer, and one is accepted.
+        deliver(peers[0], port, 101, acks[0], TcpFlags::rst(), &[]);
+        assert_eq!(accepted(&sk).map(|(_, peer)| peer), Some(peers[1]));
+        assert_eq!(waiting(port), 0);
+        harness::take_sent(port);
+    }
+    // So do handshakes that end or fail, against their own limit.
+    let begin = |peer: u16| {
+        deliver(peer, port, 100, 0, TcpFlags::syn(), &[]);
+        harness::take_sent(port).pop().map(|sent| sent.seq.wrapping_add(1))
+    };
+    let begun: Vec<_> = (0..256).map(|n| begin(20_000 + n).unwrap()).collect();
+    assert_eq!(begin(21_000), None);
+    deliver(20_000, port, 101, begun[0], TcpFlags::rst(), &[]);
+    assert!(begin(21_000).is_some());
+    assert_eq!(begin(21_001), None);
+    deliver(20_001, port, 101, begun[1], TcpFlags::ack(), &[]);
+    assert!(begin(21_001).is_some());
+    assert_eq!(begin(21_002), None);
 }
 
 #[test]

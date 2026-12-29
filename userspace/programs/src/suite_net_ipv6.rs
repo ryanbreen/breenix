@@ -7,7 +7,7 @@
 //! What leaves the machine is neighbor discovery's, where one address nobody
 //! has is asked for by its solicited-node group, and the reports of one group
 //! joined and left (RFC 3810).
-use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, LOOPBACK, SOCK_DGRAM, SOCK_RAW};
+use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, ETH_P_ALL, LOOPBACK, SOCK_DGRAM, SOCK_RAW};
 use super::suite_net_raw::with_ping_groups;
 use super::{as_user, ok, refused, sc, want, A, B, UA};
 use breenix_suite::suite::{fail, CaseError, CaseResult};
@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 const AF_INET: u64 = 2;
 const AF_INET6: u64 = 10;
 const ICMPV6: u64 = 58;
-const ETH_P_IPV6: u16 = 0x86dd;
 
 const EPERM: i64 = 1;
 const EACCES: i64 = 13;
@@ -85,15 +84,15 @@ fn echo(payload: &[u8]) -> Vec<u8> {
 }
 
 /// What one recvmsg(2) gave.
-struct Received {
-    data: Vec<u8>,
-    from: [u8; NAME],
+pub(super) struct Received {
+    pub(super) data: Vec<u8>,
+    pub(super) from: [u8; NAME],
     /// The control messages: level, type, and data.
-    control: Vec<(i32, i32, Vec<u8>)>,
+    pub(super) control: Vec<(i32, i32, Vec<u8>)>,
 }
 
 /// recvmsg(2) within `wait`.
-fn receive(sock: &Fd, what: &str, flags: u64, wait: Duration) -> Result<Received, String> {
+pub(super) fn receive(sock: &Fd, what: &str, flags: u64, wait: Duration) -> Result<Received, String> {
     let end = Instant::now() + wait;
     loop {
         let (mut data, mut from, mut control) = ([0u8; 2048], [0u8; NAME], [0u64; 32]);
@@ -109,7 +108,8 @@ fn receive(sock: &Fd, what: &str, flags: u64, wait: Duration) -> Result<Received
             continue;
         }
         let n = ok(&format!("receiving {what}"), n)? as usize;
-        want(msg[1] as u32 as usize == NAME, format!("{what} came with an address of {} bytes", msg[1] as u32))?;
+        let name = if from[..2] == (AF_PACKET as u16).to_ne_bytes() { 20 } else { NAME };
+        want(msg[1] as u32 as usize == name, format!("{what} came with an address of {} bytes", msg[1] as u32))?;
         let (mut rest, mut messages) = (&control[..msg[5] as usize / 8], Vec::new());
         while let [len, kind, body @ ..] = rest {
             let (len, words) = (*len as usize - 16, (*len as usize).div_ceil(8) - 2);
@@ -244,7 +244,7 @@ pub(super) fn link() -> CaseResult {
 
 pub(super) fn neighbor() -> CaseResult {
     let own = link_local()?;
-    let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_IPV6.to_be()))?;
+    let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_ALL.to_be()))?;
     ok("bind the tap", tap.named(nr::BIND, &link_addr(0, ETHERNET, None)))?;
     with_ping_groups(0, 0, || {
         let sock = open()?;

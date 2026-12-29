@@ -28,6 +28,7 @@ pub mod process {
             LowPort,
             RawSocket,
             BindToDevice,
+            NetAdmin,
         }
         pub fn require(operation: Operation) -> Result<(), u64> {
             if EUID.get() == 0 {
@@ -35,7 +36,7 @@ pub mod process {
             }
             Err(match operation {
                 Operation::LowPort => crate::errno::EACCES,
-                Operation::RawSocket | Operation::BindToDevice => crate::errno::EPERM,
+                Operation::RawSocket | Operation::BindToDevice | Operation::NetAdmin => crate::errno::EPERM,
             } as u64)
         }
     }
@@ -105,6 +106,21 @@ pub fn address(port: u16) -> socket::addr::SockAddr {
         port,
     }
 }
+/// Run `f` while another thread holds what `hold` gives, for a little of it.
+pub fn while_held<G>(hold: impl FnOnce() -> G + Send, f: impl FnOnce()) {
+    let (held, holds) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let guard = hold();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(guard);
+        });
+        holds.recv().unwrap();
+        f();
+    });
+}
+
 pub fn send(
     sk: &Arc<socket::object::Socket>,
     data: &[u8],
@@ -151,11 +167,15 @@ mod dhcp6_checks;
 #[cfg(test)]
 mod fragment6_checks;
 #[cfg(test)]
+mod fragment_checks;
+#[cfg(test)]
 mod groups6_checks;
 #[cfg(test)]
 mod icmp_checks;
 #[cfg(test)]
 mod inet6_checks;
+#[cfg(test)]
+mod ip4_checks;
 #[cfg(test)]
 mod netlink_checks;
 #[cfg(test)]
@@ -505,8 +525,8 @@ mod tests {
     #[test]
     fn e1_16_refused_icmp_error_returns_its_allowance() {
         let _serial = serial();
-        // Later than the allowance any earlier check took at tick 0.
-        time::TICKS.store(1_000_000_000, Ordering::Relaxed);
+        // Later than the allowance any earlier check took.
+        time::TICKS.fetch_add(1_000, Ordering::Relaxed);
         let udp = [0x9c, 0x40, 0xb1, 0x57, 0, 8, 0, 0];
         let packet = net::ipv4::Ipv4Packet::try_build(
             [10, 0, 2, 7],
@@ -527,7 +547,6 @@ mod tests {
         assert_eq!(sent(), before + 1, "the refused error kept its allowance");
         net::icmp::send_port_unreachable(&ip, &udp);
         assert_eq!(sent(), before + 1, "a second error in the same tick was sent");
-        time::TICKS.store(0, Ordering::Relaxed);
     }
 
     /// RFC 2011: icmpOutMsgs counts each attempt, and icmpOutErrors only those
@@ -542,7 +561,7 @@ mod tests {
         )
         .unwrap();
         let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
-        let answer = || net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(&echo).unwrap());
+        let answer = || net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(&echo).unwrap(), false);
         let counts = || (value(Mib::IcmpOutMsgs), value(Mib::IcmpOutErrors));
         let (messages, errors) = counts();
         net::NO_DEFAULT_ROUTE.store(true, Ordering::Relaxed);
@@ -1047,7 +1066,7 @@ mod tests {
                 net::ipv4::Ipv4Packet::try_build([203, 0, 113, 1], to, net::ipv4::PROTOCOL_ICMP, 64, &error).unwrap();
             net::tcp::ERRORS.lock().unwrap().clear();
             let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
-            net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(ip.payload).unwrap());
+            net::icmp::handle_icmp(&ip, &net::icmp::IcmpPacket::parse(ip.payload).unwrap(), false);
             std::mem::take(&mut *net::tcp::ERRORS.lock().unwrap())
         };
         let id = net::tcp::ConnectionId { local_ip: HERE.into(), local_port: 50000, remote_ip: PEER.into(), remote_port: 80 };
