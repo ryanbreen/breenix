@@ -132,7 +132,8 @@ mod kernel {
     use crate::block::{claims::Extent, loops};
     use crate::process::namespaces;
     use crate::syscall::errno::EBUSY;
-    use crate::task::{park, process_task, waitqueue::WaitQueue};
+    use crate::memory::process_memory::mappings_leave;
+    use crate::task::{park, waitqueue::WaitQueue};
 
     /// Woken when a filesystem has ended, or goes on.
     static ENDS: WaitQueue = WaitQueue::new();
@@ -161,7 +162,7 @@ mod kernel {
     pub fn settle<T>(mut ask: impl FnMut() -> Result<T, Errno>) -> Result<T, Errno> {
         const PAUSE_NS: u64 = 10_000_000;
         let until = now_ns().saturating_add(1_000_000_000);
-        while process_task::reclaim_queue_lengths() != (0, 0) && now_ns() < until && !park::kill_pending() {
+        while mappings_leave() && now_ns() < until && !park::kill_pending() {
             let pause = Some(now_ns().saturating_add(PAUSE_NS));
             let _ = park::wait(&ENDS, || true, pause, park::WaitMode::Uninterruptible);
             match ask() {

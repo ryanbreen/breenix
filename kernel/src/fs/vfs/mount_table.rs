@@ -267,8 +267,8 @@ impl<B> Entry<B> {
     fn leave(&mut self) {
         self.put(None);
         self.ending = self.ending.map(|_| Place { space: self.space, cover: None, parent: None });
-        self.path.clear();
-        self.path.extend_from_slice(b"/");
+        // `/`, with which each path starts.
+        self.path.truncate(1);
         self.tied = false;
     }
 

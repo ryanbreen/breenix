@@ -168,6 +168,16 @@ pub struct ProcessPageTable {
 
 static NEXT_ADDRESS_SPACE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
+/// The roots that still have the mappings of a program that ended
+/// (`retain_file_vmas`), counted from before its parent can know of the end.
+static LEAVING_MAPPINGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a program that ended has yet to give up its mappings, and so the files and
+/// mounts that they use.
+pub fn mappings_leave() -> bool {
+    LEAVING_MAPPINGS.load(Ordering::Acquire) != 0
+}
+
 fn next_address_space() -> u64 {
     NEXT_ADDRESS_SPACE.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
@@ -1089,6 +1099,16 @@ impl ProcessPageTable {
         // period, but must not keep System V attachment tokens alive.
         vmas.detach_all_shm();
         self.retired_vmas = core::mem::take(vmas);
+        if !self.retired_vmas.is_empty() {
+            LEAVING_MAPPINGS.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn release_retired_vmas(&mut self) {
+        if !self.retired_vmas.is_empty() {
+            self.retired_vmas.clear();
+            LEAVING_MAPPINGS.fetch_sub(1, Ordering::Release);
+        }
     }
 
     /// A committed exec cannot return to the superseded image. Installed
@@ -1096,7 +1116,7 @@ impl ProcessPageTable {
     /// release its file bindings without retaining inode or writer custody.
     pub(crate) fn release_exec_file_vmas(&mut self) {
         self.assert_not_copying();
-        self.retired_vmas.clear();
+        self.release_retired_vmas();
     }
 
     /// Get the physical frame of the level 4 page table
@@ -2911,6 +2931,7 @@ impl ProcessPageTable {
 impl Drop for ProcessPageTable {
     fn drop(&mut self) {
         self.assert_not_copying();
+        self.release_retired_vmas();
         self.swapped.clear(0, u64::MAX, super::swap::release);
         super::oom::note_gone(self.space);
         // A retired root was unregistered before its frame went back, and the
