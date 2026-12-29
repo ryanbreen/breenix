@@ -100,7 +100,7 @@ static USED: [AtomicU64; SLOTS / 64] = [const { AtomicU64::new(0) }; SLOTS / 64]
 
 /// The slots in use, some perhaps still being filled in: what a scan reads
 /// instead of the whole table.
-pub(super) fn used() -> impl Iterator<Item = &'static Slot> {
+pub(super) fn slots_in_use() -> impl Iterator<Item = &'static Slot> {
     USED.iter().zip(INDEX.chunks_exact(64)).flat_map(|(used, slots)| {
         let mut bits = used.load(Ordering::Acquire);
         core::iter::from_fn(move || {

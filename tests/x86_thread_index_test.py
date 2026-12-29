@@ -80,7 +80,7 @@ mod task {
 
             /// What a scan reads is what the map holds, and so is each slot.
             fn compare(threads: &BTreeMap<u64, Box<Thread>>) {
-                let mut read: Vec<_> = used().map(|slot| slot.key.load(Ordering::Acquire) - 1).collect();
+                let mut read: Vec<_> = slots_in_use().map(|slot| slot.key.load(Ordering::Acquire) - 1).collect();
                 read.sort_unstable();
                 assert_eq!(read, threads.keys().copied().collect::<Vec<_>>(), "a scan");
                 for (&tid, thread) in threads {
@@ -133,7 +133,7 @@ mod task {
                             let mut new = thread(tid);
                             insert(&mut new, cpu as usize);
                             assert!(find(tid).is_some_and(|slot| std::ptr::eq(slot.thread.load(Ordering::Acquire), &*new)));
-                            assert!(used().any(|slot| slot.key.load(Ordering::Acquire) == tid + 1), "a scan misses a thread");
+                            assert!(slots_in_use().any(|slot| slot.key.load(Ordering::Acquire) == tid + 1), "a scan misses a thread");
                             remove(tid);
                             assert!(find(tid).is_none());
                         });
