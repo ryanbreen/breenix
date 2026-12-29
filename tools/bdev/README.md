@@ -169,7 +169,9 @@ For a box whose configuration has `"cloud": true`, a sync leaves out the test pr
 without the Rust toolchain takes programs for the processor that `uname -m` names.
 
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
-fonts of `fonts/`, Wonderland's text orders, and the license texts of `/usr/share/doc`.
+fonts of `fonts/`, Wonderland's text orders, the license texts of `/usr/share/doc`, and the root certificates in
+`/usr/share/ca-certificates`. With the certificates, a box that has no `/etc/ssl/certs/ca-certificates.crt` gets that
+link to them.
 
 A sync that brings an sshd first adds `/etc/ssh/sshd_config` to a box that has none, because without that file sshd
 allows passwords, and root with a key. One that is there stays as it is.

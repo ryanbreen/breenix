@@ -60,6 +60,10 @@ const FONTS_SOURCE: &str = "fonts";
 /// The license texts, and the script that says which file of the checkout each is.
 pub(super) const LICENSES: &str = "/usr/share/doc";
 const LICENSES_SOURCE: &str = "scripts/licenses.py";
+/// The root certificates, the script that makes the file, and the name that programs know it by.
+pub(super) const CERTIFICATES: &str = "/usr/share/ca-certificates/ca-certificates.crt";
+const CERTIFICATES_SOURCE: &str = "scripts/ca-certificates.py";
+const CERTIFICATES_LINK: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 /// The shared C library and the loader that maps it. Programs of the box's own compiler use
 /// them. A sync of the whole userland builds both, and one of these names builds them alone.
@@ -797,11 +801,12 @@ impl Live<'_> {
     /// or its processor when it has none.
     pub fn data(&self) -> Result<(BTreeMap<String, String>, String)> {
         let said = String::from_utf8(self.script(&format!(
-            "set +f\nfor file in {} {}/*.ttf; do\n\
+            "set +f\nfor file in {} {} {}/*.ttf; do\n\
              if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
              done\nset -f\nif [ -d {licenses} ]; then find {licenses} -type f -exec sha256sum {{}} +; fi\n\
              echo\nif [ -e {current} ]; then cat {current}; else uname -m; fi\n",
             quote(&self.at(ORDERS)),
+            quote(&self.at(CERTIFICATES)),
             quote(&self.at(FONTS)),
             current = quote(&self.at(&format!("{TOOLCHAIN}/CURRENT"))),
             licenses = quote(&self.at(LICENSES))
@@ -1110,6 +1115,10 @@ impl Live<'_> {
         if sync.changes.iter().any(sshd) {
             self.sshd_settings(&sync)?;
         }
+        let certificates = |change: &Change| change.path == CERTIFICATES && change.new.is_some();
+        if sync.changes.iter().any(certificates) {
+            self.certificates_link()?;
+        }
         let directory = quote(&self.at(&sync.directory()));
         // One command at a time uses the box, so any such directory is from a sync that stopped.
         // mkdir refuses a name that is taken, so the directory starts empty and is this sync's.
@@ -1147,6 +1156,22 @@ impl Live<'_> {
         ))?;
         if !said.is_empty() {
             eprintln!("ADD {SSHD_CONFIG}, which keeps passwords and root out of sshd");
+        }
+        Ok(())
+    }
+
+    /// Before a box gets the root certificates, give it the name in /etc that programs know them
+    /// by, if it has nothing there. As the settings of sshd, this is no change of the sync.
+    fn certificates_link(&self) -> Result<()> {
+        let path = quote(&self.at(CERTIFICATES_LINK));
+        let said = self.script(&format!(
+            "if [ -e {path} ] || [ -L {path} ]; then return 0; fi\n\
+             (umask 022 && mkdir -p {})\nln -s {} {path}\necho added\n",
+            quote(&self.at("/etc/ssl/certs")),
+            quote(CERTIFICATES)
+        ))?;
+        if !said.is_empty() {
+            eprintln!("ADD {CERTIFICATES_LINK}, a link to {CERTIFICATES}");
         }
         Ok(())
     }
@@ -1431,7 +1456,7 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
     Ok(())
 }
 
-/// The files that no build makes: the path on a box of each and its place in the checkout. An older
+/// The files that no program's build makes: the path on a box of each and its place in the checkout. An older
 /// commit can lack them.
 fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
@@ -1459,6 +1484,14 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
             found.push((format!("{LICENSES}/{name}"), source.join(file)));
         }
     }
+    if source.join(CERTIFICATES_SOURCE).is_file() {
+        let directory = source.join("target/ca-certificates");
+        fs::create_dir_all(&directory)?;
+        let mut command = Command::new("python3");
+        command.current_dir(source).arg(CERTIFICATES_SOURCE).arg(&directory);
+        checked(command.output()?, CERTIFICATES_SOURCE)?;
+        found.push((CERTIFICATES.to_owned(), directory.join("ca-certificates.crt")));
+    }
     found.sort();
     Ok(found)
 }
@@ -1481,7 +1514,7 @@ pub(super) fn left_out(repo: &Path, wanted: &Tree) -> Result<Vec<String>> {
 
 /// Whether a path that a sync is limited to is one that `data` gives.
 fn is_data(name: &str) -> bool {
-    name == ORDERS || name.starts_with(FONTS) || name.starts_with(LICENSES)
+    [ORDERS, CERTIFICATES].contains(&name) || name.starts_with(FONTS) || name.starts_with(LICENSES)
 }
 
 /// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With

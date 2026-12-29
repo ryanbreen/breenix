@@ -1189,7 +1189,7 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
     git(repo, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
     let font = format!("{FONTS}/New.ttf");
     let license = format!("{LICENSES}/breenix/licenses/New.txt");
-    let only = [ORDERS.to_owned(), font.clone(), license.clone()];
+    let only = [ORDERS, CERTIFICATES, &font, &license].map(str::to_owned);
     let (_built, tree) = build(repo, "aarch64", &only).unwrap();
     // An older Wonderland has no such file.
     assert!(!tree.contains_key(ORDERS));
@@ -1199,6 +1199,7 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
         ("fonts/New.ttf", "letters"),
         ("licenses/New.txt", "terms"),
         ("scripts/licenses.py", "print('breenix/licenses/New.txt\\tlicenses/New.txt')\n"),
+        ("scripts/ca-certificates.py", "import sys\nopen(sys.argv[1] + '/ca-certificates.crt', 'w').write('roots')\n"),
     ];
     commit(repo, &data);
     let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
@@ -1225,14 +1226,20 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
         let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
         let texts = format!("{LICENSES}/breenix");
         let folder = format!("{texts}/licenses");
-        let expected = ["/usr/share", LICENSES, &texts, &folder, &license, FONTS, &font, "/usr/share/wonderland", ORDERS];
+        let expected = [
+            "/usr/share", "/usr/share/ca-certificates", CERTIFICATES, LICENSES, &texts, &folder, &license,
+            FONTS, &font, "/usr/share/wonderland", ORDERS,
+        ];
         assert_eq!(paths, expected);
-        let next = sync("next", "base", &[ORDERS, &font, &license], first);
+        let next = sync("next", "base", &[ORDERS, CERTIFICATES, &font, &license], first);
         let (record, _) = live.record(&image("base")).unwrap();
         live.install(record, next, built.path(), BTreeMap::new())
             .unwrap();
         let text = fs::read_to_string(fixture.path("box").join(&ORDERS[1..])).unwrap();
         assert_eq!(text, "a b c");
+        // Programs look for the certificates in /etc.
+        let link = fixture.path("box/etc/ssl/certs/ca-certificates.crt");
+        assert_eq!(fs::read_link(link).unwrap(), Path::new(CERTIFICATES));
         assert_eq!(changes(), []);
         // The next sync reads that the box has both.
         let current = fixture.path("box").join(&TOOLCHAIN[1..]);
@@ -1246,6 +1253,7 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
         assert!(["arm64\n", "aarch64\n", "x86_64\n"].contains(&current.as_str()), "{current}");
         let digest = |text: &str| format!("{:x}", Sha256::digest(text));
         let expected = [
+            (CERTIFICATES.into(), digest("roots")),
             (license.clone(), digest("terms")),
             (font.clone(), digest("letters")),
             (ORDERS.into(), digest("a b c")),
