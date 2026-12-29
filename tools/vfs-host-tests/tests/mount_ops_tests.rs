@@ -147,16 +147,14 @@ fn binds_show_a_subtree_and_unmount_alone() {
     let file = fs.create(node.ino, b"file", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
     let file = fs.open(file).unwrap();
     assert_eq!(mount_ops::bind(id, file, tree.at_root(b"a b")), Err(Errno(ENOTDIR)));
-    // Each goes by itself, the source too (umount(2)): what is open under the
-    // bind keeps the bind alone.
+    // The source stays while something shows it; the bind goes alone.
+    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Err(Errno(EBUSY))));
     assert_eq!(mount_ops::unmount(bound, node.ino, false), None, "not its root");
     let open = registry::hold(bound, false).unwrap();
     assert_eq!(mount_ops::unmount(bound, sub, false), Some(Err(Errno(EBUSY))));
-    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Ok(())));
-    assert_eq!(registry::storage_mounts().unwrap(), [tree.root, bound], "the bind stands for its filesystem");
-    assert_eq!(registry::filesystem(bound).unwrap().lookup(node.ino, b"sub"), Ok(sub));
     drop(open);
     assert_eq!(mount_ops::unmount(bound, sub, false), Some(Ok(())));
+    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Ok(())));
     assert_eq!(mount_ops::unmount(tree.root, tree.fs.root().unwrap(), false), None, "the root stays");
 }
 

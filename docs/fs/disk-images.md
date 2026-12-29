@@ -14,9 +14,7 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
 `rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
 area has some of the same sectors, as a partition and its whole disk do.
-umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree. A disk that is mounted
-in two places leaves each by itself, in either order, and an open file keeps only the place it was opened through. The
-last unmount ends the filesystem.
+umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree.
 
 ## What a disk may say
 

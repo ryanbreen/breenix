@@ -749,7 +749,7 @@ pub fn path_is_mount(path: &[u8]) -> bool {
 }
 
 /// One mount of each filesystem: the one it was made as, or once that is
-/// unmounted another one that shows it.
+/// unmounted a copy of it in another namespace.
 pub fn storage_mounts() -> Result<Vec<usize>, Errno> {
     let table = mount_table();
     let stands_for = |m: &&MountPoint| {

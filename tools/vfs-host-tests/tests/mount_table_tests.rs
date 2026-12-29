@@ -481,18 +481,3 @@ fn a_namespace_ends_from_its_leaves_down() {
     late.space = detached;
     assert_eq!(table.insert(late), Err(Errno(ENOENT)));
 }
-
-/// A filesystem that can take no more writes makes the mounts that show it
-/// read-only, also once the one it was made as is gone.
-#[test]
-fn a_failed_filesystem_reaches_the_mount_that_is_left() {
-    let mut table = MountTable::new();
-    let first = add(&mut table, b"/a", MountFlags::default(), 2, None, None);
-    let second = add(&mut table, b"/b", MountFlags::default(), 2, None, None);
-    table.set_bind(second, (first, 2)).unwrap();
-    table.remove(first, false).unwrap();
-    assert_eq!(table.force_read_only(first), Some(true));
-    assert!(table.get(second).unwrap().flags().read_only);
-    table.remove(second, false).unwrap();
-    assert_eq!(table.force_read_only(first), None);
-}
