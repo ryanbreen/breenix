@@ -185,7 +185,8 @@ supported options and the part of the grammar that is an error here, such as ali
 - **Execution:** the command resolves to an absolute path before the policy check and runs as that path with its
   arguments as an argument vector. `-i` and `-s` run a shell, and the policy judges that shell with its arguments.
   The environment is reset: PATH is `secure_path`, HOME, USER, LOGNAME, MAIL, and SHELL are the target's, and
-  SUDO_USER and the other SUDO_ names describe the caller. The umask is the caller's with 022 added.
+  SUDO_USER and the other SUDO_ names describe the caller. The umask is the caller's with 022 added, unless
+  `/etc/login.defs` names a `UMASK`.
 
 **Logging.** su, sudo, login, logout and account and password changes each append
 `<ISO time> <program>[pid] user= target= tty= result=<ok|refused:reason> cmd=` to `/var/log/auth.log` (0640

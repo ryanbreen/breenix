@@ -233,6 +233,7 @@ MAN_STAGE=
 ZONES_STAGE=
 LOCALES_STAGE=
 LICENSES_STAGE=
+CERTIFICATES_STAGE=
 if [[ -z "$TEST_SSH_DIR" ]]; then
     TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
     TEST_SSH_TEMP=$TEST_SSH_DIR
@@ -249,6 +250,9 @@ remove_image_temps() {
     fi
     if [[ -n "$LICENSES_STAGE" ]]; then
         rm -rf "$LICENSES_STAGE"
+    fi
+    if [[ -n "$CERTIFICATES_STAGE" ]]; then
+        rm -rf "$CERTIFICATES_STAGE"
     fi
     if [[ -n "$TEST_SSH_TEMP" ]]; then
         rm -rf "$TEST_SSH_TEMP"
@@ -271,6 +275,8 @@ ZONES_STAGE=$(mktemp -d "$TARGET_DIR/zones.XXXXXX")
 "$SCRIPT_DIR/time-zones.sh" "$ZONES_STAGE"
 LOCALES_STAGE=$(mktemp -d "$TARGET_DIR/locales.XXXXXX")
 "$SCRIPT_DIR/locales.sh" "$LOCALES_STAGE"
+CERTIFICATES_STAGE=$(mktemp -d "$TARGET_DIR/certificates.XXXXXX")
+python3 "$SCRIPT_DIR/ca-certificates.py" "$CERTIFICATES_STAGE"
 if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
     if ! command -v ssh-keygen &> /dev/null; then
         echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
@@ -320,6 +326,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$ZONES_STAGE:/zones:ro" \
         -v "$LOCALES_STAGE:/locales:ro" \
         -v "$LICENSES_STAGE:/licenses:ro" \
+        -v "$CERTIFICATES_STAGE:/certificates:ro" \
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
@@ -613,6 +620,8 @@ INITJS
             cp -R /zones/* /mnt/ext2/usr/share/zoneinfo/
             mkdir -p /mnt/ext2/usr/lib/locale
             cp -R /locales/* /mnt/ext2/usr/lib/locale/
+            mkdir -p /mnt/ext2/usr/share/ca-certificates
+            cp /certificates/* /mnt/ext2/usr/share/ca-certificates/
             cp /demos/* /mnt/ext2/usr/share/demos/
             # Image sysctl.d(5) defaults, which init applies at boot.
             install -m 0644 /sysctl.d/*.conf /mnt/ext2/usr/lib/sysctl.d/
@@ -957,6 +966,8 @@ INITJS
     cp -R "$ZONES_STAGE"/* "$MOUNT_DIR/usr/share/zoneinfo/"
     mkdir -p "$MOUNT_DIR/usr/lib/locale"
     cp -R "$LOCALES_STAGE"/* "$MOUNT_DIR/usr/lib/locale/"
+    mkdir -p "$MOUNT_DIR/usr/share/ca-certificates"
+    cp "$CERTIFICATES_STAGE"/* "$MOUNT_DIR/usr/share/ca-certificates/"
     cp "$PROJECT_ROOT"/userspace/commands/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
     # Image sysctl.d(5) defaults, which init applies at boot.
     install -m 0644 "$PROJECT_ROOT"/libs/libbreenix/src/sysctl.d/*.conf "$MOUNT_DIR/usr/lib/sysctl.d/"
