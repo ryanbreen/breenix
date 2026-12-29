@@ -84,6 +84,9 @@ pub struct DiskFile {
     #[cfg(target_arch = "x86_64")]
     _opening: Option<Opening>,
     writes: bool,
+    /// Held while a loop device is open for writing: it is not made swap, and
+    /// its blocks stay where they are.
+    open: Option<Claim>,
     /// Held while the node is open for writing. A loop device's is taken with
     /// the first write: mount(8) and losetup(8) open one for writing to give it
     /// a file, and hold it while they mount it.
@@ -131,16 +134,27 @@ static WRITING: SleepMutex<()> = SleepMutex::new(());
 /// which costs time alone.
 static FILE_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
 
+fn refusal(refused: Refused) -> u64 {
+    match refused {
+        Refused::Busy => EBUSY as u64,
+        Refused::NoMemory => ENOMEM as u64,
+    }
+}
+
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
     /// only for a block device: EBUSY when the system is using it.
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
+        let mut open = None;
         // Claimed before the install is looked for, so no mount comes between.
         let (device, claim) = match (node, writes) {
             (Node::Loop(number), _) => {
                 let device: Box<dyn BlockDevice> =
                     Box::try_new(loops::open(number).ok_or(ENXIO as u64)?).map_err(|_| ENOMEM as u64)?;
+                if writes {
+                    open = Some(Claim::open(device.extent()).map_err(refusal)?);
+                }
                 (device, None)
             }
             (_, true) => {
@@ -170,6 +184,7 @@ impl DiskFile {
             #[cfg(target_arch = "x86_64")]
             _opening,
             writes,
+            open,
             claim: IrqSafeMutex::new(claim),
         })
         .map_err(|_| ENOMEM as u64)
@@ -186,10 +201,7 @@ impl DiskFile {
         if self.claim.lock().is_some() {
             return Ok(());
         }
-        let claim = Claim::writer(self.device.extent()).map_err(|refused| match refused {
-            Refused::Busy => EBUSY as u64,
-            Refused::NoMemory => ENOMEM as u64,
-        })?;
+        let claim = Claim::writer(self.device.extent()).map_err(refusal)?;
         // Another writer of this description can have been first.
         let _second = self.claim.lock().replace(claim);
         Ok(())
@@ -205,7 +217,8 @@ impl DiskFile {
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
         if let Node::Loop(number) = self.node {
-            if let Some(result) = super::loop_ioctl::device(number, request, arg, self.claim.lock().is_some()) {
+            let own = usize::from(self.open.is_some()) + usize::from(self.claim.lock().is_some());
+            if let Some(result) = super::loop_ioctl::device(number, request, arg, own) {
                 return result;
             }
         }

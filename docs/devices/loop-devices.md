@@ -51,10 +51,9 @@ the file below it. The partitions go with the file.
 | `LOOP_SET_BLOCK_SIZE` | 512, 1024, 2048, or 4096, else EINVAL. A change is EBUSY while the device is in use |
 | `BLKROSET` | Later opens for writing are EROFS and later mounts find a read-only device, until it is cleared or the file is detached |
 
-A device is in use while it or one of its partitions is mounted, is swap, or is open in a program that has written to it.
-The caller's own descriptor for the whole device does not count. An open that has not written yet is not in the way: a
-partition that was open when the device's blocks moved reads as an empty disk, and never as bytes outside the range that
-it was opened with.
+A device is in use while it or one of its partitions is mounted, is swap, or is open for writing. The caller's own
+descriptor for the whole device does not count. An open for reading is not in the way: a partition that was open when the
+device's blocks moved reads as an empty disk, and never as bytes outside the range that it was opened with.
 
 The requests that need the file's length (`LOOP_SET_STATUS64`, `LOOP_SET_CAPACITY`, and `LOOP_SET_BLOCK_SIZE`) are
 ENXIO if the file is detached while they ask for it.
@@ -66,7 +65,7 @@ Two answers differ from losetup(8). It says that detaching a device in use, a mo
 takes effect later; here a mounted one is EBUSY (the wave 2 plan's choice), so a script learns that the file is still
 in use. And a program that has written to the loop device keeps a mount away until it closes it, as an open for writing
 does for any other Breenix disk. An open alone does not, because mount(8) holds the device while it mounts it; a write
-after that is EBUSY.
+after that is EBUSY. It does keep swapon(2) away.
 
 ## One writer
 

@@ -505,8 +505,8 @@ pub fn status(number: u8) -> Result<Info64, i32> {
 
 /// LOOP_SET_STATUS64. A new offset or limit moves the device's blocks, which
 /// is refused with EBUSY while it or a partition of it is mounted, swap, or
-/// written by another open. `own`: the caller's open has written to it.
-pub fn set_status(number: u8, info: &Info64, own: bool) -> Result<(), i32> {
+/// open for writing in another place. `own`: the claims of the caller's open.
+pub fn set_status(number: u8, info: &Info64, own: usize) -> Result<(), i32> {
     let (attachment, size) = measured(number)?;
     let _control = control().lock();
     unchanged(number, &attachment)?;
@@ -517,7 +517,7 @@ pub fn set_status(number: u8, info: &Info64, own: bool) -> Result<(), i32> {
 }
 
 /// LOOP_SET_BLOCK_SIZE. Another size than it has moves the device's blocks.
-pub fn set_block_size(number: u8, size: u64, own: bool) -> Result<(), i32> {
+pub fn set_block_size(number: u8, size: u64, own: usize) -> Result<(), i32> {
     let (attachment, file) = measured(number)?;
     let block_size = block_size(size)?;
     let _control = control().lock();
@@ -528,7 +528,7 @@ pub fn set_block_size(number: u8, size: u64, own: bool) -> Result<(), i32> {
 
 /// LOOP_SET_CAPACITY: read the file's length again. A mounted device can grow
 /// but not lose blocks, nor grow into another's (`sole_mount`).
-pub fn set_capacity(number: u8, own: bool) -> Result<(), i32> {
+pub fn set_capacity(number: u8, own: usize) -> Result<(), i32> {
     let (attachment, size) = measured(number)?;
     let _control = control().lock();
     unchanged(number, &attachment)?;
@@ -666,7 +666,7 @@ pub fn marked_read_only(number: u8) -> bool {
 
 impl Attachment {
     /// `size` is the file's.
-    fn apply(&self, settings: Settings, size: u64, own: bool) -> Result<(), i32> {
+    fn apply(&self, settings: Settings, size: u64, own: usize) -> Result<(), i32> {
         let was = *self.settings.lock();
         let place = |settings: &Settings| (settings.offset, settings.size_limit, settings.block_size);
         if place(&settings) != place(&was) {
@@ -678,8 +678,8 @@ impl Attachment {
 
     /// Block numbers now name other bytes, so what is cached is another
     /// device's.
-    fn relocate(&self, settings: Settings, sectors: u64, own: bool) -> Result<(), i32> {
-        let _moving = Claim::moving(extent(self.number), usize::from(own)).map_err(claim_errno)?;
+    fn relocate(&self, settings: Settings, sectors: u64, own: usize) -> Result<(), i32> {
+        let _moving = Claim::moving(extent(self.number), own).map_err(claim_errno)?;
         let old = *self.geometry.lock();
         let geometry = Geometry {
             identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),

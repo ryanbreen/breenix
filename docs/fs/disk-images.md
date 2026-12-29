@@ -29,9 +29,9 @@ A disk that was not unmounted is mounted, and the kernel's log says to check it.
 ## When a write fails
 
 After a write of a table, a folder, or an inode that failed, a filesystem takes no more changes (EROFS). What the disk
-lacks stays in memory, and sync(2), syncfs(2), fsync(2), and umount(2) give EIO from then on, since not everything that
-was written is on the disk. `umount -f` gives it up: the filesystem is gone, the disk is not marked as clean, and a check
-of it is due.
+lacks stays in memory, and syncfs(2), fsync(2), and umount(2) give EIO from then on, since not everything that was
+written is on the disk. sync(2) cannot fail, and the log has a line about it. `umount -f` gives the rest up: the
+filesystem is gone, the disk is not marked as clean, and a check of it is due.
 
 ## ext2, ext3, and ext4
 

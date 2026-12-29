@@ -19,6 +19,8 @@
 //!
 //! A swap area claims its sectors against a mount, a writer, and another swap
 //! area. So does a loop device whose blocks are about to be others of its file.
+//! An open of a loop device for writing keeps only these two away until its
+//! first write, since mount(8) has the device open while it mounts it.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -48,6 +50,8 @@ enum Role {
     /// The one filesystem there.
     Volume,
     Writer,
+    /// A loop device that is open for writing.
+    Open,
     Swap,
     Move,
 }
@@ -59,7 +63,14 @@ impl Role {
 }
 
 fn excludes((held, by): &(Extent, Role), extent: &Extent, role: Role) -> bool {
-    (*by != role || !matches!(role, Role::Mount | Role::Writer)) && held.overlaps(extent)
+    let share = match (*by, role) {
+        (Role::Mount, Role::Mount) | (Role::Writer, Role::Writer) => true,
+        // A move is short, and what is opened then sees the blocks after it.
+        (Role::Open, by) => !matches!(by, Role::Swap | Role::Move),
+        (by, Role::Open) => by != Role::Swap,
+        _ => false,
+    };
+    !share && held.overlaps(extent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,12 +105,17 @@ impl Claim {
         Self::take(extent, Role::Writer)
     }
 
+    /// Refused by a swap area alone.
+    pub fn open(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Open)
+    }
+
     /// The claim of a device whose blocks are about to move. The caller itself
-    /// can be `own` writers of all of it.
+    /// can have `own` claims on all of it, by an open for writing.
     pub fn moving(extent: Extent, own: usize) -> Result<Self, Refused> {
         let mut claims = CLAIMS.lock();
         let used = claims.iter().filter(|claim| excludes(claim, &extent, Role::Move)).count();
-        let mine = claims.iter().filter(|claim| **claim == (extent, Role::Writer)).count().min(own);
+        let mine = claims.iter().filter(|claim| matches!(claim, (all, Role::Writer | Role::Open) if *all == extent)).count().min(own);
         if used > mine {
             return Err(Refused::Busy);
         }
@@ -197,7 +213,9 @@ pub fn swap_on(extent: Extent) -> bool {
 /// disk covered by `whole`. A writer of the whole disk does not count: it is
 /// the one changing the table, as for `partition_open_for_writing`.
 pub fn in_use(extent: Extent, whole: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| held.overlaps(&extent) && !(*role == Role::Writer && *held == whole))
+    CLAIMS.lock().iter().any(|(held, role)| {
+        held.overlaps(&extent) && *role != Role::Open && !(*role == Role::Writer && *held == whole)
+    })
 }
 
 /// Whether a partition of the disk covered by `whole` is open for writing. A
@@ -328,7 +346,22 @@ mod tests {
             }
             drop(used);
         }
-        // The caller's own open, and another one.
+        // Opens for writing keep it in place, and no mount or writer away.
+        let mine = Claim::open(whole).unwrap();
+        assert_eq!(Claim::moving(whole, 0).unwrap_err(), Refused::Busy);
+        drop(Claim::moving(whole, 1).unwrap());
+        let other = Claim::open(whole).unwrap();
+        assert_eq!(Claim::moving(whole, 1).unwrap_err(), Refused::Busy);
+        for take in [Claim::writer, Claim::mount, Claim::volume] {
+            drop(take(whole).unwrap());
+        }
+        assert_eq!(Claim::swap(whole).unwrap_err(), Refused::Busy);
+        assert!(!in_use(one, whole));
+        drop((mine, other));
+        let swap = Claim::swap(whole).unwrap();
+        assert_eq!(Claim::open(whole).unwrap_err(), Refused::Busy);
+        drop(swap);
+        // The caller's own open that has written, and another one.
         let mine = Claim::writer(whole).unwrap();
         assert_eq!(Claim::moving(whole, 0).unwrap_err(), Refused::Busy);
         let other = Claim::writer(whole).unwrap();
