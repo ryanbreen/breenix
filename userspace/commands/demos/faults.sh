@@ -198,6 +198,7 @@ demo-network column curl nc ss
 demo-patch cmp diff diff3 patch
 demo-signals pgrep timeout
 demo-text column comm curl join sort tr uniq
+demo-tmux cal htop tmux
 demo-users column find getent sort stat xargs
 END_OF_LIST
 
