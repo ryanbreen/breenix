@@ -12,7 +12,8 @@
 //!
 //! Each service has a session of its own. When its main process ends and the service is
 //! to start again, or was stopped, init ends the processes that are left in the session
-//! first, in the same way: they can hold the port that the next one needs.
+//! first, in the same way: they can hold the port that the next one needs. It looks at the
+//! session again until it is empty, also when it cannot be read or a process does not end.
 //!
 //! `svc` asks for changes on `/run/breenix/svc.sock`, one line per
 //! connection (`start NAME`, `stop NAME`, `restart NAME`, `reload`), and gets
@@ -64,6 +65,8 @@ const TICK_MS: u64 = 50;
 const REQUEST_MS: u64 = 2_000;
 /// What SIGKILL has not ended in this time is taken to be stuck in the kernel.
 const KILL_WAIT_MS: u64 = 10_000;
+/// The longest pause between two looks at the session of a service that does not end.
+const SESSION_PAUSE_MS: u64 = 10_000;
 /// `/proc/net/pnp` is read at most this often while a service waits for the network.
 const NETWORK_POLL_MS: u64 = 250;
 
@@ -168,12 +171,41 @@ fn whole_session(service: &Service) -> bool {
 }
 
 /// The processes of session `id`: what the main process of a service has left. A process that made a session
-/// of its own is on its own.
-fn session_processes(id: i32) -> Vec<i32> {
-    if id == 0 { return Vec::new(); }
-    let text = std::fs::read_to_string("/proc/pids").unwrap_or_default();
-    text.split_whitespace().filter_map(|pid| pid.parse().ok())
-        .filter(|&pid| process::getsid(pid).is_ok_and(|session| session.raw() as i32 == id)).collect()
+/// of its own is on its own, and one that has ended and waits for its parent holds nothing.
+fn session_processes(id: i32) -> Result<Vec<i32>, String> {
+    if id == 0 { return Ok(Vec::new()); }
+    let has_ended = |pid| std::fs::read_to_string(&format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')));
+    let mut dead = Vec::new();
+    for _ in 0..4 {
+        let text = std::fs::read_to_string("/proc/pids").map_err(|e| format!("/proc/pids: {e}"))?;
+        let mut left = Vec::new();
+        // One that has ended since the list was made can have started another one, which the list lacks.
+        let mut again = false;
+        for pid in text.split_whitespace().filter_map(|pid| pid.parse().ok()) {
+            match process::getsid(pid) {
+                Ok(session) if session.raw() as i32 != id || dead.contains(&pid) => {}
+                Ok(_) if !has_ended(pid) => left.push(pid),
+                Ok(_) => { dead.push(pid); again = true; }
+                Err(_) => again = true,
+            }
+        }
+        if !left.is_empty() || !again { return Ok(left); }
+    }
+    Err("processes come and go all the time".into())
+}
+
+/// A main process that has ended, while init ends the others of its session.
+struct Ended {
+    status: i32,
+    at_ms: u64,
+    /// Who has had the signal of the moment: SIGTERM, or SIGKILL after the stop timeout.
+    told: Vec<i32>,
+    /// The next look at the session, and the pause before it, which grows.
+    look_ms: u64,
+    pause_ms: u64,
+    /// The log has said that it takes long.
+    said: bool,
 }
 
 /// What follows a requested stop.
@@ -200,8 +232,8 @@ struct Entry {
     pid: i32,
     /// The session whose processes end with the main one, or 0.
     session: i32,
-    /// The main process's exit status and when it ended, while others of the session are left.
-    ended: Option<(i32, u64)>,
+    /// Set while others of the session are left.
+    ended: Option<Ended>,
     started_ms: u64,
     first_start_ms: u64,
     since_ms: u64,
@@ -257,7 +289,8 @@ impl Entry {
 
     /// A process of the service: the main one, or when that has ended, one of those it left.
     fn shown_pid(&self) -> i32 {
-        if self.pid != 0 { self.pid } else { session_processes(self.session).first().copied().unwrap_or(self.session) }
+        if self.pid != 0 { return self.pid; }
+        session_processes(self.session).ok().and_then(|left| left.first().copied()).unwrap_or(self.session)
     }
 
     fn set(&mut self, state: State, now: u64) {
@@ -587,11 +620,10 @@ impl Supervisor {
         if unready || self.shutdown.is_some() || self.entries.iter().any(|e| e.log.as_ref().is_some_and(Log::waits)) {
             return SOON;
         }
-        // The others of a session are no children of init's until the main process has ended.
-        if self.entries.iter().any(|e| e.ended.is_some()) { return SOON; }
         let mut next: Option<u64> = None;
         let mut by = |at: u64| next = Some(next.map_or(at, |next| next.min(at)));
         for entry in &self.entries {
+            if let Some(ended) = &entry.ended { by(ended.look_ms); }
             match entry.state {
                 State::Stopping if !entry.killed => by(entry.stop_deadline_ms),
                 State::Running if entry.quick_failures > 0 => by(entry.started_ms + services::STABLE_MS),
@@ -610,7 +642,7 @@ impl Supervisor {
             }
         }
         for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
-        if let Some(at) = self.names.as_ref().and_then(|names| names.next_ms()) { by(at); }
+        if let Some(names) = &self.names { by(names.next_ms()); }
         next
     }
 
@@ -627,8 +659,8 @@ impl Supervisor {
         self.serve();
         let now = now_ms();
         self.looked_ms = now;
-        self.finish_sessions(now);
         self.enforce_stops(now);
+        self.end_sessions(now);
         if self.shutdown.is_some() {
             self.shutdown_tick(now);
         } else {
@@ -727,8 +759,8 @@ impl Supervisor {
         let now = now as u64;
         let (_, empty) = self.reap_children(None);
         let empty = empty.map_err(|e| format!("reap processes {}: {e}", sequence_processes()))?;
-        self.finish_sessions(now);
         self.enforce_stops(now);
+        self.end_sessions(now);
         self.drain_logs();
         if self.changed {
             self.changed = false;
@@ -1150,49 +1182,73 @@ impl Supervisor {
                 } else {
                     self.notices.say(&format!("[init] Process {} exited (code {})", pid, process::wexitstatus(status)));
                 }
+                // It can have been the last of a session.
+                for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) { ended.look_ms = now; }
                 continue;
             };
             self.changed = true;
             let entry = &mut self.entries[index];
             entry.pid = 0;
             entry.last_exit = exit_text(status);
-            entry.ended = Some((status, now));
+            entry.ended = Some(Ended { status, at_ms: now, told: Vec::new(), look_ms: now, pause_ms: 0, said: false });
             // One that is done has done its work, and what it started may be that work: `mount -a` leaves servers.
             let again = entry.state == State::Stopping
                 || services::after_exit(entry.def.restart, 0, entry.last_exit != "code:0", 0).restart;
-            let left = if again { session_processes(entry.session) } else { Vec::new() };
-            if left.is_empty() {
+            if !again {
                 self.finish(index, now);
                 continue;
             }
-            self.notices.say(&format!("[init] {} left {} processes; ending them", entry.def.name, left.len()));
             if entry.state != State::Stopping {
                 entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
                 entry.killed = false;
                 entry.after_stop = AfterStop::Policy;
                 entry.set(State::Stopping, now);
             }
-            for pid in left {
-                let _ = signal::kill(pid, if entry.killed { signal::SIGKILL } else { signal::SIGTERM });
-            }
+            self.end_session(index, now);
         }
     }
 
-    /// Go on with the services whose session has ended after the main process, or whose time is over.
-    fn finish_sessions(&mut self, now: u64) {
-        for index in (0..self.entries.len()).rev() {
-            let entry = &self.entries[index];
-            if entry.ended.is_some() && (entry.survived_kill(now) || session_processes(entry.session).is_empty()) {
-                self.changed = true;
-                self.finish(index, now);
-            }
+    fn end_sessions(&mut self, now: u64) {
+        for index in (0..self.entries.len()).rev() { self.end_session(index, now); }
+    }
+
+    /// If it is time, end what the main process left in its session, and go on with the service when nothing is.
+    fn end_session(&mut self, index: usize, now: u64) {
+        let entry = &mut self.entries[index];
+        let survived = entry.survived_kill(now);
+        let Some(ended) = entry.ended.as_mut().filter(|ended| now >= ended.look_ms) else { return };
+        let left = session_processes(entry.session);
+        if left.as_ref().is_ok_and(Vec::is_empty) {
+            self.changed = true;
+            return self.finish(index, now);
         }
+        let first = ended.pause_ms == 0;
+        ended.pause_ms = (ended.pause_ms * 2).clamp(TICK_MS, SESSION_PAUSE_MS);
+        ended.look_ms = now + ended.pause_ms;
+        let (name, signal) = (&entry.def.name, if entry.killed { signal::SIGKILL } else { signal::SIGTERM });
+        for &pid in left.iter().flatten().filter(|pid| !ended.told.contains(pid)) {
+            let _ = signal::kill(pid, signal);
+        }
+        let trouble = match left {
+            Err(why) => format!("cannot tell what {name} left: {why}"),
+            Ok(left) => {
+                if first { self.notices.say(&format!("[init] {name} left processes {left:?}; ending them")); }
+                ended.told = left;
+                if !survived { return; }
+                format!("{name} left processes {:?}, which did not exit after SIGKILL", ended.told)
+            }
+        };
+        if !core::mem::replace(&mut ended.said, true) {
+            self.notices.say(&format!("[init] {trouble}; trying again until none is left"));
+        }
+        // Whoever waits for the service in `svc` hears it too.
+        for started in [false, true] { entry.answer(started, &format!("error {trouble}; init goes on trying")); }
     }
 
     /// No process of the service is left: do what was asked for, or what its policy says.
     fn finish(&mut self, index: usize, now: u64) {
         let entry = &mut self.entries[index];
-        let Some((status, ended_ms)) = entry.ended.take() else { return };
+        let Some(Ended { status, at_ms: ended_ms, .. }) = entry.ended.take() else { return };
         let failed = entry.last_exit != "code:0";
         let run_ms = ended_ms.saturating_sub(entry.started_ms);
         let terminal = login_terminal(&entry.def);
@@ -1243,11 +1299,12 @@ impl Supervisor {
                     entry.def.name,
                     entry.def.stop_timeout_ms / 1000
                 ));
-                let mut processes = session_processes(entry.session);
-                if entry.pid != 0 && !processes.contains(&entry.pid) { processes.push(entry.pid); }
-                for pid in processes {
-                    let _ = signal::kill(pid, signal::SIGKILL);
+                if let Some(ended) = &mut entry.ended {
+                    // `end_session` does the rest.
+                    (ended.told, ended.look_ms) = (Vec::new(), now);
+                    continue;
                 }
+                if entry.pid != 0 { let _ = signal::kill(entry.pid, signal::SIGKILL); }
             }
         }
     }

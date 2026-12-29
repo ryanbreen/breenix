@@ -381,13 +381,13 @@ fn read_file<'a>(path: &str, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, DnsE
     read.map(|size| Some(&buf[..size]))
 }
 
-/// The servers of /etc/resolv.conf, which init keeps as the network says until
-/// somebody writes their own there. If it has none, the network's.
+/// The servers of /etc/resolv.conf: the network's, or those that somebody wrote
+/// there. If it has none, the network's.
 ///
 /// DHCP management remains authoritative while discovery or renewal is pending.
 /// Static virtual-network fallbacks are only for interfaces without DHCP policy.
 fn network_servers() -> Result<(bool, [Option<SocketAddr>; conf::SERVERS]), DnsError> {
-    let mut buf = [0; 1024];
+    let mut buf = [0; 2048];
     let text = read_file("/etc/resolv.conf", &mut buf).ok().flatten().unwrap_or_default();
     if let Some(chosen) = chosen_servers(text, crate::netdev::index) {
         return Ok(chosen);
@@ -415,7 +415,7 @@ fn parse_network_servers(
     let mut required = false;
     for line in text.split(|byte| *byte == b'\n') {
         required |= line == b"#PROTO: DHCP";
-        config.line(line.split(u8::is_ascii_whitespace), &scope);
+        config.line(line.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()), &scope);
     }
     let mut servers = [None; conf::SERVERS];
     servers.iter_mut().zip(config.servers()).for_each(|(slot, server)| *slot = Some(server));
@@ -580,6 +580,7 @@ mod tests {
             .map(|(only, told)| resolver_candidates(only, told).into_iter().flatten().count());
         assert_eq!(chosen("search example\n"), None);
         assert_eq!(chosen("nameserver 192.0.2.7\n"), Some(1));
+        assert_eq!(chosen("nameserver  192.0.2.7 \nnameserver\t \t192.0.2.8\n"), Some(2));
         assert_eq!(chosen("#MANUAL\nnameserver 192.0.2.7\n"), Some(4));
     }
 

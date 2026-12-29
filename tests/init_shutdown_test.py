@@ -22,7 +22,8 @@ mod signal {
  pub const SIGTERM: i32 = 15; pub const SIGKILL: i32 = 9;
  pub fn kill(pid: i32, sig: i32) -> Result<(), String> { super::event(&format!("kill {pid} {sig}")); Ok(()) }
 }
-fn session_processes(_: i32) -> Vec<i32> { vec![] }
+fn session_processes(_: i32) -> Result<Vec<i32>, String> { Ok(vec![]) }
+struct Ended { told: Vec<i32>, look_ms: u64 }
 mod bu_initctl {
  pub struct Records;
  impl Records {
@@ -42,7 +43,7 @@ fn sweep_logins() -> bool {
 #[derive(Clone, Copy)] enum AfterStop { Stay }
 enum Need { Service(String) }
 struct Service { name: String, needs: Vec<Need>, stop_timeout_ms: u64 }
-struct Entry { def: Service, state: State, pid: i32, session: i32, stop_deadline_ms: u64, killed: bool, left_behind: bool,
+struct Entry { def: Service, state: State, pid: i32, session: i32, ended: Option<Ended>, stop_deadline_ms: u64, killed: bool, left_behind: bool,
  after_stop: AfterStop, outputs: Vec<()> }
 impl Entry { fn set(&mut self, state: State, _: u64) { self.state = state; }
  SURVIVED }
@@ -64,7 +65,7 @@ impl Supervisor {
  FUNCTIONS
 }
 fn service(name: &str, pid: i32) -> Entry {
- Entry { def: Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 }, state: State::Running, pid, session: 0,
+ Entry { def: Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 }, state: State::Running, pid, session: 0, ended: None,
   stop_deadline_ms: 0, killed: false, left_behind: false, after_stop: AfterStop::Stay, outputs: vec![] }
 }
 /// Tick until the shutdown is over. With `stuck`, no signal ends process 7. With

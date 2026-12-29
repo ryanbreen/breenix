@@ -7,7 +7,13 @@ struct World {
     events: Vec<String>,
     children: Vec<i32>,
     /// The process of this number is in the session of that one.
-    worker: (i32, i32),
+    workers: Vec<(i32, i32)>,
+    /// When the first one is told to end, it starts the second one.
+    forks: Option<(i32, i32)>,
+    /// These are in the list of processes, and have ended.
+    zombies: Vec<i32>,
+    /// /proc cannot be read until then.
+    unreadable_until: u64,
     ready: Vec<i32>,
     stubborn: i32,
     immortal: bool,
@@ -39,8 +45,15 @@ mod std {
                     if w.borrow().mounted { mounts.push_str("//site/share /shares/data ufs rw 0 0\n"); }
                     mounts
                 }),
-                "/proc/pids" => crate::WORLD.with(|w| w.borrow().children.iter()
-                    .map(|p| format!("{p}\n")).collect()),
+                "/proc/pids" => return crate::WORLD.with(|w| {
+                    let w = w.borrow();
+                    if w.now < w.unreadable_until { return Err(::std::io::Error::other("no memory")); }
+                    Ok(w.children.iter().chain(&w.zombies).map(|p| format!("{p}\n")).collect())
+                }),
+                path if path.ends_with("/stat") => {
+                    let zombie = crate::WORLD.with(|w| w.borrow().zombies.iter().any(|z| path == format!("/proc/{z}/stat")));
+                    format!("1 (a) b) {} 1 1 1", if zombie { "Z" } else { "S" })
+                }
                 _ => panic!("unexpected read {path}"),
             })
         }
@@ -88,8 +101,8 @@ mod process {
     pub struct Pid(i32);
     impl Pid { pub fn raw(&self) -> i32 { self.0 } }
     pub fn getsid(pid: i32) -> Result<Pid, ()> {
-        let (worker, leader) = crate::WORLD.with(|w| w.borrow().worker);
-        Ok(Pid(if pid == worker { leader } else { pid }))
+        let session = crate::WORLD.with(|w| w.borrow().workers.iter().find(|w| w.0 == pid).map(|w| w.1));
+        Ok(Pid(session.unwrap_or(pid)))
     }
     pub fn waitpid(pid: i32, status: &mut i32, flags: i32) -> Result<Pid, crate::libbreenix::error::Error> {
         assert_eq!((pid, flags), (-1, WNOHANG));
@@ -129,6 +142,10 @@ mod signal {
             }
             for target in targets {
                 if target == w.stubborn && (sig != SIGKILL || w.immortal) { continue; }
+                if let Some((_, child)) = w.forks.take_if(|forks| forks.0 == target) {
+                    w.children.push(child);
+                    w.workers.push((child, 30));
+                }
                 if !w.ready.contains(&target) { w.ready.push(target); }
             }
             Ok(())
@@ -161,7 +178,7 @@ impl State {
 enum AfterStop { Policy, Stay, Start, Remove }
 struct Definition { name: String, needs: Vec<Need>, stop_timeout_ms: u64, restart: () }
 struct Entry {
-    def: Definition, state: State, pid: i32, session: i32, ended: Option<(i32, u64)>, after_stop: AfterStop,
+    def: Definition, state: State, pid: i32, session: i32, ended: Option<Ended>, after_stop: AfterStop,
     stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64,
     quick_failures: u32, crash_loop_reported: bool, failures: Failures,
     next_ms: u64, log: Option<Log>, outputs: Vec<Output>,
@@ -174,7 +191,7 @@ impl Entry {
     // SURVIVED
 }
 struct Notices;
-impl Notices { fn say(&mut self, _: &str) {} }
+impl Notices { fn say(&mut self, text: &str) { event(text.into()); } }
 struct Log(Vec<u8>);
 impl Log {
     fn retry(&mut self) {}
@@ -261,7 +278,7 @@ fn dependency_stop_mount_readback_sweep_reap_and_log_drain() {
 fn what_a_service_left_ends_before_its_next_run() {
     let run = |ends: &dyn Fn(&mut Supervisor), stubborn: i32| {
         let mut s = supervisor();
-        WORLD.with(|w| { let mut w = w.borrow_mut(); w.children.push(31); w.worker = (31, 30); w.stubborn = stubborn; });
+        WORLD.with(|w| { let mut w = w.borrow_mut(); w.children.push(31); w.workers.push((31, 30)); w.stubborn = stubborn; });
         ends(&mut s);
         while s.entries[0].state != State::Stopped && s.entries[0].state != State::Backoff {
             s.sequence_poll().unwrap();
@@ -279,6 +296,50 @@ fn what_a_service_left_ends_before_its_next_run() {
     assert_eq!(run(&crash, 31), (State::Backoff, vec!["signal 31 15 at 0".into(), "signal 31 9 at 150".into()]));
     let stop = |s: &mut Supervisor| Supervisor::stop(&mut s.entries[0], AfterStop::Stay, 0);
     assert_eq!(run(&stop, 0), (State::Stopped, vec!["signal 30 15 at 0".into(), "signal 31 15 at 0".into()]));
+}
+/// The leaf's main process ends, and 31 is left. `change` says what is odd. What init did, and when it was through.
+fn crash(change: impl Fn(&mut World)) -> (Vec<String>, u64) {
+    let mut s = supervisor();
+    WORLD.with(|w| {
+        let mut w = w.borrow_mut();
+        w.children.push(31);
+        w.workers.push((31, 30));
+        w.ready.push(30);
+        change(&mut w);
+    });
+    while s.entries[0].state != State::Backoff && now_ms() < 200_000 {
+        s.sequence_poll().unwrap();
+        assert!(s.entries[0].pid == 0 && s.entries[1].state == State::Running);
+        WORLD.with(|w| w.borrow_mut().now += 50);
+    }
+    WORLD.with(|w| {
+        let w = w.borrow();
+        let told = |e: &&String| e.starts_with("signal") || e.contains(" left");
+        (w.events.iter().filter(told).cloned().collect(), w.now)
+    })
+}
+const LEFT: &str = "[init] leaf left processes [31]; ending them";
+#[test]
+fn a_service_starts_only_when_its_session_is_empty() {
+    // A worker that starts another one when it is told to end.
+    let (events, _) = crash(|w| w.forks = Some((31, 32)));
+    assert_eq!(events, ["signal 31 15 at 0", LEFT, "signal 32 15 at 0"]);
+    // The list of processes cannot be read: nothing starts, and the log has one line about it.
+    let (events, end) = crash(|w| w.unreadable_until = 3_000);
+    let why = "[init] cannot tell what leaf left: /proc/pids: no memory; trying again until none is left";
+    assert_eq!(events[0], why);
+    assert_eq!(events.iter().filter(|e| e.contains("cannot tell")).count(), 1);
+    assert!(events.last().unwrap().starts_with("signal 31 9 at ") && (3_000..7_000).contains(&end), "{events:?} {end}");
+    // One that SIGKILL does not end holds the service up, is named once, and is looked at more and more seldom.
+    let (events, end) = crash(|w| (w.stubborn, w.immortal) = (31, true));
+    let why = "[init] leaf left processes [31], which did not exit after SIGKILL; trying again until none is left";
+    assert_eq!(end, 200_000);
+    assert_eq!(events, ["signal 31 15 at 0", LEFT, "signal 31 9 at 150", why]);
+    let looks = WORLD.with(|w| w.borrow().events.iter().filter(|e| *e == "read /proc/pids").count());
+    assert!(looks < 40, "{looks}");
+    // One that has ended and waits for its parent, which is not in the session, holds nothing.
+    let (events, end) = crash(|w| { w.zombies.push(33); w.workers.push((33, 30)); });
+    assert_eq!((events, end), (vec!["signal 31 15 at 0".to_string(), LEFT.to_string()], 50));
 }
 #[test]
 fn mount_left_after_successful_umount_is_an_error_before_sweep() {

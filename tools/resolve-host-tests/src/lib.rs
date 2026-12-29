@@ -23,37 +23,31 @@ pub mod netdb;
 #[path = "../../../userspace/programs/src/init_resolv.rs"]
 mod init_resolv;
 
-/// Init fills in resolv.conf(5) from the network as long as nobody has changed it.
+/// Init's file says what the network says. What somebody writes there stays until that changes.
 #[test]
-fn the_networks_servers_until_somebody_writes_theirs() {
-    use std::fs::{read_to_string, remove_file, write};
+fn the_networks_file_is_written_when_its_answer_changes() {
+    use std::fs::{read_to_string, write};
     let dir = std::env::temp_dir().join(format!("init-resolv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (file, told) = (dir.join("resolv.conf"), dir.join("pnp"));
-    let keep = || init_resolv::keep(&file, &told).unwrap();
-    let has = |line: &str| read_to_string(&file).unwrap().lines().any(|l| l == line);
+    let mut last = None;
+    let mut keep = |says: &str| {
+        write(&told, says).unwrap();
+        init_resolv::keep(&file, &told, &mut last).unwrap()
+    };
+    let has = |says: &str| {
+        let text = read_to_string(&file).unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        head.starts_with("# ") && head.len() < 200 && rest == says
+    };
+    // An image has a link there, and nothing is written to where it leads.
     std::os::unix::fs::symlink(&told, &file).unwrap();
-    write(&told, "#PROTO: DHCP\n").unwrap();
-    assert!(!keep() && file.is_symlink(), "before a lease");
-    write(&told, "#PROTO: DHCP\nnameserver 192.0.2.1\n").unwrap();
-    assert!(keep() && !file.is_symlink() && has("nameserver 192.0.2.1"), "the image's link gives way");
-    assert!(!keep(), "nothing new");
-    write(&told, "#PROTO: DHCP\nnameserver 192.0.2.2\nsearch example\n").unwrap();
-    assert!(keep() && has("nameserver 192.0.2.2") && !has("nameserver 192.0.2.1"), "another network");
-    write(&told, "#PROTO: DHCP\n").unwrap();
-    assert!(!keep() && has("nameserver 192.0.2.2"), "no network");
-    write(&told, "#PROTO: DHCP\nnameserver 192.0.2.3\n").unwrap();
-    // Appended to, with one line replaced as Preferences does it, written anew, emptied, and a link elsewhere.
-    let text = read_to_string(&file).unwrap();
-    for theirs in [text.clone() + "options rotate\n", text.replace("192.0.2.2", "192.0.2.9"), "nameserver 192.0.2.9\n".into(), "".into()] {
-        write(&file, &theirs).unwrap();
-        assert!(!keep() && read_to_string(&file).unwrap() == theirs, "{theirs}");
-    }
-    remove_file(&file).unwrap();
-    std::os::unix::fs::symlink(dir.join("elsewhere"), &file).unwrap();
-    assert!(!keep() && file.is_symlink());
-    remove_file(&file).unwrap();
-    assert!(keep() && has("nameserver 192.0.2.3"), "one that is gone comes back");
+    assert!(keep("#PROTO: DHCP\n") && !file.is_symlink() && has("#PROTO: DHCP\n"), "before a lease");
+    let one = "#PROTO: DHCP\nnameserver 192.0.2.1\nsearch example\n";
+    assert!(keep(one) && has(one) && !keep(one));
+    write(&file, "nameserver 192.0.2.9\n").unwrap();
+    assert!(!keep(one) && read_to_string(&file).unwrap() == "nameserver 192.0.2.9\n", "somebody's");
+    assert!(keep("#PROTO: DHCP\n") && has("#PROTO: DHCP\n"), "a lease without servers");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 /// The host's interfaces, as the tests set them up.
