@@ -32,9 +32,27 @@ pub(crate) struct Regime {
     atomic_level: bool,
     from_user: bool,
     steps: FaultSteps,
+    /// A step ended `OutOfMemory`. That is the fault's end then: a later step would
+    /// find no mapping for a page of the stack, or for one to copy.
+    out_of_memory: core::cell::Cell<bool>,
 }
 
 impl Regime {
+    /// Whether the fault got no memory, which ends its process with SIGKILL and
+    /// not with the signal for an address without a mapping.
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory.get()
+    }
+
+    fn step(&self, step: impl FnOnce() -> Resolution) -> Resolution {
+        if self.out_of_memory() {
+            return Resolution::OutOfMemory;
+        }
+        let end = step();
+        self.out_of_memory.set(end == Resolution::OutOfMemory);
+        end
+    }
+
     /// Enter for a fault: `from_user` for a user-mode access; `may_sleep`
     /// when it is a user-mode access or a user-copy routine's, and the
     /// interrupted context had interrupts enabled. `atomic_level` keeps the
@@ -51,7 +69,15 @@ impl Regime {
         } else if atomic_level {
             crate::per_cpu::preemption_hold();
         }
-        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, from_user, steps: FaultSteps::new() }
+        Self {
+            mode,
+            level,
+            unmasked,
+            atomic_level: !unmasked && atomic_level,
+            from_user,
+            steps: FaultSteps::new(),
+            out_of_memory: core::cell::Cell::new(false),
+        }
     }
 
     /// For a system call that resolves what would be a fault in another
@@ -65,6 +91,7 @@ impl Regime {
             atomic_level: false,
             from_user: false,
             steps: FaultSteps::new(),
+            out_of_memory: core::cell::Cell::new(false),
         }
     }
 }
@@ -105,7 +132,7 @@ pub(crate) fn resolve(
     from_user: bool,
     lookup: impl FnMut(&super::address_space::Mapping) -> Lookup<NoTarget>,
 ) -> Resolution {
-    regime.steps.step(|| space.resolve_fault(&KernelFaultEnv, from_user, regime.mode, lookup))
+    regime.step(|| regime.steps.step(|| space.resolve_fault(&KernelFaultEnv, from_user, regime.mode, lookup)))
 }
 
 /// A resolution step's `FaultOutcome` as a lookup result.
@@ -221,7 +248,8 @@ pub(crate) fn mapping_fault(
         brought = end == Resolution::Resolved;
         end
     };
-    let result = space.resolve_fault_then(&KernelFaultEnv, &regime.steps, from_user, regime.mode, lookup, bring);
+    let result = regime
+        .step(|| space.resolve_fault_then(&KernelFaultEnv, &regime.steps, from_user, regime.mode, lookup, bring));
     if result == Resolution::Resolved {
         crate::task::usage::fault(brought);
     }

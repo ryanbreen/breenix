@@ -369,6 +369,9 @@ pub enum ProgressEnd {
     Woken,
     /// A kill ended the wait.
     Killed,
+    /// A signal or a stop ended a wait that those end (`wait_past_unless_signaled`).
+    /// What the system call fails with.
+    Interrupted(i32),
     /// No memory for the wait's queue entry; it did not publish.
     NoMemory,
     /// The context may not park (a receipt is written); it did not publish.
@@ -425,30 +428,39 @@ impl Progress {
     #[cfg(not(test))]
     #[track_caller]
     pub fn wait_past(&self, seen: u64) -> ProgressEnd {
-        self.wait(seen, None)
+        self.wait(seen, None, crate::task::park::WaitMode::Killable)
     }
 
     /// `wait_past`, or until monotonic time `until`, which ends it as `Woken`.
     #[cfg(not(test))]
     #[track_caller]
     pub fn wait_past_by(&self, seen: u64, until: u64) -> ProgressEnd {
-        self.wait(seen, Some(until))
+        self.wait(seen, Some(until), crate::task::park::WaitMode::Killable)
+    }
+
+    /// `wait_past_by` for a system call, which a signal or a stop ends as it does
+    /// any other wait of one.
+    #[cfg(not(test))]
+    #[track_caller]
+    pub fn wait_past_unless_signaled(&self, seen: u64, until: u64) -> ProgressEnd {
+        self.wait(seen, Some(until), crate::task::park::WaitMode::Interruptible)
     }
 
     #[cfg(not(test))]
     #[track_caller]
-    fn wait(&self, seen: u64, until: Option<u64>) -> ProgressEnd {
-        use crate::task::park::{self, WaitEnd, WaitMode};
+    fn wait(&self, seen: u64, until: Option<u64>, mode: crate::task::park::WaitMode) -> ProgressEnd {
+        use crate::task::park::{self, WaitEnd};
         park::announce(&self.parker.waiters);
-        let end = park::wait(&self.parker.queue, || self.seq() != seen, until, WaitMode::Killable);
+        let end = park::wait(&self.parker.queue, || self.seq() != seen, until, mode);
         park::withdraw(&self.parker.waiters);
         match end {
             Err(_) => ProgressEnd::NotSleepable,
             Ok(WaitEnd::Condition) => ProgressEnd::Advanced,
             Ok(WaitEnd::Killed) => ProgressEnd::Killed,
             Ok(WaitEnd::NoMemory) => ProgressEnd::NoMemory,
-            // A killable wait ends otherwise by a wake or at its deadline.
-            Ok(WaitEnd::Woken | WaitEnd::Timeout | WaitEnd::Interrupted(_)) => ProgressEnd::Woken,
+            Ok(WaitEnd::Interrupted(error)) => ProgressEnd::Interrupted(error),
+            // It ends otherwise by a wake or at its deadline.
+            Ok(WaitEnd::Woken | WaitEnd::Timeout) => ProgressEnd::Woken,
         }
     }
 

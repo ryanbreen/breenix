@@ -528,6 +528,7 @@ fn complete_wait(
                     }
                     match manager.reap_row(child_pid, reaper, exit_code) {
                         crate::process::manager::ReapOutcome::Claimed(row) => {
+                            crate::memory::oom::note_changed();
                             evicted = row;
                             waiters = manager.child_waiters_beside(reaper);
                         }

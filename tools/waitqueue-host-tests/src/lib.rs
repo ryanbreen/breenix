@@ -88,6 +88,14 @@ mod socket {
 }
 
 #[cfg(test)]
+#[path = "../../test-support/oom_once.rs"]
+mod oom_once;
+#[cfg(test)]
+mod memory {
+    pub(crate) use crate::oom_once as oom;
+}
+
+#[cfg(test)]
 mod syscall {
     use crate::socket_wait::{reach, Point, MACHINE};
 
@@ -96,6 +104,7 @@ mod syscall {
         pub const EINTR: i32 = 4;
         pub const EAGAIN: i32 = 11;
         pub const ENOMEM: i32 = 12;
+        pub const RESTART_CALL: i32 = 512;
     }
 
     /// `check_signals_for_eintr` would not see the stop.

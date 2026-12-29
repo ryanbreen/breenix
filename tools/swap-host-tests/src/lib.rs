@@ -11,13 +11,14 @@ mod areas;
 mod header;
 #[path = "../../../kernel/src/memory/swap/report.rs"]
 mod report;
-#[path = "../../../kernel/src/memory/swap/retry.rs"]
-mod retry;
+#[path = "../../../kernel/src/memory/refused_call.rs"]
+mod refused_call;
 #[path = "../../../kernel/src/memory/swap/shadow.rs"]
 mod shadow;
 #[path = "../../../kernel/src/memory/swap/slots.rs"]
 mod slots;
 
+use refused_call::Then;
 use areas::{Areas, Entry, Usage, MOST_AREAS};
 use header::{last_page, request, Request, PAGE};
 use shadow::{hold_page, NoMemory, Shadow, Spare};
@@ -569,39 +570,269 @@ fn proc_swaps_has_the_reference_columns() {
     );
 }
 
-/// With memory full and pages that could go to swap, an open of
-/// /proc/self/status got ENOMEM, as only a fault waited for `swapd`.
-#[test]
-fn an_open_of_a_proc_file_that_finds_no_memory_is_made_again() {
-    const MOST: u32 = 4;
-    // The pass after which there is memory, and what the open then gives.
-    for (enough_after, opened) in [(0, true), (1, true), (MOST, true), (MOST + 1, false)] {
-        let (mut waits, mut opens) = (0, 0);
-        let free = std::cell::Cell::new(enough_after == 0);
-        let result = retry::again(
-            |result: &Result<u32, i32>| *result == Err(12),
-            || {
-                if waits == MOST {
-                    return false;
-                }
-                waits += 1;
-                free.set(waits == enough_after);
-                true
-            },
-            || {
-                opens += 1;
-                if free.get() { Ok(3) } else { Err(12) }
-            },
-        );
-        assert_eq!(result, if opened { Ok(3) } else { Err(12) }, "memory after {enough_after} passes");
-        assert_eq!((waits, opens), (enough_after.min(MOST), enough_after.min(MOST) + 1));
-    }
-    // Another error is not made again.
-    let result = retry::again(|result| *result == Err(12), || panic!("waited"), || Err::<u32, _>(2));
-    assert_eq!(result, Err(2));
+/// A machine with little memory, and a call on it that needs some.
+struct Short<'a> {
+    call: refused_call::Call,
+    now: u64,
+    freed: u64,
+    free: bool,
+    killed: bool,
+    /// Whether nothing is on its way that could give memory back.
+    stuck: bool,
+    /// What a signal ends the next wait with.
+    signal: Option<i32>,
+    waits: Vec<u64>,
+    /// What happens during a wait: `before(self, n)`, for the `n`th.
+    during: &'a dyn Fn(&mut Short, usize),
+}
 
-    // The kernel's open goes that way.
-    let source = include_str!("../../../kernel/src/syscall/fs.rs");
-    assert!(source.contains("crate::memory::swap::again(refused, || open_procfs(path, flags, through, opened))"));
-    assert_eq!(source.matches("open_procfs(").count(), 2, "an open of a proc file goes round the wait");
+const SOON: u64 = 200_000_000;
+const AT_ONCE: u64 = 10_000_000;
+
+impl refused_call::Memory for Short<'_> {
+    fn now(&mut self) -> u64 {
+        self.now
+    }
+    fn ends(&mut self) -> bool {
+        self.killed
+    }
+    fn freed(&mut self) -> u64 {
+        self.freed
+    }
+    fn is_coming(&mut self) -> bool {
+        !self.stuck
+    }
+    fn wait(&mut self, seen: u64, coming: bool) -> refused_call::Waited {
+        assert_eq!(seen, self.freed, "slept although memory came free");
+        self.now += if coming { SOON } else { AT_ONCE };
+        self.waits.push(self.now);
+        (self.during)(self, self.waits.len());
+        match self.signal.take() {
+            Some(error) => refused_call::Waited::Interrupted(error),
+            None if self.killed => refused_call::Waited::Not,
+            None => refused_call::Waited::Slept,
+        }
+    }
+}
+
+impl Short<'_> {
+    fn new<'a>(during: &'a dyn Fn(&mut Short, usize)) -> Short<'a> {
+        let call = refused_call::Call::new();
+        Short { call, now: 0, freed: 7, free: false, killed: false, stuck: false, signal: None, waits: Vec::new(), during }
+    }
+
+    /// The dispatcher's loop over a call that opens a file. How it ends, and how
+    /// often it was made.
+    fn open(&mut self, attempt: impl Fn(&mut Self, u32) -> Result<u32, i32>) -> (Result<u32, i32>, u32) {
+        self.call.begin();
+        let mut made = 0;
+        loop {
+            made += 1;
+            assert!(made < 1000, "the call never ends");
+            let result = attempt(self, made);
+            if result != Err(12) {
+                return (result, made);
+            }
+            match self.then(refused_call::Call::dispatch_again) {
+                Then::Again => {}
+                Then::Fails => return (result, made),
+                Then::Interrupted(error) => return (Err(error), made),
+            }
+        }
+    }
+
+    /// What becomes of a call or a step that failed.
+    fn then(&mut self, decide: impl Fn(&refused_call::Call, &mut Self) -> Then) -> Then {
+        let call = std::mem::replace(&mut self.call, refused_call::Call::new());
+        let then = decide(&call, self);
+        self.call = call;
+        then
+    }
+
+    /// An attempt whose one allocation finds memory once `free` is set.
+    fn allocates(&mut self, _made: u32) -> Result<u32, i32> {
+        if self.free {
+            return Ok(3);
+        }
+        self.call.refused(self.freed);
+        Err(12)
+    }
+}
+
+/// Defect: with memory full, most system calls failed with ENOMEM at once, also when
+/// a process that was just ended was about to give its memory back.
+#[test]
+fn a_call_without_memory_waits_for_it_for_a_limited_time() {
+    use refused_call::{MOST_WAITS, PATIENCE_NS};
+    let most = MOST_WAITS as usize;
+    for enough_after in 0..=most + 1 {
+        let during = |memory: &mut Short, wait| {
+            if wait == enough_after {
+                (memory.free, memory.freed) = (true, memory.freed + 1);
+            }
+        };
+        let mut memory = Short::new(&during);
+        memory.free = enough_after == 0;
+        let (result, made) = memory.open(Short::allocates);
+        assert_eq!(result, if enough_after <= most { Ok(3) } else { Err(12) }, "memory after {enough_after} waits");
+        assert_eq!((memory.waits.len(), made as usize), (enough_after.min(most), enough_after.min(most) + 1));
+    }
+
+    // Memory that came free while the call was failing is tried without a wait.
+    let mut memory = Short::new(&|_, _| panic!("waited"));
+    let (result, made) = memory.open(|memory, made| {
+        let result = memory.allocates(made);
+        (memory.free, memory.freed) = (true, 8);
+        result
+    });
+    assert_eq!((result, made), (Ok(3), 2));
+
+    // Others take what comes free, for a while and then for ever. Those waits
+    // count only once the patience is over.
+    for taken in [20, usize::MAX] {
+        let during = |memory: &mut Short, wait| {
+            memory.freed += 1;
+            memory.free = wait > taken;
+        };
+        let mut memory = Short::new(&during);
+        let (result, _) = memory.open(Short::allocates);
+        assert_eq!(result.is_ok(), taken == 20);
+        assert!(taken == 20 || (PATIENCE_NS..PATIENCE_NS + 5 * SOON).contains(&memory.now), "{}", memory.now);
+    }
+}
+
+/// The caller's limits, other errors, and a call that must not be repeated are
+/// answered at once, and a kill ends the wait.
+#[test]
+fn a_call_waits_only_for_what_the_kernel_had_no_memory_for() {
+    let mut memory = Short::new(&|_, _| panic!("waited"));
+    assert_eq!(memory.open(|_, _| Err(12)), (Err(12), 1), "a limit of the caller");
+    assert_eq!(memory.open(|memory, made| memory.allocates(made).map_err(|_| 2)), (Err(2), 1), "another error");
+    // What an earlier call was refused, and did without, is not this one's.
+    assert_eq!(memory.open(|_, _| Err(12)), (Err(12), 1), "a limit in the next call");
+    let answered = memory.open(|memory, made| {
+        let result = memory.allocates(made);
+        memory.call.only_once();
+        result
+    });
+    assert_eq!(answered, (Err(12), 1), "a call that is not made again");
+    // A call that is made again can find its limit then.
+    let gone = |memory: &mut Short, _| memory.freed += 1;
+    let mut memory = Short::new(&gone);
+    let result = memory.open(|memory, made| if made == 1 { memory.allocates(made) } else { Err(12) });
+    assert_eq!((result, memory.waits.len()), ((Err(12), 2), 1));
+
+    let killed = |memory: &mut Short, _| memory.killed = true;
+    let mut memory = Short::new(&killed);
+    assert_eq!((memory.open(Short::allocates), memory.waits.len()), ((Err(12), 1), 1));
+    let mut memory = Short::new(&|_, _| panic!("waited"));
+    memory.killed = true;
+    assert_eq!(memory.open(Short::allocates), (Err(12), 1));
+}
+
+/// Defect: a call that had to fail did so after four waits, 0.8 seconds, also with no
+/// swap, no process on its way out, and nothing to reclaim.
+#[test]
+fn a_call_answers_at_once_when_no_memory_is_on_its_way() {
+    let mut memory = Short::new(&|_, _| {});
+    memory.stuck = true;
+    assert_eq!((memory.open(Short::allocates), memory.now), ((Err(12), 1), AT_ONCE));
+    // A fault can have a process ended meanwhile, whose memory comes a little later.
+    let mut memory = Short::new(&|memory, wait| {
+        memory.stuck = false;
+        (memory.free, memory.freed) = (wait == 2, memory.freed + (wait == 2) as u64);
+    });
+    memory.stuck = true;
+    assert_eq!((memory.open(Short::allocates), memory.now), ((Ok(3), 3), AT_ONCE + SOON));
+}
+
+/// Defect: only a kill ended the wait, so that a handler ran, or a tracer had its
+/// stop, up to 30 seconds late.
+#[test]
+fn a_signal_ends_the_wait_for_memory() {
+    let mut memory = Short::new(&|memory, wait| {
+        memory.freed += 1;
+        memory.signal = (wait == 2).then_some(4);
+    });
+    assert_eq!((memory.open(Short::allocates), memory.waits.len()), ((Err(4), 2), 2));
+}
+
+/// Defect: a write that was in the file already, and then found no memory, was made
+/// again as a whole. Such a call is a mistake in `syscall::again`, which a build that
+/// checks finds. A step inside it waits all the same, for what it needs itself.
+#[test]
+fn a_call_that_has_changed_something_is_not_made_again() {
+    let frees = |memory: &mut Short, _| (memory.free, memory.freed) = (true, memory.freed + 1);
+    let attempt = |undo: bool| {
+        std::panic::catch_unwind(|| {
+            Short::new(&frees).open(|memory, made| {
+                memory.call.changed();
+                if undo {
+                    memory.call.undone();
+                }
+                memory.allocates(made)
+            })
+        })
+    };
+    assert!(attempt(false).is_err(), "made again with a change");
+    assert_eq!(attempt(true).unwrap(), (Ok(3), 2));
+
+    let mut memory = Short::new(&frees);
+    memory.call.begin();
+    memory.call.changed();
+    memory.call.only_once();
+    memory.call.begin_step();
+    assert_eq!(memory.allocates(1), Err(12));
+    assert_eq!(memory.then(refused_call::Call::go_on), Then::Again);
+    assert_eq!(memory.allocates(2), Ok(3));
+    memory.call.step_done();
+    // What the step was refused is over, and the call still is not made again.
+    memory.call.refused(memory.freed);
+    assert_eq!(memory.then(refused_call::Call::dispatch_again), Then::Fails);
+}
+
+/// An allocation never waits this way itself: it can be made in an interrupt, under
+/// a lock that reclaim or a process's end needs, or to write a page out. Only one
+/// function waits, for the two system call dispatchers and for a step at a place that
+/// holds nothing, and it looks at that again before it sleeps.
+#[test]
+fn only_one_place_waits_for_a_refused_call() {
+    fn sources(directory: &std::path::Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                found.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    sources(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../kernel/src")), &mut found);
+    let users = |call: &str| {
+        let mut users: Vec<_> = found
+            .iter()
+            .flat_map(|(path, text)| {
+                let code = text.lines().filter(|line| !line.trim_start().starts_with("//") && !line.contains("fn "));
+                let uses: usize = code.map(|line| line.matches(call).count()).sum();
+                std::iter::repeat_n(path.rsplit("kernel/src/").next().unwrap().to_string(), uses)
+            })
+            .collect();
+        users.sort();
+        users
+    };
+    assert_eq!(users("again::refused("), ["arch_impl/aarch64/syscall_entry.rs", "syscall/handler.rs"]);
+    assert_eq!(users("call_again("), ["syscall/again.rs"]);
+    assert_eq!(users("wait_for_call("), ["memory/oom.rs"; 3]);
+    assert_eq!(users("call.dispatch_again("), ["memory/oom.rs"]);
+    assert_eq!(users("call.go_on("), ["memory/oom.rs"]);
+    // Every request for memory goes through the one place that notes a refusal.
+    assert_eq!(users("note_refused("), ["memory/frame_allocator.rs"]);
+    let oom = &found.iter().find(|(path, _)| path.ends_with("memory/oom.rs")).unwrap().1;
+    let wait = oom.split("impl Memory for ForCall").nth(1).unwrap().split("fn wait(").nth(1).unwrap();
+    let checked = wait.find("if park::paging() || park::require_sleepable().is_err() {").unwrap();
+    assert!(checked < wait.find("wait_past").unwrap());
+    // The waits are ones that a signal ends.
+    assert_eq!(wait.split("\n    }\n").next().unwrap().matches("wait_past").count(), 2);
+    assert_eq!(wait.matches("wait_past_unless_signaled(").count(), 2);
 }

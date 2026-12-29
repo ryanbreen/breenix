@@ -53,6 +53,8 @@ pub(crate) struct ParkState {
     paging: AtomicU32,
     /// Whether it is in `from_the_set_aside`.
     set_aside: AtomicBool,
+    /// Whether its system call was refused memory (`memory::refused_call`).
+    call: crate::memory::refused_call::Call,
     /// The sleeping locks this thread holds, for the lock validator (E2.6a,
     /// `sync`). They move with the thread across a sleep.
     #[cfg(feature = "testing")]
@@ -67,6 +69,7 @@ impl ParkState {
             baseline_irqs_masked: AtomicBool::new(false),
             paging: AtomicU32::new(0),
             set_aside: AtomicBool::new(false),
+            call: crate::memory::refused_call::Call::new(),
             #[cfg(feature = "testing")]
             lock_held: crate::sync::validator::HeldStack::new(),
         }
@@ -345,6 +348,12 @@ pub fn receipt_count(cpu: usize) -> u64 {
 pub(crate) fn enter_syscall(thread: &super::thread::Thread, levels: u32) {
     thread.park.baseline.store(levels, Ordering::Relaxed);
     thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
+    thread.park.call.begin();
+}
+
+/// What the current thread knows of the memory for its system call.
+pub(crate) fn call() -> Option<&'static crate::memory::refused_call::Call> {
+    current_thread().map(|thread| &thread.park.call)
 }
 
 /// Syscall entry's kill custody (`park_core::enter_syscall`), on this

@@ -564,8 +564,11 @@ pub mod fs {
     }
 }
 
+#[path = "../../test-support/oom_once.rs"]
+pub mod oom_once;
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
+    pub use crate::oom_once as oom;
     pub mod layout {
         pub fn is_valid_user_range(start: u64, len: usize) -> bool {
             start != 0 && start.checked_add(len as u64).is_some()

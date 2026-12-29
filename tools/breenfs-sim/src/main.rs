@@ -78,7 +78,11 @@ pub mod ext2 {
         pub use crate::storage::live_inode::*;
     }
 }
+#[path = "../../test-support/notify.rs"]
+pub mod notify;
+
 pub mod fs {
+    pub use crate::notify;
     pub use crate::namei_support::{devfs, devptsfs, procfs, ufs};
     pub use crate::statfs_support::namei;
     pub use crate::{attrs, breenfs, errno, ext2, permissions};
@@ -109,6 +113,9 @@ pub mod cache_lru;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/memory/dirty_limit.rs"]
 pub mod page_dirty_limit;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/oom_score.rs"]
+pub mod page_oom_score;
 #[allow(dead_code, unused_imports)]
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset {
@@ -123,6 +130,7 @@ pub mod memory {
     pub use super::cache_lru as lru;
     pub use super::cache_tree as page_tree;
     pub use super::page_dirty_limit as dirty_limit;
+    pub use super::page_oom_score as oom_score;
     pub use super::page_readahead as readahead;
     pub mod file_map {
         include!("../../breenfs-host-tests/src/mapping_support.rs");

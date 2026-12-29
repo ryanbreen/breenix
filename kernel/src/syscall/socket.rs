@@ -16,6 +16,7 @@ use super::errno::{
 };
 use super::{userptr, SyscallResult};
 use crate::ipc::fd::{flags, status_flags, FdKind, FdTableInner, FileDescriptor};
+use crate::memory::oom::with_memory;
 use crate::task::process_task::close_extracted_fd;
 use crate::socket::addr::{read_sockaddr, write_sockaddr, SockAddr};
 use crate::socket::object::{
@@ -149,6 +150,13 @@ fn hold_prefix(count: usize) -> Result<(Vec<i32>, i32), i32> {
         Ok(0)
     })??;
     Ok((slots, stopped))
+}
+
+/// A step of a call on `sk` that waits for memory if `sk` is of AF_UNIX. Those say
+/// ENOMEM and ENOBUFS only while they have changed nothing. TCP waits by itself
+/// (`socket::tcp`), and of the others that is not known: their errors stand.
+fn unix_step<T>(sk: &Socket, mut step: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
+    if sk.family == AF_UNIX { with_memory(step) } else { step() }
 }
 
 /// Hold `count` slots, all or none.
@@ -470,10 +478,11 @@ pub fn sys_accept4(fd: u64, addr_ptr: u64, addrlen_ptr: u64, accept_flags: u64) 
         let (sk, status) = socket_from_fd(fd as i32)?;
         let nonblock = status & status_flags::O_NONBLOCK != 0;
         // Prepare both the slot and its description before dequeuing a connection.
-        let prepared = FileDescriptor::prepare_open(status_flags::O_RDWR | accept_flags)
-            .map_err(|errno| errno as i32)?;
-        let slots = hold(1)?;
-        let accepted = sk.ops().accept(&sk, nonblock).and_then(|(socket, peer)| {
+        let prepared =
+            with_memory(|| FileDescriptor::prepare_open(status_flags::O_RDWR | accept_flags))
+                .map_err(|errno| errno as i32)?;
+        let slots = with_memory(|| hold(1))?;
+        let accepted = unix_step(&sk, || sk.ops().accept(&sk, nonblock)).and_then(|(socket, peer)| {
             let entry = prepared.finish(FdKind::Socket(socket));
             if addr_ptr != 0 {
                 // A peer address the caller cannot take fails the call, and
@@ -501,7 +510,7 @@ pub fn sys_connect(fd: u64, addr_ptr: u64, addrlen: u64) -> SyscallResult {
         let (sk, status) = socket_from_fd(fd as i32)?;
         let addr = read_sockaddr(addr_ptr, addr_len(addrlen)?, sk.family)?;
         let nonblock = status & status_flags::O_NONBLOCK != 0;
-        sk.ops().connect(&sk, &addr, nonblock)?;
+        unix_step(&sk, || sk.ops().connect(&sk, &addr, nonblock))?;
         Ok(0)
     })();
     // A TCP socket can owe its outcome to a connect that is made once more
@@ -613,8 +622,7 @@ fn filter_program(ptr: u64, len: usize) -> Result<Vec<u8>, i32> {
 
 /// Copy `len` bytes of user memory at `ptr` into a new kernel buffer.
 fn copy_in(ptr: u64, len: usize) -> Result<Vec<u8>, i32> {
-    let mut data = Vec::new();
-    data.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    let mut data = super::handlers::room(len).map_err(|errno| errno as i32)?;
     user(userptr::read_user_bytes(data.as_mut_ptr(), ptr, len))?;
     // SAFETY: the successful copy initialized the reserved bytes.
     unsafe { data.set_len(len) };
@@ -627,7 +635,10 @@ fn send_once(sk: &Arc<Socket>, msg: &mut SendMsg) -> Result<usize, i32> {
     let pending = sk.common.take_error();
     let result = if pending != 0 {
         Err(pending)
+    } else if msg.rights.is_empty() {
+        unix_step(sk, || sk.ops().sendmsg(sk, msg))
     } else {
+        // The first try takes the descriptors.
         sk.ops().sendmsg(sk, msg)
     };
     discard_rights(core::mem::take(&mut msg.rights));
@@ -665,7 +676,8 @@ fn send_all(
         }
         let pending = sk.common.take_error();
         let result = if pending == 0 {
-            tcp.send_user(sk, len, flags, nonblock, fill)
+            // An error says that nothing was sent.
+            with_memory(|| tcp.send_user(sk, len, flags, nonblock, &mut fill))
         } else {
             Err(pending)
         };
@@ -674,8 +686,7 @@ fn send_all(
     if sk.kind != SOCK_STREAM && len > MAX_IO {
         return Err(EMSGSIZE);
     }
-    let mut piece = super::handlers::regular_read::zeroed(len.min(MAX_IO))
-        .map_err(|_| ENOMEM)?;
+    let mut piece = super::handlers::zeros(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
     let cred = send_cred(sk);
     let mut control = Some(control);
     let mut sent = 0;
@@ -719,7 +730,8 @@ fn receive_bytes(
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
         if msg.flags & (MSG_OOB | MSG_ERRQUEUE) == 0 && !sk.common.has_stash() {
-            return tcp.recv_user(sk, msg.cap, msg.flags, msg.nonblock, deliver);
+            // An error says that nothing was received.
+            return with_memory(|| tcp.recv_user(sk, msg.cap, msg.flags, msg.nonblock, &mut *deliver));
         }
     }
     receive(sk, msg, &mut |msg| deliver(0, &msg.data))
@@ -771,7 +783,11 @@ fn receive(
             return Err(pending);
         }
     }
-    sk.ops().recvmsg_with(sk, msg, deliver)
+    let out_flags = msg.out_flags;
+    unix_step(sk, || {
+        (msg.out_flags, msg.from) = (out_flags, None);
+        sk.ops().recvmsg_with(sk, msg, deliver)
+    })
 }
 
 /// The identity a send carries: AF_UNIX's peers can ask for it.
@@ -984,8 +1000,10 @@ fn read_iovecs(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), i32> {
     if count > IOV_MAX {
         return Err(EMSGSIZE);
     }
-    let mut iovs = Vec::new();
-    iovs.try_reserve_exact(count as usize).map_err(|_| ENOMEM)?;
+    let mut iovs = with_memory(|| {
+        let mut iovs = Vec::new();
+        iovs.try_reserve_exact(count as usize).map(|()| iovs).map_err(|_| ENOMEM)
+    })?;
     let mut total: usize = 0;
     for i in 0..count {
         let at = ptr
@@ -1137,7 +1155,8 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
         }
         at += cmsg_align(len);
     }
-    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, cred, info, control6 })
+    let rights = with_memory(|| clone_send_rights(&fds[..fd_count]))?;
+    Ok(SendControl { rights, cred, info, control6 })
 }
 
 fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {

@@ -78,10 +78,11 @@ pub mod signal {
 }
 
 pub mod handlers {
-    pub mod regular_read {
-        pub fn zeroed(len: usize) -> Result<Vec<u8>, ()> {
-            Ok(vec![0; len])
-        }
+    pub fn room(len: usize) -> Result<Vec<u8>, u64> {
+        Ok(Vec::with_capacity(len))
+    }
+    pub fn zeros(len: usize) -> Result<Vec<u8>, u64> {
+        Ok(vec![0; len])
     }
 }
 

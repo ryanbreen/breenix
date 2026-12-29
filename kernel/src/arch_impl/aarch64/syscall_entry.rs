@@ -149,13 +149,6 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     #[cfg(feature = "profile")]
     let profile_syscall = crate::profile::SyscallScope::enter(syscall_num);
 
-    let arg1 = frame.arg1();
-    let arg2 = frame.arg2();
-    let arg3 = frame.arg3();
-    let arg4 = frame.arg4();
-    let arg5 = frame.arg5();
-    let arg6 = frame.arg6();
-
     // Dispatch to syscall handler.
     // Some syscalls need special handling because they require access to the frame.
     // Resolve the raw number to a SyscallNumber via from_u64().
@@ -180,13 +173,13 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     #[cfg(feature = "profile")]
     let profile_mapping_change = match resolved_num {
         Some(SyscallNumber::Munmap | SyscallNumber::Mprotect | SyscallNumber::Mremap) => {
-            crate::profile::MappingChange::enter(arg1, arg2)
+            crate::profile::MappingChange::enter(frame.arg1(), frame.arg2())
         }
         Some(SyscallNumber::Mmap)
-            if crate::memory::vma::MmapFlags::from_bits_truncate(arg4 as u32)
+            if crate::memory::vma::MmapFlags::from_bits_truncate(frame.arg4() as u32)
                 .contains(crate::memory::vma::MmapFlags::FIXED) =>
         {
-            crate::profile::MappingChange::enter(arg1, arg2)
+            crate::profile::MappingChange::enter(frame.arg1(), frame.arg2())
         }
         Some(SyscallNumber::Exec) => crate::profile::MappingChange::exec(),
         _ => None,
@@ -194,85 +187,101 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
 
     #[cfg(feature = "profile")]
     crate::profile::calltrace::record(crate::profile::calltrace::BODY_ENTER, syscall_num as u32, 0);
-    let result = match resolved_num {
-        Some(SyscallNumber::Exit) => {
-            crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
-            sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
-        }
-        Some(SyscallNumber::ExitGroup) => {
-            crate::syscall::handlers::end_thread_group_peers((arg1 as i32) & 0xff);
-            crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
-            sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
-        }
-        Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
-        Some(SyscallNumber::Exec) => {
-            let exec_result = sys_exec_aarch64(frame, crate::syscall::exec::Request::named(arg1), arg2, arg3);
-            super::trace::trace_exec(b'H');
-            exec_result
-        }
-        Some(SyscallNumber::Sigreturn) => {
-            // SIGRETURN restores ALL registers from signal frame - don't overwrite X0 after
-            match crate::syscall::signal::sys_sigreturn_with_frame_aarch64(frame) {
-                crate::syscall::SyscallResult::Ok(_) => {
-                    crate::task::thread::syscall_return_braked(class);
-                    drop(custody);
-                    deliver_on_syscall_return(frame);
-                    Aarch64PerCpu::preemption_release();
-                    return;
+    // Made again in here, with nothing held, when it failed because the kernel had no
+    // memory for it: this is where a call waits for that. The arguments are read in
+    // here, so that no call keeps them for that.
+    let result = loop {
+        let frame = crate::syscall::read_afresh(frame);
+        let (arg1, arg2, arg3) = (frame.arg1(), frame.arg2(), frame.arg3());
+        let (arg4, arg5, arg6) = (frame.arg4(), frame.arg5(), frame.arg6());
+        let result = match resolved_num {
+            Some(SyscallNumber::Exit) => {
+                crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
+                sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
+            }
+            Some(SyscallNumber::ExitGroup) => {
+                crate::syscall::handlers::end_thread_group_peers((arg1 as i32) & 0xff);
+                crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
+                sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
+            }
+            Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
+            Some(SyscallNumber::Exec) => {
+                let exec_result = sys_exec_aarch64(frame, crate::syscall::exec::Request::named(arg1), arg2, arg3);
+                super::trace::trace_exec(b'H');
+                exec_result
+            }
+            Some(SyscallNumber::Sigreturn) => {
+                // SIGRETURN restores ALL registers from signal frame - don't overwrite X0 after
+                match crate::syscall::signal::sys_sigreturn_with_frame_aarch64(frame) {
+                    crate::syscall::SyscallResult::Ok(_) => {
+                        crate::task::thread::syscall_return_braked(class);
+                        drop(custody);
+                        deliver_on_syscall_return(frame);
+                        Aarch64PerCpu::preemption_release();
+                        return;
+                    }
+                    crate::syscall::SyscallResult::Err(errno) => (-(errno as i64)) as u64,
                 }
-                crate::syscall::SyscallResult::Err(errno) => (-(errno as i64)) as u64,
             }
-        }
-        Some(SyscallNumber::Pause) => {
-            match crate::syscall::signal::sys_pause_with_frame_aarch64(frame) {
-                crate::syscall::SyscallResult::Ok(r) => r,
-                crate::syscall::SyscallResult::Err(e) => (-(e as i64)) as u64,
+            Some(SyscallNumber::Pause) => {
+                match crate::syscall::signal::sys_pause_with_frame_aarch64(frame) {
+                    crate::syscall::SyscallResult::Ok(r) => r,
+                    crate::syscall::SyscallResult::Err(e) => (-(e as i64)) as u64,
+                }
             }
-        }
-        Some(SyscallNumber::Sigsuspend) => {
-            match crate::syscall::signal::sys_sigsuspend_with_frame_aarch64(arg1, arg2, frame) {
-                crate::syscall::SyscallResult::Ok(r) => r,
-                crate::syscall::SyscallResult::Err(e) => (-(e as i64)) as u64,
+            Some(SyscallNumber::Sigsuspend) => {
+                match crate::syscall::signal::sys_sigsuspend_with_frame_aarch64(arg1, arg2, frame) {
+                    crate::syscall::SyscallResult::Ok(r) => r,
+                    crate::syscall::SyscallResult::Err(e) => (-(e as i64)) as u64,
+                }
             }
-        }
-        // Here, because the child goes on from the registers in the frame.
-        Some(SyscallNumber::Clone) => {
-            clone_from(frame, crate::syscall::clone::legacy([arg1, arg2, arg3, arg4, arg5]))
-        }
-        Some(syscall) => dispatch_syscall_enum(
-            syscall, arg1, arg2, arg3, arg4, arg5, arg6,
-            #[cfg(feature = "profile")]
-            frame,
-        ),
-        None if syscall_num == crate::syscall::SETRLIMIT_SYSCALL_NUMBER => {
-            result_to_u64(crate::syscall::handlers::sys_setrlimit(arg1, arg2))
-        }
-        None if syscall_num == crate::syscall::MSYNC_SYSCALL_NUMBER => {
-            result_to_u64(crate::syscall::mmap::sys_msync(arg1, arg2, arg3 as u32))
-        }
-        None if syscall_num == crate::syscall::RT_SIGQUEUEINFO_SYSCALL_NUMBER => result_to_u64(
-            crate::syscall::signal::sys_rt_sigqueueinfo(arg1 as i32 as i64, arg2 as i32, arg3),
-        ),
-        None if syscall_num == crate::syscall::TKILL_SYSCALL_NUMBER => {
-            result_to_u64(crate::syscall::signal::sys_tkill(arg1 as i32 as i64, arg2 as i32))
-        }
-        None if syscall_num == crate::syscall::TGKILL_SYSCALL_NUMBER => result_to_u64(
-            crate::syscall::signal::sys_tgkill(arg1 as i32 as i64, arg2 as i32 as i64, arg3 as i32),
-        ),
-        None if syscall_num == crate::syscall::EXECVEAT_SYSCALL_NUMBER => {
-            let request = crate::syscall::exec::Request::at(arg1 as i32, arg2, arg5 as u32);
-            sys_exec_aarch64(frame, request, arg3, arg4)
-        }
-        None if syscall_num == crate::syscall::clone::CLONE3 => {
-            clone_from(frame, crate::syscall::clone::clone3(arg1, arg2))
-        }
-        None => match crate::syscall::dispatch_numbered(syscall_num, [arg1, arg2, arg3, arg4, arg5, arg6]) {
-            Some(result) => result_to_u64(result),
-            None => {
-                crate::syscall::unknown_number(syscall_num);
-                (-38_i64) as u64 // -ENOSYS
+            // Here, because the child goes on from the registers in the frame.
+            Some(SyscallNumber::Clone) => {
+                clone_from(frame, crate::syscall::clone::legacy([arg1, arg2, arg3, arg4, arg5]))
             }
-        },
+            Some(syscall) => dispatch_syscall_enum(
+                syscall, arg1, arg2, arg3, arg4, arg5, arg6,
+                #[cfg(feature = "profile")]
+                frame,
+            ),
+            None if syscall_num == crate::syscall::SETRLIMIT_SYSCALL_NUMBER => {
+                result_to_u64(crate::syscall::handlers::sys_setrlimit(arg1, arg2))
+            }
+            None if syscall_num == crate::syscall::MSYNC_SYSCALL_NUMBER => {
+                result_to_u64(crate::syscall::mmap::sys_msync(arg1, arg2, arg3 as u32))
+            }
+            None if syscall_num == crate::syscall::RT_SIGQUEUEINFO_SYSCALL_NUMBER => result_to_u64(
+                crate::syscall::signal::sys_rt_sigqueueinfo(arg1 as i32 as i64, arg2 as i32, arg3),
+            ),
+            None if syscall_num == crate::syscall::TKILL_SYSCALL_NUMBER => {
+                result_to_u64(crate::syscall::signal::sys_tkill(arg1 as i32 as i64, arg2 as i32))
+            }
+            None if syscall_num == crate::syscall::TGKILL_SYSCALL_NUMBER => result_to_u64(
+                crate::syscall::signal::sys_tgkill(arg1 as i32 as i64, arg2 as i32 as i64, arg3 as i32),
+            ),
+            None if syscall_num == crate::syscall::EXECVEAT_SYSCALL_NUMBER => {
+                let request = crate::syscall::exec::Request::at(arg1 as i32, arg2, arg5 as u32);
+                sys_exec_aarch64(frame, request, arg3, arg4)
+            }
+            None if syscall_num == crate::syscall::clone::CLONE3 => {
+                clone_from(frame, crate::syscall::clone::clone3(arg1, arg2))
+            }
+            None => match crate::syscall::dispatch_numbered(syscall_num, [arg1, arg2, arg3, arg4, arg5, arg6]) {
+                Some(result) => result_to_u64(result),
+                None => {
+                    crate::syscall::unknown_number(syscall_num);
+                    (-38_i64) as u64 // -ENOSYS
+                }
+            },
+        };
+        let errno = (result as i64).wrapping_neg();
+        if errno <= 0 {
+            break result;
+        }
+        // None: made again, with nothing held, now that there may be memory for it.
+        if let Some(errno) = crate::syscall::again::refused(resolved_num, syscall_num, errno as u64) {
+            break (errno as i64).wrapping_neg() as u64;
+        }
     };
     #[cfg(feature = "profile")]
     crate::profile::calltrace::record(crate::profile::calltrace::BODY_EXIT, syscall_num as u32, result);

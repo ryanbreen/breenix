@@ -1188,6 +1188,7 @@ extern "x86-interrupt" fn page_fault_handler(
     // CoW fault (PROTECTION_VIOLATION). A user-mode fault may sleep and
     // restart in both (E2.9).
     let is_user_address = accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END;
+    let mut signal = crate::signal::constants::SIGSEGV;
     if is_user_address {
         let regime = crate::memory::fault::Regime::enter(from_userspace, from_userspace && may_retry, true);
         let handled = handle_cow_fault(accessed_addr, error_code, cr3, from_userspace, &regime)
@@ -1195,6 +1196,9 @@ extern "x86-interrupt" fn page_fault_handler(
                 && !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                 && !error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
                 && handle_stack_growth(accessed_addr, cr3, from_userspace, &regime));
+        if regime.out_of_memory() {
+            signal = crate::signal::constants::SIGKILL;
+        }
         drop(regime);
         if handled {
             return;
@@ -1234,9 +1238,9 @@ extern "x86-interrupt" fn page_fault_handler(
     // access is retried, as Linux does when the entry is valid by the time it
     // looks.
     //
-    // Otherwise the fault raises SIGSEGV for the thread. When a handler will
-    // run, the reschedule vector's return path delivers it before the
-    // instruction runs again; the default action ends the process below.
+    // Otherwise the fault raises SIGSEGV for the thread, or SIGKILL when it got no
+    // memory. When a handler will run, the reschedule vector's return path delivers
+    // it before the instruction runs again; the default action ends the process below.
     if from_userspace {
         let Some(mut guard) = fault_manager(may_retry).ok() else {
             crate::per_cpu::preemption_release();
@@ -1261,12 +1265,13 @@ extern "x86-interrupt" fn page_fault_handler(
                 } else {
                     crate::signal::constants::SEGV_MAPERR
                 };
-                raise_user_fault_signal_locked(
-                    manager,
-                    crate::signal::constants::SIGSEGV,
+                let info = if signal == crate::signal::constants::SIGSEGV {
                     crate::signal::types::SigInfo::fault(code, accessed_addr.as_u64())
-                        .from_trap(14, error_code.bits()),
-                ) == Some(true)
+                        .from_trap(14, error_code.bits())
+                } else {
+                    crate::memory::anon_map::fault_info(signal, cr2)
+                };
+                raise_user_fault_signal_locked(manager, signal, info) == Some(true)
             });
         drop(guard);
         if caught {
@@ -1279,7 +1284,7 @@ extern "x86-interrupt" fn page_fault_handler(
         end_faulting_user_thread(
             &mut stack_frame,
             crate::per_cpu::current_thread_id_lock_free(),
-            crate::signal::delivery::fault_death_exit_code(crate::signal::constants::SIGSEGV),
+            crate::signal::delivery::fault_death_exit_code(signal),
             crate::tracing::providers::sched::DispatchAbandonSite::ExceptionPageFault,
         );
         return;

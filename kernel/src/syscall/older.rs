@@ -7,7 +7,6 @@ use super::errno::{EFAULT, EINVAL};
 use super::fs::{self, UtimeTimespec, O_CREAT, O_TRUNC, O_WRONLY};
 use super::userptr::{copy_cstr_from_user, copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::{older_layout, SyscallResult};
-use alloc::vec::Vec;
 
 const GETDENTS: u64 = 78;
 const CREAT: u64 = 85;
@@ -51,9 +50,7 @@ fn result(result: Result<u64, u64>) -> SyscallResult {
 
 /// Rewrite the `length` bytes of records that getdents64(2) has just put at `buffer`.
 fn dirents(buffer: u64, length: usize) -> Result<u64, u64> {
-    let mut records = Vec::new();
-    records.try_reserve_exact(length).map_err(|_| super::errno::ENOMEM as u64)?;
-    records.resize(length, 0);
+    let mut records = super::handlers::regular_read::zeroed(length).map_err(|_| super::errno::ENOMEM as u64)?;
     read_user_bytes(records.as_mut_ptr(), buffer, length)?;
     // Another thread can have written there since.
     if !older_layout::dirents(&mut records) {

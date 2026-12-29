@@ -9,6 +9,7 @@
 use super::*;
 use super::fill_interface::{superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
+use crate::memory::oom_score::Tried;
 use alloc::vec;
 use std::sync::{atomic::AtomicBool as HostFlag, Mutex as HostMutex};
 use std::time::{Duration, Instant};
@@ -460,19 +461,54 @@ fn a_commit_refused_twice_asks_for_a_process_to_end_and_then_insists() {
         assert_eq!(super::dirty_heap_bound::with_heap_cap(MIB / 2, commit), Err(Errno(ENOMEM)));
         super::memory::ASKED.take()
     };
+    let tried = |endings, free, insisted| {
+        // The most that one failed with since a process ended.
+        let most = if insisted < 2 { 0 } else { 500 };
+        Some(Tried { endings, free, most: if endings == 0 { 0 } else { most }, insisted })
+    };
     assert_eq!(short(), []);
     super::memory::hold(true);
     assert_eq!(short(), []);
     super::memory::hold(false);
     assert_eq!(short(), [None]);
-    assert_eq!([short(), short()], [[Some(0)], [Some(0)]]);
+    assert_eq!([short(), short()], [[tried(0, 0, 0)], [tried(0, 0, 1)]]);
     // One ended after the last try. The next request says so by its count.
     super::memory::ENDINGS.set(1);
-    assert_eq!([short(), short()], [[Some(0)], [Some(1)]]);
+    assert_eq!([short(), short()], [[tried(0, 0, 2)], [tried(1, 0, 0)]]);
+    // So it does with what was free when it was refused, for more to be news.
+    super::memory::FREE.set(500);
+    assert_eq!([short(), short()], [[tried(1, 0, 1)], [tried(1, 500, 2)]]);
+    // Others took some of that. What comes free after this refusal is news.
+    super::memory::FREE.set(10);
+    assert_eq!([short(), short()], [[tried(1, 10, 3)], [tried(1, 10, 4)]]);
     assert_eq!((commit(), durable(&fs), super::memory::ASKED.take()), (Ok(true), generation, vec![]));
     // A commit went through, so the next one begins again.
     write_at(&fs, &node, 0, &[0xa5; MIB]);
     assert_eq!([short(), short()], [vec![], vec![None]]);
+}
+
+/// Defect: the more files and names changed, the more memory their commit needs, and
+/// it can be more than is set aside for swap, which waits for it. What came free in
+/// the meantime went to others, so each try found as little as the one before it.
+/// A refused commit has more set aside for its next try, until it is through.
+#[test]
+fn a_commit_that_needs_more_than_the_reserve_gets_a_larger_one() {
+    super::memory::SERVES_SWAP.set(true);
+    let (_disk, fs) = formatted(0x9e, 3_409_042, 524_288);
+    for file in 0..16_384 {
+        drop(create(&fs, std::format!("file{file:05}").as_bytes()));
+    }
+    let generation = durable(&fs) + 1;
+    let tries: Vec<_> = (0..2).map(|_| {
+        let aside = super::memory::ASIDE.get();
+        let committed = super::dirty_heap_bound::with_heap_cap(aside * MIB, || {
+            measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+        });
+        (aside, committed, super::memory::ASKED.take().len())
+    }).collect();
+    // And no process had to end.
+    assert_eq!(tries, [(4, Err(Errno(ENOMEM)), 0), (8, Ok(true), 0)]);
+    assert_eq!((durable(&fs), super::memory::ASIDE.get()), (generation, 4));
 }
 
 /// Defect: with swap in a file of one filesystem, the commits of all others took the

@@ -26,6 +26,7 @@ pub mod mmap;
 pub mod mremap;
 pub mod time;
 pub mod clocks;
+pub mod again;
 pub mod class;
 pub mod leaf;
 pub mod sleep;
@@ -795,6 +796,19 @@ pub fn interrupted(again: crate::signal::types::Again, time: Option<u64>) -> u64
         thread.keep_time(time);
     }
     errno::RESTART_CALL as u64
+}
+
+/// `frame`, of which the compiler prepares nothing before the loop of a dispatcher
+/// begins: almost every call goes through that once, and would pay for all of it.
+#[inline(always)]
+pub(crate) fn read_afresh<T>(frame: &mut T) -> &mut T {
+    let mut at: *mut T = frame;
+    // SAFETY: no instruction is in here, and `at` stays as it is: it is the borrow
+    // of `frame`, which this function gives back.
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) at, options(nomem, nostack, preserves_flags));
+        &mut *at
+    }
 }
 
 /// The time that `interrupted` kept, in the call made once more.

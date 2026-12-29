@@ -70,14 +70,28 @@ pub(super) fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, u64> 
         return Err(super::errno::EFAULT as u64);
     }
 
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len).map_err(|_| super::errno::ENOMEM as u64)?;
+    let mut buffer = room(len)?;
     // An unmapped or unreadable user page is a failed copy, not a kernel fault.
     super::userptr::read_user_bytes(buffer.as_mut_ptr(), user_ptr, len)?;
     // SAFETY: read_user_bytes wrote all `len` bytes of the reserved capacity.
     unsafe { buffer.set_len(len) };
 
     Ok(buffer)
+}
+
+/// An empty buffer with room for `len` bytes of a transfer. It waits for memory: the
+/// caller holds nothing but what it would hold in a fault of the user's memory.
+pub(super) fn room(len: usize) -> Result<Vec<u8>, u64> {
+    crate::memory::oom::with_memory(|| {
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(len).map_err(|_| super::errno::ENOMEM as u64)?;
+        Ok(buffer)
+    })
+}
+
+/// `room`, filled with zeros for a producer that takes a slice.
+pub(super) fn zeros(len: usize) -> Result<Vec<u8>, u64> {
+    crate::memory::oom::with_memory(|| regular_read::zeroed(len).map_err(|_| super::errno::ENOMEM as u64))
 }
 
 /// Copy data to userspace memory
@@ -894,8 +908,9 @@ pub(crate) fn write_entered_file(
     };
     // The backend chooses append EOF under inode write exclusion, including
     // when another open description writes to the same inode.
-    match file.open.fs.write_from(&file.open.node, req, bytes) {
+    match write_with_memory(file.open.fs.as_ref(), &file.open.node, req, bytes) {
         Ok(written) => {
+            crate::memory::oom::note_changed();
             *position = written.offset + written.bytes as u64;
             Ok(written.bytes as u64)
         }
@@ -905,6 +920,21 @@ pub(crate) fn write_entered_file(
             }
             Err(error.errno().into())
         }
+    }
+}
+
+/// One write to a filesystem, which waits for memory where that is known to have
+/// changed nothing. The others say ENOMEM.
+fn write_with_memory(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    req: crate::fs::vfs::WriteReq,
+    bytes: crate::fs::vfs::WriteBytes<'_>,
+) -> Result<crate::fs::vfs::WriteResult, crate::fs::vfs::WriteError> {
+    if fs.refuses_unchanged() {
+        crate::memory::oom::with_memory(|| fs.write_from(node, req, bytes))
+    } else {
+        fs.write_from(node, req, bytes)
     }
 }
 
@@ -1001,10 +1031,10 @@ fn read_pipe(
     let user_buf = match small.get_mut(..count as usize) {
         Some(small) => small,
         None => {
-            let Ok(buffer) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            large = match zeros((count as usize).min(regular_read::CHUNK)) {
+                Ok(buffer) => buffer,
+                Err(errno) => return SyscallResult::Err(errno),
             };
-            large = buffer;
             &mut large[..]
         }
     };
@@ -1035,11 +1065,9 @@ fn read_pipe(
                 );
 
                 // Register as waiter BEFORE setting blocked state (race condition fix)
-                {
-                    let mut pipe = pipe_buffer_clone.lock();
-                    if let Err(e) = pipe.try_add_read_waiter(thread_id) {
-                        return SyscallResult::Err(e as u64);
-                    }
+                let place = crate::memory::oom::with_memory(|| pipe_buffer_clone.lock().try_add_read_waiter(thread_id));
+                if let Err(e) = place {
+                    return SyscallResult::Err(e as u64);
                 }
 
                 // Block the thread
@@ -1286,8 +1314,9 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             let is_nonblocking =
                 later || fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             drop(manager_guard);
-            let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            let mut user_buf = match zeros((count as usize).min(regular_read::CHUNK)) {
+                Ok(buffer) => buffer,
+                Err(errno) => return SyscallResult::Err(errno),
             };
             // Inherited stdin needs the same guarded check-and-park as an
             // opened console: input arriving before park must keep it awake.
@@ -1338,8 +1367,9 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             drop(manager_guard);
 
             let read_count = (count as usize).min(crate::ipc::pipe::PIPE_BUF_SIZE);
-            let Ok(mut user_buf) = regular_read::zeroed(read_count) else {
-                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            let mut user_buf = match zeros(read_count) {
+                Ok(buffer) => buffer,
+                Err(errno) => return SyscallResult::Err(errno),
             };
 
             // Try to read - if empty and blocking, we'll enter blocking path
@@ -1371,11 +1401,11 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
                         );
 
                         // Register as waiter BEFORE setting blocked state (race condition fix)
-                        {
-                            let mut pipe = pipe_buffer_clone.lock();
-                            if let Err(e) = pipe.try_add_read_waiter(thread_id) {
-                                return SyscallResult::Err(e as u64);
-                            }
+                        let place = crate::memory::oom::with_memory(|| {
+                            pipe_buffer_clone.lock().try_add_read_waiter(thread_id)
+                        });
+                        if let Err(e) = place {
+                            return SyscallResult::Err(e as u64);
                         }
 
                         // Block the thread
@@ -1502,6 +1532,7 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
                 Err(error) => return SyscallResult::Err(error),
             };
 
+            crate::memory::oom::note_changed();
             *position += bytes_read;
             drop(position);
 
@@ -1536,8 +1567,9 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
             if !live() {
                 return SyscallResult::Ok(0);
             }
-            let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            let mut user_buf = match zeros((count as usize).min(regular_read::CHUNK)) {
+                Ok(buffer) => buffer,
+                Err(errno) => return SyscallResult::Err(errno),
             };
             let result = match device_type {
                 crate::fs::devfs::DeviceType::Console | crate::fs::devfs::DeviceType::Tty => {
@@ -1606,9 +1638,9 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
                 Err(errno) => return SyscallResult::Err(errno),
             };
             let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN, Over::First));
-            match file.read(end, count as usize, |offset, chunk| {
+            match crate::memory::oom::with_memory(|| file.read(end, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
-            }) {
+            })) {
                 Ok(copied) => SyscallResult::Ok(copied as u64),
                 Err(errno) => SyscallResult::Err(errno),
             }
@@ -4126,11 +4158,11 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
 
 /// pread(2) and preadv(2) of a file of /proc or /sys, whose bytes go to `copy`.
 pub(super) fn pread_generated<E>(
-    file: &crate::ipc::fd::ProcfsFile, from: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+    file: &crate::ipc::fd::ProcfsFile, from: usize, count: usize, mut copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
 ) -> Result<u64, u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
     let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN, Over::First));
-    file.read_at(from, end, count, copy).map(|copied| copied as u64)
+    crate::memory::oom::with_memory(|| file.read_at(from, end, count, &mut copy).map(|copied| copied as u64))
 }
 
 /// pread(2) of the open file `entry`.
@@ -4203,7 +4235,22 @@ fn direct_read(
 /// buffer in a loop, not one of the request's size (#3040, #3044). A `whole`
 /// read is one read of the file, in which another opener's write shows whole or
 /// not at all; read(2) takes a longer one in pieces.
+///
+/// It waits for memory while nothing was read: the caller moves the position later.
 fn read_file_at(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    position: u64,
+    buf_ptr: u64,
+    count: u64,
+    atime: bool,
+    whole: bool,
+) -> Result<u64, u64> {
+    crate::memory::oom::with_memory(|| read_file_once(fs, node, position, buf_ptr, count, atime, whole))
+}
+
+/// `read_file_at`, which says ENOMEM only when it has read nothing.
+fn read_file_once(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
     position: u64,
@@ -4410,8 +4457,11 @@ pub(super) fn write_positional_file(
         limit: size_limit,
         clear_setid: unprivileged,
     };
-    match fs.write_from(node, req, taken.bytes()) {
-        Ok(written) => Ok(written.bytes as u64),
+    match write_with_memory(fs, node, req, taken.bytes()) {
+        Ok(written) => {
+            crate::memory::oom::note_changed();
+            Ok(written.bytes as u64)
+        }
         Err(error) => {
             if matches!(error, crate::fs::vfs::WriteError::FileSizeLimit) {
                 super::resource::signal_fsize();

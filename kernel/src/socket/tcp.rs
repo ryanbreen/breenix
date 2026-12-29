@@ -26,6 +26,7 @@ use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
+use crate::memory::oom::with_memory;
 use crate::syscall::errno;
 
 const POLLIN: u16 = crate::ipc::poll::events::POLLIN as u16;
@@ -137,6 +138,172 @@ impl TcpSock {
 
     pub fn connected(conn: ConnectionId) -> TcpSock {
         TcpSock { inner: Mutex::new(Inner::new(TcpSockState::Connected(conn))) }
+    }
+
+    /// Begin a connection to `to`: it, `Inner::changes`, and whether this call began
+    /// it and not an earlier one that is made once more. An error leaves the socket as
+    /// it was, so that a connect without memory can begin again.
+    fn open(&self, sk: &Arc<Socket>, to: &Name, nonblock: bool) -> Result<(ConnectionId, u64, bool), i32> {
+        let pid = super::object::caller_pid();
+        let claim = claim(sk);
+        let peer = (to.addr, to.port);
+        let mut inner = self.inner.lock();
+        let rcvbuf = sk.common.with_opts(|o| o.rcvbuf);
+        let bound = match inner.state {
+            TcpSockState::Unbound => None,
+            TcpSockState::Bound { at, port } => Some((at, port)),
+            TcpSockState::Connected(conn) => {
+                let this = InterruptedConnect::this_call(peer);
+                if !nonblock && this.is_some() && inner.interrupted == this {
+                    inner.interrupted = None;
+                    let change = inner.changes;
+                    return Ok((conn, change, false));
+                }
+                return Err(match tcp::tcp_get_state(&conn) {
+                    Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => {
+                        errno::EALREADY
+                    }
+                    _ => errno::EISCONN,
+                });
+            }
+            TcpSockState::Listening { .. } => return Err(errno::EISCONN),
+        };
+        let at = bound.map_or_else(|| wildcard(sk), |(at, _)| at);
+        let Way { src: from, dst } = way(sk, to, at.addr)?;
+        let port = match bound {
+            Some((_, port)) => port,
+            None => {
+                inner.claim = claim;
+                // An exhausted ephemeral range is EADDRNOTAVAIL for connect.
+                tcp::tcp_bind_ephemeral(at, claim).map_err(|error| match error {
+                    errno::EADDRINUSE => errno::EADDRNOTAVAIL,
+                    error => error,
+                })?
+            }
+        };
+        // The connection takes over the binding, or the socket keeps it.
+        let ends = Ends { at, port, from, remote: (dst, to.port) };
+        let opened =
+            tcp::tcp_connect_socket(ends, pid, fields(sk), rcvbuf, inner.claim_now(sk));
+        let conn = match opened {
+            Ok(conn) => conn,
+            Err(error) => {
+                if bound.is_none() {
+                    tcp::tcp_unbind_port(at, port, claim);
+                }
+                return Err(error);
+            }
+        };
+        tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
+        apply_options(sk, &conn, None);
+        inner.enter(TcpSockState::Connected(conn));
+        Ok((conn, inner.changes, true))
+    }
+
+    /// Take a connection that is ready. One whose socket cannot be made for want of
+    /// memory goes back to its place, or is gone if it cannot.
+    fn accept_once(&self, sk: &Arc<Socket>, nonblock: bool) -> Result<(Arc<Socket>, SockAddr), i32> {
+        let TcpSockState::Listening { id, .. } = self.state() else {
+            return Err(errno::EINVAL);
+        };
+        // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
+        let deadline = sk.common.rcv_deadline();
+        let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
+        let peer = name(sk, conn.remote_ip, conn.remote_port);
+        // Preserve the options used for this handshake even if the listener
+        // changed them while the connection waited in the accept queue.
+        let (marks, rcvbuf) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
+        match Socket::new_child(sk, SocketProto::Tcp(TcpSock::connected(conn))) {
+            Ok(socket) => {
+                socket.common.with_opts(|o| {
+                    if conn.remote_ip.is_v4() {
+                        (o.ttl, o.tos) = (marks.hop_limit, marks.traffic_class);
+                    } else {
+                        (o.hops, o.traffic_class) = (Some(marks.hop_limit), marks.traffic_class);
+                    }
+                    o.rcvbuf = rcvbuf;
+                    (o.defer_accept, o.fastopen) = (0, 0);
+                });
+                tcp::tcp_set_owner(&conn, Arc::downgrade(&socket));
+                apply_options(&socket, &conn, None);
+                Ok((socket, peer))
+            }
+            Err(error) => {
+                if tcp::tcp_unaccept(id, &conn) {
+                    return Err(error);
+                }
+                let _ = tcp::tcp_close_connection(&conn, true, false);
+                crate::net::drain_loopback_queue();
+                Err(errno::ECONNABORTED)
+            }
+        }
+    }
+
+    /// Give the socket its place, or change nothing.
+    fn bind_once(&self, sk: &Arc<Socket>, name: &Name, port: u16, claim: Claim) -> Result<(), i32> {
+        let mut inner = self.inner.lock();
+        if !matches!(inner.state, TcpSockState::Unbound) {
+            return Err(errno::EINVAL);
+        }
+        addr6::check_bind(sk, name)?;
+        let at = binding(sk, name.addr);
+        let port = if port == 0 {
+            tcp::tcp_bind_ephemeral(at, claim)?
+        } else {
+            tcp::tcp_bind_port(at, port, claim)?;
+            port
+        };
+        inner.enter(TcpSockState::Bound { at, port });
+        inner.bound = Some((at, port));
+        inner.claim = claim;
+        Ok(())
+    }
+
+    fn listen_once(&self, sk: &Arc<Socket>, backlog: i32) -> Result<(), i32> {
+        let backlog = backlog.max(0) as usize;
+        let pid = super::object::caller_pid();
+        let claim = claim(sk);
+        let mut inner = self.inner.lock();
+        let (rcvbuf, defer_seconds) = sk.common.with_opts(|o| (o.rcvbuf, o.defer_accept));
+        let (at, port, autobound) = match inner.state {
+            TcpSockState::Bound { at, port } => (at, port, false),
+            // Linux binds a socket that was never bound to an ephemeral port.
+            TcpSockState::Unbound => {
+                inner.claim = claim;
+                let at = wildcard(sk);
+                (at, tcp::tcp_bind_ephemeral(at, claim)?, true)
+            }
+            // A second listen changes only the backlog.
+            TcpSockState::Listening { id, .. } => {
+                tcp::tcp_set_backlog(id, backlog);
+                return Ok(());
+            }
+            TcpSockState::Connected(_) => return Err(errno::EINVAL),
+        };
+        match tcp::tcp_listen(
+            at,
+            port,
+            backlog,
+            pid,
+            inner.claim_now(sk),
+            fields(sk),
+            rcvbuf,
+            defer_seconds,
+            Some(Arc::downgrade(sk)),
+        ) {
+            Ok(id) => {
+                inner.enter(TcpSockState::Listening { at, port, id });
+                Ok(())
+            }
+            // A socket that bound keeps its binding; an ephemeral one gives
+            // the port back.
+            Err(error) => {
+                if autobound {
+                    tcp::tcp_unbind_port(at, port, claim);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Wait for `conn` to open, for a blocking connect to `peer`: its outcome.
@@ -456,103 +623,16 @@ impl ProtoOps for TcpSock {
                 .map_err(|errno| errno as i32)?;
         }
         let claim = claim(sk);
-        let mut inner = self.inner.lock();
-        if !matches!(inner.state, TcpSockState::Unbound) {
-            return Err(errno::EINVAL);
-        }
-        addr6::check_bind(sk, &name)?;
-        let at = binding(sk, name.addr);
-        let port = if port == 0 {
-            tcp::tcp_bind_ephemeral(at, claim)?
-        } else {
-            tcp::tcp_bind_port(at, port, claim)?;
-            port
-        };
-        inner.enter(TcpSockState::Bound { at, port });
-        inner.bound = Some((at, port));
-        inner.claim = claim;
-        Ok(())
+        with_memory(|| self.bind_once(sk, &name, port, claim))
     }
 
+    /// An error leaves the socket as it was.
     fn listen(&self, sk: &Arc<Socket>, backlog: i32) -> Result<(), i32> {
-        let backlog = backlog.max(0) as usize;
-        let pid = super::object::caller_pid();
-        let claim = claim(sk);
-        let mut inner = self.inner.lock();
-        let (rcvbuf, defer_seconds) = sk.common.with_opts(|o| (o.rcvbuf, o.defer_accept));
-        let (at, port, autobound) = match inner.state {
-            TcpSockState::Bound { at, port } => (at, port, false),
-            // Linux binds a socket that was never bound to an ephemeral port.
-            TcpSockState::Unbound => {
-                inner.claim = claim;
-                let at = wildcard(sk);
-                (at, tcp::tcp_bind_ephemeral(at, claim)?, true)
-            }
-            // A second listen changes only the backlog.
-            TcpSockState::Listening { id, .. } => {
-                tcp::tcp_set_backlog(id, backlog);
-                return Ok(());
-            }
-            TcpSockState::Connected(_) => return Err(errno::EINVAL),
-        };
-        match tcp::tcp_listen(
-            at,
-            port,
-            backlog,
-            pid,
-            inner.claim_now(sk),
-            fields(sk),
-            rcvbuf,
-            defer_seconds,
-            Some(Arc::downgrade(sk)),
-        ) {
-            Ok(id) => {
-                inner.enter(TcpSockState::Listening { at, port, id });
-                Ok(())
-            }
-            // A socket that bound keeps its binding; an ephemeral one gives
-            // the port back.
-            Err(error) => {
-                if autobound {
-                    tcp::tcp_unbind_port(at, port, claim);
-                }
-                Err(error)
-            }
-        }
+        with_memory(|| self.listen_once(sk, backlog))
     }
 
     fn accept(&self, sk: &Arc<Socket>, nonblock: bool) -> Result<(Arc<Socket>, SockAddr), i32> {
-        let TcpSockState::Listening { id, .. } = self.state() else {
-            return Err(errno::EINVAL);
-        };
-        // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
-        let deadline = sk.common.rcv_deadline();
-        let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
-        let peer = name(sk, conn.remote_ip, conn.remote_port);
-        // Preserve the options used for this handshake even if the listener
-        // changed them while the connection waited in the accept queue.
-        let (marks, rcvbuf) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
-        match Socket::new_child(sk, SocketProto::Tcp(TcpSock::connected(conn))) {
-            Ok(socket) => {
-                socket.common.with_opts(|o| {
-                    if conn.remote_ip.is_v4() {
-                        (o.ttl, o.tos) = (marks.hop_limit, marks.traffic_class);
-                    } else {
-                        (o.hops, o.traffic_class) = (Some(marks.hop_limit), marks.traffic_class);
-                    }
-                    o.rcvbuf = rcvbuf;
-                    (o.defer_accept, o.fastopen) = (0, 0);
-                });
-                tcp::tcp_set_owner(&conn, Arc::downgrade(&socket));
-                apply_options(&socket, &conn, None);
-                Ok((socket, peer))
-            }
-            Err(error) => {
-                let _ = tcp::tcp_close_connection(&conn, true, false);
-                crate::net::drain_loopback_queue();
-                Err(error)
-            }
-        }
+        with_memory(|| self.accept_once(sk, nonblock))
     }
 
     fn connect(&self, sk: &Arc<Socket>, addr: &SockAddr, nonblock: bool) -> Result<(), i32> {
@@ -560,69 +640,16 @@ impl ProtoOps for TcpSock {
             return self.disconnect(sk);
         }
         let to = Name::of(sk, addr)?;
-        let pid = super::object::caller_pid();
-        let claim = claim(sk);
         let peer = (to.addr, to.port);
-        let (conn, change) = {
-            let mut inner = self.inner.lock();
-            let rcvbuf = sk.common.with_opts(|o| o.rcvbuf);
-            let bound = match inner.state {
-                TcpSockState::Unbound => None,
-                TcpSockState::Bound { at, port } => Some((at, port)),
-                TcpSockState::Connected(conn) => {
-                    let this = InterruptedConnect::this_call(peer);
-                    if !nonblock && this.is_some() && inner.interrupted == this {
-                        inner.interrupted = None;
-                        let change = inner.changes;
-                        drop(inner);
-                        return self.await_open(sk, conn, peer, change);
-                    }
-                    return Err(match tcp::tcp_get_state(&conn) {
-                        Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => {
-                            errno::EALREADY
-                        }
-                        _ => errno::EISCONN,
-                    });
-                }
-                TcpSockState::Listening { .. } => return Err(errno::EISCONN),
-            };
-            let at = bound.map_or_else(|| wildcard(sk), |(at, _)| at);
-            let Way { src: from, dst } = way(sk, &to, at.addr)?;
-            let port = match bound {
-                Some((_, port)) => port,
-                None => {
-                    inner.claim = claim;
-                    // An exhausted ephemeral range is EADDRNOTAVAIL for connect.
-                    tcp::tcp_bind_ephemeral(at, claim).map_err(|error| match error {
-                        errno::EADDRINUSE => errno::EADDRNOTAVAIL,
-                        error => error,
-                    })?
-                }
-            };
-            // The connection takes over the binding, or the socket keeps it.
-            let ends = Ends { at, port, from, remote: (dst, to.port) };
-            let opened =
-                tcp::tcp_connect_socket(ends, pid, fields(sk), rcvbuf, inner.claim_now(sk));
-            let conn = match opened {
-                Ok(conn) => conn,
-                Err(error) => {
-                    if bound.is_none() {
-                        tcp::tcp_unbind_port(at, port, claim);
-                    }
-                    return Err(error);
-                }
-            };
-            tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
-            apply_options(sk, &conn, None);
-            inner.enter(TcpSockState::Connected(conn));
-            (conn, inner.changes)
-        };
-        // The loopback SYN, SYN+ACK and ACK go through now, with no lock held.
-        crate::net::drain_loopback_queue();
-        if nonblock {
-            // Linux reports EINPROGRESS even when a loopback handshake has
-            // already finished; the outcome is read with poll and SO_ERROR.
-            return Err(errno::EINPROGRESS);
+        let (conn, change, opened) = with_memory(|| self.open(sk, &to, nonblock))?;
+        if opened {
+            // The loopback SYN, SYN+ACK and ACK go through now, with no lock held.
+            crate::net::drain_loopback_queue();
+            if nonblock {
+                // Linux reports EINPROGRESS even when a loopback handshake has
+                // already finished; the outcome is read with poll and SO_ERROR.
+                return Err(errno::EINPROGRESS);
+            }
         }
         self.await_open(sk, conn, peer, change)
     }

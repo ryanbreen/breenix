@@ -63,6 +63,7 @@ pub mod per_cpu_stack;
 pub(crate) mod private_store;
 pub mod process_memory;
 pub mod readahead;
+pub mod refused_call;
 pub mod slab;
 pub mod slab_cache;
 pub mod span_arena;

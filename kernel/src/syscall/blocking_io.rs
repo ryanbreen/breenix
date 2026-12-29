@@ -15,7 +15,8 @@ use spin::Mutex;
 
 /// Complete a checked publication after the caller has released object/PM locks.
 /// Mismatch retries, publication failure is an internal thread error, and the
-/// queued exit normalizes the scheduler's blocked-in-syscall flag.
+/// queued exit normalizes the scheduler's blocked-in-syscall flag. Without memory
+/// for a place in the queue, this waits for some, and the caller looks again.
 pub(crate) fn wait_prepared(queue: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
     match outcome {
         PrepareOutcome::Mismatch => {
@@ -26,7 +27,7 @@ pub(crate) fn wait_prepared(queue: &WaitQueue, outcome: PrepareOutcome) -> Resul
             queue.leave();
             return Err(errno::ESRCH);
         }
-        PrepareOutcome::OutOfMemory => return Err(errno::ENOMEM),
+        PrepareOutcome::OutOfMemory => return crate::memory::oom::before_another_look(errno::ENOMEM),
         PrepareOutcome::Queued => {}
     }
 

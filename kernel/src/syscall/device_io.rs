@@ -2,7 +2,7 @@
 //! vector forms. Do not log here: a line per read would keep a reader of
 //! /dev/kmsg permanently ready on debug builds.
 
-use super::handlers::{copy_from_user, regular_read};
+use super::handlers::{copy_from_user, regular_read, zeros};
 use super::iovec::{scatter, scatter_at};
 use super::iovec_range::{vector_prefix, IoVec};
 use super::{errno, SyscallResult};
@@ -109,7 +109,7 @@ fn read_device(entry: &FileDescriptor, device: DeviceType, vectors: &[IoVec], le
         DeviceType::Rtc => return read_rtc(entry, vectors, len),
         _ => {}
     }
-    let mut bytes = regular_read::zeroed(len).map_err(|_| errno::ENOMEM as u64)?;
+    let mut bytes = zeros(len)?;
     let n = devfs::device_read(device, &mut bytes).map_err(|error| (-error) as u64)?;
     deliver(vectors, &bytes[..n])
 }
@@ -143,17 +143,24 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
     // Poll's wait, which a signal ends: a record published wakes it.
-    let mut wait = super::multiplex::WaitSet::new(thread);
-    wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
+    let mut wait = watching(thread, entry)?;
     // A single record fits in the existing read staging budget.
-    let mut bytes = regular_read::zeroed(len.min(regular_read::CHUNK))
-        .map_err(|_| errno::ENOMEM as u64)?;
+    let mut bytes = zeros(len.min(regular_read::CHUNK))?;
     let description = entry.open_description();
     let cursor = &description.stream_cursor;
     let n = kmsg::read_with_status(cursor, &mut bytes, nonblocking, || {
         wait.park(u64::MAX, || kmsg::ready(cursor))
     })?;
     deliver(vectors, &bytes[..n])
+}
+
+/// Poll's wait for `entry` to have something to read.
+fn watching(thread: u64, entry: &FileDescriptor) -> Result<super::multiplex::WaitSet, u64> {
+    crate::memory::oom::with_memory(|| {
+        let mut wait = super::multiplex::WaitSet::new(thread);
+        wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
+        Ok(wait)
+    })
 }
 
 /// rtc(4): the interrupts since the last read, as an unsigned long or, for a
@@ -168,8 +175,7 @@ fn read_rtc(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64
     }
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     // The clock interrupts nothing, so wait as poll does, with a look at it at times.
-    let mut wait = super::multiplex::WaitSet::new(thread);
-    wait.watch(entry, crate::ipc::poll::events::POLLIN, None)?;
+    let mut wait = watching(thread, entry)?;
     let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
     let interrupts = rtc_tick::read(seconds, alarms, nonblocking, || {
         wait.park(u64::MAX, || rtc_tick::ready(seconds, alarms))

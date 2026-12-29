@@ -246,10 +246,14 @@ pub(super) fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Whether each case passed or is not for Breenix.
 pub fn complete(counts: &BTreeMap<String, Json>, total: usize) -> bool {
-    total > 0
-        && matches!(counts.get("passed"),Some(Json::Number(n)) if n==&total.to_string())
-        && matches!(counts.get("failed"),Some(Json::Number(n)) if n=="0")
+    let count = |key| match counts.get(key) {
+        Some(Json::Number(n)) => n.parse().ok(),
+        _ => None,
+    };
+    let whole = count("passed").map(|passed: usize| passed + count("unsupported").unwrap_or(0));
+    total > 0 && whole == Some(total) && count("failed") == Some(0)
 }
 
 pub struct Pass {

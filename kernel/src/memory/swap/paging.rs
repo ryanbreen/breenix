@@ -349,14 +349,13 @@ pub(crate) fn look(
     })
 }
 
-/// How long a page is read again while its device has no memory for that, and a
-/// system call's request is made again while others get what comes free. The page
+/// How long a page is read again while its device has no memory for that. The page
 /// is on the device, and a shortage passes.
-pub(super) const PATIENCE_NS: u64 = 30_000_000_000;
+const PATIENCE_NS: u64 = 30_000_000_000;
 
 /// Wait for `swapd` to look for memory, as a fault without a frame does, and as
 /// often.
-pub(super) fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
+fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
     if *waits == FAULT_MEMORY_WAITS {
         return Err(Failed::NoMemory);
     }
@@ -366,7 +365,7 @@ pub(super) fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
         ProgressEnd::Advanced | ProgressEnd::Woken if park::kill_pending() => Err(Failed::Killed),
         ProgressEnd::Advanced | ProgressEnd::Woken => Ok(()),
         ProgressEnd::Killed => Err(Failed::Killed),
-        ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Err(Failed::NoMemory),
+        ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Err(Failed::NoMemory),
     }
 }
 
@@ -494,7 +493,9 @@ impl SwapIn {
                 _ if park::kill_pending() => return Err(Failed::Killed),
                 Some(ProgressEnd::Advanced | ProgressEnd::Woken) => {}
                 // There was no memory to wait with. Others get the CPU even so.
-                Some(ProgressEnd::NoMemory | ProgressEnd::NotSleepable) | None => park::retry_pause(),
+                Some(ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_)) | None => {
+                    park::retry_pause()
+                }
             }
         }
         let mut areas = AREAS.lock();

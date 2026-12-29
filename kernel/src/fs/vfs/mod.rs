@@ -660,6 +660,9 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Whether its device's sectors are a file on another filesystem
     /// (`BlockDevice::stacked`).
     fn stacked(&self) -> bool { false }
+    /// Whether an operation of it that says ENOMEM has changed nothing, so that it
+    /// can be made again: a write, a new name, a removal, and a new size.
+    fn refuses_unchanged(&self) -> bool { false }
     /// Whether its record of an inode shares the size of the inode's VNodes, so
     /// that one share is left when no VNode is (`gone`).
     fn keeps_size(&self) -> bool { false }
