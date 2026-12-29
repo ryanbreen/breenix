@@ -8,6 +8,7 @@ use crate::fs::{
     permissions::Credentials,
     vfs::{self, VNode, Xattr, XattrSet},
 };
+use crate::fs::notify::{self, rules::IN_ATTRIB};
 use crate::ipc::FdKind;
 use alloc::sync::Arc;
 
@@ -20,8 +21,9 @@ pub(super) fn dispatch(number: u64, args: [u64; 6]) -> SyscallResult {
 
 /// What the attributes belong to.
 enum Object {
-    /// A file, and whether its mount is read-only.
-    File(Arc<VNode>, bool),
+    /// A file, whether its mount is read-only, and where the path led when a change
+    /// of it is watched.
+    File(Arc<VNode>, bool, Option<notify::Place>),
     /// A socket, with the name of its protocol.
     Socket(&'static [u8]),
 }
@@ -46,7 +48,7 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
             (_, FdKind::Directory(dir)) => dir.lock().open.node.clone(),
             _ => return Err(EOPNOTSUPP as u64),
         };
-        return Ok(Object::File(node, entry.mount_flags().read_only));
+        return Ok(Object::File(node, entry.mount_flags().read_only, None));
     }
     let path = userptr::copy_path_bytes_from_user(arg)?;
     if path.is_empty() {
@@ -64,7 +66,8 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
         Target::Inode { .. } => {
             let (_, node) = vfs::names::target(&resolved)?;
             let flags = resolved.mount_flags().ok_or(ENOENT as u64)?;
-            Ok(Object::File(node, flags.read_only))
+            let place = if notify::wanted(IN_ATTRIB) { notify::place(&resolved) } else { None };
+            Ok(Object::File(node, flags.read_only, place))
         }
     }
 }
@@ -94,7 +97,7 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     let object = target(nr, a[0], &cred)?;
     let apply = |op: Xattr<'_>| -> Result<usize, u64> {
         let (node, read_only) = match &object {
-            Object::File(node, read_only) => (node, *read_only),
+            Object::File(node, read_only, _) => (node, *read_only),
             Object::Socket(protocol) => return socket_attribute(protocol, op),
         };
         if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
@@ -105,7 +108,15 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
             let flags = node.filesystem.getattr(node.ino)?.flags;
             crate::fs::attrs::inode_flags::may_change(flags).map_err(|error| error as u64)?;
         }
-        Ok(node.filesystem.xattr_as(node.ino, op, Some(&cred))?)
+        let changes = matches!(op, Xattr::Set { .. } | Xattr::Remove { .. });
+        let result = node.filesystem.xattr_as(node.ino, op, Some(&cred))?;
+        if changes {
+            match &object {
+                Object::File(_, _, Some(place)) => place.tell(IN_ATTRIB),
+                _ => notify::after(a[0] as i32, matches!(nr, FSETXATTR | FREMOVEXATTR), IN_ATTRIB),
+            }
+        }
+        Ok(result)
     };
     let list = matches!(nr, LISTXATTR | LLISTXATTR | FLISTXATTR);
     let name = if list {

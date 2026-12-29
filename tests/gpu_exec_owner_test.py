@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ExecOwner(unittest.TestCase):
     def test_successful_x86_exec_redeems_captured_owner_after_commit(self):
         source = (ROOT / 'kernel/src/syscall/handlers.rs').read_text()
-        function = source.split('pub fn sys_execv_with_frame(', 1)[1].split('/// sys_spawn', 1)[0]
+        function = source.split('pub(crate) fn sys_execv_with_frame(', 1)[1].split('/// sys_spawn', 1)[0]
         arms = function.split('#[cfg(not(feature = "testing"))]')
         self.assertEqual(len(arms), 2)
         for arm in arms:

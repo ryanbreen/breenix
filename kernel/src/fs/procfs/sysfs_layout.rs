@@ -15,6 +15,13 @@
 //! - The kernel's hugetlbpage administration guide: the
 //!   `/sys/kernel/mm/hugepages/hugepages-<size>kB` directory and its six
 //!   files, and the meminfo lines.
+//! - The kernel's transparent-huge-page administration guide: `enabled`,
+//!   `defrag`, and `hpage_pmd_size` (in bytes) under
+//!   `/sys/kernel/mm/transparent_hugepage`, with the setting in force in
+//!   brackets. Breenix has no such pages, and the setting is fixed.
+//! - The kernel's timekeeping documents: `available_clocksource` and
+//!   `current_clocksource` under
+//!   `/sys/devices/system/clocksource/clocksource0`.
 //! - proc(5): `HugetlbPages` in `/proc/<pid>/status`.
 //! - The kernel's sysfs-class-watchdog ABI document (need K63):
 //!   `/sys/class/watchdog/watchdogN/` with read-only `identity`, `state`
@@ -59,6 +66,12 @@ pub const BLOCK_SIZE: u64 = 128 << 20;
 pub const HUGE_PAGE_KB: u64 = 2048;
 const HUGE_DIR: &str = "hugepages-2048kB";
 
+/// The counter that Breenix reads the time from, by the name Linux gives it.
+#[cfg(target_arch = "x86_64")]
+const CLOCK: &str = "tsc";
+#[cfg(not(target_arch = "x86_64"))]
+const CLOCK: &str = "arch_sys_counter";
+
 /// The zone a piece of RAM is in, as `memory::zone` numbers them.
 pub const ZONE_DMA32: usize = 0;
 pub const ZONE_NORMAL: usize = 1;
@@ -93,6 +106,19 @@ pub enum HugeFile {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockFile {
+    Available,
+    Current,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransparentFile {
+    Enabled,
+    Defrag,
+    Size,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Node {
     Root,
     Devices,
@@ -110,6 +136,11 @@ pub enum Node {
     Hugepages,
     HugeSize,
     Huge(HugeFile),
+    Transparent,
+    TransparentFile(TransparentFile),
+    ClockSource,
+    ClockSource0,
+    Clock(ClockFile),
     Class,
     WatchdogClass,
     Watchdog,
@@ -220,6 +251,13 @@ const RTC_FILES: [(&str, RtcFile); 7] = [
     ("hctosys", RtcFile::HcToSys),
     ("wakealarm", RtcFile::WakeAlarm),
 ];
+const CLOCK_FILES: [(&str, ClockFile); 2] =
+    [("available_clocksource", ClockFile::Available), ("current_clocksource", ClockFile::Current)];
+const TRANSPARENT_FILES: [(&str, TransparentFile); 3] = [
+    ("enabled", TransparentFile::Enabled),
+    ("defrag", TransparentFile::Defrag),
+    ("hpage_pmd_size", TransparentFile::Size),
+];
 const HUGE_FILES: [(&str, HugeFile); 6] = [
     ("nr_hugepages", HugeFile::NrHugepages),
     ("nr_hugepages_mempolicy", HugeFile::NrHugepagesMempolicy),
@@ -274,6 +312,9 @@ impl Node {
                 | Self::Mm
                 | Self::Hugepages
                 | Self::HugeSize
+                | Self::Transparent
+                | Self::ClockSource
+                | Self::ClockSource0
                 | Self::Class
                 | Self::WatchdogClass
                 | Self::Watchdog
@@ -335,6 +376,11 @@ impl Node {
             Self::Watchdog => 13,
             Self::RtcClass => 14,
             Self::Rtc => 15,
+            Self::Transparent => 16,
+            Self::ClockSource => 17,
+            Self::ClockSource0 => 18,
+            Self::Clock(file) => 0x600 + file as u64,
+            Self::TransparentFile(file) => 0x700 + file as u64,
             Self::Storage(storage) => storage.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
@@ -368,8 +414,13 @@ impl Node {
             (Devices, "system") => Some(System),
             (System, "cpu") => Some(Cpu),
             (System, "memory") => Some(Memory),
+            (System, "clocksource") => Some(ClockSource),
+            (ClockSource, "clocksource0") => Some(ClockSource0),
+            (ClockSource0, _) => CLOCK_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| Clock(f)),
             (Kernel, "mm") => Some(Mm),
             (Mm, "hugepages") => Some(Hugepages),
+            (Mm, "transparent_hugepage") => Some(Transparent),
+            (Transparent, _) => TRANSPARENT_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| TransparentFile(f)),
             (Hugepages, HUGE_DIR) => Some(HugeSize),
             (HugeSize, _) => HUGE_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| Huge(f)),
             (Cpu, _) => {
@@ -437,9 +488,24 @@ impl Node {
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
+                push(format_args!("clocksource"))?;
+            }
+            Node::ClockSource => push(format_args!("clocksource0"))?,
+            Node::ClockSource0 => {
+                for (name, _) in CLOCK_FILES {
+                    push(format_args!("{name}"))?;
+                }
+            }
+            Node::Transparent => {
+                for (name, _) in TRANSPARENT_FILES {
+                    push(format_args!("{name}"))?;
+                }
             }
             Node::Kernel => push(format_args!("mm"))?,
-            Node::Mm => push(format_args!("hugepages"))?,
+            Node::Mm => {
+                push(format_args!("hugepages"))?;
+                push(format_args!("transparent_hugepage"))?;
+            }
             Node::Hugepages => push(format_args!("{HUGE_DIR}"))?,
             Node::HugeSize => {
                 for (name, _) in HUGE_FILES {
@@ -524,6 +590,14 @@ impl Node {
             },
             Node::Storage(storage) => storage.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
+            // The one clock that the time of day and the monotonic time are read from.
+            Node::Clock(_) => line(out, format_args!("{CLOCK}")),
+            // No mapping of memory gets huge pages by itself, asked for or not.
+            Node::TransparentFile(TransparentFile::Enabled) => line(out, format_args!("always madvise [never]")),
+            Node::TransparentFile(TransparentFile::Defrag) => {
+                line(out, format_args!("always defer defer+madvise madvise [never]"))
+            }
+            Node::TransparentFile(TransparentFile::Size) => line(out, format_args!("{}", HUGE_PAGE_KB * 1024)),
             Node::WatchdogFile(file) => {
                 let dog = facts.watchdog();
                 match file {

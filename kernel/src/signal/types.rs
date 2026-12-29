@@ -1603,8 +1603,8 @@ impl SignalState {
     /// A mask change left a pending signal unblocked: the next return to
     /// user mode must check it.
     ///
-    /// A pending signal is ignored only when it was generated blocked with
-    /// ignoring as its default action (`discards`). Unblocked, it is
+    /// A pending signal is ignored only when it was generated blocked
+    /// (`discards`). Unblocked, it is
     /// delivered, which has no effect, so it is discarded here: delivery skips
     /// ignored signals (`next_deliverable_signal`), and one left pending kept
     /// `clear_quiet_return_hint` from clearing the hint, so each return to
@@ -1632,12 +1632,10 @@ impl SignalState {
     }
 
     /// Whether generating `sig` here discards it: it is ignored, unless it is
-    /// blocked and ignoring is its default action, when it is kept for
-    /// synchronous acceptance, as Linux does. Explicit SIG_IGN discards.
+    /// blocked, when it is kept for synchronous acceptance (sigtimedwait(2),
+    /// signalfd(2)), as Linux does.
     pub fn discards(&self, sig: u32) -> bool {
-        !is_valid_signal(sig)
-            || self.skipped() & sig_mask(sig) != 0
-                && !(self.is_blocked(sig) && self.get_handler(sig).is_default())
+        !is_valid_signal(sig) || self.skipped() & sig_mask(sig) != 0 && !self.is_blocked(sig)
     }
 
     /// Mark a signal as pending for this row's thread with the siginfo its
@@ -1728,6 +1726,21 @@ impl SignalState {
             Some(instance) => instance.info,
             None => self.pending_info(sig),
         }
+    }
+
+    /// The latest place, in the order signals are generated, of the pending
+    /// signals in `set`, or with `process` of those sent to the process.
+    pub fn newest(&self, set: u64, process: bool) -> u64 {
+        let queued = |sig: u32| self.queued.iter().filter(move |i| i.sig == sig);
+        (1..=NSIG)
+            .filter(|&sig| set & self.pending & sig_mask(sig) != 0)
+            .map(|sig| match queued(sig).filter(|i| i.process || !process).map(|i| i.seq).max() {
+                Some(seq) => seq,
+                None if queued(sig).next().is_some() => 0,
+                None => self.handlers.seq[(sig - 1) as usize],
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Take one instance of pending signal `sig`, the oldest, and return its

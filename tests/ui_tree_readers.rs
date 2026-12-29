@@ -123,7 +123,7 @@ fn main() {{
     use mapping::*;
     let state = Arc::new(window::mem::Mem::default());
     let object = Arc::new(ShmObject::default());
-    let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false);
+    let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false, true);
     // A compositor's mapping of another window, made through its claim (#4279).
     let grant = window::readers::grant_began();
     window::readers::grant_use(grant);

@@ -8,12 +8,25 @@ pub type Deliver<'a> = dyn FnMut(&[u8]) -> Result<(), u64> + 'a;
 pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn as_any(&self) -> &dyn core::any::Any;
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat);
+    /// What /proc/PID/fd shows for an object without a path (proc_pid_fd(5)).
+    fn link_text(&self) -> &'static str {
+        "anon_inode:[ipc]"
+    }
+    /// The object's own lines of /proc/PID/fdinfo (proc_pid_fdinfo(5)).
+    fn describe(&self, _out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        Ok(())
+    }
     /// Synthetic directory used as the starting point of a relative lookup.
     fn virtual_directory(&self) -> Option<&str> {
         None
     }
     fn truncate(&self, _len: u64) -> Result<(), u64> {
         Err(EINVAL as u64)
+    }
+    /// fallocate(2) of `offset` to `end`, with a mode that `falloc::validate`
+    /// took: ENODEV for an object that is no file.
+    fn allocate(&self, _mode: u32, _offset: u64, _end: u64) -> Result<(), u64> {
+        Err(crate::syscall::errno::ENODEV as u64)
     }
     /// Filesystem identity for fstatfs; shared memory defaults to TMPFS_MAGIC.
     fn statfs_magic(&self) -> u64 {
@@ -66,6 +79,11 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn sync(&self) -> Result<(), u64> {
         Err(EINVAL as u64)
     }
+    /// Whether a longer read or write goes on where one of the most bytes that the
+    /// object takes at once ended, as a file's does.
+    fn goes_on(&self) -> bool {
+        false
+    }
     /// Bytes to snapshot for one write. Stream-like objects may accept a prefix;
     /// record-oriented objects retain the complete request by default.
     fn write_buffer_size(&self, requested: usize) -> usize {
@@ -98,9 +116,27 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn read(&self, _buf: u64, _count: usize) -> Result<u64, u64> {
         Err(EINVAL as u64)
     }
+    /// Whether a read gives whole records, by `read_records`.
+    fn has_records(&self) -> bool {
+        false
+    }
+    /// One read of at most `count` bytes by read(2), or by readv(2) over all of its
+    /// buffers, for an object that `has_records`. Too few bytes for one, none among
+    /// them, is an error.
+    fn read_records(&self, _count: usize, _nonblocking: bool, _deliver: &mut Deliver) -> Result<u64, u64> {
+        Err(EINVAL as u64)
+    }
     /// Read with the shared open description's current O_NONBLOCK state.
-    fn read_with_status(&self, buf: u64, count: usize, _nonblocking: bool) -> Result<u64, u64> {
-        self.read(buf, count)
+    fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
+        if !self.has_records() {
+            return self.read(buf, count);
+        }
+        let mut to = buf;
+        self.read_records(count, nonblocking, &mut |bytes| {
+            crate::syscall::userptr::write_user_bytes(to, bytes.as_ptr(), bytes.len())?;
+            to = to.wrapping_add(bytes.len() as u64);
+            Ok(())
+        })
     }
     fn on_close(&self, _pid: crate::process::ProcessId) {}
 }

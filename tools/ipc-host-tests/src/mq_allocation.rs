@@ -101,6 +101,8 @@ mod admission {
                 gid: 42,
                 euid: 0,
                 egid: 0,
+                fsuid: 0,
+                fsgid: 0,
                 groups: Arc::new(Vec::new()),
                 capabilities: crate::capability::Capabilities::ROOT,
             },

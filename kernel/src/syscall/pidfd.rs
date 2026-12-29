@@ -136,6 +136,16 @@ impl IpcFile for PidFd {
         st.st_nlink = 1;
     }
 
+    fn link_text(&self) -> &'static str {
+        "anon_inode:[pidfd]"
+    }
+
+    /// pidfd_open(2) and proc_pid_fdinfo(5): the process, or -1 once it was reaped.
+    fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        let pid = if self.published() == Life::Reaped { -1 } else { self.pid().as_u64() as i64 };
+        writeln!(out, "Pid:\t{pid}\nNSpid:\t{pid}")
+    }
+
     /// Poll may ask while its thread is marked blocked, so this does not wait
     /// for PROCESS_MANAGER. With the lock busy it answers from what the
     /// target published as it ended (`publish_exit`, `Process::terminate`,
@@ -196,6 +206,18 @@ fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     })
     .ok_or(ESRCH)??;
     install(Arc::try_new(file).map_err(|_| ENOMEM)?, O_RDWR | O_CLOEXEC | flags & PIDFD_NONBLOCK)
+}
+
+/// The object behind descriptor `fd` of the calling process: EINVAL for a file
+/// that is none.
+pub(super) fn object(fd: i32) -> Result<Arc<dyn IpcFile>, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let guard = crate::process::manager();
+    let (_, process) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)).ok_or(ESRCH as u64)?;
+    match &process.fd_table.get_io(fd).ok_or(super::errno::EBADF as u64)?.kind {
+        FdKind::Ipc(object) => Ok(object.clone()),
+        _ => Err(super::errno::EINVAL as u64),
+    }
 }
 
 /// A new descriptor of the calling process for `file`, opened with `flags`.

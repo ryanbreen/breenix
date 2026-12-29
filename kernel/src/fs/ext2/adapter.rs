@@ -368,6 +368,7 @@ fn rename_errno(error: RenameError) -> Errno {
 }
 
 impl FileSystem for Ext2Adapter {
+    fn keeps_size(&self) -> bool { true }
     fn kind(&self) -> Result<&'static str, Errno> {
         Ok("ext2")
     }

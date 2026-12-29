@@ -3,6 +3,7 @@
 //! This module contains the actual implementation of each system call.
 
 use super::SyscallResult;
+use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -383,7 +384,7 @@ pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             s.usage.io[1].fetch_add(*n, Relaxed);
         }
     }
-    result
+    transferred(fd as i32, result, IN_MODIFY)
 }
 
 fn do_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
@@ -650,6 +651,15 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             return super::iovec::transfer_result(write_user_file(
                 file, description, *unprivileged, *size_limit, &vector, count as usize, signal_limit,
             ));
+        }
+    }
+
+    if let WriteOperation::Ipc { file, append, is_nonblocking } = &write_op {
+        if file.goes_on() {
+            return super::iovec::transfer_result(crate::ipc::shmem::whole(count as usize, |done| {
+                let bytes = copy_from_user(buf_ptr + done as u64, file.write_buffer_size(count as usize - done))?;
+                file.write_with_status(&bytes, *append, *is_nonblocking)
+            }));
         }
     }
 
@@ -1073,7 +1083,13 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         if let Err(e) = validate_fd_for_degenerate_transfer(fd as i32, false) {
             return SyscallResult::Err(e);
         }
-        return SyscallResult::Ok(0);
+        // An object that gives whole records has none of no bytes (EINVAL).
+        return match super::metadata::io_entry(fd as i32) {
+            Ok(crate::ipc::fd::FileDescriptor { kind: FdKind::Ipc(file), .. }) => {
+                super::iovec::transfer_result(file.read_with_status(buf_ptr, 0, true))
+            }
+            _ => SyscallResult::Ok(0),
+        };
     }
 
     // Get current process to look up fd
@@ -1504,7 +1520,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             s.usage.io[0].fetch_add(*n, Relaxed);
         }
     }
-    result
+    transferred(fd as i32, result, IN_ACCESS)
 }
 
 /// sys_yield - Yield CPU to another task
@@ -1836,7 +1852,7 @@ fn load_elf_from_ext2(
 ///
 /// Parameters:
 /// - frame: mutable reference to the syscall frame (to update RIP/RSP on success)
-/// - program_name_ptr: pointer to program name (null-terminated string)
+/// - request: the program, as execve(2) or execveat(2) names it
 /// - argv_ptr: pointer to argv array (array of pointers to null-terminated strings, ending with NULL)
 ///
 /// The argv array should be laid out in user memory as:
@@ -1896,9 +1912,9 @@ fn retire_superseded_roots(
 /// Returns: Never returns on success (frame is modified to jump to new program)
 /// Returns: Error code on failure
 #[cfg(target_arch = "x86_64")]
-pub fn sys_execv_with_frame(
+pub(crate) fn sys_execv_with_frame(
     frame: &mut super::handler::SyscallFrame,
-    program_name_ptr: u64,
+    request: Result<super::exec::Request, u64>,
     argv_ptr: u64,
     envp_ptr: u64,
 ) -> SyscallResult {
@@ -1913,8 +1929,7 @@ pub fn sys_execv_with_frame(
     // Only the final frame manipulation needs to be interrupt-safe.
 
     log::debug!(
-        "sys_execv_with_frame called: program_name_ptr={:#x}, argv_ptr={:#x}",
-        program_name_ptr,
+        "sys_execv_with_frame called: argv_ptr={:#x}",
         argv_ptr
     );
 
@@ -1927,18 +1942,13 @@ pub fn sys_execv_with_frame(
         }
     };
 
-    // Read the program name from userspace
-    if program_name_ptr == 0 {
-        log::error!("sys_execv: NULL program name");
-        return SyscallResult::Err(22); // EINVAL
-    }
-
     // The whole pathname, up to PATH_MAX, reaches the resolver, which
     // reports ENAMETOOLONG for one that is too long.
-    let program_name = match super::userptr::copy_path_bytes_from_user(program_name_ptr) {
-        Ok(name) => name,
+    let mut request = match request {
+        Ok(request) => request,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    let program_name = request.take_path();
     let program_name = program_name.as_slice();
 
 
@@ -1954,7 +1964,7 @@ pub fn sys_execv_with_frame(
         // for proper VirtIO operation
         let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
-                match load_elf_from_ext2(path) {
+                match request.load(path, |path| load_elf_from_ext2(path)) {
                     Ok((data, identity, exe)) => Ok((data, (identity, Some(exe)))),
                     // A test image has no pathname in the filesystem.
                     Err(errno) if errno == super::errno::ENOENT && !program_name.contains(&b'/') => {
@@ -2005,7 +2015,7 @@ pub fn sys_execv_with_frame(
             Ok(slices) => slices,
             Err(errno) => return SyscallResult::Err(errno),
         };
-        let process_name = match super::exec::display_path(program_name) {
+        let process_name = match request.process_name(program_name, exe.as_ref()) {
             Ok(name) => name,
             Err(errno) => return SyscallResult::Err(errno),
         };
@@ -2160,8 +2170,8 @@ pub fn sys_execv_with_frame(
         // top-of-file comment; do not move it inside the masked section below (X2).
         let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
-                crate::boot::init_image::read_program_image(path)
-                    .map(|(data, identity, path)| (data, (identity, path)))
+                request.load(path, |path| crate::boot::init_image::read_program_image(path))
+                    .map(|(data, identity, exe)| (data, (identity, exe)))
             }) {
                 Ok(data) => data,
                 Err(errno) => return SyscallResult::Err(errno),
@@ -2209,7 +2219,7 @@ pub fn sys_execv_with_frame(
             Ok(slices) => slices,
             Err(errno) => return SyscallResult::Err(errno),
         };
-        let process_name = match super::exec::display_path(program_name) {
+        let process_name = match request.process_name(program_name, Some(&exe)) {
             Ok(name) => name,
             Err(errno) => return SyscallResult::Err(errno),
         };
@@ -2774,7 +2784,7 @@ fn fcntl_owner(fd: i32, cmd: i32, arg: u64) -> Result<u64, u64> {
 /// - F_GETFL: Get file status flags (O_NONBLOCK, etc.)
 /// - F_SETFL: Set file status flags
 /// - F_GETLK, F_SETLK, F_SETLKW: POSIX advisory record locks
-/// - F_SETOWN, F_GETOWN, F_SETOWN_EX, F_GETOWN_EX: who a socket's SIGURG goes to
+/// - F_SETOWN, F_GETOWN, F_SETOWN_EX, F_GETOWN_EX: who a socket's SIGURG and SIGIO go to
 pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
     use crate::ipc::fd::fcntl_cmd::*;
 
@@ -2905,6 +2915,19 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
         return fcntl_pipe_size(&pipe, cmd == F_SETPIPE_SZ, flock_ptr as u32);
     }
 
+    if matches!(cmd, F_ADD_SEALS | F_GET_SEALS) {
+        let (object, writable) = match process.fd_table.get(fd) {
+            Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => return SyscallResult::Err(9),
+            Some(entry) => match &entry.kind {
+                crate::ipc::FdKind::Ipc(object) => (Some(object.clone()), entry.writable()),
+                _ => (None, entry.writable()),
+            },
+            None => return SyscallResult::Err(9),
+        };
+        drop(manager_guard);
+        return fcntl_seals(object.as_deref(), (cmd == F_ADD_SEALS).then_some(flock_ptr as u32), writable);
+    }
+
     if cmd == F_SETFL {
         let entry = match process.fd_table.get(fd) {
             Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => return SyscallResult::Err(9),
@@ -2928,6 +2951,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
                 }
             }
         }
+        entry.set_async(arg as u32 & crate::ipc::fd::status_flags::O_ASYNC != 0);
         let mut update = || entry.set_status_flags(arg as u32);
         if let crate::ipc::fd::FdKind::Ipc(file) = &entry.kind {
             file.update_status_flags(&mut update);
@@ -2977,6 +3001,24 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
             log::warn!("sys_fcntl: Unknown command {}", cmd);
             SyscallResult::Err(22) // EINVAL
         }
+    }
+}
+
+/// fcntl `F_ADD_SEALS` and `F_GET_SEALS`: EPERM to add one through a descriptor
+/// that does not write, whatever it holds, and EINVAL on what has no seals.
+fn fcntl_seals(object: Option<&dyn crate::ipc::object::IpcFile>, add: Option<u32>, writable: bool) -> SyscallResult {
+    if add.is_some() && !writable {
+        return SyscallResult::Err(super::errno::EPERM as u64);
+    }
+    let file = object.and_then(|object| object.as_any().downcast_ref::<crate::ipc::shmem::ShmFile>());
+    let result = match (file, add) {
+        (Some(file), Some(seals)) => file.add_seals(seals).map(|()| 0),
+        (Some(file), None) => Ok(file.object().seals().into()),
+        (None, _) => Err(super::errno::EINVAL as u64),
+    };
+    match result {
+        Ok(seals) => SyscallResult::Ok(seals),
+        Err(errno) => SyscallResult::Err(errno),
     }
 }
 
@@ -3697,11 +3739,35 @@ fn change_credentials(
             if peer == pid
                 || (!row.is_terminated() && row.thread_group_id.unwrap_or(peer.as_u64()) == group)
             {
-                row.cred.adopt(&credentials);
+                if peer == pid {
+                    row.cred = credentials.clone();
+                } else {
+                    row.cred.adopt(&credentials);
+                }
                 row.publish_identity();
             }
         }
         SyscallResult::Ok(0)
+    })
+}
+
+/// setfsuid and setfsgid - set the calling thread's file-system user or group ID
+/// and answer the one it had (`ProcessCredentials::setfsuid`). Neither call has an
+/// error.
+pub fn sys_setfsid(id: u32, group: bool) -> SyscallResult {
+    crate::arch_without_interrupts(|| {
+        let tid = crate::task::scheduler::current_thread_id();
+        let mut guard = crate::process::manager();
+        let row = tid.and_then(|tid| guard.as_mut()?.find_process_by_thread_mut(tid));
+        let Some((_, row)) = row else {
+            return SyscallResult::Err(super::errno::ESRCH as u64);
+        };
+        let before = row.cred.capabilities.effective();
+        let old = if group { row.cred.setfsgid(id) } else { row.cred.setfsuid(id) };
+        if row.cred.capabilities.effective() != before {
+            row.publish_identity();
+        }
+        SyscallResult::Ok(u64::from(old))
     })
 }
 
@@ -3867,7 +3933,7 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
             s.usage.io[0].fetch_add(*n, Relaxed);
         }
     }
-    result
+    transferred(fd, result, IN_ACCESS)
 }
 
 /// pread(2) and preadv(2) of a file of /proc or /sys, whose bytes go to `copy`.
@@ -4022,7 +4088,7 @@ pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRe
             s.usage.io[1].fetch_add(*n, Relaxed);
         }
     }
-    result
+    transferred(fd, result, IN_MODIFY)
 }
 
 fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {

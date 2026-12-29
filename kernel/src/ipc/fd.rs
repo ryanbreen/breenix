@@ -43,6 +43,9 @@ pub mod status_flags {
     pub const O_NONBLOCK: u32 = 0x800; // 2048
     /// Append mode (writes always append)
     pub const O_APPEND: u32 = 0x400; // 1024
+    /// SIGIO to the owner when input or output becomes possible (open(2)):
+    /// of Unix-domain sockets alone, by `FileDescriptor::set_async`.
+    pub const O_ASYNC: u32 = 0x2000;
     pub use super::super::fd_flags::{O_CLOEXEC, O_CLOFORK};
 }
 
@@ -77,12 +80,20 @@ pub mod fcntl_cmd {
     pub const F_SETPIPE_SZ: i32 = 1031;
     /// fcntl(2): report a pipe's capacity (rust-lang libc 0.2.191 F_GETPIPE_SZ).
     pub const F_GETPIPE_SZ: i32 = 1032;
+    /// fcntl(2), "File Sealing": add to a file's seals, and report them
+    /// (rust-lang libc 0.2.192 F_ADD_SEALS and F_GET_SEALS).
+    pub const F_ADD_SEALS: i32 = 1033;
+    pub const F_GET_SEALS: i32 = 1034;
 }
 
 /// Regular-file state shared by dup, fork and descriptor passing.
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
+    /// Opened with write access, which its close tells inotify(7)'s watches.
+    pub(crate) writes: bool,
+    /// Its open was not told, so that its close is not either.
+    pub(crate) quiet: core::sync::atomic::AtomicBool,
     pub(crate) name: Option<Arc<crate::fs::vfs::held_names::HeldName>>,
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
@@ -91,6 +102,17 @@ pub struct RegularFile {
     /// The description's readahead state and its `posix_fadvise` hint
     /// (docs/plans/e3-page-cache.md 8.1), which its mmap populations use.
     pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
+}
+
+/// The last reference to the description went, from a descriptor or a mapping.
+impl Drop for RegularFile {
+    fn drop(&mut self) {
+        use crate::fs::notify::{named, rules::{IN_CLOSE_NOWRITE, IN_CLOSE_WRITE}, wanted};
+        let event = if self.writes { IN_CLOSE_WRITE } else { IN_CLOSE_NOWRITE };
+        if wanted(event) && !*self.quiet.get_mut() {
+            named(self.mount_id, self.inode_num, self.name.as_deref(), event);
+        }
+    }
 }
 
 /// Directory file descriptor (for getdents)
@@ -461,9 +483,22 @@ pub(crate) struct OpenFileDescription {
     /// The mount the file was opened through, busy until the last descriptor
     /// closes (umount(2), EBUSY). A directory's is in its `DirectoryFile`.
     mount: spin::Once<crate::fs::vfs::mount_table::MountHold>,
+    /// Where the file is, for inotify(7): of one that is no regular file, and only
+    /// when something was watched while it was opened or used.
+    place: spin::Once<alloc::boxed::Box<crate::fs::notify::Place>>,
 }
 
 impl OpenFileDescription {
+    pub(crate) fn place(
+        &self, find: impl FnOnce() -> Option<crate::fs::notify::Place>,
+    ) -> Option<&crate::fs::notify::Place> {
+        if self.place.get().is_none() {
+            let place = alloc::boxed::Box::try_new(find()?).ok()?;
+            self.place.call_once(|| place);
+        }
+        self.place.get().map(|place| &**place)
+    }
+
     fn new(status: u32) -> Self {
         Self {
             vt: None,
@@ -474,6 +509,7 @@ impl OpenFileDescription {
             flock: spin::Once::new(),
             writer: spin::Once::new(),
             mount: spin::Once::new(),
+            place: spin::Once::new(),
         }
     }
 
@@ -497,6 +533,12 @@ impl Drop for OpenFileDescription {
     fn drop(&mut self) {
         if let Some(file) = self.flock.get() {
             file.close(self as *const Self);
+        }
+        if let Some(place) = self.place.get() {
+            let status = self.status_flags();
+            if status & super::fd_flags::O_PATH == 0 {
+                crate::fs::notify::closed(place, status & status_flags::O_ACCMODE != status_flags::O_RDONLY);
+            }
         }
         crate::tty::vt_ioctl::description_closed(self);
     }
@@ -792,6 +834,17 @@ impl FileDescriptor {
     /// return the previous word.
     pub fn update_status_flags(&self, mask: u32, flags: u32) -> u32 {
         super::fd_flags::replace(&self.description.status, flags, mask & SETTABLE_STATUS_FLAGS)
+    }
+
+    /// O_ASYNC on or off; false when the file does not have it.
+    pub(crate) fn set_async(&self, on: bool) -> bool {
+        let FdKind::Socket(socket) = &self.kind else { return false };
+        if !socket.set_async(on) {
+            return false;
+        }
+        let flag = if on { status_flags::O_ASYNC } else { 0 };
+        super::fd_flags::replace(&self.description.status, flag, status_flags::O_ASYNC);
+        true
     }
 
     pub fn set_status_flags(&self, flags: u32) {

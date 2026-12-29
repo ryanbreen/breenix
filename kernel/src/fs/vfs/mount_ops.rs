@@ -188,7 +188,7 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
     // The names proc_pid_fd(5) shows for files open below it. They are
     // pathnames of the initial namespace.
     if let (Some(from), Some(registry::INITIAL)) = (from, registry::space_of(id)) {
-        held_names::renamed(id, 0, true, &from, &to);
+        held_names::renamed(id, 0, true, &from, &to, 0);
     }
     Ok(())
 }

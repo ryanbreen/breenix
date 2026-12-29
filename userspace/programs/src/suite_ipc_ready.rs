@@ -12,11 +12,12 @@
 //! The seed is fixed, printed as the VALUE `seed`, and replaced by IPC_SEED; IPC_KIND names
 //! the one kind of file to test, as a report does. A step after which a waiter sleeps on is named with the kind of file, the wait, and the last steps.
 //!
-//! Breenix has no timerfd, signalfd, or inotify, and its pseudo-terminals no
-//! packet mode, so none is here. A kind that cannot be made is a failure, but for the
+//! Breenix's pseudo-terminals have no packet mode, so it is not here. A kind that cannot
+//! be made is a failure, but for the
 //! console's terminals, which are switched only while a text screen is in front.
 use super::{c, clock_ns, close, err, exit_group, fail, mono, mq_open, mq_unlink, ok, page, pid, sc, set_action, shown, tmp_path, zero};
-use super::{CaseError, CaseResult, Kind, Made, MqAttr, Page, Ts, CLOCK_MONOTONIC, MS, SIGPIPE, SIGUSR1};
+use super::{block, CaseError, CaseResult, Kind, Made, MqAttr, Page, Ts, CLOCK_MONOTONIC, MS, SIGPIPE, SIGUSR1};
+use super::events::nr as linux;
 use breenix_suite::suite::{case_diagnostic, case_ms_left, value};
 use libbreenix::input::{key, kind as input_kind, Batch, Capability, Injector};
 use libbreenix::signal::Sigaction;
@@ -1114,6 +1115,113 @@ impl Files for Event {
     }
 }
 
+/// A timerfd.
+struct Timer(End);
+
+impl Timer {
+    fn new(r: &mut Rng) -> Result<Box<dyn Files>, CaseError> {
+        let fd = Fd::new("timerfd_create", sc(linux::TIMERFD_CREATE, &[r.of(&[0, 1, 7]), NONBLOCK as u64]))?;
+        Ok(Box::new(Timer(End { watched: true, ..End::new(fd) })))
+    }
+    fn set(fd: i32, interval: u64, value: u64) -> i64 {
+        let time = [0, interval, 0, value];
+        sc(linux::TIMERFD_SETTIME, &[fd as u64, 0, time.as_ptr() as u64, 0])
+    }
+}
+
+impl Files for Timer {
+    fn watched(&self) -> i32 { self.0.first() }
+    fn calm(&mut self, _: &mut Rng) -> String { did("a timer that is far off", Timer::set(self.watched(), 0, 999_999_999)) }
+    fn step(&mut self, r: &mut Rng) -> String {
+        let fd = self.0.any(r);
+        match r.below(8) {
+            0..=4 => {
+                let (interval, value) = (r.of(&[0, 0, 300_000]), r.of(&[0, 1, 200_000, 3_000_000]));
+                did(format!("a timer of {value} ns, and then each {interval} ns"), Timer::set(fd, interval, value))
+            }
+            5 | 6 => did("a read", take(fd, 8)),
+            _ => format!("{} the timerfd", self.0.leave(r)),
+        }
+    }
+    fn settles(&self) -> i64 { 5 }
+}
+
+/// The signals that the case's signalfd can take. Every thread has them blocked.
+const SIGUSR2: i32 = 12;
+const SIGRT: i32 = 41;
+
+/// A signalfd.
+struct Signals(End);
+
+impl Signals {
+    fn new(r: &mut Rng) -> Result<Box<dyn Files>, CaseError> {
+        let fd = Fd::new("signalfd4", Signals::set(-1, r.of(&[SIGUSR2, SIGRT])))?;
+        Ok(Box::new(Signals(End { watched: true, ..End::new(fd) })))
+    }
+    fn set(fd: i32, signal: i32) -> i64 {
+        let set = 1u64 << (signal - 1);
+        sc(linux::SIGNALFD4, &[fd as i64 as u64, &raw const set as u64, 8, NONBLOCK as u64])
+    }
+}
+
+impl Files for Signals {
+    fn watched(&self) -> i32 { self.0.first() }
+    fn calm(&mut self, _: &mut Rng) -> String {
+        let fd = self.watched();
+        Signals::set(fd, SIGRT);
+        let left = all(|| take(fd, 128));
+        Signals::set(fd, SIGUSR2);
+        did("reads until no signal waits", left.max(all(|| take(fd, 128))))
+    }
+    fn step(&mut self, r: &mut Rng) -> String {
+        let fd = self.0.any(r);
+        let signal = r.of(&[SIGUSR2, SIGUSR2, SIGRT]);
+        match r.below(8) {
+            0..=3 => did(format!("signal {signal}"), sc(sys::KILL, &[pid() as u64, signal as u64])),
+            4 | 5 => did("a read", take(fd, 128)),
+            6 => did(format!("a set of signal {signal}"), Signals::set(fd, signal)),
+            _ => format!("{} the signalfd", self.0.leave(r)),
+        }
+    }
+}
+
+/// An inotify instance, and the file that it watches.
+struct Notes { fd: End, file: Made, wd: i64 }
+
+impl Notes {
+    fn new(_: &mut Rng) -> Result<Box<dyn Files>, CaseError> {
+        let file = Made::name(Kind::File, &tmp_path("watched"));
+        drop(Fd::new("open", open(&file.text(), CREAT | WRONLY))?);
+        let fd = Fd::new("inotify_init1", sc(linux::INOTIFY_INIT1, &[NONBLOCK as u64]))?;
+        let mut watch = Notes { fd: End { watched: true, ..End::new(fd) }, file, wd: -1 };
+        watch.add();
+        Ok(Box::new(watch))
+    }
+    fn add(&mut self) -> i64 {
+        const MODIFY_ATTRIB_CLOSE: u64 = 0x2 | 0x4 | 0x8;
+        self.wd = sc(linux::INOTIFY_ADD_WATCH, &[self.watched() as u64, self.file.path() as u64, MODIFY_ATTRIB_CLOSE]);
+        self.wd
+    }
+}
+
+impl Files for Notes {
+    fn watched(&self) -> i32 { self.fd.first() }
+    fn calm(&mut self, _: &mut Rng) -> String {
+        let fd = self.watched();
+        self.add();
+        did("reads until it is empty", all(|| take(fd, 512)))
+    }
+    fn step(&mut self, r: &mut Rng) -> String {
+        let fd = self.fd.any(r);
+        match r.below(8) {
+            0..=2 => did("a write and a close of the file", Fd::new("open", open(&self.file.text(), WRONLY)).map_or(-1, |file| put(file.0, b'x', 1))),
+            3..=5 => did("a read", take(fd, r.of(&[16, 512]))),
+            6 => did("inotify_rm_watch", sc(linux::INOTIFY_RM_WATCH, &[fd as u64, self.wd as u64])),
+            _ => format!("{} the inotify instance", self.fd.leave(r)),
+        }
+    }
+}
+
 /// A process, or one of its threads, by a pidfd.
 struct Process {
     fd: End,
@@ -1765,6 +1873,9 @@ pub fn ready_means_woken() -> CaseResult {
     value("seed", seed as i64, "", None);
     set_action(SIGPIPE, &Sigaction::ignore())?;
     set_action(SIGUSR1, &Sigaction::new(on_signal))?;
+    // For the signalfd, before there are other threads.
+    block(SIGUSR2)?;
+    block(SIGRT)?;
     let sleepers = Sleepers((0..WAITERS).map(|_| Sleeper::start()).collect());
     let fifo = Made::name(Kind::File, &tmp_path("ready"));
     zero("mkfifo", super::mkfifo(fifo.path(), 0o600)?)?;
@@ -1807,6 +1918,9 @@ pub fn ready_means_woken() -> CaseResult {
                     "a socket that the kernel answers" => Asker::new(&mut r)?,
                     "a message queue" => Queue::new(&mut r)?,
                     "an eventfd" => Event::new(&mut r)?,
+                    "a timerfd" => Timer::new(&mut r)?,
+                    "a signalfd" => Signals::new(&mut r)?,
+                    "an inotify instance" => Notes::new(&mut r)?,
                     "a pidfd" => Process::new(&mut r)?,
                     "/dev/kmsg" => Log::new(&mut r)?,
                     "an epoll" => Epoll::new(&mut r)?,
@@ -1852,6 +1966,9 @@ const KINDS: &[(&str, usize)] = &[
     ("a socket that the kernel answers", 1),
     ("a message queue", 1),
     ("an eventfd", 1),
+    ("a timerfd", 1),
+    ("a signalfd", 1),
+    ("an inotify instance", 1),
     ("a pidfd", 3),
     ("/dev/kmsg", 1),
     ("an epoll", 3),

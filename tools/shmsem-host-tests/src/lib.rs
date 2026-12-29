@@ -36,6 +36,11 @@ pub mod attrs;
 pub mod fs {
     pub use crate::attrs;
     pub mod vfs {
+        /// fallocate(2)'s modes.
+        pub mod falloc {
+            pub const KEEP_SIZE: u32 = 1;
+            pub const ZERO_RANGE: u32 = 0x10;
+        }
         pub mod mount_table {
             /// These cases enter no directory through a mount.
             pub enum MountHold {}
@@ -169,6 +174,10 @@ pub mod task {
     }
 }
 pub mod syscall {
+    /// Nothing kills the caller here.
+    pub fn fatal_signal_pending() -> bool {
+        false
+    }
     pub mod nr {
         pub const FUTEX: u64 = 98;
         pub const GETPID: u64 = 172;
@@ -184,6 +193,7 @@ pub mod syscall {
         pub const EBADF: i32 = 9;
         pub const EPERM: i32 = 1;
         pub const EINVAL: i32 = 22;
+        pub const ETXTBSY: i32 = 26;
         pub const ENOMEM: i32 = 12;
         pub const EFBIG: i32 = 27;
         pub const ENOSPC: i32 = 28;
@@ -576,6 +586,12 @@ pub mod memory {
         thread_local! {
             static ACCOUNTS: std::cell::RefCell<BTreeMap<u64, Arc<AtomicU32>>> =
                 const { std::cell::RefCell::new(BTreeMap::new()) };
+        }
+        pub struct Stats {
+            pub free_frames: usize,
+        }
+        pub fn memory_stats() -> Stats {
+            Stats { free_frames: 1 << 20 }
         }
         pub fn allocate_frame() -> Frame {
             allocate_bytes(Box::new(FrameBytes([0; 4096])))
@@ -1345,16 +1361,16 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
     let obj = object::ShmObject::new(8192, 0o644, 7, 8).unwrap();
-    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
+    let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false, true);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
     assert_eq!(ro.attachment(), None);
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     let attachment = sysv.attachment().unwrap();
     assert_eq!(attachment.address, 0x10000);
     assert_eq!(sysv.clone().attachment(), Some(attachment));
     assert_eq!(sysv.fork(78).attachment(), Some(attachment));
-    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false, true);
     assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }

@@ -632,7 +632,7 @@ fn repaired_families_have_no_blocking_eagain_exit() {
     let signals = read("kernel/src/syscall/signal.rs");
     assert!(signals.contains("pub(crate) fn raise_sigpipe() {"));
     let publish = function(&signals, "raise_sigpipe");
-    assert!(contains(&publish, "signals.set_pending(SIGPIPE)"));
+    assert!(contains(&publish, "signals.set_pending_info(SIGPIPE,info)"));
     assert!(!contains(&publish, "Err("));
     assert!(!contains(&publish, "EAGAIN"));
     let handlers = read("kernel/src/syscall/handlers.rs");

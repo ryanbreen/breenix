@@ -50,6 +50,11 @@ catalog! {
     PipeMaxSize => "/fs/pipe-max-size",
     PipeUserPagesSoft => "/fs/pipe-user-pages-soft",
     PipeUserPagesHard => "/fs/pipe-user-pages-hard",
+    // inotify(7).
+    Inotify => "/fs/inotify",
+    InotifyEvents => "/fs/inotify/max_queued_events",
+    InotifyInstances => "/fs/inotify/max_user_instances",
+    InotifyWatches => "/fs/inotify/max_user_watches",
     Net => "/net",
     Core => "/net/core",
     Somaxconn => "/net/core/somaxconn",
@@ -78,6 +83,7 @@ catalog! {
     AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
+    OvercommitMemory => "/vm/overcommit_memory",
 }
 
 // Existing Breenix uname(2) fields. sethostname(2), getdomainname(2)
@@ -158,6 +164,7 @@ impl Sys {
                 | Self::Kernel
                 | Self::Random
                 | Self::Fs
+                | Self::Inotify
                 | Self::Net
                 | Self::Core
                 | Self::Ipv4
@@ -195,6 +202,9 @@ impl Sys {
                 | Self::CtrlAltDel
                 | Self::PipeUserPagesSoft
                 | Self::PipeUserPagesHard
+                | Self::InotifyEvents
+                | Self::InotifyInstances
+                | Self::InotifyWatches
         )
     }
 
@@ -343,7 +353,30 @@ impl Sys {
                 limit.store(pages, Ordering::Relaxed);
                 Ok(())
             }
+            Self::InotifyEvents | Self::InotifyInstances | Self::InotifyWatches => {
+                require(Operation::Administer)?;
+                if bytes == b"\n" && position != 0 {
+                    return Ok(());
+                }
+                let value: i32 = core::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.trim_ascii().parse().ok())
+                    .ok_or(EINVAL as u64)?;
+                let limit = u32::try_from(value).map_err(|_| EINVAL as u64)?;
+                self.watch_limit().store(limit, Ordering::Relaxed);
+                Ok(())
+            }
             _ => Err(EROFS as u64),
+        }
+    }
+
+    /// The limit of inotify that one of its three files shows.
+    pub fn watch_limit(self) -> &'static core::sync::atomic::AtomicU32 {
+        let limits = &crate::fs::notify::LIMITS;
+        match self {
+            Self::InotifyEvents => &limits.queued_events,
+            Self::InotifyInstances => &limits.user_instances,
+            _ => &limits.user_watches,
         }
     }
 

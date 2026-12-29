@@ -1194,6 +1194,11 @@ fn remove(
             cache.detach(storage);
         }
     }
+    // inotify(7): its last mount went, and the watches in it with it.
+    if !shown {
+        let user = matches!(removed.backend, Backend::User(_));
+        crate::fs::notify::unmounted((!user).then_some(storage), user.then_some(storage as u64));
+    }
     // The covered directory's custody goes outside the table lock.
     drop(removed);
     Ok(())

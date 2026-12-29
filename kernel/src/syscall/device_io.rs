@@ -3,12 +3,12 @@
 //! /dev/kmsg permanently ready on debug builds.
 
 use super::handlers::{copy_from_user, regular_read};
-use super::iovec::scatter;
+use super::iovec::{scatter, scatter_at};
 use super::iovec_range::{vector_prefix, IoVec};
 use super::{errno, SyscallResult};
 use crate::fs::devfs::{self, DeviceType};
 use crate::ipc::fd::{status_flags::O_NONBLOCK, FileDescriptor};
-use crate::ipc::object::IpcFile;
+use crate::ipc::{object::IpcFile, shmem::whole};
 use crate::ipc::FdKind;
 
 /// The device behind a descriptor that pread(2) or pwrite(2) names. Some devices
@@ -45,7 +45,12 @@ impl<'a> Target<'a> {
             Self::Device(device) => read_device(entry, *device, vectors, len),
             Self::Object(object) => {
                 let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
-                object.read_at(len, offset, nonblocking, &mut |bytes| deliver(vectors, bytes).map(|_| ()))
+                let piece = |done: usize| {
+                    object.read_at(len - done, offset + done as u64, nonblocking, &mut |bytes| {
+                        if scatter_at(vectors, done, bytes) == bytes.len() { Ok(()) } else { Err(errno::EFAULT as u64) }
+                    })
+                };
+                if object.goes_on() { whole(len, piece) } else { piece(0) }
             }
         }
     }
@@ -56,11 +61,17 @@ impl<'a> Target<'a> {
         &self,
         offset: u64,
         count: usize,
-        gather: impl FnOnce(usize) -> Result<alloc::vec::Vec<u8>, u64>,
+        gather: impl Fn(core::ops::Range<usize>) -> Result<alloc::vec::Vec<u8>, u64>,
     ) -> Result<u64, u64> {
         match self {
-            Self::Device(device) => write(*device, &gather(count)?),
-            Self::Object(object) => object.write_at(offset, &gather(object.write_buffer_size(count))?),
+            Self::Device(device) => write(*device, &gather(0..count)?),
+            Self::Object(object) => {
+                let piece = |done: usize| {
+                    let bytes = gather(done..done + object.write_buffer_size(count - done))?;
+                    object.write_at(offset + done as u64, &bytes)
+                };
+                if object.goes_on() { whole(count, piece) } else { piece(0) }
+            }
         }
     }
 
@@ -73,7 +84,7 @@ impl<'a> Target<'a> {
     pub(super) fn pwrite(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
         self.access(offset, entry.writable())?;
         if count == 0 { return Ok(0); }
-        self.write(offset as u64, count as usize, |length| copy_from_user(buf, length))
+        self.write(offset as u64, count as usize, |part| copy_from_user(buf + part.start as u64, part.len()))
     }
 }
 

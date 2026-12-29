@@ -1,7 +1,7 @@
 //! Mode and ownership updates through the filesystem interface.
 
 use super::{errno::*, SyscallResult};
-use crate::fs::{namei, permissions::Credentials};
+use crate::fs::{namei, notify::rules::IN_ATTRIB, permissions::Credentials};
 use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}};
 use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
@@ -188,6 +188,11 @@ fn fifo(entry: &Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>) -> Result<Inode, 
     vfs::names::held(&handle).map_err(Into::into)
 }
 
+/// What inotify(7) calls the change. chown(2) of neither ID is none.
+fn event(change: Change) -> u32 {
+    if matches!(change, Change::Owner(u32::MAX, u32::MAX)) { 0 } else { IN_ATTRIB }
+}
+
 fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -> SyscallResult {
     let path = match super::userptr::copy_path_bytes_from_user(pathname) {
         Ok(path) => path,
@@ -212,7 +217,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     // proc_pid_fd(5): the link leads to the open object itself.
     if let (namei::Target::Virtual, Some(held)) = (resolved.target, resolved.held.as_ref()) {
         return match held.try_snapshot() {
-            Ok(entry) => by_entry(entry, change),
+            Ok(entry) => super::fs::tell_at(by_entry(entry, change), &resolved, event(change)),
             Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
@@ -224,7 +229,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         }
     }
     match vfs::names::target(&resolved) {
-        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
         Err(error) => SyscallResult::Err(error.into()),
     }
 }
@@ -293,9 +298,15 @@ fn by_cwd(change: Change) -> SyscallResult {
 /// fchown(2) and fchmod(2), which an O_PATH descriptor refuses (open(2)).
 fn by_fd(fd: i32, change: Change) -> SyscallResult {
     match io_entry(fd) {
-        Ok(entry) => by_entry(entry, change),
+        Ok(entry) => told(fd, by_entry(entry, change), change),
         Err(errno) => SyscallResult::Err(errno),
     }
+}
+
+/// Tell inotify(7)'s watches of a change made through descriptor `fd`.
+fn told(fd: i32, result: SyscallResult, change: Change) -> SyscallResult {
+    crate::fs::notify::after(fd, matches!(result, SyscallResult::Ok(_)), event(change));
+    result
 }
 
 /// fchownat(2) and fchmodat2(2) with AT_EMPTY_PATH, which take an O_PATH descriptor for
@@ -309,7 +320,7 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
     {
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
-    by_entry(entry, change)
+    told(fd, by_entry(entry, change), change)
 }
 
 fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {

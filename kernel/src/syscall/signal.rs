@@ -220,10 +220,12 @@ pub(crate) fn raise_sigpipe() {
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
         return;
     };
+    // Linux gives it as one that the process sent itself with kill(2).
+    let info = current_sender().info(SI_USER);
     let mut manager_guard = manager();
     if let Some(ref mut manager) = *manager_guard {
         if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
-            process.signals.set_pending(SIGPIPE);
+            process.signals.set_pending_info(SIGPIPE, info);
         }
     }
 }
@@ -597,13 +599,10 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     // Read before the dispositions: an unchanged count after the post shows
     // that no ignore was installed, and the signal discarded, meanwhile.
     let generation = signals.mirror.generation()?;
-    // Discarded at generation when ignored, unless it is blocked and its
-    // action is the default (`SignalState::discards`).
-    if signals.mirror.ignored() & bit != 0 {
-        let action = signals.mirror.action(sig)?;
-        if !(signals.blocked.load(Ordering::Relaxed) & bit != 0 && action.is_default()) {
-            return Some(SyscallResult::Ok(0));
-        }
+    // Discarded at generation when ignored, unless it is blocked
+    // (`SignalState::discards`).
+    if signals.mirror.ignored() & bit != 0 && signals.blocked.load(Ordering::Relaxed) & bit == 0 {
+        return Some(SyscallResult::Ok(0));
     }
     let word = info.fields[0];
     let posted = signals.post_sent(sig, word as u32, (word >> 32) as u32, to == Recipient::Thread);

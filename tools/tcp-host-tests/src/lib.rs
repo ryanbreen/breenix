@@ -18,6 +18,7 @@ pub mod syscall;
 pub mod signal {
     pub mod constants {
         pub const SIGURG: u32 = 23;
+        pub const SIGIO: u32 = 29;
     }
 }
 

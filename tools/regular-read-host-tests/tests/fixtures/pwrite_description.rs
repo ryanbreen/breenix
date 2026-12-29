@@ -36,6 +36,7 @@ unsafe impl GlobalAlloc for Heap {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyscallResult { Ok(u64), Err(u64) }
 
+
 /// The written file's inode number.
 const NODE: u64 = 7;
 
@@ -234,6 +235,9 @@ mod syscall {
         #[path = REGULAR_READ_PATH]
         pub mod regular_read;
         fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { Ok(()) }
+        // No file is watched (inotify(7)).
+        const IN_MODIFY: u32 = 2;
+        fn transferred(_: i32, result: SyscallResult, _: u32) -> SyscallResult { result }
         // PWRITE64
     }
 }

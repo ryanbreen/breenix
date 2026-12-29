@@ -6,7 +6,11 @@ use super::{
     userptr, SyscallResult,
 };
 use crate::signal::types::Again;
+use super::signalfd::{Listening, SignalFd};
+use super::sleep::WallClockWait;
+use super::timerfd::{Clockwork, TimerFd};
 use crate::ipc::{
+    wait::IpcDeadline,
     fd::{FdKind, FileDescriptor, MAX_FDS},
     pipe::PipeBuffer,
     poll::{self, events, PollFd, Wakes},
@@ -17,6 +21,7 @@ use crate::task::waitqueue::WaitQueue;
 use crate::tty::{pty::PtyPair, vt_ioctl};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
     match r {
@@ -60,6 +65,10 @@ pub(crate) enum Waiters {
     Device(DeviceType, &'static WaitQueue, u64),
     /// One of a pseudo-terminal's.
     Terminal(Arc<PtyPair>, fn(&PtyPair) -> &WaitQueue),
+    /// A timerfd's, which also ends the wait when it is due.
+    Timer(Arc<Clockwork>),
+    /// A signalfd's: the thread waits for the signals of its set as well.
+    Signals(Arc<Listening>),
     /// A watched epoll instance's, which EPOLL_CTL_ADD and MOD wake, and its
     /// generation from before the files in it were watched. The instance itself is
     /// not held, so that the last close ends its nestings (`epoll::NESTINGS`).
@@ -72,8 +81,20 @@ impl Waiters {
             Waiters::Shared(queue) | Waiters::Nested(queue, ..) => queue,
             Waiters::Static(queue) | Waiters::Device(_, queue, _) => queue,
             Waiters::Terminal(pair, side) => side(pair),
+            Waiters::Timer(timer) => timer.waits(),
+            Waiters::Signals(listening) => listening.waits(),
         }
     }
+}
+
+/// What the sources of a wait ask for besides their wakes.
+struct Asked {
+    /// The signals of signalfd(2) descriptors.
+    signals: u64,
+    /// When the first timerfd(2) timer is due, in CLOCK_MONOTONIC.
+    due: u64,
+    /// Held when a timer goes by the wall clock, a set of which wakes the thread.
+    wall_clock: Option<WallClockWait>,
 }
 
 /// The sources one poll, select or epoll wait sleeps on.
@@ -150,10 +171,17 @@ impl WaitSet {
                 self.notified = false;
                 Ok(())
             }
-            FdKind::Ipc(object) => match object.poll_queue() {
-                Some(queue) => self.watch_queue(queue),
-                None => Ok(()),
-            },
+            FdKind::Ipc(object) => {
+                if let Some(queue) = object.poll_queue() {
+                    self.watch_queue(queue)
+                } else if let Some(timer) = object.as_any().downcast_ref::<TimerFd>() {
+                    self.add_queue(Waiters::Timer(timer.clockwork().clone()))
+                } else if let Some(signals) = object.as_any().downcast_ref::<SignalFd>() {
+                    self.listen(signals.listening())
+                } else {
+                    Ok(())
+                }
+            }
             // The end of either side's last file wakes the other side's queues.
             FdKind::PtyMaster(pair) => {
                 if writes {
@@ -227,6 +255,33 @@ impl WaitSet {
             }
             _ => false,
         })
+    }
+
+    /// Sleep on a signalfd's signals as well.
+    pub(super) fn listen(&mut self, listening: &Arc<Listening>) -> Result<(), u64> {
+        self.add_queue(Waiters::Signals(listening.clone()))
+    }
+
+    /// The signals that the sources wait for, and when the first of their timers
+    /// is due. Asked once this thread is on their waiters, where a change of
+    /// either finds it.
+    fn asked(&self) -> Asked {
+        let mut asked = Asked { signals: 0, due: u64::MAX, wall_clock: None };
+        for source in &self.sources {
+            match source {
+                Source::Queue(Waiters::Signals(listening)) => asked.signals |= listening.set(),
+                Source::Queue(Waiters::Timer(timer)) => {
+                    let mut due = timer.wake();
+                    if matches!(due, IpcDeadline::Realtime(_)) && asked.wall_clock.is_none() {
+                        asked.wall_clock = Some(WallClockWait::begin());
+                        due = timer.wake();
+                    }
+                    asked.due = asked.due.min(due.wake_ns().unwrap_or(u64::MAX));
+                }
+                _ => {}
+            }
+        }
+        asked
     }
 
     /// Sleep on `queue` as well.
@@ -334,10 +389,31 @@ impl WaitSet {
             self.unregister();
             return Err(ENOMEM as u64);
         }
+        let asked = self.asked();
+        // Before `ready` looks: a signal sent after that look finds the wait.
+        let waits_for = (asked.signals != 0).then(crate::task::thread::current_thread_signals).flatten();
+        let mut before = 0;
+        if let Some(thread) = waits_for {
+            before = super::signalfd::waiting(asked.signals).1;
+            thread.wait_set.store(asked.signals, Ordering::Release);
+            // As for `signal::sys_sigtimedwait` against a lock-free kill.
+            core::sync::atomic::fence(Ordering::SeqCst);
+        }
+        let result = self.park_registered(deadline, &asked, ready);
+        if let Some(thread) = waits_for {
+            thread.wait_set.store(0, Ordering::Release);
+            super::signalfd::pass_on(asked.signals, before);
+        }
+        result
+    }
+
+    /// `park`, for a thread that is on every source's waiters.
+    fn park_registered(&mut self, deadline: u64, asked: &Asked, ready: impl FnOnce() -> bool) -> Result<(), u64> {
         if ready() || self.outdated() {
             self.unregister();
             return Ok(());
         }
+        let deadline = deadline.min(asked.due);
         let wake = if self.notified {
             deadline
         } else {
@@ -346,16 +422,21 @@ impl WaitSet {
         crate::task::scheduler::with_current(|s| {
             s.block_current_for_io_with_timeout((wake != u64::MAX).then_some(wake));
         });
-        let already_ready = !self.still_registered();
+        let already_ready = !self.still_registered() || asked.wall_clock.as_ref().is_some_and(WallClockWait::moved);
         // A descriptor deadline must not wait for the regular scheduler tick.
         // Preemption is disabled until the blocked state and one-shot are armed.
         if !already_ready && wake != u64::MAX {
             crate::time::wakeup::arm(wake);
         }
         let mut interrupted = false;
+        // The thread ends its wait itself, with nobody having made it runnable.
+        let mut awake = already_ready;
         while !already_ready {
             if super::check_signals_for_wait().is_some() {
-                interrupted = true;
+                // One that a signalfd is to report makes that ready, even if it
+                // has a handler too.
+                interrupted = asked.signals == 0 || super::signalfd::waiting(asked.signals).0 == 0;
+                awake = true;
                 break;
             }
             let blocked = crate::task::scheduler::with_current(|s| {
@@ -376,7 +457,7 @@ impl WaitSet {
             if let Some(t) = s.current_thread_mut() {
                 t.blocked_in_syscall = false;
                 t.wake_time_ns = None;
-                if interrupted || already_ready {
+                if awake {
                     t.set_ready();
                 }
             }

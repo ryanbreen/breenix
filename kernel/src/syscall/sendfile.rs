@@ -1,12 +1,17 @@
-//! sendfile(2): from a regular file to a socket, a file, a pipe, or a device,
+//! sendfile(2): from a regular file, or one in memory (memfd_create(2)), to a
+//! socket, a file, a pipe, or a device,
 //! without the bytes passing through the program. A TCP socket takes them
 //! straight into the frames it sends.
 
 use super::errno::{EBADF, EINVAL, EIO, ENOMEM, ESPIPE};
+use super::fs::{SEEK_CUR, SEEK_SET};
 use super::handlers::regular_read::{zeroed, CHUNK};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
+use crate::fs::notify::{rules::{IN_ACCESS, IN_MODIFY}, transferred};
 use crate::ipc::fd::{status_flags, FileDescriptor, RegularFile};
+use crate::ipc::object::IpcFile;
+use crate::ipc::shmem::ShmFile;
 use crate::ipc::sleep_mutex::{SleepGuard, SleepMutex};
 use crate::ipc::FdKind;
 
@@ -26,15 +31,39 @@ pub fn sys_sendfile(out_fd: i32, in_fd: i32, offset: u64, count: u64) -> Syscall
             bytes.fetch_add(*result.as_ref().unwrap_or(&0), Relaxed);
         }
     }
-    super::iovec::transfer_result(result)
+    crate::fs::notify::after(in_fd, matches!(result, Ok(1..)), IN_ACCESS);
+    transferred(out_fd, super::iovec::transfer_result(result), IN_MODIFY)
 }
 
 /// What the bytes are read from: the file, where they start, and whether the
 /// read moves the file's access time.
 struct Source<'a> {
-    file: &'a RegularFile,
+    file: Input<'a>,
     start: u64,
     atime: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Disk(&'a RegularFile),
+    Memory(&'a ShmFile),
+}
+
+impl Input<'_> {
+    fn size(self) -> Result<u64, u64> {
+        match self {
+            Self::Disk(file) => Ok(file.open.fs.getattr(file.open.node.ino).map_err(u64::from)?.size),
+            Self::Memory(file) => Ok(file.object().size()),
+        }
+    }
+}
+
+/// The file in memory that `kind` is open on.
+fn in_memory(kind: &FdKind) -> Option<&ShmFile> {
+    match kind {
+        FdKind::Ipc(object) => object.as_any().downcast_ref(),
+        _ => None,
+    }
 }
 
 impl Source<'_> {
@@ -45,11 +74,20 @@ impl Source<'_> {
         while filled < piece.len() {
             let from = at + filled as u64;
             let atime = self.atime && from == 0;
-            let open = &self.file.open;
-            match open.fs.read_atime(&open.node, self.start + from, &mut piece[filled..], atime) {
+            let rest = &mut piece[filled..];
+            let read = match self.file {
+                Input::Disk(RegularFile { open, .. }) => {
+                    open.fs.read_atime(&open.node, self.start + from, rest, atime).map_err(u64::from)
+                }
+                Input::Memory(file) => file.read_at(rest.len(), self.start + from, true, &mut |bytes| {
+                    rest[..bytes.len()].copy_from_slice(bytes);
+                    Ok(())
+                }).map(|bytes| bytes as usize),
+            };
+            match read {
                 Ok(0) => break,
                 Ok(bytes) => filled += bytes,
-                Err(error) => return Err(u64::from(error) as i32),
+                Err(error) => return Err(error as i32),
             }
         }
         Ok(filled)
@@ -62,11 +100,11 @@ fn transfer(out_fd: i32, in_fd: i32, offset: *mut i64, count: u64) -> Result<u64
     let output = super::metadata::io_entry(out_fd)?;
     let file = match &input.kind {
         _ if !input.readable() => return Err(EBADF as u64),
-        FdKind::RegularFile(file) => file,
+        FdKind::RegularFile(file) => Input::Disk(file),
         FdKind::PipeRead(_) | FdKind::FifoRead(..) | FdKind::FifoReadWrite(..) if given.is_some() => {
             return Err(ESPIPE as u64)
         }
-        _ => return Err(EINVAL as u64),
+        kind => Input::Memory(in_memory(kind).ok_or(EINVAL as u64)?),
     };
     if !output.writable() || is_directory(&output.kind) {
         return Err(EBADF as u64);
@@ -74,23 +112,34 @@ fn transfer(out_fd: i32, in_fd: i32, offset: *mut i64, count: u64) -> Result<u64
     if given.is_some_and(|at| at < 0) || (count as i64) < 0 {
         return Err(EINVAL as u64);
     }
-    if output.status_flags() & status_flags::O_APPEND != 0 && matches!(output.kind, FdKind::RegularFile(_)) {
+    let output_is_a_file = matches!(output.kind, FdKind::RegularFile(_)) || in_memory(&output.kind).is_some();
+    if output.status_flags() & status_flags::O_APPEND != 0 && output_is_a_file {
         return Err(EINVAL as u64);
     }
     let target = match &output.kind {
         FdKind::RegularFile(target) => Some(&target.position),
         _ => None,
     };
-    let (mut from, mut into) = enter_both(given.is_none().then_some(&file.position), target)?;
+    let own = match file {
+        Input::Disk(file) => given.is_none().then_some(&file.position),
+        Input::Memory(_) => None,
+    };
+    let (mut from, mut into) = enter_both(own, target)?;
     // One description for both files has one position, which is in `into`.
-    let position = from.as_deref().or(into.as_deref()).copied();
+    let position = match file {
+        Input::Disk(_) => from.as_deref().or(into.as_deref()).copied(),
+        Input::Memory(file) if given.is_none() => Some(file.seek(0, SEEK_CUR)?),
+        Input::Memory(_) => None,
+    };
     let start = given.map(|at| at as u64).or(position).unwrap_or(0);
-    let size = file.open.fs.getattr(file.open.node.ino).map_err(u64::from)?.size;
-    let len = count.min(MOST).min(size.saturating_sub(start));
+    let len = count.min(MOST).min(file.size()?.saturating_sub(start));
     let source = Source { file, start, atime: input.updates_atime() };
     let sent = send(&output, into.as_deref_mut(), &source, len)?;
     if let Some(from) = &mut from {
         **from = start + sent;
+    }
+    if let (Input::Memory(file), None) = (file, given) {
+        file.seek((start + sent) as i64, SEEK_SET)?;
     }
     drop((from, into));
     if given.is_some() {
@@ -171,7 +220,10 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
         (FdKind::Device(device), _) if device.terminal().is_none() => {
             pieces(source, len, |bytes, _| super::device_io::write(*device, bytes))
         }
-        _ => Err(EINVAL as u64),
+        (kind, _) => match in_memory(kind) {
+            Some(file) => pieces(source, len, |bytes, _| file.write(bytes, false)),
+            None => Err(EINVAL as u64),
+        },
     }
 }
 

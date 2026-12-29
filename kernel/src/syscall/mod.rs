@@ -50,6 +50,11 @@ pub mod clone_rules;
 pub mod epoll;
 pub mod eventfd;
 pub mod eventfd_rules;
+pub mod inotify;
+pub mod signalfd;
+pub mod signalfd_rules;
+pub mod timerfd;
+pub mod timerfd_rules;
 pub mod fifo;
 pub(crate) mod fifo_policy;
 pub mod fs;
@@ -988,6 +993,15 @@ pub const SETRESGID_SYSCALL_NUMBER: u64 = 149;
 pub const GETRESGID_SYSCALL_NUMBER: u64 = 120;
 #[cfg(target_arch = "aarch64")]
 pub const GETRESGID_SYSCALL_NUMBER: u64 = 150;
+/// setfsuid(2) and setfsgid(2).
+#[cfg(target_arch = "x86_64")]
+pub const SETFSUID_SYSCALL_NUMBER: u64 = 122;
+#[cfg(target_arch = "aarch64")]
+pub const SETFSUID_SYSCALL_NUMBER: u64 = 151;
+#[cfg(target_arch = "x86_64")]
+pub const SETFSGID_SYSCALL_NUMBER: u64 = 123;
+#[cfg(target_arch = "aarch64")]
+pub const SETFSGID_SYSCALL_NUMBER: u64 = 152;
 /// vfork(2), which ARM64 has only as a clone (rust-lang libc crate, SYS_vfork).
 #[cfg(target_arch = "x86_64")]
 pub const VFORK_SYSCALL_NUMBER: u64 = 58;
@@ -1039,6 +1053,40 @@ pub const EVENTFD2_SYSCALL_NUMBER: u64 = 290;
 pub const EVENTFD2_SYSCALL_NUMBER: u64 = 19;
 #[cfg(target_arch = "x86_64")]
 pub const EVENTFD_SYSCALL_NUMBER: u64 = 284;
+/// timerfd_create(2) and its companions, and signalfd(2), of which x86-64 has the
+/// older one too (rust-lang libc crate).
+#[cfg(target_arch = "x86_64")]
+pub const TIMERFD_CREATE_SYSCALL_NUMBER: u64 = 283;
+#[cfg(target_arch = "aarch64")]
+pub const TIMERFD_CREATE_SYSCALL_NUMBER: u64 = 85;
+#[cfg(target_arch = "x86_64")]
+pub const TIMERFD_SETTIME_SYSCALL_NUMBER: u64 = 286;
+#[cfg(target_arch = "aarch64")]
+pub const TIMERFD_SETTIME_SYSCALL_NUMBER: u64 = 86;
+#[cfg(target_arch = "x86_64")]
+pub const TIMERFD_GETTIME_SYSCALL_NUMBER: u64 = 287;
+#[cfg(target_arch = "aarch64")]
+pub const TIMERFD_GETTIME_SYSCALL_NUMBER: u64 = 87;
+#[cfg(target_arch = "x86_64")]
+pub const INOTIFY_INIT_SYSCALL_NUMBER: u64 = 253;
+#[cfg(target_arch = "x86_64")]
+pub const INOTIFY_ADD_WATCH_SYSCALL_NUMBER: u64 = 254;
+#[cfg(target_arch = "aarch64")]
+pub const INOTIFY_ADD_WATCH_SYSCALL_NUMBER: u64 = 27;
+#[cfg(target_arch = "x86_64")]
+pub const INOTIFY_RM_WATCH_SYSCALL_NUMBER: u64 = 255;
+#[cfg(target_arch = "aarch64")]
+pub const INOTIFY_RM_WATCH_SYSCALL_NUMBER: u64 = 28;
+#[cfg(target_arch = "x86_64")]
+pub const INOTIFY_INIT1_SYSCALL_NUMBER: u64 = 294;
+#[cfg(target_arch = "aarch64")]
+pub const INOTIFY_INIT1_SYSCALL_NUMBER: u64 = 26;
+#[cfg(target_arch = "x86_64")]
+pub const SIGNALFD4_SYSCALL_NUMBER: u64 = 289;
+#[cfg(target_arch = "aarch64")]
+pub const SIGNALFD4_SYSCALL_NUMBER: u64 = 74;
+#[cfg(target_arch = "x86_64")]
+pub const SIGNALFD_SYSCALL_NUMBER: u64 = 282;
 #[cfg(target_arch = "x86_64")]
 pub const MEMFD_CREATE_SYSCALL_NUMBER: u64 = 319;
 #[cfg(target_arch = "aarch64")]
@@ -1237,17 +1285,28 @@ pub fn unknown_number(number: u64) {
 }
 
 /// memfd_create(2): a memory object with no name but the one that /proc shows,
-/// at most 249 bytes long. Breenix has no huge pages and no seals, so a caller
-/// that asks for either is told so by EINVAL.
+/// at most 249 bytes long, which no seal can be added to without
+/// MFD_ALLOW_SEALING. Breenix has no huge pages (EINVAL).
 fn memfd_create(name: u64, flags: u32) -> SyscallResult {
+    use crate::ipc::shmem::{seal, ShmFile};
     const MFD_CLOEXEC: u32 = 1;
+    const MFD_ALLOW_SEALING: u32 = 2;
+    /// No program: it has no execute bits, and gets none.
+    const MFD_NOEXEC_SEAL: u32 = 8;
     const MFD_EXEC: u32 = 0x10;
     let open = || {
-        if flags & !(MFD_CLOEXEC | MFD_EXEC) != 0 {
+        if flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC) != 0
+            || flags & (MFD_NOEXEC_SEAL | MFD_EXEC) == MFD_NOEXEC_SEAL | MFD_EXEC
+        {
             return Err(errno::EINVAL as u64);
         }
         let name = userptr::copy_memfd_name(name)?;
-        let file = alloc::sync::Arc::try_new(crate::ipc::shmem::ShmFile::memfd(name)?)
+        let (mode, seals) = if flags & MFD_NOEXEC_SEAL != 0 {
+            (0o666, seal::EXEC)
+        } else {
+            (0o777, if flags & MFD_ALLOW_SEALING != 0 { 0 } else { seal::SEAL })
+        };
+        let file = alloc::sync::Arc::try_new(ShmFile::memfd(name, mode, seals)?)
             .map_err(|_| errno::ENOMEM as u64)?;
         use crate::ipc::fd::status_flags::{O_CLOEXEC, O_RDWR};
         pidfd::install(file, if flags & MFD_CLOEXEC != 0 { O_RDWR | O_CLOEXEC } else { O_RDWR })
@@ -1269,6 +1328,13 @@ fn membarrier(command: i32, flags: u32) -> SyscallResult {
         SyscallResult::Err(errno::EINVAL as u64)
     }
 }
+
+/// execveat(2), which the dispatchers run themselves, as execve(2): it changes
+/// the frame.
+#[cfg(target_arch = "aarch64")]
+pub const EXECVEAT_SYSCALL_NUMBER: u64 = 281;
+#[cfg(target_arch = "x86_64")]
+pub const EXECVEAT_SYSCALL_NUMBER: u64 = 322;
 
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
@@ -1318,6 +1384,17 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         EVENTFD2_SYSCALL_NUMBER => eventfd::sys_eventfd2(a[0] as u32, a[1] as u32),
         #[cfg(target_arch = "x86_64")]
         EVENTFD_SYSCALL_NUMBER => eventfd::sys_eventfd2(a[0] as u32, 0),
+        TIMERFD_CREATE_SYSCALL_NUMBER => timerfd::sys_timerfd_create(a[0] as i32, a[1] as u32),
+        TIMERFD_SETTIME_SYSCALL_NUMBER => timerfd::sys_timerfd_settime(a[0] as i32, a[1] as u32, a[2], a[3]),
+        TIMERFD_GETTIME_SYSCALL_NUMBER => timerfd::sys_timerfd_gettime(a[0] as i32, a[1]),
+        INOTIFY_INIT1_SYSCALL_NUMBER => inotify::sys_inotify_init1(a[0] as u32),
+        #[cfg(target_arch = "x86_64")]
+        INOTIFY_INIT_SYSCALL_NUMBER => inotify::sys_inotify_init1(0),
+        INOTIFY_ADD_WATCH_SYSCALL_NUMBER => inotify::sys_inotify_add_watch(a[0] as i32, a[1], a[2] as u32),
+        INOTIFY_RM_WATCH_SYSCALL_NUMBER => inotify::sys_inotify_rm_watch(a[0] as i32, a[1] as i32),
+        SIGNALFD4_SYSCALL_NUMBER => signalfd::sys_signalfd4(a[0] as i32, a[1], a[2], a[3] as u32),
+        #[cfg(target_arch = "x86_64")]
+        SIGNALFD_SYSCALL_NUMBER => signalfd::sys_signalfd4(a[0] as i32, a[1], a[2], 0),
         MEMFD_CREATE_SYSCALL_NUMBER => memfd_create(a[0], a[1] as u32),
         GET_ROBUST_LIST_SYSCALL_NUMBER => thread_end::sys_get_robust_list(a[0] as i32, a[1], a[2]),
         MEMBARRIER_SYSCALL_NUMBER => membarrier(a[0] as i32, a[1] as u32),
@@ -1367,6 +1444,8 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         IOPRIO_GET_SYSCALL_NUMBER => ioprio::sys_ioprio_get(a[0], a[1]),
         SYSINFO_SYSCALL_NUMBER => sysinfo::sys_sysinfo(a[0]),
         SETRESUID_SYSCALL_NUMBER => handlers::sys_setresuid(a[0] as u32, a[1] as u32, a[2] as u32),
+        SETFSUID_SYSCALL_NUMBER => handlers::sys_setfsid(a[0] as u32, false),
+        SETFSGID_SYSCALL_NUMBER => handlers::sys_setfsid(a[0] as u32, true),
         GETRESUID_SYSCALL_NUMBER => handlers::sys_getresuid(a[0], a[1], a[2]),
         SETRESGID_SYSCALL_NUMBER => handlers::sys_setresgid(a[0] as u32, a[1] as u32, a[2] as u32),
         GETRESGID_SYSCALL_NUMBER => handlers::sys_getresgid(a[0], a[1], a[2]),

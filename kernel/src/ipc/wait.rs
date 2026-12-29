@@ -93,7 +93,8 @@ impl IpcDeadline {
         }
     }
 
-    fn wake_ns(&self) -> Option<u64> {
+    /// The time of CLOCK_MONOTONIC to wake at.
+    pub(crate) fn wake_ns(&self) -> Option<u64> {
         match *self {
             Self::Never => None,
             Self::Monotonic(at) => Some(at),

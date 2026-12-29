@@ -107,6 +107,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 device.terminal().and_then(crate::tty::driver::vt).map(|tty| tty.input_available())
             }
             FdKind::PipeRead(p) | FdKind::PipeWrite(p) | FdKind::FifoRead(_, p, _) | FdKind::FifoWrite(_, p, _) => Some(p.lock().available()),
+            FdKind::Ipc(object) => super::inotify::unread(object.as_ref()),
             _ => None,
         };
         return match count {
@@ -226,7 +227,7 @@ fn resolve_terminal(kind: FdKind) -> Result<(crate::tty::ctty::TtyRef, crate::tt
 
 /// Descriptor-wide ioctls apply to open descriptors before driver dispatch.
 fn descriptor_ioctl(table: &mut FdTable, fd: i32, request: u64, arg: u64) -> SyscallResult {
-    use crate::ipc::fd::{flags::FD_CLOEXEC, status_flags::O_NONBLOCK};
+    use crate::ipc::fd::{flags::FD_CLOEXEC, status_flags::{O_ASYNC, O_NONBLOCK}};
     let Some(entry) = table.get_io(fd) else { return SyscallResult::Err(EBADF); };
     match request {
         0x5421 => { // FIONBIO: status belongs to the shared open description.
@@ -242,9 +243,17 @@ fn descriptor_ioctl(table: &mut FdTable, fd: i32, request: u64, arg: u64) -> Sys
                 Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e as u64),
             }
         }
-        // No driver has a SIGIO subscription/owner API yet. Do not accept a
-        // subscription whose promised notifications cannot be delivered.
-        0x5452 => SyscallResult::Err(ENOTTY),
+        // FIOASYNC. Do not accept a subscription whose promised notifications
+        // cannot be delivered: SIGIO tells of Unix-domain sockets alone.
+        0x5452 if entry.set_async(entry.status_flags() & O_ASYNC != 0) => {
+            match super::userptr::copy_from_user(arg as *const i32) {
+                Ok(on) => {
+                    entry.set_async(on != 0);
+                    SyscallResult::Ok(0)
+                }
+                Err(e) => SyscallResult::Err(e),
+            }
+        }
         _ => SyscallResult::Err(ENOTTY),
     }
 }

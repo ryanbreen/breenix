@@ -618,6 +618,7 @@ pub fn ram_pages() -> u64 {
 }
 
 impl FileSystem for Tmpfs {
+    fn keeps_size(&self) -> bool { true }
     fn kind(&self) -> Result<&'static str, Errno> {
         Ok("tmpfs")
     }

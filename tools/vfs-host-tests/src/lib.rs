@@ -66,7 +66,10 @@ pub mod ext2 {
         pub use crate::storage::live_inode::*;
     }
 }
+#[path = "../../test-support/notify.rs"]
+pub mod notify;
 pub mod fs {
+    pub use crate::notify;
     pub use crate::{attrs, breenfs, errno, ext2, permissions, tmpfs};
     pub use crate::namei_support::{devfs, devptsfs, procfs, ufs};
     pub use crate::statfs_support::namei;
