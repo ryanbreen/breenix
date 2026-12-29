@@ -1600,11 +1600,12 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         Err(error) => return SyscallResult::Err(error),
     };
 
-    let (open, start_position) = {
+    let (open, start_position, ended) = {
         let dir = dir_file.lock();
         (
             crate::fs::vfs::file::OpenFile::new(dir.open.fs.clone(), dir.open.node.clone()),
             dir.position,
+            dir.ended,
         )
     };
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1613,7 +1614,8 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     let mut records = alloc::vec::Vec::new();
     let buffer_size = count as usize;
     let mut new_position = start_position;
-    let traversal = open.dirent_names(start_position, &mut |entry, next_cookie| {
+    let mut now_ended = None;
+    let traversal = open.dirent_names(start_position, ended, &mut |entry, next_cookie| {
         let reclen = super::staging::dirent64_len(entry.name.len());
         if reclen > buffer_size - records.len() {
             return if records.is_empty() {
@@ -1635,7 +1637,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         Ok(true)
     });
     match traversal {
-        Ok(position) => new_position = position,
+        Ok(listed) => (new_position, now_ended) = (listed.next, listed.end),
         Err(errno) if errno.0 == super::errno::ENOMEM => return SyscallResult::Err(errno.into()),
         // Once records are available, return those bytes and resume after them.
         Err(_) if !records.is_empty() => {},
@@ -1654,7 +1656,10 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_COPY);
 
-    dir_file.lock().position = new_position;
+    {
+        let mut dir = dir_file.lock();
+        (dir.position, dir.ended) = (new_position, now_ended);
+    }
     drop(records);
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_POSITION);
@@ -3878,8 +3883,8 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
 
-    match crate::fs::namei::working_dir(&resolved) {
-        Ok(dir) => enter_working_dir(dir),
+    match crate::fs::namei::working_dir(&resolved).and_then(|dir| Ok((dir, current_file_credentials()?))) {
+        Ok((dir, cred)) => enter_working_dir(dir, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -3891,8 +3896,8 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
 /// * ENOTDIR - `fd` does not refer to a directory
 /// * EACCES - The caller may not search the directory
 pub fn sys_fchdir(fd: u64) -> SyscallResult {
-    match super::metadata::directory(fd as i32) {
-        Ok(dir) => enter_working_dir(dir),
+    match super::metadata::directory_and_credentials(fd as i32) {
+        Ok((dir, cred)) => enter_working_dir(dir, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -3900,8 +3905,8 @@ pub fn sys_fchdir(fd: u64) -> SyscallResult {
 /// Make `dir` the calling process's working directory, as chdir and fchdir
 /// do once they hold it: the caller must be able to search it. Every thread
 /// that shares the working directory moves with it.
-fn enter_working_dir(dir: crate::fs::namei::WorkingDir) -> SyscallResult {
-    if let Err(errno) = current_file_credentials().and_then(|cred| crate::fs::namei::may_search(&dir, &cred)) {
+fn enter_working_dir(dir: crate::fs::namei::WorkingDir, cred: &FileCredentials) -> SyscallResult {
+    if let Err(errno) = crate::fs::namei::may_search(&dir, cred) {
         return SyscallResult::Err(errno);
     }
 

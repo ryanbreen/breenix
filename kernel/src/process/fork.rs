@@ -10,8 +10,8 @@
 //!    as fallback and for testing.
 
 use crate::memory::frame_allocator::allocate_frame;
-use crate::memory::process_memory::{make_cow_flags, ProcessPageTable};
-use crate::memory::vma::MmapFlags;
+use crate::memory::process_memory::{make_cow_flags, ForkCursor, ProcessPageTable};
+use crate::memory::vma::{MmapFlags, Vma};
 use crate::memory::vma_index::VmaIndex;
 use crate::process::Process;
 #[cfg(target_arch = "x86_64")]
@@ -128,8 +128,14 @@ pub fn copy_user_pages(
 }
 
 /// Check if a virtual address falls within a MAP_SHARED VMA.
-fn is_in_shared_vma(virt_addr: VirtAddr, vmas: &VmaIndex) -> bool {
-    vmas.find(virt_addr.as_u64()).is_some_and(|vma| vma.flags.contains(MmapFlags::SHARED))
+///
+/// The walk goes up through the address space, so `last`, the mapping that held
+/// the page before, most often holds this one too.
+fn is_in_shared_vma<'a>(virt_addr: VirtAddr, vmas: &'a VmaIndex, last: &mut Option<&'a Vma>) -> bool {
+    if !last.is_some_and(|vma| (vma.start.as_u64()..vma.end.as_u64()).contains(&virt_addr.as_u64())) {
+        *last = vmas.find(virt_addr.as_u64());
+    }
+    last.is_some_and(|vma| vma.flags.contains(MmapFlags::SHARED))
 }
 
 /// Set up Copy-on-Write sharing between parent and child
@@ -178,7 +184,9 @@ pub fn setup_cow_pages_with_vmas(
     skip: &[(u64, u64)],
 ) -> Result<usize, &'static str> {
     let mut pages_shared = 0;
-    parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
+    let mut cursor = ForkCursor::default();
+    let mut last = None;
+    let shared = parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
         // A page protected against all access (PROT_NONE) has no user access
         // and is the process's all the same: the child gets its contents
         // (fork(2)). Its custody record tells it from a kernel page.
@@ -208,9 +216,9 @@ pub fn setup_cow_pages_with_vmas(
 
         // MAP_SHARED pages: share directly with full write permissions preserved.
         // Both parent and child write to the SAME physical frame — no CoW.
-        if is_in_shared_vma(virt_addr, vmas) {
+        if is_in_shared_vma(virt_addr, vmas, &mut last) {
             child_page_table
-                .map_page_as(page, frame, flags, true)
+                .map_forked_page(&mut cursor, page, frame, flags)
                 .map_err(|_| "Failed to share MAP_SHARED page")?;
             pages_shared += 1;
             return Ok(None);
@@ -222,7 +230,7 @@ pub fn setup_cow_pages_with_vmas(
             // descriptor and flushes the parent's translations of it.
             let cow_flags = make_cow_flags(flags);
             child_page_table
-                .map_page_as(page, frame, cow_flags, true)
+                .map_forked_page(&mut cursor, page, frame, cow_flags)
                 .map_err(|_| "Failed to map CoW page in child")?;
             pages_shared += 1;
             return Ok(Some(cow_flags));
@@ -232,11 +240,13 @@ pub fn setup_cow_pages_with_vmas(
         // without CoW flag.
         // mprotect(2) copies one before it may be written (`unshare_page`).
         child_page_table
-            .map_page_as(page, frame, flags, true)
+            .map_forked_page(&mut cursor, page, frame, flags)
             .map_err(|_| "Failed to share read-only page")?;
         pages_shared += 1;
         Ok(None)
-    })?;
+    });
+    child_page_table.finish_forked_pages(cursor);
+    shared?;
     // A page in swap gets no frame: the child refers to the same slot, and
     // each process reads a copy of its own.
     if !parent_page_table.swapped.is_empty() {

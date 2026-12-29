@@ -354,9 +354,11 @@ mod window {
     impl State{fn uncover(&mut self,_:()){}}
     #[derive(Clone,Copy)] pub struct Claim{pub holder:u64,pub grant:u64}
     // REMNANT
-    pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:Rows<u64,Remnant>,pub claim:Option<Claim>,pub present:State}
+    pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:Rows<u64,Remnant>,pub claim:Option<Claim>,pub present:State,pub snapshot:Option<Reserved>}
+    pub struct Reserved{pub owner:u64}
     impl Registry{
     fn geometry_changed(&mut self){}
+    // INVOLVES
     fn window(&mut self,id:u64,c:&Caller,allow:fn(bool,bool,&Caller)->bool)->Result<&mut Window,i32>{
         let w=self.windows.get_mut(&id).ok_or(ENOENT)?;
         if !allow(w.owner==c.tgid,false,c){return Err(EPERM);}Ok(w)
@@ -374,9 +376,14 @@ mod window {
         pub fn unmapped_len(_: &Mem,_:u64,_:&crate::memory::vma_index::VmaIndex)->u64{0}
     }
     // CHARGED_BYTES
-    pub static REGISTRY:Lock<Registry>=Lock::new(Registry{windows:BTreeMap::new(),remnants:Rows::new(),claim:None,present:State});
+    pub static REGISTRY:Lock<Registry>=Lock::new(Registry{windows:BTreeMap::new(),remnants:Rows::new(),claim:None,present:State,snapshot:None});
     mod pipeline {pub fn record(_:u32,_:u64,_:u64,_:u64){}}
-    pub mod scene{pub fn invalidate(_:u64){} pub fn changed(){}}
+    pub mod scene{
+        use super::*;
+        pub static CHANGES:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        pub fn invalidate(tgid:u64){let mut reg=REGISTRY.lock();if reg.snapshot.as_ref().is_some_and(|s|s.owner==tgid){reg.snapshot=None;}}
+        pub fn changed(){CHANGES.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}
+    }
     fn end_claim(reg: &mut Registry)->Vec<Arc<Waits>>{reg.claim=None;vec![]}
     fn claim_ended(_:Vec<Arc<Waits>>){}
     pub mod ops{
@@ -523,6 +530,25 @@ fn holder_exit_releases_retained_targets(){
     window::ops::group_gone(8,true);
     assert!(window::REGISTRY.lock().remnants.is_empty());drain_receipts();
     assert_eq!(usage(8),0);assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
+}
+// Each program that ran and ended used to wake the compositor, whose scene it was never in.
+#[test]
+fn only_a_group_the_scene_knows_wakes_the_compositor(){
+    let baseline=native_census();
+    let wakes=|tgid,at_exit|{
+        let before=window::scene::CHANGES.load(Ordering::SeqCst);
+        window::ops::group_gone(tgid,at_exit);
+        window::scene::CHANGES.load(Ordering::SeqCst)-before
+    };
+    add_window(1,Some(8));
+    assert_eq!((wakes(9,false),wakes(9,true)),(0,0),"a group with no window");
+    assert_eq!(wakes(7,true),1,"a window's owner");
+    assert_eq!(window::REGISTRY.lock().remnants.len(),1);
+    assert_eq!(wakes(8,true),1,"the holder of its remnant");
+    window::REGISTRY.lock().snapshot=Some(window::Reserved{owner:9});
+    assert_eq!(wakes(9,false),1,"the owner of the reserved scene");
+    assert!(window::REGISTRY.lock().snapshot.is_none());
+    end_gpu_owner();drain_receipts();assert_eq!(native_census(),baseline);
 }
 #[test]
 fn hundred_native_window_destroys_use_b12_bounded_wait(){

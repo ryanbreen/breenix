@@ -856,6 +856,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.inner.overlay.get().map(Arc::as_ref)
     }
 
+    /// Whether `readdir_deferred` answers for `ino`.
+    pub(super) fn has_deferred_readers(&self, ino: u64) -> bool {
+        self.deferred_readers(ino).is_some_and(|readers| !readers.live.lock().legacy)
+    }
+
     pub(super) fn read_deferred<T>(
         &self,
         ino: u64,

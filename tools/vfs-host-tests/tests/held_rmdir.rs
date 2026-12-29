@@ -78,6 +78,29 @@ fn a_listing_is_a_read(fs: Arc<dyn FileSystem>) {
     assert_eq!(atime((86_500, 60)), (86_500, 60), "a day later");
 }
 
+/// The getdents64 call that returns nothing is a read of the directory as well,
+/// whether it searches for the end or remembers it: it says where it ended, and
+/// its caller goes on to `listed`.
+#[test]
+fn a_remembered_end_is_a_read_too() {
+    use crate::time::with_unix_time_ns;
+    let fs: Arc<dyn FileSystem> = mount(&journalled(), 4_184_042);
+    let root = fs.root().unwrap();
+    let dir = with_unix_time_ns(100, 10, || fs.create(root, b"d", DIR)).unwrap();
+    let open = OpenFile::new(fs.clone(), fs.open(dir).unwrap());
+    let read = |sec, pos, ended| with_unix_time_ns(sec, 0, || {
+        let listed = open.dirent_names(pos, ended, &mut |_, _| Ok(true)).unwrap();
+        open.listed();
+        (listed, fs.getattr(dir).unwrap().times.atime.sec)
+    });
+    let (listed, atime) = read(200, 0, None);
+    assert_eq!(atime, 200);
+    let (listed, atime) = read(300, listed.next, listed.end);
+    assert!(listed.end.is_some());
+    assert_eq!(atime, 200, "within a day");
+    assert_eq!(read(200 + 86_400, listed.next, listed.end).1, 200 + 86_400, "a day later");
+}
+
 #[test]
 fn listing_a_directory_follows_relatime() {
     let fs = mount(&journalled(), 4_184_040);

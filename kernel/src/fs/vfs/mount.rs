@@ -808,14 +808,18 @@ pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
 }
 
 pub(crate) struct HeldDirectoryMount {
-    covers: Option<[Option<u64>; VIEW_COVERS]>,
+    /// The first `count` hold a covered directory each.
+    covers: [u64; VIEW_COVERS],
+    count: usize,
+    complete: bool,
 }
 
 impl HeldDirectoryMount {
     pub fn covers_child(&self, child: InodeKey) -> bool {
-        match &self.covers {
-            Some(covers) => covers.contains(&Some(child.1)),
-            None => mount_table().enter(child).is_some(),
+        if self.complete {
+            self.covers[..self.count].contains(&child.1)
+        } else {
+            mount_table().enter(child).is_some()
         }
     }
 }
@@ -832,19 +836,18 @@ pub(crate) fn held_directory_mount(
     if !matches!(held.backend, Backend::Fs(_)) {
         return None;
     }
-    let mut covers = [None; VIEW_COVERS];
-    let mut next_cover = covers.iter_mut();
-    let mut complete = true;
+    let mut view = HeldDirectoryMount { covers: [0; VIEW_COVERS], count: 0, complete: true };
     for entry in table.iter() {
         if at_name(entry) && entry.parent == Some(parent) && entry.name() == name {
             return None;
         }
         if let Some((mount, ino)) = entry.cover {
             if mount == parent.0 {
-                if let Some(slot) = next_cover.next() {
-                    *slot = Some(ino);
+                if let Some(slot) = view.covers.get_mut(view.count) {
+                    *slot = ino;
+                    view.count += 1;
                 } else {
-                    complete = false;
+                    view.complete = false;
                 }
             }
         }
@@ -852,7 +855,7 @@ pub(crate) fn held_directory_mount(
     drop(table);
     #[cfg(test)]
     acquisition_test::viewed();
-    Some(HeldDirectoryMount { covers: complete.then_some(covers) })
+    Some(view)
 }
 
 pub fn find_mount(path: &str) -> Option<usize> {

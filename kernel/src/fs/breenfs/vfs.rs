@@ -7213,7 +7213,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// reply's first batch; otherwise the call returns at the batch
     /// boundary, so one reply is one generation's (review M6 on #3310).
     /// A batch keeps its names back to back in one buffer and lends each to
-    /// the sink, so a pass makes no allocation per entry.
+    /// the sink, so a pass makes no allocation per entry. The second result is
+    /// whether the walk came to the directory's end.
     fn readdir_in_passes(
         &self,
         front_aware: bool,
@@ -7221,7 +7222,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
         mut walk: impl FnMut(&mut MountState<W>, u64, &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>)
             -> Result<u64, Errno>,
-    ) -> Result<u64, Errno> {
+    ) -> Result<(u64, bool), Errno> {
         let mut first = None;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
@@ -7267,7 +7268,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             lap.lap(crate::profile::WORK_DENTS_W_LEAVE);
             if first.is_some_and(|first| first != edits) {
-                return Ok(cookie);
+                return Ok((cookie, false));
             }
             first = Some(edits);
             let mut at = 0;
@@ -7275,14 +7276,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let name = &names[at..at + len];
                 at += len;
                 if !sink(DirName { ino, kind, name }, next)? {
-                    return Ok(cookie);
+                    return Ok((cookie, false));
                 }
                 cookie = next;
             }
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             lap.lap(crate::profile::WORK_DENTS_W_SINK);
             if !more {
-                return Ok(end);
+                return Ok((end, true));
             }
             cookie = end;
         }
@@ -12801,6 +12802,30 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.readdir_in_passes(true, cookie, sink, |state, start, collect| {
             let result = state.files.front_read_directory(dir, start, collect);
             state.observed(result)?
+        }).map(|(next, _)| next)
+    }
+    /// The parent is in the inode that the entries' walk reads in any case.
+    fn list(
+        &self,
+        dir: u64,
+        pos: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<(u64, bool), Errno> {
+        if self.has_deferred_readers(dir) {
+            return crate::fs::vfs::file::list_dots_first(self, dir, pos, sink);
+        }
+        self.readdir_in_passes(true, pos, sink, |state, start, collect| {
+            if start < 2 {
+                let inode = state.inode(dir)?;
+                if kind(inode.mode)? != NodeKind::Directory {
+                    return Err(Errno(ENOTDIR));
+                }
+                for (entry, next) in crate::fs::vfs::file::dots(dir, inode.parent, start) {
+                    collect(entry, next)?;
+                }
+            }
+            let result = state.files.front_read_directory(dir, start.max(2), collect);
+            state.observed(result)?
         })
     }
 
@@ -14048,7 +14073,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
             });
             let result = state.observed(result)?;
             state.read_result(result)?
-        })
+        }).map(|(next, _)| next)
     }
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         self.read_files(|files| Ok(files.readlink(ino)?))

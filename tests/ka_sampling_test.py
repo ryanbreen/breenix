@@ -208,6 +208,93 @@ fn main() {
 }
 """)
 
+    def test_forked_pages(self):
+        """A fork that takes several milliseconds: each page of the child counts from its own."""
+        tables = (ROOT / "memory/process_memory.rs").read_text()
+        methods = []
+        for name in ("pub(crate) fn map_forked_page(", "pub(crate) fn finish_forked_pages("):
+            start = tables.index(name)
+            methods.append(tables[start:tables.index("\n    }\n", start) + 7])
+        cursor = function(tables, "pub(crate) struct ForkCursor {")
+        run_probe("""
+#![allow(dead_code)]
+#[path = "@ACCOUNTING@"]
+mod accounting;
+use std::sync::atomic::{AtomicU64, Ordering};
+static NOW: AtomicU64 = AtomicU64::new(0);
+static TRACED: AtomicU64 = AtomicU64::new(0);
+mod time { pub fn get_monotonic_time() -> u64 { crate::NOW.load(crate::Ordering::Relaxed) } }
+#[macro_export]
+macro_rules! trace_count_add {
+    ($counter:path, $count:expr) => { crate::TRACED.fetch_add($count, crate::Ordering::Relaxed) };
+}
+#[derive(Clone, Copy)]
+pub struct PhysAddr(u64);
+impl PhysAddr { fn as_u64(self) -> u64 { self.0 } }
+type VirtAddr = PhysAddr;
+#[derive(Clone, Copy)]
+pub struct Size4KiB;
+pub struct Page<S>(u64, std::marker::PhantomData<S>);
+impl<S> Page<S> { fn start_address(&self) -> VirtAddr { PhysAddr(self.0) } }
+#[derive(Clone, Copy)]
+pub struct PhysFrame<S>(u64, std::marker::PhantomData<S>);
+impl<S> PhysFrame<S> { fn start_address(&self) -> PhysAddr { PhysAddr(self.0) } }
+#[derive(Clone, Copy)]
+pub struct PageTableFlags;
+struct PageTableEntry(u64);
+impl PageTableEntry {
+    fn new() -> Self { Self(0) }
+    fn set_addr(&mut self, at: PhysAddr, _: PageTableFlags) { self.0 = at.0 | 1; }
+}
+fn descriptor_value(entry: PageTableEntry) -> u64 { entry.0 }
+/// The child's one last-level table.
+static TABLE: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+unsafe fn descriptors(_: PhysAddr) -> &'static [AtomicU64; 512] { &TABLE }
+enum LeafMappingClass { Owned, External }
+enum LeafMapping { Owned, External }
+struct LeafRecord { page: u64, mapping: LeafMapping }
+fn acquire_leaf_mapping<S>(frame: PhysFrame<S>) -> Result<LeafMappingClass, &'static str> {
+    Ok(if frame.0 == 0 { LeafMappingClass::External } else { LeafMappingClass::Owned })
+}
+#[derive(Default)]
+struct Leaves { pages: std::collections::BTreeSet<u64>, released: bool }
+impl Leaves {
+    fn search(&self, page: u64) -> Option<()> { self.pages.contains(&page).then_some(()) }
+    fn insert(&mut self, record: LeafRecord) -> bool { self.pages.insert(record.page) }
+}
+#[derive(Default)]
+@CURSOR@
+#[derive(Default)]
+struct ProcessPageTable { leaves: Leaves, resident: accounting::Resident }
+impl ProcessPageTable {
+    fn map_page_as(&mut self, page: Page<Size4KiB>, frame: PhysFrame<Size4KiB>, _: PageTableFlags, _: bool)
+        -> Result<(), &'static str> {
+        self.leaves.pages.insert(page.0);
+        TABLE[(page.0 >> 12) as usize % 512].store(frame.0 | 1, Ordering::Relaxed);
+        self.resident.add(time::get_monotonic_time());
+        Ok(())
+    }
+    fn last_table(&self, _: u64) -> Option<PhysAddr> { Some(PhysAddr(0)) }
+@METHODS@
+}
+fn main() {
+    let (mut child, mut cursor) = (ProcessPageTable::default(), ForkCursor::default());
+    // A page at each of the milliseconds 10 to 19.
+    for at in 10..20 {
+        NOW.store(at, Ordering::Relaxed);
+        let (page, frame) = (Page(at << 12, std::marker::PhantomData), PhysFrame(at << 12, std::marker::PhantomData));
+        child.map_forked_page(&mut cursor, page, frame, PageTableFlags).unwrap();
+    }
+    NOW.store(30, Ordering::Relaxed);
+    child.finish_forked_pages(cursor);
+    assert_eq!((child.resident.pages, child.resident.peak), (10, 10));
+    assert_eq!(child.resident.area_at(30), (10..20).map(|at| 30 - at).sum(), "page-milliseconds");
+    // `map_page_as` traces the first page itself.
+    assert_eq!(TRACED.load(Ordering::Relaxed), 9);
+}
+""".replace("@ACCOUNTING@", str(ROOT / "task/accounting.rs")).replace("@CURSOR@", cursor)
+            .replace("@METHODS@", "\n".join(methods)))
+
 
 if __name__ == "__main__":
     unittest.main()

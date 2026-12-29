@@ -45,38 +45,77 @@ impl OpenFile {
         pos: u64,
         emit: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
-        self.dirent_names(pos, &mut |entry, next| emit(entry.try_to_owned()?, next))
+        self.dirent_names(pos, None, &mut |entry, next| emit(entry.try_to_owned()?, next)).map(|listed| listed.next)
     }
 
     /// `dirents` with each name lent to the sink for its call
-    /// (`FileSystem::readdir_names`). A directory removed while this
-    /// description holds it is ENOENT at any position (getdents(2)); the C
-    /// library's readdir gives its caller the end of the stream.
+    /// (`FileSystem::readdir_names`), and the end that the listing came to, if
+    /// it did. `ended` is the end that the last listing came to: while the
+    /// directory is as it was then, one from there needs no search. A directory
+    /// removed while this description holds it is ENOENT at any position
+    /// (getdents(2)); the C library's readdir gives its caller the end of the
+    /// stream.
     pub fn dirent_names(
         &self,
-        mut pos: u64,
+        pos: u64,
+        ended: Option<ListingEnd>,
         emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
-    ) -> Result<u64, Errno> {
-        if pos < 2 {
-            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            let mut lap = crate::profile::Lap::start();
-            // The backend validates that this is a directory before dots escape.
-            let parent = self.fs.parent(self.node.ino)?;
-            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            lap.lap(crate::profile::WORK_DENTS_DOTS);
-            for (position, ino, name) in [
-                (0, self.node.ino, b".".as_slice()),
-                (1, parent, b"..".as_slice()),
-            ] {
-                if pos > position {
-                    continue;
-                }
-                if !emit(DirName { ino, kind: NodeKind::Directory, name }, position + 1)? {
-                    return Ok(pos);
-                }
-                pos = position + 1;
-            }
+    ) -> Result<Listed, Errno> {
+        // Read first: an edit during the listing makes it differ.
+        let version = super::path_cache::directory_version(&self.node);
+        let end = version.map(|version| ListingEnd { position: pos, version });
+        if end.is_some() && end == ended {
+            return Ok(Listed { next: pos, end });
         }
-        self.fs.readdir_names(self.node.ino, pos.max(2), emit)
+        let (next, ended) = self.fs.list(self.node.ino, pos, emit)?;
+        Ok(Listed { next, end: end.filter(|_| ended).map(|end| ListingEnd { position: next, ..end }) })
     }
+}
+
+/// A listing's next position, and what shows later that it is the end.
+pub struct Listed {
+    pub next: u64,
+    pub end: Option<ListingEnd>,
+}
+
+/// The end of a directory as a listing found it: the position, and the version
+/// of the directory. Its attributes would not do, because a rename in it can
+/// leave them all as they were and still put an entry past the end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ListingEnd {
+    position: u64,
+    version: super::path_cache::DirectoryVersion,
+}
+
+/// `FileSystem::list` for a backend that supplies the parent and the entries
+/// apart.
+pub fn list_dots_first<F: FileSystem + ?Sized>(
+    fs: &F,
+    dir: u64,
+    mut pos: u64,
+    emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+) -> Result<(u64, bool), Errno> {
+    if pos < 2 {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
+        // The backend validates that this is a directory before dots escape.
+        let parent = fs.parent(dir)?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_DENTS_DOTS);
+        for (entry, next) in dots(dir, parent, pos) {
+            if !emit(entry, next)? {
+                return Ok((pos, false));
+            }
+            pos = next;
+        }
+    }
+    fs.readdir_names(dir, pos.max(2), emit).map(|next| (next, false))
+}
+
+/// The dots at and past position `pos`, each with its next position.
+pub fn dots(dir: u64, parent: u64, pos: u64) -> impl Iterator<Item = (DirName<'static>, u64)> {
+    [(dir, b".".as_slice(), 1), (parent, b"..".as_slice(), 2)]
+        .into_iter()
+        .filter(move |&(_, _, next)| next > pos)
+        .map(|(ino, name, next)| (DirName { ino, kind: NodeKind::Directory, name }, next))
 }

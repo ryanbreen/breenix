@@ -1220,6 +1220,18 @@ fn reparent(state: &mut State, ino: u64, from: u64, to: u64) -> Result<(), Errno
     Ok(())
 }
 
+#[cfg(test)]
+impl Tmpfs {
+    /// Move a directory without rename's checks, as damage could leave it.
+    pub fn misplace(&self, from: u64, name: &[u8], to: u64) {
+        let mut state = self.change();
+        let ino = state.lookup(from, name).unwrap().unwrap();
+        state.dir_mut(from).unwrap().remove(name);
+        state.dir_mut(to).unwrap().insert(name.to_vec(), ino, NodeKind::Directory);
+        reparent(&mut state, ino, from, to).unwrap();
+    }
+}
+
 /// The page cache's reads of, and stores to, one file. It excludes no write:
 /// `prepare_write` and `commit_write` mark a population that a write overtakes.
 struct Transfer {
