@@ -145,7 +145,7 @@ fn same_second_writes_keep_nanosecond_mtimes() {
 
 fn unlink(fs: &BreenFs<YieldWait>, name: &[u8], ino: u64) {
     fs.remove(ROOT_DIR, name, Remove {
-        directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR).unwrap().attrs,
+        directory: false, expected: ino, owner: Kuid::ROOT, parent: fs.getattr(ROOT_DIR).unwrap().attrs,
     }).unwrap();
 }
 /// Run a service pass, which releases the mapping pin a writable mount's

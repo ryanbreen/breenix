@@ -487,7 +487,10 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // Copy the credentials and nice value (the umask travels with the
     // working directory). CPU time is not inherited: the child's account and
     // its children's time start from 0.
-    child_process.cred = parent_process.cred.clone();
+    // But not over those of a user namespace made for the child (`Process::enter`).
+    if child_process.cred.user_ns == parent_process.cred.user_ns {
+        child_process.cred = parent_process.cred.clone();
+    }
     child_process.nice = parent_process.nice;
     child_process.oom_score_adj = parent_process.oom_score_adj;
 

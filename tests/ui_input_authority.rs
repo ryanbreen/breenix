@@ -24,6 +24,7 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
 fn root_control_checks_current_sender_before_queueing() {
     let source = include_str!("../kernel/src/socket/unix.rs");
     let policy = function(source, "fn authorize_sender(");
+    let ids = std::env::current_dir().unwrap().join("kernel/src/fs/ids.rs");
     let dir = std::env::temp_dir().join(format!("ui-input-authority-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -31,13 +32,19 @@ fn root_control_checks_current_sender_before_queueing() {
         format!(
             r#"
 const EPERM:i32=1;
+#[allow(dead_code)]
+#[path = {ids:?}]
+mod ids;
+use ids::Kuid;
+struct UCred {{ user: Option<(Kuid, u32)> }}
+fn by(uid: u32) -> UCred {{ UCred {{ user: Some((Kuid::stored(uid), 0)) }} }}
 {policy}
 fn main() {{
- assert_eq!(authorize_sender(false,1000),Ok(()));
- assert_eq!(authorize_sender(true,0),Ok(()));
- assert_eq!(authorize_sender(true,1000),Err(EPERM));
- assert_eq!(authorize_sender(true,u32::MAX),Err(EPERM));
- assert_eq!(authorize_sender(true,0),Ok(()));
+ assert_eq!(authorize_sender(false,&by(1000)),Ok(()));
+ assert_eq!(authorize_sender(true,&by(0)),Ok(()));
+ assert_eq!(authorize_sender(true,&by(1000)),Err(EPERM));
+ assert_eq!(authorize_sender(true,&UCred{{user:None}}),Err(EPERM));
+ assert_eq!(authorize_sender(true,&by(0)),Ok(()));
 }}
 "#
         ),
@@ -64,7 +71,7 @@ fn main() {{
     );
     let send = function(source, "fn sendmsg(");
     assert!(
-        send.find("authorize_sender(peer.common.root_only(), msg.cred.uid)?")
+        send.find("authorize_sender(peer.common.root_only(), &msg.cred)?")
             .unwrap()
             < send.find("state.rx.push").unwrap()
     );

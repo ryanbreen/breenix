@@ -112,7 +112,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // As chmod(2) does: a caller without CAP_FSETID and not in the file's
             // group cannot leave it set-group-ID.
             if let Some(cred) = cred {
-                if plan.mode != inode.mode && !cred.has(crate::process::capability::FSETID) && !cred.in_group(inode.gid) {
+                if plan.mode != inode.mode && !cred.keeps_set_group(InodeAttrs::new(inode.mode, inode.uid, inode.gid)) {
                     plan.mode &= !0o2000;
                 }
             }
@@ -290,7 +290,7 @@ pub(super) fn decode(bytes: Option<Vec<u8>>) -> Result<Option<Acl>, Errno> {
 /// The access ACL a check by `cred` of a file with `attrs` needs, if any:
 /// one marked, for a caller who is not the owner and lacks CAP_DAC_OVERRIDE.
 pub(super) fn needs_access(attrs: InodeAttrs, cred: Option<&Credentials>) -> bool {
-    attrs.has_access_acl() && cred.is_some_and(|cred| !cred.has(crate::process::capability::DAC_OVERRIDE) && cred.euid != attrs.uid)
+    attrs.has_access_acl() && cred.is_some_and(|cred| cred.needs_acl(attrs))
 }
 
 /// getxattr(2) of an ACL name on an inode: ENODATA without one; the

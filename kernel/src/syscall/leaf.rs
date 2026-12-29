@@ -20,6 +20,15 @@ pub fn sys_getpid() -> SyscallResult {
 /// The process ID in the running thread's shared CPU account, if it has one. It
 /// is immutable, so no process-manager or scheduler serialization is needed.
 pub(crate) fn account_pid() -> Option<u64> {
+    of_account(|account| account.process_id)
+}
+
+/// Whether the calling process is in a user namespace of its own, or was started in one.
+pub(crate) fn in_user_ns() -> bool {
+    of_account(|account| account.in_user_ns().into()).is_some()
+}
+
+fn of_account(read: impl FnOnce(&crate::task::thread::CpuAccount) -> u64) -> Option<u64> {
     crate::arch_without_interrupts(|| {
         #[cfg(target_arch = "x86_64")]
         let ptr = {
@@ -38,7 +47,7 @@ pub(crate) fn account_pid() -> Option<u64> {
             (*ptr)
                 .cpu_account
                 .as_ref()
-                .map(|account| account.process_id)
+                .map(|account| read(account))
         }
     })
     .filter(|&id| id != 0)
@@ -46,7 +55,7 @@ pub(crate) fn account_pid() -> Option<u64> {
 
 /// The calling thread's process ID (`sys_getpid`).
 fn current_pid() -> SyscallResult {
-    if let Some(group) = account_pid() {
+    if let Some(group) = of_account(|account| account.shown_id) {
         return SyscallResult::Ok(group);
     }
     // Disable interrupts when accessing process manager
@@ -68,12 +77,12 @@ fn current_pid() -> SyscallResult {
         if let Some(thread_id) = scheduler_thread_id {
             // Find the process that owns this thread
             if let Some(ref manager) = *crate::process::manager() {
-                if let Some((pid, process)) = manager.find_process_by_thread(thread_id) {
+                if let Some((_, process)) = manager.find_process_by_thread(thread_id) {
                     // Each thread of a process has its ID: the thread
                     // group's. Debug level: this runs under the process
                     // manager, which the other CPUs wait for while a serial
                     // line is written.
-                    let tgid = process.thread_group_id.unwrap_or(pid.as_u64());
+                    let tgid = process.pid_ns.number(process.thread_group());
                     log::debug!(
                         "sys_getpid: Found process {} for thread {}",
                         tgid,
@@ -125,16 +134,16 @@ pub fn sys_getppid() -> SyscallResult {
                         .and_then(|tgid| manager.get_process(crate::process::ProcessId::new(tgid)))
                         .filter(|leader| leader.id != pid)
                         .unwrap_or(process);
-                    // Return parent PID if set, otherwise 1 (init)
                     if let Some(parent) = leader.parent {
                         let ppid = manager.thread_group_of(parent).unwrap_or(parent.as_u64());
-                        return SyscallResult::Ok(ppid);
+                        // 0 for a parent in a PID namespace above.
+                        return SyscallResult::Ok(process.pid_ns.number(crate::process::ProcessId::new(ppid)));
                     }
-                    return SyscallResult::Ok(1); // init
+                    return SyscallResult::Ok(0); // init has no parent
                 }
             }
         }
-        SyscallResult::Ok(1) // Fallback: init is parent
+        SyscallResult::Ok(0) // No process
     })
 }
 

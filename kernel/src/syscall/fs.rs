@@ -10,6 +10,7 @@ use super::held_open::{self, PathOnly};
 use super::namespace::{NamespaceFile, NSFS_MAGIC};
 use super::open_directory::{self, check_node_open_access, check_open_access, check_open_access_acl, DirectoryOpen};
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
 use super::SyscallResult;
 use crate::fs::notify::{self, rules::{IN_ACCESS, IN_ATTRIB, IN_CLOSE_NOWRITE, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_MODIFY}, Acted};
@@ -96,118 +97,58 @@ pub const S_IFIFO: u32 = 0o010000; // FIFO (pipe)
 /// aarch64 uses the generic layout from include/uapi/asm-generic/stat.h (128 bytes).
 /// Key differences: field order (nlink/mode swapped), nlink width (u64 vs u32),
 /// blksize width (i64 vs i32), and trailing reserved space (24 vs 8 bytes).
-#[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct Stat {
-    pub st_dev: u64,
-    pub st_ino: u64,
-    pub st_nlink: u64,
-    pub st_mode: u32,
-    pub st_uid: u32,
-    pub st_gid: u32,
-    _pad0: u32,
-    pub st_rdev: u64,
-    pub st_size: i64,
-    pub st_blksize: i64,
-    pub st_blocks: i64,
-    pub st_atime: i64,
-    pub st_atime_nsec: i64,
-    pub st_mtime: i64,
-    pub st_mtime_nsec: i64,
-    pub st_ctime: i64,
-    pub st_ctime_nsec: i64,
-    _reserved: [i64; 3],
-}
-
-#[cfg(target_arch = "x86_64")]
-const _: () = assert!(core::mem::size_of::<Stat>() == 144);
-
-#[cfg(target_arch = "x86_64")]
-impl Stat {
-    /// Create a zeroed Stat structure
-    pub fn zeroed() -> Self {
-        Self {
-            st_dev: 0,
-            st_ino: 0,
-            st_nlink: 0,
-            st_mode: 0,
-            st_uid: 0,
-            st_gid: 0,
-            _pad0: 0,
-            st_rdev: 0,
-            st_size: 0,
-            st_blksize: 0,
-            st_blocks: 0,
-            st_atime: 0,
-            st_atime_nsec: 0,
-            st_mtime: 0,
-            st_mtime_nsec: 0,
-            st_ctime: 0,
-            st_ctime_nsec: 0,
-            _reserved: [0; 3],
-        }
-    }
-}
-
-/// stat structure (Linux aarch64 compatible - 128 bytes)
 ///
-/// Layout from include/uapi/asm-generic/stat.h used by aarch64 Linux.
-#[cfg(target_arch = "aarch64")]
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct Stat {
-    pub st_dev: u64,
-    pub st_ino: u64,
-    pub st_mode: u32,
-    pub st_nlink: u32,
-    pub st_uid: u32,
-    pub st_gid: u32,
-    pub st_rdev: u64,
-    _pad1: u64,
-    pub st_size: i64,
-    pub st_blksize: i32,
-    _pad2: i32,
-    pub st_blocks: i64,
-    pub st_atime: i64,
-    pub st_atime_nsec: i64,
-    pub st_mtime: i64,
-    pub st_mtime_nsec: i64,
-    pub st_ctime: i64,
-    pub st_ctime_nsec: i64,
-    _reserved: [u32; 2],
-}
-
-#[cfg(target_arch = "aarch64")]
-const _: () = assert!(core::mem::size_of::<Stat>() == 128);
-
-#[cfg(target_arch = "aarch64")]
-impl Stat {
-    /// Create a zeroed Stat structure
-    pub fn zeroed() -> Self {
-        Self {
-            st_dev: 0,
-            st_ino: 0,
-            st_mode: 0,
-            st_nlink: 0,
-            st_uid: 0,
-            st_gid: 0,
-            st_rdev: 0,
-            _pad1: 0,
-            st_size: 0,
-            st_blksize: 0,
-            _pad2: 0,
-            st_blocks: 0,
-            st_atime: 0,
-            st_atime_nsec: 0,
-            st_mtime: 0,
-            st_mtime_nsec: 0,
-            st_ctime: 0,
-            st_ctime_nsec: 0,
-            _reserved: [0; 2],
+/// A program reads the IDs of its own user namespace, so what it is given is
+/// `Stat<u32, u32>`, which only `shown` makes.
+macro_rules! stat {
+    ($size:literal, $($before:ident: $first:ty),*; $($after:ident: $last:ty),*) => {
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        pub struct Stat<U = crate::fs::attrs::Kuid, G = crate::fs::attrs::Kgid> {
+            $(pub $before: $first,)*
+            pub st_uid: U,
+            pub st_gid: G,
+            $(pub $after: $last,)*
         }
-    }
+
+        const _: () = assert!(core::mem::size_of::<Stat>() == $size);
+        const _: () = assert!(core::mem::size_of::<Stat<u32, u32>>() == $size);
+
+        impl Stat {
+            pub fn zeroed() -> Self {
+                Self {
+                    $($before: Default::default(),)*
+                    st_uid: crate::fs::attrs::Kuid::ROOT,
+                    st_gid: crate::fs::attrs::Kgid::ROOT,
+                    $($after: Default::default(),)*
+                }
+            }
+
+            /// What a process in user namespace `own` reads.
+            fn shown(&self, own: &crate::process::user_ns::UserNs) -> Stat<u32, u32> {
+                Stat {
+                    $($before: self.$before,)*
+                    st_uid: own.uid(self.st_uid),
+                    st_gid: own.gid(self.st_gid),
+                    $($after: self.$after,)*
+                }
+            }
+        }
+    };
 }
+
+#[cfg(target_arch = "x86_64")]
+stat!(144, st_dev: u64, st_ino: u64, st_nlink: u64, st_mode: u32;
+    _pad0: u32, st_rdev: u64, st_size: i64, st_blksize: i64, st_blocks: i64,
+    st_atime: i64, st_atime_nsec: i64, st_mtime: i64, st_mtime_nsec: i64, st_ctime: i64, st_ctime_nsec: i64,
+    _reserved: [i64; 3]);
+
+// Layout from include/uapi/asm-generic/stat.h used by aarch64 Linux.
+#[cfg(target_arch = "aarch64")]
+stat!(128, st_dev: u64, st_ino: u64, st_mode: u32, st_nlink: u32;
+    st_rdev: u64, _pad1: u64, st_size: i64, st_blksize: i32, _pad2: i32, st_blocks: i64,
+    st_atime: i64, st_atime_nsec: i64, st_mtime: i64, st_mtime_nsec: i64, st_ctime: i64, st_ctime_nsec: i64,
+    _reserved: [u32; 2]);
 
 use crate::fs::permissions::Credentials as FileCredentials;
 
@@ -321,7 +262,7 @@ fn sys_open_create(
                 .map_err(|e| Errno(e as i32))?;
             let (mode, bits) = super::fifo_policy::creation_mode_in(parent.attrs, mode, cred, gid, false);
             inherit.set(bits);
-            Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
+            Ok(InodeAttrs::of(mode.into(), cred.euid, gid))
         }, &mut |node| {
             entry = Some((node.ino, prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?));
             Ok(())
@@ -908,7 +849,7 @@ fn open_from(
         piece(crate::profile::WORK_OD_PREPARE);
         if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
             before_change(file.open.fs.as_ref());
-            if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
+            if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, cred.clears_set_id(), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
             crate::memory::oom::only_once();
@@ -1085,7 +1026,7 @@ fn reopen_held(
         )?;
         if flags & O_TRUNC != 0 {
             before_change(fs.as_ref());
-            FileSystem::resize(fs.as_ref(), node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
+            FileSystem::resize(fs.as_ref(), node, 0, cred.clears_set_id(), &|_| Ok(()))?;
             crate::memory::oom::only_once();
             settle_size(fs.as_ref(), node)?;
         }
@@ -1335,7 +1276,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
     }
 
     match descriptor_stat(StatSource::Number(fd)) {
-        Ok(stat) => out.write(&stat),
+        Ok(stat) => out.write(&stat, &crate::process::namespaces::user_ns()),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -1370,13 +1311,13 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
             inode: u64,
             mode: u32,
             size: i64,
-            owner: (u32, u32),
+            owner: (Kuid, Kgid),
         },
         ProcfsDirectory {
             dev: u64,
             inode: u64,
             mode: u32,
-            owner: (u32, u32),
+            owner: (Kuid, Kgid),
         },
         Epoll,
         Ipc(alloc::sync::Arc<dyn crate::ipc::object::IpcFile>),
@@ -1769,8 +1710,13 @@ fn list_directory(fd: i32, dirp: u64, count: u64, listed: &mut Acted) -> Syscall
             Err(errno) => return SyscallResult::Err(errno as u64),
         };
         let description = fd_entry.open_description();
+        let mount = fd_entry.mount().map(MountHold::id);
         drop(manager_guard);
-        return with_cookie(&description, |cookie| handle_procfs_getdents64(cookie, dirp, count as usize, &path));
+        let pids = match crate::fs::procfs::pids_of(mount) {
+            Ok(pids) => pids,
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        return with_cookie(&description, |cookie| handle_procfs_getdents64(cookie, dirp, count as usize, &path, &pids));
     }
 
     // Must be a directory fd
@@ -1909,8 +1855,8 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         }
         before_change(&*parent.filesystem);
         crate::fs::vfs::acl::with_acls(&*parent.filesystem, &cred, |acls| {
-            parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
-                super::fifo_policy::check_parent_edit(&attrs, &cred, Some(owner), acls.of(&attrs)?)
+            parent.filesystem.unlink_file(parent.ino, name, &|attrs, victim| {
+                super::fifo_policy::check_parent_edit(&attrs, &cred, Some(victim), acls.of(&attrs)?)
                     .map(|_| ())
                     .map_err(|errno| Errno(errno as i32))
             }).transpose()
@@ -2011,7 +1957,7 @@ fn remove_entry(
                 .ok_or(Errno(super::errno::ENOENT))?,
         };
         let acl = crate::fs::vfs::acl::access(&*fs, parent.ino, attrs.attrs, cred);
-        super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
+        super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
         before_change(&*fs);
@@ -2182,10 +2128,10 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         };
         let edit = || crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
-                super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs.uid), acls.of(&parent)?)
+                super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs), acls.of(&parent)?)
                     .map_err(|errno| Errno(errno as i32))?;
                 let dest_acl = acls.of(&dest_parent)?;
-                super::fifo_policy::check_parent_edit(&dest_parent, &cred, victim.map(|v| v.attrs.uid), dest_acl)
+                super::fifo_policy::check_parent_edit(&dest_parent, &cred, victim.map(|v| v.attrs), dest_acl)
                     .map_err(|errno| Errno(errno as i32))?;
                 // ioctl_iflags(2): an immutable or append-only file keeps its names.
                 let fixed = crate::fs::attrs::inode_flags::may_change;
@@ -2473,7 +2419,7 @@ fn may_link(
     target: &crate::fs::vfs::NodeAttrs,
     acls: &crate::fs::vfs::acl::Acls<'_>,
 ) -> Result<bool, crate::fs::errno::Errno> {
-    Ok(cred.owns(target.attrs.uid) || acls.may(target, 6)?)
+    Ok(cred.owns(target.attrs) || acls.may(target, 6)?)
 }
 
 /// sys_mkdir - Create a directory
@@ -2550,7 +2496,7 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
         attrs.attrs, mode & 0o1777, &cred, gid, attrs.attrs.permissions() & 0o2000 != 0,
     );
     let mkdir_result = fs.create(parent.ino, resolved.final_name(), NewNode::Directory {
-        attrs: InodeAttrs::new(mode.into(), cred.euid, gid),
+        attrs: InodeAttrs::of(mode.into(), cred.euid, gid),
     }).and_then(|ino| match inherit {
         Some(bits) => crate::fs::vfs::acl::inherit(
             &*fs, parent.ino, resolved.final_name(), ino, cred.euid, crate::fs::vfs::acl::Created::Directory, bits,
@@ -2653,7 +2599,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     };
     // Symlink permissions stay 0777, independent of the caller's umask.
     let symlink_result = fs.create(parent.ino, link.final_name(), NewNode::Symlink {
-        attrs: InodeAttrs::new(0o777, cred.euid, gid),
+        attrs: InodeAttrs::of(0o777, cred.euid, gid),
         target: &target_str,
     }).and_then(|_| settle_names(&parent, None));
 
@@ -2738,12 +2684,13 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
             if let Some(node) = entry.namespace_node {
                 return node.filesystem.readlink(node.ino).map_err(u64::from);
             }
+            let mount = entry.mount().map(MountHold::id);
             if let FdKind::Ipc(object) = entry.kind {
                 if let Some(file) = object.as_any().downcast_ref::<PathFile>()
                     .filter(|file| file.kind == S_IFLNK)
                 {
                     return crate::fs::devfs::links::target(&file.path)
-                        .unwrap_or_else(|| crate::fs::procfs::readlink(&file.path));
+                        .unwrap_or_else(|| crate::fs::procfs::readlink(&file.path, mount));
                 }
             }
         }
@@ -2756,7 +2703,7 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
                 .unwrap_or(Err(EINVAL as u64))
         }
         Target::Virtual if resolved.path.starts_with(b"/proc/") || resolved.path.starts_with(b"/sys/") => {
-            crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""))
+            crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""), resolved.virtual_mount)
         }
         Target::Inode { mount, ino, file_type: NodeKind::Symlink } => {
             Ok(crate::fs::vfs::mount::filesystem(mount.0)?.readlink(ino)?)
@@ -2826,7 +2773,7 @@ fn access_resolved(
                         SyscallResult::Err(EACCES as u64)
                     };
                 }
-                let attrs = crate::fs::attrs::InodeAttrs::new(stat.st_mode, stat.st_uid, stat.st_gid);
+                let attrs = crate::fs::attrs::InodeAttrs::of(stat.st_mode, stat.st_uid, stat.st_gid);
                 return if cred.may(attrs, mode) {
                     SyscallResult::Ok(0)
                 } else {
@@ -3029,18 +2976,27 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut
         if let Err(error) = check_open_access(attrs, flags, &cred) {
             return SyscallResult::Err(error);
         }
-        if flags & (0x3 | O_TRUNC) != O_RDONLY && attrs.permissions() & 0o200 == 0 {
-            return SyscallResult::Err(super::errno::EROFS as u64);
+        if flags & (0x3 | O_TRUNC) != O_RDONLY {
+            if attrs.permissions() & 0o200 == 0 {
+                return SyscallResult::Err(super::errno::EROFS as u64);
+            }
+            if let Err(error) = crate::fs::procfs::may_open_to_write(entry.entry_type, &cred) {
+                return SyscallResult::Err(error);
+            }
         }
     } else if flags & (3 | O_TRUNC) != O_RDONLY {
         // The mode keeps out all but the superuser, whose write then fails (EIO).
         let (uid, gid) = crate::fs::procfs::owner(path);
-        let attrs = crate::fs::attrs::InodeAttrs::new(virtual_node::proc_mode(normalized), uid, gid);
+        let attrs = crate::fs::attrs::InodeAttrs::of(virtual_node::proc_mode(normalized), uid, gid);
         if let Err(error) = current_file_credentials().and_then(|cred| check_open_access(attrs, flags, &cred)) {
             return SyscallResult::Err(error);
         }
     }
 
+    let pids = match crate::fs::procfs::pids_of(through.map(MountHold::id)) {
+        Ok(pids) => pids,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     // Regular file open
     let file = match crate::ipc::fd::ProcfsFile::open(
         entry.entry_type,
@@ -3048,6 +3004,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut
         attrs.map_or_else(|| virtual_node::proc_mode(normalized), |attrs| attrs.permissions()),
         attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
         flags & 3 != O_WRONLY,
+        pids,
     ) {
         Ok(file) => file,
         Err(errno) => return SyscallResult::Err(errno),
@@ -3097,7 +3054,7 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut
 /// states, shared with opens through /proc/<pid>/fd.
 fn may_read_terminal(device: crate::fs::devfs::DeviceType, process: &crate::process::Process) -> bool {
     use crate::fs::devfs::DeviceType;
-    process.cred.has(crate::process::capability::DAC_OVERRIDE)
+    process.cred.has(crate::process::capability::DAC_OVERRIDE, crate::process::user_ns::Over::First)
         || match device {
             DeviceType::Tty0 => false,
             DeviceType::Console | DeviceType::Vt(_) => device.terminal().is_some_and(|number| {
@@ -3898,13 +3855,15 @@ fn handle_devpts_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize) -
 /// - "/proc/trace" - trace subdirectory
 /// - "/proc/net" - network subdirectory
 /// - "/proc/[pid]" - per-process directory
-fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, dir_path: &str) -> SyscallResult {
+fn handle_procfs_getdents64(
+    cookie: &AtomicU64, dirp: u64, buffer_size: usize, dir_path: &str, pids: &crate::process::pid_ns::PidNs,
+) -> SyscallResult {
     use alloc::string::String;
     use alloc::vec::Vec;
 
     // Get the list of entries for this directory
     let listed: Vec<String> = if dir_path == "/proc" {
-        match crate::fs::procfs::list_entries() {
+        match crate::fs::procfs::list_entries(pids) {
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
@@ -3925,7 +3884,7 @@ fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, d
             Ok(v) => v,
             Err(e) => return SyscallResult::Err(e),
         }
-    } else if let Some(listed) = crate::fs::procfs::list_task_entries(dir_path) {
+    } else if let Some(listed) = crate::fs::procfs::list_task_entries(dir_path, pids) {
         match listed {
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
@@ -3971,7 +3930,7 @@ fn handle_procfs_getdents64(cookie: &AtomicU64, dirp: u64, buffer_size: usize, d
             let node = || match name {
                 "." => (0, DT_DIR),  // inode 0 for this directory
                 ".." => (2, DT_DIR), // inode 2 = root directory
-                _ => match crate::fs::procfs::directory_child(dir_path, name) {
+                _ => match crate::fs::procfs::directory_child(dir_path, name, pids) {
                     Some(entry) if entry.is_directory() => (entry.inode(), DT_DIR),
                     Some(entry) if entry.is_link() => (entry.inode(), DT_LNK),
                     Some(entry) => (entry.inode(), DT_REG),
@@ -4587,11 +4546,12 @@ impl StatOutput {
         }
     }
 
-    fn write(self, stat: &Stat) -> SyscallResult {
+    /// To a caller in user namespace `own`.
+    fn write(self, stat: &Stat, own: &crate::process::user_ns::UserNs) -> SyscallResult {
         use super::userptr::copy_to_user;
         ufs_status(match self {
-            Self::Native(addr) => copy_to_user(addr as *mut Stat, stat),
-            Self::Extended(addr) => copy_to_user(addr as *mut statx::Statx, &statx::Statx::from(stat)),
+            Self::Native(addr) => copy_to_user(addr as *mut Stat<u32, u32>, &stat.shown(own)),
+            Self::Extended(addr) => copy_to_user(addr as *mut statx::Statx, &statx::Statx::to(stat, own)),
         })
     }
 }
@@ -4675,7 +4635,7 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
             crate::profile::stat_mark(3);
             #[cfg(feature = "profile")]
             measurement.cache_only();
-            let result = copy_native_stat(out, device, &attrs);
+            let result = copy_native_stat(out, device, &attrs, &cred.user_ns);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             crate::profile::stat_mark(4);
             return result;
@@ -4688,14 +4648,14 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
         Target::Inode { .. } => {}
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::User { .. } | Target::Virtual => return match stat_served(&resolved) {
-            Ok(stat) => out.write(&stat),
+            Ok(stat) => out.write(&stat, &cred.user_ns),
             Err(e) => SyscallResult::Err(e),
         },
     }
     let Some((device, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    copy_native_stat(out, device, &attrs)
+    copy_native_stat(out, device, &attrs, &cred.user_ns)
 }
 
 /// The metadata of a file that a program serves, or that is generated.
@@ -4711,11 +4671,13 @@ pub(super) fn stat_served(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<
     }
 }
 
-fn copy_native_stat(out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
+fn copy_native_stat(
+    out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs, own: &crate::process::user_ns::UserNs,
+) -> SyscallResult {
     let mut stat = Stat::zeroed();
     stat.st_blksize = 4096;
     fill_node_stat(&mut stat, attrs, device);
-    out.write(&stat)
+    out.write(&stat, own)
 }
 
 // =============================================================================
@@ -5516,7 +5478,7 @@ fn allocate(entry: &crate::ipc::fd::FileDescriptor, mode: u32, offset: i64, len:
         Ok(_) => {}
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    let filled = file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, !cred.has(crate::process::capability::FSETID));
+    let filled = file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id());
     match filled.and_then(|()| settle_size(&*file.open.fs, &file.open.node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -5552,7 +5514,7 @@ fn resize(entry: &crate::ipc::fd::FileDescriptor, length: i64) -> SyscallResult 
     };
     let size_limit = super::resource::current_fsize();
     let clear_setid = match current_file_credentials() {
-        Ok(cred) => !cred.has(crate::process::capability::FSETID),
+        Ok(cred) => cred.clears_set_id(),
         Err(errno) => return SyscallResult::Err(errno),
     };
     let attrs = match fs.getattr(node.ino) {
@@ -5665,7 +5627,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Ok(())
     };
     let result = crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
-        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.has(crate::process::capability::FSETID), &|attrs| check(attrs, acls))
+        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, cred.clears_set_id(), &|attrs| check(attrs, acls))
     });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }
@@ -5698,8 +5660,8 @@ pub(crate) fn fill_user_stat(mount: u64, attr: ufs_abi::payload::Attr, stat: &mu
     stat.st_ino = attr.node;
     stat.st_mode = attr.mode;
     stat.st_nlink = attr.nlink as _;
-    stat.st_uid = attr.uid;
-    stat.st_gid = attr.gid;
+    let attrs = crate::fs::ufs::path::attrs(attr);
+    (stat.st_uid, stat.st_gid) = (attrs.uid, attrs.gid);
     stat.st_size = attr.size as i64;
     stat.st_blksize = 4096;
     stat.st_blocks = attr.size.div_ceil(512) as i64;

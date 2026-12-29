@@ -1,10 +1,9 @@
 //! One line of `/proc/<pid>/mountinfo`, as proc_pid_mountinfo(5) lays it out.
-use crate::fs::errno::Errno;
+use crate::fs::{errno::Errno, vfs::mount_table::Propagation};
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 
-/// The fields in the page's order. There are no optional fields (7): this
-/// kernel's mounts are all private, with no propagation between namespaces.
+/// The fields in the page's order.
 pub struct Line<'a> {
     /// (1) mount ID.
     pub id: usize,
@@ -18,6 +17,8 @@ pub struct Line<'a> {
     pub point: &'a [u8],
     /// (6) per-mount options.
     pub options: &'a str,
+    /// (7) what the optional fields say.
+    pub propagation: Propagation,
     /// (9) filesystem type.
     pub kind: &'a str,
     /// (10) mount source, which `push_source` prints.
@@ -40,7 +41,15 @@ pub fn push_line(out: &mut Vec<u8>, line: &Line<'_>) -> Result<(), Errno> {
     escaped(out, line.point)?;
     text(out, b" ")?;
     text(out, line.options.as_bytes())?;
-    // (8) a single hyphen ends the (absent) optional fields.
+    match line.propagation {
+        Propagation::Private => {}
+        Propagation::Shared(group) => {
+            text(out, b" shared:")?;
+            number(out, group.into())?;
+        }
+        Propagation::Unbindable => text(out, b" unbindable")?,
+    }
+    // (8) a single hyphen ends the optional fields.
     text(out, b" - ")?;
     text(out, line.kind.as_bytes())?;
     text(out, b" ")?;

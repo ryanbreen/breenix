@@ -150,8 +150,8 @@ pub struct Registration {
 #[derive(Debug)]
 pub struct MqInner {
     pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
+    pub uid: crate::fs::attrs::Kuid,
+    pub gid: crate::fs::attrs::Kgid,
     pub msgs: MessageStore<Caller>,
     pub notify: Option<Registration>,
 }
@@ -202,7 +202,7 @@ pub struct MessageQueue {
     maxmsg: usize,
     msgsize: usize,
     /// The real user charged for the queue, and the bytes charged.
-    charge: (u32, u64),
+    charge: (crate::fs::attrs::Kuid, u64),
     /// Cleared by mq_unlink: fstat then reports no links.
     linked: AtomicBool,
     /// The number of messages queued, stored under `inner` after each
@@ -237,7 +237,7 @@ fn realtime_ns() -> i64 {
 
 impl MessageQueue {
     fn new(
-        maxmsg: usize, msgsize: usize, mode: u32, uid: u32, gid: u32, charge: (u32, u64), pollers: Arc<WaitQueue>,
+        maxmsg: usize, msgsize: usize, mode: u32, uid: crate::fs::attrs::Kuid, gid: crate::fs::attrs::Kgid, charge: (crate::fs::attrs::Kuid, u64), pollers: Arc<WaitQueue>,
     ) -> Self {
         Self {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
@@ -466,9 +466,14 @@ fn notify_arrival(n: Registration, sender: Sender) {
     match n.method {
         Method::Nothing => {}
         Method::Signal(signo) => {
-            let info = crate::signal::types::SigInfo::mesgq(sender.0 as u32, sender.1, n.value);
+            let from = crate::signal::origin::Origin::From {
+                code: crate::signal::constants::SI_MESGQ,
+                process: ProcessId::new(sender.0),
+                user: sender.1,
+                word: n.value,
+            };
             // An error means the process has exited or run another program.
-            let _ = crate::syscall::signal::send_kernel_signal(ProcessId::new(n.pid), signo, info, n.exec_id);
+            let _ = crate::syscall::signal::send_kernel_signal(ProcessId::new(n.pid), signo, from, n.exec_id);
         }
         Method::Thread(delivery) => delivery.send(NOTIFIED, false),
     }
@@ -503,7 +508,7 @@ fn wanted_access(oflag: u32) -> Result<u32, u64> {
 /// RLIMIT_MSGQUEUE.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Creator {
-    pub uid: u32,
+    pub uid: crate::fs::attrs::Kuid,
     pub limit: u64,
 }
 
@@ -534,7 +539,7 @@ fn open(
             let inner = queue.inner.lock();
             (inner.uid, inner.gid, inner.mode)
         };
-        if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
+        if !cred.may(crate::fs::attrs::InodeAttrs::of(mode, uid, gid), wanted) {
             return Err(EACCES as u64);
         }
         return descriptor(queue.clone());
@@ -542,7 +547,7 @@ fn open(
     if oflag & O_CREAT == 0 {
         return Err(ENOENT as u64);
     }
-    let privileged = cred.has(crate::process::capability::SYS_RESOURCE);
+    let privileged = cred.has(crate::process::capability::SYS_RESOURCE, crate::process::user_ns::Over::First);
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
     let charge = (creator.uid, MessageStore::<Caller>::footprint(maxmsg, msgsize));
     let pollers = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
@@ -562,8 +567,11 @@ pub(crate) fn unlink(name: &[u8], cred: &Credentials) -> Result<(), u64> {
     let ipc = crate::ipc::namespace::current();
     let mut names = ipc.queues().lock();
     let queue = names.get(name).ok_or(ENOENT as u64)?;
-    let owner = queue.inner.lock().uid;
-    if !cred.owns(owner) {
+    let attrs = {
+        let inner = queue.inner.lock();
+        crate::fs::attrs::InodeAttrs::of(inner.mode, inner.uid, inner.gid)
+    };
+    if !cred.owns(attrs) {
         return Err(EPERM as u64);
     }
     let removed = names.remove(name);

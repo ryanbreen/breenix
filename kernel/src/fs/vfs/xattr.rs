@@ -2,6 +2,7 @@
 //! view used to read or edit the attribute, including after admission waits.
 use super::Xattr;
 use crate::fs::{attrs::{posix_acl, InodeAttrs}, errno::Errno, permissions::Credentials};
+use crate::process::{capability::SYS_ADMIN, user_ns::Over};
 use crate::syscall::errno::{E2BIG, EACCES, EINVAL, EOPNOTSUPP, EPERM, ERANGE};
 
 // xattr(7) VFS limits, excluding the terminating NUL of an individual name.
@@ -17,7 +18,7 @@ pub fn visible(name: &[u8], cred: Option<&Credentials>) -> bool {
     name.starts_with(b"user.")
         || name.starts_with(b"security.")
         || is_acl(name)
-        || (name.starts_with(b"trusted.") && cred.has(crate::process::capability::SYS_ADMIN))
+        || (name.starts_with(b"trusted.") && cred.has(SYS_ADMIN, Over::First))
 }
 
 /// Give `bytes`, a value or the names, to who asked for them. An empty buffer
@@ -77,7 +78,7 @@ pub fn check(
             if write
                 && attrs.is_dir()
                 && attrs.mode & 0o1000 != 0
-                && !cred.owns(attrs.uid)
+                && !cred.owns(attrs)
             {
                 return Err(Errno(EPERM));
             }
@@ -88,12 +89,12 @@ pub fn check(
         // acl_set_file(3) and acl_delete_def_file(3): the owner or a
         // privileged caller changes an ACL; anyone may read one, as stat(2).
         b"system" if is_acl(name) => {
-            if write && !cred.owns(attrs.uid) {
+            if write && !cred.owns(attrs) {
                 return Err(Errno(EPERM));
             }
         }
-        b"trusted" if !cred.has(crate::process::capability::SYS_ADMIN) => return Err(Errno(if write { EPERM } else { ENODATA })),
-        b"security" if write && !cred.has(crate::process::capability::SYS_ADMIN) => return Err(Errno(EPERM)),
+        b"trusted" if !cred.has(SYS_ADMIN, Over::First) => return Err(Errno(if write { EPERM } else { ENODATA })),
+        b"security" if write && !cred.has(SYS_ADMIN, Over::First) => return Err(Errno(EPERM)),
         b"trusted" | b"security" => {}
         _ => return Err(Errno(EOPNOTSUPP)),
     }

@@ -61,10 +61,10 @@ impl Key {
     }
 }
 const PER_UID_BINDINGS: usize = 4096;
-static OWNERS: IrqSafeMutex<Vec<(u32, usize)>> = IrqSafeMutex::new(Vec::new());
-struct OwnerLease(u32);
+static OWNERS: IrqSafeMutex<Vec<(crate::fs::attrs::Kuid, usize)>> = IrqSafeMutex::new(Vec::new());
+struct OwnerLease(crate::fs::attrs::Kuid);
 impl OwnerLease {
-    fn reserve(uid: u32) -> Result<Self, i32> {
+    fn reserve(uid: crate::fs::attrs::Kuid) -> Result<Self, i32> {
         let mut owners = OWNERS.lock();
         if let Some((_, count)) = owners.iter_mut().find(|(owner, _)| *owner == uid) {
             if *count == PER_UID_BINDINGS {
@@ -166,7 +166,7 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
             ).map_err(|error| crate::fs::errno::Errno(error as i32))?;
             let (mode, bits) = crate::syscall::fifo_policy::creation_mode_in(parent.attrs, 0o777, &cred, gid, false);
             inherit.set(bits);
-            Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
+            Ok(InodeAttrs::of(mode.into(), cred.euid, gid))
         }, &mut |node| {
             key = Some(node);
             Ok(())

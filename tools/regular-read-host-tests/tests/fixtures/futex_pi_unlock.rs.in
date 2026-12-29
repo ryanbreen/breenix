@@ -55,6 +55,18 @@ mod errno {
     pub const ETIMEDOUT: i32 = 110;
 }
 
+mod process {
+    pub struct ProcessId(u64);
+    impl ProcessId {
+        pub fn new(number: u64) -> Self {
+            Self(number)
+        }
+        pub fn as_u64(&self) -> u64 {
+            self.0
+        }
+    }
+}
+
 mod per_cpu {
     pub fn preemption_release() {}
     pub fn preemption_hold() {}
@@ -72,6 +84,22 @@ mod task {
         pub enum ThreadState {
             Running,
             BlockedOnIO,
+        }
+
+        /// The first PID namespace, whose numbers are the kernel's own.
+        pub struct First;
+
+        impl First {
+            pub fn number(&self, process: crate::process::ProcessId) -> u64 {
+                process.as_u64()
+            }
+            pub fn find(&self, number: u64) -> Option<crate::process::ProcessId> {
+                Some(crate::process::ProcessId::new(number))
+            }
+        }
+
+        pub fn current_pid_ns() -> First {
+            First
         }
     }
 

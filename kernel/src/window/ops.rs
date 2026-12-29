@@ -367,7 +367,7 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
     // uid its owner had at creation. Credential commits cover the thread group.
     // Each live thread group and its effective uid, which filters the list and fills each
     // entry's owner_uid.
-    let uids: Vec<(u64, u32)> = crate::process::with_process_manager(|m| {
+    let uids: Vec<(u64, crate::fs::attrs::Kuid)> = crate::process::with_process_manager(|m| {
         let mut uids = Vec::new();
         for (pid, process) in m.iter_processes() {
             if !process.is_terminated() {
@@ -378,6 +378,7 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
         Ok::<_, i32>(uids)
     }).transpose()?.unwrap_or_default();
     let uid_of = |owner: u64| uids.iter().find(|&&(group, _)| group == owner).map(|&(_, uid)| uid);
+    let own = crate::process::namespaces::user_ns();
     let backend = crate::gpu::window_targets::backend_code();
     let entries: Vec<WinInfo> = {
         let reg = REGISTRY.lock();
@@ -388,7 +389,7 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
             .filter(|w| w.registered && (any || uid_of(w.owner) == Some(caller.euid)))
             .map(|w| {
                 let mut i = info(w, backend);
-                i.owner_uid = uid_of(w.owner).unwrap_or(u32::MAX);
+                i.owner_uid = uid_of(w.owner).map_or(u32::MAX, |uid| own.uid(uid));
                 i
             }));
         v

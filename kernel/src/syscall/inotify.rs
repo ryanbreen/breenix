@@ -155,7 +155,7 @@ fn subject(resolved: &Resolved<Vec<u8>>, cred: &Credentials) -> Result<Subject, 
         return Ok(Subject { place, device, ino });
     }
     let stat = super::fs::stat_served(resolved)?;
-    let attrs = crate::fs::attrs::InodeAttrs::new(stat.st_mode & 0o7777, stat.st_uid, stat.st_gid);
+    let attrs = crate::fs::attrs::InodeAttrs::of(stat.st_mode & 0o7777, stat.st_uid, stat.st_gid);
     super::open_directory::check_open_access(attrs, read_only, cred)?;
     Ok(Subject { place, device: stat.st_dev, ino: stat.st_ino })
 }

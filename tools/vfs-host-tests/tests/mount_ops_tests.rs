@@ -1,5 +1,6 @@
 //! mount(2)'s operations and mountinfo's lines, through the kernel's registry
 //! with a memory filesystem at `/`.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::{InodeAttrs, MountFlags},
     breenfs::vfs::dirty_heap_bound::sweep_allocation,
@@ -11,6 +12,7 @@ use crate::{
     statfs_support::{mount as registry, HeldMounts, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
+    mount_table::Propagation,
     vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, Remove, VNode},
 };
 use std::sync::Arc;
@@ -31,7 +33,7 @@ struct Tree {
 
 impl Tree {
     fn new() -> Self {
-        Self::on("tmpfs", |root| Tmpfs::new(root, TmpfsOptions::default(), false).unwrap())
+        Self::on("tmpfs", |root| Tmpfs::new(root, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap())
     }
 
     /// The same directories on the filesystem that `mount` makes.
@@ -68,7 +70,7 @@ impl Tree {
     }
 
     fn tmpfs(&self, name: &[u8], flags: MountFlags, data: &[u8]) -> usize {
-        mount_ops::new_tmpfs(self.at_root(name), b"scratch".to_vec(), flags, data).unwrap();
+        mount_ops::new_tmpfs(self.at_root(name), b"scratch".to_vec(), flags, data, &Credentials::kernel()).unwrap();
         at(&[b"/", name].concat())
     }
 }
@@ -94,7 +96,7 @@ fn each_mount_carries_its_own_flags() {
     let first = tree.tmpfs(b"a", MountFlags { nodev: true, noexec: true, ..RW }, b"size=64k");
     assert_eq!(registry::may_write(first), Ok(()));
     let (_, node) = root_of(first);
-    mount_ops::bind(first, node, tree.at_root(b"b")).unwrap();
+    mount_ops::bind(first, node, tree.at_root(b"b"), false).unwrap();
     let bound = at(b"/b");
     // mount(2): a bind has its source's flags, whatever the call passed.
     assert_eq!(registry::flags_on(bound), Some(MountFlags { nodev: true, noexec: true, ..RW }));
@@ -116,7 +118,7 @@ fn a_read_only_remount_is_refused_while_a_file_is_open_for_writing() {
     let tree = Tree::new();
     let id = tree.tmpfs(b"a", RW, b"");
     let (_, node) = root_of(id);
-    mount_ops::bind(id, node, tree.at_root(b"b")).unwrap();
+    mount_ops::bind(id, node, tree.at_root(b"b"), false).unwrap();
     let writer = registry::hold(at(b"/b"), true).unwrap();
     // The filesystem is written through its other mount.
     assert_eq!(mount_ops::remount(id, false, RO, b""), Err(Errno(EBUSY)));
@@ -140,13 +142,13 @@ fn binds_show_a_subtree_and_unmount_alone() {
     let (fs, node) = root_of(id);
     let sub = directory(fs.as_ref(), node.ino, b"sub");
     let inner = fs.open(sub).unwrap();
-    mount_ops::bind(id, inner, tree.at_root(b"b")).unwrap();
+    mount_ops::bind(id, inner, tree.at_root(b"b"), false).unwrap();
     let bound = at(b"/b");
     assert_eq!(registry::root_inode(bound), Some(sub));
     assert!(Arc::ptr_eq(&registry::filesystem(bound).unwrap(), &fs));
     let file = fs.create(node.ino, b"file", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
     let file = fs.open(file).unwrap();
-    assert_eq!(mount_ops::bind(id, file, tree.at_root(b"a b")), Err(Errno(ENOTDIR)));
+    assert_eq!(mount_ops::bind(id, file, tree.at_root(b"a b"), false), Err(Errno(ENOTDIR)));
     // The source stays while something shows it; the bind goes alone.
     assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Err(Errno(EBUSY))));
     assert_eq!(mount_ops::unmount(bound, node.ino, false), None, "not its root");
@@ -167,10 +169,10 @@ fn a_mount_point_and_a_bind_source_are_in_use_through_every_name() {
     let (fs, node) = root_of(id);
     let [sub, other] = [&b"sub"[..], b"other"].map(|name| directory(fs.as_ref(), node.ino, name));
     let shown = directory(fs.as_ref(), node.ino, b"shown");
-    mount_ops::bind(id, node, tree.at_root(b"b")).unwrap();
+    mount_ops::bind(id, node, tree.at_root(b"b"), false).unwrap();
     let alias = at(b"/b");
-    mount_ops::new_tmpfs(tree.place(id, fs.root().unwrap(), b"sub", b"/a/sub"), b"t".to_vec(), RW, b"").unwrap();
-    mount_ops::bind(id, fs.open(shown).unwrap(), tree.at_root(b"a b")).unwrap();
+    mount_ops::new_tmpfs(tree.place(id, fs.root().unwrap(), b"sub", b"/a/sub"), b"t".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
+    mount_ops::bind(id, fs.open(shown).unwrap(), tree.at_root(b"a b"), false).unwrap();
     let removing = |mount, ino| registry::removing(mount, ino, || Ok(()));
     for mount in [id, alias] {
         assert_eq!(removing(mount, sub), Err(Errno(EBUSY)), "a mount point");
@@ -189,7 +191,7 @@ fn no_mount_is_made_on_a_directory_that_rmdir_removes() {
     let tree = Tree::new();
     let id = tree.tmpfs(b"a", RW, b"");
     let (fs, node) = root_of(id);
-    mount_ops::bind(id, node.clone(), tree.at_root(b"b")).unwrap();
+    mount_ops::bind(id, node.clone(), tree.at_root(b"b"), false).unwrap();
     let alias = at(b"/b");
     for name in [&b"covered"[..], b"shown"] {
         let ino = directory(fs.as_ref(), node.ino, name);
@@ -198,12 +200,12 @@ fn no_mount_is_made_on_a_directory_that_rmdir_removes() {
         let mount = || match name {
             b"covered" => {
                 let place = tree.try_place(id, node.ino, held.clone(), b"/a/covered")?;
-                mount_ops::new_tmpfs(place, b"t".to_vec(), RW, b"")
+                mount_ops::new_tmpfs(place, b"t".to_vec(), RW, b"", &Credentials::kernel())
             }
-            _ => mount_ops::bind(id, held.clone(), tree.at_root(b"a b")),
+            _ => mount_ops::bind(id, held.clone(), tree.at_root(b"a b"), false),
         };
         let which = Remove {
-            directory: true, expected: ino, owner: 0, parent: fs.getattr(node.ino).unwrap().attrs,
+            directory: true, expected: ino, owner: Kuid::ROOT, parent: fs.getattr(node.ino).unwrap().attrs,
         };
         let mut during = None;
         // The rmdir names the directory through the filesystem's other mount.
@@ -224,7 +226,7 @@ fn a_move_keeps_the_mount_and_the_mounts_below_it() {
     let (fs, node) = root_of(id);
     directory(fs.as_ref(), node.ino, b"sub");
     let below = tree.place(id, node.ino, b"sub", b"/a/sub");
-    mount_ops::new_tmpfs(below, b"inner".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(below, b"inner".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let inner = at(b"/a/sub");
     // mount(2): ELOOP for a target below the source, EINVAL for `/`.
     let (inner_fs, inner_root) = root_of(inner);
@@ -255,13 +257,13 @@ fn mount_points_follow_a_rename_above_them() {
     let top = tree.fs.root().unwrap();
     let a = tree.fs.lookup(top, b"a").unwrap();
     directory(tree.fs.as_ref(), a, b"media");
-    mount_ops::new_tmpfs(tree.place(tree.root, a, b"media", b"/a/media"), b"usb".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(tree.root, a, b"media", b"/a/media"), b"usb".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let media = at(b"/a/media");
     tree.fs.rename(top, b"a", top, b"z", crate::vfs::RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
     // A mount made below it since then is stored under the new name.
     let (fs, node) = root_of(media);
     directory(fs.as_ref(), node.ino, b"sub");
-    mount_ops::new_tmpfs(tree.place(media, node.ino, b"sub", b"/z/media/sub"), b"in".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(media, node.ino, b"sub", b"/z/media/sub"), b"in".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let inner = at(b"/z/media/sub");
     let named = |id, path: &str| (id, path.to_string());
     assert_eq!(points(), [named(tree.root, "/"), named(media, "/z/media"), named(inner, "/z/media/sub")]);
@@ -271,7 +273,7 @@ fn mount_points_follow_a_rename_above_them() {
     // The name it was mounted with is free for another mount.
     let again = directory(tree.fs.as_ref(), top, b"a");
     directory(tree.fs.as_ref(), again, b"media");
-    mount_ops::new_tmpfs(tree.place(tree.root, again, b"media", b"/a/media"), b"new".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(tree.root, again, b"media", b"/a/media"), b"new".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     assert_eq!(points()[3].1, "/a/media");
 
     mount_ops::move_mount(media, tree.at_root(b"b")).unwrap();
@@ -310,7 +312,7 @@ fn a_move_leaves_the_mount_hidden_below_it() {
     let tree = Tree::new();
     let a = tree.fs.lookup(tree.fs.root().unwrap(), b"a").unwrap();
     directory(tree.fs.as_ref(), a, b"x");
-    mount_ops::new_tmpfs(tree.place(tree.root, a, b"x", b"/a/x"), b"hidden".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(tree.place(tree.root, a, b"x", b"/a/x"), b"hidden".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     let hidden = at(b"/a/x");
     let id = tree.tmpfs(b"a", RW, b"");
     mount_ops::move_mount(id, tree.at_root(b"b")).unwrap();
@@ -346,7 +348,7 @@ fn mountinfo_has_the_manual_pages_fields() {
     let id = tree.tmpfs(b"a b", MountFlags { nosuid: true, ..RW }, b"size=20k,nr_inodes=8,mode=700");
     let (fs, node) = root_of(id);
     let sub = directory(fs.as_ref(), node.ino, b"sub");
-    mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b")).unwrap();
+    mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b"), false).unwrap();
     let bound = at(b"/b");
     mount_ops::remount(bound, true, RO, b"").unwrap();
     let root = tree.root;
@@ -376,7 +378,7 @@ struct Copy {
 
 impl Copy {
     fn new() -> Self {
-        let (space, ids) = registry::copy_space(registry::INITIAL).unwrap();
+        let (space, ids) = registry::copy_space(registry::INITIAL, false).unwrap();
         Copy { space, ids }
     }
 
@@ -396,6 +398,78 @@ impl Drop for Copy {
             registry::unmount(id, true).unwrap();
         }
     }
+}
+
+/// MS_REC of a bind, and mount_namespaces(7), "Restrictions on mount namespaces": the
+/// copy that a less privileged namespace has keeps its mounts together, with their flags.
+#[test]
+fn a_bind_takes_the_mounts_below_when_asked_and_never_uncovers_a_tied_one() {
+    let tree = Tree::new();
+    let root = tree.fs.root().unwrap();
+    let id = tree.tmpfs(b"a", MountFlags { nosuid: true, ..RW }, b"");
+    let (fs, node) = root_of(id);
+    let sub = directory(fs.as_ref(), node.ino, b"sub");
+    let deep = directory(fs.as_ref(), sub, b"deep");
+    directory(fs.as_ref(), node.ino, b"beside");
+    let mount = |on: usize, parent: u64, name: &[u8], path: &[u8]| {
+        mount_ops::new_tmpfs(tree.place(on, parent, name, path), name.to_vec(), RW, b"", &Credentials::kernel()).unwrap();
+        at(path)
+    };
+    let below = mount(id, sub, b"deep", b"/a/sub/deep");
+    let (inner_fs, inner) = root_of(below);
+    directory(inner_fs.as_ref(), inner.ino, b"in");
+    mount(below, inner.ino, b"in", b"/a/sub/deep/in");
+    mount(id, node.ino, b"beside", b"/a/beside");
+    let points = |space| {
+        let text = String::from_utf8(mount_ops::info(space, b"/").unwrap()).unwrap();
+        let mut points: Vec<_> = text.lines().map(|line| line.split(' ').nth(4).unwrap().to_string()).collect();
+        points.sort();
+        points
+    };
+    let all = ["/", "/a", "/a/beside", "/a/sub/deep", "/a/sub/deep/in"];
+    // A plain bind shows what the mounts below cover; with MS_REC they come too, and
+    // those beside the directory do not.
+    mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b"), false).unwrap();
+    assert_eq!(walk(0, b"/b/deep").unwrap().0, at(b"/b"));
+    mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"a b"), true).unwrap();
+    assert_eq!(points(0), [&all[..], &["/a\\040b", "/a\\040b/deep", "/a\\040b/deep/in"], &["/b"]].concat());
+    let copied = walk(0, b"/a b/deep/in").unwrap().0;
+    assert!(copied != at(b"/a/sub/deep/in") && registry::covered(at(b"/a b")));
+    // Each is unmounted by itself, and the first ones stay.
+    for path in ["/a b/deep/in", "/a b/deep", "/a b", "/b"] {
+        let id = at(path.as_bytes());
+        assert_eq!(mount_ops::unmount(id, registry::root_inode(id).unwrap(), false), Some(Ok(())), "{path}");
+    }
+    assert_eq!(points(0), all);
+    // An unbindable mount is left out with what is on it, and is not bound itself.
+    let deep_mount = at(b"/a/sub/deep");
+    registry::set_propagation(deep_mount, false, Some(Propagation::Unbindable)).unwrap();
+    mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b"), true).unwrap();
+    assert_eq!(points(0), [&all[..], &["/b"]].concat());
+    mount_ops::unmount(at(b"/b"), sub, false).unwrap().unwrap();
+    let (_, unbindable) = root_of(deep_mount);
+    assert_eq!(mount_ops::bind(deep_mount, unbindable, tree.at_root(b"b"), true), Err(Errno(EINVAL)));
+    registry::set_propagation(deep_mount, false, Some(Propagation::Private)).unwrap();
+    // The copy of a less privileged namespace.
+    let (space, ids) = registry::copy_space(registry::INITIAL, true).unwrap();
+    let copy = Copy { space, ids };
+    let place = |name: &[u8]| tree.place(copy.of(tree.root), root, name, &[b"/", name].concat());
+    let bind = |node: u64, to: &[u8], recursive| mount_ops::bind(copy.of(id), fs.open(node).unwrap(), place(to), recursive);
+    assert_eq!(bind(sub, b"b", false), Err(Errno(EINVAL)), "it would show what is under deep");
+    assert_eq!(bind(deep, b"b", false), Err(Errno(EINVAL)), "a directory that is covered itself");
+    assert_eq!(points(space), all);
+    let hides = copy.walk(b"/a/sub/deep").unwrap().0;
+    registry::set_propagation(hides, false, Some(Propagation::Unbindable)).unwrap();
+    assert_eq!(bind(sub, b"b", true), Err(Errno(EINVAL)), "nor does it show that by leaving deep out");
+    registry::set_propagation(hides, false, Some(Propagation::Private)).unwrap();
+    bind(sub, b"b", true).unwrap();
+    assert_eq!(copy.walk(b"/b/deep/in").unwrap().1, b"/b/deep/in");
+    let (top, tied) = (copy.walk(b"/b").unwrap().0, copy.walk(b"/b/deep").unwrap().0);
+    assert_eq!((registry::inherited(top), registry::inherited(tied)), ((true, false), (true, true)));
+    // What it had stays: nosuid cannot be taken off, and more can be put on.
+    assert_eq!(mount_ops::remount(top, true, RW, b""), Err(Errno(EPERM)));
+    mount_ops::remount(top, true, MountFlags { nosuid: true, ..RO }, b"").unwrap();
+    assert_eq!(mount_ops::move_mount(tied, place(b"a b")), Err(Errno(EINVAL)));
 }
 
 fn walk(space: usize, path: &[u8]) -> Result<(usize, Vec<u8>), u64> {
@@ -424,7 +498,7 @@ fn a_walk_sees_the_mounts_of_its_own_namespace() {
     assert_eq!(copy.walk(b"/a/sub/../..").unwrap(), (copy.of(tree.root), b"/".to_vec()));
     // A mount made in the copy is not seen here, and one made here not there.
     let place = tree.place(copy.of(tree.root), tree.fs.root().unwrap(), b"b", b"/b");
-    mount_ops::new_tmpfs(place, b"private".to_vec(), RW, b"").unwrap();
+    mount_ops::new_tmpfs(place, b"private".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
     tree.tmpfs(b"a b", RW, b"");
     let (inside, outside) = (copy.walk(b"/b").unwrap().0, walk(0, b"/a b").unwrap().0);
     assert_eq!(registry::space_of(inside), Some(copy.space));
@@ -523,7 +597,7 @@ fn two_procs(tree: &Tree) -> (usize, usize, usize) {
     let (fs, node) = root_of(a);
     directory(fs.as_ref(), node.ino, b"proc");
     let place = tree.place(a, node.ino, b"proc", b"/a/proc");
-    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec()).unwrap();
+    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let inner = registry::list_mounts().into_iter().map(|(id, ..)| id).max().unwrap();
     (proc, a, inner)
 }
@@ -535,7 +609,7 @@ fn rmdir(caller: &Caller, path: &[u8]) {
     let parent = parent.handle().unwrap().clone();
     let expected = parent.filesystem.lookup(parent.ino, name).unwrap();
     let attrs = parent.filesystem.getattr(parent.ino).unwrap().attrs;
-    parent.filesystem.remove(parent.ino, name, Remove { directory: true, expected, owner: 0, parent: attrs }).unwrap();
+    parent.filesystem.remove(parent.ino, name, Remove { directory: true, expected, owner: Kuid::ROOT, parent: attrs }).unwrap();
 }
 
 // A removed working directory, as a black-box run on Linux shows it: `.` and
@@ -616,7 +690,7 @@ fn dots_of_a_removed_directory(tree: Tree) {
 }
 
 // mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for
-// one that has a filesystem mounted on it. #4516.
+// one that has a filesystem mounted on it, where the new one is a disk's. #4516.
 #[test]
 fn a_mount_target_that_is_not_there_is_no_entry() {
     let tree = Tree::new();
@@ -666,7 +740,7 @@ fn a_virtual_filesystem_does_not_lead_out_of_a_chroot() {
     let (fs, node) = root_of(a);
     directory(fs.as_ref(), node.ino, b"dev");
     let place = tree.place(a, node.ino, b"dev", b"/a/dev");
-    mount_ops::new_virtual(place, "devfs", RW, b"dev".to_vec()).unwrap();
+    mount_ops::new_virtual(place, "devfs", RW, b"dev".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let caller = Caller::new();
     caller.chroot(b"/a");
     let at_root = |path: &[u8]| {
@@ -742,7 +816,7 @@ fn a_copy_is_bound_and_described_after_the_original_goes() {
     mount_ops::unmount(id, node.ino, false).unwrap().unwrap();
     assert!(registry::filesystem(id).is_err());
     let place = tree.place(copy.of(tree.root), tree.fs.root().unwrap(), b"b", b"/b");
-    mount_ops::bind(copy.of(id), fs.open(sub).unwrap(), place).unwrap();
+    mount_ops::bind(copy.of(id), fs.open(sub).unwrap(), place, false).unwrap();
     let bound = copy.walk(b"/b").unwrap().0;
     assert_eq!(registry::storage_of(bound), Some(id));
     // fstatfs(2) of a file there asks for the mount its filesystem was made as,

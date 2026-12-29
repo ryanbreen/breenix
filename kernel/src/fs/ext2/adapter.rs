@@ -1,6 +1,6 @@
 //! Ext2 operations at the filesystem boundary. Credential policy stays in VFS.
 use crate::fs::{
-    attrs::{inode_flags, posix_acl::Acl, InodeAttrs, MountFlags},
+    attrs::{inode_flags, posix_acl::Acl, InodeAttrs, Kgid, Kuid, MountFlags},
     errno::Errno,
     ext2::{
         self,
@@ -626,8 +626,8 @@ impl FileSystem for Ext2Adapter {
             inode.i_mode = (inode.i_mode & 0o170000) | (mode & 0o7777);
         }
         inode.set_owner(
-            attrs.uid.unwrap_or(inode.uid()),
-            attrs.gid.unwrap_or(inode.gid()),
+            attrs.uid.map_or(inode.uid(), Kuid::number),
+            attrs.gid.map_or(inode.gid(), Kgid::number),
         );
         if let Some(time) = atime {
             inode.i_atime = time;
@@ -806,8 +806,8 @@ impl FileSystem for Ext2Adapter {
                         dir,
                         name,
                         (attrs.mode & 0o7777) as u16,
-                        attrs.uid,
-                        attrs.gid,
+                        attrs.uid.number(),
+                        attrs.gid.number(),
                     )
                     .map(u64::from)
                     .map_err(errno)
@@ -822,8 +822,8 @@ impl FileSystem for Ext2Adapter {
                         dir,
                         name,
                         (attrs.mode & 0o7777) as u16,
-                        attrs.uid,
-                        attrs.gid,
+                        attrs.uid.number(),
+                        attrs.gid.number(),
                     )
                     .map(u64::from)
                     .map_err(errno);
@@ -839,8 +839,8 @@ impl FileSystem for Ext2Adapter {
             dir,
             name,
             kind | (attrs.mode & 0o7777) as u16,
-            attrs.uid,
-            attrs.gid,
+            attrs.uid.number(),
+            attrs.gid.number(),
             dev,
         )
         .map(u64::from)
@@ -870,9 +870,9 @@ impl FileSystem for Ext2Adapter {
             _ => return Err(Errno(EOPNOTSUPP)),
         };
         let mode = file_type | (attrs.mode & 0o7777) as u16;
-        let inode = ext2::create_node::node_inode(mode, attrs.uid, attrs.gid, 0);
+        let inode = ext2::create_node::node_inode(mode, attrs.uid.number(), attrs.gid.number(), 0);
         let mut preparation_error = None;
-        fs.create_node_prepared(dir, name, mode, attrs.uid, attrs.gid, 0, |fs, ino| {
+        fs.create_node_prepared(dir, name, mode, attrs.uid.number(), attrs.gid.number(), 0, |fs, ino| {
             without_lists(ino.into(), &inode)
                 .and_then(|attrs| self.open_loaded(fs, ino, attrs))
                 .and_then(prepare)
@@ -916,7 +916,7 @@ impl FileSystem for Ext2Adapter {
         }
         if u64::from(victim) != which.expected
             || fs.attrs_of(dir, &parent_inode) != which.parent
-            || fs.read_inode(victim).map_err(errno)?.uid() != which.owner
+            || fs.read_inode(victim).map_err(errno)?.uid() != which.owner.number()
         {
             return Err(Errno(EAGAIN));
         }

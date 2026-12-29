@@ -2,7 +2,6 @@
 use super::errno::{EBADF, EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
 use crate::process::process::Process;
-use crate::process::ProcessId;
 use alloc::sync::Arc;
 use core::cmp::Ordering;
 
@@ -18,10 +17,10 @@ const SYSVSEM: i32 = 6;
 pub fn sys_kcmp(pids: [i32; 2], kind: i32, fds: [u64; 2]) -> SyscallResult {
     let tid = crate::task::scheduler::current_thread_id();
     let compared = crate::process::with_process_manager(|manager| {
-        let (caller, _) = manager.find_process_by_thread(tid?)?;
+        let (caller, own) = manager.find_process_by_thread(tid?)?;
         let mut objects = [0; 2];
         for (object, (pid, fd)) in objects.iter_mut().zip(pids.into_iter().zip(fds)) {
-            let pid = ProcessId::new(pid as u64);
+            let pid = own.pid_ns.process(pid as u64);
             let row = manager.get_process(pid)?;
             if !manager.may_access(caller, pid, crate::process::ptrace::Access::Look) {
                 return Some(Err(EPERM as u64));

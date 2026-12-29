@@ -1,8 +1,11 @@
 //! The syscall implementation with a small process table, one row per thread.
+#![feature(allocator_api)]
+extern crate alloc;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
 #[path = "../../../kernel/src/syscall/ioprio.rs"]
 mod ioprio;
+use crate::fs::attrs::Kuid;
 use ioprio::{sys_ioprio_get as get, sys_ioprio_set as set};
 use process::*;
 #[derive(Debug, PartialEq)]
@@ -20,32 +23,50 @@ mod task {
 #[allow(dead_code)]
 #[path = "../../../kernel/src/process/capability.rs"]
 pub mod capability;
+#[path = "../../../kernel/src/fs/attrs.rs"]
+pub mod attrs;
+#[path = "../../test-support/namespaces.rs"]
+mod namespaces;
+mod fs {
+    pub use crate::attrs;
+}
+mod irq_safe_mutex {
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+}
 mod syscall {
     pub use crate::errno;
 }
 mod process {
     pub use crate::capability;
-    #[derive(Clone, Copy, PartialEq)]
+    pub use crate::namespaces::{pid_ns, user_ns};
+    use crate::attrs::Kuid;
+    pub const RESERVED_INIT_PID: u64 = 1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ProcessId(pub u64);
     impl ProcessId {
-        pub fn new(id: u64) -> Self {
+        pub const fn new(id: u64) -> Self {
             Self(id)
+        }
+        pub const fn as_u64(self) -> u64 {
+            self.0
         }
     }
     pub struct Credentials {
-        pub uid: u32,
-        pub euid: u32,
+        pub uid: Kuid,
+        pub euid: Kuid,
+        pub user_ns: user_ns::UserNs,
     }
     impl Credentials {
         /// User 0 of this fixture has each capability.
-        pub fn has(&self, _capability: u32) -> bool {
-            self.euid == 0
+        pub fn has(&self, _capability: u32, _over: user_ns::Over<'_>) -> bool {
+            self.euid == Kuid::ROOT
         }
     }
     pub struct Process {
         pub id: ProcessId,
         pub tid: u64,
         pub cred: Credentials,
+        pub pid_ns: pid_ns::PidNs,
         pub pgid: ProcessId,
         pub nice: i8,
         pub ioprio: u16,
@@ -85,7 +106,8 @@ fn fixture() -> std::sync::MutexGuard<'static, ()> {
     let row = |id, uid, euid| Process {
         id: ProcessId(id),
         tid: id + 40,
-        cred: Credentials { uid, euid },
+        cred: Credentials { uid: attrs::Kuid::stored(uid), euid: attrs::Kuid::stored(euid), user_ns: Default::default() },
+        pid_ns: Default::default(),
         pgid: ProcessId(11),
         nice: 0,
         ioprio: 0,
@@ -126,7 +148,7 @@ fn selectors_ownership_and_priority() {
     assert_eq!(get(4, 0), Err(errno::EINVAL as u64));
     assert_eq!(set(1, 99, 0), Err(errno::ESRCH as u64));
     assert_eq!(get(3, 99), Err(errno::ESRCH as u64));
-    manager().as_mut().unwrap().0[0].cred.euid = 0;
+    manager().as_mut().unwrap().0[0].cred.euid = Kuid::stored(0);
     assert_eq!(set(2, 11, 24576), Ok(0));
     assert_eq!(get(1, 3), Ok(24576));
     assert_eq!(set(3, 30, 8199), Ok(0));

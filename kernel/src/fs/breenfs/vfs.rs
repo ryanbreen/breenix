@@ -962,7 +962,7 @@ mod killed_commit;
 #[path = "../../../../tools/breenfs-host-tests/src/directory_cookies.rs"]
 mod directory_cookies;
 
-use crate::fs::{attrs::posix_acl, permissions::Credentials, vfs::xattr::ENODATA};
+use crate::fs::{attrs::{posix_acl, Kgid, Kuid}, permissions::Credentials, vfs::xattr::ENODATA};
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
@@ -7801,7 +7801,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         dir: u64,
         name: &[u8],
         directory: bool,
-        check: impl Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+        check: impl Fn(NodeAttrs, u64, InodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let cost = if directory { CostOp::Rmdir } else { CostOp::Unlink };
@@ -7853,7 +7853,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             if !directory && victim_kind == NodeKind::Directory {
                 return Err(Errno(EISDIR).into());
             }
-            check(parent, victim, inode.uid)?;
+            check(parent, victim, InodeAttrs::new(inode.mode, inode.uid, inode.gid))?;
             crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
             if inode.nlink == 1 { state.victim_open(victim)?; }
             let mut removed = None;
@@ -7986,7 +7986,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             dir,
             name,
             parent,
-            Inode { mode: 0o100000 | (attrs.mode & 0o7777), uid: attrs.uid, gid: attrs.gid, ..Inode::default() },
+            Inode { mode: 0o100000 | (attrs.mode & 0o7777), uid: attrs.uid.number(), gid: attrs.gid.number(), ..Inode::default() },
             now(),
             |ino, inode| {
                 let _node_piece = piece!(self, Create, FrontNode);
@@ -8088,7 +8088,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         mut state: MountGuard<'a, MountState<W>>,
         dir: u64,
         name: &[u8],
-        check: &dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+        check: &dyn Fn(NodeAttrs, u64, InodeAttrs) -> Result<(), Errno>,
     ) -> Result<FrontStep<'a, W>, Errno> {
         let check_piece = piece!(self, Unlink, FrontCheck);
         match state.front_admits() {
@@ -8123,7 +8123,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if kind(inode.mode)? == NodeKind::Directory {
             return Err(Errno(EISDIR));
         }
-        check(parent, victim, inode.uid)?;
+        check(parent, victim, InodeAttrs::new(inode.mode, inode.uid, inode.gid))?;
         crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
         if inode.nlink != 1 || state.victim_open(victim)? || state.files.pending_trim(victim).is_some() {
             super::front::counters::decline(2);
@@ -12290,7 +12290,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             ROOT_EPOCH | ROOT_FREEZE | ROOT_THAW => {
                 if request != ROOT_EPOCH
                     && !crate::fs::permissions::Credentials::current(false)
-                        .map_err(|error| Errno(error as i32))?.has(crate::process::capability::SYS_ADMIN)
+                        .map_err(|error| Errno(error as i32))?.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First)
                 {
                     return Err(Errno(EPERM));
                 }
@@ -13258,8 +13258,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         let inode = Inode {
             mode: bits | (attrs.mode & 0o7777),
-            uid: attrs.uid,
-            gid: attrs.gid,
+            uid: attrs.uid.number(),
+            gid: attrs.gid.number(),
             rdev,
             ..Inode::default()
         };
@@ -13383,8 +13383,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             name,
             Inode {
                 mode: bits | (attrs.mode & 0o7777),
-                uid: attrs.uid,
-                gid: attrs.gid,
+                uid: attrs.uid.number(),
+                gid: attrs.gid.number(),
                 ..Inode::default()
             },
             None,
@@ -13445,15 +13445,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno> {
         let _frozen = self.inner.freeze.enter()?;
-        self.remove_entry(dir, name, which.directory, |parent, victim, owner| {
-            if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
+        self.remove_entry(dir, name, which.directory, |parent, victim, attrs| {
+            if which.expected != victim || which.owner != attrs.uid || which.parent != parent.attrs {
                 return Err(Errno(EAGAIN));
             }
             swap_files::may_unlink(self.inner.id, victim)
         })
     }
     fn unlink_file(
-        &self, dir: u64, name: &[u8], check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+        &self, dir: u64, name: &[u8], check: &dyn Fn(NodeAttrs, InodeAttrs) -> Result<(), Errno>,
     ) -> Option<Result<(), Errno>> {
         self.pathname_cache(dir)?;
         let _frozen = match self.inner.freeze.enter() {
@@ -14379,8 +14379,8 @@ fn time(t: Timestamp) -> Time {
 fn inode_changes(attrs: SetAttr) -> ops::SetAttr {
     ops::SetAttr {
         mode: attrs.mode.map(u32::from),
-        uid: attrs.uid,
-        gid: attrs.gid,
+        uid: attrs.uid.map(Kuid::number),
+        gid: attrs.gid.map(Kgid::number),
         atime: attrs.atime.map(time),
         mtime: attrs.mtime.map(time),
     }

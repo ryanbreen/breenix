@@ -95,24 +95,26 @@ fn names_at_their_edges() {
 
     def test_a_write_of_no_bytes(self):
         # write(2)'s answer to an empty write, from the kernel's source: the name of a comm file's
-        # task becomes empty, as in Linux 7.0, and no other file sees anything.
+        # task becomes empty, and a map of IDs refuses it, as in Linux 7.0. No other file sees anything.
         source = (ROOT / 'kernel/src/syscall/handlers.rs').read_text()
         start = source.index('    if buf_ptr == 0 || count == 0 {', source.index('fn write_with_limit('))
         guard = source[start:source.index('\n    }\n', start) + 7]
         functions = ''
-        for name in ('comm_task', 'write_empty_comm'):
+        for name in ('comm_task', 'write_empty_text'):
             found = source.find(f'\nfn {name}(')
             if found >= 0:
                 functions += source[found:source.index('\n}\n', found) + 3]
         run_rust(self, r'''
 #![allow(dead_code)]
 use std::cell::RefCell;
+mod errno { pub const EINVAL: i32 = 22; }
 #[derive(Debug, PartialEq)]
 enum SyscallResult { Ok(u64), Err(u64) }
 thread_local!(static NAMED: RefCell<Vec<(u64, Option<u64>, Vec<u8>)>> = const { RefCell::new(Vec::new()) });
 mod fs {
     pub mod procfs {
-        #[derive(Clone, Copy)] pub enum Hold { Comm, Limits }
+        #[derive(Clone, Copy)] pub enum Hold { Comm, Limits, UidMap }
+        impl Hold { pub fn of_user_ns(self) -> bool { matches!(self, Hold::UidMap) } }
         #[derive(Clone, Copy)] pub enum TaskFile { Comm, Stat }
         #[derive(Clone, Copy)] pub enum ProcEntryType { Holds(u64, Hold), TaskFile(u64, u64, TaskFile) }
         pub fn write_comm(pid: u64, tid: Option<u64>, name: &[u8]) -> Result<(), u64> {
@@ -141,7 +143,7 @@ mod process {
         Some(Manager(Process { fd_table: Table(vec![
             open(Holds(40, Hold::Comm), true), open(OfTask(40, 41, TaskFile::Comm), true), open(Holds(50, Hold::Comm), true),
             open(Holds(40, Hold::Comm), false), open(Holds(40, Hold::Limits), true), open(OfTask(40, 41, TaskFile::Stat), true),
-            FileDescriptor { kind: FdKind::Epoll, writable: true },
+            FileDescriptor { kind: FdKind::Epoll, writable: true }, open(Holds(40, Hold::UidMap), true),
         ]) }))
     }
 }
@@ -161,7 +163,8 @@ fn an_empty_write_empties_a_name() {
     assert_eq!((write(0, 64, 0), named()), (SyscallResult::Ok(0), vec![(40, None, vec![])]));
     assert_eq!((write(1, 0, 0), named()), (SyscallResult::Ok(0), vec![(40, Some(41), vec![])]));
     assert_eq!((write(2, 64, 0), named()), (SyscallResult::Err(22), vec![]), "another process's task");
-    assert_eq!((write(7, 64, 0), named()), (SyscallResult::Err(9), vec![]));
+    assert_eq!((write(7, 64, 0), named()), (SyscallResult::Err(22), vec![]), "a map");
+    assert_eq!((write(8, 64, 0), named()), (SyscallResult::Err(9), vec![]));
     for fd in 3..7 {
         assert_eq!((write(fd, 64, 0), named()), (SyscallResult::Ok(0), vec![]));
     }
@@ -169,7 +172,7 @@ fn an_empty_write_empties_a_name() {
     write(0, 0, 5);
     assert_eq!(named(), vec![]);
 }
-'''.replace('@FUNCTIONS@', functions).replace('@GUARD@', guard))
+'''.replace('@FUNCTIONS@', functions.replace('super::errno', 'errno')).replace('@GUARD@', guard))
 
 
 if __name__ == '__main__':

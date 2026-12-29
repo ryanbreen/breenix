@@ -12,6 +12,12 @@ mod syscall {
         pub const EMSGSIZE: i32 = 90;
     }
 }
+#[path = "../kernel/src/fs/attrs.rs"]
+mod attrs;
+mod fs {
+    pub(crate) use crate::attrs;
+}
+use attrs::Kuid;
 #[path = "../kernel/src/ipc/mqueue/store.rs"]
 mod store;
 use std::{cell::Cell, rc::Rc};
@@ -252,20 +258,20 @@ fn a_waiting_send_gets_a_place_only_when_one_is_free() {
     q.try_reserve_notification().unwrap();
     q.push(5, b"sent".to_vec()).unwrap();
     q.push_reserved(0, b"cookie".to_vec());
-    let first = q.start_sending(Call::new(0), 0, b"a".to_vec(), (10, 0)).unwrap();
-    let gave_up = q.start_sending(Call::new(0), 0, b"b".to_vec(), (20, 0)).unwrap();
-    let last = q.start_sending(Call::new(0), 0, b"c".to_vec(), (30, 0)).unwrap();
+    let first = q.start_sending(Call::new(0), 0, b"a".to_vec(), (10, Kuid::stored(0))).unwrap();
+    let gave_up = q.start_sending(Call::new(0), 0, b"b".to_vec(), (20, Kuid::stored(0))).unwrap();
+    let last = q.start_sending(Call::new(0), 0, b"c".to_vec(), (30, Kuid::stored(0))).unwrap();
     assert_eq!(q.stop_sending(gave_up), Some(b"b".to_vec()));
     q.pop().unwrap();
     assert_eq!(q.admit(), None);
     q.pop().unwrap();
-    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!(q.admit(), Some(Admitted { from: (10, Kuid::stored(0)), was_empty: true }));
     assert_eq!((q.is_sending(first), q.is_sending(last), q.len()), (false, true, 1));
     assert_eq!(q.stop_sending(first), None);
     // Room for one of them only, however often it is asked.
     assert_eq!(q.admit(), None);
     assert_eq!(q.pop(), Some((b"a".to_vec(), 0)));
-    assert_eq!(q.admit(), Some(Admitted { from: (30, 0), was_empty: true }));
+    assert_eq!(q.admit(), Some(Admitted { from: (30, Kuid::stored(0)), was_empty: true }));
     assert_eq!((q.admissions(), q.passed()), (2, (4, 3)));
 }
 
@@ -301,10 +307,10 @@ fn a_call_whose_time_ran_out_is_passed_over() {
     q.stop_waiting(receive);
 
     let sends = [(late.clone(), b"2"), (Call::new(0), b"3")]
-        .map(|(call, msg)| q.start_sending(call, 0, msg.to_vec(), (10, 0)).unwrap());
+        .map(|(call, msg)| q.start_sending(call, 0, msg.to_vec(), (10, Kuid::stored(0))).unwrap());
     late.over.set(true);
     q.pop().unwrap();
-    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!(q.admit(), Some(Admitted { from: (10, Kuid::stored(0)), was_empty: true }));
     assert_eq!(sends.map(|send| (q.is_sending(send), q.was_too_late(send))), [(true, true), (false, false)]);
     assert_eq!(q.pop(), Some((b"3".to_vec(), 0)));
     assert_eq!(q.admit(), None);
@@ -390,33 +396,33 @@ fn a_queue_counts_for_all_that_it_can_hold() {
 fn the_charge_is_per_real_user_and_released_with_the_queue() {
     let mut u = Usage::new();
     let limit = 1000;
-    assert_eq!(u.charge(5, 600, limit, false), Ok(()));
-    assert_eq!(u.charge(5, 401, limit, false), Err(EMFILE));
+    assert_eq!(u.charge(Kuid::stored(5), 600, limit, false), Ok(()));
+    assert_eq!(u.charge(Kuid::stored(5), 401, limit, false), Err(EMFILE));
     // Privilege does not lift RLIMIT_MSGQUEUE.
-    assert_eq!(u.charge(5, 401, limit, true), Err(EMFILE));
-    assert_eq!(u.charge(5, 400, limit, false), Ok(()));
-    assert_eq!(u.charge(6, 1000, limit, false), Ok(()));
-    assert_eq!(u.charged(5), 1000);
+    assert_eq!(u.charge(Kuid::stored(5), 401, limit, true), Err(EMFILE));
+    assert_eq!(u.charge(Kuid::stored(5), 400, limit, false), Ok(()));
+    assert_eq!(u.charge(Kuid::stored(6), 1000, limit, false), Ok(()));
+    assert_eq!(u.charged(Kuid::stored(5)), 1000);
     assert_eq!(u.queues(), 3);
-    u.release(5, 600);
-    assert_eq!(u.charged(5), 400);
-    assert_eq!(u.charge(5, u64::MAX, u64::MAX, false), Err(EMFILE));
-    u.release(5, 400);
-    u.release(6, 1000);
-    assert_eq!((u.charged(5), u.charged(6), u.queues()), (0, 0, 0));
+    u.release(Kuid::stored(5), 600);
+    assert_eq!(u.charged(Kuid::stored(5)), 400);
+    assert_eq!(u.charge(Kuid::stored(5), u64::MAX, u64::MAX, false), Err(EMFILE));
+    u.release(Kuid::stored(5), 400);
+    u.release(Kuid::stored(6), 1000);
+    assert_eq!((u.charged(Kuid::stored(5)), u.charged(Kuid::stored(6)), u.queues()), (0, 0, 0));
 }
 
 #[test]
 fn queues_max_bounds_callers_without_privilege() {
     let mut u = Usage::new();
     for _ in 0..QUEUES_MAX {
-        u.charge(1, 1, u64::MAX, false).unwrap();
+        u.charge(Kuid::stored(1), 1, u64::MAX, false).unwrap();
     }
-    assert_eq!(u.charge(2, 1, u64::MAX, false), Err(ENOSPC));
-    assert_eq!(u.charge(0, 1, u64::MAX, true), Ok(()));
-    u.release(0, 1);
-    u.release(1, 1);
-    assert_eq!(u.charge(2, 1, u64::MAX, false), Ok(()));
+    assert_eq!(u.charge(Kuid::stored(2), 1, u64::MAX, false), Err(ENOSPC));
+    assert_eq!(u.charge(Kuid::stored(0), 1, u64::MAX, true), Ok(()));
+    u.release(Kuid::stored(0), 1);
+    u.release(Kuid::stored(1), 1);
+    assert_eq!(u.charge(Kuid::stored(2), 1, u64::MAX, false), Ok(()));
 }
 
 #[test]

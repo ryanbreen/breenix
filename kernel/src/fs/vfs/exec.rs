@@ -238,7 +238,7 @@ fn with_memory<T>(
 ) -> Result<(T, ExecIdentity), Errno> {
     let object = memfd(held)?.object();
     let (mode, uid, gid, _) = object.metadata();
-    let attrs = crate::fs::attrs::InodeAttrs::new(mode, uid, gid);
+    let attrs = crate::fs::attrs::InodeAttrs::of(mode, uid, gid);
     if require_read && !cred.may(attrs, 4) {
         return Err(Errno(EACCES));
     }

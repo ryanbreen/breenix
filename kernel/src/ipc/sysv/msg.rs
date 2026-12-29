@@ -39,7 +39,7 @@ pub fn sys_msgget(key: i32, flags: u32) -> SyscallResult {
     match ids.resolve(key, flags) {
         Err(e) => err(e),
         Ok(Some(id)) => match ids.get(id) {
-            Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => err(EACCES),
+            Some(entry) if !get_granted(&entry.perm, &me, flags) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) => {
@@ -89,7 +89,7 @@ pub fn sys_msgsnd(id: i32, msgp: u64, msgsz: u64, flags: u32) -> SyscallResult {
             return err(EIDRM);
         }
         let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-        if !access_granted(&entry.perm, &me.cred, WRITE) {
+        if !access_granted(&entry.perm, &me, WRITE) {
             return err(EACCES);
         }
         let len = msg.as_ref().map_or(0, |m| m.text.len());
@@ -142,7 +142,7 @@ pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> Sy
             return err(EIDRM);
         }
         let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-        if !access_granted(&entry.perm, &me.cred, READ) {
+        if !access_granted(&entry.perm, &me, READ) {
             return err(EACCES);
         }
         let w = entry.obj.waiters.clone();
@@ -199,11 +199,11 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                     _ => ids.at_index(id),
                 };
                 let Some((qid, entry)) = found else { return err(EINVAL) };
-                if cmd != MSG_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) {
+                if cmd != MSG_STAT_ANY && !access_granted(&entry.perm, &me, READ) {
                     return err(EACCES);
                 }
                 let result = if cmd == IPC_STAT { 0 } else { qid as u64 };
-                (state::msqid_ds(&entry.perm, &entry.obj.q), result)
+                (me.reading(|to| state::msqid_ds(&entry.perm, &entry.obj.q, to)), result)
             };
             match write_user_bytes(buf, ds.as_ptr(), ds.len()) {
                 Ok(()) => SyscallResult::Ok(result),
@@ -230,21 +230,21 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             if read_user_bytes(ds.as_mut_ptr(), buf, ds.len()).is_err() {
                 return err(EFAULT);
             }
-            let (uid, gid, mode) = state::perm_set_fields(&ds);
+            let fields = state::perm_set_fields(&ds);
             let qbytes = state::msqid_qbytes(&ds);
             let t = now();
             let mut ids = me.msg().lock();
             let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-            if !super::control_granted(&entry.perm, &me.cred) {
+            if !super::control_granted(&entry.perm, &me) {
                 return err(EPERM);
             }
             // Raising msg_qbytes past the default takes CAP_SYS_RESOURCE; any owner may set it at or
             // below the default, where POSIX asks privilege to raise it at
             // all. Linux's rule.
-            if qbytes > MSGMNB as u64 && !me.cred.has(crate::process::capability::SYS_RESOURCE) {
+            if qbytes > MSGMNB as u64 && !me.has(crate::process::capability::SYS_RESOURCE) {
                 return err(EPERM);
             }
-            if let Err(e) = entry.perm.set(uid, gid, mode) {
+            if let Err(e) = entry.perm.set(fields, &me.cred.user_ns) {
                 return err(e);
             }
             entry.obj.q.qbytes = qbytes as usize;
@@ -258,7 +258,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
         IPC_RMID => {
             let mut ids = me.msg().lock();
             let Some(entry) = ids.get(id) else { return err(EINVAL) };
-            if !super::control_granted(&entry.perm, &me.cred) {
+            if !super::control_granted(&entry.perm, &me) {
                 return err(EPERM);
             }
             let removed = ids.remove(id).map(|entry| entry.obj.waiters);

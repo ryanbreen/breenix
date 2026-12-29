@@ -2257,7 +2257,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     if ![cwd_copies[0], cwd_shares[0]].iter()
         .all(|offset| (parent_state_binding..parent_state_end).contains(offset))
         || !compact_code(parent_state_block).contains(
-            "ifflags&CLONE_FS!=0{process.cwd.share()}else{matchprocess.cwd.try_copy(){Ok(cwd)=>cwd,Err(_)=>returnSyscallResult::Err(super::errno::ENOMEMasu64),}}"
+            "ifflags&CLONE_FS!=0{process.cwd.share()}else{matchprocess.cwd.try_copy(){Ok(cwd)=>cwd,Err(_)=>returnErr(super::errno::ENOMEMasu64),}}"
         )
     {
         return Err("sys_clone cwd read escaped the parent-state copy block".to_string());
@@ -2289,7 +2289,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     if !fd_prepare.contains("letparent_fds=&manager.get_process(parent_pid).expect(")
         || !fd_prepare.contains(".fd_table;")
         || !fd_prepare.contains(
-            "letprivate_fds=ifflags&CLONE_FILES!=0{None}else{matchparent_fds.prepare_copy(!is_thread){Ok(copy)=>Some(copy),Err(error)=>returnSyscallResult::Err(errorasu64),}"
+            "letprivate_fds=ifflags&CLONE_FILES!=0{None}else{matchparent_fds.prepare_copy(!is_thread){Ok(copy)=>Some(copy),Err(error)=>returnErr(errorasu64),}"
         )
         || !(fd_start..fd_end).contains(&fd_prepares[0])
         || compact_code(fd_acquire_block)
@@ -2354,7 +2354,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     if identifier_offsets(admission_arm, &admission_arm_mask, "return").len() != 1
         || identifier_offsets(admission_arm, &admission_arm_mask, "Err").len() != 1
         || identifier_offsets(admission_arm, &admission_arm_mask, "EAGAIN").len() != 1
-        || !compact_admission_arm.contains("returnSyscallResult::Err(super::errno::EAGAINasu64);")
+        || !compact_admission_arm.contains("returnErr(super::errno::EAGAINasu64);")
     {
         return Err("sys_clone admission refusal must return super::errno::EAGAIN".to_string());
     }
@@ -2413,7 +2413,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
         != 1
         || identifier_offsets(init_refusal_arm, &init_refusal_mask, "return").len() != 1
         || !compact_init_refusal
-            .contains("returnSyscallResult::Err(super::errno::EINVALasu64);")
+            .contains("returnErr(super::errno::EINVALasu64);")
     {
         return Err(
             "sys_clone init-group refusal must drop the guard and return EINVAL".to_string(),
@@ -3725,7 +3725,7 @@ fn clone_publication_lifecycle_is_closed() {
         .find("if refuses_init_group_clone(manager, parent_tg_id) {")
         .expect("init-group refusal arm");
     let return_offset = clone[refusal..]
-        .find("return SyscallResult::Err(super::errno::EINVAL as u64);")
+        .find("return Err(super::errno::EINVAL as u64);")
         .map(|offset| refusal + offset)
         .expect("init-group refusal return");
     let mut nonterminal_refusal = clone.clone();
@@ -3786,7 +3786,7 @@ fn clone_publication_lifecycle_is_closed() {
     );
     let fallible_after_copy = clone.replacen(
         fd_arm,
-        &format!("{fd_arm} return SyscallResult::Err(super::errno::ENOMEM as u64);"),
+        &format!("{fd_arm} return Err(super::errno::ENOMEM as u64);"),
         1,
     );
     assert_eq!(

@@ -23,8 +23,9 @@ static ACTIVE:AtomicBool=AtomicBool::new(true);static RETIRED:AtomicBool=AtomicB
 fn owns_display(_:u64,_:&process::Process)->bool{OWNER.load(Ordering::SeqCst)}
 mod process {
  #[allow(dead_code)] #[path="CAPABILITY"] pub mod capability;
+ pub mod user_ns {pub enum Over {First}}
  pub struct Cred {pub capabilities:u64}
- impl Cred {pub fn has(&self,cap:u32)->bool{capability::holds(self.capabilities,cap)}}
+ impl Cred {pub fn has(&self,cap:u32,_:user_ns::Over)->bool{capability::holds(self.capabilities,cap)}}
  pub struct Process {pub cred:Cred}
  pub struct Manager {p:Process}
  impl Manager {pub fn find_process_by_thread(&self,_:u64)->Option<(u64,&Process)>{Some((1,&self.p))}}

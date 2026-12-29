@@ -1,5 +1,6 @@
 //! The production epoll calls over production descriptors, pipes, and
 //! readiness, with one thread that a hook interrupts where another would run.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::allocation::with_budget;
 use crate::fd::{FdKind, FdTable, FileDescriptor, ProcfsFile};
 use crate::ipc::poll::{self, events::POLLIN};
@@ -21,9 +22,9 @@ const ELOOP: u64 = 40;
 
 /// Run `test` as a process with no descriptors.
 fn in_process(test: impl FnOnce()) {
-    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, fsuid: 0, fsgid: 0, groups: Arc::new(Vec::new()), capabilities: crate::capability::Capabilities::ROOT };
     MANAGER.set(Some(Manager(Process {
-        cred,
+        cred: Ids::root(),
+        pid_ns: Default::default(),
         cwd: Dirs { umask: 0 },
         limits: Limits,
         fd_table: FdTable::empty(),
@@ -111,7 +112,7 @@ impl IpcFile for Uncounted {
 /// An open procfs file that holds "text".
 fn procfs_file() -> Arc<ProcfsFile> {
     crate::fs::procfs::TEXTS.set(0);
-    Arc::new(ProcfsFile::open(crate::fs::procfs::ProcEntryType::Text, 1, 0o444, (0, 0), true).unwrap())
+    Arc::new(ProcfsFile::open(crate::fs::procfs::ProcEntryType::Text, 1, 0o444, (Kuid::stored(0), Kgid::stored(0)), true, crate::process::pid_ns::PidNs::FIRST).unwrap())
 }
 
 /// epoll(7): an interest goes when every descriptor for its open file
@@ -492,7 +493,7 @@ fn a_procfs_file_is_sought_and_its_start_tells_of_now() {
         let view = crate::process::namespaces::VIEW.replace([9, 2]);
         assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
         crate::process::namespaces::VIEW.set(view);
-        with_process_manager(|manager| manager.0.cred.fsuid = 7).unwrap();
+        with_process_manager(|manager| manager.0.cred.fsuid = Kuid::stored(7)).unwrap();
         assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
     });
 }
@@ -524,7 +525,7 @@ fn a_procfs_file_whose_subject_has_gone_keeps_saying_so() {
     for errno in [2, -2] {
         in_process(|| {
             TEXTS.set(0);
-            let file = ProcfsFile::open(ProcEntryType::Gone(errno), 1, 0o444, (0, 0), true).unwrap();
+            let file = ProcfsFile::open(ProcEntryType::Gone(errno), 1, 0o444, (Kuid::stored(0), Kgid::stored(0)), true, crate::process::pid_ns::PidNs::FIRST).unwrap();
             let read = || file.read(usize::MAX, 9, |_, _| Ok::<(), ()>(()));
             assert_eq!((read(), file.seek(0, 0)), (Ok(4), Ok(0)));
             assert_eq!((read(), read(), file.position()), (Err(3), Err(3), 0));

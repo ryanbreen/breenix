@@ -826,7 +826,7 @@ fn map_file(
 /// bits as that caller's write would (K4), before any store can reach it.
 fn drop_writer_privilege(handle: &VNode) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    if cred.has(crate::process::capability::FSETID) {
+    if !cred.clears_set_id() {
         return Ok(());
     }
     if handle.filesystem.getattr(handle.ino)?.attrs.mode & 0o6000 != 0 {

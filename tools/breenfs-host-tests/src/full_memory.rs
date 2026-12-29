@@ -131,7 +131,7 @@ fn write(fs: &Fs, node: &VNode, offset: u64, bytes: &[u8]) -> Result<usize, Errn
 }
 fn remove(fs: &Fs, dir: u64, name: &[u8], directory: bool) -> Result<(), Errno> {
     let expected = fs.lookup(dir, name)?;
-    fs.remove(dir, name, Remove { directory, expected, owner: 0, parent: fs.getattr(dir)?.attrs })
+    fs.remove(dir, name, Remove { directory, expected, owner: Kuid::ROOT, parent: fs.getattr(dir)?.attrs })
 }
 fn snapshot(name: &[u8]) -> SnapshotRequest {
     let mut request = SnapshotRequest { flags: 0, name_len: name.len() as u32, name: [0; 256] };
@@ -211,8 +211,8 @@ fn defer(fs: &Fs, files: &mut Opened, tag: u8) {
         write(fs, gone, 100, &[tag; 100]).unwrap();
         write(fs, new, 3 * PAGE, &[tag; BLOCK_SIZE]).unwrap();
         write(fs, changed, 2 * PAGE, &[tag; BLOCK_SIZE]).unwrap();
-        fs.setattr(changed.ino, SetAttr { uid: Some(9), ..SetAttr::default() }).unwrap();
-        fs.setattr(new.ino, SetAttr { uid: Some(9), ..SetAttr::default() }).unwrap();
+        fs.setattr(changed.ino, SetAttr { uid: Some(Kuid::stored(9)), ..SetAttr::default() }).unwrap();
+        fs.setattr(new.ino, SetAttr { uid: Some(Kuid::stored(9)), ..SetAttr::default() }).unwrap();
     } else {
         // These change the tree itself: a shrink that leaves extents past the
         // end, a growth over them, and the unlink of an open file.
@@ -277,7 +277,7 @@ fn run(fs: &Fs, files: &Opened, acl: &[u8], cred: &Credentials, edit: Edit, held
             fs.writeback_pages(&files.old, 1, &[b'm'; BLOCK_SIZE], io.as_ref()).map(|_| 0)
         }
         Edit::Chmod | Edit::ChmodAcl => fs.setattr(files.moved.ino,
-            SetAttr { mode: Some(0o600), uid: Some(7), ..SetAttr::default() }).map(|_| 0),
+            SetAttr { mode: Some(0o600), uid: Some(Kuid::stored(7)), ..SetAttr::default() }).map(|_| 0),
         Edit::Utimes => fs.setattr(files.moved.ino,
             SetAttr { mtime: Some(Timestamp { sec: 1_000, nsec: 0 }), ..SetAttr::default() }).map(|_| 0),
         Edit::Touch => {
@@ -316,7 +316,7 @@ fn view(fs: &Fs, data: u64) -> Vec<String> {
             Err(error) => { lines.push(format!("{shown}: {error:?}")); continue; }
         };
         let at = fs.getattr(ino).unwrap();
-        let mut line = format!("{shown}: {:?} mode={:o} uid={} nlink={} size={} mtime={}", at.kind, at.attrs.mode,
+        let mut line = format!("{shown}: {:?} mode={:o} uid={:?} nlink={} size={} mtime={}", at.kind, at.attrs.mode,
             at.attrs.uid, at.nlink, at.size, if at.times.mtime.sec == 1_000 { 1_000 } else { 0 });
         if at.kind == NodeKind::Regular {
             let node = fs.open(ino).unwrap();

@@ -874,9 +874,10 @@ include!("display_take.rs");
 /// number is not the owner.
 pub(super) fn give(giver: u64, pid: u32) -> Result<(), i64> {
     const ESRCH: i64 = 3;
+    let named = crate::task::thread::current_pid_ns().process(pid.into());
     let target = crate::process::with_process_manager(|m| {
-        let p = m.get_process(crate::process::ProcessId::new(pid as u64))?;
-        (!p.is_terminated()).then(|| p.thread_group_id.unwrap_or(pid as u64))
+        let p = m.get_process(named)?;
+        (!p.is_terminated()).then(|| p.thread_group_id.unwrap_or(named.as_u64()))
     })
     .flatten()
     .ok_or(ESRCH)?;
@@ -904,7 +905,7 @@ pub(super) fn give(giver: u64, pid: u32) -> Result<(), i64> {
     crate::console::vt::take_display_nested(target, vt).map_err(|e| e as i64)?;
     with_core(|c| {
         let mode = c.display.mode;
-        c.display.stack.push(Owner { group: target, pid: pid as u64, mode, last: None });
+        c.display.stack.push(Owner { group: target, pid: named.as_u64(), mode, last: None });
         publish_owner(c);
     });
     // An exit since the target was looked up found no owner to take off the stack; one from
@@ -912,7 +913,7 @@ pub(super) fn give(giver: u64, pid: u32) -> Result<(), i64> {
     let live = crate::process::with_process_manager(|m| {
         let live = group_live(m, target, None);
         if live {
-            if let Some(p) = m.get_process_mut(crate::process::ProcessId::new(pid as u64)) {
+            if let Some(p) = m.get_process_mut(named) {
                 p.has_display_ownership = true;
             }
         }

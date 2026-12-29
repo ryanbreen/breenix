@@ -15,6 +15,7 @@ use crate::ipc::shmem::{self, ShmFile, ShmObject};
 use crate::sync::SpinLock;
 use crate::syscall::{errno::{EEXIST, EINVAL, EMFILE, ENOMEM, ENOSPC}, SyscallResult};
 use crate::task::waitqueue::WaitQueue;
+use crate::fs::attrs::Kuid;
 use alloc::{sync::Arc, vec::Vec};
 use core::any::Any;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -121,14 +122,14 @@ static WATCHES: [SpinLock<Vec<Entry>>; 256] = [const { SpinLock::new(Vec::new())
 
 /// The instances and watches of each user, and the watches of all.
 struct Counts {
-    users: Vec<(u32, u32, u32)>,
+    users: Vec<(Kuid, u32, u32)>,
     watches: u32,
 }
 
 static COUNTS: SpinLock<Counts> = SpinLock::new(Counts { users: Vec::new(), watches: 0 });
 
 impl Counts {
-    fn user(&mut self, uid: u32) -> Result<&mut (u32, u32, u32), i32> {
+    fn user(&mut self, uid: Kuid) -> Result<&mut (Kuid, u32, u32), i32> {
         let at = match self.users.iter().position(|user| user.0 == uid) {
             Some(at) => at,
             None => {
@@ -141,7 +142,7 @@ impl Counts {
     }
 
     /// A watch of `uid` that asks for `mask`.
-    fn add_watch(uid: u32, mask: u32) -> Result<(), i32> {
+    fn add_watch(uid: Kuid, mask: u32) -> Result<(), i32> {
         let mut counts = COUNTS.lock();
         let user = counts.user(uid)?;
         if user.2 >= LIMITS.user_watches.load(Ordering::Relaxed) {
@@ -153,7 +154,7 @@ impl Counts {
         Ok(())
     }
 
-    fn drop_watch(uid: u32) {
+    fn drop_watch(uid: Kuid) {
         let mut counts = COUNTS.lock();
         if let Ok(user) = counts.user(uid) {
             user.2 -= 1;
@@ -178,11 +179,11 @@ struct Inside {
 pub struct Instance {
     inside: SpinLock<Inside>,
     pub waits: Arc<WaitQueue>,
-    uid: u32,
+    uid: Kuid,
 }
 
 impl Instance {
-    pub fn new(uid: u32) -> Result<Arc<Self>, i32> {
+    pub fn new(uid: Kuid) -> Result<Arc<Self>, i32> {
         let limit = LIMITS.queued_events.load(Ordering::Relaxed) as usize;
         let inside = Inside { queue: Queue::new(limit), watches: Vec::new(), last: 0 };
         let waits = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?;

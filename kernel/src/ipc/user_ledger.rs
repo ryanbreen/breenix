@@ -6,11 +6,12 @@
 //! leaf, and only the first charge of a user allocates, so a charge may shrink,
 //! grow, and end under any lock.
 
+use crate::fs::attrs::Kuid;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use alloc::vec::Vec;
 
 /// One resource's totals: a row for each user who holds some of it.
-pub struct UserLedger(IrqSafeMutex<Vec<(u32, usize)>>);
+pub struct UserLedger(IrqSafeMutex<Vec<(Kuid, usize)>>);
 
 impl UserLedger {
     pub const fn new() -> Self {
@@ -20,7 +21,7 @@ impl UserLedger {
     /// Charge `amount` to `uid`, if `admit` agrees to the user's total with it.
     pub fn charge(
         &'static self,
-        uid: u32,
+        uid: Kuid,
         amount: usize,
         admit: impl FnOnce(usize) -> bool,
     ) -> Result<UserCharge, Refused> {
@@ -53,7 +54,7 @@ pub enum Refused {
 /// An amount charged to a user until this drops.
 pub struct UserCharge {
     ledger: &'static UserLedger,
-    uid: u32,
+    uid: Kuid,
     amount: usize,
 }
 

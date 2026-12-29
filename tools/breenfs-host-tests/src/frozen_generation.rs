@@ -966,11 +966,11 @@ fn readdir_many_setups_enumerates_and_unlinks_with_bounded_grants() {
     let parent = fs.getattr(dir).unwrap().attrs;
     for (name, ino) in names {
         let at = Instant::now();
-        fs.remove(dir, &name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(dir, &name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         unlink_ns += at.elapsed().as_nanos();
         observe(2);
     }
-    fs.remove(2, b"libc-readdir-many", Remove { directory: true, expected: dir, owner: 0,
+    fs.remove(2, b"libc-readdir-many", Remove { directory: true, expected: dir, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     let after = fs.inner.state.lock().durable.generation;
     let reap = publication_phases::take().remove("prepare_reap").unwrap_or_default();
@@ -1140,12 +1140,12 @@ fn readdir_many_admits_under_captured_headroom_during_publication() {
     }
     for (name, ino) in names {
         let overlaps = active.borrow().is_some();
-        fs.remove(dir, &name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(dir, &name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         drive(3, overlaps);
     }
     if let Some(publisher) = active.borrow_mut().take() { install(publisher); }
     context::observer(None);
-    fs.remove(2, b"libc-readdir-many", Remove { directory: true, expected: dir, owner: 0,
+    fs.remove(2, b"libc-readdir-many", Remove { directory: true, expected: dir, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     fs.fsync(&fs.open(2).unwrap(), false).unwrap();
     assert_eq!(fs.lookup(2, b"libc-readdir-many"), Err(Errno(ENOENT)));
@@ -1431,7 +1431,7 @@ fn populated_readdir_edit_and_publication_codec_budget() {
     let parent = fs.getattr(dir).unwrap().attrs;
     let unlink = |i: usize| {
         fs.remove(dir, file(i).as_bytes(), Remove {
-            directory: false, expected: files[i], owner: 0, parent,
+            directory: false, expected: files[i], owner: Kuid::ROOT, parent,
         }).unwrap();
     };
 
@@ -1620,7 +1620,7 @@ fn journal_replays_a_change_to_an_open_file_after_its_unlink() {
         let (t, k) = (opened[0].clone(), opened[1].clone());
         assert_eq!(fs.commit_due(u64::MAX), Ok(true));
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, b"t", Remove { directory: false, expected: t.ino, owner: 0, parent }).unwrap();
+        fs.remove(2, b"t", Remove { directory: false, expected: t.ino, owner: Kuid::ROOT, parent }).unwrap();
         after_unlink(&fs, &t);
         write(&fs, &k, b'K');
         fs.fsync(&k, false).unwrap();
@@ -1798,7 +1798,7 @@ fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
     let (fs, names, inos, node) = orphan_backlog_mount(302_040_101, false);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     {
         let state = fs.inner.state.lock();
@@ -1827,7 +1827,7 @@ fn front_end_unlinks_leave_no_orphan_backlog_past_their_checkpoint() {
     let (fs, names, inos, node) = orphan_backlog_mount(302_040_102, true);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     write(&fs, &node, b'J');
     fs.fsync(&node, false).unwrap();
@@ -1979,7 +1979,7 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
         inos.iter().map(|&ino| state.files.front_inode(ino).unwrap()).collect()
     };
     let parent = fs.getattr(2).unwrap().attrs;
-    fs.remove(2, b"w1", Remove { directory: false, expected: inos[1], owner: 0, parent }).unwrap();
+    fs.remove(2, b"w1", Remove { directory: false, expected: inos[1], owner: Kuid::ROOT, parent }).unwrap();
     {
         let state = fs.inner.state.lock();
         assert!(matches!(state.files.front_deferred[1], Change::Vanished { .. }), "the unlink did not cancel the folded create");
@@ -2034,7 +2034,7 @@ fn another_files_fsync_leaves_a_burst_of_creates_cancellable() {
     let after_creates = disk.image();
     for (name, &ino) in names.into_iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     {
         let state = fs.inner.state.lock();
@@ -2158,7 +2158,7 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
     fs.inner.signal.requested.store(true, Ordering::Release);
@@ -2170,7 +2170,7 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     let remover = fs.clone();
     thread::spawn(move || {
         let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: Kuid::ROOT, parent }));
     });
     done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
     {
@@ -2209,7 +2209,7 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
     fs.inner.signal.requested.store(true, Ordering::Release);
@@ -2218,7 +2218,7 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     let remover = fs.clone();
     thread::spawn(move || {
         let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: Kuid::ROOT, parent }));
     });
     done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
     {
@@ -2266,7 +2266,7 @@ fn frozen_list_settled<T: core::fmt::Debug + Send + 'static>(
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     measurement::set_replay_mode(&fs, mode);
     fs.inner.signal.requested.store(true, Ordering::Release);
@@ -2324,7 +2324,7 @@ fn landing_does_not_charge_again_what_a_replay_priced_grant_holds() {
 fn a_front_end_grant_collects_a_refused_landing_shortfall() {
     let (fs, publisher) = frozen_list_settled(3_628_000_003, measurement::ReplayMode::Deferred, |fs, made| {
         let parent = fs.getattr(2)?.attrs;
-        fs.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent })
+        fs.remove(2, b"d", Remove { directory: true, expected: made, owner: Kuid::ROOT, parent })
     });
     publisher.paused.install();
     publisher.thread.join().unwrap();
@@ -2377,7 +2377,7 @@ fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
     let publisher = start_publisher(&fs);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     let before = {
         let state = fs.inner.state.lock();
@@ -2388,7 +2388,7 @@ fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
     let remover = fs.clone();
     thread::spawn(move || {
         let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: Kuid::ROOT, parent }));
     });
     done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
     {
@@ -2435,10 +2435,10 @@ fn a_refused_landing_walk_does_not_price_the_next_admission() {
     let publisher = start_publisher(&fs);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
-        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     let parent = fs.getattr(2).unwrap().attrs;
-    assert_eq!(fs.remove(2, b"missing", Remove { directory: true, expected: 0, owner: 0, parent }), Err(Errno(ENOENT)));
+    assert_eq!(fs.remove(2, b"missing", Remove { directory: true, expected: 0, owner: Kuid::ROOT, parent }), Err(Errno(ENOENT)));
     assert!(fs.inner.state.lock().fork_reserved > 0, "the open list was not settled onto the fork");
     publisher.paused.install();
     publisher.thread.join().unwrap();
@@ -2485,7 +2485,7 @@ fn a_reply_across_batches_holds_no_front_end_unlink_and_create_together() {
             // The first batch is collected; the next pass has not run.
             edited = true;
             let parent = editor.getattr(dir).unwrap().attrs;
-            editor.remove(dir, &name(0), Remove { directory: false, expected: inos[0], owner: 0, parent }).unwrap();
+            editor.remove(dir, &name(0), Remove { directory: false, expected: inos[0], owner: Kuid::ROOT, parent }).unwrap();
             editor.create_open(dir, b"tail", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
             assert_eq!(editor.inner.state.lock().files.front_live(), 2, "the front end did not take both edits");
         }
@@ -2655,13 +2655,13 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(dir).unwrap().attrs;
-        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the unlinks");
     btree::measurement::take_changes();
     btree::measurement::take_publication();
     let parent = fs.getattr(2).unwrap().attrs;
-    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: Kuid::ROOT, parent }).unwrap();
     let walks = btree::measurement::take_changes().len();
     // Stored items each unlink's replay found by point lookup: the name's
     // bucket, its DIR_INDEX item and the victim's inode, read once each
@@ -2917,7 +2917,7 @@ fn a_removal_batch_in_a_large_directory_streams_its_cookie_lookups() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos).take(REMOVED) {
         let parent = fs.getattr(dir).unwrap().attrs;
-        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), REMOVED, "the front end did not take the unlinks");
     btree::measurement::take_publication();

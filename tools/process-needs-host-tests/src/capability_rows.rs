@@ -60,6 +60,18 @@ pub fn current_thread_id() -> Option<u64> {
     Some(CALLER.get())
 }
 
+/// The numbers are the first PID namespace's: a row's own.
+pub struct Numbers;
+impl Numbers {
+    pub fn process(&self, number: u64) -> ProcessId {
+        ProcessId(number)
+    }
+}
+
+pub fn current_pid_ns() -> Numbers {
+    Numbers
+}
+
 const ROOT: u32 = 0;
 const USER: u32 = 1000;
 
@@ -86,7 +98,7 @@ fn capset(caller: u64, pid: i32, sets: Sets) -> Result<(), u64> {
 
 /// What a process of user `id` holds, as root's child that changed its IDs.
 fn of(id: u32) -> Capabilities {
-    Capabilities::ROOT.after_ids([ROOT; 3], [id; 3])
+    Capabilities::ROOT.after_ids([true; 3], [id == ROOT; 3])
 }
 
 /// A table after an exec by the second thread of process 42, number 43, which

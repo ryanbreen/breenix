@@ -96,7 +96,29 @@ fn halt() -> ! {
     })
 }
 
+/// reboot(2) of a caller in the created PID namespace `pids`: that ends, and the machine
+/// goes on.
+fn end_namespace(pids: &crate::process::pid_ns::PidNs, magic: u64, magic2: u64, command: u64) -> Result<(), u64> {
+    use crate::signal::constants::{SIGHUP, SIGINT};
+    privilege::require_over(Operation::Reboot, &pids.owner())?;
+    // LINUX_REBOOT_CMD_RESTART2, which restarts with a command that nobody reads here.
+    const RESTART2: u32 = 0xa1b2_c3d4;
+    let sig = match transition(command, true, false) {
+        _ if !power_token_validation::magic_ok(magic, magic2) => return Err(super::errno::EINVAL as u64),
+        Ok(Action::Restart) => SIGHUP,
+        Err(_) if command as u32 == RESTART2 => SIGHUP,
+        Ok(Action::Halt | Action::PowerOff) => SIGINT,
+        _ => return Err(super::errno::EINVAL as u64),
+    };
+    super::signal::end_namespace(pids, sig);
+    Ok(())
+}
+
 pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
+    let pids = crate::task::thread::current_pid_ns();
+    if !pids.is_first() {
+        return end_namespace(&pids, magic, magic2, command).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0));
+    }
     if let Err(errno) = privilege::require(Operation::Reboot) {
         return SyscallResult::Err(errno);
     }
@@ -199,13 +221,13 @@ fn power_token() -> Result<Option<[u8; 64]>, u64> {
         let inode = node.filesystem.getattr(node.ino).map_err(|e| e.0 as u64)?;
         // Reject untrusted metadata before reading its contents.
         let metadata = File { regular: inode.kind == crate::fs::vfs::NodeKind::Regular,
-            uid: inode.attrs.uid, mode: inode.attrs.mode as u16, size: inode.size, data: &[] };
+            uid: inode.attrs.uid.number(), mode: inode.attrs.mode as u16, size: inode.size, data: &[] };
         if validate(kind_ref(&kind), Some(metadata)) == Err(Invalid::Metadata) {
             return Err(super::errno::EACCES as u64);
         }
         let bytes = crate::fs::vfs::read_config_node(&node, 65).map_err(|e| e.0 as u64)?;
         let file = File { regular: inode.kind == crate::fs::vfs::NodeKind::Regular,
-            uid: inode.attrs.uid, mode: inode.attrs.mode as u16, size: inode.size, data: &bytes };
+            uid: inode.attrs.uid.number(), mode: inode.attrs.mode as u16, size: inode.size, data: &bytes };
         validate(kind, Some(file)).map_err(|_| {
             #[cfg(target_arch = "x86_64")]
             { super::errno::EINVAL as u64 }

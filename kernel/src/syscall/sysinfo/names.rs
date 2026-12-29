@@ -1,11 +1,11 @@
 //! sethostname(2), setdomainname(2) (getdomainname(2)): counted bytes,
 //! EPERM for an unprivileged caller, EINVAL above the UTS field limit.
 use crate::fs::procfs::sysctl::{Sys, NAME_MAX};
-use crate::process::privilege::{require, Operation};
+use crate::process::{namespaces::require_names, privilege::Operation};
 use crate::syscall::{errno::EINVAL, userptr::read_user_bytes, SyscallResult};
 
 fn set(key: Sys, ptr: u64, len: u64) -> Result<(), u64> {
-    require(Operation::SetHostName)?;
+    require_names(Operation::SetHostName)?;
     if len > NAME_MAX as u64 {
         return Err(EINVAL as u64);
     }

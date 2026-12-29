@@ -1,5 +1,6 @@
 //! #4563: a volume that nothing changes writes nothing. The commit worker
 //! runs at the deadlines its own loop waits for, over a minute of them.
+use crate::fs::attrs::Kuid;
 use super::journal_space::{file, journalled, read};
 use crate::{
     block::{cache::BufferCache, BlockDevice, BlockError},
@@ -100,7 +101,7 @@ fn a_change_after_a_rest_commits_and_gives_its_blocks_back() {
     wait(&fs, &device, &mut now, MINUTE);
     assert!(free(&fs) + 256 <= empty);
     let parent = fs.getattr(2).unwrap().attrs;
-    fs.remove(2, b"big", Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    fs.remove(2, b"big", Remove { directory: false, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
     assert_eq!(wait(&fs, &device, &mut now, 1).1, 1);
     wait(&fs, &device, &mut now, MINUTE);
     let mut text = String::new();

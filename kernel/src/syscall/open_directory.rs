@@ -130,7 +130,7 @@ pub(super) fn check_open_access_acl(
     if flags & O_PATH != 0 {
         return Ok(());
     }
-    if flags & O_NOATIME != 0 && !cred.owns(attrs.uid) {
+    if flags & O_NOATIME != 0 && !cred.owns(attrs) {
         return Err(crate::syscall::errno::EPERM as u64);
     }
     let mut wanted = match flags & 3 {

@@ -181,7 +181,7 @@ struct Target {
     /// ID.
     tgid: u64,
     exec_id: u64,
-    uid: u32,
+    uid: crate::fs::attrs::Kuid,
 }
 
 /// Descriptor `mqd` of the calling process: EBADF if it is not open or not

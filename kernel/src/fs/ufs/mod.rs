@@ -468,7 +468,7 @@ pub fn wake_deferred() {
 
 fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    require(Operation::Administer)?;
+    require(Operation::Mount)?;
     let (disk, flags) = mount_request::disk_flags(flags);
     let request = mount_request::parse(flags)?;
     let words = mount_request::disk_words(disk)?;
@@ -477,6 +477,16 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     }
     let fstype = userptr::copy_path_bytes_from_user(fstype)?;
     let flags = request.flags;
+    // What a user namespace's own capability mounts, and what takes the first one's: a
+    // filesystem that reads a disk, or a daemon's (user_namespaces(7), "Restrictions").
+    match &fstype[..] {
+        b"tmpfs" if disk == 0 => return mount_ops::tmpfs(source, target, flags, data, &cred),
+        b"proc" if disk == 0 => return mount_ops::procfs(source, target, flags, data, &cred),
+        b"tmpfs" | b"proc" => return Err(EINVAL as u64),
+        b"breenfs" | b"ufs" => require(Operation::Administer)?,
+        kind if disk_mount::kind(kind).is_some() => require(Operation::Administer)?,
+        _ => {}
+    }
     if let Some(kind) = disk_mount::kind(&fstype) {
         return disk_mount::mount(kind, source, target, flags, &words, data, &cred);
     }
@@ -487,8 +497,6 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         return Err(EINVAL as u64);
     }
     match &fstype[..] {
-        b"tmpfs" => return mount_ops::tmpfs(source, target, flags, data, &cred),
-        b"proc" => return mount_ops::procfs(source, target, flags, data, &cred),
         b"ufs" => {}
         // mount(2): "filesystemtype not configured in the kernel".
         _ => return Err(ENODEV as u64),
@@ -563,7 +571,7 @@ mod detach;
 
 fn umount(target: u64, flags: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    require(Operation::Administer)?;
+    require(Operation::Mount)?;
     detach::validate_flags(flags)?;
     let raw = userptr::copy_path_bytes_from_user(target)?;
     let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?;

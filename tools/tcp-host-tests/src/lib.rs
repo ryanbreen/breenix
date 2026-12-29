@@ -25,6 +25,9 @@ pub mod signal {
 pub mod harness;
 #[path = "../../test-support/masked.rs"]
 mod masked;
+pub mod irq_safe_mutex {
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
+}
 pub mod net;
 pub mod random;
 
@@ -40,8 +43,21 @@ pub mod time {
     }
 }
 
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
 pub mod process {
+    pub use crate::capability;
+    pub use crate::namespaces::{namespace, pid_ns, user_ns};
     pub use process::ProcessId;
+    pub const RESERVED_INIT_PID: u64 = 1;
+    /// The caller is in the first namespaces.
+    pub mod namespaces {
+        pub fn user_ns() -> super::user_ns::UserNs {
+            super::user_ns::UserNs::FIRST
+        }
+    }
 
     thread_local! {
         /// Whether this thread holds PROCESS_MANAGER, as a check sets it.
@@ -108,22 +124,39 @@ pub mod process {
         }
         Clear
     }
+    use crate::attrs::{Kgid, Kuid};
     pub struct Process {
-        pub thread_group_id: Option<u64>,
+        pub thread_group_id: Option<ProcessId>,
         pub cred: Credentials,
         pub fd_table: crate::ipc::fd::FdTableInner,
         pub id: ProcessId,
+        pub pid_ns: pid_ns::PidNs,
         pub lock_owner: LockOwner,
         pub limits: limits::Limits,
     }
     pub struct Credentials {
-        pub uid: u32,
-        pub euid: u32,
-        pub egid: u32,
+        pub uid: Kuid,
+        pub euid: Kuid,
+        pub suid: Kuid,
+        pub gid: Kgid,
+        pub egid: Kgid,
+        pub sgid: Kgid,
+        pub user_ns: user_ns::UserNs,
+    }
+    impl Process {
+        pub fn thread_group(&self) -> ProcessId {
+            self.thread_group_id.unwrap_or(self.id)
+        }
+        pub fn named(&self) -> pid_ns::Named {
+            pid_ns::Named::new(self.thread_group(), None)
+        }
     }
     impl Credentials {
         pub fn past_user_limits(&self) -> bool {
             true
+        }
+        pub fn has(&self, _: u32, _: user_ns::Over<'_>) -> bool {
+            unreachable!("TCP sends no credentials")
         }
     }
     /// Only a sender of rights asks for a limit, and no TCP socket is one.
@@ -146,6 +179,9 @@ pub mod process {
         pub fn find_process_by_thread_mut(&mut self, _: u64) -> Option<(ProcessId, &mut Process)> {
             Some((self.process.id, &mut self.process))
         }
+        pub fn get_process(&self, id: ProcessId) -> Option<&Process> {
+            (id == self.process.id).then_some(&self.process)
+        }
     }
     pub fn manager() -> Option<Manager> {
         let held = SOCKET_FD.with(|fd| {
@@ -164,9 +200,15 @@ pub mod process {
         Some(Manager {
             process: Process {
                 thread_group_id: None,
-                cred: Credentials { uid: EUID.get(), euid: EUID.get(), egid: 0 },
+                cred: {
+                    let user = Kuid::stored(EUID.get());
+                    let group = Kgid::ROOT;
+                    let user_ns = user_ns::UserNs::FIRST;
+                    Credentials { uid: user, euid: user, suid: user, gid: group, egid: group, sgid: group, user_ns }
+                },
                 fd_table: crate::ipc::fd::FdTableInner(fd),
                 id: ProcessId(1),
+                pid_ns: pid_ns::PidNs::FIRST,
                 lock_owner: LockOwner,
                 limits: limits::Limits,
             },
@@ -174,10 +216,10 @@ pub mod process {
     }
 
     pub mod process {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub struct ProcessId(pub u64);
         impl ProcessId {
-            pub fn new(id: u64) -> Self {
+            pub const fn new(id: u64) -> Self {
                 Self(id)
             }
             pub fn as_u64(self) -> u64 {
@@ -223,6 +265,9 @@ pub mod task {
     }
 
     pub mod thread {
+        pub fn current_pid_ns() -> crate::process::pid_ns::PidNs {
+            crate::process::pid_ns::PidNs::FIRST
+        }
         #[derive(PartialEq, Eq)]
         pub enum ThreadPrivilege {
             User,
@@ -389,7 +434,7 @@ pub mod ipc {
         }
     }
     pub mod object {
-        pub fn close_owner(_: crate::process::ProcessId, _: Option<u64>) -> u64 {
+        pub fn close_owner(_: crate::process::ProcessId, _: Option<crate::process::ProcessId>) -> u64 {
             unreachable!()
         }
     }
@@ -513,7 +558,10 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 }
 
+#[path = "../../../kernel/src/fs/attrs.rs"]
+pub mod attrs;
 pub mod fs {
+    pub use crate::attrs;
     pub mod locks {
         pub fn release_closed(_: u64, _: &crate::ipc::fd::FdKind) {
             unreachable!()

@@ -110,7 +110,7 @@ fn timer_create(clock_id: i32, sevp: u64, timerid: u64) -> Result<u64, u64> {
         let notify = match notify {
             Notify::Thread(number) => {
                 let group = manager.thread_group_of(pid);
-                let named = manager.find_thread_numbered(number);
+                let named = manager.find_thread_numbered(process.pid_ns.process(number));
                 let same = named.filter(|(_, row)| manager.thread_group_of(row.id) == group);
                 Notify::Thread(same.ok_or(EINVAL as u64)?.0)
             }

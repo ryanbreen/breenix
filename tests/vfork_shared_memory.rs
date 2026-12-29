@@ -220,32 +220,36 @@ pub @MAKE@
     }
 }
 thread_local! { static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-#[derive(Debug, PartialEq)]
-pub enum SyscallResult { Ok(u64), Err(u64) }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Child(u64);
+impl Child { fn as_u64(self) -> u64 { self.0 } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Made { child: Child }
+fn made(child: u64) -> Result<Made, u64> { Ok(Made { child: Child(child) }) }
 pub struct CpuContext(u64);
 #[derive(Clone)]
 pub struct ForkClone { event: Option<u32>, vfork: Option<Hold> }
 /// Answers as the program counter says: 1 for a bad stack, 2 for init, 3 for a child.
-fn sys_clone_thread(_: u64, _: &ForkClone, context: CpuContext, _: Option<Hold>, refused_init: &mut bool) -> SyscallResult {
+fn sys_clone_thread(_: u64, _: &ForkClone, context: CpuContext, _: Option<Hold>, refused_init: &mut bool) -> Result<Made, u64> {
     *refused_init = context.0 == 2;
-    if context.0 == 3 { SyscallResult::Ok(40) } else { SyscallResult::Err(22) }
+    if context.0 == 3 { made(40) } else { Err(22) }
 }
 fn main() {
     // The child of `fork` is 50, plus its event, plus 10 if it holds its parent.
-    let fork = |clone: ForkClone| SyscallResult::Ok(50 + u64::from(clone.event.unwrap()) + 10 * u64::from(clone.vfork.is_some()));
+    let fork = |clone: ForkClone| made(50 + u64::from(clone.event.unwrap()) + 10 * u64::from(clone.vfork.is_some()));
     let ask = |flags, pc| {
         WAITS.set(0);
         let event = if flags & 0x4000 != 0 { ptrace::event::VFORK } else { ptrace::event::FORK };
-        let made = syscall::clone::make(flags, &mut ForkClone { event: Some(event), vfork: None }, || CpuContext(pc), fork);
-        (made, WAITS.get())
+        let answer = syscall::clone::make(flags, &mut ForkClone { event: Some(event), vfork: None }, || CpuContext(pc), fork);
+        (answer, WAITS.get())
     };
-    assert_eq!(ask(0x4100, 1), (SyscallResult::Err(22), 0), "a child that is refused");
-    assert_eq!(ask(0x4100, 2), (SyscallResult::Ok(51), 0), "init");
-    assert_eq!(ask(0x4100, 3), (SyscallResult::Ok(40), 1));
-    assert_eq!(ask(0x4000, 3), (SyscallResult::Ok(62), 1), "on a copy of the memory");
-    assert_eq!(ask(0, 3), (SyscallResult::Ok(51), 0));
-    assert_eq!(ask(0x100, 3), (SyscallResult::Ok(40), 0));
-    assert_eq!(ask(0x100, 2), (SyscallResult::Err(22), 0), "init makes no other child on its memory");
+    assert_eq!(ask(0x4100, 1), (Err(22), 0), "a child that is refused");
+    assert_eq!(ask(0x4100, 2), (made(51), 0), "init");
+    assert_eq!(ask(0x4100, 3), (made(40), 1));
+    assert_eq!(ask(0x4000, 3), (made(62), 1), "on a copy of the memory");
+    assert_eq!(ask(0, 3), (made(51), 0));
+    assert_eq!(ask(0x100, 3), (made(40), 0));
+    assert_eq!(ask(0x100, 2), (Err(22), 0), "init makes no other child on its memory");
 }
 "#;
     run("vfork-fallback", &program.replace("@MAKE@", &make));

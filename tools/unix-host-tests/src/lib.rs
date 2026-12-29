@@ -28,6 +28,7 @@ pub mod proto;
 mod protocol_support;
 pub use protocol_support::{object, wait};
 pub mod opts {
+    pub const SO_PASSCRED: i32 = 16;
     pub const SO_PEERCRED: i32 = 17;
 }
 pub mod socket {
@@ -163,9 +164,8 @@ fn message(data: &[u8]) -> UnixMsg {
         data,
         Vec::new(),
         UCred {
-            pid: 7,
-            uid: 8,
-            gid: 9,
+            pid: object::ProcessId(7),
+            user: Some((fs::attrs::Kuid::stored(8), fs::attrs::Kgid::stored(9))),
         },
         UnixName::Unnamed,
     )
@@ -181,7 +181,7 @@ fn records_keep_boundaries_and_zero_length_messages() {
     for bytes in [&b"one"[..], &b"seven!!"[..], &b""[..]] {
         let msg = q.pop().unwrap();
         assert_eq!(msg.bytes(), bytes);
-        assert_eq!(msg.cred.pid, 7);
+        assert_eq!(msg.cred.pid, object::ProcessId(7));
         assert_eq!(msg.from, UnixName::Unnamed);
     }
     assert!(q.is_empty());
@@ -258,9 +258,8 @@ fn rights_live_in_flight_and_transfer_once_to_receiver() {
             kind: ipc::fd::FdKind::File(file.clone()),
         }],
         UCred {
-            pid: 1,
-            uid: 2,
-            gid: 3,
+            pid: object::ProcessId(1),
+            user: Some((fs::attrs::Kuid::stored(2), fs::attrs::Kgid::stored(3))),
         },
         UnixName::Path(b"/tmp/sock".to_vec()),
     )
@@ -288,9 +287,8 @@ fn discarded_messages_close_rights_including_rejected_sends() {
             kind: ipc::fd::FdKind::File(file.clone()),
         }],
         UCred {
-            pid: 1,
-            uid: 2,
-            gid: 3,
+            pid: object::ProcessId(1),
+            user: Some((fs::attrs::Kuid::stored(2), fs::attrs::Kgid::stored(3))),
         },
         UnixName::Abstract(b"a\0b".to_vec()),
     )
@@ -308,9 +306,8 @@ fn discarded_messages_close_rights_including_rejected_sends() {
             b"F",
             rights,
             UCred {
-                pid: 1,
-                uid: 2,
-                gid: 3
+                pid: object::ProcessId(1),
+            user: Some((fs::attrs::Kuid::stored(2), fs::attrs::Kgid::stored(3))),
             },
             UnixName::Unnamed
         ),

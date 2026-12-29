@@ -69,13 +69,10 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn changes(&self) -> Option<(u64, u64)> {
         None
     }
-    fn chmod(&self, _mode: u32, _cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
-        Err(EINVAL as u64)
-    }
-    fn chown(
+    /// fchmod(2) or fchown(2).
+    fn change(
         &self,
-        _uid: u32,
-        _gid: u32,
+        _change: crate::fs::vfs::attributes::AttributeChange,
         _cred: &crate::fs::permissions::Credentials,
     ) -> Result<(), u64> {
         Err(EINVAL as u64)

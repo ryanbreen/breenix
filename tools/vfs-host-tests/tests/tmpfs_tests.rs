@@ -1,5 +1,6 @@
 //! The memory filesystem behind mount(2)'s "tmpfs" type, through the VFS
 //! interface the kernel's system calls use.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     errno::Errno,
@@ -19,7 +20,7 @@ const ROOT: u64 = 1;
 
 fn mounted(pages: u64, inodes: u64) -> Arc<Tmpfs> {
     let options = TmpfsOptions { pages: Some(pages), inodes: Some(inodes), ..TmpfsOptions::default() };
-    Tmpfs::new(7, options, false).unwrap()
+    Tmpfs::new(7, options, crate::statfs_support::BY_ROOT, false).unwrap()
 }
 
 fn attrs(mode: u32) -> InodeAttrs {
@@ -231,7 +232,7 @@ fn a_stale_handle_never_reaches_a_reused_inode_number() {
     let request = |fs: &Tmpfs| Remove {
         directory: false,
         expected: ino,
-        owner: 9,
+        owner: Kuid::stored(9),
         parent: fs.getattr(ROOT).unwrap().attrs,
     };
     // The caller's policy snapshot no longer holds: it must look again.

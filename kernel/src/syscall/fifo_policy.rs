@@ -1,6 +1,6 @@
 //! Mknod types and parent-directory policy, without namespace or PM locks.
 use crate::fs::{
-    attrs::{posix_acl::Acl, InodeAttrs},
+    attrs::{posix_acl::Acl, InodeAttrs, Kgid},
     permissions::Credentials,
 };
 
@@ -17,9 +17,9 @@ pub(crate) fn check_parent_access(
     parent: InodeAttrs,
     nlink: u64,
     cred: &Credentials,
-    owner: Option<u32>,
+    victim: Option<InodeAttrs>,
     acl: Option<&Acl>,
-) -> Result<u32, u64> {
+) -> Result<Kgid, u64> {
     if !parent.is_dir() {
         return Err(20);
     }
@@ -29,10 +29,10 @@ pub(crate) fn check_parent_access(
     if !cred.may_acl(parent, acl, 3) {
         return Err(13);
     }
-    if let Some(owner) = owner {
+    if let Some(victim) = victim {
         if parent.permissions() & 0o1000 != 0
             && cred.euid != parent.uid
-            && !cred.owns(owner)
+            && !cred.owns(victim)
         {
             return Err(1); // Linux sticky-directory unlink: EPERM.
         }
@@ -43,7 +43,7 @@ pub(crate) fn check_parent_access(
         cred.egid
     })
 }
-/// `check_parent_access` for an entry added to or, with `owner`, removed
+/// `check_parent_access` for an entry added to or, with `victim`, removed
 /// from `parent`, then the directory's inode flags: an immutable directory
 /// refuses adding and removing an entry, and an append-only one refuses removing one
 /// (ioctl_iflags(2); unlink(2), rename(2) and mkdir(2), EPERM). `acl` is
@@ -51,16 +51,16 @@ pub(crate) fn check_parent_access(
 pub(crate) fn check_parent_edit(
     parent: &crate::fs::vfs::NodeAttrs,
     cred: &Credentials,
-    owner: Option<u32>,
+    victim: Option<InodeAttrs>,
     acl: Option<&Acl>,
-) -> Result<u32, u64> {
-    let gid = check_parent_access(parent.attrs, parent.nlink, cred, owner, acl)?;
-    crate::fs::attrs::inode_flags::may_edit_entries(parent.flags, owner.is_some()).map_err(|e| e as u64)?;
+) -> Result<Kgid, u64> {
+    let gid = check_parent_access(parent.attrs, parent.nlink, cred, victim, acl)?;
+    crate::fs::attrs::inode_flags::may_edit_entries(parent.flags, victim.is_some()).map_err(|e| e as u64)?;
     Ok(gid)
 }
-pub(crate) fn creation_mode(mode: u32, cred: &Credentials, gid: u32, inherit_setgid: bool) -> u16 {
+pub(crate) fn creation_mode(mode: u32, cred: &Credentials, gid: Kgid, inherit_setgid: bool) -> u16 {
     let mut bits = (mode & 0o7777 & !cred.umask) as u16;
-    if !cred.has(crate::process::capability::FSETID) && !cred.in_group(gid) {
+    if !cred.keeps_set_group(InodeAttrs::of(mode, cred.euid, gid)) {
         bits &= !0o2000;
     }
     if inherit_setgid {
@@ -80,7 +80,7 @@ pub(crate) fn creation_mode_in(
     parent: InodeAttrs,
     mode: u32,
     cred: &Credentials,
-    gid: u32,
+    gid: Kgid,
     inherit_setgid: bool,
 ) -> (u16, Option<u32>) {
     if !parent.has_default_acl() {
@@ -94,6 +94,12 @@ pub(crate) fn creation_mode_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn owned(uid: u32) -> Option<InodeAttrs> {
+        Some(InodeAttrs::new(0o100644, uid, 20))
+    }
+    fn g(id: u32) -> Kgid {
+        Kgid::stored(id)
+    }
     fn cred(uid: u32, gid: u32) -> Credentials {
         Credentials::user(uid, gid)
     }
@@ -105,59 +111,59 @@ mod tests {
             assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Err(13));
         }
         parent.mode = 0o040733;
-        assert_eq!(check_parent_access(parent, 2, &cred(11, 20), None, None), Ok(20));
+        assert_eq!(check_parent_access(parent, 2, &cred(11, 20), None, None), Ok(g(20)));
         assert_eq!(check_parent_access(parent, 0, &Credentials::kernel(), None, None), Err(2));
     }
     #[test]
     fn sticky_unlink_allows_root_parent_owner_and_target_owner() {
         let parent = InodeAttrs::new(0o041777, 10, 20);
         assert_eq!(
-            check_parent_access(parent, 2, &cred(11, 21), Some(12), None),
+            check_parent_access(parent, 2, &cred(11, 21), owned(12), None),
             Err(1)
         );
         for cred in [Credentials::kernel(), cred(10, 21), cred(12, 21)] {
-            assert!(check_parent_access(parent, 2, &cred, Some(12), None).is_ok());
+            assert!(check_parent_access(parent, 2, &cred, owned(12), None).is_ok());
         }
         // The user ID alone is not CAP_FOWNER.
-        assert_eq!(check_parent_access(parent, 2, &cred(0, 21), Some(12), None), Err(1));
-        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(21));
+        assert_eq!(check_parent_access(parent, 2, &cred(0, 21), owned(12), None), Err(1));
+        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(g(21)));
     }
     #[test]
     fn setgid_parent_supplies_its_group_for_fifo_creation() {
         let mut parent = InodeAttrs::new(0o040777, 10, 20);
         parent.mode = 0o042777;
-        parent.gid = 30000;
-        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(30000));
+        parent.gid = g(30000);
+        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(g(30000)));
         parent.mode = 0o040777;
-        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(21));
+        assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(g(21)));
     }
     #[test]
     fn flagged_parents_refuse_entry_edits_even_to_root() {
         use crate::fs::attrs::inode_flags::{APPEND, IMMUTABLE};
         let parent = |flags| crate::fs::vfs::NodeAttrs { attrs: InodeAttrs::new(0o040777, 10, 20), nlink: 2, flags };
         let root = Credentials::kernel();
-        assert_eq!(check_parent_edit(&parent(0), &root, Some(12), None), Ok(0));
+        assert_eq!(check_parent_edit(&parent(0), &root, owned(12), None), Ok(g(0)));
         // ioctl_iflags(2): an immutable directory refuses adding and removing
         // an entry; an append-only one adds entries and refuses removing one.
         assert_eq!(check_parent_edit(&parent(IMMUTABLE), &root, None, None), Err(1));
-        assert_eq!(check_parent_edit(&parent(APPEND), &root, None, None), Ok(0));
-        assert_eq!(check_parent_edit(&parent(APPEND), &root, Some(12), None), Err(1));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, None, None), Ok(g(0)));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, owned(12), None), Err(1));
     }
     #[test]
     fn unprivileged_creation_clears_unowned_setgid_but_directories_inherit_it() {
         let cred = cred(11, 21);
-        assert_eq!(creation_mode(0o2666, &cred, 30000, false) & 0o2000, 0);
-        assert_eq!(creation_mode(0o2666, &cred, 21, false) & 0o2000, 0o2000);
-        assert_eq!(creation_mode(0o777, &cred, 30000, true) & 0o2000, 0o2000);
+        assert_eq!(creation_mode(0o2666, &cred, g(30000), false) & 0o2000, 0);
+        assert_eq!(creation_mode(0o2666, &cred, g(21), false) & 0o2000, 0o2000);
+        assert_eq!(creation_mode(0o777, &cred, g(30000), true) & 0o2000, 0o2000);
     }
     #[test]
     fn a_default_acl_replaces_the_umask_with_an_owner_only_interim_mode() {
         let mut cred = cred(11, 21);
         cred.umask = 0o077;
         let plain = InodeAttrs::new(0o040777, 10, 21);
-        assert_eq!(creation_mode_in(plain, 0o666, &cred, 21, false), (0o600, None));
+        assert_eq!(creation_mode_in(plain, 0o666, &cred, g(21), false), (0o600, None));
         let inherits = plain.with_acl(crate::fs::attrs::posix_acl::DEFAULT);
-        assert_eq!(creation_mode_in(inherits, 0o2775, &cred, 21, true), (0o2700, Some(0o2775)));
+        assert_eq!(creation_mode_in(inherits, 0o2775, &cred, g(21), true), (0o2700, Some(0o2775)));
     }
     #[test]
     fn mknod_types_match_linux_errors() {

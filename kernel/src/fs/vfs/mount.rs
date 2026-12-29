@@ -1,12 +1,13 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable},
+    mount_table::{copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
     mountinfo::{out_of_memory, Text},
     FileSystem,
 };
 pub use super::mount_table::{PutOld, INITIAL};
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
+use crate::process::pid_ns::PidNs;
 use crate::syscall::errno::ENOMEM;
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -17,7 +18,9 @@ pub enum Backend {
     Fs(Arc<dyn FileSystem>),
     /// A daemon's mount, by its bridge's number.
     User(u64),
-    Virtual,
+    /// A virtual filesystem. A `/proc` shows the processes of one PID namespace, which
+    /// is the first one's for any other.
+    Virtual(PidNs),
     /// A namespace file (`/proc/<pid>/ns`) bound onto a file.
     Object(Arc<dyn Pinned>),
 }
@@ -237,7 +240,8 @@ pub(crate) fn is_bind(id: usize) -> bool {
     mount_table().get(id).is_some_and(|entry| entry.bind.is_some())
 }
 
-/// Where a mount is in its namespace.
+/// Where a mount is in its namespace. One that is stacked on the root of another is where
+/// that one is.
 pub enum Attachment {
     /// It is the root of this namespace.
     Root(usize),
@@ -247,7 +251,10 @@ pub enum Attachment {
 
 pub fn attachment(id: usize) -> Option<Attachment> {
     let table = mount_table();
-    let entry = table.get(id)?;
+    let mut entry = table.get(id)?;
+    while let Some(below) = table.stacked_on(entry) {
+        entry = below;
+    }
     if entry.is_space_root() {
         return Some(Attachment::Root(entry.space));
     }
@@ -311,17 +318,64 @@ pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
 
 /// Copy mount namespace `from` for a process that leaves it: the new
 /// namespace, and each mount with its copy. A bind of a mount namespace's file
-/// stays behind, so no namespace can hold itself.
-pub fn copy_space(from: usize) -> Result<(usize, Vec<(usize, usize)>), Errno> {
+/// stays behind, so no namespace can hold itself. With `less` the copy is less
+/// privileged than `from` (`Entry::kept`).
+pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, usize)>), Errno> {
     let mut table = mount_table();
-    let copy = table.copy_space(from, |entry| match &entry.backend {
-        Backend::Fs(fs) => Some(Backend::Fs(fs.clone())),
-        Backend::User(bridge) => Some(Backend::User(*bridge)),
-        Backend::Virtual => Some(Backend::Virtual),
-        Backend::Object(object) => object.space().is_none().then(|| Backend::Object(object.clone())),
-    })?;
+    let copy = table.copy_space(from, less, share)?;
     changed(&table);
     Ok(copy)
+}
+
+/// What a copy of `entry` shows. A mount namespace's file is left out, as it could hold
+/// the namespace it is in.
+fn share(entry: &MountPoint) -> Option<Backend> {
+    match &entry.backend {
+        Backend::Fs(fs) => Some(Backend::Fs(fs.clone())),
+        Backend::User(bridge) => Some(Backend::User(*bridge)),
+        Backend::Virtual(pids) => Some(Backend::Virtual(pids.clone())),
+        Backend::Object(object) => object.space().is_none().then(|| Backend::Object(object.clone())),
+    }
+}
+
+/// Register the bind `entry` with a copy of the mounts below what it binds
+/// (`MountTable::insert_tree`).
+pub fn register_tree(entry: MountPoint, from: usize, chosen: &[(usize, Vec<u8>)]) -> Result<(), Errno> {
+    let mut table = mount_table();
+    table.insert_tree(entry, from, chosen, share)?;
+    changed(&table);
+    Ok(())
+}
+
+/// A mount that is on another.
+pub struct OnMount {
+    pub id: usize,
+    /// The directory it covers, or for one that is found by its `name` the one that has it.
+    pub directory: u64,
+    /// `/` and the name, empty for one that covers a directory.
+    pub name: Vec<u8>,
+    pub tied: bool,
+}
+
+/// The mounts on mount `id`.
+pub fn mounts_on(id: usize) -> Result<Vec<OnMount>, Errno> {
+    let table = mount_table();
+    let mut found = Vec::new();
+    for entry in table.iter().filter(|entry| entry.id != id) {
+        let by_name = matches!(entry.backend, Backend::Object(_)) || entry.cover.is_none();
+        let Some((_, directory)) = (if by_name { entry.parent } else { entry.cover }).filter(|on| on.0 == id) else {
+            continue;
+        };
+        let mut name = Vec::new();
+        if by_name {
+            name.try_reserve_exact(entry.name().len() + 1).map_err(out_of_memory)?;
+            name.push(b'/');
+            name.extend_from_slice(entry.name());
+        }
+        found.try_reserve(1).map_err(out_of_memory)?;
+        found.push(OnMount { id: entry.id, directory, name, tied: entry.tied });
+    }
+    Ok(found)
 }
 
 /// Make mount `new` the root of its namespace (pivot_root(2)).
@@ -335,6 +389,11 @@ pub fn pivot(new: usize, old: PutOld) -> Result<(), Errno> {
     // The directory it covered is released outside the table lock.
     drop(released);
     Ok(())
+}
+
+/// Give mount `id` a propagation type (`MountTable::set_propagation`).
+pub fn set_propagation(id: usize, below: bool, to: Option<Propagation>) -> Result<(), Errno> {
+    mount_table().set_propagation(id, below, to)
 }
 
 /// Take mount `id` and those below it out of their namespace
@@ -362,7 +421,7 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
         path.as_bytes().to_vec(),
         kind,
         MountFlags::default(),
-        Backend::Virtual,
+        Backend::Virtual(PidNs::FIRST),
         0,
         None,
         parent,
@@ -381,7 +440,7 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
 // x86 registers virtual filesystems before storage; ARM registers them after it.
 // Fill their named covers from registered parent roots in either boot order.
 fn attach_virtual_parents(table: &mut MountTable<Backend>) {
-    let named = |m: &&MountPoint| m.space == INITIAL && at_name(m);
+    let named = |m: &&MountPoint| m.is_boots_own() && at_name(m);
     let parents: Vec<_> = table.iter().filter(named)
         .filter_map(|m| {
             let slash = m.path.iter().rposition(|b| *b == b'/')?;
@@ -421,7 +480,7 @@ fn entered(entry: &MountPoint) -> Entered {
     match entry.backend {
         Backend::Fs(_) => Entered::Fs(entry.id, entry.root),
         Backend::User(_) => Entered::User(entry.id as u64, entry.root),
-        Backend::Virtual => Entered::Virtual(entry.id, virtual_name(entry.kind)),
+        Backend::Virtual(_) => Entered::Virtual(entry.id, virtual_name(entry.kind)),
         Backend::Object(_) => Entered::Object(entry.id),
     }
 }
@@ -440,14 +499,29 @@ pub fn virtual_name(kind: &str) -> &'static str {
 /// Whether `entry` is a virtual filesystem found by its name, as the boot
 /// mounts them. One that mount(2) made covers a directory.
 fn at_name(entry: &MountPoint) -> bool {
-    matches!(entry.backend, Backend::Virtual) && entry.cover.is_none()
+    matches!(entry.backend, Backend::Virtual(_)) && entry.cover.is_none()
 }
 
-/// Inode covers retain their identity when an ancestor is renamed.
+/// The mount on top where something covers `key`. Inode covers retain their identity
+/// when an ancestor is renamed.
 pub fn enter(key: InodeKey) -> Option<Entered> {
     let table = mount_table();
-    let (id, _) = table.enter(key)?;
-    Some(entered(table.get(id)?))
+    let id = table.topmost(key);
+    if id == key.0 { None } else { table.get(id).map(entered) }
+}
+
+/// What is on top where a walk enters `on`: a mount can be on the root of another
+/// (`mount_ops::place`).
+fn on_top(mut on: Entered, enter: impl Fn(InodeKey) -> Option<Entered>) -> Entered {
+    loop {
+        let root = match on {
+            Entered::Fs(id, ino) => (id, ino),
+            Entered::Virtual(id, _) => (id, 0),
+            Entered::User(..) | Entered::Object(_) => return on,
+        };
+        let Some(next) = enter(root) else { return on };
+        on = next;
+    }
 }
 
 /// Virtual covers have no storage inode. Their parent identity and registered
@@ -456,7 +530,8 @@ pub fn virtual_cover(parent: InodeKey, name: &[u8]) -> Option<Entered> {
     let table = mount_table();
     let found = table.iter().find(|m| at_name(m) && m.parent == Some(parent) && m.name() == name)
         .map(entered);
-    found
+    drop(table);
+    found.map(|found| on_top(found, enter))
 }
 
 /// Whether a namespace file is bound onto a file in namespace `space`, so
@@ -574,10 +649,9 @@ impl NamespaceView {
         if !self.complete {
             return enter(key);
         }
-        self.covers[..self.cover_count]
-            .iter()
-            .find(|(cover, _)| *cover == key)
-            .map(|(_, entered)| *entered)
+        let covers = &self.covers[..self.cover_count];
+        let on = |key| covers.iter().find(|(cover, _)| *cover == key).map(|(_, entered)| *entered);
+        on(key).map(|entered| on_top(entered, on))
     }
 
     /// As `virtual_cover(parent, name)` on the copied table.
@@ -588,7 +662,7 @@ impl NamespaceView {
         self.virtuals[..self.virtual_count]
             .iter()
             .find(|(at, length, bytes, _)| *at == parent && &bytes[..usize::from(*length)] == name)
-            .map(|(.., entered)| *entered)
+            .map(|(.., entered)| on_top(*entered, |key| self.enter(key)))
     }
 
     /// Whether a virtual filesystem may be mounted on a name in directory
@@ -891,7 +965,7 @@ fn has_device(entry: &MountPoint, device: u64) -> bool {
         // In any tree of the storage.
         Backend::Fs(_) => (0..4u64).any(|tree| crate::fs::vfs::device_number(entry.storage(), tree << 62) == device),
         Backend::User(bridge) => user_device(*bridge) == device,
-        Backend::Virtual => device == match entry.kind {
+        Backend::Virtual(_) => device == match entry.kind {
             "proc" => PROCFS_DEVICE,
             "sysfs" => crate::fs::procfs::sysfs::DEVICE,
             "devpts" => DEVPTS_DEVICE,
@@ -994,7 +1068,7 @@ pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
                     (&[b"/", entry.name()], Some(parent))
                 }
                 (Some(cover), _) => (&[], Some(cover)),
-                (None, Some(parent)) if entry.space != INITIAL => (&[b"/", entry.name()], Some(parent)),
+                (None, Some(parent)) if !entry.is_boots_own() => (&[b"/", entry.name()], Some(parent)),
                 _ => (&[&entry.path], None),
             };
             let mut name = Vec::new();
@@ -1053,6 +1127,8 @@ pub struct BindSource {
     pub fs: Arc<dyn FileSystem>,
     pub kind: &'static str,
     pub flags: MountFlags,
+    pub kept: Option<MountFlags>,
+    pub propagation: Propagation,
     pub source: Vec<u8>,
     pub device_id: u64,
 }
@@ -1062,6 +1138,9 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
     let table = mount_table();
     let entry = table.get(id).ok_or(Errno(ENOENT))?;
     let Backend::Fs(fs) = &entry.backend else { return Err(Errno(EINVAL)) };
+    if entry.propagation == Propagation::Unbindable {
+        return Err(Errno(EINVAL));
+    }
     let mut source = Vec::new();
     source.try_reserve_exact(entry.source.len()).map_err(|_| Errno(ENOMEM))?;
     source.extend_from_slice(&entry.source);
@@ -1070,6 +1149,8 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
         fs: fs.clone(),
         kind: entry.kind,
         flags: entry.flags(),
+        kept: entry.kept,
+        propagation: entry.propagation,
         source,
         device_id: entry.device_id,
     })
@@ -1089,6 +1170,7 @@ pub struct InfoRow {
     pub device_id: u64,
     pub fs: Option<Arc<dyn FileSystem>>,
     pub user: bool,
+    pub propagation: Propagation,
     /// What a namespace file's mount shows as its root.
     pub label: Vec<u8>,
 }
@@ -1110,9 +1192,10 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
             device_id: entry.device_id,
             fs: match &entry.backend {
                 Backend::Fs(fs) => Some(fs.clone()),
-                Backend::User(_) | Backend::Virtual | Backend::Object(_) => None,
+                Backend::User(_) | Backend::Virtual(_) | Backend::Object(_) => None,
             },
             user: matches!(entry.backend, Backend::User(_)),
+            propagation: entry.propagation,
             label: match &entry.backend {
                 Backend::Object(object) => object.label().map_err(|errno| Errno(errno as i32))?,
                 _ => Vec::new(),
@@ -1165,7 +1248,7 @@ pub fn is_last(id: usize) -> bool {
 
 /// Whether mount `id` is the root of the initial namespace, which stays.
 pub fn stays(id: usize) -> bool {
-    mount_table().get(id).is_none_or(|entry| entry.cover.is_none() && entry.space == INITIAL)
+    mount_table().get(id).is_none_or(MountPoint::is_boots_own)
 }
 
 /// Whether another mount is on mount `id`.
@@ -1173,11 +1256,47 @@ pub fn covered(id: usize) -> bool {
     mount_table().covered(id)
 }
 
+/// What a bind of the virtual filesystem mounted as `id` copies: its kind, its flags,
+/// those of them that stay, its source, and its processes.
+pub fn virtual_source(id: usize) -> Result<(&'static str, MountFlags, Option<MountFlags>, Vec<u8>, PidNs, Propagation), Errno> {
+    let table = mount_table();
+    let entry = table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?;
+    let Backend::Virtual(pids) = &entry.backend else { return Err(Errno(crate::syscall::errno::EINVAL)) };
+    if entry.propagation == Propagation::Unbindable {
+        return Err(Errno(crate::syscall::errno::EINVAL));
+    }
+    let mut source = Vec::new();
+    source.try_reserve_exact(entry.source.len()).map_err(out_of_memory)?;
+    source.extend_from_slice(&entry.source);
+    Ok((entry.kind, entry.flags(), entry.kept, source, pids.clone(), entry.propagation))
+}
+
 /// The virtual filesystem mounted as `id`: the kind's name.
 pub fn virtual_kind(id: usize) -> Option<&'static str> {
     let table = mount_table();
     let entry = table.get(id)?;
-    matches!(entry.backend, Backend::Virtual).then_some(entry.kind)
+    matches!(entry.backend, Backend::Virtual(_)).then_some(entry.kind)
+}
+
+/// The PID namespace whose processes the `/proc` mounted as `id` shows.
+pub fn pids_of(id: usize) -> Option<PidNs> {
+    match &mount_table().get(id)?.backend {
+        Backend::Virtual(pids) => Some(pids.clone()),
+        _ => None,
+    }
+}
+
+/// Whether a `/proc` is to be seen in mount namespace `space`.
+pub fn shows_proc(space: usize) -> bool {
+    let table = mount_table();
+    let mut own = table.iter().filter(|entry| entry.space == space && entry.kind == "proc");
+    own.any(|entry| !table.covered(entry.id))
+}
+
+/// Whether mount `id` came with the copy of a more privileged mount namespace: the
+/// filesystem is not the copy's to change, and with the second it stays where it is.
+pub fn inherited(id: usize) -> (bool, bool) {
+    mount_table().get(id).map_or((false, false), |entry| (entry.kept.is_some(), entry.tied))
 }
 
 /// Whether mount `id` is a daemon's.

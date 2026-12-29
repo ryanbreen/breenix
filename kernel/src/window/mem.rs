@@ -10,6 +10,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use breengel_abi::errno::{EFAULT, EINTR, ENOMEM, ESRCH};
 
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::ipc::shmem::{Frame, ShmObject};
 use crate::memory::vma::Protection;
 use crate::syscall::memory_common::PAGE_SIZE;
@@ -34,7 +35,7 @@ impl Mem {
     /// `len` bytes (rounded up to whole pages) of zeroed memory, every page resident.
     pub fn new(len: u64) -> Result<Arc<Mem>, i32> {
         let len = len.div_ceil(PAGE_SIZE).max(1) * PAGE_SIZE;
-        let obj = ShmObject::new(len, 0o600, 0, 0).map_err(|_| ENOMEM)?;
+        let obj = ShmObject::new(len, 0o600, Kuid::ROOT, Kgid::ROOT).map_err(|_| ENOMEM)?;
         let pages = (len / PAGE_SIZE) as usize;
         let mut frames = Vec::new();
         frames.try_reserve_exact(pages).map_err(|_| ENOMEM)?;

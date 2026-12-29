@@ -448,7 +448,7 @@ fn clone_stores_the_child_tid_before_publication() {
         let body = function(&manager, name);
         match (body.find("store_child_set_tid("), body.find("self.processes.put(")) {
             (Some(store), Some(insert)) if store < insert => {
-                if !body[store..insert].contains("store_child_set_tid(memory, child_thread_id, child_pid)?") {
+                if !body[store..insert].contains("store_child_set_tid(memory, own_number, child_pid)?") {
                     failures.push(format!("{name}: the store's refusal does not fail the fork"));
                 }
             }

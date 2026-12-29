@@ -1,6 +1,7 @@
 // The syscall and queue admission are compiled from their production bodies.
 // Sending and receiving are too. Only scheduler and process access, the
 // notification's delivery, and the unused descriptor I/O methods are stubbed.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::allocation::with_budget;
 use crate::fs::notify::Acted;
 use crate::fs::permissions::Credentials;
@@ -41,7 +42,7 @@ std::thread_local! {
     static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn notify_arrival(_: Registration, _: (u64, u32)) {
+fn notify_arrival(_: Registration, _: Sender) {
     TOLD.set(TOLD.get() + 1);
 }
 
@@ -97,16 +98,8 @@ mod admission {
 
     fn caller_process() -> Process {
         Process {
-            cred: Ids {
-                uid: 42,
-                gid: 42,
-                euid: 0,
-                egid: 0,
-                fsuid: 0,
-                fsgid: 0,
-                groups: Arc::new(Vec::new()),
-                capabilities: crate::capability::Capabilities::ROOT,
-            },
+            cred: Ids { uid: crate::fs::attrs::Kuid::stored(42), gid: crate::fs::attrs::Kgid::stored(42), ..Ids::root() },
+            pid_ns: Default::default(),
             cwd: Dirs { umask: 0 },
             limits: process::limits::Limits,
             fd_table: crate::fd::FdTable::empty(),
@@ -152,11 +145,11 @@ mod admission {
     }
 
     fn queue(maxmsg: usize) -> Arc<MessageQueue> {
-        MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-        Arc::new(MessageQueue::new(maxmsg, 64, 0o600, 0, 0, (42, 0), Arc::default()))
+        MQ_USAGE.lock().charge(Kuid::stored(42), 0, u64::MAX, true).unwrap();
+        Arc::new(MessageQueue::new(maxmsg, 64, 0o600, Kuid::stored(0), Kgid::stored(0), (Kuid::stored(42), 0), Arc::default()))
     }
 
-    const SENDER: (u64, u32) = (1, 0);
+    const SENDER: Sender = (1, Kuid::ROOT);
     const AT_ONCE: IpcDeadline = IpcDeadline::Never;
 
     /// POSIX mq_receive and mq_notify: a message that arrives on an empty
@@ -383,12 +376,12 @@ mod admission {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let cookie = [7; COOKIE_LEN];
         for msgsize in [1, COOKIE_LEN - 1] {
-            MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-            let short = Arc::new(MessageQueue::new(1, msgsize, 0o600, 0, 0, (42, 0), Arc::default()));
+            MQ_USAGE.lock().charge(Kuid::stored(42), 0, u64::MAX, true).unwrap();
+            let short = Arc::new(MessageQueue::new(1, msgsize, 0o600, Kuid::stored(0), Kgid::stored(0), (Kuid::stored(42), 0), Arc::default()));
             assert_eq!(Delivery::new(short, &cookie).err(), Some(EINVAL as u64));
         }
-        MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
-        let queue = Arc::new(MessageQueue::new(1, COOKIE_LEN, 0o600, 0, 0, (42, 0), Arc::default()));
+        MQ_USAGE.lock().charge(Kuid::stored(42), 0, u64::MAX, true).unwrap();
+        let queue = Arc::new(MessageQueue::new(1, COOKIE_LEN, 0o600, Kuid::stored(0), Kgid::stored(0), (Kuid::stored(42), 0), Arc::default()));
         Delivery::new(queue.clone(), &cookie).unwrap().send(NOTIFIED, false);
         let (message, _) = queue.receive(true, &AT_ONCE).unwrap();
         assert_eq!(message, [&cookie[..COOKIE_LEN - 1], &[NOTIFIED]].concat());
@@ -579,7 +572,7 @@ mod admission {
                         unlink(name, &Credentials::current(false).unwrap()).unwrap();
                     }
                     assert_eq!(MQ_USAGE.lock().queues(), 0);
-                    assert_eq!(MQ_USAGE.lock().charged(42), 0);
+                    assert_eq!(MQ_USAGE.lock().charged(Kuid::stored(42)), 0);
                     process::with_process_manager(|m| {
                         assert_eq!(m.0.fd_table.open_fd_count(), 0);
                         let fd = m.0.fd_table.try_reserve_slot().unwrap();

@@ -22,7 +22,9 @@ use crate::process::ptrace::{
 use crate::process::manager::{TraceEnd, TraceEnded};
 use crate::process::{with_process_manager, ProcessId, ProcessManager};
 use crate::signal::constants::{sig_mask, CLD_TRAPPED, NSIG, SA_NOCLDSTOP, SIGCHLD, SIGKILL, SIGSTOP};
+use crate::signal::origin::Origin;
 use crate::signal::{SigInfo, ThreadSignals};
+use crate::task::thread::current_pid_ns;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -270,7 +272,7 @@ fn stop(registers: Registers, choose: impl FnOnce(&mut Process) -> Option<Chosen
             let Some(chosen) = choose(row) else {
                 return Some(Next::GoOn(None));
             };
-            let own = (row.id.as_u64() as u32, row.cred.uid);
+            let own = (row.pid_ns.number(row.id) as u32, row.cred.user_ns.uid(row.cred.uid));
             let stopped = row.job.stopped;
             let Some(trace) = row.trace.as_mut() else {
                 return Some(Next::GoOn(None));
@@ -360,7 +362,7 @@ fn tell_tracer(manager: &mut ProcessManager, pid: ProcessId) -> Told {
     let wanted = manager
         .get_process(tracer)
         .is_some_and(|row| row.signals.get_handler(SIGCHLD).flags & SA_NOCLDSTOP == 0);
-    let info = SigInfo::child(CLD_TRAPPED, pid.as_u64() as u32, uid, (code & 0x7f) as i32);
+    let info = Origin::From { code: CLD_TRAPPED, process: pid, user: uid, word: u64::from(code & 0x7f) };
     let signal = if wanted { manager.queue_process_signal(tracer, SIGCHLD, info) } else { None };
     Told { signal, waiters: manager.child_waiters(tracer) }
 }
@@ -647,11 +649,14 @@ fn caller(manager: &ProcessManager) -> Result<ProcessId, u64> {
         .ok_or(errno(ESRCH))
 }
 
-/// The process of `caller`, a thread, and its real user: the sender of the
-/// signals that it sends.
-fn sender(manager: &ProcessManager, caller: ProcessId) -> Result<(u32, u32), u64> {
+/// The process of the caller and its real user, by the numbers that `reader` knows them by: the
+/// sender of the signals that it sends.
+fn sender(manager: &ProcessManager, reader: ProcessId) -> Result<(u32, u32), u64> {
+    let caller = caller(manager)?;
     let row = manager.get_process(caller).ok_or(errno(ESRCH))?;
-    Ok((row.thread_group_id.unwrap_or(caller.as_u64()) as u32, row.cred.uid))
+    let reader = manager.get_process(reader).ok_or(errno(ESRCH))?;
+    let process = row.thread_group_id.map_or(caller, ProcessId::new);
+    Ok((reader.pid_ns.number(process) as u32, reader.cred.user_ns.uid(row.cred.uid)))
 }
 
 /// Run `f` with the process manager held; ESRCH without one.
@@ -683,7 +688,7 @@ fn at_stop<T>(pid: ProcessId, f: impl FnOnce(&mut ptrace::Stop) -> Result<T, u64
 
 /// ptrace(request, pid, addr, data).
 pub fn sys_ptrace(request: u64, pid: u64, addr: u64, data: u64) -> SyscallResult {
-    result(perform(request, ProcessId::new(pid as u32 as u64), addr, data))
+    result(perform(request, current_pid_ns().process(u64::from(pid as u32)), addr, data))
 }
 
 fn perform(request: u64, pid: ProcessId, addr: u64, data: u64) -> Result<u64, u64> {
@@ -716,8 +721,14 @@ fn perform(request: u64, pid: ProcessId, addr: u64, data: u64) -> Result<u64, u6
         }),
         request::GETEVENTMSG => locked(|manager| {
             let trace = tracee(manager, pid)?.trace.as_mut().ok_or(errno(ESRCH))?;
-            trace.stopped().map_err(refused)?;
-            Ok(trace.message)
+            let event = trace.stopped().map_err(refused)?.code >> 8;
+            let names_a_process = matches!(
+                event,
+                event::FORK | event::VFORK | event::CLONE | event::EXEC | event::VFORK_DONE
+            );
+            // A process or thread is told of by the tracer's own number for it.
+            let own = names_a_process.then(current_pid_ns);
+            Ok(own.map_or(trace.message, |own| own.number(ProcessId::new(trace.message))))
         })
         .and_then(|message| put(data, &message)),
         request::GETSIGINFO => {
@@ -874,7 +885,7 @@ fn signal_or_none(signal: u64) -> Result<u32, u64> {
 /// PTRACE_CONT, and PTRACE_SYSCALL with `calls`.
 fn resume(pid: ProcessId, calls: bool, signal: u64) -> Result<u64, u64> {
     locked(|manager| {
-        let from = sender(manager, caller(manager)?)?;
+        let from = sender(manager, pid)?;
         let row = stopped_row(manager, pid)?;
         let signal = signal_or_none(signal)?;
         row.trace.as_mut().ok_or(errno(ESRCH))?.resume(calls, signal, from).map_err(refused)?;
@@ -902,7 +913,7 @@ impl TraceEnded {
 /// PTRACE_DETACH.
 fn detach(pid: ProcessId, signal: u64) -> Result<u64, u64> {
     let ended = locked(|manager| {
-        let from = sender(manager, caller(manager)?)?;
+        let from = sender(manager, pid)?;
         stopped_row(manager, pid)?;
         manager.end_trace(pid, TraceEnd::LetGo(signal_or_none(signal)?, from)).ok_or(errno(ESRCH))
     })?;
@@ -1123,7 +1134,7 @@ fn transfer(t: Transfer, write: bool) -> Result<u64, u64> {
     if remote.is_empty() {
         return Ok(0);
     }
-    let pid = ProcessId::new(t.pid as u32 as u64);
+    let pid = current_pid_ns().process(u64::from(t.pid as u32));
     let space = locked(|manager| {
         let caller = caller(manager)?;
         let row = manager.get_process(pid).filter(|row| !row.is_terminated()).ok_or(errno(ESRCH))?;

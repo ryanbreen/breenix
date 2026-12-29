@@ -24,6 +24,8 @@ import sys
 import subprocess
 import tempfile
 
+import host_namespaces
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -56,6 +58,7 @@ MANAGER_FNS = [
     "get_process", "get_process_mut", "thread_group_peer_ids", "reparent_children_to_init",
     "process_group_is_orphaned", "take_row_unconditionally",
     "reap_row", "remove_row_joined", "iter_processes_mut",
+    "first_of", "first_has_members", "is_ended_first", "end_namespace", "take_namespace_end",
 ]
 # The exit path's own functions, which E1-13b replaced: the parent tree has the
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
@@ -80,8 +83,9 @@ methods = "\n".join(function(manager, name) for name in MANAGER_FNS).replace("su
 signals = "\n".join(function(delivery, name) for name in DELIVERY_FNS)
 # ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
 ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]
-reaper = between(process, "pub struct ReaperState", "/// Process state")
+reaper = between(process, "pub struct ReaperState", "/// How far the end of a PID namespace has come")
 job = between(process, "/// A stop or continue a parent has not yet collected", "/// Where the row sits")
+members = between(process, "/// How far the end of a PID namespace has come", "/// Process state")
 has_child_list = child_list.exists()
 children_mod = f'#[path = "{child_list}"]\npub mod child_list;\npub use child_list::ChildList;' if has_child_list else \
     "pub type ChildList = Vec<ProcessId>;"
@@ -131,7 +135,7 @@ fn refusing<T>(f: impl FnOnce() -> T) -> T {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ProcessId(u64);
 impl ProcessId {
-    pub fn new(id: u64) -> Self { ProcessId(id) }
+    pub const fn new(id: u64) -> Self { ProcessId(id) }
     pub fn as_u64(self) -> u64 { self.0 }
 }
 
@@ -155,6 +159,7 @@ pub mod task {
     }
 }
 
+@@NAMESPACES@@
 @@CHILDREN_MOD@@
 
 @@REAPER_STATE@@
@@ -169,6 +174,7 @@ pub mod sync {
 }
 
 @@JOB@@
+@@MEMBERS@@
 
 pub const SIGKILL: u32 = 9;
 pub const CURRENT_THREAD: u64 = 1000;
@@ -213,9 +219,11 @@ pub struct Row {
     pub signals: Signals,
     pub cpu: CpuAccount,
     pub cred: Cred,
+    pub pid_ns: PidNs,
+    pub members: Members,
 }
-#[derive(Default)]
-pub struct Cred { pub uid: u32 }
+pub struct Cred { pub uid: Kuid }
+impl Default for Cred { fn default() -> Self { Self { uid: Kuid::ROOT } } }
 /// A CPU account with nothing on it (the reap's credit is not what is tested).
 #[derive(Default)]
 pub struct CpuAccount { pub finished: Totals, pub waited: Totals }
@@ -244,6 +252,7 @@ macro_rules! trace_count_add { ($($t:tt)*) => {}; }
 impl Row {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    fn thread_group(&self) -> ProcessId { self.thread_group_id.map_or(self.id, ProcessId) }
     fn sends_sigchld(&self) -> bool { u32::from(self.exit_signal) == signal::constants::SIGCHLD }
     fn is_non_leader_thread(&self) -> bool { self.thread_group_id.is_some_and(|group| group != self.id.0) }
     /// As `Process::claim_reap`: a terminated row not yet reaped becomes a
@@ -291,13 +300,17 @@ thread_local! {
 
 pub mod process {
     pub use crate::ProcessId;
-    pub type ProcessManager = crate::Manager;
+@@PROCESS@@    pub type ProcessManager = crate::Manager;
     pub fn with_process_manager<T>(f: impl FnOnce(&mut crate::Manager) -> T) -> Option<T> {
         crate::MANAGER.with(|m| m.borrow_mut().as_mut().map(f))
     }
 }
 
-pub mod syscall { pub mod pidfd {
+@@FS@@
+pub mod syscall {
+#[path = "@@ERRNO@@"]
+pub mod errno;
+pub mod pidfd {
     thread_local! {
         /// How often who polls a pidfd was told to look.
         pub static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -328,7 +341,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
         killed_by_exec: false, group_end_status: None, group_exit_reported: false, adopted: Adopted::Settled, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),
-        cred: Cred::default(),
+        cred: Cred::default(), pid_ns: PidNs::FIRST, members: Members::Free,
     }
 }
 
@@ -435,11 +448,53 @@ fn an_exit_with_every_allocation_refused_completes() {
         assert_eq!(rows[&ProcessId(21)].parent, Some(ProcessId(1)));
         assert_eq!(rows[&ProcessId(22)].parent, Some(ProcessId(1)));
         assert!(rows[&ProcessId(20)].children.iter().next().is_none());
-        assert_eq!(rows[&ProcessId(22)].reaper.take_parent_death(), Some((15, 20, 0)));
+        assert_eq!(rows[&ProcessId(22)].reaper.take_parent_death(), Some((15, ProcessId(20), Kuid::ROOT)));
     });
     let mut killed = kills();
     killed.sort();
     assert_eq!(killed, [31, 32], "the group kill's kills");
+}
+
+/// pid_namespaces(7): the first process of a PID namespace adopts what is orphaned in it,
+/// a process that entered from outside included, and its own end is the others' end: no
+/// process is made there any more, they are to be sent SIGKILL once, and it is not waited
+/// for until they have ended.
+#[test]
+fn a_pid_namespace_ends_with_its_first_process() {
+    let inside = PidNs::new(&PidNs::FIRST, UserNs::FIRST, 4026532000, None).unwrap();
+    // 20, made by 5, is the first process of the namespace, 21 its child, and 22 that one's.
+    // 23 is in it too, and its parent, 5, is not.
+    let mut rows = vec![row(1, 1, 0, 1, 1), row(5, 5, 1, 5, 5), row(20, 20, 5, 20, 5), row(21, 21, 20, 20, 5)];
+    rows.push(row(22, 22, 21, 20, 5));
+    rows.push(row(23, 23, 5, 20, 5));
+    for (row, number) in rows[2..].iter_mut().zip(1u32..) {
+        inside.enter(row.id, &[number], &|_| false).unwrap();
+        row.pid_ns = inside.clone();
+    }
+    install(rows, 1);
+    with_rows(|rows| {
+        add_children(rows, 5, &[20, 23]);
+        add_children(rows, 20, &[21]);
+        add_children(rows, 21, &[22]);
+        rows.get_mut(&ProcessId(21)).unwrap().terminated = true;
+    });
+    let mut groups = Vec::with_capacity(4);
+    let end = |id: u64, groups: &mut Vec<ProcessId>| {
+        with_rows(|rows| rows.get_mut(&ProcessId(id)).unwrap().terminated = true);
+        refusing(|| exit_children(ProcessId(id), groups));
+    };
+    end(21, &mut groups);
+    with_rows(|rows| assert_eq!(rows[&ProcessId(22)].parent, Some(ProcessId(20)), "the orphan went outside"));
+    assert!(!inside.ended());
+    end(20, &mut groups);
+    assert!(inside.ended() && inside.enter(ProcessId(30), &[], &|_| false).is_err());
+    let ask = |f: fn(&mut Manager) -> bool| process::with_process_manager(f).unwrap();
+    assert!(ask(|m| m.take_namespace_end().is_some()) && !ask(|m| m.take_namespace_end().is_some()));
+    assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))));
+    with_rows(|rows| rows.get_mut(&ProcessId(22)).unwrap().terminated = true);
+    assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))), "23 has not ended");
+    with_rows(|rows| rows.get_mut(&ProcessId(23)).unwrap().terminated = true);
+    assert!(!ask(|m| m.leader_waits_for_group(ProcessId(20))));
 }
 
 /// Which exits orphan a stopped group (POSIX, "Orphaned Process Group" and
@@ -666,7 +721,9 @@ fn join_group(m: &mut Manager, group: u64, pgid: u64) {
 
 harness = (harness.replace("@@CHILDREN_MOD@@", children_mod).replace("@@REAPER_STATE@@", reaper).replace("@@JOB@@", job)
            .replace("@@ROW_MAP@@", row_map).replace("@@METHODS@@", methods).replace("@@SIGNALS@@", signals)
-           .replace("@@GLUE@@", glue).replace("@@PTRACE@@", ptrace))
+           .replace("@@GLUE@@", glue).replace("@@PTRACE@@", ptrace).replace("@@MEMBERS@@", members)
+           .replace("@@NAMESPACES@@", host_namespaces.MODULES).replace("@@PROCESS@@", host_namespaces.PROCESS)
+           .replace("@@FS@@", host_namespaces.FS_MODULE).replace("@@ERRNO@@", str(ROOT / "kernel/src/syscall/errno.rs")))
 
 with tempfile.TemporaryDirectory(prefix="breenix-exit-walk-") as tmp:
     test = Path(tmp) / "exit_walk.rs"

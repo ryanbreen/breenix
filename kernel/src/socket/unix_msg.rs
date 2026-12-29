@@ -3,6 +3,7 @@
 
 use super::addr::UnixName;
 use super::object::UCred;
+use crate::fs::attrs::Kuid;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::user_ledger::{Refused, UserCharge, UserLedger};
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -34,7 +35,7 @@ const MAX_WAITING: u64 = 1024;
 #[derive(Clone, Copy)]
 pub struct RightsSender {
     /// The real user, whom they are charged to while they are in flight.
-    pub uid: u32,
+    pub uid: Kuid,
     /// The sending process's RLIMIT_NOFILE; None for a privileged one.
     pub limit: Option<u64>,
 }
@@ -290,30 +291,39 @@ impl UnixMsg {
         cred: UCred,
         from: UnixName,
     ) -> Result<Self, i32> {
-        let mut msg = Self {
-            data: Vec::new(),
-            rights,
-            cred,
-            from,
-            offset: 0,
-            flight_charge: 0,
-            user_charge: None,
-            graph_id: 0,
-            waits: None,
-        };
-        if msg.rights.len() > MAX_RIGHTS || data.len() > MAX_DATA {
+        match Self::admit(data, rights.len()) {
+            Ok(data) => Ok(Self {
+                data,
+                flight_charge: rights.len(),
+                rights,
+                cred,
+                from,
+                offset: 0,
+                user_charge: None,
+                graph_id: 0,
+                waits: None,
+            }),
+            Err(errno) => {
+                close_rights(rights);
+                Err(errno)
+            }
+        }
+    }
+
+    /// A copy of `data`, with `rights` descriptors counted in flight.
+    fn admit(data: &[u8], rights: usize) -> Result<Vec<u8>, i32> {
+        if rights > MAX_RIGHTS || data.len() > MAX_DATA {
             return Err(EMSGSIZE);
         }
-        let charge = msg.rights.len();
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(data.len()).map_err(|_| ENOMEM)?;
+        copy.extend_from_slice(data);
         INFLIGHT
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(charge).filter(|n| *n <= MAX_INFLIGHT)
+                n.checked_add(rights).filter(|n| *n <= MAX_INFLIGHT)
             })
             .map_err(|_| ETOOMANYREFS)?;
-        msg.flight_charge = charge;
-        msg.data.try_reserve_exact(data.len()).map_err(|_| ENOMEM)?;
-        msg.data.extend_from_slice(data);
-        Ok(msg)
+        Ok(copy)
     }
 
     /// The rights go in flight: `receiver`'s queue has room for the message.
@@ -345,7 +355,7 @@ impl UnixMsg {
     }
 
     /// Charge the rights to `uid` in `ledger`, in place of what they were charged to.
-    fn charge_sender(&mut self, ledger: &'static UserLedger, uid: u32, limit: Option<u64>) -> Result<(), i32> {
+    fn charge_sender(&mut self, ledger: &'static UserLedger, uid: Kuid, limit: Option<u64>) -> Result<(), i32> {
         let count = self.rights.len();
         let admit = |total: usize| limit.is_none_or(|limit| (total - count) as u64 <= limit);
         self.user_charge = Some(ledger.charge(uid, count, admit).map_err(|refused| match refused {
@@ -399,10 +409,13 @@ impl UnixMsg {
 impl Drop for UnixMsg {
     fn drop(&mut self) {
         self.leave_flight();
-        let rights = core::mem::take(&mut self.rights);
-        if !rights.is_empty() {
-            crate::task::process_task::close_extracted_fds(rights.into_iter().enumerate());
-        }
+        close_rights(core::mem::take(&mut self.rights));
+    }
+}
+
+fn close_rights(rights: Vec<FileDescriptor>) {
+    if !rights.is_empty() {
+        crate::task::process_task::close_extracted_fds(rights.into_iter().enumerate());
     }
 }
 
@@ -445,9 +458,7 @@ impl UnixQueue {
             if let Some(last) = self.messages.back_mut() {
                 if last.rights.is_empty()
                     && last.from == msg.from
-                    && last.cred.pid == msg.cred.pid
-                    && last.cred.uid == msg.cred.uid
-                    && last.cred.gid == msg.cred.gid
+                    && last.cred == msg.cred
                 {
                     let before = last.charge();
                     let additional = msg.bytes().len();
@@ -497,10 +508,17 @@ impl UnixQueue {
     pub fn front_mut(&mut self) -> Option<&mut UnixMsg> {
         self.messages.front_mut()
     }
+    #[cfg(test)]
     pub fn pop(&mut self) -> Option<UnixMsg> {
         let msg = self.messages.pop_front()?;
         self.bytes -= msg.charge();
         Some(msg)
+    }
+    /// Drop the first message.
+    pub fn discard(&mut self) {
+        if let Some(msg) = self.messages.pop_front() {
+            self.bytes -= msg.charge();
+        }
     }
     pub fn consume(&mut self, n: usize) {
         if let Some(msg) = self.messages.front_mut() {

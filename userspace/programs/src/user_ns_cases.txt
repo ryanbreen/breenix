@@ -1,0 +1,721 @@
+== new
+-- root
+before: uid [0, 0, 0] gid [0, 0, 0]
+unshare 0
+another namespace true
+the others stay true
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534]
+Uid 65534 65534 65534 65534, Gid 65534 65534 65534 65534, Groups 65534
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+NoNewPrivs 0
+securebits 0
+uid_map ""
+gid_map ""
+projid_map ""
+setgroups "allow\n"
+again EPERM
+a child: uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+exited 0
+-- user
+before: uid [1000, 1000, 1000] gid [1000, 1000, 1000]
+unshare 0
+another namespace true
+the others stay true
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534]
+Uid 65534 65534 65534 65534, Gid 65534 65534 65534 65534, Groups 65534 65534
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+NoNewPrivs 0
+securebits 0
+uid_map ""
+gid_map ""
+projid_map ""
+setgroups "allow\n"
+again EPERM
+a child: uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+exited 0
+== refusals
+-- root
+CLONE_FS EINVAL
+CLONE_THREAD EINVAL
+CLONE_PARENT ok
+unshare with a second thread EINVAL
+in a chroot EPERM
+clone: uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534]
+exited 0
+-- user
+CLONE_FS EINVAL
+CLONE_THREAD EINVAL
+CLONE_PARENT ok
+unshare with a second thread EINVAL
+no chroot
+clone: uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534]
+exited 0
+== own-map
+-- root
+before unshare: uid_map EPERM
+an ID of another: EPERM
+two IDs: EPERM
+two lines: EPERM
+its own as 7: ok
+again: EPERM
+"         7          0          1\n" uid [7, 7, 7] gid [65534, 65534, 65534]
+gid_map EPERM
+setgroups ok
+gid_map ok
+"         8          0          1\n" uid [7, 7, 7] gid [8, 8, 8] groups [8]
+Uid 7 7 7 7, Gid 8 8 8 8, Groups 8
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+-- user
+before unshare: uid_map EPERM
+an ID of another: EPERM
+two IDs: EPERM
+two lines: EPERM
+its own as 7: ok
+again: EPERM
+"         7       1000          1\n" uid [7, 7, 7] gid [65534, 65534, 65534]
+gid_map EPERM
+setgroups ok
+gid_map ok
+"         8       1000          1\n" uid [7, 7, 7] gid [8, 8, 8] groups [65534, 8]
+Uid 7 7 7 7, Gid 8 8 8 8, Groups 65534 8
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+== map-text
+empty: EINVAL, ""
+a word: EINVAL, ""
+two fields: EINVAL, ""
+four fields: EINVAL, ""
+count 0: EINVAL, ""
+signed: EINVAL, ""
+hexadecimal: EINVAL, ""
+octal: ok, "        10          0          1\n"
+wide space: ok, "         0          0          1\n"
+no newline: ok, "         0          0          1\n"
+an empty line after: EINVAL, ""
+an empty line before: EINVAL, ""
+the same inside: EINVAL, ""
+overlapping inside: EINVAL, ""
+overlapping outside: EINVAL, ""
+side by side: ok, "         0          0         10\n        10         10          5\n"
+out of order: ok, "        10         10          5\n         0          0         10\n"
+everything: ok, "         0          0 4294967295\n"
+one more: EINVAL, ""
+the last ID: EINVAL, ""
+the last ID inside: EINVAL, ""
+wraps: EINVAL, ""
+340 lines: ok, 340 lines
+341 lines: EINVAL, ""
+400 lines: EINVAL, ""
+over a page: EINVAL, ""
+== map-writers
+-- root
+the parent, its own ID: ok
+the parent, its own ID: inside uid [0, 0, 0] gid [65534, 65534, 65534]
+the parent, many IDs: ok
+the parent, many IDs: inside uid [0, 0, 0] gid [65534, 65534, 65534]
+the parent, two of its own: EINVAL
+the parent, two of its own: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+the parent, no root: ok
+the parent, no root: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SETUID, "0 0 1": ok
+without CAP_SETUID: written
+without CAP_SETUID: inside uid [0, 0, 0] gid [65534, 65534, 65534]
+without CAP_SETUID, "0 100 1": EPERM
+without CAP_SETUID: written
+without CAP_SETUID: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SETUID, "0 100 5": EPERM
+without CAP_SETUID: written
+without CAP_SETUID: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SETFCAP, "0 0 1": EPERM
+without CAP_SETFCAP: written
+without CAP_SETFCAP: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SETFCAP, "0 100 1": ok
+without CAP_SETFCAP: written
+without CAP_SETFCAP: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SETFCAP, "0 100 5": ok
+without CAP_SETFCAP: written
+without CAP_SETFCAP: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SYS_ADMIN, "0 0 1": ok
+without CAP_SYS_ADMIN: written
+without CAP_SYS_ADMIN: inside uid [0, 0, 0] gid [65534, 65534, 65534]
+without CAP_SYS_ADMIN, "0 100 1": ok
+without CAP_SYS_ADMIN: written
+without CAP_SYS_ADMIN: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+without CAP_SYS_ADMIN, "0 100 5": ok
+without CAP_SYS_ADMIN: written
+without CAP_SYS_ADMIN: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+another user: open EACCES
+another user: written
+another user: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+write of "0 0 1" EPERM
+write of "0 0 10" EPERM
+write of "0 1000 1" ok
+opened by a user, written by root: written
+opened by a user, written by root: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+a child inside: ok
+uid [0, 0, 0] gid [65534, 65534, 65534]
+the first namespace's ["0 0 4294967295", "0 0 4294967295"]
+-- user
+the parent, its own ID: ok
+the parent, its own ID: inside uid [0, 0, 0] gid [65534, 65534, 65534]
+the parent, many IDs: EPERM
+the parent, many IDs: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+the parent, two of its own: EINVAL
+the parent, two of its own: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+the parent, no root: EPERM
+the parent, no root: inside uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+a child inside: ok
+uid [0, 0, 0] gid [65534, 65534, 65534]
+the first namespace's ["0 0 4294967295", "0 0 4294967295"]
+== gid-map
+-- root
+itself: EPERM
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534], setgroups "allow\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+itself, denied: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [0], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [0], setgroups "allow\n"
+setgroups(0) 0, setgroups(3) EINVAL, none 0
+the parent, denied: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [0], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent, a supplementary group: ok
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent, many: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [0], setgroups "allow\n"
+setgroups(0) 0, setgroups(3) 0, none 0
+-- user
+itself: EPERM
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534], setgroups "allow\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+itself, denied: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [65534, 0], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent: EPERM
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534], setgroups "allow\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent, denied: ok
+uid [65534, 65534, 65534] gid [0, 0, 0] groups [65534, 0], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent, a supplementary group: EPERM
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534], setgroups "deny\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+the parent, many: EPERM
+uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534, 65534], setgroups "allow\n"
+setgroups(0) EPERM, setgroups(3) EPERM, none EPERM
+== setgroups-file
+-- root
+as a user: open EACCES
+the first namespace: "allow\n", deny exited 0
+x EINVAL, Deny EINVAL, empty EINVAL, denyx EINVAL
+allow ok "allow\n"
+deny with space ok "deny\n"
+deny again ok, allow EPERM "deny\n"
+gid_map ok, deny EPERM, allow EPERM
+inside: "deny\n", allow EPERM
+-- user
+as a user: open EACCES
+the first namespace: "allow\n", deny exited 0
+x EINVAL, Deny EINVAL, empty EINVAL, denyx EINVAL
+allow ok "allow\n"
+deny with space ok "deny\n"
+deny again ok, allow EPERM "deny\n"
+gid_map ok, deny EPERM, allow EPERM
+inside: "deny\n", allow EPERM
+== projid-map
+-- root
+"", ok, "         5          6          2\n", again EPERM
+-- user
+"", ok, "         5          6          2\n", again EPERM
+== map-views
+outer's: ok
+outer reads its own: 0 1000 10 100 5000 10
+an ID that the outer has not: EPERM
+a range that ends outside: EPERM
+a range over two: EPERM
+inner's: ok
+outer reads inner's: 0 1 3 10 102 1
+the first reads outer's: 0 1000 10 100 5000 10
+the first reads inner's: 0 1001 3 10 5002 1
+the first sees inner: Uid 1002 1002 1002 1002, Gid 0 0 0 0
+inner reads its own: 0 1 3 10 102 1
+inner reads outer's: 0 4294967295 10 100 4294967295 10
+inner: uid [1, 1, 1] gid [65534, 65534, 65534]
+exited 0
+exited 0
+== ids
+unmapped: uid [65534, 65534, 65534] gid [65534, 65534, 65534] groups [65534]
+setuid(20) EINVAL, setresuid(20) EINVAL, setgid(20) EINVAL
+setuid(-1) EINVAL, setuid(65534) EINVAL
+setgid(3) 0, setgroups 0
+setgroups of an unmapped EINVAL
+setresuid(5, 6, 7) 0
+uid [5, 6, 7] gid [3, 3, 3] groups [4, 5]
+Uid 5 6 7 6, Gid 3 3 3 3, Groups 4 5
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+setfsuid(5) 6, then 5
+setresuid(0) 0, setuid(5) 0
+from outside: Uid 1001 1002 1002 1002, Gid 2003 2003 2003 2003, Groups 2004
+== ids-of-user
+uid [0, 0, 0] gid [0, 0, 0] groups [65534, 0]
+setuid(0) 0, setuid(1) EINVAL, setuid(1000) EINVAL
+setgroups EPERM
+setgid(0) 0, setgid(10) EINVAL
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+== files
+-- root
+outside: 0:0
+own 0:0, /proc 0:0, / 0:0
+chown to 0 0, to 1 EINVAL, to 65534 EINVAL, to -1 0
+made 0:0
+chmod of / 0
+outside: made 0:0
+unmapped: create ok
+read own x
+outside: none 0:0
+-- user
+outside: 1000:1000
+own 0:0, /proc 65534:65534, / 65534:65534
+chown to 0 0, to 1 EINVAL, to 65534 EINVAL, to -1 0
+made 0:0
+chmod of / EPERM
+outside: made 1000:1000
+unmapped: create ok
+read own x
+outside: none 1000:1000
+== file-rights
+outside: read EACCES
+a file of mode 0 of its own: read x
+root's: /etc/shadow EACCES
+write to /etc/passwd EACCES
+create in /etc EACCES
+chmod /etc EPERM, chown /etc EPERM
+set-user-ID on its own 0
+== scope
+-- root
+caps CapEff 000001ffffffffff
+sethostname EPERM
+clock_settime EPERM
+swapon EPERM
+mknod of a device EPERM
+mount EPERM
+umount EPERM
+a hard limit up 0 EPERM
+priority -5 EACCES
+real time EPERM
+port 80 0
+a raw socket EPERM
+the kernel's log is refused true
+oom_score_adj -100 EACCES
+a sysctl ok
+unshare of a UTS namespace 0
+chroot 0
+the name of the machine is still its own true
+-- user
+caps CapEff 000001ffffffffff
+sethostname EPERM
+clock_settime EPERM
+swapon EPERM
+mknod of a device EPERM
+mount EPERM
+umount EPERM
+a hard limit up 0 EPERM
+priority -5 EACCES
+real time EPERM
+port 80 0
+a raw socket EPERM
+the kernel's log is refused true
+oom_score_adj -100 EACCES
+a sysctl open EACCES
+unshare of a UTS namespace 0
+chroot 0
+the name of the machine is still its own true
+== scope-of-kinds
+-- root
+unshare 0
+sethostname 0
+the file "inner\n", written ok
+"second\n"
+tmpfs on /tmp 0
+a file there 0:0
+a device there EPERM
+a fifo there 0
+umount 0
+the machine's name is its own true
+-- user
+unshare 0
+sethostname 0
+the file "inner\n", written open EACCES
+"inner\n"
+tmpfs on /tmp 0
+a file there 0:0
+a device there EPERM
+a fifo there 0
+umount 0
+the machine's name is its own true
+== processes
+-- root
+signal 0 to a peer outside 0, to init 0
+a peer's ns is seen false
+a peer's environ EACCES
+PTRACE_SEIZE of a peer EPERM
+priority of a peer 0
+PTRACE_SEIZE of a child 0
+kill a child 0, killed by 9
+from outside: ns true
+PTRACE_SEIZE from outside 0
+Uid 0 0 0 0, CapEff 000001ffffffffff
+killed by 9
+exited 0
+-- user
+signal 0 to a peer outside 0, to init EPERM
+a peer's ns is seen false
+a peer's environ EACCES
+PTRACE_SEIZE of a peer EPERM
+priority of a peer 0
+PTRACE_SEIZE of a child 0
+kill a child 0, killed by 9
+from outside: ns true
+PTRACE_SEIZE from outside 0
+Uid 1000 1000 1000 1000, CapEff 000001ffffffffff
+killed by 9
+exited 0
+== ends-of-sockets
+outside: peer 0:0
+inside: peer 10:10
+from outside 10:10
+and 65534:65534
+uid [10, 4, 10] gid [3, 3, 3]
+as itself 1
+as 10 1, as 20 EINVAL
+as 1 with every capability inside 1
+outside: 1 1004:2003
+outside: 1 0:2003
+outside: 1 1001:2001
+outside: 1 0:2003
+a process that does not exist ESRCH
+a user as itself 1
+as its parent EPERM
+as no process EPERM
+as another user EPERM, of another group EPERM
+as no user EINVAL
+== credentials
+type 1: at first 0:0
+without the option: 1 bytes, flags 0x0, 24 of control; 1 1 long 20
+set 0:7, then 0:1
+128: 1 bytes, flags 0x0, 56 of control; 1 2 long 28 true 3:4; 1 1 long 20
+48: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+40: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+32: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+24: 1 bytes, flags 0x8, 24 of control; 1 2 long 24
+16: 1 bytes, flags 0x8, 16 of control; 1 2 long 16
+8: 1 bytes, flags 0x8, 0 of control
+0: 1 bytes, flags 0x8, 0 of control
+lengths EINVAL, EINVAL, EINVAL
+three sends of two users: 1 bytes, flags 0x0, 32 of control; 1 2 long 28 true 0:0
+three sends of two users: 3 bytes, flags 0x0, 0 of control
+type 2: at first 0:0
+without the option: 1 bytes, flags 0x0, 24 of control; 1 1 long 20
+set 0:7, then 0:1
+128: 1 bytes, flags 0x0, 56 of control; 1 2 long 28 true 3:4; 1 1 long 20
+48: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+40: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+32: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+24: 1 bytes, flags 0x8, 24 of control; 1 2 long 24
+16: 1 bytes, flags 0x8, 16 of control; 1 2 long 16
+8: 1 bytes, flags 0x8, 0 of control
+0: 1 bytes, flags 0x8, 0 of control
+lengths EINVAL, EINVAL, EINVAL
+three sends of two users: 1 bytes, flags 0x0, 32 of control; 1 2 long 28 true 0:0
+three sends of two users: 1 bytes, flags 0x0, 0 of control
+type 5: at first 0:0
+without the option: 1 bytes, flags 0x0, 24 of control; 1 1 long 20
+set 0:7, then 0:1
+128: 1 bytes, flags 0x0, 56 of control; 1 2 long 28 true 3:4; 1 1 long 20
+48: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+40: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+32: 1 bytes, flags 0x8, 32 of control; 1 2 long 28 true 3:4
+24: 1 bytes, flags 0x8, 24 of control; 1 2 long 24
+16: 1 bytes, flags 0x8, 16 of control; 1 2 long 16
+8: 1 bytes, flags 0x8, 0 of control
+0: 1 bytes, flags 0x8, 0 of control
+lengths EINVAL, EINVAL, EINVAL
+three sends of two users: 1 bytes, flags 0x0, 32 of control; 1 2 long 28 true 0:0
+three sends of two users: 1 bytes, flags 0x0, 0 of control
+a long send: exited 0, all true, from ["true 3:4"]
+a control buffer that is not there: 1, flags 0x8, 0 of control, and the pipe reads 0; without a descriptor 1, flags 0x0, 0 of control
+type 1: a name of 2, abstract false, connect 0, a name of 8, abstract true
+without the option: connect 0, a name of 2, abstract false
+the accepted one's 0:1
+type 2: a name of 2, abstract false, connect 0, a name of 8, abstract true
+without the option: connect 0, a name of 2, abstract false
+of another family EOPNOTSUPP:9, EOPNOTSUPP:1
+== signals
+inside: 10 code 0 uid 3
+out of the namespace: 0 0
+outside: 10 code 0 uid 65534
+as another user, out of the namespace: EPERM
+an unmapped sender: 10 code 0 uid 65534
+== sets-before
+ambient 0
+bounding 0
+securebits 0
+before: CapInh 0000000000000400, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffdfffff, CapAmb 0000000000000400
+unshare 0
+after: CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000, securebits 0
+== rights-over-ids
+both 5:5: read x, chmod 0, chown to 3:3 0, to itself 0
+mode 100071
+removed true
+user 5:65534: read EACCES, chmod 0, chown to 3:3 EPERM, to itself 0
+mode 100071
+removed true
+group 65534:5: read EACCES, chmod EPERM, chown to 3:3 EPERM, to itself EPERM
+mode 102070
+removed true
+neither 65534:65534: read EACCES, chmod EPERM, chown to 3:3 EPERM, to itself EPERM
+mode 102070
+removed true
+== exec
+unmapped IDs run plain
+uid [65534, 65534, 65534] gid [65534, 65534, 65534], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 65534 65534 secure 0
+unmapped IDs run of-mapped
+uid [65534, 5, 5] gid [65534, 65534, 65534], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 65534 5 secure 1
+unmapped IDs run of-unmapped
+uid [65534, 65534, 65534] gid [65534, 65534, 65534], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 65534 65534 secure 0
+unmapped IDs run group-of-unmapped
+uid [65534, 65534, 65534] gid [65534, 65534, 65534], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 65534 65534 secure 0
+unmapped IDs run of-mapped-root
+uid [65534, 0, 0] gid [65534, 65534, 65534], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 65534 0 secure 1
+user 0 runs plain
+uid [0, 0, 0] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 0 0 secure 0
+user 0 runs of-mapped
+uid [0, 5, 5] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 0000000000000000, auxv 0 5 secure 1
+user 0 runs of-unmapped
+uid [0, 0, 0] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 0 0 secure 0
+user 0 runs group-of-unmapped
+uid [0, 0, 0] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 0 0 secure 0
+user 0 runs of-mapped-root
+uid [0, 0, 0] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 0 0 secure 0
+user 4 runs plain
+uid [4, 4, 4] gid [3, 3, 3], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 4 4 secure 0
+user 4 runs of-mapped
+uid [4, 5, 5] gid [3, 3, 3], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 4 5 secure 1
+user 4 runs of-unmapped
+uid [4, 4, 4] gid [3, 3, 3], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 4 4 secure 0
+user 4 runs group-of-unmapped
+uid [4, 4, 4] gid [3, 3, 3], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 4 4 secure 0
+user 4 runs of-mapped-root
+uid [4, 0, 0] gid [3, 3, 3], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 4 0 secure 1
+user 0 of the machine is 7 inside
+uid [7, 7, 7] gid [7, 7, 7], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 7 7 secure 0
+== exec-of-user
+uid [0, 0, 0] gid [0, 0, 0], CapPrm 000001ffffffffff, CapEff 000001ffffffffff, auxv 0 0 secure 0
+uid [65534, 65534, 65534] gid [65534, 65534, 65534], CapPrm 0000000000000000, CapEff 0000000000000000, auxv 65534 65534 secure 0
+== mounts
+-- root
+unshare 0
+tmpfs 0
+tmpfs of uid 0 0, of uid 5 EINVAL
+a bind 0
+the bind read-only 0, and writable 0
+ext4 EPERM, vfat EPERM
+private 0
+umount of an inherited one EINVAL
+umount of its own 0
+one on another 0, 0
+there Ok("/tmp/a"), in it Ok("/tmp/a/in"), and above Ok("/tmp")
+/tmp is a mount true
+-- user
+unshare 0
+tmpfs 0
+tmpfs of uid 0 0, of uid 5 EINVAL
+a bind 0
+the bind read-only 0, and writable 0
+ext4 EPERM, vfat EPERM
+private 0
+umount of an inherited one EINVAL
+umount of its own 0
+one on another 0, 0
+there Ok("/tmp/a"), in it Ok("/tmp/a/in"), and above Ok("/tmp")
+/tmp is a mount true
+== sandbox
+-- root
+slave 0
+tmpfs 0
+newroot made
+on itself 0
+oldroot made, pivot_root 0
+proc made, 0
+the machine's 0
+its /proc too true, not read-only []
+a new file EROFS
+a new /proc on it 0
+a tmpfs on its /dev 0, made
+one on its /tmp 0, made
+one on that 0, and own is there false
+without it 0, and own is there true
+private 0, and gone 0
+pivot_root to itself 0
+the one under it ok, 0
+in "/": [true, false, false, true, false, true]
+process 1 of [1]
+a user namespace of its own 0, EPERM
+exited 0
+-- user
+slave 0
+tmpfs 0
+newroot made
+on itself 0
+oldroot made, pivot_root 0
+proc made, 0
+the machine's 0
+its /proc too true, not read-only []
+a new file EROFS
+a new /proc on it 0
+a tmpfs on its /dev 0, made
+one on its /tmp 0, made
+one on that 0, and own is there false
+without it 0, and own is there true
+private 0, and gone 0
+pivot_root to itself 0
+the one under it ok, 0
+in "/": [true, false, false, true, false, true]
+process 1 of [1]
+a user namespace of its own 0, EPERM
+exited 0
+== nested
+-- root
+unshare 0
+another true
+uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+the machine's ID EPERM
+0 of the outer ok
+uid [3, 3, 3] gid [65534, 65534, 65534] "         3          0          1\n"
+exited 0
+-- user
+unshare 0
+another true
+uid [65534, 65534, 65534] gid [65534, 65534, 65534]
+the machine's ID EPERM
+0 of the outer ok
+uid [3, 3, 3] gid [65534, 65534, 65534] "         3          0          1\n"
+exited 0
+== depth
+-- root
+33 levels, then ENOSPC
+clone ENOSPC
+exited 0
+about 30 PID levels true, then ENOSPC
+exited 0
+-- user
+33 levels, then ENOSPC
+clone ENOSPC
+exited 0
+about 30 PID levels true, then ENOSPC
+exited 0
+== limit
+-- root
+the first namespace's is above 1000 true
+inside "2147483647\n"
+set to 1 ok "1\n"
+to -1 EINVAL, to a word EINVAL
+the first 0
+the second ENOSPC
+after the first's end 0
+outside it is as it was true
+-- user
+the first namespace's is above 1000 true
+a user writes it open EACCES
+inside "2147483647\n"
+set to 1 ok "1\n"
+to -1 EINVAL, to a word EINVAL
+the first 0
+the second ENOSPC
+after the first's end 0
+outside it is as it was true
+== join
+-- root
+its own EINVAL
+their UTS namespace first 0
+theirs with another type EINVAL
+theirs 0
+uid [3, 3, 3] gid [65534, 65534, 65534] groups [65534]
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+their UTS namespace 0
+back EPERM, theirs again EINVAL
+the same namespace true
+exited 0
+with a second thread EINVAL
+both by a pidfd 0
+uid [3, 3, 3] gid [65534, 65534, 65534]
+another user EPERM
+-- user
+its own EINVAL
+their UTS namespace first EPERM
+theirs with another type EINVAL
+theirs 0
+uid [3, 3, 3] gid [65534, 65534, 65534] groups [65534, 65534]
+CapInh 0000000000000000, CapPrm 000001ffffffffff, CapEff 000001ffffffffff, CapBnd 000001ffffffffff, CapAmb 0000000000000000
+their UTS namespace 0
+back EPERM, theirs again EINVAL
+the same namespace true
+exited 0
+with a second thread EINVAL
+both by a pidfd 0
+uid [3, 3, 3] gid [65534, 65534, 65534]
+== ioctls
+-- root
+its parent is this one true
+its owner is this one true
+its owner's ID 0 0
+its type 10000000
+the first one: parent EPERM, owner EPERM
+the parent of its own EPERM, the owner of its UTS namespace is its own true
+the owner of the machine's EPERM
+its owner's ID 0 5
+an inner one: parent EPERM, owner 0 65534
+-- user
+its parent is this one true
+its owner is this one true
+its owner's ID 0 1000
+its type 10000000
+the first one: parent EPERM, owner EPERM
+the parent of its own EPERM, the owner of its UTS namespace is its own true
+the owner of the machine's EPERM
+its owner's ID 0 5
+an inner one: parent EPERM, owner 0 65534
+== kinds-together
+-- root
+clone: PID 1, sethostname 0
+exited 0
+unshare 0
+sethostname 0
+exited 0
+without a user namespace 0
+exited 0
+-- user
+clone: PID 1, sethostname 0
+exited 0
+unshare 0
+sethostname 0
+exited 0
+without a user namespace EPERM
+exited 0
+== owners
+user 0: outer 0
+user 0: inner 0
+user 1000: outer 0
+user 1000: inner 0
+user 1001: outer open EACCES
+user 1001: inner open EACCES
+== ipc
+outside 0:0 by 0:0
+inside 10:10 by 10:10
+one of its own 4:3 by 4:3
+the outer one EACCES, removed EPERM
+removed 0

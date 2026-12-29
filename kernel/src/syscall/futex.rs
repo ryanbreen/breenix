@@ -190,6 +190,18 @@ fn top_waiter(waiters: &[u64]) -> Option<u64> {
 /// into the word would otherwise hold every processor's futex calls.
 use crate::syscall::userptr::cmpxchg_user_u32 as exchange_word;
 
+/// The number of thread `tid` in a lock word: gettid(2)'s, by the caller's PID namespace.
+fn number(tid: u64) -> u64 {
+    let known = crate::process::ProcessId::new(crate::task::scheduler::thread_number(tid));
+    crate::task::thread::current_pid_ns().number(known)
+}
+
+/// The thread that a lock word of the caller's names by `named`.
+fn numbered(named: u64) -> Option<u64> {
+    let named = crate::task::thread::current_pid_ns().find(named)?;
+    crate::task::scheduler::thread_numbered(named.as_u64())
+}
+
 /// How an attempt to take a priority-inheritance futex ended.
 enum PiAttempt {
     /// The caller owns it.
@@ -330,7 +342,7 @@ impl FutexTable {
         };
         let named = u64::from(word & FUTEX_TID_MASK);
         // No thread of that number is an owner that is gone.
-        let owner = if named == 0 { 0 } else { crate::task::scheduler::thread_numbered(named).unwrap_or(0) };
+        let owner = if named == 0 { 0 } else { numbered(named).unwrap_or(0) };
         let state = self.pi.get(&key);
         // The word still has the number of the owner that gave it up, which
         // names no owner now: a new program may have that number.
@@ -353,7 +365,7 @@ impl FutexTable {
             None
         };
         if let Some(died) = died {
-            let new = crate::task::scheduler::thread_number(me) as u32 | died | if others { FUTEX_WAITERS } else { 0 };
+            let new = number(me) as u32 | died | if others { FUTEX_WAITERS } else { 0 };
             match exchange_word(uaddr, word, new) {
                 Ok(true) => {}
                 Ok(false) => return PiAttempt::Contended,
@@ -474,7 +486,7 @@ impl FutexTable {
     /// another store into the word came between, with nothing changed.
     fn pi_unlock(&mut self, key: FutexKey, uaddr: u64, me: u64) -> Result<bool, u64> {
         let word = read_pi_word(uaddr)?;
-        if u64::from(word & FUTEX_TID_MASK) != crate::task::scheduler::thread_number(me) {
+        if u64::from(word & FUTEX_TID_MASK) != number(me) {
             return Err(super::errno::EPERM as u64);
         }
         let next = if let Some(state) = self.pi.get(&key) {
@@ -496,7 +508,7 @@ impl FutexTable {
             self.propagate(me);
             return Ok(true);
         };
-        let new = crate::task::scheduler::thread_number(next) as u32 | if more { FUTEX_WAITERS } else { 0 };
+        let new = number(next) as u32 | if more { FUTEX_WAITERS } else { 0 };
         if !exchange_word(uaddr, word, new)? {
             return Ok(false);
         }

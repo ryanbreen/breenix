@@ -14,7 +14,8 @@ use super::SyscallResult;
 use crate::ipc::fd::status_flags::{O_CLOEXEC, O_NONBLOCK, O_RDWR};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
-use crate::process::namespaces::Namespaces;
+use crate::process::namespace::{Kind, Link};
+use crate::process::pid_ns::PidNs;
 use crate::process::process::Process;
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::ThreadSignals;
@@ -91,6 +92,16 @@ impl PidFd {
         self.named.get().map_or(ProcessId::new(0), |named| named.pid)
     }
 
+    /// pidfd_open(2) and proc_pid_fdinfo(5): the process by its number in `pids`, the
+    /// reader's, 0 where it has none, or -1 once it was reaped.
+    pub(crate) fn describe(&self, pids: &PidNs, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        let named = self.named.get().filter(|_| self.published() != Life::Reaped);
+        let Some(named) = named else { return writeln!(out, "Pid:\t-1\nNSpid:\t-1") };
+        write!(out, "Pid:\t{}\nNSpid:", pids.number(named.pid))?;
+        named.group.pid_ns.write_numbers(named.pid, pids, out)?;
+        writeln!(out)
+    }
+
     fn published(&self) -> Life {
         let Some(named) = self.named.get() else {
             return Life::Running;
@@ -105,9 +116,10 @@ impl PidFd {
 }
 
 impl PidFd {
-    /// The namespaces of the process this names, for setns(2): EPERM unless
-    /// the caller may inspect it, and ESRCH once it has ended.
-    pub(crate) fn namespaces(&self) -> Result<Namespaces, u64> {
+    /// The namespaces of the process this names of each kind in `kinds`, a mask of
+    /// CLONE_NEW* flags, for setns(2): EPERM unless the caller may inspect it,
+    /// and ESRCH once it has ended.
+    pub(crate) fn namespaces(&self, kinds: u32) -> Result<super::namespace::Joined, u64> {
         crate::process::with_process_manager(|manager| {
             let pid = self.pid();
             let row = manager.get_process(pid).ok_or(ESRCH as u64)?;
@@ -115,7 +127,13 @@ impl PidFd {
                 return Err(EPERM as u64);
             }
             match life(manager, pid, self.thread) {
-                Life::Running => Ok(row.namespaces.clone()),
+                Life::Running => {
+                    let mut joined = super::namespace::Joined::default();
+                    for kind in Kind::ALL.into_iter().filter(|kind| kinds & kind.flag() != 0) {
+                        joined[kind.slot()] = Some(row.namespace(Link::of(kind)).map_err(|_| ESRCH as u64)?);
+                    }
+                    Ok(joined)
+                }
                 Life::Exited | Life::Reaped => Err(ESRCH as u64),
             }
         })
@@ -142,12 +160,6 @@ impl IpcFile for PidFd {
 
     fn answers_empty_read(&self) -> bool {
         true
-    }
-
-    /// pidfd_open(2) and proc_pid_fdinfo(5): the process, or -1 once it was reaped.
-    fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
-        let pid = if self.published() == Life::Reaped { -1 } else { self.pid().as_u64() as i64 };
-        writeln!(out, "Pid:\t{pid}\nNSpid:\t{pid}")
     }
 
     /// Poll may ask while its thread is marked blocked, so this does not wait
@@ -197,7 +209,7 @@ pub fn sys_pidfd_open(pid: u64, flags: u64) -> SyscallResult {
 fn pidfd_open(pid: i32, flags: u32) -> Result<i32, i32> {
     open_args(pid, flags)?;
     let thread = flags & PIDFD_THREAD != 0;
-    let named = ProcessId::new(pid as u64);
+    let named = crate::task::thread::current_pid_ns().process(pid as u64);
     let file = PidFd::new(thread)?;
     crate::process::with_process_manager(|manager| {
         let Some(row) = manager.get_process(named) else {

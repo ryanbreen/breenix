@@ -2,7 +2,7 @@
 //! selection, semop's all-or-none rule, SEM_UNDO and the ABI structures; and
 //! the C library's System V calls, with each system call recorded instead of
 //! made.
-#![feature(c_variadic)]
+#![feature(allocator_api, c_variadic)]
 extern crate alloc;
 extern crate self as libbreenix;
 mod syscall {
@@ -21,6 +21,7 @@ mod syscall {
         pub const SHMDT: u64 = 197;
     }
     pub mod errno {
+        pub const EPERM: i32 = 1;
         pub const ENOENT: i32 = 2;
         pub const E2BIG: i32 = 7;
         pub const ENOMEM: i32 = 12;
@@ -30,6 +31,46 @@ mod syscall {
         pub const ERANGE: i32 = 34;
     }
 }
+#[path = "../kernel/src/fs/attrs.rs"]
+mod attrs;
+mod fs {
+    pub(crate) use crate::attrs;
+}
+mod irq_safe_mutex {
+    pub struct IrqSafeMutex<T>(std::sync::Mutex<T>);
+    #[allow(dead_code)]
+    impl<T> IrqSafeMutex<T> {
+        pub const fn new(value: T) -> Self {
+            Self(std::sync::Mutex::new(value))
+        }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+            self.0.lock().unwrap()
+        }
+    }
+}
+#[allow(dead_code)]
+#[path = "../kernel/src/process/capability.rs"]
+mod capability;
+#[path = "../tools/test-support/namespaces.rs"]
+mod namespaces;
+#[allow(dead_code)]
+mod process {
+    pub(crate) use crate::capability;
+    pub(crate) use crate::namespaces::{namespace, pid_ns, user_ns};
+    pub const RESERVED_INIT_PID: u64 = 1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ProcessId(u64);
+    impl ProcessId {
+        pub const fn new(id: u64) -> Self {
+            Self(id)
+        }
+        pub const fn as_u64(self) -> u64 {
+            self.0
+        }
+    }
+}
+use attrs::{Kgid, Kuid};
+use process::user_ns::UserNs;
 #[path = "../kernel/src/ipc/sysv/state.rs"]
 mod state;
 use state::*;
@@ -105,7 +146,7 @@ fn semctl_reads_a_fourth_argument_only_for_the_commands_that_take_one() {
 }
 
 fn perm(key: i32, mode: u32) -> IpcPerm {
-    IpcPerm::new(key, 1000, 100, mode)
+    IpcPerm::new(key, Kuid::stored(1000), Kgid::stored(100), mode)
 }
 
 #[test]
@@ -170,18 +211,18 @@ fn forget_key_keeps_the_id_and_frees_the_key() {
 #[test]
 fn permissions_follow_owner_creator_group_and_other_classes() {
     let mut p = perm(1, 0o640);
-    let none = |_: u32| false;
-    assert!(p.permits(1000, false, none, READ | WRITE));
-    assert!(p.permits(4242, true, none, READ | WRITE), "CAP_IPC_OWNER");
-    assert!(!p.permits(0, false, none, READ), "user 0 without it is another user");
-    assert!(p.permits(4242, false, |g| g == 100, READ));
-    assert!(!p.permits(4242, false, |g| g == 100, WRITE));
-    assert!(!p.permits(4242, false, none, READ));
-    p.set(2000, 200, 0o600).unwrap();
-    assert!(p.permits(1000, false, none, WRITE), "the creator keeps the owner class");
-    assert!(p.permits(4242, false, |g| g == 100, 0), "asking for nothing is always granted");
-    assert!(!p.permits(4242, false, |g| g == 100, READ));
-    assert!(p.owned_by(1000) && p.owned_by(2000) && !p.owned_by(0) && !p.owned_by(4242));
+    let none = |_: Kgid| false;
+    assert!(p.permits(Kuid::stored(1000), false, none, READ | WRITE));
+    assert!(p.permits(Kuid::stored(4242), true, none, READ | WRITE), "CAP_IPC_OWNER");
+    assert!(!p.permits(Kuid::stored(0), false, none, READ), "user 0 without it is another user");
+    assert!(p.permits(Kuid::stored(4242), false, |g| g == Kgid::stored(100), READ));
+    assert!(!p.permits(Kuid::stored(4242), false, |g| g == Kgid::stored(100), WRITE));
+    assert!(!p.permits(Kuid::stored(4242), false, none, READ));
+    p.set((2000, 200, 0o600), &UserNs::FIRST).unwrap();
+    assert!(p.permits(Kuid::stored(1000), false, none, WRITE), "the creator keeps the owner class");
+    assert!(p.permits(Kuid::stored(4242), false, |g| g == Kgid::stored(100), 0), "asking for nothing is always granted");
+    assert!(!p.permits(Kuid::stored(4242), false, |g| g == Kgid::stored(100), READ));
+    assert!(p.owned_by(Kuid::stored(1000)) && p.owned_by(Kuid::stored(2000)) && !p.owned_by(Kuid::stored(0)) && !p.owned_by(Kuid::stored(4242)));
 }
 
 /// The low nine bits of an xxxget's flags ask for reading, writing, or both,
@@ -189,19 +230,19 @@ fn permissions_follow_owner_creator_group_and_other_classes() {
 #[test]
 fn a_get_finds_an_object_when_its_class_grants_what_the_flags_ask() {
     let p = perm(1, 0o640);
-    let member = |g: u32| g == 100;
-    let none = |_: u32| false;
+    let member = |g: Kgid| g == Kgid::stored(100);
+    let none = |_: Kgid| false;
     for flags in [0o640, 0o200, 0o020, 0o002] {
-        assert!(p.permits_get(1000, false, none, flags), "the owner, {flags:o}");
-        assert!(p.permits_get(4242, true, none, flags), "CAP_IPC_OWNER, {flags:o}");
-        assert!(!p.permits_get(4242, false, member, flags), "a group member, {flags:o}");
+        assert!(p.permits_get(Kuid::stored(1000), false, none, flags), "the owner, {flags:o}");
+        assert!(p.permits_get(Kuid::stored(4242), true, none, flags), "CAP_IPC_OWNER, {flags:o}");
+        assert!(!p.permits_get(Kuid::stored(4242), false, member, flags), "a group member, {flags:o}");
     }
     for flags in [0o400, 0o040, IPC_CREAT | 0o004] {
-        assert!(p.permits_get(4242, false, member, flags), "a group member, {flags:o}");
-        assert!(!p.permits_get(4242, false, none, flags), "another user, {flags:o}");
+        assert!(p.permits_get(Kuid::stored(4242), false, member, flags), "a group member, {flags:o}");
+        assert!(!p.permits_get(Kuid::stored(4242), false, none, flags), "another user, {flags:o}");
     }
     for flags in [0, IPC_CREAT, 0o111] {
-        assert!(p.permits_get(4242, false, none, flags), "nothing asked for, {flags:o}");
+        assert!(p.permits_get(Kuid::stored(4242), false, none, flags), "nothing asked for, {flags:o}");
     }
 }
 
@@ -209,17 +250,17 @@ fn a_get_finds_an_object_when_its_class_grants_what_the_flags_ask() {
 fn ipc_set_changes_only_the_low_nine_mode_bits() {
     let mut p = perm(1, 0o644);
     p.mode |= SHM_DEST;
-    p.set(1, 2, 0o7600).unwrap();
+    p.set((1, 2, 0o7600), &UserNs::FIRST).unwrap();
     assert_eq!(p.mode, SHM_DEST | 0o600);
-    assert_eq!((p.uid, p.gid, p.cuid, p.cgid), (1, 2, 1000, 100));
+    assert_eq!((p.uid, p.gid, p.cuid, p.cgid), (Kuid::stored(1), Kgid::stored(2), Kuid::stored(1000), Kgid::stored(100)));
 }
 
 #[test]
 fn ipc_set_refuses_an_owner_of_minus_one_and_changes_nothing() {
     let mut p = perm(1, 0o644);
-    assert_eq!(p.set(u32::MAX, 2, 0o600), Err(syscall::errno::EINVAL));
-    assert_eq!(p.set(1, u32::MAX, 0o600), Err(syscall::errno::EINVAL));
-    assert_eq!((p.uid, p.gid, p.mode), (1000, 100, 0o644));
+    assert_eq!(p.set((u32::MAX, 2, 0o600), &UserNs::FIRST), Err(syscall::errno::EINVAL));
+    assert_eq!(p.set((1, u32::MAX, 0o600), &UserNs::FIRST), Err(syscall::errno::EINVAL));
+    assert_eq!((p.uid, p.gid, p.mode), (Kuid::stored(1000), Kgid::stored(100), 0o644));
 }
 
 fn msg(mtype: i64, text: &[u8]) -> Message {
@@ -560,12 +601,13 @@ fn vec_map_keeps_keys_sorted_and_reports_enomem_instead_of_panicking() {
 
 #[test]
 fn abi_structures_put_each_field_where_linux_does() {
-    let mut p = IpcPerm::new(0x4950_0011, 1, 2, 0o640);
+    let mut p = IpcPerm::new(0x4950_0011, Kuid::stored(1), Kgid::stored(2), 0o640);
     p.seq = 3;
+    let to = Reader { own: &UserNs::FIRST, pid: &|pid| pid };
     let mut q = MsgQueue::new(44);
     q.push(msg(1, &[0; 5]), 77, 55).unwrap();
     q.lrpid = 88;
-    let b = msqid_ds(&p, &q);
+    let b = msqid_ds(&p, &q, &to);
     let i32_at = |b: &[u8], at: usize| i32::from_ne_bytes(b[at..at + 4].try_into().unwrap());
     let u64_at = |b: &[u8], at: usize| u64::from_ne_bytes(b[at..at + 8].try_into().unwrap());
     assert_eq!(i32_at(&b, 0), 0x4950_0011);
@@ -579,14 +621,14 @@ fn abi_structures_put_each_field_where_linux_does() {
 
     let mut s = SemSet::try_new(3, 66).unwrap();
     s.otime = 9;
-    let x = semid_ds(&p, &s, SemLayout::X86_64);
+    let x = semid_ds(&p, &s, SemLayout::X86_64, &to);
     assert_eq!((u64_at(&x, 48), u64_at(&x, 64), u64_at(&x, 80)), (9, 66, 3));
-    let a = semid_ds(&p, &s, SemLayout::Aarch64);
+    let a = semid_ds(&p, &s, SemLayout::Aarch64, &to);
     assert_eq!((u64_at(&a, 48), u64_at(&a, 56), u64_at(&a, 64)), (9, 66, 3));
     assert_eq!((SemLayout::X86_64.size(), SemLayout::Aarch64.size()), (104, 88));
 
     let st = ShmStat { segsz: 4196, atime: 1, dtime: 2, ctime: 3, cpid: 4, lpid: 5, nattch: 6 };
-    let h = shmid_ds(&p, &st);
+    let h = shmid_ds(&p, &st, &to);
     assert_eq!((u64_at(&h, 48), u64_at(&h, 56), u64_at(&h, 64), u64_at(&h, 72)), (4196, 1, 2, 3));
     assert_eq!((i32_at(&h, 80), i32_at(&h, 84), u64_at(&h, 88)), (4, 5, 6));
 }

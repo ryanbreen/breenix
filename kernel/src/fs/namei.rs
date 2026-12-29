@@ -64,7 +64,9 @@ mod namespace_walk;
 #[path = "path_prefix.rs"]
 mod path_prefix;
 pub(crate) use namespace_walk::renaming;
-use namespace_walk::{ancestry, GONE, namespace_root, places, stay_below, top, virtual_mount, virtual_text};
+use namespace_walk::{
+    ancestry, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
+};
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
@@ -621,7 +623,9 @@ pub(crate) fn resolve_attrs_from(
 
 /// Resolve simple paths from a cached root directory, and one name in a held
 /// directory, without allocating a physical pathname. The full walk handles
-/// ancestry, links and crossings.
+/// ancestry, links and crossings. In line in its one caller, which spares a copy of the
+/// answer: 3% of a stat.
+#[inline(always)]
 pub(crate) fn cached_stat_from(
     path: &[u8],
     follow: bool,
@@ -1130,6 +1134,7 @@ fn walk_in(
             Node::Virtual(_) => {
                 // devfs and procfs take locks no filesystem guard is held
                 // across.
+                let name = own_name(&stack, name)?;
                 stack.try_reserve(1).map_err(|_| 12u64)?;
                 stack.push(Frame {
                     name,
@@ -1206,7 +1211,7 @@ fn walk_in(
                             }));
                         }
                         crate::fs::devfs::links::target(path)
-                            .or_else(|| crate::fs::procfs::link_target(path))
+                            .or_else(|| crate::fs::procfs::link_target(path, virtual_mount(&stack)))
                     }
                     _ => None,
                 };
@@ -1994,7 +1999,8 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     let root = if cred.chrooted { try_current_dirs()?.1 } else { WorkingDir::Root };
     let own = cred.space;
     let (root, root_space) = frames(&root, own)?;
-    let (stack, space) = frames(dir, own)?;
+    let (mut stack, space) = frames(dir, own)?;
+    show_names(&mut stack)?;
     if space != root_space {
         return Err(ENOENT as u64);
     }
@@ -2019,7 +2025,9 @@ pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
 
 /// The physical pathname, from the root of the mount tree.
 pub(crate) fn physical_path(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
-    join(&frames(dir, mounts::INITIAL)?.0)
+    let mut stack = frames(dir, mounts::INITIAL)?.0;
+    show_names(&mut stack)?;
+    join(&stack)
 }
 
 /// Where `dir`, the root directory of a process in mount namespace `space`,
@@ -2101,7 +2109,9 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
             };
             (frames, space, id, name)
         }
-        _ => (Vec::new(), usize::MAX, usize::MAX, copy_bytes(&own.as_bytes()[1..])?),
+        // On the root of the namespace, which has no name.
+        Some((id, mounts::Attachment::Root(space))) => (Vec::new(), space, id, Vec::new()),
+        None => (Vec::new(), usize::MAX, usize::MAX, copy_bytes(&own.as_bytes()[1..])?),
     };
     frames.try_reserve(1).map_err(|_| 12u64)?;
     frames.push(Frame { name: Cow::Owned(name), node: Node::Virtual(Some((id, own))), pin: None });

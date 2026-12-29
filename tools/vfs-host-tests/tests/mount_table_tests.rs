@@ -3,7 +3,7 @@ use crate::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
     host_mounts::Fixture,
-    mount_table::{Claimed, Entry, MountTable, PutOld, INITIAL},
+    mount_table::{Claimed, Entry, MountTable, Propagation, PutOld, INITIAL},
     syscall_errno::{EBUSY, EINVAL, ELOOP, ENOENT},
     vfs::{FileSystem, NewNode, RenameMode},
 };
@@ -371,7 +371,7 @@ fn small_tree(table: &mut MountTable<()>) -> [usize; 4] {
 fn a_copied_namespace_has_the_same_tree_and_changes_alone() {
     let mut table = MountTable::new();
     let [root, outer, inner, bind] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
     assert_ne!(space, INITIAL);
     let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
     let ids: Vec<_> = table.iter().map(|entry| entry.id).collect();
@@ -412,7 +412,7 @@ fn a_copy_leaves_out_what_its_maker_does() {
     let mut table = MountTable::new();
     let [root, outer, inner, bind] = small_tree(&mut table);
     let before = table.iter().count();
-    let (space, _) = table.copy_space(INITIAL, |entry| (entry.id != outer).then_some(())).unwrap();
+    let (space, _) = table.copy_space(INITIAL, false, |entry| (entry.id != outer).then_some(())).unwrap();
     // And what is on that mount, which would have nowhere to be.
     let kept: Vec<_> = table.iter().filter(|m| m.space == space).map(|m| m.path.clone()).collect();
     assert_eq!(kept, [b"/".to_vec(), b"/b".to_vec()]);
@@ -420,12 +420,57 @@ fn a_copy_leaves_out_what_its_maker_does() {
     let _ = (root, inner, bind);
 }
 
+// mount_namespaces(7), "SHARED SUBTREES", as far as it is about one mount: its type, what a
+// new one and a copy get, and the calls that a type refuses.
+#[test]
+fn a_mount_keeps_its_propagation_type_and_what_that_refuses() {
+    use Propagation::{Private, Unbindable};
+    let shared = |table: &MountTable<()>, id| matches!(table.get(id).unwrap().propagation, Propagation::Shared(_));
+    let mut table = MountTable::new();
+    let [root, outer, inner, bind] = small_tree(&mut table);
+    let all = [root, outer, inner, bind];
+    table.set_propagation(outer, true, Some(Propagation::Shared(0))).unwrap();
+    assert_eq!(all.map(|id| shared(&table, id)), [false, true, true, false]);
+    let of = |table: &MountTable<()>, id: usize| table.get(id).unwrap().propagation;
+    assert_ne!(of(&table, outer), of(&table, inner), "each is a peer group of its own");
+    let on = |table: &mut MountTable<()>, id, ino| add(table, b"/x", MountFlags::default(), 1, Some((id, ino)), Some((id, 1)));
+    let new = on(&mut table, outer, 40);
+    assert!(shared(&table, new), "what is mounted on a shared mount is shared");
+    // Nothing moves from a shared mount, and nothing unbindable onto one.
+    let go = |table: &mut MountTable<()>, id, to| table.relocate(id, b"/y".to_vec(), to, (to.0, 1), None).map(|_| ());
+    assert_eq!(go(&mut table, inner, (root, 41)), Err(Errno(EINVAL)));
+    table.set_propagation(bind, false, Some(Unbindable)).unwrap();
+    assert_eq!(go(&mut table, bind, (outer, 41)), Err(Errno(EINVAL)));
+    table.set_propagation(bind, false, None).unwrap();
+    assert_eq!(of(&table, bind), Unbindable, "MS_SLAVE changes a shared mount only");
+    table.set_propagation(bind, false, Some(Private)).unwrap();
+    go(&mut table, bind, (outer, 41)).unwrap();
+    assert!(shared(&table, bind));
+    // A namespace's copy has the types, and a less privileged one's is no peer.
+    table.set_propagation(inner, false, Some(Unbindable)).unwrap();
+    for (less, copied) in [(false, true), (true, false)] {
+        let (space, copies) = table.copy_space(INITIAL, less, |_| Some(())).unwrap();
+        let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
+        assert_eq!([outer, inner, root].map(|id| shared(&table, copy(id))), [copied, false, false]);
+        assert_eq!(of(&table, copy(inner)), Unbindable);
+        // "The parent mount of new_root" may not be shared.
+        let old = PutOld { path: b"/o".to_vec(), cover: (copy(outer), 50), parent: (copy(outer), 1), custody: None };
+        table.set_propagation(copy(root), false, Some(Propagation::Shared(0))).unwrap();
+        assert_eq!(table.pivot(copy(outer), old).err(), Some(Errno(EINVAL)));
+        while let Some(id) = table.leaf(space) {
+            table.remove(id, true).unwrap();
+        }
+    }
+    table.set_propagation(outer, true, None).unwrap();
+    assert_eq!([outer, inner, new].map(|id| of(&table, id)), [Private, Unbindable, Private]);
+}
+
 // pivot_root(2): the restrictions under "ERRORS" and "NOTES", and the result.
 #[test]
 fn a_pivot_changes_the_root_of_one_namespace() {
     let mut table = MountTable::new();
     let [root, outer, inner, _] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
     let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
     let (was, new, below) = (copy(root), copy(outer), copy(inner));
     let old = |cover: (usize, u64)| PutOld { path: b"/old".to_vec(), cover, parent: (cover.0, 1), custody: None };
@@ -458,7 +503,7 @@ fn a_pivot_changes_the_root_of_one_namespace() {
 fn a_namespace_ends_from_its_leaves_down() {
     let mut table = MountTable::new();
     let [root, ..] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
     let copied_outer = copies[1].1;
     let detached = table.split(copied_outer).unwrap();
     let paths = |table: &MountTable<()>, space| {

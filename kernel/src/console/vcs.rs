@@ -88,8 +88,8 @@ impl crate::ipc::object::IpcFile for VcsFile {
         st.st_dev = 0xffff0002;
         st.st_ino = device.inode();
         st.st_mode = crate::syscall::fs::S_IFCHR | 0o600;
-        st.st_uid = 0;
-        st.st_gid = 0;
+        st.st_uid = crate::fs::attrs::Kuid::ROOT;
+        st.st_gid = crate::fs::attrs::Kgid::ROOT;
         st.st_nlink = 1;
         st.st_rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
     }

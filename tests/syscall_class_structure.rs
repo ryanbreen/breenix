@@ -1075,10 +1075,6 @@ fn chain(reached: &BTreeMap<String, String>, key: &str) -> String {
 /// cannot see.
 const NOT_FOLLOWED: &[(&str, &str)] = &[
     (
-        "process/mod.rs::manager",
-        "masks DAIF with msr daifset (ARM64) or takes preemption_hold (x86) before its first per-CPU read",
-    ),
-    (
         "arch_impl/aarch64/user_space_probe.rs::syscall_point",
         "the kernel test's probe, compiled only with feature boot_tests; a stale read there can fail only that test",
     ),

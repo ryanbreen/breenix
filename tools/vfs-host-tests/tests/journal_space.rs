@@ -4,6 +4,7 @@
 //! acknowledged fsync must equal what a clean remount of that same durable
 //! state shows, and a read-only mount beside the writer must read that state
 //! and see each of the writer's later fsyncs.
+use crate::fs::attrs::Kuid;
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
@@ -86,7 +87,7 @@ fn space_reported_after_a_journalled_fsync_equals_a_clean_remount() {
     assert_eq!(space(&fs), written, "after fsyncs of two new files");
 
     let base = checkpoint(&device);
-    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     fs.fsync(&fs.open(2).unwrap(), false).unwrap();
     assert_eq!(checkpoint(&device), base, "the directory fsync was a journal entry");
@@ -114,7 +115,7 @@ fn released_caches_leave_no_heap_per_file() {
     let cycle = |i: usize| {
         let name = format!("f{i}");
         let ino = file(&fs, name.as_bytes(), &[0x5a; 16384]);
-        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0,
+        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: Kuid::ROOT,
             parent: fs.getattr(2).unwrap().attrs }).unwrap();
         fs.fsync(&fs.open(2).unwrap(), false).unwrap();
     };
@@ -153,7 +154,7 @@ fn released_caches_give_back_the_mounts_buffers_and_closed_node_states() {
     for i in 0..200 {
         let name = format!("d{i}");
         let dir = fs.create(2, name.as_bytes(), NewNode::Directory { attrs: InodeAttrs::new(0o700, 0, 0) }).unwrap();
-        fs.remove(2, name.as_bytes(), Remove { directory: true, expected: dir, owner: 0,
+        fs.remove(2, name.as_bytes(), Remove { directory: true, expected: dir, owner: Kuid::ROOT,
             parent: fs.getattr(2).unwrap().attrs }).unwrap();
     }
     for i in 0..6 {
@@ -196,7 +197,7 @@ fn released_caches_give_back_the_idle_edit_pool() {
     for i in 0..20 {
         let name = format!("p{i}");
         let ino = fs.lookup(2, name.as_bytes()).unwrap();
-        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0,
+        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: Kuid::ROOT,
             parent: fs.getattr(2).unwrap().attrs }).unwrap();
     }
     // As at the suite's reading: the open generation's operations are not
@@ -375,7 +376,7 @@ fn the_state_row_reports_statfs_inputs() {
     let gone = file(&fs, b"gone", &[0xa5; 12288]);
     file(&fs, b"kept", &[0x5a; 8192]);
     check(&fs, "after two journalled fsyncs", true);
-    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     FileSystem::sync(fs.as_ref()).unwrap();
     check(&fs, "after an unlink and sync", true);
@@ -400,7 +401,7 @@ fn an_idle_charge_refuses_a_leaked_grant() {
     // The cases' sequence: a written, fsynced fixture, then sync(2).
     let gone = file(&fs, b"gone", &[0xa5; 12288]);
     file(&fs, b"stats", b"stats");
-    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     FileSystem::sync(fs.as_ref()).unwrap();
     let (idle, stats) = space(&fs);
@@ -436,7 +437,7 @@ fn a_snapshot_waits_for_space_the_reuse_quarantine_holds() {
         at += 4096;
     }
     drop(node);
-    fs.remove(2, b"fill", Remove { directory: false, expected: ino, owner: 0,
+    fs.remove(2, b"fill", Remove { directory: false, expected: ino, owner: Kuid::ROOT,
         parent: fs.getattr(2).unwrap().attrs }).unwrap();
     let fs = remount(&device, fs, 188);
     let (_, available, _, pending) = space(&fs);

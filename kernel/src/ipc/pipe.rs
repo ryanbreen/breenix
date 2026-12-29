@@ -90,7 +90,7 @@ fn within(limit: &AtomicUsize, pages: usize) -> bool {
 #[derive(Clone, Copy)]
 pub struct PipeUser {
     /// The real user, whom a pipe's pages are charged to for as long as it is.
-    pub uid: u32,
+    pub uid: crate::fs::attrs::Kuid,
     /// Whether the limits of pipe(7) do not hold for it: "privileged:
     /// CAP_SYS_RESOURCE or CAP_SYS_ADMIN" there.
     pub exempt: bool,
@@ -98,7 +98,7 @@ pub struct PipeUser {
 
 impl PipeUser {
     /// The kernel's own pipes, which no limit holds for.
-    pub const KERNEL: Self = Self { uid: 0, exempt: true };
+    pub const KERNEL: Self = Self { uid: crate::fs::attrs::Kuid::ROOT, exempt: true };
 
     /// The capacity of a new pipe, and its charge.
     fn admit_pipe(self) -> Result<(usize, UserCharge), i32> {
@@ -150,7 +150,7 @@ pub struct PipeBuffer {
     inode: u64,
     /// Its owner, group, and permission bits, which fchown(2) and fchmod(2)
     /// change through either end.
-    pub(crate) owner: (u32, u32),
+    pub(crate) owner: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid),
     pub(crate) mode: u32,
     /// The buffer storage
     buffer: Vec<u8>,
@@ -197,11 +197,9 @@ impl PipeBuffer {
         cred: &crate::fs::permissions::Credentials,
     ) -> Result<(), crate::fs::errno::Errno> {
         const S_IFIFO: u32 = 0o010000;
-        let (uid, gid) = self.owner;
-        let attrs = crate::fs::attrs::InodeAttrs::new(S_IFIFO | self.mode, uid, gid);
-        let set = crate::fs::vfs::attributes::attribute_change(attrs, change, cred)?;
-        self.owner = (set.uid.unwrap_or(uid), set.gid.unwrap_or(gid));
-        self.mode = set.mode.map_or(self.mode, u32::from);
+        let mut metadata = (self.owner.0, self.owner.1, self.mode);
+        crate::fs::vfs::attributes::change_metadata(&mut metadata, S_IFIFO, change, cred)?;
+        (self.owner, self.mode) = ((metadata.0, metadata.1), metadata.2);
         Ok(())
     }
 
@@ -223,7 +221,7 @@ impl PipeBuffer {
         buffer.resize(capacity, 0);
         Ok(PipeBuffer {
             charge,
-            owner: (0, 0),
+            owner: (crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT),
             mode: 0o600,
             inode: NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed),
             buffer,

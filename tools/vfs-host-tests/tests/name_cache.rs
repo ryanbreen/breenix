@@ -1,4 +1,5 @@
 //! Deterministic checks over the production namei walk and a writable BreenFS.
+use crate::fs::attrs::{Kgid, Kuid};
 use crate::{
     attrs::{InodeAttrs, MountFlags},
     block::cache::BufferCache,
@@ -388,7 +389,7 @@ fn a_listing_remembers_its_end_until_the_directory_changes() {
     root.remove(dir, b"first", file, false);
     root.remove(dir, b"second", second, false);
     let parent = root.fs.getattr(above).unwrap().attrs;
-    root.fs.remove(above, b"dir", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    root.fs.remove(above, b"dir", Remove { directory: true, expected: dir, owner: Kuid::ROOT, parent }).unwrap();
     assert_eq!(open.dirent_names(listed.next, listed.end, &mut |_, _| Ok(true)).err(), Some(Errno(ENOENT)));
 }
 
@@ -660,9 +661,9 @@ fn terminal_attrs_match_full_walk_across_data_and_attribute_edits() {
     let old = root.assert_entry(dir, b"file").unwrap();
     root.fs.setattr(ino, SetAttr { mode: Some(0o640), ..SetAttr::default() }).unwrap();
     assert_eq!(root.assert_entry(dir, b"file").unwrap().attrs.mode & 0o777, 0o640);
-    root.fs.setattr(ino, SetAttr { uid: Some(101), gid: Some(102), ..SetAttr::default() }).unwrap();
+    root.fs.setattr(ino, SetAttr { uid: Some(Kuid::stored(101)), gid: Some(Kgid::stored(102)), ..SetAttr::default() }).unwrap();
     let attrs = root.assert_entry(dir, b"file").unwrap().attrs;
-    assert_eq!((attrs.uid, attrs.gid), (101, 102));
+    assert_eq!((attrs.uid, attrs.gid), (Kuid::stored(101), Kgid::stored(102)));
     let atime = Timestamp { sec: 42, nsec: 23 };
     let mtime = Timestamp { sec: 64, nsec: 11 };
     root.fs.setattr(ino, SetAttr { atime: Some(atime), mtime: Some(mtime), ..SetAttr::default() }).unwrap();
@@ -691,7 +692,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
     let cache = PathCache::new(root.id);
     let old = root.fs.read_attrs(root.root).unwrap();
     let mut new = old;
-    new.attrs.uid += 1;
+    new.attrs.uid = Kuid::stored(old.attrs.uid.number() + 1);
     let (reading, read_started) = sync_channel(0);
     let (written, write_finished) = sync_channel(0);
     std::thread::scope(|scope| {
@@ -2311,7 +2312,7 @@ fn held_directory_parent_is_the_one_the_walk_finds() {
     assert!(lookup_held_directory(b"..", &at(root.id, root.root), &user).is_none());
 
     let parent = root.fs.getattr(new).unwrap().attrs;
-    root.fs.remove(new, b"moved", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    root.fs.remove(new, b"moved", Remove { directory: true, expected: dir, owner: Kuid::ROOT, parent }).unwrap();
     assert_eq!(held(), None, "a removed directory");
     assert_eq!(walked(&start), Ok(new));
 }
@@ -2325,7 +2326,7 @@ fn held_directory_parent_ends_in_a_loop_of_parents() {
     let (_registry, root) = fixture();
     let cover = root.dir(root.root, b"part");
     let id = mount::allocate_id().unwrap();
-    let fs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    let fs = Tmpfs::new(id, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap();
     let dir = |parent, name: &[u8]| {
         fs.create(parent, name, NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap()
     };
@@ -2699,7 +2700,7 @@ fn a_mount_target_removed_after_its_walk_is_enoent() {
     let (_registry, root) = fixture();
     let cover = root.dir(root.root, b"tmp");
     let id = mount::allocate_id().unwrap();
-    let tmpfs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    let tmpfs = Tmpfs::new(id, TmpfsOptions::default(), crate::statfs_support::BY_ROOT, false).unwrap();
     mount::register(mount::MountPoint::new(
         id, b"/tmp".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(tmpfs.clone()),
         tmpfs.root().unwrap(), Some((root.id, cover)), Some((root.id, root.root)),
@@ -2713,7 +2714,7 @@ fn a_mount_target_removed_after_its_walk_is_enoent() {
         let point = walk(path, &cred).unwrap();
         assert_eq!(claim_cover(&point).map(|(cover, _)| cover), Ok((mount, ino)));
         let parent = fs.getattr(dir).unwrap().attrs;
-        fs.remove(dir, b"point", Remove { directory: true, expected: ino, owner: 0, parent }).unwrap();
+        fs.remove(dir, b"point", Remove { directory: true, expected: ino, owner: Kuid::ROOT, parent }).unwrap();
         claim_cover(&point).map(|(cover, _)| cover)
     });
     mount::unmount(id, true).unwrap();

@@ -99,7 +99,7 @@ pub fn sys_fbdraw(cmd_ptr: u64) -> SyscallResult {
         Some(tid) => match *crate::process::manager() {
             Some(ref mgr) => mgr
                 .find_process_by_thread(tid)
-                .map(|(pid, proc)| (owns_display(pid, proc), proc.cred.has(crate::process::capability::SYS_ADMIN)))
+                .map(|(pid, proc)| (owns_display(pid, proc), proc.cred.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First)))
                 .unwrap_or((false, false)),
             None => (false, false),
         },

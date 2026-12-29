@@ -20,7 +20,9 @@ pub mod login_tag;
 pub mod manager;
 pub mod namespace;
 pub mod namespaces;
+pub mod ns_limits;
 pub mod persona;
+pub mod pid_ns;
 pub mod privilege;
 pub mod process;
 pub mod ptrace;
@@ -29,6 +31,7 @@ pub mod seccomp;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod stage;
 pub(crate) mod unpublished;
+pub mod user_ns;
 pub mod vfork;
 mod wait_epoch;
 

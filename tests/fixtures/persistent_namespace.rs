@@ -44,6 +44,42 @@ pub mod vfs {
 
 mod fs {
     pub use crate::{attrs, errno, vfs};
+    pub mod procfs {
+        use crate::process::ProcessId;
+
+        /// The PID namespace of a `/proc`: the first, or, on mount 9, one whose processes
+        /// have numbers 100 less than the kernel's.
+        pub struct Pids(u64);
+        impl Pids {
+            pub fn is_first(&self) -> bool {
+                self.0 == 0
+            }
+            pub fn process(&self, number: u64) -> ProcessId {
+                ProcessId::new(number + self.0)
+            }
+            pub fn number(&self, process: ProcessId) -> u64 {
+                process.0.saturating_sub(self.0)
+            }
+        }
+        pub fn pids_of(mount: Option<usize>) -> Result<Pids, u64> {
+            Ok(Pids(if mount == Some(9) { 100 } else { 0 }))
+        }
+        pub fn number(text: &str) -> Option<u64> {
+            text.parse().ok()
+        }
+        pub fn digits(process: ProcessId) -> Result<Vec<u8>, u64> {
+            Ok(process.0.to_string().into_bytes())
+        }
+    }
+}
+
+mod process {
+    pub struct ProcessId(pub u64);
+    impl ProcessId {
+        pub fn new(id: u64) -> Self {
+            Self(id)
+        }
+    }
 }
 
 use syscall_errno::{ENAMETOOLONG, ENOENT};
@@ -191,7 +227,7 @@ mod ufs_abi {
 
 #[path = "../../kernel/src/fs/namespace_walk.rs"]
 mod namespace_walk;
-use namespace_walk::{ancestry, is_mount_point, top, virtual_mount, virtual_text, GONE};
+use namespace_walk::{ancestry, is_mount_point, own_name, show_names, top, virtual_mount, virtual_text, GONE};
 
 fn assert_path(mount: usize, ino: u64, path: &[u8]) {
     let (frames, space) = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
@@ -232,6 +268,26 @@ fn a_virtual_filesystem_names_its_entries_wherever_it_is_mounted() {
     assert_eq!(join(&stack).unwrap(), b"/tmp/p/1/ns");
     assert_eq!(virtual_mount(&stack), Some(9));
     assert_eq!(virtual_mount(&stack[..1]), None);
+}
+
+/// Below a `/proc` of a PID namespace, processes and threads go by their numbers there,
+/// and nothing else that is a number does. procfs itself gets the kernel's.
+#[test]
+fn a_proc_of_a_pid_namespace_names_processes_by_their_numbers_there() {
+    let frame = |name: &'static [u8], node| Frame { name: Cow::Borrowed(name), node, pin: None };
+    for (mount, process, thread) in [(9, "101", "102"), (8, "1", "2")] {
+        let proc = || frame(b"proc", Node::Virtual(Some((mount, "/proc"))));
+        let mut stack = vec![proc()];
+        for (name, own) in [("1", process), ("task", "task"), ("2", thread), ("fd", "fd"), ("5", "5")] {
+            let own_name = own_name(&stack, Cow::Borrowed(name.as_bytes())).unwrap();
+            assert_eq!(own_name, own.as_bytes(), "{name} on mount {mount}");
+            stack.push(Frame { name: own_name, node: Node::Virtual(None), pin: None });
+        }
+        show_names(&mut stack).unwrap();
+        assert_eq!(join(&stack).unwrap(), b"/proc/1/task/2/fd/5");
+        let stack = [proc(), frame(b"sys", Node::Virtual(None))];
+        assert_eq!(own_name(&stack, Cow::Borrowed(b"1")).unwrap(), b"1".as_slice());
+    }
 }
 
 #[test]

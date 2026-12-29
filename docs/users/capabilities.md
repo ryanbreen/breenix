@@ -28,7 +28,8 @@ A capability past the last one, 40, is EINVAL.
   change that as the page says. Each thread of the process gets the new IDs and applies the rule to its own sets.
 - **An exec** follows "Transformation of capabilities during execve()". A file has no capabilities of its own:
   Breenix does not read the `security.capability` attribute. A program that starts with real or effective user ID 0 counts as
-  one with each capability, within the bounding set, unless `SECBIT_NOROOT` is on. The exec of a set-ID program
+  one with each capability, within the bounding set, unless `SECBIT_NOROOT` is on. In a created user namespace that is user
+  ID 0 there. The exec of a set-ID program
   empties the ambient set.
 - **Under no_new_privs**, and in an exec that shares its directories with another process, the new permitted set has
   nothing that the caller's lacks. A caller of user ID 0 that gave up a capability does not get it back so.
@@ -41,7 +42,9 @@ capability may not do what that capability covers, and a user that kept one may.
 
 ## What the kernel asks for
 
-A check reads the caller's effective set, and where a document says "root" it means the capability here.
+A check reads the caller's effective set, and asks over the user namespace that owns the object: which one that is for
+each check is in [namespaces.md](namespaces.md#who-owns-what-a-check-is-about). Where a document says "root" it means the
+capability here, in the first user namespace.
 
 - **Files** (`kernel/src/fs/permissions.rs`): CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH pass the mode bits and
   ACLs, CAP_FOWNER counts as the owner, CAP_CHOWN gives a file away, CAP_FSETID keeps the set-ID bits, and

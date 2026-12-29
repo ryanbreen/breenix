@@ -138,9 +138,6 @@ pub(super) fn parent<'a>(
             parent = match namespace.enter((mount, child.ino)) {
                 None => child,
                 Some(mounts::Entered::Fs(id, ino)) => {
-                    if namespace.enter((id, ino)).is_some() {
-                        return None;
-                    }
                     let entered = path_cache::cached_anchor(namespace.filesystem(id).ok()?.as_ref(), ino)?;
                     // The views that are kept are the start's and the parent's.
                     // One filesystem more between them is for the full walk.

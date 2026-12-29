@@ -211,7 +211,7 @@ fn write_file_vectors(
     handlers::write_user_file(
         file,
         &entry.open_description(),
-        !cred.has(crate::process::capability::FSETID),
+        cred.clears_set_id(),
         limit,
         vectors,
         len,
@@ -506,7 +506,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             offset,
             len,
             super::resource::current_fsize(),
-            !cred.has(crate::process::capability::FSETID),
+            cred.clears_set_id(),
             |length| user_bytes::take(&node, &vectors, length, false),
         )
         .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, offset, bytes))

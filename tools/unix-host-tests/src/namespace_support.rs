@@ -17,13 +17,13 @@ pub mod fs {
         use super::attrs::InodeAttrs;
         pub struct Credentials {
             pub umask: u32,
-            pub euid: u32,
+            pub euid: super::attrs::Kuid,
         }
         impl Credentials {
             pub fn current(_real: bool) -> Result<Self, u64> {
                 Ok(Self {
                     umask: 0o022,
-                    euid: 0,
+                    euid: super::attrs::Kuid::ROOT,
                 })
             }
             pub fn may(&self, attrs: InodeAttrs, wanted: u32) -> bool {
@@ -112,7 +112,7 @@ pub mod fs {
                 dir: u64,
                 _: &[u8],
                 ino: u64,
-                _: u32,
+                _: super::super::attrs::Kuid,
                 _: Created,
                 bits: u32,
             ) -> Result<(), Errno> {
@@ -264,7 +264,7 @@ pub mod fifo_policy {
         nlink: u64,
         _cred: &super::fs::permissions::Credentials,
         _extra: Option<()>,
-    ) -> Result<u32, u64> {
+    ) -> Result<super::attrs::Kgid, u64> {
         assert!(attrs.is_dir());
         assert_eq!(nlink, 2);
         Ok(attrs.gid)
@@ -275,13 +275,13 @@ pub mod fifo_policy {
         cred: &super::fs::permissions::Credentials,
         owner: Option<()>,
         _acl: Option<&super::fs::attrs::posix_acl::Acl>,
-    ) -> Result<u32, u64> {
+    ) -> Result<super::attrs::Kgid, u64> {
         check_parent_access(parent.attrs, parent.nlink, cred, owner)
     }
     pub fn creation_mode(
         mode: u32,
         cred: &super::fs::permissions::Credentials,
-        _gid: u32,
+        _gid: super::attrs::Kgid,
         _dir: bool,
     ) -> u16 {
         (mode & !cred.umask) as u16
@@ -291,7 +291,7 @@ pub mod fifo_policy {
         _parent: super::InodeAttrs,
         mode: u32,
         cred: &super::fs::permissions::Credentials,
-        gid: u32,
+        gid: super::attrs::Kgid,
         dir: bool,
     ) -> (u16, Option<u32>) {
         (creation_mode(mode, cred, gid, dir), None)

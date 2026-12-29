@@ -8,22 +8,24 @@ pub mod shm;
 #[path = "../../../kernel/src/ipc/sysv/state.rs"]
 pub mod state;
 
+use crate::fs::attrs::{Kgid, Kuid};
+use crate::process::user_ns::{Over, UserNs};
 use crate::fs::permissions::Credentials;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::cell::{Cell, RefCell};
 
-pub(crate) fn access_granted(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
-    perm.permits(cred.euid, cred.has(crate::capability::IPC_OWNER), |gid| cred.in_group(gid), wanted)
+pub(crate) fn access_granted(perm: &state::IpcPerm, me: &Caller, wanted: u32) -> bool {
+    perm.permits(me.cred.euid, me.has(crate::capability::IPC_OWNER), |gid| me.cred.in_group(gid), wanted)
 }
 
-pub(crate) fn get_granted(perm: &state::IpcPerm, cred: &Credentials, flags: u32) -> bool {
-    perm.permits_get(cred.euid, cred.has(crate::capability::IPC_OWNER), |gid| cred.in_group(gid), flags)
+pub(crate) fn get_granted(perm: &state::IpcPerm, me: &Caller, flags: u32) -> bool {
+    perm.permits_get(me.cred.euid, me.has(crate::capability::IPC_OWNER), |gid| me.cred.in_group(gid), flags)
 }
 
-pub(crate) fn control_granted(perm: &state::IpcPerm, cred: &Credentials) -> bool {
-    perm.owned_by(cred.euid) || cred.has(crate::capability::SYS_ADMIN)
+pub(crate) fn control_granted(perm: &state::IpcPerm, me: &Caller) -> bool {
+    perm.owned_by(me.cred.euid) || me.has(crate::capability::SYS_ADMIN)
 }
 
 pub(crate) struct Caller {
@@ -32,8 +34,19 @@ pub(crate) struct Caller {
     pub row: u64,
 }
 
-/// Every call is in the initial IPC namespace.
+/// Process IDs are the first PID namespace's, as each caller here is in it.
+pub(crate) fn shown_pid(pid: i32) -> i32 {
+    pid
+}
+
+/// Every call is in the initial IPC namespace, which the first user namespace owns.
 impl Caller {
+    pub fn has(&self, capability: u32) -> bool {
+        self.cred.has(capability, Over::First)
+    }
+    pub fn reading<T>(&self, read: impl FnOnce(&state::Reader<'_>) -> T) -> T {
+        read(&state::Reader { own: &self.cred.user_ns, pid: &shown_pid })
+    }
     pub fn sem(&self) -> &crate::irq_safe_mutex::IrqSafeMutex<sem::SemTable> {
         &sem::SYSV_SEM
     }
@@ -46,13 +59,13 @@ impl Caller {
 /// sets it.
 pub(crate) fn caller() -> Result<Caller, u64> {
     let row = crate::CURRENT.with(|c| c.get());
-    let cred = Credentials { euid: EUID.with(Cell::get), egid: 0, groups: vec![], umask: 0 };
+    let cred = Credentials { euid: Kuid::stored(EUID.get()), egid: Kgid::ROOT, groups: vec![], umask: 0, user_ns: UserNs::FIRST };
     Ok(Caller { cred, pid: row as i32, row })
 }
 
 /// The fixture's real user and its RLIMIT_MEMLOCK.
-pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
-    Ok((0, LOCK_LIMIT.with(Cell::get)))
+pub(crate) fn lock_allowance() -> Result<(Kuid, u64), u64> {
+    Ok((Kuid::ROOT, LOCK_LIMIT.with(Cell::get)))
 }
 
 pub(crate) fn now() -> i64 {
