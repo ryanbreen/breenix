@@ -21,6 +21,7 @@ B11_SHA256 = 'a292e7cccc1767659facb869b7620d78022babd8acf64abaff5a693e7a5147f1'
 B12_SHA256 = '8483f6ed236804758a11b3296ec11b037c88948f555440d9b71e83e2abba2a71'
 B13_SHA256 = '546e7d501b232a71f646ab4d1b4c8d9018397fa103c9856864477f3fcdd9d66d'
 B14_SHA256 = '08fafe92da06aa744e2c573da3838d7f19c4f564632c20e974695315ac02b36a'
+B15_SHA256 = '446fdc406b26e3fff3a521614a07ed3dcbf58e7851b895fe036f8710d611b8c2'
 
 
 def module(path):
@@ -31,11 +32,11 @@ def module(path):
 
 
 class ProofGateTests(unittest.TestCase):
-    def test_recipe_and_gate_require_b14(self):
+    def test_recipe_and_gate_require_b15(self):
         recipe = (ROOT / 'scripts/build-qemu-gl.sh').read_text()
-        self.assertIn('PIN=10.0.12-utm-4d73aaf0-b14', recipe)
+        self.assertIn('PIN=10.0.12-utm-4d73aaf0-b15', recipe)
         gate = module(GATE)
-        self.assertEqual(gate.CURRENT_BUNDLE, '10.0.12-utm-4d73aaf0-b14')
+        self.assertEqual(gate.CURRENT_BUNDLE, '10.0.12-utm-4d73aaf0-b15')
         self.assertEqual(gate.ACCEPTED_BUNDLES, {
             '10.0.12-utm-4d73aaf0-b6':
                 '22d535323fa9ea1621c05b810d217818d58e3fed01178b68b5487ae8dcb60877',
@@ -46,6 +47,7 @@ class ProofGateTests(unittest.TestCase):
             '10.0.12-utm-4d73aaf0-b12': B12_SHA256,
             '10.0.12-utm-4d73aaf0-b13': B13_SHA256,
             '10.0.12-utm-4d73aaf0-b14': B14_SHA256,
+            '10.0.12-utm-4d73aaf0-b15': B15_SHA256,
         })
 
     def test_new_proof_refuses_historical_bundle_and_unknown_hash(self):
@@ -54,8 +56,8 @@ class ProofGateTests(unittest.TestCase):
         for bundle, digest, reason in (
                 ('10.0.12-utm-4d73aaf0-b6',
                  '22d535323fa9ea1621c05b810d217818d58e3fed01178b68b5487ae8dcb60877',
-                 'expected current b14 bundle'),
-                ('10.0.12-utm-4d73aaf0-b14', '0' * 64, 'QEMU identity mismatch')):
+                 'expected current b15 bundle'),
+                ('10.0.12-utm-4d73aaf0-b15', '0' * 64, 'QEMU identity mismatch')):
             with self.subTest(bundle=bundle, sha256=digest):
                 qemu = Path('/fixture') / bundle / 'QEMU-GL.app/Contents/MacOS/qemu-system-aarch64'
                 with patch.dict(os.environ, BREENIX_QEMU_UI_LAUNCHER=str(wrapper)), \
@@ -96,7 +98,7 @@ class ProofGateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(result.stdout)
             self.assertEqual(record['argv'], command[1:])
-            self.assertEqual(record['hashes']['qemu'], B14_SHA256)
+            self.assertEqual(record['hashes']['qemu'], B15_SHA256)
             native = subprocess.check_output([wrapper], text=True).strip()
             self.assertEqual(record['native_launcher'], native)
             self.assertNotEqual(native, wrapper)

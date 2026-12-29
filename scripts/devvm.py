@@ -576,7 +576,8 @@ def start(vm, display=True, collab_port=None, resolution=None, collab_asked=True
     deadline = time.monotonic() + READY_SECONDS
     while not ssh_answers(vm.port):
         if launcher.poll() is not None:
-            raise ValueError(f'the launcher exited with {launcher.returncode}; see {vm.log}')
+            said = vm.log.read_text(errors='replace').splitlines() or ['it said nothing']
+            raise ValueError(f'the launcher exited with {launcher.returncode}: {said[-1]} (see {vm.log})')
         if time.monotonic() > deadline:
             waiting = 'the guest has not answered' if vm.qemu() else 'QEMU has not started'
             raise ValueError(f'{waiting} after {READY_SECONDS} s; see {vm.log}')
