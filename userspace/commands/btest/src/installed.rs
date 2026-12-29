@@ -1,10 +1,11 @@
-//! Run suites on the programs that the image has, each at its place in the layout. Nothing is
-//! built, and the pass records that `btest install` trusts are neither read nor written.
+//! Run suites on the programs that the image has, each at its place in the layout. None of them
+//! is built, and the pass records that `btest install` trusts are neither read nor written.
 use super::*;
 
 pub fn run(
     names: &[String],
     graph: &selection::Graph,
+    helper: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
     id: &str,
     json: bool,
 ) -> Result<(Vec<Json>, bool), String> {
@@ -27,7 +28,10 @@ pub fn run(
             ("binary".into(), Json::object(binary)),
             ("pkg".into(), suite.program.clone().into()),
         ]);
-        match run_suite(&dir, &suite, &program, true, id, json) {
+        let cases = helper(&suite.program).and_then(|helper| {
+            run_suite(&dir, &suite, &program, helper.as_deref(), true, id, json)
+        });
+        match cases {
             Ok(cases) => {
                 failed |= !selection::complete(&cases, suite.cases.len());
                 result.extend(cases);

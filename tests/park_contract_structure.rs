@@ -244,6 +244,7 @@ const CLASSIFIED: &[(&str, &str, &str, &str)] = &[
     ("LEVEL", "kernel/src/signal/delivery.rs", "abandon_syscall_return", "E2.10e: the stop and signal machinery"),
     ("LEVEL", "kernel/src/signal/delivery.rs", "exit_on_syscall_return", "E2.10e: the stop and signal machinery"),
     ("LEVEL", "kernel/src/signal/delivery.rs", "hold_stopped_thread_on_syscall_return", "E2.10e: the stop and signal machinery"),
+    ("LEVEL", "kernel/src/syscall/ptrace.rs", "stop", "E2.10e: the stop and signal machinery, held for a tracer"),
 ];
 
 #[test]

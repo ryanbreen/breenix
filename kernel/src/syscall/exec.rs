@@ -98,8 +98,9 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
         .ok_or(super::errno::ESRCH as u64)?;
         match ended {
             Some(None) => return Ok(pid),
-            Some(Some((process, leader_row))) => {
+            Some(Some((process, leader_row, traces))) => {
                 drop(leader_row);
+                traces.into_iter().flatten().for_each(crate::process::manager::TraceEnded::settle);
                 super::pidfd::ended_or_reaped();
                 if let Some(thread) = crate::task::scheduler::current_thread_id() {
                     crate::task::scheduler::adopt_exec_owner(thread, process.as_u64());

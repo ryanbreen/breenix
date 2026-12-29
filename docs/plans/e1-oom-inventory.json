@@ -7628,11 +7628,11 @@
    "error": "ENOBUFS on send; ENOMEM on receive",
    "rollback": "before the answers are queued, or one is taken from the queue",
    "functions": [
-    "Listeners::now",
     "Listeners::tell",
     "NetlinkSock::queue",
     "NetlinkSock::recvmsg",
-    "open"
+    "open",
+    "sockets"
    ],
    "status": "converted",
    "reason": "try_reserve secures the entries, or the bytes to copy, before the extend. The registry entry, the list of listeners, and each copy of a notice are reserved before the push or extend."

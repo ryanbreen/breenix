@@ -135,14 +135,15 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 #[inline]
 pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     // The one test of the entry hook (`EntryHook`): clear for a thread without
-    // filters, which goes on. The frame is read after it.
-    if let Some(thread) = crate::task::thread::entry_hooked() {
-        if refused_at_entry(thread, frame) {
-            return;
-        }
-    }
-
-    let syscall_num = frame.syscall_number();
+    // filters and without a tracer that watches its calls, which goes on. The
+    // frame is read after it.
+    let syscall_num = match crate::task::thread::entry_hooked() {
+        None => frame.syscall_number(),
+        Some(thread) => match admitted_at_entry(thread, frame) {
+            Some(number) => number,
+            None => return,
+        },
+    };
     trace_entry(syscall_num);
     // The profiler's per-syscall count and time, both dispatch paths below.
     #[cfg(feature = "profile")]
@@ -194,9 +195,13 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     #[cfg(feature = "profile")]
     crate::profile::calltrace::record(crate::profile::calltrace::BODY_ENTER, syscall_num as u32, 0);
     let result = match resolved_num {
-        Some(SyscallNumber::Exit) => sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true),
+        Some(SyscallNumber::Exit) => {
+            crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
+            sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
+        }
         Some(SyscallNumber::ExitGroup) => {
             crate::syscall::handlers::end_thread_group_peers((arg1 as i32) & 0xff);
+            crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
             sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
         }
         Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
@@ -311,35 +316,39 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     Aarch64PerCpu::preemption_release();
 }
 
-/// Ask the filters of `thread`, the calling thread, about the call in `frame`.
-/// True when they refused it: the call did not run, and its return path has.
-/// It runs braked in a kill-custody section of its own, as a system call does,
-/// because ending the thread takes locks.
+/// Show the call in `frame` to the tracer of `thread`, the calling thread, and
+/// to its filters. The number to run, or None when they refused the call: it did
+/// not run, and its return path has. It runs braked in a kill-custody section of
+/// its own, as a system call does, because it may wait, and ending the thread
+/// takes locks.
 #[cold]
 #[inline(never)]
-fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64ExceptionFrame) -> bool {
-    use crate::syscall::seccomp::Refusal;
+fn admitted_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64ExceptionFrame) -> Option<u64> {
+    use crate::syscall::ptrace::Entry;
     const CLASS: crate::syscall::class::SyscallClass = crate::syscall::class::SyscallClass::Braked;
     let custody = crate::task::thread::KillCustody::enter_syscall_as(CLASS);
     let number = frame.syscall_number();
-    let args = [frame.arg1(), frame.arg2(), frame.arg3(), frame.arg4(), frame.arg5(), frame.arg6()];
-    let value = match crate::syscall::seccomp::refusal(thread, number, frame.elr, args) {
+    let admitted = match crate::syscall::ptrace::before_call(thread, frame, number) {
+        Entry::Run(number) => Ok(number),
+        Entry::Return(value) => Err(value),
         // As for a death by a signal: no exit record is formatted.
-        Some(Refusal::End(code)) => sys_exit_aarch64(code, Some(custody), false),
-        Some(Refusal::Return(value)) => Some(value),
-        None => None,
+        Entry::End(code) => {
+            crate::syscall::ptrace::exiting(code, frame);
+            sys_exit_aarch64(code, Some(custody), false)
+        }
     };
     crate::task::thread::syscall_return_braked(CLASS);
     drop(custody);
-    let Some(value) = value else {
-        return false;
+    let value = match admitted {
+        Ok(number) => return Some(number),
+        Err(value) => value,
     };
     trace_entry(number);
     trace_exit(value as i64);
     frame.set_return_value(value);
     deliver_on_syscall_return(frame);
     Aarch64PerCpu::preemption_release();
-    true
+    None
 }
 
 /// Trace function called before ERET to EL0 (for debugging).
@@ -369,11 +378,28 @@ pub extern "C" fn trace_eret_to_el0(_elr: u64, _spsr: u64) {
 /// in the kernel: the switch decision before the return can be put off, when
 /// another CPU holds this one's queue, and would let it run on.
 pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
+    if crate::per_cpu_aarch64::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
+        return crate::signal::user_work::WorkEnd::Return;
+    }
+    work_before_el0(frame)
+}
+
+/// The rest of `check_and_deliver_signals_aarch64`, for a thread that has
+/// something to do. Its registers and stack are no cost of a call that has not.
+#[cold]
+#[inline(never)]
+fn work_before_el0(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
     // A stop holds the thread, outside PM, until SIGCONT; what is pending then
     // is checked again, in this loop rather than by recursion.
+    // A traced thread tells its tracer of each signal before it is delivered.
     let mut abandon = false;
-    while deliver_signals_aarch64(frame, &mut abandon) {
-        crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+    loop {
+        crate::syscall::ptrace::report(frame);
+        if deliver_signals_aarch64(frame, &mut abandon) {
+            crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+        } else if abandon || !crate::syscall::ptrace::owes_more() {
+            break;
+        }
     }
     if abandon {
         crate::signal::user_work::WorkEnd::Abandon
@@ -430,6 +456,9 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
 
             // Check if there are any deliverable signals, or a stop in force
             if !crate::signal::delivery::needs_action_on_return_to_user(process) {
+                if process.signals.restore_wait_mask() {
+                    return true;
+                }
                 process.signals.clear_quiet_return_hint();
                 return false;
             }
@@ -449,7 +478,11 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
             // for that kill.
             if let Some(sig) = crate::signal::delivery::take_fatal_default_signal(process) {
                 let custody = crate::task::thread::KillCustody::try_enter();
+                let code = crate::signal::delivery::signal_death_exit_code(process, sig);
                 drop(manager_guard);
+                if sig != crate::signal::constants::SIGKILL {
+                    crate::syscall::ptrace::exiting(code, frame);
+                }
                 exit_by_signal_aarch64(sig, custody);
             }
 

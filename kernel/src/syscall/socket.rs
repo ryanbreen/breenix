@@ -56,6 +56,7 @@ const MSG_OOB: u32 = 0x1;
 const MSG_CTRUNC: u32 = 0x8;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_WAITALL: u32 = 0x100;
+const MSG_WAITFORONE: u32 = 0x1_0000;
 const MSG_NOSIGNAL: u32 = 0x4000;
 const MSG_FASTOPEN: u32 = 0x2000_0000;
 const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
@@ -1357,6 +1358,75 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
         Ok(received as u64)
     })())
 }
+
+/// struct mmsghdr of sendmmsg(2): a message, and how much of it was sent or received.
+const MMSGHDR_SIZE: u64 = 64;
+const MMSGHDR_LEN: u64 = 56;
+
+/// Pass up to `count` messages of the array at `at` to `each`, which says how
+/// long one was, or None to end without it. An error after the first message
+/// ends the call with the number that went through (sendmmsg(2), recvmmsg(2)).
+fn each_message(fd: u64, at: u64, count: u64, mut each: impl FnMut(u64, u64) -> Result<Option<u64>, i32>) -> SyscallResult {
+    const UIO_MAXIOV: u32 = 1024;
+    to_result((|| {
+        socket_from_fd(fd as i32)?;
+        for index in 0..u64::from((count as u32).min(UIO_MAXIOV)) {
+            let message = at.wrapping_add(index * MMSGHDR_SIZE);
+            let done = each(index, message).and_then(|length| {
+                let Some(length) = length else { return Ok(false) };
+                user(userptr::copy_to_user(message.wrapping_add(MMSGHDR_LEN) as *mut u32, &(length as u32)))?;
+                Ok(true)
+            });
+            match done {
+                Ok(true) => {}
+                Err(errno) if index == 0 => return Err(errno),
+                Ok(false) | Err(_) => return Ok(index),
+            }
+        }
+        Ok(u64::from((count as u32).min(UIO_MAXIOV)))
+    })())
+}
+
+fn length(result: SyscallResult) -> Result<Option<u64>, i32> {
+    match result {
+        SyscallResult::Ok(length) => Ok(Some(length)),
+        SyscallResult::Err(errno) => Err(errno as i32),
+    }
+}
+
+pub fn sys_sendmmsg(fd: u64, messages: u64, count: u64, flags: u64) -> SyscallResult {
+    each_message(fd, messages, count, |_, message| length(sys_sendmsg(fd, message, flags)))
+}
+
+/// recvmmsg(2): the time limit is looked at after each message only, and what
+/// is left of it is written back.
+pub fn sys_recvmmsg(fd: u64, messages: u64, count: u64, flags: u64, limit: u64) -> SyscallResult {
+    use crate::ipc::wait::{self, IpcDeadline};
+    let end = match wait::relative(limit) {
+        Ok(IpcDeadline::Monotonic(end)) => Some(end),
+        Ok(_) => None,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let one = flags as u32 & MSG_WAITFORONE != 0;
+    let flags = flags & !u64::from(MSG_WAITFORONE);
+    let left = || end.map(|end| end.saturating_sub(wait::monotonic_ns()));
+    let result = each_message(fd, messages, count, |index, message| {
+        if index > 0 && left() == Some(0) {
+            return Ok(None);
+        }
+        let flags = if one && index > 0 { flags | u64::from(MSG_DONTWAIT) } else { flags };
+        length(sys_recvmsg(fd, message, flags))
+    });
+    if let (Some(left), SyscallResult::Ok(_)) = (left(), &result) {
+        let time = super::time::Timespec { tv_sec: (left / NANOSECONDS) as i64, tv_nsec: (left % NANOSECONDS) as i64 };
+        if let Err(errno) = userptr::copy_to_user(limit as *mut super::time::Timespec, &time) {
+            return SyscallResult::Err(errno);
+        }
+    }
+    result
+}
+
+const NANOSECONDS: u64 = 1_000_000_000;
 
 crate::syscall::plain_data::plain_data! {
     IoVec { base, len }

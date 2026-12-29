@@ -60,6 +60,9 @@ pub struct ProcessCredentials {
 pub struct ExecIdentity {
     pub uid: Option<u32>,
     pub gid: Option<u32>,
+    /// Who executes it may not read it, so its process is not dumpable: its
+    /// memory would show the file.
+    pub unreadable: bool,
 }
 
 impl ExecIdentity {
@@ -73,6 +76,7 @@ impl ExecIdentity {
         Self {
             uid: (mode & 0o4000 != 0).then_some(attrs.uid),
             gid: (mode & 0o2010 == 0o2010).then_some(attrs.gid),
+            unreadable: false,
         }
     }
 
@@ -228,13 +232,15 @@ impl ProcessCredentials {
     /// - The saved IDs are then copied from the effective ones, set-ID or not.
     ///   The real IDs and the supplementary groups stay (POSIX.1-2024 exec,
     ///   execve(2)).
-    /// - Inspection is blocked when an effective ID changed, and open again
-    ///   after any other exec (PR_SET_DUMPABLE(2const)).
+    /// - Inspection is blocked when an effective ID changed, or when the caller
+    ///   may not read the file, and open again after any other exec
+    ///   (PR_SET_DUMPABLE(2const)).
     /// - The capabilities follow the IDs that the program starts with
     ///   (`Capabilities::after_exec`). What withholds an identity also keeps the
     ///   exec from adding a capability.
     pub fn after_exec(&self, image: ExecIdentity, shared_fs: bool) -> Self {
         let confined = self.no_new_privs || shared_fs;
+        let unreadable = image.unreadable;
         let image = if confined { ExecIdentity::default() } else { image };
         let euid = image.uid.unwrap_or(self.euid);
         let egid = image.gid.unwrap_or(self.egid);
@@ -243,7 +249,7 @@ impl ProcessCredentials {
             suid: euid,
             egid,
             sgid: egid,
-            inspection_blocked: (euid, egid) != (self.euid, self.egid),
+            inspection_blocked: unreadable || (euid, egid) != (self.euid, self.egid),
             capabilities: self.capabilities.after_exec(Exec {
                 real: self.uid,
                 effective: euid,
@@ -271,7 +277,7 @@ impl ProcessCredentials {
     }
 
     /// Whether this process may read `target`'s private state
-    /// (`privilege::may_inspect`): with CAP_SYS_PTRACE it may; otherwise this
+    /// (`ProcessManager::may_access`): with CAP_SYS_PTRACE it may; otherwise this
     /// process's real user and group must equal each of the target's three, the target
     /// must have kept its effective IDs at and since exec, and must hold no
     /// capability that this process lacks (ptrace(2), "Ptrace access mode checking").
@@ -387,6 +393,11 @@ mod tests {
         let mut clean = daemon.after_exec(ExecIdentity::default(), false);
         clean.setuid(5).unwrap();
         assert!(peer.may_inspect(&clean));
+        // Nor may anyone look into a program that its caller could not read.
+        for confined in [false, true] {
+            let closed = clean.after_exec(ExecIdentity { unreadable: true, ..Default::default() }, confined);
+            assert!(!closed.dumpable() && !peer.may_inspect(&closed));
+        }
         let mut group = ProcessCredentials::root();
         group.setuid(5).unwrap();
         group = group.after_exec(ExecIdentity::default(), false);
@@ -397,7 +408,7 @@ mod tests {
 
     #[test]
     fn exec_under_no_new_privs_gains_nothing() {
-        let set_id = ExecIdentity { uid: Some(0), gid: Some(0) };
+        let set_id = ExecIdentity { uid: Some(0), gid: Some(0), ..Default::default() };
         let mut me = user(5, 6);
         assert_eq!((me.after_exec(set_id, false).euid, me.no_new_privs), (0, false));
         me.no_new_privs = true;
@@ -407,7 +418,7 @@ mod tests {
         // The same exec from root keeps what root already holds.
         let mut root = ProcessCredentials::root();
         root.no_new_privs = true;
-        let ran = root.after_exec(ExecIdentity { uid: Some(5), gid: Some(6) }, false);
+        let ran = root.after_exec(ExecIdentity { uid: Some(5), gid: Some(6), ..Default::default() }, false);
         assert_eq!((ran.euid, ran.egid, ran.no_new_privs), (0, 0, true));
         // An effective ID the caller already had stays, and becomes the saved one.
         let mut toggled = user(5, 6);
@@ -442,7 +453,7 @@ mod tests {
                         [old.gid, old.egid, old.sgid] = groups;
                         old.groups = Arc::new(alloc::vec![8, 9]);
                         (old.no_new_privs, old.inspection_blocked) = (no_new_privs, blocked);
-                        let new = old.after_exec(ExecIdentity { uid, gid }, shared_fs);
+                        let new = old.after_exec(ExecIdentity { uid, gid, ..Default::default() }, shared_fs);
 
                         let withheld = no_new_privs || shared_fs;
                         let [new_users, new_groups] =
@@ -529,7 +540,7 @@ mod tests {
         let mut group = user(5, 6);
         group.egid = 9;
         assert!(!me.may_inspect(&group));
-        let setuid = me.after_exec(ExecIdentity { uid: Some(7), gid: None }, false);
+        let setuid = me.after_exec(ExecIdentity { uid: Some(7), gid: None, ..Default::default() }, false);
         assert!(setuid.inspection_blocked);
         let mut dropped = setuid.clone();
         dropped.setuid(5).unwrap();

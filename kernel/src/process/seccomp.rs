@@ -46,6 +46,7 @@ const DATA_SIZE: u32 = 64;
 pub const RET_KILL_PROCESS: u32 = 0x8000_0000;
 pub const RET_KILL_THREAD: u32 = 0x0000_0000;
 pub const RET_ERRNO: u32 = 0x0005_0000;
+pub const RET_TRACE: u32 = 0x7ff0_0000;
 pub const RET_ALLOW: u32 = 0x7fff_0000;
 const RET_ACTION_FULL: u32 = 0xffff_0000;
 const RET_DATA: u32 = 0x0000_ffff;
@@ -347,6 +348,9 @@ pub enum Verdict {
     Allow,
     /// Do not run it, and return this errno. 0 is a success without the call.
     Errno(u32),
+    /// Tell the thread's tracer, with this data; without one that asked for
+    /// it, do not run it (ENOSYS).
+    Trace(u32),
     /// Do not run it, and end the calling thread.
     KillThread,
     /// Do not run it, and end the process.
@@ -354,12 +358,13 @@ pub enum Verdict {
 }
 
 /// The verdict a filter's return value gives. An action Breenix does not have
-/// (SECCOMP_RET_TRAP, _USER_NOTIF, _TRACE, and _LOG) ends the process, as
+/// (SECCOMP_RET_TRAP, _USER_NOTIF, and _LOG) ends the process, as
 /// seccomp(2) gives for an action the kernel does not know.
 fn verdict(value: u32) -> Verdict {
     match value & RET_ACTION_FULL {
         RET_ALLOW => Verdict::Allow,
         RET_ERRNO => Verdict::Errno((value & RET_DATA).min(MAX_ERRNO)),
+        RET_TRACE => Verdict::Trace(value & RET_DATA),
         RET_KILL_THREAD => Verdict::KillThread,
         _ => Verdict::KillProcess,
     }
@@ -368,7 +373,7 @@ fn verdict(value: u32) -> Verdict {
 /// SECCOMP_GET_ACTION_AVAIL: whether `action` is one the kernel has. A value
 /// with data bits set is not an action.
 pub fn has_action(action: u32) -> bool {
-    matches!(action, RET_KILL_PROCESS | RET_KILL_THREAD | RET_ERRNO | RET_ALLOW)
+    matches!(action, RET_KILL_PROCESS | RET_KILL_THREAD | RET_ERRNO | RET_TRACE | RET_ALLOW)
 }
 
 /// One installed filter, and the filters installed before it. Threads that
@@ -410,8 +415,10 @@ impl Drop for Filter {
     }
 }
 
-/// Work a thread has at system call entry.
+/// Work a thread has at system call entry: its filters, and the tracer that
+/// asked for its calls.
 const FILTERED: u32 = 1;
+const TRACED: u32 = 2;
 
 /// A thread's entry hook: the word system call entry tests, and the thread's
 /// filters. No call removes one: exec keeps the hook, and a new thread
@@ -437,6 +444,21 @@ impl EntryHook {
     #[inline(always)]
     pub fn armed(&self) -> bool {
         self.work.load(Ordering::Relaxed) != 0
+    }
+
+    /// Whether the thread's tracer is to see its system calls.
+    pub fn traced(&self) -> bool {
+        self.work.load(Ordering::Relaxed) & TRACED != 0
+    }
+
+    /// Set by a tracer, with PROCESS_MANAGER held, while the thread is in a
+    /// stop, and taken back when it lets go.
+    pub fn set_traced(&self, traced: bool) {
+        if traced {
+            self.work.fetch_or(TRACED, Ordering::Relaxed);
+        } else {
+            self.work.fetch_and(!TRACED, Ordering::Relaxed);
+        }
     }
 
     fn newest(&self) -> Option<&Filter> {
@@ -744,14 +766,16 @@ mod tests {
             (0x7ffe_0000, Verdict::KillProcess),
             (0x8001_0000, Verdict::KillProcess),
             (0xffff_0000, Verdict::KillProcess),
-            // TRAP, USER_NOTIF, TRACE, and LOG, which Breenix does not have.
+            (RET_TRACE, Verdict::Trace(0)),
+            (RET_TRACE | 0xffff, Verdict::Trace(0xffff)),
+            // TRAP, USER_NOTIF, and LOG, which Breenix does not have.
             (0x0003_0000, Verdict::KillProcess),
             (0x7fc0_0000, Verdict::KillProcess),
-            (0x7ff0_0000, Verdict::KillProcess),
             (0x7ffc_0000, Verdict::KillProcess),
         ] {
             assert_eq!(answer(&hook(&[value])), want, "{value:#x}");
-            assert_eq!(has_action(value), matches!(value, RET_ALLOW | RET_KILL_THREAD | RET_KILL_PROCESS | RET_ERRNO));
+            let actions = [RET_ALLOW, RET_TRACE, RET_KILL_THREAD, RET_KILL_PROCESS, RET_ERRNO];
+            assert_eq!(has_action(value), actions.contains(&value));
         }
     }
 
@@ -761,6 +785,8 @@ mod tests {
         for (values, want) in [
             (&[RET_ERRNO | 5, RET_ERRNO | 6][..], Verdict::Errno(6)),
             (&[RET_ERRNO | 5, RET_ALLOW], Verdict::Errno(5)),
+            (&[RET_ERRNO | 5, RET_TRACE | 6], Verdict::Errno(5)),
+            (&[RET_TRACE | 6, RET_ALLOW], Verdict::Trace(6)),
             (&[RET_ALLOW, RET_ERRNO | 6], Verdict::Errno(6)),
             (&[RET_ERRNO | 5, RET_KILL_THREAD], Verdict::KillThread),
             (&[RET_KILL_THREAD, RET_ERRNO | 5], Verdict::KillThread),

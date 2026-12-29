@@ -36,7 +36,7 @@ fn nanoseconds(ts: Timespec, relative: bool) -> Result<u64, u64> {
     )
 }
 
-fn monotonic_ns() -> u64 {
+pub(crate) fn monotonic_ns() -> u64 {
     let (sec, nsec) = crate::time::get_monotonic_time_ns();
     sec.saturating_mul(1_000_000_000).saturating_add(nsec)
 }

@@ -10,6 +10,7 @@
 use super::SyscallResult;
 use crate::process::namespaces::Fresh;
 use crate::process::process::Process;
+use crate::process::ptrace;
 use crate::task::thread::{CpuContext, Thread, ThreadPrivilege};
 use alloc::sync::Arc;
 
@@ -190,6 +191,7 @@ pub fn sys_vfork(flags: u64, clone: &ForkClone, context: impl FnOnce() -> CpuCon
         return Some(SyscallResult::Err(super::errno::ENOMEM as u64));
     };
     let mut context = context();
+    let traced = super::ptrace::traced_registers(&context);
     clone.apply_to_context(&mut context);
     #[cfg(target_arch = "x86_64")]
     let (stack, pc) = {
@@ -205,7 +207,11 @@ pub fn sys_vfork(flags: u64, clone: &ForkClone, context: impl FnOnce() -> CpuCon
     let start = Vfork { context, hold, clone, refused_init: &mut refused_init };
     let created = sys_clone_thread(flags, stack, pc, 0, 0, 0, Some(start));
     match created {
-        SyscallResult::Ok(_) => wait.wait(crate::memory::address_space::current().as_deref()),
+        SyscallResult::Ok(child) => {
+            super::ptrace::vforked(traced, child, || {
+                wait.wait(crate::memory::address_space::current().as_deref())
+            });
+        }
         SyscallResult::Err(_) if refused_init => return None,
         SyscallResult::Err(_) => {}
     }
@@ -522,6 +528,7 @@ pub fn sys_clone_thread(
         };
         ctx
     };
+    let vforks = vfork.is_some();
     // A vfork child goes on from its creator's registers instead.
     let (child_context, hold, clone_args) = match vfork {
         None => (child_context, None, None),
@@ -723,6 +730,19 @@ pub fn sys_clone_thread(
     if flags & CLONE_THREAD != 0 {
         crate::signal::delivery::inherit_stop(&mut child_process, parent);
     }
+    // clone(2)'s event is a fork's for a child whose end sends SIGCHLD
+    // (ptrace(2), PTRACE_O_TRACECLONE).
+    let event = match (vforks, flags & CSIGNAL) {
+        (true, _) => ptrace::event::VFORK,
+        (false, SIGCHLD) => ptrace::event::FORK,
+        (false, _) => ptrace::event::CLONE,
+    };
+    if crate::process::ProcessManager::trace_child(parent, &mut child_process, event).is_err() {
+        if shares_undo {
+            crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
+        }
+        return enomem();
+    }
 
     // Set clear_child_tid for thread exit notification
     if flags & CLONE_CHILD_CLEARTID != 0 && child_tidptr != 0 {
@@ -816,6 +836,12 @@ pub fn sys_clone_thread(
     if flags & CLONE_THREAD == 0 {
         if let Some(parent) = manager.get_process_mut(parent_pid) {
             parent.add_child(child_pid);
+        }
+    }
+    // Of a vfork its tracer hears before the wait (`sys_vfork`).
+    if !vforks {
+        if let Some(parent) = manager.get_process_mut(parent_pid) {
+            parent.note_event(event, child_pid.as_u64());
         }
     }
 

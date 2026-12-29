@@ -144,6 +144,8 @@ pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
 /// SIGCHLD: the child stopped
 pub const CLD_STOPPED: i32 = 5;
+/// si_code for SIGCHLD: a traced child has stopped for its tracer
+pub const CLD_TRAPPED: i32 = 4;
 /// SIGCHLD: the stopped child continued
 pub const CLD_CONTINUED: i32 = 6;
 

@@ -598,7 +598,7 @@
         },
         {
           "id": "seccomp-refusals",
-          "title": "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and four actions (EOPNOTSUPP) are stubs"
+          "title": "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and three actions (EOPNOTSUPP) are stubs"
         },
         {
           "id": "proc-fd-other",
@@ -647,6 +647,92 @@
         {
           "id": "window-other-eperm",
           "title": "A user cannot list, read, map or exchange input with another user's window (EPERM)"
+        }
+      ]
+    },
+    {
+      "id": "ptrace",
+      "title": "ptrace(2): stops, waits, requests, memory, and who may trace whom",
+      "cases": [
+        {
+          "id": "ptrace-calls",
+          "title": "PTRACE_SEIZE, PTRACE_INTERRUPT, and PTRACE_SYSCALL stop a thread at the start and the end of each call, with the wait status and siginfo of ptrace(2), and PTRACE_GET_SYSCALL_INFO gives the call's number, arguments, addresses, and result"
+        },
+        {
+          "id": "ptrace-traceme-exec",
+          "title": "A child that asks its parent to trace it stops at its signals, at its calls, and at an exec: with PTRACE_EVENT_EXEC when the tracer asked for it, and with a SIGTRAP when not"
+        },
+        {
+          "id": "ptrace-children",
+          "title": "The events for fork, vfork, the end of a vfork, clone, and exit come with their messages, and each new child or thread starts traced"
+        },
+        {
+          "id": "ptrace-signals",
+          "title": "A signal stops the thread before it is delivered, and the tracer withholds it, gives another, which then comes from the tracer, or changes its siginfo; ignored and blocked signals do as ptrace(2) says"
+        },
+        {
+          "id": "ptrace-restarts",
+          "title": "A call that a signal or an interruption breaks off ends with the restart code that the tracer sees, and is made again, goes on with its time, or fails with EINTR"
+        },
+        {
+          "id": "ptrace-group-stop",
+          "title": "A stopped process shows its tracer a group stop, PTRACE_LISTEN keeps it stopped until SIGCONT, and its parent hears of the stop as before"
+        },
+        {
+          "id": "ptrace-change-call",
+          "title": "The tracer changes a call's number, its arguments, and its result, and leaves a call out, a sleep that would go on among them"
+        },
+        {
+          "id": "ptrace-filter",
+          "title": "SECCOMP_RET_TRACE stops the thread for a tracer that asked for it, and fails with ENOSYS without one"
+        },
+        {
+          "id": "ptrace-memory",
+          "title": "process_vm_readv, process_vm_writev, PTRACE_PEEKDATA, and PTRACE_POKEDATA read and write another process, as far as both sides can be reached"
+        },
+        {
+          "id": "ptrace-requests",
+          "title": "PTRACE_GETREGSET and PTRACE_SETREGSET, PTRACE_GETSIGMASK and PTRACE_SETSIGMASK, and requests that are wrong, unknown, or made of a thread that runs (EIO, EINVAL, EFAULT, ESRCH)"
+        },
+        {
+          "id": "ptrace-waits",
+          "title": "wait4 and waitid report the stops of traced threads, with __WALL, __WNOTHREAD, WNOWAIT, and WNOHANG, to the tracer, and the end to the tracer first and then to the parent"
+        },
+        {
+          "id": "ptrace-tracer-threads",
+          "title": "Several threads of a tracer wait for another's child: each hears that it is let go or has ended, one gets its status, and then its parent does; and a thread is traced by the number that gettid gives"
+        },
+        {
+          "id": "ptrace-attach-stopped",
+          "title": "PTRACE_SEIZE and PTRACE_ATTACH of a program that is already stopped give a stop, and it stays stopped when it is let go, until SIGCONT"
+        },
+        {
+          "id": "ptrace-leave",
+          "title": "PTRACE_DETACH lets a thread go from each kind of stop, with a signal or without"
+        },
+        {
+          "id": "ptrace-tracer-ends",
+          "title": "When the tracer ends, the threads that it traced go on, or are killed with PTRACE_O_EXITKILL"
+        },
+        {
+          "id": "ptrace-killed",
+          "title": "SIGKILL ends a thread in each kind of stop, before it makes the call at whose start it stands, and its process is reaped"
+        },
+        {
+          "id": "ptrace-exec-in-thread",
+          "title": "An exec in one of several traced threads leaves one thread, with the number of the process, and reports the number that it had"
+        },
+        {
+          "id": "ptrace-status",
+          "title": "/proc/<pid>/status shows the state t and TracerPid"
+        },
+        {
+          "id": "ptrace-who-may",
+          "title": "A user traces, reads the memory of, and sees in /proc only processes with all the same user and group numbers, that may be dumped, and that have no more capabilities; root all but init, and nobody itself"
+        },
+        {
+          "id": "ptrace-set-user-id",
+          "title": "A set-user-ID program that a traced process starts runs without its rights, unless root traces it, and one that runs already cannot be traced by a user"
         }
       ]
     },
