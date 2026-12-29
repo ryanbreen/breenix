@@ -1478,7 +1478,7 @@ fn a_failed_filesystem_never_gives_its_data_up() {
         }
         assert_eq!(unmount::unmount(4_715, unmount::MNT_DETACH), Ok(()));
         assert!(registry::enter((0, 4_715)).is_none());
-        assert!(unmount::end_idle(), "it is asked again later");
+        assert!(unmount::end_idle().is_some(), "it is asked again later");
         assert_eq!(listed(&fs, ROOT), ["f"]);
         assert!(fs.failure().is_some());
         assert!(disk.0.bytes() == was);
@@ -1509,7 +1509,8 @@ impl BlockDevice for Slow {
     fn num_blocks(&self) -> u64 {
         self.0.num_blocks()
     }
-    /// 1 asks for the next flush to stop, 2 says that it has, and 0 lets it go.
+    /// 1 asks for the next flush to stop, 2 says that it has, and 0 lets it go. 3 lets it
+    /// go and fails, and every one after it.
     fn flush(&self) -> Result<(), BlockError> {
         let mut state = self.1 .0.lock().unwrap();
         if *state == 1 {
@@ -1519,8 +1520,19 @@ impl BlockDevice for Slow {
                 state = self.1 .1.wait(state).unwrap();
             }
         }
-        Ok(())
+        if *state == 3 { Err(BlockError::IoError) } else { Ok(()) }
     }
+}
+
+pub(crate) type Gate = Arc<(Mutex<u32>, std::sync::Condvar)>;
+
+/// A filesystem on such a disk, mounted as `id`, with something to write.
+pub(crate) fn waiting(id: usize) -> (Arc<Fat>, Gate) {
+    let gate = Gate::default();
+    let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
+    let fs = Fat::new(id, Box::new(Slow(FAT12.make(), gate.clone())), options, false).unwrap();
+    write(&fs, &file(&fs, ROOT, "f").unwrap(), 0, b"some bytes").unwrap();
+    (fs, gate)
 }
 
 #[test]

@@ -7,14 +7,15 @@
 //! the table holds one, asked and done under the table's lock (`MountTable::take`).
 //! MNT_DETACH takes the names away at once and nothing else: each mount ends when its last
 //! user goes. A filesystem ends with its last mount, whichever that was, with everything
-//! written first. An ordinary unmount tells an error of that, and the mount is back where it
-//! was. A detached mount's filesystem is asked again until it can: only MNT_FORCE on a
-//! daemon's filesystem gives data up.
+//! written first. While it ends the mount keeps its place, and a walk that comes there waits
+//! to see whether it goes. An ordinary unmount tells an error of that, and the mount stays. A
+//! detached mount's filesystem is asked again until it can, by the kernel and not by the
+//! caller: only MNT_FORCE on a daemon's filesystem gives data up.
 //!
 //! Also builds in tools/vfs-host-tests.
 use super::{mount as registry, FileSystem};
 use crate::fs::errno::Errno;
-use crate::syscall::errno::{EBUSY, EINTR, EOPNOTSUPP};
+use crate::syscall::errno::{EBUSY, EIO, EOPNOTSUPP};
 use registry::Taken;
 
 pub const MNT_FORCE: u64 = 1;
@@ -25,38 +26,41 @@ pub fn unmount(id: usize, flags: u64) -> Result<(), Errno> {
     if flags & MNT_DETACH != 0 {
         kernel::ready()?;
         registry::detach(id)?;
-        end_idle();
+        kernel::clear(id);
         return Ok(());
     }
     if flags & MNT_FORCE != 0 && registry::is_user(id) {
         return force(id);
     }
-    let taken = match registry::take(id) {
-        Err(Errno(EBUSY)) => kernel::settle(|| registry::take(id))?,
-        taken => taken?,
-    };
-    end(id, taken).inspect_err(|_| {
-        registry::put_back(id);
-        kernel::ended();
-    })
+    // What is dirty can take long, and a filesystem on a loop device waits for the one its
+    // file is on, which can be frozen. That is here, with the mount as it was for everybody,
+    // and a kill ends it. What is left for the end has a deadline.
+    if let Some(fs) = settled(|| registry::would_end(id))? {
+        fs.sync()?;
+    }
+    let taken = settled(|| registry::take(id))?;
+    end(id, taken).inspect_err(|error| refuse(id, error.0))
+}
+
+/// `ask`, and again while a program that has ended still gives up what it used.
+fn settled<T>(ask: impl Fn() -> Result<T, Errno>) -> Result<T, Errno> {
+    match ask() {
+        Err(Errno(EBUSY)) => kernel::settle(ask),
+        answer => answer,
+    }
 }
 
 /// MNT_FORCE for a daemon's filesystem: it ends at once with its last mount, and what is
 /// open there fails (ENOTCONN). One of several mounts loses its name only.
 fn force(id: usize) -> Result<(), Errno> {
-    if registry::is_shared(id) {
-        return unmount(id, MNT_DETACH);
+    match registry::force(id)? {
+        Some(taken) => end(id, taken),
+        None => unmount(id, MNT_DETACH),
     }
-    let bridge = registry::bridge(id as u64);
-    registry::unmount(id, true)?;
-    if let Some(bridge) = bridge {
-        kernel::served_no_more(bridge);
-    }
-    Ok(())
 }
 
 /// Do what is left for mount `id`, which `registry::take` took. After an error the caller
-/// puts the mount back.
+/// says `refuse`.
 fn end(id: usize, taken: Taken) -> Result<(), Errno> {
     let (fs, staged) = match taken {
         Taken::Nothing => return Ok(()),
@@ -84,59 +88,83 @@ fn end(id: usize, taken: Taken) -> Result<(), Errno> {
     Ok(())
 }
 
+/// The filesystem of mount `id` goes on, after an `error`.
+fn refuse(id: usize, error: i32) {
+    if let Some(refusals) = registry::put_back(id, kernel::now()) {
+        if refusals == 1 {
+            kernel::refused(id, error);
+        }
+        // It can have been detached while an ordinary unmount asked, when `end_idle` passed
+        // over it.
+        last_user_gone();
+    }
+    kernel::ended();
+}
+
 /// Write out what is dirty and stop. A freeze (fsfreeze(8)) holds through this: a refusal
 /// leaves the filesystem frozen.
 fn stop(fs: &dyn FileSystem) -> Result<(), Errno> {
-    // What is dirty can take longer than the shutdown may, and a filesystem on
-    // a loop device waits for the one its file is on, which can be frozen. That
-    // wait is here, where it has no deadline and a kill ends it with the mount
-    // as it was. The shutdown tells any other error.
-    if fs.sync() == Err(Errno(EINTR)) {
-        return Err(Errno(EINTR));
-    }
+    // Without this nothing is shut down: BreenFS drops what it could not write as it stops,
+    // and calls that a success (`teardown_result`), which it is for a machine going down.
+    fs.sync()?;
+    let failed = fs.failure().is_some();
     match fs.shutdown("umount", kernel::deadline()) {
         // One that the boot mounted and that never stops.
-        Err(Errno(EOPNOTSUPP)) => fs.sync(),
+        Err(Errno(EOPNOTSUPP)) => Ok(()),
+        // It failed as it stopped, in the same way.
+        Ok(()) if !failed && fs.failure().is_some() => {
+            let _ = fs.init_service();
+            Err(Errno(EIO))
+        }
         stopped => stopped,
     }
 }
 
-/// End the detached mounts that nobody uses any more. Whether one is left whose filesystem
-/// could not end.
-pub fn end_idle() -> bool {
-    let (mut after, mut left) = (0, false);
-    while let Some(id) = registry::idle(after) {
+/// End the detached mounts that nobody uses any more. When one that could not end is to be
+/// asked again (`MountTable::put_back`).
+pub fn end_idle() -> Option<u64> {
+    let mut after = 0;
+    while let Some(id) = registry::idle(after, kernel::now()) {
         after = id;
         // Another caller can have taken it since.
         let Ok(taken) = registry::take(id) else { continue };
-        if let Err(Errno(error)) = end(id, taken) {
-            left = true;
-            if registry::put_back(id) {
-                kernel::refused(id, error);
-            }
-            kernel::ended();
+        match &taken {
+            // It waits for as long as the filesystem that its device's file is on is frozen.
+            Taken::Ending { fs, .. } if fs.stacked() => kernel::apart(id, taken),
+            _ => end_detached(id, taken),
         }
     }
-    left
+    registry::next_idle()
 }
 
+fn end_detached(id: usize, taken: Taken) {
+    match end(id, taken) {
+        Ok(()) => kernel::ended(),
+        Err(Errno(error)) => refuse(id, error),
+    }
+}
+
+pub use kernel::wait_ended;
 #[cfg(not(test))]
-pub use kernel::{last_user_gone, wait_ended};
+pub use kernel::last_user_gone;
 #[cfg(test)]
 pub fn last_user_gone() {}
 
 /// What the end of a mount needs of the rest of the kernel.
 #[cfg(not(test))]
 mod kernel {
-    use super::{registry, Errno};
+    use super::{end_detached, refuse, registry, Errno, Taken};
     use crate::block::{claims::Extent, loops};
     use crate::process::namespaces;
-    use crate::syscall::errno::EBUSY;
+    use crate::syscall::errno::{EBUSY, EINTR, ENOMEM};
     use crate::memory::process_memory::mappings_leave;
-    use crate::task::{park, waitqueue::WaitQueue};
+    use crate::task::{kthread::kthread_run, park, waitqueue::WaitQueue};
+    use core::sync::atomic::{AtomicU64, Ordering};
 
     /// Woken when a filesystem has ended, or goes on.
     static ENDS: WaitQueue = WaitQueue::new();
+    /// How often that was. Who waits reads it before the table, and then waits for a change.
+    static ENDED: AtomicU64 = AtomicU64::new(0);
 
     /// Have the thread that ends what is detached run. ENOMEM before anything has changed.
     pub fn ready() -> Result<(), Errno> {
@@ -147,24 +175,26 @@ mod kernel {
         namespaces::mount_idle();
     }
 
-    fn now_ns() -> u64 {
+    /// Nanoseconds since the boot.
+    pub fn now() -> u64 {
         let (seconds, nanos) = crate::time::get_monotonic_time_ns();
         seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
     }
 
     /// Ten seconds from now, for a filesystem's shutdown.
     pub fn deadline() -> u64 {
-        now_ns().saturating_add(10_000_000_000)
+        now().saturating_add(10_000_000_000)
     }
 
     /// Ask again while a program that has ended still gives up what it used, which it does a
     /// little after its parent can know: for a second at most.
-    pub fn settle<T>(mut ask: impl FnMut() -> Result<T, Errno>) -> Result<T, Errno> {
+    pub fn settle<T>(ask: impl Fn() -> Result<T, Errno>) -> Result<T, Errno> {
         const PAUSE_NS: u64 = 10_000_000;
-        let until = now_ns().saturating_add(1_000_000_000);
-        while mappings_leave() && now_ns() < until && !park::kill_pending() {
-            let pause = Some(now_ns().saturating_add(PAUSE_NS));
-            let _ = park::wait(&ENDS, || true, pause, park::WaitMode::Uninterruptible);
+        let until = now().saturating_add(1_000_000_000);
+        while mappings_leave() && now() < until && !park::kill_pending() {
+            // Asleep, since on one CPU nobody else gives anything up before this thread stops.
+            let pause = Some(now().saturating_add(PAUSE_NS));
+            let _ = park::wait(&ENDS, || false, pause, park::WaitMode::Uninterruptible);
             match ask() {
                 Err(Errno(EBUSY)) => {}
                 done => return done,
@@ -174,23 +204,54 @@ mod kernel {
     }
 
     pub fn ended() {
+        ENDED.fetch_add(1, Ordering::AcqRel);
         ENDS.notify_all();
     }
 
-    /// Wait while the filesystem of mount `id` ends: false if it does not. EINTR for a caller
+    /// Wait while `ends`, until the time `until`. Whether it waited at all. EINTR for a caller
     /// that is killed.
-    pub fn wait_ended(id: usize) -> Result<bool, Errno> {
-        use crate::syscall::errno::EINTR;
+    fn wait_while(ends: impl Fn() -> bool, until: Option<u64>) -> Result<bool, Errno> {
         let mut waited = false;
-        while registry::is_ending(id) {
+        loop {
+            // Read first: an end after this one is a change, whenever it comes.
+            let seen = ENDED.load(Ordering::Acquire);
+            if !ends() || until.is_some_and(|until| now() >= until) {
+                return Ok(waited);
+            }
             waited = true;
-            match park::wait(&ENDS, || registry::is_ending(id), None, park::WaitMode::Killable) {
+            match park::wait(&ENDS, || ENDED.load(Ordering::Acquire) != seen, until, park::WaitMode::Killable) {
                 Ok(park::WaitEnd::Killed) | Err(_) => return Err(Errno(EINTR)),
                 Ok(park::WaitEnd::NoMemory) => park::retry_pause(),
                 Ok(_) => {}
             }
         }
-        Ok(waited)
+    }
+
+    /// Wait while the filesystem of mount `id` ends: false if it does not. EINTR for a caller
+    /// that is killed.
+    pub fn wait_ended(id: usize) -> Result<bool, Errno> {
+        wait_while(|| registry::is_ending(id), None)
+    }
+
+    /// Have what `registry::detach(id)` left without a user end, and give it a second: mostly
+    /// the disk is free when the caller goes on. The caller may be the one that thaws what
+    /// such a filesystem waits for, so it does not wait for longer.
+    pub fn clear(id: usize) {
+        namespaces::mount_idle();
+        namespaces::kick();
+        let _ = wait_while(|| registry::is_clearing(id), Some(now().saturating_add(1_000_000_000)));
+    }
+
+    /// `end_detached` in a thread of its own.
+    pub fn apart(id: usize, taken: Taken) {
+        let end = move || {
+            // SAFETY: a kernel thread starts with interrupts masked, and holds no lock here.
+            unsafe { crate::arch_enable_interrupts() };
+            end_detached(id, taken);
+        };
+        if kthread_run(end, "unmount").is_err() {
+            refuse(id, ENOMEM);
+        }
     }
 
     /// The filesystem of a loop device's file can be unmounted once the device has closed it.
@@ -222,11 +283,29 @@ pub mod kernel {
     pub fn ready() -> Result<(), Errno> {
         Ok(())
     }
+    /// Later than any time at which a filesystem is to be asked again.
+    pub fn now() -> u64 {
+        u64::MAX
+    }
     pub fn deadline() -> u64 {
         u64::MAX
     }
-    pub fn settle<T>(mut ask: impl FnMut() -> Result<T, Errno>) -> Result<T, Errno> {
+    pub fn settle<T>(ask: impl Fn() -> Result<T, Errno>) -> Result<T, Errno> {
         ask()
+    }
+    pub fn wait_ended(id: usize) -> Result<bool, Errno> {
+        let mut waited = false;
+        while super::registry::is_ending(id) {
+            waited = true;
+            std::thread::yield_now();
+        }
+        Ok(waited)
+    }
+    pub fn clear(_: usize) {
+        super::end_idle();
+    }
+    pub fn apart(id: usize, taken: super::Taken) {
+        super::end_detached(id, taken);
     }
     pub fn ended() {}
     pub fn closed(_: Option<Extent>) {}

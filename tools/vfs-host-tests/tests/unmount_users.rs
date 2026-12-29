@@ -2,20 +2,20 @@
 //! and of a disk that is mounted in two places, through the entry that the system call
 //! uses (#4480, #4481).
 use crate::{
-    block::cache::BufferCache,
+    block::{cache::BufferCache, claims::Extent, BlockDevice, BlockError},
     breenfs::vfs::BreenFs,
     errno::Errno,
     memory::file_map::bind_host,
     read_conformance::{Disk, NoWait},
     statfs_support::{mount as registry, unmount::{self, MNT_DETACH}, TEST_MOUNTS},
-    syscall_errno::{EBUSY, EINVAL},
+    syscall_errno::{EBUSY, EINVAL, EIO},
     vfs::*,
 };
 use std::sync::Arc;
 
 type Fs = Arc<BreenFs<NoWait>>;
 
-fn mounted(disk: Arc<Disk>, id: usize) -> Fs {
+fn mounted(disk: Arc<dyn BlockDevice>, id: usize) -> Fs {
     let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
     registry::register(registry::MountPoint::new(
         id, format!("/unmount-users-{id}").into_bytes(), "breenfs", Default::default(),
@@ -124,13 +124,58 @@ fn a_lazy_unmount_ends_the_filesystem_with_its_last_user() {
     let open = registry::hold(4_485, true).unwrap();
     assert_eq!(unmount(4_485, MNT_DETACH), Ok(()));
     assert_eq!(registry::enter((0, 4_485)).map(|_| ()), None);
-    assert!(!unmount::end_idle());
+    assert_eq!(unmount::end_idle(), None);
     assert_eq!(write(&fs, &node, b"after!"), Ok(6));
     drop((open, node));
-    assert!(!unmount::end_idle());
+    assert_eq!(unmount::end_idle(), None);
     assert!(registry::filesystem(4_485).is_err());
     drop(fs);
     assert_eq!(read_back(disk, b"open", 6), b"after!");
+}
+
+/// A disk that takes no more writes once it is broken.
+struct Breaking(Arc<Disk>, std::sync::atomic::AtomicBool);
+
+impl BlockDevice for Breaking {
+    fn identity(&self) -> usize { self.0.identity() }
+    fn extent(&self) -> Extent { self.0.extent() }
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> { self.0.read_block(block, bytes) }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) { Err(BlockError::IoError) } else { self.0.write_block(block, bytes) }
+    }
+    fn block_size(&self) -> usize { self.0.block_size() }
+    fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+    fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+}
+
+/// Defect: BreenFS calls it a success when it stops without having written everything, and
+/// so an unmount of either kind dropped what the disk had not taken, and told nobody.
+#[test]
+fn what_a_failed_volume_could_not_write_is_not_dropped() {
+    let _serial = TEST_MOUNTS.lock();
+    let disk = Arc::new(Breaking(crate::writable_owner::fixture(), Default::default()));
+    let fs = mounted(disk.clone(), 4_486);
+    let node = create(&fs, b"kept");
+    write(&fs, &node, b"not on the disk").unwrap();
+    drop(node);
+    disk.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let read = || {
+        let mut bytes = [0; 15];
+        let node = fs.open(fs.lookup(2, b"kept").unwrap()).unwrap();
+        assert_eq!(fs.read(&node, 0, &mut bytes), Ok(15));
+        assert_eq!(&bytes, b"not on the disk");
+    };
+    for _ in 0..2 {
+        assert_eq!(unmount(4_486, 0), Err(EIO));
+        assert!(registry::enter((0, 4_486)).is_some());
+        read();
+    }
+    assert_eq!(unmount(4_486, MNT_DETACH), Ok(()));
+    assert!(registry::enter((0, 4_486)).is_none());
+    assert!(unmount::end_idle().is_some(), "it is asked again later");
+    assert!(registry::filesystem(4_486).is_ok());
+    read();
+    registry::unmount(4_486, true).unwrap();
 }
 
 /// A frozen volume (fsfreeze(8)) stays frozen when its unmount is refused, and

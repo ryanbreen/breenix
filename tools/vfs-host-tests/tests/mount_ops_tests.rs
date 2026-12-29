@@ -183,8 +183,89 @@ fn a_directory_is_entered_or_its_mount_goes() {
     assert_eq!(caller.walk(b".").unwrap().entered.is_some(), false);
     assert!(fs.upgrade().is_some());
     caller.chdir(b"/").unwrap();
-    assert!(!unmount::end_idle());
+    assert_eq!(unmount::end_idle(), None);
     assert!(fs.upgrade().is_none());
+}
+
+/// Defect: a mount was hidden while its filesystem ended, and a program that opened a file
+/// by its name then had the file that the mount covers, also when the filesystem could not
+/// end and the mount came back. The mount is as before while what is dirty is written, and a
+/// walk waits while the filesystem stops. So does a copy of the namespace.
+#[test]
+fn a_walk_waits_to_see_whether_a_mount_goes() {
+    use std::{sync::mpsc::channel, time::Duration};
+    let tree = Tree::new();
+    for refused in [true, false] {
+        let id = registry::allocate_id().unwrap();
+        let (fs, gate) = crate::fat_tests::waiting(id);
+        let Place { path, cover, parent, custody, claim } = tree.at_root(b"a");
+        let fs = registry::Backend::Fs(fs);
+        let mut entry = registry::MountPoint::new(id, path, "vfat", RW, fs, 1, Some(cover), Some(parent));
+        entry.custody = Some(custody);
+        registry::register(entry).unwrap();
+        drop(claim);
+        *gate.0.lock().unwrap() = 1;
+        let ended = std::thread::spawn(move || unmount(id, 0));
+        let stopped = || {
+            let state = gate.0.lock().unwrap();
+            drop(gate.1.wait_while(state, |state| *state != 2).unwrap());
+        };
+        let go = |state| {
+            *gate.0.lock().unwrap() = state;
+            gate.1.notify_all();
+        };
+        stopped();
+        assert!(matches!(registry::enter(cover), Some(registry::Entered::Fs(on, _)) if on == id));
+        while !registry::is_ending(id) {
+            go(1);
+            stopped();
+        }
+        let (done, answer) = channel();
+        let (copied, root) = (done.clone(), tree.root);
+        let walks = [
+            std::thread::spawn(move || done.send(walk(0, b"/a").unwrap().0).unwrap()),
+            std::thread::spawn(move || {
+                let copy = Copy::new();
+                let on = copy.walk(b"/a").unwrap().0;
+                copied.send(if on == copy.of(root) { root } else { id }).unwrap();
+            }),
+        ];
+        assert!(answer.recv_timeout(Duration::from_millis(100)).is_err(), "it did not wait");
+        go(if refused { 3 } else { 0 });
+        assert_eq!(ended.join().unwrap(), if refused { Err(Errno(EIO)) } else { Ok(()) });
+        for _ in 0..2 {
+            let on = answer.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(on, if refused { id } else { tree.root });
+        }
+        for walk in walks {
+            walk.join().unwrap();
+        }
+        if refused {
+            registry::unmount(id, true).unwrap();
+        }
+    }
+}
+
+/// Defect: a mount that was made while the one below it was unmounted was there, and no
+/// name led to it. The lower one is in use from the moment in which the directory was
+/// claimed.
+#[test]
+fn no_mount_is_made_on_one_that_goes() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, root) = root_of(id);
+    directory(fs.as_ref(), root.ino, b"sub");
+    let made = |place| mount_ops::new_tmpfs(place, b"scratch".to_vec(), RW, b"", &Credentials::kernel()).map(|_| ());
+    let place = tree.place(id, root.ino, b"sub", b"/a/sub");
+    assert_eq!(unmount(id, 0), Err(Errno(EBUSY)));
+    drop(place);
+    let place = tree.place(id, root.ino, b"sub", b"/a/sub");
+    let sub = fs.open(fs.lookup(root.ino, b"sub").unwrap()).unwrap();
+    assert_eq!(unmount(id, MNT_DETACH), Ok(()));
+    assert!(made(place).is_err());
+    assert_eq!(unmount::end_idle(), None);
+    assert_eq!(tree.try_place(id, root.ino, sub, b"/a/sub").err(), Some(Errno(ENOENT)));
+    assert_eq!(registry::list_mounts().len(), 1);
 }
 
 /// rmdir(2) of a mount point is EBUSY by whatever name reaches it. The table
@@ -425,7 +506,7 @@ impl Copy {
 impl Drop for Copy {
     fn drop(&mut self) {
         registry::detach_space(self.space);
-        assert!(!unmount::end_idle());
+        assert_eq!(unmount::end_idle(), None);
     }
 }
 
@@ -551,7 +632,7 @@ fn a_walk_sees_the_mounts_of_its_own_namespace() {
     drop(copy);
     assert!(registry::filesystem(of_copy).is_ok());
     drop(open);
-    assert!(!unmount::end_idle());
+    assert_eq!(unmount::end_idle(), None);
     assert!(registry::filesystem(of_copy).is_err() && filesystem.upgrade().is_none());
 }
 
@@ -905,15 +986,27 @@ fn a_daemons_directory_is_reached_after_the_namespace_it_was_opened_in() {
     let descriptor = registry::hold(opened, false).unwrap();
     drop(first);
     assert_eq!(registry::bridge(opened as u64), Some(id as u64));
+    // What is below it is found, and `..` stays in it, since nothing is above.
+    for (node, path, found) in [(1, &b"child"[..], 2), (1, b".", 1), (1, b"../child", 2), (2, b"../..", 1)] {
+        let start = WorkingDir::User { mount: opened as u64, node, handle: Arc::new(Served) };
+        let target = resolve_from(path, true, Some(start), &Credentials::kernel()).unwrap().target;
+        assert!(matches!(target, Target::User { mount, node, .. } if (mount, node) == (opened as u64, found)), "{target:?}");
+    }
     // The daemon serves until the last mount of its filesystem has gone, whichever that is.
     let served_no_more = || unmount::kernel::SERVED_NO_MORE.with_borrow(|ended| ended.clone());
     unmount(id, 0).unwrap();
     drop(second);
     assert_eq!((registry::bridge(opened as u64), served_no_more()), (Some(id as u64), vec![]));
     drop(descriptor);
-    assert!(!unmount::end_idle());
+    assert_eq!(unmount::end_idle(), None);
     assert_eq!((registry::bridge(opened as u64), served_no_more()), (None, vec![id as u64]));
 }
+
+/// An open directory that a daemon serves.
+#[derive(Debug)]
+struct Served;
+
+impl crate::ipc::object::IpcFile for Served {}
 
 /// A namespace file, by its number.
 struct File(u64, Option<usize>);

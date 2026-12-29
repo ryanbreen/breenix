@@ -112,7 +112,6 @@ fn reap() {
     // SAFETY: a kernel thread starts with interrupts masked, and holds no lock
     // here.
     unsafe { crate::arch_enable_interrupts() };
-    let mut refused = 0;
     loop {
         // Cleared first: what is queued after the last take is seen below.
         WAITING.store(false, Ordering::Release);
@@ -124,15 +123,10 @@ fn reap() {
                 None => break,
             }
         }
-        // A filesystem whose disk takes no writes now is asked again, later each time:
-        // after a second, and after a minute in the end.
-        refused = if unmount::end_idle() { refused + 1 } else { 0 };
-        let again = (refused != 0).then(|| {
-            let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-            (seconds + (1u64 << (refused - 1).min(6)).min(60)).saturating_mul(1_000_000_000).saturating_add(nanos)
-        });
-        let idle = || !WAITING.load(Ordering::Acquire);
-        if let Ok(park::WaitEnd::NoMemory) = park::wait(&REAPER, idle, again, park::WaitMode::Uninterruptible) {
+        // A filesystem whose disk takes no writes now is asked again then.
+        let again = unmount::end_idle();
+        let work = || WAITING.load(Ordering::Acquire);
+        if let Ok(park::WaitEnd::NoMemory) = park::wait(&REAPER, work, again, park::WaitMode::Uninterruptible) {
             park::retry_pause();
         }
     }

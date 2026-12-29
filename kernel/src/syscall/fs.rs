@@ -5171,7 +5171,7 @@ pub(super) fn free_on_device(space: usize, device: u64) -> Result<(u64, u64), u6
             filesystem_statfs(mount, mount::filesystem(mount)?.as_ref(), crate::fs::attrs::MountFlags::default())?
         }
         Entered::User(mount, node) => user_statfs(mount, node)?,
-        Entered::Virtual(..) | Entered::Object(_) => Statfs::default(),
+        Entered::Virtual(..) | Entered::Object(_) | Entered::Ending(_) => Statfs::default(),
     };
     Ok((stat.bfree, stat.ffree))
 }

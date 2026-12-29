@@ -65,7 +65,7 @@ mod namespace_walk;
 mod path_prefix;
 pub(crate) use namespace_walk::{renaming, renaming_served};
 use namespace_walk::{
-    ancestry, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
+    ancestry, crossing, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
 };
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
@@ -274,7 +274,8 @@ fn entered_node(entered: mounts::Entered) -> Node {
         mounts::Entered::Fs(id, ino) => Node::Fs(Mount(id), ino),
         mounts::Entered::User(id, ino) => Node::User(id, ino),
         mounts::Entered::Virtual(id, name) => Node::Virtual(Some((id, name))),
-        mounts::Entered::Object(id) => Node::Object(id),
+        // `crossing` waits for one that ends. No walk is in it: it would hold the mount.
+        mounts::Entered::Object(id) | mounts::Entered::Ending(id) => Node::Object(id),
     }
 }
 
@@ -1052,7 +1053,7 @@ fn walk_in(
         let here = mounts::Here::new(view, Some(space));
         let current = top(&stack, &here);
         let virtual_cover = match current {
-            Node::Fs(mount, dir) => here.virtual_cover((mount.0, dir), &name),
+            Node::Fs(mount, dir) => crossing(view, || here.virtual_cover((mount.0, dir), &name))?,
             _ => None,
         };
         let entering_virtual_mount = virtual_cover.is_some();
@@ -1094,7 +1095,8 @@ fn walk_in(
                     }
                 } else {
                     let parent = match current {
-                        Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
+                        // The root of a detached mount has no directory above it.
+                        Node::User(mount, ufs_abi::payload::ROOT) if !stack.is_empty() => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
                         _ => None,
                     };
                     stack.pop();
@@ -1337,7 +1339,7 @@ fn walk_in(
                 };
                 let ino = inode.ino;
                 if inode.kind == NodeKind::Directory || here.covers_files() {
-                    if let Some(entered) = here.enter((mount.0, ino)) {
+                    if let Some(entered) = crossing(view, || here.enter((mount.0, ino)))? {
                         top_is_dir = !matches!(entered, mounts::Entered::Object(_));
                         stack.try_reserve(1).map_err(|_| 12u64)?;
                         stack.push(Frame { name, node: entered_node(entered), pin: None });
@@ -1444,7 +1446,8 @@ fn walk_in(
             (target, pin, entry_dir)
         }
         Node::User(mount, node) => {
-            let parent = stack.len().checked_sub(2).and_then(|i| match stack[i].node {
+            let below = |at: usize| at.checked_sub(1).map_or_else(|| namespace_root(&here), |at| stack[at].node);
+            let parent = stack.len().checked_sub(1).and_then(|at| match below(at) {
                 Node::User(parent_mount, parent) if parent_mount == mount => Some(parent),
                 _ => None,
             });
@@ -2147,7 +2150,8 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
     Ok((frames, space))
 }
 
-/// Reconstruct daemon ancestry by node id, then attach its covered mount point.
+/// Reconstruct daemon ancestry by node id, then attach its covered mount point. A detached
+/// mount covers nothing: it is the root of a namespace of its own, as for `ancestry`.
 fn user_frames<'a>(mount: u64, mut node: u64) -> Result<(Vec<Frame<'a>>, usize), u64> {
     let mut children = Vec::new();
     let mut length = 0;
@@ -2159,7 +2163,10 @@ fn user_frames<'a>(mount: u64, mut node: u64) -> Result<(Vec<Frame<'a>>, usize),
         children.push(Frame { name: Cow::Owned(name), node: Node::User(mount, node), pin: None });
         node = parent;
     }
-    let (id, ino) = mounts::covered_directory(mount as usize).ok_or(ENOENT as u64)?;
+    let Some((id, ino)) = mounts::covered_directory(mount as usize) else {
+        children.reverse();
+        return Ok((children, mounts::space_of(mount as usize).ok_or(ENOENT as u64)?));
+    };
     let native = Mount(id);
     let (mut stack, space) = ancestry(native, mounts::filesystem(native.0)?.open(ino)?)?;
     let point = stack.last_mut().ok_or(EIO as u64)?;

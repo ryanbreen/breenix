@@ -11,8 +11,25 @@ pub(super) const GONE: u64 = u64::MAX;
 /// The root of the namespace a walk is in, from the walk's copy of the mount
 /// table, or the live table for the live view and for another namespace.
 pub(super) fn namespace_root(here: &mounts::Here<'_>) -> Node {
-    let (mount, root) = here.root();
-    Node::Fs(Mount(mount), root)
+    entered_node(here.root())
+}
+
+/// What the walk enters where `ask`, a question to `view` or to the live table, finds a mount.
+/// One whose filesystem ends is waited for, and then the table has changed: a walk on a copy
+/// of it gives up here, and `walk_with_unlink` starts it again on a new one.
+pub(super) fn crossing(
+    view: &mounts::NamespaceView,
+    ask: impl Fn() -> Option<mounts::Entered>,
+) -> Result<Option<mounts::Entered>, u64> {
+    loop {
+        match ask() {
+            Some(mounts::Entered::Ending(id)) => mounts::wait_ended(id)?,
+            found => return Ok(found),
+        };
+        if view.stale() {
+            return Err(crate::syscall::errno::EAGAIN as u64);
+        }
+    }
 }
 pub(super) fn top(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Node {
     stack.last().map_or_else(|| namespace_root(here), |frame| frame.node)

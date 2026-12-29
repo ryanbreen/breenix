@@ -153,17 +153,17 @@ pub mod ufs {
             pub node: u64,
         }
 
-        /// The daemon's root, a directory without names.
+        /// The daemon's root, a directory with the directory `child`, which is node 2.
         pub fn getattr(_: u64, node: u64) -> Result<Attr, u64> {
             Ok(Attr { node })
         }
 
-        pub fn lookup(_: u64, _: u64, _: &[u8]) -> Result<Attr, u64> {
-            Err(ENOENT as u64)
+        pub fn lookup(_: u64, directory: u64, name: &[u8]) -> Result<Attr, u64> {
+            if (directory, name) == (1, b"child") { Ok(Attr { node: 2 }) } else { Err(ENOENT as u64) }
         }
 
-        pub fn parent(_: u64, _: u64) -> Result<(u64, Vec<u8>), u64> {
-            Err(ENOENT as u64)
+        pub fn parent(_: u64, node: u64) -> Result<(u64, Vec<u8>), u64> {
+            if node == 2 { Ok((1, b"child".to_vec())) } else { Err(ENOENT as u64) }
         }
 
         pub fn attrs(_: Attr) -> InodeAttrs {

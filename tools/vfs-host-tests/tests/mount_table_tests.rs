@@ -498,10 +498,10 @@ fn a_pivot_changes_the_root_of_one_namespace() {
 }
 
 /// While a filesystem ends, which can take long and is done with no lock held, its last mount
-/// is hidden: nobody comes to use it, and nothing takes its place. If the filesystem goes on,
-/// the mount is where it was, unless it was detached meanwhile.
+/// keeps its place, so that nobody uses what it covers, and gets no new user. If the
+/// filesystem goes on, so does the mount, unless it was detached meanwhile.
 #[test]
-fn a_mount_is_hidden_while_its_filesystem_ends() {
+fn a_mount_keeps_its_place_while_its_filesystem_ends() {
     let mut table = MountTable::new();
     let root = add(&mut table, b"/", MountFlags::default(), 2, None, None);
     let id = add(&mut table, b"/a", MountFlags::default(), 1, Some((root, 10)), Some((root, 2)));
@@ -515,20 +515,32 @@ fn a_mount_is_hidden_while_its_filesystem_ends() {
     assert_eq!(take(&mut table), Err(Errno(EBUSY)));
     drop(user);
     assert_eq!(take(&mut table), Ok(true));
-    assert_eq!((table.enter((root, 10)), table.pin(id).err()), (None, Some(Errno(ENOENT))));
+    assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), Some(Errno(ENOENT))));
+    assert_eq!((table.ending_in(INITIAL), table.is_ending(id)), (Some(id), true));
     assert_eq!((take(&mut table), mount_there(&mut table)), (Err(Errno(EBUSY)), Err(Errno(EBUSY))));
-    assert!(!table.put_back(id));
+    assert_eq!(table.relocate(id, b"/b".to_vec(), (root, 11), (root, 2), None).err(), Some(Errno(EBUSY)));
+    assert_eq!(table.put_back(id, 0), None);
+    assert_eq!(table.ending_in(INITIAL), None);
     assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), None));
     // Detached while it ends, it is not put back where it was, and is asked again.
     assert_eq!(take(&mut table), Ok(true));
     table.detach(id).unwrap();
     assert_eq!(mount_there(&mut table), Ok(()));
     while table.let_go().is_some() {}
-    assert_eq!(table.idle(0), None, "it ends already");
-    assert!(table.put_back(id));
-    assert_ne!(table.enter((root, 10)), Some((id, 1)));
-    assert_eq!((table.idle(0), take(&mut table)), (Some(id), Ok(true)));
-    assert!(!table.put_back(id), "its error is told once");
+    assert_eq!((table.idle(0, u64::MAX), table.next_idle()), (None, None), "it ends already");
+    assert!(table.is_clearing(id) && !table.is_clearing(root));
+    // A second later, then two, and in the end every minute.
+    const SECOND: u64 = 1_000_000_000;
+    let mut now = 0;
+    for (at, wait) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        assert_eq!(table.put_back(id, now), Some(at as u32 + 1));
+        assert!(!table.is_clearing(id), "nobody waits for it any more");
+        assert_ne!(table.enter((root, 10)), Some((id, 1)));
+        assert_eq!((table.next_idle(), table.idle(0, now + wait * SECOND - 1)), (Some(now + wait * SECOND), None));
+        now += wait * SECOND;
+        assert_eq!((table.idle(0, now), take(&mut table)), (Some(id), Ok(true)));
+    }
+    table.put_back(id, now);
     assert_eq!(ended(&mut table), [id]);
 }
 
@@ -536,7 +548,7 @@ fn a_mount_is_hidden_while_its_filesystem_ends() {
 fn ended(table: &mut MountTable<()>) -> Vec<usize> {
     while table.let_go().is_some() {}
     let mut ids = Vec::new();
-    while let Some(id) = table.idle(0) {
+    while let Some(id) = table.idle(0, u64::MAX) {
         if let Taken::Ending = table.take(id, |_| Ok(true)).unwrap() {
             table.finish(id).unwrap();
         }
