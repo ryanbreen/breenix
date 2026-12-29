@@ -614,7 +614,7 @@ fn children_remain_in_group_when_spawning_thread_exits() {
 /// (ptrace(2), "Tracing"; execve(2)).
 #[test]
 fn a_traced_program_gains_no_rights_that_its_tracer_may_not_have() {
-    let set_id = credentials::ExecIdentity { uid: Some(0), gid: Some(0) };
+    let set_id = credentials::ExecIdentity { uid: Some(0), gid: Some(0), ..Default::default() };
     let mut m = manager();
     m.processes.live_row_mut(&ProcessId(20)).unwrap().cred.setuid(5).unwrap();
     for (capable, gone, euid) in [(false, false, 5), (true, false, 0), (false, true, 0)] {
@@ -631,7 +631,7 @@ fn a_traced_program_gains_no_rights_that_its_tracer_may_not_have() {
 /// the identity, whichever thread asks.
 #[test]
 fn only_an_outside_sharer_withholds_a_set_id_identity() {
-    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8) };
+    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8), ..Default::default() };
     let ids = |m: &Manager, pid: u64, image| m.credentials_after_exec(ProcessId(pid), image)
         .map(|c| [c.uid, c.euid, c.suid, c.gid, c.egid, c.sgid]);
     let mut m = manager();
