@@ -140,7 +140,7 @@ fn first_to_deliver(deliverable: u64) -> Option<u32> {
 
 /// Signal handler configuration: the Linux ABI's `struct sigaction` for
 /// rt_sigaction, on x86-64 and ARM64 alike (handler, flags, restorer, mask).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct SignalAction {
     /// Handler address (SIG_DFL, SIG_IGN, or user function pointer)
@@ -2001,6 +2001,19 @@ impl SignalState {
         };
         state.publish_mirror();
         Ok(state)
+    }
+
+    /// Take the dispositions `parent` has now, for a fork's child that is not
+    /// published yet. The fork makes the child's state first (`try_fork`) and
+    /// lets the process manager go before it copies the descriptors, and
+    /// another thread of the parent can change both in between: a child with
+    /// the new descriptors has the new dispositions too.
+    pub fn follow_dispositions(&mut self, parent: &Self) {
+        if self.handlers.actions != parent.handlers.actions {
+            self.handlers.actions = parent.handlers.actions;
+            self.ignored = parent.ignored;
+            self.publish_mirror();
+        }
     }
 
     /// Record that delivery reset `sig`'s action to SIG_DFL in this row for

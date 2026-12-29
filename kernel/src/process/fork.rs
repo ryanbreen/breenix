@@ -452,8 +452,10 @@ pub fn copy_stack_contents(
 /// according to POSIX fork() semantics:
 ///
 /// The caller supplies the child's descriptor table before copying this state.
-/// The signal handlers and mask, with no signal pending, came with the row
-/// (`Process::try_fork_child`).
+///
+/// - **Signal handlers**: The mask, with no signal pending, came with the row
+///   (`Process::try_fork_child`). The dispositions are the parent's as of this
+///   hold of the process manager, in which its descriptors are copied too.
 ///
 /// - **Process group ID (pgid)**: Already copied during Process::new() creation in the
 ///   fork path. Verified here for consistency.
@@ -473,6 +475,8 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // The limits came with the row (`Process::try_fork_child`): the child's
     // address space was built with them, and replacing them here would leave
     // it enforcing other limits than the row reports (#3375 review).
+    child_process.signals.follow_dispositions(&parent_process.signals);
+
     // Verify/correct process group and session IDs.
     if child_process.pgid != parent_process.pgid {
         child_process.pgid = parent_process.pgid;
