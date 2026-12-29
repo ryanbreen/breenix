@@ -2371,7 +2371,7 @@ pub(super) fn any_cached_root(mut matches: impl FnMut(u64) -> bool) -> Option<bo
     if LIVE.load(Ordering::Acquire).is_null() {
         return None;
     }
-    Some(INDEX.iter().any(|slot| {
+    Some(used().any(|slot| {
         let key = slot.key.load(Ordering::Acquire);
         let root = slot.root.load(Ordering::Acquire);
         key != EMPTY && key != REMOVED && root != 0 && matches(root)
@@ -2571,8 +2571,7 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
     // that cannot allocate them returns before it frees a thread, keeps the
     // unreclaimed count and is retried by the next one (plan 7.4, kernel
     // workers; E1-13).
-    let dead_now = INDEX
-        .iter()
+    let dead_now = used()
         .filter(|slot| live_key(slot.key.load(Ordering::Acquire)) && slot.flags.load(Ordering::Acquire) & DEAD != 0)
         .count();
     let mut freed = alloc::vec::Vec::new();
@@ -2593,7 +2592,7 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
     // Threads that died after the count above do not fit the reserved list;
     // they keep their count for the next pass.
     let mut unlisted = 0usize;
-    for slot in INDEX.iter() {
+    for slot in used() {
         let key = slot.key.load(Ordering::Acquire);
         if live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD != 0 {
             if dead.len() < dead.capacity() {
@@ -2651,7 +2650,7 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
 /// Whether a thread that runs user code has not terminated.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn any_live_user_thread() -> bool {
-    INDEX.iter().any(|slot| {
+    used().any(|slot| {
         live_key(slot.key.load(Ordering::Acquire)) && slot.flags.load(Ordering::Acquire) & (USER | DEAD) == USER
     })
 }
@@ -2663,7 +2662,7 @@ fn each_of_pid(pid: u64, mut f: impl FnMut(u64, bool)) {
     if pid == 0 {
         return;
     }
-    for slot in INDEX.iter() {
+    for slot in used() {
         let key = slot.key.load(Ordering::Acquire);
         if live_key(key) && slot.pid.load(Ordering::Acquire) == pid {
             f(key - 1, slot.flags.load(Ordering::Acquire) & DEAD != 0);
@@ -2880,7 +2879,9 @@ pub(super) fn charge_pid(pid: u64) {
 /// read through `pin`. Returns how many entries of the index it read.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u64, &'a crate::signal::ThreadSignals)) -> usize {
-    for slot in INDEX.iter() {
+    let mut read = 0;
+    for slot in used() {
+        read += 1;
         let key = slot.key.load(Ordering::Acquire);
         if !live_key(key) || slot.group.load(Ordering::Acquire) != group || slot.flags.load(Ordering::Acquire) & DEAD != 0 {
             continue;
@@ -2889,7 +2890,7 @@ pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, mut f: impl FnMut(u6
             f(key - 1, &thread.signals);
         }
     }
-    INDEX.len()
+    read
 }
 
 /// The threads of process row `pid` that have not terminated.
@@ -3059,7 +3060,7 @@ pub(super) fn expedite_thread(tid: u64) {
 /// Every indexed thread that has not terminated, by tid.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn each_live(mut f: impl FnMut(u64)) {
-    for slot in INDEX.iter() {
+    for slot in used() {
         let key = slot.key.load(Ordering::Acquire);
         if live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD == 0 {
             f(key - 1);
@@ -3140,7 +3141,7 @@ pub(super) fn visit_group_threads(tid: u64, mut visit: impl FnMut(u64) -> bool) 
         visit(tid);
         return;
     }
-    for slot in INDEX.iter() {
+    for slot in used() {
         let key = slot.key.load(Ordering::Acquire);
         if live_key(key)
             && slot.group.load(Ordering::Acquire) == group
@@ -3226,7 +3227,7 @@ pub(super) fn each_of_group<'a>(pin: &'a Pin, group: usize, f: impl FnMut(u64, &
 #[cfg(target_arch = "x86_64")]
 pub(super) fn count_tasks(idle: &[u64], counts: &mut crate::task::usage::Tasks) {
     // A terminated thread may have been a load when the sample was due.
-    for slot in INDEX.iter() {
+    for slot in used() {
         let key = slot.key.load(Ordering::Acquire);
         if live_key(key) && !idle.contains(&(key - 1)) {
             let _ = try_with_thread(key - 1, |_, t| counts.count(t));

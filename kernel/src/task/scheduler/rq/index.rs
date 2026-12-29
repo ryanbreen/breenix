@@ -2,7 +2,7 @@ use super::*;
 use crate::task::thread::{ThreadPrivilege, ThreadWake};
 use crate::task::wake_inbox::WakeNode;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU8, AtomicUsize};
+use core::sync::atomic::{AtomicU16, AtomicU8, AtomicUsize};
 
 // ------------------------------------------------------------ thread index
 
@@ -71,6 +71,11 @@ pub(super) struct Slot {
     /// The thread's scheduling policy without its run-time fields
     /// (`pack_policy`), so its rank and policy are read without a lock.
     pub(super) policy: AtomicU64,
+    /// For the tids whose own slot this is: how many slots further on one of
+    /// them was ever put. A lookup goes no further, so one for a tid that is
+    /// not there stays short after every slot has been used and none is
+    /// `EMPTY` any more.
+    pub(super) reach: AtomicU16,
 }
 
 pub(super) static INDEX: [Slot; SLOTS] = [const {
@@ -84,8 +89,27 @@ pub(super) static INDEX: [Slot; SLOTS] = [const {
         flags: AtomicU8::new(0),
         group: AtomicUsize::new(0),
         policy: AtomicU64::new(0),
+        reach: AtomicU16::new(0),
     }
 }; SLOTS];
+
+/// A bit for each slot an insert has claimed and no removal has given back.
+/// It is set before anything is written into the slot, and cleared once all of
+/// that is taken out again, so a slot without its bit has nothing to read.
+static USED: [AtomicU64; SLOTS / 64] = [const { AtomicU64::new(0) }; SLOTS / 64];
+
+/// The slots in use, some perhaps still being filled in: what a scan reads
+/// instead of the whole table.
+pub(super) fn used() -> impl Iterator<Item = &'static Slot> {
+    USED.iter().zip(INDEX.chunks_exact(64)).flat_map(|(used, slots)| {
+        let mut bits = used.load(Ordering::Acquire);
+        core::iter::from_fn(move || {
+            let slot = slots.get(bits.trailing_zeros() as usize)?;
+            bits &= bits - 1;
+            Some(slot)
+        })
+    })
+}
 
 fn home(tid: u64) -> usize {
     tid as usize % SLOTS
@@ -94,7 +118,8 @@ fn home(tid: u64) -> usize {
 pub(super) fn find(tid: u64) -> Option<&'static Slot> {
     let key = tid.wrapping_add(1);
     let start = home(tid);
-    for probe in 0..SLOTS {
+    let reach = INDEX[start].reach.load(Ordering::Acquire) as usize;
+    for probe in 0..=reach {
         let slot = &INDEX[(start + probe) % SLOTS];
         match slot.key.load(Ordering::Acquire) {
             found if found == key => return Some(slot),
@@ -175,7 +200,8 @@ pub(in crate::task::scheduler) fn insert(thread: &mut Thread, owner: usize) {
     }
     let start = home(tid);
     for probe in 0..SLOTS {
-        let slot = &INDEX[(start + probe) % SLOTS];
+        let at = (start + probe) % SLOTS;
+        let slot = &INDEX[at];
         let key = slot.key.load(Ordering::Acquire);
         if (key == EMPTY || key == REMOVED)
             && slot
@@ -184,6 +210,9 @@ pub(in crate::task::scheduler) fn insert(thread: &mut Thread, owner: usize) {
                 .is_ok()
         {
             TAKEN.fetch_add(1, Ordering::AcqRel);
+            USED[at / 64].fetch_or(1 << (at % 64), Ordering::AcqRel);
+            // Before the key, so that whoever may know of the thread finds it.
+            INDEX[start].reach.fetch_max(probe as u16, Ordering::AcqRel);
             // Allocated with the thread's admission (`scheduler::Admission`),
             // or at boot (`scheduler::give_boot_wake`).
             let wake = thread
@@ -220,6 +249,10 @@ pub(in crate::task::scheduler) fn remove(tid: u64) {
         slot.pid.store(0, Ordering::Release);
         slot.flags.store(0, Ordering::Release);
         slot.thread.store(core::ptr::null_mut(), Ordering::SeqCst);
+        // Before the key: with that gone, an insert may take the slot.
+        // SAFETY: every slot `find` returns is one of `INDEX`.
+        let at = unsafe { core::ptr::from_ref(slot).offset_from(INDEX.as_ptr()) } as usize;
+        USED[at / 64].fetch_and(!(1 << (at % 64)), Ordering::AcqRel);
         slot.key.store(REMOVED, Ordering::Release);
         TAKEN.fetch_sub(1, Ordering::AcqRel);
     }
