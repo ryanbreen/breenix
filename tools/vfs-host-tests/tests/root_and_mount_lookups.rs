@@ -422,7 +422,7 @@ fn the_top_of_a_bind_mount_is_let_go_with_the_mount() {
 fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     let tree = breenfs();
     let root = tree.fs.root().unwrap();
-    let _caller = Caller::new();
+    let caller = Caller::new();
     let on = |(id, ino): (usize, u64)| mount_ops::Place {
         path: b"/a".to_vec(), cover: (id, ino), parent: (id, ino), custody: Arc::new(()), claim: None,
     };
@@ -440,7 +440,16 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     mount_ops::new_virtual(on(high), "proc", RW, b"p".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let proc = resolve_from(b"/a", true, None, &own()).unwrap().entered.unwrap();
     assert_eq!(registry::virtual_kind(proc), Some("proc"));
+    // getcwd(2) names the one directory that all three are on, once.
+    assert_eq!(caller.chdir(b"/a"), Ok("/a".into()));
+    tmpfs(on((proc, 0)));
+    let last = opened(b"/a", &own()).unwrap();
+    assert_eq!((registry::virtual_kind(last.0), caller.chdir(b"/a")), (None, Ok("/a".into())));
+    directory(root_of(last.0).0.as_ref(), last.1, b"in");
+    assert_eq!((caller.chdir(b"in"), caller.chdir(b"../..")), (Ok("/a/in".into()), Ok("/".into())));
+    mount_ops::unmount(last.0, last.1, false).unwrap().unwrap();
     registry::unmount(proc, false).unwrap();
+    assert_eq!((caller.chdir(b"/a"), caller.chdir(b"..")), (Ok("/a".into()), Ok("/".into())));
 
     let seen = || [&b"/a/low"[..], b"/a/high"].map(|path| stat(path, &own()).is_ok());
     assert_eq!((opened(b"/a", &own()), seen()), (Ok(high), [false, true]));

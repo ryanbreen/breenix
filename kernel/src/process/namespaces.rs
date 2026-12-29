@@ -340,6 +340,8 @@ impl Process {
         if let Namespace::User(to) = namespace {
             self.cred.enter(to.clone());
             self.cpu.enter_user_ns();
+            // What is sent to it from now on, and by it, is of another user namespace.
+            self.publish_identity();
         }
         self.namespaces.join(namespace);
     }

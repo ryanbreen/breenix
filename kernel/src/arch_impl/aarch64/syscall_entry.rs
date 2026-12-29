@@ -23,6 +23,7 @@ use super::cpu::without_interrupts;
 use super::exception_frame::Aarch64ExceptionFrame;
 use super::percpu::Aarch64PerCpu;
 use crate::arch_impl::traits::{PerCpuOps, SyscallFrame};
+use crate::syscall::clone::Made;
 use crate::tracing::providers::syscall::{trace_entry, trace_exit};
 
 // Include the shared resume-PC guard macros and syscall assembly as one unit.
@@ -204,7 +205,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                 crate::syscall::ptrace::exiting((arg1 as i32) & 0xff, frame);
                 sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
             }
-            Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
+            Some(SyscallNumber::Fork) => result_to_u64(Made::result(fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK))),
             Some(SyscallNumber::Exec) => {
                 let exec_result = sys_exec_aarch64(frame, crate::syscall::exec::Request::named(arg1), arg2, arg3);
                 super::trace::trace_exec(b'H');
@@ -1298,10 +1299,10 @@ fn sys_clock_gettime(clock_id: u32, user_timespec_ptr: *mut Timespec) -> u64 {
 /// and creates a child process that will resume from the same point.
 ///
 /// Returns:
-/// - To parent: child PID (positive)
+/// - To parent: the child
 /// - To child: 0
-/// - On error: negative errno
-fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> u64 {
+/// - On error: errno
+fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> Result<Made, u64> {
     // Breadcrumb: fork entry on CPU 0
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
     if cpu_id == 0 {
@@ -1316,6 +1317,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     }
     crate::serial_line::breadcrumb(b'F'); // Fork entry
     use crate::process::stage;
+    use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, ESRCH};
     let mut lap = stage::Lap::start();
 
     // Create a CpuContext from the exception frame
@@ -1334,7 +1336,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     // Get current thread ID (lock-free read — safe without interrupt-disabling)
     let current_thread_id = match crate::task::scheduler::current_thread_id() {
         Some(id) if id != 0 => id,
-        _ => return (-22_i64) as u64, // -EINVAL
+        _ => return Err(EINVAL as u64),
     };
 
     // Phase 1: Read parent info under PM lock (NO logging — interrupts disabled)
@@ -1348,7 +1350,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         };
         match process_info {
             Some((pid, _process)) => pid,
-            None => return (-3_i64) as u64, // -ESRCH
+            None => return Err(ESRCH as u64),
         }
     }; // PM lock dropped, interrupts restored
     crate::serial_line::breadcrumb(b'2'); // Fork phase 1 done, PM lock dropped
@@ -1366,7 +1368,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         .and_then(|pt| crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()))
     {
         Ok(pt) => pt,
-        Err(_e) => return (-12_i64) as u64, // -ENOMEM
+        Err(_e) => return Err(ENOMEM as u64),
     };
     crate::serial_line::breadcrumb(b'4'); // Fork: page table allocated
     lap.lap(stage::FORK_TABLE);
@@ -1377,14 +1379,14 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         crate::task::thread::ThreadPrivilege::User,
     ) {
         Ok(admission) => admission,
-        Err(refused) => return (-(refused.errno() as i64)) as u64,
+        Err(refused) => return Err(refused.errno()),
     };
     // The child's exit's room on the reclaim queue, reserved before the child
     // is published and outside PROCESS_MANAGER, because the queue's lock is not
     // taken under it (E1-13c).
     let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
         Ok(room) => room,
-        Err(_) => return (-(crate::syscall::errno::ENOMEM as i64)) as u64,
+        Err(_) => return Err(ENOMEM as u64),
     };
     lap.lap(stage::FORK_ADMIT);
 
@@ -1398,7 +1400,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         });
         if let Some(ref mut manager) = *manager_guard {
             if !crate::process::limits::fork_allowed(manager, parent_pid) {
-                return (-11_i64) as u64;
+                return Err(EAGAIN as u64);
             }
             manager.begin_fork(parent_pid, child_page_table, &clone, Some(reclaim_room))
         } else {
@@ -1406,7 +1408,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         }
     };
     let Ok(mut fork) = fork else {
-        return (-12_i64) as u64; // -ENOMEM
+        return Err(ENOMEM as u64);
     };
 
     // Phase 3: copy the parent's page tables into the child's without the PM
@@ -1434,13 +1436,14 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
 
             // `finish_fork` stored CLONE_CHILD_SETTID before it published the
             // row (`ProcessManager::store_child_set_tid`).
+            let made = Made::new(child_pid);
             // Drop PM lock BEFORE any logging or scheduler operations
             drop(manager_guard);
             lap.lap(stage::FORK_FINISH);
             crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
             if let Some((child_thread_id, child_thread)) = child_info {
-                clone.store_results(child_pid, child_thread.own_number(), child_thread.address_space.as_deref());
+                clone.store_results(made, child_thread.own_number(), child_thread.address_space.as_deref());
                 crate::serial_line::breadcrumb(b'S'); // Fork: calling spawn_front
                 crate::task::scheduler::spawn_front_admitted(child_thread, admission);
                 crate::tracing::providers::process::trace_spawn_front(
@@ -1460,14 +1463,14 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
                         .store(ctl, core::sync::atomic::Ordering::Relaxed);
                 }
                 lap.lap(stage::FORK_SPAWN);
-                child_pid.as_u64()
+                Ok(made)
             } else {
-                (-12_i64) as u64 // -ENOMEM
+                Err(ENOMEM as u64)
             }
         }
         Err(_e) => {
             drop(manager_guard);
-            (-12_i64) as u64 // -ENOMEM
+            Err(ENOMEM as u64)
         }
     }
 }
@@ -1485,17 +1488,12 @@ fn fork_context(frame: &Aarch64ExceptionFrame) -> crate::task::thread::CpuContex
 
 /// clone(2) and clone3(2): the child goes on from the caller's registers.
 fn clone_from(frame: &Aarch64ExceptionFrame, request: Result<crate::syscall::clone_rules::Request, u64>) -> u64 {
-    use crate::syscall::SyscallResult;
-    result_to_u64(crate::syscall::clone::create(request, || fork_context(frame), |clone| {
-        let made = fork_again_after_swap(frame, clone) as i64;
-        if made < 0 { SyscallResult::Err(made.unsigned_abs()) } else { SyscallResult::Ok(made as u64) }
-    }))
+    result_to_u64(crate::syscall::clone::create(request, || fork_context(frame), |clone| fork_again_after_swap(frame, clone)))
 }
 
 /// Fork, and again once a page in swap that the fork needs is back.
-fn fork_again_after_swap(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> u64 {
-    let failed = |errno: u64| (errno as i64).wrapping_neg() as u64;
-    crate::memory::swap::forking(clone.child_set_tid, failed, || sys_fork_aarch64(frame, clone.clone()))
+fn fork_again_after_swap(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> Result<Made, u64> {
+    crate::memory::swap::forking(clone.child_set_tid, Err, || sys_fork_aarch64(frame, clone.clone()))
 }
 
 // =============================================================================
@@ -2051,17 +2049,18 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
             manager.spawn_process(parent_pid, process_name, elf_vec, program_path.as_bytes(), &argv_slices, &envp_slices, Some(exe), reclaim_room)
+                .map(|(pid, thread)| (pid, Made::new(pid), thread))
         } else {
             Err("Process manager not available")
         }
     };
 
     match child {
-        Ok((pid, thread)) => {
+        Ok((pid, made, thread)) => {
             // Add the child's main thread to the scheduler so it actually runs.
             crate::task::scheduler::spawn_admitted(thread, admission);
             crate::diag_println!("[spawn] Success: child PID {} scheduled", pid.as_u64());
-            crate::task::thread::current_pid_ns().number(pid)
+            result_to_u64(Made::result(Ok(made)))
         }
         Err("Process limit exceeded") => (-11_i64) as u64, // -EAGAIN
         Err(e) => {

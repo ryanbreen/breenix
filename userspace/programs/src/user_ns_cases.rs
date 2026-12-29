@@ -816,6 +816,47 @@ fn credentials() {
             while !control(two, 128).starts_with('E') {}
         }
     }
+    // More than goes at once: each part has the sender that the call named.
+    let [one, two] = pair(1);
+    option(two, Some(1));
+    const LONG: usize = 700_000;
+    let sender = child(|| {
+        let bytes = vec![b'b'; LONG];
+        let iov = [bytes.as_ptr() as u64, LONG as u64];
+        let mut words = [28, 1 | 2 << 32, u64::from(getpid() as u32) | 3 << 32, 4];
+        let message = Message { name: 0, name_len: 0, iov: &iov, iov_len: 1, control: words.as_mut_ptr(), control_len: 32, flags: 0 };
+        i32::from(sc(nr::SENDMSG, &[one as u64, &raw const message as u64, 0]) != LONG as i64)
+    });
+    let (mut got, mut bytes, mut senders) = (0, vec![0u8; 65536], Vec::new());
+    while got < LONG {
+        let (iov, mut words) = ([bytes.as_mut_ptr() as u64, bytes.len() as u64], [0u64; 8]);
+        let mut message = Message { name: 0, name_len: 0, iov: &iov, iov_len: 1, control: words.as_mut_ptr(), control_len: 64, flags: 0 };
+        let len = sc(nr::RECVMSG, &[two as u64, &raw mut message as u64, 0]);
+        if len <= 0 {
+            break;
+        }
+        got += len as usize;
+        senders.push(format!("{} {}:{}", words[2] as u32 == sender as u32, words[2] >> 32, words[3] as u32));
+    }
+    senders.dedup();
+    say!("a long send: {}, all {}, from {senders:?}", wait(sender), got == LONG);
+    // No room that can be written: the descriptor that came is closed, and its pipe has no writer.
+    let mut ends = [0i32; 2];
+    sc(nr::PIPE2, &[ends.as_mut_ptr() as u64, 0o4000]);
+    let iov = [bytes.as_mut_ptr() as u64, 1];
+    let mut words = [20, 1 | 1 << 32, ends[1] as u64];
+    let message = Message { name: 0, name_len: 0, iov: &iov, iov_len: 1, control: words.as_mut_ptr(), control_len: 24, flags: 0 };
+    sc(nr::SENDMSG, &[one as u64, &raw const message as u64, 0]);
+    sc(nr::CLOSE, &[ends[1] as u64]);
+    let nowhere = |iov: &[u64; 2]| {
+        let mut message = Message { name: 0, name_len: 0, iov, iov_len: 1, control: 8 as *mut u64, control_len: 128, flags: 0 };
+        let got = sc(nr::RECVMSG, &[two as u64, &raw mut message as u64, 0]);
+        format!("{}, flags {:#x}, {} of control", r(got), message.flags, message.control_len)
+    };
+    let told = nowhere(&iov);
+    let left = sc(nr::READ, &[ends[0] as u64, bytes.as_mut_ptr() as u64, 1]);
+    send(one, None);
+    say!("a control buffer that is not there: {told}, and the pipe reads {}; without a descriptor {}", r(left), nowhere(&iov));
     // The address family, a zero, and a name: an abstract one, which lasts as long as the socket.
     let name = |text: &str| {
         let mut bytes = [0u8; 32];
@@ -1107,6 +1148,10 @@ fn mounts() {
         // What came with the copy of the outer mounts stays as it is there.
         say!("umount of an inherited one {}", r(sc(nr::UMOUNT2, &[c("/proc").as_ptr() as u64, 0])));
         say!("umount of its own {}", r(sc(nr::UMOUNT2, &[c("/tmp/a").as_ptr() as u64, 2])));
+        let here = |path: &str| std::env::set_current_dir(path).map(|()| link("/proc/self/cwd"));
+        say!("one on another {}, {}", mount("none", "/tmp/a", "tmpfs", 0, ""), mount("none", "/tmp/a", "tmpfs", 0, ""));
+        std::fs::create_dir("/tmp/a/in").unwrap();
+        say!("there {:?}, in it {:?}, and above {:?}", here("/tmp/a"), here("in"), here("../.."));
         let of_tmp = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
         say!("/tmp is a mount {}", of_tmp.lines().any(|line| line.split(' ').nth(4) == Some("/tmp")));
         0

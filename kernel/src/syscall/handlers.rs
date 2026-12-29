@@ -1718,7 +1718,7 @@ pub fn sys_fork_with_frame(frame: &super::handler::SyscallFrame) -> SyscallResul
     let parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
 
     // Call fork with the complete parent context
-    super::clone::numbered(crate::memory::swap::forking(None, SyscallResult::Err, || {
+    super::clone::Made::result(crate::memory::swap::forking(None, Err, || {
         sys_fork_with_parent_context(parent_context.clone(), super::clone::ForkClone::FORK)
     }))
 }
@@ -1734,7 +1734,7 @@ pub fn sys_clone_with_frame(
     super::clone::create(request, registers, |clone| {
         let mut parent_context = registers();
         clone.apply_to_context(&mut parent_context);
-        crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
+        crate::memory::swap::forking(clone.child_set_tid, Err, || {
             sys_fork_with_parent_context(parent_context.clone(), clone.clone())
         })
     })
@@ -1777,14 +1777,14 @@ pub fn sys_clone_with_frame(
 fn sys_fork_with_parent_context(
     parent_context: crate::task::thread::CpuContext,
     clone: super::clone::ForkClone,
-) -> SyscallResult {
+) -> Result<super::clone::Made, u64> {
     use super::errno::{EINVAL, ENOMEM, ESRCH};
 
     let current_thread_id = match crate::task::scheduler::current_thread_id() {
         Some(id) if id != 0 => id,
         _ => {
             log::error!("sys_fork: No current thread in scheduler (or idle thread)");
-            return SyscallResult::Err(EINVAL as u64);
+            return Err(EINVAL as u64);
         }
     };
 
@@ -1801,12 +1801,12 @@ fn sys_fork_with_parent_context(
                         "sys_fork: Current thread {} not found in any process",
                         current_thread_id
                     );
-                    return SyscallResult::Err(ESRCH as u64);
+                    return Err(ESRCH as u64);
                 }
             },
             None => {
                 log::error!("sys_fork: Process manager not available");
-                return SyscallResult::Err(ENOMEM as u64);
+                return Err(ENOMEM as u64);
             }
         }
     };
@@ -1830,7 +1830,7 @@ fn sys_fork_with_parent_context(
         Ok(pt) => pt,
         Err(e) => {
             log::error!("sys_fork: Failed to create child page table: {}", e);
-            return SyscallResult::Err(ENOMEM as u64);
+            return Err(ENOMEM as u64);
         }
     };
 
@@ -1840,14 +1840,14 @@ fn sys_fork_with_parent_context(
         crate::task::thread::ThreadPrivilege::User,
     ) {
         Ok(admission) => admission,
-        Err(refused) => return SyscallResult::Err(refused.errno()),
+        Err(refused) => return Err(refused.errno()),
     };
     // The child's exit's room on the reclaim queue, reserved before the child
     // is published and outside PROCESS_MANAGER, because the queue's lock is not
     // taken under it (E1-13c).
     let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
         Ok(room) => room,
-        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+        Err(_) => return Err(ENOMEM as u64),
     };
 
     // Window 2: take what the fork needs from the parent under the PM lock
@@ -1860,7 +1860,7 @@ fn sys_fork_with_parent_context(
         match *manager_guard {
             Some(ref mut manager) => {
                 if !crate::process::limits::fork_allowed(manager, parent_pid) {
-                    return SyscallResult::Err(super::errno::EAGAIN as u64);
+                    return Err(super::errno::EAGAIN as u64);
                 }
                 manager.begin_fork(parent_pid, child_page_table, &clone, Some(reclaim_room))
             }
@@ -1871,7 +1871,7 @@ fn sys_fork_with_parent_context(
         Ok(fork) => fork,
         Err(e) => {
             log::error!("sys_fork: Failed to fork process: {}", e);
-            return SyscallResult::Err(ENOMEM as u64);
+            return Err(ENOMEM as u64);
         }
     };
 
@@ -1912,8 +1912,9 @@ fn sys_fork_with_parent_context(
             // Drop the PM lock BEFORE any logging or scheduler operations
             // (mirrors aarch64 fork's own ordering, and is required by the
             // creation-publication lock-order census, #745 precheck C5).
+            let made = super::clone::Made::new(child_pid);
             drop(manager_guard);
-            clone.store_results(child_pid, child_thread.own_number(), child_thread.address_space.as_deref());
+            clone.store_results(made, child_thread.own_number(), child_thread.address_space.as_deref());
 
             // TLS registration for the child, hoisted OUT of `complete_fork`
             // (#745 precheck C9/C10, review round 2 B2). `register_thread_tls`
@@ -1947,12 +1948,12 @@ fn sys_fork_with_parent_context(
                 child_thread_id
             );
 
-            SyscallResult::Ok(child_pid.as_u64())
+            Ok(made)
         }
         Err(e) => {
             drop(manager_guard);
             log::error!("sys_fork: Failed to fork process: {}", e);
-            SyscallResult::Err(ENOMEM as u64)
+            Err(ENOMEM as u64)
         }
     }
 }
@@ -2632,17 +2633,18 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
     // lock-order deadlock against concurrent frame allocation) and
     // sys_spawn_aarch64's own comment that the PM lock alone is sufficient
     // synchronization (#713 precheck C5/C6).
-    let child_pid = {
+    let child = {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
                 manager.spawn_process(parent_pid, process_name, elf_vec, program_path.as_bytes(), &argv_slices, &envp_slices, Some(exe), reclaim_room)
+                    .map(|(child, thread)| (super::clone::Made::new(child), thread))
             }
             None => Err("Process manager not available"),
         }
     };
 
-    let (child_pid, scheduler_thread) = match child_pid {
+    let (made, scheduler_thread) = match child {
         Ok(child) => child,
         Err("Process limit exceeded") => return SyscallResult::Err(super::errno::EAGAIN as u64),
         Err("Parent process not found") => return SyscallResult::Err(ESRCH as u64),
@@ -2656,7 +2658,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
     // internally uses without_interrupts" note.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
 
-    super::clone::numbered(SyscallResult::Ok(child_pid.as_u64()))
+    super::clone::Made::result(Ok(made))
 }
 
 /// sys_exit_group - end every thread of the calling process with `exit_code`

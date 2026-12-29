@@ -658,7 +658,8 @@ fn sigpipe(result: Result<usize, i32>, flags: u32) -> Result<usize, i32> {
 /// piece goes short or fails after earlier pieces went (Linux returns the
 /// count, and raises no SIGPIPE, once anything was sent). A datagram or
 /// record goes whole, and one longer than MAX_IO is EMSGSIZE. `control`
-/// and `dest` go with the first piece.
+/// and `dest` go with the first piece, and the credentials with each, as a
+/// reader can take any of them alone.
 fn send_all(
     sk: &Arc<Socket>,
     len: usize,
@@ -687,7 +688,7 @@ fn send_all(
         return Err(EMSGSIZE);
     }
     let mut piece = super::handlers::zeros(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
-    let cred = send_cred(sk);
+    let mut cred = send_cred(sk);
     let mut control = Some(control);
     let mut sent = 0;
     loop {
@@ -698,13 +699,14 @@ fn send_all(
                 Some(prepare) => prepare()?,
                 None => SendControl::default(),
             };
+            cred = control.cred.unwrap_or(cred);
             let mut msg = SendMsg {
                 data: piece,
                 dest: dest.take(),
                 flags,
                 nonblock,
                 rights: control.rights,
-                cred: control.cred.unwrap_or(cred),
+                cred,
                 info: control.info,
                 control6: control.control6,
             };
@@ -1266,13 +1268,14 @@ fn deliver_rights(
 
 /// Write `control` to the caller's buffer of `room` bytes at `at`: the bytes
 /// used, and whether any were left out. As Linux does, a message that does not
-/// fit is cut short, and one whose header does not fit ends the list.
-fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, bool), i32> {
+/// fit is cut short, one whose header does not fit ends the list, and one that cannot be
+/// written is left out: the message itself has been received, and that is no error.
+fn write_control(control: &ControlList, at: u64, room: usize) -> (usize, bool) {
     let mut used = 0;
     for item in control.iter() {
         let left = room - used;
         if left < CMSG_HDR {
-            return Ok((used, true));
+            return (used, true);
         }
         let len = CMSG_HDR + item.data().len();
         let given = len.min(left);
@@ -1281,18 +1284,17 @@ fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, 
         header[8..12].copy_from_slice(&item.level.to_ne_bytes());
         header[12..].copy_from_slice(&item.kind.to_ne_bytes());
         let to = at + used as u64;
-        user(userptr::write_user_bytes(to, header.as_ptr(), CMSG_HDR))?;
-        user(userptr::write_user_bytes(
-            to + CMSG_HDR as u64,
-            item.data().as_ptr(),
-            given - CMSG_HDR,
-        ))?;
+        let written = userptr::write_user_bytes(to, header.as_ptr(), CMSG_HDR)
+            .and_then(|()| userptr::write_user_bytes(to + CMSG_HDR as u64, item.data().as_ptr(), given - CMSG_HDR));
+        if written.is_err() {
+            continue;
+        }
         if given < len {
-            return Ok((room, true));
+            return (room, true);
         }
         used += cmsg_align(len).min(left);
     }
-    Ok((used, false))
+    (used, false)
 }
 
 /// recvmsg(fd, msg, flags). The returned msg_flags carry MSG_CMSG_CLOEXEC
@@ -1375,14 +1377,10 @@ fn receive_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<
     unhold(&slots[used_slots..]);
     slots.truncate(used_slots);
     if let Some(cred) = msg.cred.filter(|_| passes_cred) {
-        let mut data = [0u8; UCRED_SIZE];
-        for (bytes, word) in data.chunks_exact_mut(4).zip(cred.shown()) {
-            bytes.copy_from_slice(&word.to_ne_bytes());
-        }
-        msg.control.push(SOL_SOCKET, SCM_CREDENTIALS, &data);
+        msg.control.tell_words(SOL_SOCKET, SCM_CREDENTIALS, cred.shown());
     }
     let control_room = if hdr.control == 0 { 0 } else { hdr.controllen as usize };
-    let (told, cut) = write_control(&msg.control, hdr.control, control_room)?;
+    let (told, cut) = write_control(&msg.control, hdr.control, control_room);
     let (used, truncated, installed) = deliver_rights(
         rights,
         slots,

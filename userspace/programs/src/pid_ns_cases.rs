@@ -929,6 +929,10 @@ fn last_pid() {
         say!("to 5 {}", write(FILE, "5"));
         let pid = child(|| 0);
         say!("then {pid} {}", wait(pid));
+        // The first child had 2.
+        say!("to 1 {}", write(FILE, "1"));
+        let pid = child(|| 0);
+        say!("then {pid} {}", wait(pid));
         say!("to -1 {}, to a word {}", write(FILE, "-1"), write(FILE, "x"));
         0
     });

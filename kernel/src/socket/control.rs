@@ -90,6 +90,15 @@ impl ControlList {
         self.len += 1;
     }
 
+    /// Add a message of three words, as a `struct ucred` is.
+    pub fn tell_words(&mut self, level: i32, kind: i32, words: [u32; 3]) {
+        let mut data = [0; 12];
+        for (bytes, word) in data.chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.to_ne_bytes());
+        }
+        self.push(level, kind, &data);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Control> {
         self.items.iter().map_while(Option::as_ref)
     }

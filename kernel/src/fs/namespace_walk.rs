@@ -154,16 +154,12 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Fr
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_ANC_ATTACH);
     let (mut prefix, space) = ancestry(Mount(native), covered)?;
-    // pivot_root(2) can stack the old root on the new one, where it has no
-    // name of its own.
-    if !name.is_empty() {
-        prefix.try_reserve(1).map_err(|_| 12u64)?;
-        prefix.push(Frame {
-            name: Cow::Owned(name),
-            node: Node::Fs(mount, root),
-            pin: Some(node),
-        });
-    }
+    prefix.try_reserve(1).map_err(|_| 12u64)?;
+    prefix.push(Frame {
+        name: Cow::Owned(name),
+        node: Node::Fs(mount, root),
+        pin: Some(node),
+    });
     prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
     prefix.extend(frames.into_iter().rev());
     Ok((prefix, space))

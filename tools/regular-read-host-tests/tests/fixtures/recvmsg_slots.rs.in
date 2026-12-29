@@ -71,6 +71,9 @@ struct State {
     /// A user address whose `copy_to_user` faults.
     fault_at: Option<u64>,
     passes_cred: bool,
+    /// Where `write_user_bytes` faults, and the descriptors closed uninstalled.
+    unwritable: Option<u64>,
+    discarded: usize,
 }
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::NEW) };
@@ -79,7 +82,7 @@ thread_local! {
 impl State {
     const NEW: Self = Self {
         held: Vec::new(), installed: Vec::new(), stop: None, queued: true,
-        refuse: false, fault_at: None, passes_cred: false,
+        refuse: false, fault_at: None, passes_cred: false, unwritable: None, discarded: 0,
     };
 
     fn try_reserve_slot(&mut self) -> Result<i32, i32> {
@@ -137,7 +140,8 @@ fn close_own(slots: &[i32]) {
     with_table(|table| table.installed.retain(|fd| !slots.contains(fd))).unwrap();
 }
 fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
-    let _ = rights.into_iter().count();
+    let count = rights.into_iter().count();
+    with_table(|table| table.discarded += count).unwrap();
 }
 fn cmsg_align(len: usize) -> usize {
     (len + 7) & !7
@@ -163,6 +167,9 @@ mod userptr {
         Ok(())
     }
     pub fn write_user_bytes(p: u64, data: *const u8, count: usize) -> Result<(), u64> {
+        if super::STATE.with(|state| state.borrow().unwritable) == Some(p) {
+            return Err(14);
+        }
         unsafe { std::ptr::copy_nonoverlapping(data, p as *mut u8, count) };
         Ok(())
     }
@@ -253,6 +260,9 @@ struct ControlList(Vec<Control>);
 impl ControlList {
     fn push(&mut self, level: i32, kind: i32, data: &[u8]) {
         self.0.push(Control { level, kind, data: data.to_vec() });
+    }
+    fn tell_words(&mut self, level: i32, kind: i32, words: [u32; 3]) {
+        self.push(level, kind, &words.map(u32::to_ne_bytes).concat());
     }
     fn iter(&self) -> impl Iterator<Item = &Control> {
         self.0.iter()
@@ -359,6 +369,32 @@ fn credentials_come_before_rights_and_take_their_room() {
     }
 }
 
+/// What Linux gave where the control buffer cannot be written: the byte, no message, and
+/// every descriptor closed. A slot or a descriptor kept here is a pipe that never ends.
+#[test]
+fn an_unwritable_control_buffer_keeps_no_descriptor() {
+    let mut payload = 0u8;
+    let mut control = [0u8; 128];
+    let at = control.as_mut_ptr() as u64;
+    let mut hdr = MsgHdr {
+        name: 0,
+        namelen: 0,
+        iov: &mut payload as *mut u8 as u64,
+        iovlen: 1,
+        control: at,
+        controllen: 128,
+        flags: 0,
+    };
+    STATE.with(|state| *state.borrow_mut() = State { passes_cred: true, unwritable: Some(at), ..State::NEW });
+    assert_eq!(sys_recvmsg(0, &mut hdr as *mut MsgHdr as u64, 0), SyscallResult::Ok(1));
+    assert_eq!((payload, hdr.controllen, hdr.flags as u32 & MSG_CTRUNC), (b'x', 0, MSG_CTRUNC));
+    STATE.with(|state| {
+        let state = state.borrow();
+        assert!(state.held.is_empty() && state.installed.is_empty());
+        assert_eq!(state.discarded, 2);
+    });
+}
+
 /// What recvmsg gave on Linux for a 16-byte and a 4-byte message at each size
 /// of buffer: a message is cut to the room left, and none starts without room
 /// for its header. The last one's padding may be missing.
@@ -379,7 +415,7 @@ fn control_messages_are_cut_to_the_callers_buffer() {
         (64, 56, false, &[32, 20]),
     ] {
         let mut buffer = [0xeeu8; 72];
-        assert_eq!(write_control(&list, buffer.as_mut_ptr() as u64, room), Ok((used, cut)), "room {room}");
+        assert_eq!(write_control(&list, buffer.as_mut_ptr() as u64, room), (used, cut), "room {room}");
         let mut at = 0;
         for (index, &len) in lens.iter().enumerate() {
             let kind = index as i32 + 1;

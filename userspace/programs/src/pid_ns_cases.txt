@@ -272,6 +272,8 @@ set ok, "99\n"
 then 100 exited 0
 to 5 ok
 then 6 exited 0
+to 1 ok
+then 2 exited 0
 to -1 EINVAL, to a word EINVAL
 == pid-join
 its own 0

@@ -446,6 +446,8 @@ set 0:7, then 0:1
 lengths EINVAL, EINVAL, EINVAL
 three sends of two users: 1 bytes, flags 0x0, 32 of control; 1 2 long 28 true 0:0
 three sends of two users: 1 bytes, flags 0x0, 0 of control
+a long send: exited 0, all true, from ["true 3:4"]
+a control buffer that is not there: 1, flags 0x8, 0 of control, and the pipe reads 0; without a descriptor 1, flags 0x0, 0 of control
 type 1: a name of 2, abstract false, connect 0, a name of 8, abstract true
 without the option: connect 0, a name of 2, abstract false
 the accepted one's 0:1
@@ -525,6 +527,8 @@ ext4 EPERM, vfat EPERM
 private 0
 umount of an inherited one EINVAL
 umount of its own 0
+one on another 0, 0
+there Ok("/tmp/a"), in it Ok("/tmp/a/in"), and above Ok("/tmp")
 /tmp is a mount true
 -- user
 unshare 0
@@ -536,6 +540,8 @@ ext4 EPERM, vfat EPERM
 private 0
 umount of an inherited one EINVAL
 umount of its own 0
+one on another 0, 0
+there Ok("/tmp/a"), in it Ok("/tmp/a/in"), and above Ok("/tmp")
 /tmp is a mount true
 == sandbox
 -- root

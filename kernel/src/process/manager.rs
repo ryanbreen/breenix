@@ -827,11 +827,16 @@ impl ProcessManager {
 
     /// Put `child`, a new process whose row is not in the table yet, in the PID
     /// namespace that its creator's children start in, and count its CPU time
-    /// there. `entered` is for one whose numbers set_tid chose.
+    /// there. `entered` is for one whose numbers set_tid chose, before PROCESS_MANAGER was
+    /// taken for the child: the first process can have ended since, whose end ends those
+    /// that are in the table then, so the namespace is asked again.
     pub(crate) fn start_in_namespaces(&self, child: &mut Process, entered: bool) -> Result<Numbered, &'static str> {
         let pids = child.namespaces.children.clone();
         let mut numbered = Numbered(None);
         if !pids.is_first() {
+            if !pids.is_open() {
+                return Err("no process number");
+            }
             if !entered {
                 pids.enter(child.id, &[], &|process| self.goes_by(process)).map_err(|_| "no process number")?;
                 numbered = Numbered(Some((pids.clone(), child.id)));
@@ -852,6 +857,9 @@ impl ProcessManager {
     pub(crate) fn number_thread(&self, thread: &mut Process, creator: &Process, entered: bool) -> Result<Numbered, &'static str> {
         thread.pid_ns = creator.pid_ns.clone();
         thread.signals.set_first_of_namespace(creator.signals.is_first_of_namespace());
+        if !thread.pid_ns.is_open() {
+            return Err("no process number");
+        }
         if thread.pid_ns.is_first() || entered {
             return Ok(Numbered(None));
         }

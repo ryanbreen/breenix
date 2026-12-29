@@ -289,6 +289,12 @@ impl<B> MountTable<B> {
         Ok(())
     }
 
+    /// The mount on whose root directory `entry` is stacked.
+    pub fn stacked_on(&self, entry: &Entry<B>) -> Option<&Entry<B>> {
+        let (on, directory) = entry.cover?;
+        self.get(on).filter(|on| on.root == directory)
+    }
+
     /// Whether the mount that `entry` is on is shared.
     fn on_shared(&self, entry: &Entry<B>) -> bool {
         let on = entry.parent.or(entry.cover).and_then(|(on, _)| self.get(on));

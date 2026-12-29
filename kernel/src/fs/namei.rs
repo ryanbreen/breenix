@@ -2008,15 +2008,7 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
         .filter(|(_, below)| below.is_empty() || below.starts_with('/'))
         .ok_or(ENOENT as u64)?;
     let shows = |id: &usize| mounts::virtual_kind(*id).is_some_and(|kind| mounts::virtual_name(kind) == own);
-    let attached = mount.filter(shows).and_then(|id| {
-        let mut on = mounts::attachment(id)?;
-        // One that is stacked on another is where that one is.
-        while let mounts::Attachment::On((below, _), _) = &on {
-            if mounts::virtual_kind(*below).is_none() { break }
-            on = mounts::attachment(*below)?;
-        }
-        Some((id, on))
-    });
+    let attached = mount.filter(shows).and_then(|id| Some((id, mounts::attachment(id)?)));
     let (mut frames, space, id, name) = match attached {
         Some((id, mounts::Attachment::On((on, ino), name))) => {
             let space = mounts::space_of(on).ok_or(ENOENT as u64)?;
@@ -2028,7 +2020,9 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
             };
             (frames, space, id, name)
         }
-        _ => (Vec::new(), usize::MAX, usize::MAX, copy_bytes(&own.as_bytes()[1..])?),
+        // On the root of the namespace, which has no name.
+        Some((id, mounts::Attachment::Root(space))) => (Vec::new(), space, id, Vec::new()),
+        None => (Vec::new(), usize::MAX, usize::MAX, copy_bytes(&own.as_bytes()[1..])?),
     };
     frames.try_reserve(1).map_err(|_| 12u64)?;
     frames.push(Frame { name: Cow::Owned(name), node: Node::Virtual(Some((id, own))), pin: None });

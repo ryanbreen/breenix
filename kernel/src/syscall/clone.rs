@@ -66,6 +66,30 @@ pub struct ForkClone {
     pub child_clear_tid: Option<u64>,
 }
 
+/// A child that was made: by the kernel's number, and by the one that its creator has for
+/// it. That one is read while PROCESS_MANAGER is still held from the child's making: later
+/// the child can have ended and been waited for, and the number can be another's.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Made {
+    pub child: ProcessId,
+    seen: u64,
+}
+
+impl Made {
+    /// The caller is the creator, and holds PROCESS_MANAGER.
+    pub fn new(child: ProcessId) -> Self {
+        Self { child, seen: current_pid_ns().number(child) }
+    }
+
+    /// What the call that made it returns.
+    pub fn result(made: Result<Self, u64>) -> SyscallResult {
+        match made {
+            Ok(made) => SyscallResult::Ok(made.seen),
+            Err(errno) => SyscallResult::Err(errno),
+        }
+    }
+}
+
 impl ForkClone {
     /// A plain fork: a copy of everything, sharing nothing.
     pub const FORK: Self = Self {
@@ -166,15 +190,14 @@ impl ForkClone {
     /// the child's memory: `copy`, or the parent's if there is none. The page
     /// there may be absent, or still to be copied. An address that cannot be
     /// written is passed over.
-    pub fn store_results(&self, child: ProcessId, own_number: u64, copy: Option<&crate::memory::address_space::AddressSpace>) {
+    pub fn store_results(&self, made: Made, own_number: u64, copy: Option<&crate::memory::address_space::AddressSpace>) {
         // Each reads the number of its own PID namespace.
         let tid = own_number as u32;
         if let Some(pidfd) = &self.pidfd {
             pidfd.give();
         }
         if let Some(addr) = self.parent_tid {
-            let seen = current_pid_ns().number(child) as u32;
-            let _ = super::userptr::copy_to_user(addr as *mut u32, &seen);
+            let _ = super::userptr::copy_to_user(addr as *mut u32, &(made.seen as u32));
         }
         match (self.child_set_tid, copy) {
             (None, _) => {}
@@ -216,7 +239,7 @@ pub fn clone3(at: u64, size: u64) -> Result<Request, u64> {
 pub fn create(
     request: Result<Request, u64>,
     context: impl Fn() -> CpuContext,
-    fork: impl FnOnce(ForkClone) -> SyscallResult,
+    fork: impl FnOnce(ForkClone) -> Result<Made, u64>,
 ) -> SyscallResult {
     let request = match request {
         Ok(request) => request,
@@ -226,20 +249,11 @@ pub fn create(
         Ok(clone) => clone,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    numbered(if request.flags & RARE != 0 || request.set_tid.1 != 0 {
+    Made::result(if request.flags & RARE != 0 || request.set_tid.1 != 0 {
         with_extras(&request, clone, context, fork)
     } else {
         make(request.flags, &mut clone, context, fork)
     })
-}
-
-/// The result of a call that made a child, whose number its creator reads in its
-/// own PID namespace.
-pub fn numbered(made: SyscallResult) -> SyscallResult {
-    match made {
-        SyscallResult::Ok(child) => SyscallResult::Ok(current_pid_ns().number(ProcessId::new(child))),
-        refused => refused,
-    }
 }
 
 /// The flags for which something is made, or looked up, before the child is.
@@ -250,21 +264,18 @@ fn with_extras(
     request: &Request,
     mut clone: ForkClone,
     context: impl Fn() -> CpuContext,
-    fork: impl FnOnce(ForkClone) -> SyscallResult,
-) -> SyscallResult {
+    fork: impl FnOnce(ForkClone) -> Result<Made, u64>,
+) -> Result<Made, u64> {
     // No descriptor names a cgroup, because there are none.
     if request.cgroup.is_some() {
-        return SyscallResult::Err(super::errno::EBADF as u64);
+        return Err(super::errno::EBADF as u64);
     }
     // clone(2): "CLONE_PARENT was specified ... and the caller is an init
     // process".
     if clone.beside && with_caller(|manager, caller| manager.child_parent(caller, true).is_none()) {
-        return SyscallResult::Err(super::errno::EINVAL as u64);
+        return Err(super::errno::EINVAL as u64);
     }
-    let chosen = match Chosen::take(request, &clone) {
-        Ok(chosen) => chosen,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
+    let chosen = Chosen::take(request, &clone)?;
     clone.number = chosen.as_ref().map(|chosen| chosen.child);
     clone.entered = chosen.is_some();
     if request.flags & CLONE_PIDFD != 0 {
@@ -274,15 +285,15 @@ fn with_extras(
                 if let Some(chosen) = chosen {
                     chosen.settle(false);
                 }
-                return SyscallResult::Err(errno);
+                return Err(errno);
             }
         };
     }
     let made = make(request.flags, &mut clone, context, fork);
     if let Some(chosen) = chosen {
-        chosen.settle(matches!(made, SyscallResult::Ok(_)));
+        chosen.settle(made.is_ok());
     }
-    if let SyscallResult::Err(_) = made {
+    if made.is_err() {
         if let Some(placed) = &clone.pidfd {
             placed.undo();
         }
@@ -349,8 +360,8 @@ fn make(
     flags: u64,
     clone: &mut ForkClone,
     context: impl Fn() -> CpuContext,
-    fork: impl FnOnce(ForkClone) -> SyscallResult,
-) -> SyscallResult {
+    fork: impl FnOnce(ForkClone) -> Result<Made, u64>,
+) -> Result<Made, u64> {
     let shared = flags & CLONE_VM != 0;
     if flags & CLONE_VFORK == 0 {
         return if shared {
@@ -360,7 +371,7 @@ fn make(
         };
     }
     let Ok((wait, hold)) = crate::process::vfork::begin() else {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+        return Err(super::errno::ENOMEM as u64);
     };
     let context = context();
     let traced = super::ptrace::traced_registers(&context);
@@ -378,8 +389,8 @@ fn make(
         clone.vfork = Some(hold);
         fork(clone)
     };
-    if let SyscallResult::Ok(child) = made {
-        super::ptrace::vforked(traced, child, || wait.wait(crate::memory::address_space::current().as_deref()));
+    if let Ok(made) = made {
+        super::ptrace::vforked(traced, made.child.as_u64(), || wait.wait(crate::memory::address_space::current().as_deref()));
     }
     made
 }
@@ -406,7 +417,7 @@ pub fn refuses_init_group_clone(
 }
 
 /// Make a child on the caller's memory (CLONE_VM), a thread of its process or a
-/// process, and return its number. It goes on from `context`, the caller's
+/// process. It goes on from `context`, the caller's
 /// registers, with 0 as the call's result, and with the stack and the thread
 /// pointer that `clone` gives. With `hold` its creator waits for it
 /// (`process::vfork`). `refused_init` is set when init is refused.
@@ -416,7 +427,7 @@ fn sys_clone_thread(
     mut context: CpuContext,
     hold: Option<Hold>,
     refused_init: &mut bool,
-) -> SyscallResult {
+) -> Result<Made, u64> {
     clone.apply_to_context(&mut context);
     #[cfg(target_arch = "x86_64")]
     let (child_stack, entry) = {
@@ -435,7 +446,7 @@ fn sys_clone_thread(
     // Get current thread/process info
     let thread_id = match crate::task::scheduler::current_thread_id() {
         Some(id) => id,
-        None => return SyscallResult::Err(super::errno::ESRCH as u64),
+        None => return Err(super::errno::ESRCH as u64),
     };
 
     // A joined thread's kernel stack stays scheduler-owned until its retirement
@@ -454,26 +465,26 @@ fn sys_clone_thread(
     // tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
     let admission = match crate::task::scheduler::reserve_admission(ThreadPrivilege::User) {
         Ok(admission) => admission,
-        Err(refused) => return SyscallResult::Err(refused.errno()),
+        Err(refused) => return Err(refused.errno()),
     };
     // The new row's exit's room on the reclaim queue: the row may be the last
     // on its address space when it exits. Reserved outside PROCESS_MANAGER,
     // because the queue's lock is not taken under it (E1-13c).
     let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
         Ok(room) => room,
-        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+        Err(_) => return Err(super::errno::ENOMEM as u64),
     };
     let mut manager_guard = crate::process::manager();
     let manager = match manager_guard.as_mut() {
         Some(m) => m,
-        None => return SyscallResult::Err(super::errno::ESRCH as u64),
+        None => return Err(super::errno::ESRCH as u64),
     };
 
     // Find the parent process and admit the clone before copying any parent
     // state out of the process-manager transaction.
     let parent_pid = match manager.find_process_by_thread(thread_id) {
         Some((pid, _)) => pid,
-        None => return SyscallResult::Err(super::errno::ESRCH as u64),
+        None => return Err(super::errno::ESRCH as u64),
     };
     // A thread whose group is dying (a group exit or a fatal signal set
     // `group_end_status` on every row) creates no thread the kills would miss.
@@ -484,7 +495,7 @@ fn sys_clone_thread(
         || !manager.admit_clone_into(parent_pid)
         || !crate::process::limits::fork_allowed(manager, parent_pid)
     {
-        return SyscallResult::Err(super::errno::EAGAIN as u64);
+        return Err(super::errno::EAGAIN as u64);
     }
     let (parent_tg_id, parent_cwd, parent_ipc, parent_lock_owner, parent_signals) = {
         let process = manager
@@ -497,7 +508,7 @@ fn sys_clone_thread(
                 "clone: parent process {} has no page table",
                 parent_pid.as_u64()
             );
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
+            return Err(super::errno::ENOMEM as u64);
         }
 
         // Thread group ID: inherit from parent or use parent's pid
@@ -508,13 +519,13 @@ fn sys_clone_thread(
         } else {
             match process.cwd.try_copy() {
                 Ok(cwd) => cwd,
-                Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+                Err(_) => return Err(super::errno::ENOMEM as u64),
             }
         };
         // pid_namespaces(7): a process's threads are in one PID namespace, and this one
         // has made another for its children.
         if is_thread && process.namespaces.children != process.pid_ns {
-            return SyscallResult::Err(super::errno::EINVAL as u64);
+            return Err(super::errno::EINVAL as u64);
         }
         // sigaltstack(2): a child on its creator's memory has no alternate
         // stack, but for a vfork's.
@@ -524,7 +535,7 @@ fn sys_clone_thread(
             process.signals.try_fork()
         };
         let Ok(signals) = signals else {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
+            return Err(super::errno::ENOMEM as u64);
         };
         (tg_id, cwd, process.namespaces.ipc(), process.lock_owner.clone(), signals)
     };
@@ -540,7 +551,7 @@ fn sys_clone_thread(
         drop(manager_guard);
         #[cfg(feature = "boot_tests")]
         crate::tracing::providers::teardown::emit_init_group_walk(walk);
-        return SyscallResult::Err(super::errno::EINVAL as u64);
+        return Err(super::errno::EINVAL as u64);
     }
 
     // A process that shares its creator's dispositions (CLONE_SIGHAND) without
@@ -552,23 +563,23 @@ fn sys_clone_thread(
     } else {
         match crate::task::fallible::try_arc(()) {
             Ok(shared) => Some(shared),
-            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+            Err(_) => return Err(super::errno::ENOMEM as u64),
         }
     };
 
     // Room for the row, and in its parent's children for a new process,
     // before the descriptor table is borrowed below.
     let Ok(row) = manager.reserve_row() else {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+        return Err(super::errno::ENOMEM as u64);
     };
     // The row that the child is a child of: a thread's is its creator's.
     let Some(child_parent) = manager.child_parent(parent_pid, clone.beside) else {
-        return SyscallResult::Err(super::errno::EINVAL as u64);
+        return Err(super::errno::EINVAL as u64);
     };
     if !is_thread
         && !manager.get_process_mut(child_parent.0).is_some_and(|parent| parent.reserve_child().is_ok())
     {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+        return Err(super::errno::ENOMEM as u64);
     }
 
     // Prepare a private table before allocating child resources (including
@@ -583,7 +594,7 @@ fn sys_clone_thread(
         // A new process is a fork's child to FD_CLOFORK (POSIX fcntl).
         match parent_fds.prepare_copy(!is_thread) {
             Ok(copy) => Some(copy),
-            Err(error) => return SyscallResult::Err(error as u64),
+            Err(error) => return Err(error as u64),
         }
     };
 
@@ -593,7 +604,7 @@ fn sys_clone_thread(
     // The child's names, its thread's signal words, its FP state and room in
     // its creator's children, before anything that must be undone.
     let child_thread_id = child_pid.as_u64();
-    let enomem = || SyscallResult::Err(super::errno::ENOMEM as u64);
+    let enomem = || Err(super::errno::ENOMEM as u64);
     let Ok(thread_name) = crate::task::fallible::try_format(format_args!("clone-child-{}", child_thread_id)) else {
         return enomem();
     };
@@ -622,7 +633,7 @@ fn sys_clone_thread(
     // starts with none, as after fork.
     let shares_undo = flags & CLONE_SYSVSEM != 0;
     if shares_undo && crate::ipc::sysv::share_undo(&parent_ipc, parent_pid, child_pid).is_err() {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+        return Err(super::errno::ENOMEM as u64);
     }
 
     // Allocate a kernel stack for the child thread
@@ -633,7 +644,7 @@ fn sys_clone_thread(
             if shares_undo {
                 crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
             }
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
+            return Err(super::errno::ENOMEM as u64);
         }
     };
     let kernel_stack_top = kernel_stack.top();
@@ -656,7 +667,7 @@ fn sys_clone_thread(
         if shares_undo {
             crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
         }
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+        return Err(super::errno::ENOMEM as u64);
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -935,6 +946,7 @@ fn sys_clone_thread(
         thread.state = crate::task::thread::ThreadState::Ready;
         thread.own_number()
     };
+    let made = Made::new(child_pid);
 
     // A new process is its creator's child. A thread is not, so wait does not
     // select it; its exit hook reaps its row (`reap_if_unwaited`, #1712).
@@ -955,7 +967,7 @@ fn sys_clone_thread(
 
     drop(manager_guard);
 
-    clone.store_results(child_pid, own_number, None);
+    clone.store_results(made, own_number, None);
 
     // Add thread to scheduler, into the room `admission` reserved.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
@@ -994,5 +1006,5 @@ fn sys_clone_thread(
         child_stack
     );
 
-    SyscallResult::Ok(child_thread_id)
+    Ok(made)
 }

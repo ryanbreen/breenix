@@ -85,3 +85,33 @@ fn no_process_is_made_after_the_first_has_ended() {
     assert_eq!(inner.number(p(12)), 0, "nothing is kept at the level that would have had it");
     assert!(!PidNs::FIRST.end() && !PidNs::FIRST.ended());
 }
+
+/// A child whose numbers were chosen before the end has them, and is asked for again as
+/// it is made (`ProcessManager::start_in_namespaces`).
+#[test]
+fn a_namespace_is_open_until_a_first_process_of_it_or_above_has_ended() {
+    let outer = made(&PidNs::FIRST);
+    outer.enter(p(10), &[], ALIVE).unwrap();
+    let inner = made(&outer);
+    inner.enter(p(11), &[], ALIVE).unwrap();
+    inner.enter(p(12), &[7], ALIVE).unwrap();
+    assert!(PidNs::FIRST.is_open() && outer.is_open() && inner.is_open());
+    outer.end();
+    assert!(!outer.is_open() && !inner.is_open() && PidNs::FIRST.is_open());
+    assert_eq!(inner.number(p(12)), 7);
+}
+
+/// proc_sys_kernel(5), ns_last_pid: the next number is the one after it, though an ended
+/// process had that.
+#[test]
+fn the_number_of_a_process_that_has_gone_is_given_again() {
+    let ns = made(&PidNs::FIRST);
+    ns.enter(p(1), &[], ALIVE).unwrap();
+    ns.enter(p(2), &[], ALIVE).unwrap();
+    ns.enter(p(3), &[], ALIVE).unwrap();
+    ns.set_last(1);
+    ns.enter(p(4), &[], &|other| other != p(2)).unwrap();
+    assert_eq!((ns.number(p(4)), ns.find(2), ns.number(p(2))), (2, Some(p(4)), 0));
+    ns.enter(p(5), &[], ALIVE).unwrap();
+    assert_eq!((ns.number(p(5)), ns.number(p(3))), (4, 3), "one in use is passed over");
+}

@@ -81,6 +81,19 @@ impl Numbers {
         self.of.retain(|line| used(line.0));
     }
 
+    /// Whether `number` can be given: nothing goes by it, and a line that is left of a
+    /// process that has gone is taken out.
+    fn is_free(&mut self, number: u32, used: &dyn Fn(ProcessId) -> bool) -> bool {
+        let Ok(at) = self.given.binary_search_by_key(&number, |line| line.0) else { return true };
+        let process = self.given[at].1;
+        if used(process) {
+            return false;
+        }
+        self.given.remove(at);
+        self.of.retain(|line| line.0 != process);
+        true
+    }
+
     /// Give `process` a number: `chosen`, or the next one that is free. The first
     /// process has number 1. ENOMEM in a namespace whose first process has ended,
     /// "since it is no longer possible to create a new process". `used` tells
@@ -100,10 +113,8 @@ impl Numbers {
             // "The first process has PID 1", whatever is asked for.
             (Some(_), None) => return Err(EINVAL),
             (Some(number), Some(_)) => {
-                match self.find(number) {
-                    Some(other) if used(other) => return Err(EEXIST),
-                    Some(_) => self.drop_unused(used),
-                    None => (),
+                if !self.is_free(number, used) {
+                    return Err(EEXIST);
                 }
                 number
             }
@@ -111,7 +122,7 @@ impl Numbers {
                 let mut next = self.last;
                 loop {
                     next = if next + 1 >= PID_MAX { 2 } else { next + 1 };
-                    if next > 1 && self.find(next).is_none() {
+                    if next > 1 && self.is_free(next, used) {
                         break next;
                     }
                 }
@@ -292,6 +303,12 @@ impl PidNs {
     /// Whether its first process has ended.
     pub fn ended(&self) -> bool {
         self.0.as_ref().is_some_and(|made| made.numbers.lock().ended)
+    }
+
+    /// Whether a process can still be made here: neither the first process of this one
+    /// nor that of one above it has ended.
+    pub fn is_open(&self) -> bool {
+        self.levels().all(|made| !made.numbers.lock().ended)
     }
 
     /// The first process is ending: no process is made here any more. Whether this is the

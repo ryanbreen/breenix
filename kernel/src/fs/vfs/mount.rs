@@ -240,7 +240,8 @@ pub(crate) fn is_bind(id: usize) -> bool {
     mount_table().get(id).is_some_and(|entry| entry.bind.is_some())
 }
 
-/// Where a mount is in its namespace.
+/// Where a mount is in its namespace. One that is stacked on the root of another is where
+/// that one is.
 pub enum Attachment {
     /// It is the root of this namespace.
     Root(usize),
@@ -250,7 +251,10 @@ pub enum Attachment {
 
 pub fn attachment(id: usize) -> Option<Attachment> {
     let table = mount_table();
-    let entry = table.get(id)?;
+    let mut entry = table.get(id)?;
+    while let Some(below) = table.stacked_on(entry) {
+        entry = below;
+    }
     if entry.is_space_root() {
         return Some(Attachment::Root(entry.space));
     }

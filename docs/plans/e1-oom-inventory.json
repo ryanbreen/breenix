@@ -5897,6 +5897,17 @@
    "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list. Stamp::tell pushes to the fixed ControlList too."
   },
   {
+   "file": "kernel/src/socket/control.rs",
+   "owner": "E1-16",
+   "error": "none",
+   "rollback": "nothing to undo",
+   "functions": [
+    "ControlList::tell_words"
+   ],
+   "status": "converted",
+   "reason": "It pushes into ControlList, a fixed array."
+  },
+  {
    "file": "kernel/src/socket/filter.rs",
    "owner": "E1-16",
    "error": "ENOMEM",
