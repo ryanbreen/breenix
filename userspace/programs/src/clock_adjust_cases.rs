@@ -35,12 +35,34 @@ fn put_back(old: &[i64; 26]) -> Checked {
     call("restore the clock's status", &mut tx)
 }
 
+/// Run `body` on a clock with the usual rate and no correction left, and give
+/// it back what a time service had set.
+fn at_the_usual_rate(body: impl FnOnce() -> CaseResult) -> CaseResult {
+    let mut found = [0; 26];
+    call("adjtimex query", &mut found)?;
+    let rate = |what: &str, offset: i64, frequency: i64, tick: i64| {
+        let mut tx = found;
+        // ADJ_OFFSET moves the clock only while STA_PLL is set.
+        tx[0] = 0x2 | 0x4000 | i64::from(found[1] != 0);
+        (tx[1], tx[2], tx[11]) = (offset, frequency, tick);
+        call(what, &mut tx)
+    };
+    rate("set the usual rate", 0, 0, TICK)?;
+    let result = body();
+    rate("restore the clock's rate", found[1], found[2], found[11])?;
+    result
+}
+
 fn measure(mode: i64, change: i64, expected: i64) -> CaseResult {
+    at_the_usual_rate(|| measure_change(mode, change, expected))
+}
+
+fn measure_change(mode: i64, change: i64, expected: i64) -> CaseResult {
     let mut old = [0; 26];
     call("adjtimex query", &mut old)?;
     check(
         old[11] == TICK && old[2] == 0 && old[1] == 0,
-        "unexpected initial clock discipline",
+        &format!("the usual rate reads back as {:?}", &old[..12]),
     )?;
     let shown = clock_ns(CLOCK_REALTIME)? / 1000 - (old[9] * 1_000_000 + old[10]);
     check(
