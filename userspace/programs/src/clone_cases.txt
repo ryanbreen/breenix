@@ -106,6 +106,22 @@ and ends true
 == registers
 clone3: child exited 44, maker 44
 clone: child exited 44, maker 44
+== child-word
+clone3
+no page yet: exited 1, its maker has 0
+a page to copy: exited 1, its maker has 7
+a shared page: exited 1, its maker has it too
+read-only: exited 0, its maker has 0
+clone
+no page yet: exited 1, its maker has 0
+a page to copy: exited 1, its maker has 7
+a shared page: exited 1, its maker has it too
+read-only: exited 0, its maker has 0
+== without-clone3
+0 0
+clone3 ENOSYS
+a thread gave Some(Some((5, true)))
+a thread gave Some(Some((6, true)))
 == pidfd
 clone3
 made true, close-on-exec true
@@ -125,6 +141,8 @@ again ECHILD
 a thread's true, ended false
 waitid ECHILD
 ends true true
+on a copy exited 7, its maker has the next true
+on a copy exited 7, its maker has the next true
 exited 0
 refused EFAULT
 exited 0, the next descriptor true
@@ -216,6 +234,7 @@ a process exits: exited 0, free died, free waiters died, free died, free died, h
 a process is killed: killed 9, free died, free waiters died, free died, free died, held, held
 a process runs a program: exited 0, free died, free waiters died, free died, free died, held, held
 a process has no memory at a link: exited 0, free died, free waiters died, held died, held, held, held
+a second thread runs a program: exited 0, held, held waiters, held died, held, held, held
 a ring without the head: exited 0, free died, free waiters died, free died, free died, held, held
 == library-calls
 membarrier has true true true

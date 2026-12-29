@@ -649,6 +649,14 @@
           "title": "A child of either call starts with the registers of its maker, and 0 as the result"
         },
         {
+          "id": "clone-child-word",
+          "title": "CLONE_CHILD_SETTID puts a child's number into its own copy of the memory, on a page that nobody has touched too"
+        },
+        {
+          "id": "clone-without-clone3",
+          "title": "A program starts threads where a seccomp filter answers that there is no clone3"
+        },
+        {
           "id": "clone-pidfd",
           "title": "CLONE_PIDFD gives a descriptor of the child, or of a thread, that closes on exec and says when it has ended"
         },

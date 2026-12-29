@@ -6,7 +6,7 @@
 //! creator's address space.
 
 use super::clone_rules::{self as rules, *};
-use super::pidfd::{Placed, PidFd};
+use super::pidfd::Placed;
 use super::SyscallResult;
 use crate::process::namespaces::Fresh;
 use crate::process::process::Process;
@@ -47,7 +47,7 @@ pub struct ForkClone {
     /// set_tid: the number chosen for the child (`ProcessManager::choose_pid`).
     pub number: Option<ProcessId>,
     /// CLONE_PIDFD: the descriptor that is to name the child.
-    pub pidfd: Option<Arc<PidFd>>,
+    pub(crate) pidfd: Option<Placed>,
     /// CLONE_VFORK on a copy of the memory: what the parent waits for.
     pub vfork: Option<Hold>,
     /// CLONE_NEWNS, CLONE_NEWUTS, CLONE_NEWIPC: the namespaces made for the
@@ -157,11 +157,28 @@ impl ForkClone {
         }
     }
 
-    /// CLONE_PARENT_SETTID, once PROCESS_MANAGER is released: store the
-    /// child's thread ID in the parent's memory.
-    pub fn store_parent_tid(&self, tid: u64) {
+    /// Store what the call gives, once the child is made and PROCESS_MANAGER is
+    /// released, and before the child runs: CLONE_PIDFD's descriptor and
+    /// CLONE_PARENT_SETTID's number in the parent, and CLONE_CHILD_SETTID's in
+    /// the child's memory: `copy`, or the parent's if there is none. The page
+    /// there may be absent, or still to be copied. An address that cannot be
+    /// written is passed over.
+    pub fn store_results(&self, tid: u64, copy: Option<&crate::memory::address_space::AddressSpace>) {
+        let tid = tid as u32;
+        if let Some(pidfd) = &self.pidfd {
+            pidfd.give();
+        }
         if let Some(addr) = self.parent_tid {
-            let _ = super::userptr::copy_to_user(addr as *mut u32, &(tid as u32));
+            let _ = super::userptr::copy_to_user(addr as *mut u32, &tid);
+        }
+        match (self.child_set_tid, copy) {
+            (None, _) => {}
+            (Some(addr), Some(space)) => {
+                crate::memory::foreign::write(space, addr, &tid.to_ne_bytes());
+            }
+            (Some(addr), None) => {
+                let _ = super::userptr::copy_to_user(addr as *mut u32, &tid);
+            }
         }
     }
 }
@@ -233,22 +250,19 @@ fn with_extras(
         Ok(number) => number,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let placed = if request.flags & CLONE_PIDFD != 0 {
-        match Placed::new(request.pidfd, request.flags & CLONE_THREAD != 0) {
+    if request.flags & CLONE_PIDFD != 0 {
+        clone.pidfd = match Placed::new(request.pidfd, request.flags & CLONE_THREAD != 0) {
             Ok(placed) => Some(placed),
             Err(errno) => {
                 release_number(clone.number);
                 return SyscallResult::Err(errno);
             }
-        }
-    } else {
-        None
-    };
-    clone.pidfd = placed.as_ref().map(|placed| placed.file.clone());
+        };
+    }
     let made = make(request.flags, &mut clone, context, fork);
     if let SyscallResult::Err(_) = made {
         release_number(clone.number);
-        if let Some(placed) = placed {
+        if let Some(placed) = &clone.pidfd {
             placed.undo();
         }
     }
@@ -846,7 +860,7 @@ fn sys_clone_thread(
     }
     child_process.exit_reclaim_room = Some(reclaim_room);
     if let Some(pidfd) = &clone.pidfd {
-        pidfd.name(&child_process);
+        pidfd.file.name(&child_process);
     }
     manager.insert_process(row, child_pid, child_process);
 
@@ -883,12 +897,7 @@ fn sys_clone_thread(
 
     drop(manager_guard);
 
-    // The numbers, with PROCESS_MANAGER released: a word may be on a page that
-    // is still to be copied. An address that cannot be written is passed over.
-    clone.store_parent_tid(child_thread_id);
-    if let Some(at) = clone.child_set_tid {
-        let _ = super::userptr::copy_to_user(at as *mut u32, &(child_thread_id as u32));
-    }
+    clone.store_results(child_thread_id, None);
 
     // Add thread to scheduler, into the room `admission` reserved.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);

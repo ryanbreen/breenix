@@ -171,6 +171,8 @@ const ITIMER_VIRTUAL: i32 = 1;
 const ITIMER_PROF: i32 = 2;
 const RLIMIT_STACK: u32 = 3;
 const RLIMIT_SIGPENDING: u32 = 11;
+#[cfg(target_arch = "aarch64")]
+const RLIMIT_AS: u32 = 9;
 const O_CLOEXEC: i32 = 0x80000;
 
 /// Two users of the suite's own, for the permission cases.
@@ -3394,7 +3396,12 @@ fn a_runs_on() -> CaseResult {
     #[cfg(target_arch = "aarch64")]
     {
         let handler = on_alt_query as usize as u64;
-        set_action(SIGUSR1, &Sigaction { handler, flags: SA_ONSTACK, restorer: 0, mask: 0 })?;
+        // The kernel gives the page with the function, which no limit of this process refuses.
+        let (soft, hard) = getrlimit(RLIMIT_AS)?;
+        want_eq("setrlimit(RLIMIT_AS)", prlimit(RLIMIT_AS, 4096, hard), 0)?;
+        let set = set_action(SIGUSR1, &Sigaction { handler, flags: SA_ONSTACK, restorer: 0, mask: 0 });
+        want_eq("setrlimit(RLIMIT_AS) back", prlimit(RLIMIT_AS, soft, hard), 0)?;
+        set?;
         want_eq("raise(SIGUSR1) without a restorer", raise(SIGUSR1), 0)?;
         check(count(SIGUSR1) == 2, "the handler without a restorer did not run")?;
     }

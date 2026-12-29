@@ -44,11 +44,11 @@ class ProgramsFirst(unittest.TestCase):
         self.git('commit', '-q', '-m', 'one')
         return self.git('rev-parse', 'HEAD')
 
-    def said(self, record=None, image=None, stopped=False, root='/dev/disk0p2'):
+    def said(self, record=None, image=None, stopped=False, root='/dev/disk0p2', syncs=()):
         text = 'proc /proc proc rw 0 0\n/dev/disk0p2 / breenfs rw 0 0\n'
         for name, value in ((programs_first.NEXT, {} if stopped else None),
                             (programs_first.RECORD, record and {'image': {'root': root, 'commit': self.old},
-                                                                'commit': record}),
+                                                                'commit': record, 'syncs': syncs}),
                             (programs_first.IMAGE, image and {'commit': image})):
             text += f'== {name}\n' + ('' if value is None else json.dumps(value) + '\n')
         return text.encode()
@@ -69,6 +69,16 @@ class ProgramsFirst(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'git fetch'):
             accepted(self.said(image='f' * 40))
 
+    def test_a_program_that_a_later_sync_of_a_few_brought_from_an_older_commit_goes_first_too(self):
+        sync = lambda commit, *only: {'commit': commit, 'only': only}
+        accepted = lambda *syncs: programs_first.require(
+            lambda command: self.said(record=self.programs, image=self.old, syncs=syncs))
+        accepted(sync(self.programs), sync(self.kernel, 'one', 'two'))
+        accepted(sync(self.old, 'one', 'two'), sync(self.programs))
+        accepted(sync(self.programs), sync(self.old, 'one'), sync(self.kernel, 'one'), sync(self.old, '/etc/one'))
+        with self.assertRaisesRegex(ValueError, 'older ones to the machine: one, two; the programs go first'):
+            accepted(sync(self.programs), sync(self.old, 'two', 'one', 'three'), sync(self.kernel, 'three'))
+
     def test_a_toolchain_that_links_an_older_c_library_goes_first_too(self):
         def with_library(digest):
             manifest = {'id': 'aarch64-01234567-89abcdef', 'files': {'lib/libc.a': {'sha256': digest}}}
@@ -83,7 +93,7 @@ class ProgramsFirst(unittest.TestCase):
         with_library('newer')
         with_library('new')
 
-    def test_the_vm_says_which_programs_it_has_unless_its_disk_or_kernel_does(self):
+    def test_the_vm_says_which_programs_it_has_unless_its_kernel_does(self):
         vm = unittest.mock.Mock(run=self.root)
         vm.guest.return_value = subprocess.CompletedProcess([], 0, self.said(image=self.old))
 
@@ -94,8 +104,11 @@ class ProgramsFirst(unittest.TestCase):
                     patch.object(Path, 'read_bytes', return_value=b''):
                 devvm.programs_reach(vm)
         give(self.kernel, self.old, False)
-        give(self.old, self.programs, False)
         self.assertFalse(vm.guest.called)
+        # The disk is new enough, and what bdev sent since may not be.
+        with self.assertRaisesRegex(ValueError, 'start the VM'):
+            give(self.old, self.programs, False)
+        give(self.old, self.programs, True)
         with self.assertRaisesRegex(ValueError, 'start the VM'):
             give(self.old, self.old, False)
         with self.assertRaisesRegex(ValueError, 'the programs go first'):

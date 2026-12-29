@@ -1448,7 +1448,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
             if let Some((child_thread_id, child_thread)) = child_info {
-                clone.store_parent_tid(child_thread_id);
+                clone.store_results(child_thread_id, child_thread.address_space.as_deref());
                 crate::serial_line::breadcrumb(b'S'); // Fork: calling spawn_front
                 crate::task::scheduler::spawn_front_admitted(child_thread, admission);
                 crate::tracing::providers::process::trace_spawn_front(

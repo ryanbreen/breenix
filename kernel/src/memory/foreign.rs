@@ -43,6 +43,13 @@ pub(crate) fn write(space: &AddressSpace, address: u64, bytes: &[u8]) -> bool {
     })
 }
 
+/// Whether the process could write `length` bytes, at most a page, at
+/// `address`: their pages are there afterwards. The caller may wait.
+pub(crate) fn may_write(space: &AddressSpace, address: u64, length: usize) -> bool {
+    let last = address.checked_add(length as u64 - 1);
+    last.is_some_and(|last| [address, last].iter().all(|&byte| access(space, byte, 1, Access::Write, |_, _| ())))
+}
+
 /// Store `new` in the aligned word at `address` if it holds `old`, in one step
 /// for every thread that can reach the word: whether it did. None when the
 /// process could not write it itself. The caller may wait.

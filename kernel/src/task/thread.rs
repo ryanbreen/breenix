@@ -153,10 +153,10 @@ impl CpuContext {
             rflags: frame.rflags,
             cs: frame.cs,
             ss: frame.ss,
-            user_fs_base: crate::per_cpu::current_thread()
-                .map_or(0, |thread| thread.context.user_fs_base),
-            user_fs_base_set: crate::per_cpu::current_thread()
-                .is_some_and(|thread| thread.context.user_fs_base_set),
+            // The base that the caller runs with. After an exec that is its
+            // TLS block's, which the child's own block does not stand for.
+            user_fs_base: crate::tls::user_fs_base(),
+            user_fs_base_set: true,
         }
     }
 

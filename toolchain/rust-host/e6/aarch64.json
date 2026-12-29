@@ -6,7 +6,7 @@
     "version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7"
   },
   "files_sha256": {
-    "lib/tools/libc.a": "dfa1f828c9598cd76bd5d2b4a5bc34a9a94615b415d9c551a64114956074f9e3",
+    "lib/tools/libc.a": "0765f7886bf4540fba6e7b2b5966741acfd9508b00409aa5c70e9ce3d22510d0",
     "lib/tools/linker.ld": "13ff5137a6927607806c16a5beac3336b89d501ee1ffcec425a4511a5b093837",
     "sysroot/lib/rustlib/aarch64-breenix/lib/liballoc-ff480b447efc65aa.rlib": "d83d325cad902bf2b45b3fed3bb2053d6019a3e385766b5d92910286f0aeced7",
     "sysroot/lib/rustlib/aarch64-breenix/lib/libcfg_if-b38945a9c2882402.rlib": "97b91288e5185d6116162be461d75f027609791d326c2a0ec5442a701d652658",
@@ -33,8 +33,8 @@
   },
   "hello_o_sha256": "57f3f527f73fd9d89cdc062d7ec8faff1bad751bfb8919fb0ef6273a087c5dca",
   "runtime": {
-    "ld-breenix.so": "42a206dc17ca7a6ec096d8c8f34844a882f2d4fa12135fd3399f8a459b61f479",
-    "libc.so": "f43a4705572a8a736703449c60d6459105b2924c395795f2a5e7820f03377112"
+    "ld-breenix.so": "3423c5e5e90c71684556ba5a860860f119bec16e7977c493ac9a40eb68780943",
+    "libc.so": "c459886359b665e9173b302cb22e34a1c3b5e0cb2760e746947d5894581b388e"
   },
   "targets": {
     "targets/aarch64-breenix-hosted.json": "b310c37e136769dcf36c35d806cdfb0718bd28418451cad4ebdb91d003ce75b6",

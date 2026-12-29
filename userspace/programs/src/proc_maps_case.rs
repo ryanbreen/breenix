@@ -48,7 +48,46 @@ pub fn run() -> CaseResult {
         }
     }
     memory::munmap(mapping, 4096)?;
+    private_copy()?;
     path_bytes()
+}
+
+/// proc_pid_smaps(5): a page of a private file mapping that the process has only read is clean. Once written it is dirty,
+/// and stays so when the mapping is made read-only.
+fn private_copy() -> CaseResult {
+    use std::os::fd::AsRawFd;
+    let tmp = super::Tmp::new()?;
+    let path = tmp.path("map");
+    std::fs::write(&path, [7; 4096]).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mapping = memory::mmap(core::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, file.as_raw_fd(), 0)?;
+    // SAFETY: the mapping just made, which can always be read.
+    let read = || unsafe { mapping.cast::<u8>().read_volatile() };
+    read();
+    let mut dirty = vec![dirty_at(mapping as usize)?];
+    // SAFETY: as above, and it is writable still.
+    unsafe { mapping.cast::<u8>().write_volatile(1) };
+    dirty.push(dirty_at(mapping as usize)?);
+    memory::mprotect(mapping, 4096, PROT_READ)?;
+    dirty.push(dirty_at(mapping as usize)?);
+    read();
+    dirty.push(dirty_at(mapping as usize)?);
+    memory::munmap(mapping, 4096)?;
+    check(dirty == [0, 4, 4, 4], &format!("kB dirty after a read, a write, mprotect, and another read: {dirty:?}"))
+}
+
+/// The dirty kilobytes of the mapping at `address`, as smaps has them.
+fn dirty_at(address: usize) -> Result<u64, String> {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").map_err(|e| e.to_string())?;
+    let start = format!("{address:08x}-");
+    Ok(smaps
+        .lines()
+        .skip_while(|line| !line.starts_with(&start))
+        .skip(1)
+        .take_while(|line| !line.starts_with("VmFlags:"))
+        .filter(|line| line.starts_with("Private_Dirty:") || line.starts_with("Shared_Dirty:"))
+        .filter_map(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .sum())
 }
 
 /// proc_pid_maps(5): newline is escaped, other bytes survive unlink.

@@ -349,7 +349,7 @@ def programs_reach(vm):
         return
     now = programs_first.commit_of((vm.run / 'kernel').read_bytes())
     disk = (vm.run / 'source-commit').read_text().strip()
-    if (now and programs_first.needed(now) == oldest) or programs_first.reaches(oldest, disk):
+    if now and programs_first.needed(now) == oldest:
         return
     if vm.qemu() is None:
         raise ValueError(f'this kernel needs the programs of Breenix {oldest} or later: start the VM, so that it can '

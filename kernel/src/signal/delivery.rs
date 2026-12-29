@@ -1098,20 +1098,10 @@ pub(crate) fn install_planned_frame(
         original_sp
     };
 
-    // The caller's restorer (SA_RESTORER), or the page that sigaction made for
-    // a handler without one. Only if it could make none is the trampoline
-    // written to the stack, which works when the stack is executable.
-    let (below, trampoline_addr) = if action.restorer != 0 {
-        (top, None)
-    } else {
-        let size = super::trampoline::SIGNAL_TRAMPOLINE_SIZE as u64;
-        let Some(addr) = top.checked_sub(size) else {
-            return Err(PrepareWriteError::Fault);
-        };
-        let addr = addr & !0xF;
-        (addr, Some(addr))
-    };
-    let Some(frame_sp) = below
+    // The handler returns to the caller's restorer (SA_RESTORER), or to the page
+    // that sigaction made for a handler without one (`signal_return`).
+    let return_addr = action.restorer;
+    let Some(frame_sp) = top
         .checked_sub(SignalFrame::SIZE as u64)
         .map(|base| base & !0xF)
     else {
@@ -1125,7 +1115,6 @@ pub(crate) fn install_planned_frame(
     {
         return Err(PrepareWriteError::Fault);
     }
-    let return_addr = trampoline_addr.unwrap_or(action.restorer);
 
     let info = plan.info;
     let blocked = plan.frame_mask;
@@ -1213,9 +1202,6 @@ pub(crate) fn install_planned_frame(
         }
     }
 
-    if let Some(addr) = trampoline_addr {
-        write_frame_bytes(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
-    }
     // SignalFrame is repr(C) plain data with no padding (types.rs checks each
     // size against its fields), and each field is initialized.
     let bytes = unsafe {

@@ -18,6 +18,7 @@ use crate::process::namespaces::Namespaces;
 use crate::process::process::Process;
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::ThreadSignals;
+use crate::sync::SpinLock;
 use crate::task::thread::CpuAccount;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
@@ -209,43 +210,60 @@ pub(super) fn install(file: Arc<dyn IpcFile>, flags: u32) -> Result<i32, i32> {
 }
 
 /// CLONE_PIDFD: a descriptor of the calling process for the child it is about to
-/// make, a thread if `thread`, its number stored at `at`. The child's maker names
-/// the child in it (`PidFd::name`), or takes it back (`Placed::undo`).
+/// make, a thread if `thread`, its number stored at `at`. What can be refused is
+/// done before the child is made: the descriptor is, and its number is held. The
+/// child's maker names the child in it (`PidFd::name`), and gives the caller the
+/// descriptor once the child has its copies of the caller's table and memory,
+/// neither of which shows it (`Placed::give`), or the number back
+/// (`Placed::undo`).
+#[derive(Clone)]
 pub(crate) struct Placed {
     pub file: Arc<PidFd>,
+    /// For the one that installs it.
+    entry: Arc<SpinLock<Option<FileDescriptor>>>,
     fd: i32,
+    at: u64,
 }
 
 impl Placed {
     pub(crate) fn new(at: u64, thread: bool) -> Result<Self, u64> {
-        let file = PidFd::new(thread).and_then(|file| Arc::try_new(file).map_err(|_| ENOMEM)).map_err(|e| e as u64)?;
-        let fd = install(file.clone(), O_RDWR | O_CLOEXEC).map_err(|e| e as u64)?;
-        let placed = Self { file, fd };
-        match super::userptr::copy_to_user(at as *mut i32, &fd) {
-            Ok(()) => Ok(placed),
-            Err(errno) => {
-                placed.undo();
-                Err(errno)
-            }
+        let file = Arc::try_new(PidFd::new(thread).map_err(|e| e as u64)?).map_err(|_| ENOMEM as u64)?;
+        let entry = FileDescriptor::try_opened(FdKind::Ipc(file.clone()), O_RDWR | O_CLOEXEC)?;
+        let entry = Arc::try_new(SpinLock::new(Some(entry))).map_err(|_| ENOMEM as u64)?;
+        let fd = Self::table(|table| table.try_reserve_slot()).ok_or(ESRCH as u64)?.map_err(|e| e as u64)?;
+        let placed = Self { file, entry, fd, at };
+        let writable = crate::memory::address_space::current()
+            .is_some_and(|space| crate::memory::foreign::may_write(&space, at, core::mem::size_of::<i32>()));
+        if !writable {
+            placed.undo();
+            return Err(super::errno::EFAULT as u64);
+        }
+        Ok(placed)
+    }
+
+    /// The child is made and has not run: install the descriptor, and store its
+    /// number. A thread that an exec's kill has marked gets neither, and ends.
+    pub(crate) fn give(&self) {
+        let entry = self.entry.lock().take();
+        let given = entry.and_then(|entry| Self::table(|table| table.install_reserved(self.fd, entry)));
+        if let Some(Ok(fd)) = given {
+            let _ = super::userptr::copy_to_user(self.at as *mut i32, &fd);
         }
     }
 
-    /// No child was made: close the descriptor, unless another thread of the
-    /// process has put another file there.
-    pub(crate) fn undo(self) {
-        let Some(tid) = crate::task::scheduler::current_thread_id() else {
-            return;
-        };
-        let closed = crate::process::with_process_manager(|manager| {
+    /// No child was made.
+    pub(crate) fn undo(&self) {
+        Self::table(|table| table.release_reserved(self.fd));
+    }
+
+    /// The calling process's table, under PROCESS_MANAGER.
+    fn table<T>(change: impl FnOnce(&mut crate::ipc::fd::FdTable) -> T) -> Option<T> {
+        let tid = crate::task::scheduler::current_thread_id()?;
+        crate::process::with_process_manager(|manager| {
             let (_, process) = manager.find_process_by_thread_mut(tid)?;
-            let ours = match &process.fd_table.get(self.fd)?.kind {
-                FdKind::Ipc(file) => file.as_any().downcast_ref::<PidFd>().is_some_and(|open| core::ptr::eq(open, &*self.file)),
-                _ => false,
-            };
-            if ours { process.fd_table.close(self.fd).ok() } else { None }
-        });
-        // Dropped with PROCESS_MANAGER released.
-        drop(closed);
+            Some(change(&mut process.fd_table))
+        })
+        .flatten()
     }
 }
 

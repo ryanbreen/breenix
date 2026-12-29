@@ -1753,7 +1753,7 @@ fn sys_fork_with_parent_context(
             // (mirrors aarch64 fork's own ordering, and is required by the
             // creation-publication lock-order census, #745 precheck C5).
             drop(manager_guard);
-            clone.store_parent_tid(child_thread_id);
+            clone.store_results(child_thread_id, child_thread.address_space.as_deref());
 
             // TLS registration for the child, hoisted OUT of `complete_fork`
             // (#745 precheck C9/C10, review round 2 B2). `register_thread_tls`

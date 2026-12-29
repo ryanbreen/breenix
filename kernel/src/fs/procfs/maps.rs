@@ -58,6 +58,9 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             let image = segments
                 .iter()
                 .find(|s| s.start <= start && start < s.start + s.bytes);
+            // The process's own pages of a file, which mprotect(2) has taken out
+            // of the page table until the next access.
+            let kept = v.backing.as_ref().map_or(0, |binding| binding.kept_copies()) * 4;
             rows.push(Row {
                 start: v.start.as_u64(),
                 end: v.end.as_u64(),
@@ -66,6 +69,9 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                 file: v.file_name.clone(),
                 offset: image.map_or(v.file_offset, |s| s.offset + start - s.start),
                 label: if image.is_some() { exe } else { b"" },
+                rss: kept,
+                pss: kept * 1024,
+                dirty: [kept, 0],
                 ..Row::default()
             });
         }
@@ -110,9 +116,17 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                     );
                     #[cfg(target_arch = "aarch64")]
                     let (dirty, accessed) = (false, true);
-                    // Memory of no file has no clean copy, and a private page of
-                    // a file is writable once it is the process's own.
-                    let own = r.anonymous() || !r.shared && flags.contains(PageTableFlags::WRITABLE);
+                    // Memory of no file has no clean copy, nor has a private
+                    // page of one that is not its cache's. A program's image is
+                    // read into pages of its own, and those that it may not
+                    // write are counted as the file's.
+                    let own = r.anonymous()
+                        || !r.shared
+                            && if r.file.is_some() {
+                                !crate::memory::frame_allocator::in_file_cache(PhysFrame::containing_address(pa))
+                            } else {
+                                flags.contains(PageTableFlags::WRITABLE)
+                            };
                     if dirty || own {
                         r.dirty[shared] += 4;
                     } else {

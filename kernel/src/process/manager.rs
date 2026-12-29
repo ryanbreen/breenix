@@ -288,7 +288,7 @@ struct Asked {
     clear_handlers: bool,
     beside: bool,
     event: Option<u32>,
-    pidfd: Option<alloc::sync::Arc<crate::syscall::pidfd::PidFd>>,
+    pidfd: Option<crate::syscall::pidfd::Placed>,
 }
 
 /// A fork child's share of its parent's SEM_UNDO adjustments, given back when
@@ -4124,8 +4124,9 @@ impl ProcessManager {
     /// CLONE_CHILD_SETTID: store the child's thread ID in its own address
     /// space while that is still unpublished, so a copy-on-write frame the
     /// store cannot get fails the fork with ENOMEM before the child exists
-    /// (E1-13). A word the table does not store to (unaligned, unmapped or
-    /// read-only) is left alone, as before.
+    /// (E1-13). A word that the table does not store to is stored to once the
+    /// child is made, if the child could (`ForkClone::store_results`): its page
+    /// may be absent, and faulting it in may wait.
     fn store_child_set_tid(
         memory: &mut Option<ForkChildMemory>,
         tid: u64,
@@ -4690,7 +4691,7 @@ impl ProcessManager {
             }
         }
         if let Some(pidfd) = asked.and_then(|asked| asked.pidfd.as_ref()) {
-            pidfd.name(child_process);
+            pidfd.file.name(child_process);
         }
         Self::publish_child_memory(child_process, memory, slot);
         if let Some(thread) = scheduler_copy {

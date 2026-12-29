@@ -94,9 +94,10 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
     loop {
         let ended = crate::process::with_process_manager(|manager| {
             (!manager.exec_waits_for_group(pid)).then(|| {
-                let taken = manager.exec_take_over_group(pid);
-                let row = taken.as_ref().map_or(pid, |(process, ..)| *process);
-                (taken, manager.get_process_mut(row).and_then(super::thread_end::Left::take))
+                // Before the row takes the process's number: its lock words
+                // hold the thread's.
+                let left = manager.get_process_mut(pid).and_then(super::thread_end::Left::take);
+                (manager.exec_take_over_group(pid), left)
             })
         })
         .ok_or(super::errno::ESRCH as u64)?;

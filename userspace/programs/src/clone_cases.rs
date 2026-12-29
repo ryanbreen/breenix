@@ -19,6 +19,8 @@ pub const CASES: &[Case] = &[
     ("sizes", sizes),
     ("threads", threads),
     ("registers", registers),
+    ("child-word", child_word),
+    ("without-clone3", without_clone3),
     ("pidfd", pidfd),
     ("set-tid", set_tid),
     ("exit-signals", exit_signals),
@@ -61,6 +63,7 @@ mod nr {
     pub const MMAP: u64 = 222;
     pub const MADVISE: u64 = 233;
     pub const WAIT4: u64 = 260;
+    pub const SECCOMP: u64 = 277;
     pub const MEMBARRIER: u64 = 283;
 }
 #[cfg(target_arch = "x86_64")]
@@ -92,6 +95,7 @@ mod nr {
     pub const PPOLL: u64 = 271;
     pub const SET_ROBUST_LIST: u64 = 273;
     pub const GET_ROBUST_LIST: u64 = 274;
+    pub const SECCOMP: u64 = 317;
     pub const MEMBARRIER: u64 = 324;
 }
 const CLONE3: u64 = 435;
@@ -533,6 +537,49 @@ fn registers() -> String {
     })
 }
 
+fn word_at(address: u64) -> u32 {
+    // SAFETY: each caller gives a word that it has mapped.
+    unsafe { (address as *const u32).read_volatile() }
+}
+
+/// CLONE_CHILD_SETTID on a copy of the memory.
+fn child_word() -> String {
+    apart(|log| {
+        for new in [true, false] {
+            let _ = writeln!(log, "{}", if new { "clone3" } else { "clone" });
+            let written = stack();
+            put(written, 7);
+            let read_only = sc(nr::MMAP, &[0, 4096, 1, 0x22, u64::MAX, 0]) as u64;
+            for (what, word) in [("no page yet", stack()), ("a page to copy", written), ("a shared page", at(&page()[0])), ("read-only", read_only)] {
+                let made = if new {
+                    clone3(&Args { flags: CHILD_SETTID, child_tid: word, exit_signal: SIGCHLD as u64, ..Args::default() })
+                } else {
+                    clone(CHILD_SETTID | SIGCHLD as u64, 0, 0, word, 0)
+                };
+                if made == 0 { exit(u64::from(word_at(word) == gettid() as u32)); }
+                let ended = wait(made as i32);
+                let maker = word_at(word);
+                let _ = writeln!(log, "{what}: {ended}, its maker has {}", if i64::from(maker) == made { "it too".into() } else { maker.to_string() });
+            }
+        }
+    })
+}
+
+/// The C library's threads, where a filter of seccomp(2) answers ENOSYS for clone3.
+fn without_clone3() -> String {
+    apart(|log| {
+        // Load the call's number, go on if it is clone3's, and return the errno, or let the call run.
+        let filter: [u64; 4] = [0x20, 0x15 | 1 << 24 | CLONE3 << 32, 0x06 | (0x0005_0000 | 38) << 32, 0x06 | 0x7fff_0000 << 32];
+        let program = [filter.len() as u64, filter.as_ptr() as u64];
+        let _ = writeln!(log, "{} {}", errno(sc(nr::PRCTL, &[38, 1, 0, 0, 0])), errno(sc(nr::SECCOMP, &[1, 0, program.as_ptr() as u64])));
+        let _ = writeln!(log, "clone3 {}", errno(clone3(&Args { exit_signal: SIGCHLD as u64, ..Args::default() })));
+        for word in [5, 6] {
+            let made = std::thread::Builder::new().spawn(move || (word, getpid() != gettid()));
+            let _ = writeln!(log, "a thread gave {:?}", made.map(|thread| thread.join().ok()).ok());
+        }
+    })
+}
+
 fn readable(fd: u32) -> bool {
     let poll = [u64::from(fd) | 1 << 32];
     let time = [0u64, 0];
@@ -580,6 +627,27 @@ fn pidfd() -> String {
             let _ = writeln!(log, "ends {} {}", joined(&page[2]), within(|| readable(fd)));
         });
     }
+    // A child on a copy has neither the descriptor nor its number.
+    log += &apart(|log| {
+        let next = sc(nr::FCNTL, &[1, 0, 0]) as u64;
+        sc(nr::CLOSE, &[next]);
+        for new in [true, false] {
+            let word = stack();
+            put(word, 77);
+            let made = if new {
+                clone3(&Args { flags: PIDFD, pidfd: word, exit_signal: SIGCHLD as u64, ..Args::default() })
+            } else {
+                clone(PIDFD | SIGCHLD as u64, 0, word, 0, 0)
+            };
+            if made == 0 {
+                let closed = sc(nr::FCNTL, &[next, 1, 0]) == -9;
+                let own = sc(nr::FCNTL, &[1, 0, 0]) as u64 == next;
+                exit(u64::from(word_at(word) == 77) | u64::from(closed) << 1 | u64::from(own) << 2);
+            }
+            let _ = writeln!(log, "on a copy {}, its maker has the next {}", wait(made as i32), u64::from(word_at(word)) == next);
+            sc(nr::CLOSE, &[next]);
+        }
+    });
     // A refused call leaves no descriptor.
     log += &apart(|log| {
         let page = page();
@@ -960,6 +1028,13 @@ extern "C" fn holder(word: u64) {
     while page[31].load(SeqCst) == 0 { sleep_ms(1); }
 }
 
+fn run_true() {
+    let path = c"/bin/true";
+    let args = [path.as_ptr() as u64, 0];
+    let none = [0u64];
+    sc(nr::EXECVE, &[path.as_ptr() as u64, args.as_ptr() as u64, none.as_ptr() as u64]);
+}
+
 fn robust_ends() -> String {
     apart(|log| {
         // A thread that ends, while another waits for lock 1.
@@ -1008,12 +1083,7 @@ fn robust_ends() -> String {
                 hold(words);
                 match what {
                     "is killed" => { sc(nr::KILL, &[getpid() as u64, SIGKILL as u64]); }
-                    "runs a program" => {
-                        let path = c"/bin/true";
-                        let args = [path.as_ptr() as u64, 0];
-                        let none = [0u64];
-                        sc(nr::EXECVE, &[path.as_ptr() as u64, args.as_ptr() as u64, none.as_ptr() as u64]);
-                    }
+                    "runs a program" => run_true(),
                     "has no memory at a link" => put(entry(words, 1), 8),
                     _ => {}
                 }
@@ -1021,6 +1091,19 @@ fn robust_ends() -> String {
             });
             let _ = writeln!(log, "a process {what}: {}, {}", wait(pid), locks(words));
         }
+        // A thread that is not its process's first: the process goes on with the first one's number.
+        extern "C" fn second(word: u64) {
+            // SAFETY: the page the starter made.
+            hold(unsafe { core::slice::from_raw_parts(word as *const AtomicU32, 1024) });
+            run_true();
+        }
+        let words = page();
+        let pid = child(SIGCHLD as u64, || {
+            start(true, Args { flags: A_THREAD, ..Args::default() }, second, at(&words[0]));
+            sleep_ms(5000);
+            1
+        });
+        let _ = writeln!(log, "a second thread runs a program: {}, {}", wait(pid), locks(words));
         // A list that never comes back to its head ends nothing but the walk.
         let words = page();
         let pid = child(SIGCHLD as u64, || { hold(words); put(entry(words, 2), entry(words, 0)); 0 });

@@ -215,43 +215,81 @@ pub struct CloneArgs {
 /// process, that runs `entry(arg)` on the stack that `args` gives, and the
 /// kernel's answer: the child's thread ID, or an errno below 0.
 ///
-/// A kernel from before 2026-12-29 answers ENOSYS. Its clone(2) takes the
-/// function and the argument third and fourth, and starts the child in the
-/// function.
+/// A kernel without clone3, and a seccomp filter that knows only clone, answer
+/// ENOSYS. The child is then made with clone(2), if that has what `args` asks.
 ///
 /// # Safety
 /// The stack is the child's alone, and ends 16-byte aligned. `entry` never
 /// returns. The addresses in `args` are valid for what its flags do with them.
 pub unsafe fn clone_onto(args: &CloneArgs, entry: extern "C" fn(u64) -> !, arg: u64) -> i64 {
-    let size = core::mem::size_of::<CloneArgs>();
-    let mut result: i64;
-    // The child goes on here with the caller's registers and 0 as the result,
-    // and must not touch the caller's frame. A frame pointer and a return
-    // address of 0 end its backtraces.
-    #[cfg(target_arch = "aarch64")]
-    core::arch::asm!(
-        "svc #0", "cbnz x0, 2f", "mov x29, xzr", "mov x30, xzr", "mov x0, x3", "br x2", "2:",
-        in("x8") nr::CLONE3, inlateout("x0") args as *const CloneArgs => result, in("x1") size,
-        in("x2") entry, in("x3") arg, options(nostack),
-    );
-    // As if called: the AMD64 ABI wants RSP+8 16-byte aligned at a function's
-    // entry, below the return address.
-    #[cfg(target_arch = "x86_64")]
-    core::arch::asm!(
-        "syscall", "test rax, rax", "jnz 2f", "xor ebp, ebp", "push 0", "mov rdi, r9", "jmp r8", "2:",
-        inlateout("rax") nr::CLONE3 => result, in("rdi") args as *const CloneArgs, in("rsi") size,
-        in("r8") entry, in("r9") arg, lateout("rcx") _, lateout("r11") _, options(nostack),
-    );
-    if result == -(Errno::ENOSYS as i64) {
-        let top = args.stack + args.stack_size;
+    const ENOSYS: i64 = -(Errno::ENOSYS as i64);
+    let size = core::mem::size_of::<CloneArgs>() as u64;
+    let result = start(nr::CLONE3, [args as *const CloneArgs as u64, size, 0, 0, 0], entry, arg);
+    if result != ENOSYS {
+        return result;
+    }
+    let top = args.stack + args.stack_size;
+    let flags = args.flags | args.exit_signal;
+    if takes_a_function() {
         #[cfg(target_arch = "x86_64")]
         let top = {
             let top = top - 8;
             *(top as *mut u64) = 0;
             top
         };
-        result = raw::syscall6(nr::CLONE, args.flags | args.exit_signal, top, entry as *const () as u64, arg, args.child_tid, args.tls) as i64;
+        return raw::syscall6(nr::CLONE, flags, top, entry as *const () as u64, arg, args.child_tid, args.tls) as i64;
     }
+    // clone(2) has 32 bits of flags, one address for the parent's number and
+    // the pidfd, and no set_tid.
+    let pidfd = args.flags & CLONE_PIDFD != 0;
+    if args.flags >> 32 != 0 || args.set_tid_size != 0 || pidfd && args.flags & CLONE_PARENT_SETTID != 0 {
+        return ENOSYS;
+    }
+    let parent_tid = if pidfd { args.pidfd } else { args.parent_tid };
+    #[cfg(target_arch = "aarch64")]
+    let last = [args.tls, args.child_tid];
+    #[cfg(target_arch = "x86_64")]
+    let last = [args.child_tid, args.tls];
+    start(nr::CLONE, [flags, top, parent_tid, last[0], last[1]], entry, arg)
+}
+
+const CLONE_VM: u64 = 0x100;
+const CLONE_PIDFD: u64 = 0x1000;
+const CLONE_PARENT_SETTID: u64 = 0x10_0000;
+
+/// Whether clone(2) is that of a kernel from before 2026-12-29, which takes the
+/// function and the argument third and fourth, and starts the child in the
+/// function. That one refuses a stack at 0 with EINVAL. A kernel with Linux's
+/// clone(2) cannot store the pidfd at 0, and says EFAULT. Neither makes a child.
+fn takes_a_function() -> bool {
+    // SAFETY: the call makes nothing and stores nothing.
+    let refused = unsafe { raw::syscall6(nr::CLONE, CLONE_VM | CLONE_PIDFD, 0, 0, 0, 0, 0) } as i64;
+    refused == -(Errno::EINVAL as i64)
+}
+
+/// Make system call `number`, clone3 or clone, whose child runs `entry(arg)`.
+///
+/// # Safety
+/// As `clone_onto`.
+unsafe fn start(number: u64, a: [u64; 5], entry: extern "C" fn(u64) -> !, arg: u64) -> i64 {
+    let result: i64;
+    // The child goes on here with the caller's registers and 0 as the result,
+    // and must not touch the caller's frame. A frame pointer and a return
+    // address of 0 end its backtraces.
+    #[cfg(target_arch = "aarch64")]
+    core::arch::asm!(
+        "svc #0", "cbnz x0, 2f", "mov x29, xzr", "mov x30, xzr", "mov x0, x6", "br x5", "2:",
+        in("x8") number, inlateout("x0") a[0] => result, in("x1") a[1], in("x2") a[2], in("x3") a[3],
+        in("x4") a[4], in("x5") entry, in("x6") arg, options(nostack),
+    );
+    // As if called: the AMD64 ABI wants RSP+8 16-byte aligned at a function's
+    // entry, below the return address.
+    #[cfg(target_arch = "x86_64")]
+    core::arch::asm!(
+        "syscall", "test rax, rax", "jnz 2f", "xor ebp, ebp", "push 0", "mov rdi, r9", "jmp r12", "2:",
+        inlateout("rax") number => result, in("rdi") a[0], in("rsi") a[1], in("rdx") a[2], in("r10") a[3],
+        in("r8") a[4], in("r12") entry, in("r9") arg, lateout("rcx") _, lateout("r11") _, options(nostack),
+    );
     result
 }
 

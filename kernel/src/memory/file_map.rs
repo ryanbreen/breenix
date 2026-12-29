@@ -2130,6 +2130,12 @@ impl Binding {
         }
     }
 
+    /// How many private copies are kept for faults, and so are mapped nowhere.
+    pub(crate) fn kept_copies(&self) -> u64 {
+        let mut inner = self.handle.map.state.inner.lock();
+        inner.rec_mut(self.id).map_or(0, |rec| rec.parked.len() as u64)
+    }
+
     /// Hand the private copies kept for faults to `other`, a `second` binding
     /// of the same pages, which has none.
     pub(crate) fn give_parked(&self, other: &Binding) {

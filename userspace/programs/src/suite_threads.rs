@@ -4638,6 +4638,8 @@ static SUITE: Suite = suite("threads", "Threads", &[
         case("clone-sizes", "clone3 takes each size of its structure, a larger one when the rest is zero, and no other", || suite_clone::run("sizes")),
         case("clone-threads", "Threads made by both calls have the thread pointer, the IDs in memory, and the wake at their end that their flags ask for", || suite_clone::run("threads")),
         case("clone-registers", "A child of either call starts with the registers of its maker, and 0 as the result", || suite_clone::run("registers")),
+        case("clone-child-word", "CLONE_CHILD_SETTID puts a child's number into its own copy of the memory, on a page that nobody has touched too", || suite_clone::run("child-word")),
+        case("clone-without-clone3", "A program starts threads where a seccomp filter answers that there is no clone3", || suite_clone::run("without-clone3")),
         case("clone-pidfd", "CLONE_PIDFD gives a descriptor of the child, or of a thread, that closes on exec and says when it has ended", || suite_clone::run("pidfd")),
         case("clone-set-tid", "set_tid gives a child a number that is free, and refuses one that is not", || suite_clone::run("set-tid")),
         case("clone-exit-signals", "A child ends with the signal that it was made with, and one without needs __WCLONE or __WALL to be waited for", || suite_clone::run("exit-signals")),

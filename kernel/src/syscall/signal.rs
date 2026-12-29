@@ -1082,40 +1082,56 @@ fn send_signal_to_each(
 }
 
 /// Where a handler without SA_RESTORER returns to: a page of the caller's with
-/// `SIGNAL_TRAMPOLINE`, made the first time that one is set, or 0 when there is no
-/// room for it. An ARM64 C library names no restorer, and its threads' stacks
-/// and its alternate stacks hold no code.
+/// `SIGNAL_TRAMPOLINE`, made the first time that one is set. An ARM64 C library
+/// names no restorer, and its threads' stacks and its alternate stacks hold no
+/// code. The page is the kernel's to give, as a program's first stack is, so
+/// RLIMIT_AS and RLIMIT_DATA do not refuse it. ENOMEM without memory for it.
 #[cfg(target_arch = "aarch64")]
-fn signal_return() -> u64 {
-    use super::mmap::{sys_mmap, sys_mprotect, sys_munmap};
-    use crate::memory::vma::{MmapFlags, Protection};
+fn signal_return() -> Result<u64, u64> {
     use crate::signal::trampoline::{SIGNAL_TRAMPOLINE, SIGNAL_TRAMPOLINE_SIZE};
-    const PAGE: u64 = super::memory_common::PAGE_SIZE;
-    let Some(space) = crate::memory::address_space::current() else {
-        return 0;
-    };
+    const OUT_OF_MEMORY: u64 = super::ErrorCode::OutOfMemory as u64;
+    let space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
     let made = space.change_current().mapping.signal_return;
     if made != 0 {
-        return made;
+        return Ok(made);
     }
-    let private = MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits();
-    let SyscallResult::Ok(page) = sys_mmap(0, PAGE, Protection::READ.bits() | Protection::WRITE.bits(), private, -1, 0) else {
-        return 0;
-    };
-    let ready = super::userptr::write_user_bytes(page, SIGNAL_TRAMPOLINE.as_ptr(), SIGNAL_TRAMPOLINE_SIZE).is_ok()
-        && matches!(sys_mprotect(page, PAGE, Protection::READ.bits() | Protection::EXEC.bits()), SyscallResult::Ok(_));
-    let first = {
-        let mut space = space.change_current();
-        if ready && space.mapping.signal_return == 0 {
-            space.mapping.signal_return = page;
-        }
-        space.mapping.signal_return
-    };
-    // Another thread's was first, or this one holds no code.
-    if first != page {
-        sys_munmap(page, PAGE);
+    let frame = super::memory_common::allocate_zeroed_frames(1).and_then(|mut frames| frames.pop()).ok_or(OUT_OF_MEMORY)?;
+    let bytes = (crate::memory::physical_memory_offset().as_u64() + frame.start_address().as_u64()) as *mut u8;
+    // SAFETY: the direct map of a new frame, which nobody else has.
+    unsafe { core::ptr::copy_nonoverlapping(SIGNAL_TRAMPOLINE.as_ptr(), bytes, SIGNAL_TRAMPOLINE_SIZE) };
+    crate::memory::anon_map::sync_for_execution([frame]);
+    let mapped = map_signal_return(&mut space.change_current(), frame);
+    if mapped.is_none_or(|(_, taken)| !taken) {
+        crate::memory::frame_allocator::deallocate_frame(frame);
     }
-    first
+    mapped.map(|(page, _)| page).ok_or(OUT_OF_MEMORY)
+}
+
+/// Map `frame` as `space`'s page for `signal_return`: its address, and whether
+/// the frame was taken, which it is not when another thread's was first.
+#[cfg(target_arch = "aarch64")]
+fn map_signal_return(
+    space: &mut crate::memory::address_space::SpaceMut<'_>,
+    frame: crate::memory::arch_stub::PhysFrame,
+) -> Option<(u64, bool)> {
+    use super::memory_common::{place_below_hint, release_placement, PAGE_SIZE};
+    use crate::memory::arch_stub::{Page, VirtAddr};
+    use crate::memory::vma::{MmapFlags, Protection, RangeEnd, Vma};
+    if space.mapping.signal_return != 0 {
+        return Some((space.mapping.signal_return, false));
+    }
+    space.mapping.vmas.try_reserve(1).ok()?;
+    let start = place_below_hint(space, PAGE_SIZE)?;
+    let end = start + PAGE_SIZE;
+    // Published below, under the same lock.
+    release_placement(space, start, end);
+    let prot = Protection::from_bits_truncate(Protection::READ.bits() | Protection::EXEC.bits());
+    let flags = MmapFlags::from_bits_truncate(MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits());
+    let table = space.tables.table.as_deref_mut()?;
+    table.map_page(Page::containing_address(VirtAddr::new(start)), frame, crate::memory::anon_map::page_flags(prot)).ok()?;
+    space.push_vma(Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, flags));
+    space.mapping.signal_return = start;
+    Some((start, true))
 }
 
 /// rt_sigaction(sig, act, oldact, sigsetsize) - Set signal handler
@@ -1169,7 +1185,10 @@ pub fn sys_sigaction(sig: i32, new_act: u64, old_act: u64, sigsetsize: u64) -> S
             flags: new_action.flags,
             restorer: match new_action.handler {
                 #[cfg(target_arch = "aarch64")]
-                2.. if new_action.flags & SA_RESTORER == 0 => signal_return(),
+                2.. if new_action.flags & SA_RESTORER == 0 => match signal_return() {
+                    Ok(page) => page,
+                    Err(errno) => return SyscallResult::Err(errno),
+                },
                 _ => new_action.restorer,
             },
             mask: new_action.mask & !UNCATCHABLE_SIGNALS,

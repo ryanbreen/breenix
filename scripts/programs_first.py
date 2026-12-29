@@ -72,16 +72,21 @@ def old_toolchain(files, oldest, kernel, git):
 
 
 def programs(mounts, files, disk=None):
-    """The Breenix commit of a machine's programs, by what it said, or None. `disk` is that of a VM's disk."""
+    """The Breenix commit of a machine's programs, by what it said, or None, and that of each program that a sync of a
+    few has brought since. `disk` is the commit of a VM's disk."""
     root = next((line.split()[0] for line in mounts.splitlines() if line.split()[1:2] == ['/']), None)
     if NEXT in files:
         raise ValueError('a sync of its programs stopped partway: run bdev sync-userland again')
     record = json.loads(files.get(RECORD, '{}'))
     image = record.get('image', {})
+    whole, few = disk or json.loads(files.get(IMAGE, '{}')).get('commit'), {}
     # A record of the system that was there before a new image says nothing.
-    if image.get('root') == root and disk in (None, image.get('commit')) and record.get('commit'):
-        return record['commit']
-    return disk or json.loads(files.get(IMAGE, '{}')).get('commit')
+    if image.get('root') == root and disk in (None, image.get('commit')):
+        whole = record.get('commit') or whole
+        for sync in record.get('syncs', []):
+            # The paths among the names are text and fonts.
+            few = few | {name: sync['commit'] for name in sync['only'] if name[0] != '/'} if sync['only'] else {}
+    return whole, few
 
 
 def require(read, kernel=None, disk=None, git=local):
@@ -93,10 +98,15 @@ def require(read, kernel=None, disk=None, git=local):
     if oldest is None:
         return
     mounts, files = answer(read(READ))
-    has = programs(mounts, files, disk)
-    if has is None or not reaches(oldest, has.removesuffix('-dirty'), git):
+    has, few = programs(mounts, files, disk)
+    new = lambda commit: reaches(oldest, commit.removesuffix('-dirty'), git)
+    if has is None or not new(has):
         raise ValueError(f'this kernel needs the programs of Breenix {oldest} or later, and the machine has those of '
                          f'{has or "a commit that it does not name"}; {FIRST}')
+    enough = {commit: new(commit) for commit in set(few.values())}
+    if old := sorted(name for name, commit in few.items() if not enough[commit]):
+        raise ValueError(f'this kernel needs the programs of Breenix {oldest} or later, and a sync of a few brought '
+                         f'older ones to the machine: {", ".join(old)}; {FIRST}')
     if old := old_toolchain(files, oldest, (kernel or 'HEAD').removesuffix('-dirty'), git):
         raise ValueError(f"programs that the machine's Rust toolchain {old} builds do not run on this kernel: stage "
                          "this Breenix's toolchain and select it there first (scripts/devbox/README.md)")
