@@ -33,6 +33,9 @@ pub use attribute_support::{process, task, test_control};
 pub mod vfs;
 pub mod fs {
     pub use crate::{attrs, errno, permissions, vfs};
+    pub mod breenfs {
+        pub use crate::node_cache;
+    }
 }
 #[path = "test_clock.rs"]
 pub mod time;
@@ -47,6 +50,10 @@ pub mod cache_lru;
 // The dirty limit and its charge (E3-9), which BreenFS admission uses.
 #[path = "../../../kernel/src/memory/dirty_limit.rs"]
 pub mod page_dirty_limit;
+// What a commit that ran out of memory asks for.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/oom_score.rs"]
+pub mod page_oom_score;
 // The mapping fixture executes the production writeback traversal and copy.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
@@ -56,5 +63,6 @@ pub mod memory {
     pub use super::cache_tree as page_tree;
     pub use super::cache_lru as lru;
     pub use super::page_dirty_limit as dirty_limit;
+    pub use super::page_oom_score as oom_score;
     pub mod file_map { include!("mapping_support.rs"); }
 }

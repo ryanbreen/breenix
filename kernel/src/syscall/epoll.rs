@@ -678,7 +678,7 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
     }
     let epoll = instance(epfd)?;
     let deadline = match u64::try_from(timeout) {
-        Ok(ms) => now().saturating_add(ms * 1_000_000),
+        Ok(ms) => super::timed_from(now()).saturating_add(ms * 1_000_000),
         Err(_) => u64::MAX,
     };
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;

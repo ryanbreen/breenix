@@ -548,8 +548,10 @@ impl ProtoOps for TcpSock {
                 Ok((socket, peer))
             }
             Err(error) => {
-                let _ = tcp::tcp_close_connection(&conn, true, false);
-                crate::net::drain_loopback_queue();
+                if !tcp::tcp_unaccept(id, &conn) {
+                    let _ = tcp::tcp_close_connection(&conn, true, false);
+                    crate::net::drain_loopback_queue();
+                }
                 Err(error)
             }
         }

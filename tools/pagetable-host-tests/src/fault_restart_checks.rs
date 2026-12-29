@@ -27,7 +27,7 @@ use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
     FAULT_ENDS, FAULT_INSISTS, FAULT_MEMORY_WAITS,
 };
-use crate::oom_score::{self, Requests};
+use crate::oom_score::{self, Requests, Tried};
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -623,7 +623,7 @@ impl Shortage {
                 asked.set(asked.get() + 1);
                 assert!(asked.get() <= 4 * FAULT_ENDS, "the fault asks forever");
                 before(asked.get());
-                oom_score::turn(&mut &*self, insist);
+                oom_score::turn(&mut &*self, insist.map(tried));
             })),
             ..Script::default()
         };
@@ -636,7 +636,15 @@ impl Shortage {
     }
 }
 
+/// A fault that insists after `endings`.
+fn tried(endings: u64) -> Tried {
+    Tried { endings, free: u64::MAX }
+}
+
 impl oom_score::Turn for &Shortage {
+    fn free(&mut self) -> u64 {
+        self.free.get()
+    }
     fn finds_a_frame(&mut self) -> bool {
         self.free.get() != 0
     }
@@ -682,7 +690,7 @@ fn two_faults_that_insist_together_end_one_process() {
     let memory = Shortage::new(1, &[100, 10]);
     let first = |asked| {
         if asked == INSISTS {
-            oom_score::turn(&mut &memory, Some(0));
+            oom_score::turn(&mut &memory, Some(tried(0)));
         }
     };
     assert_eq!(memory.fault(false, 2, first), (Resolution::Resolved, INSISTS));
@@ -696,9 +704,9 @@ fn a_turn_serves_the_faults_that_asked_before_it() {
     for counts in [[Some(0), Some(1), None], [Some(1), None, Some(0)]] {
         let mut requests = Requests::new();
         assert!(requests.take().is_none());
-        let asked = [7, 8, 9].map(|asker| requests.ask(asker, counts[asker as usize - 7]));
+        let asked = [7, 8, 9].map(|asker| requests.ask(asker, counts[asker as usize - 7].map(tried)));
         let turn = requests.take().unwrap();
-        assert_eq!((asked, turn.asker, turn.insist), ([turn.number; 3], 9, Some(1)));
+        assert_eq!((asked, turn.asker, turn.insist), ([turn.number; 3], 9, Some(tried(1))));
         // The turn is at work, and another fault asks.
         assert_eq!(requests.ask(5, None), turn.number + 1);
 
@@ -711,6 +719,33 @@ fn a_turn_serves_the_faults_that_asked_before_it() {
         assert_eq!((next.number, next.asker, next.insist), (turn.number + 1, 5, None));
         assert!(!requests.waiting());
     }
+}
+
+/// Defect: a commit that insisted had a process ended although enough memory had
+/// come free since it was refused, as only a process that ended was news. One that
+/// tries again and again with as much does have one ended.
+#[test]
+fn memory_that_came_free_is_tried_before_a_process_ends_for_a_commit() {
+    let refused_with = |free| Tried { endings: 3, free };
+    for (free, had, left) in [(1000, 1000, 0), (1100, 1000, 0), (1200, 1000, 1), (60, 0, 0), (65, 0, 1), (900, 1000, 0)] {
+        let memory = Shortage { endings: Cell::new(3), ..Shortage::new(free, &[10]) };
+        oom_score::turn(&mut &memory, Some(refused_with(had)));
+        assert_eq!(memory.others.borrow().len(), left, "{free} free after {had}");
+    }
+    // A process whose memory others took does not make the count go back.
+    let first = Tried::after(None, 3, 1000);
+    assert_eq!(first, refused_with(1000));
+    assert_eq!(Tried::after(Some(first), 4, 10), Tried { endings: 4, free: 1000 });
+    // It fails each time, whatever is free: how often no process ends for it.
+    let (mut free, mut tried, mut spared) = (0, first, 0);
+    while free < 1 << 28 {
+        let memory = Shortage { endings: Cell::new(3), ..Shortage::new(free, &[10]) };
+        oom_score::turn(&mut &memory, Some(tried));
+        spared += memory.others.borrow().len();
+        tried = Tried::after(Some(tried), 3, free);
+        free += 1 + free / 100;
+    }
+    assert!(spared < 120, "spared {spared} times");
 }
 
 /// With nobody left to end, each round of the first process waits.

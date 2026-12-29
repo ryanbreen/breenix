@@ -24,9 +24,12 @@ use libbreenix::process::{self, ForkResult};
 use libbreenix::syscall::nr::{MADVISE, MMAP, MREMAP, MUNMAP, SWAPOFF, SWAPON, SYSLOG};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self as std_io, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -848,5 +851,145 @@ pub(super) fn out_of_memory() -> CaseResult {
     want(status == 7 << 8, format!("another process: {}", status_text(status)))?;
     let after = figure("/proc/vmstat", "oom_kill")?;
     want(after - before == 3, format!("oom_kill went from {before} to {after}"))?;
+    Ok(())
+}
+
+/// What a process calls over and over while memory is full.
+type Calls = fn(&Dir) -> std_io::Result<()>;
+
+fn files(dir: &Dir) -> std_io::Result<()> {
+    let (path, bytes) = (dir.path("file"), [0x5a; 16 * PAGE]);
+    std::fs::read("/proc/self/status")?;
+    std::fs::write(&path, bytes)?;
+    let same = std::fs::read(&path)? == bytes;
+    std::fs::remove_file(&path)?;
+    if same { Ok(()) } else { Err(std_io::Error::other("a file has other bytes")) }
+}
+
+fn programs(_: &Dir) -> std_io::Result<()> {
+    // One that finds no page for its memory ends by a signal, and says so.
+    let status = Command::new("/bin/true").status()?;
+    match status.code() {
+        Some(code) if code != 0 => Err(std_io::Error::other(format!("/bin/true gave {code}"))),
+        _ => Ok(()),
+    }
+}
+
+fn logs(_: &Dir) -> std_io::Result<()> {
+    const READ_ALL: u64 = 3;
+    OpenOptions::new().write(true).open("/dev/kmsg")?.write_all(b"suite-users: memory is full\n")?;
+    let mut log = [0u8; 4 * PAGE];
+    let length = sc(SYSLOG, &[READ_ALL, log.as_mut_ptr() as u64, log.len() as u64]);
+    if length < 0 { Err(std_io::Error::from_raw_os_error(-length as i32)) } else { Ok(()) }
+}
+
+fn sockets(_: &Dir) -> std_io::Result<()> {
+    fn send(mut from: impl Write, mut to: impl Read) -> std_io::Result<()> {
+        let mut got = [0; 2 * PAGE];
+        from.write_all(&[0x5a; 2 * PAGE])?;
+        to.read_exact(&mut got)?;
+        if got == [0x5a; 2 * PAGE] { Ok(()) } else { Err(std_io::Error::other("a socket has other bytes")) }
+    }
+    let (one, other) = UnixStream::pair()?;
+    send(&one, &other)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let one = TcpStream::connect(listener.local_addr()?)?;
+    let (other, _) = listener.accept()?;
+    send(&one, &other)?;
+    send(&other, &one)
+}
+
+/// The processes that make those calls. Each is exempt from being ended.
+struct Callers<'a> {
+    ids: Vec<i32>,
+    shared: &'a Shared,
+}
+
+impl<'a> Callers<'a> {
+    const ALL: [(&'static str, Calls); 4] = [("files", files), ("programs", programs), ("logs", logs), ("sockets", sockets)];
+    const STOP: usize = 0;
+    /// The rounds of each, and what ended it: an errno, or -1.
+    const ROUNDS: usize = 1;
+    const ERRORS: usize = 5;
+
+    fn start(shared: &'a Shared, dir: &Dir) -> Result<Self, String> {
+        let mut callers = Self { ids: Vec::new(), shared };
+        let parent = std::process::id();
+        for (at, (_, calls)) in Self::ALL.into_iter().enumerate() {
+            match process::fork().map_err(|_| "fork failed")? {
+                ForkResult::Child => {
+                    let mut result = std::fs::write("/proc/self/oom_score_adj", "-1000");
+                    while result.is_ok() && shared.word(Self::STOP).load(Ordering::Acquire) == 0
+                        && std::os::unix::process::parent_id() == parent
+                    {
+                        result = calls(dir);
+                        shared.word(Self::ROUNDS + at).fetch_add(1, Ordering::AcqRel);
+                        // Each round leaves a port in TIME-WAIT, or a line in the log.
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    if let Err(error) = &result {
+                        let error = error.raw_os_error().unwrap_or(-1);
+                        shared.word(Self::ERRORS + at).store(error as u32, Ordering::Release);
+                    }
+                    process::exit(if result.is_ok() { 0 } else { 1 })
+                }
+                ForkResult::Parent(id) => callers.ids.push(id.raw() as i32),
+            }
+        }
+        Ok(callers)
+    }
+
+    /// Wait until each has made its calls twice more, the first time perhaps with
+    /// calls that began before this.
+    fn go_on(&self, when: &str) -> Checked {
+        let rounds = |at| self.shared.word(Self::ROUNDS + at).load(Ordering::Acquire);
+        for (at, (what, _)) in Self::ALL.into_iter().enumerate() {
+            let before = rounds(at);
+            while rounds(at).wrapping_sub(before) < 2 {
+                let error = self.shared.word(Self::ERRORS + at).load(Ordering::Acquire) as i32;
+                want(error == 0, format!("{when}, the calls for {what} gave errno {error}"))?;
+                want(case_ms_left() > 1000, format!("{when}, the calls for {what} do not come back"))?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Callers<'_> {
+    fn drop(&mut self) {
+        self.shared.word(Self::STOP).store(1, Ordering::Release);
+        for id in &self.ids {
+            super::kill(*id, SIGKILL);
+            let _ = wait(*id);
+        }
+    }
+}
+
+pub(super) fn calls_in_full_memory() -> CaseResult {
+    let area = Area::new("full-memory", 16_384)?;
+    let shared = Shared::new()?;
+    let callers = Callers::start(&shared, &area.dir)?;
+    for (swap, times) in [("before the area is on", 2), ("with swap in a file", 1)] {
+        for _ in 0..times {
+            let child = match process::fork()? {
+                ForkResult::Child => {
+                    if std::fs::write("/proc/self/oom_score_adj", "1000").is_err() {
+                        process::exit(3)
+                    }
+                    take_pages()
+                }
+                ForkResult::Parent(id) => id.raw() as i32,
+            };
+            let status = wait(child)?;
+            want(status & 0x7f == SIGKILL as i32, format!("{swap}, the child that fills memory: {}", status_text(status)))?;
+            callers.go_on(swap)?;
+        }
+        if !area.on.get() {
+            area.turn_on(0)?;
+        }
+    }
+    drop(callers);
+    area.turn_off()?;
     Ok(())
 }

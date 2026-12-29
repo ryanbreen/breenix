@@ -414,7 +414,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
     if select && entries.iter().any(Option::is_none) {
         return Err(9);
     }
-    let start = now();
+    let start = if timeout.is_some() { super::timed_from(now()) } else { now() };
     let deadline = timeout.map_or(u64::MAX, |n| super::kept_time().unwrap_or_else(|| start.saturating_add(n)));
     // A traced thread's wait is made once more, unless a handler runs.
     let ended = || {

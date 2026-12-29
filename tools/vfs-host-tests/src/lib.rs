@@ -100,6 +100,9 @@ pub mod cache_lru;
 // The dirty limit and its charge (E3-9), which BreenFS admission uses.
 #[path = "../../../kernel/src/memory/dirty_limit.rs"]
 pub mod page_dirty_limit;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/oom_score.rs"]
+pub mod page_oom_score;
 // Share the pinned-frame fixture and production mapping entry points.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
@@ -109,6 +112,7 @@ pub mod memory {
     pub use super::cache_lru as lru;
     pub use super::cache_tree as page_tree;
     pub use super::page_dirty_limit as dirty_limit;
+    pub use super::page_oom_score as oom_score;
     pub mod file_map { include!("../../breenfs-host-tests/src/mapping_support.rs"); }
 }
 

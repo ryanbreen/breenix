@@ -185,6 +185,7 @@ static SUITE: Suite = suite(
             case("swap-off", "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area", suite_swap_needs::off_brings_pages_back),
             case("swap-pressure", "When locked memory fills the machine, pages go to swap without being asked, their data is intact, and swapoff brings the rest back once memory is free", suite_swap_needs::under_pressure),
             case("out-of-memory", "A process that uses up memory, by new pages, by copies of shared ones, or by its stack, is killed (SIGKILL), its parent, the kernel log, vmstat, and oom_score say so, and another process goes on", suite_swap_needs::out_of_memory),
+            case("calls-in-full-memory", "Opening files, starting programs, logging, and talking over sockets go on without an error while another process uses up memory, with and without swap in a file", suite_swap_needs::calls_in_full_memory),
             case("no-new-privs", "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec", suite_cap_needs::no_new_privs),
             case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
             case("capget", "capget and /proc/<pid>/status report a full set for root and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),

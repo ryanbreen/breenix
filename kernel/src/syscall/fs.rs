@@ -329,7 +329,12 @@ fn sys_open_create(
     let (ino, entry) = entry.expect("create_open did not prepare its descriptor");
     if let Some(bits) = inherit.get() {
         use crate::fs::vfs::acl::{inherit, Created};
-        inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, Created::File, bits)?;
+        inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, Created::File, bits).inspect_err(|_| {
+            // The file stays: made again, the call would find it (O_EXCL).
+            if let Some(call) = crate::task::park::call() {
+                call.answer();
+            }
+        })?;
     }
     Ok(entry)
 }
@@ -2650,14 +2655,16 @@ fn access_resolved(
 /// For directories (/proc, /proc/trace, /proc/[pid]), returns a ProcfsDirectory fd.
 /// For files, generates the content at open time and stores it in a ProcfsFile fd.
 ///
-/// That takes memory, which the kernel does not write pages out for by itself.
-/// An open that finds none waits for `swapd` with nothing held, so that a
-/// program can read `/proc/meminfo` while memory is full. The tests' control file
-/// is not opened again: an open of it uses up the points it reports.
+/// The tests' control file is not opened again when there is no memory: an open of
+/// it uses up the points it reports.
 fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
-    let refused = |result: &SyscallResult| path.trim_end_matches('/') != "/proc/breenix/stage-control"
-        && matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
-    crate::memory::swap::again(refused, || open_procfs(path, flags, through))
+    let opened = open_procfs(path, flags, through);
+    if path.trim_end_matches('/') == "/proc/breenix/stage-control" {
+        if let Some(call) = crate::task::park::call() {
+            call.answer();
+        }
+    }
+    opened
 }
 
 fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {

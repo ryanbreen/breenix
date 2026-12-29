@@ -70,7 +70,9 @@ commit took this much in all:
 |---|---|
 | 16 MiB in one piece | 1.2 MiB |
 | 16 MiB in separate pages of 4 KiB in one file | 2.7 MiB |
+| 200 MiB in separate pages of 4 KiB in one file | 2.8 MiB |
 | 4096 new files | 4.2 MiB |
+| 16384 new files | 10.6 MiB |
 | a page in each of 256 files spread over 16384 | 9.5 MiB |
 
 A request of any of these that is refused is made
@@ -93,25 +95,24 @@ would find none for each of them:
 | 2 GB | 2 MiB | 6 MiB |
 | 32 GB | 32 MiB | 36 MiB |
 
-A commit can need more than that, as the first table shows. When it is refused, and
-again after memory could have come free, it asks `oomd` for a process to end (**When
-memory runs out**), and goes on with the memory of that one. It has given back what
-it had by then, so `oomd` can find a free frame and end none. From the next refusal
-on, the commit therefore insists. If each process is exempt, it waits until one ends
-or gives memory back. A limit: a commit does not know how much it needs in all, so
-when it insists a process ends even if enough memory has come free by other means
-since its last try.
+A commit can need more than that, as the first table shows. Each time one is
+refused, twice as much as before is set aside until it is through, up to 64 MiB and
+a 16th of memory. What comes free is then kept for the commit, and no other request
+takes it first. When it is refused again after memory could have come free, it also
+asks `oomd` for a process to end (**When memory runs out**), and goes on with the
+memory of that one. It has given back what it had by then, so `oomd` can find a free
+frame and end none. From the next refusal on, the commit therefore insists, and a
+process ends unless one has since the last request, or clearly more memory is free
+than there was at that one. The replay of what was written during the last commit,
+which comes before the next one, does the same. If each process is exempt, the
+commit waits until one ends or gives memory back.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not
 enough, and a fault that finds no frame, for a new page, a copy-on-write copy, or
 a page to read from a file or from swap, waits for one of its passes, at most four
 times in all. So does a fault whose filesystem or disk has no memory for the read
-of a file's page. An open of a file in `/proc` that finds no memory for the text waits
-in the same way, but no process is ended for it. So a wait in which memory came
-free, which others can have taken, does not count for the first 30 seconds.
-Most other system calls that the kernel has no memory for fail
-with ENOMEM at once, although pages could go to swap. `swapd` goes round the
+of a file's page. `swapd` goes round the
 address spaces in turn; a process made during a round has its turn in the next. On
 x86-64 a page used since the last pass gets another
 turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
@@ -123,6 +124,24 @@ without swap, it also starts the writeback of the dirty pages of shared file
 mappings in the range, as `msync(MS_ASYNC)` does. Those pages stay in memory. When
 part of the range is not mapped, the rest is done and the call gives ENOMEM.
 
+**System calls.** A system call that the kernel had no memory for waits and is made
+again (`memory/refused_call.rs`). The allocator only notes in the thread that it
+refused a request, since it cannot know what its caller holds. The place that calls
+the system calls then waits, where the thread holds nothing: for the page daemon and
+one pass of `swapd`, at most a second, and for memory that comes free, as from a
+process that has just ended, at most 200 ms. It does so four times at most. A wait in
+which memory came free, which others can have taken, does not count for the first 30
+seconds. A signal that ends the process ends the wait. After that the call gives
+ENOMEM. So an interrupt handler, a holder of a lock, and a thread that moves pages
+to swap never wait there. No process is ended for a system call, and none of these
+waits:
+
+- a refusal by a limit: of a memory group, `RLIMIT_AS`, or another resource limit;
+- a request for more than an eighth of memory at once;
+- `swapoff` that finds no room for the pages of its area.
+
+A time limit of the call, as of `poll`, counts from the first time it was made.
+
 **When memory runs out.** A fault that `swapd` could not help, or that has no swap to
 wait for, asks the kernel thread `oomd` to end a process (`memory/oom.rs`). It waits
 first for memory that is on its way: of a process that has just ended, or from
@@ -133,8 +152,8 @@ those with an adjustment of -1000 are exempt, with all that share their memory.
 `/proc/PID/oom_score` shows the number that Linux 7.0 shows for the same sizes. The
 kernel log names the process that asked and the one that was killed, and `oom_kill`
 in `/proc/vmstat` counts them. The next process is chosen when the first has given
-its memory back, or after five seconds. A system call that finds no memory fails
-with ENOMEM and ends no process.
+its memory back, or after five seconds. A system call that finds no memory waits
+for it (**System calls**), and ends no process.
 
 A turn of `oomd` ends no process while a frame is free. A fault can need more than
 one, for a page table, for example, and then asks again. In the last four of its 16

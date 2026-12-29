@@ -82,7 +82,7 @@ fn deadline_after(ts: Option<[i64; 2]>) -> Result<IpcDeadline, i32> {
         return Err(EINVAL);
     }
     let (now_sec, now_nsec) = crate::time::get_monotonic_time_ns();
-    let now = now_sec.saturating_mul(1_000_000_000).saturating_add(now_nsec);
+    let now = crate::syscall::timed_from(now_sec.saturating_mul(1_000_000_000).saturating_add(now_nsec));
     let wait = (sec as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
     Ok(IpcDeadline::Monotonic(now.saturating_add(wait)))
 }

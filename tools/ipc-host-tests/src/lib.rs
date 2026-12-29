@@ -673,6 +673,10 @@ pub mod syscall {
             assert_eq!(asleep(&waits), [false; 5]);
         }
     }
+    /// No call of these is made again for want of memory.
+    pub fn timed_from(now: u64) -> u64 {
+        now
+    }
     pub fn check_signals_for_wait() -> Option<i32> {
         None
     }

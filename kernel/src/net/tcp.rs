@@ -5259,6 +5259,29 @@ fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i
     })
 }
 
+/// There was no memory for the socket of `child`, which `tcp_accept_socket` took
+/// from listener `id`: it waits for accept again, first of all. False when the
+/// listener or the child is gone.
+pub(crate) fn tcp_unaccept(id: ListenerId, child: &ConnectionId) -> bool {
+    let notice = with_tcp(|tables| {
+        let listener = tables.listener(id)?;
+        let (mut place, owner) = (Place::new(&listener.children), listener.owner.clone());
+        let conn = tables.conns.get_mut(child)?;
+        place.wait_for_accept();
+        conn.place = Some(place);
+        conn.parent = Some(id);
+        conn.parent_owner = owner;
+        // Another accept can have gone to sleep since.
+        wake_connection_waiters(conn);
+        Some(take_notice(conn))
+    });
+    let back = notice.is_some();
+    if let Some(notice) = notice.flatten() {
+        notice.deliver();
+    }
+    back
+}
+
 pub fn tcp_sendmsg(conn_id: &ConnectionId, data: &[u8], oob: bool) -> Result<usize, i32> {
     let mut permit = tcp_send_permit(conn_id, data.len())?;
     let (fragments, failure) = permit.prepare(|offset, buffer| {

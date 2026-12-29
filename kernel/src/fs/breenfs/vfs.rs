@@ -620,13 +620,16 @@ pub mod measurement {
 /// became available after the refusal, which a page-daemon pass or the end of
 /// the zones' pressure shows, rather than on a timer or at each caller.
 mod memory {
+    use crate::memory::oom_score::Tried;
     /// The last refusal of a step that has not succeeded since.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     pub(super) struct Refused {
         /// The reclaim epoch at the refusal.
         pub(super) epoch: u64,
-        /// What `ran_out` gave, if a commit has asked it.
-        pub(super) asked: Option<u64>,
+        /// Whether more was set aside for the step (`ran_out`).
+        pub(super) more: bool,
+        /// What was so at the last request for a process to end, if one was made.
+        pub(super) asked: Option<Tried>,
     }
     /// The reclaim epoch to record at a refusal.
     #[cfg(not(test))]
@@ -646,25 +649,31 @@ mod memory {
         use crate::memory::swap;
         swap::in_a_file() && crate::block::loops::serves_swap(mount, swap::is_loop_area)
     }
-    /// A commit was refused, and again after memory could have come free. If swap
-    /// waits for it (`Paging`), no memory comes free by itself, so a process has
-    /// to end. The first call gives way to one free frame, or to memory on its
-    /// way (`oom_score::turn`). The refused commit has given its own back, so
-    /// that frame can be there each time. So a later call insists: `asked` is
-    /// what the last one gave, and a process ends unless one has since then.
-    pub(super) fn ran_out(asked: Option<u64>) -> Option<u64> {
-        if !crate::task::park::paging() {
-            return None;
-        }
-        // Before the commit's next try, which that one can help.
-        let endings = endings();
-        end_a_process(asked);
-        Some(endings)
+    /// A commit that swap waits for (`Paging`) was refused memory, for the first time
+    /// or once more since `last`. It needs more than is set aside, so more is set
+    /// aside before its next try, or others could take what comes free until then.
+    /// From the second refusal on, a process has to end as well, as swap can bring no
+    /// memory. The first request gives way to one free frame, or to memory on its
+    /// way (`oom_score::turn`). The refused commit has given its own back, so that
+    /// frame can be there each time. So a later request insists: a process ends
+    /// unless one has since the request before, or more memory came free than the
+    /// commit was refused with.
+    pub(super) fn ran_out(last: Option<Refused>) -> Refused {
+        set_more_aside();
+        let asked = last.map(|last| {
+            // Before the commit's next try, which that one can help.
+            let tried = Tried::after(last.asked, endings(), free_frames());
+            end_a_process(last.asked);
+            tried
+        });
+        Refused { epoch: epoch(), more: true, asked }
     }
     #[cfg(not(test))]
-    use crate::memory::oom::endings;
+    pub(super) use crate::memory::swap::set_enough_aside;
     #[cfg(not(test))]
-    fn end_a_process(insist: Option<u64>) {
+    use crate::memory::{frame_allocator::free_frames, oom::endings, swap::set_more_aside};
+    #[cfg(not(test))]
+    fn end_a_process(insist: Option<Tried>) {
         let _ = crate::memory::oom::end_a_process(insist);
     }
     // The host has no page daemon: memory is available again unless a check
@@ -675,16 +684,26 @@ mod memory {
         /// Whether this thread's commits are of a filesystem that serves swap.
         pub(super) static SERVES_SWAP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         /// Each request for a process to end, and the processes that have ended.
-        pub(super) static ASKED: core::cell::RefCell<alloc::vec::Vec<Option<u64>>> =
+        pub(super) static ASKED: core::cell::RefCell<alloc::vec::Vec<Option<Tried>>> =
             const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
         pub(super) static ENDINGS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        /// The free frames.
+        pub(super) static FREE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        /// What is set aside for swap, in MiB.
+        pub(super) static ASIDE: core::cell::Cell<usize> = const { core::cell::Cell::new(4) };
     }
     #[cfg(test)]
     pub(super) fn serves_swap(_mount: usize) -> bool { SERVES_SWAP.with(core::cell::Cell::get) }
     #[cfg(test)]
+    fn set_more_aside() { ASIDE.with(|aside| aside.set(aside.get() * 2)); }
+    #[cfg(test)]
+    pub(super) fn set_enough_aside() { ASIDE.with(|aside| aside.set(4)); }
+    #[cfg(test)]
     fn endings() -> u64 { ENDINGS.with(core::cell::Cell::get) }
     #[cfg(test)]
-    fn end_a_process(insist: Option<u64>) { ASKED.with(|asked| asked.borrow_mut().push(insist)); }
+    fn free_frames() -> u64 { FREE.with(core::cell::Cell::get) }
+    #[cfg(test)]
+    fn end_a_process(insist: Option<Tried>) { ASKED.with(|asked| asked.borrow_mut().push(insist)); }
     #[cfg(test)]
     pub(super) fn epoch() -> u64 { 0 }
     #[cfg(test)]
@@ -3623,21 +3642,22 @@ impl InodeCache {
     }
 }
 impl<W: Wait> MountState<W> {
-    /// Record a refused publication step: a retry waits for the memory epoch
-    /// to move.
+    /// Record a refused publication or replay step: a retry waits for the memory
+    /// epoch to move. One of a commit that swap waits for must not wait for good.
     fn wait_for_memory(&mut self) {
-        let asked = self.memory_wait.and_then(|refused| refused.asked);
-        self.memory_wait = Some(memory::Refused { epoch: memory::epoch(), asked });
+        let last = self.memory_wait;
+        self.memory_wait = Some(if crate::task::park::paging() && memory::ready(last) {
+            memory::ran_out(last)
+        } else {
+            memory::Refused { epoch: memory::epoch(), ..last.unwrap_or_default() }
+        });
         self.memory_waits += 1;
     }
-    /// `wait_for_memory` for a commit, which must not wait for good.
-    fn commit_waits_for_memory(&mut self) {
-        // It ran once more since the last refusal, and no commit was installed.
-        let again = memory::ready(self.memory_wait);
-        if let Some(refused) = self.memory_wait.as_mut().filter(|_| again) {
-            refused.asked = memory::ran_out(refused.asked);
+    /// The step went through.
+    fn memory_came(&mut self) {
+        if self.memory_wait.take().is_some_and(|refused| refused.more) {
+            memory::set_enough_aside();
         }
-        self.wait_for_memory();
     }
     /// Whether a publication waits for memory now, and the refusals so far.
     fn memory_waiting(&self) -> (bool, u64) {
@@ -4263,7 +4283,7 @@ impl<W: Wait> MountState<W> {
                     // Constant moves: N's next view with N+1's changes
                     // becomes the open view.
                     if let Some(next) = self.next_files.take() {
-                        self.memory_wait = None;
+                        self.memory_came();
                         self.publication_trim = None;
                         self.forget_front_inodes();
                         if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
@@ -9609,7 +9629,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 match self.publication_storage() {
                     Ok(storage) => (group, prepared_slot) = storage,
                     Err(error) => {
-                        guard.commit_waits_for_memory();
+                        guard.wait_for_memory();
                         return Err(error);
                     }
                 }
@@ -9726,7 +9746,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // A throttled writer's ask, too (#3384 review).
                 if asked { state.dirty_charge.ask(); }
                 state.reservation_pressure |= reservation_pressure;
-                state.commit_waits_for_memory();
+                state.wait_for_memory();
                 Err(error)
             };
             if !protected && !memory::ready(state.memory_wait) {
@@ -10047,7 +10067,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     }
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
-                state.memory_wait = None;
+                state.memory_came();
                 // Retain the encoding for deferred adoption, but the
                 // installed views must read a cache miss from the device.
                 prepared.mark_installed();
@@ -10847,7 +10867,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let copy = frozen.files.take();
         {
             let mut state = self.mutation_lock(CostOp::Commit);
-            state.commit_waits_for_memory();
+            state.wait_for_memory();
             state.parked = Some(frozen);
         }
         drop(copy);

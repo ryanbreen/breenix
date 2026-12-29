@@ -11,7 +11,6 @@ mod daemon;
 pub(crate) mod header;
 mod paging;
 pub(crate) mod report;
-mod retry;
 pub(crate) mod shadow;
 pub(crate) mod slots;
 
@@ -86,6 +85,12 @@ static ON: AtomicUsize = AtomicUsize::new(0);
 /// metadata, which stays in memory until it is durable.
 const FOR_THE_WAY: u64 = 4 * 1024 * 1024 / PAGE;
 
+/// The most that is set aside for a commit that was refused with that.
+const MOST_FOR_THE_WAY: u64 = 16 * FOR_THE_WAY;
+
+/// The frames that are set aside now: none without an area in a file.
+static WAY: AtomicU64 = AtomicU64::new(0);
+
 /// Whether an area is a file behind a loop device.
 static IN_A_FILE: AtomicBool = AtomicBool::new(false);
 
@@ -120,7 +125,38 @@ pub(crate) fn is_loop_area(number: u8) -> bool {
 fn set_aside() {
     let in_a_file = AREAS.lock().iter().any(|(_, area)| area.device.device.stacked());
     if IN_A_FILE.swap(in_a_file, Ordering::Relaxed) != in_a_file {
-        super::frame_allocator::set_aside_for_paging(if in_a_file { FOR_THE_WAY } else { 0 });
+        WAY.store(if in_a_file { FOR_THE_WAY } else { 0 }, Ordering::SeqCst);
+        apply_way();
+    }
+}
+
+/// Give the zones what `WAY` says. Of two callers at a time, the last to look at it
+/// gives them its last value.
+fn apply_way() {
+    loop {
+        let frames = WAY.load(Ordering::SeqCst);
+        super::frame_allocator::set_aside_for_paging(frames);
+        if WAY.load(Ordering::SeqCst) == frames {
+            return;
+        }
+    }
+}
+
+/// A commit that swap waits for was refused memory: it needs more than is set aside.
+/// Set twice as much aside, so that what comes free is kept for it before any other
+/// request takes it. A zone gives a sixteenth of itself at most.
+pub(crate) fn set_more_aside() {
+    let more = |way| (way != 0 && way < MOST_FOR_THE_WAY).then_some(way * 2);
+    if WAY.fetch_update(Ordering::SeqCst, Ordering::SeqCst, more).is_ok() {
+        apply_way();
+    }
+}
+
+/// That commit went through: set aside what is enough for the others.
+pub(crate) fn set_enough_aside() {
+    let less = |way| (way > FOR_THE_WAY).then_some(FOR_THE_WAY);
+    if WAY.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less).is_ok() {
+        apply_way();
     }
 }
 
@@ -184,26 +220,6 @@ pub(crate) fn share(entry: Entry) -> Result<(), shadow::NoMemory> {
         return Err(shadow::NoMemory);
     }
     areas.hold(entry).then_some(()).ok_or(shadow::NoMemory)
-}
-
-/// Make a system call's request with `attempt`, and again while it is `refused`
-/// for want of memory, after a wait for `swapd` as a fault without a frame makes
-/// it. It makes as many in which no memory comes free. Others can have taken what
-/// did, so for 30 seconds those waits do not count. The caller holds no lock and
-/// may sleep, and a refused `attempt` has changed nothing.
-pub(crate) fn again<T>(refused: impl Fn(&T) -> bool, attempt: impl FnMut() -> T) -> T {
-    let freed = || super::oom::freed().map(|(_, seen)| seen);
-    let until = now() + paging::PATIENCE_NS;
-    let mut waits = 0;
-    let wait = || {
-        let before = freed();
-        let waited = paging::wait_for_memory(&mut waits);
-        if freed() != before && now() < until {
-            waits = 0;
-        }
-        waited.is_ok()
-    };
-    retry::again(refused, wait, attempt)
 }
 
 /// The forks that failed for a page in swap that the parent is to have back
@@ -314,6 +330,10 @@ pub(crate) fn turn_off(place: &Place) -> Result<Option<u8>, u64> {
     };
     let emptied = empty(index);
     if emptied.is_err() {
+        // Each page waited for memory. The caller is to have the answer.
+        if let Some(call) = park::call() {
+            call.answer();
+        }
         AREAS.lock().set_draining(index, false);
         // The pages that came back to a frame for several processes are on the
         // device too, and memory may be what was missing.

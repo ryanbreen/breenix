@@ -349,14 +349,13 @@ pub(crate) fn look(
     })
 }
 
-/// How long a page is read again while its device has no memory for that, and a
-/// system call's request is made again while others get what comes free. The page
+/// How long a page is read again while its device has no memory for that. The page
 /// is on the device, and a shortage passes.
-pub(super) const PATIENCE_NS: u64 = 30_000_000_000;
+const PATIENCE_NS: u64 = 30_000_000_000;
 
 /// Wait for `swapd` to look for memory, as a fault without a frame does, and as
 /// often.
-pub(super) fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
+fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
     if *waits == FAULT_MEMORY_WAITS {
         return Err(Failed::NoMemory);
     }

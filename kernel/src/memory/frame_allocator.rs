@@ -378,10 +378,26 @@ pub(crate) fn with_waiting_reclaim<T>(
         }
     }
     let wait = may_wait_for_reclaim(ctx);
-    match page_cache_cpu::wait_for_reclaim(frames, wait, &ZoneReclaim { limit }, |shrink| attempt(shrink, ctx)) {
+    let result = match page_cache_cpu::wait_for_reclaim(frames, wait, &ZoneReclaim { limit }, |shrink| attempt(shrink, ctx)) {
         Err(_) if paging => park::from_the_set_aside(|| attempt(false, Ctx::Paging)),
         result => result,
+    };
+    if let Err(error) = &result {
+        if !matches!(error, AllocError::NoVa { .. }) {
+            super::oom::note_refused(frames);
+        }
     }
+    result
+}
+
+/// The free frames, as each zone's last lock hold left them.
+pub(crate) fn free_frames() -> u64 {
+    ZONE_MIRROR.iter().map(|zone| zone.free.load(Ordering::Relaxed)).sum()
+}
+
+/// The frames that the zones manage.
+pub(crate) fn present_frames() -> u64 {
+    ZONE_MIRROR.iter().map(|zone| zone.present.load(Ordering::Relaxed)).sum()
 }
 
 /// `zone::only_aside_is_left` for `limit`, with each zone as its last lock hold

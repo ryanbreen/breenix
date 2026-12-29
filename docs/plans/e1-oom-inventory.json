@@ -741,7 +741,8 @@
    "rollback": "before the device is told that the driver is ready",
    "functions": [
     "Queues::fill_buffers",
-    "Queues::reclaim_tx"
+    "Queues::reclaim_tx",
+    "Queues::send"
    ],
    "status": "converted",
    "reason": "init reserves RX_BUFFERS and TX_BUFFERS entries. The transmit list never holds more than the transmit buffers, each once."
@@ -7843,6 +7844,29 @@
    "reason": "try_reserve_exact secures the devices and the fixtures before the pushes."
   },
   {
+   "file": "kernel/src/drivers/virtio/scsi_command.rs",
+   "owner": "E1-19",
+   "error": "no disk",
+   "rollback": "before the disk is attached",
+   "functions": [
+    "Writes::new"
+   ],
+   "status": "converted",
+   "reason": "The list reserves FIRST_PARTS entries before the first one is pushed. Disk::new gives none without them."
+  },
+  {
+   "file": "kernel/src/drivers/virtio/scsi_command.rs",
+   "owner": "E1-19",
+   "error": "none: the part of the disk is not cut",
+   "rollback": "before the list changes",
+   "functions": [
+    "Writes::cut",
+    "Disk::hold"
+   ],
+   "status": "converted",
+   "reason": "hold reserves the larger list with the lock dropped, and moves the parts into it. cut inserts only below the capacity. Without room the part stays whole, and its holders hear of each other's losses."
+  },
+  {
    "file": "kernel/src/drivers/xhci/recovery.rs",
    "owner": "E1-19",
    "error": "the controller does not start (\"xHCI port queue allocation\")",
@@ -7863,6 +7887,28 @@
    ],
    "status": "converted",
    "reason": "The push follows a try_reserve of one entry."
+  },
+  {
+   "file": "kernel/src/fs/ext2/format.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before the device is read",
+   "functions": [
+    "superblock"
+   ],
+   "status": "converted",
+   "reason": "The buffer reserves one block before it is filled."
+  },
+  {
+   "file": "kernel/src/fs/ext2/sectors.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before the device is read or written",
+   "functions": [
+    "buffer"
+   ],
+   "status": "converted",
+   "reason": "The buffer reserves its length before it is filled."
   },
   {
    "file": "kernel/src/fs/namei.rs",
@@ -8033,6 +8079,17 @@
    ],
    "status": "converted",
    "reason": "Room::new reserves the heads and the entries exactly before it fills them; move_into appends only into a room with a larger capacity."
+  },
+  {
+   "file": "kernel/src/tty/line_discipline.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM when the terminal is made",
+   "rollback": "before the terminal is published",
+   "functions": [
+    "LineDiscipline::type_char"
+   ],
+   "status": "converted",
+   "reason": "The line reserves MAX_CANON bytes when the terminal is made, and type_char adds only below that."
   }
  ]
 }

@@ -9,7 +9,8 @@
 
 use super::address_space::AddressSpace;
 use super::anon_map;
-use super::oom_score::{self, Requests, Row};
+use super::oom_score::{self, Requests, Row, Tried};
+use super::refused_call::Memory;
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
 use crate::sync::{IrqSpinLock, Progress, ProgressEnd};
@@ -93,6 +94,78 @@ pub(crate) fn wait_for_freed((freed, seen): (&Progress, u64), until: u64) -> boo
     true
 }
 
+/// How long a pass of `swapd` has for a system call that waits.
+const PASS_NS: u64 = 1_000_000_000;
+
+/// There was no memory for a request of `frames` frames. If a system call made
+/// it, that call waits for memory when it fails (`call_again`). A request for so
+/// much of the memory that waiting does not help is none of these.
+#[cold]
+pub(crate) fn note_refused(frames: usize) {
+    let Some((_, seq)) = freed() else { return };
+    if crate::per_cpu::in_irq_context() || frames as u64 > super::frame_allocator::present_frames() / 8 {
+        return;
+    }
+    if let Some(call) = park::call() {
+        call.refused(seq);
+    }
+}
+
+/// The current system call failed for want of memory. Whether to make it once
+/// more: when the kernel refused it memory, and not a limit of the caller. This
+/// waits until there can be some, from reclaim, from `swapd`, or from a process
+/// that is being ended, for a limited time or until a kill. It ends no process
+/// itself.
+///
+/// This is the one place where a request of a system call waits so, and only the
+/// two system call dispatchers call it. No lock is held there, and the thread does
+/// not page. A caller that may not sleep is refused with a receipt.
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub(crate) fn call_again() -> bool {
+    let Some((freed, _)) = freed() else { return false };
+    park::call().is_some_and(|call| call.go_on(&mut ForCall(freed)))
+}
+
+struct ForCall(&'static Progress);
+
+impl Memory for ForCall {
+    fn now(&mut self) -> u64 {
+        now()
+    }
+
+    fn ends(&mut self) -> bool {
+        park::kill_pending()
+    }
+
+    fn freed(&mut self) -> u64 {
+        self.0.seq()
+    }
+
+    fn wait(&mut self, seen: u64) -> bool {
+        if park::paging() || park::require_sleepable().is_err() {
+            return false;
+        }
+        let start = now();
+        super::file_map::wake_page_daemon();
+        if let Some((passes, at)) = super::swap::ask(1, super::swap::ANY_ZONE) {
+            if passes.wait_past_by(at, start + PASS_NS) == ProgressEnd::Killed {
+                return false;
+            }
+        }
+        // After a pass that freed nothing too: a process can be on its way out.
+        match self.0.wait_past_by(seen, start + SOON_NS) {
+            ProgressEnd::Advanced | ProgressEnd::Woken => true,
+            ProgressEnd::Killed | ProgressEnd::NotSleepable => false,
+            ProgressEnd::NoMemory => {
+                park::retry_pause();
+                true
+            }
+        }
+    }
+}
+
 /// The processes ended for their memory since boot (proc_vmstat(5) oom_kill).
 pub(crate) fn kills() -> u64 {
     KILLS.load(Ordering::Relaxed)
@@ -105,7 +178,7 @@ pub(crate) fn endings() -> u64 {
 
 /// `FaultEnv::end_a_process`. Also for a commit that swap waits for and that found
 /// no memory twice: it does not wait here, and tries again when memory came free.
-pub(crate) fn end_a_process(insist: Option<u64>) -> Option<(&'static Progress, u64)> {
+pub(crate) fn end_a_process(insist: Option<Tried>) -> Option<(&'static Progress, u64)> {
     let turns = TURNS.get()?;
     let asker = super::address_space::current_pid();
     let end = {
@@ -160,6 +233,10 @@ impl oom_score::Turn for Turn {
         let Some(frame) = anon_map::user_frame() else { return false };
         let _ = super::frame_allocator::deallocate_leaf_frame(frame);
         true
+    }
+
+    fn free(&mut self) -> u64 {
+        super::frame_allocator::free_frames()
     }
 
     fn endings(&mut self) -> u64 {

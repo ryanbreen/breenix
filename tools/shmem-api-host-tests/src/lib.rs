@@ -191,6 +191,10 @@ pub mod task {
     }
 }
 pub mod syscall {
+    /// No call of these is made again for want of memory.
+    pub fn timed_from(now: u64) -> u64 {
+        now
+    }
     pub mod nr {}
     pub mod errno {
         pub const EAGAIN: i32 = 11;
