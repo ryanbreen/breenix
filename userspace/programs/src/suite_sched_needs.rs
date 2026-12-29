@@ -203,6 +203,36 @@ fn spawned_order() -> Result<i32, String> {
     Ok(wait(child.raw() as i32)? >> 8)
 }
 
+/// What an exec leaves of 0x0fff0000, as on Debian 13: a program that its file gives a
+/// user or group ID loses the flags that move its memory (ADDR_NO_RANDOMIZE,
+/// MMAP_PAGE_ZERO, and ADDR_COMPAT_LAYOUT) too, unless no_new_privs withholds the ID.
+fn set_id_exec_drops_flags() -> Checked {
+    const SHOWN: &str = "/proc/self/personality";
+    let dir = super::Dir::new("persona-id", 0o755, 0, 0)?;
+    let copy = |from: &str, name: &str, group: u32, mode: u32| -> Result<String, String> {
+        let path = dir.path(name);
+        std::fs::copy(from, &path).map_err(|e| format!("a copy of {from}: {e}"))?;
+        ok("chown", super::chown(&path, 0, group))?;
+        ok("chmod", super::chmod(&path, mode))?;
+        Ok(path)
+    };
+    let plain = copy("/bin/cat", "plain", 0, 0o755)?;
+    let user = copy("/bin/cat", "user", 0, 0o4755)?;
+    let group = copy("/bin/cat", "group", super::UG, 0o2755)?;
+    let order = copy("/proc/self/exe", "order", 0, 0o4755)?;
+    want(personality(0x0fff_0000) >= 0, "the flags were not taken")?;
+    let shown = [run_after_exec(&plain, SHOWN)?, run_after_exec(&user, SHOWN)?, run_after_exec(&group, SHOWN)?];
+    want(shown == ["0fbf0000\n", "0f8b0000\n", "0f8b0000\n"], format!("after a plain, a set-user-ID, and a set-group-ID exec: {shown:?}"))?;
+    // It ends with 0 when its mappings go downward.
+    run_after_exec(&order, "--mapping-order")?;
+    in_child("a set-user-ID exec under no_new_privs", || {
+        // PR_SET_NO_NEW_PRIVS (libc crate).
+        if sc(nr::PRCTL, &[38, 1, 0, 0, 0]) != 0 { return 1; }
+        if run_after_exec(&user, SHOWN).as_deref() == Ok("0fbf0000\n") { 0 } else { 2 }
+    })?;
+    want(personality(0) >= 0, "restoring PER_LINUX failed")
+}
+
 /// personality(2): the query, its reach into uname(2), mmap(2), mprotect(2),
 /// shared memory, fork, vfork, spawn, exec, and /proc/<pid>/personality, and
 /// PER_LINUX32 where a 32-bit domain exists.
@@ -262,7 +292,7 @@ pub(super) fn personality_case() -> CaseResult {
         }
         want(personality(0) >= 0, "restoring PER_LINUX failed")?;
         want(personality(QUERY) == 0 && uname()? == (release.clone(), machine.clone()), "PER_LINUX did not restore uname")?;
-        Ok(())
+        set_id_exec_drops_flags()
     })?;
     as_account(Some(A), || {
         let fd = open("/proc/1/personality", O_RDONLY, 0);

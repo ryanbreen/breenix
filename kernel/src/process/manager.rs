@@ -1723,7 +1723,7 @@ impl ProcessManager {
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
                 process.persona = inherit.persona;
-                process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
+                process.start_persona(false);
                 process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
                 process.signals.thread.usage.set_nice(process.nice);
@@ -5281,7 +5281,7 @@ impl ProcessManager {
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
         // Reset mmap state for the new address space
-        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
+        process.start_persona(false);
         space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();
@@ -5758,7 +5758,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
+        process.start_persona(set_id);
         #[cfg(target_arch = "aarch64")]
         let exec_vmas = crate::memory::vma_index::VmaIndex::new();
         space.mapping.start_image(exec_vmas, process.persona);
@@ -6206,7 +6206,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
+        process.start_persona(set_id);
         space.mapping.start_image(exec_vmas, process.persona);
         space.tables.memory_locks.clear();
 
@@ -6565,7 +6565,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
+        process.start_persona(false);
         space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();

@@ -7,7 +7,6 @@ use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, EROFS, ENOTTY};
 use super::SyscallResult;
 use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSGETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
-use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::fs::vfs::VNode;
 use crate::process::privilege::{require, Operation};
 
@@ -21,7 +20,6 @@ pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<Syscall
         FS_IOC_FIEMAP => map(node, arg),
         FIBMAP => fibmap(node, arg),
         FITRIM => fitrim(arg),
-        FIFREEZE | FITHAW => freeze(node, request == FIFREEZE),
         _ => return None,
     };
     Some(answer(result))
@@ -32,18 +30,6 @@ fn answer(result: Result<u64, i32>) -> SyscallResult {
         Ok(value) => SyscallResult::Ok(value),
         Err(errno) => SyscallResult::Err(errno as u64),
     }
-}
-
-/// The controls of a whole filesystem on a descriptor of one that keeps no
-/// `VNode`, such as procfs, devfs, the pipes', and the sockets': it cannot
-/// freeze, so it is never frozen.
-pub fn without_node(request: u64) -> Option<SyscallResult> {
-    let refused = match request {
-        FIFREEZE => EOPNOTSUPP,
-        FITHAW => EINVAL,
-        _ => return None,
-    };
-    Some(answer(require(Operation::Administer).map_err(fault).and(Err(refused))))
 }
 
 fn fault(error: u64) -> i32 {
@@ -148,14 +134,24 @@ fn fitrim(arg: u64) -> Result<u64, i32> {
     Err(EOPNOTSUPP)
 }
 
-/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem holding `node`, for
-/// CAP_SYS_ADMIN only. The argument is unused. A filesystem that cannot
-/// freeze answers EOPNOTSUPP; `fs::vfs::freeze` gives the other errors.
-fn freeze(node: &VNode, freeze: bool) -> Result<u64, i32> {
-    require(Operation::Administer).map_err(fault)?;
-    let fs = &node.filesystem;
-    let result = if freeze { fs.freeze() } else { fs.thaw() };
-    result.map(|()| 0).map_err(|error| error.0)
+/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem that holds the open file
+/// `fd`, for CAP_SYS_ADMIN only. A filesystem that cannot freeze answers
+/// EOPNOTSUPP; `fs::vfs::freeze` gives the other errors. A socket, a pipe, /proc,
+/// and /dev cannot either, and are never frozen.
+pub fn freeze(fd: i32, freeze: bool) -> SyscallResult {
+    if let Err(errno) = require(Operation::Administer) {
+        return SyscallResult::Err(errno);
+    }
+    let fs = match super::metadata::io_entry(fd) {
+        Ok(entry) => super::fs::held_filesystem(&entry),
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    answer(match (fs, freeze) {
+        (Some(fs), true) => fs.freeze().map(|()| 0).map_err(|error| error.0),
+        (Some(fs), false) => fs.thaw().map(|()| 0).map_err(|error| error.0),
+        (None, true) => Err(EOPNOTSUPP),
+        (None, false) => Err(EINVAL),
+    })
 }
 
 crate::syscall::plain_data::plain_data! {

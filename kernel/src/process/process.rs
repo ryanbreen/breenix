@@ -879,6 +879,12 @@ impl Process {
         self.signals.thread.read_implies_exec.store(reads_execute, core::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The execution domain of the program that an exec or a spawn starts here.
+    /// `set_id` is whether its file has an ID to give, which no_new_privs withholds.
+    pub fn start_persona(&mut self, set_id: bool) {
+        self.set_persona(super::persona::after_exec(self.persona, set_id && !self.cred.no_new_privs));
+    }
+
     /// Name the row after the program it now runs.
     pub fn set_program_name(&mut self, name: String) {
         self.comm = super::comm::Comm::of_program(name.as_bytes());

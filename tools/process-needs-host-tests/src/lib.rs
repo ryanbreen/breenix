@@ -443,6 +443,14 @@ fn k49_personality_takes_every_domain_but_a_32_bit_one_it_cannot_run() {
     assert_eq!(request(0x0800_0008, false), Err(EINVAL));
 }
 
+/// What Debian 13 left of 0x0fff_0000 after an exec: READ_IMPLIES_EXEC goes always, and
+/// what moves a program's memory only when the file gave the program an ID.
+#[test]
+fn k49_a_set_id_program_keeps_no_flag_that_moves_its_memory() {
+    assert_eq!(persona::after_exec(0x0fff_0000, false), 0x0fbf_0000);
+    assert_eq!(persona::after_exec(0x0fff_0000, true), 0x0f8b_0000);
+}
+
 /// uname(2) under the execution domain: PER_LINUX32 names the 32-bit
 /// machine, and UNAME26 reports 2.6.(40+x) for release MAJOR.x.
 #[test]

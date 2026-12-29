@@ -13,7 +13,7 @@
 //! - READ_IMPLIES_EXEC: a readable mapping, of shared memory too, is
 //!   executable, unless its file is on a noexec mount. It holds for the
 //!   process that set it and not for others on the same memory, and an exec or
-//!   a spawn clears it.
+//!   a spawn clears it (`after_exec`).
 //! - STICKY_TIMEOUTS: select(2) leaves its timeout as it was.
 //! - ADDR_NO_RANDOMIZE holds always, since Breenix does not randomize the
 //!   address space.
@@ -21,6 +21,9 @@
 //!   64-bit program, and SHORT_INODE and WHOLE_SECONDS nothing at all.
 //! - MMAP_PAGE_ZERO maps nothing: page 0 is below the lowest address that mmap
 //!   gives out, as it is below vm.mmap_min_addr for a user of Linux.
+//!
+//! A program that its file gives a user or group ID starts without the flags that
+//! would change where its memory lies (`after_exec`).
 //!
 //! The answers are those of Debian 13 on 64-bit ARM (Linux 7.0).
 //!
@@ -45,6 +48,10 @@ pub const QUERY: u32 = 0xffff_ffff;
 pub const ADDR_COMPAT_LAYOUT: u32 = 0x020_0000;
 /// PROT_READ implies PROT_EXEC (libc crate `READ_IMPLIES_EXEC`).
 pub const READ_IMPLIES_EXEC: u32 = 0x040_0000;
+/// No randomized addresses (libc crate `ADDR_NO_RANDOMIZE`).
+const ADDR_NO_RANDOMIZE: u32 = 0x004_0000;
+/// A readable page 0 (libc crate `MMAP_PAGE_ZERO`).
+const MMAP_PAGE_ZERO: u32 = 0x010_0000;
 /// select(2) does not write its timeout (libc crate `STICKY_TIMEOUTS`).
 pub const STICKY_TIMEOUTS: u32 = 0x400_0000;
 
@@ -76,6 +83,20 @@ pub fn request(persona: u64, domain32: bool) -> Result<Request, i32> {
         return Err(EINVAL);
     }
     Ok(Request::Set(persona))
+}
+
+/// What a program starts with whose exec or spawn found `persona`. `identified` is
+/// whether its file gave it a user or group ID, the caller's own too. Debian 13
+/// clears the same flags then, and for a file with capabilities, which Breenix
+/// does not have; it keeps them where no_new_privs or a nosuid mount withholds
+/// the ID.
+pub fn after_exec(persona: u32, identified: bool) -> u32 {
+    let cleared = if identified {
+        READ_IMPLIES_EXEC | ADDR_COMPAT_LAYOUT | ADDR_NO_RANDOMIZE | MMAP_PAGE_ZERO
+    } else {
+        READ_IMPLIES_EXEC
+    };
+    persona & !cleared
 }
 
 /// The machine uname(2) reports: the 32-bit one under PER_LINUX32
