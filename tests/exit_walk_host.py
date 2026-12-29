@@ -458,7 +458,7 @@ fn an_exit_with_every_allocation_refused_completes() {
 /// pid_namespaces(7): the first process of a PID namespace adopts what is orphaned in it,
 /// a process that entered from outside included, and its own end is the others' end: no
 /// process is made there any more, they are to be sent SIGKILL once, and it is not waited
-/// for until they have ended.
+/// for until each of them has been.
 #[test]
 fn a_pid_namespace_ends_with_its_first_process() {
     let inside = PidNs::new(&PidNs::FIRST, UserNs::FIRST, 4026532000, None).unwrap();
@@ -491,9 +491,13 @@ fn a_pid_namespace_ends_with_its_first_process() {
     let ask = |f: fn(&mut Manager) -> bool| process::with_process_manager(f).unwrap();
     assert!(ask(|m| m.take_namespace_end().is_some()) && !ask(|m| m.take_namespace_end().is_some()));
     assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))));
-    with_rows(|rows| rows.get_mut(&ProcessId(22)).unwrap().terminated = true);
-    assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))), "23 has not ended");
-    with_rows(|rows| rows.get_mut(&ProcessId(23)).unwrap().terminated = true);
+    // The parent of 21 and 22 is 20 itself, and that of 23 is outside.
+    for (member, parent) in [(21, 20), (22, 20), (23, 5)] {
+        with_rows(|rows| rows.get_mut(&ProcessId(member)).unwrap().terminated = true);
+        assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))), "{member} has not been reaped");
+        let reaped = process::with_process_manager(|m| m.reap_row(ProcessId(member), ProcessId(parent), 0)).unwrap();
+        assert!(matches!(reaped, ReapOutcome::Claimed(_)));
+    }
     assert!(!ask(|m| m.leader_waits_for_group(ProcessId(20))));
 }
 

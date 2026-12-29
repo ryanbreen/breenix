@@ -65,13 +65,13 @@ impl core::fmt::Debug for PidFd {
 }
 
 /// The life of row `pid` under PROCESS_MANAGER. A process has exited once
-/// its group has no live thread left, a thread once its row has ended; either
-/// is reaped once its row has gone.
+/// it can be waited for (`leader_waits_for_group`), a thread once its row has
+/// ended; either is reaped once its row has gone.
 fn life(manager: &ProcessManager, pid: ProcessId, thread: bool) -> Life {
     match manager.get_process(pid) {
         None => Life::Reaped,
         Some(row) if thread && row.is_terminated() => Life::Exited,
-        Some(row) if !thread && row.is_terminated() && !manager.group_has_other_live_rows(pid) => Life::Exited,
+        Some(row) if !thread && row.is_terminated() && !manager.leader_waits_for_group(pid) => Life::Exited,
         Some(_) => Life::Running,
     }
 }
@@ -186,10 +186,11 @@ impl IpcFile for PidFd {
 
 /// Row `pid` has ended, under PROCESS_MANAGER: when it was the last live
 /// row of its thread group, the process has exited, which its pidfds read
-/// without the lock (`CpuAccount::exited`).
+/// without the lock (`CpuAccount::exited`). That of the first process of a PID
+/// namespace has once the others have been reaped (`take_namespace_ended`).
 pub(crate) fn publish_exit(manager: &ProcessManager, pid: ProcessId) {
     if let Some(row) = manager.get_process(pid) {
-        if row.is_terminated() && !manager.group_has_other_live_rows(pid) {
+        if row.is_terminated() && !manager.group_has_other_live_rows(pid) && !manager.first_has_members(row.thread_group()) {
             row.cpu.mark_exited();
         }
     }

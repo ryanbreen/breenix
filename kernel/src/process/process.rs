@@ -194,7 +194,7 @@ pub enum Adopted {
 
 /// How far the end of a PID namespace has come, which its first process's end is
 /// (pid_namespaces(7)): "the kernel terminates all of the processes in the namespace
-/// via a SIGKILL signal", and the first one is waited for once they have ended.
+/// via a SIGKILL signal", and the first one is waited for once they have been reaped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Members {
     /// The first process runs, or had none left when it ended.

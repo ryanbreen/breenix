@@ -1041,12 +1041,14 @@ impl ProcessManager {
     }
 
     /// Whether `pid` leads the first process of a created PID namespace in which
-    /// another process has not ended: until then it is not waited for.
-    fn first_has_members(&self, pid: ProcessId) -> bool {
+    /// another process has a row, though it may have ended: until each has been
+    /// reaped, the first is not waited for. So no row outlives the parent that it
+    /// names, whoever keeps it: the first process itself, a parent outside, or a tracer.
+    pub(crate) fn first_has_members(&self, pid: ProcessId) -> bool {
         PidNs::any() && self.processes.live_row(&pid).is_some_and(|first| {
             !first.pid_ns.is_first() && first.pid_ns.init() == Some(pid) && {
                 let member = |row: &&Process| row.pid_ns.is_within(&first.pid_ns) && row.thread_group() != pid;
-                self.processes.values().filter(|row| !row.is_terminated()).any(|row| member(&row))
+                self.processes.values().filter(|row| !row.is_tombstone()).any(|row| member(&row))
             }
         })
     }
@@ -1092,8 +1094,8 @@ impl ProcessManager {
         Some(row.pid_ns.clone())
     }
 
-    /// The first process of a namespace whose others have ended since, once, and what
-    /// telling its parent leaves to do without PROCESS_MANAGER.
+    /// The first process of a namespace whose others have been reaped since, once, and
+    /// what telling its parent leaves to do without PROCESS_MANAGER.
     pub(crate) fn take_namespace_ended(&mut self) -> Option<(ProcessId, GroupExited)> {
         if !PidNs::any() {
             return None;
@@ -1101,6 +1103,7 @@ impl ProcessManager {
         let ending = |row: &&Process| row.members == Members::Ending && !row.is_tombstone();
         let first = self.processes.values().filter(ending).map(|row| row.id).find(|&first| !self.first_has_members(first))?;
         self.processes.live_row_mut(&first)?.members = Members::Free;
+        crate::syscall::pidfd::publish_exit(self, first);
         Some((first, self.group_exited(first)))
     }
 
@@ -3812,7 +3815,7 @@ impl ProcessManager {
     /// terminated. Its exit is not reported, nor is it reaped, until the last
     /// of them has ended: the process is still running (POSIX: a process
     /// terminates when its last thread does). Nor is that of the first process of a
-    /// PID namespace until the others have ended.
+    /// PID namespace until the others have been reaped.
     pub fn leader_waits_for_group(&self, pid: ProcessId) -> bool {
         self.processes.live_row(&pid).is_some_and(|row| {
             row.thread_group_id.map_or(true, |group| group == pid.as_u64())

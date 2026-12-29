@@ -508,9 +508,13 @@ fn complete_wait(
         // child gone, a wait for it alone, or for any child when it was the
         // last, fails with ECHILD. They are named in the hold of the reap.
         let mut waiters = None;
+        // The first process of a PID namespace that has ended is told of once the
+        // last of the others is reaped, which this may be.
+        let mut closing = false;
         {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
+                closing = manager.get_process(child_pid).is_some_and(|child| !child.pid_ns.is_open());
                 // A tracer that is not the parent has its trace to claim, and
                 // leaves the child to its parent, or a thread to nobody. When
                 // another thread has claimed that, or the child itself is
@@ -544,6 +548,9 @@ fn complete_wait(
             ended.settle();
         }
         crate::task::process_task::wake_child_waiters(waiters, child_pid);
+        if closing {
+            super::signal::signal_survivors();
+        }
         log::debug!(
             "complete_wait: reap arm for child {} ({})",
             child_pid.as_u64(),

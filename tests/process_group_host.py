@@ -491,6 +491,7 @@ pub mod syscall {
     #[path = "SCHED_ATTR_PATH"]
     pub mod sched_attr;
     pub mod futex { pub fn pi_priority_changed(_: u64) {} }
+    pub mod pidfd { pub fn publish_exit(_: &crate::Manager, _: crate::ProcessId) {} }
     mod sched {
         use super::errno::{EINVAL, EPERM, ESRCH};
         use super::{sched_attr, SyscallResult};

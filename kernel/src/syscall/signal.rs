@@ -385,7 +385,7 @@ fn send_to_survivors() {
             crate::task::process_task::wake_group_parent(told, child);
         }
         // The end of a PID namespace's first process ends the others, and it is waited for
-        // once they have ended.
+        // once they have been reaped.
         while let Some(pids) = crate::process::with_process_manager(|manager| manager.take_namespace_end()).flatten() {
             let member = |p: &crate::process::Process| !p.is_terminated() && p.pid_ns.is_within(&pids);
             let _ = send_signal_to_each(member, SIGKILL, &Sender::Kernel, SigInfo::kernel().into());
@@ -395,7 +395,10 @@ fn send_to_survivors() {
         {
             crate::task::process_task::wake_group_parent(told, first);
         }
-        while super::ptrace::release_one() {}
+        // One that a tracer kept may have been the last of a namespace.
+        if super::ptrace::release_one() {
+            continue;
+        }
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
         let Some((pid, (sig, process, user))) =
             crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
