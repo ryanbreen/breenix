@@ -53,6 +53,30 @@ pub enum SocketProto {
     Netlink(NetlinkSock),
 }
 
+impl Socket {
+    /// The name of its protocol, as the attribute system.sockprotoname has it.
+    pub fn protocol_name(&self) -> &'static [u8] {
+        let is_new = self.family == super::addr::AF_INET6;
+        const SOCK_STREAM: u16 = 1;
+        const SOCK_RAW: u16 = 3;
+        let is_raw = self.kind == SOCK_RAW;
+        match (&self.proto, is_new) {
+            (SocketProto::Udp(_), false) => b"UDP",
+            (SocketProto::Udp(_), true) => b"UDPv6",
+            (SocketProto::Tcp(_), false) => b"TCP",
+            (SocketProto::Tcp(_), true) => b"TCPv6",
+            (SocketProto::Unix(_), _) if self.kind == SOCK_STREAM => b"UNIX-STREAM",
+            (SocketProto::Unix(_), _) => b"UNIX",
+            (SocketProto::Icmp(_), _) if is_raw => b"RAW",
+            (SocketProto::Icmp(_), _) => b"PING",
+            (SocketProto::Icmp6(_), _) if is_raw => b"RAWv6",
+            (SocketProto::Icmp6(_), _) => b"PINGv6",
+            (SocketProto::Packet(_), _) => b"PACKET",
+            (SocketProto::Netlink(_), _) => b"NETLINK",
+        }
+    }
+}
+
 impl SocketProto {
     /// Move the protocol state out for a deferred release, leaving an inert
     /// value behind. Each adapter does this without allocating.

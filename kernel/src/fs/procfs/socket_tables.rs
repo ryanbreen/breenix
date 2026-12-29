@@ -64,6 +64,29 @@ pub(super) fn unix() -> Result<Vec<u8>, i32> {
     Ok(out)
 }
 
+/// The sockets that have an address, as on Linux. The number of a row stands
+/// where Linux shows an address of its own memory.
+pub(super) fn netlink() -> Result<Vec<u8>, i32> {
+    use crate::socket::netlink;
+    use core::fmt::Write;
+    const ROW: usize = 128;
+    let mut out = copy_header("sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n")?;
+    for (slot, socket) in netlink::sockets()?.iter().filter_map(|w| w.upgrade()).enumerate() {
+        let Some((port, groups, waiting)) = netlink::proc_state(&socket) else {
+            continue;
+        };
+        let refs = alloc::sync::Arc::strong_count(&socket) - 1;
+        out.try_reserve(ROW).map_err(|_| -12)?;
+        writeln!(
+            out,
+            "{slot:016x} {:<3} {port:<10} {groups:08x} {waiting:<8} {:<8} {:<5} {refs:<8} {:<8} {}",
+            socket.protocol, 0, 0, 0, socket.common.ino(),
+        )
+        .map_err(|_| -12)?;
+    }
+    Ok(out.into_bytes())
+}
+
 fn copy_header(header: &str) -> Result<String, i32> {
     let mut out = String::new();
     out.try_reserve(header.len()).map_err(|_| -12)?;

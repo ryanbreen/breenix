@@ -94,6 +94,22 @@ pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
     Ok(sk)
 }
 
+/// The open sockets, or ENOBUFS without memory for the list.
+pub fn sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    let sockets = SOCKETS.lock();
+    let mut list = Vec::new();
+    list.try_reserve_exact(sockets.len()).map_err(|_| ENOBUFS)?;
+    list.extend(sockets.iter().cloned());
+    Ok(list)
+}
+
+/// The address, the first 32 groups, and the bytes to receive of a socket that
+/// has an address, for /proc/net/netlink.
+pub fn proc_state(sk: &Socket) -> Option<(u32, u32, usize)> {
+    let SocketProto::Netlink(sock) = &sk.proto else { return None };
+    sock.with_state(|s| (s.port != 0).then_some((s.port, s.groups as u32, s.bytes)))
+}
+
 /// The sockets that notices are for. They are told outside the list's lock,
 /// because the last reference to one may go meanwhile. Thread context.
 pub struct Listeners(Vec<Weak<Socket>>);
@@ -101,11 +117,7 @@ pub struct Listeners(Vec<Weak<Socket>>);
 impl Listeners {
     /// Those there are now, or ENOBUFS without memory for the list.
     pub fn now() -> Result<Self, i32> {
-        let sockets = SOCKETS.lock();
-        let mut list = Vec::new();
-        list.try_reserve_exact(sockets.len()).map_err(|_| ENOBUFS)?;
-        list.extend(sockets.iter().cloned());
-        Ok(Self(list))
+        sockets().map(Self)
     }
 
     /// Send `notice` to the group with the number `group`. An error says that

@@ -249,6 +249,7 @@ pub enum ProcEntryType {
     NetUdp,
     NetUdp6,
     NetUnix,
+    NetNetlink,
     /// /proc/net/tcp_stats - TCP transmit counters (retransmission timeouts)
     NetTcpStats,
     /// /proc/console - screen console directory
@@ -404,6 +405,7 @@ impl ProcEntryType {
             ProcEntryType::NetUdp => "udp",
             ProcEntryType::NetUdp6 => "udp6",
             ProcEntryType::NetUnix => "unix",
+            ProcEntryType::NetNetlink => "netlink",
             ProcEntryType::NetTcpStats => "tcp_stats",
             #[cfg(target_arch="x86_64")]
             ProcEntryType::Gt710Pixels => "gt710-pixels",
@@ -540,6 +542,7 @@ impl ProcEntryType {
             ProcEntryType::NetUdp => "/proc/net/udp",
             ProcEntryType::NetUdp6 => "/proc/net/udp6",
             ProcEntryType::NetUnix => "/proc/net/unix",
+            ProcEntryType::NetNetlink => "/proc/net/netlink",
             ProcEntryType::NetTcpStats => "/proc/net/tcp_stats",
             #[cfg(target_arch="x86_64")]
             ProcEntryType::Gt710Pixels => "/proc/gt710-pixels",
@@ -665,6 +668,7 @@ impl ProcEntryType {
             ProcEntryType::NetTcp => 402,
             ProcEntryType::NetUdp => 404,
             ProcEntryType::NetUnix => 405,
+            ProcEntryType::NetNetlink => 420,
             ProcEntryType::NetArp => 406,
             ProcEntryType::NetDev => 407,
             ProcEntryType::NetRoute => 408,
@@ -908,6 +912,7 @@ pub fn init() {
         NetUdp,
         NetUdp6,
         NetUnix,
+        NetNetlink,
         NetTcpStats,
         #[cfg(target_arch="x86_64")]
         Gt710Pixels,
@@ -1086,6 +1091,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetUdp
                     | ProcEntryType::NetUdp6
                     | ProcEntryType::NetUnix
+                    | ProcEntryType::NetNetlink
                     | ProcEntryType::NetTcpStats
             ) && !is_console_file(&e.entry_type)
         }) {
@@ -1246,7 +1252,8 @@ fn is_console_file(entry: &ProcEntryType) -> bool {
 /// List entries in the /proc/net directory
 pub fn list_net_entries() -> Result<Vec<String>, i32> {
     let mut entries = net::list_entries()?;
-    entries.try_reserve_exact(3).map_err(oom)?;
+    entries.try_reserve_exact(4).map_err(oom)?;
+    entries.push(copy_text("netlink")?);
     entries.push(copy_text("udp")?);
     entries.push(copy_text("udp6")?);
     entries.push(copy_text("unix")?);
@@ -1569,6 +1576,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetUdp => socket_tables::udp(false),
         ProcEntryType::NetUdp6 => socket_tables::udp(true),
         ProcEntryType::NetUnix => socket_tables::unix(),
+        ProcEntryType::NetNetlink => socket_tables::netlink(),
         ProcEntryType::NetTcpStats => crate::net::tcp::proc_net_tcp_stats().map(String::into_bytes),
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710Pixels => require(Operation::Trace).and_then(|()| crate::gk208::proc_pixels()),
