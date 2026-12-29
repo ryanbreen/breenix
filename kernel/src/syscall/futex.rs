@@ -276,6 +276,46 @@ impl FutexTable {
         self.pi_owned.remove(&(owner, key));
     }
 
+    /// Each priority-inheritance futex that `tid` owns has lost its owner: its
+    /// highest-ranked waiter tries to take it.
+    fn leave_owned(&mut self, tid: u64) {
+        let start = self.pi_owned.0.partition_point(|&((owner, _), ())| owner < tid);
+        while self.pi_owned.0.get(start).is_some_and(|&((owner, _), ())| owner == tid) {
+            let ((_, key), ()) = self.pi_owned.0.remove(start);
+            if let Some(state) = self.pi.get_mut(&key) {
+                state.owner = 0;
+                if let Some(next) = top_waiter(&state.waiters) {
+                    crate::task::scheduler::wake_waitqueue_thread(next);
+                }
+            }
+        }
+    }
+
+    /// Whether thread `owner`, whose number is `named`, can be the one that
+    /// stored that number in the word of `key`. A thread that executes another
+    /// program gets the number of its process's first thread, which has ended
+    /// (`Thread::number`). What the first thread held is then not the new
+    /// program's, which stores only into memory that its address space has
+    /// mapped. `object` is the word's (`address_space::shared_object`).
+    fn may_hold(&self, owner: u64, named: u64, key: FutexKey, object: u64) -> bool {
+        if owner == named {
+            return true;
+        }
+        // The futex's owner is known to have ended, and only a waiter has
+        // changed the word since, which would own it.
+        if self.pi.get(&key).is_some_and(|state| state.owner == 0) {
+            return false;
+        }
+        // Pairs with `note_shared`'s fence: a mapping that the word was stored
+        // through is seen.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        crate::task::scheduler::thread_space(owner, |space| match key.0 {
+            SHARED_FUTEX => space.may_have_mapped(object),
+            group => space.id() == group,
+        })
+        .unwrap_or(true)
+    }
+
     /// Take `tid` off the priority-inheritance futex it is blocked on, if
     /// any, and lower its owner's inherited rank to match. A futex left with
     /// no owner passes to the next waiter's attempt.
@@ -302,17 +342,26 @@ impl FutexTable {
     }
 
     /// One attempt by thread `me` to take the priority-inheritance futex
-    /// `key` at `uaddr`: take it if it is free or its owner is gone,
-    /// otherwise (unless `trylock`) queue on it and publish the blocked state
-    /// to wake at `deadline`.
-    fn pi_attempt(&mut self, key: FutexKey, uaddr: u64, me: u64, trylock: bool, deadline: Deadline) -> PiAttempt {
+    /// `key` in `object` at `uaddr`: take it if it is free or its owner is
+    /// gone, otherwise (unless `trylock`) queue on it and publish the blocked
+    /// state to wake at `deadline`.
+    fn pi_attempt(
+        &mut self,
+        (key, object): (FutexKey, u64),
+        uaddr: u64,
+        me: u64,
+        trylock: bool,
+        deadline: Deadline,
+    ) -> PiAttempt {
         let word = match read_pi_word(uaddr) {
             Ok(word) => word,
             Err(e) => return PiAttempt::Failed(e),
         };
         let named = u64::from(word & FUTEX_TID_MASK);
-        // No thread of that number is an owner that is gone.
-        let owner = if named == 0 { 0 } else { crate::task::scheduler::thread_numbered(named).unwrap_or(0) };
+        // An owner that is gone has no thread, or its number is another's now.
+        let owner = if named == 0 { None } else { crate::task::scheduler::thread_numbered(named) }
+            .filter(|&owner| self.may_hold(owner, named, key, object))
+            .unwrap_or(0);
         if owner == me {
             return PiAttempt::Failed(super::errno::EDEADLK as u64);
         }
@@ -673,6 +722,12 @@ impl Deadline {
 /// keyed by its physical address unless the operation is private; the caller
 /// has touched the word, so its page is present.
 fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
+    futex_place(uaddr, private).map(|(key, _)| key)
+}
+
+/// `futex_key`, and for a word in a shared mapping the object mapped there
+/// (`address_space::shared_object`), else 0.
+fn futex_place(uaddr: u64, private: bool) -> Option<(FutexKey, u64)> {
     // x86_64: a private word's key needs only the group, which the thread
     // caches after its first lookup, so it is keyed without PROCESS_MANAGER: a
     // CPU that stopped while it held that lock held every futex call up
@@ -682,7 +737,7 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
         let cached = crate::per_cpu::current_thread()
             .map_or(0, |thread| thread.futex_group.load(core::sync::atomic::Ordering::Acquire));
         if cached != 0 {
-            return Some((cached - 1, uaddr));
+            return Some(((cached - 1, uaddr), 0));
         }
     }
     // The key group is the caller's address space, shared by its CLONE_VM
@@ -696,7 +751,7 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
             .store(group.wrapping_add(1), core::sync::atomic::Ordering::Release);
     }
     if private {
-        return Some((group, uaddr));
+        return Some(((group, uaddr), 0));
     }
     // An exiting thread's CLONE_CHILD_CLEARTID word can be named anywhere.
     if uaddr >= crate::memory::layout::USER_STACK_REGION_END {
@@ -705,24 +760,22 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
     // A shared word's key translates through the caller's tables, under its
     // mapping lock, which a fork copying them holds exclusive, so the lookup
     // skips the copy wait (`leaf_under_mapping_lock`).
-    let physical = {
+    let shared = {
         let mapping = space.read();
         let addr = VirtAddr::new(uaddr);
-        let shared = mapping.vmas.iter().any(|vma| {
-            vma.contains(addr) && vma.flags.contains(crate::memory::vma::MmapFlags::SHARED)
-        });
-        if shared {
-            space
-                .tables()
-                .table
-                .as_ref()
-                .and_then(|table| table.leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(addr)))
-                .map(|(frame, _)| frame.start_address().as_u64() + (uaddr & 0xfff))
-        } else {
-            None
-        }
+        let object = mapping
+            .vmas
+            .iter()
+            .find(|vma| vma.contains(addr))
+            .and_then(crate::memory::address_space::shared_object);
+        object.and_then(|object| {
+            let tables = space.tables();
+            let page = Page::<Size4KiB>::containing_address(addr);
+            let (frame, _) = tables.table.as_ref()?.leaf_under_mapping_lock(page)?;
+            Some(((SHARED_FUTEX, frame.start_address().as_u64() + (uaddr & 0xfff)), object))
+        })
     };
-    Some(physical.map_or((group, uaddr), |phys| (SHARED_FUTEX, phys)))
+    Some(shared.unwrap_or(((group, uaddr), 0)))
 }
 
 /// Read the futex word through the user-copy routine, faulting its page in.
@@ -883,10 +936,10 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     let Some(me) = crate::task::scheduler::current_thread_id() else {
         return SyscallResult::Err(super::errno::ESRCH as u64);
     };
-    let Some(key) = futex_key(uaddr, private) else {
+    let Some(place) = futex_place(uaddr, private) else {
         return SyscallResult::Err(super::errno::ESRCH as u64);
     };
-    match pi_take(key, uaddr, me, trylock, deadline, false) {
+    match pi_take(place, uaddr, me, trylock, deadline, false) {
         Ok(true) => return SyscallResult::Ok(0),
         Ok(false) => {}
         Err(e) => {
@@ -918,7 +971,7 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
         if !still_waiting {
             // Woken: handed the futex by its owner's unlock, by the deadline,
             // by CLOCK_REALTIME being set, or because the owner is gone.
-            match pi_take(key, uaddr, me, trylock, deadline, true) {
+            match pi_take(place, uaddr, me, trylock, deadline, true) {
                 Ok(true) => break SyscallResult::Ok(0),
                 // Blocked again: a signal may have come before that.
                 Ok(false) => continue,
@@ -942,7 +995,7 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
 /// that finds the futex free. A signal ends the tries as it ends the wait, but a
 /// `trylock`, which does not wait, has no answer for one: only a kill ends it.
 fn pi_take(
-    key: FutexKey,
+    place: (FutexKey, u64),
     uaddr: u64,
     me: u64,
     trylock: bool,
@@ -957,7 +1010,7 @@ fn pi_take(
             let failed = if core::mem::take(&mut woken) && deadline.reached() {
                 super::errno::ETIMEDOUT as u64
             } else {
-                match table.pi_attempt(key, uaddr, me, trylock, deadline) {
+                match table.pi_attempt(place, uaddr, me, trylock, deadline) {
                     PiAttempt::Acquired => return Some(Ok(true)),
                     PiAttempt::Blocked => return Some(Ok(false)),
                     PiAttempt::Contended
@@ -1033,16 +1086,21 @@ pub fn pi_thread_exit(tid: u64) {
             sched.pi_exited |= own_exit;
             sched.inherited = 0;
         });
-        let start = table.pi_owned.0.partition_point(|&((owner, _), ())| owner < tid);
-        while table.pi_owned.0.get(start).is_some_and(|&((owner, _), ())| owner == tid) {
-            let ((_, key), ()) = table.pi_owned.0.remove(start);
-            if let Some(state) = table.pi.get_mut(&key) {
-                state.owner = 0;
-                if let Some(next) = top_waiter(&state.waiters) {
-                    crate::task::scheduler::wake_waitqueue_thread(next);
-                }
-            }
-        }
+        table.leave_owned(tid);
+    });
+}
+
+/// Thread `tid`, the caller, has executed another program. If it had its
+/// number from its process's first thread, no thread has the number under
+/// which it owned a futex before, and a thread that queued on one of the first
+/// thread's meanwhile took it for the owner: their waiters try again.
+pub fn pi_thread_exec(tid: u64) {
+    if crate::task::scheduler::thread_number(tid) == tid {
+        return;
+    }
+    with_table(|table| {
+        crate::task::scheduler::update_sched_boost(tid, |sched| sched.inherited = 0);
+        table.leave_owned(tid);
     });
 }
 

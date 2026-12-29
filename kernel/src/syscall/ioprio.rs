@@ -75,22 +75,8 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
         return Err(EPERM as u64);
     }
     let target = match which {
-        IOPRIO_WHO_PROCESS if who == 0 || u64::from(who) == tid => Target::Thread(me),
-        IOPRIO_WHO_PROCESS => {
-            // A process has the number of its first thread.
-            let pid = ProcessId::new(who as u64);
-            if manager
-                .get_process(pid)
-                .is_some_and(|p| !p.is_non_leader_thread())
-            {
-                Target::Thread(pid)
-            } else {
-                let (id, _) = manager
-                    .find_process_by_thread(who as u64)
-                    .ok_or(ESRCH as u64)?;
-                Target::Thread(id)
-            }
-        }
+        // A thread has its row's number (`Thread::number`).
+        IOPRIO_WHO_PROCESS => Target::Thread(if who == 0 { me } else { ProcessId::new(who as u64) }),
         IOPRIO_WHO_PGRP => Target::Group(if who == 0 {
             caller.pgid
         } else {

@@ -5,7 +5,7 @@ use super::errno::{EFAULT, EINVAL, EPERM, ESRCH};
 use super::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::SyscallResult;
 use crate::process::capability::{self, Asked, Data, Header};
-use crate::process::{Process, ProcessId, ProcessManager};
+use crate::process::{ProcessId, ProcessManager};
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
     match r {
@@ -24,17 +24,6 @@ fn with_caller<R>(f: impl FnOnce(&mut ProcessManager, ProcessId) -> Result<R, u6
     f(manager, pid)
 }
 
-/// The row that a header's nonzero `pid` names: the process with that ID,
-/// which its first thread has too, or else the thread.
-fn named(manager: &ProcessManager, id: u64) -> Option<(ProcessId, &Process)> {
-    let pid = ProcessId::new(id);
-    manager
-        .get_process(pid)
-        .filter(|row| !row.is_non_leader_thread())
-        .map(|row| (pid, row))
-        .or_else(|| manager.find_process_by_thread(id))
-}
-
 /// The call's header, and how many data elements its version passes if it is
 /// a known one. An unknown version is overwritten with the preferred one
 /// (capget(2)).
@@ -48,10 +37,10 @@ fn header(at: u64) -> Result<(Header, Option<usize>), u64> {
     Ok((header, elements))
 }
 
-/// capget(hdrp, datap): the capability sets of `hdrp->pid` (0 for the caller,
-/// and otherwise as `named` finds it). With a null `datap` it reports no sets,
-/// and succeeds for an unknown version, so that a program can ask for the
-/// preferred one.
+/// capget(hdrp, datap): the capability sets of the thread `hdrp->pid` (0 for the
+/// caller), by its row's number (`Thread::number`). With a null `datap` it
+/// reports no sets, and succeeds for an unknown version, so that a program can
+/// ask for the preferred one.
 pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
@@ -62,11 +51,8 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
             return Err(EINVAL as u64);
         }
         let sets = with_caller(|manager, caller| {
-            let row = match header.pid {
-                0 => manager.get_process(caller),
-                id => named(manager, id as u64).map(|(_, row)| row),
-            };
-            row.map(|row| row.cred.capabilities.sets()).ok_or(ESRCH as u64)
+            let named = if header.pid == 0 { caller } else { ProcessId::new(header.pid as u64) };
+            manager.get_process(named).map(|row| row.cred.capabilities.sets()).ok_or(ESRCH as u64)
         })?;
         if datap != 0 {
             let data = sets.to_data();
@@ -77,18 +63,14 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
 }
 
 /// capset(hdrp, datap): change the caller's own sets (`Capabilities::set`).
-/// `hdrp->pid` is 0, the caller's own thread ID (also where a process has that
-/// number), or the caller's process ID. Another target is EPERM.
+/// `hdrp->pid` is 0 or the caller's own number. Another target is EPERM.
 pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
         let elements = elements.ok_or(EINVAL as u64)?;
-        let target = header.pid as i64 as u64;
-        if target != 0 && crate::task::scheduler::current_thread_id() != Some(target) {
-            with_caller(|manager, caller| match named(manager, target) {
-                Some((pid, _)) if pid == caller => Ok(()),
-                _ => Err(EPERM as u64),
-            })?;
+        if header.pid != 0 {
+            let named = ProcessId::new(header.pid as i64 as u64);
+            with_caller(|_, caller| if named == caller { Ok(()) } else { Err(EPERM as u64) })?;
         }
         if datap == 0 {
             return Err(EFAULT as u64);

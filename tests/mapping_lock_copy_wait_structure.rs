@@ -145,7 +145,7 @@ fn older_mapping_lock_holders_never_wait_for_a_fork_copy() {
         ("madvise's range check", "kernel/src/syscall/memory_advice.rs", "covered", ".leaf_under_mapping_lock("),
         ("mincore", "kernel/src/syscall/memory_advice.rs", "sys_mincore", ".leaf_under_mapping_lock("),
         ("the x86 copy-on-write fault", "kernel/src/interrupts.rs", "resolve_cow_write", ".leaf_under_mapping_lock("),
-        ("the futex shared-word key", "kernel/src/syscall/futex.rs", "futex_key", ".leaf_under_mapping_lock("),
+        ("the futex shared-word key", "kernel/src/syscall/futex.rs", "futex_place", ".leaf_under_mapping_lock("),
         ("the anonymous fault's install check", "kernel/src/memory/anon_map.rs", "mapped", ".leaf_under_mapping_lock("),
         ("the anonymous fault's reservation check", "kernel/src/memory/anon_map.rs", "reserved_page_absent", "reserved_and_absent("),
         ("the reservation check", "kernel/src/memory/anon_map.rs", "reserved_and_absent", ".leaf_under_mapping_lock("),

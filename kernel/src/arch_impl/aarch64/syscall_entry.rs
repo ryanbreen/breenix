@@ -1846,6 +1846,7 @@ fn sys_exec_aarch64(
     if result == 0 {
         crate::gpu::owner_ended(old_gpu_owner);
         crate::syscall::exec::close_remaining_cloexec();
+        crate::syscall::futex::pi_thread_exec(current_thread_id);
     }
 
     // The exec lock-order counters are only live after an exec has actually run. This is the only

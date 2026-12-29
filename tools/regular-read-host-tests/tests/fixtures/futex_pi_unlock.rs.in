@@ -17,6 +17,8 @@ thread_local! {
     static SIGNALED: Cell<bool> = const { Cell::new(false) };
     /// A signal comes during the next exchange that nothing spoils.
     static SIGNAL_DUE: Cell<bool> = const { Cell::new(false) };
+    /// The objects that the space of thread 43, which exec made, has mapped shared.
+    static MAPPED: Cell<u64> = const { Cell::new(0) };
     /// How many more times the thread yields before it is killed.
     static LIFE: Cell<u32> = const { Cell::new(u32::MAX) };
 }
@@ -134,6 +136,23 @@ mod task {
             }
         }
 
+        /// Thread 43's address space.
+        pub struct Space;
+        impl Space {
+            pub fn id(&self) -> u64 {
+                0
+            }
+
+            pub fn may_have_mapped(&self, object: u64) -> bool {
+                crate::MAPPED.get() & 1 << object != 0
+            }
+        }
+
+        pub fn thread_space<T>(tid: u64, read: impl FnOnce(&Space) -> T) -> Option<T> {
+            assert_eq!(tid, 43, "only a thread whose number was another's is asked");
+            Some(read(&Space))
+        }
+
         pub fn thread_fate(_: u64) -> Option<(bool, bool, bool)> {
             Some((false, false, false))
         }
@@ -181,8 +200,8 @@ mod staging;
 #[allow(dead_code)] // Non-PI table fields and unused operations in the extracted source.
 mod futex {
     use super::{
-        errno::ENOMEM, staging::push_reserved, task::thread::ThreadState, BLOCKED, EXHAUSTED, LIFE, SIGNALED,
-        SIGNAL_DUE, SPOILED, WOKEN, WORDS,
+        errno::ENOMEM, staging::push_reserved, task::thread::ThreadState, BLOCKED, EXHAUSTED, LIFE, MAPPED,
+        SIGNALED, SIGNAL_DUE, SPOILED, WOKEN, WORDS,
     };
     use alloc::{collections::VecDeque, vec::Vec};
 
@@ -226,8 +245,12 @@ mod futex {
         TABLE.with_borrow_mut(f)
     }
 
-    fn futex_key(uaddr: u64, _: bool) -> Option<FutexKey> {
-        Some((0, uaddr))
+    fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
+        Some(futex_place(uaddr, private)?.0)
+    }
+
+    fn futex_place(uaddr: u64, _: bool) -> Option<(FutexKey, u64)> {
+        Some(((0, uaddr), 0))
     }
 
     fn finish_wait(_: u64) {
@@ -294,7 +317,7 @@ mod futex {
                 table.pi_waiting.publish(tid, key);
             }
             // The futex at index 0 belongs to thread 1.
-            table.pi_attempt((0, 0), 0, ME, false, Deadline::Never)
+            table.pi_attempt(((0, 0), 0), 0, ME, false, Deadline::Never)
         };
         let limit = PI_CHAIN_MAX as u64;
         for owners in [1, 2, limit] {
@@ -312,7 +335,7 @@ mod futex {
     fn the_word_names_a_thread_by_the_number_gettid_gives() {
         let mut table = FutexTable::new();
         let set = |word| WORDS.with_borrow_mut(|words| words[2] = word);
-        let lock = |table: &mut FutexTable, tid| table.pi_attempt((0, 2), 2, tid, false, Deadline::Never);
+        let lock = |table: &mut FutexTable, tid| table.pi_attempt(((0, 2), 0), 2, tid, false, Deadline::Never);
         set(0);
         assert!(matches!((lock(&mut table, 43), read_pi_word(2)), (PiAttempt::Acquired, Ok(42))));
         assert!(matches!(lock(&mut table, 43), PiAttempt::Failed(e) if e == crate::errno::EDEADLK as u64));
@@ -325,6 +348,59 @@ mod futex {
         assert!(matches!((lock(&mut table, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | FUTEX_OWNER_DIED));
     }
 
+    /// Thread 42 ended holding the futex when thread 43 called exec, which gave
+    /// thread 43 the number 42. The new program did not take the futex.
+    #[test]
+    fn a_number_that_exec_passed_on_does_not_hold_what_the_ended_thread_held() {
+        const DIED: u32 = FUTEX_OWNER_DIED;
+        let set = |word| WORDS.with_borrow_mut(|words| words[2] = word);
+        let lock = |table: &mut FutexTable, key, object, tid| {
+            table.pi_attempt((key, object), 2, tid, false, Deadline::Never)
+        };
+        let shared = (SHARED_FUTEX, 0x2000);
+
+        // The new program has mapped object 3, and the word is in object 5.
+        MAPPED.set(1 << 3);
+        let mut table = FutexTable::new();
+        set(42);
+        assert!(matches!((lock(&mut table, shared, 5, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | DIED));
+        // Nor is a word in another address space's memory the new program's.
+        set(42);
+        assert!(matches!((lock(&mut table, (9, 2), 0, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | DIED));
+        // It may hold one in what it has mapped, also with a waiter before.
+        set(42);
+        assert!(matches!(lock(&mut table, shared, 3, 7), PiAttempt::Blocked));
+        assert!(matches!(lock(&mut table, shared, 3, 8), PiAttempt::Blocked));
+        assert_eq!((table.pi_unlock(shared, 2, 43), read_pi_word(2)), (Ok(true), Ok(7 | FUTEX_WAITERS)));
+
+        // Threads waited for thread 42 before it ended. The first to wake takes
+        // the futex, though the new program has mapped the word by then.
+        let mut table = FutexTable::new();
+        set(42 | FUTEX_WAITERS);
+        table.pi_owned.0.reserve(1);
+        table.pi.prepare(&shared).unwrap();
+        table.pi.publish(shared, PiState { owner: 0, waiters: vec![7, 8] });
+        assert!(matches!((lock(&mut table, shared, 3, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | DIED | FUTEX_WAITERS));
+    }
+
+    /// A thread queued while the exec still had the old address space, or before
+    /// it, on a futex that thread 43 owned: the end of the exec wakes it.
+    #[test]
+    fn an_exec_that_changes_its_threads_number_wakes_who_waits_for_it() {
+        let shared = (SHARED_FUTEX, 0x2000);
+        let mut table = FutexTable::new();
+        let lock = |table: &mut FutexTable| table.pi_attempt((shared, 5), 2, 7, false, Deadline::Never);
+        MAPPED.set(1 << 5);
+        WORDS.with_borrow_mut(|words| words[2] = 42);
+        assert!(matches!(lock(&mut table), PiAttempt::Blocked));
+        MAPPED.set(0);
+        WOKEN.set(0);
+        table.leave_owned(43);
+        assert_eq!((WOKEN.get(), table.pi_owned.0.len()), (7, 0));
+        assert!(matches!((lock(&mut table), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | FUTEX_OWNER_DIED));
+        assert!(table.pi.get(&shared).is_none() && table.pi_waiting.get(&7).is_none());
+    }
+
     /// The table is held for one exchange, however long another thread goes on
     /// storing into the word, and a spoiled one leaves the table as it was.
     #[test]
@@ -332,7 +408,7 @@ mod futex {
         let mut table = FutexTable::new();
         let mut attempt = |spoiled: u32, tid: u64| {
             SPOILED.set(spoiled);
-            let result = table.pi_attempt((0, 1), 1, tid, false, Deadline::Never);
+            let result = table.pi_attempt(((0, 1), 0), 1, tid, false, Deadline::Never);
             (result, SPOILED.replace(0), table.pi_waiting.get(&tid).is_some())
         };
         // The word names thread 4: queueing exchanges, and so does taking it once free.
@@ -345,7 +421,7 @@ mod futex {
         assert!(table.pi_granted.get(&5).is_some());
         WORDS.with_borrow_mut(|words| words[1] = 0);
         SPOILED.set(1000);
-        let taken = table.pi_attempt((0, 1), 1, 6, false, Deadline::Never);
+        let taken = table.pi_attempt(((0, 1), 0), 1, 6, false, Deadline::Never);
         assert!(matches!((taken, SPOILED.replace(0)), (PiAttempt::Contended, 999)));
     }
 
@@ -356,7 +432,7 @@ mod futex {
         table.pi_owned.0 = Vec::with_capacity(5);
         for (index, waiter) in [(0, 2), (0, 3), (1, 5), (2, 7), (3, 9), (4, 11)] {
             assert!(matches!(
-                table.pi_attempt((0, index), index, waiter, false, Deadline::Never),
+                table.pi_attempt(((0, index), 0), index, waiter, false, Deadline::Never),
                 PiAttempt::Blocked
             ));
         }

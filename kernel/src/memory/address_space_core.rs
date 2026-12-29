@@ -43,7 +43,7 @@ use crate::sync::lock_core::{LockCpu, SpinLock, SpinLockGuard};
 use crate::sync::sleep_lock::{Progress, ProgressEnd, SleepReadGuard, SleepRwLock, SleepWriteGuard};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// How many times a fault tries the mapping lock before it refaults.
 pub const FAULT_LOCK_TRIES: u32 = 64;
@@ -61,11 +61,19 @@ pub struct AddressSpaceCore<M, T, C: LockCpu> {
     /// onto this space's root, so its retirement waits for the reclaim
     /// queue's epoch fence.
     shared: AtomicBool,
+    /// The objects that shared mappings made in this space were of, also past
+    /// ones: a bit for each, which others may have too (`object_bit`).
+    objects: AtomicU64,
     mapping: SleepRwLock<M>,
     /// Moves after each exclusive release of the mapping lock: what a fault
     /// that found the lock held, or a page still being installed, waits on.
     changes: Progress,
     tables: SpinLock<T, C>,
+}
+
+/// `object`'s bit in `AddressSpaceCore::objects`, spread over the word.
+fn object_bit(object: u64) -> u64 {
+    1 << (object.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58)
 }
 
 /// Raise the preemption depth if this CPU has one; returns whether it did.
@@ -158,6 +166,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
             root: AtomicU64::new(0),
             rows: AtomicUsize::new(1),
             shared: AtomicBool::new(false),
+            objects: AtomicU64::new(0),
             mapping: SleepRwLock::new(mapping),
             changes: Progress::new(),
             tables: SpinLock::new(tables),
@@ -195,6 +204,21 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     /// left it since.
     pub fn ever_shared(&self) -> bool {
         self.shared.load(Ordering::Acquire)
+    }
+
+    /// A shared mapping of `object` is made in this space. Call it before the
+    /// space's threads can store through the mapping.
+    pub fn note_shared(&self, object: u64) {
+        self.objects.fetch_or(object_bit(object), Ordering::Relaxed);
+        // Whoever sees such a store sees the bit.
+        fence(Ordering::SeqCst);
+    }
+
+    /// Whether a shared mapping of `object` may have been made in this space
+    /// (`note_shared`), read without a lock. False is certain. A space that fork
+    /// made does not have what it copied.
+    pub fn may_have_mapped(&self, object: u64) -> bool {
+        self.objects.load(Ordering::Relaxed) & object_bit(object) != 0
     }
 
     /// A row stops running on this space. Returns true for the last row,

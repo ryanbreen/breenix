@@ -1098,6 +1098,12 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
             // The position is the getdents64 cookie (see sys_getdents64): a
             // value telldir saved, or 0 to rewind. Any non-negative value is
             // accepted; getdents64 resumes at the first record at or after it.
+            let (dir, description) = (dir.clone(), entry.open_description());
+            drop(manager_guard);
+            let _turn = match description.listing.enter() {
+                Ok(turn) => turn,
+                Err(error) => return SyscallResult::Err(error),
+            };
             let mut dir = dir.lock();
             let new_pos = match whence {
                 SEEK_SET => Some(offset),
@@ -1122,14 +1128,16 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
         // Their position is the getdents64 cookie, as a stored directory's is.
         FdKind::ProcfsDirectory { .. } | FdKind::DevfsDirectory | FdKind::DevptsDirectory => {
             let description = entry.open_description();
-            let cookie = &description.stream_cursor;
-            match crate::ipc::fd::seek_from(cookie.load(Ordering::Acquire), None, offset, whence) {
-                Ok(to) => {
-                    cookie.store(to, Ordering::Release);
-                    SyscallResult::Ok(to)
+            drop(manager_guard);
+            with_cookie(&description, |cookie| {
+                match crate::ipc::fd::seek_from(cookie.load(Ordering::Acquire), None, offset, whence) {
+                    Ok(to) => {
+                        cookie.store(to, Ordering::Release);
+                        SyscallResult::Ok(to)
+                    }
+                    Err(error) => SyscallResult::Err(error),
                 }
-                Err(error) => SyscallResult::Err(error),
-            }
+            })
         }
         _ => SyscallResult::Err(29), // ESPIPE - not seekable
     }
@@ -1557,14 +1565,14 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     if let FdKind::DevfsDirectory = &fd_entry.kind {
         let description = fd_entry.open_description();
         drop(manager_guard);
-        return handle_devfs_getdents64(&description.stream_cursor, dirp, count as usize);
+        return with_cookie(&description, |cookie| handle_devfs_getdents64(cookie, dirp, count as usize));
     }
 
     // Handle DevptsDirectory specially
     if let FdKind::DevptsDirectory = &fd_entry.kind {
         let description = fd_entry.open_description();
         drop(manager_guard);
-        return handle_devpts_getdents64(&description.stream_cursor, dirp, count as usize);
+        return with_cookie(&description, |cookie| handle_devpts_getdents64(cookie, dirp, count as usize));
     }
 
     // Handle ProcfsDirectory specially
@@ -1576,7 +1584,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         };
         let description = fd_entry.open_description();
         drop(manager_guard);
-        return handle_procfs_getdents64(&description.stream_cursor, dirp, count as usize, &path);
+        return with_cookie(&description, |cookie| handle_procfs_getdents64(cookie, dirp, count as usize, &path));
     }
 
     // Must be a directory fd
@@ -1585,6 +1593,12 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         _ => return SyscallResult::Err(ENOTDIR as u64),
     };
     let atime = fd_entry.updates_atime();
+    let description = fd_entry.open_description();
+    drop(manager_guard);
+    let _turn = match description.listing.enter() {
+        Ok(turn) => turn,
+        Err(error) => return SyscallResult::Err(error),
+    };
 
     let (open, start_position) = {
         let dir = dir_file.lock();
@@ -1593,7 +1607,6 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
             dir.position,
         )
     };
-    drop(manager_guard);
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_FD);
 
@@ -1641,20 +1654,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_COPY);
 
-    // Update directory position
-    let mut manager_guard = crate::process::manager();
-    if let Some(manager) = &mut *manager_guard {
-        if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
-            if let Some(fd_entry) = process.fd_table.get(fd) {
-                if let FdKind::Directory(dir) = &fd_entry.kind {
-                    if alloc::sync::Arc::ptr_eq(dir, &dir_file) {
-                        dir.lock().position = new_position;
-                    }
-                }
-            }
-        }
-    }
-    drop(manager_guard);
+    dir_file.lock().position = new_position;
     drop(records);
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_DENTS_POSITION);
@@ -3456,6 +3456,19 @@ fn handle_devfs_directory_open(flags: u32, through: Option<&MountHold>) -> Sysca
     }
 }
 
+/// Run `with` on the getdents64 cookie of a generated directory, which stays
+/// with it until it returns (`OpenFileDescription::listing`). The process
+/// manager must not be held.
+fn with_cookie(
+    description: &crate::ipc::fd::OpenFileDescription,
+    with: impl FnOnce(&AtomicU64) -> SyscallResult,
+) -> SyscallResult {
+    match description.listing.enter() {
+        Ok(_turn) => with(&description.stream_cursor),
+        Err(error) => SyscallResult::Err(error),
+    }
+}
+
 /// Handle getdents64 for the /dev directory
 ///
 /// Returns virtual directory entries for all registered devices.
@@ -4315,6 +4328,8 @@ fn install_fifo_descriptor(
 
 #[cfg(feature = "profile")]
 pub(crate) mod stat_measurement {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
     static CACHE_ONLY: AtomicU64 = AtomicU64::new(0);
     static CACHE_ONLY_NS: AtomicU64 = AtomicU64::new(0);
     static WALKED: AtomicU64 = AtomicU64::new(0);

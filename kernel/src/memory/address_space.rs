@@ -474,6 +474,7 @@ pub fn current_privileged() -> bool {
 /// row fields they replace. No section holding one sleeps or touches user
 /// memory through the hardware: a fault there would refault forever.
 pub struct SpaceMut<'a> {
+    space: &'a AddressSpace,
     pub tables: TablesGuard<'a>,
     pub mapping: MappingWrite<'a>,
     /// The RLIMIT_MEMLOCK exemption of the process making the change.
@@ -489,9 +490,24 @@ impl SpaceMut<'_> {
         crate::process::limits::data_bytes(&self.mapping)
     }
 
+    /// Publish the VMA of a new mapping.
     pub(crate) fn push_vma(&mut self, vma: Vma) {
+        if let Some(object) = shared_object(&vma) {
+            self.space.note_shared(object);
+        }
         self.mapping.push_vma(vma);
     }
+}
+
+/// Which object a shared mapping is of: the same number wherever the object is
+/// mapped, though another object may have it too. Shared memory without a name
+/// is one object, as only fork passes it on. None for a private mapping.
+pub(crate) fn shared_object(vma: &Vma) -> Option<u64> {
+    vma.flags.contains(super::vma::MmapFlags::SHARED).then(|| match (&vma.backing, &vma.shm) {
+        (Some(file), _) => file.ino(),
+        (None, Some(shm)) => Arc::as_ptr(shm.object()) as u64,
+        (None, None) => 0,
+    })
 }
 
 impl AddressSpace {
@@ -501,7 +517,7 @@ impl AddressSpace {
     pub fn change(&self, privileged: bool) -> SpaceMut<'_> {
         let mapping = self.write();
         let tables = self.tables();
-        SpaceMut { tables, mapping, privileged }
+        SpaceMut { space: self, tables, mapping, privileged }
     }
 
     /// `change` for the current thread's own mapping syscall.

@@ -446,6 +446,10 @@ pub(crate) struct OpenFileDescription {
     /// cookie of a generated directory (`FdKind::virtual_directory`), or the
     /// seconds counted for /dev/rtc0 (`time::rtc_tick`).
     pub(crate) stream_cursor: AtomicU64,
+    /// Held for a whole getdents64 or lseek of a directory, which reads its
+    /// position, lists, and moves it: calls through descriptors that dup or
+    /// fork made follow one another.
+    pub(crate) listing: crate::ipc::sleep_mutex::SleepMutex<()>,
     /// Shared across dup and fork: the clock's alarms that readers of /dev/rtc0 know of.
     pub(crate) alarms_told: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
@@ -463,6 +467,7 @@ impl OpenFileDescription {
             vt: None,
             status: AtomicU32::new(status),
             stream_cursor: AtomicU64::new(0),
+            listing: crate::ipc::sleep_mutex::SleepMutex::new(()),
             alarms_told: AtomicU64::new(0),
             flock: spin::Once::new(),
             writer: spin::Once::new(),

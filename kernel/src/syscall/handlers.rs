@@ -2167,6 +2167,7 @@ pub fn sys_execv_with_frame(
         // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
+            super::futex::pi_thread_exec(current_thread_id);
         }
         drop(closed);
         result
@@ -2373,6 +2374,7 @@ pub fn sys_execv_with_frame(
         // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
+            super::futex::pi_thread_exec(current_thread_id);
         }
         drop(closed);
         result

@@ -52,9 +52,6 @@ mod process {
         pub zombie: bool,
     }
     impl Process {
-        pub fn is_non_leader_thread(&self) -> bool {
-            false
-        }
         pub fn is_terminated(&self) -> bool {
             self.zombie
         }
@@ -69,9 +66,6 @@ mod process {
         }
         pub fn iter_processes_mut(&mut self) -> impl Iterator<Item = (ProcessId, &mut Process)> {
             self.0.iter_mut().map(|p| (p.id, p))
-        }
-        pub fn get_process(&self, id: ProcessId) -> Option<&Process> {
-            self.0.iter().find(|p| p.id == id)
         }
         pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
             self.iter_processes().find(|(_, p)| p.tid == tid)
@@ -112,7 +106,7 @@ fn selectors_ownership_and_priority() {
     assert_eq!(get(1, 0), Ok(0));
     assert_eq!(get(2, 0), Ok(16388));
     assert_eq!(set(1, 0, 16390), Ok(0));
-    assert_eq!(set(1, 42, 16385), Ok(0));
+    assert_eq!(set(1, 2, 16385), Ok(0));
     assert_eq!(get(1, 2), Ok(16385));
     assert_eq!(get(2, 11), Ok(16385));
     assert_eq!(get(3, 20), Ok(16385));
@@ -134,7 +128,7 @@ fn selectors_ownership_and_priority() {
     assert_eq!(get(3, 99), Err(errno::ESRCH as u64));
     manager().as_mut().unwrap().0[0].cred.euid = 0;
     assert_eq!(set(2, 11, 24576), Ok(0));
-    assert_eq!(get(1, 43), Ok(24576));
+    assert_eq!(get(1, 3), Ok(24576));
     assert_eq!(set(3, 30, 8199), Ok(0));
     assert_eq!(get(2, 0), Ok(8199));
     assert_eq!(set(1, 3, 0), Ok(0));
@@ -159,15 +153,20 @@ fn realtime_permission_precedes_lookup() {
     assert_eq!(set(1, 99, 8192), SyscallResult::Err(errno::EPERM as u64));
 }
 
+/// Each thread here has another scheduler ID than its row's number, as after an
+/// exec that gave it its process's number: programs reach it by the number only.
 #[test]
-fn own_tid_beats_unrelated_leader() {
-    use SyscallResult::Ok;
+fn a_scheduler_id_names_nothing() {
+    use SyscallResult::{Err, Ok};
     let _guard = fixture();
+    // 41 is the caller's own scheduler ID.
+    for id in [41, 42, 43] {
+        assert_eq!((set(1, id, 16391), get(1, id)), (Err(errno::ESRCH as u64), Err(errno::ESRCH as u64)));
+    }
+    // It can be the number of another thread.
     manager().as_mut().unwrap().0[1].id = ProcessId(41);
     assert_eq!(set(1, 41, 16391), Ok(0));
-    assert_eq!(get(1, 0), Ok(16391));
-    assert_eq!(get(1, 41), Ok(16391));
-    assert_eq!(get(1, 42), Ok(0));
+    assert_eq!((get(1, 0), get(1, 41)), (Ok(0), Ok(16391)));
 }
 
 #[test]

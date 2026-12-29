@@ -140,6 +140,20 @@ fn fault(space: &Space, address: u64, frame: u64, between: impl FnOnce()) -> Fau
     }
 }
 
+/// `may_have_mapped` never misses an object that was mapped, and tells most
+/// others apart: the word of a futex in one of those cannot be this space's.
+#[test]
+fn a_space_knows_the_objects_it_mapped() {
+    let space = space(&Arc::new(Ledger::default()), &[]);
+    let others = |space: &Space| (0..64_000u64).filter(|object| space.may_have_mapped(object * 0x40)).count();
+    assert_eq!(others(&space), 0);
+    for object in [0, 1234, 0xffff_8000_1234_5680] {
+        space.note_shared(object);
+        assert!(space.may_have_mapped(0) && space.may_have_mapped(object));
+    }
+    assert!(others(&space) < 64_000 / 16);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Fault {
     Installed,
