@@ -410,7 +410,11 @@ impl OwnedLeafFrames {
 
     /// The custody record of `page`, if it has one.
     fn search(&self, page: u64) -> Option<LeafRecord> {
-        let span = self.spans.get(page)?;
+        Self::record_in(self.spans.get(page)?, page)
+    }
+
+    /// The record of `page` in `span`, the span it belongs to.
+    fn record_in(span: &Span, page: u64) -> Option<LeafRecord> {
         let (word, bit) = Span::bit(page);
         if span.recorded[word] & bit == 0 {
             return None;
@@ -2018,7 +2022,12 @@ impl ProcessPageTable {
 
     fn release_leaf_record(record: LeafRecord, frame: PhysFrame) {
         crate::trace_count!(crate::tracing::providers::teardown::LEAF_MAPPINGS_RELEASED);
-        if let LeafMapping::Owned = record.mapping {
+        Self::release_leaf_frame(record.mapping, frame);
+    }
+
+    /// `release_leaf_record` for a caller that counts the leaves it releases.
+    fn release_leaf_frame(mapping: LeafMapping, frame: PhysFrame) {
+        if let LeafMapping::Owned = mapping {
             if crate::memory::frame_metadata::frame_decref(frame)
                 && deallocate_leaf_frame(frame) == ReturnOutcome::Returned
             {
@@ -2125,6 +2134,14 @@ impl ProcessPageTable {
         let offset = crate::memory::physical_memory_offset();
         let root = self.level_4_frame.start_address().as_u64();
         while *budget > 0 && *frame_budget > 0 {
+            if let Some((table_phys, index, base)) = self.leaves.audit.leaf_table() {
+                // SAFETY: as for the read below. A table is 512 entries, each
+                // `repr(transparent)` over a u64.
+                let table = unsafe { &*((offset + table_phys).as_ptr() as *const [u64; 512]) };
+                let index = self.release_leaf_table(table, index, base, budget, frame_budget);
+                self.leaves.audit.go_on_at(index);
+                continue;
+            }
             // Most of a dead table's descriptors are empty: pass over a run of
             // them in one tight scan, one unit each, as the step below would
             // one entry at a time (a fork-exec child's two tables have about
@@ -2142,6 +2159,7 @@ impl ProcessPageTable {
             let Some((table_phys, index, address, shift)) = self.leaves.audit.next_entry(root) else {
                 break;
             };
+            debug_assert!(shift > 12, "last-level tables go through release_leaf_table");
             *budget -= 1;
             let table_virt = offset + table_phys;
             // SAFETY: the root and each descended table remain owned until
@@ -2163,27 +2181,16 @@ impl ProcessPageTable {
             {
                 continue;
             }
-            if shift == 12 || flags.contains(PageTableFlags::HUGE_PAGE) {
-                // mprotect(PROT_NONE) leaves a leaf present with user access
-                // removed and its custody record intact: the record, not the
-                // permission, authorizes release. A supervisor leaf is looked
-                // up only under a root slot this table owns, and one with no
-                // record is neither released nor refused.
+            if flags.contains(PageTableFlags::HUGE_PAGE) {
+                // Only a matching 4 KiB custody record authorizes release; a
+                // user's huge descriptor is counted as a refusal.
                 let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
                 if !user && !self.owned_root_slots.contains(((address >> 39) & 0x1ff) as usize) {
                     continue;
                 }
                 *frame_budget -= 1;
-                match self.leaves.search(address) {
-                    Some(record) if shift == 12 => Self::release_leaf_record(
-                        record, PhysFrame::containing_address(entry.addr()),
-                    ),
-                    _ if !user => {}
-                    // Only a matching 4 KiB custody record authorizes
-                    // release; huge descriptors are counted as refusals.
-                    _ => {
-                        crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
-                    },
+                if user {
+                    crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
                 }
             } else {
                 self.leaves.audit.descend(entry.addr().as_u64(), address);
@@ -2210,6 +2217,57 @@ impl ProcessPageTable {
             lap.lap(crate::process::stage::RETIRE_LEAVES);
         }
         progress
+    }
+
+    /// `release_mapped_leaves_bounded` for the last-level `table` from entry
+    /// `index` on, whose first entry maps `base`. All its records are in one
+    /// span, found once. Returns the entry to go on at.
+    fn release_leaf_table(
+        &self,
+        table: &[u64; 512],
+        mut index: usize,
+        base: u64,
+        budget: &mut u32,
+        frame_budget: &mut u32,
+    ) -> usize {
+        let owned_slot = self.owned_root_slots.contains(((base >> 39) & 0x1ff) as usize);
+        let span = self.leaves.spans.get(base);
+        let mut released = 0;
+        while *frame_budget > 0 {
+            let end = table.len().min(index + *budget as usize);
+            let vacant = leaf_audit::vacant_run(&table[index..end], |entry| *entry);
+            index += vacant;
+            *budget -= vacant as u32;
+            if index == end {
+                break;
+            }
+            let entry = descriptor_entry(table[index]);
+            let page = base | (index as u64) << 12;
+            index += 1;
+            *budget -= 1;
+            // mprotect(PROT_NONE) leaves a leaf present with user access
+            // removed and its custody record intact: the record, not the
+            // permission, authorizes release. A supervisor leaf is looked
+            // up only under a root slot this table owns, and one with no
+            // record is neither released nor refused.
+            let user = entry.flags().contains(PageTableFlags::USER_ACCESSIBLE);
+            if !user && !owned_slot {
+                continue;
+            }
+            *frame_budget -= 1;
+            match span.and_then(|span| OwnedLeafFrames::record_in(span, page)) {
+                Some(record) => {
+                    released += 1;
+                    Self::release_leaf_frame(record.mapping, PhysFrame::containing_address(entry.addr()));
+                }
+                None if !user => {}
+                None => {
+                    crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
+                }
+            }
+        }
+        crate::trace_count_add!(crate::tracing::providers::teardown::LEAF_MAPPINGS_RELEASED, released);
+        index
     }
 
     /// Update the flags of an already-mapped page

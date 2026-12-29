@@ -7900,8 +7900,10 @@ fn validate_process_page_table_exit_paths_are_minimal(
         function_body(&process_memory[process_drop..], "drop"),
         function_body(&process_memory[unpublished_drop..], "drop"),
         function_body(process_memory, "release_leaf_record"),
+        function_body(process_memory, "release_leaf_frame"),
         function_body(process_memory, "release_mapped_leaves"),
         function_body(process_memory, "release_mapped_leaves_bounded"),
+        function_body(process_memory, "release_leaf_table"),
         function_body(process_memory, "retire_bounded"),
         function_body(task, "reclaim_bounded"),
     ] {
@@ -7967,13 +7969,16 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         .find("impl FlushedLeaf")
         .ok_or(())?;
     let release_leaf = function_body(&process_memory[flushed_leaf..], "release");
-    let release = function_body(process_memory, "release_leaf_record");
+    let release_record = function_body(process_memory, "release_leaf_record");
+    let release = function_body(process_memory, "release_leaf_frame");
     let drain = function_body(process_memory, "release_mapped_leaves");
     // Ordinary reclaim and exec cleanup release leaves through the bounded
     // walker, so it carries the same custody contract as the full drain: a
     // record found by page authorizes a 4 KiB release, anything else is a
-    // counted refusal, and completion clears the records exactly once.
+    // counted refusal, and completion clears the records exactly once. The
+    // walker itself releases nothing: only its step for a last-level table does.
     let bounded_drain = function_body(process_memory, "release_mapped_leaves_bounded");
+    let bounded_table = function_body(process_memory, "release_leaf_table");
     if !process_memory.contains("struct LeafRecord")
         || !process_memory.contains("page: u64")
         || !process_memory.contains("fn search(&self, page: u64) -> Option<LeafRecord>")
@@ -7983,6 +7988,8 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         || !unmap_deferred.contains("Ok(ReleasedLeaf {\n            record,\n            frame,\n            root: self.level_4_frame.start_address().as_u64(),\n        })")
         || !flush_leaf.contains("tlb::flush_user_page(self.root, VirtAddr::new(self.record.page));")
         || !release_leaf.contains("ProcessPageTable::release_leaf_record(self.record, self.frame)")
+        || !release_record.contains("Self::release_leaf_frame(record.mapping, frame);")
+        || !release.contains("if let LeafMapping::Owned = mapping {")
         || !release.contains("frame_decref(frame)")
         || !release.contains("deallocate_leaf_frame(frame) == ReturnOutcome::Returned")
         || !drain.contains("self.walk_mapped_pages(")
@@ -7990,12 +7997,17 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         || !drain.contains("self.leaves.clear();")
         || !drain.contains("self.leaves.released = true;")
         || !bounded_drain.contains("if self.leaves.released {\n            return RetireProgress::Complete;\n        }")
-        || !bounded_drain.contains("match self.leaves.search(address) {")
-        || !bounded_drain.contains("Some(record) if shift == 12 => Self::release_leaf_record(")
+        || !bounded_drain.contains("if let Some((table_phys, index, base)) = self.leaves.audit.leaf_table() {")
         || !bounded_drain.contains("LEAF_CUSTODY_REFUSED")
-        || bounded_drain.matches("Self::release_leaf_record(").count() != 1
-        || bounded_drain.contains("frame_decref(")
-        || bounded_drain.contains("deallocate_leaf_frame(")
+        || !bounded_table.contains("let span = self.leaves.spans.get(base);")
+        || !bounded_table.contains("match span.and_then(|span| OwnedLeafFrames::record_in(span, page)) {\n                Some(record) => {")
+        || !bounded_table.contains("None => {\n                    crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);")
+        || !bounded_table.contains("LEAF_MAPPINGS_RELEASED, released);")
+        || bounded_table.matches("Self::release_leaf_frame(").count() != 1
+        || bounded_drain.contains("Self::release_leaf_")
+        || [bounded_drain, bounded_table]
+            .iter()
+            .any(|body| body.contains("frame_decref(") || body.contains("deallocate_leaf_frame("))
         || !bounded_drain.contains("self.leaves.clear_bounded(budget)")
         || !bounded_drain.contains("self.leaves.released = true;")
     {
@@ -8159,7 +8171,7 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         }
     }
 
-    for body in [release, drain, bounded_drain, decref, function_body(allocator, "deallocate_leaf_frame")] {
+    for body in [release_record, release, drain, bounded_drain, bounded_table, decref, function_body(allocator, "deallocate_leaf_frame")] {
         for forbidden in [
             "log::",
             "serial_println!",
@@ -13490,15 +13502,15 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     let bypassed_bounded_custody = with_replaced_source(
         &sources,
         "kernel/src/memory/process_memory.rs",
-        process_memory.replacen("Some(record) if shift == 12 => Self::release_leaf_record(", "Some(record) => Self::release_leaf_record(", 1),
+        process_memory.replacen("match span.and_then(|span| OwnedLeafFrames::record_in(span, page)) {", "match Some(LeafRecord { page, mapping: LeafMapping::Owned }) {", 1),
     );
     assert!(validate_leaf_custody(&bypassed_bounded_custody).is_err());
     let unrecorded_bounded_free = with_replaced_source(
         &sources,
         "kernel/src/memory/process_memory.rs",
         process_memory.replacen(
-            "                    _ => {\n                        crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);\n                    },",
-            "                    _ => { frame_decref(PhysFrame::containing_address(entry.addr())); },",
+            "                None => {\n                    crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);\n                }\n            }\n        }\n        crate::trace_count_add!",
+            "                None => { frame_decref(PhysFrame::containing_address(entry.addr())); }\n            }\n        }\n        crate::trace_count_add!",
             1,
         ),
     );
