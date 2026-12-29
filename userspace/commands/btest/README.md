@@ -41,6 +41,10 @@ or report publication failed. Goldens are compared in stdout, stderr, status
 order. The result includes the first differing stream as a unified diff for
 text, or an offset and hex bytes for binary data. The advisory run lock lives
 under `/var/lib/btest` so the initial provision also covers subsequent boots.
+After each case, btest ends the processes that the case left, such as a server with a session
+of its own, whether the case passed, failed, or ran out of time, and so once more at the end
+of the run. They are those that have the case's own folder in their environment (as `HOME`), or work or have their
+root in it, with what they have started. A line on stderr names any that does not end.
 Pass `--json` after the package names to stream a JSON line for each completed
 case before the summary. Case lines carry `kind: "case"` and the package
 name. The report file contains the summary with its full case results.
