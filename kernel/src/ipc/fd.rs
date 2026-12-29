@@ -15,7 +15,9 @@ use spin::Mutex;
 /// Maximum number of file descriptors per process
 pub const MAX_FDS: usize = 4096;
 /// Slab-backed initial capacity; larger descriptor numbers grow on allocation.
-pub const INITIAL_FDS: usize = 256;
+/// It is what fits into a page, so that a fork takes the array from the slabs of
+/// its cache. A larger one is a run of pages of the heap each time.
+pub const INITIAL_FDS: usize = 4096 / core::mem::size_of::<Option<FileDescriptor>>();
 /// The soft limit that a program starts with (RLIMIT_NOFILE), as on Debian.
 pub const DEFAULT_LIMIT: usize = 1024;
 
@@ -1029,7 +1031,7 @@ impl PreparedDescriptor<'_> {
 /// The slots of a file descriptor table.
 ///
 /// Note: Uses SlabBox to allocate the fd array from a slab cache (O(1) alloc/free)
-/// with fallback to the global heap. The array is ~6KB which is too large for stack.
+/// with fallback to the global heap. The array is about a page, too large for the stack.
 enum FdSlots {
     Slab(SlabBox<[Option<FileDescriptor>; INITIAL_FDS]>),
     Heap(alloc::vec::Vec<Option<FileDescriptor>>),
@@ -1304,11 +1306,6 @@ impl FdTable {
         Ok(Self { shared, limit })
     }
 
-    /// Allocate the initial empty table of an unpublished fork child.
-    pub(crate) fn try_empty() -> Result<Self, i32> {
-        Self::try_from_inner(FdTableInner::try_empty()?)
-    }
-
     /// The table a new program starts with, or ENOMEM before anything is
     /// published (DEV-138). Init, with no parent table, gets descriptors 0,
     /// 1 and 2 on the console. A spawned child gets only its parent's
@@ -1389,7 +1386,8 @@ impl FdTable {
     /// A handle to the one closed table: it has no slots, and none can be
     /// had. A thread that exits while others hold its table changes its handle
     /// for this one, which allocates nothing: the table is made at boot
-    /// (`process::init`).
+    /// (`process::init`). A child that is not published yet has this one until
+    /// its own is made.
     pub fn closed() -> Self {
         static CLOSED: spin::Once<FdTable> = spin::Once::new();
         CLOSED.call_once(|| {

@@ -5,16 +5,17 @@
 //! unmapped guard page the window keeps below each allocation. Only the VA is
 //! contiguous; a stack needs no physically contiguous run (DEV-274(2)). The window is sized from RAM at boot, so the number of
 //! threads is limited by memory, not by a fixed VA range or physical pool.
-//! A freed stack is unmapped at once; its frames and VA come back after the
-//! flush that covers it (6.5's flush before free): at once on ARM64, and on
-//! x86 when the window's pending list is flushed.
+//! A freed stack is cleared and kept for a next one, four for each CPU
+//! (`KEPT`). Past those it is unmapped at once; its frames and VA come back
+//! after the flush that covers it (6.5's flush before free): at once on ARM64,
+//! and on x86 when the window's pending list is flushed.
 //!
 //! The algorithm is `kstack_core.rs`, which the host tests include; this file
 //! supplies the window, the frames and the counters.
 
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::VirtAddr;
-use crate::memory::kmem::Ctx;
+use crate::memory::kmem::{self, Ctx};
 use crate::memory::kstack_core::{self, Geometry, Space, StackError};
 use crate::memory::kva::{self, WindowId};
 use crate::memory::kva_extent::Allocation;
@@ -370,11 +371,12 @@ pub struct KernelStackPoolCounters {
 }
 
 /// The bytes the kernel stacks hold now: stacks given less stacks returned,
-/// each `KERNEL_STACK_SIZE`. A stack whose drop was refused as live is still
-/// held, and counts. `/proc/meminfo`'s `KernelStack` line.
+/// and the returned ones that are kept (`KEPT`), each `KERNEL_STACK_SIZE`. A
+/// stack whose drop was refused as live is still held, and counts.
+/// `/proc/meminfo`'s `KernelStack` line.
 pub fn kernel_stack_bytes() -> u64 {
     let counters = kernel_stack_pool_counters();
-    counters.slots_allocated.saturating_sub(counters.slots_freed) * KERNEL_STACK_SIZE
+    (counters.slots_allocated.saturating_sub(counters.slots_freed) + KEPT.count() as u64) * KERNEL_STACK_SIZE
 }
 
 /// Distinct refusal reasons reported so far, each by its string's address;
@@ -626,6 +628,77 @@ impl Space for WindowStacks {
     fn release(&mut self, allocation: Allocation) {
         kva::release(WindowId::Stack, allocation, Ctx::Normal);
     }
+
+    fn clear(&mut self, allocation: &Allocation) {
+        // SAFETY: the window maps `allocation`'s range writable, and the
+        // caller alone holds that VA.
+        unsafe {
+            core::ptr::write_bytes(allocation.start as *mut u8, 0, allocation.len as usize);
+        }
+    }
+}
+
+/// The stacks kept for the next threads, from which `allocate_kernel_stack`
+/// takes first. A short allocation gives them back (`KEPT_SHRINKER`), and so
+/// does a suite's memory reading (`release_kept`).
+static KEPT: kstack_core::Kept<{ kstack_core::KEPT_PER_CPU * crate::task::scheduler::MAX_CPUS }> =
+    kstack_core::Kept::new();
+
+/// Runs after the slab shrinker and before `kva-pending`, whose flush gives
+/// the frames of what this one unmaps back on x86.
+static KEPT_SHRINKER: kmem::Shrinker = kmem::Shrinker::new("kernel-stacks", 15, kept_frames, shed_kept);
+
+/// The frames the kept stacks hold.
+fn kept_frames() -> usize {
+    KEPT.count() * GEOMETRY.pages()
+}
+
+/// Unmap kept stacks until `target` frames are on their way back, or the
+/// window's lock is busy.
+fn shed_kept(target: usize, _ctx: kmem::ReclaimCtx) -> usize {
+    let mut frames = 0;
+    let mut busy = false;
+    let most = target.div_ceil(GEOMETRY.pages());
+    KEPT.shed(GEOMETRY, stack_window_base(), most, |stack| {
+        match (!busy).then(|| kva::try_release(WindowId::Stack, stack.allocation)) {
+            Some(Ok(now)) => {
+                frames += now;
+                true
+            }
+            _ => {
+                busy = true;
+                false
+            }
+        }
+    });
+    frames
+}
+
+/// Give each kept stack's frames back now, for a suite's memory reading: a
+/// suite leaves as many as its threads happened to need, by design. Returns
+/// whether none is left.
+pub fn release_kept() -> bool {
+    KEPT.shed(GEOMETRY, stack_window_base(), usize::MAX, |stack| {
+        kstack_core::release(&mut WindowStacks, stack);
+        true
+    });
+    kva::flush(WindowId::Stack);
+    KEPT.count() == 0
+}
+
+/// Whether stacks go into `KEPT` and out of it now. Not while a boot oracle's
+/// frame tally is armed: it follows each frame from its claim to its return,
+/// and a kept stack is given out with no claim and comes back with no return.
+fn keeping() -> bool {
+    #[cfg(feature = "boot_tests")]
+    return !crate::memory::frame_tally::armed();
+    #[cfg(not(feature = "boot_tests"))]
+    return true;
+}
+
+/// This CPU, and how many are online, for `KEPT`.
+fn kept_for() -> (usize, usize) {
+    (kmem::cpu_number(), crate::task::scheduler::online_cpus())
 }
 
 /// Return the frames of `bases`' blocks, `block_frames` each, which a stack
@@ -640,10 +713,14 @@ fn give_back_frames(bases: &[u64], block_frames: usize) {
     }
 }
 
-/// Unmap a stack's pages; the window gives its frames and VA back after the
-/// flush that covers them.
+/// Keep a stack for a next thread, or unmap its pages: the window then gives
+/// its frames and VA back after the flush that covers them.
 fn free_stack_slot(allocation: Allocation) {
-    WindowStacks.release(allocation);
+    let stack = GEOMETRY.stack_at(stack_window_base(), allocation.start);
+    let (cpu, cpus) = kept_for();
+    if !(keeping() && KEPT.put(&mut WindowStacks, &stack, cpu, cpus)) {
+        kstack_core::release(&mut WindowStacks, stack);
+    }
     KSTACK_FRAMES_RELEASED.fetch_add(KERNEL_STACK_PAGES, Ordering::Relaxed);
 }
 
@@ -786,9 +863,8 @@ impl KernelStack {
         VirtAddr::new(self.allocation.extent.start)
     }
 
-    /// Give the stack back, as its drop does once no CPU can be on it: its
-    /// pages are unmapped now, and the window returns its frames and VA after
-    /// the flush that covers them.
+    /// Give the stack back, as its drop does once no CPU can be on it: it is
+    /// kept for a next thread, or its pages are unmapped (`free_stack_slot`).
     fn return_slot(&self) {
         #[cfg(feature = "boot_tests")]
         let cohort = cohort_note_return(self.slot());
@@ -833,13 +909,20 @@ pub fn release_batch(stacks: alloc::vec::Vec<KernelStack>) {
     }
 }
 
-/// Allocate a new kernel stack: order-0 frames mapped into the stack window,
+/// A kernel stack: a kept one, or order-0 frames mapped into the stack window,
 /// with an unmapped guard page below it (E1 plan 6.5).
 pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
-    let stack = kstack_core::allocate(&mut WindowStacks, GEOMETRY).map_err(|error| match error {
-        StackError::Space(reason) => reason,
-        StackError::OffGrid => "kernel-stack window gave a stack off its slot grid",
-    })?;
+    let (cpu, cpus) = kept_for();
+    let kept = if keeping() { KEPT.take(GEOMETRY, stack_window_base(), cpu, cpus) } else { None };
+    #[cfg(target_arch = "aarch64")]
+    let fresh = kept.is_none();
+    let stack = match kept {
+        Some(stack) => stack,
+        None => kstack_core::allocate(&mut WindowStacks, GEOMETRY).map_err(|error| match error {
+            StackError::Space(reason) => reason,
+            StackError::OffGrid => "kernel-stack window gave a stack off its slot grid",
+        })?,
+    };
     // The index is now owned by this caller, so no return for it can be in
     // flight: clear the cohort state here so a later ordinary return of this
     // reallocated slot is not misread as a second return of the slot's
@@ -874,13 +957,12 @@ pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     // register file (elr = &WAKE_SITE_SCHEDULE, i.e. __bss_start) and either
     // UDF-faulting at 0x0 (EC=0x0) or ERETing with an illegal SPSR (EC=0xe).
     // Zeroing here removes the stale data unconditionally, for each
-    // consumer, whatever the dispatch path.
-    //
-    // SAFETY: `kstack_core::allocate` mapped `bottom..top` writable in the
-    // stack window, and no other owner holds that VA.
+    // consumer, whatever the dispatch path. A kept stack was zeroed as it was
+    // given back, before any CPU could take it, and nothing wrote to it since
+    // (`Kept`).
     #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::ptr::write_bytes(stack.bottom as *mut u8, 0, KERNEL_STACK_SIZE as usize);
+    if fresh {
+        WindowStacks.clear(&stack.allocation);
     }
 
     #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
@@ -901,6 +983,7 @@ pub fn init() {
         .expect("boot: the kernel VA windows open before the kernel stacks");
     STACK_WINDOW_BASE.store(window.base, Ordering::Relaxed);
     STACK_WINDOW_END.store(window.base + window.bytes, Ordering::Relaxed);
+    kmem::register_shrinker(&KEPT_SHRINKER);
     log::info!(
         "Kernel stack allocator initialized: window {:#x} - {:#x}, {} KiB stacks + {} KiB guard",
         window.base,

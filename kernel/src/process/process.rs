@@ -682,6 +682,16 @@ impl Drop for Process {
     }
 }
 
+/// The allocated state a new row starts with, made before the row so that a
+/// fork child's is made once, from its parent's.
+struct Start {
+    reaper: ReaperState,
+    limits: alloc::sync::Arc<super::limits::Limits>,
+    cred: super::credentials::ProcessCredentials,
+    cwd: crate::fs::namei::SharedWorkingDir,
+    signals: SignalState,
+}
+
 impl Process {
     /// Whether a job-control stop keeps this row's thread from user mode. A
     /// traced thread's tracer says when it goes on.
@@ -777,9 +787,26 @@ impl Process {
         entry_point: VirtAddr,
         fd_table: FdTable,
     ) -> Result<Self, alloc::alloc::AllocError> {
-        Ok(Process {
+        Self::try_starting_with(id, name, entry_point, fd_table, Start {
             reaper: ReaperState::try_new_process()?,
             limits: super::limits::Limits::try_new()?,
+            cred: super::credentials::ProcessCredentials::try_root()?,
+            // Default working directory is root
+            cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
+            signals: SignalState::try_new()?,
+        })
+    }
+
+    fn try_starting_with(
+        id: ProcessId,
+        name: String,
+        entry_point: VirtAddr,
+        fd_table: FdTable,
+        start: Start,
+    ) -> Result<Self, alloc::alloc::AllocError> {
+        Ok(Process {
+            reaper: start.reaper,
+            limits: start.limits,
             id,
             // A process the kernel creates starts in init's process group and
             // session, which init (PID 1) leads, rather than leading its own:
@@ -788,15 +815,14 @@ impl Process {
             pgid: ProcessId(super::RESERVED_INIT_PID),
             sid: ProcessId(super::RESERVED_INIT_PID),
             ctty: Some(crate::tty::ctty::TtyId::CONSOLE),
-            cred: super::credentials::ProcessCredentials::try_root()?,
+            cred: start.cred,
             nice: 0,
             oom_score_adj: crate::fs::procfs::oom_score_adj::Adj { value: 0, floor: 0 },
             persona: super::persona::PER_LINUX,
             login_tag: 0,
             ioprio: 0,
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
-            // Default working directory is root
-            cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
+            cwd: start.cwd,
             namespaces: super::namespaces::Namespaces::default(),
             comm: super::comm::Comm::of_program(name.as_bytes()),
             name,
@@ -817,7 +843,7 @@ impl Process {
             retirement_receipts: 0,
             exit_notifications: ExitNotificationObligations::new(),
             address_space: None,
-            signals: SignalState::try_new()?,
+            signals: start.signals,
             fd_table,
             pending_fifo_opens: Vec::new(),
             group_end_status: None,
@@ -850,15 +876,24 @@ impl Process {
     /// refused as `try_new` is. The child gets its copy of the parent's limits
     /// here, before its address space's mapping is built with them (#3375
     /// review); a CLONE_VM child shares the parent's instead (`sys_clone_thread`).
+    /// `signals` is made from the parent's, with nothing pending
+    /// (`SignalState::try_fork`).
     pub fn try_fork_child(
         id: ProcessId,
         name: String,
         entry_point: VirtAddr,
         parent: &Self,
         fd_table: FdTable,
+        cwd: crate::fs::namei::SharedWorkingDir,
+        signals: SignalState,
     ) -> Result<Self, alloc::alloc::AllocError> {
-        let mut child = Self::try_with_fd_table(id, name, entry_point, fd_table)?;
-        child.limits = parent.limits.try_inherit()?;
+        let mut child = Self::try_starting_with(id, name, entry_point, fd_table, Start {
+            reaper: parent.reaper.try_fork_child()?,
+            limits: parent.limits.try_inherit()?,
+            cred: parent.cred.clone(),
+            cwd,
+            signals,
+        })?;
         child.ioprio = parent.ioprio;
         // Each fork and clone of the parent carries its execution domain and
         // login-session tag: a session's processes cannot leave the tag by
@@ -867,7 +902,6 @@ impl Process {
         child.comm = parent.comm;
         child.login_tag = parent.login_tag;
         child.namespaces = parent.namespaces.clone();
-        child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)
     }

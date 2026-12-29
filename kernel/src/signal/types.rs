@@ -149,7 +149,7 @@ fn first_in_turn(own: u64, due: u64) -> Option<u32> {
 
 /// Signal handler configuration: the Linux ABI's `struct sigaction` for
 /// rt_sigaction, on x86-64 and ARM64 alike (handler, flags, restorer, mask).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct SignalAction {
     /// Handler address (SIG_DFL, SIG_IGN, or user function pointer)
@@ -764,21 +764,37 @@ impl SignalMirror {
     }
 
     fn set_action(&self, sig: u32, action: &SignalAction) {
-        let slot = &self.actions[(sig - 1) as usize];
-        self.write(|| {
-            slot[0].store(action.handler, Ordering::Relaxed);
-            slot[1].store(action.flags, Ordering::Relaxed);
-            slot[2].store(action.restorer, Ordering::Relaxed);
-            slot[3].store(action.mask, Ordering::Relaxed);
-        });
+        self.write(|| self.store_action(sig, action));
     }
 
     fn set_alt_stack(&self, alt: &AltStack) {
+        self.write(|| self.store_alt_stack(alt));
+    }
+
+    /// Rewrite all of the dispositions and the alternate stack, as one write.
+    fn set_all(&self, actions: &[SignalAction], alt: &AltStack) {
         self.write(|| {
-            self.alt_stack[0].store(alt.base, Ordering::Relaxed);
-            self.alt_stack[1].store(alt.size as u64, Ordering::Relaxed);
-            self.alt_stack[2].store(u64::from(alt.flags), Ordering::Relaxed);
+            for (sig, action) in (1..=NSIG).zip(actions) {
+                self.store_action(sig, action);
+            }
+            self.store_alt_stack(alt);
         });
+    }
+
+    /// Within `write`.
+    fn store_action(&self, sig: u32, action: &SignalAction) {
+        let slot = &self.actions[(sig - 1) as usize];
+        slot[0].store(action.handler, Ordering::Relaxed);
+        slot[1].store(action.flags, Ordering::Relaxed);
+        slot[2].store(action.restorer, Ordering::Relaxed);
+        slot[3].store(action.mask, Ordering::Relaxed);
+    }
+
+    /// Within `write`.
+    fn store_alt_stack(&self, alt: &AltStack) {
+        self.alt_stack[0].store(alt.base, Ordering::Relaxed);
+        self.alt_stack[1].store(alt.size as u64, Ordering::Relaxed);
+        self.alt_stack[2].store(u64::from(alt.flags), Ordering::Relaxed);
     }
 
     /// Whether a signal this thread can take is pending, from the copies:
@@ -1449,10 +1465,7 @@ impl SignalState {
     /// Publish all of the mirrored state, for a newly made state.
     fn publish_mirror(&self) {
         self.sync_mirror();
-        for sig in 1..=NSIG {
-            self.thread.mirror.set_action(sig, &self.handlers.actions[(sig - 1) as usize]);
-        }
-        self.thread.mirror.set_alt_stack(&self.alt_stack);
+        self.thread.mirror.set_all(&self.handlers.actions, &self.alt_stack);
     }
 
     /// The pending signals that were sent to this row's thread; those of
@@ -2076,6 +2089,19 @@ impl SignalState {
         };
         state.publish_mirror();
         Ok(state)
+    }
+
+    /// Take the dispositions `parent` has now, for a fork's child that is not
+    /// published yet. The fork makes the child's state first (`try_fork`) and
+    /// lets the process manager go before it copies the descriptors, and
+    /// another thread of the parent can change both in between: a child with
+    /// the new descriptors has the new dispositions too.
+    pub fn follow_dispositions(&mut self, parent: &Self) {
+        if self.handlers.actions != parent.handlers.actions {
+            self.handlers.actions = parent.handlers.actions;
+            self.ignored = parent.ignored;
+            self.publish_mirror();
+        }
     }
 
     /// Record that delivery reset `sig`'s action to SIG_DFL in this row for

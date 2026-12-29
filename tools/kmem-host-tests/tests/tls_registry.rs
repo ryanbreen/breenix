@@ -94,7 +94,7 @@ fn an_unpublished_fork_releases_its_tls_reservation() {
     let reserve = fork
         .find("let tls_reservation = crate::tls::reserve_thread_tls(child_thread_id)?;")
         .expect("x86 fork owns the reservation during fallible preparation");
-    let publish = fork.find("self.processes.insert(row, child_pid, child_process);").unwrap();
+    let publish = fork.find("self.processes.put(child_pid, child_process);").unwrap();
     let commit = fork.find("tls_reservation.publish();").expect("published fork keeps its slot");
     assert!(reserve < publish && publish < commit);
 

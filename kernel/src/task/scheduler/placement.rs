@@ -43,6 +43,30 @@ pub(crate) fn fork_child(
     }
 }
 
+/// The CPU to interrupt for a thread just queued on `target` by `current`:
+/// `target` when it is idle, and otherwise one other idle CPU of the `online`,
+/// whose empty queue makes its pass take the thread from a busy `target`. No
+/// CPU takes a `pinned` thread from its own, so none but `target` is
+/// interrupted for it: under a hypervisor that emulates the interrupt
+/// controller, one interrupt costs its sender 3 to 4 us.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) fn interrupted_for(
+    target: usize,
+    current: usize,
+    online: usize,
+    pinned: bool,
+    idle: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let cpu = if target < online && idle(target) {
+        Some(target)
+    } else if pinned {
+        None
+    } else {
+        (0..online).find(|&cpu| cpu != target && cpu != current && idle(cpu))
+    };
+    cpu.filter(|&cpu| cpu != current)
+}
+
 /// The caller of sched_setaffinity after its pin is set: `mask` reads the
 /// CPUs it may run on now, `here` the CPU it runs on, and `switch_out` asks
 /// the scheduler to switch it out. Returns the switches asked for.
