@@ -95,6 +95,7 @@ mod fs {
             pub struct UfsFile;
             impl UfsFile {
                 pub fn pwrite(&self, _: u64, _: usize, _: u64, _: bool) -> Result<u64, u64> { unreachable!() }
+                pub fn sync_written(&self) -> Result<(), u64> { unreachable!() }
             }
         }
     }
@@ -127,6 +128,7 @@ mod fs {
             pub limit: u64,
             pub clear_setid: bool,
         }
+        #[allow(dead_code)] // The arm knows the offset that it gave.
         pub struct WriteResult { pub offset: u64, pub bytes: usize }
         // Constructed only by a backend's size check; the arm matches it.
         #[allow(dead_code)]
@@ -197,10 +199,14 @@ mod syscall {
         }
     }
     // The file under test is not a device.
-    /// No descriptor here has O_DIRECT.
+    /// No descriptor here has O_DSYNC.
+    pub mod synced {
+        pub fn file(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, _: u64, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+        pub fn flushed(_: u32, bytes: u64, _: impl FnOnce(bool) -> Result<(), u64>) -> Result<u64, u64> { Ok(bytes) }
+    }
+    /// Nor O_DIRECT.
     pub mod direct_io {
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
-        pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
     }
     pub mod device_io {
         pub struct Target;

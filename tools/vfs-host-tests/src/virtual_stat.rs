@@ -9,6 +9,7 @@ include!(concat!(env!("OUT_DIR"), "/proc_stat.rs"));
 mod statx;
 
 use crate::fs::procfs;
+use crate::statfs_support::mount::PROCFS_DEVICE;
 
 mod virtual_node {
     use super::Stat;
