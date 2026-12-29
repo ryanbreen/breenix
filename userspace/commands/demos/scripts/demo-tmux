@@ -1,0 +1,467 @@
+#!/bin/sh
+# demo-tmux: Split, zoom, copy, detach, and find it all as it was
+#
+# Usage: demo-tmux [--once | --check]
+#
+# It plays by itself for about two minutes: any key goes on, and q leaves. At the end the
+# session is yours, with the mouse on. Leave it with Ctrl-b and then d.
+# It has a tmux server of its own, which ends when you leave, or two minutes after your
+# connection breaks. Your own sessions and your ~/.tmux.conf are left alone.
+# --once leaves after the last step. --check needs no terminal, and shows fixed programs.
+self=$(readlink -f "$0")
+
+# t COMMAND...: a command for the demo's own server, whatever server this shell sits in
+t() { tmux -u -L "$server" "$@"; }
+
+# keyed SECONDS: wait that long for a key, and leave it in `key`
+keyed() {
+    terminal=$(stty -g) && stty -icanon -echo min 0 time $(($1 * 10)) || exit 1
+    key=$(dd bs=16 count=1 2> /dev/null)
+    stty "$terminal"
+    terminal=
+}
+
+# The session runs this script again for its own programs. The second word names the server.
+server=${2-}
+case ${1-} in
+@count)
+    # One line a second, and each request to the web server without the visitor's address
+    log=/var/log/nginx/access.log
+    if [ -r "$log" ]; then
+        tail -n 3 -F "$log" 2> /dev/null | awk '{
+            split($0, part, "\"")
+            split(part[2], request, " ")
+            split(part[3], answer, " ")
+            page = answer[1] < 400 ? substr(request[2], 1, 12) : ""
+            sub(/\?.*/, "", page)
+            printf "\033[36mweb         %.4s %.3s %s\033[m\n", request[1], answer[1], page
+            fflush()
+        }' &
+    fi
+    tick=0
+    while tick=$((tick + 1)); do
+        load=
+        read -r load rest < /proc/loadavg
+        printf 'tick %5d  %s  load %s\n' "$tick" "$(date +%T)" "$load"
+        sleep 1
+    done ;;
+@color)
+    exec awk -f - <<'END'
+    BEGIN {
+        for (i = 0; i < 720; i++) wave[i] = sin(i * 3.14159265 / 360)
+        # Once around the color cube, in 36 steps
+        for (i = 0; i < 36; i++) {
+            turn = int(i / 6); up = i % 6; down = 5 - up
+            red = turn == 0 || turn == 5 ? 5 : turn == 1 ? down : turn == 4 ? up : 0
+            green = turn == 1 || turn == 2 ? 5 : turn == 0 ? up : turn == 3 ? down : 0
+            blue = turn == 3 || turn == 4 ? 5 : turn == 2 ? up : turn == 5 ? down : 0
+            color[i] = 16 + 36 * red + 6 * green + blue
+        }
+        printf "\033[?25l\033[?7l"
+        for (frame = 0; ; frame++) {
+            # The pane can change its size, and in another window nobody sees it, so there it waits.
+            if (frame % 5 == 0) {
+                asked = "tmux display-message -p -t \"$TMUX_PANE\" \"#{window_active} #{pane_width} #{pane_height}\""
+                do {
+                    if ((asked | getline) < 1) exit
+                    close(asked)
+                } while ($1 == 0 && system("sleep 1") == 0)
+                columns = $2
+                rows = $3
+            }
+            picture = "\033[H"
+            for (y = 0; y < rows; y++) {
+                line = ""
+                last = ""
+                for (x = 0; x < columns; x += 2) {
+                    for (half = 0; half < 2; half++) {
+                        h = 2 * y + half
+                        height[half] = color[int(9 * (wave[(x * 7 + frame * 9) % 720] + wave[(h * 13 + frame * 5) % 720] \
+                            + wave[(x * 5 + h * 8 + frame * 14) % 720] + 3) + frame / 2) % 36]
+                    }
+                    pair = height[0] ";48;5;" height[1]
+                    if (pair != last) line = line "\033[38;5;" pair "m"
+                    last = pair
+                    line = line (x + 1 < columns ? "▀▀" : "▀")
+                }
+                picture = picture line (y + 1 < rows ? "\r\n" : "")
+            }
+            printf "%s", picture
+            fflush()
+            if (system("sleep 0.07")) exit
+        }
+    }
+END
+    ;;
+@popup)
+    printf '\n'
+    cal | sed 's/^/          /'
+    printf '\n   A program over the panes, gone when it ends.'
+    keyed 8
+    if [ "$key" = q ]; then t set-option -g @state left \; detach-client; fi
+    exit 0 ;;
+@card)
+    cat <<'END'
+
+  Hold Ctrl, press b, let go of both, then press:
+
+   %      split left and right      "  top and bottom
+   arrow  go to the pane there      x  close a pane
+   z      one pane over all         Space  other layouts
+   c      a new window              n  the next window
+   [      look back, until q        d  leave, and end this
+
+  The mouse works too: click a pane, drag a border,
+  turn the wheel, and press the right button.
+END
+    printf '\n  Any key closes this card. Ctrl-b k brings it back.'
+    stty -icanon -echo min 1 time 0
+    dd bs=16 count=1 > /dev/null 2>&1
+    exit 0 ;;
+@play) ;;
+*) server= ;;
+esac
+
+if [ -n "$server" ]; then
+    # From here to the end of this block, the session plays the demo on itself.
+    step=0
+
+    # say KEY TITLE TEXT TEXT: explain what is on the screen, and which key does it after Ctrl-b
+    say() {
+        t set-option -g @key "${1:+ Ctrl-b $1 }" \; set-option -g @title "$2" \; \
+            set-option -g @one "$3" \; set-option -g @two "$4" || exit
+    }
+
+    # pause SECONDS: go on after that time, or at once when a key was pressed since the last one
+    pause() {
+        timeout "$1" tmux -u -L "$server" wait-for "go$step"
+        step=$((step + 1))
+        t set-option -g @step "$step" || exit
+    }
+
+    # types TEXT: type it into the shell, letter by letter
+    types() {
+        left=$1
+        while [ -n "$left" ]; do
+            rest=${left#?}
+            t send-keys -t "$shell" -l -- "${left%"$rest"}" || exit
+            left=$rest
+            sleep 0.05
+        done
+    }
+
+    enter() { sleep 0.5; t send-keys -t "$shell" Enter; }
+
+    # name PANE TEXT: what the border says about it
+    name() { t set-option -p -t "$1" @name "$2"; }
+
+    ticks() { t capture-pane -p -t "$count" | awk '$1 == "tick" { last = $2 } END { print last }'; }
+
+    # arrives: wait until somebody is there, which a hook in the settings says
+    arrives() {
+        if ! timeout 120 tmux -u -L "$server" wait-for here; then
+            t kill-server
+            exit
+        fi
+        client=$(t list-clients -F '#{client_name}' | head -n 1)
+    }
+
+    arrives
+    shell=$(t display-message -p -t demo:work.0 '#{pane_id}') || exit
+
+    say '' 'This is tmux: a session that stays' \
+        'Your programs run on this machine, and not in your connection to it.' \
+        'At first there is one window, with one pane, and a shell in it.'
+    pause 7
+    types 'uname -srm'
+    enter
+    pause 2
+    types 'ls /usr/bin | wc -l'
+    enter
+    pause 3
+
+    say % 'A window splits into panes' \
+        'Each pane is a terminal of its own. The new one runs htop.' \
+        'The one with the bright border gets what you type.'
+    if command -v htop > /dev/null; then top=htop; else top=top; fi
+    top_pane=$(t split-window -h -t "$shell" -P -F '#{pane_id}' "exec env HTOPRC=/dev/null $top") || exit
+    name "$top_pane" "$top"
+    pause 7
+    if [ -r /var/log/nginx/access.log ]; then
+        more='and each request to the web server.'
+    else
+        more='with the load of the machine.'
+    fi
+    say '"' 'And again, from top to bottom' \
+        "This one writes a line each second, $more" \
+        'Keep an eye on its count: it matters later.'
+    count=$(t split-window -v -t "$shell" -P -F '#{pane_id}' "exec '$self' @count") || exit
+    name "$count" 'a log that moves'
+    t select-pane -t "$shell"
+    pause 8
+
+    before=$(t display-message -p -t "$shell" '#{window_layout}')
+    say Space 'Other layouts' \
+        'The programs learn their new size, and draw themselves again.' ''
+    for layout in even-horizontal main-vertical even-vertical tiled; do
+        t select-layout -t "$shell" "$layout"
+        pause 2
+    done
+    t select-layout -t "$shell" "$before"
+    pause 2
+
+    say z 'Zoom: one pane over all the others' \
+        'The same key brings the others back. They never stopped.' ''
+    t resize-pane -Z -t "$top_pane"
+    pause 6
+    t resize-pane -Z -t "$top_pane" \; select-pane -t "$shell"
+    pause 3
+
+    say c 'A second window' \
+        'It has the whole screen, and panes of its own.' \
+        'The line under the panes lists the windows. This one is drawn by awk.'
+    color=$(t new-window -t demo: -n color -P -F '#{pane_id}' "exec '$self' @color") || exit
+    name "$color" 'awk'
+    pause 7
+    say t 'With a clock beside it' \
+        'tmux draws the clock itself.' ''
+    clock=$(t split-window -h -l 40 -t "$color" -P -F '#{pane_id}' cat) || exit
+    name "$clock" 'the time'
+    t clock-mode -t "$clock"
+    pause 6
+
+    say '[' 'Look back, and search' \
+        'The first window again. In copy mode a pane shows what has scrolled away,' \
+        'and finds words in it. The program behind it goes on.'
+    t select-window -t demo:work \; select-pane -t "$count" \; copy-mode -t "$count"
+    pause 3
+    wanted=$(($(ticks) - 20))
+    if [ "$wanted" -lt 2 ]; then wanted=2; fi
+    t send-keys -X -t "$count" search-backward "tick  *$wanted "
+    pause 5
+    # As in vi, the end of the line is its newline, which is not wanted.
+    t send-keys -X -t "$count" begin-selection \; send-keys -X -t "$count" end-of-line \; \
+        send-keys -X -t "$count" cursor-left
+    say ] 'Copy here, and paste there' \
+        'The selected line goes to the shell above, into a command.' ''
+    pause 3
+    t send-keys -X -t "$count" copy-selection-and-cancel \; select-pane -t "$shell"
+    types 'echo "'
+    t paste-buffer -t "$shell"
+    pause 2
+    types '" | tr a-z A-Z'
+    enter
+    pause 5
+
+    say '' 'A popup' 'It lies over the panes until its program ends.' 'Your own keys can open one.'
+    t display-popup -c "$client" -E -w 50 -h 13 -T ' a popup ' "'$self' @popup '$server'"
+
+    say d 'Now the best part: detach' \
+        'tmux lets go of your terminal, as if your connection had broken.' \
+        'Remember the count, and watch your own terminal come back.'
+    pause 8
+    left_at=$(ticks)
+    t set-option -g @state away \; detach-client -s demo
+
+    # The person's own terminal attaches again.
+    arrives
+    say '' 'And everything is as it was' \
+        "The ticks went on while you were away: from $left_at to $(ticks)." \
+        'After a broken connection it is the same: log in, and attach.'
+    pause 10
+    if [ -n "${3-}" ]; then
+        t detach-client -s demo
+        exit
+    fi
+    keys="display-popup -E -w 63 -h 15 -T ' ten keys for tmux ' \"'$self' @card\""
+    t set-option -g key-table root \; set-option -g mode-keys emacs \; set-option -g mouse on \; set-option -g @state yours \; \
+        set-option -g status 2 \; set-option -g status-right '#H  %H:%M ' \; set-option -g 'status-format[1]' \
+        '#[fill=colour24,bg=colour24,fg=colour231]  The session is yours now. #[bold]Ctrl-b k#[nobold] shows the keys, and #[bold]Ctrl-b d#[nobold] leaves.' \; \
+        bind-key k "$keys"
+    t run-shell -C "$keys"
+    exit
+fi
+
+. "${self%/*}/lib.sh"
+server=demo
+# The socket is in the scratch directory, so no other server has this name, and none is left behind.
+export TMUX_TMPDIR="$work"
+fixed="3 panes, 5 layouts, and 1 line copied from one pane to another"
+
+# What the demo starts gets the person's own TMPDIR back.
+if [ -n "$outer" ]; then TMPDIR=$outer; else unset TMPDIR; fi
+trap 't kill-server 2> /dev/null; cd / && rm -rf "$work"' EXIT
+
+refuse() {
+    printf 'demo-tmux: %s\n' "$@" >&2
+    exit 1
+}
+
+cat > "$work/conf" <<'END' || exit 1
+set -g default-terminal screen-256color
+set -g history-limit 5000
+set -g key-table demo
+set -g @step 0
+bind -T demo Any run-shell -C "wait-for -S go#{@step}"
+bind -T demo q set -g @state left \; detach-client
+bind -T demo C-c set -g @state left \; detach-client
+# A pane in copy mode has a key table of its own. While the demo plays, that is the one of vi
+# with the same three keys, and afterward the one of emacs as tmux ships it.
+set -g mode-keys vi
+unbind -a -T copy-mode-vi
+bind -T copy-mode-vi Any run-shell -C "wait-for -S go#{@step}"
+bind -T copy-mode-vi q set -g @state left \; detach-client
+bind -T copy-mode-vi C-c set -g @state left \; detach-client
+# When nobody has come back two minutes after a client went away, the server ends, also when a
+# connection broke. The option keeps the condition as text until the two minutes are over.
+set -g @alone 'if-shell -F "#{session_attached}" "" { run-shell "rm -rf \"$TMUX_TMPDIR\"" ; kill-server }'
+set-hook -g client-attached 'wait-for -S here'
+set-hook -g client-detached 'run-shell -b -d 120 -C "#{@alone}"'
+set -g pane-border-status top
+set -g pane-border-format ' #{@name} '
+set -g pane-border-style fg=colour244
+set -g pane-active-border-style fg=colour45,bold
+set -g popup-border-lines rounded
+set -g main-pane-width 60%
+set -g main-pane-height 60%
+set -g popup-border-style fg=colour45
+set -g status 4
+set -g status-interval 1
+set -g status-style bg=colour238,fg=colour252
+set -g status-left '#[bg=colour31,fg=colour231,bold] #S #[default] '
+set -g status-left-length 20
+set -g status-right '#[fg=colour220]any key: next   q: leave '
+set -g window-status-format ' #I #W '
+set -g window-status-current-format '#[bg=colour45,fg=colour16,bold] #I #W '
+set -g status-format[1] '#[fill=colour24,bg=colour24,fg=colour231,bold]  #{@title}#[align=right,bg=colour220,fg=colour16]#{@key}#[bg=colour24]  '
+set -g status-format[2] '#[fill=colour24,bg=colour24,fg=colour231]  #{@one}'
+set -g status-format[3] '#[fill=colour24,bg=colour24,fg=colour231]  #{@two}'
+END
+
+if [ -n "$check" ]; then
+    unset TMUX
+    banner "tmux on breenix" "A session of three panes, without a terminal"
+
+    section "One window, split twice"
+    t -f "$work/conf" new-session -d -s demo -n work -x 80 -y 24 cat &&
+        t split-window -h -t demo:work.0 cat && t split-window -v -t demo:work.0 cat ||
+        fail "tmux does not split a window"
+    t list-panes -t demo -F '#{pane_index}: #{pane_width} by #{pane_height} at #{pane_left},#{pane_top}' ||
+        fail "tmux does not list the panes"
+    panes=$(t list-panes -t demo | grep -c .)
+
+    section "Five layouts"
+    layouts=0
+    for layout in even-horizontal even-vertical main-horizontal main-vertical tiled; do
+        t select-layout -t demo "$layout" &&
+            t display-message -p -t demo "$layout: #{window_layout}" || fail "no layout $layout"
+        layouts=$((layouts + 1))
+    done
+
+    section "One pane over all, and back"
+    for state in zoomed 'as before'; do
+        t resize-pane -Z -t demo:work.2 || fail "tmux does not zoom"
+        t display-message -p -t demo:work.2 "$state: #{pane_width} by #{pane_height}, zoomed #{window_zoomed_flag}"
+    done
+
+    section "A line found in one pane, and pasted into another"
+    # shown PANE TEXT: wait until the pane shows it
+    shown() {
+        for try in $(seq 50); do
+            if t capture-pane -p -t "$1" | grep -q "$2"; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    t send-keys -t demo:work.1 'tick 1' Enter 'tick 2' Enter 'tick 3' Enter
+    shown demo:work.1 'tick 3' || fail "the pane does not show what was typed"
+    t copy-mode -t demo:work.1 \; send-keys -X -t demo:work.1 search-backward 'tick 2' \; \
+        send-keys -X -t demo:work.1 begin-selection \; send-keys -X -t demo:work.1 end-of-line \; \
+        send-keys -X -t demo:work.1 cursor-left \; send-keys -X -t demo:work.1 copy-selection-and-cancel || fail "copy mode does not copy"
+    t paste-buffer -t demo:work.0 || fail "tmux does not paste"
+    shown demo:work.0 'tick 2' || fail "the line does not arrive"
+    copied=$(t show-buffer | grep -c '^tick 2$')
+    t capture-pane -p -t demo:work.0 | head -n 1
+    echo "$(t show-buffer | wc -c) bytes in the buffer"
+
+    section "The end"
+    t kill-server || fail "the server does not end"
+    if t has-session 2> /dev/null; then fail "the server still runs"; else pass "no server is left"; fi
+
+    section "Live sources"
+    expect cal test -n "$(cal)"
+    expect htop test -n "$(htop --version)"
+    expect load grep -q . /proc/loadavg
+    finish "$panes panes, $layouts layouts, and $copied line copied from one pane to another"
+fi
+
+if [ ! -t 0 ] || [ ! -t 1 ]; then refuse "this demo needs a terminal. With ssh, add -t."; fi
+if [ -n "${TMUX-}" ]; then
+    refuse "you are in tmux already, and one inside the other gets confusing." \
+        "Leave it with Ctrl-b and then d, or open another terminal, and start the demo there."
+fi
+size=$(stty size) || exit 1
+rows=${size% *}
+columns=${size#* }
+if [ "$rows" -lt 24 ] || [ "$columns" -lt 80 ]; then
+    refuse "this terminal has $columns columns and $rows rows, and the demo needs 80 and 24." \
+        "Make the window larger, or its letters smaller, and start the demo again."
+fi
+
+terminal=
+trap 'if [ -n "$terminal" ]; then stty "$terminal"; fi; exit 130' INT
+
+# typed COMMAND: type it on the plain terminal, letter by letter, and run it
+typed() {
+    printf '%s$ ' "$bold$green"
+    left=$1
+    while [ -n "$left" ]; do
+        rest=${left#?}
+        printf %s "${left%"$rest"}"
+        left=$rest
+        sleep 0.03
+    done
+    printf '%s\n' "$reset"
+    eval "$1"
+}
+
+# plainly SECONDS: the same as pause, on the plain terminal
+plainly() {
+    keyed "$1"
+    if [ "$key" = q ]; then finish "Left early"; fi
+}
+
+state() { t show-options -gqv @state 2> /dev/null; }
+
+last_tick="tmux -L $server capture-pane -p -t work.1 | grep tick | tail -n 1"
+
+# The status has 4 of the rows.
+t -f "$work/conf" new-session -d -s demo -n work -x "$columns" -y $((rows - 4)) "exec env -u ENV HISTFILE='$work/history' PS1='$ ' sh" ||
+    refuse "tmux does not start."
+t set-option -p -t demo:work.0 @name 'a shell'
+t run-shell -b "'$self' @play $server $once > /dev/null 2>&1"
+t attach-session ||
+    refuse "tmux cannot use this terminal, whose TERM is ${TERM:-not set}."
+
+if [ "$(state)" = away ]; then
+    echo
+    banner "Your plain terminal again" "tmux is gone from the screen, but the session and its programs run on."
+    echo
+    plainly 3
+    typed "tmux -L $server ls" || fail "tmux does not list its sessions"
+    echo
+    plainly 3
+    typed "tmux -L $server list-panes -s -F '#{pane_pid} #{@name}'" || fail "tmux does not list its panes"
+    echo
+    plainly 4
+    typed "$last_tick" || fail "tmux does not show a pane"
+    plainly 3
+    typed "$last_tick" || fail "tmux does not show a pane"
+    printf '\n%sIt counts on, with nobody there. Now back to it:%s\n\n' "$dim" "$reset"
+    plainly 6
+    # It fails too when the person ended the server from inside.
+    typed "tmux -L $server attach" || ! t has-session 2> /dev/null || fail "tmux does not attach again"
+fi
+t kill-server 2> /dev/null
+if t has-session 2> /dev/null; then fail "the demo's tmux server still runs"; fi
+finish "The demo's tmux server has ended, and nothing of it is left running"
