@@ -57,7 +57,7 @@ shadow(5) format descriptions. No other system's source is read.
   by any user.
 - **K10:** there is no audited list of privileged operations. In the framebuffer, audio and GPU syscalls, only
   `graphics.rs` mentions euid (2 lines).
-- **K11:** there is no ptrace; its rule is recorded below for when it lands.
+- **K11:** there was no ptrace when this was written; it has landed with the rule below ([ptrace](ptrace.md)).
 - **K12:** `permits(&Ext2Inode)` and `ExecIdentity::of(&Ext2Inode)` tie the checks to ext2.
 
 **Provenance and issues.** `credentials.rs:121` justifies a rule with a Linux kernel-internal name
@@ -96,7 +96,7 @@ each upgrade and strict host-key checking fails.
 - NGROUPS_MAX is 65536.
 
 **exec** keeps today's permission and set-ID rules and adds two: set-ID bits are ignored on a nosuid mount (and
-later under ptrace) and under [no_new_privs](capabilities.md), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
+under a [tracer](ptrace.md) without CAP_SYS_PTRACE) and under [no_new_privs](capabilities.md), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
 scrubbing because binaries are static.
 
 **One check on neutral attributes.** `may(cred, attrs, want)` works on `{mode, uid, gid}` (K12), and the
@@ -114,7 +114,7 @@ operations below call it or the parent policy built on it:
 | utimensat, futimens | Both times UTIME_NOW: owner, write permission, or root. Explicit times: owner or root, else EPERM. Both UTIME_OMIT: no check (K3). |
 | Mounts | The kernel's mount table carries `ro`, `nosuid`, `nodev` and `noexec`, shown in `/proc/mounts` and the `f_flag` of statvfs and of fstatvfs, which reports the mount the descriptor was opened through (K6). `/home` is nosuid,nodev. |
 | kill, priority, affinity | kill as today. Raising priority, real-time policies and changing another user's affinity need root. |
-| ptrace (K11) | The tracer's real uid and gid must equal each of the target's uids and gids, and the target must not have gained an identity at exec. Otherwise root. |
+| ptrace (K11) | The tracer's real uid and gid must equal each of the target's uids and gids, and the target must not have gained an identity at exec. Otherwise CAP_SYS_PTRACE. One function decides (`ProcessManager::may_access`, [ptrace](ptrace.md)). |
 | /proc | Pid directories stay listable. `exe`, `kernel_output` and any later `fd`, `environ` or `mem` use the ptrace-read rule (K9). `kmsg` and `trace/*` are root-only. Owners shown are the process's euid and egid. |
 | devfs | Real owners and modes, checked at open (K7). `null`, `zero`, `full` (device names in `kernel/src/fs/devfs/mod.rs`<!-- claim-lint:ok: kernel/src/fs/devfs/mod.rs -->), `tty` and `ptmx` 0666; `console` 0600 root; `tty1`–`tty6` 0620 root:tty, given to the user at login and returned at logout, when getty also revokes the terminal from the descriptors still open on it (vhangup); `tty0` 0600 root:tty at all times; `vcs*` 0600 root; `rtc0` 0444; `seat0`, the console seat, 0600 root:root at boot, given to an account only by root (its `SEAT_ASSIGN` ioctl, or fchown and fchmod on an open descriptor). An ext2 device inode opens its device by its own owner and mode on a mount without `nodev`, and is refused (EACCES) on a `nodev` mount such as `/home`. Making one is device mknod, which only root may do, so an account cannot mint a device (ruling S13). |
 | fd passing | SCM_RIGHTS moves an open description with its access mode and no recheck, as POSIX intends. |
