@@ -259,22 +259,29 @@ commit. Syncs from before December 23, 2026 left theirs in
 package whose file a sync has replaced.
 
 A whole sync retires each file and link that an earlier whole sync put on the box and that the
-target commits no longer have at that path. It deletes none of them: it moves each, by a rename,
-to `/var/lib/breenix/retired/<time>-<commit>/` with its whole path. The time is in UTC, and only
-root can enter the folder. A last line says how many went where, and one `mv` brings a file back:
+target commits no longer have at that path. It deletes and copies none of them: it moves each, by a
+rename, to `/var/lib/breenix/retired/<time>-<commit>/` with its whole path. The time is in UTC. No
+rename leaves its mount, so what is on another mount than `/var/lib/breenix/retired` goes to a
+folder at the top of its own: `/.breenix-retired/<time>-<commit>/` for a `/usr/bin` on `/`, and
+`/usr/.breenix-retired/<time>-<commit>/` where `/usr` is a mount. Only root can enter these folders,
+so nobody else can run an old set-ID program there. The file keeps its content, owner, rights,
+attributes, and hard links. The sync says how many files went where, and one `mv` brings a file back:
 
 ```sh
 mv /var/lib/breenix/retired/20261229T071903Z-4114878f5816/usr/bin/nano /usr/bin/nano
 ```
 
-Take a file out before you use it again, because the folders do not stay forever. The newest three
-do. A later sync deletes an older one, but only if everything in it is still what the record says
-that the sync moved there. With one changed or added file, the whole folder stays, and each sync says so.
+No sync removes a retired file. When there are more than three of the dated folders, each sync
+says in one line where they are, how much they hold, and which command removes them.
 
 The record decides what is a sync's: what is there must still be the recorded file, by its
 device, inode, SHA-256, size, mode, and owner, or the recorded link. The last sync that names a
 path counts, and no earlier one, so a path that was retired is nobody's, even if you bring the
 same file back. An edit that you make while the sync runs goes with the file and is in the folder.
+If you put a new file in its place at that moment, the new one goes back, and the sync stops with
+`changed on the box during the sync`. The next one goes on. If a rename fails, the file stays, the
+sync says why and goes on, and the next whole sync tries again. A box whose `mv` has no `--no-copy`
+keeps its files until it has a newer one.
 Everything else stays:
 
 - a file that you put there, even with the same bytes, one that changed since, and a link that you made;
@@ -285,13 +292,17 @@ Everything else stays:
   `editor` that leads to the first one;
 - what a file in `/etc` or a crontab names by its whole path: login shells, services, jobs, and programs in `sudoers`.
   A path that is only the beginning of such a name stays too;
-- a file whose folder is behind a link, or on another mount than `/var/lib/breenix/retired`.
+- a file whose folder is behind a link, or for which the folder of retired files is one. That folder
+  must also be root's, with mode 700; if you made it otherwise, the sync leaves it as it is.
 
 The sync prints `KEEP` and the reason for each file that stays at a path that a sync once filled, or that a command moved from.
 It does not see every use. Look for these yourself, and bring back what you need: a program that a
 script outside `/etc` calls, one that is named without its whole path or by way of a linked folder,
 one in a file that a link in `/etc` leads to, one of a service in `/run/breenix/services.d` or of an `at` job, and
-what a link on another mount leads to, such as one in a `/home` with a disk of its own.
+what a link on another mount leads to. The sync looks at the links of `/`, and at those of `/bin`,
+`/etc`, `/lib`, `/opt`, `/root`, `/sbin`, `/srv`, `/usr`, and `/var`, which can be mounts of their own.
+In the home of each account in `/etc/passwd` it looks into `bin` and `.local/bin`, and no deeper. If
+`/home` is a mount, it sees no other link there: when one leads to a program that is gone, one `mv` brings that back.
 
 If a command moved to another of the four command directories, a sync of that command alone
 retires the old copy too, by the same rules. An image from before BusyBox left Breenix still has it, as
