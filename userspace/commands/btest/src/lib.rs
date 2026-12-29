@@ -681,6 +681,14 @@ fn run_suite(
     }
     fs::set_permissions(&stage.0, Permissions::from_mode(0o755))
         .map_err(|e| format!("stage permissions: {e}"))?;
+    if suite.program == "losetup" {
+        // Its cases find a free loop device. Only root can have the kernel make the first one.
+        let made = Command::new("/usr/bin/sudo").args(["-n", "/usr/bin/losetup", "-f"]).output();
+        let made = made.map_err(|e| format!("make a loop device: {e}"))?;
+        if !made.status.success() {
+            return Err(format!("make a loop device: {}", String::from_utf8_lossy(&made.stderr).trim()));
+        }
+    }
     let mut command = Command::new("/usr/bin/sudo");
     command.current_dir("/").arg("-n");
     if fixture::privileged(suite)? {

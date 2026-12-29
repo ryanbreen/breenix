@@ -66,6 +66,8 @@ can enter until all is staged. A case with `BTEST_INSTALLED` runs the installed 
 
 Before a suite runs, btest looks at the installed program: its owner is root, its group and
 its mode are those of the layout, and each account can start it. The suite fails otherwise.
+Before the suite of losetup, root has the installed losetup find a free loop device, because the
+kernel makes the first one only then, and its cases find one as an ordinary user.
 The cases of strace trace `calls`, an example of
 Wonderland's `bu-sys` that is on no image, so btest builds that one program and stages it.
 
