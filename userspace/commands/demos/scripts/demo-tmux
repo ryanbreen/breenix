@@ -34,7 +34,7 @@ case ${1-} in
             split(part[3], answer, " ")
             page = answer[1] < 400 ? substr(request[2], 1, 12) : ""
             sub(/\?.*/, "", page)
-            printf "\033[36mweb        %s  %.4s %.3s %s\033[m\n", substr($4, 14, 8), request[1], answer[1], page
+            printf "\033[36mweb         %.4s %.3s %s\033[m\n", request[1], answer[1], page
             fflush()
         }' &
     fi
