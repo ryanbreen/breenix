@@ -416,7 +416,8 @@ mod entry {
     }
 
     /// A call that makes no new filesystem. The caller is privileged.
-    pub fn call(request: Request, source: u64, target: u64, data: u64, cred: &Credentials) -> Result<(), u64> {
+    /// `words` are options that mount(2) has flags for (`disk_words`).
+    pub fn call(request: Request, words: &[u8], source: u64, target: u64, data: u64, cred: &Credentials) -> Result<(), u64> {
         let named = |at: u64| resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(at)?, true, cred);
         match request.operation {
             Operation::New => Err(EINVAL as u64),
@@ -424,7 +425,12 @@ mod entry {
             Operation::Private => mounted_at(&named(target)?, cred).map(|_| ()),
             Operation::Remount { mount_only } => {
                 let id = mounted_at(&named(target)?, cred)?;
-                let data = if mount_only { Vec::new() } else { options(data)? };
+                if mount_only && !words.is_empty() {
+                    return Err(EINVAL as u64);
+                }
+                let mut data = if mount_only { Vec::new() } else { options(data)? };
+                data.try_reserve(words.len()).map_err(|_| ENOMEM as u64)?;
+                data.extend_from_slice(words);
                 Ok(remount(id, mount_only, request.flags, &data)?)
             }
             Operation::Bind => {

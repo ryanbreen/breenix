@@ -805,13 +805,16 @@ pub(crate) fn write_entered_file(
 ) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
 
-    let append = description.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0;
+    let status = description.status_flags();
+    let append = status & crate::ipc::fd::status_flags::O_APPEND != 0;
+    // Where an append begins is known only under the filesystem's lock.
+    let direct = super::direct_io::asked(status, if append { 0 } else { *position }, bytes.len() as u64)?;
     may_write_contents(file.open.fs.as_ref(), file.open.node.ino, append)?;
     let req = WriteReq {
-        at: if append {
-            WriteAt::Append
-        } else {
-            WriteAt::Offset(*position)
+        at: match (append, direct) {
+            (false, _) => WriteAt::Offset(*position),
+            (true, false) => WriteAt::Append,
+            (true, true) => WriteAt::AlignedAppend(super::direct_io::UNIT as u32),
         },
         limit: size_limit,
         clear_setid: unprivileged,
@@ -821,6 +824,9 @@ pub(crate) fn write_entered_file(
     match file.open.fs.write_from(&file.open.node, req, bytes) {
         Ok(written) => {
             *position = written.offset + written.bytes as u64;
+            if direct {
+                super::direct_io::settle(&file.open.node, written.offset, written.bytes as u64)?;
+            }
             Ok(written.bytes as u64)
         }
         Err(error) => {
@@ -1382,7 +1388,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         FdKind::RegularFile(file_ref) => {
             // Keep the open description alive and release PM before waiting
             // for its cursor or doing I/O.
-            let atime = fd_entry.updates_atime();
+            let (atime, status) = (fd_entry.updates_atime(), fd_entry.status_flags());
             let file = file_ref.clone();
             drop(manager_guard);
             let mut position = match file.position.enter() {
@@ -1390,6 +1396,13 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 Err(error) => return SyscallResult::Err(error),
             };
             let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+            match super::direct_io::asked(status, *position, count) {
+                Ok(false) => {}
+                Ok(true) => if let Err(error) = super::direct_io::settle(node, *position, count) {
+                    return SyscallResult::Err(error);
+                },
+                Err(error) => return SyscallResult::Err(error),
+            }
             let bytes_read = match read_file_at(fs, node, *position, buf_ptr, count, atime, false) {
                 Ok(bytes) => bytes,
                 Err(error) => return SyscallResult::Err(error),
@@ -2945,7 +2958,21 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
                 }
             }
         }
-        let mut update = || entry.set_status_flags(arg as u32);
+        // fcntl(2), O_DIRECT: only what can be read and written past the cache
+        // takes it. A pipe here has no packets, and goes on without it.
+        use crate::ipc::fd::status_flags::O_DIRECT;
+        let mut flags = arg as u32;
+        if flags & O_DIRECT != 0 {
+            match &entry.kind {
+                crate::ipc::fd::FdKind::RegularFile(_) => {}
+                crate::ipc::fd::FdKind::Ipc(file) if file.as_any().is::<crate::fs::devfs::disk_file::DiskFile>() => {}
+                crate::ipc::fd::FdKind::PipeRead(_) | crate::ipc::fd::FdKind::PipeWrite(_)
+                | crate::ipc::fd::FdKind::FifoRead(..) | crate::ipc::fd::FdKind::FifoWrite(..)
+                | crate::ipc::fd::FdKind::FifoReadWrite(..) => flags &= !O_DIRECT,
+                _ => return SyscallResult::Err(super::errno::EINVAL as u64),
+            }
+        }
+        let mut update = || entry.set_status_flags(flags);
         if let crate::ipc::fd::FdKind::Ipc(file) = &entry.kind {
             file.update_status_flags(&mut update);
         } else {
@@ -3936,6 +3963,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
         return SyscallResult::Err(super::errno::EBADF as u64);
     }
     let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+    match super::direct_io::asked(entry.status_flags(), offset as u64, count) {
+        Ok(false) => {}
+        Ok(true) => if let Err(error) = super::direct_io::settle(node, offset as u64, count) {
+            return SyscallResult::Err(error);
+        },
+        Err(error) => return SyscallResult::Err(error),
+    }
     super::iovec::transfer_result(read_file_at(fs, node, offset as u64, buf_ptr, count, entry.updates_atime(), true))
 }
 
@@ -4097,9 +4131,13 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
         Err(errno) => return SyscallResult::Err(errno),
     };
 
+    let direct = match super::direct_io::asked(entry.status_flags(), offset as u64, count) {
+        Ok(direct) => direct,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     match write_positional_file(
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
-        super::resource::current_fsize(), unprivileged,
+        super::resource::current_fsize(), unprivileged, direct,
         |length| {
             // One buffer needs no zeroed memory to gather into.
             if length <= super::user_bytes::COPIED {
@@ -4137,6 +4175,7 @@ pub(super) fn write_positional_file(
     count: usize,
     size_limit: u64,
     unprivileged: bool,
+    direct: bool,
     take: impl FnOnce(usize) -> Result<super::user_bytes::UserBytes, u64>,
 ) -> Result<u64, u64> {
     may_write_contents(fs, node.ino, false)?;
@@ -4154,7 +4193,12 @@ pub(super) fn write_positional_file(
         clear_setid: unprivileged,
     };
     match fs.write_from(node, req, taken.bytes()) {
-        Ok(written) => Ok(written.bytes as u64),
+        Ok(written) => {
+            if direct {
+                super::direct_io::settle(node, written.offset, written.bytes as u64)?;
+            }
+            Ok(written.bytes as u64)
+        }
         Err(error) => {
             if matches!(error, crate::fs::vfs::WriteError::FileSizeLimit) {
                 super::resource::signal_fsize();

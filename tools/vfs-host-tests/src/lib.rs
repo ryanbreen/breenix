@@ -67,7 +67,7 @@ pub mod ext2 {
     }
 }
 pub mod fs {
-    pub use crate::{attrs, breenfs, errno, ext2, permissions, tmpfs};
+    pub use crate::{attrs, breenfs, errno, ext2, fat, permissions, tmpfs};
     pub use crate::namei_support::{devfs, devptsfs, procfs, ufs};
     pub use crate::statfs_support::namei;
 
@@ -125,6 +125,12 @@ mod mount_request;
 pub mod tmpfs;
 #[path = "../tests/tmpfs_tests.rs"]
 mod tmpfs_tests;
+#[path = "../../../kernel/src/fs/fat/mod.rs"]
+pub mod fat;
+#[path = "../../test-support/damage.rs"]
+mod damage;
+#[path = "../tests/fat_tests.rs"]
+mod fat_tests;
 #[path = "../../../kernel/src/fs/vfs/mount_ops.rs"]
 pub mod mount_ops;
 #[path = "../tests/mount_ops_tests.rs"]
@@ -257,6 +263,12 @@ mod snapshot_mount;
 
 #[path = "../tests/unmount_users.rs"]
 mod unmount_users;
+
+#[path = "../tests/imported_ext2.rs"]
+mod imported_ext2;
+
+#[path = "../tests/swap_files.rs"]
+mod swap_files;
 
 #[path = "../tests/snapshot_ioctl.rs"]
 mod snapshot_ioctl;

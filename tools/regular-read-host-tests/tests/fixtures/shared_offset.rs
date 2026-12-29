@@ -210,7 +210,7 @@ mod fs {
                 }
             }
         }
-        pub enum WriteAt { Offset(u64), Append }
+        pub enum WriteAt { Offset(u64), Append, AlignedAppend(u32) }
         pub struct WriteReq {
             pub at: WriteAt,
             pub limit: u64,
@@ -440,6 +440,12 @@ mod syscall {
             descriptor_entry(fd)
         }
     }
+    /// No descriptor here has O_DIRECT.
+    pub mod direct_io {
+        pub const UNIT: u64 = 512;
+        pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
+        pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
+    }
     // The one device call here is readv(2) of the clock, which has one record.
     pub mod device_io {
         use super::iovec_range::{vector_prefix, IoVec};
@@ -662,6 +668,7 @@ impl Backend {
         let offset = match req.at {
             WriteAt::Offset(at) => at,
             WriteAt::Append => bytes.len() as u64,
+            WriteAt::AlignedAppend(unit) => unreachable!("an append in units of {unit}"),
         };
         if offset >= req.limit {
             return Err(WriteError::FileSizeLimit);

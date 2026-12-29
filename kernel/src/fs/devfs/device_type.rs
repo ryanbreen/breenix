@@ -16,6 +16,8 @@ pub enum DeviceType {
     Partition(u8, u8),
     /// /dev/loop<N>: a file as a disk (loop(4))
     Loop(u8),
+    /// /dev/loop<N>p<M>: partition M, from 1, of the file loop device N has
+    LoopPartition(u8, u8),
     /// /dev/loop-control: adds, finds, and removes loop devices
     LoopControl,
     /// E18 input endpoints, instantiated as shared open descriptions.
@@ -109,6 +111,7 @@ impl DeviceType {
             DeviceType::Disk(n) => super::disks::DISK_INODES + u64::from(*n),
             DeviceType::Partition(n, m) => super::disks::PARTITION_INODES + (u64::from(*n) << 8 | u64::from(*m)),
             DeviceType::Loop(n) => super::disks::LOOP_INODES + u64::from(*n),
+            DeviceType::LoopPartition(n, m) => super::disks::LOOP_PARTITION_INODES + (u64::from(*n) << 8 | u64::from(*m)),
             DeviceType::LoopControl => 54,
             DeviceType::Null => 2,
             DeviceType::Random => 46,

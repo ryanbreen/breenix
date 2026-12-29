@@ -23,6 +23,7 @@ pub fn devices(each: &mut dyn FnMut(&BlockDevice<'_>)) {
             offset: 512,
             size_limit: 8192,
             autoclear: true,
+            scan: true,
         }),
     };
     let part = |minor| BlockNumber { major: 259, minor };
@@ -90,7 +91,7 @@ fn a_device_has_the_files_that_are_true_of_it() {
     let names = list(attached, &facts);
     assert_eq!(names, ["backing_file", "offset", "sizelimit", "autoclear", "partscan", "dio"]);
     let values: Vec<String> = names.iter().map(|name| read(&format!("{attached}/{name}"), &facts)).collect();
-    assert_eq!(values, ["/home/a/disk \u{fffd}.img\n", "512\n", "8192\n", "1\n", "0\n", "0\n"]);
+    assert_eq!(values, ["/home/a/disk \u{fffd}.img\n", "512\n", "8192\n", "1\n", "1\n", "0\n"]);
     for missing in ["disk0/loop", "disk0/start", "disk0/partition", "disk0/disk0p1/queue", "loop3/stat", "disk0/disk0p2"] {
         assert_eq!(lookup(&format!("/sys/devices/block/{missing}"), &facts), None, "{missing}");
     }

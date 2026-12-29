@@ -242,6 +242,16 @@ impl Crc32c {
         Self(0xffff_ffff)
     }
 
+    /// Go on from a running value, for formats that keep it without the final
+    /// inversion.
+    pub const fn resume(running: u32) -> Self {
+        Self(running)
+    }
+
+    pub const fn running(&self) -> u32 {
+        self.0
+    }
+
     pub fn update(&mut self, bytes: &[u8]) {
         self.0 = update(self.0, bytes);
     }

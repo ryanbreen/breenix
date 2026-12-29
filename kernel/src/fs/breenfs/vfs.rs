@@ -8721,7 +8721,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !bytes.is_empty() {
             let start = match req.at {
                 WriteAt::Offset(offset) => offset,
-                WriteAt::Append => admitted.regular(node.ino)?.size,
+                at => at.offset(admitted.regular(node.ino)?.size)?,
             };
             if req.limit == u64::MAX || start < req.limit {
                 let end = start.saturating_add(bytes.len() as u64).min(req.limit);
@@ -8734,10 +8734,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             |state| {
                 let mut inode = state.regular(node.ino)?;
                 let old_size = inode.size;
-                let offset = match req.at {
-                    WriteAt::Offset(offset) => offset,
-                    WriteAt::Append => inode.size,
-                };
+                let offset = req.at.offset(inode.size)?;
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
                     return Ok(((inode, old_size), offset, 0, None, None, None));
                 }
@@ -13414,7 +13411,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
                 return Err(Errno(EAGAIN));
             }
-            Ok(())
+            swap_files::may_unlink(self.inner.id, victim)
         })
     }
     fn unlink_file(
@@ -13425,7 +13422,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok(hold) => hold,
             Err(error) => return Some(Err(error)),
         };
-        match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
+        match self.remove_entry(dir, name, false, |parent, victim, owner| {
+            check(parent, owner)?;
+            swap_files::may_unlink(self.inner.id, victim)
+        }) {
             // The ordinary walk handles directory covers and the VFS retry.
             Err(Errno(EISDIR | EAGAIN)) => None,
             result => Some(result),
@@ -13957,7 +13957,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     let result = read_xattr(&state.files.files, ino, attrs, &op, cred);
                     state.observed(result)
                 }))?;
-                return copy_xattr(op, &bytes);
+                return xattr::copy(op, &bytes);
             }
         };
         let _frozen = self.inner.freeze.enter()?;
@@ -14279,7 +14279,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         };
         xattr::check(&op, attrs, acl.as_ref(), cred)?;
         let bytes = self.read_files(|files| read_xattr(files, ino, attrs, &op, cred))?;
-        copy_xattr(op, &bytes)
+        xattr::copy(op, &bytes)
     }
 }
 
@@ -14312,21 +14312,7 @@ fn read_xattr<S: super::btree::NodeStore, E: From<ops::Error>>(
     }
 }
 
-fn copy_xattr(op: Xattr<'_>, bytes: &[u8]) -> Result<usize, Errno> {
-    if bytes.len() > xattr::SIZE_MAX { return Err(Errno(E2BIG)); }
-    let out = match op {
-        Xattr::Get { value, .. } => value,
-        Xattr::List { names } => names,
-        _ => return Err(Errno(EINVAL)),
-    };
-    if !out.is_empty() {
-        if out.len() < bytes.len() {
-            return Err(Errno(ERANGE));
-        }
-        out[..bytes.len()].copy_from_slice(bytes);
-    }
-    Ok(bytes.len())
-}
+
 // Match the content-change policy in fs/ext2/mod.rs::content_privilege.
 fn content_privilege(mode: u32) -> u32 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }

@@ -13,7 +13,7 @@ pub mod path;
 pub mod table;
 
 use crate::fs::attrs::MountFlags;
-use crate::fs::vfs::{mount_ops, mount_request};
+use crate::fs::vfs::{disk_mount, mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::process::privilege::{require, Operation};
@@ -441,12 +441,20 @@ pub fn wake_deferred() {
 fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
     require(Operation::Administer)?;
+    let (disk, flags) = mount_request::disk_flags(flags);
     let request = mount_request::parse(flags)?;
+    let words = mount_request::disk_words(disk)?;
     if request.operation != mount_request::Operation::New {
-        return mount_ops::call(request, source, target, data, &cred);
+        return mount_ops::call(request, &words, source, target, data, &cred);
     }
     let fstype = userptr::copy_path_bytes_from_user(fstype)?;
     let flags = request.flags;
+    if let Some(kind) = disk_mount::kind(&fstype) {
+        return disk_mount::mount(kind, source, target, flags, &words, data, &cred);
+    }
+    if disk != 0 {
+        return Err(EINVAL as u64);
+    }
     match &fstype[..] {
         b"breenfs" => return crate::fs::breenfs::mount::mount(source, target, flags, data, &cred),
         b"tmpfs" => return mount_ops::tmpfs(source, target, flags, data, &cred),

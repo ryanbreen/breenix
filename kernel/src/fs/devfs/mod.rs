@@ -126,7 +126,7 @@ impl DeviceType {
             return node.name();
         }
         let name = match self {
-            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => "", // Named above.
+            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => "", // Named above.
             DeviceType::LoopControl => "loop-control",
             DeviceType::Null => "null",
             DeviceType::Random => "random",
@@ -187,7 +187,7 @@ impl DeviceType {
     /// the foreground to other accounts' terminals; the clock is read-only.
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
-            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => return disks::attrs(),
+            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => return disks::attrs(),
             DeviceType::LoopControl => (0o600, 0),
             DeviceType::Random | DeviceType::Urandom => (0o666, 0),
             DeviceType::Watchdog => (0o600, 0),
@@ -422,7 +422,7 @@ pub fn is_initialized() -> bool {
 pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32> {
     match device_type {
         // An open disk is a `disk_file::DiskFile`, not this type.
-        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(-crate::syscall::errno::ENXIO),
+        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => Err(-crate::syscall::errno::ENXIO),
         // sys_read handles this device with its open description's cursor.
         DeviceType::Random | DeviceType::Urandom => {
             if device_type == DeviceType::Random && !crate::random::is_ready() {
@@ -471,7 +471,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
 /// Device file operations - write to device
 pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
-        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(crate::syscall::errno::ENXIO),
+        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::Sound
         | DeviceType::HostClipboard | DeviceType::LoopControl => Err(22),
         DeviceType::Random | DeviceType::Urandom => {

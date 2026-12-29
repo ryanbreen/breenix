@@ -341,6 +341,27 @@ fn open_name(
     r.mount().map(|mount| HeldName::new(mount.0, ino, &r.path)).transpose()
 }
 
+/// The regular file `path` names, open to read and write, for swapon(2) and
+/// swapoff(2); EINVAL for a file of another kind.
+pub(crate) fn open_regular(path: &[u8]) -> Result<crate::ipc::fd::FileDescriptor, u64> {
+    use super::errno::{EINVAL, ENOENT, EROFS};
+    use crate::fs::{namei::Target, vfs::{file::OpenFile, mount, names, NodeKind}};
+    let cred = current_file_credentials()?;
+    let found = super::metadata::resolve_at(AT_FDCWD, path, true, &cred)?;
+    match found.target {
+        Target::Absent { .. } => return Err(ENOENT as u64),
+        Target::Inode { file_type: NodeKind::Regular, .. } => {}
+        _ => return Err(EINVAL as u64),
+    }
+    let hold = mount::hold(found.mount().ok_or(EINVAL as u64)?.0, true)?;
+    let (fs, node) = names::target(&found)?;
+    if hold.flags().read_only || !hold.writes() || fs.read_only()? {
+        return Err(EROFS as u64);
+    }
+    let name = open_name(&found, node.ino)?;
+    Ok(prepare_open_descriptor(OpenFile::new(fs, node), name, None, O_RDWR, Some(hold))?)
+}
+
 /// Allocate the open description before any namespace or size mutation.
 pub(crate) fn prepare_open_descriptor(
     open: crate::fs::vfs::file::OpenFile,
@@ -807,8 +828,17 @@ fn open_virtual(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) 
         "/dev/input" => return open_input(None, None, flags, None, None, through),
         _ => {}
     }
+    // open(2), EINVAL: "The filesystem does not support the O_DIRECT flag." Of
+    // the virtual files, a disk's node alone does.
+    let direct = flags & crate::ipc::fd::status_flags::O_DIRECT != 0;
     if let Some(device_name) = path.strip_prefix("/dev/") {
+        if direct && crate::fs::devfs::disks::lookup(device_name).is_none() {
+            return SyscallResult::Err(super::errno::EINVAL as u64);
+        }
         return handle_devfs_open(device_name, flags, None, None);
+    }
+    if direct {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     handle_procfs_open(path, flags, through)
 }
@@ -1960,6 +1990,9 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                     return Err(Errno(super::errno::ENOTDIR));
                 }
                 let same = victim.is_some_and(|v| v.ino == source.ino);
+                if let Some(victim) = victim.filter(|_| !same && !exchange) {
+                    crate::fs::vfs::swap_files::may_unlink(old_dir.mount, victim.ino)?;
+                }
                 let other = victim.filter(|_| exchange).map(|v| (v.ino, v.kind == NodeKind::Directory));
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 Ok(())

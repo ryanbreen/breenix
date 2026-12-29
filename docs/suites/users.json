@@ -518,7 +518,7 @@
         },
         {
           "id": "loop-control",
-          "title": "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)"
+          "title": "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); a partition scan makes the nodes of the table's partitions, and a detach takes them away; LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do encryption and direct I/O (EINVAL)"
         },
         {
           "id": "loop-file",

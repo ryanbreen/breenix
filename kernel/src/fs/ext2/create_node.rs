@@ -161,7 +161,7 @@ impl Ext2Fs {
                 new: &contents,
             });
         }
-        writes.push(Write::Inode {
+        writes.push(Write::New {
             ino,
             old: replaced,
             new: node,
@@ -181,10 +181,9 @@ impl Ext2Fs {
         });
 
         let prepared = prepare(self, ino)?;
-        // The disk changes from here on; nothing below allocates.
-        if self.commit_writes(&writes).is_err() {
+        if let Err(error) = self.commit_writes(&writes, "Failed to write new directory entry") {
             drop(prepared);
-            return Err("Failed to write new directory entry");
+            return Err(error);
         }
         self.superblock = superblock;
         self.block_groups = groups;

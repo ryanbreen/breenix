@@ -36,7 +36,7 @@ const _: () = assert!(mem::size_of::<Ext2BlockGroupDesc>() == 32);
 /// The mount's error for a request to its device that failed: `message`, or
 /// ENOMEM's if it found no memory. A caller can make that one again, and swap
 /// does; an I/O error ends its use of the disk.
-pub(super) fn device_error(message: &'static str) -> impl Fn(BlockError) -> &'static str {
+pub(crate) fn device_error(message: &'static str) -> impl Fn(BlockError) -> &'static str {
     move |error| if error == BlockError::OutOfMemory { "No memory for ext2 transfer" } else { message }
 }
 
@@ -52,6 +52,8 @@ impl Ext2BlockGroupDesc {
     /// The block group descriptor table starts immediately after the superblock.
     /// For 1024-byte blocks: superblock is in block 1, BGDT starts in block 2
     /// For 2048+ byte blocks: superblock is in block 0 (bytes 1024-2047), BGDT starts in block 1
+    /// ext4 can have larger descriptors, of which ours is the first part, and
+    /// can spread them (`Ext2Superblock::descriptor_block`).
     ///
     /// # Arguments
     /// * `device` - The block device to read from
@@ -66,17 +68,7 @@ impl Ext2BlockGroupDesc {
     ) -> Result<Vec<Self>, BlockError> {
         let block_size = superblock.block_size();
         let bg_count = superblock.block_group_count() as usize;
-        let descriptor_size = mem::size_of::<Ext2BlockGroupDesc>();
-
-        // Calculate which ext2 block contains the BGDT
-        // The BGDT starts right after the superblock
-        let bgdt_block = if block_size == 1024 {
-            // For 1024-byte blocks, superblock is in block 1, BGDT in block 2
-            2
-        } else {
-            // For larger blocks, superblock is in block 0, BGDT in block 1
-            1
-        };
+        let descriptor_size = superblock.descriptor_size()?;
 
         // Calculate how many ext2 blocks we need to read for all descriptors
         let bytes_needed = bg_count * descriptor_size;
@@ -93,34 +85,19 @@ impl Ext2BlockGroupDesc {
             .map_err(|_| BlockError::OutOfMemory)?;
         buffer.resize(ext2_blocks_needed * block_size, 0u8);
 
-        for i in 0..ext2_blocks_needed {
-            let ext2_block_num = bgdt_block + i;
-
-            // Convert ext2 block to device block(s)
-            let device_blocks_per_ext2_block = block_size / device_block_size;
-            let start_device_block = ext2_block_num * device_blocks_per_ext2_block;
-
-            for j in 0..device_blocks_per_ext2_block {
-                device.read_block(
-                    (start_device_block + j) as u64,
-                    &mut buffer[(i * block_size + j * device_block_size)
-                        ..(i * block_size + (j + 1) * device_block_size)],
-                )?;
-            }
+        let device_blocks_per_ext2_block = block_size / device_block_size;
+        for (i, buffer) in buffer.chunks_exact_mut(block_size).enumerate() {
+            let ext2_block_num = superblock.descriptor_block(i as u32, (block_size / descriptor_size) as u32);
+            device.read_blocks(ext2_block_num * device_blocks_per_ext2_block as u64, device_blocks_per_ext2_block, buffer)?;
         }
 
-        // Parse descriptors from buffer
-        for i in 0..bg_count {
-            let offset = i * descriptor_size;
-
-            // SAFETY: Reading from aligned buffer into packed struct
-            let desc: Ext2BlockGroupDesc = unsafe {
-                core::ptr::read_unaligned(
-                    buffer[offset..offset + descriptor_size].as_ptr() as *const Ext2BlockGroupDesc
-                )
-            };
-
-            descriptors.push(desc);
+        for (i, bytes) in buffer.chunks_exact(descriptor_size).take(bg_count).enumerate() {
+            // The high half of the inodes' place, where there is one.
+            if !superblock.is_descriptor(i as u32, bytes) || bytes.get(0x28..0x2c).is_some_and(|high| *high != [0; 4]) {
+                return Err(BlockError::IoError);
+            }
+            // SAFETY: `bytes` has at least the 32 bytes of the packed struct.
+            descriptors.push(unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const Ext2BlockGroupDesc) });
         }
 
         Ok(descriptors)
@@ -267,8 +244,9 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
         // Search for a free block in this group
         // Bitmap bit N corresponds to block (s_first_data_block + bg_index * blocks_per_group + N)
         let first = superblock.s_first_data_block + bg_index as u32 * blocks_per_group;
+        let bits = blocks_per_group.min(superblock.s_blocks_count.saturating_sub(first));
         if let Some(local_block) =
-            first_free_bit(device, false, &bitmap_buf[..block_size], blocks_per_group, first, 0)
+            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0)
         {
             let global_block = first + local_block;
             let byte_index = (local_block / 8) as usize;
@@ -296,17 +274,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                 if let Err(error) =
                     write_ext2_block(device, global_block, block_size, &zero_buf[..block_size])
                 {
-                    bitmap_buf[byte_index] &= !(1 << bit_index);
-                    if write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-                        .is_ok()
-                    {
-                        unsafe {
-                            core::ptr::write_unaligned(
-                                core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-                                free_blocks,
-                            );
-                        }
-                    }
+                    let _ = free_block(device, global_block, superblock, block_groups);
                     return Err(device_error("Failed to zero allocated block")(error));
                 }
             }
@@ -328,7 +296,9 @@ pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     first: u32,
     lowest: u32,
 ) -> Option<u32> {
-    (0..bits)
+    // The full bytes before it say nothing, and are most of a full group.
+    let start = bitmap.iter().position(|byte| *byte != 0xff)? as u32 * 8;
+    (start..bits)
         .take_while(|bit| (*bit as usize / 8) < bitmap.len())
         .find(|&bit| {
             let number = first + bit;
@@ -368,12 +338,16 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
             } else {
                 superblock.s_first_ino
             };
+            // A damaged superblock can have more groups than inodes for them.
             let per_group = superblock.s_inodes_per_group;
-            (group.bg_free_inodes_count, group.bg_inode_bitmap, per_group, index * per_group + 1, lowest)
+            let before = index.saturating_mul(per_group);
+            let bits = per_group.min(superblock.s_inodes_count.saturating_sub(before));
+            (group.bg_free_inodes_count, group.bg_inode_bitmap, bits, before.saturating_add(1), lowest)
         } else {
             let per_group = superblock.s_blocks_per_group;
             let first = superblock.s_first_data_block + index * per_group;
-            (group.bg_free_blocks_count, group.bg_block_bitmap, per_group, first, 0)
+            let bits = per_group.min(superblock.s_blocks_count.saturating_sub(first));
+            (group.bg_free_blocks_count, group.bg_block_bitmap, bits, first, 0)
         };
         if free == 0 {
             continue;
@@ -487,7 +461,7 @@ impl OrphanBlockRelease {
                     write_ext2_block(device, groups[group].bg_block_bitmap, size, &bitmap[..size])
                         .map_err(device_error("Failed to write orphan bitmap"))?;
                 }
-                groups[group].bg_free_blocks_count += freed as u16;
+                groups[group].bg_free_blocks_count = groups[group].bg_free_blocks_count.saturating_add(freed as u16);
             }
         }
         for (offset, block) in blocks.iter().take(count).enumerate() {
@@ -505,7 +479,9 @@ impl OrphanBlockRelease {
 /// Free a data block in the block bitmap
 ///
 /// Marks the block as free in the block bitmap and updates the
-/// free block count in the block group descriptor.
+/// free block count in the block group descriptor. If the bitmap cannot be
+/// written, the block is not handed out again until the volume is mounted anew:
+/// nobody tries this again, and the write can have landed.
 ///
 /// # Arguments
 /// * `device` - The block device
@@ -565,8 +541,10 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     }
 
     // Write the updated bitmap back
-    write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
-        .map_err(device_error("Failed to write block bitmap"))?;
+    write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size]).map_err(|error| {
+        super::reclaim::hold(device, false, block_num);
+        device_error("Failed to write block bitmap")(error)
+    })?;
 
     // Update the free block count
     let free_blocks =
@@ -574,7 +552,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     unsafe {
         core::ptr::write_unaligned(
             core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-            free_blocks + 1,
+            free_blocks.saturating_add(1),
         );
     }
 

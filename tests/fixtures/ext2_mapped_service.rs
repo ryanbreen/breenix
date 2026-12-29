@@ -73,6 +73,8 @@ mod ext2 {
     #[path = "@ROOT@/kernel/src/fs/ext2/mapped_service.rs"]
     mod mapped_service;
     use mapped_service::service_mapped_writeback;
+    /// No mount of this pass is gone with its filesystem still held.
+    mod volume { pub fn release_retired() {} }
 
     pub type MountSlot = RwLock<Option<Ext2Fs>>;
     pub static ROOT: MountSlot = RwLock::new(Some(Ext2Fs));

@@ -130,7 +130,7 @@ fn device_modes_poll_and_non_sleeping_device_api() {
     assert_eq!(fd_flags::from_open_flags(0), 0);
     assert!(opened.contains("(open_flags&SETTABLE_STATUS_FLAGS)"));
     assert!(fd.contains(
-        "constSETTABLE_STATUS_FLAGS:u32=status_flags::O_APPEND|status_flags::O_NONBLOCK;"
+        "constSETTABLE_STATUS_FLAGS:u32=status_flags::O_APPEND|status_flags::O_NONBLOCK|status_flags::O_DIRECT;"
     ));
     let p = compact(&read("kernel/src/ipc/poll.rs"));
     assert!(p.contains("(events&events::POLLIN)!=0&&crate::ipc::stdin::has_data()"));

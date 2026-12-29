@@ -1,0 +1,109 @@
+# Disks of other systems: ext2, ext3, ext4, and FAT
+
+`mount(2)` takes the filesystems below from any block device: a disk, a partition, or a file behind a loop device
+([loop devices](../devices/loop-devices.md)). `kernel/src/fs/vfs/disk_mount.rs` is the way in. Any number of them can be
+mounted at once, beside BreenFS, and each is unmounted clean.
+
+| Type | Read | Written | Driver |
+|------|------|---------|--------|
+| `ext2`, and `ext3` that was unmounted | Yes | Yes | `kernel/src/fs/ext2` |
+| `ext3` that was not unmounted, and `ext4` | Yes | No: the mount is read-only | `kernel/src/fs/ext2/ext4.rs`, `journal.rs`, and `xattr.rs` |
+| `vfat`: FAT12, FAT16, and FAT32, with long names | Yes | Yes | `kernel/src/fs/fat` |
+
+`/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
+one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
+`rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
+area has some of the same sectors, as a partition and its whole disk do.
+umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree.
+
+## What a disk may say
+
+An image is a stranger's data. Each number that is read from a disk (a size, a count, a block, a cluster, a length, or a
+depth) is checked before it is used, and a loop over what a disk links together ends after as many steps as the disk has
+blocks. A damaged filesystem gives EIO, or is not mounted. The host tests run ten thousand damaged disks of each kind
+through the drivers (`tools/ext2-host-tests/src/images.rs` and `ext4_images.rs`, and
+`tools/vfs-host-tests/tests/fat_tests.rs`).
+
+A disk that was not unmounted is mounted, and the kernel's log says to check it.
+
+## When a write fails
+
+After a write of a table, a folder, or an inode that failed, a filesystem takes no more changes (EROFS). What the disk
+lacks stays in memory, and syncfs(2), fsync(2), and umount(2) give EIO from then on, since not everything that was
+written is on the disk. sync(2) cannot fail, and the log has a line about it. `umount -f` gives the rest up: the
+filesystem is gone, the disk is not marked as clean, and a check of it is due.
+
+## ext2, ext3, and ext4
+
+- Written: what e2fsprogs makes as ext2 or ext3, with `sparse_super`, `large_file`, and `filetype`. A folder that is
+  changed loses its hashed index, which `e2fsck -D` makes again. A new file has no attributes but its access control
+  lists. A change that fails, for example because the disk is full, is taken back whole: the link count, the times with
+  their fractions, and the blocks are what they were. write(2) returns the number of bytes that are in the file.
+- A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
+  are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
+- A block or an inode that is given back is handed out again when its bit and the counts are on the disk. When a write of
+  them fails, it stays out until a next try of the same release has ended well, or until the volume is mounted anew.
+- Read: extents, `64bit` with fewer than 2^32 blocks, `flex_bg`, `meta_bg`, `inline_data`, `large_dir`, `ea_inode`,
+  `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
+  the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
+  is EIO. Blocks that were reserved and not written are zeros.
+- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`.
+- A journal with work to do is read, not replayed: a block that the journal has a later copy of comes from there, and the
+  disk stays as it is. With `noload` the journal is left out. Fast commits are not read, so the last seconds of a disk
+  that uses them can be missing.
+- Not mounted (EINVAL): `encrypt`, `casefold`, compression, a journal on another disk, `bigalloc`, blocks of more than
+  4096 bytes, and 2^32 blocks or more.
+- getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).
+- Access control lists that a disk came with are applied and shown (acl(5), getfacl(1)). One that is damaged, or that
+  does not go with the mode, gives nobody but root and the owner a right, and reading it is EIO. What is made in a folder
+  with a default list gets its access list from it, and a folder the default list too, in a block of its own (ENOSPC on a
+  full disk). chmod(1) changes the owner's entry, the mask, and the entry for others, and leaves the named entries as they
+  are. A block that several files share is copied first. No list is set or removed otherwise: setfacl(1) gives EOPNOTSUPP.
+- Attributes with a length, an offset, or a name that cannot be, or with values that overlap, are damage, and never the
+  absence of a list: the file is treated as one with a damaged list, chmod(1) of it is EIO, and the log has one line for
+  the volume. An inode without the mark that attributes begin with has none there, which is what e2fsck(8) says too.
+- Not repaired: a block of attributes that more files use than its count says. chmod(1) of one of them can then change the
+  list of the others, and the removal of one can free the block. e2fsck(8) corrects the count.
+- Options: those of ext4(5) that say how it is here (`errors=remount-ro`, `acl`, `data=`, `barrier`, `commit=`, and more),
+  `noload`, and those of every filesystem. Others are EINVAL.
+
+## FAT
+
+- Names are UTF-8, and up to 255 UTF-16 units long. Case is kept and does not tell names apart. Short names are in code
+  page 437.
+- `uid=`, `gid=`, `umask=`, `fmask=`, and `dmask=` give every file its owner and mode. chmod(1) can only take away
+  writing, and chown(1) is EPERM, unless `quiet` is given.
+- `shortname=lower`, `win95`, `winnt`, or `mixed`; `showexec`; `tz=UTC`; and `time_offset=`. `codepage=437` and
+  `iocharset=utf8` are what there is, and other values are EINVAL.
+- Times are UTC. They are kept to two seconds (a new file's birth to 10 ms), the last access to a day, from 1980 to 2107.
+- A file has at most 4 GiB less one byte (EFBIG). There are no links, sockets, pipes, and devices (EPERM).
+- Folders and tables reach the disk with fsync(2), sync(2), and umount(2), and a second after the change. They go in this
+  order, with a flush of the disk between the steps: new data and new chains, new and changed entries, removed entries,
+  and freed chains. A cluster that was freed is given out again after that. So what a power cut can leave is clusters that
+  no file has, or both names of a file that was being renamed, which fsck.fat(8) repairs. No name leads to clusters that
+  are free or another file's, and no file is without a name. Of a folder that moves to another folder the new name comes
+  first, then its entry `..`, and then the old name goes, each with a flush.
+- An entry of a FAT12 table can lie in two sectors, and a power cut can leave one of them. No chain that a name leads to
+  ends or goes on in such a way that the half would lead astray: a chain goes on there only from an end whose first half
+  the new value has too, and it is cut at an entry that lies in one sector. On a full disk one or two clusters can stay
+  behind the end of a file until it changes again. If the last free cluster has such an entry, a file gets it and a folder
+  does not (ENOSPC), and a folder that another system ended at such an entry cannot grow until some cluster is free.
+- The mark of a disk that was unmounted is taken away before the first change and set again by umount(2).
+- A chain of clusters that comes back to itself, leaves the disk, or is shorter than the file is EIO. A cluster that two
+  files have is not found: the format does not say whose it is, and a look at every chain at mount(2) would take as long as
+  fsck.fat(8) does.
+- Blocks that become free are not discarded.
+
+## O_DIRECT
+
+open(2) with `O_DIRECT` passes the page cache by on a regular file of any filesystem on a disk: a write is on the disk
+when it returns, and a read comes from there. The offset and the length are multiples of 512, or the call is EINVAL. With
+`O_APPEND` the offset is the end of the file at the moment of the write.
+Memory needs no alignment. On a disk or a partition itself the flag changes nothing: there is no cache to pass by, and
+transfers of any length are made.
+
+## Sources
+
+The FAT driver is made from Microsoft's FAT File System Specification of 2005 and from what mount(8) says of its options.
+What the ext2 driver reads of ext4 follows "ext4 Data Structures and Algorithms" of the Linux kernel's documentation. Both
+were compared with disks that e2fsprogs, dosfstools, and Debian's kernel wrote.
