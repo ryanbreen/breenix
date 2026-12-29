@@ -381,13 +381,21 @@ pub extern "C" fn trace_eret_to_el0(_elr: u64, _spsr: u64) {
 /// in the kernel: the switch decision before the return can be put off, when
 /// another CPU holds this one's queue, and would let it run on.
 pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
+    if crate::per_cpu_aarch64::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
+        return crate::signal::user_work::WorkEnd::Return;
+    }
+    work_before_el0(frame)
+}
+
+/// The rest of `check_and_deliver_signals_aarch64`, for a thread that has
+/// something to do. Its registers and stack are no cost of a call that has not.
+#[cold]
+#[inline(never)]
+fn work_before_el0(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
     // A stop holds the thread, outside PM, until SIGCONT; what is pending then
     // is checked again, in this loop rather than by recursion.
     // A traced thread tells its tracer of each signal before it is delivered.
     let mut abandon = false;
-    if crate::per_cpu_aarch64::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
-        return crate::signal::user_work::WorkEnd::Return;
-    }
     loop {
         crate::syscall::ptrace::report(frame);
         if deliver_signals_aarch64(frame, &mut abandon) {

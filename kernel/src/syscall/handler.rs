@@ -719,11 +719,20 @@ pub extern "C" fn trace_iretq_to_ring3(_frame_ptr: *const u64) {
 /// process manager lock is held. If the lock is unavailable, it requests the
 /// reschedule check on this return, whose signal delivery runs before Ring 3.
 fn check_and_deliver_signals_on_syscall_return(frame: &mut SyscallFrame) {
-    // A stop holds the thread, outside PM, until SIGCONT; what is pending then
-    // is checked again, in this loop rather than by recursion.
     if crate::per_cpu::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
         return;
     }
+    work_before_ring3(frame);
+}
+
+/// The rest of `check_and_deliver_signals_on_syscall_return`, for a thread that
+/// has something to do. Its registers and stack are no cost of a call that has
+/// not.
+#[cold]
+#[inline(never)]
+fn work_before_ring3(frame: &mut SyscallFrame) {
+    // A stop holds the thread, outside PM, until SIGCONT; what is pending then
+    // is checked again, in this loop rather than by recursion.
     // A traced thread tells its tracer of each signal before it is delivered.
     loop {
         super::ptrace::report(frame);
