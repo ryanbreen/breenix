@@ -2541,6 +2541,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         emit: &mut dyn FnMut(u64, u64, u8, &[u8]) -> bool,
     ) -> Result<(), Error> {
         let inode = self.directory(dir)?;
+        // The call that finds the end of a listing starts where no entry is.
+        if cookie >= inode.next_index {
+            return Ok(());
+        }
         btree::visit_range(
             &self.txn.view(),
             self.tree(dir).root,

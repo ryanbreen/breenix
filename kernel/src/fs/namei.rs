@@ -488,6 +488,9 @@ pub(crate) fn lookup_held_directory(
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
+    if name == b".." {
+        return held_parent(start, cred);
+    }
     let policy = path_cache::OpenCache::ExistingOnly;
     let (mount, dir, mount_view) = search_held(name, start, cred, policy)?;
     let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
@@ -497,6 +500,34 @@ pub(crate) fn lookup_held_directory(
         return None;
     }
     Some((node, mount, attrs))
+}
+
+/// The directory that holds a held directory, which its own inode names. The
+/// top of a mount, a removed directory, and a parent that a mount covers are
+/// left to the full walk, which knows what lies above them.
+fn held_parent(
+    start: &WorkingDir,
+    cred: &super::permissions::Credentials,
+) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
+    let WorkingDir::Fs { mount, dir } = start else { return None };
+    if ROOT_CHANGED.load(Ordering::Acquire) || mounts::root_inode(mount.0)? == dir.ino {
+        return None;
+    }
+    let policy = path_cache::OpenCache::ExistingOnly;
+    let fs = &dir.filesystem;
+    let above = fs.parent(dir.ino).ok()?;
+    let mount_view = mounts::held_directory_mount((mount.0, above), b"")?;
+    let node = fs.open(above).ok()?;
+    let attrs = live_directory(policy.attrs(fs.as_ref(), above).ok()?).ok()?;
+    // Read after the parent is held: a directory that is still there and still
+    // in it was not moved or removed meanwhile, and its number was not reused.
+    let held = live_directory(policy.attrs(fs.as_ref(), dir.ino).ok()?).ok()?;
+    if !cred.may(held.attrs, 1) || fs.parent(dir.ino).ok()? != above
+        || mount_view.covers_child((mount.0, above)) || ROOT_CHANGED.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    Some((node, *mount, attrs))
 }
 
 /// The attributes of one ordinary name in a held directory, as

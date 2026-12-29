@@ -1983,6 +1983,56 @@ fn held_directory_open_skips_ancestry_and_checks_mount_covers() {
     assert_eq!(got.handle().unwrap().mount, cover.id);
 }
 
+/// An open of `..` takes the parent from the held directory itself, and leaves
+/// the top of a mount, a covered parent, a removed directory, and a directory
+/// that the caller may not search to the walk.
+#[test]
+fn held_directory_parent_is_the_one_the_walk_finds() {
+    use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
+    let (_registry, root) = fixture();
+    let above = root.dir(root.root, b"above");
+    let old = root.dir(above, b"old");
+    let new = root.dir(above, b"new");
+    let dir = root.dir(old, b"dir");
+    let at = |id: usize, ino| WorkingDir::Fs { mount: MountId(id), dir: root.fs.open(ino).unwrap() };
+    let start = at(root.id, dir);
+    let user = Credentials::user(2000, 0);
+    let held = || lookup_held_directory(b"..", &start, &user).map(|(node, mount, attrs)| {
+        assert_eq!((mount.0, attrs.ino), (root.id, node.ino));
+        node.ino
+    });
+    let walked = |start: &WorkingDir| resolve_directory_open_from(b"..", true, Some(start.clone()), &user)
+        .map(|resolved| resolved.handle().unwrap().ino);
+    assert_eq!((held(), walked(&start)), (Some(old), Ok(old)));
+
+    root.fs.rename(old, b"dir", new, b"moved", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!((held(), walked(&start)), (Some(new), Ok(new)));
+
+    root.fs.setattr(dir, SetAttr { mode: Some(0o744), ..SetAttr::default() }).unwrap();
+    assert_eq!((held(), walked(&start)), (None, Err(EACCES as u64)));
+    root.fs.setattr(dir, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+
+    let source = root.dir(root.root, b"source");
+    {
+        let _cover = root.bind(b"/cover", source, new, above, MountFlags::default());
+        assert_eq!(held(), None, "a covered parent");
+    }
+    {
+        // `..` at the top of a bind mount is where the mount is, not the
+        // parent that the directory has in its own filesystem.
+        let bind = root.bind(b"/bind", dir, source, root.root, MountFlags::default());
+        let top = at(bind.id, dir);
+        assert!(lookup_held_directory(b"..", &top, &user).is_none());
+        assert_eq!(walked(&top), Ok(root.root));
+    }
+    assert!(lookup_held_directory(b"..", &at(root.id, root.root), &user).is_none());
+
+    let parent = root.fs.getattr(new).unwrap().attrs;
+    root.fs.remove(new, b"moved", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    assert_eq!(held(), None, "a removed directory");
+    assert_eq!(walked(&start), Ok(new));
+}
+
 #[test]
 fn held_directory_open_retains_the_bind_mount_across_renames() {
     use crate::fs::native_namei::{working_dir, Mount as MountId};
