@@ -315,7 +315,7 @@ mod feeder {
                 Ok(rearmed) => {
                     if announced {
                         rounds += 1;
-                        if rounds % 3 == 0 { crate::serial_println!("[watchdog] healthy feeds={}", rounds); }
+                        if rounds % 3 == 0 { crate::diag_println!("[watchdog] healthy feeds={}", rounds); }
                     }
                     if rearmed || !announced {
                         crate::serial_println!("\n[watchdog] armed seconds=120 action=hard-reset health=root-io,root-inode");

@@ -1,3 +1,4 @@
-# The names of all files for locate(1).
+# The names of all files for locate(1), whose list everybody can read: so nobody, who can look
+# only where everybody can, is the one to look. Folders closed to nobody are no news.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-41 5 * * * root updatedb
+41 5 * * * root updatedb --localuser=nobody 2>&1 | sed '/: Permission denied$/d'

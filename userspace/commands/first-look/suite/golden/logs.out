@@ -1,2 +1,2 @@
 ok logrotate takes its settings
-ok no logs that only grow
+ok each log has one that ends it

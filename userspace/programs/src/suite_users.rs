@@ -272,6 +272,7 @@ static SUITE: Suite = suite(
         case("id-output", "id and groups resolve a newly created account through libc", accounts_id),
         case("malformed-isolated", "A malformed account is disabled while a valid neighbour remains usable", accounts_malformed),
         case("audit-log", "Account tools append a successful change to the protected authentication log", accounts_audit),
+        case("locate-private-names", "The daily list for locate names a public file, and none in /root/.ssh or in the 0700 home of another account", accounts_locate),
     ]),
     category("su", "su: passwords, wheel, login environment and the auth log", &[
         case("setuid-set", "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, crontab, and bprefs-helper are installed set-user-ID root", admin_setuid_set),

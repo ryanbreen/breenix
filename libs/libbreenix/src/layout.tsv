@@ -90,6 +90,8 @@ file etc/motd 0644 0 0
 file etc/network/interfaces 0644 0 0
 file etc/nginx/nginx.conf 0644 0 0
 file etc/profile 0644 0 0
+file etc/protocols 0644 0 0
+file etc/services 0644 0 0
 file etc/skel/.bashrc 0644 0 0
 file etc/skel/.profile 0644 0 0
 file etc/subgid 0644 0 0

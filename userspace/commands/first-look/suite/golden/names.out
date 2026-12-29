@@ -1,4 +1,5 @@
 ok os-release has the system's name
 ok /etc/hostname is the host's name
 ok date is in the zone of /etc/localtime
+ok a service has a port, which has its name
 ok no empty greetings

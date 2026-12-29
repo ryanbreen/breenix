@@ -45,6 +45,11 @@ mod userptr {
         Ok(())
     }
 }
+mod process { pub mod limits {
+    pub const STACK: usize = 3;
+    thread_local! { pub static SOFT: core::cell::Cell<u64> = const { core::cell::Cell::new(crate::DEFAULT_STACK_LIMIT) }; }
+    pub fn callers(which: usize) -> u64 { assert_eq!(which, STACK); SOFT.get() }
+} }
 mod memory { pub mod layout { pub const USER_STACK_REGION_END: u64 = 0x800000000000; } }
 fn elf() -> Vec<u8> {
     let mut b = vec![0; 120];
@@ -137,6 +142,25 @@ fn spawn_refuses_a_list_over_arg_max() {
     assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64, 0).unwrap().slices().unwrap().0.len(), fits);
     vector.insert(0, string.as_ptr() as u64);
     assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64, 0).err(), Some(E2BIG as u64));
+}
+/// execve(2): a quarter of the caller's soft limit of the stack, and 32 pages at least. More
+/// than ARG_MAX no limit gives.
+#[test]
+fn the_limit_of_the_stack_bounds_the_arguments() {
+    let string = [b'a'; 4095].iter().copied().chain([0]).collect::<Vec<u8>>();
+    for (soft, limit) in [(800 * 1024, 200 * 1024), (64 * 1024, 32 * 4096), (0, 32 * 4096), (u64::MAX, ARG_MAX)] {
+        process::limits::SOFT.set(soft);
+        let fits = limit / (string.len() + 8);
+        let mut vector = vec![string.as_ptr() as u64; fits];
+        vector.push(0);
+        let list = |vector: &Vec<u64>| Arguments::copy_from_user(b"/bin/child", vector.as_ptr() as u64, 0);
+        let mut args = list(&vector).unwrap();
+        // The line of a script adds its interpreter under the same limit.
+        let long = vec![b'i'; limit - (fits - 1) * (string.len() + 8)];
+        assert_eq!(args.interpreter(&long, b"", b"/s").err(), Some(E2BIG as u64), "{soft}");
+        vector.insert(0, string.as_ptr() as u64);
+        assert_eq!(list(&vector).err(), Some(E2BIG as u64), "{soft}");
+    }
 }
 #[test]
 fn mapped_elf_is_returned_without_another_read() {

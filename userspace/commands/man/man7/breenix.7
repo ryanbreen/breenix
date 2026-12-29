@@ -31,8 +31,11 @@ shows, starts, stops, and restarts them. There is no systemctl.
 They are files in /var/log, and there is no journal: syslog has the messages of programs,
 auth.log those about sign\-ins, kernel.log those of the kernel, and NAME.log what the
 service NAME prints. The group adm can read them.
+blogd starts a new one of these at 1 MiB, or 256 KiB for kernel.log and NAME.log, and
+keeps four older ones.
 .BR logrotate (8)
-runs each hour, and starts new ones by /etc/logrotate.conf.
+runs each hour for the others, which /etc/logrotate.d names: wtmp, btmp, and those of the web
+server in /var/log/nginx. A program of yours that keeps its own log needs a file there.
 .SS Programs
 There is no package manager. The commands come with the system, and
 .BR apropos (1)

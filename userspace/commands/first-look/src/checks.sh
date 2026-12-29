@@ -74,6 +74,7 @@ names() {
     same "/etc/hostname is the host's name" "$(cat /etc/hostname)" "$(uname -n)"
     zone=$(readlink -f /etc/localtime)
     same "date is in the zone of /etc/localtime" "$(unset TZ; date +%Z)" "$(TZ=${zone#/usr/share/zoneinfo/} date +%Z)"
+    same "a service has a port, which has its name" "$(getent services "$(getent services imaps | awk '{ print $2 }')" | awk '{ print $1 }')" imaps
     none "no empty greetings" "$(find /etc/issue /etc/motd -empty 2>&1)"
 }
 
@@ -108,7 +109,9 @@ home() {
 }
 
 programs() {
-    same "arguments can have a quarter of the stack" "$(getconf ARG_MAX)" "$(($(ulimit -s) * 256))"
+    same "arguments can have a quarter of the stack" "$(ulimit -S -s 4096 && getconf ARG_MAX)" $((4096 * 256))
+    # They take 1.4 MB with their pointers, and a quarter of 8 MiB is 2 MiB.
+    same "a command takes the names of 100,000 files" "$(/usr/bin/printf '%s\n' $(seq 100000) | tail -n 1)" 100000
     # getauxval(3) of a debugger: AT_EUID is 12, and AT_NULL is last.
     same "/proc/self/auxv has the user" "$(od -An -v -tu8 -w16 /proc/self/auxv | awk '$1 == 12 { print $2 }')" "$(id -u)"
     same "/proc/self/auxv has an end" "$(od -An -v -tu8 -w16 /proc/self/auxv | tail -n 1 | tr -s ' ')" " 0 0"
@@ -126,10 +129,12 @@ rust() {
 }
 
 logs() {
-    same "logrotate takes its settings" "$(logrotate -d -s /dev/null /etc/logrotate.conf 2>&1 | grep -c '^error')" 0
-    # blogd ends its own at a size.
-    none "no logs that only grow" "$(for log in auth.log syslog wtmp btmp; do
-        grep -rqE "/var/log/$log( |\$)" /etc/logrotate.d || echo "$log"; done)"
+    said=$(logrotate -d -s /dev/null /etc/logrotate.conf 2>&1)
+    same "logrotate takes its settings" "$? $(echo "$said" | grep '^error')" "0 "
+    # blogd ends syslog, auth.log, and kernel.log at a size, and the files of logrotate the others.
+    same "each log has one that ends it" "$(for log in auth.log btmp kernel.log syslog wtmp; do
+        grep -rqE --exclude='*.factory' "^[^#]*/var/log/$log( |\$)" /etc/logrotate.d && echo "$log"; done)" "btmp
+wtmp"
 }
 
 # The job of one minute. Its line and its file are known by their names, so that `ran` can be

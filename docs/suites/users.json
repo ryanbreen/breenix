@@ -891,6 +891,10 @@
         {
           "id": "audit-log",
           "title": "Account tools append a successful change to the protected authentication log"
+        },
+        {
+          "id": "locate-private-names",
+          "title": "The daily list for locate names a public file, and none in /root/.ssh or in the 0700 home of another account"
         }
       ]
     },
