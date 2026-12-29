@@ -20,7 +20,7 @@ pub struct Line<'a> {
     pub options: &'a str,
     /// (9) filesystem type.
     pub kind: &'a str,
-    /// (10) mount source. `push_line` prints a placeholder for an empty one.
+    /// (10) mount source, which `push_source` prints.
     pub source: &'a [u8],
     /// (11) per-superblock options.
     pub super_options: &'a str,
@@ -44,7 +44,7 @@ pub fn push_line(out: &mut Vec<u8>, line: &Line<'_>) -> Result<(), Errno> {
     text(out, b" - ")?;
     text(out, line.kind.as_bytes())?;
     text(out, b" ")?;
-    escaped(out, if line.source.is_empty() { b"none" } else { line.source })?;
+    push_source(out, line.source, line.kind)?;
     text(out, b" ")?;
     text(out, line.super_options.as_bytes())?;
     text(out, b"\n")
@@ -80,9 +80,15 @@ fn text(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// A mount's source. One without, such as /proc, is called after its kind, as a
+/// Debian system does.
+pub fn push_source(out: &mut Vec<u8>, source: &[u8], kind: &str) -> Result<(), Errno> {
+    escaped(out, if source.is_empty() { kind.as_bytes() } else { source })
+}
+
 /// A field with the octal escapes fstab(5) and getmntent(3) give a space, a
 /// tab, a newline, and a backslash, since fields are separated by spaces.
-fn escaped(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
+pub fn escaped(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
     for &byte in bytes {
         match byte {
             b' ' | b'\t' | b'\n' | b'\\' => {

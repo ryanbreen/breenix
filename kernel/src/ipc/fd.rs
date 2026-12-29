@@ -110,17 +110,40 @@ pub struct ProcfsFile {
     pub source: crate::fs::procfs::ProcEntryType,
     pub inode: u64,
     pub mode: u32,
-    /// What the file held when it was opened. The frames and kmem reports hold
-    /// a boot-reserved slot until the last descriptor closes (`procfs::report`).
-    pub content: crate::fs::procfs::Content,
-    /// Where the next read starts. Only the read that holds `reading` moves it.
-    pub position: AtomicUsize,
-    pub(crate) reading: crate::ipc::sleep_mutex::SleepMutex<()>,
     /// The entry's user and group (`procfs::owner`).
     pub owner: (u32, u32),
+    /// Where the next read starts. Only the holder of `text` moves it.
+    position: AtomicUsize,
+    text: crate::ipc::sleep_mutex::SleepMutex<ProcfsText>,
+    /// Who opened it, as its text can depend on that.
+    opener: crate::fs::permissions::Credentials,
+}
+
+/// What an open procfs file holds.
+struct ProcfsText {
+    /// The frames and kmem reports hold a boot-reserved slot until the last
+    /// descriptor closes (`procfs::report`).
+    content: crate::fs::procfs::Content,
+    /// Whether a read has taken the start of it.
+    begun: bool,
 }
 
 impl ProcfsFile {
+    /// The open entry `source`. Its text is generated here, so an entry that
+    /// cannot be read fails the open; one opened `read` false may have none yet.
+    pub(crate) fn open(
+        source: crate::fs::procfs::ProcEntryType, inode: u64, mode: u32, owner: (u32, u32), read: bool,
+    ) -> Result<Self, u64> {
+        let opener = crate::fs::permissions::Credentials::current(false)?;
+        let content = crate::fs::procfs::open_entry(source, read).map_err(|error| u64::from(error.unsigned_abs()))?;
+        let text = crate::ipc::sleep_mutex::SleepMutex::new(ProcfsText { content, begun: false });
+        Ok(Self { source, inode, mode, owner, position: AtomicUsize::new(0), text, opener })
+    }
+
+    pub fn position(&self) -> usize {
+        self.position.load(Ordering::Acquire)
+    }
+
     /// read(2): `copy` out at most `count` bytes from the position, none of them
     /// at `end` or past it, and move the position by as many. Reads through other
     /// descriptors of the description wait, so that each gets a part of its own
@@ -129,14 +152,69 @@ impl ProcfsFile {
     pub(crate) fn read<E>(
         &self, end: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
     ) -> Result<usize, u64> {
-        let _reading = self.reading.enter()?;
-        let from = self.position.load(Ordering::Acquire);
-        let count = count.min(end.saturating_sub(from));
-        // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
-        let copied = self.content.read_with(from, count, copy).map_err(|_| crate::syscall::errno::EFAULT as u64)?;
+        let mut text = self.text.enter()?;
+        let from = self.position();
+        let copied = self.copy_out(&mut text, from, end, count, copy)?;
         self.position.store(from + copied, Ordering::Release);
         Ok(copied)
     }
+
+    /// pread(2): as `read`, from `from`, and the position stays.
+    pub(crate) fn read_at<E>(
+        &self, from: usize, end: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+    ) -> Result<usize, u64> {
+        self.copy_out(&mut *self.text.enter()?, from, end, count, copy)
+    }
+
+    /// Every generated file reads alike: a read of its start gives the text of
+    /// now, and one further on goes on in the text that the last such read got,
+    /// so that the parts fit together. Another user's or namespace's read of the
+    /// start gets the text there is: a new one would be its own view, and stay
+    /// here for the opener to read.
+    fn copy_out<E>(
+        &self, text: &mut ProcfsText, from: usize, end: usize, count: usize,
+        copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+    ) -> Result<usize, u64> {
+        let count = count.min(end.saturating_sub(from));
+        let start = from == 0 && count != 0;
+        if start && text.begun && self.opener.same_view(&crate::fs::permissions::Credentials::current(false)?) {
+            // The old text goes first, as a report has few slots for them.
+            text.content = crate::fs::procfs::Content::bytes(Vec::new()).map_err(|_| ENOMEM as u64)?;
+            text.content = crate::fs::procfs::open_entry(self.source, true).map_err(|error| match -error {
+                // What it told of is gone. No read of an open file says ENOENT.
+                crate::syscall::errno::ENOENT => crate::syscall::errno::ESRCH as u64,
+                error => error as u64,
+            })?;
+        }
+        // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
+        let copied = text.content.read_with(from, count, copy).map_err(|_| crate::syscall::errno::EFAULT as u64)?;
+        text.begun |= start;
+        Ok(copied)
+    }
+
+    /// lseek(2). A generated text has no end to seek from until it has been
+    /// read, so SEEK_END is refused, but for the files whose size stat(2) tells.
+    pub(crate) fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
+        let _text = self.text.enter()?;
+        let position = seek_from(self.position() as u64, self.source.size(), offset, whence)?;
+        self.position.store(position as usize, Ordering::Release);
+        Ok(position)
+    }
+}
+
+/// Where lseek(2) takes a generated file or directory at `position`: EINVAL
+/// for a place before its start, and for SEEK_END where no `size` is known.
+pub(crate) fn seek_from(position: u64, size: Option<u64>, offset: i64, whence: i32) -> Result<u64, u64> {
+    use crate::syscall::fs::{SEEK_CUR, SEEK_END, SEEK_SET};
+    let base = match whence {
+        SEEK_SET => Some(0),
+        SEEK_CUR => Some(position),
+        SEEK_END => size,
+        _ => None,
+    };
+    base.and_then(|base| base.checked_add_signed(offset))
+        .filter(|&position| position <= i64::MAX as u64)
+        .ok_or(crate::syscall::errno::EINVAL as u64)
 }
 
 /// Types of file descriptors
@@ -291,7 +369,7 @@ impl core::fmt::Debug for FdKind {
             FdKind::FifoWrite(path, _, _) => write!(f, "FifoWrite({})", path),
             FdKind::FifoReadWrite(path, _, _) => write!(f, "FifoReadWrite({})", path),
             FdKind::ProcfsFile(file) => {
-                write!(f, "ProcfsFile(len={}, pos={})", file.content.len(), file.position.load(Ordering::Relaxed))
+                write!(f, "ProcfsFile(pos={})", file.position())
             }
             FdKind::ProcfsDirectory { path, position, .. } => {
                 write!(f, "ProcfsDirectory(path={}, pos={})", path, position)

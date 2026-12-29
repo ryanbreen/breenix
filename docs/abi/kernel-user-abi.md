@@ -14,7 +14,9 @@ Added December 2, 2026 (ruling DEV-178(1), PR #3468).
   its thread ID: the value `gettid` returns to it, as a 64-bit unsigned
   integer. The Arm architecture lets EL0 read TPIDRRO_EL0 (`mrs xN,
   tpidrro_el0`) and not write it, so the value comes from the kernel and not
-  from memory the thread shares with other threads.
+  from memory the thread shares with other threads. The first thread of a
+  process has the process's own ID, as gettid(2) says, and no other thread or
+  process has that number.
 - **When the kernel writes it.** Each time the kernel puts a thread on a CPU
   it writes the thread's thread pointer to TPIDR_EL0 and its ID to
   TPIDRRO_EL0 together (`install_thread_registers` in

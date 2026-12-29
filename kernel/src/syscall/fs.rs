@@ -1110,6 +1110,37 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
             dir.position = new_pos;
             SyscallResult::Ok(new_pos)
         }
+        FdKind::ProcfsFile(file) => {
+            let file = file.clone();
+            drop(manager_guard);
+            match file.seek(offset, whence) {
+                Ok(position) => SyscallResult::Ok(position),
+                Err(error) => SyscallResult::Err(error),
+            }
+        }
+        // Their position is the getdents64 cookie, as a stored directory's is.
+        FdKind::ProcfsDirectory { .. } | FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } => {
+            drop(manager_guard);
+            let mut manager_guard = crate::process::manager();
+            let entry = manager_guard
+                .as_mut()
+                .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
+                .and_then(|(_, process)| process.fd_table.get_mut(fd));
+            let Some(
+                FdKind::ProcfsDirectory { position, .. }
+                | FdKind::DevfsDirectory { position }
+                | FdKind::DevptsDirectory { position },
+            ) = entry.map(|entry| &mut entry.kind) else {
+                return SyscallResult::Err(9); // EBADF: closed meanwhile
+            };
+            match crate::ipc::fd::seek_from(*position, None, offset, whence) {
+                Ok(to) => {
+                    *position = to;
+                    SyscallResult::Ok(to)
+                }
+                Err(error) => SyscallResult::Err(error),
+            }
+        }
         _ => SyscallResult::Err(29), // ESPIPE - not seekable
     }
 }
@@ -1245,7 +1276,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                     },
                     inode: file.inode,
                     mode: file.mode,
-                    size: file.content.len() as i64,
+                    size: file.source.size().unwrap_or(0) as i64,
                     owner: file.owner,
                 },
                 FdKind::ProcfsDirectory { inode, owner, ref path, .. } => FstatKind::ProcfsDirectory {
@@ -2708,22 +2739,15 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallRe
     let Some(entry) = crate::fs::procfs::file_entry(path) else {
         return SyscallResult::Err(super::errno::ENOENT as u64);
     };
-    let content = match crate::fs::procfs::open_entry(entry.entry_type, flags & 3 != O_WRONLY) {
-        Ok(c) => c,
-        Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
-    };
-
-    let file = crate::ipc::fd::ProcfsFile {
-        source: entry.entry_type,
-        inode: entry.entry_type.inode(),
-        mode: match attrs {
-            Some(attrs) => attrs.permissions(),
-            None => virtual_node::proc_mode(normalized),
-        },
-        content,
-        position: core::sync::atomic::AtomicUsize::new(0),
-        reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
-        owner: attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
+    let file = match crate::ipc::fd::ProcfsFile::open(
+        entry.entry_type,
+        entry.entry_type.inode(),
+        attrs.map_or_else(|| virtual_node::proc_mode(normalized), |attrs| attrs.permissions()),
+        attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
+        flags & 3 != O_WRONLY,
+    ) {
+        Ok(file) => file,
+        Err(errno) => return SyscallResult::Err(errno),
     };
     let fd_kind = match alloc::sync::Arc::try_new(file) {
         Ok(file) => FdKind::ProcfsFile(file),

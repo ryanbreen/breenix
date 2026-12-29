@@ -1490,12 +1490,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             }
         }
         FdKind::ProcfsFile(file) => {
-            // A configuration fd opened with privilege can survive its drop or
-            // cross a Unix socket. Recheck the PCI header boundary on read.
-            let end = if !process.cred.has(crate::process::capability::SYS_ADMIN) && matches!(file.source,
-                crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
-                64
-            } else { usize::MAX };
+            let end = file.source.readable_end(process.cred.has(crate::process::capability::SYS_ADMIN));
             let file = file.clone();
             drop(manager_guard);
             match file.read(end, count as usize, |offset, chunk| {
@@ -3197,6 +3192,10 @@ pub fn sys_poll(fds_ptr: u64, nfds: u64, timeout: i32) -> SyscallResult {
 /// path that runs only on the rare failure is a path whose death goes unnoticed
 /// until the failure arrives and the path stays silent.
 const POLL_TIMEOUT_REPORT_MS: i32 = 120;
+/// The ordinary timeouts still to be reported. Init's poll oracle has two at
+/// boot, which show that the path works; a program that polls all day would
+/// fill the log with the rest.
+static POLL_TIMEOUT_REPORTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(2);
 
 /// Report what the kernel knows at the instant a blocking `poll()` gives up.
 ///
@@ -3230,8 +3229,8 @@ const POLL_TIMEOUT_REPORT_MS: i32 = 120;
 ///   other half: bytes that land in the microseconds between the last scan and
 ///   this report arrived after the poll's deadline, and reporting them would
 ///   make an on-time timeout look like a defect.
-/// * `[POLL_TCP_TIMEOUT]` -- the ordinary case, emitted only for polls that
-///   asked for at least `POLL_TIMEOUT_REPORT_MS`. It carries the publication
+/// * `[POLL_TCP_TIMEOUT]` -- the ordinary case, emitted only for the first two
+///   polls of a boot that asked for at least `POLL_TIMEOUT_REPORT_MS`. It carries the publication
 ///   instant relative to entry, so "the peer had not published yet" is legible
 ///   directly rather than being reconstructed afterwards from two userspace
 ///   stamps and the interleaving of console prints, which is what the #693
@@ -3244,6 +3243,7 @@ pub(super) fn poll_report_timeout(
     timeout_ms: i32,
 ) {
     use crate::ipc::poll::events;
+    use core::sync::atomic::Ordering;
 
     let mut reported_ordinary = false;
     for (i, pollfd) in pollfds.iter().enumerate() {
@@ -3275,6 +3275,10 @@ pub(super) fn poll_report_timeout(
 
         if timeout_ms >= POLL_TIMEOUT_REPORT_MS && !reported_ordinary {
             reported_ordinary = true;
+            let left = |left: u32| left.checked_sub(1);
+            if POLL_TIMEOUT_REPORTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, left).is_err() {
+                continue;
+            }
             if published_in_window {
                 crate::serial_println!(
                     "[POLL_TCP_TIMEOUT] fd={} timeout_ms={} publish=in_window publish_after_entry_us={} rx_len={} revents={:#06x}",
@@ -3888,6 +3892,15 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
     result
 }
 
+/// pread(2) and preadv(2) of a file of /proc or /sys, whose bytes go to `copy`.
+pub(super) fn pread_generated<E>(
+    file: &crate::ipc::fd::ProcfsFile, from: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+) -> Result<u64, u64> {
+    let cred = crate::fs::permissions::Credentials::current(false)?;
+    let end = file.source.readable_end(cred.has(crate::process::capability::SYS_ADMIN));
+    file.read_at(from, end, count, copy).map(|copied| copied as u64)
+}
+
 fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
@@ -3900,6 +3913,13 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     }
     if let Some(device) = super::device_io::Target::of(&entry) {
         return super::iovec::transfer_result(device.pread(&entry, offset, buf_ptr, count));
+    }
+    if let FdKind::ProcfsFile(file) = &entry.kind {
+        if !entry.readable() { return SyscallResult::Err(super::errno::EBADF as u64); }
+        let Ok(from) = usize::try_from(offset) else { return SyscallResult::Err(super::errno::EINVAL as u64) };
+        return super::iovec::transfer_result(pread_generated(file, from, count as usize, |at, chunk| {
+            copy_to_user(buf_ptr + at as u64, chunk.as_ptr() as u64, chunk.len())
+        }));
     }
     drop(entry);
 

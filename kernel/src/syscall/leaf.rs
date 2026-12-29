@@ -107,8 +107,6 @@ pub fn sys_gettid() -> SyscallResult {
     #[cfg(not(target_arch = "x86_64"))]
     let thread_id = crate::task::scheduler::current_thread_id();
     if let Some(thread_id) = thread_id {
-        // In Linux, the main thread of a process has TID = PID
-        // For now, we just return the thread ID directly
         return SyscallResult::Ok(thread_id);
     }
 

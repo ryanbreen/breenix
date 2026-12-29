@@ -1,6 +1,6 @@
 //! Copy exec inputs and resolve interpreters before publishing a new image.
 
-use super::errno::{E2BIG, EACCES, EFAULT, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOMEM};
+use super::errno::{E2BIG, EACCES, EFAULT, EISDIR, ELOOP, ENOEXEC, ENOMEM};
 use crate::exec_elf::{Image, ProcessImage};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
@@ -411,22 +411,9 @@ pub(crate) fn display_path(mut path: &[u8]) -> Result<String, u64> {
     Ok(unsafe { String::from_utf8_unchecked(text) })
 }
 
-/// Where the program of an exec is looked for. A pathname with a slash is
-/// resolved as it was given, from the working directory when it is relative.
-/// A bare name is a convenience of Breenix: /bin, then /usr/bin, and then the
-/// working directory, which is the only place that execve(2) knows for it.
-fn candidate(path: &[u8], place: usize) -> Result<Vec<u8>, u64> {
-    let folder: &[u8] = if path.contains(&b'/') { b"" } else { BARE_PLACES[place] };
-    let mut candidate = Vec::new();
-    candidate.try_reserve_exact(folder.len() + path.len()).map_err(|_| ENOMEM as u64)?;
-    super::staging::append_bytes(&mut candidate, folder);
-    super::staging::append_bytes(&mut candidate, path);
-    Ok(candidate)
-}
-
-const BARE_PLACES: [&[u8]; 3] = [b"/bin/", b"/usr/bin/", b""];
-
-/// Resolve scripts using byte pathnames and preserve every argument byte.
+/// Resolve scripts using byte pathnames and preserve every argument byte. A
+/// relative pathname is one from the working directory, also when it has no
+/// slash (execve(2)): the search in PATH is the caller's (execvp(3)).
 /// `read` maps an ELF as it reads it, so the program comes back ready for
 /// `prepare_exec_image`.
 /// claim-lint:ok: tests/exec_image_host.py non_utf8_image_and_script_arguments_are_preserved
@@ -440,17 +427,7 @@ pub(crate) fn read_image<I>(
     path.try_reserve_exact(input.len()).map_err(|_| ENOMEM as u64)?;
     super::staging::append_bytes(&mut path, input);
     for depth in 0..=5 {
-        let places = if path.contains(&b'/') { 1 } else { BARE_PLACES.len() };
-        let mut found = candidate(&path, 0)?;
-        let mut image = read(&found);
-        // Advance the convenience search on ENOENT; return other errors directly.
-        for place in 1..places {
-            if !matches!(&image, Err(errno) if *errno == ENOENT) { break; }
-            found = candidate(&path, place)?;
-            image = read(&found);
-        }
-        path = found;
-        let (image, identity) = image.map_err(|errno| if errno == EISDIR { EACCES as u64 } else { errno as u64 })?;
+        let (image, identity) = read(&path).map_err(|errno| if errno == EISDIR { EACCES as u64 } else { errno as u64 })?;
         let script = match image {
             Image::Elf(elf) => return Ok((ProcessImage::Mapped(elf), identity)),
             Image::Bytes(data) if !data.starts_with(b"#!") => {

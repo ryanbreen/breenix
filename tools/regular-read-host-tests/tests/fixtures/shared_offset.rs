@@ -218,8 +218,17 @@ mod ipc {
             PipeWrite(Arc<()>),
             FifoWrite((), Arc<()>, Arc<()>),
             FifoReadWrite((), Arc<()>, Arc<()>),
-            ProcfsDirectory {},
+            ProcfsFile(Arc<ProcfsFile>),
+            ProcfsDirectory { position: u64 },
+            DevfsDirectory { position: u64 },
+            DevptsDirectory { position: u64 },
         }
+        /// Named by the seek and pread arms; the fixture opens none.
+        pub struct ProcfsFile;
+        impl ProcfsFile {
+            pub fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
+        }
+        pub fn seek_from(_: u64, _: Option<u64>, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
 
         pub struct OpenFileDescription {
             flags: u32,
@@ -328,6 +337,7 @@ mod process {
     pub struct FdTable(FileDescriptor);
     impl FdTable {
         pub fn get(&self, _: i32) -> Option<&FileDescriptor> { Some(&self.0) }
+        pub fn get_mut(&mut self, _: i32) -> Option<&mut FileDescriptor> { Some(&mut self.0) }
     }
     impl Process {
         pub fn find_process_by_thread(&self, _: u64) -> Option<(u64, &Self)> { Some((1, self)) }
@@ -451,6 +461,11 @@ mod syscall {
         }
         pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> {
             unreachable!("each fixture transfer has at least one byte")
+        }
+        pub fn pread_generated<E>(
+            _: &crate::ipc::fd::ProcfsFile, _: usize, _: usize, _: impl FnMut(usize, &[u8]) -> Result<(), E>,
+        ) -> Result<u64, u64> {
+            unreachable!()
         }
         // FILE_HANDLERS
     }

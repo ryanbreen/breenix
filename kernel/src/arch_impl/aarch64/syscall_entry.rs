@@ -272,10 +272,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
         None => match crate::syscall::dispatch_numbered(syscall_num, [arg1, arg2, arg3, arg4, arg5, arg6]) {
             Some(result) => result_to_u64(result),
             None => {
-                crate::serial_println!(
-                    "[syscall] Unknown ARM64 syscall {} - returning ENOSYS",
-                    syscall_num
-                );
+                crate::syscall::unknown_number(syscall_num);
                 (-38_i64) as u64 // -ENOSYS
             }
         },

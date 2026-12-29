@@ -249,6 +249,16 @@ mod hardware {
         }
     }
 
+    /// The disk or partition that has exactly these sectors.
+    pub fn holding(extent: Extent) -> Option<Node> {
+        let (index, disk) = devices().into_iter().take(256).enumerate().find(|(_, disk)| disk.identity() == extent.disk)?;
+        let place = (extent.first, extent.sectors);
+        let part = if (disk.extent().first, disk.extent().sectors) == place { 0 } else {
+            partitions(disk.as_ref()).ok()?.iter().find(|entry| (entry.first, entry.sectors) == place)?.number
+        };
+        Some(Node::Disk { disk: index as u8, part })
+    }
+
     fn node(node: Node) -> DeviceNode {
         let (major, minor) = node.numbers();
         DeviceNode::new(node.device_type(), major, minor)
@@ -363,6 +373,6 @@ mod hardware {
 
 #[cfg(not(test))]
 pub use hardware::{
-    change_table, claimed, claimed_to_write, device, device_to_write, holds_install, list, lookup, lookup_by_inode,
+    change_table, claimed, claimed_to_write, device, device_to_write, holding, holds_install, list, lookup, lookup_by_inode,
     mark_read_only, nodes, read_table_again, set_read_only, table_errno,
 };

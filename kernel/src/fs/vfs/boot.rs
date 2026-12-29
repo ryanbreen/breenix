@@ -10,7 +10,7 @@ use crate::{
         errno::Errno,
         vfs::{
             format::{detect, ExplicitMount},
-            mount_table::InodeKey,
+            mount_table::{copy_bytes, InodeKey},
             BootMount, FileSystem, Format,
         },
     },
@@ -128,6 +128,30 @@ pub(crate) fn keep_from_writers<'a>(devices: impl IntoIterator<Item = &'a dyn Bl
     }))
 }
 
+/// The node of the disk or partition `device`, which is the source of the mounts
+/// on it. A device in memory has none.
+fn node_name(device: &dyn BlockDevice) -> Result<Vec<u8>, Errno> {
+    #[cfg(not(test))]
+    let name = crate::fs::devfs::disks::holding(device.extent()).map(|node| node.name());
+    #[cfg(test)]
+    let name = (device.num_blocks() != 0).then_some("test");
+    let mut path = Vec::new();
+    if let Some(name) = name {
+        path.try_reserve_exact(5 + name.len()).map_err(|_| Errno(ENOMEM))?;
+        path.extend_from_slice(b"/dev/");
+        path.extend_from_slice(name.as_bytes());
+    }
+    Ok(path)
+}
+
+/// `probe_mount`, with the mount named after its disk.
+#[cfg(not(test))]
+fn mount_disk(device: Box<dyn BlockDevice>, target: BootMount<'_>) -> Result<(), Errno> {
+    let source = node_name(device.as_ref())?;
+    registry::set_source(&probe_mount(crate::fs::FORMATS, device, target)?, source);
+    Ok(())
+}
+
 impl<'a> MountLine<'a> {
     pub(crate) fn device(&self) -> &dyn BlockDevice {
         self.device.as_ref()
@@ -174,7 +198,10 @@ impl<'a> MountLine<'a> {
             .iter()
             .find(|format| format.kind == self.kind)
             .ok_or(Errno(ENODEV))?;
-        (format.mount)(device, BootMount::Explicit(point))
+        let source = node_name(device.as_ref())?;
+        let fs = (format.mount)(device, BootMount::Explicit(point))?;
+        registry::set_source(&fs, source);
+        Ok(fs)
     }
 }
 
@@ -189,6 +216,7 @@ fn mount_cutover(
 
     let cache = crate::block::cache_kernel::system_cache();
     let name = alloc::format!("gen-{generation}");
+    let disk = node_name(device.as_ref())?;
     let (writer, view, writer_id, default): (_, Arc<dyn FileSystem>, _, _) = if persistent_rw {
         let fs = BreenFs::mount_persistent_cached(device, cache, point.id, name.as_bytes())?;
         let default = fs.default_root_inode();
@@ -206,8 +234,9 @@ fn mount_cutover(
     let shared = writer.lookup(default, b".breenix-shared")?;
     let mut entries = Vec::new();
     let mut entry = point.entry(view.clone())?;
+    entry.source = copy_bytes(&disk)?;
     if persistent_rw {
-        entry.source = name.into_bytes();
+        entry.generation = name.into_bytes();
     }
     entries.push(entry);
     let writer: Arc<dyn FileSystem> = writer;
@@ -240,6 +269,7 @@ fn mount_cutover(
             Some((point.id, cover)),
             Some((point.id, root)),
         );
+        entry.source = copy_bytes(&disk)?;
         entry.bind = Some((writer_id, source));
         entry.custody = Some(writer.open(source)?);
         entries.push(entry);
@@ -537,8 +567,8 @@ pub fn mount_root() -> Result<(), Errno> {
         root_mount_receipt(None, format_args!("stage=discovery expected=root-device found=absent"));
     }
     for device in devices {
-        match probe_mount(crate::fs::FORMATS, device, BootMount::Root) {
-            Ok(_) => return Ok(()),
+        match mount_disk(device, BootMount::Root) {
+            Ok(()) => return Ok(()),
             Err(e) => error = e,
         }
     }
@@ -568,8 +598,7 @@ pub fn mount_home() -> Result<(), Errno> {
     if crate::boot::intent::captured().is_some_and(|intent| !intent.test_root_only()) {
         keep_from_writers([device.as_ref()])?;
     }
-    probe_mount(crate::fs::FORMATS, device, BootMount::Home)?;
-    Ok(())
+    mount_disk(device, BootMount::Home)
 }
 
 /// Mount the empty ext2 volume a BreenFS test root's filesystem suite boot
@@ -587,7 +616,7 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
     // the build wrote an ext2 image.
     let (cover, parent) = explicit_covers(PATH)?;
     let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
-    probe_mount(crate::fs::FORMATS, device, BootMount::Explicit(&point))?;
+    mount_disk(device, BootMount::Explicit(&point))?;
     Ok(true)
 }
 

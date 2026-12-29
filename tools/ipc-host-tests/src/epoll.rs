@@ -6,7 +6,7 @@ use crate::ipc::poll::{self, events::POLLIN};
 use crate::object::IpcFile;
 use crate::process::{limits::Limits, with_process_manager, Dirs, Ids, Manager, Namespaces, Process, MANAGER};
 use crate::syscall::{epoll::*, multiplex, userptr::UNMAPPED, SyscallResult};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 const ADD: i32 = 1;
@@ -110,15 +110,8 @@ impl IpcFile for Uncounted {
 
 /// An open procfs file that holds "text".
 fn procfs_file() -> Arc<ProcfsFile> {
-    Arc::new(ProcfsFile {
-        source: crate::fs::procfs::ProcEntryType::Text,
-        inode: 1,
-        mode: 0o444,
-        content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text, true).unwrap(),
-        position: AtomicUsize::new(0),
-        reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
-        owner: (0, 0),
-    })
+    crate::fs::procfs::TEXTS.set(0);
+    Arc::new(ProcfsFile::open(crate::fs::procfs::ProcEntryType::Text, 1, 0o444, (0, 0), true).unwrap())
 }
 
 /// epoll(7): an interest goes when every descriptor for its open file
@@ -402,7 +395,7 @@ fn a_nested_instance_reports_a_procfs_file() {
         add(outer, inner, EPOLLIN);
         assert_eq!(wait(inner, 8, 0), [fd as u64]);
         assert_eq!(wait(outer, 8, 0), [inner as u64]);
-        file.position.store(file.content.len(), Ordering::Relaxed);
+        file.seek(4, 0).unwrap();
         assert_eq!(wait(inner, 8, 0), [fd as u64]);
         assert_eq!(wait(outer, 8, 0), [inner as u64]);
     });
@@ -469,6 +462,36 @@ fn concurrent_reads_of_a_procfs_file_share_no_part_and_skip_none() {
     // An `end` before the position leaves nothing.
     assert_eq!(procfs_file().read(3, 9, |_, chunk| if chunk == b"tex" { Ok(()) } else { Err(()) }), Ok(3));
     assert_eq!(file.read(3, 9, |_, _| Err(())), Ok(0));
+}
+
+/// A generated file is read from any place, and lseek(2) moves its position. A
+/// read of its start tells of now, and one further on goes on in the same text.
+/// Black-box runs of Debian on /proc/meminfo and /proc/uptime.
+#[test]
+fn a_procfs_file_is_sought_and_its_start_tells_of_now() {
+    use crate::fs::procfs::TEXTS;
+    in_process(|| {
+        let file = procfs_file();
+        let bytes = |read: &dyn Fn(&mut dyn FnMut(usize, &[u8]) -> Result<(), ()>) -> Result<usize, u64>| {
+            let mut bytes = Vec::new();
+            read(&mut |_, chunk| { bytes.extend_from_slice(chunk); Ok(()) }).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let next = |count| bytes(&|copy| file.read(usize::MAX, count, copy));
+        let at = |from, count| bytes(&|copy| file.read_at(from, usize::MAX, count, copy));
+        assert_eq!((next(2), next(9), next(9)), ("te".into(), "xt".into(), "".into()));
+        assert_eq!((file.seek(1, 0), next(2), file.seek(-2, 1), file.position()), (Ok(1), "ex".into(), Ok(1), 1));
+        for (offset, whence) in [(-2, 1), (-1, 0), (0, 2), (0, 3), (0, 4), (0, 9)] {
+            assert_eq!(file.seek(offset, whence), Err(EINVAL), "{offset} {whence}");
+        }
+        assert_eq!((at(2, 9), at(1 << 20, 9), file.position()), ("xt".into(), "".into(), 1));
+        // So far one text, made at the open; its start, asked for again, makes the next.
+        assert_eq!((TEXTS.get(), at(0, 9), at(5, 9), TEXTS.get()), (1, "text 2".into(), "2".into(), 2));
+        assert_eq!((file.seek(0, 0), next(9), next(9)), (Ok(0), "text 3".into(), "".into()));
+        // Another user's read does not leave its own view for the opener.
+        with_process_manager(|manager| manager.0.cred.euid = 7).unwrap();
+        assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
+    });
 }
 
 /// Two calls with room for one event and two one-shot interests ready: the

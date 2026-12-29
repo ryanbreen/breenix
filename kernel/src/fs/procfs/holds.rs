@@ -290,7 +290,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         }
         PipeRead(p) | PipeWrite(p) => (0, 0, p.lock().inode()),
         Socket(s) => (0, 0, s.common.ino()),
-        ProcfsFile(f) => (f.position.load(core::sync::atomic::Ordering::Acquire) as u64, 0, f.inode),
+        ProcfsFile(f) => (f.position() as u64, 0, f.inode),
         ProcfsDirectory {
             position, inode, ..
         } => (position, 0, inode),

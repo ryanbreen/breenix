@@ -7,11 +7,14 @@
 //! sysfs-block (`stat`, `size`, `start`, `ro`, `partition`), sysfs-dev (`dev`
 //! and `/sys/dev/block/MAJOR:MINOR`), and sysfs-block's `queue` files; its
 //! block/stat document (the 17 counts); and its sysfs-rules document (links to
-//! one tree of devices, a partition inside its disk, `subsystem`).
+//! one tree of devices, a partition inside its disk, `subsystem`). The `loop`
+//! directory of an attached loop device has the values of losetup(8)'s list,
+//! which any user can read there, while the ioctls are root's.
 //!
 //! A disk says only what its driver knows: there is no `rotational` and no
 //! `queue/physical_block_size` file.
 use super::{number, render, Facts, EISDIR, ENOENT, ENOMEM, ENOTDIR};
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 /// A device number.
@@ -44,6 +47,16 @@ pub struct Device<'a> {
     pub read_ahead_kb: u64,
     /// Its counts, when it is one that has them.
     pub stat: Option<[u64; 17]>,
+    pub attached: Option<Attached<'a>>,
+}
+
+/// The file of a loop device.
+pub struct Attached<'a> {
+    /// Asks for the name of the file as it is now, so only for one that reads it.
+    pub file: &'a dyn Fn() -> Result<Vec<u8>, i32>,
+    pub offset: u64,
+    pub size_limit: u64,
+    pub autoclear: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +97,26 @@ pub enum QueueFile {
 const QUEUE_FILES: [(&str, QueueFile); 2] =
     [("logical_block_size", QueueFile::LogicalBlockSize), ("read_ahead_kb", QueueFile::ReadAheadKb)];
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoopFile {
+    BackingFile,
+    Offset,
+    SizeLimit,
+    Autoclear,
+    /// Always 0, as is `Dio`: `loop_abi` refuses both.
+    Partscan,
+    Dio,
+}
+
+const LOOP_FILES: [(&str, LoopFile); 6] = [
+    ("backing_file", LoopFile::BackingFile),
+    ("offset", LoopFile::Offset),
+    ("sizelimit", LoopFile::SizeLimit),
+    ("autoclear", LoopFile::Autoclear),
+    ("partscan", LoopFile::Partscan),
+    ("dio", LoopFile::Dio),
+];
+
 /// A directory of links to devices.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Index {
@@ -108,6 +141,25 @@ pub enum Storage {
     Subsystem(Number),
     Queue(Number),
     QueueFile(Number, QueueFile),
+    Loop(Number),
+    LoopFile(Number, LoopFile),
+}
+
+impl Attached<'_> {
+    fn read(&self, file: LoopFile, out: &mut dyn Write) -> Result<(), i32> {
+        let written = match file {
+            LoopFile::BackingFile => (self.file)()?.utf8_chunks().try_for_each(|chunk| {
+                out.write_str(chunk.valid())?;
+                // A name need not be UTF-8, and a text of sysfs is.
+                if chunk.invalid().is_empty() { Ok(()) } else { out.write_char('\u{fffd}') }
+            }).and_then(|()| out.write_char('\n')),
+            LoopFile::Offset => writeln!(out, "{}", self.offset),
+            LoopFile::SizeLimit => writeln!(out, "{}", self.size_limit),
+            LoopFile::Autoclear => writeln!(out, "{}", u8::from(self.autoclear)),
+            LoopFile::Partscan | LoopFile::Dio => writeln!(out, "0"),
+        };
+        written.map_err(|_| ENOMEM)
+    }
 }
 
 /// What `take` makes of the first device that `pick` accepts.
@@ -141,7 +193,7 @@ impl Index {
 
 impl Storage {
     pub fn directory(self) -> bool {
-        matches!(self, Self::Home | Self::Dev | Self::Index(_) | Self::Device(_) | Self::Queue(_))
+        matches!(self, Self::Home | Self::Dev | Self::Index(_) | Self::Device(_) | Self::Queue(_) | Self::Loop(_))
     }
 
     pub fn link(self) -> bool {
@@ -160,6 +212,8 @@ impl Storage {
             Self::Index(index) => 0x502 + index as u64,
             Self::Device(number) => of(number, 0),
             Self::File(number, file) => of(number, 1 + file as u64),
+            Self::LoopFile(number, file) => of(number, 7 + file as u64),
+            Self::Loop(number) => of(number, 15),
             Self::Queue(number) => of(number, 16),
             Self::QueueFile(number, file) => of(number, 17 + file as u64),
             Self::Subsystem(number) => of(number, 24),
@@ -191,10 +245,16 @@ impl Storage {
                 if name == "queue" {
                     return numbered(&|d| d.number == this && d.partition.is_none()).map(Self::Queue);
                 }
+                if name == "loop" {
+                    return numbered(&|d| d.number == this && d.attached.is_some()).map(Self::Loop);
+                }
                 numbered(&|d| d.partition.is_some() && d.disk == this && d.name == name).map(Self::Device)
             }
             Self::Queue(this) => {
                 QUEUE_FILES.iter().find(|(n, _)| *n == name).map(|&(_, file)| Self::QueueFile(this, file))
+            }
+            Self::Loop(this) => {
+                LOOP_FILES.iter().find(|(n, _)| *n == name).map(|&(_, file)| Self::LoopFile(this, file))
             }
             _ => None,
         }
@@ -234,6 +294,9 @@ impl Storage {
                         if d.partition.is_none() {
                             add(format_args!("queue"));
                         }
+                        if d.attached.is_some() {
+                            add(format_args!("loop"));
+                        }
                     } else if d.disk == this {
                         add(format_args!("{}", d.name));
                     }
@@ -241,6 +304,7 @@ impl Storage {
                 add(format_args!("subsystem"));
             }
             Self::Queue(_) => QUEUE_FILES.iter().for_each(|(name, _)| add(format_args!("{name}"))),
+            Self::Loop(_) => LOOP_FILES.iter().for_each(|(name, _)| add(format_args!("{name}"))),
             _ => return Err(ENOTDIR),
         }
         result
@@ -268,6 +332,15 @@ impl Storage {
     }
 
     pub fn read(self, facts: &dyn Facts, out: &mut dyn Write) -> Result<(), i32> {
+        if let Self::LoopFile(this, file) = self {
+            let mut written = Err(ENOENT);
+            facts.block_devices(&mut |device| {
+                if let Some(attached) = device.attached.as_ref().filter(|_| device.number == this) {
+                    written = attached.read(file, out);
+                }
+            })?;
+            return written;
+        }
         let (this, write): (Number, &dyn Fn(&Device<'_>, &mut dyn Write) -> fmt::Result) = match self {
             Self::File(this, file) => (this, &move |d, out| match file {
                 File::Dev => writeln!(out, "{}", d.number),

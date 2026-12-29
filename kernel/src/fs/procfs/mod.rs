@@ -150,6 +150,8 @@ pub enum ProcEntryType {
     BreenixDir,
     /// /proc/breenix/testing - whether testing mode is active
     BreenixTesting,
+    /// /proc/filesystems (proc_filesystems(5))
+    FilesystemTypes,
     /// Durable clean/dirty state of the mounted disk filesystems.
     Filesystems,
     /// Read-only mutation counter transport for failure observations.
@@ -312,6 +314,27 @@ impl ProcEntryType {
         matches!(self, Self::Mounts | Self::Swaps | Self::Holds(_, Hold::Mounts | Hold::Mountinfo))
     }
 
+    /// The size stat(2) tells of a file here. Linux gives an attribute of /sys
+    /// the page that it may fill, and a PCI function its configuration space.
+    /// The other texts have none until they are read.
+    pub(crate) fn size(&self) -> Option<u64> {
+        match self {
+            Self::Sysfs(_) => Some(4096),
+            Self::Bus(bus::Node::Config(..)) => Some(256),
+            _ => None,
+        }
+    }
+
+    /// Where the bytes end that a reader may have. A configuration fd opened
+    /// with privilege can survive its drop or cross a Unix socket, so each read
+    /// checks the PCI header boundary again.
+    pub(crate) fn readable_end(&self, administrator: bool) -> usize {
+        match self {
+            Self::Bus(bus::Node::Config(..)) if !administrator => 64,
+            _ => usize::MAX,
+        }
+    }
+
     /// Get the entry name (without path prefix)
     ///
     /// Note: For dynamic entries (PidDir, PidStatus) this returns a static
@@ -361,7 +384,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => "compositor",
             ProcEntryType::Composites => "composites",
             ProcEntryType::Ext2 => "ext2",
-            ProcEntryType::Filesystems => "filesystems",
+            ProcEntryType::FilesystemTypes | ProcEntryType::Filesystems => "filesystems",
             ProcEntryType::FsMutationCosts => "fs-mutation-costs",
             ProcEntryType::MappingCache => "mapping-cache",
             ProcEntryType::Dhcp => "dhcp",
@@ -497,6 +520,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => "/proc/breenix/compositor",
             ProcEntryType::Composites => "/proc/breenix/composites",
             ProcEntryType::Ext2 => "/proc/breenix/ext2",
+            ProcEntryType::FilesystemTypes => "/proc/filesystems",
             ProcEntryType::Filesystems => "/proc/breenix/filesystems",
             ProcEntryType::FsMutationCosts => "/proc/breenix/fs-mutation-costs",
             ProcEntryType::MappingCache => "/proc/breenix/mapping-cache",
@@ -636,6 +660,7 @@ impl ProcEntryType {
             ProcEntryType::CompositorStatus => 216,
             ProcEntryType::Composites => 217,
             ProcEntryType::Ext2 => 202,
+            ProcEntryType::FilesystemTypes => 20,
             ProcEntryType::Filesystems => 209,
             ProcEntryType::FsMutationCosts => 223,
             ProcEntryType::MappingCache => 225,
@@ -841,6 +866,8 @@ pub fn init() {
         SoftIrqs,
         CowInfo,
         Mounts,
+        // Before `Filesystems`, which has the same last name.
+        FilesystemTypes,
 
         // Register /proc/breenix directory and entries
         BreenixDir,
@@ -953,10 +980,16 @@ pub fn init() {
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
 
     // Register mount point
-    crate::fs::vfs::mount::mount("/proc", "procfs");
+    crate::fs::vfs::mount::mount("/proc", "proc");
     // sysfs is served through the same machinery (K69).
     crate::fs::vfs::mount::mount("/sys", "sysfs");
 }
+
+/// proc_filesystems(5): the types that a mount can have, `nodev` for one that no
+/// block device holds. mount(8) tries those that a device holds in this order.
+const FILESYSTEM_TYPES: &str = "\
+    nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevfs\nnodev\tdevpts\nnodev\tufs\n\
+    \text2\n\tbreenfs\n";
 
 /// Look up an entry by path (without /proc prefix)
 pub fn lookup(name: &str) -> Option<ProcEntry> {
@@ -1468,6 +1501,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),
         ProcEntryType::XhciPointers => xhci::generate_xhci_pointers().map(String::into_bytes),
         ProcEntryType::Ext2 => generate_ext2().map(String::into_bytes),
+        ProcEntryType::FilesystemTypes => text(copy_text(FILESYSTEM_TYPES)),
         ProcEntryType::Filesystems => crate::fs::vfs::report(crate::fs::vfs::Report::State).map(String::into_bytes).map_err(report_errno),
         ProcEntryType::FsMutationCosts => crate::fs::vfs::mutation_costs().map(String::into_bytes).map_err(report_errno),
         ProcEntryType::MappingCache => {

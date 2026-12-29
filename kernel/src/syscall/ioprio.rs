@@ -77,8 +77,8 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
     let target = match which {
         IOPRIO_WHO_PROCESS if who == 0 || u64::from(who) == tid => Target::Thread(me),
         IOPRIO_WHO_PROCESS => {
-            // Breenix allocates PIDs and TIDs separately. After self (0 or
-            // gettid), prefer a process leader over an unrelated TID.
+            // A process has the number of its first thread, until another
+            // thread runs exec and goes on as the process: that keeps its own.
             let pid = ProcessId::new(who as u64);
             if manager
                 .get_process(pid)

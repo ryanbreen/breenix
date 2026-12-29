@@ -157,10 +157,18 @@ pub mod fs {
         }
         impl ProcEntryType {
             pub fn is_table_of_mounts_or_swaps(&self) -> bool { false }
+            pub fn size(&self) -> Option<u64> { None }
+        }
+        std::thread_local! {
+            /// The texts made so far. The second and the later ones tell their number.
+            pub static TEXTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
         pub fn open_entry(entry: ProcEntryType, read: bool) -> Result<Content, i32> {
+            TEXTS.set(TEXTS.get() + 1);
             match entry {
-                ProcEntryType::Text => Content::bytes(if read { b"text".to_vec() } else { Vec::new() }),
+                ProcEntryType::Text if !read => Content::bytes(Vec::new()),
+                ProcEntryType::Text if TEXTS.get() == 1 => Content::bytes(b"text".to_vec()),
+                ProcEntryType::Text => Content::bytes(format!("text {}", TEXTS.get()).into_bytes()),
             }
         }
     }
@@ -664,6 +672,10 @@ pub mod syscall {
         // open(2), as in syscall::open_directory. The descriptor constructor
         // retains this flag in the shared open file description.
         pub const O_NOATIME: u32 = 0x40000;
+        // lseek(2).
+        pub const SEEK_SET: i32 = 0;
+        pub const SEEK_CUR: i32 = 1;
+        pub const SEEK_END: i32 = 2;
         #[derive(Default)]
         pub struct Stat {
             pub st_size: i64,

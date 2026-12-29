@@ -404,7 +404,7 @@ mod entry {
         }
         let source = options(source)?;
         let point = resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(target)?, true, cred)?;
-        let place = match point.entered.filter(|id| registry::virtual_kind(*id) == Some("procfs")) {
+        let place = match point.entered.filter(|id| registry::virtual_kind(*id) == Some("proc")) {
             Some(id) => {
                 own(id, cred)?;
                 let at = (registry::topmost(id, 0), 0);
@@ -412,7 +412,7 @@ mod entry {
             }
             None => place(target, cred)?,
         };
-        Ok(new_virtual(place, "procfs", flags, source)?)
+        Ok(new_virtual(place, "proc", flags, source)?)
     }
 
     /// A call that makes no new filesystem. The caller is privileged.

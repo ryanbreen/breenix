@@ -1094,17 +1094,8 @@ pub fn sys_sigaction(sig: i32, new_act: u64, old_act: u64, sigsetsize: u64) -> S
     let sig = sig as u32;
 
     // Validate signal number
-    if !is_valid_signal(sig) {
-        log::warn!("sys_sigaction: invalid signal number {}", sig);
-        return SyscallResult::Err(22); // EINVAL
-    }
-
     // SIGKILL's and SIGSTOP's action can be queried (SIG_DFL) but not changed
-    if new_act != 0 && !is_catchable(sig) {
-        log::warn!(
-            "sys_sigaction: cannot set handler for {} (uncatchable)",
-            signal_name(sig)
-        );
+    if !is_valid_signal(sig) || (new_act != 0 && !is_catchable(sig)) {
         return SyscallResult::Err(22); // EINVAL
     }
 
