@@ -8,13 +8,13 @@ memory, then drives three interleavings in a fixed order:
 
 - report: an interrupt arrives while the slow-request report holds the
   engine lock; the completion must still reach its waiter.
-- flush_turn: a flush that finds a write in flight must not be overtaken by
-  a later request on other sectors.
+- flush_turn: a flush waits for the write in flight before it, and not for a
+  later one, which goes on beside it.
 - late_clear: owner P takes its result on slot 0; owner X reserves slot 0
   before P's code has finished; P then finishes. X's chain completion must
   still wake X.
-- write_under_refusal: a queued flush that gives up, an overlapping range
-  and a full chain ring clear in order while write admission cannot
+- write_under_refusal: an overlapping range and a full chain ring clear in
+  order while write admission cannot
   allocate a waiter; each clearance must wake the sleeping writer.
 - killed_commit: a kill of a thread in a commit's section does not end its
   waits for a range and for a chain, and ends those of a write outside one.
@@ -506,7 +506,7 @@ fn setup_queue(device_features: u64, pooled: bool, chains: usize) {
     let chain_bytes = engine.chain_bytes();
     *QUEUES[0].engine.lock() = Some(engine);
     let device = VirtioMmioDevice::probe(MMIO_BASE as u64).expect("block device");
-    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, device_features, slot: 0, chain_bytes, @WRITE_WINDOW@ });
+    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, block_bytes: 512, device_features, slot: 0, chain_bytes, @WRITE_WINDOW@ });
     *DEVICE.lock().unwrap() = Some(Device { base: base as usize, size: SIZE, avail: layout.avail, used: layout.used, seen: 0, taken: Vec::new(), used_idx: 0, disk: vec![0; 4096 * 512], log: Vec::new() });
 }
 
@@ -545,25 +545,19 @@ fn report() {
 }
 
 static HELD: AtomicUsize = AtomicUsize::new(usize::MAX);
-static OVERTAKER: AtomicUsize = AtomicUsize::new(usize::MAX);
+static LATER: AtomicUsize = AtomicUsize::new(usize::MAX);
 static PARKS: AtomicU32 = AtomicU32::new(0);
 
-/// While the flush is parked: a new request on other sectors tries to get
-/// in, then the write the flush waits for completes.
+/// While the flush is parked: a new write on other sectors gets in, then the
+/// write the flush waits for completes.
 fn flush_park() {
     let gate = &REQUEST_GATES[0];
     match PARKS.fetch_add(1, Ordering::SeqCst) {
         0 => {
-            if let Some(entry) = gate.try_admit(100, 108, true) {
-                OVERTAKER.store(entry, Ordering::SeqCst);
-            }
+            LATER.store(gate.try_admit(100, 108, true).expect("a write beside a waiting flush"), Ordering::SeqCst);
             gate.release(HELD.load(Ordering::SeqCst));
         }
-        1 => {
-            // Only reached when the newcomer got in; it completes too.
-            gate.release(OVERTAKER.load(Ordering::SeqCst));
-        }
-        _ => panic!("the flush parked a third time"),
+        _ => panic!("the flush waited for a write that came after it"),
     }
 }
 
@@ -576,47 +570,37 @@ fn flush_turn() {
     *PARK_HOOK.lock().unwrap() = Some(flush_park);
     assert_eq!(flush(0), Ok(()));
     *PARK_HOOK.lock().unwrap() = None;
-    assert_eq!(OVERTAKER.load(Ordering::SeqCst), usize::MAX,
-        "a request that arrived after the flush was admitted ahead of it");
     assert_eq!(PARKS.load(Ordering::SeqCst), 1);
     assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
-    // The flush left no claim behind it.
-    let entry = gate.try_admit(100, 108, true).expect("a request after the flush");
-    gate.release(entry);
-    // A flush that cannot wait gives its turn back.
+    gate.release(LATER.load(Ordering::SeqCst));
+    assert!(!gate.is_busy(), "the flush left a claim behind it");
+    // A flush that cannot wait is refused.
     let held = gate.try_admit(0, 8, true).unwrap();
     CAN_SLEEP.store(false, Ordering::SeqCst);
     assert!(flush(0).is_err());
     CAN_SLEEP.store(true, Ordering::SeqCst);
-    let entry = gate.try_admit(200, 208, true).expect("a refused flush kept its turn");
+    let entry = gate.try_admit(200, 208, true).expect("a write after a refused flush");
     gate.release(entry);
     gate.release(held);
 }
 
-/// The writer's three admission sleeps. block_wait_host fails a sleep that
+/// The writer's two admission sleeps. block_wait_host fails a sleep that
 /// returns without a wake, so each step must reach the writer through one
-/// production wake: a flush queued ahead of it gives its turn back
-/// (cancel_flush), the held range is released, and a chain retires.
+/// production wake: the held range is released, and a chain retires.
 fn write_park() {
     match PARKS.fetch_add(1, Ordering::SeqCst) {
-        // A flush (thread 2) queues behind the held write and is killed
-        // while it waits.
-        0 => block_wait_host::as_thread(2, || {
-            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || flush(0));
-            assert!(flush.is_err());
-        }),
-        1 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
+        0 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
         // Slot 1's stand-in owner lets go outside the driver. A writer on
         // other sectors (thread 3) takes the slot and retires its chain
         // through the driver.
-        2 => {
+        1 => {
             with_engine(0, |engine| {
                 assert_eq!(engine.free_slots(), 0);
                 engine.unreserve(1);
             }).unwrap();
             block_wait_host::as_thread(3, || assert_eq!(write_sectors(0, 200, &[0x5a; 512]), Ok(())));
         }
-        _ => panic!("the write parked a fourth time"),
+        _ => panic!("the write parked a third time"),
     }
 }
 
@@ -739,7 +723,7 @@ fn write_under_refusal() {
     *PARK_HOOK.lock().unwrap() = Some(write_park);
     REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
     assert_eq!(write_sectors(0, 0, &[0xa5; 512]), Ok(()));
-    assert_eq!(PARKS.load(Ordering::SeqCst), 3);
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
     assert_eq!(device_log(), [(request_type::OUT, 200), (request_type::OUT, 0)]);
     assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
     assert!(!REQUEST_GATES[0].is_busy());
@@ -923,7 +907,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         write_window = 'write_window_bytes: if pooled { storage.len() * chain_bytes } else { 0 }' if pooled else ''
         driver = ROOT / 'kernel/src/drivers/virtio'
         wait = driver / 'blk_wait.rs'
-        wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
+        wait_module = f'#[path = "{wait}"] mod blk_wait; #[path = "{driver / "blk_config.rs"}"] mod blk_config;' if 'blk_wait::' in source else ''
         harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
                    .replace('@MMIO@', str(driver / 'mmio.rs'))
                    .replace('@READ_FAILURE@', str(ROOT / 'kernel/src/block/read_failure.rs'))
@@ -951,7 +935,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
     def test_report_keeps_an_interrupt_completion(self):
         self.run_case('report')
 
-    def test_a_waiting_flush_is_not_overtaken(self):
+    def test_a_flush_waits_for_the_earlier_write_only(self):
         self.run_case('flush_turn')
 
     def test_a_late_owner_does_not_clear_the_next_owner(self):

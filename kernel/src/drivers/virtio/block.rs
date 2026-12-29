@@ -76,7 +76,7 @@ const MAX_AGAIN: u32 = 16;
 
 /// Admission to a device: a caller holds its sector range from before its
 /// first chain is built until its last result is taken. Overlapping ranges
-/// wait for each other when either writes; a flush holds the whole device.
+/// wait for each other when either writes; a flush waits for earlier writes.
 struct BlockRequestGate {
     wedged: AtomicBool,
     ranges: Mutex<RangeTable<MAX_ADMITTED>>,
@@ -109,19 +109,15 @@ impl BlockRequestGate {
         }
     }
 
-    /// Admit the sectors `[start, end)` now if they are free, behind any
-    /// flush that holds its turn.
+    /// Admit the sectors `[start, end)` now if they are free.
     fn try_admit(&self, start: u64, end: u64, write: bool) -> Option<usize> {
         self.with_table(|table| table.try_admit(start, end, write))
     }
 
-    /// One admission attempt. A flush (`flush` is its turn) that has to wait
-    /// holds its turn; a caller that cannot sleep tries once, ahead of
-    /// waiting flushes, because it cannot wait its turn.
-    fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut bool>, can_sleep: bool) -> Option<usize> {
+    /// One admission attempt; `flush` is a flush's turn.
+    fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Option<usize> {
         match flush {
-            _ if !can_sleep => self.with_table(|table| table.try_admit_ahead(start, end, write)),
-            Some(queued) => self.with_table(|table| table.try_admit_flush(queued)),
+            Some(turn) => self.with_table(|table| table.try_admit_flush(turn)),
             None => self.try_admit(start, end, write),
         }
     }
@@ -135,34 +131,26 @@ impl BlockRequestGate {
 
     /// Admit the sectors `[start, end)`, waiting for conflicting requests.
     fn admit(&self, start: u64, end: u64, write: bool) -> Result<BlockRequestGuard<'_>, &'static str> {
-        self.admit_claim(start, end, write, false)
+        self.admit_claim(start, end, write, None)
     }
 
-    /// Admit a flush for the whole device, waiting its turn.
+    /// Admit a flush, waiting for the writes that came before it.
     fn admit_flush(&self) -> Result<BlockRequestGuard<'_>, &'static str> {
-        self.admit_claim(0, u64::MAX, true, true)
+        self.admit_claim(0, 0, true, Some(&mut None))
     }
 
-    fn admit_claim(&self, start: u64, end: u64, write: bool, flush: bool) -> Result<BlockRequestGuard<'_>, &'static str> {
+    fn admit_claim(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Result<BlockRequestGuard<'_>, &'static str> {
         if self.wedged.load(Ordering::Acquire) {
             return Err(WEDGED_ERROR);
         }
-        let mut queued = false;
-        let entry = self.wait_for_admission(start, end, write, flush.then_some(&mut queued));
-        if queued {
-            // A flush that gave up: requests waiting behind it go ahead.
-            x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
-            self.write_ranges.wake_all();
-            self.waiters.notify_all();
-        }
-        entry.map(|(entry, io)| BlockRequestGuard { gate: self, entry, release_on_drop: true, io })
+        self.wait_for_admission(start, end, write, flush).map(|(entry, io)| BlockRequestGuard { gate: self, entry, release_on_drop: true, io })
     }
 
     /// The block I/O caller rule (design §6): a context that may park waits
     /// its turn; early boot, the only thread, tries once; any other context
     /// is refused with a receipt. Returns the entry and the caller's context,
     /// which picks how its commands are waited for.
-    fn wait_for_admission(&self, start: u64, end: u64, write: bool, mut flush: Option<&mut bool>) -> Result<(usize, IoContext), &'static str> {
+    fn wait_for_admission(&self, start: u64, end: u64, write: bool, mut flush: Option<&mut Option<u64>>) -> Result<(usize, IoContext), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let io = park::io_context().map_err(|_| NOT_SLEEPABLE_ERROR)?;
         let sleeps = io == IoContext::Sleepable;
@@ -170,7 +158,7 @@ impl BlockRequestGate {
             if self.wedged.load(Ordering::Acquire) {
                 return Err(WEDGED_ERROR);
             }
-            if let Some(entry) = self.attempt(start, end, write, flush.as_deref_mut(), sleeps) {
+            if let Some(entry) = self.attempt(start, end, write, flush.as_deref_mut()) {
                 return Ok((entry, io));
             }
             if !sleeps {
@@ -181,7 +169,7 @@ impl BlockRequestGate {
                 if self.wedged.load(Ordering::Acquire) {
                     return true;
                 }
-                admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
+                admitted = self.attempt(start, end, write, flush.as_deref_mut());
                 admitted.is_some()
             };
             let ended = if write {
@@ -956,12 +944,6 @@ impl VirtioBlockDevice {
         // a pause is due before the next chain.
         let (mut again, mut busy_since, mut pause) = (0u32, None::<u64>, false);
         let mut failure: Option<&'static str> = None;
-        // Set before any chain is built: another caller's publish can make
-        // this write visible, so our own publish result does not tell whether
-        // the device has it. Admission keeps a flush out until we return.
-        if kind == request_type::OUT {
-            self.writes_pending.store(true, Ordering::Release);
-        }
 
         loop {
             let mut published = false;
@@ -1098,8 +1080,10 @@ impl VirtioBlockDevice {
             }
             channel.slot_freed();
         }
-        if failure.is_none() && kind == request_type::FLUSH {
-            self.writes_pending.store(false, Ordering::Release);
+        // A write says so while it still has its range: a flush that has to
+        // cover it waits for that. One that does not may be on its way now.
+        if kind == request_type::OUT || kind == request_type::FLUSH && failure.is_some() {
+            self.writes_pending.store(true, Ordering::Release);
         }
         let lost = kind == request_type::FLUSH && self.scsi.as_ref().is_some_and(scsi_command::Disk::take_lost);
         if lost || failure.is_some() && kind == request_type::FLUSH {
@@ -1160,8 +1144,8 @@ impl VirtioBlockDevice {
 
     /// Flush the device cache using a header/status-only request. A device
     /// without FLUSH advertises writethrough operation by the VirtIO block
-    /// ABI. The flush holds the whole device, so it waits for the writes in
-    /// flight and later requests wait for it.
+    /// ABI. The flush waits for the writes that came before it, and for
+    /// another flush; reads and later writes go on beside it.
     ///
     /// It is for one holder of the disk, to which `hold` gave `known` for
     /// `sectors` of it, and fails if completed writes to them may be gone
@@ -1193,10 +1177,10 @@ impl VirtioBlockDevice {
         }
         let guard = self.request_gate.admit_flush()?;
         self.channel.completion_ready(guard.io)?;
-        // A write sets this flag before it builds a chain; admission
-        // excludes writes while it is read.
+        // The writes before this flush set the flag as they ended. One that
+        // ends from here on sets it again, for the next flush.
         let lost = self.scsi.as_ref().is_some_and(scsi_command::Disk::lost);
-        if !self.writes_pending.load(Ordering::Acquire) && !lost { return Ok(()); }
+        if !self.writes_pending.swap(false, Ordering::AcqRel) && !lost { return Ok(()); }
         self.transfer(guard, 0, Data::Flush)
     }
 

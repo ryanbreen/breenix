@@ -320,8 +320,8 @@ fn the_negotiated_limits_shape_each_chain() {
 }
 
 #[test]
-fn overlapping_requests_wait_and_a_flush_covers_every_write_in_flight() {
-    let mut table: RangeTable<4> = RangeTable::new();
+fn a_flush_waits_for_the_earlier_writes_and_nothing_else_waits_for_it() {
+    let mut table: RangeTable<5> = RangeTable::new();
     let Admission::Admitted(write) = table.try_admit(100, 108, true) else { panic!("first write") };
     assert_eq!(table.try_admit(104, 112, false), Admission::Wait, "a read of written sectors");
     assert_eq!(table.try_admit(107, 108, true), Admission::Wait, "an overlapping write");
@@ -329,20 +329,32 @@ fn overlapping_requests_wait_and_a_flush_covers_every_write_in_flight() {
     let Admission::Admitted(read) = table.try_admit(0, 8, false) else { panic!("disjoint read") };
     let Admission::Admitted(shared) = table.try_admit(4, 12, false) else { panic!("reads share") };
     assert_eq!(table.try_admit(0, 4, true), Admission::Wait, "a write under reads");
-    // A flush is a write of the whole device: it waits for the four admitted...
-    assert_eq!(table.try_admit(0, u64::MAX, true), Admission::Wait);
-    for index in [write, disjoint, read] {
-        table.release(index);
-        assert_eq!(table.try_admit(0, u64::MAX, true), Admission::Wait);
-    }
+    // The flush waits for the two writes that came before it, not for reads...
+    let mut turn = None;
+    assert_eq!(table.try_admit_flush(&mut turn), Admission::Wait);
+    table.release(write);
+    assert_eq!(table.try_admit_flush(&mut turn), Admission::Wait);
+    // ...nor for a write that comes while it waits.
+    let Admission::Admitted(later) = table.try_admit(200, 208, true) else { panic!("a write beside a waiting flush") };
+    table.release(disjoint);
+    let Admission::Admitted(flush) = table.try_admit_flush(&mut turn) else { panic!("flush") };
+    // While it is out, reads and writes go on, and the next flush waits.
+    table.release(read);
     table.release(shared);
-    let Admission::Admitted(flush) = table.try_admit(0, u64::MAX, true) else { panic!("flush") };
-    // ...and holds later requests until it completes.
-    assert_eq!(table.try_admit(500, 501, false), Admission::Wait);
+    table.release(later);
+    let Admission::Admitted(beside) = table.try_admit(500, 501, true) else { panic!("a write beside a flush") };
+    assert_eq!(table.try_admit(0, 501, false), Admission::Wait, "a read of written sectors");
+    table.release(beside);
+    let Admission::Admitted(other) = table.try_admit(0, 501, false) else { panic!("a read beside a flush") };
+    let mut next = None;
+    assert_eq!(table.try_admit_flush(&mut next), Admission::Wait);
     table.release(flush);
+    let Admission::Admitted(second) = table.try_admit_flush(&mut next) else { panic!("the second flush") };
+    table.release(second);
+    table.release(other);
     assert!(table.is_empty());
     // A full table makes the next request wait too.
-    for start in 0..4 {
+    for start in 0..5 {
         assert!(matches!(table.try_admit(start * 10, start * 10 + 1, false), Admission::Admitted(_)));
     }
     assert_eq!(table.try_admit(900, 901, false), Admission::Wait);

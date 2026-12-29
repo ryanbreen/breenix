@@ -894,14 +894,29 @@ impl<R: RingMemory> BlkQueue<R> {
     }
 }
 
-/// Requests admitted to the device, by sector range. Overlapping ranges wait
-/// for each other when either writes; a flush is a write of the whole device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Read,
+    Write,
+    Flush,
+}
+
+#[derive(Clone, Copy)]
+struct Admitted {
+    start: u64,
+    end: u64,
+    request: Request,
+    /// Its place among the requests that came to the device.
+    turn: u64,
+}
+
+/// Requests admitted to the device. Overlapping ranges wait for each other
+/// when either writes. A flush waits for the writes that came before it, for
+/// the device promises only those that ended before the flush began (virtio
+/// 1.2, 5.2.6.2); nothing waits for a flush but another flush.
 pub struct RangeTable<const N: usize> {
-    entries: [Option<(u64, u64, bool)>; N],
-    /// Flushes that found the device busy and hold their turn: no new
-    /// request is admitted while one waits, so the requests in flight drain
-    /// and the flush goes next.
-    flushes_waiting: usize,
+    entries: [Option<Admitted>; N],
+    next_turn: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -913,57 +928,50 @@ pub enum Admission {
 
 impl<const N: usize> RangeTable<N> {
     pub const fn new() -> Self {
-        Self { entries: [None; N], flushes_waiting: 0 }
+        Self { entries: [None; N], next_turn: 0 }
     }
 
-    /// Admit the sectors `[start, end)`, behind any flush that holds its turn.
+    /// Admit the sectors `[start, end)`.
     pub fn try_admit(&mut self, start: u64, end: u64, write: bool) -> Admission {
-        if self.flushes_waiting > 0 {
-            return Admission::Wait;
-        }
-        self.try_admit_ahead(start, end, write)
-    }
-
-    /// Admit the sectors `[start, end)` ahead of waiting flushes: only for a
-    /// caller that cannot sleep, which tries once and cannot wait its turn.
-    pub fn try_admit_ahead(&mut self, start: u64, end: u64, write: bool) -> Admission {
-        let conflict = self.entries.iter().flatten().any(|&(s, e, w)| (w || write) && s < end && start < e);
+        let conflict = self.entries.iter().flatten().any(|other| {
+            (other.request == Request::Write || write) && other.start < end && start < other.end
+        });
         if conflict {
             return Admission::Wait;
         }
+        let turn = self.take_turn();
+        let request = if write { Request::Write } else { Request::Read };
+        self.place(Admitted { start, end, request, turn })
+    }
+
+    /// Admit a flush once the writes that came before it have ended, and any
+    /// other flush. Its first attempt takes its `turn`, so later writes do not
+    /// hold it up.
+    pub fn try_admit_flush(&mut self, turn: &mut Option<u64>) -> Admission {
+        let turn = *turn.get_or_insert_with(|| self.take_turn());
+        let wait = self.entries.iter().flatten().any(|other| match other.request {
+            Request::Read => false,
+            Request::Write => other.turn < turn,
+            Request::Flush => true,
+        });
+        if wait {
+            return Admission::Wait;
+        }
+        self.place(Admitted { start: 0, end: 0, request: Request::Flush, turn })
+    }
+
+    fn take_turn(&mut self) -> u64 {
+        self.next_turn += 1;
+        self.next_turn
+    }
+
+    fn place(&mut self, request: Admitted) -> Admission {
         match self.entries.iter().position(Option::is_none) {
             Some(index) => {
-                self.entries[index] = Some((start, end, write));
+                self.entries[index] = Some(request);
                 Admission::Admitted(index)
             }
             None => Admission::Wait,
-        }
-    }
-
-    /// Admit a flush: the whole device, as a write. One that has to wait
-    /// takes its turn, recorded in the caller's `queued`, and keeps it until
-    /// it is admitted or gives it back with `cancel_flush`.
-    pub fn try_admit_flush(&mut self, queued: &mut bool) -> Admission {
-        let admission = self.try_admit_ahead(0, u64::MAX, true);
-        match admission {
-            Admission::Admitted(_) if *queued => {
-                *queued = false;
-                self.flushes_waiting -= 1;
-            }
-            Admission::Wait if !*queued => {
-                *queued = true;
-                self.flushes_waiting += 1;
-            }
-            _ => {}
-        }
-        admission
-    }
-
-    /// Give back a waiting flush's turn.
-    pub fn cancel_flush(&mut self, queued: &mut bool) {
-        if *queued {
-            *queued = false;
-            self.flushes_waiting -= 1;
         }
     }
 
