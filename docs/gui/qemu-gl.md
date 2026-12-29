@@ -18,16 +18,17 @@ QEMU itself comes from the private [breenix-qemu repository](https://github.com/
 at the full `QEMU_COMMIT` in the recipe. It contains the UTM release and patch set, renderer
 attestation, renderer worker, ANGLE blob cache, Command key routing, since b12 fences that
 Metal reports and submissions that share a command buffer, and since b13 the
-[shared clipboard](shared-clipboard.md) and a window that is called just what `-name` says, and since b14 a
-display that is always on Metal. Authenticated GitHub git
+[shared clipboard](shared-clipboard.md) and a window that is called just what `-name` says, since b14 a
+display that is always on Metal, and since b15 a window without GL that keeps a replaced surface until macOS
+has read it. Authenticated GitHub git
 access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 
 - **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean with
   4 jobs; ANGLE is about half of it). It installs `QEMU-GL.app` under
   `~/Library/Caches/breenix/qemu-gl/<pin>/`, ad-hoc signed with the hypervisor entitlement, with
-  App Nap off. `--print-path` prints the executable. Builds share one build tree under `/tmp`, so
-  a second build waits on a lock until the first finishes.
+  App Nap off. `--print-path` prints the executable, or says what installs it. Builds share one build
+  tree under `/tmp`, so a second build waits on a lock until the first finishes.
 - **Self-contained:** the bundle loads nothing from Homebrew. The Homebrew libraries the build
   links (and every Homebrew library they load) are copied in, and `PINS` records each formula's
   version, so upgrading Homebrew changes a bundle only when it is rebuilt.

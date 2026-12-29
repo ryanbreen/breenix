@@ -339,7 +339,7 @@ GPU_ARGS=()
 if [ "$BUILD_ONLY" -eq 1 ]; then
     :
 elif [ "$GPU_GL" -eq 1 ]; then
-    QEMU="${BREENIX_QEMU_GL_BINARY:-$("$ROOT/scripts/build-qemu-gl.sh" --print-path)}" || {
+    QEMU="${BREENIX_QEMU_GL_BINARY:-$("$ROOT/scripts/build-qemu-gl.sh" --print-path 2>/dev/null)}" || {
         echo "--gpu-gl needs the GL QEMU: run scripts/build-qemu-gl.sh" >&2; exit 1;
     }
     # The bundle draws one guest pixel per device pixel (a 2560x1600 guest in a 1280x800-point
