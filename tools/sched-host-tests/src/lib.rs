@@ -134,6 +134,31 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Off, as under the scheduler's locks: `current_thread_id` asks the run queue.
+#[cfg(test)]
+fn arch_interrupts_enabled() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod thread {
+    #[derive(PartialEq)]
+    pub enum ThreadPrivilege {
+        User,
+    }
+}
+
+#[cfg(test)]
+mod per_cpu_aarch64 {
+    pub struct Current {
+        pub id: u64,
+        pub privilege: crate::thread::ThreadPrivilege,
+    }
+    pub fn current_thread() -> Option<&'static mut Current> {
+        None
+    }
+}
+
 #[cfg(test)]
 fn note_pinned_hold(_: u64, _: usize) {
     panic!("fixture has no held timer wake");

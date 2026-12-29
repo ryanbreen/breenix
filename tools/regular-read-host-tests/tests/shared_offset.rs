@@ -98,7 +98,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             ),
         )
         .replace("// REGULAR_VARIANT", variant)
-        .replace("// CONSTRUCTOR", constructor)
+        .replace("// CONSTRUCTOR", &constructor.replacen("writes,", "writes: true,", 1))
         .replace("// READ_ARM", read)
         .replace(
             "// FILE_HANDLERS",
@@ -112,7 +112,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             .map(|name| item(HANDLERS, name))
             .join("\n"),
         )
-        .replace("// READ_FILE_AT", item(HANDLERS, "read_file_at"))
+        .replace("// READ_FILE_AT", &["direct_read", "read_file_at"].map(|name| item(HANDLERS, name)).join("\n"))
         .replace(
             "HELD_PAGES_PATH",
             &format!("{:?}", PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/held_pages.rs")),

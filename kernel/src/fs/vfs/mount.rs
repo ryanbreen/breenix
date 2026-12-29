@@ -548,6 +548,11 @@ impl NamespaceView {
         (!self.live).then_some((self.mount, self.root))
     }
 
+    /// The path cache's view of the namespace root's filesystem.
+    pub(crate) fn root_cache_view(&self) -> Option<path_cache::View> {
+        path_cache::filesystem_view(self.fs.as_deref().ok()?, self.root)
+    }
+
     /// As `filesystem(id)`; only a copied view's namespace root is held.
     pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
         if id == self.mount && !self.live {

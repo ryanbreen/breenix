@@ -284,6 +284,8 @@ impl core::fmt::Debug for VNode {
 pub trait ReadTarget {
     /// The bytes wanted, from the target's byte 0.
     fn wanted(&self) -> usize;
+    /// The read is of `length` bytes, since the file ends there.
+    fn clip(&mut self, _length: usize) {}
     /// Start a run of copies.
     fn begin(&mut self) {}
     /// End the run.
@@ -316,6 +318,31 @@ impl ReadTarget for [u8] {
     }
     fn zero(&mut self, at: usize, count: usize) {
         self[at..at + count].fill(0);
+    }
+}
+
+impl<T: ReadTarget + ?Sized> ReadTarget for &mut T {
+    fn wanted(&self) -> usize {
+        (**self).wanted()
+    }
+    fn clip(&mut self, length: usize) {
+        (**self).clip(length)
+    }
+    fn begin(&mut self) {
+        (**self).begin()
+    }
+    fn end(&mut self) {
+        (**self).end()
+    }
+    fn ready(&mut self, at: usize, count: usize) -> bool {
+        (**self).ready(at, count)
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        // SAFETY: the caller's promise is the inner target's.
+        unsafe { (**self).put(at, src, count) }
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        (**self).zero(at, count)
     }
 }
 

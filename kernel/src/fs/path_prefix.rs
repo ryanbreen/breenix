@@ -1,6 +1,10 @@
 //! Reuse the cached directory prefix of ordinary absolute paths. A prefix
 //! is a memo of existing cache observations, so each reused directory must
 //! still be searchable and each name must still lead to the observed inode.
+//! It may enter one mount below the namespace's root mount, such as `/home`.
+//! A mount's number belongs to one namespace, and a view has the generation
+//! of the mount table, so the mount that a prefix entered is still the one
+//! there while the root mount and the views are the same.
 
 use super::{mounts, path_cache, VNode, NAME_MAX};
 use crate::fs::permissions::{Credentials, InodeAttrs};
@@ -24,6 +28,10 @@ struct Directory {
 struct Prefix {
     bytes: [u8; PREFIX_BYTES],
     len: usize,
+    /// The namespace's root mount, and the view of its filesystem.
+    root: usize,
+    root_view: View,
+    /// The mount that `parent` is in, and the view of its filesystem.
     mount: usize,
     view: View,
     parent: Weak<VNode>,
@@ -31,9 +39,11 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn parent(&self, cred: &Credentials) -> Option<Arc<VNode>> {
+    fn parent(&self, namespace: &mounts::NamespaceView, cred: &Credentials) -> Option<Arc<VNode>> {
         let parent = self.parent.upgrade()?;
-        if path_cache::node_view(&parent) != Some(self.view) {
+        if path_cache::node_view(&parent) != Some(self.view)
+            || self.mount != self.root && namespace.root_cache_view() != Some(self.root_view)
+        {
             return None;
         }
         for step in self.steps.iter().map_while(Option::as_ref) {
@@ -60,13 +70,13 @@ fn ordinary(name: &[u8]) -> bool {
     !name.is_empty() && name.len() <= NAME_MAX && !matches!(name, b"." | b"..")
 }
 
-/// Return the leaf's directory and name. The caller still checks the leaf
-/// parent's current search permission, the leaf binding, and final topology.
+/// Return the leaf's mount, directory, and name. The caller still checks the
+/// leaf parent's current search permission, the leaf binding, and final topology.
 pub(super) fn parent<'a>(
     namespace: &mounts::NamespaceView,
     path: &'a [u8],
     cred: &Credentials,
-) -> Option<(Arc<VNode>, &'a [u8])> {
+) -> Option<(usize, Arc<VNode>, &'a [u8])> {
     let rest = path.strip_prefix(b"/")?;
     let split = rest.iter().rposition(|&byte| byte == b'/');
     let (prefix, name) = match split {
@@ -77,20 +87,22 @@ pub(super) fn parent<'a>(
     if prefix.len() > PREFIX_BYTES || !ordinary(name) {
         return None;
     }
-    let (mount, root) = namespace.snapshot_root()?;
+    let (root_mount, root) = namespace.snapshot_root()?;
     let slot = slot(prefix);
     {
         let saved = slot.lock();
-        if let Some(parent) = saved.as_ref().filter(|entry| {
-            entry.mount == mount && &entry.bytes[..entry.len] == prefix
-        }).and_then(|entry| entry.parent(cred)) {
-            return Some((parent, name));
+        if let Some(found) = saved.as_ref().filter(|entry| {
+            entry.root == root_mount && &entry.bytes[..entry.len] == prefix
+        }).and_then(|entry| Some((entry.mount, entry.parent(namespace, cred)?, name))) {
+            return Some(found);
         }
     }
 
-    let fs = namespace.filesystem(mount).ok()?;
+    let fs = namespace.filesystem(root_mount).ok()?;
+    let mut mount = root_mount;
     let mut parent = path_cache::cached_anchor(fs.as_ref(), mount, root)?;
-    let view = path_cache::node_view(&parent)?;
+    let root_view = path_cache::node_view(&parent)?;
+    let mut view = root_view;
     let mut steps = [None; PREFIX_DEPTH];
     if !prefix.is_empty() {
         for (index, component) in prefix.split(|&byte| byte == b'/').enumerate() {
@@ -103,23 +115,32 @@ pub(super) fn parent<'a>(
                 return None;
             }
             let (child, name) = path_cache::cached_directory(&parent, component, view)?;
-            if namespace.enter((mount, child.ino)).is_some() {
-                return None;
-            }
             *step = Some(Directory { search, attrs, name });
-            parent = child;
+            parent = match namespace.enter((mount, child.ino)) {
+                None => child,
+                Some(mounts::Entered::Fs(id, ino)) if mount == root_mount => {
+                    if namespace.enter((id, ino)).is_some() {
+                        return None;
+                    }
+                    let entered = path_cache::cached_anchor(namespace.filesystem(id).ok()?.as_ref(), id, ino)?;
+                    mount = id;
+                    view = path_cache::node_view(&entered)?;
+                    entered
+                }
+                Some(_) => return None,
+            };
         }
     }
     let mut bytes = [0; PREFIX_BYTES];
     bytes[..prefix.len()].copy_from_slice(prefix);
     let saved = Prefix {
-        bytes, len: prefix.len(), mount, view, parent: Arc::downgrade(&parent), steps,
+        bytes, len: prefix.len(), root: root_mount, root_view, mount, view, parent: Arc::downgrade(&parent), steps,
     };
     // A mutation may have retired an earlier observation during the fill.
-    let parent = saved.parent(cred)?;
+    let parent = saved.parent(namespace, cred)?;
     if namespace.stale() {
         return None;
     }
     *slot.lock() = Some(saved);
-    Some((parent, name))
+    Some((mount, parent, name))
 }

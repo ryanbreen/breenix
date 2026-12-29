@@ -33,8 +33,7 @@ mod regular_read;
 mod memory {
     #[path = READAHEAD_PATH]
     pub mod readahead;
-    // The fixture's backend reads only through the kernel buffer, so read(2)
-    // does not reach the caller's pages directly here.
+    // The caller's pages are reached directly only while `crate::BLOCKED` is set.
     pub mod address_space {
         pub struct AddressSpace;
         pub fn current() -> Option<std::sync::Arc<AddressSpace>> { Some(std::sync::Arc::new(AddressSpace)) }
@@ -45,9 +44,12 @@ mod memory {
         pub fn is_valid_user_range(_: u64, _: usize) -> bool { true }
     }
     pub mod user_target {
-        pub struct UserPages;
+        pub struct UserPages(u64);
+        impl crate::fs::vfs::ReadTarget for UserPages {
+            fn put(&mut self, bytes: &[u8]) { crate::copy_to_user(self.0, bytes.as_ptr() as u64, bytes.len()).unwrap(); }
+        }
         impl UserPages {
-            pub fn new(_: &super::address_space::AddressSpace, _: u64, _: usize) -> Self { Self }
+            pub fn new(_: &super::address_space::AddressSpace, user: u64, _: usize) -> Self { Self(user) }
         }
     }
 }
@@ -141,6 +143,10 @@ mod fs {
             }
             Ok(if data { start } else { size })
         }
+        pub trait ReadTarget { fn put(&mut self, bytes: &[u8]); }
+        impl ReadTarget for &mut [u8] {
+            fn put(&mut self, _: &[u8]) { unreachable!("no test blocks a small read") }
+        }
         // The defaults are the kernel trait's.
         pub trait FileSystem {
             /// The backend stores no inode flags, so the arms' flag check
@@ -160,7 +166,7 @@ mod fs {
                 dense_region(self.getattr(node.ino)?.size, start, data)
             }
             fn read_direct(
-                &self, node: &VNode, offset: u64, target: &mut crate::memory::user_target::UserPages,
+                &self, node: &VNode, offset: u64, target: &mut dyn ReadTarget,
             ) -> Option<Result<DirectRead, super::errno::Errno>>;
             fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
         }
@@ -368,6 +374,9 @@ thread_local! {
     static REPLACEMENT: RefCell<Option<FileDescriptor>> = const { RefCell::new(None) };
     static PM_LOCKED: Cell<bool> = const { Cell::new(false) };
     static EVENTS: RefCell<Option<SyncSender<Event>>> = const { RefCell::new(None) };
+    /// While set, a direct read stops after this many bytes, at a page of the
+    /// caller that needs the kernel buffer, and the file's size cannot be had.
+    static BLOCKED: Cell<Option<usize>> = const { Cell::new(None) };
     /// Writes that reached the backend from this thread.
     static WRITES: Cell<usize> = const { Cell::new(0) };
 }
@@ -626,6 +635,9 @@ impl Backend {
 
     fn getattr(&self, _: u64) -> Result<Attrs, fs::errno::Errno> {
         assert_unlocked();
+        if BLOCKED.get().is_some() {
+            return Err(fs::errno::Errno(syscall::errno::ENOMEM));
+        }
         Ok(Attrs { size: self.bytes.lock().len() as u64, flags: 0 })
     }
 
@@ -687,11 +699,13 @@ impl fs::vfs::FileSystem for Backend {
         self.stop_after(Pause::Read);
         Ok(done)
     }
-    /// This backend reads only through the kernel buffer.
+    /// This backend reads only through the kernel buffer, but for `BLOCKED`.
     fn read_direct(
-        &self, _: &Node, _: u64, _: &mut memory::user_target::UserPages,
+        &self, _: &Node, offset: u64, target: &mut dyn fs::vfs::ReadTarget,
     ) -> Option<Result<fs::vfs::DirectRead, fs::errno::Errno>> {
-        None
+        let bytes = BLOCKED.get()?;
+        target.put(&self.bytes.lock()[offset as usize..][..bytes]);
+        Some(Ok(fs::vfs::DirectRead { bytes, blocked: true }))
     }
     fn write_from(&self, node: &Node, req: fs::vfs::WriteReq, input: fs::vfs::WriteBytes<'_>) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
         self.write(node, req, input)
@@ -800,6 +814,33 @@ fn relative_seek_during_read_has_a_serial_result() {
     assert_eq!(read, (SyscallResult::Ok(4), *b"abcd"));
     assert_eq!(seek, SyscallResult::Ok(6));
     assert_eq!(position, SyscallResult::Ok(6));
+}
+
+/// Bytes that a direct copy delivered are the result of the read, and move the
+/// offset, also when the size that the rest needs cannot be had: with an error
+/// instead, the next read would repeat them.
+#[test]
+fn an_error_after_a_direct_copy_reports_the_bytes_that_it_delivered() {
+    let bytes: Vec<u8> = (0..200).collect();
+    let fs = Arc::new(Backend {
+        bytes: Mutex::new(bytes.clone()),
+        pause: Mutex::new(None),
+        entered: mpsc::sync_channel(0).0,
+        resume: Mutex::new(mpsc::sync_channel(0).1),
+    });
+    let entry = ipc::fd::open(fs::vfs::file::OpenFile { fs, node: Arc::new(Node { ino: 1 }) }, 0).ok().unwrap();
+    DESCRIPTOR.with(|slot| slot.replace(Some(entry)));
+    let mut buffer = [0u8; 200];
+    let mut read = |at: usize| syscall::calls::read(buffer[at..].as_mut_ptr() as u64, 200);
+    BLOCKED.set(Some(100));
+    assert_eq!(read(0), SyscallResult::Ok(100));
+    assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(100));
+    // The next one reports the error, and moves nothing.
+    BLOCKED.set(Some(0));
+    assert_eq!(read(100), SyscallResult::Err(syscall::errno::ENOMEM as u64));
+    BLOCKED.set(None);
+    assert_eq!(read(100), SyscallResult::Ok(100));
+    assert_eq!(buffer[..], bytes);
 }
 
 #[test]

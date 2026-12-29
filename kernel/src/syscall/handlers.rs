@@ -661,9 +661,22 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         _ if bounded => (count as usize).min(regular_read::CHUNK),
         _ => count as usize,
     };
-    let buffer = match copy_from_user(buf_ptr, copy_length) {
-        Ok(buf) => buf,
-        Err(errno) => return SyscallResult::Err(errno),
+    let mut small = [0u8; regular_read::SMALL];
+    let mut large;
+    let buffer: &mut [u8] = match small.get_mut(..copy_length) {
+        Some(small) => {
+            if let Err(errno) = super::userptr::read_user_bytes(small.as_mut_ptr(), buf_ptr, copy_length) {
+                return SyscallResult::Err(errno);
+            }
+            small
+        }
+        None => {
+            large = match copy_from_user(buf_ptr, copy_length) {
+                Ok(buf) => buf,
+                Err(errno) => return SyscallResult::Err(errno),
+            };
+            &mut large
+        }
     };
 
     // Now perform the actual I/O operation without holding the manager lock
@@ -737,7 +750,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             &description,
             unprivileged,
             size_limit,
-            buffer.as_slice().into(),
+            (&*buffer).into(),
             signal_limit,
         ) {
             Ok(bytes) => SyscallResult::Ok(bytes),
@@ -907,13 +920,22 @@ fn read_pipe(
 ) -> SyscallResult {
     // The bytes go through a bounded buffer: what the pipe holds, not what
     // the caller asks for, says how much there is to read (#2400).
-    let Ok(mut user_buf) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    let mut small = [0u8; regular_read::SMALL];
+    let mut large;
+    let user_buf = match small.get_mut(..count as usize) {
+        Some(small) => small,
+        None => {
+            let Ok(buffer) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
+            large = buffer;
+            &mut large[..]
+        }
     };
 
     // Try to read - if empty and blocking, we'll enter blocking path
     loop {
-        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, &mut user_buf, buf_ptr, count as usize) {
+        match crate::ipc::pipe::read_to_user(&pipe_buffer_clone, user_buf, buf_ptr, count as usize) {
             Ok(n) => {
                 log::debug!("sys_read: Read {} bytes from pipe", n);
                 return SyscallResult::Ok(n as u64);
@@ -1003,12 +1025,13 @@ fn read_pipe(
                     crate::arch_halt_while_blocked();
                     crate::per_cpu::preemption_hold();
 
+                    // Once woken, the thread is no longer blocked in a system call.
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
-                        if let Some(thread) = sched.current_thread_mut() {
-                            thread.state == crate::task::thread::ThreadState::Blocked
-                        } else {
-                            false
-                        }
+                        sched.current_thread_mut().is_some_and(|thread| {
+                            let blocked = thread.state == crate::task::thread::ThreadState::Blocked;
+                            thread.blocked_in_syscall &= blocked;
+                            blocked
+                        })
                     })
                     .unwrap_or(false);
 
@@ -1023,12 +1046,6 @@ fn read_pipe(
                 #[cfg(feature = "testing")]
                 hold_pipe_wake(thread_id);
 
-                // Clear blocked state
-                crate::task::scheduler::with_current(|sched| {
-                    if let Some(thread) = sched.current_thread_mut() {
-                        thread.blocked_in_syscall = false;
-                    }
-                });
                 // A reschedule requested since the wake stays pending for the
                 // syscall return (#1753).
                 reset_quantum();
@@ -3899,9 +3916,9 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
             copy_to_user(buf_ptr + at as u64, chunk.as_ptr() as u64, chunk.len())
         }));
     }
-    drop(entry);
 
     if buf_ptr == 0 || count == 0 {
+        drop(entry);
         // Linux checks the descriptor before honouring a degenerate transfer
         // (#670): a zero-length operation on a bad descriptor is EBADF, not 0.
         if let Err(e) = validate_fd_for_degenerate_transfer(fd, false) {
@@ -3913,47 +3930,31 @@ fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    let thread_id = match crate::task::scheduler::current_thread_id() {
-        Some(id) => id,
-        None => return SyscallResult::Err(super::errno::EBADF as u64),
-    };
+    // The read runs on `entry`'s open description, held until it returns.
+    let FdKind::RegularFile(file) = &entry.kind else { return SyscallResult::Err(super::errno::ESPIPE as u64) };
+    if !entry.readable() {
+        return SyscallResult::Err(super::errno::EBADF as u64);
+    }
+    let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
+    super::iovec::transfer_result(read_file_at(fs, node, offset as u64, buf_ptr, count, entry.updates_atime(), true))
+}
 
-    // Extract file info from fd table under process lock
-    let fd_result =
-        crate::arch_without_interrupts(|| {
-            let manager_guard = crate::process::manager();
-            if let Some(ref manager) = *manager_guard {
-                if let Some((_pid, process)) = manager.find_process_by_thread(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get_io(fd) {
-                        match &fd_entry.kind {
-                            FdKind::RegularFile(_) if !fd_entry.readable() => {
-                                return Err(super::errno::EBADF as u64);
-                            }
-                            FdKind::RegularFile(file) => {
-                                let atime = fd_entry.updates_atime();
-                                return Ok((file.open.fs.clone(), file.open.node.clone(), atime));
-                            }
-                            FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
-                                return Err(super::errno::ESPIPE as u64);
-                            }
-                            _ => return Err(super::errno::ESPIPE as u64),
-                        }
-                    }
-                    return Err(super::errno::EBADF as u64);
-                }
-                Err(super::errno::EBADF as u64)
-            } else {
-                Err(super::errno::EBADF as u64)
-            }
-        });
-
-    let (fs, node, atime) = match fd_result {
-        Ok(open) => open,
-        Err(e) => return SyscallResult::Err(e),
-    };
-
-    // The process lock and IRQ mask are released before backend I/O.
-    super::iovec::transfer_result(read_file_at(fs.as_ref(), &node, offset as u64, buf_ptr, count, atime, true))
+/// Copy up to `len` bytes of a file at `offset` straight into the caller's
+/// pages at `user`, or decline a range or a file that cannot be read that way.
+fn direct_read(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    node: &crate::fs::vfs::VNode,
+    space: Option<&crate::memory::address_space::AddressSpace>,
+    offset: u64,
+    user: u64,
+    len: usize,
+    atime: bool,
+) -> Option<Result<crate::fs::vfs::DirectRead, crate::fs::errno::Errno>> {
+    if !atime || len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
+        return None;
+    }
+    let mut target = crate::memory::user_target::UserPages::new(space?, user, len);
+    fs.read_direct(node, offset, &mut target)
 }
 
 /// Read up to `count` bytes of a file at `position` into the caller's buffer:
@@ -3971,24 +3972,52 @@ fn read_file_at(
     atime: bool,
     whole: bool,
 ) -> Result<u64, u64> {
-    let size = fs.getattr(node.ino).map_err(u64::from)?.size;
-    let to_read = count.min(size.saturating_sub(position)) as usize;
-    let space = crate::memory::address_space::current();
-    let direct = |offset, at: usize, len| {
-        if !atime { return None; }
-        let user = buf_ptr.checked_add(at as u64)?;
-        if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
-            return None;
-        }
-        let mut target = crate::memory::user_target::UserPages::new(space.as_deref()?, user, len);
-        Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
-            true => regular_read::Direct::Blocked(read.bytes),
-            false => regular_read::Direct::Done(read.bytes),
-        }))
-    };
     let deliver = |at: usize, bytes: &[u8]| match buf_ptr.checked_add(at as u64) {
         Some(user) => super::userptr::write_user_prefix(user, bytes.as_ptr(), bytes.len()),
         None => 0,
+    };
+    // For a few bytes, a second copy costs less than the caller's mapping lock
+    // and page tables.
+    if atime && count as usize <= regular_read::SMALL
+        && crate::memory::layout::is_valid_user_range(buf_ptr, count as usize)
+    {
+        let mut small = [0u8; regular_read::SMALL];
+        if let Some(read) = fs.read_direct(node, position, &mut &mut small[..count as usize]) {
+            let bytes = read.map_err(u64::from)?.bytes;
+            return match deliver(0, &small[..bytes]) {
+                0 if bytes != 0 => Err(super::errno::EFAULT as u64),
+                copied => Ok(copied as u64),
+            };
+        }
+    }
+    let space = crate::memory::address_space::current();
+    // A copy into the caller's pages knows the end of the file by itself, so
+    // the size is asked for only when that copy is not all of the read.
+    let mut first = crate::memory::layout::is_valid_user_range(buf_ptr, count as usize)
+        .then(|| direct_read(fs, node, space.as_deref(), position, buf_ptr, count as usize, atime));
+    let copied = match &first {
+        Some(Some(Ok(read))) if !read.blocked => return Ok(read.bytes as u64),
+        Some(Some(Ok(read))) => read.bytes,
+        _ => 0,
+    };
+    let size = match fs.getattr(node.ino) {
+        Ok(attrs) => attrs.size,
+        // The caller has these bytes, so the call reports them, and the next
+        // one the error.
+        Err(_) if copied != 0 => return Ok(copied as u64),
+        Err(error) => return Err(error.into()),
+    };
+    let to_read = (count.min(size.saturating_sub(position)) as usize).max(copied);
+    let direct = |offset, at: usize, len| {
+        let user = buf_ptr.checked_add(at as u64)?;
+        let read = match first.take() {
+            Some(read) => read,
+            None => direct_read(fs, node, space.as_deref(), offset, user, len, atime),
+        };
+        Some(read?.map(|read| match read.blocked {
+            true => regular_read::Direct::Blocked(read.bytes),
+            false => regular_read::Direct::Done(read.bytes),
+        }))
     };
     let read = if whole {
         regular_read::read_whole(

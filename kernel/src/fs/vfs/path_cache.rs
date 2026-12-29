@@ -2,7 +2,9 @@
 //!
 //! Name slots keep directory handles so a hit can pin the same incarnation
 //! as lookup_open. File slots are weak so orphan and data-page lifetimes
-//! follow real handles. Hard links share the inode's attribute slot.
+//! follow real handles. Hard links share the inode's attribute slot. A few
+//! files that readers closed last keep their handle (`keep_closed`), so that
+//! the next open of one finds it through its name's slot.
 //! Credential checks use those attributes at each component.
 //!
 //! The lock order is backend mount exclusion -> cache slot. Hits only copy
@@ -482,7 +484,12 @@ impl Ways<'_> {
                 && (entry.parent.mount != parent.mount || entry.view == view)
                 && !entry.names(parent, name)
         }).is_some() {
-            return None;
+            // A directory of this view holds the bucket: the file takes the
+            // bucket's other way, from a file or from the free ones.
+            return match self.alternate_way(bucket) {
+                Some(way) => (!self.directory_ways.contains(&(way as u8))).then_some(way),
+                None => self.bindings.iter().position(Option::is_none),
+            };
         }
         if let Some(alternate) = self.alternate_way(bucket) {
             self.remove(alternate);
@@ -628,6 +635,57 @@ impl InodeKey {
     }
 }
 
+/// A file that its last reader closed, held for the next open. Its handle goes
+/// only under the lock of its slot, by whoever takes it out. So once
+/// `PathCache::forget_closed` had that lock, the handle's count is that of the
+/// file's true users, wherever the file was. A backend asks that count, after
+/// that call, before an edit that takes a name from the file.
+struct Closed {
+    key: InodeKey,
+    node: Arc<VNode>,
+}
+
+pub(crate) const CLOSED_FILES: usize = 128;
+static CLOSED: [SpinLock<Option<Closed>>; CLOSED_FILES] = [const { SpinLock::new(None) }; CLOSED_FILES];
+
+fn closed_slot(key: InodeKey) -> &'static SpinLock<Option<Closed>> {
+    &CLOSED[(key.ino.wrapping_add(key.mount.wrapping_mul(0x9e3779b97f4a7c15)) as usize) % CLOSED_FILES]
+}
+
+/// A descriptor that could only read `node` is closing. Hold the file for the
+/// next open if nobody else does and the cache knows that a name leads to it.
+/// An edit retires the attributes and then takes the file from its slot, both
+/// after the check here or both seen by it, since the check holds the slot.
+pub(crate) fn keep_closed(node: &Arc<VNode>) {
+    if Arc::strong_count(node) != 1 || node.readahead_windows.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(cache) = node.filesystem.pathname_cache(node.ino) else { return };
+    let key = cache.key(node.ino);
+    let mut slot = closed_slot(key).lock();
+    let named = cache.view().and_then(|view| {
+        cache.probe_attrs_with(key, view, |attrs| attrs.kind == NodeKind::Regular && attrs.nlink != 0).0
+    });
+    if named != Some(true) || !cache.keeps.load(Ordering::Acquire) || RELEASING.load(Ordering::Acquire) {
+        return;
+    }
+    *slot = Some(Closed { key, node: node.clone() });
+}
+
+/// Let go of `node` if it is held as a closed file.
+pub(crate) fn forget_closed(node: &VNode) {
+    if let Some(cache) = node.filesystem.pathname_cache(node.ino) {
+        cache.forget_closed(node.ino);
+    }
+}
+
+/// Let go of the closed files that `matches` names.
+fn release_closed(matches: impl Fn(&InodeKey) -> bool) {
+    for slot in &CLOSED {
+        slot.lock().take_if(|closed| matches(&closed.key));
+    }
+}
+
 /// Shared by a backend's cache readers and mutation exclusion. Mount-table
 /// aliases of the same backend use the same instance; mount crossings are
 /// still resolved by namei against the live table.
@@ -635,6 +693,8 @@ pub struct PathCache {
     mount: usize,
     instance: u64,
     revision: AtomicU64,
+    /// Whether closed files are held: until the mount fails.
+    keeps: AtomicBool,
 }
 
 impl PathCache {
@@ -644,7 +704,15 @@ impl PathCache {
             mount,
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             revision: AtomicU64::new(0),
+            keeps: AtomicBool::new(true),
         }
+    }
+
+    /// Let go of `ino` if it is held as a closed file, or wait until whoever
+    /// lets go of it has. Its release reaches the backend as the close would have.
+    pub(crate) fn forget_closed(&self, ino: u64) {
+        let key = self.key(ino);
+        closed_slot(key).lock().take_if(|closed| closed.key == key);
     }
 
     fn key(&self, ino: u64) -> InodeKey {
@@ -662,8 +730,12 @@ impl PathCache {
         })
     }
 
+    /// The mount failed: what its files were is no answer any more, and nobody
+    /// but their users may hold them.
     pub(crate) fn invalidate_view(&self) {
         self.revision.fetch_add(1, Ordering::Release);
+        self.keeps.store(false, Ordering::Release);
+        release_closed(|key| key.mount == self.instance);
         Counter::ViewInvalidation.increment();
     }
 
@@ -733,6 +805,10 @@ impl PathCache {
     }
 
     fn probe_attrs(&self, key: InodeKey, view: View) -> (Option<NodeAttrs>, u64) {
+        self.probe_attrs_with(key, view, |attrs| *attrs)
+    }
+
+    fn probe_attrs_with<R>(&self, key: InodeKey, view: View, read: impl FnOnce(&NodeAttrs) -> R) -> (Option<R>, u64) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ATTR_PROBE);
         #[cfg(test)]
@@ -751,7 +827,7 @@ impl PathCache {
                 entries[way].as_ref()
             })
             .filter(|attrs| attrs.key == key && attrs.view == view && attrs.current(generation))
-            .map(|attrs| attrs.value);
+            .map(|attrs| read(&attrs.value));
         (value, generation)
     }
 
@@ -791,6 +867,7 @@ impl PathCache {
         }
         self.revision.fetch_or(DETACHED, Ordering::Release);
         Counter::ViewInvalidation.increment();
+        release_closed(|key| key.mount == self.instance);
         for set in name_slots() {
             let mut slot = set.lock(0);
             if let Some(mut ways) = slot.ways() {
@@ -980,6 +1057,12 @@ fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
 #[cfg(not(test))]
 fn shrink(target: usize, _: crate::memory::kmem::ReclaimCtx) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
+    for slot in &CLOSED {
+        // The release of a file with a window takes the readahead list's lock.
+        if let Some(mut slot) = slot.try_lock() {
+            slot.take_if(|closed| !closed.node.readahead_windows.load(Ordering::Acquire));
+        }
+    }
     let attr_slots = attr_slots();
     let sets = attr_slots.len();
     let steps = target.saturating_add(32).min(2 * sets);
@@ -1017,6 +1100,7 @@ pub fn release(drain_pins: impl FnOnce() -> bool) -> bool {
         RELEASING.store(false, Ordering::Release);
         return false;
     }
+    release_closed(|_| true);
     for set in name_slots() {
         release_names(set, &mut set.state.lock());
     }
@@ -1131,7 +1215,12 @@ impl Observation {
 }
 
 pub fn node_view(node: &VNode) -> Option<View> {
-    node.filesystem.pathname_cache(node.ino)?.view()
+    filesystem_view(node.filesystem.as_ref(), node.ino)
+}
+
+/// The view of the tree that holds `ino`.
+pub fn filesystem_view(fs: &dyn FileSystem, ino: u64) -> Option<View> {
+    fs.pathname_cache(ino)?.view()
 }
 
 /// What a directory's entries were read under. Every edit of a directory

@@ -24,6 +24,13 @@
 //!   waker's critical section comes first, and the waiter's condition check
 //!   sees the change, or the waiter's comes first, and the waker finds it
 //!   registered and already published blocked (B1 requirements 1-2).
+//! - A task-context waker of a queue with nobody on it takes no lock. `in_use`
+//!   is true from before a checked wait's condition, and from the end of any
+//!   other registration, until the queue is empty again. The waker makes the
+//!   condition true, issues a full barrier, and reads it. The waiter sets it,
+//!   issues a full barrier (each unlock has one), and reads the condition. That
+//!   is store buffering with a barrier on both sides: either the waiter sees
+//!   the condition, or the waker sees the waiter and takes the lock.
 //! - A multi-queue waiter registers on each queue without publishing, then
 //!   publishes once under the scheduler lock, then rechecks. A wake that finds
 //!   it registered but not yet published goes through the scheduler lock
@@ -46,7 +53,7 @@
 //!   `interrupt_inside_the_waiters_critical_section_is_not_lost`.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{fence, AtomicU32, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 use spin::{Mutex, MutexGuard};
 
 /// What the queue needs from the scheduler and the CPU.
@@ -107,6 +114,9 @@ pub struct EventQueue {
     /// Wakes requested by interrupt handlers that found the lock busy, paid
     /// by whoever releases the lock next.
     irq_wakes_owed: AtomicU32,
+    /// A thread is registered, or checks its condition to be. Written under
+    /// the lock; read without it by a waker (module doc).
+    in_use: AtomicBool,
 }
 
 /// The queue lock, held with local interrupts masked. Dropping it releases
@@ -129,6 +139,7 @@ impl<H: Hooks> Locked<'_, H> {
 impl<H: Hooks> Drop for Locked<'_, H> {
     fn drop(&mut self) {
         if let Some((list, irq)) = self.held.take() {
+            self.queue.in_use.store(!list.is_empty(), Ordering::Relaxed);
             drop(list);
             self.hooks.restore_irqs(irq);
         }
@@ -148,6 +159,7 @@ impl EventQueue {
         Self {
             waiters: Mutex::new(Vec::new()),
             irq_wakes_owed: AtomicU32::new(0),
+            in_use: AtomicBool::new(false),
         }
     }
 
@@ -193,9 +205,16 @@ impl EventQueue {
                 hooks.wake_from_interrupt(tid);
             }
             list.drain(..n);
+            self.in_use.store(!list.is_empty(), Ordering::Relaxed);
             drop(list);
             hooks.restore_irqs(irq);
         }
+    }
+
+    /// Whether a waker, whose condition is true by now, may find nobody here.
+    fn nobody_waits(&self) -> bool {
+        fence(Ordering::SeqCst);
+        !self.in_use.load(Ordering::Relaxed)
     }
 
     /// Register `tid` if it is not registered yet. `Ok(true)` when this call
@@ -257,6 +276,8 @@ impl EventQueue {
             return PrepareOutcome::PublishFailed;
         };
         let mut locked = self.lock(hooks);
+        self.in_use.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
         if !cond() {
             return PrepareOutcome::Mismatch;
         }
@@ -297,6 +318,9 @@ impl EventQueue {
     /// Each is handed to the scheduler before it is unlinked. Returns the
     /// count.
     pub fn wake_n<H: Hooks>(&self, hooks: &H, max: u32) -> u32 {
+        if self.nobody_waits() {
+            return 0;
+        }
         let mut locked = self.lock(hooks);
         let list = locked.list();
         let n = list.len().min(max as usize);
@@ -311,6 +335,9 @@ impl EventQueue {
     /// that may not enter the scheduler lock (they hold the process manager,
     /// for example). Returns the count.
     pub fn wake_all_deferred<H: Hooks>(&self, hooks: &H) -> u32 {
+        if self.nobody_waits() {
+            return 0;
+        }
         let mut locked = self.lock(hooks);
         let list = locked.list();
         for &tid in list.iter() {
