@@ -50,6 +50,7 @@ mod heap_index;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/kmem_core.rs"]
 mod kmem_core;
+#[allow(dead_code)]
 #[path = "../../../kernel/src/memory/kstack_core.rs"]
 mod kstack_core;
 #[allow(dead_code)]
@@ -361,6 +362,8 @@ impl Space for Machine {
     fn release(&mut self, allocation: Allocation) {
         self.window.unmap::<X86, _>(&self.tables, self.root, &allocation, || 0).unwrap();
     }
+
+    fn clear(&mut self, _: &Allocation) {}
 }
 
 /// A live process: its kernel stack and its own unmovable frames.

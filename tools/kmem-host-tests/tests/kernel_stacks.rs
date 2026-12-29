@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/kva_extent.rs"]
@@ -27,7 +27,7 @@ mod kstack_core;
 #[path = "../../../kernel/src/memory/tlb_request.rs"]
 mod tlb_request;
 
-use kstack_core::{Geometry, Space, Stack, StackError};
+use kstack_core::{Geometry, Kept, KEPT_PER_CPU, Space, Stack, StackError};
 use kva_extent::Allocation;
 use kva_map::{Format, MapError, TableMemory, TablePages, Walk, X86};
 use kva_window::{Placement, Window, WindowId};
@@ -146,6 +146,8 @@ struct World {
     frames_left: u64,
     /// Frames given back after a flush.
     offered: Vec<u64>,
+    /// The frames' words that are not 0, by physical address.
+    words: HashMap<u64, u64>,
 }
 
 impl World {
@@ -170,7 +172,24 @@ impl World {
             next_frame: FRAME_BASE,
             frames_left: ram / PAGE,
             offered: Vec::new(),
+            words: HashMap::new(),
         }
+    }
+
+    fn write(&mut self, va: u64, word: u64) {
+        let pa = self.translate(va).expect("a written stack word is mapped") + va % PAGE;
+        self.words.insert(pa, word);
+    }
+
+    /// The addresses in `stack` whose word is not 0.
+    fn stale(&self, stack: &Stack) -> Vec<u64> {
+        (stack.bottom..stack.top)
+            .step_by(8)
+            .filter(|&va| {
+                let pa = self.translate(va).expect("a stack page is mapped") + va % PAGE;
+                self.words.get(&pa).is_some_and(|&word| word != 0)
+            })
+            .collect()
     }
 
     /// The frame `va` translates to through the tables, if any.
@@ -241,6 +260,12 @@ impl Space for World {
     }
     fn release(&mut self, allocation: Allocation) {
         self.window.unmap::<X86, _>(&self.tables, self.root, &allocation, || 0).unwrap();
+    }
+    fn clear(&mut self, allocation: &Allocation) {
+        for page in (allocation.start..allocation.start + allocation.len).step_by(PAGE as usize) {
+            let frame = self.translate(page).expect("a cleared stack is mapped");
+            self.words.retain(|pa, _| !(frame..frame + PAGE).contains(pa));
+        }
     }
 }
 
@@ -314,6 +339,94 @@ fn guard_pages_are_unmapped_and_a_freed_stack_waits_for_the_flush() {
     let after = kstack_core::allocate(&mut world, X86_STACKS).unwrap();
     assert_eq!(after.slot, freed.slot, "the flushed slot is the smallest free extent");
     assert_eq!(world.translate(after.bottom - PAGE), None);
+}
+
+/// A thread's last exception frame stays near the top of its stack. A next
+/// thread that is given the stack, still mapped, must not find it: a resume
+/// that read it would run on the old thread's registers.
+#[test]
+fn a_kept_stack_holds_nothing_of_its_last_owner() {
+    let mut world = World::new(512 * MIB);
+    let base = world.base();
+    let kept = Kept::<4>::new();
+    let old = kstack_core::allocate(&mut world, ARM64_STACKS).unwrap();
+    for word in 1..=36 {
+        world.write(old.top - word * 8, 0xffff_0000_dead_0000 | word);
+    }
+    world.write(old.bottom, 1);
+    assert_eq!(world.stale(&old).len(), 37);
+
+    assert!(kept.put(&mut world, &old, 0, 2));
+    let next = kept.take(ARM64_STACKS, base, 1, 2).expect("another CPU takes the kept stack");
+    assert_eq!(next, old, "a kept stack is the same allocation");
+    assert_eq!(world.stale(&next), Vec::<u64>::new(), "words of the last owner are left");
+    assert_eq!(kept.take(ARM64_STACKS, base, 0, 2), None, "one stack was given to two threads");
+}
+
+/// Past its CPUs' share a stack is the caller's to unmap, and memory pressure
+/// gets the kept ones back: one that cannot go now stays kept, and no thread
+/// is given one that is on its way out.
+#[test]
+fn kept_stacks_are_bounded_and_given_back() {
+    let mut world = World::new(512 * MIB);
+    let base = world.base();
+    let kept = Kept::<{ 2 * KEPT_PER_CPU }>::new();
+    let stacks: Vec<Stack> = (0..=KEPT_PER_CPU).map(|_| kstack_core::allocate(&mut world, ARM64_STACKS).unwrap()).collect();
+    for stack in &stacks[..KEPT_PER_CPU] {
+        assert!(kept.put(&mut world, stack, 0, 1));
+    }
+    assert!(!kept.put(&mut world, &stacks[KEPT_PER_CPU], 0, 1), "one CPU kept more than its share");
+    assert_eq!(kept.shed(ARM64_STACKS, base, usize::MAX, |_| false), 0);
+    assert_eq!(kept.count(), KEPT_PER_CPU, "a stack that could not go was lost");
+
+    let mut gone = Vec::new();
+    let shed = kept.shed(ARM64_STACKS, base, 1, |stack| {
+        while let Some(taken) = kept.take(ARM64_STACKS, base, 0, 1) {
+            assert_ne!(taken, stack, "a leaving stack was given to a thread");
+        }
+        gone.push(stack);
+        true
+    });
+    assert_eq!((shed, gone), (1, vec![stacks[0]]));
+    assert_eq!(kept.count(), 0);
+}
+
+/// CPUs that give stacks back and take them at once never hold one together.
+#[test]
+fn two_cpus_never_hold_one_kept_stack() {
+    struct Mapped;
+    impl Space for Mapped {
+        type Error = ();
+        fn base(&self) -> u64 { PAGE }
+        fn reserve_va(&mut self, _: u64) -> Result<Allocation, ()> { Err(()) }
+        fn back(&mut self, _: &Allocation, _: usize, _: u8) -> Result<(), ()> { Err(()) }
+        fn release(&mut self, _: Allocation) {}
+        fn clear(&mut self, _: &Allocation) {}
+    }
+    const CPUS: usize = 4;
+    let kept = Kept::<8>::new();
+    let held: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
+    for slot in 0..8 {
+        let bottom = PAGE + slot * ARM64_STACKS.stride() + kstack_core::GUARD_BYTES;
+        assert!(kept.put(&mut Mapped, &ARM64_STACKS.stack_at(PAGE, bottom), 0, CPUS));
+    }
+    std::thread::scope(|scope| {
+        for cpu in 0..CPUS {
+            let (kept, held) = (&kept, &held);
+            scope.spawn(move || {
+                for round in 0..20_000 {
+                    if round % 64 == 0 {
+                        kept.shed(ARM64_STACKS, PAGE, 1, |_| false);
+                    }
+                    let Some(stack) = kept.take(ARM64_STACKS, PAGE, cpu, CPUS) else { continue };
+                    assert!(!held[stack.slot].swap(true, Ordering::AcqRel), "stack {} has two holders", stack.slot);
+                    held[stack.slot].store(false, Ordering::Release);
+                    while !kept.put(&mut Mapped, &stack, cpu, CPUS) {}
+                }
+            });
+        }
+    });
+    assert_eq!(kept.count(), 8);
 }
 
 /// A word is inside a stack only when its 8 bytes lie between the
