@@ -537,18 +537,24 @@ fn held_parent(
 /// Whether directory `ino` is `top` or lies below it. Everything lies below the
 /// top of its filesystem. A bind mount can show less, and a rename through
 /// another mount can take a directory that is held through it out of its tree.
+/// Parents that form a loop, as damage can leave them, have no top. So the climb
+/// gives up after as many steps as a pathname can name, and leaves the error to
+/// the full walk, which has the same limit.
 fn is_beneath(fs: &dyn FileSystem, top: u64, mut ino: u64) -> Option<bool> {
     if fs.root().ok()? == top {
         return Some(true);
     }
-    while ino != top {
+    for _ in 0..PATH_MAX / 2 {
+        if ino == top {
+            return Some(true);
+        }
         let above = fs.parent(ino).ok()?;
         if above == ino {
             return Some(false);
         }
         ino = above;
     }
-    Some(true)
+    None
 }
 
 /// The attributes of one ordinary name in a held directory, as

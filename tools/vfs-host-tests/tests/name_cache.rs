@@ -2127,6 +2127,42 @@ fn held_directory_parent_is_the_one_the_walk_finds() {
     assert_eq!(walked(&start), Ok(new));
 }
 
+/// Two damaged directories that name each other as parent have no top. `..`
+/// below them in a mount of a part of the filesystem ends with an error.
+#[test]
+fn held_directory_parent_ends_in_a_loop_of_parents() {
+    use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
+    use crate::{syscall_errno::ENAMETOOLONG, tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
+    let (_registry, root) = fixture();
+    let cover = root.dir(root.root, b"part");
+    let id = mount::allocate_id().unwrap();
+    let fs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    let dir = |parent, name: &[u8]| {
+        fs.create(parent, name, NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap()
+    };
+    let part = dir(fs.root().unwrap(), b"part");
+    let one = dir(part, b"one");
+    let two = dir(one, b"two");
+    let held = dir(two, b"held");
+    mount::register(mount::MountPoint::new(
+        id, b"/part".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(fs.clone()),
+        part, Some((root.id, cover)), Some((root.id, root.root)),
+    )).unwrap();
+    let start = WorkingDir::Fs { mount: MountId(id), dir: fs.open(held).unwrap() };
+    let user = Credentials::user(2000, 0);
+    let answers = || (
+        lookup_held_directory(b"..", &start, &user).map(|(node, _, _)| node.ino),
+        resolve_directory_open_from(b"..", true, Some(start.clone()), &user).map(|found| found.handle().unwrap().ino),
+    );
+    let whole = answers();
+    fs.misplace(part, b"one", two);
+    let looped = answers();
+    drop(start);
+    mount::unmount(id, true).unwrap();
+    assert_eq!(whole, (Some(two), Ok(two)));
+    assert_eq!(looped, (None, Err(ENAMETOOLONG as u64)));
+}
+
 #[test]
 fn held_directory_open_retains_the_bind_mount_across_renames() {
     use crate::fs::native_namei::{working_dir, Mount as MountId};
