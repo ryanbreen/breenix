@@ -672,16 +672,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
 
-    if let WriteOperation::Pipe { pipe_buffer, is_nonblocking } = &write_op {
-        let mut small = [0u8; regular_read::SMALL];
-        if let Some(bytes) = small.get_mut(..count as usize) {
-            if let Err(errno) = super::userptr::read_user_bytes(bytes.as_mut_ptr(), buf_ptr, bytes.len()) {
-                return SyscallResult::Err(errno);
-            }
-            return super::blocking_io::write_pipe(pipe_buffer, bytes, bytes.len(), *is_nonblocking);
-        }
-    }
-
     // Only byte-stream descriptors opt into a bounded snapshot. In particular,
     // do not split a pipe's atomic write, a socket message or a device record.
     let bounded = matches!(write_op, WriteOperation::Pipe { .. } | WriteOperation::Fifo { .. });
@@ -690,9 +680,22 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         _ if bounded => (count as usize).min(regular_read::CHUNK),
         _ => count as usize,
     };
-    let buffer = match copy_from_user(buf_ptr, copy_length) {
-        Ok(buf) => buf,
-        Err(errno) => return SyscallResult::Err(errno),
+    let mut small = [0u8; regular_read::SMALL];
+    let mut large;
+    let buffer: &mut [u8] = match small.get_mut(..copy_length) {
+        Some(small) => {
+            if let Err(errno) = super::userptr::read_user_bytes(small.as_mut_ptr(), buf_ptr, copy_length) {
+                return SyscallResult::Err(errno);
+            }
+            small
+        }
+        None => {
+            large = match copy_from_user(buf_ptr, copy_length) {
+                Ok(buf) => buf,
+                Err(errno) => return SyscallResult::Err(errno),
+            };
+            &mut large
+        }
     };
 
     // Now perform the actual I/O operation without holding the manager lock
@@ -766,7 +769,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             &description,
             unprivileged,
             size_limit,
-            buffer.as_slice().into(),
+            (&*buffer).into(),
             signal_limit,
         ) {
             Ok(bytes) => SyscallResult::Ok(bytes),

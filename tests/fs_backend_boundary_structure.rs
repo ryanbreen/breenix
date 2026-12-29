@@ -202,7 +202,7 @@ fn mutate(source: &str, needle: &str, replacement: &str) -> String {
 fn open_truncate_resize_function_item_is_rejected() {
     // Review of #3531: naming `resize` as a function item is not a truncate.
     let mutated = mutate(&open_source(),
-        "if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {\n                return SyscallResult::Err(error.into());\n            }",
+        "if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {\n                return SyscallResult::Err(error.into());\n            }",
         "let _resize = <dyn FileSystem as FileSystem>::resize;");
     assert_eq!(open_and_access_check(&mutated), Err("open/access must call resize".into()),
         "an uncalled FileSystem::resize item must fail the resize check");
