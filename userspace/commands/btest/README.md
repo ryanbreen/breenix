@@ -51,7 +51,8 @@ name. The report file contains the summary with its full case results.
 at its place in the layout, instead of building the package. Suite data still comes
 from the synced workspace. Commands that a case starts itself come from `PATH`,
 which stays `/usr/bin:/bin`. For flock the staged command comes first, because its
-cases start a second flock.
+cases start a second flock. The cases of strace trace `calls`, an example of
+Wonderland's `bu-sys` that is on no image, so btest builds that one program and stages it.
 
 Such a run checks an installed file rather than the synced sources, so it
 neither reads nor writes the pass records that `btest install` trusts. In the
@@ -207,7 +208,8 @@ manual sections define the interface for the hand-written `yes` goldens.
 Where an answer depends on the architecture, the suite's `hosts.tsv` has a row of
 three fields with a tab between them. On an x86_64 box, `ID golden x86_64` takes
 the case's files from `hosts/x86_64/golden/ID.{out,err,status}`, and
-`ID stdout x86_64` takes only its output, from `hosts/x86_64/ID.out`. The other
+`ID stdout x86_64` takes only its output, from `hosts/x86_64/ID.out`.
+`ID golden breenix` takes the files from `hosts/breenix/golden` on every box. The other
 rows are for Wonderland's tests on other systems.
 
 The runner's suite includes `fixtures/wrong-usage-help.out`. Substitute it

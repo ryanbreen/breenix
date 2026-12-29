@@ -373,8 +373,13 @@ fn run(packages: &[String], installed: bool, id: &str, json: bool) -> Result<Run
     if toolchain.is_empty() {
         return Err("empty toolchain id".into());
     }
+    let cache = home.join(".cache/btest/target");
+    let helper = |package: &str| match package {
+        "strace" => traced_program(&workspace, &cache).map(Some),
+        _ => Ok(None),
+    };
     if installed {
-        let (suites, failed) = installed::run(&names, &graph, id, json)?;
+        let (suites, failed) = installed::run(&names, &graph, &helper, id, json)?;
         return Ok(Run {
             selection: names,
             unknown,
@@ -384,7 +389,6 @@ fn run(packages: &[String], installed: bool, id: &str, json: bool) -> Result<Run
             failed,
         });
     }
-    let cache = home.join(".cache/btest/target");
     let mut results = Vec::new();
     let mut suites = Vec::new();
     for package in &names {
@@ -432,7 +436,10 @@ fn run(packages: &[String], installed: bool, id: &str, json: bool) -> Result<Run
                 Ok(digest) => {
                     build.insert("status".into(), "ok".into());
                     build.insert("sha256".into(), digest.clone().into());
-                    match run_suite(&pass.dir, &suite, &binary, false, id, json) {
+                    let cases = helper(&suite.program).and_then(|helper| {
+                        run_suite(&pass.dir, &suite, &binary, helper.as_deref(), false, id, json)
+                    });
+                    match cases {
                         Ok(cases) => {
                             match pass.record(&cases, suite.cases.len(), &digest) {
                                 Ok(complete) => failed |= !complete,
@@ -462,6 +469,20 @@ fn run(packages: &[String], installed: bool, id: &str, json: bool) -> Result<Run
         tree,
         failed,
     })
+}
+
+/// Build what the cases of strace trace: an example of bu-sys that makes the system calls its
+/// arguments name. It is no command, so no image has it.
+fn traced_program(workspace: &Path, cache: &Path) -> Result<PathBuf, String> {
+    let mut build_calls = release_build(cargo(workspace)?, cache);
+    build_calls.args(["-p", "bu-sys", "--example", "calls"]);
+    match build(build_calls).1 {
+        Some(error) => Err(format!("the program that the cases trace: {error}")),
+        None => Ok(cache.join(format!(
+            "{}-breenix/release/examples/calls",
+            env::consts::ARCH
+        ))),
+    }
 }
 
 fn release_build(mut cmd: Command, cache: &Path) -> Command {
@@ -558,6 +579,7 @@ fn run_suite(
     dir: &Path,
     suite: &Suite,
     binary: &Path,
+    helper: Option<&Path>,
     installed: bool,
     id: &str,
     json: bool,
@@ -623,6 +645,10 @@ fn run_suite(
     } else {
         copy(binary, &staged, 0o555)?;
     }
+    if let Some(helper) = helper {
+        let name = helper.file_name().ok_or("a helper without a name")?;
+        copy(helper, &staged_bin.join(name), 0o555)?;
+    }
     let mut command = Command::new("/usr/bin/sudo");
     command.current_dir("/").arg("-n");
     if fixture::privileged(suite)? {
@@ -658,15 +684,18 @@ fn run_suite(
 
 /// The file that hosts.tsv names in place of `golden/ID.EXT` on this architecture:
 /// `ID golden ARCH` replaces the output, the errors, and the status, and
-/// `ID stdout ARCH` the output alone.
+/// `ID stdout ARCH` the output alone. `ID golden breenix` is for both architectures.
 fn golden(hosts: &str, arch: &str, id: &str, ext: &str) -> Option<PathBuf> {
     hosts.lines().find_map(|line| {
         let fields: Vec<_> = line.split('\t').collect();
-        match (fields[..] == [id, "golden", arch], ext) {
-            (true, "out" | "err" | "status") => {
-                Some(format!("hosts/{arch}/golden/{id}.{ext}").into())
+        let whole = [arch, "breenix"]
+            .into_iter()
+            .find(|host| fields[..] == [id, "golden", host]);
+        match (whole, ext) {
+            (Some(host), "out" | "err" | "status") => {
+                Some(format!("hosts/{host}/golden/{id}.{ext}").into())
             }
-            (false, "out") if fields[..] == [id, "stdout", arch] => {
+            (None, "out") if fields[..] == [id, "stdout", arch] => {
                 Some(format!("hosts/{arch}/{id}.out").into())
             }
             _ => None,
