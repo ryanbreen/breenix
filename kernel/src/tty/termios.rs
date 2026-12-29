@@ -97,6 +97,9 @@ pub const ECHOCTL: u32 = 0o001000;
 /// Echo KILL by erasing each character on the line
 pub const ECHOKE: u32 = 0o004000;
 
+/// Show erased characters between a `\` and a `/`, as a printer must
+pub const ECHOPRT: u32 = 0o002000;
+
 /// Echo NL even if ECHO is not set
 pub const ECHONL: u32 = 0o000100;
 
@@ -143,6 +146,12 @@ pub const VSTART: usize = 8;
 /// Stop character for XON/XOFF - typically Ctrl+S
 pub const VSTOP: usize = 9;
 
+/// Show the line again - typically Ctrl+R
+pub const VREPRINT: usize = 12;
+
+/// Discard output - typically Ctrl+O. Programs can set it, and nothing acts on it, as on Linux.
+pub const VDISCARD: usize = 13;
+
 /// Literal next character - typically Ctrl+V
 pub const VLNEXT: usize = 15;
 
@@ -170,6 +179,12 @@ const CTRL_D: u8 = 0x04;
 
 /// Ctrl+Z (SUB)
 const CTRL_Z: u8 = 0x1A;
+
+/// Ctrl+O (SI)
+const CTRL_O: u8 = 0x0F;
+
+/// Ctrl+R (DC2)
+const CTRL_R: u8 = 0x12;
 
 /// Ctrl+Q (DC1/XON)
 const CTRL_Q: u8 = 0x11;
@@ -292,6 +307,8 @@ impl Default for Termios {
         c_cc[VSUSP] = CTRL_Z; // Ctrl+Z for SIGTSTP
         c_cc[VSTART] = CTRL_Q; // Ctrl+Q for XON
         c_cc[VSTOP] = CTRL_S; // Ctrl+S for XOFF
+        c_cc[VREPRINT] = CTRL_R; // Ctrl+R to show the line again
+        c_cc[VDISCARD] = CTRL_O;
         c_cc[VLNEXT] = CTRL_V; // Ctrl+V for literal next
         c_cc[VWERASE] = CTRL_W; // Ctrl+W for word erase
 

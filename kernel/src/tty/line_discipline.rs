@@ -18,7 +18,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::vec::Vec;
 
-use super::termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICRNL, IUTF8, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, IXON, IXANY, ONLCR, ONLRET, VSTART, VSTOP};
+use super::termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ECHOPRT, ICRNL, IUTF8, ISIG, VWERASE, ECHONL, IGNCR, INLCR, ISTRIP, IEXTEN, NOFLSH, VEOL, VEOL2, VLNEXT, VREPRINT, IXON, IXANY, ONLCR, ONLRET, VSTART, VSTOP};
 
 // Signal numbers from kernel/src/signal/constants.rs
 const SIGINT: u32 = 2;
@@ -105,6 +105,11 @@ pub struct LineDiscipline {
     /// to where it was typed.
     line_column: usize,
 
+    /// LNEXT was typed: the next character is ordinary input, whatever it is.
+    literal: bool,
+    /// ECHOPRT: `\` is on the screen, and the `/` that ends the erased characters is not.
+    erasing: bool,
+
     /// Output flow controlled by received START/STOP characters.
     flow_stopped: bool,
 }
@@ -130,7 +135,7 @@ impl LineDiscipline {
             termios: Termios::default(), line_buffer, cooked_queue,
             line_records, raw_queue, eof_records: 0,
             input_epoch: Arc::try_new(AtomicU64::new(0)).map_err(|_| 12)?,
-            column: 0, line_column: 0, flow_stopped: false,
+            column: 0, line_column: 0, literal: false, erasing: false, flow_stopped: false,
         })
     }
 
@@ -157,6 +162,7 @@ impl LineDiscipline {
     /// even at capacity; otherwise a full input queue could prevent START.
     pub fn can_receive(&self, c: u8) -> bool {
         if self.input_room() { return true; }
+        if self.literal { return false; }
         let mut c = if self.termios.c_iflag & ISTRIP != 0 { c & 0x7f } else { c };
         if c == b'\r' {
             if self.termios.c_iflag & IGNCR != 0 { return true; }
@@ -169,7 +175,8 @@ impl LineDiscipline {
                 && [self.termios.intr_char(), self.termios.quit_char(), self.termios.susp_char()].contains(&c) { return true; }
             if self.termios.is_canonical()
                 && (c == self.termios.erase_char() || c == self.termios.kill_char()
-                    || (self.termios.c_lflag & IEXTEN != 0 && c == self.termios.c_cc[VWERASE])
+                    || (self.termios.c_lflag & IEXTEN != 0
+                        && [VWERASE, VLNEXT, VREPRINT].iter().any(|&key| c == self.termios.c_cc[key]))
                     || (c == self.termios.eof_char() && !self.line_buffer.is_empty())) { return true; }
         }
         self.termios.is_canonical() && self.input_used() < MAX_CANON
@@ -205,6 +212,9 @@ impl LineDiscipline {
         self.input_epoch.fetch_add(1, Ordering::Release);
         let was_canonical = self.termios.is_canonical();
         self.termios = termios;
+        if was_canonical != termios.is_canonical() {
+            (self.literal, self.erasing) = (false, false);
+        }
         if was_canonical && !termios.is_canonical() {
             self.raw_queue.append(&mut self.cooked_queue);
             self.raw_queue.extend(self.line_buffer.drain(..));
@@ -235,6 +245,10 @@ impl LineDiscipline {
     pub fn input_char(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) -> Option<u32> {
         self.input_epoch.fetch_add(1, Ordering::Release);
         let mut c = if self.termios.c_iflag & ISTRIP != 0 { c & 0x7f } else { c };
+        if core::mem::take(&mut self.literal) {
+            self.type_char(c, echo_fn);
+            return None;
+        }
         if c == b'\r' {
             if self.termios.c_iflag & IGNCR != 0 { return None; }
             if self.termios.c_iflag & ICRNL != 0 { c = b'\n'; }
@@ -290,7 +304,7 @@ impl LineDiscipline {
     ///
     /// In canonical mode:
     /// - Input is line-buffered
-    /// - Line editing characters (ERASE, KILL, WERASE) are interpreted
+    /// - Line editing characters (ERASE, KILL, WERASE, LNEXT, REPRINT) are interpreted
     /// - Lines are completed on newline or EOF
     fn process_canonical(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
         // A disabled (NUL) control character is ordinary input.
@@ -308,6 +322,23 @@ impl LineDiscipline {
         // Handle WERASE (word erase, Ctrl+W)
         if c != 0 && self.termios.c_lflag & IEXTEN != 0 && c == self.termios.c_cc[VWERASE] {
             self.handle_word_erase(echo_fn);
+            return;
+        }
+
+        // LNEXT (Ctrl+V). Its echo is a ^ that the next character's covers.
+        if c != 0 && self.termios.c_lflag & IEXTEN != 0 && c == self.termios.c_cc[VLNEXT] {
+            self.literal = true;
+            self.end_erasing(echo_fn);
+            if self.shows(ECHOCTL) {
+                echo_fn(b'^');
+                echo_fn(0x08);
+            }
+            return;
+        }
+
+        // REPRINT (Ctrl+R). Without ECHO it is ordinary input (black-box runs).
+        if c != 0 && self.shows(0) && self.termios.c_lflag & IEXTEN != 0 && c == self.termios.c_cc[VREPRINT] {
+            self.handle_reprint(echo_fn);
             return;
         }
 
@@ -335,8 +366,13 @@ impl LineDiscipline {
             return;
         }
 
-        // Regular character - add to line buffer
+        self.type_char(c, echo_fn);
+    }
+
+    /// Add an ordinary character to the line.
+    fn type_char(&mut self, c: u8, echo_fn: &mut dyn FnMut(u8)) {
         if self.input_used() < MAX_INPUT {
+            self.end_erasing(echo_fn);
             if self.line_buffer.is_empty() {
                 self.line_column = self.column;
             }
@@ -379,6 +415,20 @@ impl LineDiscipline {
     /// Take the line's last character off, and off the screen when `show` is set.
     fn erase_last(&mut self, show: bool, echo_fn: &mut dyn FnMut(u8)) {
         let Some((c, at)) = self.last_char() else { return };
+        if self.shows(ECHOPRT) {
+            if !core::mem::replace(&mut self.erasing, true) {
+                echo_fn(b'\\');
+                self.advance(b'\\');
+            }
+            for index in at..self.line_buffer.len() {
+                self.echo_typed(self.line_buffer[index], echo_fn);
+            }
+            self.line_buffer.truncate(at);
+            if at == 0 {
+                self.end_erasing(echo_fn);
+            }
+            return;
+        }
         self.line_buffer.truncate(at);
         if !show {
             return;
@@ -407,17 +457,37 @@ impl LineDiscipline {
         }
     }
 
+    /// ECHOPRT: end the erased characters on the screen with a `/`.
+    fn end_erasing(&mut self, echo_fn: &mut dyn FnMut(u8)) {
+        if core::mem::take(&mut self.erasing) {
+            echo_fn(b'/');
+            self.advance(b'/');
+        }
+    }
+
     /// Whether erasing shows: `flags` and ECHO are set.
     fn shows(&self, flags: u32) -> bool {
         self.termios.c_lflag & (ECHO | flags) == ECHO | flags
     }
 
-    /// Handle ERASE (backspace or DEL). Without ECHOE it is echoed instead.
+    /// Handle REPRINT (Ctrl+R): the line again, on a line of its own.
+    fn handle_reprint(&mut self, echo_fn: &mut dyn FnMut(u8)) {
+        self.end_erasing(echo_fn);
+        self.echo_typed(self.termios.c_cc[VREPRINT], echo_fn);
+        echo_fn(b'\n');
+        self.advance(b'\n');
+        self.line_column = self.column;
+        for index in 0..self.line_buffer.len() {
+            self.echo_typed(self.line_buffer[index], echo_fn);
+        }
+    }
+
+    /// Handle ERASE (backspace or DEL). Without ECHOE and ECHOPRT it is echoed instead.
     fn handle_erase(&mut self, echo_fn: &mut dyn FnMut(u8)) {
         if self.line_buffer.is_empty() {
             return;
         }
-        let show = self.shows(ECHOE);
+        let show = self.shows(ECHOE) || self.shows(ECHOPRT);
         self.erase_last(show, echo_fn);
         if !show {
             self.echo_typed(self.termios.erase_char(), echo_fn);
@@ -440,6 +510,7 @@ impl LineDiscipline {
             return;
         }
         self.line_buffer.clear();
+        self.end_erasing(echo_fn);
         self.echo_typed(self.termios.kill_char(), echo_fn);
         if self.shows(ECHOK) {
             echo_fn(b'\n');
@@ -498,6 +569,8 @@ impl LineDiscipline {
             echo_fn(c ^ 0x40);
         } else {
             echo_fn(c);
+            // A newline or a return that LNEXT made ordinary moves the cursor.
+            if matches!(c, b'\n' | b'\r') { return self.advance(c); }
         }
         self.column = self.column_after(self.column, c);
     }
@@ -615,6 +688,7 @@ impl LineDiscipline {
         self.line_records.clear();
         self.eof_records = 0;
         self.raw_queue.clear();
+        (self.literal, self.erasing) = (false, false);
     }
 
     /// Bytes held in the canonical edit buffer, before the line is complete.

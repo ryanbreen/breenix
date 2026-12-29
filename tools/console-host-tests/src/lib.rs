@@ -1073,6 +1073,68 @@ fn canonical_overflow_rings_and_keeps_editing_and_delimiter() {
     assert_eq!(&line[4094..], b"z\n");
 }
 
+/// What a pseudo-terminal of Debian 13 echoed, and what a program there read, for the same keys.
+#[test]
+fn literal_and_reprinted_input_and_erasing_on_paper() {
+    use termios::{Termios, ECHO, ECHOCTL, ECHOE, ECHOKE, ECHOPRT, ICANON, ICRNL, IEXTEN, IGNCR, ISTRIP, IUTF8, IXON, NOFLSH, VEOL};
+    // Input flags to set, local flags to set and to clear, keys, echo, and what is read.
+    type Case = (u32, u32, u32, &'static [u8], &'static [u8], &'static [u8]);
+    let cases: &[Case] = &[
+        (0, 0, 0, b"ab\x16\x03c\n", b"ab^\x08^Cc\n", b"ab\x03c\n"),
+        (0, 0, 0, b"a\x16\x16b\n", b"a^\x08^Vb\n", b"a\x16b\n"),
+        (0, 0, 0, b"a\x16\nb\n", b"a^\x08^Jb\n", b"a\nb\n"),
+        (0, 0, 0, b"a\x16\x04b\n", b"a^\x08^Db\n", b"a\x04b\n"),
+        (0, 0, 0, b"a\x16\x03\x7fb\n", b"a^\x08^C\x08 \x08\x08 \x08b\n", b"ab\n"),
+        (IGNCR, 0, 0, b"a\x16\rb\n", b"a^\x08^Mb\n", b"a\rb\n"),
+        (IXON, 0, 0, b"a\x16\x13b\n", b"a^\x08^Sb\n", b"a\x13b\n"),
+        (ISTRIP, 0, 0, b"a\x16\x83b\n", b"a^\x08^Cb\n", b"a\x03b\n"),
+        (0, 0, ECHO, b"a\x16\x03b\n", b"", b"a\x03b\n"),
+        (0, 0, ECHOCTL, b"a\x16\nb\n", b"a\nb\n", b"a\nb\n"),
+        (0, 0, IEXTEN, b"a\x16bc\n", b"a^Vbc\n", b"a\x16bc\n"),
+        (0, 0, ICANON, b"a\x16b\x12", b"a^Vb^R", b"a\x16b\x12"),
+        (0, 0, 0, b"a\x16;b;", b"a^\x08;b;", b"a;b;"),
+        (0, 0, 0, b"a\x16\x03\tb\x12c\n", b"a^\x08^C\tb^R\na^C\tbc\n", b"a\x03\tbc\n"),
+        (0, 0, 0, b"a\tb\x12\x7f\x7fc\n", b"a\tb^R\na\tb\x08 \x08\x08\x08\x08\x08\x08\x08\x08c\n", b"ac\n"),
+        (0, 0, ECHO, b"ab\x12c\n", b"", b"ab\x12c\n"),
+        (0, 0, IEXTEN, b"ab\x12c\n", b"ab^Rc\n", b"ab\x12c\n"),
+        (0, ECHOPRT, ECHOE, b"abc\x7f\x7fd\n", b"abc\\cb/d\n", b"ad\n"),
+        (0, ECHOPRT, 0, b"ab\x7f\x7f\x7fc\n", b"ab\\ba/c\n", b"c\n"),
+        (0, ECHOPRT, 0, b"ab cd\x17\x17e\n", b"ab cd\\dc ba/e\n", b"e\n"),
+        (0, ECHOPRT, 0, b"abc\x15d\n", b"abc\\cba/d\n", b"d\n"),
+        (0, ECHOPRT, ECHOKE, b"abc\x7f\x15d\n", b"abc\\c/^U\nd\n", b"d\n"),
+        (0, ECHOPRT, 0, b"abc\x7f\nd\n", b"abc\\c\n/d\n", b"ab\nd\n"),
+        (0, ECHOPRT, 0, b"abc\x7f\x03d\n", b"abc\\c^Cd\n", b"d\n"),
+        (0, ECHOPRT | NOFLSH, 0, b"abc\x7f\x03d\n", b"abc\\c^C/d\n", b"abd\n"),
+        (0, ECHOPRT, 0, b"abc\x7f\x12d\n", b"abc\\c/^R\nabd\n", b"abd\n"),
+        (0, ECHOPRT, 0, b"abc\x7f\x16\x03\n", b"abc\\c/^\x08^C\n", b"ab\x03\n"),
+        (IUTF8, ECHOPRT, 0, b"a\xc3\xa9\x7fb\n", b"a\xc3\xa9\\\xc3\xa9/b\n", b"ab\n"),
+    ];
+    for &(input, on, off, keys, echo, read) in cases {
+        let mut settings = Termios::default();
+        settings.c_iflag |= ICRNL | input;
+        settings.c_lflag = (settings.c_lflag | on) & !off;
+        settings.c_cc[VEOL] = b';';
+        let mut d = line_discipline::LineDiscipline::with_termios(settings);
+        let mut echoed = Vec::new();
+        for &key in keys { d.input_char(key, &mut |c| echoed.push(c)); }
+        let mut got = Vec::new();
+        while d.has_data() {
+            let mut part = [0; 64];
+            let n = d.read(&mut part).unwrap();
+            got.extend_from_slice(&part[..n]);
+        }
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!((shown(&echoed), shown(&got)), (shown(echo), shown(read)), "{:?}", shown(keys));
+    }
+    // With unread lines in every byte of the queue, a literal key waits for room.
+    let mut d = line_discipline::LineDiscipline::new();
+    for _ in 0..4094 { d.input_char(b'x', &mut |_| {}); }
+    d.input_char(b'\n', &mut |_| {});
+    assert!(!d.can_receive(b'y') && d.can_receive(0x16));
+    d.input_char(0x16, &mut |_| {});
+    assert!(!d.can_receive(b'\n') && !d.can_receive(0x03));
+}
+
 mod oom_allocation;
 
 #[test]
