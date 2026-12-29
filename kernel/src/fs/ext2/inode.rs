@@ -203,7 +203,8 @@ impl Ext2Inode {
         // Cap the extension at this inode's length, even if the next inode
         // lies in the same device sector.
         let tail_size = superblock.inode_size().saturating_sub(128);
-        let prefix_size = 128 + if extended_times { tail_size.min(16) } else { 0 };
+        let summed = superblock.seed().is_some();
+        let prefix_size = 128 + if summed { tail_size } else if extended_times { tail_size.min(16) } else { 0 };
         let first_sector = offset_in_ext2_block / device_block_size;
         let sector_end = (offset_in_ext2_block + prefix_size).div_ceil(device_block_size);
         let mut block_buf = [0u8; 4096];
@@ -215,6 +216,9 @@ impl Ext2Inode {
         }
 
         let prefix = &block_buf[offset_in_ext2_block..offset_in_ext2_block + prefix_size];
+        if summed && !super::ext4::is_inode(superblock, inode_num, prefix) {
+            return Err(BlockError::IoError);
+        }
         let (base, extra) = prefix.split_at(128);
         let mut time_extra = [0; 3];
         if let Some(size) = extra.get(..2) {
@@ -229,7 +233,12 @@ impl Ext2Inode {
                 }
             }
         }
-        Ok((Self::from_bytes(base), time_extra))
+        let mut inode = Self::from_bytes(base);
+        if superblock.is_ext4() {
+            let block = start_device_block / (superblock.block_size() / device_block_size) as u64;
+            inode = inode.placed(superblock, inode_num, block);
+        }
+        Ok((inode, time_extra))
     }
 
     /// Linux ext2 stores the upper half of each ownership ID in i_osd2.

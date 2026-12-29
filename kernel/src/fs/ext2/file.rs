@@ -4,6 +4,7 @@
 //! in the inode (direct, single/double/triple indirect blocks).
 
 use crate::block::{BlockDevice, BlockError};
+use super::ext4;
 use crate::fs::ext2::{Ext2Inode, Ext2Superblock};
 use alloc::vec::Vec;
 
@@ -110,6 +111,9 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
     superblock: &Ext2Superblock,
     logical_block: u32,
 ) -> Result<Option<u32>, BlockError> {
+    if inode.has_extents(superblock) {
+        return Ok(ext4::extent(device, inode, superblock, logical_block)?.0);
+    }
     let block_size = superblock.block_size();
     let ptrs_per_block = (block_size / 4) as u32; // 4 bytes per u32 block pointer
 
@@ -257,7 +261,24 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
     let block_size = superblock.block_size();
     let size = inode.size();
     let end = if len == 0 { size } else { offset.saturating_add(len).min(size) };
-    if block_size < 4 || offset >= end {
+    if block_size < 4 || offset >= end || inode.is_inline(superblock) {
+        return Ok(());
+    }
+    if inode.has_extents(superblock) {
+        let mut logical = offset / block_size as u64;
+        let last = end.div_ceil(block_size as u64).min(u32::MAX.into());
+        // No file has more blocks than its filesystem: a damaged one could
+        // name the same ones for ever.
+        let mut left = superblock.s_blocks_count;
+        while logical < last {
+            let (first, count) = ext4::extent(device, inode, superblock, logical as u32)?;
+            let count = u64::from(count).min(last - logical) as u32;
+            if let Some(first) = first {
+                left = left.checked_sub(count).ok_or(BlockError::IoError)?;
+                each(first, count);
+            }
+            logical += u64::from(count);
+        }
         return Ok(());
     }
     let p = (block_size / 4) as u64;
@@ -340,12 +361,19 @@ pub fn read_file<B: BlockDevice + ?Sized>(
     inode: &Ext2Inode,
     superblock: &Ext2Superblock,
 ) -> Result<Vec<u8>, BlockError> {
+    if let Some(bytes) = ext4::inline(device, inode, superblock)? {
+        return Ok(bytes);
+    }
     let file_size = inode.size() as usize;
     if file_size == 0 {
         return Ok(Vec::new());
     }
 
-    read_file_range(device, inode, superblock, 0, file_size)
+    let bytes = read_file_range(device, inode, superblock, 0, file_size)?;
+    if inode.is_dir() {
+        ext4::check_directory(inode, superblock, &bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// Read a portion of a file (for seek + read operations)
@@ -367,6 +395,11 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     offset: u64,
     length: usize,
 ) -> Result<Vec<u8>, BlockError> {
+    if let Some(mut bytes) = ext4::inline(device, inode, superblock)? {
+        bytes.drain(..offset.min(bytes.len() as u64) as usize);
+        bytes.truncate(length);
+        return Ok(bytes);
+    }
     let file_size = inode.size();
     let block_size = superblock.block_size();
 
@@ -408,8 +441,9 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     // of it. One block's pointer is looked up without memory: that is how a
     // page comes back from swap.
     let table = start_block.max(DIRECT_BLOCKS)..end_block.min(DIRECT_BLOCKS + (block_size / 4) as u32);
+    let extents = inode.has_extents(superblock);
     let single_indirect = match i_block[SINGLE_INDIRECT] {
-        block if block != 0 && table.len() > 1 => Some(read_indirect_block(device, block, block_size)?),
+        block if block != 0 && table.len() > 1 && !extents => Some(read_indirect_block(device, block, block_size)?),
         _ => None,
     };
     let physical_for = |logical: u32| match &single_indirect {
@@ -429,13 +463,20 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     let mut done = 0;
     while done < blocks {
         let logical = start_block + done as u32;
-        let Some(first) = physical_for(logical)? else {
+        // How many blocks from `logical` on lie together.
+        let (first, mut run) = match extents {
+            true => ext4::extent(device, inode, superblock, logical).map(|(first, run)| (first, run as usize))?,
+            false => (physical_for(logical)?, 1),
+        };
+        run = run.min(blocks - done);
+        let Some(first) = first else {
             // A hole: its zeros are there.
-            done += 1;
+            done += run;
             continue;
         };
-        let mut run = 1;
-        while run < max_run_blocks.min(blocks - done)
+        run = run.min(max_run_blocks);
+        while !extents
+            && run < max_run_blocks.min(blocks - done)
             && physical_for(logical + run as u32)? == first.checked_add(run as u32)
         {
             run += 1;

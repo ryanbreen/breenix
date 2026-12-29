@@ -6,13 +6,12 @@
 //! when that was taken away under open files, with the last of these.
 
 use super::{adapter::Ext2Adapter, errno::errno, fs_write_raw, live_inode::MountPin, mount_slots,
-    read_mount, read_slot, shutdown_mount, slot_for, take_slot, writeback, Ext2Fs, MountSlot, EXT2_ERROR_FS};
+    read_mount, read_slot, shutdown_mount, slot_for, take_slot, writeback, Access, Ext2Fs, MountSlot, EXT2_ERROR_FS};
 use crate::block::BlockDevice;
 use crate::fs::{errno::Errno, vfs::{mount as registry, mount_request::DiskWords, FileSystem}};
 use crate::syscall::errno::{EINVAL, EIO, EROFS};
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicUsize, Ordering};
-
 
 pub(super) struct Volume {
     /// `s_state` before this mount.
@@ -37,9 +36,12 @@ pub fn mount_volume(
     options: DiskWords,
     publish: impl FnOnce(Arc<dyn FileSystem>, u64, bool) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let mut fs = Ext2Fs::new(device, id).map_err(errno)?;
+    let mut fs = Ext2Fs::mount(device, id, true, options.noload).map_err(errno)?;
     if options.read_only {
         fs.device.set_read_only(true);
+    } else if fs.superblock.access() == Access::Read {
+        log::warn!("ext4: mounted read-only: this kernel does not write a filesystem with features {:#x} and {:#x}",
+            { fs.superblock.s_feature_incompat }, { fs.superblock.s_feature_ro_compat });
     }
     if fs.superblock.s_state & 1 == 0 && !fs.is_read_only() {
         log::warn!("ext2: this filesystem was not unmounted; check it with e2fsck");
@@ -120,7 +122,7 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
     let (is_volume, was, writable) = {
         let guard = read_mount(pin).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
-        (fs.volume.is_some(), fs.is_read_only(), fs.superblock.access() == super::Access::Write)
+        (fs.volume.is_some(), fs.is_read_only(), fs.superblock.access() == Access::Write)
     };
     if !is_volume {
         let options = if data.is_empty() { Ok(()) } else { Err(Errno(EINVAL)) };

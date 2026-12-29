@@ -3,6 +3,7 @@
 //! The superblock contains critical filesystem metadata and is always located
 //! at byte offset 1024 from the start of the device.
 
+use super::ext4::READABLE;
 use crate::block::{BlockDevice, BlockError};
 use core::mem;
 
@@ -170,19 +171,18 @@ impl Ext2Superblock {
     }
 
     /// What the features of the filesystem let this driver do. ext4 marks
-    /// with them everything that ext2 does not have. Checksums of the metadata
-    /// and directories with more links than their count can say are only for
-    /// reading, and extents, encrypted or case-folded directories, directories
-    /// of 2 GiB and more, and a journal to replay are not for us at all.
+    /// with them everything that ext2 does not have. Most of it is for reading
+    /// alone (`ext4`), and compressed, encrypted, or case-folded files, and a
+    /// device that is another's journal, are not for us at all.
     pub fn access(&self) -> Access {
         // The first format has no feature bits, and no file types.
         let (needed, written) = match self.s_rev_level {
             0 => (0, 0),
             _ => (self.s_feature_incompat, self.s_feature_ro_compat),
         };
-        if needed & !FEATURE_FILETYPE != 0 {
+        if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
-        } else if needed & FEATURE_FILETYPE == 0 || written & !WRITABLE_FEATURES != 0 {
+        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 {
             // Every record this driver writes has a file type.
             Access::Read
         } else {

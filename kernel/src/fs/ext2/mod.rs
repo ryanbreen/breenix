@@ -16,6 +16,7 @@ pub mod block_group;
 pub mod create_node;
 pub mod dir;
 pub mod errno;
+mod ext4;
 mod directory_io;
 mod data_ops;
 mod directory_extension;
@@ -25,6 +26,7 @@ pub mod file;
 pub mod generation;
 pub mod inode;
 mod inode_index;
+mod journal;
 pub mod live_inode;
 pub(crate) mod mount_device;
 pub(crate) mod mapped_io;
@@ -184,7 +186,7 @@ impl Ext2Fs {
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
     ) -> Result<Self, &'static str> {
-        Self::mount(device, mount_id, true)
+        Self::mount(device, mount_id, true, false)
     }
 
     /// A mount that reads every block from the device: the fault-injection
@@ -194,13 +196,14 @@ impl Ext2Fs {
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
     ) -> Result<Self, &'static str> {
-        Self::mount(device, mount_id, false)
+        Self::mount(device, mount_id, false, false)
     }
 
     fn mount(
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
         cached: bool,
+        noload: bool,
     ) -> Result<Self, &'static str> {
         // Before the first read, so a writer cannot change what is read here.
         let claim = Claim::mount(device.extent()).map_err(|refused| match refused {
@@ -209,35 +212,13 @@ impl Ext2Fs {
         })?;
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
-        let superblock = Ext2Superblock::read_from(device.as_ref())
-            .map_err(block_group::device_error("Failed to read ext2 superblock"))?;
-
-        if !superblock.is_valid() {
-            return Err("Invalid ext2 magic number");
-        }
-        let device_bytes = device.num_blocks().saturating_mul(device.block_size() as u64);
-        if u64::from(superblock.s_blocks_count) * superblock.block_size() as u64 > device_bytes {
-            log::warn!("ext2: {} blocks are more than the device has", { superblock.s_blocks_count });
-            return Err("ext2 filesystem larger than its device");
-        }
-        let access = superblock.access();
-        if access != Access::Write {
-            log::warn!("ext2: features {:#x} and {:#x}: {}", { superblock.s_feature_incompat }, { superblock.s_feature_ro_compat },
-                if access == Access::Read { "mounted read-only" } else { "not mounted" });
-        }
-        if access == Access::None {
-            return Err("ext2 features that this driver does not have");
-        }
-
-        // Read block group descriptors
-        let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
-            .map_err(block_group::table_error)?;
-
+        let (superblock, block_groups, replay) = journal::open(device.as_ref(), noload)?;
         let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
             .map_err(|_| "No memory for ext2 mount")?;
-        let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
-            .map_err(|_| "No memory for ext2 mount")?;
-        if access == Access::Read {
+        let mut device = mount_device::MountDevice::new(device, claim, failed.clone(), cached);
+        device.replay = replay;
+        let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
+        if superblock.access() == Access::Read {
             device.set_read_only(true);
         }
         Ok(Self {

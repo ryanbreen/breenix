@@ -20,6 +20,10 @@ mod data_ops;
 pub mod durability;
 #[path = "../../../kernel/src/fs/ext2/errno.rs"]
 pub mod errno;
+#[path = "../../../kernel/src/fs/ext2/ext4.rs"]
+mod ext4;
+#[path = "../../../kernel/src/fs/ext2/journal.rs"]
+pub mod journal;
 #[path = "../../../kernel/src/fs/ext2/block_group.rs"]
 pub mod block_group;
 #[path = "../../../kernel/src/fs/ext2/file.rs"]
@@ -303,6 +307,18 @@ impl Ext2Fs {
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
         Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
+    }
+    /// A mount as the kernel makes it, or why there is none.
+    pub fn host_open(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
+        let (superblock, block_groups, replay) = journal::open(device.as_ref(), noload)?;
+        let mut fs = Self::host_new(device, superblock, block_groups);
+        if let HostDevice::Mount(device) = &mut fs.device {
+            device.replay = replay;
+            if fs.superblock.access() == Access::Read {
+                device.set_read_only(true);
+            }
+        }
+        Ok(fs)
     }
     /// Lay down a fixture directory's records, block by block.
     pub fn write_directory_for_host(&self, ino: u32, data: &[u8]) -> Result<(), &'static str> {

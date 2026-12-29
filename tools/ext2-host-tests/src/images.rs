@@ -18,12 +18,11 @@ fn mount(disk: &Disk) -> Option<Ext2Fs> {
     Some(Ext2Fs::host_new(Box::new(disk.clone()), superblock, groups))
 }
 
-fn disk(bytes: Vec<u8>) -> Disk {
+pub fn disk(bytes: Vec<u8>) -> Disk {
     let mut disk = Disk::default();
     disk.bytes = Arc::new(Mutex::new(bytes));
     disk
 }
-
 
 fn resize(fs: &mut Ext2Fs, ino: u32, size: u64) -> Result<(), &'static str> {
     match fs.begin_resize_file_as(ino, size, false)? {
@@ -173,7 +172,7 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
 }
 
 /// Everything that a program can ask of the filesystem, once.
-fn use_all(fs: &mut Ext2Fs) {
+pub fn use_all(fs: &mut Ext2Fs) {
     let mut folders = vec![EXT2_ROOT_INO];
     let mut seen = std::collections::BTreeSet::new();
     let mut files = Vec::new();

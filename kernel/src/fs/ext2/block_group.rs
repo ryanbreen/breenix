@@ -52,6 +52,8 @@ impl Ext2BlockGroupDesc {
     /// The block group descriptor table starts immediately after the superblock.
     /// For 1024-byte blocks: superblock is in block 1, BGDT starts in block 2
     /// For 2048+ byte blocks: superblock is in block 0 (bytes 1024-2047), BGDT starts in block 1
+    /// ext4 can have larger descriptors, of which ours is the first part, and
+    /// can spread them (`Ext2Superblock::descriptor_block`).
     ///
     /// # Arguments
     /// * `device` - The block device to read from
@@ -66,17 +68,7 @@ impl Ext2BlockGroupDesc {
     ) -> Result<Vec<Self>, BlockError> {
         let block_size = superblock.block_size();
         let bg_count = superblock.block_group_count() as usize;
-        let descriptor_size = mem::size_of::<Ext2BlockGroupDesc>();
-
-        // Calculate which ext2 block contains the BGDT
-        // The BGDT starts right after the superblock
-        let bgdt_block = if block_size == 1024 {
-            // For 1024-byte blocks, superblock is in block 1, BGDT in block 2
-            2
-        } else {
-            // For larger blocks, superblock is in block 0, BGDT in block 1
-            1
-        };
+        let descriptor_size = superblock.descriptor_size()?;
 
         // Calculate how many ext2 blocks we need to read for all descriptors
         let bytes_needed = bg_count * descriptor_size;
@@ -93,34 +85,19 @@ impl Ext2BlockGroupDesc {
             .map_err(|_| BlockError::OutOfMemory)?;
         buffer.resize(ext2_blocks_needed * block_size, 0u8);
 
-        for i in 0..ext2_blocks_needed {
-            let ext2_block_num = bgdt_block + i;
-
-            // Convert ext2 block to device block(s)
-            let device_blocks_per_ext2_block = block_size / device_block_size;
-            let start_device_block = ext2_block_num * device_blocks_per_ext2_block;
-
-            for j in 0..device_blocks_per_ext2_block {
-                device.read_block(
-                    (start_device_block + j) as u64,
-                    &mut buffer[(i * block_size + j * device_block_size)
-                        ..(i * block_size + (j + 1) * device_block_size)],
-                )?;
-            }
+        let device_blocks_per_ext2_block = block_size / device_block_size;
+        for (i, buffer) in buffer.chunks_exact_mut(block_size).enumerate() {
+            let ext2_block_num = superblock.descriptor_block(i as u32, (block_size / descriptor_size) as u32);
+            device.read_blocks(ext2_block_num * device_blocks_per_ext2_block as u64, device_blocks_per_ext2_block, buffer)?;
         }
 
-        // Parse descriptors from buffer
-        for i in 0..bg_count {
-            let offset = i * descriptor_size;
-
-            // SAFETY: Reading from aligned buffer into packed struct
-            let desc: Ext2BlockGroupDesc = unsafe {
-                core::ptr::read_unaligned(
-                    buffer[offset..offset + descriptor_size].as_ptr() as *const Ext2BlockGroupDesc
-                )
-            };
-
-            descriptors.push(desc);
+        for (i, bytes) in buffer.chunks_exact(descriptor_size).take(bg_count).enumerate() {
+            // The high half of the inodes' place, where there is one.
+            if !superblock.is_descriptor(i as u32, bytes) || bytes.get(0x28..0x2c).is_some_and(|high| *high != [0; 4]) {
+                return Err(BlockError::IoError);
+            }
+            // SAFETY: `bytes` has at least the 32 bytes of the packed struct.
+            descriptors.push(unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const Ext2BlockGroupDesc) });
         }
 
         Ok(descriptors)

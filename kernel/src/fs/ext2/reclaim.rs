@@ -102,7 +102,7 @@ impl Reclaim {
         }
         // Fast symlinks keep their target in i_block, and device, FIFO and
         // socket inodes own no blocks; none of their words are pointers.
-        if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && inode.i_blocks != 0)) {
+        if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(&fs.superblock))) {
             inode.i_block = [0; 15];
         }
         let attributes = inode.i_file_acl;

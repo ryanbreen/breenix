@@ -28,6 +28,8 @@ pub struct MountDevice {
     failed: Arc<AtomicBool>,
     read_only: AtomicBool,
     cache: Option<&'static SystemCache>,
+    /// Blocks to be read from the journal: only on a read-only mount.
+    pub(super) replay: Option<super::journal::Replay>,
     /// Keeps device-node writers off the disk while the mount has it.
     _claim: Claim,
 }
@@ -42,6 +44,7 @@ impl MountDevice {
             failed,
             read_only: AtomicBool::new(read_only),
             cache,
+            replay: None,
             _claim: claim,
         }
     }
@@ -80,6 +83,15 @@ impl MountDevice {
             }
         })?;
         Ok(released)
+    }
+
+    fn read_from(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        match self.cache {
+            Some(cache) if count > 1 => cache.read_blocks(self.inner.as_ref(), start, count, buf),
+            Some(cache) if count == 1 => cache.read(self.inner.as_ref(), start, buf),
+            Some(_) => Ok(()),
+            None => self.inner.read_blocks(start, count, buf),
+        }
     }
 
     pub(super) fn set_read_only(&self, read_only: bool) {
@@ -137,7 +149,10 @@ impl BlockDevice for MountDevice {
 
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         cache_kernel::assert_io_context();
-        self.span(block, 1, buf.len())?;
+        let bytes = self.span(block, 1, buf.len())?;
+        if let Some(replay) = &self.replay {
+            return replay.read(block, 1, &mut buf[..bytes], |start, count, buf| self.read_from(start, count, buf));
+        }
         match self.cache {
             Some(cache) => cache.read(self.inner.as_ref(), block, buf),
             None => self.inner.read_block(block, buf),
@@ -155,7 +170,10 @@ impl BlockDevice for MountDevice {
 
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         cache_kernel::assert_io_context();
-        self.span(start, count, buf.len())?;
+        let bytes = self.span(start, count, buf.len())?;
+        if let Some(replay) = &self.replay {
+            return replay.read(start, count, &mut buf[..bytes], |start, count, buf| self.read_from(start, count, buf));
+        }
         match self.cache {
             Some(cache) if count != 0 => cache.read_blocks(self.inner.as_ref(), start, count, buf),
             Some(_) => Ok(()),

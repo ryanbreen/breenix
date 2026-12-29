@@ -35,7 +35,9 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Paths must be absolute"
         | "Symlink target cannot be empty"
         | "ext2 features that this driver does not have"
-        | "ext2 filesystem larger than its device" => EINVAL,
+        | "ext2 filesystem larger than its device"
+        | "ext4 journal has features that this driver does not have"
+        | "ext4 journal is on another disk" => EINVAL,
         "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"
@@ -71,6 +73,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Failed to read orphan bitmap"
         | "Failed to read superblock"
         | "Failed to read symlink data block"
+        | "Failed to read the ext4 journal"
         | "Failed to reclaim resized suffix"
         | "Failed to release mapped reservation"
         | "Failed to reserve mapped blocks"
@@ -130,6 +133,9 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "ext2 mount changed during shrink wait"
         | "ext2 mount unavailable"
         | "ext2 requires disk blocks of whole 512-byte sectors"
+        | "ext4 journal is damaged"
+        | "ext4 journal is too large"
+        | "ext4 superblock is damaged"
         | "incomplete userland generation"
         | "inode is linked"
         | "invalid userland completion record"
