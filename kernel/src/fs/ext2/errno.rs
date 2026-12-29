@@ -186,6 +186,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No memory for sync leases"
         | "No memory for sync sequences"
         | "No memory for writeback handles"
+        | "No memory to reclaim resized suffix"
         | "Out of memory for file mapping"
         | "Out of memory for file page"
         | "Out of memory for writeback"
@@ -196,6 +197,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No space for another directory block"
         | "No space for directory addressing"
         | "No space for directory data"
+        | "No space for extended attributes"
         | "No space in directory" => ENOSPC,
         "Not a directory" | "Not a directory in path" | "Parent is not a directory" => ENOTDIR,
         "Directory not empty" => ENOTEMPTY,

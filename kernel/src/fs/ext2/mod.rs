@@ -60,6 +60,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering
 use spin::RwLock;
 
 use create_node::dir_entry_type;
+use reclaim::PendingShrink;
 
 /// What statfs reports for a mounted ext2 filesystem.
 #[derive(Clone, Copy, Debug)]
@@ -106,12 +107,6 @@ pub struct Ext2Fs {
     volume: Option<volume::Volume>,
 }
 
-struct PendingShrink {
-    progress: reclaim::Reclaim,
-    owner: alloc::sync::Weak<()>,
-    failed: bool,
-}
-
 /// A live truncate caller owns its suffix work across mount-guard releases.
 /// Dropping the ticket makes unfinished work available to the finalizer.
 pub struct ShrinkTicket {
@@ -131,13 +126,16 @@ pub(crate) const EXT2_READ_ONLY: &str = "Read-only filesystem";
 /// Bitmap transitions suffix/orphan reclamation performs per write-guard hold.
 const RECLAIM_BUDGET: usize = 1024;
 
+/// How often a caller asks again for memory that a step was refused.
+const MEMORY_TRIES: u32 = 10;
+
 /// What a finalizer pass left behind.
 pub(super) enum Finalize {
     /// No queued orphan remains.
     Idle,
     /// The budget ran out; continue after releasing the guard.
     More,
-    /// An I/O step failed; retry after the service's delay.
+    /// An I/O step failed, or memory is short; retry after the service's delay.
     Retry,
 }
 
@@ -351,7 +349,7 @@ impl Ext2Fs {
         let given_up = loop {
             match self.given_up(None) {
                 Ok(Some((ino, progress))) => {
-                    self.shrink_reclaims.insert(ino, PendingShrink { progress, owner: alloc::sync::Weak::new(), failed: false });
+                    self.shrink_reclaims.insert(ino, PendingShrink::new(progress, alloc::sync::Weak::new()));
                 }
                 Ok(None) => break Finalize::Idle,
                 Err(_) => break Finalize::Retry,
@@ -483,15 +481,14 @@ impl Ext2Fs {
             if *budget == 0 {
                 return outcome.merge(Finalize::More);
             }
-            if self.shrink_reclaims[&ino].owner.strong_count() != 0 {
+            if self.shrink_reclaims[&ino].has_owner() {
                 outcome = outcome.merge(Finalize::More);
                 continue;
             }
             let mut pending = self.shrink_reclaims.remove(&ino).expect("queued shrink");
-            match pending.progress.finish(self, ino, budget) {
+            match pending.advance(self, ino, budget) {
                 Ok(true) => {}
                 result => {
-                    pending.failed |= result.is_err();
                     self.shrink_reclaims.insert(ino, pending);
                     if matches!(result, Ok(false)) {
                         return outcome.merge(Finalize::More);
@@ -572,11 +569,7 @@ impl Ext2Fs {
 
     /// Failed shrink custody belongs to this inode; unrelated files remain usable.
     pub fn check_shrink(&self, inode_num: u32) -> Result<(), &'static str> {
-        if self.shrink_reclaims.contains_key(&inode_num) {
-            Err("Unfinished ext2 shrink after I/O failure")
-        } else {
-            Ok(())
-        }
+        self.shrink_reclaims.get(&inode_num).map_or(Ok(()), |pending| Err(pending.reason()))
     }
 
     fn check_data_io(&self, ino: u32) -> Result<(), &'static str> {
@@ -960,11 +953,7 @@ impl Ext2Fs {
         custody: crate::task::thread::KillCustody,
     ) -> ShrinkTicket {
         let ticket = ShrinkTicket { inode, mount: self.mount_pin, owner, _custody: custody };
-        self.shrink_reclaims.insert(inode, PendingShrink {
-            progress,
-            owner: alloc::sync::Arc::downgrade(&ticket.owner),
-            failed: false,
-        });
+        self.shrink_reclaims.insert(inode, PendingShrink::new(progress, alloc::sync::Arc::downgrade(&ticket.owner)));
         ticket
     }
 
@@ -1893,19 +1882,26 @@ impl Ext2WriteGuard {
 
     /// Finish this syscall's suffix, keeping errors with their producer.
     /// Readers may run between batches; other mutators wait for the ticket.
+    /// While memory stays short the service has the rest: the file ends where
+    /// it is to end already, and nobody waits.
     pub fn finish_shrink(mut self, ticket: ShrinkTicket) -> Result<Self, &'static str> {
         let slot = self.slot;
+        let mut refusals = 0;
         loop {
             let fs = self.as_mut().ok_or("Missing ext2 mount")?;
             ticket.mount.verify(fs)?;
             let mut pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
-            assert!(pending.owner.ptr_eq(&alloc::sync::Arc::downgrade(&ticket.owner)));
+            assert!(pending.is_of(&ticket.owner));
             let mut budget = RECLAIM_BUDGET;
-            let result = pending.progress.finish(fs, ticket.inode, &mut budget);
+            let result = pending.advance(fs, ticket.inode, &mut budget);
             if matches!(result, Ok(true)) { return Ok(self); }
-            pending.failed |= result.is_err();
             fs.shrink_reclaims.insert(ticket.inode, pending);
-            if result.is_err() { return Err("Failed to reclaim resized suffix"); }
+            match result {
+                Ok(_) => {}
+                Err(reclaim::ReclaimError::NoMemory) if refusals == MEMORY_TRIES => return Ok(self),
+                Err(reclaim::ReclaimError::NoMemory) => refusals += 1,
+                Err(_) => return Err("Failed to reclaim resized suffix"),
+            }
             if crate::task::thread::current_kill_pending() { return Err(EXT2_ACQUIRE_KILLED); }
             drop(self);
             writeback::pause(1_000_000);
@@ -1915,7 +1911,8 @@ impl Ext2WriteGuard {
 
     /// Preserve writer serialization while allowing unrelated readers through.
     /// A killed caller's healthy work finishes in the service before a new
-    /// mutator enters. Failed suffixes retain their per-inode retry policy.
+    /// mutator enters. Suffixes that failed, or that lack memory, retain their
+    /// per-inode retry policy.
     fn wait_for_shrink_writer(mut self) -> Result<Self, &'static str> {
         let _wait_custody = crate::task::thread::KillCustody::try_enter()
             .expect("ext2 writer wait requires its write guard custody");
@@ -1924,7 +1921,7 @@ impl Ext2WriteGuard {
         loop {
             if let Some(fs) = self.as_ref() {
                 if let Some(pin) = pin { pin.verify(fs)?; }
-                if !fs.shrink_reclaims.values().any(|pending| pending.owner.strong_count() != 0 || !pending.failed) {
+                if !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
                     return Ok(self);
                 }
             } else if pin.is_none() {
@@ -2502,6 +2499,7 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
         for handle in &handles {
             crate::memory::file_map::sync_range_with_buffer(handle, 0, u64::MAX, &mut buffer)?;
         }
+        let mut tries = MEMORY_TRIES;
         loop {
             if ext2_now_ns() >= deadline { return Err("Filesystem shutdown deadline expired"); }
             let mut guard = fs_sync_guard(slot)?;
@@ -2511,6 +2509,13 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
             let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
             match progress {
+                // It can be memory that is short for a moment.
+                Finalize::Retry if tries != 0 && fs.check_written().is_ok() => {
+                    tries -= 1;
+                    drop(guard);
+                    writeback::pause(10_000_000);
+                    continue;
+                }
                 Finalize::Retry => return Err("Filesystem finalization failed"),
                 Finalize::More => { drop(guard); writeback::pause(1_000_000); continue; }
                 Finalize::Idle => {}

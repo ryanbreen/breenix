@@ -24,7 +24,7 @@ pub(super) struct Reserving {
 
 impl Preallocation {
     pub(super) fn new(fs: &mut Ext2Fs, number: u32, offset: u64, len: u64) -> Result<Self, &'static str> {
-        const NO_MEMORY: &str = "No memory for file preallocation";
+        const NO_MEMORY: &str = "No memory for file write";
         let end = offset.checked_add(len).filter(|&end| end <= fs.max_file_size())
             .ok_or("File too large")?;
         let owner = Arc::try_new(()).map_err(|_| NO_MEMORY)?;

@@ -157,6 +157,57 @@ fn a_file_that_grows_after_a_failed_write_has_zeros_there() {
     }
 }
 
+/// Whatever memory a reclaim is refused, by the heap or by the device under the
+/// bitmap, the superblock, the group table, the inode, and the block of
+/// pointers, that is no I/O error, and no more work, for which every writer
+/// would wait. The next try goes on from there.
+#[test]
+fn a_reclaim_that_is_refused_memory_says_so_at_every_step() {
+    let shrunk = || {
+        let (mut fs, ino, refused) = mounted();
+        let free = u32::from(fs.block_groups[0].bg_free_blocks_count);
+        for block in [0, 1, 12, 13, 14] {
+            fs.write_file_range(ino, block * 4096, &[7; 4096]).unwrap();
+        }
+        let pointers = fs.read_inode(ino).unwrap().i_block[12];
+        let ticket = fs.begin_resize_file_as(ino, 13 * 4096, false).unwrap().unwrap();
+        (fs, ino, refused, free, pointers, ticket)
+    };
+    for sector in [Some(24), Some(2), Some(8), Some(8 * 8 + 2), None] {
+        let (mut fs, ino, refused, free, pointers, mut ticket) = shrunk();
+        *refused.lock().unwrap() = (sector.unwrap_or(u64::from(pointers) * 8), 3);
+        for _ in 0..3 {
+            let (error, rest) = fs.advance_host_shrink(ticket).err().unwrap();
+            assert_eq!(errno(error), Errno(ENOMEM), "sector {sector:?}: {error}");
+            ticket = rest;
+        }
+        assert_eq!(refused.lock().unwrap().1, 0);
+        // Others go on meanwhile, and what they change stays.
+        let mut inode = fs.read_inode(ino).unwrap();
+        inode.i_mode ^= 0o111;
+        fs.write_inode(ino, &inode).unwrap();
+        assert!(fs.advance_host_shrink(ticket).ok().unwrap());
+        let (mode, kept) = (inode.i_mode, fs.read_inode(ino).unwrap().i_mode);
+        assert_eq!(kept, mode, "sector {sector:?}");
+        check_blocks(&fs, ino, free);
+    }
+    for nth in 0.. {
+        let (mut fs, ino, _, free, _, ticket) = shrunk();
+        let (result, refused) = fail_nth(nth, || fs.advance_host_shrink(ticket));
+        match result {
+            Ok(done) => assert!(done),
+            Err((error, rest)) => {
+                assert_eq!(errno(error), Errno(ENOMEM), "allocation {nth}: {error}");
+                assert!(fs.advance_host_shrink(rest).ok().unwrap());
+            }
+        }
+        check_blocks(&fs, ino, free);
+        if !refused {
+            break;
+        }
+    }
+}
+
 /// swapd reads a page back through here while memory is full: a buffer larger
 /// than the page is refused then, however near the page is.
 #[test]

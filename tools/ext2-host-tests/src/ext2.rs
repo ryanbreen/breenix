@@ -298,6 +298,16 @@ impl Ext2Fs {
         Ok(self.given_up(Some(ino))?.map(|(ino, progress)| ShrinkTicket(ino, progress)))
     }
 
+    /// One step of a shrink that its caller has left to the service: whether it
+    /// was the last one, or what the file's writers are told meanwhile.
+    pub fn advance_host_shrink(&mut self, ticket: ShrinkTicket) -> Result<bool, (&'static str, ShrinkTicket)> {
+        let ShrinkTicket(ino, progress) = ticket;
+        let mut pending = reclaim::PendingShrink::new(progress, alloc::sync::Weak::new());
+        let result = pending.advance(self, ino, &mut 128);
+        assert_eq!(pending.holds_writers(), result.is_ok(), "a step that has to wait holds others up, or one that need not does not");
+        result.map_err(|_| (pending.reason(), ShrinkTicket(ino, pending.into_progress())))
+    }
+
     pub fn finish_host_shrink(&mut self, ticket: ShrinkTicket) -> Result<(), &'static str> {
         let ShrinkTicket(ino, mut progress) = ticket;
         while !progress.finish(self, ino, &mut 128).map_err(|_| "Failed to reclaim resized suffix")? {}
@@ -778,7 +788,9 @@ pub(crate) mod reclaim_checks {
 
     // E1-15 review C5: a truncate publishes its shorter EOF before it
     // reclaims the suffix. A refused tail batch is retried, not reported as
-    // the I/O failure that makes the truncate fail after it took effect.
+    // the I/O failure that makes the truncate fail after it took effect. It is
+    // not reported as more work either, for which everyone would wait as long
+    // as memory is short.
     #[test]
     fn refused_tail_batch_is_retried_after_the_eof_moved() {
         const BLOCK: u64 = 4096;
@@ -792,13 +804,21 @@ pub(crate) mod reclaim_checks {
         inode.i_size = BLOCK as u32;
         fs.write_inode(1, &inode).unwrap();
         let free = fs.statfs().free_blocks;
-        let mut reclaim = fs.resize_file_disk(1, 0, false).unwrap().unwrap();
+        let reclaim = fs.resize_file_disk(1, 0, false).unwrap().unwrap();
         assert_eq!(fs.read_inode(1).unwrap().size(), 0, "the shrink did not publish its EOF");
-        file::REFUSE_TAIL_BATCH.with(|refuse| refuse.set(true));
-        let refused = reclaim.finish(&mut fs, 1, &mut 128);
-        assert!(!file::REFUSE_TAIL_BATCH.with(|refuse| refuse.get()), "the reclaim took no tail batch");
-        assert!(matches!(refused, Ok(false)), "a refused tail batch was not left to a retry");
-        assert!(reclaim.finish(&mut fs, 1, &mut 128).ok().unwrap(), "the retry did not finish");
+        let owner = Arc::new(());
+        let mut pending = reclaim::PendingShrink::new(reclaim, Arc::downgrade(&owner));
+        for _ in 0..3 {
+            file::REFUSE_TAIL_BATCH.with(|refuse| refuse.set(true));
+            let refused = pending.advance(&mut fs, 1, &mut 128);
+            assert!(!file::REFUSE_TAIL_BATCH.with(|refuse| refuse.get()), "the reclaim took no tail batch");
+            assert!(matches!(refused, Err(reclaim::ReclaimError::NoMemory)), "a refused tail batch is told as something else");
+        }
+        assert!(pending.holds_writers(), "another change came before the caller gave up");
+        drop(owner);
+        assert!(!pending.holds_writers(), "every writer waits until there is memory");
+        assert_eq!(errno::errno(pending.reason()).0, crate::syscall::errno::ENOMEM);
+        assert!(pending.advance(&mut fs, 1, &mut 128).ok().unwrap(), "the retry did not finish");
         assert_eq!(fs.statfs().free_blocks, free + 1, "the suffix block was not freed");
     }
 
