@@ -4,7 +4,9 @@
 //! A pass that reclaims threads runs under the scheduler's lock with interrupts
 //! masked, and a program that ends thousands of threads at once decides how
 //! many it finds. Entries are therefore kept in order of thread ID, and a pass
-//! costs one sort of the threads it found and one search for each.
+//! goes through them and the threads it found side by side, once those are
+//! sorted. A thread that starts and ends others all the time has a few dozen
+//! waiting here, and pays for this pass each time.
 
 use crate::task::fallible::{push_reserved, NoMemory};
 use alloc::vec::Vec;
@@ -30,14 +32,31 @@ impl<F: Copy> Retired<F> {
     /// `dead` in order.
     pub(super) fn list(&mut self, dead: &mut [u64], fence: F) {
         dead.sort_unstable();
-        self.0.retain(|(tid, _)| dead.binary_search(tid).is_ok());
+        let mut next = 0;
+        self.0.retain(|(tid, _)| {
+            next += dead[next..].iter().take_while(|dead| *dead < tid).count();
+            dead.get(next) == Some(tid)
+        });
         let known = self.0.len();
+        if known == dead.len() {
+            return;
+        }
+        let mut next = 0;
         for &tid in dead.iter() {
-            if find(&self.0[..known], tid).is_none() {
+            if self.0[..known].get(next).is_some_and(|(known, _)| *known == tid) {
+                next += 1;
+            } else {
                 push_reserved(&mut self.0, (tid, fence));
             }
         }
+        // A new thread mostly has the highest ID, and then this moves nothing.
         self.0.sort_unstable_by_key(|(tid, _)| *tid);
+    }
+
+    /// The thread at `place` in the order of thread IDs, with its fence.
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub(super) fn at(&self, place: usize) -> Option<&(u64, F)> {
+        self.0.get(place)
     }
 
     /// What has to pass before the stack of `tid` is free.
@@ -47,6 +66,10 @@ impl<F: Copy> Retired<F> {
 
     /// Drop the entries of the threads in `reclaimed`, a few of them at most.
     pub(super) fn forget(&mut self, reclaimed: &[u64]) {
+        if let &[tid] = reclaimed {
+            find(&self.0, tid).map(|at| self.0.remove(at));
+            return;
+        }
         self.0.retain(|(tid, _)| !reclaimed.contains(tid));
     }
 }

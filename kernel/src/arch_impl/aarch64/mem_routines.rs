@@ -13,8 +13,7 @@
 //! `tools/kmem-host-tests/tests/mem_routines.rs` runs the same assembly on an
 //! AArch64 host against a byte reference.
 //!
-//! x86-64 is not affected: its compiler-builtins routines already use
-//! `rep movsq` and `rep stosq`.
+//! x86-64 has its own (`arch_impl/x86_64/mem_routines.S`).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

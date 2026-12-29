@@ -2229,6 +2229,11 @@ impl Drop for Binding {
             if last && cached {
                 self.handle.filesystem.request_eviction();
             }
+            // A program and its libraries have no descriptor open while they
+            // run: hold the file for its next start, as a reader's close does.
+            if last && !removed.as_ref().is_some_and(BindingRec::writable_shared) {
+                crate::fs::vfs::path_cache::keep_closed(&self.handle);
+            }
             drop(removed);
             return;
         }
@@ -5421,6 +5426,14 @@ static READAHEAD: SpinLock<ReadaheadQueue> = SpinLock::new(ReadaheadQueue::new()
 
 fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
     f(&mut READAHEAD.lock())
+}
+
+/// Whether nobody holds the list's lock now, and so the caller does not: a
+/// shrinker may then drop a node whose windows are on the list. Another
+/// processor that takes the lock next holds it for a few steps and waits for
+/// no lock of a shrinker's caller.
+pub(crate) fn readahead_list_is_free() -> bool {
+    READAHEAD.try_lock().is_some()
 }
 
 /// The worker parks here while its queue is empty.

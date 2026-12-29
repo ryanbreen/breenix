@@ -249,6 +249,13 @@ std::thread_local! {
 fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
     READAHEAD.with(|queue| f(&mut queue.borrow_mut()))
 }
+pub(crate) fn readahead_list_is_free() -> bool {
+    READAHEAD.with(|queue| queue.try_borrow_mut().is_ok())
+}
+/// Run `f` as an allocation runs that was asked for under the list's lock.
+pub fn in_readahead_list(f: impl FnOnce()) {
+    with_readahead(|_| f());
+}
 /// Free frames and free heap bytes this thread's worker passes and hints see.
 pub fn set_readahead_free(frames: u64, bytes: u64) {
     READAHEAD_FREE.with(|free| free.set((frames, bytes)));

@@ -33,6 +33,34 @@ fn a_terminated_thread_keeps_its_first_fence_until_it_is_reclaimed() {
     assert!(retired.is_empty());
 }
 
+/// Threads start, end, and are reclaimed in any order, as on a machine whose
+/// IDs go round: each keeps the fence of the pass that first saw it dead.
+#[test]
+fn each_pass_leaves_an_entry_for_each_dead_thread_in_order() {
+    let mut retired = Retired::new();
+    let mut fences = std::collections::BTreeMap::new();
+    let mut random = 5u64;
+    for pass in 0..4000u64 {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        for tid in 0..random >> 62 {
+            fences.entry((pass * 37 + tid * 11) % 257).or_insert(pass);
+        }
+        let mut dead: Vec<u64> = fences.keys().copied().collect();
+        let turn = (random >> 40) as usize % (dead.len() + 1);
+        dead.rotate_left(turn);
+        retired.try_reserve(dead.len()).unwrap();
+        retired.list(&mut dead, pass);
+        let listed: Vec<_> = (0..).map_while(|place| retired.at(place).copied()).collect();
+        assert_eq!(listed, fences.iter().map(|(&tid, &pass)| (tid, pass)).collect::<Vec<_>>());
+        // One thread at a time, or a few of them, or some that another pass took.
+        let gone: Vec<u64> = dead.iter().copied().take((random >> 50) as usize % 5).collect();
+        fences.retain(|tid, _| !gone.contains(tid));
+        if random >> 48 & 3 != 0 {
+            retired.forget(&gone);
+        }
+    }
+}
+
 /// The scheduler as far as the threads that wait for the last pin go.
 struct Scheduler {
     unpinned_free: Vec<Box<Thread>>,
