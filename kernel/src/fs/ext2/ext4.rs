@@ -320,11 +320,18 @@ pub(super) fn inline<B: BlockDevice + ?Sized>(
 }
 
 /// Check the blocks of a directory that end in a checksum: all but those of its
-/// index.
+/// index, whose checksum is of another kind. Linux makes the first block the
+/// root of the index with the end that it had as a block of names, so these are
+/// known by where they are and by their one empty record.
 pub(super) fn check_directory(inode: &Ext2Inode, superblock: &Ext2Superblock, records: &[u8]) -> Result<(), BlockError> {
     let Some(seed) = inode.seed(superblock) else { return Ok(()) };
-    for block in records.chunks_exact(superblock.block_size()) {
-        let (records, tail) = block.split_at(block.len() - 12);
+    let indexed = inode.i_flags & super::EXT2_INDEX_FL != 0;
+    let size = superblock.block_size();
+    for (number, block) in records.chunks_exact(size).enumerate() {
+        if indexed && (number == 0 || (long(block, 0) == 0 && word(block, 4) as usize == size)) {
+            continue;
+        }
+        let (records, tail) = block.split_at(size - 12);
         if tail[..8] == *b"\0\0\0\0\x0c\0\0\xde" && sum(seed, &[records]) != long(tail, 8) {
             return Err(BlockError::IoError);
         }

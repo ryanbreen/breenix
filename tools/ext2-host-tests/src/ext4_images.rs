@@ -124,8 +124,18 @@ fn what_e2fsprogs_writes_is_read_back_equal() {
             let bytes = std::fs::read(&image).unwrap();
             let (status, said) = check(&image, &bytes);
             assert_eq!(status, 0, "{args:?}: {said}");
-            let fs = open(bytes, false).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            let mut fs = open(bytes.clone(), false).unwrap_or_else(|error| panic!("{args:?}: {error}"));
             assert_eq!(fs.superblock.access(), if *kind == "ext3" { Access::Write } else { Access::Read });
+            if has_index && { fs.superblock.s_feature_ro_compat } & 0x400 != 0 {
+                // Where Linux made the index, its root ends as a block of names does.
+                let root = fs.read_inode(EXT2_ROOT_INO).unwrap();
+                let many = fs.read_inode(fs.lookup_in_dir_bytes(&root, b"many").unwrap().unwrap()).unwrap();
+                let first = get_block_num(fs.device.as_ref(), &many, &fs.superblock, 0).unwrap().unwrap();
+                let end = (first as usize + 1) * fs.superblock.block_size();
+                let mut bytes = bytes;
+                bytes[end - 8..end - 4].copy_from_slice(b"\x0c\0\0\xde");
+                fs = open(bytes, false).unwrap();
+            }
             assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 1500, "{args:?}");
         }
     }
