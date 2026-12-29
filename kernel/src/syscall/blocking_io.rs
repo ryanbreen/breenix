@@ -11,7 +11,6 @@ use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use crate::tty::ctty::TtyRef;
 use crate::tty::jobctl::{self, JobOp};
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use spin::Mutex;
 
 /// Complete a checked publication after the caller has released object/PM locks.
@@ -129,7 +128,7 @@ pub(crate) fn write_pipe(
 /// (pipe(7)), so it needs no buffer of its size (#2400).
 pub(crate) fn write_pipe_from(
     pipe_buffer: &Arc<Mutex<PipeBuffer>>,
-    mut buffer: Vec<u8>,
+    mut buffer: &mut [u8],
     address: u64,
     count: usize,
     is_nonblocking: bool,
@@ -147,7 +146,8 @@ pub(crate) fn write_pipe_from(
             SyscallResult::Err(_) if offset > 0 => return SyscallResult::Ok(offset as u64),
             error => return error,
         }
-        buffer.truncate(count - offset);
+        let left = buffer.len().min(count - offset);
+        buffer = &mut buffer[..left];
         let next = super::userptr::read_user_bytes(buffer.as_mut_ptr(), address + offset as u64, buffer.len());
         if next.is_err() {
             return SyscallResult::Ok(offset as u64);

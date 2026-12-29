@@ -100,6 +100,10 @@ pub fn get_real_time() -> DateTime {
 /// the RTC boot time with TSC-based elapsed time.
 pub fn get_real_time_ns() -> (i64, i64) {
     let ns = wall_sample().realtime();
+    // Until the year 2262, one division of 64 bits.
+    if let Ok(ns) = i64::try_from(ns) {
+        return (ns.div_euclid(1_000_000_000), ns.rem_euclid(1_000_000_000));
+    }
     (ns.div_euclid(1_000_000_000) as i64, ns.rem_euclid(1_000_000_000) as i64)
 }
 

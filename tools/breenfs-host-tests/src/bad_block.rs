@@ -218,6 +218,55 @@ fn a_bad_node_under_a_file_time_costs_no_pending_write() {
     assert_eq!(after_restart(disk.bytes.lock().unwrap().clone()), TEXT);
 }
 
+/// The node of a file whose data is in memory can no longer be read when a time
+/// is due for the file, whether or not its inode is in memory. A read gives its
+/// data, drops its access time, and the mount goes on. A stat that finds the time
+/// of a mapping or a listing fails as on any bad node: what waits reaches the disk.
+#[test]
+fn a_bad_node_under_a_due_access_time_costs_no_pending_write() {
+    const AT: u64 = 4_000_000_000;
+    for (inode_cached, read) in [(true, true), (false, true), (true, false)] {
+        let (bytes, cold, _) = volume();
+        let disk = Disk::new(bytes);
+        let fs = mount(&disk);
+        let (file, held) = (create(&fs, b"healthy"), fs.open(cold).unwrap());
+        write(&fs, &held, b"cold").unwrap();
+        fs.sync().unwrap();
+        fs.release_caches().unwrap();
+        fs.getattr(cold).unwrap();
+        let node = disk.last_read.load(Ordering::Relaxed);
+        let read_at = |at| crate::time::with_unix_time(at, || {
+            let mut data = [0; 8];
+            assert_eq!(fs.read(&held, 0, &mut data), Ok(4), "inode cached {inode_cached}");
+            assert_eq!(data[..4], *b"cold");
+        });
+        read_at(0);
+        write(&fs, &file, TEXT).unwrap();
+        if !inode_cached { fs.inner.state.lock().inodes.clear(); }
+        fs.inner.decoded.clear();
+        fs.inner.cache.buffers().shrink(usize::MAX);
+        disk.unreadable.store(node, Ordering::Relaxed);
+        if read {
+            read_at(AT);
+            assert_eq!(fs.read_only(), Ok(false), "inode cached {inode_cached}");
+            write(&fs, &file, TEXT).unwrap();
+            fs.sync().unwrap();
+            assert_eq!(fs.failure(), None);
+            disk.unreadable.store(0, Ordering::Relaxed);
+            assert_ne!(fs.getattr(cold).unwrap().times.atime.sec as u64, AT);
+            read_at(AT);
+            assert_eq!(fs.getattr(cold).unwrap().times.atime.sec as u64, AT);
+        } else {
+            fs.touch(&held, true);
+            assert_eq!(fs.getattr(cold).map(|_| ()), Err(Errno(EIO)));
+            let _ = measurement::service(&fs);
+            assert!(fs.failure().is_some());
+            disk.unreadable.store(0, Ordering::Relaxed);
+        }
+        assert_eq!(after_restart(disk.bytes.lock().unwrap().clone()), TEXT, "inode cached {inode_cached}, read {read}");
+    }
+}
+
 /// A generation waits for memory, and holds what is left of a full volume, when
 /// the worker gets a mapped store to write. Only the worker can install that
 /// generation, so it does not wait for the space, on a damaged mount or not.

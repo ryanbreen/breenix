@@ -20,6 +20,17 @@ impl OpenFile {
         Self { fs, node, wb_seen }
     }
 
+    /// The last descriptor of this open closes. What a writer leaves is settled
+    /// by the release of the file, so only a reader's file is held for the next
+    /// open.
+    pub(crate) fn closed(&self, writes: bool) {
+        if writes {
+            super::path_cache::forget_closed(&self.node);
+        } else {
+            super::path_cache::keep_closed(&self.node);
+        }
+    }
+
     /// fsync through this description (11.6).
     pub fn fsync(&self, data_only: bool) -> Result<(), Errno> {
         self.fs.fsync_description(&self.node, data_only, &self.wb_seen)

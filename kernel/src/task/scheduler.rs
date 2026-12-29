@@ -10726,6 +10726,21 @@ pub fn get_process_display_state(owner_pid: u64) -> Option<&'static str> {
 /// Get the current thread ID
 /// This function disables interrupts to prevent deadlock with timer interrupt
 pub fn current_thread_id() -> Option<u64> {
+    // A user thread in its own system call: this CPU's pointer names it from
+    // the switch to it to the switch away, both with interrupts masked. An
+    // idle thread's, and one that boot code set, may say otherwise.
+    #[cfg(target_arch = "aarch64")]
+    if crate::arch_interrupts_enabled() {
+        // Masked, so that no switch comes between finding this CPU and the read.
+        let user = without_interrupts(|| {
+            crate::per_cpu_aarch64::current_thread()
+                .filter(|thread| thread.privilege == super::thread::ThreadPrivilege::User)
+                .map(|thread| thread.id)
+        });
+        if user.is_some() {
+            return user;
+        }
+    }
     // This CPU's state is under its own run-queue lock (E9 plan 3.2). The
     // whole scheduler adds the peers' locks, a refresh of their summaries and
     // a reschedule SGI to a peer owed a pass, on each return to EL0 (#3287).

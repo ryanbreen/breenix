@@ -620,10 +620,10 @@ pub(crate) fn cached_stat_from(
     let (root_mount, root_ino) = view.root();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_VIEW);
-    if let Some((parent, name)) = path_prefix::parent(&view, path, cred) {
+    if let Some((mount, parent, name)) = path_prefix::parent(&view, path, cred) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_STAT_R_PREFIX);
-        if !search_cached_parent(&view, root_mount, &parent, name, cred) {
+        if !search_cached_parent(&view, mount, &parent, name, cred) {
             return None;
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -631,7 +631,7 @@ pub(crate) fn cached_stat_from(
         let (_, attrs) = path_cache::cached_step(&parent, name, true)?;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_STAT_R_STEP);
-        if follow && attrs.kind == NodeKind::Symlink || covered(&view, root_mount, &attrs) {
+        if follow && attrs.kind == NodeKind::Symlink || covered(&view, mount, &attrs) {
             return None;
         }
         let answer = (!view.stale()).then_some((parent.mount, attrs));
@@ -1356,8 +1356,7 @@ fn unlink_cached_prefix(
     cred: &super::permissions::Credentials,
     unlink: &TerminalUnlink<'_>,
 ) -> Option<Result<(), u64>> {
-    let (parent, name) = path_prefix::parent(view, path, cred)?;
-    let (mount, _) = view.root();
+    let (mount, parent, name) = path_prefix::parent(view, path, cred)?;
     if !search_cached_parent(view, mount, &parent, name, cred) || view.covers_files() || view.stale()
         || !may_unlink(Mount(mount))
     {
@@ -1415,8 +1414,7 @@ fn walk_cached_prefix(
     mode: Mode,
     cred: &super::permissions::Credentials,
 ) -> Option<Result<Resolved<Vec<u8>>, u64>> {
-    let (parent, name) = path_prefix::parent(view, path, cred)?;
-    let (mount, _) = view.root();
+    let (mount, parent, name) = path_prefix::parent(view, path, cred)?;
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }

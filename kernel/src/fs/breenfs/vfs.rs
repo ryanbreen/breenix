@@ -3798,10 +3798,12 @@ impl<W: Wait> MountState<W> {
         let refused = result.is_err();
         let edited = match result {
             Ok(false) => Ok(()),
+            // Nothing is changed yet: a read of the node that failed, as any.
+            Err(error) if !self.files.poisoned() => self.observed(Err(error)),
             result => self.edited(&[ino], result).map(|_| ()),
         };
-        // A refusal that left the mount writable is a planned store's ENOMEM
-        // before its first change (DEV-275(2)). Give the stamps back and
+        // A refusal that left the mount writable is a planned store's ENOMEM or
+        // failed read before its first change (DEV-275(2)). Give the stamps back and
         // queue the inode again, so the next lookup or publication applies
         // them (review M2). If the queue refuses, the stamps still wait in
         // the slots, and this inode's next lookup applies them.
@@ -3989,6 +3991,20 @@ impl<W: Wait> MountState<W> {
         self.signal.worker.wake();
         true
     }
+    /// Whether `ino`, which loses a name, is open: whether anyone uses its VNode,
+    /// now. A file that is only kept for its next open is let go of first, and
+    /// no longer counts. The open set, which decides whether the edit leaves an
+    /// orphan, hears of a close through a queue, so it gets the answer here. A
+    /// refusal is ENOMEM, before the edit.
+    fn victim_open(&mut self, ino: u64) -> Result<bool, Errno> {
+        self.path_cache.forget_closed(ino);
+        let open = self.nodes.get(&ino).is_some_and(|node| node.vnode_count(self.overlay.as_deref()) != 0);
+        if !open && self.files.inode_open(ino) {
+            self.files.set_inode_open(ino, false).map_err(errno)?;
+        }
+        Ok(open)
+    }
+
     /// One bounded share of the node notifications. ENOMEM means a replay
     /// page was refused; the untaken notifications stay queued for a later
     /// share, which callers other than sync may leave to the next holder.
@@ -4557,6 +4573,9 @@ impl<W: Wait> MountState<W> {
             if let Some(node) = entry.vnode(self.overlay.as_deref()) {
                 if let Ok(inode) = self.files.inode(ino) {
                     entry.links = inode.nlink;
+                    if inode.nlink == 0 {
+                        self.path_cache.forget_closed(ino);
+                    }
                     if self.overlay.is_some() && inode.nlink == 0 {
                         let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
                         pin.orphaned.store(true, Ordering::Release);
@@ -5464,6 +5483,27 @@ trait PassOp<W: Wait + 'static> {
     fn front_aware(&self) -> bool {
         false
     }
+    /// The caller can do without the answer: a node that cannot be read is no
+    /// failure of the mount.
+    fn optional(&self) -> bool {
+        false
+    }
+}
+
+/// The inode whose access time a read, which has its data, wants to move. It
+/// comes from its node, which the edit needs, not from the inode cache.
+struct ReadInode(u64);
+impl<W: Wait + 'static> PassOp<W> for ReadInode {
+    type Output = ();
+    fn pass(&mut self, _: &BreenFs<W>, state: &mut MountState<W>) -> Result<(), Errno> {
+        state.files.inode(self.0).map(|_| ()).map_err(errno)
+    }
+    fn front_aware(&self) -> bool {
+        true
+    }
+    fn optional(&self) -> bool {
+        true
+    }
 }
 
 /// An operation whose passes read only metadata.
@@ -6138,7 +6178,11 @@ fn apply_inode_touches<W: Wait + 'static>(
 fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Inode) -> Result<(), ops::Error> {
     files.staged_whole(|files| files.put_inode(ino, inode))
 }
-/// The time of a touch stamp (nanoseconds since 1970, plus 1).
+/// The touch stamp of a time: nanoseconds since 1970, plus 1.
+fn time_stamp(at: Time) -> u64 {
+    (at.seconds.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(u64::from(at.nanos)).saturating_add(1)
+}
+/// The time of a touch stamp.
 fn stamp_time(stamp: u64) -> Time {
     let at = stamp - 1;
     Time { seconds: (at / 1_000_000_000) as i64, nanos: (at % 1_000_000_000) as u32 }
@@ -6166,6 +6210,47 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
+    /// A read of `node`. relatime (mount(2)) keeps an access time that is after
+    /// the file's last change and less than a day old. The node knows its times,
+    /// so nearly every read ends here, without the mount. The rare other one is
+    /// an ordinary edit, and done when the read returns: nothing of it waits for
+    /// a stat, the close, or a publication.
+    fn touch_read(&self, node: &VNode) {
+        let (sec, nsec) = crate::time::get_real_time_ns();
+        let at = Timestamp { sec, nsec: nsec as u32 };
+        let times = *node.times.lock();
+        if !self.inner.writable || (at.sec, at.nsec) <= (times.atime.sec, times.atime.nsec) || !times.read_refreshes(at) {
+            return;
+        }
+        // As in `touch`: a freeze suspends the access times. A refusal leaves
+        // the time as it is, for the next read.
+        if let Some(_frozen) = self.inner.freeze.try_enter() {
+            let _ = self.record_read(node.ino, time(at));
+        }
+    }
+
+    fn record_read(&self, ino: u64, at: Time) -> Result<(), Errno> {
+        // The device is read here, before the edit holds the mount.
+        self.passes(&mut ReadInode(ino))?;
+        let _mutation = i7::exception("mutation");
+        let mut state = self.foreground_lock_raw()?;
+        #[cfg(not(test))]
+        let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
+        state.writable()?;
+        // As in a publication: an access time takes no space of a volume that
+        // needs it to release user data.
+        if state.below_hold() {
+            return Ok(());
+        }
+        let access = Stamps { access: time_stamp(at), modify: 0 };
+        match state.files.record_touches(ino, Stamps::default(), access) {
+            Ok(false) => Ok(()),
+            // Nothing is changed yet, and the read can do without the time.
+            Err(error) if !state.files.poisoned() => Err(errno(error)),
+            result => state.edited(&[ino], result).map(|_| ()),
+        }
+    }
+
     /// `found` in the tree, or what `held` finds of a removed directory that
     /// someone still holds, which the tree no longer has.
     fn or_removed<T>(
@@ -6191,10 +6276,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
+                // A touch since the pass that applied the pending ones is in
+                // `touch` and not in `value`: the next stat applies it.
+                let applied = state.pass_touches.as_ref().is_none_or(|touches| !touches.contains(&ino));
                 // A shrink invalidated this inode when it hid frozen pages.
                 // The drain can turn those pages into extents that survive
                 // the replayed trim's first batch, changing st_blocks.
-                let cacheable = state.publication_trim != Some(ino)
+                let cacheable = applied && state.publication_trim != Some(ino)
                     && !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
                         && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
                 Ok(AttrSnapshot { value, touch, cacheable })
@@ -7194,7 +7282,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             });
             drop(state);
             if let Some(fetcher) = fetcher {
-                self.fetch_nodes(&fetcher, &wanted, &mut held)?;
+                self.fetch_nodes(&fetcher, &wanted, &mut held, op.optional())?;
             }
             if wants_data {
                 op.fetch_data(self)?;
@@ -7293,14 +7381,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// the operation's held set (design 7.2 step 2). BlockDevice is
     /// synchronous, so submitting and parking on the completion is one
     /// ordinary cached read (ruling DEV-53(3)).
-    fn fetch_nodes(&self, fetcher: &NodeFetcher<'static, W>, wanted: &Wanted, held: &mut Held) -> Result<(), Errno> {
+    fn fetch_nodes(&self, fetcher: &NodeFetcher<'static, W>, wanted: &Wanted, held: &mut Held, optional: bool) -> Result<(), Errno> {
+        let failed = |error: super::btree::Error| if optional { errno(error.into()) } else { self.fetch_failed(error) };
         for &ptr in &wanted.nodes {
             preemption_point();
-            let node = fetcher.read_node(ptr).map_err(|error| self.fetch_failed(error))?;
+            let node = fetcher.read_node(ptr).map_err(failed)?;
             held.hold(ptr, node).map_err(|_| Errno(ENOMEM))?;
         }
         for &(addr, ceiling) in &wanted.raw {
-            let bytes = fetcher.get(addr).map_err(|error| self.fetch_failed(error))?;
+            let bytes = fetcher.get(addr).map_err(failed)?;
             held.hold_raw(addr, ceiling, bytes).map_err(|_| Errno(ENOMEM))?;
         }
         Ok(())
@@ -7745,6 +7834,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             check(parent, victim, inode.uid)?;
             crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
+            if inode.nlink == 1 { state.victim_open(victim)?; }
             let mut removed = None;
             if directory && victim_kind == NodeKind::Directory {
                 if inode.size != 0 {
@@ -8014,9 +8104,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         check(parent, victim, inode.uid)?;
         crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
-        let open = state.files.inode_open(victim)
-            || state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0);
-        if inode.nlink != 1 || open || state.files.pending_trim(victim).is_some() {
+        if inode.nlink != 1 || state.victim_open(victim)? || state.files.pending_trim(victim).is_some() {
             super::front::counters::decline(2);
             return Ok(FrontStep::Declined(state));
         }
@@ -8197,10 +8285,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         if mode == RenameMode::NoReplace && victim.is_some() {
             return Err(Errno(EEXIST));
         }
+        let victim_open = match victim {
+            Some((ino, ..)) if ino != source => state.victim_open(ino)?,
+            _ => false,
+        };
         let declined = source_attrs.kind == NodeKind::Directory || victim.is_some_and(|(ino, replaced, attrs)| {
             ino == source || attrs.kind == NodeKind::Directory || replaced.nlink != 1
-                || state.files.inode_open(ino)
-                || state.nodes.get(&ino).is_some_and(|entry| entry.vnode_count(None) != 0)
+                || victim_open
                 || state.files.pending_trim(ino).is_some()
         });
         if declined || state.files.front_rename_room((from_dir, from), (to_dir, to)).is_err() {
@@ -11763,7 +11854,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let nodes = core::mem::take(&mut staged.nodes);
         let fetcher = state.files.files.store().fetcher(nodes.ceiling());
         drop(state);
-        self.fetch_nodes(&fetcher, &nodes, &mut staged.held)?;
+        self.fetch_nodes(&fetcher, &nodes, &mut staged.held, false)?;
         for run in core::mem::take(&mut staged.wanted) {
             preemption_point();
             let blocks = read_run(self.inner.data.as_ref(), &run)?;
@@ -12745,9 +12836,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // FIFO callers can hold PM and stream locks: record only atomics here.
         // The clock itself takes no lock. In whole seconds, a read within the
         // second of a change would not be after it.
-        let at = now();
-        let stamp = (at.seconds.max(0) as u64).saturating_mul(1_000_000_000)
-            .saturating_add(u64::from(at.nanos)).saturating_add(1);
+        let stamp = time_stamp(now());
         let mut generation = self.inner.generation.load(Ordering::SeqCst);
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::Touch);
@@ -12869,7 +12958,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         // An empty read, or one at or past EOF, leaves atime alone.
         if atime && length != 0 {
-            self.touch(node, true);
+            self.touch_read(node);
         }
         Ok(length)
     }
@@ -12895,7 +12984,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             }
         }
         if atime && length != 0 {
-            self.touch(node, true);
+            self.touch_read(node);
         }
         Ok(length)
     }
@@ -12910,7 +12999,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             self.check_node(node)?;
             let read = crate::memory::file_map::read_cached_into(node, off, target, |node| self.readahead_hold(node))?;
             if read.bytes != 0 {
-                self.touch(node, true);
+                self.touch_read(node);
             }
             Ok(read)
         })())
@@ -13399,6 +13488,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             check(parent, dest_parent, source, dest)?;
             if mode == RenameMode::NoReplace && dest.is_some() {
                 return Err(Errno(EEXIST).into());
+            }
+            if let Some(dest) = dest.filter(|dest| dest.ino != source.ino && dest.nlink == 1) {
+                state.victim_open(dest.ino)?;
             }
             let mut objects = Vec::new();
             objects.try_reserve_exact(4).map_err(|_| Errno(ENOMEM))?;

@@ -661,9 +661,15 @@ impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_> {
             .then_some(child)
     }
 
-    fn entry_empty(&self, table: PhysAddr, index: usize) -> bool {
+    fn table_empty(&self, table: PhysAddr) -> bool {
         // SAFETY: child_table admitted this owned frame under the same lock.
-        (unsafe { descriptors(table) })[index].load(Ordering::Relaxed) == 0
+        let entries = unsafe { descriptors(table) };
+        // Eight entries, one cache line, for each branch.
+        entries.chunks_exact(8).all(|line| {
+            line.iter()
+                .fold(0, |set, entry| set | entry.load(Ordering::Relaxed))
+                == 0
+        })
     }
 
     fn unlink(&mut self, parent: PhysAddr, index: usize) -> FrameLease {
