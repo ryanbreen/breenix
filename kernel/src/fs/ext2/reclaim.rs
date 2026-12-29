@@ -21,9 +21,13 @@ pub(super) const BATCH_BLOCKS: usize = 1024;
 /// until the volume is mounted anew.
 static QUARANTINE: Mutex<BTreeMap<(usize, bool, u32), usize>> = Mutex::new(BTreeMap::new());
 
-/// Do not hand out inode (`inode`) or block `number`.
-pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) {
-    *QUARANTINE.lock().entry((device_key(device), inode, number)).or_insert(0) += 1;
+/// Do not hand out inode (`inode`) or block `number`. Returns whether nobody
+/// held it before.
+pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
+    let (mut held, key) = (QUARANTINE.lock(), (device_key(device), inode, number));
+    let before = held.get(&key).copied().unwrap_or(0);
+    held.insert(key, before + 1);
+    before == 0
 }
 
 /// Take one `hold` back.

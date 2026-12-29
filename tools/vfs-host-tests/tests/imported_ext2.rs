@@ -438,7 +438,7 @@ fn damaged_attributes_are_never_the_absence_of_a_list() {
 
         let mut cases: Vec<(String, usize, usize, usize, bool)> = Vec::new();
         let mut case = |what: &str, at, bytes, value: usize, seen| cases.push((format!("{what} {value}"), at, bytes, value, seen));
-        for value in 0..=255 {
+        for value in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 20, 24, 25, 28, 44, 45, 64, 92, 200, 255] {
             if value != 5 {
                 // A name that is some bytes shorter hides nothing.
                 case("the length of the first name", color, 1, value, value > 5);

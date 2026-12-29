@@ -2085,8 +2085,7 @@
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "Reclaim::prepare",
-    "Reclaim::stage"
+    "hold"
    ],
    "status": "converted"
   },

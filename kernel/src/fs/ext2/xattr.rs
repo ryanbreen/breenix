@@ -152,18 +152,10 @@ pub(super) fn behind(raw: &[u8]) -> Result<Option<usize>, &'static str> {
     Ok((start + 4 <= raw.len() && long(raw, start) == MAGIC).then_some(start + 4))
 }
 
-/// The volumes of whose damaged attributes the log has a line.
-static TOLD: crate::sync::SpinLock<alloc::collections::BTreeSet<usize>> = crate::sync::SpinLock::new(alloc::collections::BTreeSet::new());
-
-/// `device` is no longer mounted.
-#[cfg(not(test))]
-pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
-    TOLD.lock().remove(&device.identity());
-}
-
-/// Say in the log that inode `ino` has damaged attributes, once for a volume.
+/// Say in the log that inode `ino` has damaged attributes, once for a volume:
+/// inode 0, which there is not, is held from then on.
 fn tell<B: BlockDevice + ?Sized>(device: &B, ino: u32) {
-    if TOLD.lock().insert(device.identity()) {
+    if super::reclaim::hold(device, true, 0) {
         log::warn!("ext2: the extended attributes of inode {} are damaged; run e2fsck on this disk", ino);
     }
 }
