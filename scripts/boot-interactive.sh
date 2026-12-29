@@ -58,8 +58,7 @@
 #                        after its handoff the window shows the GPU kernel console. The window is -display cocoa,gl=es, a run without
 #                        one has SPICE GL on a local socket. After the VM stops, scripts/check-host-renderer.py
 #                        judges the run's host renderer attestation, host-renderer.json beside the serial log,
-#                        and a refused attestation fails the boot. BREENIX_QEMU_GL_BINARY names another GL
-#                        QEMU, such as the planted software-renderer copy (scripts/qemu-gl/plant-software-renderer.sh).
+#                        and a refused attestation fails the boot. BREENIX_QEMU_GL_BINARY names another GL QEMU.
 #
 # Ctrl-A X quits QEMU; Ctrl-A C toggles the QEMU monitor. Ctrl-C goes to the guest.
 # Each step prints a "==> " line so a watcher can tell building from booting.
@@ -346,8 +345,7 @@ elif [ "$GPU_GL" -eq 1 ]; then
     # The bundle draws one guest pixel per device pixel (a 2560x1600 guest in a 1280x800-point
     # window) and, like QEMU-1x, is kept out of App Nap (#1292).
     defaults write org.breenix.qemu-gl NSAppSleepDisabled -bool YES
-    # UTM's default ANGLE backend, Metal, unless the caller sets the variable (empty: ANGLE's own
-    # default, its OpenGL backend).
+    # For a QEMU from before bundle b14, which draws on Metal only when this says so (docs/gui/qemu-gl.md).
     export ANGLE_DEFAULT_PLATFORM="${ANGLE_DEFAULT_PLATFORM-metal}"
     if [ "$DISPLAY_MODE" = cocoa ]; then
         DISPLAY_ARGS=(-display cocoa,gl=es)
