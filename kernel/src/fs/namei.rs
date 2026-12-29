@@ -463,6 +463,7 @@ pub(crate) fn resolve_directory_open_from(
 /// physical path that leads to it: the caller may search the directory, and no
 /// virtual filesystem is mounted at the name. The caller still asks the mount
 /// view about the inode it finds. Everything else needs the full walk.
+#[inline(always)] // Its result is large to copy, and each caller is on a short path.
 fn search_held<'a>(
     name: &[u8],
     start: &'a WorkingDir,

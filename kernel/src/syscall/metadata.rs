@@ -11,26 +11,30 @@ const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 pub(crate) const AT_EMPTY_PATH: u32 = 0x1000;
 
 pub(crate) fn descriptor_entry(fd: i32) -> Result<FileDescriptor, u64> {
-    snapshot(fd, FdTableInner::get)
+    snapshot(fd, FdTableInner::get, |_| ()).map(|(entry, ())| entry)
 }
 
 pub(crate) fn io_entry(fd: i32) -> Result<FileDescriptor, u64> {
-    snapshot(fd, FdTableInner::get_io)
+    snapshot(fd, FdTableInner::get_io, |_| ()).map(|(entry, ())| entry)
 }
 
-fn snapshot(
+/// The entry, and what else the caller needs of the process under that lock.
+fn snapshot<T>(
     fd: i32,
     lookup: fn(&FdTableInner, i32) -> Option<&FileDescriptor>,
-) -> Result<FileDescriptor, u64> {
+    also: impl FnOnce(&crate::process::Process) -> T,
+) -> Result<(FileDescriptor, T), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let guard = crate::process::manager();
-    guard
-        .as_ref()
-        .and_then(|m| m.find_process_by_thread(tid))
-        .and_then(|(_, p)| lookup(&p.fd_table, fd))
-        .ok_or(EBADF as u64)?
-        .try_snapshot()
-        .map_err(|error| error as u64)
+    let (_, process) = guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).ok_or(EBADF as u64)?;
+    let entry = lookup(&process.fd_table, fd).ok_or(EBADF as u64)?;
+    Ok((entry.try_snapshot().map_err(|error| error as u64)?, also(process)))
+}
+
+/// `directory` with the caller's credentials, which fchdir checks it by.
+pub(crate) fn directory_and_credentials(fd: i32) -> Result<(namei::WorkingDir, Credentials), u64> {
+    let (entry, cred) = snapshot(fd, FdTableInner::get, |process| Credentials::of(process, false))?;
+    Ok((directory_of(entry)?, cred))
 }
 
 pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {

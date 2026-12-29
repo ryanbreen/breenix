@@ -3878,8 +3878,8 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
 
-    match crate::fs::namei::working_dir(&resolved) {
-        Ok(dir) => enter_working_dir(dir),
+    match crate::fs::namei::working_dir(&resolved).and_then(|dir| Ok((dir, current_file_credentials()?))) {
+        Ok((dir, cred)) => enter_working_dir(dir, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -3891,8 +3891,8 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
 /// * ENOTDIR - `fd` does not refer to a directory
 /// * EACCES - The caller may not search the directory
 pub fn sys_fchdir(fd: u64) -> SyscallResult {
-    match super::metadata::directory(fd as i32) {
-        Ok(dir) => enter_working_dir(dir),
+    match super::metadata::directory_and_credentials(fd as i32) {
+        Ok((dir, cred)) => enter_working_dir(dir, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -3900,8 +3900,8 @@ pub fn sys_fchdir(fd: u64) -> SyscallResult {
 /// Make `dir` the calling process's working directory, as chdir and fchdir
 /// do once they hold it: the caller must be able to search it. Every thread
 /// that shares the working directory moves with it.
-fn enter_working_dir(dir: crate::fs::namei::WorkingDir) -> SyscallResult {
-    if let Err(errno) = current_file_credentials().and_then(|cred| crate::fs::namei::may_search(&dir, &cred)) {
+fn enter_working_dir(dir: crate::fs::namei::WorkingDir, cred: &FileCredentials) -> SyscallResult {
+    if let Err(errno) = crate::fs::namei::may_search(&dir, cred) {
         return SyscallResult::Err(errno);
     }
 
