@@ -14,6 +14,7 @@
     {"id": "patch", "argv": ["demo-patch", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "signals", "argv": ["demo-signals", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "text", "argv": ["demo-text", "--check"], "source": "manual", "timeout_ms": 20000},
+    {"id": "tmux", "argv": ["demo-tmux", "--check"], "source": "manual", "timeout_ms": 20000},
     {"id": "users", "argv": ["demo-users", "--check"], "source": "manual", "timeout_ms": 20000}
   ]
 }
