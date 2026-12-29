@@ -33,6 +33,10 @@ pub use attribute_support::{process, task, test_control};
 pub mod vfs;
 pub mod fs {
     pub use crate::{attrs, errno, permissions, vfs};
+    // `vfs::swap_files` asks which thread writes to the file of an area.
+    pub mod breenfs {
+        pub use crate::node_cache;
+    }
 }
 #[path = "test_clock.rs"]
 pub mod time;

@@ -3776,18 +3776,7 @@ impl<W: Wait> MountState<W> {
             self.files.make_room(1).map_err(errno)?;
         }
         self.touches.remove(&ino);
-        let mut open = touched.take(generation);
-        let mut older = Stamps::default();
-        if self.files.log.is_some() {
-            // Scratch was forked before N applied its deferred times. Inherit
-            // those once, before this inode's first N+1 observation or edit.
-            // This also covers the scratch view used during bounded replay.
-            older = touched.inherit_frozen(generation - 1);
-        } else {
-            let late = touched.take_unsampled(generation - 1);
-            open.access = open.access.max(late.access);
-            open.modify = open.modify.max(late.modify);
-        }
+        let (older, open) = touched.take_pending(generation, self.files.log.is_some());
         if (older.is_empty() && open.is_empty())
             || self.failed
             || self.committer.as_ref().is_none_or(Committer::read_only)
@@ -7718,7 +7707,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             entry.node = Arc::downgrade(&node);
         }
         let touched = &pin.touched;
-        entry.touched = Some(touched.clone());
+        // The times of an open that ended are not in the tree yet.
+        if let Some(ended) = entry.touched.replace(touched.clone()).filter(|ended| !Arc::ptr_eq(ended, touched)) {
+            let generation = state.open_generation();
+            let (older, open) = ended.take_pending(generation, state.files.log.is_some());
+            touched.record_latest(generation, older);
+            touched.record_latest(generation, open);
+            if touched.pending() { self.inner.events.push(touched); }
+        }
         if self.inner.writable && !staged(ino) {
             state.path_cache.opened(ino, TouchVersion::capture(touched.clone()));
         }
