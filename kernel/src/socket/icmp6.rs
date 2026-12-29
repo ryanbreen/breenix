@@ -52,6 +52,11 @@ pub fn any_open() -> bool {
     ICMP6_SOCKETS.is_used()
 }
 
+#[cfg(test)]
+pub(crate) fn hold_registry_for_test() -> impl Sized {
+    ICMP6_SOCKETS.hold()
+}
+
 struct State {
     /// What bind(2) gave.
     local: Addr,
@@ -159,6 +164,11 @@ impl Watchers {
         icmp::Watchers::in_registry(&ICMP6_SOCKETS, ident).map(Self)
     }
 
+    /// The raw sockets, for a packet that is not ICMPv6's.
+    pub fn raw() -> Self {
+        Self(icmp::Watchers::entered_as(&ICMP6_SOCKETS, None))
+    }
+
     fn each(&self, mut f: impl FnMut(&Socket, &Icmp6Sock)) {
         self.0.each_socket(|sk| {
             if let SocketProto::Icmp6(sock) = &sk.proto {
@@ -169,19 +179,18 @@ impl Watchers {
 
     /// Give `message`, of the protocol `next` in `ip`, to the raw sockets of
     /// that protocol, and an echo reply to the socket it answers. An ICMPv6
-    /// message is intact. Returns whether there is a raw socket of it.
+    /// message is intact. Returns whether it is for a raw socket, by its addresses.
     pub fn deliver(&self, ip: &Ipv6Packet, next: u8, message: &[u8]) -> bool {
         let mut known = false;
         self.each(|sk, sock| {
             if sk.protocol != u16::from(next) || !sock.raw && message[0] != ECHO_REPLY {
                 return;
             }
-            known |= sock.raw;
             let arrival = Arrival::of_v6(ip);
             let queued = sock.with_state(|s| {
-                takes_from(sk, ip.link)
-                    && s.matches(&ip.dst, &ip.src)
-                    && (!sock.raw || s.wants(ip, next, message))
+                let own = takes_from(sk, ip.link) && s.matches(&ip.dst, &ip.src);
+                known |= own && sock.raw;
+                own && (!sock.raw || s.wants(ip, next, message))
                     && s.rx.push_back(sk.common.rcvbuf(), &arrival, (ip.src.into(), 0), &[message]).is_ok()
             });
             if queued {

@@ -6,7 +6,7 @@ use super::*;
 use crate::errno::*;
 use crate::net::interface::Link;
 use crate::net::ip_options::Options;
-use crate::net::ipv4::{internet_checksum, Ipv4Packet, PROTOCOL_ICMP, PROTOCOL_TCP};
+use crate::net::ipv4::{internet_checksum, Ipv4Packet, PROTOCOL_ICMP, PROTOCOL_TCP, PROTOCOL_UDP};
 use crate::net::{igmp, nd_timer, tcp, NOW_MS, SENT};
 use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
@@ -281,6 +281,44 @@ fn a_raw_socket_sends_and_sees_any_protocol() {
     let unknown = |protocol| sent(|| arrive(&Ipv4Packet::try_build(PEER, HOST, protocol, 61, &[1; 20]).unwrap()));
     assert_eq!(unknown(254)[0][20..22], [3, 2]);
     assert!(unknown(253).is_empty());
+    // Nor does one that is for another host's packets speak for the protocol.
+    other.ops().connect(&other, &inet(FAR, 0), false).unwrap();
+    time::TICKS.fetch_add(1_000, Ordering::Relaxed);
+    assert_eq!(unknown(253)[0][20..22], [3, 2]);
+}
+
+/// A raw socket that opens or closes on another processor costs TCP and UDP no
+/// packet from the wire, and itself none.
+#[test]
+fn a_held_list_of_raw_sockets_loses_no_packet() {
+    let _serial = serial();
+    tcp::SEGMENTS.lock().unwrap().clear();
+    let raw = icmp::open(SOCK_RAW, PROTOCOL_UDP.into()).unwrap();
+    let sk = endpoint();
+    sk.ops().bind(&sk, &inet(HOST, 45411)).unwrap();
+    let datagram = net::udp::try_build_udp_packet(PEER, HOST, 53, 45411, b"answer").unwrap();
+    for (protocol, message) in [(PROTOCOL_UDP, &datagram[..]), (PROTOCOL_TCP, &[9; 20])] {
+        let packet = Ipv4Packet::try_build(PEER, HOST, protocol, 61, message).unwrap();
+        while_held(icmp::hold_raw_registry_for_test, || arrive(&packet));
+    }
+    assert_eq!((recv(&sk, 100, 0).1.data, recv(&raw, 100, 0).0), (b"answer".to_vec(), Ok(34)));
+    assert_eq!(tcp::SEGMENTS.lock().unwrap().as_slice(), [vec![9; 20]]);
+}
+
+/// Another thread that leaves the group while this one joins it finds it in the
+/// socket's list and the host's, or in neither: the host does not stay in it.
+#[test]
+fn a_group_left_while_it_is_joined_is_gone() {
+    let _serial = serial();
+    let sk = endpoint();
+    let request = [&GROUP[..], &[0; 4], &Link::Loopback.index().to_ne_bytes()].concat();
+    let (leaver, same) = (sk.clone(), request.clone());
+    let leave = move || {
+        let _ = set(&leaver, IP_DROP_MEMBERSHIP, &same);
+    };
+    masked::with_pauses(leave, || set(&sk, IP_ADD_MEMBERSHIP, &request)).unwrap();
+    assert_eq!(set(&sk, IP_DROP_MEMBERSHIP, &request), Err(EADDRNOTAVAIL));
+    assert!(!igmp::joined(Link::Loopback, GROUP));
 }
 
 #[test]

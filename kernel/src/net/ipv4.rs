@@ -382,14 +382,7 @@ fn deliver(
 /// take the protocol. One sent `to_many` draws no answer.
 fn hand_over(ip: &Ipv4Packet, to_many: bool, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
     // ICMP's own sockets are looked up with its message.
-    let raw = if ip.protocol != PROTOCOL_ICMP {
-        let Some(raw) = Watchers::of_protocol(ip.protocol) else {
-            return Ok(Handled::Retry);
-        };
-        raw
-    } else {
-        Watchers::NONE
-    };
+    let raw = if ip.protocol == PROTOCOL_ICMP { Watchers::NONE } else { Watchers::of_protocol(ip.protocol) };
     // UDP can ask for another try, so it comes first.
     let handled = match ip.protocol {
         PROTOCOL_ICMP => match icmp::IcmpPacket::parse(ip.payload) {
@@ -411,10 +404,11 @@ fn hand_over(ip: &Ipv4Packet, to_many: bool, on_tcp: impl FnOnce()) -> Result<Ha
             igmp::received(ip);
             Ok(Handled::Done)
         }
-        _ if !raw.is_empty() => Ok(Handled::Done),
+        // A raw socket that the packet is not for does not take its protocol here.
+        _ if raw.deliver_packet(ip) => return Ok(Handled::Done),
         _ => {
             icmp::send_error(ip, ip.payload, (icmp::ICMP_DEST_UNREACHABLE, icmp::PROTOCOL_UNREACHABLE));
-            Err(Mib::IpInUnknownProtos)
+            return Err(Mib::IpInUnknownProtos);
         }
     };
     if handled != Ok(Handled::Retry) {

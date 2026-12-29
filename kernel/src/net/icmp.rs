@@ -387,10 +387,7 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket, to_many: bool) -> Handled
     // The raw sockets of the protocol that an error is about.
     let of_protocol = match &quote {
         Some(quote) if quote.protocol != PROTOCOL_ICMP => Watchers::of_protocol(quote.protocol),
-        _ => Some(Watchers::NONE),
-    };
-    let Some(of_protocol) = of_protocol else {
-        return Handled::Retry;
+        _ => Watchers::NONE,
     };
     if let Some(quote) = &quote {
         let unreachable = icmp.icmp_type == ICMP_DEST_UNREACHABLE;

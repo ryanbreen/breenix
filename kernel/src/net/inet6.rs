@@ -720,9 +720,7 @@ fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
     match payload {
         Payload::Upper { next: next @ (ipv6::TCP | ipv6::UDP), message, .. } => {
             // Raw sockets see it beside its protocol.
-            let Some(watchers) = Watchers::of(None) else {
-                return Handled::Retry;
-            };
+            let watchers = Watchers::raw();
             if next == ipv6::UDP {
                 if udp::handle_udp6(ip, message) == Handled::Retry {
                     return Handled::Retry;
@@ -735,9 +733,7 @@ fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
         }
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
         Payload::Other { next, message, pointer } => {
-            let Some(watchers) = Watchers::of(None) else {
-                return Handled::Retry;
-            };
+            let watchers = Watchers::raw();
             if watchers.deliver(ip, next, message) {
                 counters::count6(Mib::IpInDelivers);
             } else {

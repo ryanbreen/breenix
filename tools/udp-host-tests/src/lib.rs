@@ -106,6 +106,21 @@ pub fn address(port: u16) -> socket::addr::SockAddr {
         port,
     }
 }
+/// Run `f` while another thread holds what `hold` gives, for a little of it.
+pub fn while_held<G>(hold: impl FnOnce() -> G + Send, f: impl FnOnce()) {
+    let (held, holds) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let guard = hold();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(guard);
+        });
+        holds.recv().unwrap();
+        f();
+    });
+}
+
 pub fn send(
     sk: &Arc<socket::object::Socket>,
     data: &[u8],

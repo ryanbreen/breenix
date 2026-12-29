@@ -3,7 +3,7 @@
 //! raw IPv6 socket (RFC 3542 sections 3 and 11).
 use super::inet6_checks::*;
 use super::tests::serial;
-use super::udp6_checks::known_peer;
+use super::udp6_checks::{bound, datagram, known_peer};
 use super::*;
 use crate::errno::*;
 use crate::net::interface::Link;
@@ -252,6 +252,19 @@ fn send(sk: &Arc<Socket>, data: &[u8]) -> Result<usize, i32> {
     sk.ops().sendmsg(sk, &mut msg)
 }
 
+/// As IPv4's (`ip4_checks.rs`): a raw socket that opens or closes on another
+/// processor costs UDP no datagram from the wire, and itself none.
+#[test]
+fn a_held_list_of_raw_sockets_loses_no_packet() {
+    let _serial = serial();
+    fresh();
+    let raw = raw(ipv6::UDP);
+    let (sk, port) = bound(OWN, ETH);
+    let datagram = datagram(OWN, port, b"answer");
+    while_held(icmp6::hold_registry_for_test, || arrive(PEER, OWN, ipv6::UDP, 64, &datagram));
+    assert_eq!((recv(&sk, 100, 0).1.data, recv(&raw, 100, 0).1.data), (b"answer".to_vec(), datagram));
+}
+
 #[test]
 fn a_raw_socket_filters_and_has_its_checksums_made() {
     let _serial = serial();
@@ -306,6 +319,13 @@ fn a_raw_socket_filters_and_has_its_checksums_made() {
     arrive(PEER, OWN, UNKNOWN, 64, &good[..5]);
     assert_eq!(recv(&other, 100, 0).0, Err(EAGAIN));
     assert!(frames().is_empty(), "a protocol that a program has draws no Parameter Problem");
+    // One for another host's packets does not speak for the protocol.
+    let mut elsewhere = PEER;
+    elsewhere[15] ^= 0x55;
+    other.ops().connect(&other, &at(elsewhere), false).unwrap();
+    after(1000);
+    arrive(PEER, OWN, UNKNOWN, 64, &good);
+    assert_eq!(frames()[0].1[40..42], [4, 1]);
     drop(other);
     after(1000);
     arrive(PEER, OWN, UNKNOWN, 64, &good);

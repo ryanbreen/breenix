@@ -15,8 +15,10 @@
 //!
 //! Both are told of the ICMP errors their own packets drew.
 //!
-//! Lock order: a registry, the socket's state, the socket's options. The
-//! receive path only tries a registry.
+//! Lock order: a registry, the socket's state, the socket's options. For an ICMP
+//! message the receive path only tries the registry. For another protocol it waits:
+//! TCP and UDP must not lose a packet because a raw socket opens or closes. A
+//! registry is held with interrupts off, and for no longer than its list takes.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -151,6 +153,11 @@ impl Registry {
         result
     }
 
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> impl Sized + '_ {
+        self.entries.lock()
+    }
+
     /// Drop the entry of a socket that is gone, which had `ident`.
     pub(super) fn leave(&self, ident: Option<u16>) {
         self.with(|entries| {
@@ -165,7 +172,12 @@ impl Registry {
 
 #[cfg(test)]
 pub(crate) fn hold_registry_for_test() -> impl Sized {
-    ICMP_SOCKETS.entries.lock()
+    ICMP_SOCKETS.hold()
+}
+
+#[cfg(test)]
+pub(crate) fn hold_raw_registry_for_test() -> impl Sized {
+    RAW_SOCKETS.hold()
 }
 
 /// socket(AF_INET, `kind`, `protocol`), for a caller the rules above allow. A
@@ -223,21 +235,24 @@ pub(super) fn free_ident(entries: &[Entry]) -> Result<u16, i32> {
 }
 
 /// The sockets one received packet may concern, taken before anything is done
-/// with it: while the registry is held elsewhere the packet has to be offered
+/// with it: while ICMP's registry is held elsewhere a message has to be offered
 /// again, and must not act twice.
 pub struct Watchers(Vec<Weak<Socket>>);
 
 impl Watchers {
     pub const NONE: Self = Self(Vec::new());
 
-    /// The raw sockets of `protocol`, which is not ICMP, unless the registry is
-    /// held.
-    pub fn of_protocol(protocol: u8) -> Option<Self> {
-        if !any_raw() {
-            return Some(Self::NONE);
+    /// The raw sockets of `protocol`, which is not ICMP.
+    pub fn of_protocol(protocol: u8) -> Self {
+        Self::entered_as(&RAW_SOCKETS, Some(u16::from(protocol)))
+    }
+
+    /// The sockets that `registry` has under `ident`, once it is free.
+    pub(super) fn entered_as(registry: &Registry, ident: Option<u16>) -> Self {
+        if !registry.is_used() {
+            return Self::NONE;
         }
-        let entries = RAW_SOCKETS.entries.try_lock()?;
-        let ident = Some(u16::from(protocol));
+        let entries = registry.entries.lock();
         let own = entries.partition_point(|entry| entry.ident < ident)
             ..entries.partition_point(|entry| entry.ident <= ident);
         let mut found = Vec::new();
@@ -245,19 +260,18 @@ impl Watchers {
         if found.try_reserve_exact(own.len()).is_ok() {
             found.extend(entries[own].iter().map(|entry| entry.socket.clone()));
         }
-        Some(Self(found))
+        Self(found)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Give each of these raw sockets the packet.
-    pub fn deliver_packet(&self, ip: &Ipv4Packet) {
+    /// Give each of these raw sockets the packet. Returns whether it is for any of
+    /// them, by their addresses and options.
+    pub fn deliver_packet(&self, ip: &Ipv4Packet) -> bool {
+        let mut known = false;
         if !self.0.is_empty() {
             let arrival = Arrival::of(ip);
-            self.each(|sk, sock| sock.take(sk, ip, &arrival, &[ip.bytes], |_| true));
+            self.each(|sk, sock| known |= sock.take(sk, ip, &arrival, &[ip.bytes], |_| true));
         }
+        known
     }
 
     /// The raw sockets and the datagram socket with `ident`, unless the
@@ -346,7 +360,8 @@ impl Watchers {
 }
 
 impl IcmpSock {
-    /// Queue `parts` of a packet for `sk`, whose this is, if it is `wanted`.
+    /// Queue `parts` of a packet for `sk`, whose this is, if it is `wanted`. Returns
+    /// whether it is for this socket, with room for it or not.
     fn take(
         &self,
         sk: &Socket,
@@ -354,17 +369,17 @@ impl IcmpSock {
         arrival: &Arrival,
         parts: &[&[u8]],
         wanted: impl FnOnce(&State) -> bool,
-    ) {
+    ) -> bool {
         let heard = hears(sk, arrival);
-        let queued = self.with_state(|s| {
-            heard
-                && wanted(s)
-                && s.matches(ip.dst_ip, ip.src_ip)
-                && s.rx.push_back(sk.common.rcvbuf(), arrival, (ip.src_ip.into(), 0), parts).is_ok()
+        let (known, queued) = self.with_state(|s| {
+            let known = heard && wanted(s) && s.matches(ip.dst_ip, ip.src_ip);
+            let from = (ip.src_ip.into(), 0);
+            (known, known && s.rx.push_back(sk.common.rcvbuf(), arrival, from, parts).is_ok())
         });
         if queued {
             sk.common.notify_readable();
         }
+        known
     }
 
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
