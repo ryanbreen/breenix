@@ -58,7 +58,10 @@ name. The report file contains the summary with its full case results.
 at its place in the layout, instead of building the package. Suite data still comes
 from the synced workspace. Commands that a case starts itself come from `PATH`,
 which stays `/usr/bin:/bin`. For flock the staged command comes first, because its
-cases start a second flock. The cases of strace trace `calls`, an example of
+cases start a second flock. A program with a set-user-ID or set-group-ID bit, such as
+su or chfn, runs as a copy without the bit. Its cases were recorded from such a copy of
+Debian's program, and the installed one refuses the runner or has rights of its own.
+The cases of strace trace `calls`, an example of
 Wonderland's `bu-sys` that is on no image, so btest builds that one program and stages it.
 
 Such a run checks an installed file rather than the synced sources, so it
@@ -220,6 +223,20 @@ the case's files from `hosts/x86_64/golden/ID.{out,err,status}`, and
 `ID golden breenix` takes the files from `hosts/breenix/golden` on every box. The other
 rows are for Wonderland's tests on other systems.
 
+`ID breenix-unsupported WORD` says that a case is not for Breenix, and why. The case does not
+run, its status is `unsupported` with the word as its `reason`, and the counts have it apart
+from the cases that passed and failed. A suite is whole when each case passed or is of this
+kind. btest knows these words, each for something that
+[Breenix does not have](../../../docs/abi/kernel-user-abi.md#what-breenix-does-not-have), and
+refuses a suite with any other. A fault never gets a word.
+
+| Word | What Breenix does not have |
+|---|---|
+| `deadline-scheduling` | the policy SCHED_DEADLINE |
+| `ip-tunnels` | IP tunnels, and so the device tunl0 |
+| `noatime-attribute` | the file attribute A |
+| `sysctl-keys` | keys of /proc/sys such as `kernel.core_modes` and `net.ipv4.neigh.*` |
+
 The runner's suite includes `fixtures/wrong-usage-help.out`. Substitute it
 for `golden/usage-help.out` in a disposable suite copy to exercise the
 failing diff. The regular golden matches the runner's usage message.
@@ -319,7 +336,7 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   restore the original time even on failure.
 * In a privileged suite, `"BTEST_UNPRIVILEGED":"1"` runs one case's command
   as the btest account, with no supplementary groups, in a case directory
-  that account owns. Use it for the refusal a privileged command gives
+  that account owns with all that is in it. Use it for the refusal a privileged command gives
   other callers. Declare it `run unprivileged` in the suite's `hosts.tsv`;
   bcapture runs the reference as user and group 65534.
 * In a privileged suite, `"BTEST_ACCOUNTS":"1"` runs one case's command as

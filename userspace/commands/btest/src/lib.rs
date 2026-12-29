@@ -607,6 +607,13 @@ fn run_suite(
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text.map_err(|e| format!("{}/hosts.tsv: {e}", dir.display()))?,
     };
+    let mut lacking = String::new();
+    for case in &suite.cases {
+        if let Some(word) = lacks(&hosts, &case.id)? {
+            lacking += &format!("{}\t{word}\n", case.id);
+        }
+    }
+    fs::write(staged_suite.join(LACKING), lacking).map_err(|e| format!("stage {LACKING}: {e}"))?;
     // Several cases can share a fixture. Its first staged copy is read-only.
     let mut staged_fixtures = BTreeSet::new();
     let mut staged_inputs = BTreeSet::new();
@@ -640,7 +647,10 @@ fn run_suite(
     let current = env::current_exe().map_err(|e| format!("current executable: {e}"))?;
     copy(&current, &supervisor, 0o555)?;
     let staged = staged_bin.join(&suite.binary);
-    if installed {
+    // The cases expect a program with the rights of its caller, as Debian's was when they were
+    // recorded. A set-ID program has others, or refuses the runner, so its suite gets a copy.
+    let set_id = fs::metadata(binary).is_ok_and(|m| m.permissions().mode() & 0o6000 != 0);
+    if installed && !set_id {
         std::os::unix::fs::symlink(binary, staged)
             .map_err(|e| format!("stage {}: {e}", binary.display()))?;
     } else {
@@ -681,6 +691,25 @@ fn run_suite(
         return Err(format!("case supervisor {status}"));
     }
     result
+}
+
+/// The cases that Breenix leaves out, in the staged suite: `ID WORD` on each line.
+const LACKING: &str = "lacking.tsv";
+
+/// What Breenix does not have on purpose, by the words that hosts.tsv uses. The section "What
+/// Breenix does not have" of docs/abi/kernel-user-abi.md names each of them. A fault has no word.
+const LACKS: [&str; 4] = ["deadline-scheduling", "ip-tunnels", "noatime-attribute", "sysctl-keys"];
+
+/// The word of a case that is not for Breenix, from its row `ID breenix-unsupported WORD`.
+fn lacks<'a>(hosts: &'a str, id: &str) -> Result<Option<&'a str>, String> {
+    let word = hosts.lines().find_map(|line| {
+        let rest = line.strip_prefix(id)?.strip_prefix('\t')?;
+        rest.strip_prefix("breenix-unsupported\t")
+    });
+    match word {
+        Some(word) if !LACKS.contains(&word) => Err(format!("{id}: Breenix has no word {word:?}")),
+        word => Ok(word),
+    }
 }
 
 /// The file that hosts.tsv names in place of `golden/ID.EXT` on this architecture:

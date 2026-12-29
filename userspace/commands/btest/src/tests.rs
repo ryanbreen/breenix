@@ -40,13 +40,14 @@ fn only_complete_pass_skips_and_each_input_invalidates_it() {
     let first = plan("tool-v1");
     assert!(!first.hit().unwrap());
     let binary = "a".repeat(64);
-    for (passed, failed) in [(0, 1), (0, 0), (1, 0)] {
+    for (passed, failed, unsupported) in [(0, 1, 1), (1, 0, 0), (0, 0, 1), (1, 0, 1)] {
         let counts = BTreeMap::from([
             ("passed".into(), Json::number(passed)),
             ("failed".into(), Json::number(failed)),
+            ("unsupported".into(), Json::number(unsupported)),
         ]);
-        first.record(&counts, 1, &binary).unwrap();
-        assert_eq!(plan("tool-v1").hit().unwrap(), passed == 1);
+        first.record(&counts, 2, &binary).unwrap();
+        assert_eq!(plan("tool-v1").hit().unwrap(), passed + unsupported == 2);
     }
     assert!(!plan("tool-v2").hit().unwrap());
     fs::write(root.0.join("userland/cat/src.rs"), "elsewhere").unwrap();
@@ -120,6 +121,15 @@ fn hosts_tsv_names_the_goldens_of_an_architecture() {
     assert_eq!(path("x86_64", "reverse", "out").as_deref(), Some("hosts/x86_64/reverse.out"));
     assert_eq!(path("x86_64", "reverse", "err"), None);
     assert_eq!(path("x86_64", "list", "tree"), None);
+}
+
+#[test]
+fn a_case_says_what_breenix_lacks_in_a_known_word() {
+    let hosts = "maximum\tmacos-unsupported\tno\nmax\tbreenix-unsupported\tdeadline-scheduling\n\
+        max\tmacos-unsupported\tno\nbad\tbreenix-unsupported\tbroken\n";
+    assert_eq!(lacks(hosts, "max"), Ok(Some("deadline-scheduling")));
+    assert_eq!(lacks(hosts, "maximum"), Ok(None));
+    assert!(lacks(hosts, "bad").is_err());
 }
 
 fn graph(root: &Path) -> Graph {

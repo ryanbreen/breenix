@@ -29,13 +29,19 @@ fn verify_refusal(program: &str, offset: u64) -> io::Result<()> {
     let layout = bu_utmp::Layout::for_file(&mut file)?;
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = vec![0; layout.size()];
-    let line: &[u8] = if program == "ftpd" { b"ftp/" } else { b"pts/" };
+    // ftpd names its process, as in ftp1962, and the client by its name in /etc/hosts.
+    let line: &[u8] = if program == "ftpd" { b"ftp" } else { b"pts/" };
+    let hosts = [&b"localhost"[..], b"127.0.0.1"];
+    // Another refusal can come between. The file ends after a few records, as a rule.
     for _ in 0..16 {
-        file.read_exact(&mut buf)?;
+        match file.read_exact(&mut buf) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            read => read?,
+        }
         let record = bu_utmp::Record::decode(&buf, layout);
         if record.kind == bu_utmp::LOGIN
             && record.line.starts_with(line)
-            && record.host == std::net::Ipv4Addr::LOCALHOST.to_string().as_bytes()
+            && hosts.contains(&&record.host[..])
         {
             return Ok(());
         }
@@ -106,12 +112,17 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
     let half = Duration::from_secs(30);
     let waits = suite.cases.iter().map(|case| case.timeout).filter(|timeout| *timeout > half).max();
     let deadline = Instant::now() + 2 * half + waits.unwrap_or_default();
+    let lacking = fs::read_to_string(suite_dir.join(super::LACKING))
+        .map_err(|e| format!("{}: {e}", super::LACKING))?;
     let mut failed = 0;
+    let mut unsupported = 0;
     let mut cases = Vec::new();
     let mut stream_error = None;
     let mut remaining = SCRATCH_LIMIT;
     for (case, caller) in suite.cases.iter().zip(&callers) {
         let start = Instant::now();
+        let mut rows = lacking.lines().filter_map(|line| line.split_once('\t'));
+        let lacks = rows.find(|(id, _)| *id == case.id).map(|(_, word)| word);
         let scratch = root.join(&case.id);
         // The linked programs are not the case's own data.
         let linked = match caller {
@@ -136,6 +147,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             )
         };
         let comparison = match &clock {
+            _ if lacks.is_some() => Ok(None),
             Some(clock) => clock
                 .run(case, run)
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
@@ -153,20 +165,21 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         let comparison = budget.check().and(comparison);
         remaining = budget.remaining.get();
         let cleanup = remove_scratch(&scratch);
-        let (status, diagnostic) = match (comparison, cleanup) {
-            (Ok(None), Ok(())) => ("pass", Json::Null),
-            (Ok(Some(diff)), Ok(())) => ("fail", diff.into()),
-            (Err(error), _) => ("error", error.into()),
-            (_, Err(error)) => ("error", format!("scratch cleanup: {error}").into()),
+        let (status, key, diagnostic) = match (lacks, comparison, cleanup) {
+            (Some(word), ..) => ("unsupported", "reason", word.into()),
+            (_, Ok(None), Ok(())) => ("pass", "", Json::Null),
+            (_, Ok(Some(diff)), Ok(())) => ("fail", "diff", diff.into()),
+            (_, Err(error), _) => ("error", "error", error.into()),
+            (_, _, Err(error)) => ("error", "error", format!("scratch cleanup: {error}").into()),
         };
-        failed += usize::from(status != "pass");
+        failed += usize::from(matches!(status, "fail" | "error"));
+        unsupported += usize::from(status == "unsupported");
         let mut entry = vec![
             ("id".into(), case.id.clone().into()),
             ("status".into(), status.into()),
             ("ms".into(), Json::number(start.elapsed().as_millis())),
         ];
         if status != "pass" {
-            let key = if status == "fail" { "diff" } else { "error" };
             entry.push((key.into(), diagnostic));
         }
         let mut fields: std::collections::BTreeMap<_, _> = entry.into_iter().collect();
@@ -190,8 +203,9 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         return Err(error);
     }
     Ok(Json::object([
-        ("passed", Json::number(cases.len() - failed)),
+        ("passed", Json::number(cases.len() - failed - unsupported)),
         ("failed", Json::number(failed)),
+        ("unsupported", Json::number(unsupported)),
         ("cases", Json::Array(cases)),
     ]))
 }
@@ -366,8 +380,7 @@ fn run_case(
     match caller {
         Caller::Root => {}
         &Caller::Unprivileged(uid, gid) => {
-            std::os::unix::fs::chown(scratch, Some(uid), Some(gid))
-                .map_err(|e| format!("{}: {e}", scratch.display()))?;
+            give(scratch, uid, gid).map_err(|e| format!("{}: {e}", scratch.display()))?;
             // Std clears the supplementary groups before it changes the user.
             command.uid(uid).gid(gid);
         }
@@ -608,6 +621,18 @@ impl<R: Read + AsFd> Stream<R> {
         }
         Ok(())
     }
+}
+
+/// Make an account the owner of a path and of all that is in it, the
+/// symbolic links themselves and not what they name.
+fn give(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid))?;
+    if fs::symlink_metadata(path)?.is_dir() {
+        for entry in fs::read_dir(path)? {
+            give(&entry?.path(), uid, gid)?;
+        }
+    }
+    Ok(())
 }
 
 fn execute(
