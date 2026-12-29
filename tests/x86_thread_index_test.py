@@ -46,7 +46,21 @@ mod task {
         }
     }
     pub mod scheduler {
-        pub use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+        pub use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+        /// The atomic of the slots' keys, which counts how often it is read.
+        pub struct AtomicU64(std::sync::atomic::AtomicU64);
+        thread_local! { pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        impl AtomicU64 {
+            pub const fn new(value: u64) -> Self { Self(std::sync::atomic::AtomicU64::new(value)) }
+            pub fn load(&self, order: Ordering) -> u64 {
+                READ.with(|read| read.set(read.get() + 1));
+                self.0.load(order)
+            }
+        }
+        impl std::ops::Deref for AtomicU64 {
+            type Target = std::sync::atomic::AtomicU64;
+            fn deref(&self) -> &Self::Target { &self.0 }
+        }
         pub use super::thread::Thread;
         #[derive(Clone, Copy, PartialEq)]
         pub enum ThreadState { Ready, Terminated }
@@ -90,6 +104,13 @@ mod task {
                 }
             }
 
+            /// How many slots a lookup of `tid` reads: `find` loads each one's key once.
+            fn slots_read(tid: u64) -> usize {
+                READ.with(|read| read.set(0));
+                let _ = find(tid);
+                READ.with(|read| read.get())
+            }
+
             pub fn run() {
                 let mut threads = BTreeMap::new();
                 let mut add = |threads: &mut BTreeMap<_, _>, tid| {
@@ -116,8 +137,9 @@ mod task {
                 compare(&threads);
                 // Every slot has been used, so no lookup ends at an empty one.
                 assert!(INDEX.iter().all(|slot| slot.key.load(Ordering::Acquire) != EMPTY));
-                let far = INDEX.iter().map(|slot| slot.reach.load(Ordering::Acquire)).max().unwrap();
-                assert!(far <= 100, "a lookup reads {far} slots with no more than 100 threads");
+                let absent = 1_000_000..1_000_000 + INDEX.len() as u64;
+                let most = threads.keys().copied().chain(absent).map(slots_read).max().unwrap();
+                assert!((1..=101).contains(&most), "a lookup reads {most} slots with no more than 100 threads");
 
                 // A bomb: the table nearly full, and then empty of it again.
                 for tid in 20_000..23_800 { add(&mut threads, tid); }

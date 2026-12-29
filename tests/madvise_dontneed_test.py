@@ -2,7 +2,8 @@
 
 `dontneed_pass` and `discard_anonymous` are the kernel's own text over an
 address space of plain maps. Each range is compared with the rule applied to
-one page after the other, as madvise(2) says it.
+one page after the other, as madvise(2) says it. Between two holds of the
+mapping lock another thread may write to a page that was already given back.
 """
 
 import subprocess
@@ -129,8 +130,14 @@ thread_local! {
     static SPACE: RefCell<Option<Arc<Space>>> = const { RefCell::new(None) };
     static RELEASED: Cell<u64> = const { Cell::new(0) };
     static READ: Cell<usize> = const { Cell::new(0) };
+    static OTHERS: RefCell<Option<Box<dyn FnMut(&mut SpaceMut)>>> = const { RefCell::new(None) };
 }
-fn current_space() -> Result<Arc<Space>, u64> { Ok(SPACE.with(|space| space.borrow().clone().unwrap())) }
+/// Each hold of the mapping lock starts here, so what other threads did before it does too.
+fn current_space() -> Result<Arc<Space>, u64> {
+    let space = SPACE.with(|space| space.borrow().clone().unwrap());
+    OTHERS.with(|others| if let Some(others) = others.borrow_mut().as_mut() { others(&mut space.change_current()) });
+    Ok(space)
+}
 
 @PASS@
 const DISCARD_PAGES: usize = @PAGES@;
@@ -178,8 +185,64 @@ impl Random {
     }
 }
 
+/// Give back a mapping whose pages are as `pages` says, while another thread
+/// writes to each page as soon as it is gone. Each page goes once: what the
+/// other thread wrote stays. Returns how many it wrote.
+fn beside_a_writer(pages: &[Is]) -> usize {
+    let base = 0x1ff_0000;
+    let end = base + pages.len() as u64 * PAGE_SIZE;
+    let mut space = SpaceMut::default();
+    let mut table = ProcessPageTable::default();
+    space.mapping.0.push(Vma { start: VirtAddr(base), end: VirtAddr(end), flags: MmapFlags(34) });
+    let mut held = Vec::new();
+    for (at, page) in (base..end).step_by(4096).zip(pages) {
+        match *page {
+            Is::There(byte, flags) => { table.pages.insert(at, (Box::new([byte; 4096]), PageTableFlags(flags))); }
+            Is::Swapped => { table.swapped.0.insert(at, 1); }
+            Is::Absent => continue,
+        }
+        held.push(at);
+    }
+    space.tables.table = Some(Box::new(table));
+    let space = Arc::new(Space(RefCell::new(space)));
+    SPACE.with(|current| *current.borrow_mut() = Some(space.clone()));
+    let written = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let (log, mut left) = (written.clone(), held.clone());
+    OTHERS.with(|others| *others.borrow_mut() = Some(Box::new(move |space| {
+        left.retain(|&at| {
+            if state(space, at) != Is::Absent { return true; }
+            space.tables.table.as_mut().unwrap().pages.insert(at, (Box::new([5; 4096]), PageTableFlags(7)));
+            log.borrow_mut().push(at);
+            false
+        });
+    })));
+    dontneed(base, end).unwrap();
+    OTHERS.with(|others| *others.borrow_mut() = None);
+    let written = written.borrow();
+    for at in held {
+        let after = if written.contains(&at) { Is::There(5, 7) } else { Is::Absent };
+        assert_eq!(state(&space.0.borrow(), at), after, "page {} beside a writer", (at - base) / PAGE_SIZE);
+    }
+    written.len()
+}
+
 fn main() {
     let mut random = Random(7);
+    // As many pages in swap as one hold of the lock gives back, and one after them.
+    let mut pages = vec![Is::Swapped; 64];
+    pages.push(Is::There(9, 7));
+    beside_a_writer(&pages);
+    let mut written = 0;
+    for _ in 0..300 {
+        let share = 1 + random.below(8);
+        let pages: Vec<_> = (0..1 + random.below(400)).map(|_| match random.below(8) {
+            7 => Is::Absent,
+            kind if kind < share => Is::Swapped,
+            _ => Is::There(9, 7),
+        }).collect();
+        written += beside_a_writer(&pages);
+    }
+    assert!(written > 10_000, "{written}");
     let mut results = [0; 3];
     for _ in 0..3000 {
         // A few mappings and unnamed parts, with a hole now and then.

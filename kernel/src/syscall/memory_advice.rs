@@ -427,38 +427,46 @@ const DISCARD_STEPS: usize = 1024;
 /// Give back the pages of `[from, end)`, a part of a private anonymous
 /// mapping, that are in memory or in swap. It passes over the others by the
 /// page tables they do not have, so a large mapping of which little was ever
-/// touched, as a thread's stack, costs what was touched. Returns where to go on.
+/// touched, as a thread's stack, costs what was touched. Returns where to go
+/// on: every page before that is given back, and no later hold may look at one
+/// again, since another thread may have written to it by then.
 fn discard_anonymous(
     table: &mut crate::memory::process_memory::ProcessPageTable,
     from: u64,
     end: u64,
     leaves: &mut crate::memory::process_memory::LeafBatch,
 ) -> Result<u64, u64> {
+    // Not past the last page in swap that this hold can give back.
+    let mut limit = from;
+    for _ in 0..DISCARD_PAGES {
+        let Some((page_start, _)) = table.swapped.next(limit, end) else {
+            limit = end;
+            break;
+        };
+        limit = page_start + PAGE_SIZE;
+    }
     let mut steps = DISCARD_STEPS;
     let mut cursor = from;
     for _ in 0..DISCARD_PAGES {
-        match table.next_mapped_page_in_steps(cursor, end, &mut steps) {
+        match table.next_mapped_page_in_steps(cursor, limit, &mut steps) {
             Ok(page) => {
                 leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
                 cursor = page.start_address().as_u64() + PAGE_SIZE;
             }
             Err(next) => {
-                cursor = next.min(end);
+                cursor = next.min(limit);
                 break;
             }
         }
     }
     let mut swapped = from;
-    for _ in 0..DISCARD_PAGES {
-        let Some((page_start, _)) = table.swapped.next(swapped, cursor) else {
-            return Ok(cursor);
-        };
+    while let Some((page_start, _)) = table.swapped.next(swapped, cursor) {
         if let Some(entry) = table.swapped.remove(page_start) {
             crate::memory::swap::release(entry);
         }
         swapped = page_start + PAGE_SIZE;
     }
-    Ok(swapped)
+    Ok(cursor)
 }
 
 /// One pass of MADV_DONTNEED over `[start, end)`. A mapping is checked as a

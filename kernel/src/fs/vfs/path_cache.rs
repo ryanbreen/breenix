@@ -1066,13 +1066,16 @@ fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
     freed
 }
 
-#[cfg(not(test))]
-fn shrink(target: usize) -> usize {
+pub(crate) fn shrink(target: usize) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
     for slot in &CLOSED {
-        // The release of a file with a window takes the readahead list's lock.
+        // The release of a file that readahead filled takes the lock of the
+        // readahead list, which this processor may hold while it allocates.
         if let Some(mut slot) = slot.try_lock() {
-            slot.take_if(|closed| !closed.node.readahead_windows.load(Ordering::Acquire));
+            slot.take_if(|closed| {
+                !closed.node.readahead_windows.load(Ordering::Acquire)
+                    || crate::memory::file_map::readahead_list_is_free()
+            });
         }
     }
     let attr_slots = attr_slots();

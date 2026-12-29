@@ -7976,7 +7976,8 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     // walker, so it carries the same custody contract as the full drain: a
     // record found by page authorizes a 4 KiB release, anything else is a
     // counted refusal, and completion clears the records exactly once. The
-    // walker itself releases nothing: only its step for a last-level table does.
+    // walker calls the release of each last-level table, and releases nothing
+    // in another way.
     let bounded_drain = function_body(process_memory, "release_mapped_leaves_bounded");
     let bounded_table = function_body(process_memory, "release_leaf_table");
     if !process_memory.contains("struct LeafRecord")
@@ -7998,6 +7999,8 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         || !drain.contains("self.leaves.released = true;")
         || !bounded_drain.contains("if self.leaves.released {\n            return RetireProgress::Complete;\n        }")
         || !bounded_drain.contains("if let Some((table_phys, index, base)) = self.leaves.audit.leaf_table() {")
+        || bounded_drain.matches("let index = self.release_leaf_table(table, index, base, budget, frame_budget);\n                self.leaves.audit.go_on_at(index);").count() != 1
+        || bounded_drain.matches("go_on_at(").count() != 1
         || !bounded_drain.contains("LEAF_CUSTODY_REFUSED")
         || !bounded_table.contains("let span = self.leaves.spans.get(base);")
         || !bounded_table.contains("match span.and_then(|span| OwnedLeafFrames::record_in(span, page)) {\n                Some(record) => {")
@@ -13505,6 +13508,13 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         process_memory.replacen("match span.and_then(|span| OwnedLeafFrames::record_in(span, page)) {", "match Some(LeafRecord { page, mapping: LeafMapping::Owned }) {", 1),
     );
     assert!(validate_leaf_custody(&bypassed_bounded_custody).is_err());
+    // The walker passes over each last-level table, whose pages then leak.
+    let skipped_bounded_table = with_replaced_source(
+        &sources,
+        "kernel/src/memory/process_memory.rs",
+        process_memory.replacen("let index = self.release_leaf_table(table, index, base, budget, frame_budget);", "let index = 512;", 1),
+    );
+    assert!(validate_leaf_custody(&skipped_bounded_table).is_err());
     let unrecorded_bounded_free = with_replaced_source(
         &sources,
         "kernel/src/memory/process_memory.rs",
