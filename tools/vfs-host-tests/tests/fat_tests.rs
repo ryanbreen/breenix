@@ -1442,7 +1442,7 @@ fn a_write_that_fails_later_is_told_until_the_end() {
 #[test]
 fn a_failed_filesystem_is_unmounted_by_force_alone() {
     use crate::statfs_support::{mount as registry, namei::{Mount, Target}, TEST_MOUNTS};
-    let _serial = TEST_MOUNTS.lock().unwrap();
+    let _serial = TEST_MOUNTS.lock();
     for failed_before in [false, true] {
         let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
         let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
