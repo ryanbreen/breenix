@@ -3989,19 +3989,18 @@ impl<W: Wait> MountState<W> {
         self.signal.worker.wake();
         true
     }
-    /// Before the check whether a file that will lose a name is open: a file
-    /// that is held only for its next open is closed, here and in the open set.
-    /// Its notification can be behind more of them than one share takes, so it
-    /// is settled by itself; the queued one then finds nothing to do.
-    fn forget_closed(&mut self, ino: u64) {
-        if !self.path_cache.forget_closed(ino) {
-            return;
+    /// Whether `ino`, which loses a name, is open: whether anyone uses its VNode,
+    /// now. A file that is only kept for its next open is let go of first, and
+    /// no longer counts. The open set, which decides whether the edit leaves an
+    /// orphan, hears of a close through a queue, so it gets the answer here. A
+    /// refusal is ENOMEM, before the edit.
+    fn victim_open(&mut self, ino: u64) -> Result<bool, Errno> {
+        self.path_cache.forget_closed(ino);
+        let open = self.nodes.get(&ino).is_some_and(|node| node.vnode_count(self.overlay.as_deref()) != 0);
+        if !open && self.files.inode_open(ino) {
+            self.files.set_inode_open(ino, false).map_err(errno)?;
         }
-        let Some(times) = self.nodes.get(&ino).and_then(|node| node.touched.clone()) else { return };
-        // As in `retain_open`, a refusal leaves the file open for this edit.
-        if self.files.make_room(1).is_ok() && self.touches.reserve_inserts(1).is_ok() {
-            let _ = self.settle_open(&times);
-        }
+        Ok(open)
     }
 
     /// One bounded share of the node notifications. ENOMEM means a replay
@@ -4030,11 +4029,31 @@ impl<W: Wait> MountState<W> {
             let Some(times) = batch.next() else { break; };
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
-            if let Err(error) = self.settle_open(&times) {
-                self.events.push(&times);
-                result = Err(errno(error));
-                break;
+            let Some(node) = self.nodes.get_mut(&times.ino) else { continue; };
+            if node.touched.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &times)) { continue; }
+            let open = node.vnode_count(self.overlay.as_deref()) != 0;
+            // The overlay's locked opens mark the inode open when they attach.
+            // A touch and the destructor can both report a closed VNode.
+            if self.overlay.is_none() || (!open && !node.close_settled) {
+                if let Err(error) = self.files.set_inode_open(times.ino, open) {
+                    self.events.push(&times);
+                    result = Err(errno(error));
+                    break;
+                }
+                if self.overlay.is_some() {
+                    node.close_settled = true;
+                    if !open && node.links == 0 {
+                        cause_count(cause::RQ_CLOSE, 1);
+                        self.signal.requested.store(true, Ordering::Release);
+                        self.signal.worker.wake();
+                    }
+                }
             }
+            if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
+            let unlinked = node.links == 0;
+            if !open && unlinked { self.inodes.invalidate(times.ino); }
+            if !open { self.release_cache(times.ino, unlinked); }
+            self.prune_node(times.ino);
         }
         if batch.is_empty() {
             self.retained_batches += 1;
@@ -4043,32 +4062,6 @@ impl<W: Wait> MountState<W> {
         // Caches reclaim emptied leave the index a few at a time.
         self.cache_sweep = self.sweep_caches(self.cache_sweep, CACHE_SWEEP);
         result
-    }
-    /// One node notification. The caller made room for its replay record and
-    /// its touch entry.
-    fn settle_open(&mut self, times: &Arc<TouchedTimes>) -> Result<(), ops::Error> {
-        let Some(node) = self.nodes.get_mut(&times.ino) else { return Ok(()) };
-        if node.touched.as_ref().is_none_or(|current| !Arc::ptr_eq(current, times)) { return Ok(()); }
-        let open = node.vnode_count(self.overlay.as_deref()) != 0;
-        // The overlay's locked opens mark the inode open when they attach.
-        // A touch and the destructor can both report a closed VNode.
-        if self.overlay.is_none() || (!open && !node.close_settled) {
-            self.files.set_inode_open(times.ino, open)?;
-            if self.overlay.is_some() {
-                node.close_settled = true;
-                if !open && node.links == 0 {
-                    cause_count(cause::RQ_CLOSE, 1);
-                    self.signal.requested.store(true, Ordering::Release);
-                    self.signal.worker.wake();
-                }
-            }
-        }
-        if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
-        let unlinked = node.links == 0;
-        if !open && unlinked { self.inodes.invalidate(times.ino); }
-        if !open { self.release_cache(times.ino, unlinked); }
-        self.prune_node(times.ino);
-        Ok(())
     }
     /// What a publication by the interval alone would write. A read of a
     /// file that was read before leaves a time of access that relatime does
@@ -6162,7 +6155,11 @@ fn apply_inode_touches<W: Wait + 'static>(
 fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Inode) -> Result<(), ops::Error> {
     files.staged_whole(|files| files.put_inode(ino, inode))
 }
-/// The time of a touch stamp (nanoseconds since 1970, plus 1).
+/// The touch stamp of a time: nanoseconds since 1970, plus 1.
+fn time_stamp(at: Time) -> u64 {
+    (at.seconds.max(0) as u64).saturating_mul(1_000_000_000).saturating_add(u64::from(at.nanos)).saturating_add(1)
+}
+/// The time of a touch stamp.
 fn stamp_time(stamp: u64) -> Time {
     let at = stamp - 1;
     Time { seconds: (at / 1_000_000_000) as i64, nanos: (at % 1_000_000_000) as u32 }
@@ -6190,36 +6187,43 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
-    /// Record a read of `node`, unless relatime leaves its access time as it
-    /// is: a record retires the file's cached attributes, and the next stat
-    /// would enter the mount for the ones they had. A read never waits for the
-    /// mount lock here, so without cached attributes it records.
+    /// A read of `node`. relatime (mount(2)) keeps an access time that is after
+    /// the file's last change and less than a day old. The node knows its times,
+    /// so nearly every read ends here, without the mount. The rare other one is
+    /// an ordinary edit, and done when the read returns: nothing of it waits for
+    /// a stat, the close, or a publication.
     fn touch_read(&self, node: &VNode) {
         let (sec, nsec) = crate::time::get_real_time_ns();
-        let now = Timestamp { sec, nsec: nsec as u32 };
-        let keeps = self.pathname_cache(node.ino).and_then(|cache| cache.read_keeps_times(node.ino, now));
-        if keeps == Some(true) {
+        let at = Timestamp { sec, nsec: nsec as u32 };
+        let times = *node.times.lock();
+        if !self.inner.writable || (at.sec, at.nsec) <= (times.atime.sec, times.atime.nsec) || !times.read_refreshes(at) {
             return;
         }
-        self.touch(node, true);
-        if keeps.is_some() {
-            self.refresh_attrs(node.ino);
+        // As in `touch`: a freeze suspends the access times. A refusal leaves
+        // the time as it is, for the next read.
+        if let Some(_frozen) = self.inner.freeze.try_enter() {
+            let _ = self.record_read(node.ino, time(at));
         }
     }
 
-    /// The attributes that a record of a read retired come back with the new
-    /// time, for the reads that follow, unless someone is in the mount, its
-    /// space is so short that no access time may take of it, or the inode is
-    /// not in memory. One hold of the mount lock covers it all, so nobody can
-    /// take the lock halfway and make the read wait.
-    fn refresh_attrs(&self, ino: u64) {
-        let Some(cache) = self.pathname_cache(ino) else { return };
-        let Some(state) = self.inner.state.try_lock() else { return };
+    fn record_read(&self, ino: u64, at: Time) -> Result<(), Errno> {
+        // The device is read here, before the edit holds the mount.
+        self.passes(&mut front_metadata(|_: &Self, state: &mut MountState<W>| state.inode(ino).map(|_| ())))?;
+        let _mutation = i7::exception("mutation");
+        let mut state = self.foreground_lock_raw()?;
+        #[cfg(not(test))]
+        let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
+        state.writable()?;
+        // As in a publication: an access time takes no space of a volume that
+        // needs it to release user data.
         if state.below_hold() {
-            return;
+            return Ok(());
         }
-        let state = self.materialized(state);
-        let _ = cache.getattr(ino, |version| self.read_attr_snapshot(ino, version, Some(state)));
+        let access = Stamps { access: time_stamp(at), modify: 0 };
+        match state.files.record_touches(ino, Stamps::default(), access) {
+            Ok(false) => Ok(()),
+            result => state.edited(&[ino], result).map(|_| ()),
+        }
     }
 
     /// `found` in the tree, or what `held` finds of a removed directory that
@@ -6241,32 +6245,23 @@ impl<W: Wait + 'static> BreenFs<W> {
         })
     }
 
-    /// `version` becomes the cache's for the snapshot: the pass before it can
-    /// apply a pending access time, which is an edit. `held` is as in
-    /// `passes_holding`.
-    fn read_attr_snapshot(
-        &self, ino: u64, version: &mut u64, held: Option<MountGuard<'_, MountState<W>>>,
-    ) -> Result<AttrSnapshot, Errno> {
-        self.passes_holding(&mut Plain {
+    fn read_attr_snapshot(&self, ino: u64) -> Result<AttrSnapshot, Errno> {
+        self.passes(&mut Plain {
             run: |_: &Self, state: &mut MountState<W>| {
-                *version = state.path_cache.attr_generation(ino);
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
-                // A read since the pass that applied the pending access time is
-                // in `touch` and not in `value`: the next stat applies it.
-                let applied = state.pass_touches.as_ref().is_none_or(|touches| !touches.contains(&ino));
                 // A shrink invalidated this inode when it hid frozen pages.
                 // The drain can turn those pages into extents that survive
                 // the replayed trim's first batch, changing st_blocks.
-                let cacheable = applied && state.publication_trim != Some(ino)
+                let cacheable = state.publication_trim != Some(ino)
                     && !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
                         && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
                 Ok(AttrSnapshot { value, touch, cacheable })
             },
             reflects_touches: true,
             front_aware: true,
-        }, held)
+        })
     }
 
     /// Recovery is read-only: no abandoned-slot erasure, repair or orphan work.
@@ -7191,25 +7186,12 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// snapshot request holds the writers back they stay pending, and the
     /// pass only reads them.
     fn passes<O: PassOp<W>>(&self, op: &mut O) -> Result<O::Output, Errno> {
-        self.passes_holding(op, None)
-    }
-    /// `passes` for a caller that may wait for nothing: with the mount lock
-    /// already `held`, it keeps that one hold for each pass, and ends with
-    /// EAGAIN where a pass needs the device.
-    fn passes_holding<'a, O: PassOp<W>>(
-        &'a self, op: &mut O, mut lock: Option<MountGuard<'a, MountState<W>>>,
-    ) -> Result<O::Output, Errno> {
-        let waits = lock.is_none();
         let mut held = Held::default();
         let mut passes = 0;
         let mut touched = false;
         let mut hold = None;
         loop {
-            let mut state = match lock.take() {
-                Some(state) => state,
-                None if op.front_aware() => self.foreground_lock_raw()?,
-                None => self.foreground_lock()?,
-            };
+            let mut state = if op.front_aware() { self.foreground_lock_raw()? } else { self.foreground_lock()? };
             let device = &self.inner.mounted_root.device;
             if passes >= PASS_HOLD && hold.is_none() {
                 hold = Some(device.hold_publication());
@@ -7226,17 +7208,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             let ran = opened.is_ok();
             let result = opened.and_then(|()| op.pass(self, &mut state));
             let wants_data = ran && op.wants_data();
-            let touches = state.pass_touches.take().unwrap_or_default();
-            // Applying them reads each inode from the tree, after the pass and
-            // so with a wait for the device. Who may not wait looks here
-            // whether it is in memory.
-            if !waits && !touched && result.is_ok() {
-                for &ino in &touches {
-                    let _ = state.files.inode(ino);
-                }
-            }
             let (wanted, kept) = self.inner.decoded.end_pass();
             held = kept;
+            let touches = state.pass_touches.take().unwrap_or_default();
             if wanted.is_empty() && !wants_data {
                 if result.is_err() || touched || touches.is_empty() {
                     return result;
@@ -7251,13 +7225,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if !op.reflects_touches() {
                     return result;
                 }
-                if !waits {
-                    lock = Some(state);
-                }
                 continue;
-            }
-            if !waits {
-                return Err(Errno(EAGAIN));
             }
             // A writable mount's durable generation is the newest published,
             // and its state lock excludes the install that moves it.
@@ -7837,7 +7805,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             check(parent, victim, inode.uid)?;
             crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
-            if inode.nlink == 1 { state.forget_closed(victim); }
+            if inode.nlink == 1 { state.victim_open(victim)?; }
             let mut removed = None;
             if directory && victim_kind == NodeKind::Directory {
                 if inode.size != 0 {
@@ -8107,10 +8075,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         check(parent, victim, inode.uid)?;
         crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
-        state.forget_closed(victim);
-        let open = state.files.inode_open(victim)
-            || state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0);
-        if inode.nlink != 1 || open || state.files.pending_trim(victim).is_some() {
+        if inode.nlink != 1 || state.victim_open(victim)? || state.files.pending_trim(victim).is_some() {
             super::front::counters::decline(2);
             return Ok(FrontStep::Declined(state));
         }
@@ -8291,13 +8256,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         if mode == RenameMode::NoReplace && victim.is_some() {
             return Err(Errno(EEXIST));
         }
-        if let Some((ino, ..)) = victim.filter(|(ino, ..)| *ino != source) {
-            state.forget_closed(ino);
-        }
+        let victim_open = match victim {
+            Some((ino, ..)) if ino != source => state.victim_open(ino)?,
+            _ => false,
+        };
         let declined = source_attrs.kind == NodeKind::Directory || victim.is_some_and(|(ino, replaced, attrs)| {
             ino == source || attrs.kind == NodeKind::Directory || replaced.nlink != 1
-                || state.files.inode_open(ino)
-                || state.nodes.get(&ino).is_some_and(|entry| entry.vnode_count(None) != 0)
+                || victim_open
                 || state.files.pending_trim(ino).is_some()
         });
         if declined || state.files.front_rename_room((from_dir, from), (to_dir, to)).is_err() {
@@ -12714,7 +12679,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let attrs = match self.read_deferred(ino, |view, store| attributes(ino, view.inode(store, ino)?)) {
             Some(attrs) => attrs,
             None => match self.pathname_cache(ino) {
-                Some(cache) => cache.getattr(ino, |version| self.read_attr_snapshot(ino, version, None)),
+                Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
                 None => self.read_attrs(ino),
             },
         };
@@ -12845,9 +12810,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // FIFO callers can hold PM and stream locks: record only atomics here.
         // The clock itself takes no lock. In whole seconds, a read within the
         // second of a change would not be after it.
-        let at = now();
-        let stamp = (at.seconds.max(0) as u64).saturating_mul(1_000_000_000)
-            .saturating_add(u64::from(at.nanos)).saturating_add(1);
+        let stamp = time_stamp(now());
         let mut generation = self.inner.generation.load(Ordering::SeqCst);
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::Touch);
@@ -13498,7 +13461,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 return Err(Errno(EEXIST).into());
             }
             if let Some(dest) = dest.filter(|dest| dest.ino != source.ino && dest.nlink == 1) {
-                state.forget_closed(dest.ino);
+                state.victim_open(dest.ino)?;
             }
             let mut objects = Vec::new();
             objects.try_reserve_exact(4).map_err(|_| Errno(ENOMEM))?;

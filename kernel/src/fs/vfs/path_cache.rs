@@ -11,7 +11,7 @@
 //! attributes or clone/upgrade a handle. A miss releases the slot before
 //! entering the backend, then validates its revision before publishing.
 
-use super::{FileSystem, NodeAttrs, NodeKind, Timestamp, VNode};
+use super::{FileSystem, NodeAttrs, NodeKind, VNode};
 use crate::{fs::errno::Errno, sync::{SpinLock, SpinLockGuard}, syscall::errno::ENOENT};
 use alloc::{
     sync::{Arc, Weak},
@@ -635,15 +635,17 @@ impl InodeKey {
     }
 }
 
-/// A file that its last reader closed, held for the next open. Its backend
-/// takes it back before a change that asks whether the file is open
-/// (`PathCache::forget_closed`), so an unlinked file never stays here.
+/// A file that its last reader closed, held for the next open. Its handle goes
+/// only under the lock of its slot, by whoever takes it out. So once
+/// `PathCache::forget_closed` had that lock, the handle's count is that of the
+/// file's true users, wherever the file was. A backend asks that count, after
+/// that call, before an edit that takes a name from the file.
 struct Closed {
     key: InodeKey,
     node: Arc<VNode>,
 }
 
-const CLOSED_FILES: usize = 128;
+pub(crate) const CLOSED_FILES: usize = 128;
 static CLOSED: [SpinLock<Option<Closed>>; CLOSED_FILES] = [const { SpinLock::new(None) }; CLOSED_FILES];
 
 fn closed_slot(key: InodeKey) -> &'static SpinLock<Option<Closed>> {
@@ -667,9 +669,7 @@ pub(crate) fn keep_closed(node: &Arc<VNode>) {
     if named != Some(true) || !cache.keeps.load(Ordering::Acquire) || RELEASING.load(Ordering::Acquire) {
         return;
     }
-    let before = slot.replace(Closed { key, node: node.clone() });
-    drop(slot);
-    drop(before);
+    *slot = Some(Closed { key, node: node.clone() });
 }
 
 /// Let go of `node` if it is held as a closed file.
@@ -682,10 +682,7 @@ pub(crate) fn forget_closed(node: &VNode) {
 /// Let go of the closed files that `matches` names.
 fn release_closed(matches: impl Fn(&InodeKey) -> bool) {
     for slot in &CLOSED {
-        let mut slot = slot.lock();
-        let released = slot.take_if(|closed| matches(&closed.key));
-        drop(slot);
-        drop(released);
+        slot.lock().take_if(|closed| matches(&closed.key));
     }
 }
 
@@ -711,14 +708,11 @@ impl PathCache {
         }
     }
 
-    /// Let go of `ino` if it is held as a closed file. Its release reaches the
-    /// backend as the close would have.
-    pub(crate) fn forget_closed(&self, ino: u64) -> bool {
+    /// Let go of `ino` if it is held as a closed file, or wait until whoever
+    /// lets go of it has. Its release reaches the backend as the close would have.
+    pub(crate) fn forget_closed(&self, ino: u64) {
         let key = self.key(ino);
-        let mut slot = closed_slot(key).lock();
-        let released = slot.take_if(|closed| closed.key == key);
-        drop(slot);
-        released.is_some()
+        closed_slot(key).lock().take_if(|closed| closed.key == key);
     }
 
     fn key(&self, ino: u64) -> InodeKey {
@@ -814,12 +808,6 @@ impl PathCache {
         self.probe_attrs_with(key, view, |attrs| *attrs)
     }
 
-    /// Whether relatime leaves the access time of `ino` as it is for a read
-    /// at `now`, or none without its current attributes.
-    pub(crate) fn read_keeps_times(&self, ino: u64, now: Timestamp) -> Option<bool> {
-        self.probe_attrs_with(self.key(ino), self.view()?, |attrs| !attrs.times.read_refreshes(now)).0
-    }
-
     fn probe_attrs_with<R>(&self, key: InodeKey, view: View, read: impl FnOnce(&NodeAttrs) -> R) -> (Option<R>, u64) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ATTR_PROBE);
@@ -903,32 +891,21 @@ impl PathCache {
         }
     }
 
-    /// The version of `ino`'s attributes. A backend that takes it under its
-    /// exclusion, with a snapshot, sees each edit before it.
-    pub(crate) fn attr_generation(&self, ino: u64) -> u64 {
-        let (set, way) = self.key(ino).attrs();
-        set.generations[way].load(Ordering::Acquire)
-    }
-
-    /// The attributes of `ino`, from the cache or from `read`. `read` gets the
-    /// version from before it, and puts there the one of its snapshot
-    /// (`attr_generation`) if it can edit the inode itself, as one that
-    /// records a pending access time does.
     pub(crate) fn getattr(
         &self,
         ino: u64,
-        read: impl FnOnce(&mut u64) -> Result<AttrSnapshot, Errno>,
+        read: impl FnOnce() -> Result<AttrSnapshot, Errno>,
     ) -> Result<NodeAttrs, Errno> {
         let key = self.key(ino);
         let Some(view) = self.view() else {
-            return read(&mut 0).map(|attrs| attrs.value);
+            return read().map(|attrs| attrs.value);
         };
-        let (cached, mut generation) = self.probe_attrs(key, view);
+        let (cached, generation) = self.probe_attrs(key, view);
         if let Some(attrs) = cached {
             return Ok(attrs);
         }
 
-        let snapshot = read(&mut generation)?;
+        let snapshot = read()?;
         let value = snapshot.value;
         // The last real reference to an orphan can close without a namespace
         // edit. Its attributes remain an answer only while it is pinned.
@@ -1082,10 +1059,9 @@ fn shrink(target: usize, _: crate::memory::kmem::ReclaimCtx) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
     for slot in &CLOSED {
         // The release of a file with a window takes the readahead list's lock.
-        let released = slot.try_lock().and_then(|mut slot| {
-            slot.take_if(|closed| !closed.node.readahead_windows.load(Ordering::Acquire))
-        });
-        drop(released);
+        if let Some(mut slot) = slot.try_lock() {
+            slot.take_if(|closed| !closed.node.readahead_windows.load(Ordering::Acquire));
+        }
     }
     let attr_slots = attr_slots();
     let sets = attr_slots.len();

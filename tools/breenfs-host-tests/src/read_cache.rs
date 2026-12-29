@@ -155,122 +155,130 @@ fn a_cached_read_runs_while_a_write_of_another_file_holds_the_mount_lock() {
     assert!(read == a_bytes, "the reader of A copied other bytes");
 }
 
-/// A read of a cached file whose access time is due takes the mount lock once,
-/// if it is free, and records the time and gets the new attributes in that one
-/// hold: with a second one, a writer could come between them, and the read
-/// would wait for it. The read after it takes none, and one that finds the
-/// lock held does not park.
+/// A read that relatime leaves the access time alone for asks neither the mount
+/// nor the device, and leaves nothing to record, also when the inode is in no
+/// cache any more: the open file knows its times.
 #[test]
-fn a_cached_read_that_moves_the_access_time_never_waits_for_the_mount_lock() {
+fn a_read_that_keeps_the_access_time_leaves_nothing_to_record() {
     use crate::time::with_unix_time;
-    const AT: i64 = 4_000_000_000;
-    let (_disk, fs, node, bytes, _) = mounted(0x75, 3_407_005, &[(0, 4)]);
-    let read = |at: i64| with_unix_time(at as u64, || mount_locks(|| assert!(read_all(&fs, &node, bytes.len()) == bytes)).1);
-    let accessed = || mount_locks(|| fs.getattr(node.ino).unwrap().times.atime.sec);
-    read(AT);
-    assert_eq!(accessed().0, AT);
-    let day = AT + 86_400;
-    assert_eq!(read(day), 1, "mount locks of the read that moved the time");
-    assert_eq!((read(day + 10), accessed()), (0, (day, 0)));
-
-    let parks = fs.inner.state.parks();
-    let done = core::sync::atomic::AtomicBool::new(false);
-    let (held_tx, held) = channel();
-    thread::scope(|scope| {
-        let (state, done) = (&fs.inner.state, &done);
-        scope.spawn(move || {
-            let guard = state.lock();
-            held_tx.send(()).unwrap();
-            while !done.load(Ordering::Acquire) && state.parks() == parks {
-                thread::yield_now();
-            }
-            drop(guard);
-        });
-        held.recv().unwrap();
-        read(day + 86_400);
-        done.store(true, Ordering::Release);
-    });
-    assert_eq!(fs.inner.state.parks(), parks, "the read parked on the mount lock");
-    assert_eq!(accessed().0, day + 86_400);
-}
-
-/// A read of a cached file whose access time is due reads no device, also when
-/// the tree node of the inode left memory and the inode did not: the time then
-/// waits for the next stat.
-#[test]
-fn a_cached_read_that_moves_the_access_time_reads_no_device() {
-    use crate::time::with_unix_time;
-    const DAY: u64 = 86_400;
+    const AT: u64 = 4_000_000_000;
     let disk = Arc::new(Disk::new());
     let (ino, _, bytes) = layout(&disk, 0x76, &[(0, 4)]);
     let cache = Arc::new(BufferCache::new(YieldWait));
     let fs = BreenFs::mount_writable(disk.clone(), cache.clone(), 3_407_006, 1).unwrap();
     let node = fs.open(ino).unwrap();
-    let read = |at: u64| with_unix_time(at, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
+    let read = |at| with_unix_time(at, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
     let accessed = || fs.getattr(ino).unwrap().times.atime.sec as u64;
-    let at = 4_000_000_000;
-    read(at);
-    assert_eq!(accessed(), at);
+    read(AT);
+    assert_eq!(accessed(), AT);
     fs.fsync(&node, false).unwrap();
-    assert_eq!(accessed(), at);
+    assert!(fs.inner.events.is_empty());
+    fs.inner.path_cache.invalidate_attrs(ino);
     fs.inner.decoded.clear();
     cache.shrink(usize::MAX);
     disk.take_reads();
-    read(at + DAY);
+    assert_eq!(mount_locks(|| read(AT + 86_399)).1, 0, "mount locks of the read");
     assert_eq!(disk.take_reads(), [], "the read waited for the device");
-    assert_eq!(accessed(), at + DAY);
+    assert!(fs.inner.events.is_empty(), "the read left an access time to record");
+    read(AT + 86_400);
+    assert!(fs.inner.events.is_empty(), "the read left its access time to a later stat");
+    assert_eq!(accessed(), AT + 86_400);
 }
 
-/// A read that comes while a stat records an earlier read's access time is in
-/// the next stat: the cache does not take the first stat's answer for one that
-/// has it.
+/// The access time of a read is the file's when the read returns: the close and
+/// the next open by name do not lose it.
 #[test]
-fn a_read_during_a_stat_is_in_the_next_stat() {
+fn a_reads_access_time_outlives_the_close() {
     use crate::time::with_unix_time;
-    const DAY: u64 = 86_400;
-    let (_disk, fs, node, bytes, _) = mounted(0x77, 3_407_007, &[(0, 1)]);
-    let at = 4_000_000_000;
-    with_unix_time(at, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
-    let (reader, file, mut locks) = (fs.clone(), node.clone(), 0);
-    // The stat records the time in its first hold of the lock, and reads the
-    // attributes in its second.
-    context::observer(Some(Box::new(move |event| {
-        if let Event::Acquire(_) = event {
-            locks += 1;
-            if locks == 2 {
-                with_unix_time(at + DAY, || reader.touch(&file, true));
-            }
-        }
-    })));
-    let accessed = || fs.getattr(node.ino).unwrap().times.atime.sec as u64;
-    let first = accessed();
-    context::observer(None);
-    assert_eq!((first, accessed()), (at, at + DAY));
+    const AT: u64 = 4_000_000_000;
+    let (fs, [(node, bytes), _]) = two_files(0x77, 3_407_007, [1, 1]);
+    let root = fs.open(ROOT_DIR).unwrap();
+    with_unix_time(AT, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
+    let ino = node.ino;
+    drop(node);
+    let node = fs.lookup_open(&root, b"a").unwrap();
+    assert_eq!((node.ino, fs.getattr(ino).unwrap().times.atime.sec as u64), (ino, AT));
 }
 
-/// A file that is held only for its next open is closed for the unlink that
-/// takes it back, however many other closes wait to be settled: as an open
-/// file it would become an orphan, which a full volume has no room for.
+/// A checkpoint that comes between a read and an unmount does not lose the
+/// read's access time, however many other closes wait to be settled.
 #[test]
-fn a_held_file_is_closed_for_its_unlink_behind_many_other_closes() {
-    use crate::fs::vfs::path_cache::keep_closed;
+fn a_reads_access_time_outlives_a_checkpoint_and_the_unmount() {
+    use crate::time::with_unix_time;
+    const AT: u64 = 4_000_000_000;
+    let disk = Arc::new(Disk::new());
+    let (ino, _, bytes) = layout(&disk, 0x79, &[(0, 1)]);
+    let mount = |id| BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+    let fs = mount(3_407_009);
+    let create = |name: &str| fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    let many: Vec<_> = (0..5 * RETAIN_OPEN_STEPS).map(|at| create(&format!("many-{at}"))).collect();
+    let many: Vec<_> = many.into_iter().map(|ino| fs.open(ino).unwrap()).collect();
+    let node = fs.open(ino).unwrap();
+    with_unix_time(AT, || assert!(read_all(&fs, &node, bytes.len()) == bytes));
+    drop(many);
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+    drop(node);
+    fs.shutdown("read-time", u64::MAX).unwrap();
+    drop(fs);
+    assert_eq!(mount(3_407_010).getattr(ino).unwrap().times.atime.sec as u64, AT);
+}
+
+/// A file that is only kept for its next open is closed for the edit that takes
+/// its last name, however many other closes wait to be settled, and whether or
+/// not the cache has let go of it for another file. As an open file it would
+/// become an orphan, which a full volume has no room for. One that is open does.
+#[test]
+fn a_kept_file_is_closed_for_the_edit_that_takes_its_name() {
+    use crate::fs::vfs::path_cache::{keep_closed, CLOSED_FILES};
     let (_disk, fs, _node, _, _) = mounted(0x78, 3_407_008, &[(0, 1)]);
     let create = |name: &str| fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
     let many: Vec<_> = (0..5 * RETAIN_OPEN_STEPS).map(|at| create(&format!("many-{at}"))).collect();
-    let ino = create("file");
-    let node = fs.open(ino).unwrap();
-    fs.getattr(ino).unwrap();
-    let many: Vec<_> = many.into_iter().map(|ino| fs.open(ino).unwrap()).collect();
-    let closed = Arc::downgrade(&node);
-    keep_closed(&node);
-    drop(node);
-    assert!(closed.upgrade().is_some(), "the closed file is not held");
-    drop(many);
+    let open_many = || many.iter().map(|&ino| fs.open(ino).unwrap()).collect::<Vec<_>>();
     let orphans = || fs.inner.state.lock().files.files.orphans_held();
-    let before = orphans();
-    fs.unlink_file(ROOT_DIR, b"file", &|_, _| Ok(())).unwrap().unwrap();
-    assert!(closed.upgrade().is_none());
-    assert_eq!(orphans(), before, "the unlink took the closed file for an open one");
+    // Opens and closes `ino`, and returns whether the cache keeps it.
+    let keep = |ino: u64| {
+        let node = fs.open(ino).unwrap();
+        fs.getattr(ino).unwrap();
+        let closed = Arc::downgrade(&node);
+        keep_closed(&node);
+        drop(node);
+        closed
+    };
+    let edits: [(&str, &dyn Fn(&str)); 2] = [
+        ("an unlink", &|name| fs.unlink_file(ROOT_DIR, name.as_bytes(), &|_, _| Ok(())).unwrap().unwrap()),
+        ("a rename over it", &|name| {
+            create("from");
+            fs.rename(ROOT_DIR, b"from", ROOT_DIR, name.as_bytes(), RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        }),
+    ];
+    for (at, (edit, run)) in edits.into_iter().enumerate() {
+        for evicted in [false, true] {
+            let name = format!("file-{at}-{evicted}");
+            let ino = create(&name);
+            // The file that has the same place in the cache.
+            let other = (0..CLOSED_FILES).map(|n| create(&format!("other-{name}-{n}"))).find(|other| (other - ino) % CLOSED_FILES as u64 == 0).unwrap();
+            let opened = open_many();
+            let closed = keep(ino);
+            assert!(closed.upgrade().is_some(), "the closed file is not kept");
+            if evicted {
+                let kept = keep(other);
+                assert!(closed.upgrade().is_none() && kept.upgrade().is_some());
+            }
+            drop(opened);
+            let before = orphans();
+            run(&name);
+            assert!(closed.upgrade().is_none());
+            assert_eq!(orphans(), before, "{edit} took a closed file for an open one, evicted: {evicted}");
+
+            let name = format!("open-{at}-{evicted}");
+            let held = fs.open(create(&name)).unwrap();
+            let before = orphans();
+            run(&name);
+            assert_eq!(orphans(), before + 1, "{edit} took an open file for a closed one");
+            drop(held);
+        }
+    }
 }
 
 /// What a reader thread reports to the thread that runs the worker.

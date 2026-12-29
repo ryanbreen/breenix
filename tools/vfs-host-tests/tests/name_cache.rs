@@ -699,7 +699,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
     std::thread::scope(|scope| {
         let cache = &cache;
         let reader = scope.spawn(move || {
-            cache.getattr(old.ino, |_| {
+            cache.getattr(old.ino, || {
                 reading.send(()).unwrap();
                 write_finished.recv().unwrap();
                 Ok(AttrSnapshot { value: old, touch: None, cacheable: true })
@@ -711,7 +711,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
         assert_eq!(reader.join().unwrap(), Ok(old));
     });
     assert_eq!(
-        cache.getattr(old.ino, |_| Ok(AttrSnapshot { value: new, touch: None, cacheable: true })),
+        cache.getattr(old.ino, || Ok(AttrSnapshot { value: new, touch: None, cacheable: true })),
         Ok(new)
     );
 }
@@ -790,7 +790,7 @@ fn a_read_that_moves_no_access_time_keeps_the_cached_attributes() {
         root.fs.getattr(ino).unwrap().times.atime.sec
     });
     write(20);
-    // The stat after the first read records its time, and the next one's is kept.
+    // The first read moves the time, and the next one keeps it.
     assert_eq!((read(30), read(35)), (30, 30));
     let before = root.passes();
     for at in [40, 50, 60] {
@@ -804,17 +804,13 @@ fn a_read_that_moves_no_access_time_keeps_the_cached_attributes() {
     assert_eq!(read(100 + 86_399), 100);
     assert_eq!(read(100 + 86_400), 100 + 86_400);
 
-    // The read that moves the time leaves the new attributes, without a stat:
-    // for the reads after it, for a stat, and for the close, which keeps the
-    // file for the next open.
+    // After the read that moved the time, the first stat gets the attributes for
+    // all that follow, and for the close, which keeps the file for the next open.
     write(200_000);
-    root.fs.getattr(ino).unwrap();
+    assert_eq!(read(200_010), 200_010);
     let before = root.passes();
-    for at in [200_010, 200_020] {
-        with_unix_time(at, || assert_eq!(root.fs.read(&node, 0, &mut [0; 4]), Ok(4)));
-    }
-    assert_eq!(root.fs.getattr(ino).unwrap().times.atime.sec, 200_010);
-    assert_eq!(root.passes(), before, "a stat after the read that moved the time entered BreenFS");
+    assert_eq!(read(200_020), 200_010);
+    assert_eq!(root.passes(), before, "a stat after the one that got the attributes entered BreenFS");
     let closed = Arc::downgrade(&node);
     crate::vfs::path_cache::keep_closed(&node);
     drop(node);
@@ -1376,7 +1372,7 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
         }).unwrap();
         let mut value = root.fs.read_attrs(ino).unwrap();
         value.ino = collider;
-        cache.getattr(collider, |_| Ok(AttrSnapshot {
+        cache.getattr(collider, || Ok(AttrSnapshot {
             value,
             touch: None,
             cacheable: true,
