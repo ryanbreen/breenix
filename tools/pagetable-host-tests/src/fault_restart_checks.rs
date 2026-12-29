@@ -27,7 +27,7 @@ use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
     FAULT_ENDS, FAULT_INSISTS, FAULT_MEMORY_WAITS,
 };
-use crate::oom_score::{self, Requests, Tried};
+use crate::oom_score::{self, Requests, Tried, TRIES};
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -638,7 +638,7 @@ impl Shortage {
 
 /// A fault that insists after `endings`.
 fn tried(endings: u64) -> Tried {
-    Tried { endings, free: u64::MAX }
+    Tried { endings, free: u64::MAX, insisted: 0 }
 }
 
 impl oom_score::Turn for &Shortage {
@@ -722,30 +722,31 @@ fn a_turn_serves_the_faults_that_asked_before_it() {
 }
 
 /// Defect: a commit that insisted had a process ended although enough memory had
-/// come free since it was refused, as only a process that ended was news. One that
-/// tries again and again with as much does have one ended.
+/// come free since it was refused: first as only a process that ended was news, and
+/// then as 64 frames were not. It tries with one frame more, too.
 #[test]
 fn memory_that_came_free_is_tried_before_a_process_ends_for_a_commit() {
-    let refused_with = |free| Tried { endings: 3, free };
-    for (free, had, left) in [(1000, 1000, 0), (1100, 1000, 0), (1200, 1000, 1), (60, 0, 0), (65, 0, 1), (900, 1000, 0)] {
-        let memory = Shortage { endings: Cell::new(3), ..Shortage::new(free, &[10]) };
-        oom_score::turn(&mut &memory, Some(refused_with(had)));
-        assert_eq!(memory.others.borrow().len(), left, "{free} free after {had}");
-    }
-    // A process whose memory others took does not make the count go back.
-    let first = Tried::after(None, 3, 1000);
-    assert_eq!(first, refused_with(1000));
-    assert_eq!(Tried::after(Some(first), 4, 10), Tried { endings: 4, free: 1000 });
-    // It fails each time, whatever is free: how often no process ends for it.
-    let (mut free, mut tried, mut spared) = (0, first, 0);
-    while free < 1 << 28 {
+    let ends = |free, tried| {
         let memory = Shortage { endings: Cell::new(3), ..Shortage::new(free, &[10]) };
         oom_score::turn(&mut &memory, Some(tried));
-        spared += memory.others.borrow().len();
-        tried = Tried::after(Some(tried), 3, free);
-        free += 1 + free / 100;
+        memory.others.take().is_empty()
+    };
+    for (had, free, ended) in [(0, 0, true), (0, 1, false), (0, 64, false), (1000, 999, true), (1000, 1000, true), (1000, 1001, false)] {
+        assert_eq!(ends(free, Tried::after(None, 3, had)), ended, "{free} free after {had}");
     }
-    assert!(spared < 120, "spared {spared} times");
+    // It fails each time, although more comes free each time, or some comes and goes.
+    // That holds up the end of a process only so often.
+    for rises in [1, 0] {
+        let (mut tried, mut spared) = (Tried::after(None, 3, 0), 0);
+        while !ends(tried.free + 1, tried) {
+            spared += 1;
+            assert!(spared <= TRIES, "no process ends");
+            tried = Tried::after(Some(tried), 3, tried.free + rises);
+        }
+        assert_eq!(spared, TRIES);
+        // Once one has ended, it begins again.
+        assert_eq!(Tried::after(Some(tried), 4, 10), Tried { endings: 4, free: 10, insisted: 0 });
+    }
 }
 
 /// With nobody left to end, each round of the first process waits.

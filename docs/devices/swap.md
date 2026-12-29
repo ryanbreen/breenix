@@ -102,10 +102,13 @@ takes it first. When it is refused again after memory could have come free, it a
 asks `oomd` for a process to end (**When memory runs out**), and goes on with the
 memory of that one. It has given back what it had by then, so `oomd` can find a free
 frame and end none. From the next refusal on, the commit therefore insists, and a
-process ends unless one has since the last request, or clearly more memory is free
-than there was at that one. The replay of what was written during the last commit,
-which comes before the next one, does the same. If each process is exempt, the
-commit waits until one ends or gives memory back.
+process ends unless one has since the last request, or more memory is free than there
+was at that one, be it one frame. The commit then tries with that memory first. It
+does so 16 times in a row at most, or frames that come and go could hold it up for
+good. A limit: after those, a process ends even if enough memory has come free since
+the last try. The replay of what was written during the last commit, which comes
+before the next one, does the same. If each process is exempt, the commit waits until
+one ends or gives memory back.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not

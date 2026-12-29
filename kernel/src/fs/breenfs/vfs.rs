@@ -656,14 +656,16 @@ mod memory {
     /// memory. The first request gives way to one free frame, or to memory on its
     /// way (`oom_score::turn`). The refused commit has given its own back, so that
     /// frame can be there each time. So a later request insists: a process ends
-    /// unless one has since the request before, or more memory came free than the
-    /// commit was refused with.
+    /// unless one has since the request before, or more memory is free than at that
+    /// one, or at this one if others took some. The commit then tries with it first,
+    /// `oom_score::TRIES` times at most.
     pub(super) fn ran_out(last: Option<Refused>) -> Refused {
         set_more_aside();
         let asked = last.map(|last| {
             // Before the commit's next try, which that one can help.
-            let tried = Tried::after(last.asked, endings(), free_frames());
-            end_a_process(last.asked);
+            let free = free_frames();
+            let tried = Tried::after(last.asked, endings(), free);
+            end_a_process(last.asked.map(|asked| Tried { free: asked.free.min(free), ..asked }));
             tried
         });
         Refused { epoch: epoch(), more: true, asked }
@@ -10864,13 +10866,13 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// keep N, unchanged since its freeze, for a retry once memory frees. N's
     /// receipts keep waiting and the mount stays writable.
     fn park(&self, mut frozen: Box<FrozenGeneration<W>>) -> Result<bool, Errno> {
-        let copy = frozen.files.take();
+        // Before `wait_for_memory` looks at what is free.
+        drop(frozen.files.take());
         {
             let mut state = self.mutation_lock(CostOp::Commit);
             state.wait_for_memory();
             state.parked = Some(frozen);
         }
-        drop(copy);
         // Waiters re-check; the worker is left to its retry delay, since a
         // wake would run it again at once (review M9).
         self.inner.signal.wake_waiters();

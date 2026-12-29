@@ -14,21 +14,30 @@
 pub struct Tried {
     /// `Turn::endings` from before it.
     pub endings: u64,
-    /// The most free frames that it failed with. `u64::MAX` for a fault: what
-    /// comes free goes to others, so free frames say nothing.
+    /// The free frames that it failed with. `u64::MAX` for a fault: what comes free
+    /// goes to others, so free frames say nothing.
     pub free: u64,
+    /// How often it has insisted since a process ended.
+    pub insisted: u32,
 }
+
+/// How often in a row one that insists tries again with memory that came free, and
+/// no process ends. It does so with one frame more, as only it knows what is enough.
+/// Without a limit, frames that come and go, or its own that it gives back late,
+/// could keep it from ever having a process ended.
+pub const TRIES: u32 = 16;
 
 impl Tried {
     /// What a request that insists for the first time or once more has tried with,
-    /// after `before`. Only a rise is news, so it cannot ask for ever.
+    /// after `before`.
     pub fn after(before: Option<Self>, endings: u64, free: u64) -> Self {
-        Self { endings, free: before.map_or(free, |before| before.free.max(free)) }
+        let insisted = before.filter(|before| before.endings == endings).map_or(0, |before| before.insisted + 1);
+        Self { endings, free, insisted }
     }
 
-    /// Whether clearly more than that is free.
-    fn is_less_than(&self, free: u64) -> bool {
-        free > self.free.saturating_add((self.free / 8).max(64))
+    /// Whether it is to try with `free` frames before a process ends for it.
+    fn may_try(&self, free: u64) -> bool {
+        free > self.free && self.insisted < TRIES
     }
 }
 
@@ -98,10 +107,11 @@ pub trait Turn {
 /// need more than one, and then gives back what it got and asks again, until it
 /// insists. One free frame says nothing then, as only the fault knows what is
 /// enough. `insist` is what it tried with. The turn ends a process unless one gave
-/// its memory back since, or more came free, which it has yet to try with.
+/// its memory back since, or more is free now, which it has yet to try with
+/// (`TRIES`).
 pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) {
     let try_again = match insist {
-        Some(tried) => kernel.endings() != tried.endings || tried.is_less_than(kernel.free()),
+        Some(tried) => kernel.endings() != tried.endings || tried.may_try(kernel.free()),
         None => kernel.finds_a_frame() || (kernel.is_coming() && kernel.wait()),
     };
     if !try_again && !kernel.end_one() {

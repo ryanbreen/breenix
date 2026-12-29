@@ -461,19 +461,22 @@ fn a_commit_refused_twice_asks_for_a_process_to_end_and_then_insists() {
         assert_eq!(super::dirty_heap_bound::with_heap_cap(MIB / 2, commit), Err(Errno(ENOMEM)));
         super::memory::ASKED.take()
     };
-    let tried = |endings, free| Some(Tried { endings, free });
+    let tried = |endings, free, insisted| Some(Tried { endings, free, insisted });
     assert_eq!(short(), []);
     super::memory::hold(true);
     assert_eq!(short(), []);
     super::memory::hold(false);
     assert_eq!(short(), [None]);
-    assert_eq!([short(), short()], [[tried(0, 0)], [tried(0, 0)]]);
+    assert_eq!([short(), short()], [[tried(0, 0, 0)], [tried(0, 0, 1)]]);
     // One ended after the last try. The next request says so by its count.
     super::memory::ENDINGS.set(1);
-    assert_eq!([short(), short()], [[tried(0, 0)], [tried(1, 0)]]);
+    assert_eq!([short(), short()], [[tried(0, 0, 2)], [tried(1, 0, 0)]]);
     // So it does with what was free when it was refused, for more to be news.
     super::memory::FREE.set(500);
-    assert_eq!([short(), short()], [[tried(1, 0)], [tried(1, 500)]]);
+    assert_eq!([short(), short()], [[tried(1, 0, 1)], [tried(1, 500, 2)]]);
+    // Others took some of that. What comes free after this refusal is news.
+    super::memory::FREE.set(10);
+    assert_eq!([short(), short()], [[tried(1, 10, 3)], [tried(1, 10, 4)]]);
     assert_eq!((commit(), durable(&fs), super::memory::ASKED.take()), (Ok(true), generation, vec![]));
     // A commit went through, so the next one begins again.
     write_at(&fs, &node, 0, &[0xa5; MIB]);

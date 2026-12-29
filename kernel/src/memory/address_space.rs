@@ -409,7 +409,7 @@ impl FaultEnv for KernelFaultEnv {
         if super::frame_allocator::simulated_oom() {
             return None;
         }
-        let tried = insist.map(|endings| super::oom_score::Tried { endings, free: u64::MAX });
+        let tried = insist.map(|endings| super::oom_score::Tried { endings, free: u64::MAX, insisted: 0 });
         super::oom::end_a_process(tried)
     }
 
