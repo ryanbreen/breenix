@@ -72,6 +72,9 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::PipeMaxSize => line!(crate::ipc::pipe::PIPE_MAX_SIZE),
         Sys::PipeUserPagesSoft => line!(crate::ipc::pipe::USER_PAGES_SOFT.load(Ordering::Relaxed)),
         Sys::PipeUserPagesHard => line!(crate::ipc::pipe::USER_PAGES_HARD.load(Ordering::Relaxed)),
+        Sys::InotifyEvents | Sys::InotifyInstances | Sys::InotifyWatches => {
+            line!(node.watch_limit().load(Ordering::Relaxed))
+        }
         // proc_sys_kernel(5): 0 signals init, 1 restarts at once.
         Sys::CtrlAltDel => line!(crate::syscall::reboot::ctrl_alt_del_restarts() as u8),
         // syslog(2): reading the log takes CAP_SYSLOG.
@@ -135,7 +138,9 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         // admin-guide/sysctl/vm: percentage of dirtyable memory.
         Sys::DirtyRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).limit),
         Sys::DirtyBackgroundRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).background),
-        // proc_sys_vm(5): 1, always overcommit, never check.
+        // proc_sys_vm(5): 1 is "always overcommit, never check". A mapping is
+        // refused by its limits (RLIMIT_AS, RLIMIT_DATA) and never by how much
+        // memory the machine has, which is what 0 and 2 promise to look at.
         Sys::OvercommitMemory => line!(1),
         // proc_sys_vm(5): 0, a process is ended instead (`memory::oom`).
         Sys::PanicOnOom => line!(0),
@@ -146,6 +151,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::Random
         | Sys::Fs
         | Sys::Mqueue
+        | Sys::Inotify
         | Sys::Net
         | Sys::Core
         | Sys::Ipv4

@@ -16,8 +16,8 @@ pub use namespace::{
     access_path, is_shm_path, link_fd, link_path, open_path, rename_path, stat_path, unlink_path,
     virtual_entry,
 };
-pub(crate) use namespace::{mmap_source, mmap_shm, ShmFile};
-pub(crate) use object::release_frame;
+pub(crate) use namespace::{facts, mmap_source, mmap_shm, named, whole, RunningMemfd, ShmFile, PIECE};
+pub(crate) use object::{release_frame, seal, Running};
 pub(crate) use object::Frame;
 pub use object::{page_count, Attachment, MappingOrigin, ShmMapping, ShmObject};
 #[cfg(target_arch = "x86_64")]
@@ -186,7 +186,7 @@ fn map_range_with_reader(
             prot,
             flags,
         );
-        let mut mapping = ShmMapping::with_origin(obj, origin(start), may_write);
+        let mut mapping = ShmMapping::with_origin(obj, origin(start), may_write, flags.contains(MmapFlags::SHARED));
         mapping.tree_reader = reader;
         vma.shm = Some(mapping);
         vma.shm_offset = offset;

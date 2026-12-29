@@ -1,6 +1,6 @@
 //! read(2)'s regular-file arm copies through the bounded helper (#3040).
 //!
-//! `src/lib.rs` checks the helper's behavior; this ties sys_read and pread64
+//! `src/lib.rs` checks the helper's behavior; this ties read and pread64
 //! to it, so a kernel buffer the size of the request cannot come back there.
 
 mod kernel_source;
@@ -9,11 +9,11 @@ use kernel_source::item;
 const HANDLERS: &str = include_str!("../../../kernel/src/syscall/handlers.rs");
 
 fn regular_file_arm() -> &'static str {
-    let sys_read = HANDLERS.find("pub fn sys_read(").expect("sys_read in handlers.rs");
-    let rest = &HANDLERS[sys_read..];
+    let read = HANDLERS.find("fn read_target(").expect("read_target in handlers.rs");
+    let rest = &HANDLERS[read..];
     let start = rest
         .find("FdKind::RegularFile(file_ref) => {")
-        .expect("sys_read's regular-file arm");
+        .expect("its regular-file arm");
     let arm = &rest[start..];
     let end = arm.find("FdKind::Directory(_) =>").expect("the arm after it");
     &arm[..end]
@@ -43,7 +43,7 @@ fn regular_file_read_uses_the_bounded_buffer() {
 /// kernel heap has asked for all of them before it looked at the pipe.
 #[test]
 fn a_stream_read_never_asks_for_the_whole_request() {
-    for (name, text) in [("sys_read", item(HANDLERS, "sys_read")), ("read_pipe", item(HANDLERS, "read_pipe"))] {
+    for (name, text) in [("read_target", item(HANDLERS, "read_target")), ("read_pipe", item(HANDLERS, "read_pipe"))] {
         assert!(!text.contains("zeroed(count as usize)"), "{name} allocates a buffer of the request's size");
         assert!(text.contains("(count as usize).min(regular_read::CHUNK)"), "{name} has no bounded buffer");
     }

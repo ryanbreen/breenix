@@ -3,11 +3,12 @@ use super::errno::{EAGAIN, EINVAL, ENOMEM};
 use super::eventfd_rules::{Count, EFD_CLOEXEC, EFD_NONBLOCK};
 use super::SyscallResult;
 use crate::ipc::fd::status_flags::O_RDWR;
-use crate::ipc::object::IpcFile;
+use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The bytes of the count that a read gives and a write takes.
 const WORD: usize = 8;
@@ -16,7 +17,11 @@ pub struct EventFd {
     count: IrqSafeMutex<Count>,
     /// Readers, writers, and polls: a change of the count wakes them to look.
     waits: Arc<WaitQueue>,
+    /// Its number in fdinfo, no other's.
+    id: u32,
 }
+
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 impl core::fmt::Debug for EventFd {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -63,6 +68,16 @@ impl IpcFile for EventFd {
         st.st_blksize = 4096;
     }
 
+    fn link_text(&self) -> &'static str {
+        "anon_inode:[eventfd]"
+    }
+
+    /// proc_pid_fdinfo(5). The count is in hexadecimal.
+    fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        let (value, semaphore) = self.count.lock().shown();
+        writeln!(out, "eventfd-count: {value:16x}\neventfd-id: {}\neventfd-semaphore: {}", self.id, u32::from(semaphore))
+    }
+
     /// Nothing to seek, and no error, as on Linux.
     fn seek(&self, _offset: i64, _whence: i32) -> Result<u64, u64> {
         Ok(0)
@@ -80,13 +95,17 @@ impl IpcFile for EventFd {
         Some(self.count.lock().changes())
     }
 
+    fn has_records(&self) -> bool {
+        true
+    }
+
     /// "The supplied buffer" of less than 8 bytes is EINVAL.
-    fn read_with_status(&self, buf: u64, count: usize, nonblocking: bool) -> Result<u64, u64> {
+    fn read_records(&self, count: usize, nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
         if count < WORD {
             return Err(EINVAL as u64);
         }
         let taken = self.change(nonblocking, Count::is_zero, Count::take)?;
-        super::userptr::write_user_bytes(buf, taken.to_ne_bytes().as_ptr(), WORD)?;
+        deliver(&taken.to_ne_bytes())?;
         Ok(WORD as u64)
     }
 
@@ -107,7 +126,8 @@ pub fn sys_eventfd2(initial: u32, flags: u32) -> SyscallResult {
     let open = || {
         let count = IrqSafeMutex::new(Count::new(initial, flags)?);
         let waits = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?;
-        let file = Arc::try_new(EventFd { count, waits }).map_err(|_| ENOMEM)?;
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let file = Arc::try_new(EventFd { count, waits, id }).map_err(|_| ENOMEM)?;
         super::pidfd::install(file, O_RDWR | flags & (EFD_CLOEXEC | EFD_NONBLOCK))
     };
     match open() {

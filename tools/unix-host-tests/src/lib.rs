@@ -76,6 +76,7 @@ pub mod syscall {
     pub use crate::namespace_support::fifo_policy;
     pub mod fs {
         pub const S_IFSOCK: u32 = 0o140000;
+        pub fn tell_created<T>(_: &T, _: bool) {}
     }
     pub mod userptr {
         pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {

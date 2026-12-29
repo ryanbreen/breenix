@@ -23,6 +23,15 @@ mod pidfd_rules;
 #[path = "../../../kernel/src/syscall/eventfd_rules.rs"]
 mod eventfd_rules;
 #[allow(dead_code)] // The kernel calls make the rest of its uses.
+#[path = "../../../kernel/src/syscall/timerfd_rules.rs"]
+mod timerfd_rules;
+#[path = "../../../kernel/src/syscall/signalfd_rules.rs"]
+mod signalfd_rules;
+#[allow(dead_code)] // The kernel calls make the rest of its uses.
+#[path = "../../../kernel/src/fs/notify/rules.rs"]
+mod notify_rules;
+mod events;
+#[allow(dead_code)] // The kernel calls make the rest of its uses.
 #[path = "../../../kernel/src/syscall/clone_rules.rs"]
 mod clone_rules;
 #[allow(dead_code)] // HEAD_SIZE is for the system calls.

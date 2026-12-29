@@ -292,6 +292,21 @@ fn k70_the_pool_is_empty() {
     );
 }
 
+/// What Redis reads before it serves: no page is made huge by itself, and the
+/// name of the one clock.
+#[test]
+fn a_server_reads_the_huge_page_setting_and_the_clock() {
+    let facts = machine();
+    let pages = "/sys/kernel/mm/transparent_hugepage";
+    assert_eq!(list(pages, &facts), ["enabled", "defrag", "hpage_pmd_size"]);
+    assert_eq!(read(&format!("{pages}/enabled"), &facts), "always madvise [never]\n");
+    assert_eq!(read(&format!("{pages}/hpage_pmd_size"), &facts), "2097152\n");
+    let clock = "/sys/devices/system/clocksource/clocksource0";
+    let name = read(&format!("{clock}/current_clocksource"), &facts);
+    assert_eq!(read(&format!("{clock}/available_clocksource"), &facts), name);
+    assert_eq!(name, if cfg!(target_arch = "x86_64") { "tsc\n" } else { "arch_sys_counter\n" });
+}
+
 /// mmap(2) and shmget(2): a huge-page request from a caller with the
 /// privilege (euid 0 in Breenix's model) or in the exempt group gets the
 /// empty pool's ENOMEM; any other caller gets EPERM.

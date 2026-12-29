@@ -32,6 +32,8 @@ use breenix_suite::suite::{case, case_ms_left, category, check, fail, suite, val
 use libbreenix::syscall::raw;
 #[path = "suite_ipc_ready.rs"]
 mod ready;
+#[path = "suite_events.rs"]
+mod events;
 use std::cell::UnsafeCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed, Ordering::SeqCst};
@@ -3130,6 +3132,14 @@ static SUITE: Suite = suite("ipc", "IPC", &[
         case("shm-rdonly", "A store through a SHM_RDONLY attachment faults", || cleaned(sysv_shm_rdonly)),
         case("shmget-einval", "shmget of an existing key asking for more than the segment's size fails with EINVAL", || cleaned(sysv_shmget_einval)),
         case("shm-perm", "Another user's shmat of a 0600 segment fails with EACCES", || cleaned(sysv_shm_perm)),
+    ]),
+    category("events", "Descriptors that give events, and memory files", &[
+        case("timerfd", "Timer descriptors answer as on Linux: relative and absolute times, intervals, clocks, reads, and epoll", events::timers),
+        case("signalfd", "Signal descriptors answer as on Linux: masks, each field of a signal, threads, forks, and epoll", events::signals),
+        case("memfd", "Memory files answer as on Linux: seals, a second open by the name below /proc, and execution", events::memory),
+        case("inotify", "Watches of files and folders on the disk give the events that Linux gives, in its order", || cleaned(events::watches)),
+        case("inotify-memory", "Watches of files and folders in memory give the events that Linux gives, in its order", || cleaned(events::watches_in_memory)),
+        case("small", "A new terminal has no size, setfsuid is the thread's own, and fdinfo and /proc/sys say what servers read", events::small),
     ]),
     category("waits", "Waits for a file to be ready", &[
         case("ready-means-woken", "A thread asleep in poll, select, or epoll returns once a fresh look finds its file ready, whatever changed it", || cleaned(ready::ready_means_woken)),

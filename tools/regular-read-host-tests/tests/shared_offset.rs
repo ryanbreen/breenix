@@ -45,7 +45,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .lines()
         .find(|line| line.trim_start().starts_with("RegularFile(Arc<"))
         .unwrap();
-    let read = between(HANDLERS, "pub fn sys_read(", "FdKind::Directory(_) =>");
+    let read = between(HANDLERS, "fn read_target(", "FdKind::Directory(_) =>");
     let read = read
         .split_once("FdKind::RegularFile(file_ref) => {")
         .unwrap()
@@ -89,6 +89,10 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             "READAHEAD_PATH",
             &format!("{:?}", kernel.join("memory/readahead.rs")),
         )
+        .replace(
+            "NOTIFY_PATH",
+            &format!("{:?}", kernel.join("../../tools/test-support/notify.rs")),
+        )
         .replace("ATTRS_PATH", &format!("{:?}", kernel.join("fs/attrs.rs")))
         .replace(
             "// REGULAR_FILE",
@@ -121,7 +125,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .replace("USER_BYTES_PATH", &format!("{:?}", kernel.join("syscall/user_bytes.rs")))
         .replace(
             "// GETDENTS",
-            &["with_cookie", "handle_devfs_getdents64", "push_dirent64", "copy_dirents_to_user", "sys_getdents64"]
+            &["with_cookie", "handle_devfs_getdents64", "push_dirent64", "copy_dirents_to_user", "list_directory", "sys_getdents64"]
                 .map(|name| item(FS, name))
                 .join("\n"),
         )

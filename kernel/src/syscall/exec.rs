@@ -208,6 +208,118 @@ pub(crate) fn end_exec_past_point_of_no_return(
     });
 }
 
+/// The program an exec was given.
+pub(crate) struct Request {
+    /// The pathname that was given or, for one below or in a descriptor, the
+    /// name that /dev/fd gives it: what a script's interpreter opens.
+    path: Vec<u8>,
+    /// What execveat(2) found.
+    found: Option<crate::fs::vfs::exec::Program>,
+    /// The descriptor that `path` goes through is closed by the exec, so that
+    /// no interpreter can open it (execveat(2), "BUGS").
+    closes: bool,
+    /// The program is a descriptor's own file, whose name the process gets.
+    by_descriptor: bool,
+}
+
+impl Request {
+    /// execve(2).
+    pub(crate) fn named(pathname: u64) -> Result<Self, u64> {
+        if pathname == 0 {
+            return Err(EFAULT as u64);
+        }
+        let path = super::userptr::copy_path_bytes_from_user(pathname)?;
+        Ok(Self { path, found: None, closes: false, by_descriptor: false })
+    }
+
+    /// execveat(2): `pathname` from the directory that `dirfd` holds, or with
+    /// AT_EMPTY_PATH what `dirfd` holds itself.
+    pub(crate) fn at(dirfd: i32, pathname: u64, flags: u32) -> Result<Self, u64> {
+        use super::{at_path::AT_FDCWD, errno::{EINVAL, ENOENT}, metadata::AT_EMPTY_PATH};
+        use crate::fs::{namei, vfs::exec::Program};
+        const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+        if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+            return Err(EINVAL as u64);
+        }
+        let mut request = Self::named(pathname)?;
+        let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
+        let below = dirfd != AT_FDCWD && !request.path.starts_with(b"/");
+        if !below && follow {
+            return Ok(request);
+        }
+        let cred = crate::fs::permissions::Credentials::current(false)?;
+        let empty = request.path.is_empty();
+        if empty && (!below || flags & AT_EMPTY_PATH == 0) {
+            return Err(ENOENT as u64);
+        }
+        // What `dirfd` stands for, and whether it closes, by one look.
+        let mut closes = false;
+        let mut held = || {
+            let held = super::metadata::descriptor_entry(dirfd)?;
+            closes = held.flags & crate::ipc::fd::flags::FD_CLOEXEC != 0;
+            Ok::<_, u64>(held)
+        };
+        let found = if empty {
+            namei::resolve_descriptor(held()?, &cred)?
+        } else {
+            let start = super::at_path::directory_start(dirfd, !below, |_| super::metadata::directory_of(held()?))?;
+            namei::resolve_from(&request.path, follow, start, &cred)?
+        };
+        if matches!(found.target, namei::Target::Inode { file_type: crate::fs::vfs::NodeKind::Symlink, .. }) {
+            return Err(ELOOP as u64);
+        }
+        if below {
+            let mut path = crate::fs::procfs::rendered(format_args!("/dev/fd/{dirfd}"))?;
+            path.try_reserve_exact(1 + request.path.len()).map_err(|_| ENOMEM as u64)?;
+            if !empty {
+                path.push(b'/');
+                super::staging::append_bytes(&mut path, &request.path);
+            }
+            request.path = path;
+            request.closes = closes;
+        }
+        request.found = Some(Program::at(found).map_err(u64::from)?);
+        request.by_descriptor = empty;
+        Ok(request)
+    }
+
+    pub(crate) fn take_path(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.path)
+    }
+
+    /// For `read_image`: the program that execveat(2) found, and otherwise what
+    /// `by_name` loads from `path`, a script's interpreter included.
+    pub(crate) fn load(
+        &mut self,
+        path: &[u8],
+        by_name: impl FnOnce(&[u8]) -> Result<(Image, Identity, Program), i32>,
+    ) -> Result<(Image, Identity, Program), i32> {
+        let Some(program) = self.found.take() else {
+            return by_name(path);
+        };
+        let cred = crate::fs::permissions::Credentials::current(false).map_err(|errno| errno as i32)?;
+        let loaded =
+            crate::fs::vfs::exec::load_program(program, &cred, caller_killed, crate::exec_elf::Purpose::Exec)
+                .map_err(|errno| errno.0)?;
+        if self.closes && matches!(loaded.0, Image::Script(_)) {
+            return Err(super::errno::ENOENT);
+        }
+        Ok(loaded)
+    }
+
+    /// The name of the process: `path`, the program's pathname as it was given,
+    /// or the name of the file that a descriptor holds.
+    pub(crate) fn process_name(&self, path: &[u8], exe: Option<&Program>) -> Result<String, u64> {
+        match exe {
+            Some(exe) if self.by_descriptor => display_path(&exe.path()?),
+            _ => display_path(path),
+        }
+    }
+}
+
+type Identity = crate::process::credentials::ExecIdentity;
+type Program = alloc::sync::Arc<crate::fs::vfs::exec::Executable>;
+
 // Strings share one allocation; ranges are offsets within that owned buffer.
 pub(crate) struct Arguments {
     bytes: Vec<u8>,

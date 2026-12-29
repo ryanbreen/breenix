@@ -983,7 +983,7 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
 }
 
 fn aggregate_writev(source: &str) -> bool {
-    let body = compact(&function(source, "sys_writev"));
+    let body = compact(&function(source, "write_vectors"));
     body.contains("length<=crate::ipc::pipe::PIPE_BUFasu64")
         && body.contains(
             "crate::ipc::FdKind::PipeWrite(buffer)|crate::ipc::FdKind::FifoWrite(_,buffer,_)",
@@ -995,7 +995,7 @@ fn aggregate_writev(source: &str) -> bool {
                 .replace(' ', "")
                 .as_str(),
         )
-        && body.contains("handlers::write_vector(fd,iov.iov_base,iov.iov_len,total==0)")
+        && body.contains("handlers::write_vector(entry,fd,iov.iov_base,iov.iov_len,total==0)")
         && body.find("write_pipe(") < body.find("handlers::write_vector(")
 }
 
@@ -1008,7 +1008,7 @@ fn writev_aggregate_atomicity_rejects_per_iovec_mutation() {
     );
     let mutation = source.replace(
         "let result = super::blocking_io::write_pipe(&buffer, &gathered, gathered.len(), nonblocking);",
-        "for vector in &vectors { handlers::write_vector(fd, vector.iov_base, vector.iov_len, true); }",
+        "for vector in &vectors { handlers::write_vector(entry, fd, vector.iov_base, vector.iov_len, true); }",
     );
     assert_ne!(mutation, source);
     assert!(

@@ -1,0 +1,1087 @@
+== timer-refusals
+clock 0: ok
+clock 1: ok
+clock 2: EINVAL
+clock 3: EINVAL
+clock 4: EINVAL
+clock 5: EINVAL
+clock 6: EINVAL
+clock 7: ok
+clock 8: ok
+clock 9: ok
+clock 10: EINVAL
+clock 11: EINVAL
+clock 12: EINVAL
+flags 0x80000: ok
+flags 0x800: ok
+flags 0x80800: ok
+flags 0x1: EINVAL
+flags 0x2: EINVAL
+flags 0x1000: EINVAL
+F_GETFD 1, F_GETFL 0x802
+settime of -1 EBADF
+settime of an epoll EINVAL, of a file EINVAL
+settime flags 0: 0
+settime flags 1: 0
+settime flags 2: 0
+settime flags 3: 0
+settime flags 4: EINVAL
+settime flags 5: EINVAL
+settime flags 6: EINVAL
+settime flags 7: EINVAL
+settime flags 8: EINVAL
+settime from 0 EFAULT, from 1 EFAULT, old at 1 EFAULT
+nanoseconds of a second: EINVAL
+an interval's nanoseconds of a second: EINVAL
+a negative second: EINVAL
+a negative nanosecond: EINVAL
+a negative interval: EINVAL
+a negative interval with no value: EINVAL
+the largest second: 0
+gettime of -1 EBADF, of an epoll EINVAL, at 0 EFAULT
+without a right to wake the machine:
+clock 7: ok
+clock 8: EPERM
+clock 9: EPERM
+== timer-times
+new: (0, 0)
+set 0
+left true, interval 3000000000
+stopped 0
+the old one: left true, interval 3
+stopped: (0, 5000000000)
+once, over: (0, 0)
+between two: left true, interval 50000000
+new: (0, 0)
+set 0
+left true, interval 3000000000
+stopped 0
+the old one: left true, interval 3
+stopped: (0, 5000000000)
+once, over: (0, 0)
+between two: left true, interval 50000000
+new: (0, 0)
+set 0
+left true, interval 3000000000
+stopped 0
+the old one: left true, interval 3
+stopped: (0, 5000000000)
+once, over: (0, 0)
+between two: left true, interval 50000000
+== timer-reads
+never set: read EAGAIN, poll 0
+early: read EAGAIN, poll 0
+in time: poll 1
+a buffer of 7: EINVAL, of 0: EINVAL
+still there: poll 1
+a buffer of 16: 8 1
+after it: EAGAIN, poll 0
+an interval: 10 or more true
+set again with one unread: EAGAIN
+stopped with one unread: EAGAIN, poll 0
+gettime leaves it unread: 1
+write EINVAL, at an offset ESPIPE, lseek 0
+readv of 4 and 8: 8
+read at 1: EFAULT
+after it: EAGAIN
+== timer-absolute
+left true, interval 7000000000
+past: poll 1, read 1, (0, 0)
+past, with an interval: true
+soon: EAGAIN, 1
+flags 2: 0
+poll 1, read 1
+flags 3: 0
+poll 1, read 1
+left true, interval 7000000000
+past: poll 1, read 1, (0, 0)
+past, with an interval: true
+soon: EAGAIN, 1
+flags 2: 0
+poll 1, read 1
+flags 3: 0
+poll 1, read 1
+== timer-waits
+a read that waits: 1, in time true
+the first of many: 1
+the next: 1
+set while another waits: 1
+brought forward while another polls: 1
+O_NONBLOCK set later: EAGAIN
+nothing set, with a limit: 0
+a shorter limit: 0
+== timer-interrupted
+a handler: EINTR
+a handler that restarts: 1
+== timer-epoll
+level, not set: 0
+level: 0, 1, 1
+level, read: 0
+level, over and stopped: 0
+edge: 0, 1, 0
+edge, set again without a read: 1, 0
+edge, after a read: 1, 0
+edge, an interval: 1, 0, 0
+read: 1 or more true
+edge, the next: 1
+edge, a longer interval: 1
+edge, read by another that waits not: 1
+it read 1
+edge, added when it was over: 1, 0
+an epoll of an epoll: 1
+it waits: 1
+== timer-shared
+read by its copy: 1, then EAGAIN
+read by a child: exited 1, then EAGAIN
+set by a child: exited 0, poll 1
+== timer-names
+link anon_inode:[timerfd]
+new: clockid: 1
+new: ticks: 0
+new: settime flags: 00
+new: it_value: (0, 0)
+new: it_interval: (0, 0)
+over: clockid: 1
+over: ticks: 1
+over: settime flags: 01
+over: it_value: (0, 0)
+over: it_interval: (0, 0)
+set: clockid: 0
+set: ticks: 0
+set: settime flags: 00
+set: it_value: near
+set: it_interval: (3, 5)
+settime flags: 03
+FIONREAD ENOTTY
+opened by its name: error 6
+stat 600 1 0
+== signal-refusals
+a mask of 0: EINVAL
+a mask of 4: EINVAL
+a mask of 7: EINVAL
+a mask of 9: EINVAL
+a mask of 16: EINVAL
+a mask of 128: EINVAL
+flags 0x0: ok
+flags 0x80000: ok
+flags 0x800: ok
+flags 0x1: EINVAL
+flags 0x2: EINVAL
+flags 0x1000: EINVAL
+a mask at 0 EFAULT, at 1 EFAULT
+no signal: ok, all signals: ok
+of 1000 EBADF, of -2 EBADF, of a file EINVAL
+F_GETFD 1, F_GETFL 0x802
+changed: the same one true
+its flags stay: 0x802
+read of 0 EINVAL, of 127 EINVAL, of 128 EAGAIN
+write EINVAL, pread ESPIPE, lseek 0
+== signal-senders
+kill: signal 10 errno 0 code 0 pid this process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+tgkill: signal 10 errno 0 code -6 pid this process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+sigqueue: signal 12 errno 0 code -1 pid this process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 1450744508 ptr 0x123456789abc rest 0 true
+a child's exit: signal 17 errno 0 code 1 pid another process uid 0 fd 0 band 0 overrun 0 trap 0 status 5 int 0 ptr 0x0 rest 0 true
+a child killed: signal 17 errno 0 code 2 pid another process uid 0 fd 0 band 0 overrun 0 trap 0 status 9 int 0 ptr 0x0 rest 0 true
+another process: signal 10 errno 0 code 0 pid another process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+its exit: signal 17 errno 0 code 1 pid another process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+a broken pipe: signal 13 errno 0 code 0 pid this process uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+an interval timer: signal 14 errno 0 code 128 pid 0 uid 0 fd 0 band 0 overrun 0 trap 0 status 0 int 0 ptr 0x0 rest 0 true
+a timer: signal 40 code -2 timer true overrun true int 77 ptr 77
+== signal-order
+a buffer for four: 512 bytes, 10 12 40 41
+41 with 1
+41 with 2
+42 with 0
+EAGAIN
+EAGAIN
+of the thread and of the process: 10:-6 12:-6 10:0 12:0 EAGAIN
+== signal-masks
+the other's signal: EAGAIN EAGAIN, poll 0 1
+a wider mask: poll 1
+both see one: 12, then EAGAIN
+an empty mask: EAGAIN, poll 0, pending true
+again: 10, pending 0x0
+sigtimedwait takes it: 10
+then: EAGAIN, poll 0
+a mask that changes while one polls: 1
+after it: 12
+== signal-dispositions
+ignored and blocked: 10
+ignored by default and blocked: 17
+with a handler, blocked: 10, handled 0
+with a handler, not blocked: EAGAIN, handled 1
+not blocked, while a read waits: 10, handled 1
+not blocked, while one polls: 1, handled 2
+== signal-waits
+a read that waits: 10
+a poll that waits: 1, 12
+sent to the thread: 12
+another signal with a handler: EINTR, handled 1
+one that restarts: 10, handled 2
+nothing, with a limit: 0
+== signal-threads
+one to a thread and one to the process, seen by another: (1, "12", 0, "EAGAIN")
+by the thread: poll 1, 10, EAGAIN
+one to a thread, epoll in the thread 1, in another 0
+two that wait: 10 12
+== signal-forks
+in a child: quiet 1, epoll of the parent's 2, its own signal 4, read 8: exited 13
+the parent's stays: 10
+a child's own signal: epoll of the parent's 1, added again EEXIST 2, an epoll of its own 4: exited 6
+a child changes the mask: exited 0
+the parent sees that: EAGAIN
+== signal-epoll
+level, quiet: 0
+level: 1, 1
+read 10, then 0
+edge, quiet: 0
+edge, one: 1, 0
+edge, another: 1, 0
+edge, the same again: 0
+edge, one read of two: 0
+edge, after all were read: 1, 0
+edge, another set, of an older signal: 1, 0, 10
+edge, another set while it waits: 1, 12
+== signal-both
+two to the process: SigPnd: 0000000000000000, ShdPnd: 0000000000000200
+and two to the thread: SigPnd: 0000000000000200, ShdPnd: 0000000000000200
+another thread reads ("10", "EAGAIN"), and leaves SigPnd: 0000000000000200, ShdPnd: 0000000000000000
+the thread reads 10, EAGAIN
+a handler runs 2 times, SigPnd: 0000000000000000, ShdPnd: 0000000000000000
+== signal-takers
+the thread's first: sigtimedwait 10:1 10:2, signalfd 10:1 10:2, handlers 10:1 10:2
+the process's first: sigtimedwait 10:1 10:2, signalfd 10:1 10:2, handlers 10:1 10:2
+a higher one to the thread: sigtimedwait 12:1 10:2, signalfd 12:1 10:2, handlers 12:1 10:2
+a higher one to the process: sigtimedwait 10:1 12:2, signalfd 10:1 12:2, handlers 10:1 12:2
+two of each: sigtimedwait 10:3 12:1 10:4 12:2, signalfd 10:3 12:1 10:4 12:2, handlers 10:3 12:1 10:4 12:2
+queued ones: sigtimedwait 40:2 40:4 40:1 40:3, signalfd 40:2 40:4 40:1 40:3, handlers 40:2 40:4 40:1 40:3
+queued ones of two numbers: sigtimedwait 40:4 41:2 40:1 41:3, signalfd 40:4 41:2 40:1 41:3, handlers 40:4 41:2 40:1 41:3
+a queued one to the thread: sigtimedwait 40:2 10:1, signalfd 40:2 10:1, handlers 40:2 10:1
+a fault's number: sigtimedwait 11:2 2:1, signalfd 11:2 2:1, handlers 11:2 2:1
+a fault's number to the process: sigtimedwait 2:1 11:2, signalfd 2:1 11:2, handlers 2:1 11:2
+a fault's number, both to the process: sigtimedwait 11:2 2:1, signalfd 11:2 2:1, handlers 11:2 2:1
+sigtimedwait with a siginfo at 1: EFAULT, pending 0x0
+== signal-told
+epoll 1, then 0, and another takes it with signalfd: 10, left 0x0
+epoll 1, then 0, and another takes it with sigtimedwait: 10, left 0x0
+epoll 1, then 0, and another takes it with a handler: handled 1, left 0x0
+a read beside poll and epoll: 12, left 0x0
+== signal-many
+poll: 4000 sent, exited 0
+epoll: 4000 sent, exited 0
+read: 4000 sent, exited 0
+== signal-names
+link anon_inode:[signalfd]
+all: sigmask:	fffffffffffbfeff
+two: sigmask:	8000000000000200
+none: sigmask:	0000000000000000
+== memory-refusals
+flags 0x0: seals 1, 100777 0 0, F_GETFD 0
+flags 0x1: seals 1, 100777 0 0, F_GETFD 1
+flags 0x2: seals 0, 100777 0 0, F_GETFD 0
+flags 0x8: seals 32, 100666 0 0, F_GETFD 0
+flags 0x10: seals 1, 100777 0 0, F_GETFD 0
+flags 0x18: EINVAL
+flags 0xa: seals 32, 100666 0 0, F_GETFD 0
+flags 0x20: EINVAL
+flags 0x40: EINVAL
+flags 0x4000000: EINVAL
+a name of 0: ok
+a name of 249: ok
+a name of 250: EINVAL
+a name at 0: EFAULT
+link /memfd:case (deleted)
+a pipe: get EINVAL, add EINVAL
+/dev/null: get EINVAL, add EINVAL
+no descriptor: get EBADF, add EBADF
+a file: get EINVAL, add EPERM
+== memory-seals
+without the flag: 1, add EPERM
+new: 0
+add 0x0: 0, now 0
+add 0x40: EINVAL, now 0
+add 0x80: EINVAL, now 0
+add 0x100000000: 0, now 0
+add 0x2: 0, now 2
+add 0x2: 0, now 2
+add 0x4: 0, now 6
+add 0x8: 0, now 14
+add 0x1: 0, now 15
+add 0x2: EPERM, now 15
+add 0x0: EPERM, now 15
+FUTURE_WRITE 0, 16, WRITE 0, 24
+SEAL_EXEC 0, 62, chmod to 0666 EPERM, to 0744 EPERM, to 0755 0, to 0444 EPERM, 100755 0 4096
+NOEXEC_SEAL: 32, 100666 0 0, chmod to 0700 EPERM, to 0600 0
+by a copy and by a child exited 0: 6
+== memory-sealed-calls
+seals 0x1: 0
+within 100 across 200 beyond 100 nothing 0 nothing-beyond 0 same 0 shorter 0 longer 0 size 20000 fallocate-within 0 fallocate-beyond 0 fallocate-keep 0 punch 0 sendfile 100 writev 100 open-trunc 1 read 0
+seals 0x2: 0
+within 100 across 200 beyond 100 nothing 0 nothing-beyond 0 same 0 shorter EPERM longer 0 size 20000 fallocate-within 0 fallocate-beyond 0 fallocate-keep 0 punch 0 sendfile 100 writev 100 open-trunc EPERM read 10
+seals 0x4: 0
+within 100 across 96 beyond EPERM nothing 0 nothing-beyond 0 same 0 shorter 0 longer EPERM size 2000 fallocate-within 0 fallocate-beyond EPERM fallocate-keep EPERM punch 0 sendfile 100 writev 100 open-trunc 1 read 0
+seals 0x8: 0
+within EPERM across EPERM beyond EPERM nothing 0 nothing-beyond 0 same 0 shorter 0 longer 0 size 20000 fallocate-within 0 fallocate-beyond 0 fallocate-keep 0 punch EPERM sendfile EPERM writev EPERM open-trunc 1 read 0
+seals 0x10: 0
+within EPERM across EPERM beyond EPERM nothing 0 nothing-beyond 0 same 0 shorter 0 longer 0 size 20000 fallocate-within 0 fallocate-beyond 0 fallocate-keep 0 punch EPERM sendfile EPERM writev EPERM open-trunc 1 read 0
+seals 0x6: 0
+within 100 across 96 beyond EPERM nothing 0 nothing-beyond 0 same 0 shorter EPERM longer EPERM size 4096 fallocate-within 0 fallocate-beyond EPERM fallocate-keep EPERM punch 0 sendfile 100 writev 100 open-trunc EPERM read 10
+seals 0xf: 0
+within EPERM across EPERM beyond EPERM nothing 0 nothing-beyond 0 same 0 shorter EPERM longer EPERM size 4096 fallocate-within 0 fallocate-beyond EPERM fallocate-keep EPERM punch EPERM sendfile EPERM writev EPERM open-trunc EPERM read 10
+== memory-sealed-maps
+with a shared map that writes: WRITE EBUSY, FUTURE_WRITE 0, GROW 0
+the old map still writes: true
+after it is gone: WRITE 0
+with a shared map that reads: WRITE EBUSY
+mprotect of it to write 0
+with a private map that writes: WRITE 0
+in a child that has the map: exited 16
+seals 0x8: shared both EPERM, shared write EPERM, shared read ok, private both ok
+a shared map that reads, to write: EACCES
+a private map writes for itself: true
+seals 0x10: shared both EPERM, shared write EPERM, shared read ok, private both ok
+a shared map that reads, to write: EACCES
+a private map writes for itself: true
+seals 0x6: shared both ok, shared write ok, shared read ok, private both ok
+a shared map that reads, to write: 0
+a private map writes for itself: true
+== memory-large
+write 300000, at the end read 0
+seek 0, read 300000, same true
+pread 299990, same true
+pwrite 300000, to 400000
+sendfile 300000, then at 400000 and 300000
+read 300000, same true
+== memory-reopened
+to read: ok, its own place: 0123456789
+it writes: EBADF, F_GETFL 0x0, link /memfd:case (deleted)
+it seals: EPERM, it sees 0
+it maps shared to write EACCES, to read ok
+to write: ok, 2
+to append: 2, read EBADF
+all: AB23456789CD
+the same file: true
+through another after the first is closed: ok
+O_CREAT ok, O_EXCL too EEXIST, O_DIRECTORY ENOTDIR, O_NOFOLLOW ELOOP
+O_TRUNC ok, 100777 0 0
+by a child, below /proc/PID: exited 1
+another user of a file of 0400: exited 3
+truncate by name 0, chmod by name 0, 100640 0 4
+== memory-run
+by its descriptor: exited 7
+by its name below /proc: exited 7, exited 7
+sealed: exited 7
+one opened to read: exited 7
+closed on exec: exited 7
+NOEXEC_SEAL: EACCES
+mode 0644: EACCES
+empty: ENOEXEC, no program: ENOEXEC
+a script: exited 5, closed on exec: ENOENT
+it runs as /memfd:case (deleted), comm memfd:case
+a write while it runs: ok, to open it to write: ETXTBSY
+it was killed 9
+== memory-run-paths
+below a folder: exited 7, a link: exited 7, a link not followed: ELOOP
+a file not followed: exited 7, a whole path: exited 7, below the current one: exited 7
+nothing there: ENOENT, no descriptor: EBADF, a flag that is none: EINVAL
+an empty path: exited 7, without the flag: ENOENT, of a folder: EACCES
+below a file: ENOTDIR, O_PATH: exited 7
+one open to write: ETXTBSY
+one without a name: exited 7
+== memory-run-writers
+opened to write: ETXTBSY
+and by its name alone: ETXTBSY, ETXTBSY
+the writer closed: exited 7, exited 7
+opened to write from the name: ok, ETXTBSY
+closed: exited 7
+a copy of a writer: ETXTBSY
+== memory-threads
+two that append: true, 3600000 bytes, each record whole true
+two at one place: true, 3600000 bytes, each record whole true
+two that read: aaaaaabbbbbb
+== memory-hole
+2^62 bytes: 0
+a hole of nearly all of it: 0, within two seconds true
+what is left: [4096, 904, 0, 0, 0, 3996, 4096]
+its length: 4611686018427387904
+== memory-limits
+write of 128 KiB: 98304, signals 0
+its size: 98304, signals 0
+write at the limit: error 27, signals 1
+write of nothing there: 0, signals 0
+pwrite beyond: error 27, signals 1
+pwrite across: 70000, signals 0
+pwrite of the last byte: 1, signals 0
+pwrite to the last place: EINVAL, signals 0
+within a longer file, across: 1000, signals 0
+within a longer file, beyond: error 27, signals 1
+writev: 98304, signals 0
+writev again: error 27, signals 1
+sendfile: 98304, signals 1
+sendfile again: error 27, signals 1
+ftruncate beyond: error 27, signals 1
+fallocate beyond: error 27, signals 1
+append: 88304, signals 0
+sealed, across its end: 49152, signals 0
+sealed, across both: 49152, signals 0
+sealed, at its end: EPERM, signals 0
+sealed, beyond the limit: error 27, signals 1
+sealed against writes, beyond the limit: error 27, signals 1
+sealed against writes, within: EPERM, signals 0
+not open to write, beyond the limit: EBADF, signals 0
+without a limit, to the last place: EINVAL, signals 0
+beyond the last place: EINVAL, signals 0
+its size: 0, signals 0
+== watch-refusals
+flags 0x0: ok
+flags 0x80000: ok
+flags 0x800: ok
+flags 0x1: EINVAL
+flags 0x2: EINVAL
+flags 0x1000: EINVAL
+F_GETFD 1, F_GETFL 0x800
+in no descriptor EBADF, in a file EINVAL
+mask 0x0: EINVAL
+mask 0x1000: EINVAL
+mask 0x2000: ok
+mask 0x4000: ok
+mask 0x8000: ok
+mask 0x40000000: ok
+mask 0x1000000: ENOTDIR
+mask 0x4000000: ok
+mask 0x80000000: ok
+mask 0x100000: EINVAL
+mask 0x100fff: EINVAL
+mask 0x30000fff: EINVAL
+no file ENOENT, an empty path ENOENT, a path at 1 EFAULT
+a file for ONLYDIR ENOTDIR, below a file ENOTDIR
+a broken link ENOENT, not followed ok
+remove 0 EINVAL, -1 EINVAL, 99 EINVAL, in no descriptor EBADF, in a file EINVAL
+a file that the caller may not read: exited 13
+write EBADF, lseek 0, pread ESPIPE
+== watch-numbers
+one 1, two 2, one again 1
+by another name 1, by a link 1, the link itself 3
+remove 0, twice EINVAL, add 4
+MASK_CREATE of a watched one EEXIST, of another 5
+two masks as one: ok
+  one: OPEN
+  one: ACCESS
+a mask for another: ok
+  one: ATTRIB
+== watch-reads
+open and close: ok
+  dir: OPEN file (16)
+  file: OPEN
+  dir: CLOSE_NOWRITE file (16)
+  file: CLOSE_NOWRITE
+O_PATH: ok
+stat and readlink: ok
+read: ok
+  dir: ACCESS file (16)
+  file: ACCESS
+read of 0: ok
+pread: ok
+  dir: ACCESS file (16)
+  file: ACCESS
+read at the end: ok
+readv: ok
+  dir: ACCESS file (16)
+  file: ACCESS
+sendfile from it: ok
+  dir: ACCESS file (16)
+  file: ACCESS
+a private map of it: ok
+one of two closed: ok
+closed by a child's end: ok
+the last closed: ok
+  dir: CLOSE_NOWRITE file (16)
+  file: CLOSE_NOWRITE
+== watch-writes
+open to write and close: ok
+  dir: OPEN file (16)
+  file: OPEN
+  dir: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+O_TRUNC: ok
+  dir: OPEN file (16)
+  file: OPEN
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+O_TRUNC of an empty one: ok
+  dir: OPEN file (16)
+  file: OPEN
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+write: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+write of nothing: ok
+pwrite: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+writev: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+ftruncate: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+ftruncate to the same: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+truncate: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+sendfile to it: ok
+  dir: ACCESS other (16)
+  dir: MODIFY file (16)
+  file: MODIFY
+a shared map that writes: ok
+a refused write: EBADF
+  dir: OPEN file (16)
+  file: OPEN
+  dir: CLOSE_NOWRITE file (16)
+  file: CLOSE_NOWRITE
+the last closed: ok
+  dir: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+fallocate, for MODIFY alone: ok
+  file: MODIFY
+== watch-facts
+chmod: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+chmod to the same: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+chown: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+chown of nothing: ok
+utimensat now: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+utimensat, the access time: ok
+  dir: ACCESS file (16)
+  file: ACCESS
+utimensat, the other time: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+utimensat, neither: ok
+fchmod: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+a folder's chmod: ok
+  dir: ATTRIB|ISDIR
+an inner folder's chmod: ok
+  dir: ATTRIB|ISDIR inner (16)
+== extended-watch
+fsetxattr: ok
+  dir: ATTRIB file (16)
+  file: ATTRIB
+== watch-names
+O_CREAT: ok
+  dir: CREATE new (16)
+  dir: OPEN new (16)
+  dir: CLOSE_WRITE new (16)
+O_CREAT of one that is there: ok
+  dir: OPEN new (16)
+  dir: CLOSE_WRITE new (16)
+mkdir: ok
+  dir: CREATE|ISDIR folder (16)
+mkdir of one that is there: EEXIST
+symlink: ok
+  dir: CREATE link (16)
+mknod of a fifo: ok
+  dir: CREATE fifo (16)
+link: ok
+  dir: CREATE second (16)
+a socket: ok
+  dir: CREATE socket (16)
+a file through a link: ok
+  dir: OPEN new (16)
+  dir: CLOSE_NOWRITE new (16)
+unlink new: ok
+  dir: DELETE new (16)
+unlink second: ok
+  dir: DELETE second (16)
+unlink link: ok
+  dir: DELETE link (16)
+unlink fifo: ok
+  dir: DELETE fifo (16)
+unlink socket: ok
+  dir: DELETE socket (16)
+rmdir: ok
+  dir: DELETE|ISDIR folder (16)
+rmdir of none: ENOENT
+a name of 1: ok
+  dir: CREATE|ISDIR n (16)
+a name of 15: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnn (16)
+a name of 16: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnnn (32)
+a name of 17: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnnnn (32)
+a name of 31: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn (32)
+a name of 32: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn (48)
+a name of 255: ok
+  dir: CREATE|ISDIR nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn (256)
+a file below a folder within: ok
+  dir: CREATE|ISDIR folder (16)
+  dir: DELETE|ISDIR folder (16)
+== watch-renames
+in its folder: ok
+  from: MOVED_FROM file (16) cookie 0
+  from: MOVED_TO other (16) cookie 0
+  file: MOVE_SELF
+to itself: ok
+to another folder: ok
+  from: MOVED_FROM other (16) cookie 1
+  to: MOVED_TO file (16) cookie 1
+  file: MOVE_SELF
+a write after it: ok
+  to: OPEN file (16)
+  file: OPEN
+  to: MODIFY file (16)
+  file: MODIFY
+  to: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+over another: ok
+  to: MOVED_FROM file (16) cookie 2
+  to: MOVED_TO old (16) cookie 2
+  old: ATTRIB
+  file: MOVE_SELF
+  old: DELETE_SELF
+  old: IGNORED
+a folder: ok
+  from: MOVED_FROM|ISDIR folder (16) cookie 3
+  to: MOVED_TO|ISDIR moved (16) cookie 3
+  folder: MOVE_SELF
+a file in it: ok
+  folder: CREATE inner (16)
+  folder: OPEN inner (16)
+  folder: CLOSE_WRITE inner (16)
+exchanged: ok
+  to: MOVED_FROM|ISDIR moved (16) cookie 4
+  to: MOVED_TO|ISDIR old (16) cookie 4
+  folder: MOVE_SELF
+  to: MOVED_FROM old (16) cookie 5
+  to: MOVED_TO moved (16) cookie 5
+  file: MOVE_SELF
+NOREPLACE: EEXIST
+out of sight: ok
+  to: MOVED_FROM moved (16) cookie 6
+  file: MOVE_SELF
+back in sight: ok
+  from: MOVED_TO file (16) cookie 7
+  file: MOVE_SELF
+one with another name: ok
+  file: ATTRIB
+  from: CREATE twin (16)
+a write to one renamed while it was open: ok
+  from: MOVED_FROM file (16) cookie 8
+  to: MOVED_TO held (16) cookie 8
+  file: MOVE_SELF
+  to: MODIFY held (16)
+  file: MODIFY
+its close: ok
+  to: CLOSE_WRITE held (16)
+  file: CLOSE_WRITE
+== watch-ends
+one of two names: ok
+  file: ATTRIB
+  dir: DELETE twin (16)
+the last name, while it is open: ok
+  file: ATTRIB
+  dir: DELETE file (16)
+a write without a name: ok
+  dir: MODIFY file (16)
+  file: MODIFY
+its close: ok
+  dir: CLOSE_WRITE file (16)
+  file: CLOSE_WRITE
+  file: DELETE_SELF
+  file: IGNORED
+a name and the file at once: ok
+  file: ATTRIB
+  file: DELETE_SELF
+  file: IGNORED
+  dir: DELETE file (16)
+remove a watch that is over: EINVAL
+a folder: ok
+  inner: DELETE_SELF
+  inner: IGNORED
+  dir: DELETE|ISDIR inner (16)
+an open folder: ok
+  dir: DELETE|ISDIR inner (16)
+its close: ok
+  dir: CLOSE_NOWRITE|ISDIR inner (16)
+  inner: CLOSE_NOWRITE|ISDIR
+  inner: DELETE_SELF
+  inner: IGNORED
+inotify_rm_watch: ok
+inotify_rm_watch of its own: ok
+  file: IGNORED
+a use after it: ok
+  dir: OPEN file (16)
+  dir: CLOSE_NOWRITE file (16)
+a program that runs: exited 3
+opened true, read true
+== watch-flags
+ONESHOT: ok
+  file: OPEN
+  file: IGNORED
+again: ok
+a write without a name: ok
+  dir: DELETE held (16)
+  dir: MODIFY held (16)
+its close: ok
+  dir: CLOSE_WRITE held (16)
+with EXCL_UNLINK: ok
+  dir: DELETE held (16)
+its close: ok
+ONLYDIR of a folder 1
+for CREATE alone: ok
+  inner: CREATE x (16)
+for moves and deletions: ok
+  dir: MOVED_FROM file (16) cookie 0
+  dir: MOVED_TO other (16) cookie 0
+  dir: DELETE other (16)
+two instances: ["dir: OPEN last (16)"] ["dir: CREATE last (16)"]
+== watch-folders
+open and close: ok
+  dir: OPEN|ISDIR inner (16)
+  inner: OPEN|ISDIR
+  dir: CLOSE_NOWRITE|ISDIR inner (16)
+  inner: CLOSE_NOWRITE|ISDIR
+getdents64: ok
+  dir: ACCESS|ISDIR inner (16)
+  inner: ACCESS|ISDIR
+at its end: ok
+  dir: ACCESS|ISDIR inner (16)
+  inner: ACCESS|ISDIR
+a file in it: ok
+  inner: OPEN file (16)
+  inner: CLOSE_NOWRITE file (16)
+a file in it is linked and unlinked: ok
+  inner: CREATE twin (16)
+  inner: DELETE twin (16)
+a stat below it: ok
+== watch-queue
+empty: read EAGAIN, FIONREAD 0, poll 0
+three writes, FIONREAD 144, poll 1
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: MODIFY file (16)
+  file: MODIFY
+two of each in turn
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: ATTRIB file (16)
+  file: ATTRIB
+  dir: MODIFY file (16)
+  file: MODIFY
+  dir: ATTRIB file (16)
+  file: ATTRIB
+alone, three writes: 16
+a buffer of 15: EINVAL, of 0: EINVAL
+of 16: 16
+a buffer of 31 for one with a name: EINVAL
+of 32: 32
+of 60, for the rest: 48, left 112
+read at 1: EFAULT, left 16
+== watch-overflow
+the limit 16384
+16385 events, the last ["two: ATTRIB", "-1: Q_OVERFLOW"]
+after it: ok
+  one: ATTRIB
+max_user_instances is a number: true
+max_user_watches is a number: true
+== watch-waits
+a read that waits: 16
+a poll that waits: 1
+level: 0, 1, 1
+read: 0
+edge: 0, 1, 0
+edge, one that folds: 0
+edge, another: 1, 0
+edge, a part read: 0
+a signal with a handler: EINTR
+read by a child: exited 1, left 0
+== watch-unmount
+mount 0
+in the mount: ok
+  root: OPEN file (16)
+  file: OPEN
+  root: CLOSE_NOWRITE file (16)
+  file: CLOSE_NOWRITE
+umount 0
+  file: IGNORED
+  file: UNMOUNT
+  root: IGNORED
+  root: UNMOUNT|ISDIR
+the folder below: ok
+  below: CREATE x (16)
+  below: OPEN x (16)
+  below: CLOSE_WRITE x (16)
+== watch-other-files
+status: ok
+proc: ok
+sysctl: ok
+sys: ok
+null: ok
+dev: ok
+shm: ok
+a file of /proc: ok
+  status: OPEN
+  status: ACCESS
+  status: CLOSE_NOWRITE
+a file of /proc/sys: ok
+  sysctl: OPEN ostype (16)
+  sysctl: ACCESS ostype (16)
+  sysctl: CLOSE_NOWRITE ostype (16)
+/dev/null: ok
+  dev: OPEN null (16)
+  null: OPEN
+  null: MODIFY
+  dev: CLOSE_WRITE null (16)
+  null: CLOSE_WRITE
+a file of /dev/shm: ok
+  shm: CREATE event-case-1 (16)
+  shm: OPEN event-case-1 (16)
+  shm: MODIFY event-case-1 (16)
+  shm: CLOSE_WRITE event-case-1 (16)
+  shm: DELETE event-case-1 (16)
+a fifo: ok
+  dir: OPEN fifo (16)
+  fifo: OPEN
+  fifo: MODIFY
+  fifo: ACCESS
+  dir: CLOSE_WRITE fifo (16)
+  fifo: CLOSE_WRITE
+a program that runs ok
+read through /proc/self/exe: ok
+  exe: OPEN
+  exe: CLOSE_NOWRITE
+== watch-info
+link anon_inode:inotify, lines 0
+inotify wd 2 the inode true mask 84000fff ignored 0
+inotify wd 1 the inode true mask 2 ignored 0
+stat 384
+== watch-replaced
+fifo: dup3 ok
+read 1
+  fifo: ACCESS
+terminal: dup3 ok
+read 2
+  terminal: ACCESS
+== shared-watch
+to itself: ok
+a write after it: ok
+  shm: OPEN case-one (16)
+  file: OPEN
+  shm: MODIFY case-one (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+renamed: ok
+  shm: MOVED_FROM case-one (16) cookie 0
+  shm: MOVED_TO case-two (16) cookie 0
+  file: MOVE_SELF
+a write by its new name: ok
+  shm: OPEN case-two (16)
+  file: OPEN
+  shm: MODIFY case-two (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-two (16)
+  file: CLOSE_WRITE
+its old name, for another: ok
+  shm: CREATE case-one (16)
+  shm: OPEN case-one (16)
+  shm: MODIFY case-one (16)
+  shm: CLOSE_WRITE case-one (16)
+a link: ok
+  file: ATTRIB
+  shm: CREATE case-three (16)
+one of its names over the other: ok
+a write by the link: ok
+  shm: OPEN case-three (16)
+  file: OPEN
+  shm: MODIFY case-three (16)
+  file: MODIFY
+  shm: CLOSE_WRITE case-three (16)
+  file: CLOSE_WRITE
+one of two names: ok
+  file: ATTRIB
+  shm: DELETE case-two (16)
+over another: ok
+  shm: MOVED_FROM case-one (16) cookie 1
+  shm: MOVED_TO case-four (16) cookie 1
+  four: ATTRIB
+  four: DELETE_SELF
+  four: IGNORED
+fchmod: ok
+  shm: ATTRIB case-three (16)
+  file: ATTRIB
+ftruncate: ok
+  shm: MODIFY case-three (16)
+  file: MODIFY
+the last name, while it is open: ok
+  file: ATTRIB
+  shm: DELETE case-three (16)
+a write without a name: ok
+  shm: MODIFY case-three (16)
+  file: MODIFY
+its close: ok
+  shm: CLOSE_WRITE case-three (16)
+  file: CLOSE_WRITE
+  file: DELETE_SELF
+  file: IGNORED
+a new file of that name: ok
+  shm: CREATE case-three (16)
+  shm: OPEN case-three (16)
+  shm: MODIFY case-three (16)
+  shm: CLOSE_WRITE case-three (16)
+a watch of a name that is not there: ENOENT
+== shared-names
+watched after its open: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+and its close: ok
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+renamed while it is open: a write: ok
+  shm: MODIFY case-two (16)
+  file: MODIFY
+fchmod: ok
+  shm: ATTRIB case-two (16)
+  file: ATTRIB
+ftruncate: ok
+  shm: MODIFY case-two (16)
+  file: MODIFY
+opened by its link, and closed: ok
+  shm: CLOSE_NOWRITE case-two (16)
+  file: CLOSE_NOWRITE
+its close: ok
+  shm: CLOSE_WRITE case-two (16)
+  file: CLOSE_WRITE
+one whose name another took: a write: ok
+  shm: MODIFY case-one (16)
+its close: ok
+  shm: CLOSE_WRITE case-one (16)
+the one that took it: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+its name gone, and another left: a write: ok
+  shm: MODIFY case-one (16)
+  file: MODIFY
+its close: ok
+  shm: CLOSE_WRITE case-one (16)
+  file: CLOSE_WRITE
+EXCL_UNLINK, without a name: a write: ok
+its close: ok
+a handle closed: ok
+one of two closed: ok
+the last closed: ok
+  shm: CLOSE_WRITE case-one (16)
+== shared-memory
+a watch: ok
+a write: ok
+a read: ok
+ftruncate: ok
+  memory: MODIFY
+truncate by its link: ok
+  memory: MODIFY
+fallocate: ok
+fchmod: ok
+  memory: ATTRIB
+opened by its link: ok
+  memory: OPEN
+  memory: CLOSE_NOWRITE
+a write to that: ok
+  memory: OPEN
+  memory: MODIFY
+  memory: CLOSE_WRITE
+one open of two closed: ok
+  memory: CLOSE_WRITE
+the last closed: ok
+  memory: DELETE_SELF
+  memory: IGNORED
+== watch-rights
+a watch of the open file 1, a refusal 2, a watch of the other 4: exited 3
+== shared-rights
+a watch of the open file 1, a refusal 2, a watch of the other 4: exited 3
+== small-eventfd
+eventfd-count:               1f
+eventfd-id
+eventfd-semaphore: 1
+Pid:	PID
+NSpid:	PID
+== small-file-ids
+none: 0, 1000: 0, none: 1000
+group 5: 0, none: 5
+Uid: 0 0 0 1000, Gid: 0 0 0 5
+CHOWN, KILL, and MKNOD: [false, true, false]
+a file of user 0: EACCES
+a new file is of Some((1000, 5))
+opened false, a new thread has Some((1000, 5))
+back: 1000, CHOWN, KILL, and MKNOD: [true, true, true]
+setresuid that changes nothing: 0, then 1000
+setresuid: 0
+Uid: 1000 1001 1002 1001, Gid: 0 0 0 5
+without the privilege: [(1001, 1001), (1001, 1000), (1000, 1002), (1002, 1002), (1002, 1001)]
+== small-terminal
+new: 0 [0, 0, 0, 0], 0 [0, 0, 0, 0]
+set: 0 [30, 100, 0, 0]
+== small-signals-of-a-socket
+off: EAGAIN
+on 0, F_GETFL true
+nobody's: EAGAIN
+F_SETOWN 0, F_GETOWN true
+input: ok, once EAGAIN
+its own write: EAGAIN
+off again 0, F_GETFL false
+off: EAGAIN
+by F_SETFL true
+the other end closed: ok
+of a file: ENOTTY
+== small-settings
+overcommit_memory "1\n"
+max_queued_events "16384\n"
+max_user_instances 128 or more
+max_user_watches 128 or more
+== small-reads-of-nothing
+a pidfd: EINVAL
+an eventfd: EINVAL
+a timerfd: EINVAL
+a signalfd: EINVAL
+inotify: EAGAIN
+epoll: EINVAL
+a memory file: 0
+a file: 0
+a folder: EISDIR
+a file by its name alone: EBADF
+a file open to write: EBADF
+/dev/null: 0
+/dev/zero: 0
+/proc/self/status: 0
+a pipe: 0
+the other end of a pipe: EBADF
+a socket: 0
+no descriptor: EBADF
+== small-one-file
+writev on a pipe: 400000, 400000 came through, the other file has 0
+write on a pipe: 200000, 200000 came through, the other file has 0
+readv, one part's worth: 4, abcd----, without more to read true, the other file at 0
+readv, more: 6, abcdef--, without more to read true, the other file at 0
+readv, less: 2, ab------, without more to read true, the other file at 0
+sendmmsg: 2 of 1048576 and 4, 1048580 came through, the other socket has 0
+recvmmsg: 2, abcdefgh, the other socket has 1

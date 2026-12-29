@@ -128,6 +128,9 @@ pub const ENOTEMPTY: i32 = 39;
 /// Too many levels of symbolic links
 pub const ELOOP: i32 = 40;
 
+/// Operation canceled (a timerfd whose clock was set)
+pub const ECANCELED: i32 = 125;
+
 /// No message of the desired type (msgrcv with IPC_NOWAIT)
 pub const ENOMSG: i32 = 42;
 

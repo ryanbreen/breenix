@@ -74,7 +74,7 @@ fn device_modes_poll_and_non_sleeping_device_api() {
     // /dev/tty), /dev/ufs opens its endpoint as an IPC descriptor.
     assert_eq!(opens.matches("FileDescriptor::try_opened(").count(), 3);
     assert!(opens.contains("FileDescriptor::try_opened(FdKind::Ipc(object),flags)"));
-    assert!(opens.contains("install_descriptor(&mutprocess.fd_table,reserved,entry)"));
+    assert!(opens.contains("install_descriptor(&mutprocess.fd_table,reserved,entry,opened)"));
     assert_eq!(
         opens
             .matches("FileDescriptor::try_opened(FdKind::Device(device.device_type),flags)")
@@ -86,7 +86,7 @@ fn device_modes_poll_and_non_sleeping_device_api() {
     // the reserved slot, or in one it holds before taking the reference.
     // aec7088c keeps the caller's process borrow through descriptor stamping,
     // closing the lookup/vhangup race without changing flag or slot ownership.
-    assert!(opens.contains("returnopen_tty_slave(process,&pair,flags,namespace_node,reserved);"));
+    assert!(opens.contains("returnopen_tty_slave(process,&pair,flags,namespace_node,reserved,opened);"));
     assert!(f.contains("fnopen_tty_slave(process:&mutcrate::process::Process,"));
     let tty = parser::compact(&parser::function(&read("kernel/src/syscall/fs.rs"), "open_tty_slave"));
     assert!(tty.contains("FileDescriptor::try_opened(FdKind::PtySlave(pair.clone()),flags)"));
@@ -104,7 +104,7 @@ fn device_modes_poll_and_non_sleeping_device_api() {
     assert!(!tty.contains("manager()"));
     assert_eq!(
         opens
-            .matches("install_descriptor(&mutprocess.fd_table,reserved,fd_kind)")
+            .matches("install_descriptor(&mutprocess.fd_table,reserved,fd_kind,opened)")
             .count(),
         2
     );

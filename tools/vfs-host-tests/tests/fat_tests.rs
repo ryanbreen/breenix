@@ -13,13 +13,16 @@ use crate::{
     syscall_errno::*,
     time::with_unix_time,
     vfs::{
-        mount_request::FatOptions, FileSystem, NewNode, NodeAttrs, NodeKind, Remove, RenameMode, SetAttr, Timestamp,
+        gone, mount_request::FatOptions, FileSystem, NewNode, NodeAttrs, NodeKind, Remove, RenameMode, SetAttr, Timestamp,
         VNode, WriteAt, WriteReq,
     },
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 const ROOT: u64 = 1;
@@ -701,6 +704,10 @@ fn a_removed_file_and_a_moved_one_stay_with_who_has_them_open() {
     let kept = file(&fs, ROOT, "kept").unwrap();
     write(&fs, &kept, 0, b"kept").unwrap();
     remove(&fs, ROOT, "gone").unwrap();
+    // A watch of it ends with its last open.
+    static ENDED: AtomicU64 = AtomicU64::new(0);
+    gone::mark(&gone, |_, ino| ENDED.store(ino, Ordering::Relaxed));
+    let (ino, again) = (gone.ino, fs.open(gone.ino).unwrap());
     // A file that takes the place of its entry is another one.
     let other = file(&fs, ROOT, "GONE").unwrap();
     assert_ne!(other.ino, gone.ino);
@@ -717,6 +724,9 @@ fn a_removed_file_and_a_moved_one_stay_with_who_has_them_open() {
     rename(&fs, (ROOT, "dir"), (ROOT, "GONE"), RenameMode::Exchange).unwrap();
     assert_eq!(fs.lookup(ROOT, b"gone"), Ok(dir));
     drop(gone);
+    assert_eq!(ENDED.load(Ordering::Relaxed), 0);
+    drop(again);
+    assert_eq!(ENDED.load(Ordering::Relaxed), ino);
     let tree = finish(fs, FAT12, &disk);
     let expected = [("/GONE", None), ("/GONE/a longer name", Some(b"kept it".to_vec())), ("/dir", Some(Vec::new()))];
     assert_eq!(tree, expected.map(|(path, data)| (path.to_string(), data)).into());
