@@ -2,7 +2,7 @@
 //!
 //! The flag names and what each selects are mount(2)'s; their values are the
 //! Linux system call ABI's, which the `mount` command already passes.
-use crate::fs::{attrs::MountFlags, errno::Errno, vfs::mount_table::Propagation};
+use crate::fs::{attrs::{inode_flags, MountFlags}, errno::Errno, vfs::mount_table::Propagation};
 use crate::syscall::errno::{EINVAL, ENOMEM};
 use alloc::vec::Vec;
 
@@ -64,6 +64,25 @@ pub fn disk_words(flags: u64) -> Result<Vec<u8>, Errno> {
     Ok(words)
 }
 
+/// The option `word` of a mount that has asked for `flags` so far
+/// (`FileSystem::sync_flags`): what it asks for then, or None for another option.
+fn at_once(word: &[u8], flags: u32) -> Option<u32> {
+    let flags = match word {
+        b"sync" => flags | inode_flags::SYNC,
+        b"dirsync" => flags | inode_flags::DIRSYNC,
+        b"async" => flags & !inode_flags::SYNC,
+        _ => return None,
+    };
+    inode_flags::note(flags);
+    Some(flags)
+}
+
+/// `FileSystem::sync_flags` of a filesystem that takes no other options.
+pub fn sync_flags(data: &[u8]) -> Result<u32, Errno> {
+    let words = data.split(|byte| *byte == b',').filter(|word| !word.is_empty());
+    words.into_iter().try_fold(0, |flags, word| at_once(word, flags).ok_or(Errno(EINVAL)))
+}
+
 /// What a mount of ext2, ext3, or ext4 asks for (ext4(5)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiskWords {
@@ -71,6 +90,8 @@ pub struct DiskWords {
     pub noatime: bool,
     /// Do not look into a journal that was left with work to do.
     pub noload: bool,
+    /// `FileSystem::sync_flags`.
+    pub sync: u32,
 }
 
 impl DiskWords {
@@ -80,11 +101,15 @@ impl DiskWords {
     pub fn parse(data: &[u8], read_only: bool) -> Result<Self, Errno> {
         let mut words = Self { read_only, ..Self::default() };
         for word in data.split(|byte| *byte == b',').filter(|word| !word.is_empty()) {
+            if let Some(sync) = at_once(word, words.sync) {
+                words.sync = sync;
+                continue;
+            }
             match word {
                 b"noatime" => words.noatime = true,
                 b"atime" | b"relatime" => words.noatime = false,
                 b"noload" | b"norecovery" => words.noload = true,
-                b"nodiratime" | b"diratime" | b"lazytime" | b"nolazytime" | b"sync" | b"async" | b"dirsync"
+                b"nodiratime" | b"diratime" | b"lazytime" | b"nolazytime"
                 | b"errors=continue" | b"errors=remount-ro" | b"bsddf" | b"check=none" | b"nocheck"
                 | b"nogrpid" | b"sysvgroups" | b"noacl" | b"nouser_xattr" | b"noquota" | b"orlov" | b"oldalloc"
                 | b"resuid=0" | b"resgid=0" | b"nodiscard" | b"block_validity"
@@ -125,13 +150,15 @@ pub struct FatOptions {
     /// How many seconds the times on the disk are ahead of UTC.
     pub offset: i64,
     pub noatime: bool,
+    /// `FileSystem::sync_flags`.
+    pub sync: u32,
 }
 
 impl FatOptions {
     /// "The default is the uid and gid of the current process", and its umask.
     pub fn of(uid: u32, gid: u32, umask: u32) -> Self {
         let mask = umask & 0o777;
-        Self { uid, gid, fmask: mask, dmask: mask, shown: Shown::AsIs, showexec: false, quiet: false, offset: 0, noatime: false }
+        Self { uid, gid, fmask: mask, dmask: mask, shown: Shown::AsIs, showexec: false, quiet: false, offset: 0, noatime: false, sync: 0 }
     }
 
     /// EINVAL for an option that is not known, or that asks for what is not
@@ -143,6 +170,10 @@ impl FatOptions {
             _ => Err(Errno(EINVAL)),
         };
         for word in data.split(|byte| *byte == b',').filter(|word| !word.is_empty()) {
+            if let Some(sync) = at_once(word, options.sync) {
+                options.sync = sync;
+                continue;
+            }
             let (name, value) = match word.iter().position(|byte| *byte == b'=') {
                 Some(at) => (&word[..at], Some(&word[at + 1..])),
                 None => (word, None),
@@ -178,7 +209,7 @@ impl FatOptions {
                 (b"noatime", None) => options.noatime = true,
                 (b"atime" | b"relatime", None) => options.noatime = false,
                 (b"utf8" | b"uni_xlate" | b"nodiratime" | b"diratime" | b"lazytime" | b"nolazytime", None)
-                | (b"sync" | b"async" | b"dirsync" | b"flush" | b"nodiscard" | b"nodots" | b"usefree", None)
+                | (b"flush" | b"nodiscard" | b"nodots" | b"usefree", None)
                 | (b"utf8", Some(b"1" | b"true" | b"yes"))
                 | (b"iocharset", Some(b"utf8"))
                 | (b"codepage", Some(b"437"))

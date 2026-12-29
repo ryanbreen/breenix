@@ -27,6 +27,11 @@
 //!   ends the writing, and the call returns their count, as write(2) says; the
 //!   flush for them is not cut short, since the count promises it. Only a
 //!   server's file has waits that a signal can end (`OnSignal`).
+//! - The attribute S of a file (chattr(1)) and the option sync of its filesystem
+//!   (mount(8)) make each of its descriptions one with O_SYNC. A change of its size is then on
+//!   the disk as well when it returns, and with S or D of a directory, or sync or
+//!   dirsync of its filesystem, a change to its names is (`fs::settle_names`).
+use crate::fs::attrs::inode_flags::{self, DIRSYNC, SYNC};
 use crate::fs::vfs::{FileSystem, VNode};
 use crate::ipc::{fd::status_flags::O_DIRECT, fd_flags::{O_DSYNC, O_SYNC}};
 
@@ -69,12 +74,20 @@ pub(crate) fn flushed(status: u32, bytes: u64, flush: impl FnOnce(bool) -> Resul
     Ok(bytes)
 }
 
+/// What a file or a directory and its filesystem ask to be on the disk at once. One
+/// whose attributes cannot be read may ask for all of it.
+#[cold]
+pub(crate) fn at_once(fs: &dyn FileSystem, node: &VNode) -> u32 {
+    fs.sync_flags() | fs.getattr(node.ino).map_or(SYNC | DIRSYNC, |attrs| attrs.flags)
+}
+
 /// `flushed` for a file on a disk, with the bytes at `at`.
 #[inline]
 pub(crate) fn file(status: u32, fs: &dyn FileSystem, node: &VNode, at: u64, bytes: u64) -> Result<u64, u64> {
     if status & O_DIRECT != 0 {
         super::direct_io::settle_written(node, at, bytes)?;
     }
+    let status = if inode_flags::any_at_once() && at_once(fs, node) & SYNC != 0 { status | O_SYNC } else { status };
     flushed(status, bytes, |data_only| fs.fsync(node, data_only).map_err(u64::from))
 }
 

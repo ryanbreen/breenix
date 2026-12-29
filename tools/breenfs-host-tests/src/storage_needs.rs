@@ -13,6 +13,8 @@ const ROOT_DIR: u64 = 2;
 const IMMUTABLE: u32 = 0x10;
 const APPEND: u32 = 0x20;
 const NODUMP: u32 = 0x40;
+const SYNC: u32 = 8;
+const DIRSYNC: u32 = 0x1_0000;
 
 fn formatted(id: u8) -> Arc<Disk> {
     let disk = Arc::new(Disk::new());
@@ -37,7 +39,7 @@ fn inode_flags_survive_a_remount_and_mark_the_volume() {
     let disk = formatted(0x61);
     let fs = mount(&disk, 3_618_001);
     let ino = fs.create(ROOT_DIR, b"kept", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
-    assert_eq!(fs.inode_flags(), IMMUTABLE | APPEND | NODUMP);
+    assert_eq!(fs.inode_flags(), IMMUTABLE | APPEND | NODUMP | SYNC | DIRSYNC);
     assert_eq!(fs.getattr(ino).unwrap().flags, 0);
     // A stale expectation leaves the flags as they were; an unknown flag is refused.
     assert_eq!(fs.set_inode_flags(ino, APPEND, IMMUTABLE), Err(Errno(EAGAIN)));

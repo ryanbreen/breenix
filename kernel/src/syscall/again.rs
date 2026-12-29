@@ -11,6 +11,7 @@
 //! calls that have only a number, and that no other place makes a call again.
 
 use super::clone::CLONE3;
+use super::numbers::*;
 use super::*;
 
 /// What becomes of a call that failed for want of memory.
@@ -97,6 +98,8 @@ pub const fn numbered(number: u64) -> Answer {
         // The old stat and lstat.
         #[cfg(target_arch = "x86_64")]
         4 | 6 => Answer::ChangesNothing,
+        // As Openat.
+        OPENAT2_SYSCALL_NUMBER => Answer::AllocatesFirst,
         // Processes, as Clone and Exec.
         CLONE3 | EXECVEAT_SYSCALL_NUMBER => Answer::AllocatesFirst,
         #[cfg(target_arch = "x86_64")]
@@ -112,6 +115,11 @@ pub const fn numbered(number: u64) -> Answer {
         EVENTFD_SYSCALL_NUMBER | INOTIFY_INIT_SYSCALL_NUMBER | SIGNALFD_SYSCALL_NUMBER => Answer::AllocatesFirst,
         // Data.
         PREADV_SYSCALL_NUMBER | PWRITEV_SYSCALL_NUMBER | SENDFILE_SYSCALL_NUMBER => Answer::WaitsInside,
+        PREADV2_SYSCALL_NUMBER | PWRITEV2_SYSCALL_NUMBER | COPY_FILE_RANGE_SYSCALL_NUMBER | SPLICE_SYSCALL_NUMBER
+        | TEE_SYSCALL_NUMBER | VMSPLICE_SYSCALL_NUMBER => Answer::WaitsInside,
+        // A wait, as EpollPwait.
+        EPOLL_PWAIT2_SYSCALL_NUMBER => Answer::WaitsInside,
+        IO_GETEVENTS_SYSCALL_NUMBER | IO_PGETEVENTS_SYSCALL_NUMBER => Answer::WaitsInside,
         SENDMSG_SYSCALL_NUMBER | RECVMSG_SYSCALL_NUMBER | SENDMMSG_SYSCALL_NUMBER | RECVMMSG_SYSCALL_NUMBER
         | ACCEPT4_SYSCALL_NUMBER => Answer::WaitsInside,
         // It gathers its text before it takes it from the log, and has no time limit.
@@ -143,6 +151,12 @@ pub const ONCE: &[u64] = &[
     FADVISE_SYSCALL_NUMBER,
     FALLOCATE_SYSCALL_NUMBER,
     SYNCFS_SYSCALL_NUMBER,
+    SYNC_FILE_RANGE_SYSCALL_NUMBER,
+    // Asynchronous I/O. The reads and writes of io_submit wait for memory themselves.
+    IO_SETUP_SYSCALL_NUMBER,
+    IO_DESTROY_SYSCALL_NUMBER,
+    IO_SUBMIT_SYSCALL_NUMBER,
+    IO_CANCEL_SYSCALL_NUMBER,
     FLOCK_SYSCALL_NUMBER,
     INOTIFY_ADD_WATCH_SYSCALL_NUMBER,
     INOTIFY_RM_WATCH_SYSCALL_NUMBER,
@@ -161,6 +175,7 @@ pub const ONCE: &[u64] = &[
     // Memory.
     MSYNC_SYSCALL_NUMBER,
     MLOCK_SYSCALL_NUMBER,
+    MLOCK2_SYSCALL_NUMBER,
     MUNLOCK_SYSCALL_NUMBER,
     MLOCKALL_SYSCALL_NUMBER,
     MUNLOCKALL_SYSCALL_NUMBER,
@@ -204,6 +219,8 @@ pub const ONCE: &[u64] = &[
     PROCESS_VM_WRITEV_SYSCALL_NUMBER,
     PERSONALITY_SYSCALL_NUMBER,
     PIDFD_OPEN_SYSCALL_NUMBER,
+    PIDFD_GETFD_SYSCALL_NUMBER,
+    KCMP_SYSCALL_NUMBER,
     GET_ROBUST_LIST_SYSCALL_NUMBER,
     RSEQ_SYSCALL_NUMBER,
     IOPRIO_SET_SYSCALL_NUMBER,
@@ -231,6 +248,8 @@ pub const ONCE: &[u64] = &[
     BREENIX_PRIO_CEILING_SYSCALL_NUMBER,
     // The time.
     ADJTIMEX_SYSCALL_NUMBER,
+    CLOCK_ADJTIME_SYSCALL_NUMBER,
+    SETTIMEOFDAY_SYSCALL_NUMBER,
     TIMERFD_SETTIME_SYSCALL_NUMBER,
     TIMERFD_GETTIME_SYSCALL_NUMBER,
     TIMER_CREATE_SYSCALL_NUMBER,

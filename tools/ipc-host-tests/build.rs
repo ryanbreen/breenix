@@ -71,7 +71,8 @@ fn main() {
     let multiplex = std::fs::read_to_string(source).unwrap();
     let wait_set = item_range(&multiplex, "/// A source a poll-style wait sleeps on.", "    /// Sleep until a source wakes the thread");
     let step = item_range(&multiplex, "/// A step of a poll-style wait that needs memory", "/// What a signal ends a wait");
-    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n{step}")).unwrap();
+    let duration = item_range(&multiplex, "#[repr(C)]\n#[derive(Clone, Copy)]\nstruct TimePair {", "/// Set the temporary mask");
+    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n{step}{duration}")).unwrap();
 
     // The queues of a socket's exclusive waits, and what wakes them.
     let source = "../../kernel/src/socket/object.rs";

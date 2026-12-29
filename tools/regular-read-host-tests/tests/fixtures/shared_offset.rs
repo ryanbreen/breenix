@@ -253,6 +253,7 @@ mod fs {
             fn inode_flags(&self) -> u32 {
                 0
             }
+            fn sync_flags(&self) -> u32 { 0 }
             fn getattr(&self, ino: u64) -> Result<crate::Attrs, super::errno::Errno>;
             fn read(&self, node: &VNode, offset: u64, out: &mut [u8]) -> Result<usize, super::errno::Errno>;
             fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, super::errno::Errno> {
@@ -423,6 +424,7 @@ mod ipc {
             pub fn writable(&self) -> bool { true }
             pub fn status_flags(&self) -> u32 { self.description.status_flags() }
             pub fn open_description(&self) -> Arc<OpenFileDescription> { self.description.clone() }
+            pub fn with_status(&self, flags: u32) -> Result<Self, u64> { Ok(Self::new(self.kind.clone(), flags)) }
             /// No O_NOATIME and no read-only mount here.
             pub fn updates_atime(&self) -> bool { true }
             pub fn mount(&self) -> Option<&crate::MountHold> { None }
@@ -601,6 +603,7 @@ mod syscall {
     }
     #[path = SYNCED_PATH]
     pub mod synced;
+    #[allow(dead_code)] // What only `splice` uses.
     #[path = SENDFILE_PATH]
     pub mod sendfile;
     pub fn fatal_signal_pending() -> bool { false }
@@ -655,6 +658,7 @@ mod syscall {
     pub mod blocking_io {
         use super::*;
         pub fn write_pipe(_: &(), _: &[u8], _: usize, _: bool) -> SyscallResult { unreachable!() }
+        pub fn wait_for_room(_: &(), _: bool) -> Result<usize, i32> { unreachable!() }
     }
     pub mod userptr {
         use super::*;
@@ -698,6 +702,9 @@ mod syscall {
             calls::write(entry.unwrap(), data)
         }
         pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> {
+            unreachable!("each fixture transfer has at least one byte")
+        }
+        pub fn allows_empty_transfer(_: &crate::ipc::fd::FileDescriptor, _: bool) -> Result<(), u64> {
             unreachable!("each fixture transfer has at least one byte")
         }
         pub fn pread_generated<E>(
@@ -799,6 +806,8 @@ impl Cached {
 thread_local! {
     /// The pages that were last written back.
     static SETTLED: RefCell<std::ops::Range<u64>> = const { RefCell::new(0..0) };
+    /// Whether the disk fails to give the attributes of a stored file.
+    static UNREADABLE: Cell<bool> = const { Cell::new(false) };
     /// What the flush that fails says.
     static FLUSH_ERROR: Cell<i32> = const { Cell::new(syscall::errno::EIO) };
     /// What another process appends to a stored file as soon as its size was asked for.
@@ -830,6 +839,9 @@ impl Backend {
         assert_unlocked();
         if BLOCKED.get().is_some() {
             return Err(fs::errno::Errno(syscall::errno::ENOMEM));
+        }
+        if UNREADABLE.get() {
+            return Err(fs::errno::Errno(syscall::errno::EIO));
         }
         let mut bytes = self.bytes.lock();
         let size = bytes.len() as u64;
@@ -1514,6 +1526,46 @@ fn synced_writes_of_a_stored_file_flush_once_and_report_a_failed_flush() {
     // sendfile(2) refuses an output with O_APPEND.
     DESCRIPTOR.set(Some(stored_file(Vec::new(), FLAGS[0] | O_APPEND).0));
     assert_eq!(syscall::sendfile::sys_sendfile(3, INPUT, 0, 5), SyscallResult::Err(syscall::errno::EINVAL as u64));
+}
+
+/// Defect: a file whose attributes could not be read counted as one without the attribute
+/// S, so its write said that the bytes were on the disk, and nothing had flushed them.
+#[test]
+fn a_write_to_a_file_with_unreadable_attributes_is_flushed() {
+    fs::attrs::inode_flags::note(fs::attrs::inode_flags::SYNC);
+    let vectors = sixteen(b"0123456789");
+    for (unreadable, flushes) in [(false, 0), (true, 1)] {
+        DESCRIPTOR.set(Some(stored_file(Vec::new(), 0).0));
+        UNREADABLE.set(unreadable);
+        MEDIA.set(Media { cached: 0..0, bad: None, flushes: 0 });
+        let written = syscall::iovec::sys_writev(3, vectors.as_ptr() as u64, vectors.len() as u64);
+        UNREADABLE.set(false);
+        assert_eq!((written, MEDIA.with_borrow(|media| media.flushes)), (SyscallResult::Ok(10), flushes));
+    }
+}
+
+/// Defect: pwritev2(2) with an offset put its bytes there in a file that was opened with
+/// O_APPEND, over what the file had. As on Linux, only RWF_NOAPPEND makes it do that.
+#[test]
+fn a_positioned_pwritev2_appends_with_o_append_and_leaves_the_position() {
+    const RWF_APPEND: u32 = 0x10;
+    const RWF_NOAPPEND: u32 = 0x20;
+    let vectors = sixteen(b"01");
+    for (open, flags, whole) in [
+        (O_APPEND, 0, "start01"), (O_APPEND, RWF_APPEND, "start01"), (0, RWF_APPEND, "start01"),
+        (O_APPEND, RWF_NOAPPEND, "01art"), (0, 0, "01art"),
+    ] {
+        for served in [false, true] {
+            DAEMON.set(Daemon { bytes: b"start".to_vec(), syncs: false, room: usize::MAX });
+            let (stored, fs) = stored_file(b"start".to_vec(), open);
+            DESCRIPTOR.set(Some(if served { served_file(open) } else { stored }));
+            syscall::calls::sys_lseek(3, 2, SEEK_SET);
+            let written = syscall::iovec::sys_transfer2(3, vectors.as_ptr() as u64, vectors.len() as u32, 0, flags, true);
+            let bytes = if served { DAEMON.with_borrow(|daemon| daemon.bytes.clone()) } else { fs.bytes.lock().clone() };
+            assert_eq!((written, position(3)), (SyscallResult::Ok(2), SyscallResult::Ok(2)), "{open:#x} {flags:#x} {served}");
+            assert_eq!(bytes, whole.as_bytes(), "{open:#x} {flags:#x} {served}");
+        }
+    }
 }
 
 /// The same for a file that a process serves, whether the kernel asks for the

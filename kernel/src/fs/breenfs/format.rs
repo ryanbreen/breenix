@@ -34,9 +34,9 @@ pub const INCOMPAT_JOURNAL: u64 = 2;
 /// refuses the volume. Once set it stays set. A journal record holding such
 /// an inode before that checkpoint does not decode for an older reader.
 pub const INCOMPAT_INODE_FLAGS: u64 = 4;
-/// The inode flags the format stores: FS_IMMUTABLE_FL, FS_APPEND_FL and
-/// FS_NODUMP_FL, ext2 i_flags values (ioctl_iflags(2)).
-pub const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
+/// The inode flags the format stores: FS_IMMUTABLE_FL, FS_APPEND_FL, FS_NODUMP_FL,
+/// FS_SYNC_FL, and FS_DIRSYNC_FL, ext2 i_flags values (ioctl_iflags(2)).
+pub const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40 | 8 | 0x1_0000;
 /// incompat bit 3: some inode a checkpoint stored has a POSIX ACL (bytes
 /// 116..120, acl(5)). A reader that ignored the marker would decide access
 /// on the mode bits alone and grant what an ACL entry denies: an older

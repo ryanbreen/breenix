@@ -348,7 +348,7 @@ fn empty_transfer(fd: i32, write: bool) -> Result<Option<crate::ipc::fd::FileDes
     })
 }
 
-fn allows_empty_transfer(entry: &crate::ipc::fd::FileDescriptor, write: bool) -> Result<(), u64> {
+pub(super) fn allows_empty_transfer(entry: &crate::ipc::fd::FileDescriptor, write: bool) -> Result<(), u64> {
     let opened_for = if write { entry.writable() } else { entry.readable() };
     if entry.allows_io(write) && (opened_for || !matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))) {
         Ok(())
@@ -862,6 +862,19 @@ pub(super) fn write_user_file(
     write_regular_file(file, description, unprivileged, size_limit, taken.bytes(), signal_limit)
 }
 
+/// One write at the file's end that leaves its position alone (pwritev2(2) with O_APPEND
+/// and an offset). `description` has O_APPEND.
+pub(super) fn append_user_file(
+    file: &crate::ipc::fd::RegularFile,
+    description: &crate::ipc::fd::OpenFileDescription,
+    vectors: &[super::iovec_range::IoVec],
+    length: usize,
+) -> Result<u64, u64> {
+    let unprivileged = crate::fs::permissions::Credentials::current(false)?.clears_set_id();
+    let taken = super::user_bytes::take(&file.open.node, vectors, length, true)?;
+    write_from(file, description, &mut 0, unprivileged, super::resource::current_fsize(), taken.bytes(), true)
+}
+
 /// Write to one open description, including EOF selection for an append.
 pub(crate) fn write_regular_file(
     file: &crate::ipc::fd::RegularFile,
@@ -872,8 +885,20 @@ pub(crate) fn write_regular_file(
     signal_limit: bool,
 ) -> Result<u64, u64> {
     let mut position = file.position.enter()?;
+    write_from(file, description, &mut position, unprivileged, size_limit, bytes, signal_limit)
+}
+
+fn write_from(
+    file: &crate::ipc::fd::RegularFile,
+    description: &crate::ipc::fd::OpenFileDescription,
+    position: &mut u64,
+    unprivileged: bool,
+    size_limit: u64,
+    bytes: crate::fs::vfs::WriteBytes<'_>,
+    signal_limit: bool,
+) -> Result<u64, u64> {
     super::synced::whole(
-        &mut position,
+        position,
         |position| write_entered_file(file, description, position, unprivileged, size_limit, bytes, signal_limit),
         |at, bytes| super::synced::file(description.status_flags(), file.open.fs.as_ref(), &file.open.node, at, bytes),
     )

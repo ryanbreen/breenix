@@ -670,7 +670,8 @@ fn send_all(
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
-        discard_rights(control(&mut UCred::NONE)?.rights);
+        let mut nobody = UCred::NONE;
+        discard_rights(control(&mut nobody)?.rights);
         // tcp(7): Fast Open is off (`socket::opts::TCP_FASTOPEN`).
         if flags & MSG_FASTOPEN != 0 {
             return Err(EOPNOTSUPP);
@@ -838,6 +839,23 @@ pub(super) fn socket_send_from(
     fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     send_all(sk, len, 0, nonblock, None, |_| Ok(SendControl::default()), fill)
+}
+
+/// Hand up to `count` bytes that a stream socket received to `deliver`, which takes
+/// each piece whole or fails (splice). A piece that it refused stays in the socket.
+pub(super) fn socket_receive_into(
+    sk: &Arc<Socket>,
+    count: usize,
+    nonblock: bool,
+    deliver: &mut dyn FnMut(&[u8]) -> Result<(), i32>,
+) -> Result<usize, i32> {
+    if sk.kind != SOCK_STREAM {
+        return Err(EINVAL);
+    }
+    let mut msg = new_recv(count, 0, nonblock);
+    let received = receive_bytes(sk, &mut msg, &mut |_, bytes| deliver(bytes));
+    discard_rights(core::mem::take(&mut msg.rights));
+    received
 }
 
 /// write(2) on a TCP socket, before creating a generic descriptor snapshot.

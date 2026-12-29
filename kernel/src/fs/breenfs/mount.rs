@@ -27,7 +27,9 @@ use alloc::boxed::Box;
 use alloc::{sync::Arc, vec::Vec};
 
 #[cfg(not(test))]
-pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Credentials) -> Result<(), u64> {
+pub fn mount(
+    source: u64, target: u64, options: MountFlags, words: &[u8], data: u64, cred: &Credentials,
+) -> Result<(), u64> {
     let flags = options.statvfs_bits();
     mount_args::validate(cred.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First), flags)?;
     let data = if data == 0 { None } else {
@@ -38,6 +40,10 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
     let raw = userptr::copy_path_bytes_from_user(target)?;
     if source == b"root-volume" {
         let name = mount_args::parse_root(data.as_deref())?.ok_or(EINVAL as u64)?;
+        // It has the options of the volume at `/`.
+        if !words.is_empty() {
+            return Err(EINVAL as u64);
+        }
         let (point, cover, parent, _covering) = cover(raw, cred)?;
         let path = point.path.clone();
         let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
@@ -70,6 +76,9 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
     let cache = crate::block::cache_kernel::system_cache();
     let fs = BreenFs::mount_named_cached(device, cache, id, data.as_deref(), !options.read_only)
     .map_err(|e| e.0 as u64)?;
+    if !words.is_empty() {
+        fs.remount(options.read_only, words).map_err(|e| e.0 as u64)?;
+    }
     let root = fs.root().map_err(|e| e.0 as u64)?;
     let mut entry = registry::MountPoint::new(
         id,

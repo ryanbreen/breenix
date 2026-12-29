@@ -1,0 +1,784 @@
+a directory to work in: 0
+-- copy_file_range
+more than the file has: 200000
+the input's position: 200000
+the output's position: 200000
+the same bytes: 1
+at the end: 0
+with offsets: 3000
+the input's offset: 4000
+the output's offset: 8000
+the input's position stays: 200000
+the output's position stays: 200000
+the bytes there: 1
+up to the end: 10
+the input's offset: 200000
+from past the end: 0
+the input's offset: 200010
+to past the end: 100
+the size then: 400100
+nothing: 0
+a flag: EINVAL
+an offset of -1: EOVERFLOW
+an output offset of -5: EOVERFLOW
+an output offset near the most: EFBIG
+an offset of -100: EINVAL
+a length of -1: EOVERFLOW
+a length of -1 at the end: EOVERFLOW
+an address that is none: EFAULT
+onto itself: EINVAL
+in one file, beside it: 100
+the bytes there: 1
+in one file, on from its end: 100
+in one file, all of it: 200100
+at one position: EINVAL
+from a file for writing: EBADF
+to a file for reading: EBADF
+to a file that appends: EBADF
+from a folder: EISDIR
+from no descriptor: EBADF
+to no descriptor: EBADF
+nothing from no descriptor: EBADF
+from a device: EINVAL
+to a device: EINVAL
+from a pipe: EINVAL
+to a pipe: EINVAL
+to a file of another kind of filesystem: EXDEV
+between files in memory: 10
+from memory to the disk: EXDEV
+from /proc to the disk: EXDEV
+with O_SYNC: 200000
+the bytes: 1
+with O_DSYNC: 200000
+the bytes: 1
+-- splice, a file and a pipe
+a file to a pipe: 5000
+the file's position: 5000
+the pipe has: 5000
+the pipe to a file: 5000
+the file's position: 5000
+the bytes: 1
+with an offset: 3000
+the offset: 10000
+the file's position stays: 5000
+less than the pipe has: 1000
+the offset: 1100
+the file's position stays: 5000
+the bytes: 1
+the pipe still has: 2000
+more than the pipe has: 2000
+the bytes: 1
+more than the pipe takes: 65536
+the file's position: 65536
+to a full pipe, NONBLOCK: EAGAIN
+to a full pipe, which waits: EINTR
+the file's position: 65536
+all of it to a file: 65536
+the bytes: 1
+from an empty pipe, NONBLOCK: EAGAIN
+from an empty pipe, which waits: EINTR
+and goes on after a signal: 1
+from an empty pipe, O_NONBLOCK: EAGAIN
+from the end of a file: 0
+nothing: 0
+an unknown flag: EINVAL
+an unknown flag, and nothing: 0
+no descriptors, and nothing: 0
+from no descriptor: EBADF
+to no descriptor: EBADF
+an offset for the pipe read: ESPIPE
+an offset for the pipe written: ESPIPE
+a file to a file: EINVAL
+a pipe to itself: EINVAL
+to a file that appends: EINVAL
+to a file for reading: EBADF
+from a file for writing: EBADF
+to the end of a pipe that reads: EBADF
+from the end of a pipe that writes: EBADF
+from a folder: EINVAL
+an offset of -1: EINVAL
+an output offset of -1: EINVAL
+an address that is none: EFAULT
+the pipe still has: 10
+-- splice, other files
+to /dev/null: 4
+from /dev/null: EINVAL
+the pipe still has: 6
+from /dev/zero: 1000
+which reads: 1006
+a file to a pipe: 6000
+the pipe to a file in memory: 6000
+the bytes: 1
+a file in memory to a pipe: 5000
+the bytes: 5000
+-- splice, two pipes
+part: 4000
+the rest: 5000
+the bytes: 9000
+empty, NONBLOCK: EAGAIN
+empty, which waits: EINTR
+empty, and O_NONBLOCK of the input: EAGAIN
+empty, and O_NONBLOCK of the output: EAGAIN
+a file to a pipe with O_NONBLOCK: 65536
+again: EAGAIN
+to a full pipe, NONBLOCK: EAGAIN
+the input still has: 10
+-- splice, a socket
+a pipe to a socket: 20000
+a socket to a pipe: 5000
+the bytes: 5000
+the rest: 15000
+the bytes: 15000
+from an empty socket, which waits: EINTR
+from an empty socket, NONBLOCK: EAGAIN
+from an empty socket, O_NONBLOCK: EAGAIN
+an offset for the socket: EINVAL
+from a closed socket: 0
+to a closed socket: EPIPE
+-- splice, closed pipes
+the pipe still has: 10
+an empty pipe without a writer: 0
+tee of it: 0
+to a pipe without a reader: EPIPE
+the offset stays: 0
+-- tee
+part: 1000
+all: 6000
+the input still has: 6000
+the output has: 7000
+the first bytes: 1000
+the bytes again: 6000
+the input's bytes: 6000
+empty, NONBLOCK: EAGAIN
+empty, which waits: EINTR
+and goes on after a signal: 1
+nothing: 0
+an unknown flag: EINVAL
+to itself: EINVAL
+from a file: EINVAL
+to a file: EINVAL
+from no descriptor: EBADF
+from the end that writes: EBADF
+to a full pipe, O_NONBLOCK: EAGAIN
+to a pipe without a reader: EPIPE
+-- vmsplice
+two buffers: 1500
+the bytes: 1500
+a gift: 4096
+from the pipe: 100
+the bytes: 1
+the pipe still has: 3996
+more than the pipe takes, NONBLOCK: 1
+to a full pipe, NONBLOCK: EAGAIN
+more than the pipe takes, and a signal: 1
+to a full pipe, which waits: EINTR
+an address that is none: EFAULT
+an address that is none: EFAULT
+vectors that are none: EFAULT
+no buffer: 0
+too many buffers: EINVAL
+an unknown flag: EINVAL
+a file: EBADF
+no descriptor: EBADF
+from an empty pipe, NONBLOCK: EAGAIN
+from a pipe without a writer: 0
+-- sendfile and vmsplice, a pipe that fills
+sendfile of more than the pipe takes: 65536
+the position: 65536
+the bytes: 65536
+the rest that fits: 100
+the bytes: 100
+O_NONBLOCK: 1
+to a full pipe, O_NONBLOCK: EAGAIN
+to a full pipe, which waits: EINTR
+at the end of the file, which waits: EINTR
+splice there, which waits: EINTR
+splice there, NONBLOCK: EAGAIN
+splice of a pipe without a writer, which waits: EINTR
+splice of it, NONBLOCK: EAGAIN
+tee of it, NONBLOCK: EAGAIN
+splice to the file that sendfile reads: 1
+and sendfile: 0
+which has sent: 4096
+vmsplice of more than the pipe takes: 1
+the pipe has them: 1
+-- preadv2 and pwritev2
+at an offset: 100
+the bytes: 1
+the position: 0
+at the position: 100
+the position: 100
+at -2: EINVAL
+preadv2 with a high half: 100
+the bytes at the low half: 1
+preadv with a high half: 100
+the bytes at the low half: 1
+RWF_HIPRI: 100
+RWF_NOWAIT: 1
+an unknown flag: EOPNOTSUPP
+no buffer: 0
+no buffer, at the position: 0
+too many buffers: EINVAL
+no descriptor: EBADF
+a write at an offset: 10
+the position: 0
+pwritev2 with a high half: 10
+pwritev with a high half: 10
+the size: 110
+a write at the position: 10
+the position: 10
+RWF_DSYNC: 10
+RWF_SYNC: 10
+RWF_APPEND at an offset: 10
+the size: 120
+the position: 10
+RWF_APPEND at the position: 10
+the size: 130
+the position: 130
+RWF_APPEND for a read: 100
+RWF_SYNC for a read: 100
+an unknown flag for a write: EOPNOTSUPP
+RWF_NOAPPEND at an offset: 10
+the size: 130
+O_APPEND at an offset: 10
+the size: 140
+the position: 0
+a file in memory: 10
+RWF_APPEND at an offset: 10
+O_APPEND at an offset: 10
+RWF_NOAPPEND at an offset: 10
+the position: 0
+the size: 30
+RWF_APPEND with RWF_NOAPPEND: EINVAL
+a pipe at the position: 10
+a pipe at an offset: ESPIPE
+a pipe read at the position: 10
+an empty pipe, RWF_NOWAIT: EAGAIN
+-- sync_file_range
+flags: 0
+flags: 0
+flags: 0
+flags: 0
+flags: 0
+flags: EINVAL
+to the end: 0
+an offset of -1: EINVAL
+a length of -1: EINVAL
+a pipe: ESPIPE
+a device: ESPIPE
+no descriptor: EBADF
+-- epoll_pwait2
+epoll_ctl: 0
+no time: 0
+three milliseconds: 0
+which passed: 1
+a billion nanoseconds: EINVAL
+less than no time: EINVAL
+an address that is none: EFAULT
+room for no event: EINVAL
+no epoll: EINVAL
+no descriptor: EBADF
+a signal: EINTR
+a mask that keeps it: 0
+a mask of another size: EINVAL
+something to read: 1
+its event: 1
+-- close_range
+CLOSE_RANGE_CLOEXEC: 0
+the descriptors' flags: 2
+CLOSE_RANGE_UNSHARE: 0
+which is closed: EBADF
+both, to the last: 0
+which stays: 1
+an unknown flag: EINVAL
+the wrong way round: EINVAL
+CLOSE_RANGE_UNSHARE of a table of two: 0
+a write there is not in the pipe of the other: 0
+but in its own: 1
+-- openat2
+a file: 0
+a new file: 0
+a structure that is too small: EINVAL
+a larger one with nothing in it: 0
+a larger one with something in it: E2BIG
+a larger one that is not a page: E2BIG
+an address that is none: EFAULT
+a mode without O_CREAT: EINVAL
+a mode with other bits: EINVAL
+unknown flags: EINVAL
+an unknown flag of open: EINVAL
+O_PATH with O_RDWR: EINVAL
+O_PATH with O_CLOEXEC: 0
+an unknown resolve: EINVAL
+BENEATH with IN_ROOT: EINVAL
+NO_XDEV
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: 0
+  folder/../f: 0
+  round: 0
+  up: 0
+  root: EXDEV
+  loop: ELOOP
+  ../a: 0
+  ../d/f: 0
+  ..: 0
+  /f: ENOENT
+  /proc/self/exe: EXDEV
+  /proc/version: EXDEV
+  none: ENOENT
+  f/x: ENOTDIR
+NO_MAGICLINKS
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: 0
+  folder/../f: 0
+  round: 0
+  up: 0
+  root: ENOENT
+  loop: ELOOP
+  ../a: 0
+  ../d/f: 0
+  ..: 0
+  /f: ENOENT
+  /proc/self/exe: ELOOP
+  /proc/version: 0
+  none: ENOENT
+  f/x: ENOTDIR
+NO_SYMLINKS
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: ELOOP
+  folder/../f: ELOOP
+  round: ELOOP
+  up: ELOOP
+  root: ELOOP
+  loop: ELOOP
+  ../a: 0
+  ../d/f: 0
+  ..: 0
+  /f: ENOENT
+  /proc/self/exe: ELOOP
+  /proc/version: 0
+  none: ENOENT
+  f/x: ENOTDIR
+BENEATH
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: 0
+  folder/../f: 0
+  round: 0
+  up: EXDEV
+  root: EXDEV
+  loop: ELOOP
+  ../a: EXDEV
+  ../d/f: EXDEV
+  ..: EXDEV
+  /f: EXDEV
+  /proc/self/exe: EXDEV
+  /proc/version: EXDEV
+  none: ENOENT
+  f/x: ENOTDIR
+IN_ROOT
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: 0
+  folder/../f: 0
+  round: 0
+  up: ENOENT
+  root: 0
+  loop: ELOOP
+  ../a: ENOENT
+  ../d/f: ENOENT
+  ..: 0
+  /f: 0
+  /proc/self/exe: ENOENT
+  /proc/version: ENOENT
+  none: ENOENT
+  f/x: ENOTDIR
+BENEATH and NO_SYMLINKS
+  f: 0
+  ./f: 0
+  e/../f: 0
+  link: ELOOP
+  folder/../f: ELOOP
+  round: ELOOP
+  up: ELOOP
+  root: ELOOP
+  loop: ELOOP
+  ../a: EXDEV
+  ../d/f: EXDEV
+  ..: EXDEV
+  /f: EXDEV
+  /proc/self/exe: EXDEV
+  /proc/version: EXDEV
+  none: ENOENT
+  f/x: ENOTDIR
+NO_SYMLINKS and O_NOFOLLOW: ELOOP
+NO_SYMLINKS, O_PATH, and O_NOFOLLOW: 0
+IN_ROOT makes a file: 0
+which is below: 0
+BENEATH makes no file above: EXDEV
+CACHED: 0
+CACHED with O_CREAT: EAGAIN
+-- openat2 while a folder moves out of the root
+BENEATH sub/../file, opened outside: 0
+  with another error: 0
+BENEATH sub/deep/../../file, opened outside: 0
+  with another error: 0
+IN_ROOT sub/../file, opened outside: 0
+  with another error: 0
+IN_ROOT sub/deep/../../file, opened outside: 0
+  with another error: 0
+the other process: 0
+-- pidfd_getfd
+a descriptor of its own: 0
+has the position: 123
+and is close-on-exec: 1
+a flag: EINVAL
+no descriptor there: EBADF
+no pidfd: EBADF
+no descriptor: EBADF
+-- kcmp
+two of one open file: 0
+two open files: 1
+which have an order: 3
+no descriptor: EBADF
+the same of itself: 0
+the same of itself: 0
+the same of itself: 0
+the same of itself: 0
+the same of itself: 0
+the same of itself: 0
+an unknown kind: EINVAL
+no process: ESRCH
+-- mlock2
+no flags: 0
+MLOCK_ONFAULT: 0
+an unknown flag: EINVAL
+no memory there: ENOMEM
+-- the attribute S
+set: 0
+it is there: 8
+a write: 4
+fcntl's flags have no O_SYNC: 0
+taken away: 0
+it is gone: 0
+D of a file: EOPNOTSUPP
+S and D of a folder: 0
+they are there: 65544
+a new file in it has: 8
+a new folder in it has: 65544
+-- io_setup
+no events: EINVAL
+an address that is none: EFAULT
+a context that is not 0: EINVAL
+eight events: 0
+a context: 1
+-- io_submit
+a read: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 100
+  the second result: 0
+the bytes: 1
+the position stays: 0
+a read at the end: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+a read past the end: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 0
+  the second result: 0
+a write: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+the size: 1010
+vectors read: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 100
+  the second result: 0
+the bytes: 1
+vectors written: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+the size: 2010
+a flush: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 0
+  the second result: 0
+a flush of the bytes: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 0
+  the second result: 0
+a flush with a length: EINVAL
+no kind of request: EINVAL
+nothing to do: EINVAL
+no descriptor: EBADF
+an offset of -1: EINVAL
+a length of -1: EINVAL
+a length of 0: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 0
+  the second result: 0
+an address that is none: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: EFAULT
+  the second result: 0
+too many vectors: EINVAL
+a read of a file for writing: EBADF
+a write of a file for reading: EBADF
+a folder: EINVAL
+RWF_DSYNC: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+an unknown RWF: EOPNOTSUPP
+something in the reserved field: EINVAL
+an unknown flag: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+an eventfd: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+which reads: 8
+its count: 1
+a file as the eventfd: EINVAL
+no eventfd: EBADF
+a write to a pipe: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+the pipe has: 10
+a read of a pipe: 1
+  events: 1
+  the data: 77
+  the request: 1
+  the result: 10
+  the second result: 0
+a flush of a pipe: EINVAL
+no requests: 0
+less than none: EINVAL
+an address that is none: EFAULT
+a request that is none: EFAULT
+a context that is none: EINVAL
+two, and one that is refused: 2
+-- io_getevents
+one of the two: 1
+the other: 1
+none, at once: 0
+one, and no time: 0
+one, and three milliseconds: 0
+less than no time, and a signal: EINTR
+a billion nanoseconds, and a signal: EINTR
+a time that is none: EFAULT
+more than there is room for: EINVAL
+less than none: EINVAL
+room for none: 0
+a signal: EINTR
+one of two, and a signal: 1
+one of two, and three milliseconds: 1
+an address that is none: EFAULT
+and then: 1
+a context that is none: EINVAL
+io_pgetevents with a mask that keeps the signal: 0
+a mask of another size: EINVAL
+no mask: 0
+-- the ring at a context's address
+a context: 0
+room for the events: 1
+the magic number: 2701791393
+compatible features: 1
+others: 0
+the header's length: 32
+the head: 0
+the tail: 0
+two requests: 2
+the head: 0
+the tail: 2
+the first event's data: 77
+its result: 10
+one of them: 1
+the head: 1
+none is left: 0
+it fills: 1
+and then: EAGAIN
+each comes out: 1
+the head is the tail: 1
+a request: 1
+its event: 1
+a child has the ring, and no context: 0
+io_destroy: 0
+other memory at a ring's address: 1
+io_submit: EINVAL
+io_destroy: EINVAL
+the memory is as it was: 1
+-- a ring that is unmapped or moved
+half of all events: 0
+munmap: 0
+io_submit: EINVAL
+io_getevents: EINVAL
+io_destroy: EINVAL
+half of all events again: EAGAIN
+the process: 0
+half of all events after it: 0
+io_destroy: 0
+mremap: 0
+io_submit by the old address: EINVAL
+io_destroy by the old address: EINVAL
+io_submit by the new one: 1
+io_getevents: 1
+io_destroy: 0
+-- io_cancel and io_destroy
+a request that is done: EINVAL
+a request that is none: EFAULT
+a context with an event: 0
+again: EINVAL
+none: EINVAL
+io_submit after it: EINVAL
+which is empty again: 0
+-- settimeofday
+setresuid: 0
+nothing to set: EPERM
+the time: EPERM
+the time zone: EPERM
+a million microseconds: EINVAL
+a time before the first: EINVAL
+an address that is none: EFAULT
+-- clock_settime
+clock: 0
+  the time: EPERM
+  a billion nanoseconds: EINVAL
+  an address that is none: EFAULT
+  clock_adjtime that reads: 0
+  clock_adjtime that sets: EPERM
+  clock_adjtime of an address that is none: EFAULT
+clock: 1
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 2
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 3
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 4
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 5
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 6
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 7
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 8
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 9
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 10
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EINVAL
+  clock_adjtime that sets: EINVAL
+  clock_adjtime of an address that is none: EFAULT
+clock: 11
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EOPNOTSUPP
+  clock_adjtime that sets: EOPNOTSUPP
+  clock_adjtime of an address that is none: EFAULT
+clock: 12
+  the time: EINVAL
+  a billion nanoseconds: EINVAL
+  an address that is none: EINVAL
+  clock_adjtime that reads: EINVAL
+  clock_adjtime that sets: EINVAL
+  clock_adjtime of an address that is none: EFAULT
+-- clock_adjtime
+reads: 0
+the tick: 10000
+the tolerance: 32768000
+adjtimex: 0
+which has the same: 1
+ADJ_OFFSET_SS_READ: 0
+ADJ_SETOFFSET: EPERM

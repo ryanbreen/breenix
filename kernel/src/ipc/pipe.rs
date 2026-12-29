@@ -29,6 +29,8 @@ pub enum WriteAttempt {
 /// PM guard first (P-2/#919; see `Process::close_all_fds()`).
 #[must_use = "close notifications must be delivered via deliver() or deliver_deferred()"]
 pub struct CloseNotifications {
+    /// The writers of a pipe that lost its last reader, or those who wait for the bytes
+    /// of one that lost its last writer.
     writers: Option<Arc<WaitQueue>>,
 }
 
@@ -139,6 +141,9 @@ pub fn capacity_for(requested: u32, privileged: bool) -> Result<usize, CapacityR
     Ok(bytes as usize)
 }
 
+/// A pipe as its descriptors share it.
+pub type Pipe = Arc<spin::Mutex<PipeBuffer>>;
+
 /// Pipe buffer - a circular buffer with reader/writer tracking
 pub struct PipeBuffer {
     /// One opaque pipefs identity shared by both ends, dup, fork and SCM_RIGHTS.
@@ -168,6 +173,9 @@ pub struct PipeBuffer {
     read_waiters: Vec<u64>,
     /// Data writers, distinct from FIFO open waiters and legacy pipe readers.
     pub write_waiters: Arc<WaitQueue>,
+    /// Those who wait for bytes and do not read them into memory of their own
+    /// (splice(2), tee(2), and vmsplice(2)), once there was one.
+    data_waiters: Option<Arc<WaitQueue>>,
     /// Held by the one reader that copies bytes out, from its `peek` to its
     /// `consume`. The copy can wait for a page, so this is not the buffer's lock.
     pub(crate) reading: Arc<SleepMutex<()>>,
@@ -225,6 +233,7 @@ impl PipeBuffer {
             hangup: false,
             read_waiters: Vec::new(),
             write_waiters: Arc::try_new(WaitQueue::new()).map_err(|_| 12)?,
+            data_waiters: None,
             reading: Arc::try_new(SleepMutex::new(())).map_err(|_| 12)?,
             rx_changes: 0,
             tx_changes: 0,
@@ -258,13 +267,18 @@ impl PipeBuffer {
             }
         }
 
-        // Read up to buf.len() bytes
-        let read = buf.len().min(self.len);
+        Ok(self.peek_at(0, buf))
+    }
+
+    /// Fill `buf` with the bytes of the pipe after the first `at`: how many there were.
+    pub fn peek_at(&self, at: usize, buf: &mut [u8]) -> usize {
+        let read = buf.len().min(self.len.saturating_sub(at));
+        let from = (self.read_pos + at) % self.buffer.len();
         // The bytes up to the end of the storage, and then those at its start.
-        let (front, back) = buf[..read].split_at_mut(read.min(self.buffer.len() - self.read_pos));
-        front.copy_from_slice(&self.buffer[self.read_pos..][..front.len()]);
+        let (front, back) = buf[..read].split_at_mut(read.min(self.buffer.len() - from));
+        front.copy_from_slice(&self.buffer[from..][..front.len()]);
         back.copy_from_slice(&self.buffer[..back.len()]);
-        Ok(read)
+        read
     }
 
     /// Take out the first `count` of the bytes that `peek` found.
@@ -320,6 +334,9 @@ impl PipeBuffer {
         self.rx_changes = self.rx_changes.wrapping_add(u64::from(written > 0));
         if written > 0 {
             self.wake_read_waiters();
+            if let Some(queue) = &self.data_waiters {
+                queue.notify_all();
+            }
         }
 
         Ok(written)
@@ -330,6 +347,14 @@ impl PipeBuffer {
         for tid in self.read_waiters.drain(..) {
             crate::task::scheduler::unblock_thread(tid);
         }
+    }
+
+    /// The queue of those who wait for bytes without a buffer, or ENOMEM.
+    pub(crate) fn data_waiters(&mut self) -> Result<Arc<WaitQueue>, i32> {
+        if self.data_waiters.is_none() {
+            self.data_waiters = Some(Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?);
+        }
+        self.data_waiters.clone().ok_or(ENOMEM)
     }
 
     /// Check if pipe is readable (has data or EOF)
@@ -365,6 +390,7 @@ impl PipeBuffer {
     /// their existing read-waiter behavior (#919), outside the writer repair.
     #[must_use]
     pub fn close_write(&mut self) -> CloseNotifications {
+        let last_writer = self.writers == 1;
         if self.writers > 0 {
             self.writers -= 1;
             self.rx_changes = self.rx_changes.wrapping_add(1);
@@ -373,7 +399,7 @@ impl PipeBuffer {
                 self.wake_read_waiters();
             }
         }
-        CloseNotifications { writers: None }
+        CloseNotifications { writers: if last_writer { self.data_waiters.clone() } else { None } }
     }
 
     /// Add a reader (used when duplicating pipe read fds)

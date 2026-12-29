@@ -107,7 +107,7 @@ fn named_mount_errors_leave_no_claim_and_default_data_still_works() {
     let mount = include_str!("../../../kernel/src/fs/breenfs/mount.rs");
     assert!(mount.contains("entry.source = source;"));
     let dispatch = include_str!("../../../kernel/src/fs/ufs/mod.rs");
-    assert!(dispatch.contains("mount::mount(source, target, flags, data, &cred)"));
+    assert!(dispatch.contains("mount::mount(source, target, flags, &words, data, &cred)"));
 }
 
 #[test]

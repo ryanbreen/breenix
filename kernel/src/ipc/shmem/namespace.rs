@@ -271,7 +271,7 @@ impl ShmFile {
         }
         let mut position = match at {
             WriteAt::Position | WriteAt::End => Some(self.position.enter()?),
-            WriteAt::Offset(_) => None,
+            WriteAt::Append | WriteAt::Offset(_) => None,
         };
         let _io = self.object.io_guard();
         let start = match (at, &position) {

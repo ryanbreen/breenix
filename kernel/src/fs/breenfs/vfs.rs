@@ -1282,6 +1282,8 @@ struct Mount<W: Wait + 'static> {
     // FIFREEZE (fsfreeze(8)): mutators enter it first; while it is frozen the
     // commit worker skips its passes and sync() returns without writing.
     freeze: crate::fs::vfs::freeze::FreezeGate,
+    // `FileSystem::sync_flags`.
+    sync: core::sync::atomic::AtomicU32,
     // Booted-tree changes counted without MountLock: FIFO writes' time
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
@@ -7079,6 +7081,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             frozen,
             root_frozen: AtomicBool::new(false),
             freeze: crate::fs::vfs::freeze::FreezeGate::new(),
+            sync: core::sync::atomic::AtomicU32::new(0),
             root_unlocked_changes: AtomicU64::new(0),
             stopping: Stopping::default(),
             leaving: AtomicBool::new(false),
@@ -12358,6 +12361,17 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 ..MountFlags::default()
             },
         })
+    }
+    fn sync_flags(&self) -> u32 {
+        self.inner.sync.load(Ordering::Relaxed)
+    }
+    fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
+        let sync = crate::fs::vfs::mount_request::sync_flags(data)?;
+        if !read_only && self.read_only()? {
+            return Err(Errno(EROFS));
+        }
+        self.inner.sync.store(sync, Ordering::Relaxed);
+        Ok(())
     }
     fn sync(&self) -> Result<(), Errno> {
         // A frozen mount wrote out its dirty state at its freeze: it has no

@@ -667,7 +667,20 @@ pub fn sys_epoll_pwait(
     sigsetsize: u64,
 ) -> SyscallResult {
     let result = with_mask(sigmask_ptr, sigsetsize, || {
-        wait(epfd, events_ptr, maxevents, timeout).map_err(|errno| errno as u64)
+        let time = u64::try_from(timeout).ok().map(|ms| ms * 1_000_000);
+        wait(epfd, events_ptr, maxevents, time).map_err(|errno| errno as u64)
+    });
+    match result {
+        Ok(count) => SyscallResult::Ok(count),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+/// epoll_pwait2(2): epoll_pwait(2) with the time as a timespec at `time`, or without end
+/// for a null pointer.
+pub fn sys_epoll_pwait2(epfd: i32, events: u64, max: i32, time: u64, mask: u64, size: u64) -> SyscallResult {
+    let result = super::multiplex::duration(time, 1_000_000_000).and_then(|time| {
+        with_mask(mask, size, || wait(epfd, events, max, time).map_err(|errno| errno as u64))
     });
     match result {
         Ok(count) => SyscallResult::Ok(count),
@@ -676,23 +689,20 @@ pub fn sys_epoll_pwait(
 }
 
 /// epoll_wait(2): store up to `maxevents` events at `events_ptr`, waiting
-/// `timeout` milliseconds for the first, or without end when it is negative;
+/// `time` nanoseconds for the first, or without end when it is None;
 /// returns how many there are, 0 once the time has passed.
 ///
 /// The wait holds none of its files open from one look to the next, so a file
 /// closed meanwhile, by this process or another, is closed at once: its peer is
 /// told, and its interest goes (epoll(7)).
-fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64, i32> {
+fn wait(epfd: i32, events_ptr: u64, maxevents: i32, time: Option<u64>) -> Result<u64, i32> {
     let max = usize::try_from(maxevents).ok().filter(|&max| max != 0).ok_or(errno::EINVAL)?;
     let bytes = max * size_of::<EpollEvent>();
     if !crate::memory::layout::is_valid_user_range(events_ptr, bytes) {
         return Err(errno::EFAULT);
     }
     let epoll = instance(epfd)?;
-    let deadline = match u64::try_from(timeout) {
-        Ok(ms) => now().saturating_add(ms * 1_000_000),
-        Err(_) => u64::MAX,
-    };
+    let deadline = time.map_or(u64::MAX, |time| now().saturating_add(time));
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
     let mut waits = WaitSet::new(tid);
     let result = wait_on(&epoll, events_ptr, max, deadline, &mut waits).map_err(|errno| errno as i32);

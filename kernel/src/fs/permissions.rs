@@ -15,6 +15,21 @@ use alloc::vec::Vec;
 /// identity, and is refused rather than checked as anyone.
 pub const NO_PROCESS: u64 = 3; // ESRCH
 
+/// The resolve flags of openat2(2).
+pub(crate) mod resolve {
+    /// Enter no other mount.
+    pub(crate) const NO_XDEV: u32 = 1;
+    /// Follow no link of /proc that leads to an open file or a directory itself.
+    pub(crate) const NO_MAGICLINKS: u32 = 2;
+    pub(crate) const NO_SYMLINKS: u32 = 4;
+    /// Stay below the directory that the walk starts in.
+    pub(crate) const BENEATH: u32 = 8;
+    /// Take that directory for the root directory.
+    pub(crate) const IN_ROOT: u32 = 0x10;
+    /// Do it from what is in memory, or say EAGAIN.
+    pub(crate) const CACHED: u32 = 0x20;
+}
+
 #[derive(Clone)]
 pub struct Credentials {
     /// The user and the group that files go by.
@@ -28,6 +43,8 @@ pub struct Credentials {
     /// walk then looks up: read with the identity too. Another process's root
     /// is nothing to this one.
     pub chrooted: bool,
+    /// How a pathname is walked (`resolve`): 0 but for openat2(2).
+    pub resolve: u32,
     /// The user namespace the caller is in, by which its numbers are read.
     pub user_ns: UserNs,
     groups: Arc<Vec<Kgid>>,
@@ -50,6 +67,7 @@ impl Credentials {
             umask: 0,
             space: 0,
             chrooted: false,
+            resolve: 0,
             user_ns: UserNs::FIRST,
             groups: Arc::new(Vec::new()),
             user: Kuid::ROOT,
@@ -100,6 +118,7 @@ impl Credentials {
             space: process.namespaces.space(),
             user_ns: ids.user_ns.clone(),
             chrooted,
+            resolve: 0,
             groups: ids.groups.clone(),
             user: if real { ids.uid } else { ids.euid },
             group: if real { ids.gid } else { ids.egid },

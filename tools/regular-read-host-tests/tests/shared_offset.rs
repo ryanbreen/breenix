@@ -121,6 +121,8 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
                 "write_regular_file",
                 "write_entered_file",
                 "write_user_file",
+                "append_user_file",
+                "write_from",
                 "may_write_contents",
                 "write_positional_file",
                 "write_with_memory",

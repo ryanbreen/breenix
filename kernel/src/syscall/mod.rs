@@ -43,6 +43,7 @@ pub mod handler;
 // - dispatcher is x86_64-only (ARM64 dispatch is in arch_impl/aarch64/syscall_entry.rs)
 // - handlers is shared across architectures (arch-specific parts are cfg-gated internally)
 pub mod affinity;
+pub mod aio;
 pub mod capability;
 pub mod personality;
 pub mod sched;
@@ -88,6 +89,7 @@ pub mod namespace_rules;
 pub(crate) mod at_path;
 pub(crate) mod held_open;
 mod open_directory;
+pub(crate) mod openat2;
 pub(crate) mod multiplex;
 pub mod pidfd;
 pub mod pidfd_rules;
@@ -95,6 +97,8 @@ pub mod pipe;
 mod close_range;
 pub mod priority;
 mod ioprio;
+mod kcmp;
+mod numbers;
 mod xattr;
 pub(crate) mod plain_data;
 pub mod prctl;
@@ -104,6 +108,7 @@ pub mod random;
 pub mod reboot;
 pub mod rusage;
 mod sendfile;
+mod splice;
 pub mod session;
 pub mod signal;
 pub mod socket;
@@ -1356,6 +1361,8 @@ pub const EXECVEAT_SYSCALL_NUMBER: u64 = 281;
 #[cfg(target_arch = "x86_64")]
 pub const EXECVEAT_SYSCALL_NUMBER: u64 = 322;
 
+use numbers::*;
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1373,6 +1380,35 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         return Some(crate::profile::sys_profile(a));
     }
     Some(match number {
+        COPY_FILE_RANGE_SYSCALL_NUMBER => {
+            splice::sys_copy_file_range(a[0] as i32, a[1], a[2] as i32, a[3], a[4], a[5] as u32)
+        }
+        SPLICE_SYSCALL_NUMBER => splice::sys_splice(a[0] as i32, a[1], a[2] as i32, a[3], a[4], a[5] as u32),
+        TEE_SYSCALL_NUMBER => splice::sys_tee(a[0] as i32, a[1] as i32, a[2], a[3] as u32),
+        VMSPLICE_SYSCALL_NUMBER => splice::sys_vmsplice(a[0] as i32, a[1], a[2], a[3] as u32),
+        PREADV2_SYSCALL_NUMBER | PWRITEV2_SYSCALL_NUMBER => iovec::sys_transfer2(
+            a[0] as i32, a[1], a[2] as u32, a[3] as i64, a[5] as u32, number == PWRITEV2_SYSCALL_NUMBER,
+        ),
+        SYNC_FILE_RANGE_SYSCALL_NUMBER => {
+            fs::sys_sync_file_range(a[0] as i32, a[1] as i64, a[2] as i64, a[3] as u32)
+        }
+        EPOLL_PWAIT2_SYSCALL_NUMBER => {
+            epoll::sys_epoll_pwait2(a[0] as i32, a[1], a[2] as i32, a[3], a[4], a[5])
+        }
+        OPENAT2_SYSCALL_NUMBER => openat2::sys_openat2(a[0] as i32, a[1], a[2], a[3]),
+        PIDFD_GETFD_SYSCALL_NUMBER => pidfd::sys_pidfd_getfd(a[0] as i32, a[1] as i32, a[2] as u32),
+        KCMP_SYSCALL_NUMBER => kcmp::sys_kcmp([a[0] as i32, a[1] as i32], a[2] as i32, [a[3], a[4]]),
+        MLOCK2_SYSCALL_NUMBER => memory_advice::sys_mlock2(a[0], a[1], a[2] as u32),
+        SETTIMEOFDAY_SYSCALL_NUMBER => clocks::sys_settimeofday(a[0], a[1]),
+        CLOCK_ADJTIME_SYSCALL_NUMBER => clocks::sys_clock_adjtime(a[0] as i32, a[1]),
+        IO_SETUP_SYSCALL_NUMBER => aio::sys_io_setup(a[0] as u32, a[1]),
+        IO_DESTROY_SYSCALL_NUMBER => aio::sys_io_destroy(a[0]),
+        IO_SUBMIT_SYSCALL_NUMBER => aio::sys_io_submit(a[0], a[1] as i64, a[2]),
+        IO_CANCEL_SYSCALL_NUMBER => aio::sys_io_cancel(a[0], a[1]),
+        IO_GETEVENTS_SYSCALL_NUMBER => aio::sys_io_getevents(a[0], a[1] as i64, a[2] as i64, a[3], a[4]),
+        IO_PGETEVENTS_SYSCALL_NUMBER => {
+            aio::sys_io_pgetevents(a[0], a[1] as i64, a[2] as i64, a[3], a[4], a[5])
+        }
         STATX_SYSCALL_NUMBER => fs::sys_statx(a[0] as i32, a[1], a[2] as u32, a[3] as u32, a[4]),
         436 => close_range::sys_close_range(a[0] as u32, a[1] as u32, a[2] as u32),
         // The older faccessat numbers have no flags argument. Hosted libc's
@@ -1431,7 +1467,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         ADJTIMEX_SYSCALL_NUMBER => clocks::sys_adjtimex(a[0]),
         #[cfg(target_arch = "aarch64")]
         410..=412 => SyscallResult::Err(ErrorCode::NoSys as u64),
-        MLOCK_SYSCALL_NUMBER => memory_advice::sys_mlock(a[0], a[1]),
+        MLOCK_SYSCALL_NUMBER => memory_advice::sys_mlock2(a[0], a[1], 0),
         MUNLOCK_SYSCALL_NUMBER => memory_advice::sys_munlock(a[0], a[1]),
         MLOCKALL_SYSCALL_NUMBER => memory_advice::sys_mlockall(a[0]),
         MUNLOCKALL_SYSCALL_NUMBER => memory_advice::sys_munlockall(),

@@ -205,6 +205,7 @@ root:adm, O_APPEND, fsync) and to `/dev/kmsg`. No password or hash is written.
 `/etc/login.defs` also holds `ROOT_LOGIN no` and `FAIL_DELAY 2`. `ROOT_LOGIN` governs remote logins only (ruling
 S14): login refuses uid 0 on a pseudo-terminal line unless it says `yes`, root logs in on the local console and
 virtual terminals with its own password (S9), and sshd refuses uid 0 whatever it says (D4).
+`CHFN_RESTRICT rwh`, Debian's value, lets users change their own room and phone numbers with chfn, and not their names.
 
 On the ssh-doors base, sshd's `Authorizer` resolves accounts through the library. It reads `~/.ssh/authorized_keys`
 only when the file, `~/.ssh` and the home are owned by the account and not group- or world-writable, calls
