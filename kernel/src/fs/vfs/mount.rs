@@ -760,13 +760,13 @@ pub fn bind_home_if_unmounted() {
     }
     // Resolve and retain the root filesystem's directory before taking the
     // table lock. No backend operation is called while that lock is held.
-    let Some((native, backend)) = ({
+    let Some((native, backend, source)) = ({
         let table = mount_table();
         table
             .find_mount(b"/")
             .and_then(|id| table.get(id))
             .and_then(|m| match &m.backend {
-                Backend::Fs(fs) => Some((m.id, fs.clone())),
+                Backend::Fs(fs) => Some((m.id, fs.clone(), copy_bytes(&m.source).unwrap_or_default())),
                 _ => None,
             })
     }) else {
@@ -794,6 +794,8 @@ pub fn bind_home_if_unmounted() {
         Some((native, root)),
     );
     entry.custody = Some(pin);
+    // A bind is of the same device (`bind_source`).
+    entry.source = source;
     table.insert(entry).expect("home bind registration");
     table
         .set_bind(id, (native, home))

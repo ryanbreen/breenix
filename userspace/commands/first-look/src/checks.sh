@@ -95,11 +95,26 @@ places() {
 # The job of one minute. Its line and its file are known by their names, so that `ran` can be
 # another process than `job`.
 line="* * * * * id -un > /tmp/first-look.$(id -un) # first-look"
-others() { crontab -l 2>/dev/null | grep -v '# first-look$'; }
+
+# table FILE: the crontab, empty where there is none. One that cannot be read is no table to
+# write back, so it stays as it is.
+table() {
+    said=$(crontab -l 2>&1 > "$1") && return
+    case $said in
+        "no crontab for "*) : > "$1" ;;
+        *) same "the crontab can be read" "$said" ""; return 1 ;;
+    esac
+}
+
+# others OLD NEW: every line of the table OLD but the job's own. 1 says that there is no other.
+others() { grep -vxF -e "$line" "$1" > "$2"; }
 
 job() {
     rm -f "/tmp/first-look.$(id -un)"
-    { others; echo "$line"; } | crontab -
+    work=$(mktemp -d) && table "$work/old" || { bad=1; rm -rf "$work"; return; }
+    others "$work/old" "$work/new"
+    [ $? -le 1 ] && echo "$line" >> "$work/new" && crontab - < "$work/new"
+    rm -rf "$work"
     same "crontab has the job" "$(crontab -l | tail -n 1)" "$line"
 }
 
@@ -110,9 +125,16 @@ ran() {
         seconds=$((seconds + 1))
     done
     same "cron ran it as its owner" "$(cat "/tmp/first-look.$(id -un)")" "$(id -un)"
-    rest=$(others)
-    if [ -n "$rest" ]; then echo "$rest" | crontab -; else crontab -r; fi
     rm -f "/tmp/first-look.$(id -un)"
+    work=$(mktemp -d) && table "$work/old" || { bad=1; rm -rf "$work"; return; }
+    if grep -qxF -e "$line" "$work/old"; then
+        others "$work/old" "$work/new"
+        case $? in
+            0) crontab - < "$work/new" ;;
+            1) crontab -r ;;
+        esac
+    fi
+    rm -rf "$work"
 }
 
 [ $# -gt 0 ] || set -- job generated devices disks processes names places ran

@@ -1662,17 +1662,17 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::TaskFile(pid, tid, file) => {
             let row = {
                 let guard = crate::process::manager();
-                let (id, p) = guard
+                let (_, p) = guard
                     .as_ref()
-                    .and_then(|m| m.find_process_by_thread(tid))
+                    .and_then(|m| m.find_thread_numbered(tid))
                     .ok_or(-2)?;
-                if p.is_terminated() || p.thread_group_id.unwrap_or(id.as_u64()) != pid {
+                if p.is_terminated() || p.thread_group_id.unwrap_or(tid) != pid {
                     return Err(-2);
                 }
                 if file == TaskFile::Comm {
                     return comm_line(&p.comm);
                 }
-                id.as_u64()
+                tid
             };
             match file {
                 TaskFile::Stat => generate_pid_stat(row, Some(tid)),
@@ -2423,9 +2423,9 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
             if process.thread_group_id.unwrap_or(row.as_u64()) != pid || process.is_terminated() {
                 continue;
             }
-            if let Some(thread) = process.main_thread.as_ref() {
+            if process.main_thread.is_some() {
                 ids.try_reserve(1).map_err(|_| -12)?;
-                ids.push(thread.id);
+                ids.push(row.as_u64());
             }
         }
     }
@@ -2438,11 +2438,11 @@ pub fn thread_ids(pid: u64) -> Result<Vec<u64>, i32> {
 pub fn thread_kernel_output(pid: u64, tid: u64) -> Option<u64> {
     let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref()?;
-    let (row, process) = manager.find_process_by_thread(tid)?;
-    if process.thread_group_id.unwrap_or(row.as_u64()) != pid || process.is_terminated() {
+    let (_, process) = manager.find_thread_numbered(tid)?;
+    if process.thread_group_id.unwrap_or(tid) != pid || process.is_terminated() {
         return None;
     }
-    let thread = process.main_thread.as_ref().filter(|t| t.id == tid)?;
+    let thread = process.main_thread.as_ref()?;
     Some(thread.signals.kernel_output_bytes.load(core::sync::atomic::Ordering::Relaxed))
 }
 
@@ -2857,17 +2857,12 @@ pub fn write_comm(pid: u64, tid: Option<u64>, bytes: &[u8]) -> Result<(), u64> {
     let caller = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let mut guard = crate::process::manager();
     let manager = guard.as_mut().ok_or(ESRCH as u64)?;
-    let group = |found: Option<(crate::process::ProcessId, &crate::process::Process)>| {
-        found.map(|(id, row)| row.thread_group_id.unwrap_or(id.as_u64()))
-    };
-    if group(manager.find_process_by_thread(caller)) != Some(pid) {
+    let own = manager.find_process_by_thread(caller).and_then(|(id, _)| manager.thread_group_of(id));
+    if own != Some(pid) {
         return Err(EINVAL as u64);
     }
-    let row = match tid {
-        Some(tid) if group(manager.find_process_by_thread(tid)) != Some(pid) => None,
-        Some(tid) => manager.find_process_by_thread_mut(tid).map(|(_, row)| row),
-        None => manager.get_process_mut(crate::process::ProcessId::new(pid)),
-    };
+    let named = crate::process::ProcessId::new(tid.unwrap_or(pid));
+    let row = if manager.thread_group_of(named) == Some(pid) { manager.get_process_mut(named) } else { None };
     row.ok_or(ESRCH as u64)?.comm = crate::process::comm::Comm::new(bytes);
     Ok(())
 }

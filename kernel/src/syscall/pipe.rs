@@ -226,11 +226,11 @@ pub fn sys_close(fd: i32) -> SyscallResult {
                     // Device files don't need cleanup
                     log::debug!("sys_close: Closed device fd={}", fd);
                 }
-                FdKind::DevfsDirectory { .. } => {
+                FdKind::DevfsDirectory => {
                     // Devfs directory doesn't need cleanup
                     log::debug!("sys_close: Closed devfs directory fd={}", fd);
                 }
-                FdKind::DevptsDirectory { .. } => {
+                FdKind::DevptsDirectory => {
                     // Devpts directory doesn't need cleanup
                     log::debug!("sys_close: Closed devpts directory fd={}", fd);
                 }

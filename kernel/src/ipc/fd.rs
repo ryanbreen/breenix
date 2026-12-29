@@ -115,8 +115,9 @@ pub struct ProcfsFile {
     /// Where the next read starts. Only the holder of `text` moves it.
     position: AtomicUsize,
     text: crate::ipc::sleep_mutex::SleepMutex<ProcfsText>,
-    /// Who opened it, as its text can depend on that.
+    /// Who opened it and in which namespaces, as its text can depend on both.
     opener: crate::fs::permissions::Credentials,
+    namespaces: [u64; 2],
 }
 
 /// What an open procfs file holds.
@@ -126,6 +127,13 @@ struct ProcfsText {
     content: crate::fs::procfs::Content,
     /// Whether a read has taken the start of it.
     begun: bool,
+    /// Whether a write has gone to the file since, so that it tells of before.
+    written: bool,
+}
+
+/// The text of `source` now. Generators answer with an errno of either sign.
+fn text_of(source: crate::fs::procfs::ProcEntryType, read: bool) -> Result<crate::fs::procfs::Content, i32> {
+    crate::fs::procfs::open_entry(source, read).map_err(|error| error.unsigned_abs() as i32)
 }
 
 impl ProcfsFile {
@@ -135,9 +143,10 @@ impl ProcfsFile {
         source: crate::fs::procfs::ProcEntryType, inode: u64, mode: u32, owner: (u32, u32), read: bool,
     ) -> Result<Self, u64> {
         let opener = crate::fs::permissions::Credentials::current(false)?;
-        let content = crate::fs::procfs::open_entry(source, read).map_err(|error| u64::from(error.unsigned_abs()))?;
-        let text = crate::ipc::sleep_mutex::SleepMutex::new(ProcfsText { content, begun: false });
-        Ok(Self { source, inode, mode, owner, position: AtomicUsize::new(0), text, opener })
+        let namespaces = crate::process::namespaces::view()?;
+        let content = text_of(source, read).map_err(|error| error as u64)?;
+        let text = crate::ipc::sleep_mutex::SleepMutex::new(ProcfsText { content, begun: false, written: false });
+        Ok(Self { source, inode, mode, owner, position: AtomicUsize::new(0), text, opener, namespaces })
     }
 
     pub fn position(&self) -> usize {
@@ -166,6 +175,23 @@ impl ProcfsFile {
         self.copy_out(&mut *self.text.enter()?, from, end, count, copy)
     }
 
+    /// write(2): `store` the `count` bytes for the position, which they move
+    /// as a read does. The next read gets a text made after them.
+    pub(crate) fn write(&self, count: usize, store: impl FnOnce(usize) -> Result<(), u64>) -> Result<(), u64> {
+        let mut text = self.text.enter()?;
+        let from = self.position();
+        store(from)?;
+        self.position.store(from.saturating_add(count), Ordering::Release);
+        text.written = true;
+        Ok(())
+    }
+
+    /// Whether the caller sees what the opener does in a generated text.
+    fn same_view(&self) -> Result<bool, u64> {
+        Ok(self.opener.same_view(&crate::fs::permissions::Credentials::current(false)?)
+            && self.namespaces == crate::process::namespaces::view()?)
+    }
+
     /// Every generated file reads alike: a read of its start gives the text of
     /// now, and one further on goes on in the text that the last such read got,
     /// so that the parts fit together. Another user's or namespace's read of the
@@ -177,14 +203,15 @@ impl ProcfsFile {
     ) -> Result<usize, u64> {
         let count = count.min(end.saturating_sub(from));
         let start = from == 0 && count != 0;
-        if start && text.begun && self.opener.same_view(&crate::fs::permissions::Credentials::current(false)?) {
+        if (start && text.begun || text.written) && self.same_view()? {
             // The old text goes first, as a report has few slots for them.
             text.content = crate::fs::procfs::Content::bytes(Vec::new()).map_err(|_| ENOMEM as u64)?;
-            text.content = crate::fs::procfs::open_entry(self.source, true).map_err(|error| match -error {
+            text.content = text_of(self.source, true).map_err(|error| match error {
                 // What it told of is gone. No read of an open file says ENOENT.
                 crate::syscall::errno::ENOENT => crate::syscall::errno::ESRCH as u64,
                 error => error as u64,
             })?;
+            text.written = false;
         }
         // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
         let copied = text.content.read_with(from, count, copy).map_err(|_| crate::syscall::errno::EFAULT as u64)?;
@@ -247,10 +274,12 @@ pub enum FdKind {
     Directory(Arc<crate::sync::SpinLock<DirectoryFile>>),
     /// Device file (/dev/null, /dev/zero, /dev/console, /dev/tty)
     Device(crate::fs::devfs::DeviceType),
-    /// /dev directory (virtual directory for listing devices)
-    DevfsDirectory { position: u64 },
+    /// /dev directory (virtual directory for listing devices). As with the
+    /// two below, its getdents64 cookie is in the description
+    /// (`OpenFileDescription::stream_cursor`), which dup and fork share.
+    DevfsDirectory,
     /// /dev/pts directory (virtual directory for listing PTY slaves)
-    DevptsDirectory { position: u64 },
+    DevptsDirectory,
     /// PTY master file descriptor. The descriptor names the pair itself, not
     /// its number, so it can never reach a pair that later took the number.
     PtyMaster(Arc<crate::tty::pty::PtyPair>),
@@ -267,7 +296,6 @@ pub enum FdKind {
     /// Procfs directory listing (for /proc and /proc/[pid])
     ProcfsDirectory {
         path: alloc::string::String,
-        position: u64,
         /// Resolved at open so fstat retains the identity after process exit.
         inode: u64,
         /// The directory's user and group (`procfs::owner`).
@@ -282,8 +310,8 @@ impl FdKind {
     pub fn virtual_directory(&self) -> Option<&str> {
         match self {
             Self::ProcfsDirectory { path, .. } => Some(path),
-            Self::DevfsDirectory { .. } => Some("/dev"),
-            Self::DevptsDirectory { .. } => Some("/dev/pts"),
+            Self::DevfsDirectory => Some("/dev"),
+            Self::DevptsDirectory => Some("/dev/pts"),
             Self::Ipc(file) => file.virtual_directory(),
             _ => None,
         }
@@ -320,8 +348,8 @@ impl FdKind {
             Self::RegularFile(file) => Self::RegularFile(file.clone()),
             Self::Directory(dir) => Self::Directory(dir.clone()),
             Self::Device(device) => Self::Device(*device),
-            Self::DevfsDirectory { position } => Self::DevfsDirectory { position: *position },
-            Self::DevptsDirectory { position } => Self::DevptsDirectory { position: *position },
+            Self::DevfsDirectory => Self::DevfsDirectory,
+            Self::DevptsDirectory => Self::DevptsDirectory,
             Self::PtyMaster(pair) => Self::PtyMaster(pair.clone()),
             Self::PtySlave(pair) => Self::PtySlave(pair.clone()),
             Self::FifoRead(_, buffer, entry) => Self::FifoRead(path, buffer.clone(), entry.clone()),
@@ -330,9 +358,8 @@ impl FdKind {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
             Self::ProcfsFile(file) => Self::ProcfsFile(file.clone()),
-            Self::ProcfsDirectory { position, inode, owner, .. } => Self::ProcfsDirectory {
+            Self::ProcfsDirectory { inode, owner, .. } => Self::ProcfsDirectory {
                 path,
-                position: *position,
                 inode: *inode,
                 owner: *owner,
             },
@@ -361,8 +388,8 @@ impl core::fmt::Debug for FdKind {
             FdKind::RegularFile(_) => write!(f, "RegularFile"),
             FdKind::Directory(_) => write!(f, "Directory"),
             FdKind::Device(dt) => write!(f, "Device({:?})", dt),
-            FdKind::DevfsDirectory { position } => write!(f, "DevfsDirectory(pos={})", position),
-            FdKind::DevptsDirectory { position } => write!(f, "DevptsDirectory(pos={})", position),
+            FdKind::DevfsDirectory => write!(f, "DevfsDirectory"),
+            FdKind::DevptsDirectory => write!(f, "DevptsDirectory"),
             FdKind::PtyMaster(pair) => write!(f, "PtyMaster({})", pair.pty_num),
             FdKind::PtySlave(pair) => write!(f, "PtySlave({})", pair.pty_num),
             FdKind::FifoRead(path, _, _) => write!(f, "FifoRead({})", path),
@@ -371,8 +398,8 @@ impl core::fmt::Debug for FdKind {
             FdKind::ProcfsFile(file) => {
                 write!(f, "ProcfsFile(pos={})", file.position())
             }
-            FdKind::ProcfsDirectory { path, position, .. } => {
-                write!(f, "ProcfsDirectory(path={}, pos={})", path, position)
+            FdKind::ProcfsDirectory { path, .. } => {
+                write!(f, "ProcfsDirectory(path={})", path)
             }
             FdKind::Epoll(_) => write!(f, "Epoll"),
         }
@@ -415,8 +442,9 @@ pub(crate) struct OpenFileDescription {
     /// Contract 4.1. Shared across dup, fork, blocked I/O and SCM_RIGHTS.
     vt: Option<VtOpen>,
     status: AtomicU32,
-    /// Shared across dup and fork: the /dev/kmsg sequence, the /proc/sys write
-    /// offset, or the seconds counted for /dev/rtc0 (`time::rtc_tick`).
+    /// Shared across dup and fork: the /dev/kmsg sequence, the getdents64
+    /// cookie of a generated directory (`FdKind::virtual_directory`), or the
+    /// seconds counted for /dev/rtc0 (`time::rtc_tick`).
     pub(crate) stream_cursor: AtomicU64,
     /// Shared across dup and fork: the clock's alarms that readers of /dev/rtc0 know of.
     pub(crate) alarms_told: AtomicU64,
@@ -506,8 +534,8 @@ fn inherent_access_mode(kind: &FdKind) -> u32 {
         | FdKind::PipeRead(_)
         | FdKind::FifoRead(_, _, _)
         | FdKind::Directory(_)
-        | FdKind::DevfsDirectory { .. }
-        | FdKind::DevptsDirectory { .. }
+        | FdKind::DevfsDirectory
+        | FdKind::DevptsDirectory
         | FdKind::ProcfsFile(_)
         | FdKind::ProcfsDirectory { .. } => status_flags::O_RDONLY,
         FdKind::StdIo(_) | FdKind::PipeWrite(_) | FdKind::FifoWrite(_, _, _) => status_flags::O_WRONLY,
@@ -818,7 +846,7 @@ impl WatchedKind {
             FdKind::Epoll(instance) => Self::Epoll(Arc::downgrade(instance)),
             FdKind::StdIo(n) => Self::StdIo(*n),
             FdKind::Device(device) => Self::Device(*device),
-            FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
+            FdKind::DevfsDirectory | FdKind::DevptsDirectory | FdKind::ProcfsDirectory { .. } => {
                 Self::VirtualDirectory
             }
             FdKind::ProcfsFile(file) => Self::ProcfsFile(Arc::downgrade(file)),
@@ -844,7 +872,7 @@ impl WatchedKind {
             Self::Epoll(instance) => FdKind::Epoll(instance.upgrade()?),
             Self::StdIo(n) => FdKind::StdIo(*n),
             Self::Device(device) => FdKind::Device(*device),
-            Self::VirtualDirectory => FdKind::DevfsDirectory { position: 0 },
+            Self::VirtualDirectory => FdKind::DevfsDirectory,
             Self::ProcfsFile(file) => FdKind::ProcfsFile(file.upgrade()?),
         })
     }
@@ -1965,11 +1993,11 @@ impl Drop for FdTableInner {
                         // Device files don't need cleanup
                         log::debug!("FdTable::drop() - releasing device fd {}", i);
                     }
-                    FdKind::DevfsDirectory { .. } => {
+                    FdKind::DevfsDirectory => {
                         // Devfs directory doesn't need cleanup
                         log::debug!("FdTable::drop() - releasing devfs directory fd {}", i);
                     }
-                    FdKind::DevptsDirectory { .. } => {
+                    FdKind::DevptsDirectory => {
                         // Devpts directory doesn't need cleanup
                         log::debug!("FdTable::drop() - releasing devpts directory fd {}", i);
                     }

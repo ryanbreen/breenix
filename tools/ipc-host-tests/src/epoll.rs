@@ -488,10 +488,48 @@ fn a_procfs_file_is_sought_and_its_start_tells_of_now() {
         // So far one text, made at the open; its start, asked for again, makes the next.
         assert_eq!((TEXTS.get(), at(0, 9), at(5, 9), TEXTS.get()), (1, "text 2".into(), "2".into(), 2));
         assert_eq!((file.seek(0, 0), next(9), next(9)), (Ok(0), "text 3".into(), "".into()));
-        // Another user's read does not leave its own view for the opener.
+        // Another namespace's or user's read does not leave its own view for the opener.
+        let view = crate::process::namespaces::VIEW.replace([9, 2]);
+        assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
+        crate::process::namespaces::VIEW.set(view);
         with_process_manager(|manager| manager.0.cred.euid = 7).unwrap();
         assert_eq!((at(0, 9), TEXTS.get()), ("text 3".into(), 3));
     });
+}
+
+/// A write goes where the position is and moves it, as lseek(2) does, and the
+/// next read tells of what it left. One that fails leaves both.
+#[test]
+fn a_write_to_a_procfs_file_shares_its_position() {
+    in_process(|| {
+        let file = procfs_file();
+        let write = |answer| {
+            let mut at = None;
+            (file.write(3, |position| { at = Some(position); answer }), at)
+        };
+        assert_eq!((write(Ok(())), write(Ok(()))), ((Ok(()), Some(0)), (Ok(()), Some(3))));
+        assert_eq!((file.seek(0, 1), file.seek(0, 0), write(Err(1))), (Ok(6), Ok(0), (Err(1), Some(0))));
+        assert_eq!((write(Ok(())), file.position()), ((Ok(()), Some(0)), 3));
+        let mut text = Vec::new();
+        let read = file.read(usize::MAX, 9, |_, chunk| { text.extend_from_slice(chunk); Ok::<(), ()>(()) });
+        assert_eq!((read, &text[..]), (Ok(3), &b"t 2"[..]));
+    });
+}
+
+/// What an open file told of can go. Each later read of its start says ESRCH,
+/// whichever sign its generator gives the errno.
+#[test]
+fn a_procfs_file_whose_subject_has_gone_keeps_saying_so() {
+    use crate::fs::procfs::{ProcEntryType, TEXTS};
+    for errno in [2, -2] {
+        in_process(|| {
+            TEXTS.set(0);
+            let file = ProcfsFile::open(ProcEntryType::Gone(errno), 1, 0o444, (0, 0), true).unwrap();
+            let read = || file.read(usize::MAX, 9, |_, _| Ok::<(), ()>(()));
+            assert_eq!((read(), file.seek(0, 0)), (Ok(4), Ok(0)));
+            assert_eq!((read(), read(), file.position()), (Err(3), Err(3), 0));
+        });
+    }
 }
 
 /// Two calls with room for one event and two one-shot interests ready: the

@@ -135,6 +135,9 @@ impl Manager {
         let row = ProcessId(if tid == 7 { 10 } else { tid });
         self.processes.live_row(&row).map(|r| (row, r))
     }
+    fn find_thread_numbered(&self, number: u64) -> Option<(u64, &Process)> {
+        self.find_process_by_thread(number).map(|(_, row)| (number, row))
+    }
     fn find_process_by_thread_mut(&mut self, tid: u64) -> Option<(ProcessId, &mut Process)> {
         let row = ProcessId(if tid == 7 { 10 } else { tid });
         self.processes.live_row_mut(&row).map(|r| (row, r))

@@ -22,6 +22,10 @@ fn now_ms() -> u64 { WORLD.with(|w| w.borrow().now) }
 mod std {
     pub mod process { pub fn id() -> u32 { 1 } }
     pub mod fs {
+        /// The table of mounts has one more, whose name is not UTF-8.
+        pub fn read(path: &str) -> Result<Vec<u8>, ::std::io::Error> {
+            Ok([&b"\xff /odd tmpfs rw 0 0\n"[..], read_to_string(path)?.as_bytes()].concat())
+        }
         pub fn read_to_string(path: &str) -> Result<String, ::std::io::Error> {
             crate::event(format!("read {path}"));
             Ok(match path {

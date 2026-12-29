@@ -219,20 +219,23 @@ mod ipc {
             FifoWrite((), Arc<()>, Arc<()>),
             FifoReadWrite((), Arc<()>, Arc<()>),
             ProcfsFile(Arc<ProcfsFile>),
-            ProcfsDirectory { position: u64 },
-            DevfsDirectory { position: u64 },
-            DevptsDirectory { position: u64 },
+            ProcfsDirectory {},
+            DevfsDirectory,
+            DevptsDirectory,
         }
         /// Named by the seek and pread arms; the fixture opens none.
         pub struct ProcfsFile;
         impl ProcfsFile {
             pub fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
         }
-        pub fn seek_from(_: u64, _: Option<u64>, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
+        /// The position from the start or from where it was.
+        pub fn seek_from(position: u64, _: Option<u64>, offset: i64, whence: i32) -> Result<u64, u64> {
+            Ok(if whence == 0 { 0 } else { position }.checked_add_signed(offset).unwrap())
+        }
 
         pub struct OpenFileDescription {
             flags: u32,
-            /// The /dev/kmsg reader's position, which the lseek arm names.
+            /// The position of a /dev/kmsg reader and of a generated directory.
             pub stream_cursor: std::sync::atomic::AtomicU64,
         }
         impl OpenFileDescription {
@@ -337,7 +340,6 @@ mod process {
     pub struct FdTable(FileDescriptor);
     impl FdTable {
         pub fn get(&self, _: i32) -> Option<&FileDescriptor> { Some(&self.0) }
-        pub fn get_mut(&mut self, _: i32) -> Option<&mut FileDescriptor> { Some(&mut self.0) }
     }
     impl Process {
         pub fn find_process_by_thread(&self, _: u64) -> Option<(u64, &Self)> { Some((1, self)) }
@@ -472,6 +474,7 @@ mod syscall {
     pub mod calls {
         use super::super::*;
         use crate::fs::vfs::FileSystem;
+        use std::sync::atomic::Ordering;
 
         // READ_FILE_AT
 
@@ -751,6 +754,20 @@ fn vector_read_keeps_one_file_and_advances_only_its_cursor() {
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(0));
     DESCRIPTOR.with(|slot| slot.replace(Some(original)));
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(4));
+}
+
+/// lseek(2): a duplicate has the original's position, of a generated directory too.
+#[test]
+fn seeking_a_duplicated_virtual_directory_moves_the_original() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for kind in [FdKind::ProcfsDirectory {}, FdKind::DevfsDirectory, FdKind::DevptsDirectory] {
+        let original = FileDescriptor::new(kind, 0);
+        original.description.stream_cursor.store(9, Relaxed);
+        DESCRIPTOR.with(|slot| slot.replace(Some(original.clone())));
+        assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(9));
+        assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_SET), SyscallResult::Ok(0));
+        assert_eq!(original.description.stream_cursor.load(Relaxed), 0);
+    }
 }
 
 /// rtc(4): a read gives one long. Its bytes go to the buffers in turn, and the buffers

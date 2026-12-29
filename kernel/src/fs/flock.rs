@@ -44,8 +44,8 @@ impl FileKey {
             FdKind::FifoRead(_, pipe, _) | FdKind::FifoWrite(_, pipe, _)
             | FdKind::FifoReadWrite(_, pipe, _) => Self::Pipe(pipe.lock().inode()),
             FdKind::Device(device) => Self::Device(device.inode()),
-            FdKind::DevfsDirectory { .. } => Self::DevfsDirectory,
-            FdKind::DevptsDirectory { .. } => Self::DevptsDirectory,
+            FdKind::DevfsDirectory => Self::DevfsDirectory,
+            FdKind::DevptsDirectory => Self::DevptsDirectory,
             FdKind::ProcfsDirectory { path, inode, .. } => {
                 let mut key = String::new();
                 key.try_reserve_exact(path.len()).map_err(|_| errno::ENOLCK)?;

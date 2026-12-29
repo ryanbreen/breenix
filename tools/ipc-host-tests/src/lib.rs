@@ -44,22 +44,25 @@ fn spare_counts_the_description_until_the_last_io_or_rights_reference() {
 fn virtual_directory_survives_descriptor_snapshot() {
     use fd::{FdKind, FileDescriptor};
     let proc = FdKind::ProcfsDirectory {
-        path: "/proc/1".into(), position: 3, inode: 10, owner: (1, 2),
+        path: "/proc/1".into(), inode: 10, owner: (1, 2),
     };
     for (kind, path) in [
         (proc, "/proc/1"),
-        (FdKind::DevfsDirectory { position: 1 }, "/dev"),
-        (FdKind::DevptsDirectory { position: 0 }, "/dev/pts"),
+        (FdKind::DevfsDirectory, "/dev"),
+        (FdKind::DevptsDirectory, "/dev/pts"),
     ] {
         let entry = FileDescriptor::try_opened(kind, 0).unwrap();
-        assert_eq!(entry.try_snapshot().unwrap().kind.virtual_directory(), Some(path));
+        let copy = entry.try_snapshot().unwrap();
+        assert_eq!(copy.kind.virtual_directory(), Some(path));
+        // Its position is the description's, so a copy is where the original is.
+        assert!(std::sync::Arc::ptr_eq(&copy.open_description(), &entry.open_description()));
     }
 }
 
 #[test]
 fn path_descriptor_has_no_data_access() {
     let entry = fd::FileDescriptor::try_opened(
-        fd::FdKind::DevfsDirectory { position: 0 }, 0x200000 | fd_flags::O_CLOEXEC,
+        fd::FdKind::DevfsDirectory, 0x200000 | fd_flags::O_CLOEXEC,
     ).unwrap();
     assert!(!entry.readable() && !entry.writable());
     assert_eq!(entry.status_flags(), 0x200000);
@@ -76,7 +79,7 @@ mod path_io {
     fn path_descriptor_ioctl_and_poll() {
         let mut table = FdTable::new();
         let path = FileDescriptor::try_opened(
-            FdKind::DevfsDirectory { position: 0 }, fd_flags::O_PATH,
+            FdKind::DevfsDirectory, fd_flags::O_PATH,
         ).unwrap();
         let fd = table.alloc_with_entry(path).unwrap();
         assert!(table.get(fd).is_some());
@@ -84,9 +87,9 @@ mod path_io {
         assert_eq!(fd_state(&table, fd as u64).err(), Some(EBADF));
         // One look says what the descriptor is and whether it can read (TIOCSCTTY).
         for (flags, readable) in [(0, true), (1, false), (2, true)] {
-            let entry = FileDescriptor::try_opened(FdKind::DevfsDirectory { position: 0 }, flags).unwrap();
+            let entry = FileDescriptor::try_opened(FdKind::DevfsDirectory, flags).unwrap();
             let fd = table.alloc_with_entry(entry).unwrap();
-            assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::DevfsDirectory { .. }, false, read)) if read == readable));
+            assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::DevfsDirectory, false, read)) if read == readable));
         }
         // poll translates a missing snapshot into POLLNVAL, even for events=0.
         let batch = table.poll_snapshots([fd, 0].into_iter()).unwrap();
@@ -97,7 +100,7 @@ mod path_io {
 #[test]
 fn flock_rejects_path_only_directory() {
     let open = |flags| {
-        fd::FileDescriptor::try_opened(fd::FdKind::DevfsDirectory { position: 0 }, flags).unwrap()
+        fd::FileDescriptor::try_opened(fd::FdKind::DevfsDirectory, flags).unwrap()
     };
     assert!(open(0).flock_description().is_ok());
     assert_eq!(open(fd_flags::O_PATH).flock_description().err(), Some(syscall_errno::EBADF));
@@ -154,6 +157,8 @@ pub mod fs {
         #[derive(Clone, Copy, Debug)]
         pub enum ProcEntryType {
             Text,
+            /// What it tells of went after the first text, said with this errno.
+            Gone(i32),
         }
         impl ProcEntryType {
             pub fn is_table_of_mounts_or_swaps(&self) -> bool { false }
@@ -166,6 +171,8 @@ pub mod fs {
         pub fn open_entry(entry: ProcEntryType, read: bool) -> Result<Content, i32> {
             TEXTS.set(TEXTS.get() + 1);
             match entry {
+                ProcEntryType::Gone(errno) if TEXTS.get() > 1 => Err(errno),
+                ProcEntryType::Gone(_) => Content::bytes(b"text".to_vec()),
                 ProcEntryType::Text if !read => Content::bytes(Vec::new()),
                 ProcEntryType::Text if TEXTS.get() == 1 => Content::bytes(b"text".to_vec()),
                 ProcEntryType::Text => Content::bytes(format!("text {}", TEXTS.get()).into_bytes()),
@@ -821,6 +828,11 @@ pub mod process {
         pub fn space(&self) -> usize {
             0
         }
+    }
+    /// The caller's UTS and IPC namespaces.
+    pub mod namespaces {
+        std::thread_local!(pub static VIEW: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([1, 2]) });
+        pub fn view() -> Result<[u64; 2], u64> { Ok(VIEW.get()) }
     }
     pub mod limits {
         pub const MSGQUEUE: u32 = 0;

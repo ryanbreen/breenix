@@ -3094,6 +3094,26 @@ pub(super) fn row_thread(pid: u64) -> Option<u64> {
     found
 }
 
+/// The process row of thread `tid`, which numbers it (`Thread::number`).
+#[cfg(target_arch = "x86_64")]
+pub(super) fn row_of(tid: u64) -> Option<u64> {
+    find(tid).map(|slot| slot.pid.load(Ordering::Acquire)).filter(|&pid| pid != 0)
+}
+
+/// The thread of process row `pid`: the live one, else one that has ended.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn numbered(pid: u64) -> Option<u64> {
+    if row_of(pid) == Some(pid) && is_dead(pid) == Some(false) {
+        return Some(pid);
+    }
+    let mut ended = None;
+    let mut live = None;
+    each_of_pid(pid, |tid, dead| {
+        if dead { &mut ended } else { &mut live }.get_or_insert(tid);
+    });
+    live.or(ended)
+}
+
 /// Visit the live threads that receive the same interval timers as `tid`
 /// (its thread group), `tid` included, by tid, until `visit` returns false.
 /// Walks the index in place: the signal send path does not collect (E1-13).

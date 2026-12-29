@@ -9463,6 +9463,8 @@ pub fn adopt_exec_owner(thread_id: u64, pid: u64) {
         #[cfg(target_arch = "x86_64")]
         rq::publish_owner(thread);
     });
+    #[cfg(target_arch = "aarch64")]
+    crate::arch_impl::aarch64::context_switch::renumber_current_thread(pid);
 }
 
 static CREATION_PUBLICATIONS: AtomicU64 = AtomicU64::new(0);
@@ -10367,6 +10369,31 @@ pub fn thread_fate(tid: u64) -> Option<(bool, bool, bool)> {
             thread.state == ThreadState::Terminated,
             sched.is_current_on_any_cpu(tid),
         ))
+    })
+    .flatten()
+}
+
+/// `Thread::number` of thread `tid`; `tid` when there is no such thread.
+pub fn thread_number(tid: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if rq_live() {
+        return rq::row_of(tid).unwrap_or(tid);
+    }
+    with_scheduler(|sched| sched.get_thread(tid).map(Thread::number)).flatten().unwrap_or(tid)
+}
+
+/// The thread with `Thread::number` `number`: the live one, else one that has
+/// ended and is still known here.
+pub fn thread_numbered(number: u64) -> Option<u64> {
+    #[cfg(target_arch = "x86_64")]
+    if rq_live() {
+        return rq::numbered(number);
+    }
+    with_scheduler(|sched| {
+        let numbered = |thread: &&Box<Thread>| thread.number() == number;
+        let live = |thread: &&Box<Thread>| thread.state != ThreadState::Terminated;
+        let all = || sched.threads.iter().filter(numbered);
+        all().find(live).or_else(|| all().next()).map(|thread| thread.id())
     })
     .flatten()
 }

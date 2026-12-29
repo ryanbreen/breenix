@@ -123,7 +123,7 @@ fn enter_both<'a>(
 fn is_directory(kind: &FdKind) -> bool {
     matches!(
         kind,
-        FdKind::Directory(_) | FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. }
+        FdKind::Directory(_) | FdKind::DevfsDirectory | FdKind::DevptsDirectory | FdKind::ProcfsDirectory { .. }
     )
 }
 

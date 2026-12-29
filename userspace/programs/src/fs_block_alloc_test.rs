@@ -243,7 +243,7 @@ fn main() {
     println!("\nTest 2: Multi-file corruption regression test");
     {
         // Step 1: Record /usr/libexec/breenix/hello_world's inode before any operations
-        let hello_world_inode_before = find_inode_in_dir("/usr/bin\0", b"hello_world");
+        let hello_world_inode_before = find_inode_in_dir("/usr/libexec/breenix\0", b"hello_world");
 
         if let Some(inode_before) = hello_world_inode_before {
             println!("  Before: hello_world inode={}", inode_before);
@@ -269,7 +269,7 @@ fn main() {
                     }
 
                     // Step 4: Verify /usr/libexec/breenix/hello_world still exists with same inode
-                    let hello_world_inode_after = find_inode_in_dir("/usr/bin\0", b"hello_world");
+                    let hello_world_inode_after = find_inode_in_dir("/usr/libexec/breenix\0", b"hello_world");
 
                     if let Some(inode_after) = hello_world_inode_after {
                         println!("  After: hello_world inode={}", inode_after);

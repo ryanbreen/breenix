@@ -1265,7 +1265,7 @@ fn sys_getppid() -> u64 {
 
 /// sys_gettid - Get the current thread ID (ARM64)
 fn sys_gettid() -> u64 {
-    crate::task::scheduler::current_thread_id().unwrap_or(0)
+    crate::task::thread::current_number().unwrap_or(0)
 }
 
 /// sys_clock_gettime implementation - delegates to shared syscall/time.rs

@@ -90,10 +90,24 @@ pub fn attrs() -> InodeAttrs {
     InodeAttrs::new(0o060600, 0, 0)
 }
 
+/// The partition of `table`, each with its number, first sector, and sectors,
+/// that `extent` is in, or 0 for the whole `disk`. An installed root image can
+/// fill the start of its partition alone.
+pub(crate) fn part_with(extent: (u64, u64), disk: (u64, u64), table: impl Iterator<Item = (u8, u64, u64)>) -> Option<u8> {
+    if extent == disk {
+        return Some(0);
+    }
+    let (first, end) = (extent.0, extent.0.checked_add(extent.1)?);
+    table
+        .filter(|&(_, start, sectors)| start <= first && end <= start.saturating_add(sectors))
+        .min_by_key(|&(_, _, sectors)| sectors)
+        .map(|(number, ..)| number)
+}
+
 // The numbers and names above are also compiled directly by the host check.
 #[cfg(not(test))]
 mod hardware {
-    use super::{Node, DISK_INODES, LOOP_INODES, PARTITION_INODES};
+    use super::{part_with, Node, DISK_INODES, LOOP_INODES, PARTITION_INODES};
     use crate::block::{claims::{self, Claim, Extent, Refused}, loops, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
@@ -249,14 +263,13 @@ mod hardware {
         }
     }
 
-    /// The disk or partition that has exactly these sectors.
+    /// The disk or partition that these sectors are of.
     pub fn holding(extent: Extent) -> Option<Node> {
         let (index, disk) = devices().into_iter().take(256).enumerate().find(|(_, disk)| disk.identity() == extent.disk)?;
-        let place = (extent.first, extent.sectors);
-        let part = if (disk.extent().first, disk.extent().sectors) == place { 0 } else {
-            partitions(disk.as_ref()).ok()?.iter().find(|entry| (entry.first, entry.sectors) == place)?.number
-        };
-        Some(Node::Disk { disk: index as u8, part })
+        let (place, whole) = ((extent.first, extent.sectors), disk.extent());
+        let table = if place == (whole.first, whole.sectors) { Default::default() } else { partitions(disk.as_ref()).ok()? };
+        let entries = table.iter().map(|entry| (entry.number, entry.first, entry.sectors));
+        Some(Node::Disk { disk: index as u8, part: part_with(place, (whole.first, whole.sectors), entries)? })
     }
 
     fn node(node: Node) -> DeviceNode {

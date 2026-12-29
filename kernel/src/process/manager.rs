@@ -600,8 +600,10 @@ impl ProcessManager {
     /// calling row becomes the process. It takes the process ID (its thread
     /// group's ID), the parent, the start time and the job-control report
     /// from the leader's row, which leaves the table unreported, and its
-    /// children are told their parent's new ID. The thread keeps its thread
-    /// ID, signal mask and pending signals, as POSIX requires.
+    /// children are told their parent's new ID. The thread keeps its signal
+    /// mask and pending signals, as POSIX requires. The scheduler goes on
+    /// knowing it by its ID, and programs know it by its row's number, which
+    /// is now the process's (`Thread::number`, execve(2)).
     ///
     /// Returns the process ID the row now has, and the leader's row for the
     /// caller to drop once PROCESS_MANAGER is released (condition C8); the
@@ -3502,6 +3504,13 @@ impl ProcessManager {
                     && process.main_thread.as_ref().map(|t| t.id) == Some(thread_id)
             })
             .map(|(pid, process)| (*pid, process))
+    }
+
+    /// The thread that programs know by `number` (`Thread::number`): the
+    /// scheduler's ID of it, and its row. A row's number is its thread's.
+    pub fn find_thread_numbered(&self, number: u64) -> Option<(u64, &Process)> {
+        let row = self.get_process(ProcessId::new(number))?;
+        Some((row.main_thread.as_ref()?.id, row))
     }
 
     /// Find a process by its main thread ID (mutable)

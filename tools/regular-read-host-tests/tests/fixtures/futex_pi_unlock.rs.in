@@ -121,6 +121,19 @@ mod task {
             Some(sched)
         }
 
+        /// Thread 43 went on as process 42 (exec); no other number is another thread's.
+        pub fn thread_number(tid: u64) -> u64 {
+            if tid == 43 { 42 } else { tid }
+        }
+
+        pub fn thread_numbered(number: u64) -> Option<u64> {
+            match number {
+                42 => Some(43),
+                43 => None,
+                number => Some(number),
+            }
+        }
+
         pub fn thread_fate(_: u64) -> Option<(bool, bool, bool)> {
             Some((false, false, false))
         }
@@ -291,6 +304,25 @@ mod futex {
             let refused = matches!(attempt(owners, cycle), PiAttempt::Failed(e) if e == crate::errno::EDEADLK as u64);
             assert!(refused, "a chain of {owners}, cycle: {cycle}");
         }
+    }
+
+    /// The word has the numbers programs know, also of a thread whose exec gave
+    /// it its process's.
+    #[test]
+    fn the_word_names_a_thread_by_the_number_gettid_gives() {
+        let mut table = FutexTable::new();
+        let set = |word| WORDS.with_borrow_mut(|words| words[2] = word);
+        let lock = |table: &mut FutexTable, tid| table.pi_attempt((0, 2), 2, tid, false, Deadline::Never);
+        set(0);
+        assert!(matches!((lock(&mut table, 43), read_pi_word(2)), (PiAttempt::Acquired, Ok(42))));
+        assert!(matches!(lock(&mut table, 43), PiAttempt::Failed(e) if e == crate::errno::EDEADLK as u64));
+        assert!(matches!(lock(&mut table, 5), PiAttempt::Blocked));
+        assert_eq!((table.pi_unlock((0, 2), 2, 43), read_pi_word(2)), (Ok(true), Ok(5)));
+        assert!(matches!(lock(&mut table, 43), PiAttempt::Blocked));
+        assert_eq!((table.pi_unlock((0, 2), 2, 5), read_pi_word(2)), (Ok(true), Ok(42)));
+        // Nothing has the number that the thread had before.
+        set(43);
+        assert!(matches!((lock(&mut table, 7), read_pi_word(2)), (PiAttempt::Acquired, Ok(word)) if word == 7 | FUTEX_OWNER_DIED));
     }
 
     /// The table is held for one exchange, however long another thread goes on

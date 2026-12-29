@@ -2014,8 +2014,11 @@ fn open_directory_keeps_its_bind_busy_until_last_close() {
     let (_registry, root) = fixture();
     let home = root.dir(root.root, b"home");
     let child = root.dir(home, b"user");
+    let fs: Arc<dyn crate::vfs::FileSystem> = root.fs.clone();
+    mount::set_source(&fs, b"/dev/test".to_vec());
     mount::bind_home_if_unmounted();
     let bind = mount::find_mount("/home").unwrap();
+    assert_eq!(mount::bind_source(bind).unwrap().source, b"/dev/test", "a bind is of the same disk");
     let cred = Credentials::kernel();
     let resolved = walk(b"/home", &cred).unwrap();
     let node = resolved.handle().unwrap().clone();

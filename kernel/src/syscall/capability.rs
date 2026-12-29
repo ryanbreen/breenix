@@ -24,11 +24,8 @@ fn with_caller<R>(f: impl FnOnce(&mut ProcessManager, ProcessId) -> Result<R, u6
     f(manager, pid)
 }
 
-/// The row that a header's nonzero `pid` names: the process with that ID, or
-/// else the thread. Breenix numbers the two apart, so the ID of a
-/// process means that process for each caller, also for one whose own thread ID
-/// is the same number. A thread's row number is no process ID (getpid gives
-/// its leader's).
+/// The row that a header's nonzero `pid` names: the process with that ID,
+/// which its first thread has too, or else the thread.
 fn named(manager: &ProcessManager, id: u64) -> Option<(ProcessId, &Process)> {
     let pid = ProcessId::new(id);
     manager

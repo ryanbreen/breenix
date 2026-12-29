@@ -2397,6 +2397,14 @@ impl Thread {
         self.id
     }
 
+    /// The number by which programs know the thread, which gettid(2) returns:
+    /// its row's. It is the scheduler's ID too, until the thread executes
+    /// another program for a process that another thread began: it then has
+    /// the process's number (`ProcessManager::exec_take_over_group`).
+    pub fn number(&self) -> u64 {
+        self.owner_pid.unwrap_or(self.id)
+    }
+
     /// Check if thread can be scheduled
     pub fn is_runnable(&self) -> bool {
         self.state == ThreadState::Ready
@@ -2647,6 +2655,11 @@ fn current_cpu_thread() -> Option<&'static Thread> {
 /// Identity carried by the running thread, without taking the scheduler lock.
 pub(crate) fn current_owner_pid() -> Option<u64> {
     crate::arch_without_interrupts(|| current_cpu_thread().and_then(|thread| thread.owner_pid))
+}
+
+/// The running thread's `Thread::number`, without a lock.
+pub(crate) fn current_number() -> Option<u64> {
+    crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::number))
 }
 
 /// Honor pending kill at waits that can unwind. Nested custody can finish.

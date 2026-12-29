@@ -447,7 +447,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         StdIo {
             is_nonblocking: bool,
         },
-        Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
+        Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::ProcfsFile>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
         /// /proc/<pid>/comm, or a task's.
@@ -560,8 +560,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                     opened: fd_entry.opened(),
                 },
-                FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
-                FdKind::DevptsDirectory { .. } => WriteOperation::Eisdir,
+                FdKind::DevfsDirectory => WriteOperation::Eisdir,
+                FdKind::DevptsDirectory => WriteOperation::Eisdir,
                 // A description opened O_RDONLY is not writable (EBADF).
                 FdKind::PtyMaster(_) | FdKind::PtySlave(_) if !fd_entry.writable() => WriteOperation::Ebadf,
                 FdKind::PtyMaster(pair) => WriteOperation::PtyMaster {
@@ -581,7 +581,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     use crate::fs::procfs::ProcEntryType;
                     match file.source {
                         ProcEntryType::Sysctl(node) if node.writable() => {
-                            WriteOperation::Sysctl(node, fd_entry.open_description())
+                            WriteOperation::Sysctl(node, file.clone())
                         }
                         ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
                         ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
@@ -684,7 +684,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
-        WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+        WriteOperation::Sysctl(node, file) => match file.write(buffer.len(), |position| node.write(position, &buffer)) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -1459,12 +1459,12 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 }
             }
         }
-        FdKind::DevfsDirectory { .. } => {
+        FdKind::DevfsDirectory => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from /dev directory, use getdents instead");
             SyscallResult::Err(super::errno::EISDIR as u64)
         }
-        FdKind::DevptsDirectory { .. } => {
+        FdKind::DevptsDirectory => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from /dev/pts directory, use getdents instead");
             SyscallResult::Err(super::errno::EISDIR as u64)
@@ -2567,7 +2567,7 @@ pub fn sys_set_tid_address(tidptr: u64) -> SyscallResult {
             process.clear_child_tid = (tidptr != 0).then_some(tidptr);
         }
     });
-    SyscallResult::Ok(thread_id)
+    SyscallResult::Ok(crate::task::thread::current_number().unwrap_or(thread_id))
 }
 
 /// sys_dup2 - Duplicate a file descriptor to a specific number

@@ -104,13 +104,14 @@ fn main() {
     }
 
     // Test 2: list the essential applets and relocated user programs
-    println!("Test 2: ls /bin /usr/bin (binaries)");
+    println!("Test 2: ls /bin /usr/bin /usr/libexec/breenix (binaries)");
     {
         let program = b"/bin/ls\0";
         let arg0 = b"ls\0".as_ptr();
         let arg1 = b"/bin\0".as_ptr();
         let arg2 = b"/usr/bin\0".as_ptr();
-        let argv: [*const u8; 4] = [arg0, arg1, arg2, std::ptr::null()];
+        let arg3 = b"/usr/libexec/breenix\0".as_ptr();
+        let argv: [*const u8; 5] = [arg0, arg1, arg2, arg3, std::ptr::null()];
 
         let (exit_code, output) = run_and_capture(program, &argv);
 

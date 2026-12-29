@@ -24,9 +24,11 @@ Added December 2, 2026 (ruling DEV-178(1), PR #3468).
   restores, which also dispatch a `clone` or `fork` child for the first
   time (the kernel creates both children ready to resume), at the first
   entry to user mode of a thread created unstarted, and on the ret-based
-  dispatch paths. Signal
-  delivery, signal return and `execve` return to the same thread and leave
-  the register as it was installed. No other kernel code writes it
+  dispatch paths. Signal delivery and signal return go back to the same
+  thread and leave the register as it was installed. So does `execve`, but
+  for one: a thread that did not begin its process gets the process's ID when
+  it executes a program (execve(2)), and the kernel writes that before the
+  program starts. No other kernel code writes the register
   (`tests/arm64_thread_id_register_test.py`).
 - **Clone and fork.** A `clone` child runs under its own new ID whether or not
   it passed `CLONE_SETTLS`; without `CLONE_SETTLS` it keeps its creator's

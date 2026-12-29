@@ -176,12 +176,13 @@ fn send_signal_to_thread(tgid: Option<u64>, tid: i64, sig: i32) -> SyscallResult
         return SyscallResult::Err(EINVAL as u64);
     }
     // x86_64: the thread's row from the thread index, without
-    // PROCESS_MANAGER (#1650), when its identity names the thread group.
+    // PROCESS_MANAGER (#1650), when its identity names the thread group and
+    // its number is still its ID (`Thread::number`).
     #[cfg(target_arch = "x86_64")]
     if sig != 0 {
         if let Some((row, signals)) = crate::task::scheduler::thread_signals(tid as u64) {
             let group = signals.mirror.identity().map(|identity| identity.tgid as u64);
-            if group.is_some() && tgid.map_or(true, |tgid| Some(tgid) == group) {
+            if group.is_some() && row == tid as u64 && tgid.map_or(true, |tgid| Some(tgid) == group) {
                 let sender = current_sender();
                 if let Some(result) =
                     send_signal_lockless(ProcessId::new(row), sig, &sender, &sender.info(SI_TKILL), Recipient::Thread)
@@ -196,12 +197,12 @@ fn send_signal_to_thread(tgid: Option<u64>, tid: i64, sig: i32) -> SyscallResult
         let Some(ref manager) = *manager_guard else {
             return SyscallResult::Err(ESRCH as u64);
         };
-        match manager.find_process_by_thread(tid as u64) {
-            Some((pid, p))
+        match manager.find_thread_numbered(tid as u64) {
+            Some((_, p))
                 if !p.is_terminated()
-                    && tgid.map_or(true, |tgid| tgid == p.thread_group_id.unwrap_or(pid.as_u64())) =>
+                    && tgid.map_or(true, |tgid| tgid == p.thread_group_id.unwrap_or(tid as u64)) =>
             {
-                pid
+                p.id
             }
             _ => return SyscallResult::Err(ESRCH as u64),
         }
