@@ -52,6 +52,9 @@ pub const EACCES: i32 = 13;
 /// Bad address
 pub const EFAULT: i32 = 14;
 
+/// Block device required
+pub const ENOTBLK: i32 = 15;
+
 /// Device or resource busy
 pub const EBUSY: i32 = 16;
 

@@ -90,6 +90,8 @@ pub struct DiskFile {
 enum Current<'a> {
     Disk(&'a (dyn BlockDevice + 'static)),
     Loop(loops::View),
+    /// A partition of a loop device, with its file's number (`View::file`).
+    LoopPart(&'a (dyn BlockDevice + 'static), u64),
 }
 
 impl Current<'_> {
@@ -97,6 +99,7 @@ impl Current<'_> {
         match self {
             Self::Disk(_) => &WRITING,
             Self::Loop(view) => &FILE_WRITING[(view.file() % 256) as usize],
+            Self::LoopPart(_, file) => &FILE_WRITING[(file % 256) as usize],
         }
     }
 }
@@ -108,6 +111,7 @@ impl core::ops::Deref for Current<'_> {
         match self {
             Self::Disk(device) => *device,
             Self::Loop(view) => view,
+            Self::LoopPart(device, _) => *device,
         }
     }
 }
@@ -169,6 +173,7 @@ impl DiskFile {
     fn current(&self) -> Current<'_> {
         match self.node {
             Node::Loop(number) => Current::Loop(loops::view(number)),
+            Node::LoopPart { number, .. } => Current::LoopPart(self.device.as_ref(), loops::view(number).file()),
             Node::Disk { .. } => Current::Disk(self.device.as_ref()),
         }
     }
@@ -198,8 +203,9 @@ impl DiskFile {
             BLKRRPART => {
                 require_root()?;
                 let extent = self.device.extent();
-                // Only a whole disk has a table.
-                if extent.disk != self.device.identity() {
+                // Only a whole disk has a table, and one of a loop device is
+                // read only when that was asked for.
+                if !disks::is_whole(self.device.as_ref()) || self.node.loop_device().is_some_and(|number| !loops::scans(number)) {
                     return Err(EINVAL as u64);
                 }
                 if in_use(extent)? {
@@ -235,7 +241,7 @@ impl DiskFile {
         use crate::block::table::{Change, Entry};
         require_root()?;
         let request: BlkpgArg = userptr::copy_from_user(arg as *const BlkpgArg)?;
-        if self.device.extent().disk != self.device.identity() {
+        if !disks::is_whole(self.device.as_ref()) {
             return Err(EINVAL as u64);
         }
         if usize::try_from(request.datalen).map_or(true, |len| len < core::mem::size_of::<BlkpgPartition>()) {

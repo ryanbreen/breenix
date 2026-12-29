@@ -101,6 +101,10 @@ impl BlockDevice for Partition {
         self.disk.is_read_only()
     }
 
+    fn stacked(&self) -> bool {
+        self.disk.stacked()
+    }
+
     fn hardware_disk(&self) -> Option<HardwareDisk> {
         self.disk.hardware_disk()
     }

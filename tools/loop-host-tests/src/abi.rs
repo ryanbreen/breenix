@@ -36,19 +36,18 @@ fn k40_configure_accepts_only_what_the_device_does() {
     let settings = Settings::configured(&config(|c| {
         c.info.offset = 4096;
         c.info.size_limit = 65536;
-        c.info.flags = LO_FLAGS_AUTOCLEAR;
+        c.info.flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN;
         c.info.file_name[..5].copy_from_slice(b"image");
     }), true).unwrap();
     assert_eq!((settings.offset, settings.size_limit, settings.block_size), (4096, 65536, 512));
-    assert!(settings.autoclear && !settings.read_only);
+    assert!(settings.autoclear && settings.scan && !settings.read_only);
 
     // Read-only by request, or because the descriptor cannot write.
     let asked = Settings::configured(&config(|c| c.info.flags = LO_FLAGS_READ_ONLY), true).unwrap();
     let unwritable = Settings::configured(&config(|_| {}), false).unwrap();
     assert!(asked.read_only && unwritable.read_only);
 
-    let refused: [(&str, fn(&mut Config)); 9] = [
-        ("partition scan", |c| c.info.flags = LO_FLAGS_PARTSCAN),
+    let refused: [(&str, fn(&mut Config)); 8] = [
         ("direct I/O", |c| c.info.flags = LO_FLAGS_DIRECT_IO),
         ("an unknown flag", |c| c.info.flags = 2),
         ("encryption", |c| c.info.encrypt_type = 1),
@@ -80,18 +79,17 @@ fn k40_set_status_keeps_the_flags_it_may_not_change() {
     assert_eq!((info.number, info.device, info.inode, info.rdevice), (7, 0x42, 99, 0));
     assert_eq!(info.flags, LO_FLAGS_READ_ONLY);
 
-    info.flags = LO_FLAGS_AUTOCLEAR;
+    info.flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN;
     info.offset = 512;
     let after = before.changed(&info).unwrap();
     assert!(after.read_only, "SET_STATUS64 made a read-only device writable");
-    assert!(after.autoclear);
+    assert!(after.autoclear && after.scan);
+    assert_eq!(after.info(7, 0x42, 99).flags, LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR | LO_FLAGS_PARTSCAN);
     assert_eq!((after.offset, after.block_size), (512, before.block_size));
 
     // What a device cannot have is refused, not ignored.
-    for flag in [LO_FLAGS_PARTSCAN, LO_FLAGS_DIRECT_IO] {
-        info.flags = LO_FLAGS_AUTOCLEAR | flag;
-        assert_eq!(before.changed(&info).unwrap_err(), EINVAL, "flag {flag}");
-    }
+    info.flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_DIRECT_IO;
+    assert_eq!(before.changed(&info).unwrap_err(), EINVAL);
 }
 
 /// The name a caller fills to its last byte still ends in NUL when read back.

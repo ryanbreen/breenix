@@ -26,6 +26,7 @@ use super::arch_stub::{PhysAddr, PhysFrame};
 use crate::block::claims::Claim;
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::devfs::entries::NodeName;
+use crate::fs::vfs::held_names::HeldName;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
@@ -40,12 +41,30 @@ use x86_64::{structures::paging::PhysFrame, PhysAddr};
 
 const PAGE: u64 = header::PAGE as u64;
 
+/// What swapon(2) was given.
+#[derive(Clone)]
+pub(crate) enum Place {
+    /// The node keeps this name while the claim stands: neither a table that
+    /// has a claimed partition nor a loop device that is claimed changes.
+    Device(NodeName),
+    /// A file, by its mount and inode, which is on a loop device of its own.
+    File { mount: usize, inode: u64, name: Option<Arc<HeldName>> },
+}
+
+impl PartialEq for Place {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Device(name), Self::Device(other)) => name == other,
+            (Self::File { mount, inode, .. }, Self::File { mount: on, inode: other, .. }) => (mount, inode) == (on, other),
+            _ => false,
+        }
+    }
+}
+
 /// The device an area is on. The claim keeps mounts, writers, and other areas
 /// off its sectors until the area is off.
 struct Backing {
-    /// The node keeps this name while the claim stands: neither a table that
-    /// has a claimed partition nor a loop device that is claimed changes.
-    name: NodeName,
+    place: Place,
     device: Arc<Box<dyn BlockDevice>>,
     _claim: Claim,
 }
@@ -255,7 +274,7 @@ impl Drop for Changing {
 
 /// swapon(2): use `device`, whose sectors `claim` holds, through its slots.
 pub(crate) fn turn_on(
-    name: NodeName,
+    place: Place,
     device: Box<dyn BlockDevice>,
     claim: Claim,
     slots: Slots,
@@ -264,7 +283,7 @@ pub(crate) fn turn_on(
     let _changing = Changing::enter()?;
     daemon::start()?;
     let backing = Backing {
-        name,
+        place,
         device: Arc::try_new(device).map_err(|_| ENOMEM as u64)?,
         _claim: claim,
     };
@@ -278,13 +297,13 @@ pub(crate) fn turn_on(
     })
 }
 
-/// swapoff(2): bring back each page that is on the device `name`, and stop
-/// using it. On an error the area is on as before.
-pub(crate) fn turn_off(name: NodeName) -> Result<(), u64> {
+/// swapoff(2): bring back each page that is in `place`, and stop using it. On
+/// an error the area is on as before.
+pub(crate) fn turn_off(place: &Place) -> Result<(), u64> {
     let _changing = Changing::enter()?;
     let index = {
         let mut areas = AREAS.lock();
-        let found = areas.iter().find(|(_, area)| area.device.name == name).map(|(index, _)| index);
+        let found = areas.iter().find(|(_, area)| area.device.place == *place).map(|(index, _)| index);
         let index = found.ok_or(EINVAL as u64)?;
         areas.set_draining(index, true);
         index
@@ -385,11 +404,11 @@ fn next_space(pid: u64, last: u64) -> Option<(u64, Arc<AddressSpace>)> {
     .flatten()
 }
 
-/// The areas' names and use, for `/proc/swaps`.
-pub(crate) fn list() -> Result<Vec<(NodeName, Usage)>, u64> {
+/// The areas' places and use, for `/proc/swaps`.
+pub(crate) fn list() -> Result<Vec<(Place, Usage)>, u64> {
     let mut list = Vec::new();
     list.try_reserve_exact(areas::MOST_AREAS).map_err(|_| ENOMEM as u64)?;
-    list.extend(AREAS.lock().iter().map(|(_, area)| (area.device.name, area.usage())));
+    list.extend(AREAS.lock().iter().map(|(_, area)| (area.device.place.clone(), area.usage())));
     Ok(list)
 }
 

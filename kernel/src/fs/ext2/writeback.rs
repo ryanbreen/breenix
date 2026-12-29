@@ -47,7 +47,7 @@ fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> 
 }
 
 /// The service releases its filesystem guard before giving a writer a turn.
-pub(super) fn pause(nanoseconds: u64) {
+pub(crate) fn pause(nanoseconds: u64) {
     let waiters = WaitQueue::new();
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     let deadline = (seconds as u64)
@@ -102,6 +102,7 @@ fn service() {
                 }
             }
         }
+        super::volume::release_retired();
         if more || retry {
             PENDING.store(true, Ordering::Release);
             pause(if retry { 100_000_000 } else { 1_000_000 });

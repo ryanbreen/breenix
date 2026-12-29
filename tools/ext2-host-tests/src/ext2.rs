@@ -220,6 +220,7 @@ impl Ext2Fs {
     pub fn namespace(&self) -> generation::Namespace { self.namespace }
     pub fn host_set_namespace(&mut self, namespace: generation::Namespace) { self.namespace = namespace; }
     pub fn is_read_only(&self) -> bool { self.device.is_read_only() }
+    pub fn keeps_atime(&self) -> bool { false }
     pub fn flush_inode_times(&mut self, _ino: u32) -> Result<(), &'static str> { Ok(()) }
     pub fn statfs(&self) -> FsStats {
         let (free_blocks, free_inodes) = self.block_groups.iter().fold((0u64, 0u64), |(b, i), g| {
@@ -284,6 +285,19 @@ impl Ext2Fs {
         let ShrinkTicket(ino, mut progress) = ticket;
         while !progress.finish(self, ino, &mut 128).map_err(|_| "Failed to reclaim resized suffix")? {}
         Ok(())
+    }
+
+    /// What the finalizer does once a file has no name and nobody has it open.
+    /// On a damaged disk it may fail, but it ends.
+    pub fn host_reclaim(&mut self, ino: u32) {
+        let Ok(mut work) = reclaim::Reclaim::prepare(self, ino) else { return };
+        for _ in 0..1 << 16 {
+            match work.finish(self, ino, &mut 256) {
+                Ok(false) => {}
+                Ok(true) | Err(_) => return,
+            }
+        }
+        panic!("the reclaim of inode {ino} does not end");
     }
 
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {

@@ -65,6 +65,9 @@ mod errno {
 mod namespace;
 mod damaged;
 mod indexed;
+#[path = "../../test-support/damage.rs"]
+mod damage;
+mod images;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]

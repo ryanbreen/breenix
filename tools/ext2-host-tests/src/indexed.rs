@@ -10,8 +10,8 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 /// The disk's bytes, each write that reached it, and how many had when each
 /// flush did.
 #[derive(Clone, Default)]
-struct Disk {
-    bytes: Arc<Mutex<Vec<u8>>>,
+pub struct Disk {
+    pub bytes: Arc<Mutex<Vec<u8>>>,
     writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
     flushes: Arc<Mutex<Vec<usize>>>,
     flush_fails: Arc<AtomicBool>,
@@ -20,12 +20,12 @@ struct Disk {
 impl BlockDevice for Disk {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         let at = block as usize * 512;
-        buf[..512].copy_from_slice(&self.bytes.lock().unwrap()[at..at + 512]);
+        buf[..512].copy_from_slice(self.bytes.lock().unwrap().get(at..at + 512).ok_or(BlockError::OutOfBounds)?);
         Ok(())
     }
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
         let at = block as usize * 512;
-        self.bytes.lock().unwrap()[at..at + 512].copy_from_slice(&buf[..512]);
+        self.bytes.lock().unwrap().get_mut(at..at + 512).ok_or(BlockError::OutOfBounds)?.copy_from_slice(&buf[..512]);
         self.writes.lock().unwrap().push((at, buf[..512].to_vec()));
         Ok(())
     }
@@ -48,7 +48,7 @@ fn mount(image: &[u8]) -> (Ext2Fs, Disk) {
 }
 
 /// The exit status and the output of a program of e2fsprogs.
-fn e2fsprogs(program: &str, args: &[&str]) -> (i32, String) {
+pub fn e2fsprogs(program: &str, args: &[&str]) -> (i32, String) {
     // Homebrew does not link them.
     let path = format!("{}:/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin:/usr/sbin", std::env::var("PATH").unwrap());
     let done = Command::new(program).args(args).env("PATH", path).output().unwrap_or_else(|error| panic!("{program}: {error}"));
@@ -56,7 +56,7 @@ fn e2fsprogs(program: &str, args: &[&str]) -> (i32, String) {
 }
 
 /// e2fsck's exit status for these bytes, and what it says of them.
-fn check(file: &Path, bytes: &[u8]) -> (i32, String) {
+pub fn check(file: &Path, bytes: &[u8]) -> (i32, String) {
     std::fs::write(file, bytes).unwrap();
     e2fsprogs("e2fsck", &["-fn", file.to_str().unwrap()])
 }
@@ -66,7 +66,7 @@ fn sound(said: &str) -> bool {
     !["HTREE", "corrupted", "Salvage"].iter().any(|damage| said.contains(damage))
 }
 
-fn folder(name: &str) -> PathBuf {
+pub fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("ext2-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     folder

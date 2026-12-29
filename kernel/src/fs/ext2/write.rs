@@ -175,6 +175,12 @@ impl Ext2Fs {
         if (linked.is_err() && inode.i_blocks != blocks_before) || (failed && end > size_before) {
             *self.unlinked.lock() = Some(Unfinished { number: inode_num, inode, start: offset, end });
         }
+        if written == Err(BlockError::NoSpace) && persisted.is_ok() && linked.is_ok() && end > size_before {
+            // A full disk: no block stays past the end of the file. If this
+            // fails, `link` still knows of them.
+            let _ = self.take_back_past_end(inode_num, inode);
+            return Err("No free blocks available");
+        }
         let changed = written.map_err(|error| match error {
             crate::block::BlockError::NoSpace => "No free blocks available",
             crate::block::BlockError::OutOfMemory => "No memory for file write",
@@ -193,6 +199,20 @@ impl Ext2Fs {
             }
         }
         self.live_inodes.publish_size(inode_num, inode.size());
+        Ok(())
+    }
+
+    /// Take the blocks past the end of `inode` back, which a write got before
+    /// the disk was full.
+    fn take_back_past_end(&mut self, number: u32, inode: super::Ext2Inode) -> Result<(), &'static str> {
+        let size = self.superblock.block_size() as u64;
+        let blocks = inode.size().div_ceil(size);
+        if let Some(unfinished) = &mut *self.unlinked.lock() {
+            unfinished.end = unfinished.end.min(blocks * size);
+        }
+        self.link()?;
+        let mut work = super::reclaim::Reclaim::shrink(inode, blocks);
+        while !work.finish(self, number, &mut 1024).map_err(|_| "Failed to reclaim resized suffix")? {}
         Ok(())
     }
 

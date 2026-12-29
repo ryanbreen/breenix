@@ -53,7 +53,7 @@ impl Ext2Adapter {
             }
         }
         refresh(node, &inode)?;
-        let update_atime = atime && done != 0 && !fs.is_read_only() && inode.needs_atime_update();
+        let update_atime = atime && done != 0 && !fs.is_read_only() && !fs.keeps_atime() && inode.needs_atime_update();
         drop(guard);
         if update_atime {
             // Reload under the raw write guard:
@@ -301,30 +301,35 @@ pub(super) fn attributes(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno
 }
 
 fn read_attributes(fs: &Ext2Fs, ino: u32) -> Result<NodeAttrs, Errno> {
-    if !fs.is_read_only() {
-        return attributes(ino.into(), &fs.read_inode(ino).map_err(errno)?);
+    let writable = !fs.is_read_only();
+    let now = writable.then(|| fs.read_inode(ino)).transpose().map_err(errno)?;
+    if let Some(inode) = now.filter(|_| fs.superblock.inode_size() == 128) {
+        return attributes(ino.into(), &inode);
     }
-    // Migration and rescue see the frozen source's exact timestamps. Keep
-    // the writable ext2 path's existing timestamp and deferred-touch policy.
-    let (inode, [atime, mtime, ctime]) = Ext2Inode::read_with_time_extra(
+    let (disk, [atime, mtime, ctime]) = Ext2Inode::read_with_time_extra(
         fs.device.as_ref(),
         ino,
         &fs.superblock,
         &fs.block_groups,
     )
     .map_err(|_| Errno(EIO))?;
-    let decode = |seconds: u32, extra: u32| {
+    let inode = now.unwrap_or(disk);
+    let mut attrs = attributes(ino.into(), &inode)?;
+    // The disk's finer half belongs to the seconds that the disk has. A time
+    // that is still to be written has none.
+    let decode = |time: &mut Timestamp, (seconds, disk): (u32, u32), extra: u32| {
         let nsec = extra >> 2;
         if nsec >= 1_000_000_000 {
             return Err(Errno(EIO));
         }
-        let sec = i64::from(seconds as i32) + (i64::from(extra & 3) << 32);
-        Ok(Timestamp { sec, nsec })
+        if seconds == disk {
+            *time = Timestamp { sec: i64::from(seconds as i32) + (i64::from(extra & 3) << 32), nsec };
+        }
+        Ok(())
     };
-    let mut attrs = attributes(ino.into(), &inode)?;
-    attrs.times.atime = decode(inode.i_atime, atime)?;
-    attrs.times.mtime = decode(inode.i_mtime, mtime)?;
-    attrs.times.ctime = decode(inode.i_ctime, ctime)?;
+    decode(&mut attrs.times.atime, (inode.i_atime, disk.i_atime), atime)?;
+    decode(&mut attrs.times.mtime, (inode.i_mtime, disk.i_mtime), mtime)?;
+    decode(&mut attrs.times.ctime, (inode.i_ctime, disk.i_ctime), ctime)?;
     Ok(attrs)
 }
 
@@ -373,8 +378,43 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn disk(&self) -> Option<usize> {
+        self.extent().map(|extent| extent.disk)
+    }
+
+    fn extent(&self) -> Option<crate::block::claims::Extent> {
         let guard = read_mount(self.mount).ok()?;
-        guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device).disk)
+        guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device))
+    }
+
+    #[cfg(not(test))]
+    fn stacked(&self) -> bool {
+        ext2::volume::stacked(self.mount)
+    }
+
+    #[cfg(not(test))]
+    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
+        if hold { ext2::volume::refuse_mapped(self.mount).map_err(errno) } else { Ok(()) }
+    }
+
+    #[cfg(not(test))]
+    fn unmountable(&self) -> bool {
+        ext2::volume::is_volume(self.mount)
+    }
+
+    #[cfg(not(test))]
+    fn unmounted(&self) {
+        ext2::volume::retire(self.mount);
+    }
+
+    #[cfg(not(test))]
+    fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
+        ext2::volume::remount(self.mount, read_only, data)
+    }
+
+    #[cfg(not(test))]
+    fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        let noatime = read_mount(self.mount).is_ok_and(|guard| guard.as_ref().is_some_and(Ext2Fs::keeps_atime));
+        out.write_str(if noatime { ",noatime" } else { "" })
     }
 
     fn root(&self) -> Result<u64, Errno> {
@@ -459,7 +499,10 @@ impl FileSystem for Ext2Adapter {
 
     fn init_service(&self) -> Result<(), Errno> {
         #[cfg(not(test))]
-        ext2::writeback::init().map_err(errno)?;
+        {
+            ext2::writeback::init().map_err(errno)?;
+            ext2::volume::resume(self.mount).map_err(errno)?;
+        }
         Ok(())
     }
 

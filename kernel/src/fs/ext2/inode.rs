@@ -155,8 +155,8 @@ impl Ext2Inode {
             .map(|(inode, _)| inode)
     }
 
-    /// Read the inode and its atime, mtime and ctime extension words for
-    /// immutable volumes. The ext2 writer only maintains the base timestamps.
+    /// Read the inode and its atime, mtime and ctime extension words. `write_to`
+    /// clears the one of a time that it changes.
     pub fn read_with_time_extra<B: BlockDevice + ?Sized>(
         device: &B,
         inode_num: u32,
@@ -416,7 +416,7 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     } else if !*write_attempted {
         return Ok(false);
     }
-    group.bg_free_inodes_count += 1;
+    group.bg_free_inodes_count = group.bg_free_inodes_count.saturating_add(1);
     Ok(true)
 }
 
@@ -444,7 +444,7 @@ impl Ext2Inode {
         // Preserve neighboring inodes and extended inode fields, but do not
         // read or rewrite sectors this inode does not occupy.
         let first_sector = offset_in_ext2_block / device_block_size;
-        let sector_end = (offset_in_ext2_block + 128).div_ceil(device_block_size);
+        let sector_end = (offset_in_ext2_block + superblock.inode_size()).div_ceil(device_block_size);
         let mut block_buf = [0u8; 4096];
         for i in first_sector..sector_end {
             device.read_block_for_update(
@@ -457,10 +457,12 @@ impl Ext2Inode {
         // Safety: We're writing the first 128 bytes of the inode structure
         let inode_bytes =
             unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };
-        if block_buf[offset_in_ext2_block..offset_in_ext2_block + 128] == *inode_bytes {
+        let (base, extra) = block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()].split_at_mut(128);
+        if *base == *inode_bytes {
             return Ok(());
         }
-        block_buf[offset_in_ext2_block..offset_in_ext2_block + 128].copy_from_slice(inode_bytes);
+        self.write_extra(&Self::from_bytes(base), extra);
+        base.copy_from_slice(inode_bytes);
 
         // Write back only the sectors containing this inode.
         for i in first_sector..sector_end {
@@ -471,6 +473,26 @@ impl Ext2Inode {
         }
 
         Ok(())
+    }
+
+    /// `extra` is what an inode of more than 128 bytes has behind them: its
+    /// length, the finer halves of the times, and extended attributes (Linux
+    /// kernel documentation, ext4, "Index Nodes"). A file that takes the inode
+    /// over inherits none of it and has none, and a time that changed has the
+    /// bits past 31 that its new seconds need, and no part of a second.
+    fn write_extra(&self, was: &Self, extra: &mut [u8]) {
+        if was.i_links_count == 0 && self.i_links_count != 0 {
+            return extra.fill(0);
+        }
+        let &mut [low, high, ..] = extra else { return };
+        let Some(fields) = extra.get_mut(..usize::from(u16::from_le_bytes([low, high]))) else { return };
+        for (at, was, now) in [
+            (4, was.i_ctime, self.i_ctime), (8, was.i_mtime, self.i_mtime), (12, was.i_atime, self.i_atime),
+        ] {
+            if let Some(field) = fields.get_mut(at..at + 4).filter(|_| was != now) {
+                field.copy_from_slice(&(now >> 31).to_le_bytes());
+            }
+        }
     }
 
     /// Create a new empty regular file inode

@@ -34,7 +34,7 @@ pub struct MountDevice {
 
 impl MountDevice {
     /// Fault-injection mounts pass cached=false so device faults remain visible.
-    pub(super) fn new(inner: Box<dyn BlockDevice>, claim: Claim, failed: Arc<AtomicBool>, cached: bool) -> Self {
+    pub(crate) fn new(inner: Box<dyn BlockDevice>, claim: Claim, failed: Arc<AtomicBool>, cached: bool) -> Self {
         let cache = cached.then(cache_kernel::system_cache);
         let read_only = inner.is_read_only();
         Self {
@@ -82,8 +82,8 @@ impl MountDevice {
         Ok(released)
     }
 
-    pub(super) fn remount_read_only(&self) {
-        self.read_only.store(true, Ordering::Release);
+    pub(super) fn set_read_only(&self, read_only: bool) {
+        self.read_only.store(read_only, Ordering::Release);
     }
 
     fn writable(&self) -> Result<(), BlockError> {
@@ -124,6 +124,9 @@ impl BlockDevice for MountDevice {
     }
     fn is_read_only(&self) -> bool {
         self.read_only.load(Ordering::Acquire) || self.inner.is_read_only()
+    }
+    fn stacked(&self) -> bool {
+        self.inner.stacked()
     }
     fn identity(&self) -> usize {
         self.inner.identity()

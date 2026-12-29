@@ -52,9 +52,10 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         let node = match mount_args::parse(cred.has(crate::process::capability::SYS_ADMIN), flags, &source)? {
             mount_args::Source::Disk(disk, part) => disks::Node::Disk { disk, part },
             mount_args::Source::Loop(number) => disks::Node::Loop(number),
+            mount_args::Source::LoopPart(number, part) => disks::Node::LoopPart { number, part },
         };
         let (device, claim) = disks::claimed(node, Claim::mount)?;
-        if let disks::Node::Loop(number) = node {
+        if let Some(number) = node.loop_device() {
             crate::block::loops::sole_mount(number).map_err(|errno| errno as u64)?;
         }
         (device, Some(claim))
@@ -162,14 +163,15 @@ impl StagingDetach {
     }
 }
 
-/// Explicitly registered native breenfs roots enter this path. Other
-/// targets fall through to the caller's existing unmount behavior. A
-/// staging mount returns its writer, for `StagingDetach::finish`.
+/// The root of a breenfs that covers a directory, or of another filesystem
+/// that mount(2) put on a disk (`FileSystem::unmountable`). Other targets fall
+/// through to the caller's existing unmount behavior. A staging mount returns
+/// its writer, for `StagingDetach::finish`.
 pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetach>, u64>> {
     let Target::Inode { mount, ino, .. } = target else {
         return None;
     };
-    if registry::get_mount_info(mount.0)?.1 != "breenfs"
+    if registry::get_mount_info(mount.0)?.1 != "breenfs" && !registry::filesystem(mount.0).ok()?.unmountable()
         || registry::root_inode(mount.0)? != *ino
         || registry::stays(mount.0)
     {
@@ -241,6 +243,7 @@ fn stop_and_remove(fs: &dyn FileSystem, id: usize, force: bool) -> Result<(), u6
         fs.init_service().map_err(|e| e.0 as u64)?;
         return Err(error.0 as u64);
     }
+    fs.unmounted();
     Ok(())
 }
 

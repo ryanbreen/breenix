@@ -16,6 +16,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         "Cannot remove root directory"
         | "Home ext2 mount is pinned"
         | "Root ext2 mount is pinned"
+        | "A file of the ext2 filesystem is mapped"
         | "The disk is open for writing" => EBUSY,
         "Destination already exists" | "Directory already exists" | "File already exists" => EEXIST,
         "File too large" => EFBIG,
@@ -33,7 +34,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Path must be absolute"
         | "Paths must be absolute"
         | "Symlink target cannot be empty"
-        | "ext2 features that this driver does not have" => EINVAL,
+        | "ext2 features that this driver does not have"
+        | "ext2 filesystem larger than its device" => EINVAL,
         "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"

@@ -57,6 +57,7 @@ pub struct Attached<'a> {
     pub offset: u64,
     pub size_limit: u64,
     pub autoclear: bool,
+    pub scan: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,8 +104,8 @@ pub enum LoopFile {
     Offset,
     SizeLimit,
     Autoclear,
-    /// Always 0, as is `Dio`: `loop_abi` refuses both.
     Partscan,
+    /// Always 0: `loop_abi` refuses it.
     Dio,
 }
 
@@ -156,7 +157,8 @@ impl Attached<'_> {
             LoopFile::Offset => writeln!(out, "{}", self.offset),
             LoopFile::SizeLimit => writeln!(out, "{}", self.size_limit),
             LoopFile::Autoclear => writeln!(out, "{}", u8::from(self.autoclear)),
-            LoopFile::Partscan | LoopFile::Dio => writeln!(out, "0"),
+            LoopFile::Partscan => writeln!(out, "{}", u8::from(self.scan)),
+            LoopFile::Dio => writeln!(out, "0"),
         };
         written.map_err(|_| ENOMEM)
     }

@@ -26,7 +26,7 @@ pub mod generation;
 pub mod inode;
 mod inode_index;
 pub mod live_inode;
-mod mount_device;
+pub(crate) mod mount_device;
 pub(crate) mod mapped_io;
 mod namespace_alloc;
 mod namespace_ops;
@@ -35,6 +35,8 @@ mod reclaim;
 mod rename;
 mod sectors;
 pub mod superblock;
+mod volume;
+pub use volume::mount_volume;
 pub mod writeback;
 mod write;
 
@@ -50,7 +52,7 @@ pub use format::FORMAT;
 
 use crate::block::{claims::{Claim, Refused}, BlockDevice, BlockError};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use spin::RwLock;
 
 use create_node::dir_entry_type;
@@ -94,6 +96,8 @@ pub struct Ext2Fs {
     /// pass starts after it.
     eviction_cursor: u32,
     shrink_reclaims: alloc::collections::BTreeMap<u32, PendingShrink>,
+    /// Set for a mount that mount(2) made: how it is to be left.
+    volume: Option<volume::Volume>,
 }
 
 struct PendingShrink {
@@ -211,6 +215,11 @@ impl Ext2Fs {
         if !superblock.is_valid() {
             return Err("Invalid ext2 magic number");
         }
+        let device_bytes = device.num_blocks().saturating_mul(device.block_size() as u64);
+        if u64::from(superblock.s_blocks_count) * superblock.block_size() as u64 > device_bytes {
+            log::warn!("ext2: {} blocks are more than the device has", { superblock.s_blocks_count });
+            return Err("ext2 filesystem larger than its device");
+        }
         let access = superblock.access();
         if access != Access::Write {
             log::warn!("ext2: features {:#x} and {:#x}: {}", { superblock.s_feature_incompat }, { superblock.s_feature_ro_compat },
@@ -229,7 +238,7 @@ impl Ext2Fs {
         let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
             .map_err(|_| "No memory for ext2 mount")?;
         if access == Access::Read {
-            device.remount_read_only();
+            device.set_read_only(true);
         }
         Ok(Self {
             namespace: generation::Namespace::RAW,
@@ -245,6 +254,7 @@ impl Ext2Fs {
             finalization_cursor: 0,
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
+            volume: None,
         })
     }
 
@@ -252,6 +262,11 @@ impl Ext2Fs {
     fn activate(&mut self, name: &str) -> Result<(), &'static str> {
         let prior = if self.superblock.s_state == 1 { "clean" } else { "unclean" };
         crate::serial_println!("[storage] {} prior state={}", name, prior);
+        self.mark_dirty()
+    }
+
+    /// Take the clean mark off a mount that can write.
+    fn mark_dirty(&mut self) -> Result<(), &'static str> {
         if !self.is_read_only() {
             self.superblock.s_state &= !1;
             self.superblock.write_to(self.device.as_ref()).map_err(block_group::device_error("Failed to mark mount dirty"))?;
@@ -1915,6 +1930,14 @@ struct MountSlot {
     fs: RwLock<Option<Ext2Fs>>,
     waiters: crate::task::waitqueue::WaitQueue,
     id: AtomicUsize,
+    /// `BlockDevice::stacked` of its device, for a caller that may not wait.
+    stacked: AtomicBool,
+    /// An unmount that has not ended yet stopped the writes.
+    stopped: AtomicBool,
+    /// Its last mount has left the table. The filesystem goes with the last
+    /// open file.
+    retired: AtomicBool,
+    next: AtomicPtr<MountSlot>,
     read_name: &'static str,
     write_name: &'static str,
     commit_name: &'static str,
@@ -1926,6 +1949,10 @@ impl MountSlot {
             fs: RwLock::new(None),
             waiters: crate::task::waitqueue::WaitQueue::new(),
             id: AtomicUsize::new(usize::MAX),
+            stacked: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            next: AtomicPtr::new(core::ptr::null_mut()),
             read_name,
             write_name,
             commit_name,
@@ -1945,13 +1972,42 @@ static HOME_EXT2: &RwLock<Option<Ext2Fs>> = &HOME_SLOT.fs;
 static ROOT_MOUNT_ID: &AtomicUsize = &ROOT_SLOT.id;
 static HOME_MOUNT_ID: &AtomicUsize = &HOME_SLOT.id;
 
-// A format-3 intent can name five volumes besides its root.
-static EXTRA_SLOTS: [MountSlot; 5] = [const {
-    MountSlot::new("BOOT_EXT2_read", "BOOT_EXT2_write", "BOOT_EXT2_data_commit")
-}; 5];
+/// The first slot of every other mount. The list only grows, so it is read
+/// without a lock, and a slot whose filesystem is gone serves the next mount.
+static MORE_SLOTS: AtomicPtr<MountSlot> = AtomicPtr::new(core::ptr::null_mut());
+
+fn more_slots() -> impl Iterator<Item = &'static MountSlot> {
+    // SAFETY: a slot in the list was leaked by `take_slot`, and is only shared.
+    let slot = |at: &AtomicPtr<MountSlot>| unsafe { at.load(Ordering::Acquire).as_ref::<'static>() };
+    core::iter::successors(slot(&MORE_SLOTS), move |last| slot(&last.next))
+}
 
 fn mount_slots() -> impl Iterator<Item = &'static MountSlot> {
-    [&ROOT_SLOT, &HOME_SLOT].into_iter().chain(EXTRA_SLOTS.iter().filter(|slot| slot.id() != usize::MAX))
+    [&ROOT_SLOT, &HOME_SLOT].into_iter().chain(more_slots().filter(|slot| slot.id() != usize::MAX))
+}
+
+/// A slot for mount `id`, whose filesystem the caller puts there.
+fn take_slot(id: usize) -> Result<&'static MountSlot, &'static str> {
+    let free = |slot: &&MountSlot| {
+        slot.id.compare_exchange(usize::MAX, id, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    };
+    if let Some(slot) = more_slots().find(free) {
+        return Ok(slot);
+    }
+    let slot = MountSlot::new("EXT2_read", "EXT2_write", "EXT2_data_commit");
+    slot.id.store(id, Ordering::Relaxed);
+    let slot = alloc::boxed::Box::into_raw(
+        alloc::boxed::Box::try_new(slot).map_err(|_| "No memory for ext2 mount")?);
+    // SAFETY: it was leaked here, and no one takes it back.
+    let shared: &'static MountSlot = unsafe { &*slot };
+    let mut first = MORE_SLOTS.load(Ordering::Relaxed);
+    loop {
+        shared.next.store(first, Ordering::Relaxed);
+        match MORE_SLOTS.compare_exchange_weak(first, slot, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return Ok(shared),
+            Err(now) => first = now,
+        }
+    }
 }
 
 fn slot_for(pin: live_inode::MountPin) -> Result<&'static MountSlot, &'static str> {
@@ -2286,17 +2342,11 @@ fn mount_explicit_device(
     device: alloc::boxed::Box<dyn BlockDevice>,
     point: &crate::fs::vfs::format::ExplicitMount<'_>,
 ) -> Result<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>, crate::fs::errno::Errno> {
-    use crate::{fs::vfs::mount, syscall::errno::ENOSPC};
+    use crate::fs::vfs::mount;
     if point.path == "/" {
         return mount_root_with_flags(device, point.id, point.flags).map_err(errno::errno);
     }
 
-    let slot = if point.path == "/home" {
-        &HOME_SLOT
-    } else {
-        EXTRA_SLOTS.iter().find(|slot| slot.id() == usize::MAX)
-            .ok_or(crate::fs::errno::Errno(ENOSPC))?
-    };
     let mut fs = Ext2Fs::new(device, point.id).map_err(errno::errno)?;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
@@ -2304,6 +2354,7 @@ fn mount_explicit_device(
         .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
     let path = adapter::owned(point.path.as_bytes())?;
     let root = fs.namespace.root.into();
+    let slot = if point.path == "/home" { &HOME_SLOT } else { take_slot(point.id).map_err(errno::errno)? };
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
         point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
@@ -2383,6 +2434,7 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
         let handles = {
             let guard = read_slot(slot)?;
             match guard.as_ref() {
+                Some(fs) if fs.volume.is_some() && fs.failed.load(Ordering::Acquire) => return Ok(()),
                 Some(fs) if !fs.is_read_only() => fs.dirty_handles()?,
                 _ => return Ok(()),
             }
@@ -2399,15 +2451,26 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
             let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
             match progress {
+                // What is on a damaged disk must not keep it mounted.
+                Finalize::Retry if fs.volume.is_some() => {
+                    log::warn!("ext2: {} has errors, and needs e2fsck", name);
+                    fs.fail_writes();
+                    return Ok(());
+                }
                 Finalize::Retry => return Err("Filesystem finalization failed"),
                 Finalize::More => { drop(guard); writeback::pause(1_000_000); continue; }
                 Finalize::Idle => {}
+            }
+            if fs.volume.is_some() {
+                fs.leave_volume()?;
+                slot.stopped.store(true, Ordering::Release);
+                break;
             }
             if fs.failed.load(Ordering::Acquire) || fs.superblock.s_state & EXT2_ERROR_FS != 0 {
                 return Err("Filesystem has errors; refusing clean shutdown");
             }
             fs.mark_clean()?;
-            fs.device.remount_read_only();
+            fs.device.set_read_only(true);
             crate::fs::vfs::mount::remount_read_only(fs.mount_id)?;
             crate::serial_println!("[shutdown] {} clean read-only", name);
             break;

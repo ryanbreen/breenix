@@ -48,6 +48,8 @@ pub enum Report { Allocation, State }
 #[cfg(not(test))]
 pub mod exec;
 pub mod file;
+#[cfg(not(test))]
+pub mod disk_mount;
 pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;
@@ -613,6 +615,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn stacked(&self) -> bool { false }
     /// The disk it is on (`block::claims::Extent::disk`), if it is on one.
     fn disk(&self) -> Option<usize> { None }
+    /// The sectors it is on, for a second mount of them to find it.
+    fn extent(&self) -> Option<crate::block::claims::Extent> { None }
     fn statfs(&self) -> Result<StatFs, Errno>;
     fn sync(&self) -> Result<(), Errno>;
     /// Verify mounted storage with backend I/O before a watchdog feed.
@@ -634,6 +638,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Write out what is dirty and stop. A frozen filesystem has nothing dirty:
     /// it stops without a write, and stays frozen.
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
+    /// Whether umount2(2) can stop it, as it can a filesystem on a disk that
+    /// mount(2) made.
+    fn unmountable(&self) -> bool { false }
+    /// After `shutdown`: no mount shows it any more. Its device goes with this,
+    /// or with the last file that is still open.
+    fn unmounted(&self) {}
     /// An orderly power transition must preserve every final sync error.
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.shutdown(name, deadline)

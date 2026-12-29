@@ -2,6 +2,7 @@
 //! (docs/devices/loop-devices.md). Each one is root's alone.
 
 use crate::block::loop_abi::*;
+use super::disks;
 use crate::block::{loop_file::File, loops};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::*;
@@ -37,6 +38,20 @@ pub fn device(number: u8, request: u64, arg: u64) -> Option<Result<u64, u64>> {
 }
 
 fn dispatch(number: u8, request: u64, arg: u64) -> Result<(), u64> {
+    let scanned = loops::scanned(number);
+    change(number, request, arg)?;
+    // LO_FLAGS_PARTSCAN: read the table of a new file, and once the flag is
+    // set, or the blocks have moved. A table that cannot be read names no
+    // partitions, and the file stays attached.
+    if loops::scanned(number).is_some_and(|now| scanned != Some(now)) {
+        if let Some(device) = loops::open(number) {
+            let _ = disks::read_table_again(&device);
+        }
+    }
+    Ok(())
+}
+
+fn change(number: u8, request: u64, arg: u64) -> Result<(), u64> {
     let done = match request {
         LOOP_SET_FD => return attach(number, arg as i32, |writable| {
             Ok(Settings { read_only: !writable, ..Settings::NEW })

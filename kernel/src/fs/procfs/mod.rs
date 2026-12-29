@@ -989,7 +989,7 @@ pub fn init() {
 /// block device holds. mount(8) tries those that a device holds in this order.
 const FILESYSTEM_TYPES: &str = "\
     nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevfs\nnodev\tdevpts\nnodev\tufs\n\
-    \text2\n\tbreenfs\n";
+    \text2\n\text3\n\text4\n\tvfat\n\tbreenfs\n";
 
 /// Look up an entry by path (without /proc prefix)
 pub fn lookup(name: &str) -> Option<ProcEntry> {
@@ -2119,12 +2119,23 @@ fn generate_swaps() -> Result<String, i32> {
     use crate::memory::swap;
     let mut out = Text::default();
     swap::report::heading(&mut out).map_err(oom)?;
-    for (name, usage) in swap::list().map_err(|errno| -(errno as i32))? {
-        // `/dev/` and the longest name a disk node has.
-        let mut path = Text::default();
-        path.append("/dev/")?;
-        path.append(&name)?;
-        swap::report::line(&mut out, &path.finish(), usage.total, usage.used, usage.priority).map_err(oom)?;
+    for (place, usage) in swap::list().map_err(|errno| -(errno as i32))? {
+        let mut path = Vec::new();
+        let file = match &place {
+            swap::Place::Device(name) => {
+                path.try_reserve(5 + name.len()).map_err(|_| oom(core::fmt::Error))?;
+                path.extend_from_slice(b"/dev/");
+                path.extend_from_slice(name.as_bytes());
+                false
+            }
+            swap::Place::File { name, .. } => {
+                let name = name.as_ref().map(|name| name.text()).transpose().map_err(|_| oom(core::fmt::Error))?;
+                crate::fs::vfs::mountinfo::escaped(&mut path, &name.unwrap_or_default()).map_err(|_| oom(core::fmt::Error))?;
+                true
+            }
+        };
+        let path = core::str::from_utf8(&path).unwrap_or("?");
+        swap::report::line(&mut out, path, file, usage.total, usage.used, usage.priority).map_err(oom)?;
     }
     Ok(out.finish())
 }

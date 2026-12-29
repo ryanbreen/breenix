@@ -751,6 +751,19 @@ pub fn shown(number: u8) -> Option<(Option<Arc<HeldName>>, Settings)> {
     Some((attachment.name.clone(), settings))
 }
 
+/// The identity of the blocks of device `number`, if its partition table is to
+/// be read (LO_FLAGS_PARTSCAN).
+pub fn scanned(number: u8) -> Option<usize> {
+    let attachment = slot(number).lock().attached.clone()?;
+    let scan = attachment.settings.lock().scan;
+    let identity = attachment.geometry.lock().identity;
+    scan.then_some(identity)
+}
+
+pub fn scans(number: u8) -> bool {
+    scanned(number).is_some()
+}
+
 // -------------------------------------------------------- threads and caches
 
 /// The running thread, for `stacked`.
@@ -786,10 +799,12 @@ fn start(worker: impl FnOnce() + Send + 'static) -> Result<(), i32> {
     crate::task::kthread::kthread_run(worker, "loop").map(drop).map_err(|_| ENOMEM)
 }
 
-/// Give back what the buffer cache keeps for an identity no device has now.
+/// Give back what is kept for an identity no device has now: its blocks, and
+/// its partitions.
 #[cfg(not(test))]
 fn forget(identity: usize) {
     super::cache_kernel::system_cache().forget_device(identity);
+    super::table::forget(identity);
 }
 
 #[cfg(test)]

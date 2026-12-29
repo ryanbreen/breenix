@@ -14,6 +14,43 @@ pub(super) const BATCH_BLOCKS: usize = 64;
 
 static QUARANTINE: Mutex<BTreeSet<(usize, bool, u32)>> = Mutex::new(BTreeSet::new());
 
+/// Forget what was held of a device that is no longer mounted.
+#[cfg(not(test))]
+pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
+    let key = device_key(device);
+    QUARANTINE.lock().retain(|(of, _, _)| *of != key);
+}
+
+/// A block of extended attributes starts with this and the count of the inodes
+/// that share it, each 32 bits (Linux kernel documentation, ext4, "Extended
+/// Attributes").
+const XATTR_MAGIC: u32 = 0xEA02_0000;
+
+/// One inode with the extended attributes in `block` is gone.
+fn release_attributes(fs: &mut Ext2Fs, block: u32) -> Result<(), &'static str> {
+    if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
+        return Ok(());
+    }
+    let size = fs.superblock.block_size();
+    let mut bytes = [0u8; 4096];
+    let device = fs.device.as_ref();
+    super::file::read_ext2_block(device, block, size, &mut bytes[..size])
+        .map_err(super::block_group::device_error("Failed to read inode"))?;
+    let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    if word(0) != XATTR_MAGIC {
+        return Ok(());
+    }
+    let sharers = word(4);
+    if sharers > 1 {
+        bytes[4..8].copy_from_slice(&(sharers - 1).to_le_bytes());
+        return super::file::write_ext2_block(device, block, size, &bytes[..size])
+            .map_err(super::block_group::device_error("Failed to write inode"));
+    }
+    super::block_group::free_block(device, block, &fs.superblock, &mut fs.block_groups)?;
+    fs.superblock.increment_free_blocks(1);
+    Ok(())
+}
+
 fn device_key<B: BlockDevice + ?Sized>(device: &B) -> usize {
     device.identity()
 }
@@ -50,6 +87,8 @@ pub(super) struct Reclaim {
     keep: u64,
     free_inode: bool,
     inode_published: bool,
+    /// The block of extended attributes still to be released, or 0.
+    attributes: u32,
     inode_freed: bool,
     /// Inode bitmap write custody. Block bitmap custody belongs to `Batch`.
     write_attempted: bool,
@@ -66,8 +105,7 @@ impl Reclaim {
         if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && inode.i_blocks != 0)) {
             inode.i_block = [0; 15];
         }
-        // An external ACL/xattr block may be shared and its reference count
-        // is not maintained here, so the block is left allocated.
+        let attributes = inode.i_file_acl;
         inode.i_file_acl = 0;
         inode.i_size = 0;
         inode.i_dir_acl = 0;
@@ -82,6 +120,7 @@ impl Reclaim {
             keep: 0,
             free_inode: true,
             inode_published: false,
+            attributes,
             inode_freed: false,
             write_attempted: false,
         })
@@ -98,6 +137,7 @@ impl Reclaim {
             keep,
             free_inode: false,
             inode_published: true,
+            attributes: 0,
             inode_freed: false,
             write_attempted: false,
         }
@@ -259,6 +299,10 @@ impl Reclaim {
                 return Ok(false);
             }
             *budget -= 1;
+            if self.attributes != 0 {
+                release_attributes(fs, self.attributes).map_err(|_| ReclaimError::Retry)?;
+                self.attributes = 0;
+            }
             if super::inode::release_orphan_inode(
                 fs.device.as_ref(),
                 ino,

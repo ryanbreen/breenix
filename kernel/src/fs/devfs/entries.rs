@@ -32,6 +32,10 @@ impl NodeName {
         Self::build(format_args!("loop{number}"))
     }
 
+    pub fn loop_partition(number: u8, part: u8) -> Self {
+        Self::build(format_args!("loop{number}p{part}"))
+    }
+
     fn build(name: core::fmt::Arguments<'_>) -> Self {
         struct Out([u8; NodeName::BUILT], usize);
         impl core::fmt::Write for Out {

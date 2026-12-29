@@ -267,8 +267,9 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
         // Search for a free block in this group
         // Bitmap bit N corresponds to block (s_first_data_block + bg_index * blocks_per_group + N)
         let first = superblock.s_first_data_block + bg_index as u32 * blocks_per_group;
+        let bits = blocks_per_group.min(superblock.s_blocks_count.saturating_sub(first));
         if let Some(local_block) =
-            first_free_bit(device, false, &bitmap_buf[..block_size], blocks_per_group, first, 0)
+            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0)
         {
             let global_block = first + local_block;
             let byte_index = (local_block / 8) as usize;
@@ -368,12 +369,16 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
             } else {
                 superblock.s_first_ino
             };
+            // A damaged superblock can have more groups than inodes for them.
             let per_group = superblock.s_inodes_per_group;
-            (group.bg_free_inodes_count, group.bg_inode_bitmap, per_group, index * per_group + 1, lowest)
+            let before = index.saturating_mul(per_group);
+            let bits = per_group.min(superblock.s_inodes_count.saturating_sub(before));
+            (group.bg_free_inodes_count, group.bg_inode_bitmap, bits, before.saturating_add(1), lowest)
         } else {
             let per_group = superblock.s_blocks_per_group;
             let first = superblock.s_first_data_block + index * per_group;
-            (group.bg_free_blocks_count, group.bg_block_bitmap, per_group, first, 0)
+            let bits = per_group.min(superblock.s_blocks_count.saturating_sub(first));
+            (group.bg_free_blocks_count, group.bg_block_bitmap, bits, first, 0)
         };
         if free == 0 {
             continue;
@@ -487,7 +492,7 @@ impl OrphanBlockRelease {
                     write_ext2_block(device, groups[group].bg_block_bitmap, size, &bitmap[..size])
                         .map_err(device_error("Failed to write orphan bitmap"))?;
                 }
-                groups[group].bg_free_blocks_count += freed as u16;
+                groups[group].bg_free_blocks_count = groups[group].bg_free_blocks_count.saturating_add(freed as u16);
             }
         }
         for (offset, block) in blocks.iter().take(count).enumerate() {
@@ -574,7 +579,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     unsafe {
         core::ptr::write_unaligned(
             core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-            free_blocks + 1,
+            free_blocks.saturating_add(1),
         );
     }
 
