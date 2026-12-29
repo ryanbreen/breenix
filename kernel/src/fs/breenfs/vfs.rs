@@ -3798,10 +3798,12 @@ impl<W: Wait> MountState<W> {
         let refused = result.is_err();
         let edited = match result {
             Ok(false) => Ok(()),
+            // Nothing is changed yet: a read of the node that failed, as any.
+            Err(error) if !self.files.poisoned() => self.observed(Err(error)),
             result => self.edited(&[ino], result).map(|_| ()),
         };
-        // A refusal that left the mount writable is a planned store's ENOMEM
-        // before its first change (DEV-275(2)). Give the stamps back and
+        // A refusal that left the mount writable is a planned store's ENOMEM or
+        // failed read before its first change (DEV-275(2)). Give the stamps back and
         // queue the inode again, so the next lookup or publication applies
         // them (review M2). If the queue refuses, the stamps still wait in
         // the slots, and this inode's next lookup applies them.
@@ -5481,6 +5483,27 @@ trait PassOp<W: Wait + 'static> {
     fn front_aware(&self) -> bool {
         false
     }
+    /// The caller can do without the answer: a node that cannot be read is no
+    /// failure of the mount.
+    fn optional(&self) -> bool {
+        false
+    }
+}
+
+/// The inode whose access time a read, which has its data, wants to move. It
+/// comes from its node, which the edit needs, not from the inode cache.
+struct ReadInode(u64);
+impl<W: Wait + 'static> PassOp<W> for ReadInode {
+    type Output = ();
+    fn pass(&mut self, _: &BreenFs<W>, state: &mut MountState<W>) -> Result<(), Errno> {
+        state.files.inode(self.0).map(|_| ()).map_err(errno)
+    }
+    fn front_aware(&self) -> bool {
+        true
+    }
+    fn optional(&self) -> bool {
+        true
+    }
 }
 
 /// An operation whose passes read only metadata.
@@ -6208,7 +6231,7 @@ impl<W: Wait + 'static> BreenFs<W> {
 
     fn record_read(&self, ino: u64, at: Time) -> Result<(), Errno> {
         // The device is read here, before the edit holds the mount.
-        self.passes(&mut front_metadata(|_: &Self, state: &mut MountState<W>| state.inode(ino).map(|_| ())))?;
+        self.passes(&mut ReadInode(ino))?;
         let _mutation = i7::exception("mutation");
         let mut state = self.foreground_lock_raw()?;
         #[cfg(not(test))]
@@ -6222,6 +6245,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let access = Stamps { access: time_stamp(at), modify: 0 };
         match state.files.record_touches(ino, Stamps::default(), access) {
             Ok(false) => Ok(()),
+            // Nothing is changed yet, and the read can do without the time.
+            Err(error) if !state.files.poisoned() => Err(errno(error)),
             result => state.edited(&[ino], result).map(|_| ()),
         }
     }
@@ -6251,10 +6276,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
+                // A touch since the pass that applied the pending ones is in
+                // `touch` and not in `value`: the next stat applies it.
+                let applied = state.pass_touches.as_ref().is_none_or(|touches| !touches.contains(&ino));
                 // A shrink invalidated this inode when it hid frozen pages.
                 // The drain can turn those pages into extents that survive
                 // the replayed trim's first batch, changing st_blocks.
-                let cacheable = state.publication_trim != Some(ino)
+                let cacheable = applied && state.publication_trim != Some(ino)
                     && !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
                         && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
                 Ok(AttrSnapshot { value, touch, cacheable })
@@ -7254,7 +7282,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             });
             drop(state);
             if let Some(fetcher) = fetcher {
-                self.fetch_nodes(&fetcher, &wanted, &mut held)?;
+                self.fetch_nodes(&fetcher, &wanted, &mut held, op.optional())?;
             }
             if wants_data {
                 op.fetch_data(self)?;
@@ -7353,14 +7381,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// the operation's held set (design 7.2 step 2). BlockDevice is
     /// synchronous, so submitting and parking on the completion is one
     /// ordinary cached read (ruling DEV-53(3)).
-    fn fetch_nodes(&self, fetcher: &NodeFetcher<'static, W>, wanted: &Wanted, held: &mut Held) -> Result<(), Errno> {
+    fn fetch_nodes(&self, fetcher: &NodeFetcher<'static, W>, wanted: &Wanted, held: &mut Held, optional: bool) -> Result<(), Errno> {
+        let failed = |error: super::btree::Error| if optional { errno(error.into()) } else { self.fetch_failed(error) };
         for &ptr in &wanted.nodes {
             preemption_point();
-            let node = fetcher.read_node(ptr).map_err(|error| self.fetch_failed(error))?;
+            let node = fetcher.read_node(ptr).map_err(failed)?;
             held.hold(ptr, node).map_err(|_| Errno(ENOMEM))?;
         }
         for &(addr, ceiling) in &wanted.raw {
-            let bytes = fetcher.get(addr).map_err(|error| self.fetch_failed(error))?;
+            let bytes = fetcher.get(addr).map_err(failed)?;
             held.hold_raw(addr, ceiling, bytes).map_err(|_| Errno(ENOMEM))?;
         }
         Ok(())
@@ -11828,7 +11857,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let nodes = core::mem::take(&mut staged.nodes);
         let fetcher = state.files.files.store().fetcher(nodes.ceiling());
         drop(state);
-        self.fetch_nodes(&fetcher, &nodes, &mut staged.held)?;
+        self.fetch_nodes(&fetcher, &nodes, &mut staged.held, false)?;
         for run in core::mem::take(&mut staged.wanted) {
             preemption_point();
             let blocks = read_run(self.inner.data.as_ref(), &run)?;

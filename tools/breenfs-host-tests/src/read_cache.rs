@@ -185,6 +185,30 @@ fn a_read_that_keeps_the_access_time_leaves_nothing_to_record() {
     assert_eq!(accessed(), AT + 86_400);
 }
 
+/// A stat that meets a FIFO's due time looks twice. A write between the two is
+/// not in its answer, so the next stat does not get that answer again.
+#[test]
+fn a_fifo_write_between_the_two_passes_of_a_stat_is_in_the_next_one() {
+    use crate::time::with_unix_time;
+    const AT: u64 = 4_000_000_000;
+    let (fs, _) = two_files(0x7a, 3_407_011, [1, 1]);
+    let fifo = fs.create(ROOT_DIR, b"fifo", NewNode::Fifo { attrs: InodeAttrs::new(0o010600, 0, 0) }).unwrap();
+    let fifo = fs.open(fifo).unwrap();
+    with_unix_time(AT, || fs.touch(&fifo, true));
+    assert_eq!(fs.getattr(fifo.ino).unwrap().times.atime.sec as u64, AT);
+    // relatime leaves this one out.
+    with_unix_time(AT + 1, || fs.touch(&fifo, true));
+    let (writer, node, mut locks) = (fs.clone(), fifo.clone(), 0);
+    context::observer(Some(Box::new(move |event| if let Event::Acquire(_) = event {
+        locks += 1;
+        if locks == 2 { with_unix_time(AT + 2, || writer.touch(&node, false)); }
+    })));
+    fs.getattr(fifo.ino).unwrap();
+    context::observer(None);
+    let times = fs.getattr(fifo.ino).unwrap().times;
+    assert_eq!((times.mtime.sec as u64, times.ctime.sec as u64), (AT + 2, AT + 2));
+}
+
 /// The access time of a read is the file's when the read returns: the close and
 /// the next open by name do not lose it.
 #[test]
