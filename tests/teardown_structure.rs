@@ -7932,19 +7932,13 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
 
     let map = function_body(process_memory, "map_page_as");
     let reserve = map.find(".try_reserve_page(page_addr)").ok_or(())?;
-    // The reservation makes every level of the page's record path, each by a
-    // fallible allocation, so the insert after the frame reference cannot fail.
-    //
-    // DEV-315: below the root each level is `LeafNode::child`, which makes
-    // its slot by the same `leaf_slot` and marks it in the node's occupancy.
+    // The reservation makes the node of the page's span by one fallible
+    // allocation, so the insert after the frame reference cannot fail.
     let reserve_page = function_body(process_memory, "try_reserve_page");
-    let slot = function_body(process_memory, "leaf_slot");
-    let child = function_body(process_memory, "child");
-    if !reserve_page.contains("leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;")
-        || !child.contains("let child = leaf_slot(&mut slots[index])?;")
-        || !child.contains("occupied.set(index);")
-        || !slot.contains("Box::<T>::try_new_zeroed().map_err(")
-        || !slot.contains("slot.insert(node)")
+    let leaf_spans = source(sources, "kernel/src/memory/leaf_spans.rs");
+    let make = function_body(leaf_spans, "try_make");
+    if !reserve_page.contains("self.spans.try_make(page)?;")
+        || !make.contains("*slot = Some(Box::try_new(span).map_err(")
     {
         return Err(());
     }
@@ -8150,7 +8144,7 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         "LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1",
         "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + tables",
         "crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves",
-        "nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables",
+        "nodes_made != nodes_made_before + spans || nodes_freed != nodes_freed_before + spans",
         "PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1",
         "[EXEC_FAILED_RELEASE_ORACLE:aarch64:",
         "x86_corrupt_executable_fixture()",
@@ -13375,8 +13369,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_leaf_custody(&no_leaf_reserve).is_err());
     let hollow_leaf_reserve = process_memory.replacen(
-        "leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;",
-        "leaf_slot(&mut self.root)?.child(root)?;",
+        "let _made = self.spans.try_make(page)?;",
+        "let _made = self.spans.get(page).is_none();",
         1,
     );
     assert_ne!(hollow_leaf_reserve, process_memory, "hollow leaf reserve mutation must apply");
@@ -13386,25 +13380,19 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         hollow_leaf_reserve,
     );
     assert!(validate_leaf_custody(&hollow_leaf_reserve).is_err());
-    let unmarked_leaf_child = process_memory.replacen("        occupied.set(index);\n", "", 1);
-    assert_ne!(unmarked_leaf_child, process_memory, "unmarked leaf child mutation must apply");
-    let unmarked_leaf_child = with_replaced_source(
-        &sources,
-        "kernel/src/memory/process_memory.rs",
-        unmarked_leaf_child,
-    );
-    assert!(validate_leaf_custody(&unmarked_leaf_child).is_err());
-    let infallible_leaf_slot = process_memory.replacen(
-        "Box::<T>::try_new_zeroed().map_err(",
-        "Ok::<_, ()>(Box::<T>::new_zeroed()).map_err(",
+    let leaf_spans = source(&sources, "kernel/src/memory/leaf_spans.rs");
+    let infallible_leaf_span = leaf_spans.replacen(
+        "Box::try_new(span).map_err(",
+        "Ok::<_, ()>(Box::new(span)).map_err(",
         1,
     );
-    let infallible_leaf_slot = with_replaced_source(
+    assert_ne!(infallible_leaf_span, leaf_spans, "infallible leaf span mutation must apply");
+    let infallible_leaf_span = with_replaced_source(
         &sources,
-        "kernel/src/memory/process_memory.rs",
-        infallible_leaf_slot,
+        "kernel/src/memory/leaf_spans.rs",
+        infallible_leaf_span,
     );
-    assert!(validate_leaf_custody(&infallible_leaf_slot).is_err());
+    assert!(validate_leaf_custody(&infallible_leaf_span).is_err());
     let post_publish_record = process_memory.replacen(
         "let mapping = match acquire_leaf_mapping(frame)",
         "let mapping = match classify_after_descriptor(frame)",
@@ -15141,8 +15129,9 @@ fn code_offset_once(source: &str, needle: &str) -> Result<usize, String> {
 /// of it is given back: one counted, fail-closed live-slot refusal, then
 /// `return_slot`. That classifies the slot for the cohort before the stack is
 /// unmapped, and counts the return after (E1-10: one allocator for both
-/// architectures). The frames go back only through the stack window, after
-/// the flush that covers them, not straight to the frame allocator.
+/// architectures). A stack is kept with its pages, or its frames go back
+/// through the stack window, after the flush that covers them, and not
+/// straight to the frame allocator.
 fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), String> {
     let drop_body = function_body(kernel_stack, "drop");
     let drop_mask = code_mask(drop_body);
@@ -15174,7 +15163,10 @@ fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), Strin
     }
     let free = function_body(kernel_stack, "free_stack_slot");
     let free_mask = code_mask(free);
-    if code_offsets(free, &free_mask, ".release(allocation)").len() != 1
+    let kept = code_offset_once(free, "if !KEPT.put(")?;
+    let released = braced_block(free, &free_mask, kept)
+        .is_some_and(|block| block.contains("kstack_core::release(&mut WindowStacks, stack);"));
+    if !released
         || !code_offsets(free, &free_mask, "deallocate_frame(").is_empty()
     {
         return Err("free_stack_slot returns frames without the stack window's flush".to_owned());
@@ -15506,8 +15498,8 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     .is_err());
 
     let frames_around_the_flush = kernel_stack.replacen(
-        "    WindowStacks.release(allocation);\n",
-        "    WindowStacks.release(allocation);\n    crate::memory::frame_allocator::deallocate_frame(frame_of(allocation));\n",
+        "        kstack_core::release(&mut WindowStacks, stack);\n    }\n    KSTACK",
+        "        kstack_core::release(&mut WindowStacks, stack);\n    }\n    crate::memory::frame_allocator::deallocate_frame(frame_of(allocation));\n    KSTACK",
         1,
     );
     assert_ne!(
