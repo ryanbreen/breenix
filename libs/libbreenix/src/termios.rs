@@ -87,6 +87,8 @@ pub mod cc {
     pub const VSTOP: usize = 9;
     pub const VSUSP: usize = 10;
     pub const VEOL: usize = 11;
+    pub const VREPRINT: usize = 12;
+    pub const VDISCARD: usize = 13;
     pub const VWERASE: usize = 14;
     pub const VLNEXT: usize = 15;
     pub const VEOL2: usize = 16;

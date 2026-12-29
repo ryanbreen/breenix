@@ -922,7 +922,7 @@
         },
         {
           "id": "sudo-env-reset",
-          "title": "The command gets a reset environment, the secure PATH, and the umask from /etc/login.defs"
+          "title": "The command gets a reset environment, the secure PATH, and the caller's umask with 022 added"
         },
         {
           "id": "sudo-bad-policy-mode-refused",

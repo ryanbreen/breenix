@@ -94,6 +94,8 @@ file var/log/wtmp 0644 0 0
 link etc/localtime /usr/share/zoneinfo/America/New_York
 link etc/os-release ../usr/lib/os-release
 link var/lock /run/lock
+# Until init puts a file with the network's answer in its place.
+link run/resolv.conf /proc/net/pnp
 link var/run /run
 link var/spool/mail ../mail
 # home SOURCE DIRECTORY UID. /home is a disk of its own, so the image cannot fill it. At

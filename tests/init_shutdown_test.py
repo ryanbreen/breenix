@@ -22,6 +22,8 @@ mod signal {
  pub const SIGTERM: i32 = 15; pub const SIGKILL: i32 = 9;
  pub fn kill(pid: i32, sig: i32) -> Result<(), String> { super::event(&format!("kill {pid} {sig}")); Ok(()) }
 }
+fn session_processes(_: i32) -> Result<Vec<i32>, String> { Ok(vec![]) }
+struct Ended { told: Vec<i32>, look_ms: u64 }
 mod bu_initctl {
  pub struct Records;
  impl Records {
@@ -41,7 +43,7 @@ fn sweep_logins() -> bool {
 #[derive(Clone, Copy)] enum AfterStop { Stay }
 enum Need { Service(String) }
 struct Service { name: String, needs: Vec<Need>, stop_timeout_ms: u64 }
-struct Entry { def: Service, state: State, pid: i32, stop_deadline_ms: u64, killed: bool, left_behind: bool,
+struct Entry { def: Service, state: State, pid: i32, session: i32, ended: Option<Ended>, stop_deadline_ms: u64, killed: bool, left_behind: bool,
  after_stop: AfterStop, outputs: Vec<()> }
 impl Entry { fn set(&mut self, state: State, _: u64) { self.state = state; }
  SURVIVED }
@@ -63,7 +65,7 @@ impl Supervisor {
  FUNCTIONS
 }
 fn service(name: &str, pid: i32) -> Entry {
- Entry { def: Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 }, state: State::Running, pid,
+ Entry { def: Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 }, state: State::Running, pid, session: 0, ended: None,
   stop_deadline_ms: 0, killed: false, left_behind: false, after_stop: AfterStop::Stay, outputs: vec![] }
 }
 /// Tick until the shutdown is over. With `stuck`, no signal ends process 7. With
@@ -188,7 +190,7 @@ class InitShutdown(unittest.TestCase):
         functions = ''.join(item(source, name) for name in (
             'fn next_shutdown_service(', 'fn shutdown_tick(', 'fn enforce_stops(', 'fn stop('))
         constant = next(line for line in source.splitlines() if line.startswith('const KILL_WAIT_MS'))
-        survived = item(source, 'fn survived_kill(')
+        survived = item(source, 'fn survived_kill(') + item(source, 'fn shown_pid(')
         harness = (HARNESS.replace('FUNCTIONS', functions).replace('SURVIVED', survived)
                    .replace('CONSTANT', constant))
         with tempfile.TemporaryDirectory(prefix='init-shutdown-') as tmp:

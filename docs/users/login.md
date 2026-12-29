@@ -17,7 +17,8 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
 3. `take_identity`: supplementary groups, then setresgid, then setresuid, each read back. For a target other
    than root, `setuid(0)` must then fail.
 4. The umask from `/etc/login.defs` (`UMASK`, default 022). In sessions of login and su, an account with a group
-   of its own gives that group its own bits, so 022 becomes 002 (`USERGROUPS_ENAB`, on by default).
+   of its own gives that group its own bits, so 022 becomes 002 (`USERGROUPS_ENAB`, on by default). The shipped
+   file names no `UMASK`, so su and sudo keep a stricter one that their caller had, as on Debian.
 5. `exec_shell`: a clean environment (HOME, USER, LOGNAME, SHELL, PATH, a printable TERM), the home (or `/`
    with a message when it is unavailable), and the shell as a login shell (`argv[0]` is `-` and its name).
 

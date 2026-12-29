@@ -20,6 +20,36 @@ pub mod net {
 pub mod inet;
 #[path = "../../../libs/libbreenix-libc/src/netdb.rs"]
 pub mod netdb;
+#[path = "../../../userspace/programs/src/init_resolv.rs"]
+mod init_resolv;
+
+/// Init's file says what the network says. What somebody writes there stays until that changes.
+#[test]
+fn the_networks_file_is_written_when_its_answer_changes() {
+    use std::fs::{read_to_string, write};
+    let dir = std::env::temp_dir().join(format!("init-resolv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, told) = (dir.join("resolv.conf"), dir.join("pnp"));
+    let mut last = None;
+    let mut keep = |says: &str| {
+        write(&told, says).unwrap();
+        init_resolv::keep(&file, &told, &mut last).unwrap()
+    };
+    let has = |says: &str| {
+        let text = read_to_string(&file).unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        head.starts_with("# ") && head.len() < 200 && rest == says
+    };
+    // An image has a link there, and nothing is written to where it leads.
+    std::os::unix::fs::symlink(&told, &file).unwrap();
+    assert!(keep("#PROTO: DHCP\n") && !file.is_symlink() && has("#PROTO: DHCP\n"), "before a lease");
+    let one = "#PROTO: DHCP\nnameserver 192.0.2.1\nsearch example\n";
+    assert!(keep(one) && has(one) && !keep(one));
+    write(&file, "nameserver 192.0.2.9\n").unwrap();
+    assert!(!keep(one) && read_to_string(&file).unwrap() == "nameserver 192.0.2.9\n", "somebody's");
+    assert!(keep("#PROTO: DHCP\n") && has("#PROTO: DHCP\n"), "a lease without servers");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
 /// The host's interfaces, as the tests set them up.
 mod netif {
     use std::net::IpAddr;
