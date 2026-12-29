@@ -168,10 +168,11 @@ fn replay() {
 fn cached_stat(fs: &BreenFs<YieldWait>, parents: &[&[u8]], name: &[u8]) -> Option<NodeAttrs> {
     let mut parent = path_cache::cached_anchor(fs, ROOT_DIR)?;
     path_cache::cached_attrs(&parent)?;
+    let mut room = core::mem::MaybeUninit::uninit();
     for component in parents {
-        parent = path_cache::cached_step(&parent, component, false)?.0?;
+        parent = path_cache::cached_step(&parent, component, false, &mut room)?.0?;
     }
-    path_cache::cached_step(&parent, name, true).map(|(_, attrs)| attrs)
+    path_cache::cached_step(&parent, name, true, &mut room).map(|(_, attrs)| *attrs)
 }
 
 fn open_parent(fs: &BreenFs<YieldWait>, components: &[&[u8]]) -> std::sync::Arc<crate::vfs::VNode> {

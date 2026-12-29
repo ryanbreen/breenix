@@ -99,7 +99,7 @@ pub const S_IFIFO: u32 = 0o010000; // FIFO (pipe)
 /// blksize width (i64 vs i32), and trailing reserved space (24 vs 8 bytes).
 ///
 /// A program reads the IDs of its own user namespace, so what it is given is
-/// `Stat<u32, u32>`, which only `shown` makes.
+/// `Stat<u32, u32>`, which only `shown` and `copy_native_stat` make.
 macro_rules! stat {
     ($size:literal, $($before:ident: $first:ty),*; $($after:ident: $last:ty),*) => {
         #[derive(Clone, Copy)]
@@ -114,14 +114,16 @@ macro_rules! stat {
         const _: () = assert!(core::mem::size_of::<Stat>() == $size);
         const _: () = assert!(core::mem::size_of::<Stat<u32, u32>>() == $size);
 
+        impl<U, G> Stat<U, G> {
+            /// Zeros, but for the owner.
+            fn of(st_uid: U, st_gid: G) -> Self {
+                Self { $($before: Default::default(),)* st_uid, st_gid, $($after: Default::default(),)* }
+            }
+        }
+
         impl Stat {
             pub fn zeroed() -> Self {
-                Self {
-                    $($before: Default::default(),)*
-                    st_uid: crate::fs::attrs::Kuid::ROOT,
-                    st_gid: crate::fs::attrs::Kgid::ROOT,
-                    $($after: Default::default(),)*
-                }
+                Self::of(crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT)
             }
 
             /// What a process in user namespace `own` reads.
@@ -1536,16 +1538,16 @@ fn fill_handle_stat(
     handle: &crate::fs::vfs::VNode,
 ) -> Result<(), u64> {
     let attrs = handle.filesystem.getattr(handle.ino)?;
-    fill_node_stat(stat, &attrs, handle.mount);
+    fill_node_stat(stat, &attrs, handle.mount, (attrs.attrs.uid, attrs.attrs.gid));
     Ok(())
 }
 
-fn fill_node_stat(stat: &mut Stat, attrs: &crate::fs::vfs::NodeAttrs, mount: usize) {
+#[inline(always)]
+fn fill_node_stat<U, G>(stat: &mut Stat<U, G>, attrs: &crate::fs::vfs::NodeAttrs, mount: usize, owner: (U, G)) {
     stat.st_dev = crate::fs::vfs::device_number(mount, attrs.ino);
     stat.st_ino = attrs.ino;
     stat.st_mode = attrs.attrs.mode;
-    stat.st_uid = attrs.attrs.uid;
-    stat.st_gid = attrs.attrs.gid;
+    (stat.st_uid, stat.st_gid) = owner;
     stat.st_nlink = attrs.nlink as _;
     stat.st_size = attrs.size as i64;
     stat.st_atime = attrs.times.atime.sec;
@@ -4624,18 +4626,20 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
     };
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     crate::profile::stat_mark(2);
+    let mut room = core::mem::MaybeUninit::uninit();
     let resolved = match super::metadata::resolve_stat_at(
         dirfd,
         path,
         flags & AT_SYMLINK_NOFOLLOW == 0,
         &cred,
+        &mut room,
     ) {
         Ok(StatTarget::Cached(device, attrs)) => {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             crate::profile::stat_mark(3);
             #[cfg(feature = "profile")]
             measurement.cache_only();
-            let result = copy_native_stat(out, device, &attrs, &cred.user_ns);
+            let result = copy_native_stat(out, device, attrs, &cred.user_ns);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             crate::profile::stat_mark(4);
             return result;
@@ -4674,10 +4678,24 @@ pub(super) fn stat_served(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<
 fn copy_native_stat(
     out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs, own: &crate::process::user_ns::UserNs,
 ) -> SyscallResult {
-    let mut stat = Stat::zeroed();
+    let (user, group) = (attrs.attrs.uid, attrs.attrs.gid);
+    match out {
+        // Made as the caller reads it, and not copied to be translated.
+        StatOutput::Native(addr) => {
+            let stat = node_stat(attrs, device, own.uid(user), own.gid(group));
+            ufs_status(super::userptr::copy_to_user(addr as *mut Stat<u32, u32>, &stat))
+        }
+        StatOutput::Extended(_) => out.write(&node_stat(attrs, device, user, group), own),
+    }
+}
+
+/// `fill_node_stat` of a new one.
+#[inline(always)]
+fn node_stat<U: Copy, G: Copy>(attrs: &crate::fs::vfs::NodeAttrs, device: usize, user: U, group: G) -> Stat<U, G> {
+    let mut stat = Stat::of(user, group);
     stat.st_blksize = 4096;
-    fill_node_stat(&mut stat, attrs, device);
-    out.write(&stat, own)
+    fill_node_stat(&mut stat, attrs, device, (user, group));
+    stat
 }
 
 // =============================================================================

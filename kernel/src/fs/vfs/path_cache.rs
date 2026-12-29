@@ -17,6 +17,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 const NAME_WAYS: usize = 12;
@@ -808,6 +809,20 @@ impl PathCache {
         self.probe_attrs_with(key, view, |attrs| *attrs)
     }
 
+    /// `probe_attrs` into the caller's `room`. The attributes are 17 words, and x86-64 takes
+    /// about 10 ns to pass that many on, so a lookup of several functions copies them once.
+    fn probe_attrs_into<'a>(&self, key: InodeKey, view: View, room: &'a mut MaybeUninit<NodeAttrs>) -> Option<&'a NodeAttrs> {
+        self.probe_attrs_with(key, view, |attrs| &*room.write(*attrs)).0
+    }
+
+    /// The attributes that a search of a directory goes by, or None for one that is removed
+    /// or no directory, and the generation that retires them.
+    fn probe_search(&self, key: InodeKey, view: View) -> (Option<super::InodeAttrs>, u64) {
+        let live = |attrs: &NodeAttrs| (attrs.kind == NodeKind::Directory && attrs.nlink != 0).then_some(attrs.attrs);
+        let (attrs, generation) = self.probe_attrs_with(key, view, live);
+        (attrs.flatten(), generation)
+    }
+
     fn probe_attrs_with<R>(&self, key: InodeKey, view: View, read: impl FnOnce(&NodeAttrs) -> R) -> (Option<R>, u64) {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ATTR_PROBE);
@@ -1219,6 +1234,12 @@ pub fn cached_attrs(node: &VNode) -> Option<NodeAttrs> {
     cache.probe_attrs(cache.key(node.ino), cache.view()?).0
 }
 
+/// What a search of directory `node` goes by (`probe_search`).
+pub fn cached_search_attrs(node: &VNode) -> Option<super::InodeAttrs> {
+    let cache = node.filesystem.pathname_cache(node.ino)?;
+    cache.probe_search(cache.key(node.ino), cache.view()?).0
+}
+
 #[derive(Clone, Copy)]
 pub struct Observation {
     version: &'static AtomicU64,
@@ -1269,13 +1290,10 @@ pub fn directory_version(dir: &VNode) -> Option<DirectoryVersion> {
 pub fn cached_search(node: &VNode, view: View) -> Option<(super::InodeAttrs, Observation)> {
     let cache = node.filesystem.pathname_cache(node.ino)?;
     let key = cache.key(node.ino);
-    let (attrs, observed) = cache.probe_attrs(key, view);
+    let (attrs, observed) = cache.probe_search(key, view);
     let attrs = attrs?;
-    if attrs.kind != NodeKind::Directory || attrs.nlink == 0 {
-        return None;
-    }
     let (set, way) = key.attrs();
-    Some((attrs.attrs, Observation { version: &set.generations[way], observed }))
+    Some((attrs, Observation { version: &set.generations[way], observed }))
 }
 
 /// Observe a cached directory binding. The pin is valid independently of
@@ -1296,12 +1314,13 @@ pub fn cached_directory(
 }
 
 /// Cache-only step for a metadata walk. Intermediate directories keep a pin
-/// for the next step. The terminal entry is just an attribute snapshot.
-pub fn cached_step(
+/// for the next step. The terminal entry is just an attribute snapshot, in `room`.
+pub fn cached_step<'a>(
     parent: &VNode,
     name: &[u8],
     terminal: bool,
-) -> Option<(Option<Arc<VNode>>, NodeAttrs)> {
+    room: &'a mut MaybeUninit<NodeAttrs>,
+) -> Option<(Option<Arc<VNode>>, &'a NodeAttrs)> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
     let cache = parent.filesystem.pathname_cache(parent.ino)?;
@@ -1317,7 +1336,7 @@ pub fn cached_step(
     };
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STEP_NAME);
-    let attrs = cache.probe_attrs(cache.key(ino), view).0?;
+    let attrs = cache.probe_attrs_into(cache.key(ino), view, room)?;
     if slot.revision.load(Ordering::Acquire) == revision && cache.view() == Some(view) {
         Counter::Hit.increment();
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]

@@ -2702,8 +2702,17 @@ pub(crate) fn current_number() -> Option<u64> {
     crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::own_number))
 }
 
-/// The running process's PID namespace, without a lock.
+/// The running process's PID namespace, without a lock: one load and one branch until
+/// another than the first is made.
+#[inline]
 pub(crate) fn current_pid_ns() -> crate::process::pid_ns::PidNs {
+    if !crate::process::pid_ns::PidNs::any() {
+        return crate::process::pid_ns::PidNs::FIRST;
+    }
+    made_pid_ns()
+}
+
+fn made_pid_ns() -> crate::process::pid_ns::PidNs {
     crate::arch_without_interrupts(|| {
         let account = current_cpu_thread().and_then(|thread| thread.cpu_account.as_ref());
         account.map(|account| account.pid_ns.clone())
