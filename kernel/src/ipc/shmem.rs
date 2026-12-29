@@ -56,6 +56,13 @@ pub fn map_window(obj: &Arc<ShmObject>, len: u64, writable: bool) -> Result<u64,
     map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, |_| MappingOrigin::Window, writable)
 }
 
+/// Map the first `len` bytes of `obj` into the current process, read-write and shared, as
+/// mmap(2) maps a file in memory.
+pub fn map_shared(obj: &Arc<ShmObject>, len: u64) -> Result<u64, u64> {
+    let prot = Protection::from_bits_truncate(Protection::READ.bits() | Protection::WRITE.bits());
+    map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, |_| MappingOrigin::Mmap, true)
+}
+
 /// Atomically refuse an occupied fixed address, for shmat without SHM_REMAP.
 /// The original map_object signature remains available to existing callers.
 pub fn map_object_noreplace(

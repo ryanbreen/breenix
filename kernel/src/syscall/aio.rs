@@ -5,23 +5,26 @@
 //! pwritev2(2), and fsync(2), as Linux does for one that it cannot put off. So a
 //! request that was handed in is done, and io_cancel(2) finds none to end.
 //!
-//! The events are in the program's memory, in a ring at the address that names the
+//! The events are in a ring that the program has mapped, at the address that names the
 //! context, because programs take them out there without a call (qemu-img does). A
-//! program that spoils its ring loses its own events. The ring's form is as Linux shows
+//! program that spoils its ring loses its own events. The memory is the context's own,
+//! which the kernel uses by itself and not by that address: a program that unmaps it, and
+//! has something else there, finds that untouched. The ring's form is as Linux shows
 //! it to a program (`scripts/metal/linux-calls.rs`, "the ring at a context's address").
 use super::errno::{EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOMEM, EOPNOTSUPP, ESPIPE, RESTART_CALL};
 use super::eventfd::EventFd;
-use super::userptr::{cmpxchg_user_u32, copy_from_user, copy_to_user, read_user_u32};
+use super::userptr::{copy_from_user, copy_to_user};
 use super::{iovec, multiplex, SyscallResult};
 use crate::ipc::fd::FdKind;
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
-use crate::memory::address_space::{self, AddressSpace};
+use crate::memory::address_space::{self, AddressSpace, Mapping};
 use crate::signal::types::Again;
 use crate::sync::SleepLock;
-use crate::task::waitqueue::WaitQueue;
+use crate::task::{thread::ThreadState, waitqueue::WaitQueue};
+use crate::window::mem::{self, Mem};
 use alloc::sync::Arc;
 use core::mem::{offset_of, size_of};
-use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// struct iocb of <linux/aio_abi.h>, for a machine that is little-endian.
 #[repr(C)]
@@ -42,18 +45,10 @@ struct Request {
 }
 super::plain_data::plain_data! {
     Request { data, key, rw_flags, opcode, priority, fd, buffer, length, offset, reserved, flags, eventfd }
-    Event { data, request, result, second }
 }
 
-/// struct io_event.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Event {
-    data: u64,
-    request: u64,
-    result: i64,
-    second: i64,
-}
+/// struct io_event: the request's data and address, its result, and a second result, 0.
+type Event = [u64; 4];
 
 const _: () = {
     assert!(size_of::<Request>() == 64 && size_of::<Event>() == 32);
@@ -75,7 +70,22 @@ const HAS_EVENTFD: u32 = 1;
 const MOST: u64 = 65536;
 static HELD: AtomicU64 = AtomicU64::new(0);
 
-const PAGE: u64 = 4096;
+/// A context's part of `HELD`.
+struct Share(u64);
+
+impl Share {
+    fn take(events: u64) -> Result<Self, u64> {
+        HELD.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| (held + events <= MOST).then_some(held + events))
+            .map(|_| Self(events))
+            .map_err(|_| EAGAIN as u64)
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        HELD.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
 
 /// The ring's header is eight words: 0, the number of places, the head, the tail, the
 /// magic number, features that a reader may ignore, others, and the header's length. The
@@ -88,14 +98,15 @@ const MAGIC: u32 = 0xa10a_10a1;
 /// A context of io_setup(2). It ends with the address space that it was made in, and a
 /// child of fork(2) has none.
 pub struct Context {
-    /// The address of its ring, which nothing else can have.
-    id: u64,
-    /// The places of the ring, and the length of its memory.
+    /// Its ring's. The context's name is the address where the program has it.
+    memory: Arc<Mem>,
+    /// The places of the ring.
     places: u32,
-    length: u64,
-    /// What it counts for in `HELD`.
-    most: u64,
+    _share: Share,
     ring: SleepLock<Ring>,
+    /// Requests that are being done, each of which keeps a place. It changes with `ring`
+    /// locked.
+    moving: AtomicU32,
     /// How many events there have been, for one that looks for another.
     told: AtomicU32,
     ended: AtomicBool,
@@ -104,14 +115,6 @@ pub struct Context {
 
 struct Ring {
     tail: u32,
-    /// Requests that are being done. Each keeps a place.
-    moving: u32,
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        HELD.fetch_sub(self.most, Ordering::Relaxed);
-    }
 }
 
 fn space() -> Result<Arc<AddressSpace>, u64> {
@@ -121,7 +124,13 @@ fn space() -> Result<Arc<AddressSpace>, u64> {
 fn context(id: u64) -> Result<Arc<Context>, u64> {
     let space = space()?;
     let mapping = space.read();
-    mapping.asynchronous.iter().find(|context| context.id == id).cloned().ok_or(EINVAL as u64)
+    find(&mapping, id).map(|place| mapping.asynchronous[place].clone())
+}
+
+/// The place in `asynchronous` of the context whose ring is mapped at `id`.
+fn find(mapping: &Mapping, id: u64) -> Result<usize, u64> {
+    let named = |context: &Arc<Context>| mem::starts_at(&context.memory, id, &mapping.vmas);
+    mapping.asynchronous.iter().position(named).ok_or(EINVAL as u64)
 }
 
 pub fn sys_io_setup(most: u32, at: u64) -> SyscallResult {
@@ -133,30 +142,25 @@ fn setup(most: u32, at: u64) -> Result<u64, u64> {
         return Err(EINVAL as u64);
     }
     let most = u64::from(most);
-    HELD.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| (held + most <= MOST).then_some(held + most))
-        .map_err(|_| EAGAIN as u64)?;
-    let length = (HEADER + (most + 1) * size_of::<Event>() as u64).next_multiple_of(PAGE);
-    let mut context = Context {
-        id: 0,
-        places: ((length - HEADER) / size_of::<Event>() as u64) as u32,
-        length,
-        most,
-        ring: SleepLock::new(Ring { tail: 0, moving: 0 }),
+    let share = Share::take(most)?;
+    let memory = Mem::new(HEADER + (most + 1) * size_of::<Event>() as u64).map_err(|errno| errno as u64)?;
+    let places = ((memory.len() - HEADER) / size_of::<Event>() as u64) as u32;
+    for (word, value) in (0..).zip([0, places, 0, 0, MAGIC, 1, 0, HEADER as u32]) {
+        memory.word(word * 4).store(value, Ordering::Relaxed);
+    }
+    let context = Context {
+        memory: memory.clone(),
+        places,
+        _share: share,
+        ring: SleepLock::new(Ring { tail: 0 }),
+        moving: AtomicU32::new(0),
         told: AtomicU32::new(0),
         ended: AtomicBool::new(false),
         waits: WaitQueue::new(),
     };
-    const READ_WRITE: u32 = 3;
-    const PRIVATE_ANONYMOUS: u32 = 0x22;
-    context.id = match super::mmap::sys_mmap(0, length, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0) {
-        SyscallResult::Ok(id) => id,
-        SyscallResult::Err(errno) => return Err(errno),
-    };
-    let id = context.id;
-    let made = copy_to_user(id as *mut [u32; 8], &[0, context.places, 0, 0, MAGIC, 1, 0, HEADER as u32])
-        .and_then(|()| keep(context));
-    if let Err(errno) = made {
-        super::mmap::sys_munmap(id, length);
+    let id = mem::share(&memory).map_err(|errno| errno as u64)?;
+    if let Err(errno) = keep(context) {
+        mem::unmap(&memory, id);
         return Err(errno);
     }
     copy_to_user(at as *mut u64, &id).inspect_err(|_| {
@@ -166,15 +170,13 @@ fn setup(most: u32, at: u64) -> Result<u64, u64> {
 }
 
 fn keep(context: Context) -> Result<(), u64> {
-    let id = context.id;
     let context = Arc::try_new(context).map_err(|_| ENOMEM as u64)?;
     let space = space()?;
     let gone = {
         let mut mapping = space.write();
         mapping.asynchronous.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-        // One whose page the program has unmapped, and which could no longer be told
-        // from this one.
-        let old = mapping.asynchronous.iter().position(|old| old.id == id);
+        // One whose ring the program has unmapped, and which it can no longer name.
+        let old = mapping.asynchronous.iter().position(|old| !old.memory.is_mapped());
         let gone = old.map(|place| mapping.asynchronous.swap_remove(place));
         mapping.asynchronous.push(context);
         gone
@@ -193,11 +195,12 @@ fn destroy(id: u64) -> Result<(), u64> {
     let space = space()?;
     let context = {
         let mut mapping = space.write();
-        let place = mapping.asynchronous.iter().position(|context| context.id == id).ok_or(EINVAL as u64)?;
+        let place = find(&mapping, id)?;
         mapping.asynchronous.swap_remove(place)
     };
     context.end();
-    super::mmap::sys_munmap(id, context.length);
+    context.settle();
+    mem::unmap(&context.memory, id);
     Ok(())
 }
 
@@ -314,29 +317,37 @@ impl Context {
             None
         };
         {
-            let mut ring = self.ring.lock();
-            let head = read_user_u32(self.id + HEAD)? % self.places;
+            let ring = self.ring.lock();
+            if self.ended.load(Ordering::Acquire) {
+                return Err(EINVAL as u64);
+            }
+            let head = self.memory.word(HEAD).load(Ordering::Acquire) % self.places;
             let waiting = (ring.tail + self.places - head) % self.places;
-            if waiting + ring.moving + 1 >= self.places {
+            let moving = self.moving.load(Ordering::Relaxed);
+            if waiting + moving + 1 >= self.places {
                 return Err(EAGAIN as u64);
             }
-            ring.moving += 1;
+            self.moving.store(moving + 1, Ordering::Relaxed);
         }
         let done = perform(at, request);
         let mut ring = self.ring.lock();
-        ring.moving -= 1;
+        self.moving.fetch_sub(1, Ordering::Release);
         let result = match done {
-            Ok(count) => count as i64,
+            Ok(count) => Ok(count as i64),
             // What Linux finds before it starts.
-            Err(errno) if [EBADF, EINVAL, EOPNOTSUPP].contains(&(errno as i32)) => return Err(errno),
+            Err(errno) if [EBADF, EINVAL, EOPNOTSUPP].contains(&(errno as i32)) => Err(errno),
             // A signal ended its wait, and it is not made again.
-            Err(errno) if errno == RESTART_CALL as u64 => -i64::from(EINTR),
-            Err(errno) => -(errno as i64),
+            Err(errno) if errno == RESTART_CALL as u64 => Ok(-i64::from(EINTR)),
+            Err(errno) => Ok(-(errno as i64)),
         };
-        self.put(&mut ring, &Event { data: request.data, request: at, result, second: 0 });
+        if let Ok(result) = result {
+            self.put(&mut ring, [request.data, at, result as u64, 0]);
+        }
         drop(ring);
         self.told.fetch_add(1, Ordering::Release);
+        // Also for `settle`, which waits for a request that has no event too.
         self.waits.notify_all();
+        result?;
         if let Some(object) = told {
             // One whose count is at its most is readable already.
             let _ = object.write_with_status(&1u64.to_ne_bytes(), false, true);
@@ -344,22 +355,14 @@ impl Context {
         Ok(())
     }
 
-    fn place(&self, number: u32) -> u64 {
-        self.id + HEADER + u64::from(number) * size_of::<Event>() as u64
-    }
-
-    /// Put `event` at the tail of `ring`. The memory of a context that has ended may be
-    /// another mapping's by now.
-    fn put(&self, ring: &mut Ring, event: &Event) {
-        if self.ended.load(Ordering::Acquire) || copy_to_user(self.place(ring.tail) as *mut Event, event).is_err() {
-            return;
+    /// Put `event` at the tail of `ring`.
+    fn put(&self, ring: &mut Ring, event: Event) {
+        for (place, word) in (0..).zip(event) {
+            self.memory.write(place_of(ring.tail) + place * 8, &word.to_ne_bytes());
         }
         ring.tail = (ring.tail + 1) % self.places;
         // A program that sees the tail move sees the event.
-        fence(Ordering::SeqCst);
-        while let Ok(false) =
-            read_user_u32(self.id + TAIL).and_then(|tail| cmpxchg_user_u32(self.id + TAIL, tail, ring.tail))
-        {}
+        self.memory.word(TAIL).store(ring.tail, Ordering::Release);
     }
 
     /// Move the first event to `at` in the program's memory, and say whether there was
@@ -367,26 +370,46 @@ impl Context {
     fn give(&self, at: u64) -> Result<bool, u64> {
         let ring = self.ring.lock();
         loop {
-            let seen = read_user_u32(self.id + HEAD)?;
+            let seen = self.memory.word(HEAD).load(Ordering::Acquire);
             let head = seen % self.places;
             if head == ring.tail {
                 return Ok(false);
             }
-            let event = copy_from_user(self.place(head) as *const Event)?;
-            copy_to_user(at as *mut Event, &event)?;
+            let mut event = [0u8; size_of::<Event>()];
+            self.memory.read(place_of(head), &mut event);
+            copy_to_user(at as *mut [u8; size_of::<Event>()], &event)?;
             // Not so when the program has just taken it out itself.
-            if cmpxchg_user_u32(self.id + HEAD, seen, (head + 1) % self.places)? {
+            let next = (head + 1) % self.places;
+            if self.memory.word(HEAD).compare_exchange(seen, next, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                 return Ok(true);
             }
         }
     }
 
+    /// Take no request, and end the waits for events.
     fn end(&self) {
         let ring = self.ring.lock();
         self.ended.store(true, Ordering::Release);
         drop(ring);
         self.waits.notify_all();
     }
+
+    /// Wait until no request of a context that has ended is being done: from then on the
+    /// program's buffers are its own (io_destroy(2)). Only a signal that kills ends this.
+    fn settle(&self) {
+        let moves = || self.moving.load(Ordering::Acquire) != 0;
+        while moves() && !super::fatal_signal_pending() {
+            let outcome = self.waits.begin_wait_if(ThreadState::BlockedOnIO, None, moves);
+            if super::blocking_io::wait_prepared_killable(&self.waits, outcome).is_err() {
+                crate::task::scheduler::yield_current();
+            }
+        }
+    }
+}
+
+/// Where the place `number` of a ring is in its memory.
+fn place_of(number: u32) -> u64 {
+    HEADER + u64::from(number) * size_of::<Event>() as u64
 }
 
 fn perform(at: u64, request: &Request) -> Result<u64, u64> {
@@ -409,10 +432,9 @@ fn perform(at: u64, request: &Request) -> Result<u64, u64> {
     if request.offset < 0 {
         return Err(EINVAL as u64);
     }
-    let transfer = |offset| match iovec::sys_transfer2(fd, vectors, count, offset, request.rw_flags, write) {
-        SyscallResult::Ok(moved) => Ok(moved),
-        SyscallResult::Err(errno) => Err(errno),
-    };
+    // The two tries are for one open file, whatever its number stands for by then.
+    let entry = super::metadata::io_entry(fd)?;
+    let transfer = |offset| iovec::transfer2(&entry, vectors, count, offset, request.rw_flags, write);
     match transfer(request.offset) {
         // A pipe or a socket has no place to look at.
         Err(errno) if errno == ESPIPE as u64 => transfer(-1),

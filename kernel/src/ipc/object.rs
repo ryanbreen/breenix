@@ -11,11 +11,13 @@ pub type Scatter<'a> = dyn FnMut(usize, &[u8]) -> usize + 'a;
 pub type Gather<'a> = dyn FnMut(Range<usize>) -> Result<Vec<u8>, u64> + 'a;
 
 /// Where one write begins: at the description's position, at the end of the file
-/// (O_APPEND), or at the offset that pwrite(2) names.
+/// (O_APPEND), at the end while the position stays (pwritev2(2) with O_APPEND and an
+/// offset), or at the offset that pwrite(2) names.
 #[derive(Clone, Copy, Debug)]
 pub enum WriteAt {
     Position,
     End,
+    Append,
     Offset(u64),
 }
 

@@ -912,6 +912,9 @@ fn open_from(
                 return SyscallResult::Err(error.into());
             }
             crate::memory::oom::only_once();
+            if let Err(error) = settle_size(file.open.fs.as_ref(), &file.open.node) {
+                return SyscallResult::Err(error.into());
+            }
         }
         let installed = sys_open_install(reserved, entry, opened);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1084,6 +1087,7 @@ fn reopen_held(
             before_change(fs.as_ref());
             FileSystem::resize(fs.as_ref(), node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
             crate::memory::oom::only_once();
+            settle_size(fs.as_ref(), node)?;
         }
         return Ok(entry);
     }
@@ -5635,6 +5639,8 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
     if let Err(error) = check_node_open_access(&*fs, node.ino, attrs.attrs, O_WRONLY, &cred) {
         return SyscallResult::Err(error);
     }
+    // No open has seen the file's attributes for `settle_size`.
+    crate::fs::attrs::inode_flags::note(attrs.flags);
     let _writer = match node.map.open_writer() {
         Ok(writer) => writer,
         Err(error) => {

@@ -12,10 +12,11 @@
 //! parts to run as arguments: `copy` (copy_file_range, splice, tee, and vmsplice), `files`
 //! (preadv2, pwritev2, sync_file_range, epoll_pwait2, close_range, openat2, pidfd_getfd,
 //! kcmp, and mlock2), `clock` (settimeofday, clock_settime, and clock_adjtime, after it
-//! has given up root, so it sets no clock), `sync` (the attribute S), and `aio` (io_setup,
+//! has given up root and every capability, without which it stops, so it sets no clock), `sync` (the attribute S), and `aio` (io_setup,
 //! io_submit, io_getevents, io_pgetevents, io_cancel, and io_destroy). `flush`, for
 //! Breenix alone, checks that the attribute S and the mount option sync flush the disk.
-//! It works in a new directory, linux-calls.d, and removes it.
+//! It works in a new directory, linux-calls.d, and removes it. Where there is something of
+//! that name already, it stops and touches nothing.
 #![no_std]
 #![no_main]
 use core::arch::{asm, global_asm};
@@ -45,7 +46,7 @@ macro_rules! numbers {
 numbers! {
     OPENAT = 56, 257; CLOSE = 57, 3; READ = 63, 0; WRITE = 64, 1; LSEEK = 62, 8; PREAD = 67, 17;
     PIPE2 = 59, 293; FCNTL = 25, 72; IOCTL = 29, 16; MKDIRAT = 34, 258; UNLINKAT = 35, 263; SYMLINKAT = 36, 266;
-    FTRUNCATE = 46, 77; CHDIR = 49, 80; SOCKETPAIR = 199, 53; EXIT = 94, 231; GETPID = 172, 39;
+    TRUNCATE = 45, 76; FTRUNCATE = 46, 77; CHDIR = 49, 80; SOCKETPAIR = 199, 53; EXIT = 94, 231; GETPID = 172, 39;
     SIGACTION = 134, 13; SETITIMER = 103, 38; MMAP = 222, 9; EPOLL_CREATE1 = 20, 291; EPOLL_CTL = 21, 233;
     MEMFD = 279, 319; PIDFD_OPEN = 434, 434; SETRESUID = 147, 117; CLOCK_GETTIME = 113, 228;
     COPY_FILE_RANGE = 285, 326; SPLICE = 76, 275; TEE = 77, 276; VMSPLICE = 75, 278;
@@ -53,7 +54,8 @@ numbers! {
     CLOSE_RANGE = 436, 436; OPENAT2 = 437, 437; PIDFD_GETFD = 438, 438; KCMP = 272, 312; MLOCK2 = 284, 325;
     SETTIMEOFDAY = 170, 164; CLOCK_SETTIME = 112, 227; CLOCK_ADJTIME = 266, 305; ADJTIMEX = 171, 159;
     IO_SETUP = 0, 206; IO_DESTROY = 1, 207; IO_SUBMIT = 2, 209; IO_CANCEL = 3, 210; IO_GETEVENTS = 4, 208;
-    IO_PGETEVENTS = 292, 333; EVENTFD2 = 19, 290;
+    IO_PGETEVENTS = 292, 333; EVENTFD2 = 19, 290; SENDFILE = 71, 40; CLONE = 220, 56; WAIT4 = 260, 61;
+    DUP3 = 24, 292; MUNMAP = 215, 11; CAPSET = 91, 126;
 }
 
 const AT_FDCWD: u64 = -100i64 as u64;
@@ -254,6 +256,24 @@ fn alarmed(restart: bool, wake: u64, run: impl FnOnce() -> i64) -> i64 {
     let result = run();
     call(SETITIMER, [0, at(&[0u64; 4]), 0]);
     result
+}
+
+/// `child` in a process of its own, which shares what `flags` say (clone(2)): its number.
+fn beside(flags: u64, child: impl FnOnce()) -> u64 {
+    const SIGCHLD: u64 = 17;
+    let number = call(CLONE, [flags | SIGCHLD, 0, 0, 0, 0]);
+    if number == 0 {
+        child();
+        call(EXIT, [0]);
+    }
+    number as u64
+}
+
+/// Wait for a process of `beside`: how it ended.
+fn ended(number: u64) -> i64 {
+    let mut status = -1i32;
+    call(WAIT4, [number, at_mut(&mut status), 0, 0]);
+    status.into()
 }
 
 fn copy_file_range(from: u64, from_at: u64, to: u64, to_at: u64, length: u64, flags: u64) -> i64 {
@@ -595,6 +615,51 @@ fn tees() {
     close(from);
 }
 
+/// sendfile and vmsplice to a pipe that has less room than they have bytes, and which
+/// nobody reads meanwhile.
+fn full_pipes() {
+    say("-- sendfile and vmsplice, a pipe that fills\n");
+    let a = make_a();
+    let [from, to] = pipe(0);
+    show("sendfile of more than the pipe takes", call(SENDFILE, [to, a, 0, LENGTH as u64]));
+    show("the position", position(a));
+    show("the bytes", reads(from, LENGTH, 0));
+    show("the rest that fits", call(SENDFILE, [to, a, 0, 100]));
+    show("the bytes", reads(from, LENGTH, 65536));
+    call(FCNTL, [to, 4, O_WRONLY | O_NONBLOCK]);
+    show("O_NONBLOCK", (call(SENDFILE, [to, a, 0, LENGTH as u64]) > 0) as i64);
+    show("to a full pipe, O_NONBLOCK", call(SENDFILE, [to, a, 0, 100]));
+    call(FCNTL, [to, 4, O_WRONLY]);
+    show("to a full pipe, which waits", alarmed(false, 0, || call(SENDFILE, [to, a, 0, 100])));
+
+    // The pipe's bytes go into the file that sendfile waits to read from, by the same open
+    // file, whose position both use.
+    let b = open("b\0", O_RDWR | O_CREAT | O_TRUNC);
+    copy_file_range(a, at(&0u64), b, NONE, LENGTH as u64, 0);
+    call(LSEEK, [b, 0, 0]);
+    let sender = beside(0, || {
+        let sent = call(SENDFILE, [to, b, 0, 4096]);
+        call(EXIT, [if sent == 4096 { 0 } else { 1 }]);
+    });
+    call(EPOLL_PWAIT2, [call(EPOLL_CREATE1, [0]) as u64, at(&[0u64; 2]), 1, at(&[0u64, 50_000_000]), 0, 8]);
+    show("splice to the file that sendfile reads", (splice(from, NONE, b, NONE, 65536, 0) > 0) as i64);
+    show("and sendfile", ended(sender));
+    show("which has sent", queued(from));
+    for fd in [a, b, from, to] {
+        close(fd);
+    }
+
+    let [from, to] = pipe(0);
+    make_a_bytes();
+    let bytes = at(buffer());
+    let count = call(VMSPLICE, [to, at(&[bytes, LENGTH as u64]), 1, 0]);
+    show("vmsplice of more than the pipe takes", (count > 60_000 && count <= 65536) as i64);
+    show("the pipe has them", (queued(from) == count) as i64);
+    for fd in [from, to] {
+        close(fd);
+    }
+}
+
 fn make_a_bytes() {
     for (place, byte) in buffer().iter_mut().enumerate() {
         *byte = pattern(place);
@@ -641,6 +706,18 @@ fn vectors() {
     let end = open("b\0", O_RDWR | O_APPEND);
     show("RWF_NOAPPEND at an offset", call(PWRITEV2, [end, at(&from), 2, 0, 0, 0x20]));
     show("the size", size(b));
+    show("O_APPEND at an offset", call(PWRITEV2, [end, at(&from), 2, 0, 0, 0]));
+    show("the size", size(b));
+    show("the position", position(end));
+    let memory = call(MEMFD, [at("m\0"), 0]) as u64;
+    show("a file in memory", call(PWRITEV2, [memory, at(&from), 2, 0, 0, 0]));
+    show("RWF_APPEND at an offset", call(PWRITEV2, [memory, at(&from), 2, 0, 0, 0x10]));
+    call(FCNTL, [memory, 4, O_APPEND]);
+    show("O_APPEND at an offset", call(PWRITEV2, [memory, at(&from), 2, 0, 0, 0]));
+    show("RWF_NOAPPEND at an offset", call(PWRITEV2, [memory, at(&from), 2, 0, 0, 0x20]));
+    show("the position", position(memory));
+    show("the size", size(memory));
+    close(memory);
     show("RWF_APPEND with RWF_NOAPPEND", call(PWRITEV2, [b, at(&from), 2, 0, 0, 0x30]));
     let ends = pipe(0);
     show("a pipe at the position", call(PWRITEV2, [ends[1], at(&from), 2, u64::MAX, 0, 0]));
@@ -721,6 +798,20 @@ fn descriptors() {
     show("an unknown flag", call(CLOSE_RANGE, [first, first, 8]));
     show("the wrong way round", call(CLOSE_RANGE, [9, 8, 0]));
     close(first);
+    // Of two processes with one table, one takes its own, and has another pipe by the
+    // number that it closed there.
+    let ([from, to], [from2, to2]) = (pipe(0), pipe(0));
+    let other = beside(0x400, || {
+        call(CLOSE_RANGE, [to, to, 2]);
+        call(DUP3, [to2, to, 0]);
+        call(WRITE, [to, at("x"), 1]);
+    });
+    show("CLOSE_RANGE_UNSHARE of a table of two", ended(other));
+    show("a write there is not in the pipe of the other", queued(from));
+    show("but in its own", queued(from2));
+    for fd in [from, to, from2, to2] {
+        close(fd);
+    }
 
     say("-- openat2\n");
     call(MKDIRAT, [AT_FDCWD, at("d\0"), 0o755]);
@@ -830,7 +921,14 @@ fn descriptors() {
 /// Nothing here has the right to set a clock, so no clock moves.
 fn clocks() {
     say("-- settimeofday\n");
-    show("setresuid", call(SETRESUID, [65534, 65534, 65534]));
+    let user = call(SETRESUID, [65534, 65534, 65534]);
+    show("setresuid", user);
+    // The user can have the right all the same (capabilities(7)).
+    let version = [0x2008_0522u32, 0];
+    if user != 0 || call(CAPSET, [at(&version), at(&[0u32; 6])]) != 0 {
+        say("the right to set the clock stays, so nothing here asks to set it\n");
+        call(EXIT, [1]);
+    }
     show("nothing to set", call(SETTIMEOFDAY, [0, 0]));
     show("the time", call(SETTIMEOFDAY, [at(&[1_700_000_000u64, 0]), 0]));
     show("the time zone", call(SETTIMEOFDAY, [0, at(&[0i32; 2])]));
@@ -1068,7 +1166,24 @@ fn asynchronous() {
     show("the head is the tail", (word(2) == word(3)) as i64);
     show("a request", call(IO_SUBMIT, [other, 1, at(&both)]));
     show("its event", call(IO_GETEVENTS, [other, 0, 8, place, 0]));
+    let child = beside(0, || {
+        call(EXIT, [(word(4) != 0xa10a_10a1 || call(IO_DESTROY, [other]) != -22) as u64]);
+    });
+    show("a child has the ring, and no context", ended(child));
     show("io_destroy", call(IO_DESTROY, [other]));
+    // Other memory where a ring was is nobody's but the program's.
+    other = 0;
+    call(IO_SETUP, [8, at_mut(&mut other)]);
+    call(MUNMAP, [other, 4096]);
+    let page = call(MMAP, [other, 4096, 3, 0x32, u64::MAX, 0]) as u64;
+    show("other memory at a ring's address", (page == other) as i64);
+    // SAFETY: the page is this program's, from the call above.
+    let page = unsafe { &mut *(page as *mut [u64; 512]) };
+    page.fill(0x5a5a);
+    show("io_submit", call(IO_SUBMIT, [other, 1, at(&both)]));
+    show("io_destroy", call(IO_DESTROY, [other]));
+    show("the memory is as it was", core::hint::black_box(&*page).iter().all(|word| *word == 0x5a5a) as i64);
+    call(MUNMAP, [other, 4096]);
 
     say("-- io_cancel and io_destroy\n");
     show("a request that is done", call(IO_CANCEL, [context, at(&good), place]));
@@ -1108,9 +1223,15 @@ fn flushes() -> i64 {
 }
 
 /// How many of eight turns of `run` flushed the disk.
-fn flushing(what: &str, mut run: impl FnMut()) {
+fn flushing(what: &str, run: impl FnMut()) {
+    flushing_after(what, || {}, run);
+}
+
+/// The same, with `before_it` before each turn and not counted.
+fn flushing_after(what: &str, mut before_it: impl FnMut(), mut run: impl FnMut()) {
     let mut kept = 0;
     for _ in 0..8 {
+        before_it();
         let before = flushes();
         run();
         kept += (flushes() > before) as i64;
@@ -1130,6 +1251,19 @@ fn flush() {
     flushing("a write", || write(fd));
     call(IOCTL, [fd, 0x4008_6602, at(&[8u64])]);
     flushing("a write with the attribute S", || write(fd));
+    let mut length = 0;
+    flushing("truncate with it", || {
+        length += 5000;
+        call(TRUNCATE, [at("s\0"), length]);
+    });
+    flushing_after("an open with O_TRUNC", || write(fd), || {
+        close(open("s\0", O_WRONLY | O_TRUNC));
+    });
+    call(DUP3, [fd, 9, 0]);
+    flushing_after("the same of its descriptor", || write(fd), || {
+        close(open("/proc/self/fd/9\0", O_WRONLY | O_TRUNC));
+    });
+    close(9);
     let vector = [at(&bytes), 100];
     call(IOCTL, [fd, 0x4008_6602, at(&[0u64])]);
     flushing("pwritev2 with RWF_DSYNC", || { call(PWRITEV2, [fd, at(&vector), 1, 0, 0, 2]); });
@@ -1167,34 +1301,38 @@ unsafe extern "C" fn run(stack: *const u64) -> ! {
             (0..).zip(name.bytes().chain([0])).all(|(index, byte)| unsafe { *word.add(index) } == byte)
         })
     };
-    show("a directory to work in", call(MKDIRAT, [AT_FDCWD, at("linux-calls.d\0"), 0o755]));
-    if call(CHDIR, [at("linux-calls.d\0")]) == 0 {
-        close(make_a());
-        if asked("copy") {
-            copy_files();
-            splices();
-            tees();
-        }
-        if asked("files") {
-            vectors();
-            epoll();
-            descriptors();
-        }
-        if asked("sync") {
-            attribute();
-        }
-        if asked("aio") {
-            asynchronous();
-        }
-        if asked("flush") {
-            flush();
-        }
-        for name in ["a\0", "b\0"] {
-            call(UNLINKAT, [AT_FDCWD, at(name), 0]);
-        }
-        call(CHDIR, [at("..\0")]);
-        show("which is empty again", call(UNLINKAT, [AT_FDCWD, at("linux-calls.d\0"), 0x200]));
+    let made = call(MKDIRAT, [AT_FDCWD, at("linux-calls.d\0"), 0o755]);
+    show("a directory to work in", made);
+    // Files in one that was there before are not this program's.
+    if made != 0 || call(CHDIR, [at("linux-calls.d\0")]) != 0 {
+        call(EXIT, [1]);
     }
+    close(make_a());
+    if asked("copy") {
+        copy_files();
+        splices();
+        tees();
+        full_pipes();
+    }
+    if asked("files") {
+        vectors();
+        epoll();
+        descriptors();
+    }
+    if asked("sync") {
+        attribute();
+    }
+    if asked("aio") {
+        asynchronous();
+    }
+    if asked("flush") {
+        flush();
+    }
+    for name in ["a\0", "b\0"] {
+        call(UNLINKAT, [AT_FDCWD, at(name), 0]);
+    }
+    call(CHDIR, [at("..\0")]);
+    show("which is empty again", call(UNLINKAT, [AT_FDCWD, at("linux-calls.d\0"), 0x200]));
     if asked("clock") {
         clocks();
     }

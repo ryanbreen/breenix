@@ -346,7 +346,7 @@ fn empty_transfer(fd: i32, write: bool) -> Result<Option<crate::ipc::fd::FileDes
     })
 }
 
-fn allows_empty_transfer(entry: &crate::ipc::fd::FileDescriptor, write: bool) -> Result<(), u64> {
+pub(super) fn allows_empty_transfer(entry: &crate::ipc::fd::FileDescriptor, write: bool) -> Result<(), u64> {
     let opened_for = if write { entry.writable() } else { entry.readable() };
     if entry.allows_io(write) && (opened_for || !matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))) {
         Ok(())
@@ -842,8 +842,8 @@ pub(super) fn write_user_file(
     write_regular_file(file, description, unprivileged, size_limit, taken.bytes(), signal_limit)
 }
 
-/// One write at the file's end that leaves its position alone (pwritev2(2), RWF_APPEND
-/// with an offset). `description` has O_APPEND.
+/// One write at the file's end that leaves its position alone (pwritev2(2) with O_APPEND
+/// and an offset). `description` has O_APPEND.
 pub(super) fn append_user_file(
     file: &crate::ipc::fd::RegularFile,
     description: &crate::ipc::fd::OpenFileDescription,

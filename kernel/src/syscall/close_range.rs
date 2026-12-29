@@ -28,6 +28,8 @@ pub fn sys_close_range(first: u32, last: u32, flags: u32) -> SyscallResult {
             if let Err(errno) = process.fd_table.unshare() {
                 return SyscallResult::Err(errno as u64);
             }
+            // Reads and writes find the table by what the thread publishes.
+            process.publish_fd_table();
         }
         for fd in first as usize..=last.min(MAX_FDS as u32 - 1) as usize {
             let Ok(own) = process.fd_table.get_fd_flags(fd as i32) else {

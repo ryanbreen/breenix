@@ -315,23 +315,26 @@ pub fn sys_pwritev(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult 
 /// preadv2(2), and with `write` pwritev2(2), whose flags hold for this one call. An
 /// `offset` of -1 is the file's position.
 pub fn sys_transfer2(fd: i32, ptr: u64, count: u32, offset: i64, flags: u32, write: bool) -> SyscallResult {
-    match super::metadata::io_entry(fd) {
-        Ok(entry) => {
-            let result = transfer_result(transfer_flagged(&entry, fd, ptr, count, offset, flags, write));
-            transferred(&entry, result, if write { IN_MODIFY } else { IN_ACCESS })
-        }
-        Err(error) => SyscallResult::Err(error),
-    }
+    transfer_result(super::metadata::io_entry(fd).and_then(|entry| transfer2(&entry, ptr, count, offset, flags, write)))
+}
+
+/// `sys_transfer2` for the open file `entry`, whatever its number stands for by now.
+pub(super) fn transfer2(
+    entry: &FileDescriptor, ptr: u64, count: u32, offset: i64, flags: u32, write: bool,
+) -> Result<u64, u64> {
+    let result = transfer_flagged(entry, ptr, count, offset, flags, write);
+    transferred(entry, transfer_result(result), if write { IN_MODIFY } else { IN_ACCESS });
+    result
 }
 
 fn transfer_flagged(
-    entry: &FileDescriptor, fd: i32, ptr: u64, count: u32, offset: i64, flags: u32, write: bool,
+    entry: &FileDescriptor, ptr: u64, count: u32, offset: i64, flags: u32, write: bool,
 ) -> Result<u64, u64> {
     if offset < -1 {
         return Err(errno::EINVAL as u64);
     }
     if count == 0 {
-        return handlers::validate_fd_for_degenerate_transfer(fd, write).map(|()| 0);
+        return handlers::allows_empty_transfer(entry, write).map(|()| 0);
     }
     let known = RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_NOWAIT | RWF_APPEND | RWF_NOAPPEND;
     let file = open_file(entry);
@@ -359,19 +362,22 @@ fn transfer_flagged(
     let changed = if status != entry.status_flags() { Some(entry.with_status(status)?) } else { None };
     let entry = changed.as_ref().unwrap_or(entry);
     if offset >= 0 {
-        return match &entry.kind {
-            FdKind::RegularFile(open) if write && flags & RWF_APPEND != 0 => {
-                if !entry.writable() {
-                    return Err(errno::EBADF as u64);
-                }
-                let (vectors, len) = user_vectors(ptr, u64::from(count))?;
-                handlers::append_user_file(open, &entry.open_description(), &vectors, len)
+        // O_APPEND holds with an offset too: only RWF_NOAPPEND takes it away. A disk has
+        // no end that a write could move.
+        return if write && status & O_APPEND != 0 && file {
+            if open_disk(entry).is_none() {
+                append_vectors(entry, ptr, u64::from(count))
+            } else if flags & RWF_APPEND != 0 {
+                Err(errno::EOPNOTSUPP as u64)
+            } else {
+                transfer_open(entry, ptr, count.min(i32::MAX as u32) as i32, offset as u64, write)
             }
-            _ if write && flags & RWF_APPEND != 0 && file => Err(errno::EOPNOTSUPP as u64),
-            _ => transfer_open(entry, ptr, count.min(i32::MAX as u32) as i32, offset as u64, write),
+        } else {
+            transfer_open(entry, ptr, count.min(i32::MAX as u32) as i32, offset as u64, write)
         };
     }
-    let fd = fd as u64;
+    // The number is for a thread without a process.
+    let fd = u64::MAX;
     let result = if write {
         let (vectors, length) = user_vectors(ptr, u64::from(count))?;
         write_vectors(fd, Some(entry), vectors, length as u64)
@@ -387,6 +393,26 @@ fn transfer_flagged(
     match result {
         SyscallResult::Ok(moved) => Ok(moved),
         SyscallResult::Err(error) => Err(error),
+    }
+}
+
+/// One write of the buffers at the end of `entry`, a file with O_APPEND, whose position
+/// stays where it is.
+fn append_vectors(entry: &FileDescriptor, ptr: u64, count: u64) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if len == 0 {
+        return Ok(0);
+    }
+    match &entry.kind {
+        FdKind::RegularFile(file) => handlers::append_user_file(file, &entry.open_description(), &vectors, len),
+        FdKind::Ipc(object) => match object.as_any().downcast_ref::<UfsFile>() {
+            Some(file) => file.append_call(len, entry.status_flags(), &mut |part| gather(&vectors, part, true)),
+            None => object.write_whole(len, WriteAt::Append, &mut |part| gather(&vectors, part, false)),
+        },
+        _ => Err(errno::EINVAL as u64),
     }
 }
 

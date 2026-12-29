@@ -6,7 +6,7 @@
 //! `between` is the one way from an open file to another inside the kernel:
 //! copy_file_range(2) and splice(2) (`splice`) take it as well.
 
-use super::errno::{EBADF, EINVAL, EIO, ESPIPE};
+use super::errno::{EAGAIN, EBADF, EINVAL, EIO, ESPIPE};
 use super::handlers::{regular_read::CHUNK, zeros};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
@@ -153,7 +153,13 @@ fn transfer(output: &FileDescriptor, input: &FileDescriptor, offset: *mut i64, c
     }
     let nonblock = output.status_flags() & status_flags::O_NONBLOCK != 0;
     let given = given.map(|at| at as u64);
-    let moved = between(output, nonblock, None, file, input.updates_atime(), given, count, |_, _, _| Ok(()))?;
+    let atime = input.updates_atime();
+    let moved = match &output.kind {
+        FdKind::PipeWrite(_) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..) if count != 0 => {
+            into_pipe(output, nonblock, file, atime, given, count)?
+        }
+        _ => between(output, nonblock, None, file, atime, given, count, |_, _, _| Ok(()))?,
+    };
     if given.is_some() {
         copy_to_user(offset, &((moved.start + moved.sent) as i64))?;
     }
@@ -199,6 +205,26 @@ pub(super) fn between(
         **from = start + sent;
     }
     Ok(Moved { sent, start, into: begin })
+}
+
+/// `between` into a pipe: once it has room, what it has room for, as on Linux. It is
+/// waited for with nothing held, since who takes its bytes out may need the file's
+/// position first: a splice(2) of them into the same open file does.
+pub(super) fn into_pipe(
+    output: &FileDescriptor, nonblock: bool, file: Input, atime: bool, given: Option<u64>, count: u64,
+) -> Result<Moved, u64> {
+    let (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _)) = &output.kind
+    else {
+        return Err(EINVAL as u64);
+    };
+    loop {
+        let room = super::blocking_io::wait_for_room(pipe, nonblock).map_err(|error| error as u64)? as u64;
+        match between(output, true, None, file, atime, given, count.min(room), |_, _, _| Ok(())) {
+            // Another writer was faster: wait again.
+            Err(errno) if errno == EAGAIN as u64 && !nonblock => {}
+            done => return done,
+        }
+    }
 }
 
 type Position<'a> = Option<SleepGuard<'a, u64>>;

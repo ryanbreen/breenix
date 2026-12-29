@@ -7,11 +7,11 @@
 //! What is not possible here answers EINVAL or EXDEV, as on Linux, and programs then
 //! go on with read(2) and write(2).
 
-use super::blocking_io::{wait_for_data, wait_for_room, write_pipe};
+use super::blocking_io::{wait_for_data, wait_for_room};
 use super::errno::{EAGAIN, EBADF, EFAULT, EINVAL, EISDIR, EOVERFLOW, EPIPE, ESPIPE, EXDEV};
 use super::handlers::{regular_read::CHUNK, zeros};
 use super::iovec::{scatter_at, transfer_result, user_vectors};
-use super::sendfile::{appends, between, is_directory, told, Input};
+use super::sendfile::{appends, between, into_pipe, is_directory, told, Input};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::fs::devfs::DeviceType;
@@ -308,19 +308,9 @@ fn file_to_pipe(
         kind => Input::of(kind).ok_or(EINVAL as u64)?,
     };
     let start = given.or(matches!(file, Input::Bytes(..)).then_some(0));
-    loop {
-        let room = wait_for_room(to, !to_waits).map_err(error)? as u64;
-        // Another writer may take the room first: then this does not wait with the
-        // file's position held, but here again.
-        match between(output, true, None, file, input.updates_atime(), start, count.min(room), |_, _, _| Ok(())) {
-            Err(errno) if errno == EAGAIN as u64 && to_waits => {}
-            Err(errno) => return Err(errno),
-            Ok(moved) => {
-                put_back(offset, moved.start + moved.sent)?;
-                return Ok(moved.sent);
-            }
-        }
-    }
+    let moved = into_pipe(output, !to_waits, file, input.updates_atime(), start, count)?;
+    put_back(offset, moved.start + moved.sent)?;
+    Ok(moved.sent)
 }
 
 /// What a stream socket has received. A piece that the pipe has no room for after all
@@ -352,25 +342,34 @@ fn socket_to_pipe(
     }
 }
 
-/// vmsplice(2) into a pipe: all the bytes, as writev(2) puts them.
+/// vmsplice(2) into a pipe: once it has room, what it has room for. The program may be
+/// the one that takes the bytes out, after the call.
 fn memory_to_pipe(pipe: &Pipe, vectors: u64, count: u64, wait: bool) -> Result<u64, u64> {
     let (vectors, length) = user_vectors(vectors, count)?;
     let mut sent = 0;
-    while sent < length {
-        let piece = super::user_bytes::gather(&vectors, sent..length.min(sent + CHUNK), true);
-        let put = piece.and_then(|piece| match write_pipe(pipe, &piece, length, !wait) {
-            SyscallResult::Ok(put) => Ok((put as usize, piece.len())),
-            SyscallResult::Err(error) => Err(error),
-        });
-        match put {
-            Ok((put, length)) => {
-                sent += put;
-                if put < length {
-                    break;
+    while sent == 0 && length > 0 {
+        wait_for_room(pipe, !wait).map_err(error)?;
+        while sent < length {
+            let piece = match super::user_bytes::gather(&vectors, sent..length.min(sent + CHUNK), true) {
+                Ok(piece) => piece,
+                Err(error) if sent == 0 => return Err(error),
+                Err(_) => break,
+            };
+            let put = pipe.lock().try_write(&piece, false);
+            match put {
+                Ok(put) => {
+                    sent += put;
+                    if put < piece.len() {
+                        break;
+                    }
                 }
+                Err(WriteAttempt::BrokenPipe) if sent == 0 => {
+                    super::signal::raise_sigpipe();
+                    return Err(EPIPE as u64);
+                }
+                // Without a byte, another writer was faster: wait again.
+                Err(_) => break,
             }
-            Err(error) if sent == 0 => return Err(error),
-            Err(_) => break,
         }
     }
     Ok(sent as u64)

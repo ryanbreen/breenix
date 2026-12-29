@@ -182,6 +182,20 @@ a file: EBADF
 no descriptor: EBADF
 from an empty pipe, NONBLOCK: EAGAIN
 from a pipe without a writer: 0
+-- sendfile and vmsplice, a pipe that fills
+sendfile of more than the pipe takes: 65536
+the position: 65536
+the bytes: 65536
+the rest that fits: 100
+the bytes: 100
+O_NONBLOCK: 1
+to a full pipe, O_NONBLOCK: EAGAIN
+to a full pipe, which waits: EINTR
+splice to the file that sendfile reads: 1
+and sendfile: 0
+which has sent: 4096
+vmsplice of more than the pipe takes: 1
+the pipe has them: 1
 -- preadv2 and pwritev2
 at an offset: 100
 the bytes: 1
@@ -213,6 +227,15 @@ RWF_SYNC for a read: 100
 an unknown flag for a write: EOPNOTSUPP
 RWF_NOAPPEND at an offset: 10
 the size: 130
+O_APPEND at an offset: 10
+the size: 140
+the position: 0
+a file in memory: 10
+RWF_APPEND at an offset: 10
+O_APPEND at an offset: 10
+RWF_NOAPPEND at an offset: 10
+the position: 0
+the size: 30
 RWF_APPEND with RWF_NOAPPEND: EINVAL
 a pipe at the position: 10
 a pipe at an offset: ESPIPE
@@ -256,6 +279,9 @@ both, to the last: 0
 which stays: 1
 an unknown flag: EINVAL
 the wrong way round: EINVAL
+CLOSE_RANGE_UNSHARE of a table of two: 0
+a write there is not in the pipe of the other: 0
+but in its own: 1
 -- openat2
 a file: 0
 a new file: 0
@@ -595,7 +621,12 @@ each comes out: 1
 the head is the tail: 1
 a request: 1
 its event: 1
+a child has the ring, and no context: 0
 io_destroy: 0
+other memory at a ring's address: 1
+io_submit: EINVAL
+io_destroy: EINVAL
+the memory is as it was: 1
 -- io_cancel and io_destroy
 a request that is done: EINVAL
 a request that is none: EFAULT

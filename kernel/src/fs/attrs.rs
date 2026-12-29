@@ -152,7 +152,7 @@ pub mod inode_flags {
 
     /// Whether SYNC or DIRSYNC was seen since the boot, on a file, a directory, or a mount.
     /// Until then no write asks whether its file has it. `note` sees each directory
-    /// whose names change and each file that opens for writing.
+    /// whose names change, and each file that opens for writing or that truncate(2) names.
     static AT_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
     pub fn note(flags: u32) {

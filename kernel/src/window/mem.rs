@@ -3,11 +3,14 @@
 //! Tree pages are shared memory mapped into the owner with window protections. GPU targets
 //! hold pixel buffers separately in `gpu::window_targets`; pins retain tree memory while
 //! captures copy it across a resize or destruction.
+//!
+//! The ring of io_setup(2) (`syscall::aio`) is such memory too, in a mapping that is an
+//! ordinary shared one (`share`).
 
 use alloc::{sync::Arc, vec::Vec};
 use breengel_abi::errno::{EFAULT, EINTR, ENOMEM, ESRCH};
 
-use crate::ipc::shmem::{Frame, MappingOrigin, ShmObject};
+use crate::ipc::shmem::{Frame, ShmObject};
 use crate::memory::vma::Protection;
 use crate::syscall::memory_common::PAGE_SIZE;
 
@@ -88,6 +91,27 @@ impl Mem {
         }
     }
 
+    /// The word at `offset`, a multiple of 4. A program that has the memory mapped changes
+    /// it at any time.
+    pub fn word(&self, offset: u64) -> &core::sync::atomic::AtomicU32 {
+        assert!(offset % 4 == 0 && offset + 4 <= self.len);
+        // SAFETY: the word lies in a page that `self` holds, and is aligned.
+        unsafe { &*self.page_ptr((offset / PAGE_SIZE) as usize).add((offset % PAGE_SIZE) as usize).cast() }
+    }
+
+    /// Copy `src` to `offset` in the memory.
+    pub fn write(&self, offset: u64, src: &[u8]) {
+        self.chunks(offset, src.len(), |ptr, n, at| {
+            // SAFETY: both ranges are valid for `n` bytes and do not overlap.
+            unsafe { core::ptr::copy_nonoverlapping(src.as_ptr().add(at), ptr, n) }
+        });
+    }
+
+    /// Whether any address space maps the memory.
+    pub fn is_mapped(&self) -> bool {
+        self.obj.attachments() != 0
+    }
+
     /// Copy `dst.len()` bytes at `offset` out of the memory.
     pub fn read(&self, offset: u64, dst: &mut [u8]) {
         let base = dst.as_mut_ptr();
@@ -115,14 +139,23 @@ pub fn map(mem: &Mem, writable: bool) -> Result<u64, i32> {
     crate::ipc::shmem::map_window(&mem.obj, mem.len, writable).map_err(|e| e as i32)
 }
 
-/// Whether `vma` is a piece of the window mapping of `mem` placed at `start`: the whole
+/// Map `mem` into the calling process as mmap(2) maps shared memory: a child of fork(2)
+/// has it too, and mprotect(2) and mremap(2) take it.
+pub fn share(mem: &Mem) -> Result<u64, i32> {
+    crate::ipc::shmem::map_shared(&mem.obj, mem.len).map_err(|e| e as i32)
+}
+
+/// Whether the first byte of `mem` is mapped at `start`.
+pub fn starts_at(mem: &Mem, start: u64, vmas: &crate::memory::vma_index::VmaIndex) -> bool {
+    vmas.find(start).is_some_and(|vma| is_piece_of(vma, mem, start))
+}
+
+/// Whether `vma` is a piece of the mapping of `mem` placed at `start`: the whole
 /// mapping, or what is left of it after the owner unmapped part of it (or mapped over part
 /// of it). Every piece keeps its place, `vma.start - vma.shm_offset == start`.
 fn is_piece_of(vma: &crate::memory::vma::Vma, mem: &Mem, start: u64) -> bool {
     vma.start.as_u64().checked_sub(vma.shm_offset) == Some(start)
-        && vma.shm.as_ref().is_some_and(|m| {
-            m.origin() == MappingOrigin::Window && Arc::ptr_eq(m.object(), &mem.obj)
-        })
+        && vma.shm.as_ref().is_some_and(|m| Arc::ptr_eq(m.object(), &mem.obj))
 }
 
 /// Bytes of `mem` that no piece of its window mapping at `start` in `vmas` maps any more.

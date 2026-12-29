@@ -31,7 +31,7 @@
 //!   (mount(8)) make each of its descriptions one with O_SYNC. A change of its size is then on
 //!   the disk as well when it returns, and with S or D of a directory, or sync or
 //!   dirsync of its filesystem, a change to its names is (`fs::settle_names`).
-use crate::fs::attrs::inode_flags::{self, SYNC};
+use crate::fs::attrs::inode_flags::{self, DIRSYNC, SYNC};
 use crate::fs::vfs::{FileSystem, VNode};
 use crate::ipc::{fd::status_flags::O_DIRECT, fd_flags::{O_DSYNC, O_SYNC}};
 
@@ -74,10 +74,11 @@ pub(crate) fn flushed(status: u32, bytes: u64, flush: impl FnOnce(bool) -> Resul
     Ok(bytes)
 }
 
-/// What a file or a directory and its filesystem ask to be on the disk at once.
+/// What a file or a directory and its filesystem ask to be on the disk at once. One
+/// whose attributes cannot be read may ask for all of it.
 #[cold]
 pub(crate) fn at_once(fs: &dyn FileSystem, node: &VNode) -> u32 {
-    fs.sync_flags() | fs.getattr(node.ino).map_or(0, |attrs| attrs.flags)
+    fs.sync_flags() | fs.getattr(node.ino).map_or(SYNC | DIRSYNC, |attrs| attrs.flags)
 }
 
 /// `flushed` for a file on a disk, with the bytes at `at`.
