@@ -56,9 +56,6 @@ mod task {
     pub mod process_task {
         pub struct ReclaimRoom;
     }
-    pub mod fallible {
-        pub use crate::fallible::push_reserved;
-    }
 }
 #[path = "@ROOT@/kernel/src/task/fallible.rs"]
 mod fallible;
