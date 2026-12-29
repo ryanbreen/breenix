@@ -903,21 +903,32 @@ impl PathCache {
         }
     }
 
+    /// The version of `ino`'s attributes. A backend that takes it under its
+    /// exclusion, with a snapshot, sees each edit before it.
+    pub(crate) fn attr_generation(&self, ino: u64) -> u64 {
+        let (set, way) = self.key(ino).attrs();
+        set.generations[way].load(Ordering::Acquire)
+    }
+
+    /// The attributes of `ino`, from the cache or from `read`. `read` gets the
+    /// version from before it, and puts there the one of its snapshot
+    /// (`attr_generation`) if it can edit the inode itself, as one that
+    /// records a pending access time does.
     pub(crate) fn getattr(
         &self,
         ino: u64,
-        read: impl FnOnce() -> Result<AttrSnapshot, Errno>,
+        read: impl FnOnce(&mut u64) -> Result<AttrSnapshot, Errno>,
     ) -> Result<NodeAttrs, Errno> {
         let key = self.key(ino);
         let Some(view) = self.view() else {
-            return read().map(|attrs| attrs.value);
+            return read(&mut 0).map(|attrs| attrs.value);
         };
-        let (cached, generation) = self.probe_attrs(key, view);
+        let (cached, mut generation) = self.probe_attrs(key, view);
         if let Some(attrs) = cached {
             return Ok(attrs);
         }
 
-        let snapshot = read()?;
+        let snapshot = read(&mut generation)?;
         let value = snapshot.value;
         // The last real reference to an orphan can close without a namespace
         // edit. Its attributes remain an answer only while it is pinned.

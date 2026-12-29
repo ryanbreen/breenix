@@ -155,6 +155,45 @@ fn a_cached_read_runs_while_a_write_of_another_file_holds_the_mount_lock() {
     assert!(read == a_bytes, "the reader of A copied other bytes");
 }
 
+/// A read of a cached file whose access time is due takes the mount lock once,
+/// if it is free, and records the time and gets the new attributes in that one
+/// hold: with a second one, a writer could come between them, and the read
+/// would wait for it. The read after it takes none, and one that finds the
+/// lock held does not park.
+#[test]
+fn a_cached_read_that_moves_the_access_time_never_waits_for_the_mount_lock() {
+    use crate::time::with_unix_time;
+    const AT: i64 = 4_000_000_000;
+    let (_disk, fs, node, bytes, _) = mounted(0x75, 3_407_005, &[(0, 4)]);
+    let read = |at: i64| with_unix_time(at as u64, || mount_locks(|| assert!(read_all(&fs, &node, bytes.len()) == bytes)).1);
+    let accessed = || mount_locks(|| fs.getattr(node.ino).unwrap().times.atime.sec);
+    read(AT);
+    assert_eq!(accessed().0, AT);
+    let day = AT + 86_400;
+    assert_eq!(read(day), 1, "mount locks of the read that moved the time");
+    assert_eq!((read(day + 10), accessed()), (0, (day, 0)));
+
+    let parks = fs.inner.state.parks();
+    let done = core::sync::atomic::AtomicBool::new(false);
+    let (held_tx, held) = channel();
+    thread::scope(|scope| {
+        let (state, done) = (&fs.inner.state, &done);
+        scope.spawn(move || {
+            let guard = state.lock();
+            held_tx.send(()).unwrap();
+            while !done.load(Ordering::Acquire) && state.parks() == parks {
+                thread::yield_now();
+            }
+            drop(guard);
+        });
+        held.recv().unwrap();
+        read(day + 86_400);
+        done.store(true, Ordering::Release);
+    });
+    assert_eq!(fs.inner.state.parks(), parks, "the read parked on the mount lock");
+    assert_eq!(accessed().0, day + 86_400);
+}
+
 /// What a reader thread reports to the thread that runs the worker.
 enum Reader {
     Parked,

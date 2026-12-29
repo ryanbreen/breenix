@@ -6189,12 +6189,24 @@ impl<W: Wait + 'static> BreenFs<W> {
             return;
         }
         self.touch(node, true);
-        // The attributes that the record retired come back with the new time,
-        // for the reads that follow, unless someone is in the mount or its
-        // space is so short that no access time may take of it.
-        if keeps.is_some() && self.inner.state.try_lock().is_some_and(|state| !state.below_hold()) {
-            let _ = self.getattr(node.ino);
+        if keeps.is_some() {
+            self.refresh_attrs(node.ino);
         }
+    }
+
+    /// The attributes that a record of a read retired come back with the new
+    /// time, for the reads that follow, unless someone is in the mount, its
+    /// space is so short that no access time may take of it, or the inode is
+    /// not in memory. One hold of the mount lock covers it all, so nobody can
+    /// take the lock halfway and make the read wait.
+    fn refresh_attrs(&self, ino: u64) {
+        let Some(cache) = self.pathname_cache(ino) else { return };
+        let Some(state) = self.inner.state.try_lock() else { return };
+        if state.below_hold() {
+            return;
+        }
+        let state = self.materialized(state);
+        let _ = cache.getattr(ino, |version| self.read_attr_snapshot(ino, version, Some(state)));
     }
 
     /// `found` in the tree, or what `held` finds of a removed directory that
@@ -6216,9 +6228,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         })
     }
 
-    fn read_attr_snapshot(&self, ino: u64) -> Result<AttrSnapshot, Errno> {
-        self.passes(&mut Plain {
+    /// `version` becomes the cache's for the snapshot: the pass before it can
+    /// apply a pending access time, which is an edit. `held` is as in
+    /// `passes_holding`.
+    fn read_attr_snapshot(
+        &self, ino: u64, version: &mut u64, held: Option<MountGuard<'_, MountState<W>>>,
+    ) -> Result<AttrSnapshot, Errno> {
+        self.passes_holding(&mut Plain {
             run: |_: &Self, state: &mut MountState<W>| {
+                *version = state.path_cache.attr_generation(ino);
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
@@ -6232,7 +6250,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             },
             reflects_touches: true,
             front_aware: true,
-        })
+        }, held)
     }
 
     /// Recovery is read-only: no abandoned-slot erasure, repair or orphan work.
@@ -7157,12 +7175,25 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// snapshot request holds the writers back they stay pending, and the
     /// pass only reads them.
     fn passes<O: PassOp<W>>(&self, op: &mut O) -> Result<O::Output, Errno> {
+        self.passes_holding(op, None)
+    }
+    /// `passes` for a caller that may wait for nothing: with the mount lock
+    /// already `held`, it keeps that one hold for each pass, and ends with
+    /// EAGAIN where a pass needs the device.
+    fn passes_holding<'a, O: PassOp<W>>(
+        &'a self, op: &mut O, mut lock: Option<MountGuard<'a, MountState<W>>>,
+    ) -> Result<O::Output, Errno> {
+        let waits = lock.is_none();
         let mut held = Held::default();
         let mut passes = 0;
         let mut touched = false;
         let mut hold = None;
         loop {
-            let mut state = if op.front_aware() { self.foreground_lock_raw()? } else { self.foreground_lock()? };
+            let mut state = match lock.take() {
+                Some(state) => state,
+                None if op.front_aware() => self.foreground_lock_raw()?,
+                None => self.foreground_lock()?,
+            };
             let device = &self.inner.mounted_root.device;
             if passes >= PASS_HOLD && hold.is_none() {
                 hold = Some(device.hold_publication());
@@ -7196,7 +7227,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if !op.reflects_touches() {
                     return result;
                 }
+                if !waits {
+                    lock = Some(state);
+                }
                 continue;
+            }
+            if !waits {
+                return Err(Errno(EAGAIN));
             }
             // A writable mount's durable generation is the newest published,
             // and its state lock excludes the install that moves it.
@@ -12653,7 +12690,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let attrs = match self.read_deferred(ino, |view, store| attributes(ino, view.inode(store, ino)?)) {
             Some(attrs) => attrs,
             None => match self.pathname_cache(ino) {
-                Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
+                Some(cache) => cache.getattr(ino, |version| self.read_attr_snapshot(ino, version, None)),
                 None => self.read_attrs(ino),
             },
         };
