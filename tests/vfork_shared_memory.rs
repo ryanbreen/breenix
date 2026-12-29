@@ -198,6 +198,11 @@ mod process { pub mod vfork {
 } }
 mod syscall {
     pub mod errno { pub const EINVAL: i32 = 22; pub const ENOMEM: i32 = 12; }
+    /// Nobody traces the caller.
+    pub mod ptrace {
+        pub fn traced_registers(_: &crate::CpuContext) -> Option<()> { None }
+        pub fn vforked(_: Option<()>, _: u64, wait: impl FnOnce()) { wait() }
+    }
     pub mod clone {
         use crate::*;
         const CLONE_VM: u64 = 0x100;

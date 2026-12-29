@@ -80,12 +80,9 @@ impl PidFd {
     /// The namespaces of the process this names, for setns(2): EPERM unless
     /// the caller may inspect it, and ESRCH once it has ended.
     pub(crate) fn namespaces(&self) -> Result<Namespaces, u64> {
-        let own = crate::fs::procfs::current_pid();
-        let identity = crate::process::privilege::current_identity()?;
         crate::process::with_process_manager(|manager| {
             let row = manager.get_process(self.pid).ok_or(ESRCH as u64)?;
-            let group = row.thread_group_id.unwrap_or(self.pid.as_u64());
-            if own != Some(group) && !crate::process::privilege::may_inspect(&identity, &row.cred) {
+            if !crate::process::privilege::may_look(manager, self.pid) {
                 return Err(EPERM as u64);
             }
             match life(manager, self.pid, self.thread) {

@@ -36,6 +36,7 @@ mod suite_namespace_needs;
 mod suite_loop_needs;
 mod suite_swap_needs;
 mod suite_cap_needs;
+mod suite_ptrace;
 mod suite_seccomp;
 mod suite_proc_devices;
 mod suite_terminal;
@@ -194,7 +195,7 @@ static SUITE: Suite = suite(
             case("seccomp-kill", "SECCOMP_RET_KILL_PROCESS ends the process by SIGSYS from any thread, SECCOMP_RET_KILL_THREAD ends one thread, or the process with its last, and an action the kernel lacks ends the process", suite_seccomp::kill),
             case("seccomp-inherit", "Fork, a new thread, spawn, and exec carry a thread's seccomp filters, and they do not reach its sibling threads", suite_seccomp::inherit),
             case("seccomp-privilege", "Installing a seccomp filter needs the calling thread's own no_new_privs or root (EACCES)", suite_seccomp::privilege),
-            case("seccomp-refusals", "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and four actions (EOPNOTSUPP) are stubs", suite_seccomp::refusals),
+            case("seccomp-refusals", "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and three actions (EOPNOTSUPP) are stubs", suite_seccomp::refusals),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-dumpable", "PR_SET_DUMPABLE closes a user's own process to that user: its /proc files belong to root, the private ones are refused (EACCES), and a child inherits the setting", proc_dumpable),
@@ -207,6 +208,26 @@ static SUITE: Suite = suite(
             case("tcp-low-port-eacces", "A user cannot bind a TCP port below 1024 (EACCES); root can", tcp_low_port),
             case("home-nodev-device-eacces", "A device node under /home, mounted nodev, opens no device (EACCES), and only root may make one", home_nodev_device),
             case("window-other-eperm", "A user cannot list, read, map or exchange input with another user's window (EPERM)", window_other),
+        ]),
+        category("ptrace", "ptrace(2): stops, waits, requests, memory, and who may trace whom", &[
+            case("ptrace-calls", "PTRACE_SEIZE, PTRACE_INTERRUPT, and PTRACE_SYSCALL stop a thread at the start and the end of each call, with the wait status and siginfo of ptrace(2), and PTRACE_GET_SYSCALL_INFO gives the call's number, arguments, addresses, and result", || suite_ptrace::run("calls")),
+            case("ptrace-traceme-exec", "A child that asks its parent to trace it stops at its signals, at its calls, and at an exec: with PTRACE_EVENT_EXEC when the tracer asked for it, and with a SIGTRAP when not", || suite_ptrace::run("traceme-exec")),
+            case("ptrace-children", "The events for fork, vfork, the end of a vfork, clone, and exit come with their messages, and each new child or thread starts traced", || suite_ptrace::run("children")),
+            case("ptrace-signals", "A signal stops the thread before it is delivered, and the tracer withholds it, changes it, or changes its siginfo; ignored and blocked signals do as ptrace(2) says", || suite_ptrace::run("signals")),
+            case("ptrace-restarts", "A call that a signal or an interruption breaks off ends with the restart code that the tracer sees, and is made again, goes on with its time, or fails with EINTR", || suite_ptrace::run("restarts")),
+            case("ptrace-group-stop", "A stopped process shows its tracer a group stop, PTRACE_LISTEN keeps it stopped until SIGCONT, and its parent hears of the stop as before", || suite_ptrace::run("group-stop")),
+            case("ptrace-change-call", "The tracer changes a call's number, its arguments, and its result, and leaves a call out", || suite_ptrace::run("change-call")),
+            case("ptrace-filter", "SECCOMP_RET_TRACE stops the thread for a tracer that asked for it, and fails with ENOSYS without one", || suite_ptrace::run("filter")),
+            case("ptrace-memory", "process_vm_readv, process_vm_writev, PTRACE_PEEKDATA, and PTRACE_POKEDATA read and write another process, as far as both sides can be reached", || suite_ptrace::run("memory")),
+            case("ptrace-requests", "PTRACE_GETREGSET and PTRACE_SETREGSET, PTRACE_GETSIGMASK and PTRACE_SETSIGMASK, and requests that are wrong, unknown, or made of a thread that runs (EIO, EINVAL, EFAULT, ESRCH)", || suite_ptrace::run("requests")),
+            case("ptrace-waits", "wait4 and waitid report the stops of traced threads, with __WALL, __WNOTHREAD, WNOWAIT, and WNOHANG, to the tracer, and the end to the tracer first and then to the parent", || suite_ptrace::run("waits")),
+            case("ptrace-leave", "PTRACE_DETACH lets a thread go from each kind of stop, with a signal or without", || suite_ptrace::run("leave")),
+            case("ptrace-tracer-ends", "When the tracer ends, the threads that it traced go on, or are killed with PTRACE_O_EXITKILL", || suite_ptrace::run("tracer-ends")),
+            case("ptrace-killed", "SIGKILL ends a thread in each kind of stop, and its process is reaped", || suite_ptrace::run("killed")),
+            case("ptrace-exec-in-thread", "An exec in one of several traced threads leaves one thread, with the number of the process, and reports the number that it had", || suite_ptrace::run("exec-in-thread")),
+            case("ptrace-status", "/proc/<pid>/status shows the state t and TracerPid", || suite_ptrace::run("status")),
+            case("ptrace-who-may", "A user traces, reads the memory of, and sees in /proc only processes with all the same user and group numbers, that may be dumped, and that have no more capabilities; root all but init, and nobody itself", || suite_ptrace::run("who-may")),
+            case("ptrace-set-user-id", "A set-user-ID program that a traced process starts runs without its rights, unless root traces it, and one that runs already cannot be traced by a user", || suite_ptrace::run("set-user-id")),
         ]),
         category("umask", "File creation mask across files, directories, fork and threads", &[
             case("umask-file", "A new file's mode is the requested mode less the umask", umask_file),
@@ -348,7 +369,13 @@ fn run_cleared() -> CaseResult {
     check(!Path::new("/run/layout-stale").exists() && !Path::new("/tmp/layout-stale").exists(), "startup left stale state")
 }
 
-fn main() { SUITE.run() }
+fn main() {
+    // `ptrace-set-user-id` starts a copy of this program.
+    if std::env::args().nth(1).as_deref() == Some("--set-user-id") {
+        suite_ptrace::set_user_id_program();
+    }
+    SUITE.run()
+}
 
 // ---------------------------------------------------------------------------
 // Fixture accounts and system calls.

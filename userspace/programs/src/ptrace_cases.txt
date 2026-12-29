@@ -1,0 +1,773 @@
+== calls
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getppid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+result is the parent true
+addresses true true
+arch true op bits 0
+status 0x857f
+stop TRAP|80; siginfo TRAP code 0x85 self; enter close (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EBADF failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+arguments [1, 2, 3, 4, 5, 6]
+short record 80, untouched after true
+no room 80
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 3
+== traceme-exec
+reported true
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+options 0
+stop TRAP|80; siginfo TRAP code 0x85 self; enter execve (80)
+stop TRAP exec; siginfo TRAP code 0x405 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+message is its own number false
+stop TRAP|80
+detach 0
+exited 0
+reported true
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+options 0
+stop TRAP; siginfo TRAP code 0x5 self; info none (24)
+stop TRAP; siginfo TRAP code 0x5 self; info none (24)
+stop TRAP; siginfo TRAP code 0x0 self; info none (24)
+message is its own number false
+stop TRAP
+detach 0
+exited 0
+== children
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP fork; siginfo TRAP code 0x105 self; info none (24)
+stop CHLD; siginfo CHLD code 0x1; info none (24)
+stop TRAP vfork; siginfo TRAP code 0x205 self; info none (24)
+stop TRAP vfork-done; siginfo TRAP code 0x505 self; info none (24)
+message is the child true
+stop CHLD; siginfo CHLD code 0x1; info none (24)
+stop TRAP clone; siginfo TRAP code 0x305 self; info none (24)
+stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
+message 0x400
+exited 4
+after stop TRAP fork
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getppid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
+message 0x0
+exited 0
+after stop TRAP vfork
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit (80)
+stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
+message 0x0
+exited 0
+after stop TRAP clone
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit (80)
+stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
+message 0x0
+exited 0
+== signals
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigaction (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigaction (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop USR1; siginfo USR1 code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop USR2; siginfo USR2 code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop CHLD; siginfo CHLD code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TERM; siginfo TERM code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TERM; siginfo TERM code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigprocmask (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigprocmask (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop USR1; siginfo USR1 code 0x0 self; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop USR2; siginfo USR2 code 0x80; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigaction (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop SEGV; siginfo SEGV code 0x1; info none (24)
+fault at 0x8
+killed SEGV
+== restarts
+read, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter read (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+read, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+read, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter read (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+read, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter read (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+nanosleep, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+nanosleep, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+nanosleep, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+nanosleep, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+clock_nanosleep, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+clock_nanosleep, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+clock_nanosleep, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+clock_nanosleep, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+ppoll, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter ppoll (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+ppoll, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+ppoll, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+ppoll, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter ppoll (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+ppoll for good, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter ppoll (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+ppoll for good, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+ppoll for good, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+ppoll for good, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter ppoll (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+pselect6, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter pselect6 (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+pselect6, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+pselect6, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+pselect6, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter pselect6 (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+epoll_pwait, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+epoll_pwait, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+epoll_pwait, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+epoll_pwait, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter futex (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter futex (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter futex (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex with a time, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ETIMEDOUT failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 110
+futex with a time, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex with a time, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+futex with a time, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTART_RESTARTBLOCK failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter restart_syscall (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ETIMEDOUT failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 110
+rt_sigsuspend, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigsuspend (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigsuspend, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigsuspend, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigsuspend, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigsuspend (80)
+waits: end it
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTNOHAND failed 1 (33)
+stop USR2; siginfo USR2 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigtimedwait, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+rt_sigtimedwait, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigtimedwait, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+rt_sigtimedwait, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 4
+wait4, ignored:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop HUP; siginfo HUP code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter wait4 (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop CHLD; siginfo CHLD code 0x1; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+wait4, caught:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EINTR failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+wait4, caught, restart:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop USR1; siginfo USR1 code 0x0 tracer; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter rt_sigreturn (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter wait4 (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop CHLD; siginfo CHLD code 0x1; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+wait4, interrupt:
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ERESTARTSYS failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter wait4 (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop CHLD; siginfo CHLD code 0x1; info none (24)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+== group-stop
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter setpgid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getpid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TSTP; siginfo TSTP code 0x0 self; info none (24)
+the signal true
+stop TSTP event-stop; siginfo TSTP code 0x8014 self; info none (24)
+listen 0
+a request while it listens ESRCH
+nothing more (0)
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop CONT; siginfo CONT code 0x0 tracer; info none (24)
+and SIGCONT true
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+t (tracing stop)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter kill (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+the signal true
+stop STOP event-stop; siginfo STOP code 0x8013 self; info none (24)
+listen 0
+a request while it listens ESRCH
+nothing more (0)
+interrupt 0
+stop STOP event-stop; siginfo STOP code 0x8013 self; info none (24)
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop CONT; siginfo CONT code 0x0 tracer; info none (24)
+and SIGCONT true
+stop TRAP|80; siginfo TRAP code 0x85 self; enter geteuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+t (tracing stop)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+without seize
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+stop TSTP; siginfo TSTP code 0x0 self; info none (24)
+stop TSTP; siginfo EINVAL; info none (24)
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+exited 0
+running
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+stop CONT; siginfo CONT code 0x0 tracer; info none (24)
+exited 0
+parent
+true stop STOP
+true continued
+exited 0 exited 0
+== change-call
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+number 0
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ENOSYS failed 1 (33)
+registers 0 272
+set 0
+leave ok failed 0 (33)
+enter getpid (80)
+leave ok failed 0 (33)
+leave EBADF failed 1 (33)
+leave EACCES failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter close (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 0
+== filter
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
+message 77
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
+exited 6
+with each call
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter prctl (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter seccomp (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getppid (80)
+stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getuid (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave EACCES failed 1 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getppid (80)
+stop TRAP seccomp; siginfo TRAP code 0x705 self; filter getppid data 77 (84)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 6
+without the event
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+exited 38
+untraced exited 38
+== memory
+read 7 [0, 1, 2, 10, 11, 12, 13, 0]
+read nothing -14
+read a part 3
+read across an end 4
+flags EINVAL
+too many 0
+no pieces 0
+nobody ESRCH
+peek 0 0x706050403020100
+peek nowhere EIO
+peek a static 0
+poke 0
+write 1
+write a new page 1
+write its code EFAULT
+poke nowhere EIO
+mine is as it was true
+a part of the registers 0 16 of 272
+an odd size EINVAL
+unknown registers EINVAL
+the same address true
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 129
+== requests
+seize again: EPERM
+attach again: EPERM
+options that are not: EINVAL
+options: 0
+listen without a group stop: EIO
+a signal that is not: EIO
+a request that is not: EIO
+no address for siginfo: EFAULT
+no address for a message: EFAULT
+mask: 0
+mask of another size: EINVAL
+set mask: 0
+mask again: 0
+without KILL and STOP 0x40100
+continue one that runs: ESRCH
+registers of one that runs: ESRCH
+info of one that runs: ESRCH
+peek at one that runs: ESRCH
+interrupt: 0
+nobody: ESRCH
+seize nobody: ESRCH
+seize with an address: EIO
+continue one that is not traced: ESRCH
+interrupt one that is not traced: ESRCH
+seize with options that are not: EIO
+seize with an address: EIO
+seize itself: EPERM
+attach itself: EPERM
+attach: 0
+stop STOP siginfo STOP code 0x80
+interrupt one that was attached: EIO
+listen to one that was attached: EIO
+kill: 0
+killed KILL
+seize one that has ended: EPERM
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP event-stop; siginfo TRAP code 0x8005 self; info none (24)
+exited 0
+== waits
+signo 17 code 4 status 0x85 right one true
+signo 17 code 4 status 0x85 right one true
+nothing
+nothing
+enter getppid (80)
+another thread, its own alone: ECHILD
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; leave ok failed 0 (33)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter exit_group (80)
+exited 9
+a tracer that is not the parent
+before the tracer waits: nothing
+after: true exited 5
+tracer: exited 0
+no child: ECHILD
+== leave
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop USR2; siginfo USR2 code 0x0 self; info none (24)
+detach 0
+again ESRCH
+exited 41
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP|80; siginfo TRAP code 0x85 self; enter getppid (80)
+detach 0
+exited 3
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop STOP; siginfo STOP code 0x0 self; info none (24)
+stop STOP event-stop; siginfo STOP code 0x8013 self; info none (24)
+detach 0
+state T (stopped)
+exited 3
+detach one that runs ESRCH
+exited 0
+== tracer-ends
+in a stop: exited 6
+while it runs: exited 6
+in a stop, to be killed: killed KILL
+while it runs, to be killed: killed KILL
+held 0
+then exited 6
+stopped T (stopped)
+exited 6
+== killed
+at enter: killed KILL
+then ESRCH
+at leave: killed KILL
+then ESRCH
+at signal: killed KILL
+then ESRCH
+at stop: killed KILL
+then ESRCH
+stop TERM; siginfo TERM code 0x0 self; info none (24)
+stop TRAP exit; siginfo TRAP code 0x605 self; info none (24)
+message 0xf
+killed TERM
+stop TERM; siginfo TERM code 0x0 self; info none (24)
+killed KILL
+== exec-in-thread
+first: stop TRAP event-stop siginfo TRAP code 0x8005 self
+again: stop TRAP|80 enter read (80)
+stop TRAP clone; siginfo TRAP code 0x305 self; info none (24)
+a thread true
+stop TRAP event-stop
+the leader true
+stop TRAP exec; siginfo TRAP code 0x405 self; info none (24)
+message is the thread true
+the thread is gone ESRCH
+exited 0
+none left ECHILD
+== status
+in a stop: t (tracing stop), tracer true
+asleep: S (sleeping), tracer true
+in a group stop: t (tracing stop)
+listening: t (tracing stop)
+left: T (stopped), tracer 0
+exited 0
+== who-may
+its own: read ok, maps true, seize 0
+  for root: 0
+its own that changed its numbers: read EPERM, maps false, seize EPERM
+  for root: 0
+its own that lets nobody look: read EPERM, maps false, seize EPERM
+  for root: 0
+another user's: read EPERM, maps false, seize EPERM
+  for root: 0
+another group's: read EPERM, maps false, seize EPERM
+  for root: 0
+with another effective number: read EPERM, maps false, seize EPERM
+  for root: 0
+with another saved number: read EPERM, maps false, seize EPERM
+  for root: 0
+with another saved group: read EPERM, maps false, seize EPERM
+  for root: 0
+with a capability: read EPERM, maps false, seize EPERM
+  for root: 0
+root's: read EPERM, maps false, seize EPERM
+  for root: 0
+init: read EPERM, maps false, seize EPERM
+with that effective number: EPERM
+traced already: EPERM
+a thread of its own: EPERM
+== set-user-id
+untraced: exited 70
+traced by the user: exited 71
+traced by root: exited 70
+one that runs: read EPERM, maps false, seize EPERM

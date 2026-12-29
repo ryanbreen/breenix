@@ -76,8 +76,10 @@ for name in ["mark_thread_group_peers", "mark_group_peer"]:
 row_map = block(manager, "trait ProcessRowMap {") + "\n" + block(
     manager, "impl ProcessRowMap for Rows<ProcessId, Process> {").replace("Rows<", "BTreeMap<") + "\n" + block(
     manager, "pub(crate) enum ReapOutcome {")
-methods = "\n".join(function(manager, name) for name in MANAGER_FNS)
+methods = "\n".join(function(manager, name) for name in MANAGER_FNS).replace("super::ptrace::", "ptrace::")
 signals = "\n".join(function(delivery, name) for name in DELIVERY_FNS)
+# ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
+ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]
 reaper = between(process, "pub struct ReaperState", "/// Process state")
 job = between(process, "/// A stop or continue a parent has not yet collected", "/// Where the row sits")
 has_child_list = child_list.exists()
@@ -182,7 +184,11 @@ impl Signals {
 pub struct Action { pub flags: u64 }
 impl Action { pub fn is_ignore(&self) -> bool { false } }
 pub mod signal {
-    pub mod constants { pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; }
+    pub mod constants {
+        pub const SIGTRAP: u32 = 5;
+        pub const SIGCHLD: u32 = 17;
+        pub const SA_NOCLDWAIT: u64 = 2;
+    }
 }
 
 pub struct Row {
@@ -257,6 +263,11 @@ impl Row {
 pub type Process = Row;
 
 @@ROW_MAP@@
+
+/// ptrace(2)'s states: no row here is traced.
+pub mod ptrace {
+@@PTRACE@@
+}
 
 pub struct Manager { processes: BTreeMap<ProcessId, Row>, designated_init: Option<ProcessId> }
 impl Manager {
@@ -653,7 +664,7 @@ fn join_group(m: &mut Manager, group: u64, pgid: u64) {
 
 harness = (harness.replace("@@CHILDREN_MOD@@", children_mod).replace("@@REAPER_STATE@@", reaper).replace("@@JOB@@", job)
            .replace("@@ROW_MAP@@", row_map).replace("@@METHODS@@", methods).replace("@@SIGNALS@@", signals)
-           .replace("@@GLUE@@", glue))
+           .replace("@@GLUE@@", glue).replace("@@PTRACE@@", ptrace))
 
 with tempfile.TemporaryDirectory(prefix="breenix-exit-walk-") as tmp:
     test = Path(tmp) / "exit_walk.rs"

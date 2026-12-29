@@ -16,6 +16,7 @@
 use super::{errno::ENOMEM, staging::push_reserved, SyscallResult};
 use alloc::{collections::VecDeque, vec::Vec};
 use crate::memory::kmem::push_back_reserved;
+use crate::signal::types::Again;
 use spin::Mutex;
 
 use crate::task::thread::ThreadState;
@@ -767,7 +768,7 @@ pub(crate) fn sys_futex(
     attribution: Option<&crate::profile::futex::FutexCall>,
 ) -> SyscallResult {
     const SWAP_TRIES: u32 = 4;
-    let mut began = None;
+    let mut began = if timeout != 0 { crate::syscall::kept_time() } else { None };
     let mut tries = 0;
     loop {
         let result = futex(
@@ -775,6 +776,13 @@ pub(crate) fn sys_futex(
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             attribution,
         );
+        if matches!(result, SyscallResult::Err(errno) if errno == super::errno::EINTR as u64) {
+            return SyscallResult::Err(if timeout != 0 {
+                crate::syscall::interrupted(Again::Rest, Some(began.unwrap_or(0)))
+            } else {
+                crate::syscall::interrupted(Again::Restart, None)
+            });
+        }
         let fault = matches!(result, SyscallResult::Err(errno) if errno == super::errno::EFAULT as u64);
         if !fault || tries == SWAP_TRIES || !crate::memory::swap::on() {
             return result;

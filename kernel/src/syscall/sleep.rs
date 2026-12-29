@@ -1,5 +1,6 @@
 //! Interruptible sleep, separate from the precision clock syscall path.
 use super::{time::Timespec, userptr, SyscallResult};
+use crate::signal::types::Again;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(target_arch = "aarch64")]
@@ -86,7 +87,8 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
     let deadline = if absolute {
         requested
     } else {
-        i128::from(crate::signal::monotonic_nanos()) + requested
+        // Made once more after a stop for a tracer, it still ends when it would have.
+        super::kept_time().map_or_else(|| i128::from(crate::signal::monotonic_nanos()) + requested, i128::from)
     };
     let now = if realtime {
         crate::time::wall_sample().realtime()
@@ -149,7 +151,11 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
                 return SyscallResult::Err(e);
             }
         }
-        SyscallResult::Err(4)
+        SyscallResult::Err(if absolute {
+            super::interrupted(Again::NoHandler, None)
+        } else {
+            super::interrupted(Again::Rest, Some(u64::try_from(deadline).unwrap_or(u64::MAX)))
+        })
     } else {
         SyscallResult::Ok(0)
     }

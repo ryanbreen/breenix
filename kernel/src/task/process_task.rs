@@ -1580,7 +1580,7 @@ impl ProcessScheduler {
                 let sigchld_withheld = thread_row
                     || manager
                         .find_process_by_thread(thread_id)
-                        .is_some_and(|(pid, _)| manager.leader_waits_for_group(pid));
+                        .is_some_and(|(pid, _)| manager.leader_waits_for_group(pid) || manager.held_for_tracer(pid));
                 let terminal_exit = manager.find_process_by_thread(thread_id)
                     .map(|(pid, _)| pid)
                     .and_then(|pid| crate::tty::ctty::on_exit_locked(manager, pid));

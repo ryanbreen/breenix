@@ -12,7 +12,7 @@ use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::process::{manager, ProcessId};
 use crate::signal::constants::*;
-use crate::signal::types::{SigInfo, SignalAction, StackT};
+use crate::signal::types::{Again, SigInfo, SignalAction, StackT};
 use crate::socket::owner::Target;
 
 /// Userspace address limit - addresses must be below this to be valid userspace (x86_64)
@@ -371,6 +371,7 @@ fn send_to_survivors() {
         {
             crate::task::process_task::wake_group_parent(told, child);
         }
+        while super::ptrace::release_one() {}
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
         let Some((pid, sig, parent, uid)) =
             crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
@@ -817,7 +818,7 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
             // A stopped process runs nothing until SIGCONT; what is pending
             // waits for it. Every other wakeup below requires a pending,
             // unblocked, non-ignored disposition.
-            if process.job.stopped.is_some()
+            if process.held_by_stop()
                 || (!process.signals.has_deliverable_signals()
                     && process
                         .signals
@@ -1446,7 +1447,7 @@ pub fn sys_pause_with_frame(_frame: &super::handler::SyscallFrame) -> SyscallRes
         return SyscallResult::Err(3);
     };
     wait_for_signal(tid);
-    SyscallResult::Err(4)
+    SyscallResult::Err(super::interrupted(Again::NoHandler, None))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1455,6 +1456,12 @@ const USER_RFLAGS_MASK: u64 = 0x0000_0CD5;
 /// RFLAGS bits that must always be set (IF = interrupts enabled) (x86_64)
 #[cfg(target_arch = "x86_64")]
 const REQUIRED_RFLAGS: u64 = 0x0000_0200;
+
+/// `rflags` as user mode may have them.
+#[cfg(target_arch = "x86_64")]
+pub fn user_rflags(rflags: u64) -> u64 {
+    rflags & USER_RFLAGS_MASK | REQUIRED_RFLAGS
+}
 
 /// rt_sigreturn() - Return from signal handler with frame access (x86_64)
 ///
@@ -1524,7 +1531,7 @@ pub fn sys_sigreturn_with_frame(frame: &mut super::handler::SyscallFrame) -> Sys
     // SECURITY: Sanitize RFLAGS - only allow user-modifiable bits
     // Must keep IF (interrupt flag) set, IOPL=0, VM=0, etc.
     // This prevents userspace from disabling interrupts or escalating privilege
-    frame.rflags = (ctx.eflags & USER_RFLAGS_MASK) | REQUIRED_RFLAGS;
+    frame.rflags = user_rflags(ctx.eflags);
 
     // Restore general-purpose registers
     frame.rax = ctx.rax;
@@ -1838,7 +1845,7 @@ fn sigsuspend(mask_ptr: u64, sigsetsize: u64) -> SyscallResult {
         m.route_pending_signals_to(tid);
     }
     wait_for_signal(tid);
-    SyscallResult::Err(4)
+    SyscallResult::Err(super::interrupted(Again::NoHandler, None))
 }
 
 /// alarm(seconds) - Schedule a SIGALRM signal to be delivered after the specified time
@@ -2069,6 +2076,10 @@ pub fn sys_setitimer(which: i32, new_value: u64, old_value: u64) -> SyscallResul
 #[cfg(target_arch = "aarch64")]
 const USER_SPACE_END: u64 = crate::memory::layout::USER_STACK_REGION_END;
 
+/// PSTATE bits user code may set: NZCV, DIT and SSBS.
+#[cfg(target_arch = "aarch64")]
+pub const USER_PSTATE_MASK: u64 = 0xf000_0000 | (1 << 24) | (1 << 12);
+
 #[cfg(target_arch = "aarch64")]
 pub fn sys_pause_with_frame_aarch64(
     _frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame,
@@ -2077,7 +2088,7 @@ pub fn sys_pause_with_frame_aarch64(
         return SyscallResult::Err(3);
     };
     wait_for_signal(tid);
-    SyscallResult::Err(4)
+    SyscallResult::Err(super::interrupted(Again::NoHandler, None))
 }
 
 /// rt_sigreturn() - Return from signal handler with frame access (ARM64)
@@ -2102,8 +2113,6 @@ pub fn sys_sigreturn_with_frame_aarch64(
 ) -> SyscallResult {
     use crate::signal::types::{FpsimdContext, SignalFrame};
 
-    /// PSTATE bits user code may set: NZCV, DIT and SSBS.
-    const USER_PSTATE_MASK: u64 = 0xf000_0000 | (1 << 24) | (1 << 12);
 
     let current_thread_id = match crate::task::scheduler::current_thread_id() {
         Some(id) => id,

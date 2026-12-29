@@ -120,6 +120,7 @@ struct Process {
     oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_end_status: Option<i32>,
     namespaces: process::namespaces::Namespaces,
     limits: Arc<process::limits::Limits>, children: ChildList, environment: Vec<Vec<u8>>,
+    trace: Option<Box<process::ptrace::Trace<ProcessId>>>,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
@@ -128,8 +129,10 @@ impl Process {
             oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_end_status: None,
             namespaces: process::namespaces::Namespaces(0),
             limits: Arc::new(process::limits::Limits), children: ChildList::new(), environment: Vec::new(),
+            trace: None,
         })
     }
+    fn note_event(&mut self, _: u32, _: u64) {}
     @ADD_CHILD@
     @RESERVE_CHILD@
 }
@@ -144,6 +147,7 @@ mod syscall {
 mod process {
     #[path = "@ROOT@/kernel/src/process/capability.rs"] pub mod capability;
     #[path = "@ROOT@/kernel/src/process/seccomp.rs"] pub mod seccomp;
+    #[path = "@ROOT@/kernel/src/process/ptrace.rs"] pub mod ptrace;
     pub mod namespaces {
         /// Told apart by a number, to see that a child has its parent's.
         #[derive(Clone, Debug, PartialEq, Eq)] pub struct Namespaces(pub u32);
@@ -178,6 +182,7 @@ impl Manager {
     fn try_reserve_ready(&mut self) -> Result<(), std::collections::TryReserveError> {
         self.ready_queue.try_reserve(1)
     }
+    fn start_traced(_: &mut Process, _: Box<process::ptrace::Trace<ProcessId>>) { unreachable!("nobody traces the parent") }
     // Substitute ELF loading and page-table setup. The child signal state
     // uses the production Process initializer and SignalState implementation.
     fn build_process_with_argv_at(

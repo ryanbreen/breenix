@@ -260,6 +260,11 @@ pub fn set_user_fs_base(base: u64) -> crate::syscall::SyscallResult {
     SyscallResult::Ok(0)
 }
 
+/// The running thread's FS base, as ARCH_SET_FS or its creator left it.
+pub fn user_fs_base() -> u64 {
+    crate::per_cpu::current_thread().map_or(0, |thread| thread.context.user_fs_base)
+}
+
 /// Exec discards the old image's FS base. Clear the current thread's
 /// ARCH_SET_FS state and install the base its next dispatch would restore,
 /// because exec returns to the new image without a context switch.

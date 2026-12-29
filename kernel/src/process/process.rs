@@ -632,6 +632,9 @@ pub struct Process {
 
     /// What the row's new parent is still owed (`ProcessManager::take_adopted`).
     pub adopted: Adopted,
+
+    /// Who traces this row's thread, and the stop it is in (`process::ptrace`).
+    pub trace: Option<Box<super::ptrace::Trace<ProcessId>>>,
 }
 
 /// Memory usage tracking
@@ -680,6 +683,77 @@ impl Drop for Process {
 }
 
 impl Process {
+    /// Whether a job-control stop keeps this row's thread from user mode. A
+    /// traced thread's tracer says when it goes on.
+    pub fn held_by_stop(&self) -> bool {
+        self.job.stopped.is_some() && !self.signals.is_traced()
+    }
+
+    /// After a change to `trace`: the thread's waits end and it looks at its
+    /// row before it returns to user mode, while it owes its tracer a stop, and
+    /// looks at each system call while the tracer watches them.
+    pub fn note_trace(&mut self) {
+        let trace = self.trace.as_deref();
+        let owes = trace.is_some_and(|trace| trace.owes_stop());
+        self.signals.thread.entry.set_traced(trace.is_some_and(|trace| trace.watches_calls()));
+        self.signals.set_owes(owes);
+        if trace.is_some_and(|trace| trace.leave) {
+            self.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Trace this row's thread with `fresh`: from now on its tracer, and not a
+    /// stop of its process, keeps it from user mode. The box comes back, for
+    /// the caller to drop once PROCESS_MANAGER is released, when the row still
+    /// has one, from a tracer that let the thread go in a stop.
+    pub fn begin_tracing(&mut self, fresh: Box<super::ptrace::Trace<ProcessId>>) -> Option<Box<super::ptrace::Trace<ProcessId>>> {
+        let spare = match self.trace.as_mut() {
+            Some(old) => {
+                old.attach_again(&fresh);
+                Some(fresh)
+            }
+            None => {
+                self.trace = Some(fresh);
+                None
+            }
+        };
+        self.signals.set_traced(true);
+        if self.job.stopped.is_some() {
+            if let Some(trace) = self.trace.as_mut() {
+                trace.process_stopped();
+            }
+            self.signals.thread.mirror.set_job_stopped(false);
+            self.job.parked = false;
+        }
+        self.note_trace();
+        spare
+    }
+
+    /// Something that its tracer asked to hear of happened in this row's
+    /// thread, which tells it at the end of its system call.
+    pub fn note_event(&mut self, event: u32, message: u64) {
+        if let Some(trace) = self.trace.as_mut().filter(|trace| !trace.gone && trace.wants(event)) {
+            trace.event = Some((event, message));
+            self.note_trace();
+        }
+    }
+
+    /// The row has executed a program: its tracer hears of that by the event,
+    /// or, when it attached and did not ask for that, by a SIGTRAP.
+    pub fn note_traced_exec(&mut self) {
+        use super::ptrace::event;
+        use crate::signal::constants::{SIGTRAP, SI_USER};
+        let own = self.id.as_u64();
+        let Some(trace) = self.trace.as_mut().filter(|trace| !trace.gone) else { return };
+        let former = trace.former.take().unwrap_or(own);
+        let trap = !trace.seized && !trace.wants(event::EXEC);
+        self.note_event(event::EXEC, former);
+        if trap {
+            let info = crate::signal::SigInfo::sender(SI_USER, own as u32, self.cred.uid);
+            self.signals.generate(SIGTRAP, info, false);
+        }
+    }
+
     /// Create a new process: the boot and test form of `try_new`, which stops
     /// the kernel when a refusal leaves it no process to create.
     pub fn new(id: ProcessId, name: String, entry_point: VirtAddr) -> Self {
@@ -765,6 +839,7 @@ impl Process {
             address_space_release_deferred: false,
             group_exit_reported: false,
             adopted: Adopted::Settled,
+            trace: None,
         })
     }
 

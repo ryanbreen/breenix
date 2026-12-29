@@ -13,7 +13,7 @@ use super::userptr;
 use super::SyscallResult;
 use crate::process::process::{Adopted, JobReport, Process};
 use crate::process::{ProcessId, ProcessManager};
-use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED};
+use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED, CLD_TRAPPED};
 use core::sync::atomic::Ordering;
 
 /// Ensure TTBR0 is set to the current thread's process page tables.
@@ -93,11 +93,16 @@ enum Event {
     Stopped(u32),
     /// The child was continued.
     Continued,
+    /// A thread that the caller traces is in a stop for its tracer: the high
+    /// half of its wait status (ptrace(2)).
+    Traced(u32),
 }
 
 /// What a scan found.
 struct Found {
-    /// The waiting process, the reaper an exit's reap claim records.
+    /// The waiting process, the reaper an exit's reap claim records. For a
+    /// thread that it traces and that is no child of its own, `complete_wait`
+    /// takes the trace instead.
     reaper: ProcessId,
     pid: ProcessId,
     uid: u32,
@@ -122,10 +127,9 @@ fn scan(
 ) -> Result<Option<Found>, u64> {
     const NO_CHILD: u64 = ECHILD as u64;
     // wait(2): __WCLONE without __WALL waits only for children whose exit
-    // sends a signal other than SIGCHLD, and clone makes none.
-    if options & (WCLONE | WALL) == WCLONE {
-        return Err(NO_CHILD);
-    }
+    // sends a signal other than SIGCHLD, and clone makes none. The threads that
+    // the caller traces are waited for either way.
+    let children = options & (WCLONE | WALL) != WCLONE;
     let mut guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(NO_CHILD)?;
     let (reaper, caller) = manager.find_process_by_thread(thread_id).ok_or(NO_CHILD)?;
@@ -134,7 +138,20 @@ fn scan(
     }
     let mut no_child = true;
     let mut found = None;
-    for pid in manager.wait_children(reaper, options & WNOTHREAD != 0)? {
+    let selected = |child: &Process| match *selector {
+        Selector::Pid(wanted) => child.id == wanted,
+        Selector::Group(pgid) => child.pgid == pgid,
+        Selector::CallerGroup | Selector::Any => true,
+    };
+    for child in manager.tracees(reaper, options & WNOTHREAD != 0).filter(|child| selected(child)) {
+        no_child = false;
+        if let Some(event) = traced_event(manager, child, options) {
+            found = Some(Found { reaper, pid: child.id, uid: child.cred.uid, event });
+            break;
+        }
+    }
+    let children = if children { Some(manager.wait_children(reaper, options & WNOTHREAD != 0)?) } else { None };
+    for pid in children.into_iter().flatten().take_while(|_| found.is_none()) {
         let Some(child) = manager.get_process(pid) else {
             continue;
         };
@@ -142,16 +159,17 @@ fn scan(
         if child.adopted == Adopted::Declined {
             continue;
         }
-        let selected = match *selector {
-            Selector::Pid(wanted) => pid == wanted,
-            Selector::Group(pgid) => child.pgid == pgid,
-            Selector::CallerGroup | Selector::Any => true,
-        };
-        if !selected {
+        if !selected(child) {
             continue;
         }
         no_child = false;
-        if let Some(event) = reportable(manager, child, options) {
+        let event = reportable(manager, child, options).filter(|event| match event {
+            Event::Exited(_) => !manager.held_for_tracer(pid),
+            // The caller traces the child, and hears of its stops from it.
+            Event::Stopped(_) => !manager.traces(reaper, pid),
+            Event::Continued | Event::Traced(_) => true,
+        });
+        if let Some(event) = event {
             found = Some(Found { reaper, pid, uid: child.cred.uid, event });
             break;
         }
@@ -163,10 +181,25 @@ fn scan(
     };
     if options & WNOWAIT == 0 && !matches!(found.event, Event::Exited(_)) {
         if let Some(child) = guard.as_mut().and_then(|manager| manager.get_process_mut(found.pid)) {
-            child.job.report = None;
+            match (&found.event, child.trace.as_mut()) {
+                (Event::Traced(_), Some(trace)) => {
+                    let _ = trace.report(false);
+                }
+                _ => child.job.report = None,
+            }
         }
     }
     Ok(Some(found))
+}
+
+/// What a wait of its tracer reports of `child`: its end, or the stop it is in,
+/// which no option has to ask for.
+fn traced_event(manager: &ProcessManager, child: &Process, options: u32) -> Option<Event> {
+    if child.is_terminated() {
+        let ended = options & WEXITED != 0 && !manager.leader_waits_for_group(child.id);
+        return ended.then(|| Event::Exited(child.exit_code.unwrap_or(0)));
+    }
+    child.trace.as_ref()?.reportable().map(Event::Traced)
 }
 
 /// The change of `child` that a wait with `options` reports. A child that has
@@ -285,6 +318,7 @@ fn wait_status(event: Event) -> i32 {
         Event::Exited(code) => (code & 0xff) << 8,
         Event::Stopped(sig) => ((sig as i32) << 8) | 0x7f,
         Event::Continued => 0xffff,
+        Event::Traced(code) => ((code as i32) << 8) | 0x7f,
     }
 }
 
@@ -427,6 +461,7 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
             Event::Exited(code) => crate::signal::types::child_exit_code_status(code),
             Event::Stopped(sig) => (CLD_STOPPED, sig as i32),
             Event::Continued => (CLD_CONTINUED, crate::signal::constants::SIGCONT as i32),
+            Event::Traced(code) => (CLD_TRAPPED, code as i32),
         };
         info[0] = crate::signal::constants::SIGCHLD as i32;
         info[2] = code;
@@ -464,6 +499,8 @@ fn complete_wait(
     let mut claim_refused = false;
     if crate::task::scheduler::current_thread_id().is_some() {
         let mut evicted = None;
+        let mut trace = None;
+        let mut told = None;
         // A reap changes what the process's other threads wait for: with the
         // child gone, a wait for it alone, or for any child when it was the
         // last, fails with ECHILD. They are named in the hold of the reap.
@@ -471,22 +508,40 @@ fn complete_wait(
         {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
-                let owner = manager.get_process(child_pid).and_then(|child| child.parent);
-                if let Some(parent) = owner.and_then(|owner| manager.get_process_mut(owner)) {
-                    parent.children.retain(|&id| id != child_pid);
-                }
-                match manager.reap_row(child_pid, reaper, exit_code) {
-                    crate::process::manager::ReapOutcome::Claimed(row) => {
-                        evicted = row;
+                // A tracer that is not the parent has its trace to claim, and
+                // leaves the child to its parent, or a thread to nobody.
+                let held = manager.held_for_tracer(child_pid);
+                if held && !manager.traces(reaper, child_pid) {
+                    claim_refused = true;
+                } else {
+                    trace = manager.get_process_mut(child_pid).and_then(|child| child.trace.take());
+                    if held {
+                        let tracer = trace.as_ref().map_or(reaper, |trace| trace.tracer.process);
+                        told = manager.end_told_late(child_pid, tracer);
                         waiters = manager.child_waiters_beside(reaper);
+                    } else {
+                        let owner = manager.get_process(child_pid).and_then(|child| child.parent);
+                        if let Some(parent) = owner.and_then(|owner| manager.get_process_mut(owner)) {
+                            parent.children.retain(|&id| id != child_pid);
+                        }
+                        match manager.reap_row(child_pid, reaper, exit_code) {
+                            crate::process::manager::ReapOutcome::Claimed(row) => {
+                                evicted = row;
+                                waiters = manager.child_waiters_beside(reaper);
+                            }
+                            crate::process::manager::ReapOutcome::Refused => claim_refused = true,
+                        }
                     }
-                    crate::process::manager::ReapOutcome::Refused => claim_refused = true,
                 }
             }
         }
         // Condition C8: the row destructor runs after the guard is released, so
         // no `Process` drop happens inside the DAIF-masked PM window.
         drop(evicted);
+        drop(trace);
+        if let Some(told) = told {
+            crate::task::process_task::wake_group_parent(told, child_pid);
+        }
         crate::task::process_task::wake_child_waiters(waiters, child_pid);
         log::debug!(
             "complete_wait: reap arm for child {} ({})",

@@ -271,7 +271,7 @@ impl ProcessCredentials {
     }
 
     /// Whether this process may read `target`'s private state
-    /// (`privilege::may_inspect`): with CAP_SYS_PTRACE it may; otherwise this
+    /// (`ProcessManager::may_access`): with CAP_SYS_PTRACE it may; otherwise this
     /// process's real user and group must equal each of the target's three, the target
     /// must have kept its effective IDs at and since exec, and must hold no
     /// capability that this process lacks (ptrace(2), "Ptrace access mode checking").

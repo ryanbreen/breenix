@@ -2486,7 +2486,9 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
 
     let state = if process.is_terminated() {
         b'Z'
-    } else if process.job.stopped.is_some() {
+    } else if process.trace.as_ref().is_some_and(|trace| trace.held()) {
+        b't'
+    } else if process.held_by_stop() {
         b'T'
     } else {
         match scheduler_state {
@@ -2594,6 +2596,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
         "\n\
          Pid:\t{}\n\
          PPid:\t{}\n\
+         TracerPid:\t{}\n\
          State:\t{}\n\
          Uid:\t{}\t{}\t{}\t{}\n\
          Gid:\t{}\t{}\t{}\t{}\n\
@@ -2616,6 +2619,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
          CowCopies:\t{}\n{}",
         tid.unwrap_or(pid),
         ppid,
+        process.trace.as_ref().filter(|trace| !trace.gone).map_or(0, |trace| trace.tracer.thread.as_u64()),
         state_str,
         // Real, effective, saved and file-system IDs; the file-system ID
         // is the effective one.
@@ -2669,16 +2673,18 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     // The memory fields come from the address space, read under its own
     // locks before PROCESS_MANAGER is taken, as /proc/[pid]/status does.
     let memory = crate::memory::address_space::MemorySnapshot::of_process(pid);
-    let private = crate::process::privilege::require_inspect(pid).is_ok();
     let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref().ok_or(ENOENT)?;
     let process = manager.get_process(ProcessId::new(pid)).ok_or(ENOENT)?;
+    let private = !process.is_terminated() && crate::process::privilege::may_look(manager, ProcessId::new(pid));
 
     let comm = process.comm;
 
     let state = if process.is_terminated() {
         b'Z'
-    } else if process.job.stopped.is_some() {
+    } else if process.trace.as_ref().is_some_and(|trace| trace.held()) {
+        b't'
+    } else if process.held_by_stop() {
         b'T'
     } else {
         match scheduler_state {
