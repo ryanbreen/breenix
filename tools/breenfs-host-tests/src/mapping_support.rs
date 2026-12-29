@@ -774,6 +774,12 @@ impl HostBinding {
     pub fn store(&self, offset: u64, byte: u8) -> Result<(), HostFault> {
         self.access(offset, Some(byte)).map(|_| ())
     }
+    /// A copy of the kernel's that may not wait: whether it stored.
+    pub fn store_unwaited(&self, offset: u64, bytes: &[u8]) -> bool {
+        let node = &self.0.node;
+        node.map.state.inner.lock()
+            .store_unwaited(node, offset / PAGE_SIZE, (offset % PAGE_SIZE) as usize, bytes)
+    }
     pub fn has_leaf(&self, index: u64) -> bool {
         let inner = self.0.node.map.state.inner.lock();
         inner.bindings.iter().find(|rec| rec.id == self.0.id).unwrap()
@@ -795,7 +801,7 @@ impl HostBinding {
         let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
         if store.is_some() && shared {
-            match inner.stores(&self.0.node, index, true, true) {
+            match inner.stores(&self.0.node, index, true) {
                 Stores::Taken => {}
                 Stores::NotYet => panic!("a store is none"),
                 Stores::Refused => return Err(HostFault::Sigbus),

@@ -20,6 +20,11 @@
 //! So the mount stops (`Stopped`): nothing more is written, reads get what was
 //! written, and each `sync` from then on fails.
 //!
+//! A power cut on a disk that takes writes out of order can leave a block of a
+//! file that was being written with what it had before, even though its pointer
+//! is there: nothing but a journal keeps ext2 from that, and e2fsck repairs the
+//! tree and not such bytes. It was so before writes were held back too.
+//!
 //! Whoever writes with a lock that others of the mount wait for asks for room
 //! before it takes that (`make_room`). Then no write waits with the lock: there
 //! is a place for each block of one step, and memory for it when no one else has

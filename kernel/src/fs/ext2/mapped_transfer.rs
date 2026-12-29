@@ -53,12 +53,18 @@ impl DataFile {
     }
 
     /// At most `STEP_BYTES`, and with `new` only the blocks that the file does
-    /// not have yet.
+    /// not have yet. Otherwise a block that it does not have and that is all zeros
+    /// stays a hole, which reads the same: a program's store gave it its block.
     fn step(&self, offset: u64, bytes: &[u8], new: bool) -> Result<(), &'static str> {
         let end = offset + bytes.len() as u64;
         let size = self.superblock.block_size();
         let first = offset / size as u64;
         let last = end.div_ceil(size as u64);
+        let zeros = |logical: u64| {
+            let at = logical * size as u64;
+            let part = at.saturating_sub(offset) as usize..(at + size as u64).min(end).saturating_sub(offset) as usize;
+            bytes[part].iter().all(|byte| *byte == 0)
+        };
         let mut blocks = Vec::new();
         blocks
             .try_reserve_exact((last - first) as usize)
@@ -82,6 +88,7 @@ impl DataFile {
                             .map_err(super::block_group::device_error("Failed to read mapped block pointer"))?;
                     let (physical, allocated) = match existing {
                         Some(_) if new => continue,
+                        None if !new && zeros(logical) => continue,
                         Some(block) => (block, false),
                         None => (
                             super::block_group::allocate_data_block(

@@ -300,7 +300,7 @@
         },
         {
           "id": "file-msync-read",
-          "title": "Stores into a MAP_SHARED mapping of a sparse file are on disk when msync(MS_SYNC) returns: the file has the disk blocks they need (st_blocks), and read() returns them"
+          "title": "Stores into a MAP_SHARED mapping of a sparse file are on the disk when msync(MS_SYNC) returns: the disk itself has them on ext2, and elsewhere the file has the disk blocks they need (st_blocks); read() returns them"
         },
         {
           "id": "file-write-seen",

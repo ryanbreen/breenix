@@ -21,6 +21,8 @@ static IDLE: &str = "service reached its idle wait";
 mod task {
     pub mod thread {
         pub enum ThreadState { BlockedOnIO }
+        pub struct KillCustody;
+        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(Self) } }
     }
     pub mod waitqueue {
         use super::thread::ThreadState;

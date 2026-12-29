@@ -2,11 +2,13 @@
 //! operation left the tree inconsistent.
 //!
 //! It takes no change: every call that would make one is EROFS, no file is
-//! mapped for writing, and a store through an older mapping is SIGBUS. What is
-//! in memory is read as it was written, and the rest from the disk. fsync(2) and
-//! an ordinary unmount are EIO. What only waits for the disk is dropped here, and
-//! a forced unmount, the last user of a mount that was taken away, and the end of
-//! the machine give up the rest (`give_up`), so nothing waits for this disk again.
+//! mapped for writing, and a store through an older mapping is SIGBUS, but for one
+//! between the second refusal and the service's next step, which stays in memory
+//! alone. What is in memory is read as it was written, and the rest from the disk.
+//! fsync(2) and an ordinary unmount are EIO. What only waits for the disk is
+//! dropped here, and a forced unmount, the last user of a mount that was taken
+//! away, and the end of the machine give up the rest (`give_up`), so nothing
+//! waits for this disk again.
 use super::{fs_write_raw, live_inode::MountPin, slot_for, Ext2Fs, Finalize};
 
 impl Ext2Fs {

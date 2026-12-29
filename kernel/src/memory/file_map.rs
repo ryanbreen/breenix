@@ -1075,7 +1075,8 @@ const PAGE_STAGED_GEN: u32 = 1 << 12;
 /// WRITEBACK tag mirrors it. Reclaim and the clean-page drops keep the page.
 const PAGE_IN_GENERATION: u32 = 1 << 13;
 /// The page's write-back never finds the disk full: the file has all of its
-/// blocks (`FileSystem::reserve`). Until then no mapping stores into it.
+/// blocks (`FileSystem::reserve`). Until then no program stores into it through
+/// a mapping. A page that gets more blocks, as the file grows, loses this.
 const PAGE_RESERVED: u32 = 1 << 14;
 
 /// Pages the caches hold (`resident_pages` in `/proc/breenix/pagecache`).
@@ -3695,7 +3696,8 @@ impl MapState {
     /// place, and removes every entry there. Allocates nothing when prepared.
     /// claim-lint:ok: kernel/src/memory/file_map.rs transition retains the reserved-capacity PageVec and revocation algorithm.
     pub(crate) fn transition(&self, size: u64) {
-        let (old, boundary, unreserved) = {
+        self.unreserve(size);
+        let old = {
             let mut inner = self.state.inner.lock();
             let old = inner.mapped_size;
             if size == old {
@@ -3703,22 +3705,15 @@ impl MapState {
             }
             inner.mapped_size = size;
             let boundary = old.min(size);
-            let mut unreserved = false;
             if boundary % PAGE_SIZE != 0 {
                 if let Some(page) = inner.pages.get(boundary / PAGE_SIZE) {
                     page.zero_from(boundary % PAGE_SIZE);
-                    // Its blocks past the smaller size are not the file's.
-                    unreserved = page.has(PAGE_RESERVED);
-                    page.set(PAGE_CODE_SYNCED | PAGE_RESERVED, false);
+                    page.set(PAGE_CODE_SYNCED, false);
                 }
                 inner.sync_if_executable(boundary / PAGE_SIZE);
             }
             if size > old {
                 inner.add_holes(pages(old), pages(size));
-                drop(inner);
-                if unreserved {
-                    self.revoke(boundary / PAGE_SIZE, pages(boundary), Entries::Stores);
-                }
                 return;
             }
             // A population's copy of the boundary page or a page past the new
@@ -3735,12 +3730,25 @@ impl MapState {
             inner.holes.truncate_from(keep);
             inner.poisoned.truncate_from(keep);
             self.refresh(&inner);
-            (old, boundary, unreserved)
+            old
         };
         self.revoke(pages(size), pages(old), Entries::All);
-        if unreserved {
-            self.revoke(boundary / PAGE_SIZE, pages(boundary), Entries::Stores);
-        }
+    }
+
+    /// Before the file ends at `size`: in the page at the smaller size, the
+    /// blocks from there on are not the reserved ones, so a program's next store
+    /// asks for them. No store comes between this and the new size, as the
+    /// caller has the file, which `FileSystem::reserve` waits for.
+    fn unreserve(&self, size: u64) {
+        let boundary = {
+            let inner = self.state.inner.lock();
+            let boundary = inner.mapped_size.min(size);
+            let page = inner.pages.get(boundary / PAGE_SIZE).filter(|page| page.has(PAGE_RESERVED));
+            let Some(page) = page.filter(|_| size != inner.mapped_size && boundary % PAGE_SIZE != 0) else { return };
+            page.set(PAGE_RESERVED, false);
+            boundary
+        };
+        self.revoke(boundary / PAGE_SIZE, pages(boundary), Entries::Stores);
     }
 
     /// Take the entries of shared writable mappings away: each store after this
@@ -6715,7 +6723,7 @@ fn resolve_file_page(
     let store = access == Access::Write;
     let mut entry = prot;
     if shared && writable {
-        match inner.stores(object, index, store, fill.is_some()) {
+        match inner.stores(object, index, store) {
             Stores::Taken => {}
             Stores::NotYet => entry = Protection::from_bits_truncate(prot.bits() & !Protection::WRITE.bits()),
             Stores::Refused => return FaultOutcome::Signal(SIGBUS),
@@ -6761,35 +6769,84 @@ enum Stores {
 
 impl MapInner {
     /// For the resident page `index` of `object` in a shared writable mapping:
-    /// `store` says that this access is one, and `waits` that its fault can leave
-    /// work. One that cannot takes a page as it is: a full disk is an error of
-    /// the write-back then.
-    fn stores(&mut self, object: &VNode, index: u64, store: bool, waits: bool) -> Stores {
+    /// `store` says that this access is one.
+    fn stores(&mut self, object: &VNode, index: u64, store: bool) -> Stores {
         let fs = &object.filesystem;
         let Some(page) = self.pages.get(index) else { return Stores::Refused };
         match (fs.has_stopped(), store) {
             (true, true) => return Stores::Refused,
             (true, false) => return Stores::NotYet,
             (false, false) if fs.reserves() => return Stores::NotYet,
-            (false, true) if waits && fs.reserves() && !page.has(PAGE_RESERVED) => return Stores::Unreserved,
+            (false, true) if fs.reserves() && !page.has(PAGE_RESERVED) => return Stores::Unreserved,
             _ => {}
         }
-        // A new version: a writeback receipt for the old one no longer holds.
-        page.desc().bump_version();
         // Stores through this entry change the bytes without a fault.
-        page.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
+        self.note_stores(object, index);
+        Stores::Taken
+    }
+
+    /// Page `index` counts as dirty from now on.
+    fn note_stores(&mut self, object: &VNode, index: u64) {
+        if let Some(page) = self.pages.get(index) {
+            // A new version: a writeback receipt for the old one no longer holds.
+            page.desc().bump_version();
+            page.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
+        }
         self.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
-        Stores::Taken
+    }
+
+    /// Store `bytes` at `within` of page `index` for the kernel itself, which may
+    /// not wait for the page's blocks: whether it could. No entry changes, so a
+    /// program's next store asks for them. A disk that is full until then is an
+    /// error of the write-back.
+    fn store_unwaited(&mut self, object: &VNode, index: u64, within: usize, bytes: &[u8]) -> bool {
+        let fs = &object.filesystem;
+        if index >= pages(self.mapped_size) || !fs.reserves() || fs.has_stopped() {
+            return false;
+        }
+        let Some(to) = self.pages.get(index).map(|page| page.ptr()) else { return false };
+        assert!(within + bytes.len() <= PAGE_SIZE as usize);
+        self.note_stores(object, index);
+        // SAFETY: the cache keeps the frame while its lock is held, and the
+        // bytes end within it. A program can store there too, as into any page.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), to.add(within), bytes.len()) };
+        self.sync_if_executable(index);
+        true
     }
 }
 
-/// Have the fault give the page its blocks once it has dropped its locks. The
-/// access then runs again.
-fn leave_reserve(object: &Arc<VNode>, index: u64, fill: Option<&mut Option<FaultFill>>) -> FaultOutcome {
-    if let Some(fill) = fill {
-        *fill = Some(FaultFill { handle: object.clone(), index, cluster: None });
+/// Go on with a kernel copy to `address` that ended at a store which may not wait
+/// for the page's blocks (`Stores::Unreserved`): how many of `bytes` are there now,
+/// at most to the end of the page. None for any other reason to end.
+pub(crate) fn store_unwaited(address: u64, bytes: &[u8]) -> usize {
+    use super::address_space::{current_for_fault, fault_mode, FaultMode};
+    if fault_mode(crate::arch_interrupts_enabled()) == FaultMode::Sleepable {
+        return 0;
     }
+    let Some(mapping) = current_for_fault().and_then(|space| space.fault_mapping()) else { return 0 };
+    let Some(vma) = mapping.vmas.find(address) else { return 0 };
+    let Some(binding) = vma.backing.as_ref() else { return 0 };
+    if !vma.flags.contains(MmapFlags::SHARED) || !vma.prot.contains(Protection::WRITE) {
+        return 0;
+    }
+    let object = &binding.handle;
+    let Some(mut inner) = object.map.state.inner.try_lock() else { return 0 };
+    let Some(rec) = inner.bindings.iter().find(|rec| rec.id == binding.id) else { return 0 };
+    if address < rec.va || !rec.covers(rec.index(address)) {
+        return 0;
+    }
+    let (index, within) = (rec.index(address), (address % PAGE_SIZE) as usize);
+    let count = bytes.len().min(PAGE_SIZE as usize - within);
+    if inner.store_unwaited(object, index, within, &bytes[..count]) { count } else { 0 }
+}
+
+/// Have the fault give the page its blocks once it has dropped its locks. The
+/// access then runs again. Only the kernel's own copy has a fault that may not
+/// wait: it ends there, and `store_unwaited` goes on.
+fn leave_reserve(object: &Arc<VNode>, index: u64, fill: Option<&mut Option<FaultFill>>) -> FaultOutcome {
+    let Some(fill) = fill else { return FaultOutcome::Signal(SIGBUS) };
+    *fill = Some(FaultFill { handle: object.clone(), index, cluster: None });
     FaultOutcome::Resolved
 }
 
@@ -6811,7 +6868,7 @@ fn store_shared(
     if index >= pages(inner.mapped_size) {
         return FaultOutcome::Signal(SIGBUS);
     }
-    match inner.stores(object, index, true, fill.is_some()) {
+    match inner.stores(object, index, true) {
         Stores::Taken => {}
         Stores::Unreserved => return leave_reserve(object, index, fill),
         Stores::NotYet | Stores::Refused => return FaultOutcome::Signal(SIGBUS),

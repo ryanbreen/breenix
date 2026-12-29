@@ -205,6 +205,44 @@ fn a_page_that_was_cut_asks_for_its_blocks_again() {
     assert_eq!((mapping.load(PAGE), mapping.load(PAGE + 1)), (Ok(7), Ok(8)));
 }
 
+/// So have the new blocks of the page that a growth begins in.
+#[test]
+fn a_page_that_grew_asks_for_its_new_blocks() {
+    let _turn = mount();
+    let files = files(4_714_015);
+    let (_handle, node) = file(&files);
+    node.map.prepare_resize(3 * PAGE, PAGE + 10).unwrap();
+    node.map.transition(PAGE + 10);
+    let mapping = map(&node, true).unwrap();
+    mapping.store(PAGE, 7).unwrap();
+    node.map.prepare_resize(PAGE + 10, 2 * PAGE).unwrap();
+    node.map.transition(2 * PAGE);
+    assert!(!mapping.has_leaf(1), "a store goes on without a fault");
+    mapping.store(2 * PAGE - 1, 8).unwrap();
+    assert_eq!(files.asked.load(Ordering::SeqCst), 2);
+    assert_eq!((mapping.load(PAGE), mapping.load(2 * PAGE - 1)), (Ok(7), Ok(8)));
+}
+
+/// What the kernel stores there with a fault that may not wait is kept, and the
+/// program's own store asks for the blocks all the same.
+#[test]
+fn a_copy_that_may_not_wait_leaves_the_page_without_stores() {
+    let _turn = mount();
+    let files = files(4_714_016);
+    let (_handle, node) = file(&files);
+    let mapping = map(&node, true).unwrap();
+    assert!(mapping.store_unwaited(PAGE - 2, &[7; 2]));
+    assert!(node.map.has_dirty() && !mapping.has_leaf(0));
+    assert_eq!((mapping.load(PAGE - 1), mapping.load(PAGE)), (Ok(7), Ok(1)));
+    assert_eq!(files.asked.load(Ordering::SeqCst), 0);
+    mapping.store(0, 8).unwrap();
+    assert_eq!(files.asked.load(Ordering::SeqCst), 1);
+    assert!(!mapping.store_unwaited(3 * PAGE, &[7]), "past the end of the file");
+    with(|fs| fs.fail_writes());
+    settle();
+    assert!(!mapping.store_unwaited(0, &[9]), "the disk takes no more");
+}
+
 #[test]
 fn a_stopped_mount_takes_no_store_and_shows_what_was_stored() {
     let _turn = mount();

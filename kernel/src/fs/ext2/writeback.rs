@@ -63,8 +63,11 @@ fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> 
     waiters.leave();
 }
 
-/// The service releases its filesystem guard before giving a writer a turn.
+/// The service releases its filesystem guard before giving a writer a turn. No
+/// kill ends a pause, and a caller that a kill may end looks for one after it: a
+/// wait outside of a section is refused then (`KillCustody`).
 pub(crate) fn pause(nanoseconds: u64) {
+    let _custody = crate::task::thread::KillCustody::try_enter();
     let waiters = WaitQueue::new();
     wait(&waiters, Some(in_time(nanoseconds)), || true);
 }

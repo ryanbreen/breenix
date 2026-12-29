@@ -276,6 +276,42 @@ fn a_page_without_room_for_its_map_is_no_error_of_the_filesystem() {
     }
 }
 
+/// A reservation is the blocks', and not the page's: the ones that it gets as the
+/// file grows, where nobody stored, need no room to be written back.
+#[test]
+fn a_page_that_grew_on_a_full_disk_is_written_back() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (mut fs, state) = image(1);
+    let (ino, small) = mapped(&mut fs, &state, 1024);
+    leave_free(&mut fs, 1);
+    install(fs);
+    small.give_blocks(0).unwrap();
+    let grown = {
+        let mut guard = MOUNT.lock().unwrap();
+        let fs = guard.as_mut().unwrap();
+        assert_eq!({ fs.block_groups[0].bg_free_blocks_count }, 0, "the disk is not full");
+        let mut inode = fs.read_inode(ino).unwrap();
+        inode.i_size = 4096;
+        fs.write_inode(ino, &inode).unwrap();
+        DataFile::new(0, ino, Arc::new(PinnedDevice(Box::new(Disk(state.clone())))), inode, fs.superblock)
+    };
+    // As fsync does it, with the one byte that was stored.
+    let mut bytes = [0; 4096];
+    bytes[7] = 7;
+    assert_eq!(grown.write(0, &bytes), Ok(4096));
+    grown.sync(0, 1).unwrap();
+    // A store into one of the new blocks is the one that finds the disk full.
+    let full = Err(crate::fs::errno::Errno(crate::syscall::errno::ENOSPC));
+    assert_eq!(grown.give_blocks(0).map_err(errno::errno), full);
+    let guard = MOUNT.lock().unwrap();
+    let fs = guard.as_ref().unwrap();
+    fs.check_written().unwrap();
+    check_disk_counts(fs);
+    let inode = fs.read_inode(ino).unwrap();
+    assert_eq!({ inode.i_blocks }, 2);
+    assert_eq!(file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, 0, 4096).unwrap(), bytes);
+}
+
 /// Each block of a write in another group, and so with another bitmap: the step
 /// has room for them all, and never goes to the disk itself.
 #[test]

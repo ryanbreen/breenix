@@ -1984,27 +1984,33 @@ impl Ext2WriteGuard {
     }
 
     /// Preserve writer serialization while allowing unrelated readers through.
-    /// A killed caller's healthy work finishes in the service before a new
-    /// mutator enters. Suffixes that failed, or that lack memory, retain their
-    /// per-inode retry policy.
+    /// A killed caller's healthy work ends before a new mutator enters, and it
+    /// is the mutator that ends it: it can be the service itself, or hold a file
+    /// that the service waits for. So only a system call that still works on its
+    /// own suffix is waited for. Suffixes that failed, or that lack memory,
+    /// retain their per-inode retry policy.
     fn wait_for_shrink_writer(mut self) -> Result<Self, &'static str> {
         let _wait_custody = crate::task::thread::KillCustody::try_enter()
             .expect("ext2 writer wait requires its write guard custody");
         let slot = self.slot;
         let pin = self.as_ref().map(|fs| fs.mount_pin);
         loop {
-            if let Some(fs) = self.as_ref() {
-                if let Some(pin) = pin { pin.verify(fs)?; }
-                if fs.stopped.is_set() || !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
-                    return Ok(self);
-                }
-            } else if pin.is_none() {
+            let Some(fs) = self.as_mut() else {
+                return if pin.is_none() { Ok(self) } else { Err("ext2 mount changed during shrink wait") };
+            };
+            if let Some(pin) = pin { pin.verify(fs)?; }
+            if fs.stopped.is_set() || !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
                 return Ok(self);
-            } else {
-                return Err("ext2 mount changed during shrink wait");
             }
-            drop(self);
-            writeback::pause(1_000_000);
+            if fs.device.has_room() && fs.shrink_reclaims.values().any(|p| p.holds_writers() && !p.has_owner()) {
+                let mut budget = RECLAIM_BUDGET;
+                let outcome = fs.finalize_shrinks(&mut budget);
+                // Readers have their turn, and a barrier waits without the guard.
+                after_barrier(self, outcome);
+            } else {
+                drop(self);
+                writeback::pause(1_000_000);
+            }
             self = fs_write_raw(slot)?;
         }
     }
@@ -2320,7 +2326,9 @@ fn fs_write_raw(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'static str
 /// Let the readers go first that wait already. Someone who writes all the time
 /// is back at the guard before the first of them has woken, and would keep them
 /// out for many turns. A reader that gets in at once is none of these, so they
-/// do not keep a writer out, and no writer waits here for long.
+/// do not keep a writer out, and no writer waits here for long. Two waits are
+/// left as they are: one writer that was queued already goes before a reader, and
+/// the first use of a bitmap that is not in memory reads it with the guard.
 fn readers_first(slot: &'static MountSlot) {
     const LONGEST_NS: u64 = 1_000_000;
     if slot.readers.load(Ordering::Acquire) == 0 || !ext2_lock_can_sleep() { return; }
@@ -2356,12 +2364,17 @@ fn write_guard(slot: &'static MountSlot, interruptible: bool, name: &str) -> Res
 }
 
 /// What a turn under `guard` left behind, once the barrier that it may ask for
-/// has ended. Others have the mount meanwhile.
+/// has ended. Others have the mount meanwhile, and after a barrier that failed
+/// no writer waits for the shrinks that nobody works on: they are tried again.
 fn after_barrier(guard: Ext2WriteGuard, outcome: Finalize) -> Finalize {
     if !matches!(outcome, Finalize::Barrier) { return outcome; }
+    let slot = guard.slot;
     let Some(barrier) = guard.as_ref().map(Ext2Fs::barrier) else { return Finalize::Idle };
     drop(guard);
     if barrier.wait().is_ok() { return Finalize::More; }
+    if let Some(fs) = fs_write_raw(slot).ok().as_mut().and_then(|guard| guard.as_mut()) {
+        fs.shrink_reclaims.values_mut().filter(|pending| !pending.has_owner()).for_each(PendingShrink::delay);
+    }
     Finalize::Retry
 }
 
