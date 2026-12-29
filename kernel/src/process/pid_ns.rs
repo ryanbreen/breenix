@@ -149,6 +149,57 @@ impl Numbers {
     }
 }
 
+/// The numbers that a process of a created namespace has, for good. A number of the
+/// tables above is another process's once this one has gone.
+#[derive(Debug)]
+pub struct Names {
+    /// The namespace that the process is in.
+    pids: PidNs,
+    /// Its number there and in each one above, without the first.
+    numbers: Vec<u32>,
+}
+
+/// A process that something is kept of, such as a message that it sent: whoever reads that
+/// is told the number that the process had, also when another has it by then.
+#[derive(Clone, Debug)]
+pub struct Named {
+    process: ProcessId,
+    /// None for a process of the first namespace.
+    names: Option<Arc<Names>>,
+}
+
+impl PartialEq for Named {
+    /// A `ProcessId` is given once in a boot.
+    fn eq(&self, other: &Self) -> bool {
+        self.process == other.process
+    }
+}
+
+impl Eq for Named {}
+
+impl Named {
+    pub const NONE: Self = Self { process: ProcessId::new(0), names: None };
+
+    pub fn new(process: ProcessId, names: Option<Arc<Names>>) -> Self {
+        Self { process, names }
+    }
+
+    pub fn process(&self) -> ProcessId {
+        self.process
+    }
+
+    /// The number that `reader` knows it by, or 0.
+    pub fn number(&self, reader: &PidNs) -> u64 {
+        if reader.is_first() {
+            return self.process.as_u64();
+        }
+        self.names.as_ref().map_or(0, |names| {
+            let levels = core::iter::successors(Some(&names.pids), |pids| pids.parent());
+            levels.zip(&names.numbers).find(|(pids, _)| *pids == reader).map_or(0, |(_, &number)| number.into())
+        })
+    }
+}
+
 impl PartialEq for PidNs {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -250,6 +301,17 @@ impl PidNs {
     #[inline]
     pub fn number(&self, process: ProcessId) -> u64 {
         self.shows(process).unwrap_or(0)
+    }
+
+    /// What names `process`, which is of this namespace and has its numbers, for good.
+    pub fn names(&self, process: ProcessId) -> Result<Option<Arc<Names>>, i32> {
+        if self.is_first() {
+            return Ok(None);
+        }
+        let mut numbers = Vec::new();
+        numbers.try_reserve_exact(self.level() as usize).map_err(|_| ENOMEM)?;
+        numbers.extend(self.levels().map(|made| made.numbers.lock().number(process).unwrap_or(0)));
+        Arc::try_new(Names { pids: self.clone(), numbers }).map(Some).map_err(|_| ENOMEM)
     }
 
     /// The numbers of `process`, which is of this namespace or of one above it, at each

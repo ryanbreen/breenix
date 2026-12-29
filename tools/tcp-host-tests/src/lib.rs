@@ -130,6 +130,7 @@ pub mod process {
         pub cred: Credentials,
         pub fd_table: crate::ipc::fd::FdTableInner,
         pub id: ProcessId,
+        pub pid_ns: pid_ns::PidNs,
         pub lock_owner: LockOwner,
         pub limits: limits::Limits,
     }
@@ -145,6 +146,9 @@ pub mod process {
     impl Process {
         pub fn thread_group(&self) -> ProcessId {
             self.thread_group_id.unwrap_or(self.id)
+        }
+        pub fn named(&self) -> pid_ns::Named {
+            pid_ns::Named::new(self.thread_group(), None)
         }
     }
     impl Credentials {
@@ -204,6 +208,7 @@ pub mod process {
                 },
                 fd_table: crate::ipc::fd::FdTableInner(fd),
                 id: ProcessId(1),
+                pid_ns: pid_ns::PidNs::FIRST,
                 lock_owner: LockOwner,
                 limits: limits::Limits,
             },

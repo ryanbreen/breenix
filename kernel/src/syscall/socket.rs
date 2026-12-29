@@ -666,11 +666,11 @@ fn send_all(
     flags: u32,
     nonblock: bool,
     mut dest: Option<SockAddr>,
-    control: impl FnOnce() -> Result<SendControl, i32>,
+    control: impl FnOnce(&mut UCred) -> Result<SendControl, i32>,
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if let SocketProto::Tcp(tcp) = &sk.proto {
-        discard_rights(control()?.rights);
+        discard_rights(control(&mut UCred::NONE)?.rights);
         // tcp(7): Fast Open is off (`socket::opts::TCP_FASTOPEN`).
         if flags & MSG_FASTOPEN != 0 {
             return Err(EOPNOTSUPP);
@@ -696,17 +696,16 @@ fn send_all(
         let piece = &mut piece[..take];
         let result = fill(sent, piece).and_then(|()| {
             let control = match control.take() {
-                Some(prepare) => prepare()?,
+                Some(prepare) => prepare(&mut cred)?,
                 None => SendControl::default(),
             };
-            cred = control.cred.unwrap_or(cred);
             let mut msg = SendMsg {
                 data: piece,
                 dest: dest.take(),
                 flags,
                 nonblock,
                 rights: control.rights,
-                cred,
+                cred: cred.clone(),
                 info: control.info,
                 control6: control.control6,
             };
@@ -823,7 +822,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
 /// for EPIPE. Called with PM released.
 pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> SyscallResult {
     to_result(
-        send_all(sk, data.len(), 0, nonblock, None, || Ok(SendControl::default()), |at, piece| {
+        send_all(sk, data.len(), 0, nonblock, None, |_| Ok(SendControl::default()), |at, piece| {
             piece.copy_from_slice(&data[at..at + piece.len()]);
             Ok(())
         })
@@ -838,7 +837,7 @@ pub(super) fn socket_send_from(
     nonblock: bool,
     fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
-    send_all(sk, len, 0, nonblock, None, || Ok(SendControl::default()), fill)
+    send_all(sk, len, 0, nonblock, None, |_| Ok(SendControl::default()), fill)
 }
 
 /// write(2) on a TCP socket, before creating a generic descriptor snapshot.
@@ -855,7 +854,7 @@ pub(crate) fn tcp_socket_write(
             0,
             nonblock,
             None,
-            || Ok(SendControl::default()),
+            |_| Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -918,7 +917,7 @@ pub fn sys_sendto(
             flags,
             is_nonblocking(status, flags),
             dest,
-            || Ok(SendControl::default()),
+            |_| Ok(SendControl::default()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -1080,8 +1079,6 @@ struct SendControl {
     /// SCM_RIGHTS's descriptors, each a counted reference taken from the
     /// caller's table.
     rights: Vec<FileDescriptor>,
-    /// SCM_CREDENTIALS's, in place of the caller's own.
-    cred: Option<UCred>,
     info: Option<PktInfo>,
     control6: Control6,
 }
@@ -1089,8 +1086,9 @@ struct SendControl {
 /// Read a sendmsg control buffer: SCM_RIGHTS and SCM_CREDENTIALS on an AF_UNIX socket, IP_PKTINFO,
 /// IP_TTL, and IP_TOS on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
 /// an IPv6 one. A malformed header, or another type at the level of any of
-/// them, is EINVAL; messages at other levels are ignored.
-fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendControl, i32> {
+/// them, is EINVAL; messages at other levels are ignored. SCM_CREDENTIALS's go to `cred`, in
+/// place of the caller's own.
+fn read_control(sk: &Socket, control: u64, controllen: u64, cred: &mut UCred) -> Result<SendControl, i32> {
     if controllen == 0 {
         return Ok(SendControl::default());
     }
@@ -1100,7 +1098,7 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
     let buffer = copy_in(control, controllen as usize)?;
     let mut fds = [0; SCM_MAX_FD];
     let mut fd_count = 0;
-    let (mut cred, mut info, mut control6) = (None, None, Control6::default());
+    let (mut info, mut control6) = (None, Control6::default());
     let datagram = match sk.family {
         AF_INET => sk.kind != SOCK_STREAM,
         family => family == AF_INET6 && matches!(sk.proto, SocketProto::Udp(_)),
@@ -1122,7 +1120,7 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
                     let at = at + CMSG_HDR + index * 4;
                     buffer[at..at + 4].try_into().map(u32::from_ne_bytes).map_err(|_| EINVAL)
                 };
-                cred = Some(named_ucred([word(0)?, word(1)?, word(2)?])?);
+                *cred = named_ucred([word(0)?, word(1)?, word(2)?])?;
                 at += cmsg_align(len);
                 continue;
             }
@@ -1158,7 +1156,7 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
         at += cmsg_align(len);
     }
     let rights = with_memory(|| clone_send_rights(&fds[..fd_count]))?;
-    Ok(SendControl { rights, cred, info, control6 })
+    Ok(SendControl { rights, info, control6 })
 }
 
 fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
@@ -1208,7 +1206,7 @@ fn send_message((sk, status): &Open, msg_ptr: u64, msg_flags: u64) -> Result<u64
         flags,
         is_nonblocking(status, flags),
         dest,
-        || read_control(sk, hdr.control, hdr.controllen),
+        |cred| read_control(sk, hdr.control, hdr.controllen, cred),
         |at, piece| gather(&iovs, at, piece),
     )?;
     Ok(sent as u64)

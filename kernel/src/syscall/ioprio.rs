@@ -3,6 +3,7 @@
 use super::errno::{EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
 use crate::fs::attrs::Kuid;
+use crate::process::pid_ns::PidNs;
 use crate::process::user_ns::Over;
 use crate::process::{Process, ProcessId};
 
@@ -32,9 +33,12 @@ fn validate(raw: u32) -> Result<u16, u64> {
 
 enum Target {
     Thread(ProcessId),
+    /// Its members outside the caller's PID namespace too, as on Linux
+    /// (`userspace/programs/src/pid_ns_cases.rs`, `pid-reach`).
     Group(ProcessId),
-    /// None for a number that is no user in the caller's namespace.
-    User(Option<Kuid>),
+    /// Those of a user that the caller's PID namespace shows. None for a number that is
+    /// no user in the caller's user namespace.
+    User(Option<Kuid>, PidNs),
 }
 
 impl Target {
@@ -45,7 +49,7 @@ impl Target {
         match self {
             Self::Thread(pid) => *pid == id,
             Self::Group(group) => *group == row.pgid,
-            Self::User(uid) => *uid == Some(row.cred.uid),
+            Self::User(uid, pids) => *uid == Some(row.cred.uid) && row.pid_ns.is_within(pids),
         }
     }
 
@@ -84,7 +88,13 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
         } else {
             caller.pid_ns.process(who.into())
         }),
-        IOPRIO_WHO_USER => Target::User(if who == 0 { Some(cred.uid) } else { cred.user_ns.user(who) }),
+        IOPRIO_WHO_USER => {
+            // 0 is the caller's own user. A change by 0 also needs a user 0 in the
+            // caller's namespace on Linux, and a question does not (`pid-reach`).
+            let named = cred.user_ns.user(who);
+            let user = if who == 0 && (set.is_none() || named.is_some()) { Some(cred.uid) } else { named };
+            Target::User(user, caller.pid_ns.clone())
+        }
         _ => return Err(EINVAL as u64),
     };
 

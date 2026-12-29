@@ -27,8 +27,9 @@ struct Charge {
 }
 
 /// The user namespace that something is made in and the user who makes it, then the
-/// one above and the maker of the first, and so on: a namespace counts in each.
-fn chain(ns: &UserNs, user: Kuid) -> impl Iterator<Item = (&UserNs, Kuid)> {
+/// one above and the maker of the first, and so on: a namespace counts in each, and so
+/// does a process (`limits::fork_allowed`).
+pub(super) fn chain(ns: &UserNs, user: Kuid) -> impl Iterator<Item = (&UserNs, Kuid)> {
     core::iter::successors(Some((ns, user)), |(ns, _)| Some((ns.parent()?, ns.owner().0)))
 }
 

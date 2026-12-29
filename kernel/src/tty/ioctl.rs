@@ -81,6 +81,9 @@ pub const TIOCGPTLCK: u64 = 0x80045439;
 /// Operation not permitted
 const EPERM: i32 = 1;
 
+/// Nothing goes by that number
+const ESRCH: i32 = 3;
+
 /// Invalid argument
 const EINVAL: i32 = 22;
 
@@ -224,7 +227,8 @@ pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     let member_in_session =
         pm.iter_processes().any(|(_, p)| !p.is_tombstone() && p.pgid == group && p.sid == me.sid);
     if !member_in_session {
-        return Err(EPERM);
+        // As `jobctl::set_pgrp`: Linux says ESRCH for a number that nothing has.
+        return Err(if pm.goes_by(group) { EPERM } else { ESRCH });
     }
 
     tty.set_foreground_pgrp(group.as_u64());

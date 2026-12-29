@@ -315,3 +315,133 @@ set to 1 ok
 the first ok, the second ENOSPC
 exited 0
 after its end exited 0
+== pid-reach
+-- root
+kill(0): 0; inside: first handled 1, twin killed by 15, lead lives
+  outside: this one handled 1, mate killed by 15, other lives, guest lives
+kill(-L): 0; inside: first handled 0, twin lives, lead killed by 15
+  outside: this one handled 0, mate lives, other lives, guest killed by 15
+kill(-1): 0; inside: first handled 0, twin killed by 15, lead killed by 15
+  outside: this one handled 0, mate lives, other lives, guest lives
+a pidfd's group: ESRCH; inside: first handled 0, twin lives, lead lives
+  outside: this one handled 0, mate lives, other lives, guest lives
+SIGIO to -L: 0 true 0; inside: first handled 0, twin lives, lead killed by 29
+  outside: this one handled 0, mate lives, other lives, guest killed by 29
+getpriority of group 0: 18; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+getpriority of L: 18; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+getpriority of the user: 16; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+setpriority of group 0: 0; inside: first 7, twin 7, lead 4
+  outside: this one 7, mate 7, other 2, guest 2
+setpriority of L: 0; inside: first 4, twin 4, lead 7
+  outside: this one 2, mate 2, other 2, guest 7
+setpriority of the user: 0; inside: first 4, twin 7, lead 7
+  outside: this one 2, mate 2, other 2, guest 2
+ioprio_get of group 0: 16386; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_get of L: 16386; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_get of the user: 16388; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_set of group 0: 0; inside: first 0x4006, twin 0x4006, lead 0x4004
+  outside: this one 0x4006, mate 0x4006, other 0x4002, guest 0x4002
+ioprio_set of L: 0; inside: first 0x4004, twin 0x4004, lead 0x4006
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4006
+ioprio_set of the user: 0; inside: first 0x4004, twin 0x4006, lead 0x4006
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+-- user
+kill(0): 0; inside: first handled 1, twin killed by 15, lead lives
+  outside: this one handled 1, mate killed by 15, other lives, guest lives
+kill(-L): 0; inside: first handled 0, twin lives, lead killed by 15
+  outside: this one handled 0, mate lives, other lives, guest killed by 15
+kill(-1): 0; inside: first handled 0, twin killed by 15, lead killed by 15
+  outside: this one handled 0, mate lives, other lives, guest lives
+a pidfd's group: ESRCH; inside: first handled 0, twin lives, lead lives
+  outside: this one handled 0, mate lives, other lives, guest lives
+SIGIO to -L: 0 true 0; inside: first handled 0, twin lives, lead killed by 29
+  outside: this one handled 0, mate lives, other lives, guest killed by 29
+getpriority of group 0: 18; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+getpriority of L: 18; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+getpriority of the user: 16; inside: first 4, twin 4, lead 4
+  outside: this one 2, mate 2, other 2, guest 2
+setpriority of group 0: 0; inside: first 7, twin 7, lead 4
+  outside: this one 7, mate 7, other 2, guest 2
+setpriority of L: 0; inside: first 4, twin 4, lead 7
+  outside: this one 2, mate 2, other 2, guest 7
+setpriority of the user: 0; inside: first 7, twin 7, lead 7
+  outside: this one 2, mate 2, other 2, guest 2
+ioprio_get of group 0: 16386; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_get of L: 16386; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_get of the user: 16388; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+ioprio_set of group 0: 0; inside: first 0x4006, twin 0x4006, lead 0x4004
+  outside: this one 0x4006, mate 0x4006, other 0x4002, guest 0x4002
+ioprio_set of L: 0; inside: first 0x4004, twin 0x4004, lead 0x4006
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4006
+ioprio_set of the user: ESRCH; inside: first 0x4004, twin 0x4004, lead 0x4004
+  outside: this one 0x4002, mate 0x4002, other 0x4002, guest 0x4002
+== pid-reach-more
+-- root
+the terminal ok
+its group 0 0, its session 0 0
+to 0 ESRCH, to 40 ESRCH, to its child's 0, then true
+Ctrl-C there killed by 2
+waitpid(0) it exited 3
+waitpid(-40) ECHILD exited 3
+waitid of group 0 0, true
+exited 0
+the mate lives
+a limit of 3 0
+forks ["EAGAIN", "EAGAIN", "EAGAIN"]
+exited 0
+a limit of 5 with 3 outside, and 100 inside 0
+forks ["ok", "EAGAIN", "EAGAIN"]
+exited 0
+outside again ["ok", "ok", "EAGAIN"]
+kill(-1) of an ordinary user 0
+one killed by 9
+one killed by 9
+one killed by 9
+one killed by 9
+kill(-1) without another process 0
+exited 0
+-- user
+the terminal ok
+its group 0 0, its session 0 0
+to 0 ESRCH, to 40 ESRCH, to its child's 0, then true
+Ctrl-C there killed by 2
+waitpid(0) it exited 3
+waitpid(-40) ECHILD exited 3
+waitid of group 0 0, true
+exited 0
+the mate lives
+a limit of 3 0
+forks ["ok", "ok", "EAGAIN"]
+exited 0
+== pid-sender-numbers
+-- root
+connect 0
+sent 262145
+the sender 2 exited 0
+again from 2 ok
+the next one is 2
+from [2]
+SO_PEERCRED of a connection from it 2
+after 200 more true
+outside true
+-- user
+connect 0
+sent 262145
+the sender 2 exited 0
+again from 2 ok
+the next one is 2
+from [2]
+SO_PEERCRED of a connection from it 2
+after 200 more true
+outside true

@@ -8,6 +8,7 @@ use super::errno::{EACCES, EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
 use crate::fs::attrs::Kuid;
 use crate::process::credentials::ProcessCredentials;
+use crate::process::pid_ns::PidNs;
 use crate::process::user_ns::Over;
 use crate::process::{Process, ProcessId};
 
@@ -22,9 +23,12 @@ const NICE_MAX: i32 = 19;
 /// The processes a `which`/`who` pair names.
 enum Selector {
     Process(ProcessId),
+    /// Its members outside the caller's PID namespace too, as on Linux
+    /// (`userspace/programs/src/pid_ns_cases.rs`, `pid-reach`).
     Group(ProcessId),
-    /// None for a number that is no user in the caller's namespace.
-    User(Option<Kuid>),
+    /// Those of a user that the caller's PID namespace shows. None for a number that is
+    /// no user in the caller's user namespace.
+    User(Option<Kuid>, PidNs),
     Nothing,
 }
 
@@ -43,16 +47,19 @@ impl Selector {
                 Selector::Process(group) => Selector::Group(group),
                 other => other,
             }),
-            PRIO_USER => Ok(Selector::User(if id == 0 { Some(caller.cred.uid) } else { caller.cred.user_ns.user(id) })),
+            PRIO_USER => {
+                let user = if id == 0 { Some(caller.cred.uid) } else { caller.cred.user_ns.user(id) };
+                Ok(Selector::User(user, caller.pid_ns.clone()))
+            }
             _ => Err(EINVAL as u64),
         }
     }
 
     fn matches(&self, pid: ProcessId, process: &Process) -> bool {
-        match *self {
-            Selector::Process(target) => pid == target,
-            Selector::Group(group) => process.pgid == group,
-            Selector::User(uid) => Some(process.cred.uid) == uid,
+        match self {
+            Selector::Process(target) => pid == *target,
+            Selector::Group(group) => process.pgid == *group,
+            Selector::User(uid, pids) => Some(process.cred.uid) == *uid && process.pid_ns.is_within(pids),
             Selector::Nothing => false,
         }
     }

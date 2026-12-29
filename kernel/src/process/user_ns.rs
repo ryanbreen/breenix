@@ -136,6 +136,9 @@ pub struct Made {
     maps: [Written; 3],
     setgroups_denied: AtomicBool,
     limits: [AtomicU32; KINDS],
+    /// How many processes its maker could have (RLIMIT_NPROC), which holds for all that is
+    /// made here and below, whatever limit a process here gives itself.
+    processes: u64,
     /// What it counts for in the limits of those above.
     _charge: Option<Box<dyn Send + Sync>>,
 }
@@ -235,9 +238,10 @@ fn holds_inside(who: Holder<'_>, held: bool, object: Over<'_>) -> bool {
 impl UserNs {
     pub const FIRST: Self = Self(None);
 
-    /// A new one in `parent`, made by a process with these effective IDs.
+    /// A new one in `parent`, made by a process with these effective IDs and this limit
+    /// of processes.
     pub fn new(
-        parent: &Self, owner: (Kuid, Kgid), maker_set_file_capabilities: bool, inode: u64,
+        parent: &Self, owner: (Kuid, Kgid), maker_set_file_capabilities: bool, processes: u64, inode: u64,
         charge: Option<Box<dyn Send + Sync>>,
     ) -> Result<Self, i32> {
         let made = Made {
@@ -249,6 +253,7 @@ impl UserNs {
             maps: [const { Written::new() }; 3],
             setgroups_denied: AtomicBool::new(parent.setgroups_denied()),
             limits: [const { AtomicU32::new(NO_LIMIT) }; KINDS],
+            processes,
             _charge: charge,
         };
         Arc::try_new(made).map(|made| Self(Some(made))).map_err(|_| ENOMEM)
@@ -374,6 +379,11 @@ impl UserNs {
     /// How many namespaces of the kind in slot `kind` one user may make here.
     pub fn limit(&self, kind: usize) -> &AtomicU32 {
         &self.0.as_ref().map_or(&FIRST_LIMITS, |made| &made.limits)[kind]
+    }
+
+    /// How many processes the maker of this one may have in the one above.
+    pub fn makers_processes(&self) -> u64 {
+        self.0.as_ref().map_or(u64::MAX, |made| made.processes)
     }
 
     /// `/proc/<pid>/uid_map` and its companions of a process in this

@@ -11,7 +11,7 @@ fn g(id: u32) -> Kgid {
 
 /// A namespace in `parent` that user and group `owner` made.
 fn made(parent: &UserNs, owner: u32) -> UserNs {
-    UserNs::new(parent, (u(owner), g(owner)), owner == 0 || !parent.is_first(), 77, None).unwrap()
+    UserNs::new(parent, (u(owner), g(owner)), owner == 0 || !parent.is_first(), 9, 77, None).unwrap()
 }
 
 fn who(ns: &UserNs, euid: u32, effective: u64) -> Holder<'_> {

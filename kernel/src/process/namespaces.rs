@@ -459,7 +459,9 @@ impl Fresh {
             return Err(EPERM as u64);
         }
         let set_file_capabilities = cred.has(super::capability::SETFCAP, Over::Own);
-        UserNs::new(parent, (cred.euid, cred.egid), set_file_capabilities, inode, Some(charge)).map_err(|errno| errno as u64)
+        let processes = super::limits::callers_processes();
+        UserNs::new(parent, (cred.euid, cred.egid), set_file_capabilities, processes, inode, Some(charge))
+            .map_err(|errno| errno as u64)
     }
 
     /// What clone(2)'s `flags` ask for, or none.
@@ -532,6 +534,12 @@ pub fn user_ns() -> UserNs {
 /// `require` for an operation on the names of the caller's UTS namespace.
 pub fn require_names(operation: Operation) -> Result<(), u64> {
     super::privilege::require_over(operation, &current(Namespaces::names_owner)?)
+}
+
+/// The user namespace that owns the caller's mount namespace, over which mount(2) and its
+/// relatives ask for CAP_SYS_ADMIN.
+pub fn space_owner() -> UserNs {
+    current(Namespaces::space_owner).unwrap_or(UserNs::FIRST)
 }
 
 /// The IPC objects the caller's calls name.

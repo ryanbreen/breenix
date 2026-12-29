@@ -190,9 +190,13 @@ impl Operation {
 
 /// Whether credentials `cred` may perform `operation`.
 pub fn allowed(cred: &Credentials, operation: Operation) -> bool {
+    let owner;
     let over = match operation.owner() {
         Owner::Caller => Over::Own,
-        Owner::Mounts => Over::Owner(&cred.space_owner),
+        Owner::Mounts => {
+            owner = super::namespaces::space_owner();
+            Over::Owner(&owner)
+        }
         Owner::First | Owner::Named => Over::First,
     };
     cred.has(operation.capability(), over)

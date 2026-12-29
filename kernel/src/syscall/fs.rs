@@ -1239,7 +1239,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
     }
 
     match descriptor_stat(StatSource::Number(fd)) {
-        Ok(stat) => out.write(&stat),
+        Ok(stat) => out.write(&stat, &crate::process::namespaces::user_ns()),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -4499,12 +4499,12 @@ impl StatOutput {
         }
     }
 
-    fn write(self, stat: &Stat) -> SyscallResult {
+    /// To a caller in user namespace `own`.
+    fn write(self, stat: &Stat, own: &crate::process::user_ns::UserNs) -> SyscallResult {
         use super::userptr::copy_to_user;
-        let own = crate::process::namespaces::user_ns();
         ufs_status(match self {
-            Self::Native(addr) => copy_to_user(addr as *mut Stat<u32, u32>, &stat.shown(&own)),
-            Self::Extended(addr) => copy_to_user(addr as *mut statx::Statx, &statx::Statx::to(stat, &own)),
+            Self::Native(addr) => copy_to_user(addr as *mut Stat<u32, u32>, &stat.shown(own)),
+            Self::Extended(addr) => copy_to_user(addr as *mut statx::Statx, &statx::Statx::to(stat, own)),
         })
     }
 }
@@ -4588,7 +4588,7 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
             crate::profile::stat_mark(3);
             #[cfg(feature = "profile")]
             measurement.cache_only();
-            let result = copy_native_stat(out, device, &attrs);
+            let result = copy_native_stat(out, device, &attrs, &cred.user_ns);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             crate::profile::stat_mark(4);
             return result;
@@ -4601,14 +4601,14 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
         Target::Inode { .. } => {}
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::User { .. } | Target::Virtual => return match stat_served(&resolved) {
-            Ok(stat) => out.write(&stat),
+            Ok(stat) => out.write(&stat, &cred.user_ns),
             Err(e) => SyscallResult::Err(e),
         },
     }
     let Some((device, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    copy_native_stat(out, device, &attrs)
+    copy_native_stat(out, device, &attrs, &cred.user_ns)
 }
 
 /// The metadata of a file that a program serves, or that is generated.
@@ -4624,11 +4624,13 @@ pub(super) fn stat_served(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<
     }
 }
 
-fn copy_native_stat(out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
+fn copy_native_stat(
+    out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs, own: &crate::process::user_ns::UserNs,
+) -> SyscallResult {
     let mut stat = Stat::zeroed();
     stat.st_blksize = 4096;
     fill_node_stat(&mut stat, attrs, device);
-    out.write(&stat)
+    out.write(&stat, own)
 }
 
 // =============================================================================

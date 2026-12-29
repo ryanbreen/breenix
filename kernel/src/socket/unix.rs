@@ -202,7 +202,7 @@ impl UnixSock {
             let mut s = Self::of(a).inner.lock();
             s.peer = Some(Arc::downgrade(b));
             s.peer_name = bname;
-            s.peer_cred = *bc;
+            s.peer_cred = bc.clone();
             s.connected = true;
             s.peer_read_closed = false;
             s.peer_write_closed = false;
@@ -211,7 +211,7 @@ impl UnixSock {
             let mut s = Self::of(b).inner.lock();
             s.peer = Some(Arc::downgrade(a));
             s.peer_name = aname;
-            s.peer_cred = *ac;
+            s.peer_cred = ac.clone();
             s.connected = true;
             s.peer_read_closed = false;
             s.peer_write_closed = false;
@@ -324,6 +324,7 @@ impl UnixSock {
         let deadline = sk.common.rcv_deadline();
         let mut copied = 0;
         let mut other_sender = false;
+        let tells_sender = sk.common.passes_cred();
         loop {
             let start = msg.data.len();
             let snapshot = wait_until(sk, msg.nonblock, deadline, || {
@@ -356,11 +357,13 @@ impl UnixSock {
                     for front in state.rx.iter() {
                         // unix(7): "bytes from different senders" are not one read
                         // where the reader asks who sent them.
-                        if copied + n == 0 {
-                            msg.cred = Some(front.cred);
-                        } else if sk.common.passes_cred() && msg.cred != Some(front.cred) {
-                            other_sender = true;
-                            break;
+                        if tells_sender {
+                            if copied + n == 0 {
+                                msg.cred = Some(front.cred.clone());
+                            } else if msg.cred.as_ref() != Some(&front.cred) {
+                                other_sender = true;
+                                break;
+                            }
                         }
                         length = front.bytes().len();
                         let take = length.min(msg.cap - copied - n);
@@ -413,7 +416,7 @@ impl UnixSock {
                 if delivered.is_ok() && !peek {
                     if self.kind != STREAM {
                         originals = state.rx.take_rights();
-                        state.rx.pop();
+                        state.rx.discard();
                     } else {
                         let mut left = n;
                         while let Some(front) = state.rx.front() {
@@ -425,7 +428,7 @@ impl UnixSock {
                             state.rx.consume(take);
                             left -= take;
                             if state.rx.front().is_some_and(|m| m.bytes().is_empty()) {
-                                state.rx.pop();
+                                state.rx.discard();
                             }
                             if left == 0 || has_rights {
                                 break;
@@ -521,7 +524,7 @@ impl ProtoOps for UnixSock {
             return Err(EINVAL);
         }
         s.listening = true;
-        s.peer_cred = cred;
+        s.peer_cred = cred.clone();
         s.listen_cred = cred;
         s.backlog = if backlog < 0 {
             MAX_BACKLOG
@@ -627,11 +630,11 @@ impl ProtoOps for UnixSock {
                 accepted.bound = true;
                 accepted.peer_name = local_name;
                 accepted.peer = Some(Arc::downgrade(sk));
-                accepted.peer_cred = cred;
+                accepted.peer_cred = cred.clone();
                 accepted.connected = true;
                 endpoint.peer_name = server_name;
                 endpoint.peer = Some(Arc::downgrade(&server));
-                endpoint.peer_cred = state.listen_cred;
+                endpoint.peer_cred = state.listen_cred.clone();
                 endpoint.connected = true;
                 endpoint.peer_read_closed = false;
                 endpoint.peer_write_closed = false;
@@ -747,7 +750,7 @@ impl ProtoOps for UnixSock {
             let mut pending = match UnixMsg::new(
                 payload,
                 core::mem::take(&mut msg.rights),
-                msg.cred,
+                msg.cred.clone(),
                 from,
             ) {
                 Ok(message) => Some(message),
@@ -1022,7 +1025,7 @@ impl ProtoOps for UnixSock {
         if level != 1 || name != super::opts::SO_PEERCRED {
             return Err(ENOPROTOOPT);
         }
-        let peer = self.inner.lock().peer_cred;
+        let peer = self.inner.lock().peer_cred.clone();
         for (bytes, word) in out.bytes.chunks_exact_mut(4).zip(peer.shown()) {
             bytes.copy_from_slice(&word.to_ne_bytes());
         }

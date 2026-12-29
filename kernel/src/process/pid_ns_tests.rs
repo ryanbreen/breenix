@@ -34,6 +34,25 @@ fn a_process_has_a_number_at_each_level_and_none_beside() {
     assert!(inner.is_within(&outer) && inner.is_within(&PidNs::FIRST) && !outer.is_within(&inner) && !beside.is_within(&outer));
 }
 
+/// A message keeps what names its sender, which has ended when another process gets its number.
+#[test]
+fn a_name_outlives_its_process() {
+    let outer = made(&PidNs::FIRST);
+    outer.enter(p(500), &[], ALIVE).unwrap();
+    let inner = made(&outer);
+    inner.enter(p(501), &[], ALIVE).unwrap();
+    inner.enter(p(502), &[], ALIVE).unwrap();
+    let sender = Named::new(p(502), inner.names(p(502)).unwrap());
+    inner.set_last(1);
+    outer.set_last(2);
+    inner.enter(p(503), &[], &|other| other != p(502)).unwrap();
+    assert_eq!((inner.number(p(503)), outer.number(p(503)), inner.number(p(502))), (2, 3, 0));
+    assert_eq!([&inner, &outer, &PidNs::FIRST, &made(&outer)].map(|reader| sender.number(reader)), [2, 3, 502, 0]);
+    let other = Named::new(p(503), inner.names(p(503)).unwrap());
+    assert!(sender != other && sender == Named::new(p(502), None));
+    assert_eq!((Named::new(p(9), None).number(&PidNs::FIRST), Named::new(p(9), None).number(&inner)), (9, 0));
+}
+
 /// clone(2), set_tid: the innermost level first, and nothing kept of a refused one.
 #[test]
 fn chosen_numbers_are_taken_at_every_level_or_at_none() {

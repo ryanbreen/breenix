@@ -21,6 +21,8 @@ pub mod nr {
     pub const DUP3: u64 = 24;
     pub const FCNTL: u64 = 25;
     pub const IOCTL: u64 = 29;
+    pub const IOPRIO_SET: u64 = 30;
+    pub const IOPRIO_GET: u64 = 31;
     pub const MKNODAT: u64 = 33;
     pub const UMOUNT2: u64 = 39;
     pub const MOUNT: u64 = 40;
@@ -175,6 +177,8 @@ pub mod nr {
     pub const EXIT_GROUP: u64 = 231;
     pub const TGKILL: u64 = 234;
     pub const WAITID: u64 = 247;
+    pub const IOPRIO_SET: u64 = 251;
+    pub const IOPRIO_GET: u64 = 252;
     pub const OPENAT: u64 = 257;
     pub const MKNODAT: u64 = 259;
     pub const FCHOWNAT: u64 = 260;

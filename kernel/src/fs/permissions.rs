@@ -28,9 +28,6 @@ pub struct Credentials {
     /// walk then looks up: read with the identity too. Another process's root
     /// is nothing to this one.
     pub chrooted: bool,
-    /// The user namespace that owns it, over which mount(2) and its relatives ask for
-    /// CAP_SYS_ADMIN.
-    pub space_owner: UserNs,
     /// The user namespace the caller is in, by which its numbers are read.
     pub user_ns: UserNs,
     groups: Arc<Vec<Kgid>>,
@@ -53,7 +50,6 @@ impl Credentials {
             umask: 0,
             space: 0,
             chrooted: false,
-            space_owner: UserNs::FIRST,
             user_ns: UserNs::FIRST,
             groups: Arc::new(Vec::new()),
             user: Kuid::ROOT,
@@ -102,7 +98,6 @@ impl Credentials {
             egid: if real { ids.gid } else { ids.fsgid },
             umask,
             space: process.namespaces.space(),
-            space_owner: process.namespaces.space_owner(),
             user_ns: ids.user_ns.clone(),
             chrooted,
             groups: ids.groups.clone(),
@@ -210,11 +205,8 @@ impl Credentials {
     /// the capability. With no entries given for a marked file the answer is no.
     pub fn may_acl(&self, attrs: InodeAttrs, acl: Option<&super::attrs::posix_acl::Acl>, wanted: u32) -> bool {
         let mode = attrs.mode;
-        if self.overrides(attrs, wanted) {
-            return true;
-        }
         if attrs.has_access_acl() && self.euid != attrs.uid {
-            return acl.is_some_and(|acl| {
+            return self.overrides(attrs, wanted) || acl.is_some_and(|acl| {
                 acl.grants(mode, attrs.uid, attrs.gid, self.euid, |gid| self.in_group(gid), wanted)
             });
         }
@@ -225,7 +217,7 @@ impl Credentials {
         } else {
             mode & 7
         };
-        granted & wanted == wanted
+        granted & wanted == wanted || self.overrides(attrs, wanted)
     }
 
     /// The exec check on a program file with `attrs` on a mount with `flags`:

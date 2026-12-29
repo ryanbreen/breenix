@@ -819,7 +819,7 @@ impl ProcessManager {
 
     /// Whether anything goes by the number of `process`: a row, a process group, a
     /// session, or a child that is being made.
-    fn goes_by(&self, process: ProcessId) -> bool {
+    pub(crate) fn goes_by(&self, process: ProcessId) -> bool {
         self.processes.live_row(&process).is_some()
             || self.forming.contains(&process)
             || self.processes.values().any(|row| !row.is_tombstone() && (row.pgid == process || row.sid == process))
@@ -844,6 +844,7 @@ impl ProcessManager {
             child.cpu = alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new_in(child.id.as_u64(), pids.clone()))
                 .map_err(|_| "process allocation failed")?;
             child.signals.set_first_of_namespace(pids.init() == Some(child.id));
+            child.names = pids.names(child.id).map_err(|_| "process allocation failed")?;
             child.pid_ns = pids;
         }
         if !child.cred.user_ns.is_first() {
@@ -856,6 +857,7 @@ impl ProcessManager {
     /// account.
     pub(crate) fn number_thread(&self, thread: &mut Process, creator: &Process, entered: bool) -> Result<Numbered, &'static str> {
         thread.pid_ns = creator.pid_ns.clone();
+        thread.names = creator.names.clone();
         thread.signals.set_first_of_namespace(creator.signals.is_first_of_namespace());
         if !thread.pid_ns.is_open() {
             return Err("no process number");

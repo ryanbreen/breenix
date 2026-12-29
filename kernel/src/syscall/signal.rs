@@ -51,8 +51,7 @@ pub fn sys_kill(pid: i64, sig: i32) -> SyscallResult {
     } else if pid == 0 {
         send_signal_to_caller_process_group(sig, &sender, info)
     } else if pid == -1 {
-        // The designated init is excluded when one exists; with no designated
-        // init, no process is excluded by identity.
+        // Neither init, when there is one, nor the caller.
         send_signal_to_all_processes(sig, &sender, info)
     } else {
         send_signal_to_process_group(current_pid_ns().process(pid.unsigned_abs()), sig, &sender, info)
@@ -1054,8 +1053,8 @@ fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: &Sender, inf
 /// Send a signal to all processes the caller can signal (except the designated init)
 ///
 /// This implements kill(-1, sig): every live process the sender may signal,
-/// except the designated init process. If no init is designated, no process
-/// is excluded by identity.
+/// except the designated init process, if there is one, and the caller's own
+/// (kill(2): on Linux it "does not signal the calling process").
 fn send_signal_to_all_processes(sig: u32, sender: &Sender, info: Origin) -> SyscallResult {
     let designated_init = match manager().as_ref() {
         Some(manager) => manager.designated_init(),
@@ -1064,12 +1063,21 @@ fn send_signal_to_all_processes(sig: u32, sender: &Sender, info: Origin) -> Sysc
     // In a PID namespace of its own, those that it shows, but for its first.
     let pids = current_pid_ns();
     let init = if pids.is_first() { designated_init } else { pids.init() };
-    send_signal_to_each(
-        |p| Some(p.thread_group()) != init && !p.is_terminated() && p.pid_ns.is_within(&pids),
+    let own = match sender {
+        Sender::Process { tgid, .. } => Some(ProcessId::new(*tgid)),
+        _ => None,
+    };
+    let sent = send_signal_to_each(
+        |p| ![init, own].contains(&Some(p.thread_group())) && !p.is_terminated() && p.pid_ns.is_within(&pids),
         sig,
         sender,
         info,
-    )
+    );
+    match sent {
+        // Linux says 0 where there are others and the caller may signal none of them.
+        SyscallResult::Err(errno) if errno == EPERM as u64 => SyscallResult::Ok(0),
+        sent => sent,
+    }
 }
 
 /// The process after thread group `after` (in thread-group ID order) with a

@@ -32,6 +32,7 @@ use super::udp::UdpSock;
 use super::unix::UnixSock;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::net::interface::Link;
+use crate::process::pid_ns::Named;
 use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, ENOTTY, EOPNOTSUPP, ESRCH};
 use crate::task::waitqueue::WaitQueue;
 
@@ -352,7 +353,7 @@ pub fn caller_ucred() -> UCred {
     guard
         .as_ref()
         .and_then(|manager| manager.find_process_by_thread(tid))
-        .map(|(_, process)| UCred { pid: process.thread_group(), user: Some((process.cred.euid, process.cred.egid)) })
+        .map(|(_, process)| UCred { pid: process.named(), user: Some((process.cred.euid, process.cred.egid)) })
         .unwrap_or(UCred::KERNEL)
 }
 
@@ -378,8 +379,9 @@ pub fn named_ucred([pid, uid, gid]: [u32; 3]) -> Result<UCred, i32> {
     if !may {
         return Err(EPERM);
     }
-    manager.get_process(named).ok_or(ESRCH)?;
-    Ok(UCred { pid: named, user: Some((user, group)) })
+    let row = manager.get_process(named).ok_or(ESRCH)?;
+    let pid = if named == caller.thread_group() { caller.named() } else { Named::new(named, row.pid_ns.names(named)?) };
+    Ok(UCred { pid, user: Some((user, group)) })
 }
 
 /// Whom the rights that the calling process sends are charged to, or ESRCH.
@@ -398,7 +400,7 @@ pub(super) fn rights_sender() -> Result<super::unix_msg::RightsSender, i32> {
 
 /// The calling process's id, for the protocol tables that record an owner.
 pub(crate) fn caller_pid() -> crate::process::ProcessId {
-    caller_ucred().pid
+    caller_ucred().pid.process()
 }
 
 /// Resolve `fd` to its socket under PROCESS_MANAGER and return with PM
@@ -550,7 +552,7 @@ pub struct RecvMsg {
     pub out_flags: u32,
     pub from: Option<SockAddr>,
     pub rights: Vec<FileDescriptor>,
-    /// Who sent it, over AF_UNIX.
+    /// Who sent it, over AF_UNIX with SO_PASSCRED.
     pub cred: Option<UCred>,
     /// What the socket's options ask to be told of a datagram.
     pub control: ControlList,
@@ -593,22 +595,21 @@ impl Default for OptBuf {
 
 /// The process that a message or a connection comes from, and its effective user and
 /// group, as the kernel knows them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UCred {
-    /// 0 for none.
-    pub pid: crate::process::ProcessId,
+    pub pid: Named,
     /// None for a socket without a peer.
     pub user: Option<(Kuid, Kgid)>,
 }
 
 impl UCred {
-    pub const NONE: Self = Self { pid: crate::process::ProcessId::new(0), user: None };
-    pub const KERNEL: Self = Self { user: Some((Kuid::ROOT, Kgid::ROOT)), ..Self::NONE };
+    pub const NONE: Self = Self { pid: Named::NONE, user: None };
+    pub const KERNEL: Self = Self { pid: Named::NONE, user: Some((Kuid::ROOT, Kgid::ROOT)) };
 
     /// `struct ucred` as the caller reads it: the process, the user, and the group, by
     /// the numbers of its namespaces, and -1 for no user.
     pub fn shown(&self) -> [u32; 3] {
-        let pid = crate::task::thread::current_pid_ns().number(self.pid) as u32;
+        let pid = self.pid.number(&crate::task::thread::current_pid_ns()) as u32;
         let own = crate::process::namespaces::user_ns();
         self.user.map_or([pid, u32::MAX, u32::MAX], |(user, group)| [pid, own.uid(user), own.gid(group)])
     }

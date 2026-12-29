@@ -490,7 +490,7 @@ fn a_namespace_has_limits_and_a_last_number_of_its_own() {
     use attrs::{Kgid, Kuid};
     let bad = Err(errno::EINVAL as u64);
     let refused = Err(errno::EPERM as u64);
-    let own = UserNs::new(&UserNs::FIRST, (Kuid::stored(5), Kgid::stored(6)), false, 9, None).unwrap();
+    let own = UserNs::new(&UserNs::FIRST, (Kuid::stored(5), Kgid::stored(6)), false, u64::MAX, 9, None).unwrap();
     USER.set(own.clone());
     ROOT.set(false);
     assert_eq!(Sys::MaxUser.write(0, b"3"), refused);

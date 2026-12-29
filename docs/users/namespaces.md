@@ -110,6 +110,8 @@ the operations of the system, and an operation that says nothing there is the fi
   that the map has none for.
 - **A set-user-ID or set-group-ID program** gives its identity only when both its user and its group have a number in the
   caller's namespace. Breenix reads no file capabilities, so none counts under a map either.
+- **The limit of processes** (RLIMIT_NPROC) counts a user's processes in each user namespace for itself. Everything in a created one
+  also counts above it for the user who made it, against the limit that the maker had then (observed).
 - **Mounts.** With a mount namespace that a created user namespace owns, a tmpfs, a bind, and, for the owner of the PID
   namespace, a `proc` can be mounted. The mounts that came with it cannot be unmounted, moved, or uncovered one by one, and keep the flags they
   had. A disk cannot be mounted.
@@ -124,6 +126,12 @@ the operations of the system, and an operation that says nothing there is the fi
 - **Each call gives the number that its caller sees**: getpid(2), getppid(2), gettid(2), wait4(2), waitid(2), kill(2), ptrace(2), F_GETLK, F_GETOWN,
   tcgetpgrp(3), SO_PEERCRED, SCM_CREDENTIALS, si_pid, futex words of a priority-inheritance lock, System V `lpid`, and `/proc/locks`. A process
   that the caller's namespace does not show is 0, and naming one is ESRCH.
+- **A process group is one group, wherever its members are.** kill(2) of 0 or of a group, the group's nice value and I/O priority, and the
+  SIGIO of a group that owns a descriptor also reach a member that began outside, which the caller has no number for (observed). kill(2) of -1 and
+  a user's nice values and I/O priorities reach only the processes that the caller's namespace shows. kill(2) of -1 leaves out the caller, and
+  is 0 where there are others and it may signal none of them (observed). tcsetpgrp(3) of a number that nothing there has is ESRCH.
+- **A message keeps its sender's numbers.** SCM_CREDENTIALS and SO_PEERCRED tell the number that the sender had, also after it has ended and
+  another process has it.
 - `NSpid`, `NStgid`, `NSpgid`, and `NSsid` in `/proc/<pid>/status` have the numbers from the reader's namespace down. A mount of `proc`
   shows the namespace of whoever mounted it, and `/proc/self` there is absent for a process that it does not show.
 - clone3(2)'s `set_tid` takes a number for each level, and a write to `ns_last_pid` says which one comes next.
@@ -225,7 +233,7 @@ the caller's root. The per-user limit on message queue bytes counts a user's que
 ## Where it lives
 
 `kernel/src/process/user_ns.rs` has the rule for rights, the maps, and the types' translation, and
-`kernel/src/process/pid_ns.rs` the numbers of a PID namespace. `kernel/src/process/ns_limits.rs` counts for the limits.
+`kernel/src/process/pid_ns.rs` the numbers of a PID namespace and `Named`, by which something is kept of a process that can end. `kernel/src/process/ns_limits.rs` counts for the limits.
 `kernel/src/process/namespace.rs` has the kinds and links, and `kernel/src/process/namespaces.rs` a process's own
 namespaces, their making, and their end. `kernel/src/syscall/namespace_rules.rs` has the rules for flags and refusals,
 and `kernel/src/syscall/namespace.rs` the file and the calls. A mount's namespace is a number on its entry in

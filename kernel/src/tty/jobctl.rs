@@ -91,8 +91,9 @@ fn get_pgrp(t: &TtyRef, side: Side, arg: u64) -> Result<i32, i32> {
 
 /// tcsetpgrp: put a group of the caller's session in the foreground. ENOTTY
 /// unless `t` controls that session, EINVAL for a number no group can have,
-/// and EPERM for one that is not a group of the session. `ioctl::dispatch` has
-/// made the check for a background caller.
+/// EPERM for one that is not a group of the session, and ESRCH, as on Linux, for one that
+/// the caller's namespace has nothing by. `ioctl::dispatch` has made the check for a
+/// background caller.
 fn set_pgrp(t: &TtyRef, pair: &PtyPair, arg: u64) -> Result<i32, i32> {
     let wanted: i32 = copy_from_user(arg as *const i32).map_err(|_| EFAULT)?;
     // PM stays held to the store, so the group cannot leave the session, and
@@ -106,7 +107,7 @@ fn set_pgrp(t: &TtyRef, pair: &PtyPair, arg: u64) -> Result<i32, i32> {
     let pgid = current_pid_ns().process(u64::try_from(wanted).map_err(|_| EINVAL)?);
     // An exited member belongs to its group until it is reaped.
     if !pm.iter_processes().any(|(_, row)| row.pgid == pgid && row.sid == caller.sid) {
-        return Err(EPERM);
+        return Err(if pm.goes_by(pgid) { EPERM } else { ESRCH });
     }
     pair.ctl.lock().set_fg(pgid);
     Ok(0)

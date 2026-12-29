@@ -30,6 +30,9 @@ pub const CASES: &[Case] = &[
     ("pid-threads", Root, threads),
     ("pid-reboot", Root, reboot),
     ("pid-limit", Root, limit),
+    ("pid-reach", Both, reach),
+    ("pid-reach-more", Both, reach_more),
+    ("pid-sender-numbers", Both, sender_numbers),
 ];
 
 /// The kinds that a case of `Who::Both` asks for: an ordinary user needs a user namespace too.
@@ -1087,4 +1090,410 @@ fn limit() {
         0
     });
     done(pid);
+}
+
+/// The user of the other processes of a trial whose first process is root.
+const OTHER_USER: u32 = 4711;
+
+/// The next word of `pipe`, also when a signal ends a read.
+fn word(pipe: &Pipe) -> i64 {
+    loop {
+        match pipe.get() {
+            i64::MIN => {}
+            word => return word,
+        }
+    }
+}
+
+/// Whom a call reaches that picks processes by their group, their user, or all together. Outside there are this process and
+/// `mate`, both of group G, `other` of a group of its own, and `guest` of group L. The first process of a namespace is of
+/// group G too. Inside are its children `twin`, of group G, and `lead`, whose group is L. So G is a group that began outside and has members
+/// inside, and L is one that began inside and has a member outside. `ask` is what the first process does, with the number of `lead`, and
+/// `look` is what is to be told of each process: by its number, whether it is this process's child, and the process's own number.
+struct Trial {
+    name: &'static str,
+    /// What each process does as it starts: `true` for one that is outside.
+    start: fn(bool),
+    ask: fn(i64) -> String,
+    look: fn(i64, bool) -> String,
+}
+
+impl Trial {
+    fn run(&self) {
+        let end = wait(child(|| {
+            self.outside();
+            0
+        }));
+        if end != "exited 0" {
+            say!("{}: {end}", self.name);
+        }
+    }
+
+    fn member(&self, outside: bool, own_group: bool, user: Option<u32>, up: &Pipe, tell: Option<i32>) -> i64 {
+        child(|| {
+            on_signal(SIGTERM, 0);
+            if let Some(user) = user {
+                become_user(user, user, &[]);
+            }
+            if own_group {
+                sc(nr::SETPGID, &[0, 0]);
+            }
+            (self.start)(outside);
+            if let Some(fd) = tell {
+                send(fd, None);
+            }
+            up.put(0);
+            sleep_ms(20_000);
+            0
+        })
+    }
+
+    fn outside(&self) {
+        let user = (three(nr::GETRESUID)[0] == 0).then_some(OTHER_USER);
+        sc(nr::SETSID, &[]);
+        let (up, joined, asked) = (Pipe::new(), Pipe::new(), Pipe::new());
+        let mut pair = [0i32; 2];
+        sc(nr::SOCKETPAIR, &[1, 2, 0, pair.as_mut_ptr() as u64]);
+        let one = 1u32;
+        sc(nr::SETSOCKOPT, &[pair[0] as u64, 1, 16, &raw const one as u64, 4]);
+        let mate = self.member(true, false, user, &up, None);
+        let other = self.member(true, true, user, &up, None);
+        let guest = self.member(true, false, user, &up, None);
+        (0..3).for_each(|_| _ = word(&up));
+        (self.start)(true);
+        on_signal(SIGTERM, handler as *const () as u64);
+        let first = first(|| {
+            let twin = self.member(false, false, user, &up, None);
+            let lead = self.member(false, true, user, &up, Some(pair[1]));
+            (self.start)(false);
+            word(&joined);
+            let answer = (self.ask)(lead);
+            sleep_ms(30);
+            let look = self.look;
+            say!("{}: {answer}; inside: first {}, twin {}, lead {}", self.name, look(1, false), look(twin, true), look(lead, true));
+            asked.put(0);
+            word(&joined);
+            0
+        });
+        (0..2).for_each(|_| _ = word(&up));
+        let lead = receive(pair[0]).0;
+        if sc(nr::SETPGID, &[guest as u64, lead as u64]) != 0 {
+            say!("the guest did not join");
+        }
+        joined.put(0);
+        word(&asked);
+        let look = self.look;
+        say!("  outside: this one {}, mate {}, other {}, guest {}", look(getpid(), false), look(mate, true), look(other, true), look(guest, true));
+        joined.put(0);
+        for pid in [mate, other, guest] {
+            kill(pid, SIGKILL);
+            wait(pid);
+        }
+        wait(first);
+    }
+}
+
+/// How a process does: a child that has ended is asked for, and this process counts what it handled.
+fn fate(pid: i64, is_child: bool) -> String {
+    if !is_child {
+        return format!("handled {}", HANDLED.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    let mut status = 0i32;
+    match sc(nr::WAIT4, &[pid as u64, &raw mut status as u64, 1, 0]) {
+        0 => "lives".into(),
+        got if got == pid => ended(status),
+        got => r(got),
+    }
+}
+
+fn nice_of(pid: i64, _: bool) -> String {
+    (20 - sc(nr::GETPRIORITY, &[0, pid as u64])).to_string()
+}
+
+fn io_of(pid: i64, _: bool) -> String {
+    format!("{:#x}", sc(nr::IOPRIO_GET, &[1, pid as u64]))
+}
+
+/// The user of a trial's other processes, as the first process names it.
+fn their_user() -> u64 {
+    if three(nr::GETRESUID)[0] == 0 { OTHER_USER.into() } else { 0 }
+}
+
+fn reach() {
+    fn handled(_: bool) {}
+    fn nice(outside: bool) {
+        sc(nr::SETPRIORITY, &[0, 0, if outside { 2 } else { 4 }]);
+    }
+    fn io(outside: bool) {
+        sc(nr::IOPRIO_SET, &[1, 0, 0x4000 | if outside { 2 } else { 4 }]);
+    }
+    fn signal(target: i64) -> String {
+        on_signal(SIGTERM, handler as *const () as u64);
+        HANDLED.store(0, std::sync::atomic::Ordering::SeqCst);
+        r(kill(target, SIGTERM))
+    }
+    let kills = |name, ask| Trial { name, start: handled, ask, look: fate }.run();
+    kills("kill(0)", |_| signal(0));
+    kills("kill(-L)", |lead| signal(-lead));
+    kills("kill(-1)", |_| signal(-1));
+    kills("a pidfd's group", |_| {
+        on_signal(SIGTERM, handler as *const () as u64);
+        HANDLED.store(0, std::sync::atomic::Ordering::SeqCst);
+        r(sc(PIDFD_SEND_SIGNAL, &[sc(PIDFD_OPEN, &[1, 0]) as u64, SIGTERM, 0, 4]))
+    });
+    kills("SIGIO to -L", |lead| {
+        let mut pair = [0i32; 2];
+        sc(nr::SOCKETPAIR, &[1, 1, 0, pair.as_mut_ptr() as u64]);
+        let own = r(sc(nr::FCNTL, &[pair[0] as u64, 8, -lead as u64]));
+        let read = sc(nr::FCNTL, &[pair[0] as u64, 9]);
+        let on = r(sc(nr::FCNTL, &[pair[0] as u64, 4, 0x2000]));
+        sc(nr::WRITE, &[pair[1] as u64, b"x".as_ptr() as u64, 1]);
+        format!("{own} {} {on}", read == -lead || read == 0x1_0000_0000 - lead)
+    });
+    let nices = |name, ask| Trial { name, start: nice, ask, look: nice_of }.run();
+    nices("getpriority of group 0", |_| r(sc(nr::GETPRIORITY, &[1, 0])));
+    nices("getpriority of L", |lead| r(sc(nr::GETPRIORITY, &[1, lead as u64])));
+    nices("getpriority of the user", |_| r(sc(nr::GETPRIORITY, &[2, their_user()])));
+    nices("setpriority of group 0", |_| r(sc(nr::SETPRIORITY, &[1, 0, 7])));
+    nices("setpriority of L", |lead| r(sc(nr::SETPRIORITY, &[1, lead as u64, 7])));
+    nices("setpriority of the user", |_| r(sc(nr::SETPRIORITY, &[2, their_user(), 7])));
+    let ios = |name, ask| Trial { name, start: io, ask, look: io_of }.run();
+    ios("ioprio_get of group 0", |_| r(sc(nr::IOPRIO_GET, &[2, 0])));
+    ios("ioprio_get of L", |lead| r(sc(nr::IOPRIO_GET, &[2, lead as u64])));
+    ios("ioprio_get of the user", |_| r(sc(nr::IOPRIO_GET, &[3, their_user()])));
+    ios("ioprio_set of group 0", |_| r(sc(nr::IOPRIO_SET, &[2, 0, 0x4006])));
+    ios("ioprio_set of L", |lead| r(sc(nr::IOPRIO_SET, &[2, lead as u64, 0x4006])));
+    ios("ioprio_set of the user", |_| r(sc(nr::IOPRIO_SET, &[3, their_user(), 0x4006])));
+}
+
+/// A terminal of a session that began outside, waits for a group that did, and the limit of processes.
+fn reach_more() {
+    let end = wait(child(|| {
+        sc(nr::SETSID, &[]);
+        let main = open("/dev/ptmx", O_RDWR | 0o400);
+        let (mut number, unlock) = (0u32, 0u32);
+        sc(nr::IOCTL, &[main as u64, 0x4004_5431, &raw const unlock as u64]);
+        sc(nr::IOCTL, &[main as u64, 0x8004_5430, &raw mut number as u64]);
+        let tty = open(&format!("/dev/pts/{number}"), O_RDWR) as u64;
+        say!("the terminal {}", ok(sc(nr::IOCTL, &[tty, 0x540e, 0])));
+        let mate = child(|| {
+            sleep_ms(20_000);
+            0
+        });
+        let pid = first(|| {
+            let ask = |request: u64| {
+                let mut found = -7i32;
+                let got = sc(nr::IOCTL, &[tty, request, &raw mut found as u64]);
+                format!("{} {found}", r(got))
+            };
+            let front = |group: i64| {
+                let group = group as i32;
+                r(sc(nr::IOCTL, &[tty, 0x5410, &raw const group as u64]))
+            };
+            // SIGTTOU is ignored.
+            on_signal(22, 1);
+            say!("its group {}, its session {}", ask(0x540f), ask(0x5429));
+            let up = Pipe::new();
+            let lead = child(|| {
+                sc(nr::SETPGID, &[0, 0]);
+                up.put(0);
+                sleep_ms(20_000);
+                0
+            });
+            word(&up);
+            say!("to 0 {}, to 40 {}, to its child's {}, then {}", front(0), front(40), front(lead), ask(0x540f) == format!("0 {lead}"));
+            sc(nr::WRITE, &[main as u64, b"\x03".as_ptr() as u64, 1]);
+            say!("Ctrl-C there {}", wait(lead));
+            let mut status = 0i32;
+            let mut waits = |who: i64| {
+                let twin = child(|| 3);
+                let got = sc(nr::WAIT4, &[who as u64, &raw mut status as u64, 0, 0]);
+                if got != twin {
+                    wait(twin);
+                }
+                format!("{} {}", if got == twin { "it".into() } else { r(got) }, ended(status))
+            };
+            say!("waitpid(0) {}", waits(0));
+            say!("waitpid(-40) {}", waits(-40));
+            let twin = child(|| 4);
+            let mut info = [0i32; 32];
+            say!("waitid of group 0 {}, {}", r(sc(nr::WAITID, &[2, 0, info.as_mut_ptr() as u64, 4, 0])), info[4] == twin as i32);
+            0
+        });
+        say!("{}", wait(pid));
+        say!("the mate {}", fate(mate, true));
+        kill(mate, SIGKILL);
+        wait(mate);
+        0
+    }));
+    if end != "exited 0" {
+        say!("{end}");
+    }
+    // How many processes the user may have: three of them are outside.
+    let user = if three(nr::GETRESUID)[0] == 0 { OTHER_USER } else { 1000 };
+    let end = wait(child(|| {
+        let up = Pipe::new();
+        let outside: Vec<i64> = (0..3)
+            .map(|_| {
+                child(|| {
+                    if user == OTHER_USER {
+                        become_user(user, user, &[]);
+                    }
+                    up.put(0);
+                    sleep_ms(20_000);
+                    0
+                })
+            })
+            .collect();
+        (0..3).for_each(|_| _ = word(&up));
+        let pid = first(|| {
+            if user == OTHER_USER {
+                become_user(user, user, &[]);
+            }
+            let limits = [3u64, 3];
+            say!("a limit of 3 {}", r(sc(nr::PRLIMIT64, &[0, 6, limits.as_ptr() as u64, 0])));
+            let made: Vec<i64> = (0..3)
+                .map(|_| {
+                    child(|| {
+                        sleep_ms(20_000);
+                        0
+                    })
+                })
+                .collect();
+            say!("forks {:?}", made.iter().map(|&pid| ok(pid)).collect::<Vec<_>>());
+            0
+        });
+        say!("{}", wait(pid));
+        for pid in outside {
+            kill(pid, SIGKILL);
+            wait(pid);
+        }
+        0
+    }));
+    if end != "exited 0" {
+        say!("{end}");
+    }
+    if user == OTHER_USER {
+        makers_limit();
+    }
+}
+
+/// The limit of whoever makes a user namespace holds for all in it, also when one of them takes a higher one.
+fn makers_limit() {
+    const USER: u32 = OTHER_USER + 1;
+    let limit = |soft: u64| sc(nr::PRLIMIT64, &[0, 6, [soft, 100].as_ptr() as u64, 0]);
+    let end = wait(child(|| {
+        let up = Pipe::new();
+        let sleeper = || {
+            child(|| {
+                up.put(0);
+                sleep_ms(20_000);
+                0
+            })
+        };
+        limit(5);
+        become_user(USER, USER, &[]);
+        let beside = [sleeper(), sleeper()];
+        (0..2).for_each(|_| _ = word(&up));
+        let pid = child_with(NEWUSER | NEWPID | SIGCHLD, || {
+            say!("a limit of 5 with 3 outside, and 100 inside {}", r(limit(100)));
+            say!("forks {:?}", [(); 3].map(|()| ok(sleeper())));
+            0
+        });
+        say!("{}", wait(pid));
+        let more = [(); 3].map(|()| sleeper());
+        say!("outside again {:?}", more.map(ok));
+        // It is not sent to its caller.
+        say!("kill(-1) of an ordinary user {}", r(kill(-1, SIGKILL)));
+        for pid in beside.into_iter().chain(more).filter(|&pid| pid > 0) {
+            say!("one {}", wait(pid));
+        }
+        say!("kill(-1) without another process {}", r(kill(-1, SIGKILL)));
+        0
+    }));
+    say!("{end}");
+}
+
+/// The sender of what waits in a socket keeps its number, though another process has it by then, and though many came since.
+fn sender_numbers() {
+    const FILE: &str = "/proc/sys/kernel/ns_last_pid";
+    let mut outer = [0i32; 2];
+    sc(nr::SOCKETPAIR, &[1, 2, 0, outer.as_mut_ptr() as u64]);
+    let one = 1u32;
+    let told = |fd: i32| sc(nr::SETSOCKOPT, &[fd as u64, 1, 16, &raw const one as u64, 4]);
+    told(outer[0]);
+    let pid = first(|| {
+        let mut pair = [0i32; 2];
+        sc(nr::SOCKETPAIR, &[1, 1, 0, pair.as_mut_ptr() as u64]);
+        told(pair[0]);
+        // The name of an unbound listener is given by the kernel, or is one of its own.
+        let name = *b"\x01\0\0ns-cases-sender";
+        let listener = sc(nr::SOCKET, &[1, 1, 0]);
+        sc(nr::BIND, &[listener as u64, name.as_ptr() as u64, name.len() as u64]);
+        sc(nr::LISTEN, &[listener as u64, 5]);
+        let (up, go) = (Pipe::new(), Pipe::new());
+        let sender = child(|| {
+            let bytes = vec![b'x'; 262_145];
+            let iov = [bytes.as_ptr() as u64, bytes.len() as u64];
+            let message = Message { name: 0, name_len: 0, iov: &iov, iov_len: 1, control: std::ptr::null_mut(), control_len: 0, flags: 0 };
+            let to = sc(nr::SOCKET, &[1, 1, 0]);
+            say!("connect {}", r(sc(nr::CONNECT, &[to as u64, name.as_ptr() as u64, name.len() as u64])));
+            send(outer[1], None);
+            up.put(0);
+            say!("sent {}", r(sc(nr::SENDMSG, &[pair[1] as u64, &raw const message as u64, 0])));
+            go.get();
+            0
+        });
+        word(&up);
+        let mut left = 262_145;
+        let mut seen: Vec<i64> = Vec::new();
+        let take = |left: &mut i64, until: i64, seen: &mut Vec<i64>| {
+            let mut bytes = vec![0u8; 65_536];
+            while *left > until {
+                let iov = [bytes.as_mut_ptr() as u64, (*left - until).min(65_536) as u64];
+                let mut control = [0u64; 8];
+                let mut message =
+                    Message { name: 0, name_len: 0, iov: &iov, iov_len: 1, control: control.as_mut_ptr(), control_len: 64, flags: 0 };
+                let got = sc(nr::RECVMSG, &[pair[0] as u64, &raw mut message as u64, 0]);
+                if got <= 0 {
+                    say!("recvmsg {}", r(got));
+                    break;
+                }
+                *left -= got;
+                let from = i64::from(control[2] as u32);
+                if seen.last() != Some(&from) {
+                    seen.push(from);
+                }
+            }
+        };
+        take(&mut left, 1, &mut seen);
+        go.put(0);
+        say!("the sender {sender} {}", wait(sender));
+        say!("again from 2 {}", write(FILE, "1"));
+        let next = child(|| {
+            sleep_ms(20_000);
+            0
+        });
+        say!("the next one is {next}");
+        take(&mut left, 0, &mut seen);
+        say!("from {seen:?}");
+        let connection = sc(nr::ACCEPT, &[listener as u64, 0, 0]);
+        let (mut found, mut len) = ([0u32; 3], 12u32);
+        sc(nr::GETSOCKOPT, &[connection as u64, 1, 17, found.as_mut_ptr() as u64, &raw mut len as u64]);
+        say!("SO_PEERCRED of a connection from it {}", found[0]);
+        // One more waits while many come and go.
+        let last = child(|| {
+            send(pair[1], None);
+            0
+        });
+        wait(last);
+        (0..200).for_each(|_| _ = wait(child(|| 0)));
+        say!("after 200 more {}", receive(pair[0]).0 == last);
+        kill(next, SIGKILL);
+        wait(next);
+        0
+    });
+    done(pid);
+    let from = receive(outer[0]).0;
+    say!("outside {}", from > 1 && from != pid);
 }

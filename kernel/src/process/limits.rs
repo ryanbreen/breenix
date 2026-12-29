@@ -59,8 +59,18 @@ fn defaults() -> [Rlimit; COUNT] {
 /// user may have queued, which bounds the kernel memory they hold.
 const DEFAULT_SIGPENDING: u64 = 4096;
 
+/// The calling process's own limit of processes.
+pub(super) fn callers_processes() -> u64 {
+    let tid = crate::task::scheduler::current_thread_id();
+    let guard = super::manager();
+    let row = tid.and_then(|tid| guard.as_ref()?.find_process_by_thread(tid));
+    row.map_or(INFINITY, |(_, process)| process.limits.get(NPROC).soft)
+}
+
 /// Count the user's unreaped tasks under the same lock that publishes a fork.
 /// Zombies retain their charge until wait reaps them; the iterator excludes tombstones.
+/// A user's tasks are counted in each user namespace for itself. All that is in one counts
+/// above for the user who made it too, whose limit then holds there.
 pub fn fork_allowed(manager: &ProcessManager, pid: ProcessId) -> bool {
 if crate::test_control::take(breengel_abi::tc_point::LAUNCH_FORK_FAIL, pid.as_u64()).is_some() {
     return false;
@@ -68,13 +78,19 @@ if crate::test_control::take(breengel_abi::tc_point::LAUNCH_FORK_FAIL, pid.as_u6
 let Some(parent) = manager.get_process(pid) else {
     return false;
 };
-parent.cred.uid == crate::fs::attrs::Kuid::ROOT
-    || parent.cred.past_user_limits()
-    || (manager
-        .iter_processes()
-        .filter(|(_, p)| p.cred.uid == parent.cred.uid)
-        .count() as u64)
-        < parent.limits.get(NPROC).soft
+if parent.cred.uid == crate::fs::attrs::Kuid::ROOT || parent.cred.past_user_limits() {
+    return true;
+}
+let mut limit = parent.limits.get(NPROC).soft;
+super::ns_limits::chain(&parent.cred.user_ns, parent.cred.uid).all(|user| {
+    // What is in the first user namespace, as almost all is, counts there alone.
+    let counts = |p: &Process| match p.cred.user_ns.is_first() {
+        true => p.cred.uid == user.1 && user.0.is_first(),
+        false => super::ns_limits::chain(&p.cred.user_ns, p.cred.uid).any(|one| one == user),
+    };
+    let count = manager.iter_processes().filter(|(_, p)| counts(p)).count() as u64;
+    count < core::mem::replace(&mut limit, user.0.makers_processes())
+})
 }
 
 /// Grow the user stack down to the page holding `addr`. Growth respects

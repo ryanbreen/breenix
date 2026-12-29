@@ -480,6 +480,8 @@ pub struct Process {
     pub namespaces: super::namespaces::Namespaces,
     /// The PID namespace the row is in, for good.
     pub pid_ns: super::pid_ns::PidNs,
+    /// What names its process there after its end, and None in the first one.
+    pub names: Option<alloc::sync::Arc<super::pid_ns::Names>>,
     /// Of the first process of a created PID namespace: what its end does to the others.
     pub members: Members,
 
@@ -848,6 +850,7 @@ impl Process {
             cwd: start.cwd,
             namespaces: super::namespaces::Namespaces::default(),
             pid_ns: super::pid_ns::PidNs::FIRST,
+            names: None,
             members: Members::Free,
             comm: super::comm::Comm::of_program(name.as_bytes()),
             name,
@@ -934,6 +937,11 @@ impl Process {
     /// The row's number in a PID namespace of its own, and 0 in the first one.
     fn ns_number(&self) -> u64 {
         if self.pid_ns.is_first() { 0 } else { self.pid_ns.number(self.id) }
+    }
+
+    /// The process, for what is kept of it.
+    pub fn named(&self) -> super::pid_ns::Named {
+        super::pid_ns::Named::new(self.thread_group(), self.names.clone())
     }
 
     /// The thread group's ID: its leader's row.

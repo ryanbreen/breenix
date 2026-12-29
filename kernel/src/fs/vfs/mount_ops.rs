@@ -490,7 +490,7 @@ mod entry {
         }
         let pids = crate::task::thread::current_pid_ns();
         if !cred.has(crate::process::capability::SYS_ADMIN, Over::Owner(&pids.owner()))
-            || !cred.space_owner.is_first() && !registry::shows_proc(cred.space)
+            || !crate::process::namespaces::space_owner().is_first() && !registry::shows_proc(cred.space)
         {
             return Err(EPERM as u64);
         }
