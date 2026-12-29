@@ -205,9 +205,13 @@ fn send(output: &FileDescriptor, position: Option<&mut u64>, source: &Source, le
         (FdKind::RegularFile(file), Some(position)) => {
             let description = output.open_description();
             let (unprivileged, limit) = write_rules()?;
-            pieces(source, len, |bytes, first| {
-                super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes.into(), first)
-            })
+            super::synced::whole(
+                position,
+                |position| pieces(source, len, |bytes, first| {
+                    super::handlers::write_entered_file(file, &description, position, unprivileged, limit, bytes.into(), first)
+                }),
+                |at, bytes| super::synced::file(output.status_flags(), file.open.fs.as_ref(), &file.open.node, at, bytes),
+            )
         }
         (FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _), _) => {
             let sent = pieces(source, len, |bytes, _| {

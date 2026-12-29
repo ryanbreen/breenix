@@ -12,6 +12,11 @@ pub mod errno;
 pub(crate) mod display;
 mod device_io;
 pub(crate) mod direct_io;
+pub(crate) mod synced;
+#[cfg(target_arch = "x86_64")]
+mod older;
+#[cfg(target_arch = "x86_64")]
+mod older_layout;
 pub(crate) mod exec;
 pub(crate) mod exec_point;
 pub mod memory;
@@ -1339,6 +1344,10 @@ pub const EXECVEAT_SYSCALL_NUMBER: u64 = 322;
 
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
+        return Some(r);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(r) = older::dispatch(number, a) {
         return Some(r);
     }
     #[cfg(all(target_arch = "aarch64", feature = "gpu_fault_acceptance"))]

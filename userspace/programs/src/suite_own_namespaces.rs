@@ -12,8 +12,10 @@ mod pid;
 mod user;
 
 /// What Linux 7.0 (arm64) answered, in a container where every port is open to everyone, as
-/// `net.ipv4.ip_unprivileged_port_start` allows: `== NAME`, and the lines of that case.
-const OURS: &[(&str, &str)] = &[("port 80 0", "port 80 EACCES")];
+/// `net.ipv4.ip_unprivileged_port_start` allows: `== NAME`, and the lines of that case. The user of a signal's sender
+/// is its true one here, and there the number that the sender's own namespace has for it.
+const OURS: &[(&str, &str)] =
+    &[("port 80 0", "port 80 EACCES"), ("outside: 10 code 0 uid 65534", "outside: 10 code 0 uid 0")];
 
 /// Every case of `cases`: one that differs from `linux` is named, with its first line that does.
 fn all(cases: &[ns::Case], linux: &str) -> CaseResult {

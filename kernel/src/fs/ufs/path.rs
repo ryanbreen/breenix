@@ -1,15 +1,22 @@
 //! Daemon pathname operations. Callers hold no namespace or filesystem guards.
 use super::call;
 use crate::fs::{attrs::InodeAttrs, permissions::Credentials};
-use crate::syscall::errno::*;
+use crate::syscall::{errno::*, synced::OnSignal};
 use alloc::vec::Vec;
 use ufs_abi::{payload::{Attr, SetTimes, Writer}, Op, Request, NAME_MAX};
 
 pub fn attrs(attr: Attr) -> InodeAttrs { InodeAttrs::new(attr.mode, attr.uid, attr.gid) }
 
 pub fn request(mount: u64, op: Op, node: u64, payload: &[u8]) -> Result<Vec<u8>, u64> {
+    request_until(mount, op, node, payload, OnSignal::Ends)
+}
+
+/// `request`, with a wait that a signal ends as `signal` says.
+pub(crate) fn request_until(
+    mount: u64, op: Op, node: u64, payload: &[u8], signal: OnSignal,
+) -> Result<Vec<u8>, u64> {
     if node == 0 { return Err(ENOENT as u64); }
-    call(mount, Request { id: 0, op, node, payload })
+    call(mount, Request { id: 0, op, node, payload }, signal)
 }
 
 fn attribute(bytes: &[u8], node: Option<u64>) -> Result<Attr, u64> {

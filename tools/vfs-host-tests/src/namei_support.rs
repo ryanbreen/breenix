@@ -1,5 +1,14 @@
 //! Minimal virtual namespaces for the native pathname fixture.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/ipc/fd_flags.rs"]
+pub mod fd_flags;
 pub mod ipc {
+    pub use super::fd_flags;
+    pub mod fd {
+        pub mod status_flags {
+            pub const O_DIRECT: u32 = 0x1_0000;
+        }
+    }
     pub mod object {
         pub trait IpcFile: std::fmt::Debug + Send + Sync {}
     }
@@ -36,6 +45,9 @@ pub mod devptsfs {
 
 pub mod procfs {
     use crate::fs::attrs::{Kgid, Kuid};
+    pub mod sysfs {
+        pub const DEVICE: u64 = 0xffff_0008;
+    }
     // This fixture registers no bus nodes or tunable sysctls.
     pub mod bus {
         pub struct Node;

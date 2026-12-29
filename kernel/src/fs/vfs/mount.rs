@@ -141,8 +141,16 @@ pub const HOME_FLAGS: MountFlags = MountFlags {
     noexec: false,
 };
 
-/// st_dev of the files in devfs.
+/// st_dev of the files in devfs, /dev/shm and /dev/mqueue among them, in
+/// devpts, and in procfs. That of sysfs is `procfs::sysfs::DEVICE`.
 pub const DEVFS_DEVICE: u64 = 0xffff_0002;
+pub const DEVPTS_DEVICE: u64 = 0xffff_0003;
+pub const PROCFS_DEVICE: u64 = 0xffff_0004;
+
+/// st_dev of the files that a daemon serves, by its bridge's number.
+pub const fn user_device(bridge: u64) -> u64 {
+    1 << 63 | bridge
+}
 
 pub fn allocate_id() -> Result<usize, Errno> {
     mount_table().allocate_id()
@@ -935,6 +943,29 @@ pub fn find_mount(path: &str) -> Option<usize> {
 pub fn fsid(id: usize) -> Option<[i32; 2]> {
     mount_table().fsid(id)
 }
+/// A mount in namespace `space` of the filesystem whose files have this
+/// `st_dev` (ustat(2)).
+#[cfg(any(test, target_arch = "x86_64"))]
+pub(crate) fn of_device(space: usize, device: u64) -> Option<Entered> {
+    mount_table().iter().find(|entry| entry.space == space && has_device(entry, device)).map(entered)
+}
+
+/// Whether stat(2) gives `device` as the `st_dev` of files on this mount.
+#[cfg(any(test, target_arch = "x86_64"))]
+fn has_device(entry: &MountPoint, device: u64) -> bool {
+    match &entry.backend {
+        // In any tree of the storage.
+        Backend::Fs(_) => (0..4u64).any(|tree| crate::fs::vfs::device_number(entry.storage(), tree << 62) == device),
+        Backend::User(bridge) => user_device(*bridge) == device,
+        Backend::Virtual(_) => device == match entry.kind {
+            "proc" => PROCFS_DEVICE,
+            "sysfs" => crate::fs::procfs::sysfs::DEVICE,
+            "devpts" => DEVPTS_DEVICE,
+            _ => DEVFS_DEVICE,
+        },
+        Backend::Object(_) => entry.device_id == device,
+    }
+}
 pub fn device_id(id: usize) -> Option<u64> {
     mount_table().device_id(id)
 }
@@ -1305,9 +1336,9 @@ fn remove(
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
     drop(table);
-    if let (Backend::Fs(fs), false) = (&removed.backend, shown) {
+    if let Backend::Fs(fs) = &removed.backend {
         if let Some(cache) = fs.pathname_cache(removed.root) {
-            cache.detach(storage);
+            if shown { cache.forget_anchor(removed.root) } else { cache.detach(storage) }
         }
     }
     // inotify(7): its last mount went, and the watches in it with it.

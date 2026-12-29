@@ -82,7 +82,7 @@ else.
 | Owner (`Over`) | What is asked for |
 |---|---|
 | The caller's own user namespace (`Own`) | setuid(2), setgid(2), setgroups(2), and their families (CAP_SETUID and CAP_SETGID, for IDs that have a number there); capset(2), the bounding and ambient sets, and the securebits (CAP_SETPCAP); chroot(2); a seccomp filter without no_new_privs; unshare(2) and clone(2) of the kinds other than user; setns(2), beside the target's owner; `/proc/sys/user` (CAP_SYS_RESOURCE); and another user or group in SCM_CREDENTIALS (CAP_SETUID and CAP_SETGID) |
-| The user and the group of a file (`File`): both need a number in the caller's namespace | CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER, and CAP_FSETID for a change of mode |
+| The user and the group of a file (`File`): both need a number in the caller's namespace | CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, and CAP_FSETID for a change of mode. CAP_FOWNER needs a number for the user alone (`FileOwner`) |
 | The owner of a process's user namespace | kill(2) and its relatives (CAP_KILL); inspection and ptrace(2) (CAP_SYS_PTRACE), and over the namespace that its program was started in too; prlimit(2) of another process (CAP_SYS_RESOURCE); and the nice value and the I/O priority of another user's process (CAP_SYS_NICE) |
 | The owner of the mount namespace | mount(2), umount2(2), and pivot_root(2) |
 | The owner of the UTS namespace | sethostname(2), setdomainname(2), and `/proc/sys/kernel/hostname` and `domainname` |
@@ -217,7 +217,8 @@ returns EINVAL.
 
 **Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's. A second mount on a mount point is EBUSY, except a `proc` on a
 `proc`. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
-mounted it. Following `/proc/<pid>/exe` is ENOENT for a process in another mount namespace, and for a program outside
+mounted it. A signal's `si_uid` is the true user of the sender by the receiver's namespace, where Linux 7.0 gives
+the number that the sender's own namespace has. Following `/proc/<pid>/exe` is ENOENT for a process in another mount namespace, and for a program outside
 the caller's root. The per-user limit on message queue bytes counts a user's queues in every IPC namespace.
 
 ## Where it lives

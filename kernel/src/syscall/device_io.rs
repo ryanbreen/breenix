@@ -59,6 +59,7 @@ impl<'a> Target<'a> {
     /// device takes from one call.
     pub(super) fn write(
         &self,
+        entry: &FileDescriptor,
         offset: u64,
         count: usize,
         gather: impl Fn(core::ops::Range<usize>) -> Result<alloc::vec::Vec<u8>, u64>,
@@ -69,7 +70,12 @@ impl<'a> Target<'a> {
                 if object.goes_on() {
                     return object.write_whole(count, WriteAt::Offset(offset), &mut |part| gather(part));
                 }
-                object.write_at(offset, &gather(0..object.write_buffer_size(count))?)
+                let written = object.write_at(offset, &gather(0..object.write_buffer_size(count))?)?;
+                // Of the objects here, only a disk has anything to flush.
+                match object.as_any().downcast_ref::<devfs::disk_file::DiskFile>() {
+                    Some(disk) => super::synced::flushed(entry.status_flags(), written, |_| disk.sync()),
+                    None => Ok(written),
+                }
             }
         }
     }
@@ -83,7 +89,7 @@ impl<'a> Target<'a> {
     pub(super) fn pwrite(&self, entry: &FileDescriptor, offset: i64, buf: u64, count: u64) -> Result<u64, u64> {
         self.access(offset, entry.writable())?;
         if count == 0 { return Ok(0); }
-        self.write(offset as u64, count as usize, |part| copy_from_user(buf + part.start as u64, part.len()))
+        self.write(entry, offset as u64, count as usize, |part| copy_from_user(buf + part.start as u64, part.len()))
     }
 }
 

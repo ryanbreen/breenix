@@ -451,6 +451,39 @@ pub mod syscall {
     #[allow(dead_code)]
     #[path = "../../../kernel/src/syscall/staging.rs"]
     pub mod staging;
+    #[path = "../../../kernel/src/syscall/older_layout.rs"]
+    mod older_layout;
+    /// getdents(2), utimes(2), and ustat(2): the layouts that the manual pages give.
+    #[test]
+    fn the_older_calls_have_their_own_layouts() {
+        let names: [&[u8]; 4] = [b".", b"seven77", b"eight888", b"a name of some length"];
+        let mut records = Vec::new();
+        for (at, name) in names.iter().enumerate() {
+            staging::append_dirent64(&mut records, 100 + at as u64, at as i64 + 1, 4 + at as u8, name, 0).unwrap();
+        }
+        assert!(older_layout::dirents(&mut records));
+        let mut rest = &records[..];
+        for (at, name) in names.iter().enumerate() {
+            assert_eq!(rest[..8], (100 + at as u64).to_ne_bytes());
+            assert_eq!(rest[8..16], (at as i64 + 1).to_ne_bytes());
+            let length = u16::from_ne_bytes([rest[16], rest[17]]) as usize;
+            assert_eq!((length % 8, &rest[18..18 + name.len()], rest[18 + name.len()]), (0, *name, 0));
+            assert_eq!(rest[length - 1], 4 + at as u8, "the type is the last byte");
+            rest = &rest[length..];
+        }
+        assert!(rest.is_empty());
+        // What another thread can make of the buffer meanwhile ends the call.
+        for bad in [0u16, 19, 4096] {
+            records[16..18].copy_from_slice(&bad.to_ne_bytes());
+            assert!(!older_layout::dirents(&mut records));
+        }
+        assert!(!older_layout::dirents(&mut [0; 17]));
+        assert_eq!(older_layout::times([[7, 999_999], [-1, 0]]), Some([[7, 999_999_000], [-1, 0]]));
+        assert_eq!(older_layout::times([[7, 0], [7, 1_000_000]]), None);
+        assert_eq!(older_layout::times([[7, -1], [7, 0]]), None);
+        let ustat = older_layout::ustat(u64::MAX, 9);
+        assert_eq!((&ustat[..4], &ustat[8..16], &ustat[16..]), (&i32::MAX.to_ne_bytes()[..], &9u64.to_ne_bytes()[..], &[0; 16][..]));
+    }
     /// The sources of a wait and the registrations on them are the production
     /// ones. The host's one thread sleeps by letting the others run and, when
     /// none woke it, moving the clock.
@@ -845,8 +878,8 @@ pub mod process {
         pub umask: u32,
     }
     impl Dirs {
-        pub fn umask(&self) -> u32 {
-            self.umask
+        pub fn umask_and_chrooted(&self) -> (u32, bool) {
+            (self.umask, false)
         }
     }
     pub struct Process {

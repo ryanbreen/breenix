@@ -317,7 +317,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 read_only = fs.failure().is_some() || fs.read_only()?;
                 fs.super_options(&mut options).map_err(out_of_memory)?;
             }
-            None if row.user => device = 0x8000_0000_0000_0000 | row.device_id,
+            None if row.user => device = registry::user_device(row.device_id),
             None => {}
         }
         let mut super_options = Text::default();

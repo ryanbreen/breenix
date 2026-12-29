@@ -77,18 +77,23 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
             .find_map(|entry| entry.request.take().map(|request| (entry.id, request)))
     }
 
-    /// Inspect a record before copying it, so a short or faulty read does not
+    /// The record that `take_next` would give, so that a short read does not
     /// consume a daemon request.
     pub fn peek_next(&self) -> Option<(u64, &Request)> {
         self.entries.iter().find_map(|entry| entry.request.as_ref().map(|r| (entry.id, r)))
     }
 
-    /// A copied record may have expired while user memory was faulted in.
-    /// Mark the copied id sent, leaving later requests queued.
-    pub fn mark_sent(&mut self, id: u64) {
+    /// Undo `take_next` for a record that did not reach the daemon. It may have
+    /// expired while user memory was faulted in.
+    pub fn give_back(&mut self, id: u64, request: Request) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
-            entry.request = None;
+            entry.request = Some(request);
         }
+    }
+
+    /// Whether the daemon has, or had, the record of request `id`.
+    pub fn is_taken(&self, id: u64) -> bool {
+        !self.entries.iter().any(|entry| entry.id == id && entry.request.is_some())
     }
 
     /// Withdraw an interrupted caller's request without manufacturing a reply.

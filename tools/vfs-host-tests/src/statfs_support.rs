@@ -141,6 +141,8 @@ mod dispatch {
             mounts.push((path, id, Target::Virtual, magic));
         }
 
+        const EINVAL: u64 = crate::syscall_errno::EINVAL as u64;
+        assert_eq!(free_on_device(mount::INITIAL, 0xfff_ffff).err(), Some(EINVAL));
         let mut fsids = Vec::new();
         for (path, id, target, magic) in &mounts {
             let resolved = Resolved {
@@ -154,6 +156,16 @@ mod dispatch {
                 stat.kind, stat.fsid
             );
             assert_eq!(stat.kind, *magic, "backend type for {path}");
+            // ustat(2) finds each of them by the st_dev of its files.
+            let device = match *target {
+                Target::User { mount, .. } => mount::user_device(mount),
+                Target::Inode { mount, ino } => crate::vfs::device_number(mount.0, ino),
+                _ if *path == "/dev" => mount::DEVFS_DEVICE,
+                _ if *path == "/proc" => mount::PROCFS_DEVICE,
+                _ => crate::fs::procfs::sysfs::DEVICE,
+            };
+            assert_eq!(free_on_device(mount::INITIAL, device), Ok((stat.bfree, stat.ffree)), "ustat of {path}");
+            assert_eq!(free_on_device(mount::INITIAL + 1, device).err(), Some(EINVAL), "{path} in another namespace");
             fsids.push(stat.fsid);
         }
         assert!(

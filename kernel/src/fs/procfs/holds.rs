@@ -237,6 +237,8 @@ impl crate::fs::vfs::held_names::HeldName {
             Ok(_) if inside => {
                 let mut cred = crate::fs::permissions::Credentials::kernel();
                 cred.space = mount::space_of(self.mount).unwrap_or(mount::INITIAL);
+                // `path` is as the caller names it.
+                cred.chrooted = !namei::at_namespace_root().unwrap_or(false);
                 match namei::resolve_attrs_from(path, false, None, &cred) {
                     Ok(found) => !matches!(found.target, namei::Target::Inode { mount, ino, .. }
                         if mount.0 == self.mount && ino == self.ino),

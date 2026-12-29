@@ -1003,6 +1003,12 @@ const FILESYSTEM_TYPES: &str = "\
     nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevfs\nnodev\tdevpts\nnodev\tufs\n\
     \text2\n\text3\n\text4\n\tvfat\n\tbreenfs\n";
 
+/// The names alone, in that order (sysfs(2)).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn filesystem_kinds() -> impl Iterator<Item = &'static str> {
+    FILESYSTEM_TYPES.lines().filter_map(|line| line.split('\t').nth(1))
+}
+
 /// Look up an entry by path (without /proc prefix)
 pub fn lookup(name: &str) -> Option<ProcEntry> {
     // Try static entries first (under PROCFS lock)

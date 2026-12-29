@@ -33,15 +33,20 @@ fn matches_replies_and_sends_oldest_first() {
 }
 
 #[test]
-fn a_copy_racing_expiry_does_not_consume_the_next_record() {
+fn a_copy_that_fails_gives_the_record_back_unless_it_expired() {
     let mut table = RequestTable::<_, _, ()>::new();
     let old = table.submit("copying", 1, 10).unwrap();
     let live = table.submit("queued", 2, 20).unwrap();
-    assert_eq!(table.peek_next(), Some((old, &"copying")));
+    assert!(!table.is_taken(old));
+    assert_eq!(table.take_next(), Some((old, "copying")));
+    assert!(table.is_taken(old));
+    table.give_back(old, "copying");
+    assert!(!table.is_taken(old));
+    assert_eq!(table.take_next(), Some((old, "copying")));
     assert_eq!(expired(&mut table, 10), [1]);
-    table.mark_sent(old);
-    assert_eq!(table.peek_next(), Some((live, &"queued")));
-    table.mark_sent(live);
+    table.give_back(old, "copying");
+    assert!(table.is_taken(old));
+    assert_eq!(table.take_next(), Some((live, "queued")));
     assert_eq!(table.peek_next(), None);
     table.cancel(live);
     assert_eq!(table.complete(live, ()), None);
