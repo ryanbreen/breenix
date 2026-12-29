@@ -63,7 +63,7 @@ mod path_bytes;
 mod namespace_walk;
 #[path = "path_prefix.rs"]
 mod path_prefix;
-pub(crate) use namespace_walk::renaming;
+pub(crate) use namespace_walk::{renaming, renaming_served};
 use namespace_walk::{
     ancestry, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
 };

@@ -2,6 +2,7 @@
 use super::*;
 use crate::fs::errno::Errno;
 use crate::process::ProcessId;
+use crate::sync::SleepRwLock;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 /// The inode number of a directory that is no more. No filesystem has it.
@@ -169,10 +170,21 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Fr
 /// Renames that are under way, and how many have moved a directory.
 static RENAMING: AtomicU64 = AtomicU64::new(0);
 static MOVED: AtomicU64 = AtomicU64::new(0);
+/// Renames share it, and a walk that they must wait for holds it alone.
+fn renames() -> &'static SleepRwLock<()> {
+    static RENAMES: spin::Once<SleepRwLock<()>> = spin::Once::new();
+    RENAMES.call_once(|| SleepRwLock::new(()))
+}
 
 /// `rename`, which edits names, and `moves`, whether a directory may have got another
-/// place by it.
+/// place by it. The caller has no filesystem locked.
 pub(crate) fn renaming<T>(rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool) -> T {
+    let _shared = renames().read();
+    renaming_served(rename, moves)
+}
+
+/// `renaming` by a daemon, which no walk waits for: it may be renaming files itself.
+pub(crate) fn renaming_served<T>(rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool) -> T {
     RENAMING.fetch_add(1, SeqCst);
     let done = rename();
     if moves() {
@@ -195,8 +207,7 @@ pub(super) fn places() -> Places {
 /// still holds, each directory is where the walk found it. After a rename it is looked at
 /// again, from the end up. One that is outside by now is EXDEV, as on Linux, or EAGAIN when
 /// the walk took a `..` (`stepped_up`), and so is one that renames leave no time to look at.
-/// Without a `..` Linux never says EAGAIN, so that walk is given up much later: a path 300
-/// directories deep, beside renames without a pause, takes about 40 looks.
+/// Without a `..` Linux never says EAGAIN: after a few looks, renames wait for that walk.
 pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bool, since: Places) -> Result<(), u64> {
     use crate::syscall::errno::EAGAIN;
     let Some(root) = root.last().map(|frame| frame.node) else { return Ok(()) };
@@ -204,7 +215,11 @@ pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bo
     let (Some(last), Node::Fs(..) | Node::User(..)) = (last, root) else { return Ok(()) };
     let mut since = since;
     let mut below = Ok(true);
-    for _ in 0..if stepped_up { 64 } else { 1024 } {
+    let mut still = None;
+    for look in 0..64 {
+        if look == 2 && !stepped_up {
+            still = Some(renames().write());
+        }
         if since.is_some() && places() == since {
             return match below {
                 Ok(true) => Ok(()),
@@ -217,6 +232,7 @@ pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bo
         since = places();
         below = is_below(root, last);
     }
+    drop(still);
     Err(EAGAIN as u64)
 }
 

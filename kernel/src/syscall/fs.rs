@@ -2071,7 +2071,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
             if exchange { return SyscallResult::Err(EINVAL as u64); }
             let (Some(parent), Some(dest_parent)) = (parent, dest_parent) else { return SyscallResult::Err(EBUSY as u64); };
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
-            let result = ufs_status(crate::fs::namei::renaming(|| crate::fs::ufs::path::rename(mount, node, parent, old.final_name(),
+            let result = ufs_status(crate::fs::namei::renaming_served(|| crate::fs::ufs::path::rename(mount, node, parent, old.final_name(),
                 dest_parent, new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred), || true));
             if notify::wanted(notify::ANY) && matches!(result, SyscallResult::Ok(_)) {
                 let directory = crate::fs::ufs::path::getattr(mount, node).is_ok_and(|attr| crate::fs::ufs::path::attrs(attr).is_dir());
