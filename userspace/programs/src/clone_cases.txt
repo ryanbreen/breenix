@@ -1,0 +1,232 @@
+== clone-refusals
+nothing: a child
+SIGCHLD: a child
+a signal of 64: a child
+a signal of 65: a child
+a signal of 255: a child
+SIGHAND alone: EINVAL
+SIGHAND and THREAD: EINVAL
+VM and THREAD: EINVAL
+THREAD alone: EINVAL
+NEWNS and FS: EINVAL
+NEWIPC and SYSVSEM: EINVAL
+PIDFD and PARENT_SETTID: EINVAL
+PIDFD and DETACHED: EINVAL
+DETACHED: a child
+PTRACE: a child
+UNTRACED: a child
+IO: a child
+FILES, FS, and SYSVSEM: a child
+a flag above 32 bits: a child
+PARENT_SETTID at 0: a child
+CHILD_SETTID at 0: a child
+CHILD_CLEARTID at 0: a child
+PARENT_SETTID at 1: a child
+PIDFD at 0: EFAULT
+== clone3-refusals
+nothing: a child
+SIGCHLD: a child
+SIGCHLD in the flags: EINVAL
+an exit signal of 64: a child
+an exit signal of 65: EINVAL
+an exit signal of 256: EINVAL
+an exit signal above 32 bits: EINVAL
+DETACHED: EINVAL
+a flag that is none: EINVAL
+SIGHAND alone: EINVAL
+VM and THREAD: EINVAL
+a thread with an exit signal: EINVAL
+PARENT with an exit signal: EINVAL
+SIGHAND and CLEAR_SIGHAND: EINVAL
+NEWNS and FS: EINVAL
+NEWIPC and SYSVSEM: EINVAL
+a stack without a size: EINVAL
+a size without a stack: EINVAL
+a stack past the end: EINVAL
+a stack that wraps: EINVAL
+a stack that is not mapped: a child
+set_tid without a size: EINVAL
+a size without set_tid: EINVAL
+33 numbers in set_tid: EINVAL
+set_tid that is not mapped: EFAULT
+a number of 0 in set_tid: EINVAL
+INTO_CGROUP of no descriptor: EBADF
+INTO_CGROUP above an int: EINVAL
+a cgroup without its flag: a child
+PIDFD at 0: EFAULT
+PIDFD and PARENT_SETTID: a child
+PIDFD and PARENT_SETTID in one place: EINVAL
+PARENT_SETTID at 1: a child
+words without their flags: a child
+no arguments: EFAULT
+arguments that are not mapped: EFAULT
+== sizes
+0 bytes: EINVAL
+63 bytes: EINVAL
+64 bytes: a child
+65 bytes: a child
+72 bytes: a child
+80 bytes: a child
+87 bytes: a child
+88 bytes: a child
+96 bytes: a child
+4096 bytes: a child
+4097 bytes: E2BIG
+a size above 32 bits: E2BIG
+88 bytes before one that is set: a child
+96 bytes, the last ones set: E2BIG
+set_tid_size past 64 bytes: a child
+== threads
+clone3
+made true
+parent's word is its number true
+ran true, gettid true, child's word true
+getpid true, getppid true
+thread pointer true
+not cleared while it runs true
+a word beside is left true
+wait4 ECHILD, tgkill 0 0
+cleared and woken at its end true
+gone true
+without SETTLS true true true
+and ends true
+clone
+made true
+parent's word is its number true
+ran true, gettid true, child's word true
+getpid true, getppid true
+thread pointer true
+not cleared while it runs true
+a word beside is left true
+wait4 ECHILD, tgkill 0 0
+cleared and woken at its end true
+gone true
+without SETTLS true true true
+and ends true
+== registers
+clone3: child exited 44, maker 44
+clone: child exited 44, maker 44
+== pidfd
+clone3
+made true, close-on-exec true
+ended false
+ends true
+waitid signal 17 code 1 status 9
+again ECHILD
+a thread's true, ended false
+waitid ECHILD
+ends true true
+clone
+made true, close-on-exec true
+ended false
+ends true
+waitid signal 17 code 1 status 9
+again ECHILD
+a thread's true, ended false
+waitid ECHILD
+ends true true
+exited 0
+refused EFAULT
+exited 0, the next descriptor true
+== set-tid
+the number it asked for true, exited 1
+one in use EEXIST
+1 EEXIST
+-1 EINVAL
+2^30 EINVAL
+the next is below true
+a thread's true true
+without privilege EPERM
+== exit-signals
+exit signal 17
+  /proc has 17
+  wait exited 5
+  __WCLONE ECHILD
+  __WALL ECHILD
+  signal 17 code 1 status 5
+exit signal 0
+  /proc has 0
+  wait ECHILD
+  __WCLONE exited 5
+  __WALL ECHILD
+  no signal
+exit signal 10
+  /proc has 10
+  wait ECHILD
+  __WCLONE exited 5
+  __WALL ECHILD
+  signal 10 code 1 status 5
+after exec
+  wait exited 0
+  signal 17 code 1 status 0
+== parent
+exited 0
+clone: true exited 6, its parent true, the maker's wait ECHILD
+clone3: true exited 7
+== signals
+copied: exited 32
+CLEAR_SIGHAND: exited 12
+its maker's caught ignored
+a thread: no stack for signals true, the mask true
+a child of vfork: no stack for signals false, the mask true
+exited 0
+a child on this memory: no stack for signals true, the mask true
+exited 0
+without SIGHAND: exited 0, ignored
+with SIGHAND: exited 0, caught
+== shared-memory
+goes on beside its maker true
+getpid true, getppid true, gettid true
+words true true
+exited 0, cleared true
+exited 0 77
+killed 9
+== vfork-forms
+on its maker's memory: its maker waited true
+exited 0
+a thread: its maker waited true
+on a copy: its maker waited true
+exited 3
+and until an exec true
+exited 0
+== tid-address
+it gives gettid true
+at 1 true
+the thread's own true true, clone's 5
+exited 0, a process's 5
+exited 0, by clone 5
+== robust-list
+0 bytes: EINVAL
+12 bytes: EINVAL
+23 bytes: EINVAL
+24 bytes: 0
+25 bytes: EINVAL
+its own 0 true 24
+by its number 0 true
+nobody's ESRCH
+at 8 EFAULT
+a head at 8 0
+a child has none: exited 1
+another user's: exited 1
+== robust-ends
+a thread's end: free died, free waiters died, free died, free died, held, held
+the waiter is woken true
+a pending lock that is free: woken true, held, free, held died, held, held, held
+a process exits: exited 0, free died, free waiters died, free died, free died, held, held
+a process is killed: killed 9, free died, free waiters died, free died, free died, held, held
+a process runs a program: exited 0, free died, free waiters died, free died, free died, held, held
+a process has no memory at a link: exited 0, free died, free waiters died, held died, held, held, held
+a ring without the head: exited 0, free died, free waiters died, free died, free died, held, held
+== library-calls
+membarrier has true true true
+private before it is registered EPERM
+registered 0, private 0
+global 0
+with a flag EINVAL, two commands EINVAL, none EINVAL
+wait private EAGAIN, with a bitset EAGAIN, none EINVAL
+until a time ETIMEDOUT ETIMEDOUT
+wake nobody 0 0
+MADV_DONTNEED 0 0
+subreaper 0 0 1
+an option that is none EINVAL
+exited 0, its orphan exited 4

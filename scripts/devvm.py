@@ -48,6 +48,7 @@ sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'scripts/devbox', 'scri
 import devvm_share  # noqa: E402
 import mac_screen  # noqa: E402
 from metal_persist import intent  # noqa: E402
+import programs_first  # noqa: E402
 import toolchain  # noqa: E402
 import vm_site  # noqa: E402
 
@@ -341,6 +342,21 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def programs_reach(vm):
+    """Refuse this checkout's kernel if the VM's programs are too old for it. A stopped VM cannot say what bdev sent."""
+    oldest = programs_first.needed()
+    if oldest is None:
+        return
+    now = programs_first.commit_of((vm.run / 'kernel').read_bytes())
+    disk = (vm.run / 'source-commit').read_text().strip()
+    if (now and programs_first.needed(now) == oldest) or programs_first.reaches(oldest, disk):
+        return
+    if vm.qemu() is None:
+        raise ValueError(f'this kernel needs the programs of Breenix {oldest} or later: start the VM, so that it can '
+                         'say which ones it has')
+    programs_first.require(lambda command: vm.guest(command, stdout=subprocess.PIPE).stdout, disk=disk)
+
+
 def kernel(vm):
     """Build this checkout's kernel and give it to the VM, whose next start boots it. The disks stay.
 
@@ -350,6 +366,7 @@ def kernel(vm):
     kernel.previous keeps the last kernel that start reached over SSH. A swap after one that did not
     boot leaves it alone. The first swap of a VM with no such record keeps the kernel it replaces."""
     vm.require_built()
+    programs_reach(vm)
     subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
                     '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
                     '-p', 'kernel', '--bin', 'kernel-aarch64'], check=True, cwd=ROOT, env=build_environment())

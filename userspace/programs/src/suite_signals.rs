@@ -3390,6 +3390,14 @@ fn a_runs_on() -> CaseResult {
     check(flags == SS_ONSTACK, &format!("inside the handler sigaltstack reports ss_flags {flags}, expected SS_ONSTACK"))?;
     let after = query_alt()?.ss_flags;
     check(after == 0, &format!("after the handler returned sigaltstack reports ss_flags {after}, expected 0"))?;
+    // ARM64's C libraries name no function to return by, and this stack holds no code.
+    #[cfg(target_arch = "aarch64")]
+    {
+        let handler = on_alt_query as usize as u64;
+        set_action(SIGUSR1, &Sigaction { handler, flags: SA_ONSTACK, restorer: 0, mask: 0 })?;
+        want_eq("raise(SIGUSR1) without a restorer", raise(SIGUSR1), 0)?;
+        check(count(SIGUSR1) == 2, "the handler without a restorer did not run")?;
+    }
     file_stack_delivery(false)
 }
 

@@ -12,7 +12,7 @@
 //! The seed is fixed, printed as the VALUE `seed`, and replaced by IPC_SEED; IPC_KIND names
 //! the one kind of file to test, as a report does. A step after which a waiter sleeps on is named with the kind of file, the wait, and the last steps.
 //!
-//! Breenix has no eventfd, timerfd, signalfd, or inotify, and its pseudo-terminals no
+//! Breenix has no timerfd, signalfd, or inotify, and its pseudo-terminals no
 //! packet mode, so none is here. A kind that cannot be made is a failure, but for the
 //! console's terminals, which are switched only while a text screen is in front.
 use super::{c, clock_ns, close, err, exit_group, fail, mono, mq_open, mq_unlink, ok, page, pid, sc, set_action, shown, tmp_path, zero};
@@ -54,6 +54,10 @@ const F_SETPIPE_SZ: u64 = 1031;
 const GETEUID: u64 = 107;
 #[cfg(target_arch = "aarch64")]
 const GETEUID: u64 = 175;
+#[cfg(target_arch = "x86_64")]
+const EVENTFD2: u64 = 290;
+#[cfg(target_arch = "aarch64")]
+const EVENTFD2: u64 = 19;
 
 const EAGAIN: i64 = 11;
 const EINTR: i64 = 4;
@@ -1078,6 +1082,38 @@ impl Files for Queue {
     }
 }
 
+/// An eventfd, a semaphore or not.
+struct Event(End);
+
+impl Event {
+    fn new(r: &mut Rng) -> Result<Box<dyn Files>, CaseError> {
+        let flags = NONBLOCK | r.of(&[0, 1]);
+        let fd = Fd::new("eventfd2", sc(EVENTFD2, &[r.of(&[0, 2]), flags as u64]))?;
+        Ok(Box::new(Event(End { watched: true, ..End::new(fd) })))
+    }
+    fn add(fd: i32, more: u64) -> i64 { sc(sys::WRITE, &[fd as u64, &raw const more as u64, 8]) }
+}
+
+impl Files for Event {
+    fn watched(&self) -> i32 { self.0.first() }
+    fn calm(&mut self, r: &mut Rng) -> String {
+        let fd = self.watched();
+        let empty = did("reads until it is empty", all(|| take(fd, 8)));
+        if r.one_in(2) { empty } else { did("a write that fills it", Event::add(fd, u64::MAX - 1)) }
+    }
+    fn step(&mut self, r: &mut Rng) -> String {
+        let fd = self.0.any(r);
+        match r.below(8) {
+            0..=2 => {
+                let more = r.of(&[0, 1, 1, 2, u64::MAX - 1, u64::MAX]);
+                did(format!("a write of {more}"), Event::add(fd, more))
+            }
+            3..=6 => did("a read", take(fd, 8)),
+            _ => format!("{} the eventfd", self.0.leave(r)),
+        }
+    }
+}
+
 /// A process, or one of its threads, by a pidfd.
 struct Process {
     fd: End,
@@ -1092,8 +1128,8 @@ struct Process {
 
 const PIDFD_THREAD: u64 = 0o200;
 const SIGCHLD: i32 = 17;
-/// Breenix's prctl(2) option for PR_SET_CHILD_SUBREAPER.
-const SET_CHILD_SUBREAPER: u64 = 0x4252_0007;
+/// PR_SET_CHILD_SUBREAPER(2const).
+const SET_CHILD_SUBREAPER: u64 = 36;
 
 /// Whether the case adopts what its children leave, and has each reaped as it ends.
 fn adopt(on: bool) -> CaseResult {
@@ -1770,6 +1806,7 @@ pub fn ready_means_woken() -> CaseResult {
                     "a UDP socket" => Pair::named(Net::Udp, &mut r)?,
                     "a socket that the kernel answers" => Asker::new(&mut r)?,
                     "a message queue" => Queue::new(&mut r)?,
+                    "an eventfd" => Event::new(&mut r)?,
                     "a pidfd" => Process::new(&mut r)?,
                     "/dev/kmsg" => Log::new(&mut r)?,
                     "an epoll" => Epoll::new(&mut r)?,
@@ -1814,6 +1851,7 @@ const KINDS: &[(&str, usize)] = &[
     ("a UDP socket", 2),
     ("a socket that the kernel answers", 1),
     ("a message queue", 1),
+    ("an eventfd", 1),
     ("a pidfd", 3),
     ("/dev/kmsg", 1),
     ("an epoll", 3),
