@@ -293,13 +293,13 @@ impl RxError {
 /// has a group, and otherwise leave the multicast table array, which
 /// bring-up zeroes, to pass no group. The stack's own list then decides what it keeps.
 /// RCTL.UPE, Unicast Promiscuous Enable (the same section), does so with the
-/// frames for other hosts.
-pub fn set_receive_filter(regs: &mut impl Registers, groups: bool, hosts: bool) {
+/// frames for other hosts alone, so `every` frame takes both.
+pub fn set_receive_filter(regs: &mut impl Registers, groups: bool, every: bool) {
     let mut rctl = regs.read(RCTL) & !(RCTL_MPE | RCTL_UPE);
-    if groups {
+    if groups || every {
         rctl |= RCTL_MPE;
     }
-    if hosts {
+    if every {
         rctl |= RCTL_UPE;
     }
     regs.write(RCTL, rctl);

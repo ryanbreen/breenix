@@ -123,44 +123,39 @@ fn delay(most: u64) -> u64 {
     1 + crate::random::next_u64() % most.max(1)
 }
 
-/// One more socket is in `addr` on `link`. In thread context, as `leave` is.
+/// One more socket is in `addr` on `link`, or one less. The socket's list is held
+/// meanwhile, and `tell` has the device and the routers know of it afterward.
 pub fn join(link: Link, addr: Address) -> Result<(), i32> {
-    {
-        let mut host = HOST.lock();
-        let at = host.groups.iter().position(|group| (group.link, group.addr) == (link, addr));
-        let at = match at {
-            Some(at) => at,
-            None if host.groups.len() >= GROUPS => return Err(ENOBUFS),
-            None => {
-                host.groups.try_reserve(1).map_err(|_| ENOBUFS)?;
-                host.groups.push(Group { link, addr, sockets: 0, left: 0, change_at: NEVER, answer_at: NEVER });
-                host.groups.len() - 1
-            }
-        };
-        let group = &mut host.groups[at];
-        group.sockets += 1;
-        if group.sockets == 1 {
-            group.changed();
+    let mut host = HOST.lock();
+    let at = host.groups.iter().position(|group| (group.link, group.addr) == (link, addr));
+    let at = match at {
+        Some(at) => at,
+        None if host.groups.len() >= GROUPS => return Err(ENOBUFS),
+        None => {
+            host.groups.try_reserve(1).map_err(|_| ENOBUFS)?;
+            host.groups.push(Group { link, addr, sockets: 0, left: 0, change_at: NEVER, answer_at: NEVER });
+            host.groups.len() - 1
         }
-        host.count();
+    };
+    let group = &mut host.groups[at];
+    group.sockets += 1;
+    if group.sockets == 1 {
+        group.changed();
     }
-    tell();
+    host.count();
     Ok(())
 }
 
 pub fn leave(link: Link, addr: Address) {
-    {
-        let mut host = HOST.lock();
-        let found = host.groups.iter_mut().find(|group| (group.link, group.addr) == (link, addr));
-        let Some(group) = found.filter(|group| group.sockets != 0) else { return };
-        group.sockets -= 1;
-        if group.sockets == 0 {
-            group.changed();
-        }
-        host.drop_gone();
-        host.count();
+    let mut host = HOST.lock();
+    let found = host.groups.iter_mut().find(|group| (group.link, group.addr) == (link, addr));
+    let Some(group) = found.filter(|group| group.sockets != 0) else { return };
+    group.sockets -= 1;
+    if group.sockets == 0 {
+        group.changed();
     }
-    tell();
+    host.drop_gone();
+    host.count();
 }
 
 /// `eth0` runs again: tell its routers of each group once more.
@@ -169,7 +164,8 @@ pub fn restate() {
     nd_timer::note(run_due());
 }
 
-fn tell() {
+/// The groups changed. In thread context, as sending is.
+pub fn tell() {
     super::apply_multicast_filter();
     nd_timer::note(run_due());
 }

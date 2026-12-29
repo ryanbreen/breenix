@@ -451,6 +451,8 @@ struct LoopbackPacket {
     /// The interface it is received on: `lo`, or `eth0` for this host's copy
     /// of a broadcast it sent there.
     link: interface::Link,
+    /// What packet sockets are to see of it, until they have.
+    looped: Option<crate::socket::packet::Looped>,
     /// Monotonic timer tick at which this packet entered the queue.
     ///
     /// Delivery latency is the quantity #636 is about, so the queue carries the
@@ -778,7 +780,11 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
         }
 
         let mut delivered = 0;
-        for packet in &packets {
+        for packet in &mut packets {
+            // Before anyone can answer it, and once, also when it is offered again.
+            if let Some(looped) = packet.looped.take() {
+                looped.tap(&packet.data);
+            }
             let handled = match ipv4::Ipv4Packet::parse(&packet.data) {
                 Some(mut parsed_ip) => {
                     parsed_ip.link = packet.link;
@@ -1913,10 +1919,12 @@ fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
 }
 
 /// Send a packet through `lo`, to be received on `link`, the interface whose
-/// address it is to. Packet sockets see it before anyone can answer it.
+/// address it is to. Packet sockets see it as it is received: one that the queue
+/// refuses went nowhere.
 fn send_looped(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
-    crate::socket::packet::tap_loopback(&ip_packet);
-    count_looped(ethernet::ETHERNET_HEADER_SIZE + ip_packet.len(), enqueue_local_packet(ip_packet, link))
+    let bytes = ethernet::ETHERNET_HEADER_SIZE + ip_packet.len();
+    let looped = crate::socket::packet::Looped::of(&ip_packet);
+    count_looped(bytes, enqueue_looped(ip_packet, link, looped))
 }
 
 fn count_looped(bytes: usize, queued: Result<(), TxError>) -> Result<(), TxError> {
@@ -1927,29 +1935,43 @@ fn count_looped(bytes: usize, queued: Result<(), TxError>) -> Result<(), TxError
     queued
 }
 
-/// Send the frame that a packet socket built through `lo`: this host receives
-/// the packet in it when it is to one of its addresses.
-pub(crate) fn loop_frame(frame: &[u8]) -> Result<(), TxError> {
+/// Send the frame that the packet socket `sender` built through `lo`: this host
+/// receives the packet in it when it is to one of its addresses.
+pub(crate) fn loop_frame(
+    frame: &[u8],
+    sender: &alloc::sync::Arc<crate::socket::object::Socket>,
+) -> Result<(), TxError> {
     let Some((header, packet)) = frame.split_first_chunk::<{ ethernet::ETHERNET_HEADER_SIZE }>() else {
         return Ok(());
     };
-    let own = match u16::from_be_bytes([header[12], header[13]]) {
+    let looped = crate::socket::packet::Looped::sent_by(*header, sender);
+    let own = looped.is_for_this_host() && match u16::from_be_bytes([header[12], header[13]]) {
         ethernet::ETHERTYPE_IPV4 => ipv4::Ipv4Packet::parse(packet).is_some_and(|ip| is_local_addr(ip.dst_ip)),
         ethernet::ETHERTYPE_IPV6 => ipv6::Ipv6Packet::parse(packet, interface::Link::Loopback)
             .is_some_and(|ip| ip.dst == ipv6::LOOPBACK || inet6::is_own(&ip.dst)),
         _ => false,
     };
     if !own {
+        looped.tap(packet);
         return count_looped(frame.len(), Ok(()));
     }
     let mut copy = Vec::new();
     copy.try_reserve_exact(packet.len()).map_err(|_| TxError::NoBufs)?;
     copy.extend_from_slice(packet);
-    count_looped(frame.len(), enqueue_local_packet(copy, interface::Link::Loopback))
+    count_looped(frame.len(), enqueue_looped(copy, interface::Link::Loopback, Some(looped)))
 }
 
 /// Queue a packet for this host, to be received on `link`.
 fn enqueue_local_packet(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+    enqueue_looped(ip_packet, link, None)
+}
+
+/// `enqueue_local_packet`, for one that packet sockets see as `looped` says.
+fn enqueue_looped(
+    ip_packet: Vec<u8>,
+    link: interface::Link,
+    looped: Option<crate::socket::packet::Looped>,
+) -> Result<(), TxError> {
     {
         let _guard = net_lock_guard();
         let mut queue = LOOPBACK_QUEUE.lock();
@@ -1964,6 +1986,7 @@ fn enqueue_local_packet(ip_packet: Vec<u8>, link: interface::Link) -> Result<(),
         queue.push(LoopbackPacket {
             data: ip_packet,
             link,
+            looped,
             queued_at_tick: crate::time::get_ticks(),
         });
         LOOPBACK_QUEUE_BYTES.store(bytes + charge, Ordering::Relaxed);

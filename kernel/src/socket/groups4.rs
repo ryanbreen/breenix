@@ -83,6 +83,8 @@ impl Groups4 {
         self.0.lock().contains(&(link, group))
     }
 
+    /// The host is in the group before the list is let go: `leave` in another
+    /// thread, or `leave_all`, finds the group in both or in neither.
     pub fn join(&self, request: &[u8]) -> Result<(), i32> {
         let wanted = wanted(request, ENODEV, EINVAL)?;
         let mut groups = self.0.lock();
@@ -93,9 +95,11 @@ impl Groups4 {
             return Err(ENOBUFS);
         }
         groups.try_reserve(1).map_err(|_| ENOBUFS)?;
+        igmp::join(wanted.0, wanted.1)?;
         groups.push(wanted);
         drop(groups);
-        igmp::join(wanted.0, wanted.1).inspect_err(|_| self.0.lock().retain(|group| *group != wanted))
+        igmp::tell();
+        Ok(())
     }
 
     pub fn leave(&self, request: &[u8]) -> Result<(), i32> {
@@ -103,14 +107,18 @@ impl Groups4 {
         let mut groups = self.0.lock();
         let at = groups.iter().position(|group| *group == wanted).ok_or(EADDRNOTAVAIL)?;
         groups.swap_remove(at);
-        drop(groups);
         igmp::leave(wanted.0, wanted.1);
+        drop(groups);
+        igmp::tell();
         Ok(())
     }
 
     /// The socket is gone. In thread context, as sending is.
     pub fn leave_all(&self) {
         let groups = core::mem::take(&mut *self.0.lock());
-        groups.iter().for_each(|(link, group)| igmp::leave(*link, *group));
+        if !groups.is_empty() {
+            groups.iter().for_each(|(link, group)| igmp::leave(*link, *group));
+            igmp::tell();
+        }
     }
 }
