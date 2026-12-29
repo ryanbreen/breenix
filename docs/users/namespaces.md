@@ -215,8 +215,9 @@ chroot is not confined on Breenix, as on Linux (chroot(2)), and nobody can make 
 while `CLONE_FS` was shared. setns(2) says it fails, and passing would move the sharer's root too, so Breenix
 returns EINVAL.
 
-**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's. A second mount on a mount point is EBUSY, except a `proc` on a
-`proc`. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
+**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's. Another mount goes on top of
+one that is there, as on Linux, but EBUSY for a disk, and on a `ufs` mount. `MS_REMOUNT` of a mount of `/proc`, `/sys`,
+`/dev`, or `/dev/pts` is EINVAL, so none of them can become read-only. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
 mounted it. A signal's `si_uid` is the true user of the sender by the receiver's namespace, where Linux 7.0 gives
 the number that the sender's own namespace has. Following `/proc/<pid>/exe` is ENOENT for a process in another mount namespace, and for a program outside
 the caller's root. The per-user limit on message queue bytes counts a user's queues in every IPC namespace.

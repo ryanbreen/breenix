@@ -136,7 +136,11 @@ pub mod process {
     pub struct Credentials {
         pub uid: Kuid,
         pub euid: Kuid,
+        pub suid: Kuid,
+        pub gid: Kgid,
         pub egid: Kgid,
+        pub sgid: Kgid,
+        pub user_ns: user_ns::UserNs,
     }
     impl Process {
         pub fn thread_group(&self) -> ProcessId {
@@ -146,6 +150,9 @@ pub mod process {
     impl Credentials {
         pub fn past_user_limits(&self) -> bool {
             true
+        }
+        pub fn has(&self, _: u32, _: user_ns::Over<'_>) -> bool {
+            unreachable!("TCP sends no credentials")
         }
     }
     /// Only a sender of rights asks for a limit, and no TCP socket is one.
@@ -168,6 +175,9 @@ pub mod process {
         pub fn find_process_by_thread_mut(&mut self, _: u64) -> Option<(ProcessId, &mut Process)> {
             Some((self.process.id, &mut self.process))
         }
+        pub fn get_process(&self, id: ProcessId) -> Option<&Process> {
+            (id == self.process.id).then_some(&self.process)
+        }
     }
     pub fn manager() -> Option<Manager> {
         let held = SOCKET_FD.with(|fd| {
@@ -186,7 +196,12 @@ pub mod process {
         Some(Manager {
             process: Process {
                 thread_group_id: None,
-                cred: Credentials { uid: Kuid::stored(EUID.get()), euid: Kuid::stored(EUID.get()), egid: Kgid::ROOT },
+                cred: {
+                    let user = Kuid::stored(EUID.get());
+                    let group = Kgid::ROOT;
+                    let user_ns = user_ns::UserNs::FIRST;
+                    Credentials { uid: user, euid: user, suid: user, gid: group, egid: group, sgid: group, user_ns }
+                },
                 fd_table: crate::ipc::fd::FdTableInner(fd),
                 id: ProcessId(1),
                 lock_owner: LockOwner,

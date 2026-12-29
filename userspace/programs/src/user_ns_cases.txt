@@ -537,6 +537,51 @@ private 0
 umount of an inherited one EINVAL
 umount of its own 0
 /tmp is a mount true
+== sandbox
+-- root
+slave 0
+tmpfs 0
+newroot made
+on itself 0
+oldroot made, pivot_root 0
+proc made, 0
+the machine's 0
+its /proc too true, not read-only []
+a new file EROFS
+a new /proc on it 0
+a tmpfs on its /dev 0, made
+one on its /tmp 0, made
+one on that 0, and own is there false
+without it 0, and own is there true
+private 0, and gone 0
+pivot_root to itself 0
+the one under it ok, 0
+in "/": [true, false, false, true, false, true]
+process 1 of [1]
+a user namespace of its own 0, EPERM
+exited 0
+-- user
+slave 0
+tmpfs 0
+newroot made
+on itself 0
+oldroot made, pivot_root 0
+proc made, 0
+the machine's 0
+its /proc too true, not read-only []
+a new file EROFS
+a new /proc on it 0
+a tmpfs on its /dev 0, made
+one on its /tmp 0, made
+one on that 0, and own is there false
+without it 0, and own is there true
+private 0, and gone 0
+pivot_root to itself 0
+the one under it ok, 0
+in "/": [true, false, false, true, false, true]
+process 1 of [1]
+a user namespace of its own 0, EPERM
+exited 0
 == nested
 -- root
 unshare 0

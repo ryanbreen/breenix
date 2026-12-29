@@ -388,8 +388,28 @@ mod entry {
     }
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {
-        let (point, cover, parent, claim) = cover(userptr::copy_path_bytes_from_user(target)?, cred)?;
+        let raw = userptr::copy_path_bytes_from_user(target)?;
+        let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
+        // On the root of a mount the new one is on top of it, and has that name too.
+        if let Some(at) = root_of_mount(&point) {
+            own(at.0, cred)?;
+            return placed(point, at, at, None);
+        }
+        drop(point);
+        let (point, cover, parent, claim) = cover(raw, cred)?;
         placed(point, cover, parent, Some(claim))
+    }
+
+    /// The mount on top where `point` is the root directory of one, with its root. None
+    /// for the tree of a daemon and for a namespace file, on which nothing is mounted.
+    fn root_of_mount(point: &namei::Resolved<Vec<u8>>) -> Option<InodeKey> {
+        let id = match (point.target, point.entered) {
+            (Target::Inode { mount, ino, .. }, _) if registry::root_inode(mount.0) == Some(ino) => mount.0,
+            (Target::User { .. }, _) => return None,
+            (_, id) => id?,
+        };
+        let id = registry::topmost(id, registry::root_inode(id)?);
+        (!registry::is_user(id) && registry::object(id).is_none()).then_some((id, registry::root_inode(id)?))
     }
 
     fn placed(
@@ -462,8 +482,7 @@ mod entry {
     /// mount(2) of a `proc` filesystem, which shows the processes of the caller's PID
     /// namespace: EPERM without CAP_SYS_ADMIN over it (user_namespaces(7)), and, in a
     /// mount namespace that is not the first user namespace's, where no `/proc` is
-    /// seen that whoever made it left there. On a mount of one, as at `/proc`, it is
-    /// stacked there. A read-only one, and an option (hidepid=, gid=, subset=), would
+    /// seen that whoever made it left there. A read-only one, and an option (hidepid=, gid=, subset=), would
     /// ask for what procfs does not do: EINVAL.
     pub fn procfs(source: u64, target: u64, flags: MountFlags, data: u64, cred: &Credentials) -> Result<(), u64> {
         if flags.read_only || !options(data)?.is_empty() {
@@ -476,16 +495,7 @@ mod entry {
             return Err(EPERM as u64);
         }
         let source = options(source)?;
-        let point = resolve_at(AT_FDCWD, &userptr::copy_path_bytes_from_user(target)?, true, cred)?;
-        let place = match point.entered.filter(|id| registry::virtual_kind(*id) == Some("proc")) {
-            Some(id) => {
-                own(id, cred)?;
-                let at = (registry::topmost(id, 0), 0);
-                placed(point, at, at, None)?
-            }
-            None => place(target, cred)?,
-        };
-        Ok(new_virtual(place, "proc", flags, source, pids)?)
+        Ok(new_virtual(place(target, cred)?, "proc", flags, source, pids)?)
     }
 
     /// A call that makes no new filesystem. The caller has CAP_SYS_ADMIN over its mount namespace.

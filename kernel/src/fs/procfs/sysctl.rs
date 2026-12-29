@@ -45,6 +45,8 @@ catalog! {
     Shmmni => "/kernel/shmmni",
     Ngroups => "/kernel/ngroups_max",
     CapLastCap => "/kernel/cap_last_cap",
+    OverflowUid => "/kernel/overflowuid",
+    OverflowGid => "/kernel/overflowgid",
     NsLastPid => "/kernel/ns_last_pid",
     Timeslice => "/kernel/sched_rr_timeslice_ms",
     Random => "/kernel/random",

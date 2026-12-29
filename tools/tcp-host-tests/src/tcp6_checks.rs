@@ -84,6 +84,7 @@ fn read(sk: &Arc<Socket>, cap: usize) -> Result<Vec<u8>, i32> {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: Default::default(),
     };
     sk.ops().recvmsg(sk, &mut msg)?;

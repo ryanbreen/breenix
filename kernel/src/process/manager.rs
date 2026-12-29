@@ -1033,7 +1033,7 @@ impl ProcessManager {
     /// Whether `pid` leads the first process of a created PID namespace in which
     /// another process has not ended: until then it is not waited for.
     fn first_has_members(&self, pid: ProcessId) -> bool {
-        self.processes.live_row(&pid).is_some_and(|first| {
+        PidNs::any() && self.processes.live_row(&pid).is_some_and(|first| {
             !first.pid_ns.is_first() && first.pid_ns.init() == Some(pid) && {
                 let member = |row: &&Process| row.pid_ns.is_within(&first.pid_ns) && row.thread_group() != pid;
                 self.processes.values().filter(|row| !row.is_terminated()).any(|row| member(&row))
@@ -1044,7 +1044,7 @@ impl ProcessManager {
     /// Whether `pid` is the first process of a created PID namespace and has ended:
     /// what it adopted, or made, is reaped as it ends.
     fn is_ended_first(&self, pid: ProcessId) -> bool {
-        self.processes.live_row(&pid).is_some_and(|row| {
+        PidNs::any() && self.processes.live_row(&pid).is_some_and(|row| {
             row.is_terminated() && !row.pid_ns.is_first() && row.pid_ns.init() == Some(pid) && row.pid_ns.ended()
         })
     }
@@ -1074,6 +1074,9 @@ impl ProcessManager {
     /// A created PID namespace whose first process has ended and whose others are to be
     /// sent SIGKILL, once.
     pub(crate) fn take_namespace_end(&mut self) -> Option<PidNs> {
+        if !PidNs::any() {
+            return None;
+        }
         let row = self.processes.values_mut().find(|row| row.members == Members::Doomed && !row.is_tombstone())?;
         row.members = Members::Ending;
         Some(row.pid_ns.clone())
@@ -1082,6 +1085,9 @@ impl ProcessManager {
     /// The first process of a namespace whose others have ended since, once, and what
     /// telling its parent leaves to do without PROCESS_MANAGER.
     pub(crate) fn take_namespace_ended(&mut self) -> Option<(ProcessId, GroupExited)> {
+        if !PidNs::any() {
+            return None;
+        }
         let ending = |row: &&Process| row.members == Members::Ending && !row.is_tombstone();
         let first = self.processes.values().filter(ending).map(|row| row.id).find(|&first| !self.first_has_members(first))?;
         self.processes.live_row_mut(&first)?.members = Members::Free;

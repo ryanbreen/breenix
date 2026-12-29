@@ -23,6 +23,7 @@ use crate::syscall::errno::{EEXIST, EINVAL, ENOMEM};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// How deep PID namespaces nest below the first one.
 pub const MAX_LEVEL: u32 = 32;
@@ -30,6 +31,9 @@ pub const MAX_LEVEL: u32 = 32;
 pub const PID_MAX: u32 = 4_194_304;
 /// No process has it: a boot does not give out so many.
 pub const NOBODY: ProcessId = ProcessId::new(u64::MAX);
+
+/// Whether one was ever made.
+static MADE: AtomicBool = AtomicBool::new(false);
 
 /// A PID namespace: the first one, or one that a process made.
 #[derive(Clone, Default)]
@@ -149,6 +153,13 @@ impl Eq for PidNs {}
 impl PidNs {
     pub const FIRST: Self = Self(None);
 
+    /// Whether another than the first was ever made: until then no exit looks for the
+    /// end of one.
+    #[inline]
+    pub fn any() -> bool {
+        MADE.load(Ordering::Acquire)
+    }
+
     pub fn new(parent: &Self, owner: UserNs, inode: u64, charge: Option<Box<dyn Send + Sync>>) -> Result<Self, i32> {
         let made = Made {
             parent: parent.clone(),
@@ -158,6 +169,7 @@ impl PidNs {
             numbers: IrqSafeMutex::new(Numbers::default()),
             _charge: charge,
         };
+        MADE.store(true, Ordering::Release);
         Arc::try_new(made).map(|made| Self(Some(made))).map_err(|_| ENOMEM)
     }
 

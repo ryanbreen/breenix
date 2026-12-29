@@ -27,6 +27,7 @@ pub const CASES: &[Case] = &[
     ("exec", Root, exec),
     ("exec-of-user", User, exec_of_user),
     ("mounts", Both, mounts),
+    ("sandbox", Both, sandbox),
     ("nested", Both, nested),
     ("depth", Both, depth),
     ("limit", Both, limit),
@@ -1108,6 +1109,77 @@ fn mounts() {
         say!("umount of its own {}", r(sc(nr::UMOUNT2, &[c("/tmp/a").as_ptr() as u64, 2])));
         let of_tmp = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
         say!("/tmp is a mount {}", of_tmp.lines().any(|line| line.split(' ').nth(4) == Some("/tmp")));
+        0
+    });
+}
+
+/// A root directory of its own for a process: the mounts of the machine again, read-only and seen
+/// through descriptors, with others on top of them, and then nothing else.
+fn sandbox() {
+    let (o_path, silent, bind, rec) = (0o1000_0000, 0x8000, 0x1000, 0x4000);
+    let pivot = |new: &str, old: &str| r(sc(nr::PIVOT_ROOT, &[c(new).as_ptr() as u64, c(old).as_ptr() as u64]));
+    let gone = |path: &str| r(sc(nr::UMOUNT2, &[c(path).as_ptr() as u64, 2]));
+    let there = |path: &str| std::path::Path::new(path).exists();
+    let make = |path: &str| std::fs::create_dir(path).map_or_else(|error| error.to_string(), |()| "made".into());
+    as_root(|| {
+        let pid = child_with(NEWNS | NEWPID | SIGCHLD, || {
+            say!("slave {}", mount("", "/", "", 0x8_0000 | rec | silent, ""));
+            say!("tmpfs {}", mount("tmpfs", "/tmp", "tmpfs", 6, ""));
+            std::env::set_current_dir("/tmp").unwrap();
+            say!("newroot {}", make("newroot"));
+            say!("on itself {}", mount("newroot", "newroot", "", 0xc0ed_0000 | bind | rec | silent, ""));
+            say!("oldroot {}, pivot_root {}", make("oldroot"), pivot("/tmp", "oldroot"));
+            std::env::set_current_dir("/").unwrap();
+            say!("proc {}, {}", make("proc"), mount("oldroot/proc", "proc", "", bind | rec | silent, ""));
+            let [old, new] = ["/oldroot", "/newroot"].map(|path| open(path, o_path));
+            let [from, to] = [old, new].map(|fd| format!("/proc/self/fd/{fd}"));
+            say!("the machine's {}", mount(&from, &to, "", bind | rec | silent, ""));
+            // Each mount below it read-only, with the flags that it has.
+            let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+            let (mut refused, mut proc) = (Vec::new(), false);
+            for line in mounts.lines() {
+                let words: Vec<_> = line.split(' ').collect();
+                if words[4] != "/newroot" && !words[4].starts_with("/newroot/") {
+                    continue;
+                }
+                proc |= words[4] == "/newroot/proc";
+                let flag = |word: &str| match word {
+                    "nosuid" => 2,
+                    "nodev" => 4,
+                    "noexec" => 8,
+                    "noatime" => 0x400,
+                    "nodiratime" => 0x800,
+                    "relatime" => 0x20_0000,
+                    _ => 0,
+                };
+                let flags = words[5].split(',').map(flag).fold(0x20 | bind | silent | 7, |all, one| all | one);
+                let done = mount("none", words[4], "", flags, "");
+                if done != "0" {
+                    refused.push(format!("{} {done}", words[4]));
+                }
+            }
+            say!("its /proc too {proc}, not read-only {refused:?}");
+            say!("a new file {}", r(open("/newroot/etc/none", O_CREAT | O_WRONLY)));
+            say!("a new /proc on it {}", mount("proc", "/newroot/proc", "proc", 14, ""));
+            say!("a tmpfs on its /dev {}, {}", mount("tmpfs", "/newroot/dev", "tmpfs", 6, "mode=0755"), make("/newroot/dev/shm"));
+            say!("one on its /tmp {}, {}", mount("tmpfs", "/newroot/tmp", "tmpfs", 6, ""), make("/newroot/tmp/own"));
+            say!("one on that {}, and own is there {}", mount("tmpfs", "/newroot/tmp", "tmpfs", 6, ""), there("/newroot/tmp/own"));
+            say!("without it {}, and own is there {}", gone("/newroot/tmp"), there("/newroot/tmp/own"));
+            say!("private {}, and gone {}", mount("oldroot", "oldroot", "", 0x4_0000 | rec | silent, ""), gone("oldroot"));
+            let up = open("/", O_RDONLY);
+            std::env::set_current_dir("/newroot").unwrap();
+            say!("pivot_root to itself {}", pivot(".", "."));
+            say!("the one under it {}, {}", ok(sc(nr::FCHDIR, &[up as u64])), gone("."));
+            std::env::set_current_dir("/").unwrap();
+            let seen = ["/etc", "/oldroot", "/newroot", "/tmp/own", "/dev/null", "/dev/shm"].map(|path| there(path));
+            say!("in {:?}: {seen:?}", std::env::current_dir().unwrap());
+            let shown = std::fs::read_dir("/proc").unwrap().flatten();
+            let numbers: Vec<_> = shown.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok()).collect();
+            say!("process {} of {numbers:?}", getpid());
+            say!("a user namespace of its own {}, {}", r(unshare(NEWUSER)), mount("tmpfs", "/tmp", "tmpfs", 0, ""));
+            0
+        });
+        say!("{}", wait(pid));
         0
     });
 }

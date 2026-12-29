@@ -54,6 +54,7 @@ fn recvmsg(sk: &Arc<Socket>, cap: usize, flags: u32) -> Read {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: Default::default(),
     };
     sk.ops().recvmsg(sk, &mut msg).map(|_| msg.data)
@@ -448,6 +449,7 @@ fn an_urgent_byte_that_cannot_be_copied_stays_urgent() {
         out_flags: 0,
         from: None,
         rights: Vec::new(),
+        cred: None,
         control: Default::default(),
     };
     let failed = sk.ops().recvmsg_with(&sk, &mut msg, &mut |_| Err(EFAULT));
@@ -503,6 +505,7 @@ fn what_happens_while_msg_oob_copies_keeps_every_byte_once() {
                 out_flags: 0,
                 from: None,
                 rights: Vec::new(),
+                cred: None,
                 control: Default::default(),
             };
             let mut copies = 0;

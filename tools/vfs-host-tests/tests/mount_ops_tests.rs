@@ -690,7 +690,7 @@ fn dots_of_a_removed_directory(tree: Tree) {
 }
 
 // mount(2): ENOENT for a target that is not there, also in /proc, and EBUSY for
-// one that has a filesystem mounted on it. #4516.
+// one that has a filesystem mounted on it, where the new one is a disk's. #4516.
 #[test]
 fn a_mount_target_that_is_not_there_is_no_entry() {
     let tree = Tree::new();

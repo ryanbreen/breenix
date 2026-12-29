@@ -87,10 +87,10 @@ fn an_id_goes_through_each_map_on_its_way() {
     let root = writer(&first, 0, ALL);
     let outer = made(&first, 0);
     let text = b"0 100000 1000\n 2000   5 1\n010 7 1";
-    assert_eq!(outer.write_map(MapOf::Users, text, &root, &root), Err(EINVAL), "8 is in the first line");
+    assert_eq!(outer.write_map(MapOf::Users, text, &root, &root), Err(EINVAL), "10 is in the first line");
     outer.write_map(MapOf::Users, b"0 100000 1000\n 2000   5 1\n03000 7 1\n", &root, &root).unwrap();
     let there = |inside| outer.user(inside).map(Kuid::number);
-    assert_eq!([0, 999, 1000, 2000, 1536, u32::MAX].map(there), [Some(100000), Some(100999), None, Some(5), Some(7), None]);
+    assert_eq!([0, 999, 1000, 2000, 3000, u32::MAX].map(there), [Some(100000), Some(100999), None, Some(5), Some(7), None]);
     let back = |kernel| outer.uid(u(kernel));
     assert_eq!([100000, 100999, 101000, 5, 0].map(back), [0, 999, OVERFLOW, 2000, OVERFLOW]);
     // Its groups have no map yet, so no group is one there.
@@ -110,7 +110,7 @@ fn an_id_goes_through_each_map_on_its_way() {
     };
     assert_eq!(shown(&inner, &inner), [0, 990, 10]);
     assert_eq!(shown(&inner, &first), [0, 100990, 10]);
-    assert_eq!(shown(&outer, &inner), [0, u32::MAX, 1000, 2000, u32::MAX, 1, 1536, u32::MAX, 1]);
+    assert_eq!(shown(&outer, &inner), [0, u32::MAX, 1000, 2000, u32::MAX, 1, 3000, u32::MAX, 1]);
     assert_eq!(shown(&first, &inner), [0, 0, u32::MAX]);
 }
 

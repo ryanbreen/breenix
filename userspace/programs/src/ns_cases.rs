@@ -24,6 +24,8 @@ pub mod nr {
     pub const MKNODAT: u64 = 33;
     pub const UMOUNT2: u64 = 39;
     pub const MOUNT: u64 = 40;
+    pub const PIVOT_ROOT: u64 = 41;
+    pub const FCHDIR: u64 = 50;
     pub const CHROOT: u64 = 51;
     pub const FCHMODAT: u64 = 53;
     pub const FCHOWNAT: u64 = 54;
@@ -160,6 +162,8 @@ pub mod nr {
     pub const CHROOT: u64 = 161;
     pub const CLOCK_SETTIME: u64 = 227;
     pub const CLOCK_GETTIME: u64 = 228;
+    pub const FCHDIR: u64 = 81;
+    pub const PIVOT_ROOT: u64 = 155;
     pub const MOUNT: u64 = 165;
     pub const UMOUNT2: u64 = 166;
     pub const SWAPON: u64 = 167;

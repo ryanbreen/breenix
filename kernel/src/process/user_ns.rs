@@ -199,8 +199,18 @@ pub enum Over<'a> {
 /// removed descendant) namespaces as well", and "a process that resides in the
 /// parent of the user namespace and whose effective user ID matches the owner of
 /// the namespace has all capabilities in the namespace".
+#[inline]
 pub fn holds_over(who: Holder<'_>, capability: u32, object: Over<'_>) -> bool {
     let held = holds(who.effective, capability);
+    // The first namespace has an ID for everyone, and all others are below it.
+    if who.ns.is_first() && (held || !matches!(object, Over::Owner(_))) {
+        return held;
+    }
+    holds_inside(who, held, object)
+}
+
+/// The rule where namespaces are to be told apart.
+fn holds_inside(who: Holder<'_>, held: bool, object: Over<'_>) -> bool {
     match object {
         Over::First => held && who.ns.is_first(),
         Over::Own => held,

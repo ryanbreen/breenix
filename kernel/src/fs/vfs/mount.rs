@@ -498,21 +498,26 @@ fn at_name(entry: &MountPoint) -> bool {
     matches!(entry.backend, Backend::Virtual(_)) && entry.cover.is_none()
 }
 
-/// Inode covers retain their identity when an ancestor is renamed.
+/// The mount on top where something covers `key`. Inode covers retain their identity
+/// when an ancestor is renamed.
 pub fn enter(key: InodeKey) -> Option<Entered> {
     let table = mount_table();
-    let (id, _) = table.enter(key)?;
-    Some(entered(table.get(id)?))
+    let id = table.topmost(key);
+    if id == key.0 { None } else { table.get(id).map(entered) }
 }
 
-/// What is on top where a walk enters `on`: a `/proc` can be mounted on another
-/// (`mount_ops::procfs`).
+/// What is on top where a walk enters `on`: a mount can be on the root of another
+/// (`mount_ops::place`).
 fn on_top(mut on: Entered, enter: impl Fn(InodeKey) -> Option<Entered>) -> Entered {
-    while let Entered::Virtual(id, _) = on {
-        let Some(next) = enter((id, 0)) else { break };
+    loop {
+        let root = match on {
+            Entered::Fs(id, ino) => (id, ino),
+            Entered::Virtual(id, _) => (id, 0),
+            Entered::User(..) | Entered::Object(_) => return on,
+        };
+        let Some(next) = enter(root) else { return on };
         on = next;
     }
-    on
 }
 
 /// Virtual covers have no storage inode. Their parent identity and registered
@@ -640,10 +645,9 @@ impl NamespaceView {
         if !self.complete {
             return enter(key);
         }
-        self.covers[..self.cover_count]
-            .iter()
-            .find(|(cover, _)| *cover == key)
-            .map(|(_, entered)| *entered)
+        let covers = &self.covers[..self.cover_count];
+        let on = |key| covers.iter().find(|(cover, _)| *cover == key).map(|(_, entered)| *entered);
+        on(key).map(|entered| on_top(entered, on))
     }
 
     /// As `virtual_cover(parent, name)` on the copied table.
