@@ -79,6 +79,18 @@ impl LeafAudit {
         }
     }
 
+    /// The last-level table the cursor is in, while it has entries left: its
+    /// frame, the next entry, and the address its first entry maps.
+    pub(super) fn leaf_table(&self) -> Option<(u64, usize, u64)> {
+        (!self.done && self.depth == 3 && self.next[3] < 512)
+            .then_some((self.frames[3], self.next[3], self.prefix[3]))
+    }
+
+    /// Go on at `index` of the table `leaf_table` gave.
+    pub(super) fn go_on_at(&mut self, index: usize) {
+        self.next[3] = index;
+    }
+
     pub(super) fn finished(&mut self) -> bool {
         while !self.done {
             let limit = if self.depth == 0 {
@@ -163,6 +175,41 @@ mod tests {
             }
         }
         budget
+    }
+
+    /// A pass that takes each last-level table as a whole, as the release
+    /// does, sees what stepping sees and stops where it stops.
+    #[test]
+    fn a_table_at_a_time_reports_and_charges_as_stepping_does() {
+        for budget in [1, 2, 7, 511, 512, 513, 4096] {
+            let (mut stepped, mut whole) = (LeafAudit::new(256), LeafAudit::new(256));
+            let (mut by_step, mut by_table) = (Vec::new(), Vec::new());
+            while !stepped.finished() {
+                let left = pass(&mut stepped, budget, false, &mut by_step);
+                let mut units = budget;
+                while units > 0 {
+                    if let Some((frame, index, _)) = whole.leaf_table() {
+                        let end = 512.min(index + units as usize);
+                        by_table.extend((index..end).filter(|&at| present(frame, at)).map(|at| (frame, at)));
+                        units -= (end - index) as u32;
+                        whole.go_on_at(end);
+                        continue;
+                    }
+                    let Some((frame, index, address, shift)) = whole.next_entry(1) else {
+                        break;
+                    };
+                    assert!(shift > 12, "a last-level entry left to the step");
+                    units -= 1;
+                    if present(frame, index) {
+                        by_table.push((frame, index));
+                        whole.descend(frame * 1000 + index as u64 + 2, address);
+                    }
+                }
+                assert_eq!((units, by_table.len()), (left, by_step.len()));
+                assert_eq!(whole.finished(), stepped.finished());
+            }
+            assert_eq!(by_table, by_step);
+        }
     }
 
     /// A leaf the scan passed over would keep its frame for ever: each entry

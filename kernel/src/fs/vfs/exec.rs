@@ -27,6 +27,17 @@ enum Held {
     Memory(crate::ipc::shmem::RunningMemfd),
 }
 
+/// An exec lets go of the program that ran before after its mappings went:
+/// then this is the file's last user, and the file is held for its next start.
+#[cfg(not(test))]
+impl Drop for Executable {
+    fn drop(&mut self) {
+        if let Held::File { node, .. } = &self.0 {
+            super::path_cache::keep_closed(node);
+        }
+    }
+}
+
 #[cfg(not(test))]
 impl Executable {
     /// The file `node`, which `path`, a physical absolute pathname, found in

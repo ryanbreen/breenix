@@ -29,6 +29,7 @@ pub mod interrupt_frame;
 pub mod ioapic;
 mod ioapic_route;
 pub mod irq;
+mod mem_routines;
 pub mod msi;
 mod msi_message;
 pub mod nmi_report;

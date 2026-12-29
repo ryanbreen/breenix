@@ -108,6 +108,10 @@ mod rq {
 
     static INDEX: [Slot; 1] = [Slot { key: AtomicU64::new(DYING + 1), flags: AtomicU8::new(DEAD) }];
 
+    fn slots_in_use() -> impl Iterator<Item = &'static Slot> {
+        INDEX.iter()
+    }
+
     fn live_key(_: u64) -> bool {
         true
     }
