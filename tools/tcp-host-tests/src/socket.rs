@@ -234,7 +234,10 @@ pub mod groups6 {
 pub mod netlink {
     pub const AF_NETLINK: u16 = 16;
     pub type NetlinkSock = super::UnusedProtocol<false>;
-    pub fn open(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+    pub fn has_protocol(_: i32) -> bool {
+        false
+    }
+    pub fn open(_: u16, _: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
         unreachable!()
     }
 }

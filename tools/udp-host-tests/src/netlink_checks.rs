@@ -16,7 +16,7 @@ use crate::socket::netlink;
 #[test]
 fn a_refused_bind_changes_nothing() {
     let _serial = serial();
-    let sk = netlink::open(3).unwrap();
+    let sk = netlink::open(3, 0).unwrap();
     let bind = |port, groups| sk.ops().bind(&sk, &SockAddr::Netlink { port, groups });
     let now = || (sk.ops().local_name(&sk), LISTENERS.load(std::sync::atomic::Ordering::Relaxed));
     let at = |port, groups| SockAddr::Netlink { port, groups };
@@ -317,4 +317,33 @@ fn answers_say_what_became_of_each_request() {
     }
     assert!(small.failed());
     assert_eq!(small.finish().unwrap_err(), 105);
+}
+
+/// sock_diag(7): a request for the listeners among the TCP sockets, one with a
+/// filter, and the row of a listener with its backlog, where ss reads each part.
+#[test]
+fn a_list_of_sockets_has_a_listener_and_its_backlog() {
+    use crate::errno::EOPNOTSUPP;
+    use crate::net::socket_rows::{Inet, LISTEN};
+    let mut fixed = [0; 56];
+    (fixed[0], fixed[1]) = (AF_INET, 6);
+    fixed[4..8].copy_from_slice(&(1u32 << LISTEN).to_ne_bytes());
+    let filtered = message(SOCK_DIAG_BY_FAMILY, REQUEST | DUMP, &fixed, &[(1, &[0; 4])]);
+    let parsed = queries(&filtered).map(|request| DiagRequest::parse(&request)).next().unwrap();
+    assert_eq!(parsed.unwrap_err().errno, EOPNOTSUPP);
+
+    let data = message(SOCK_DIAG_BY_FAMILY, REQUEST | DUMP, &fixed, &[]);
+    let request = queries(&data).next().unwrap();
+    let wanted = DiagRequest { family: AF_INET, protocol: 6, states: 1 << LISTEN };
+    assert_eq!((request.dumps(), DiagRequest::parse(&request)), (true, Ok(wanted)));
+    let mut answer = Answer::new(PORT, 1 << 16);
+    let row = Inet { rx: 3, tx: 128, ..Inet::new(([10, 0, 2, 15].into(), 22), LISTEN) };
+    answer.socket(&request, AF_INET, &row, 1000, 77);
+    answer.end(&request, Ok(()), Options::default());
+    let sent = answer.finish().unwrap().concat();
+    let body = &sent[HEADER..];
+    assert_eq!((sent[4], sent[0], body[1]), (20, HEADER as u8 + 72, LISTEN));
+    assert_eq!((&body[4..6], &body[8..12]), (&22u16.to_be_bytes()[..], &[10, 0, 2, 15][..]));
+    let number = |at: usize| u32::from_ne_bytes(body[at..at + 4].try_into().unwrap());
+    assert_eq!([56, 60, 64, 68].map(number), [3, 128, 1000, 77]);
 }

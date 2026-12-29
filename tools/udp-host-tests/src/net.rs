@@ -209,6 +209,9 @@ pub mod mld;
 pub mod ndisc;
 #[path = "../../../kernel/src/net/netlink.rs"]
 pub mod netlink;
+#[allow(dead_code)] // The text of the tables, whose rows netlink has too.
+#[path = "../../../kernel/src/net/socket_rows.rs"]
+pub mod socket_rows;
 #[path = "../../../kernel/src/net/own6.rs"]
 pub mod own6;
 #[path = "../../../kernel/src/net/router6.rs"]
@@ -249,6 +252,9 @@ pub mod rtnetlink {
     pub fn answer(_: &[u8], _: u32, _: super::netlink::Options, _: usize) -> Result<Vec<Vec<u8>>, i32> {
         Ok(Vec::new())
     }
+}
+pub mod sock_diag {
+    pub use super::rtnetlink::answer;
 }
 /// The MTU SIOCSIFMTU set.
 pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);

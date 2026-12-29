@@ -49,6 +49,7 @@ pub(crate) mod packet;
 pub mod pmtu;
 mod router6;
 pub mod rtnetlink;
+pub mod sock_diag;
 mod rx_claim;
 mod rx_poll;
 
