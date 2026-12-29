@@ -10,8 +10,10 @@
 //! - UNAME26: uname(2) follows it.
 //! - ADDR_COMPAT_LAYOUT: the next program's mappings go bottom-up
 //!   (`Mapping::start_image`).
-//! - READ_IMPLIES_EXEC: a readable mapping is executable too, unless its file
-//!   is on a noexec mount. An exec clears it.
+//! - READ_IMPLIES_EXEC: a readable mapping, of shared memory too, is
+//!   executable, unless its file is on a noexec mount. It holds for the
+//!   process that set it and not for others on the same memory, and an exec or
+//!   a spawn clears it.
 //! - STICKY_TIMEOUTS: select(2) leaves its timeout as it was.
 //! - ADDR_NO_RANDOMIZE holds always, since Breenix does not randomize the
 //!   address space.

@@ -399,7 +399,7 @@ impl Sys {
             Self::RouteFlush => {
                 // What Breenix learns of routes is the MTU of each path.
                 require(Operation::NetAdmin)?;
-                crate::net::forget_path_mtus();
+                crate::net::forget_v4_path_mtus();
                 Ok(())
             }
             Self::Swappiness => {

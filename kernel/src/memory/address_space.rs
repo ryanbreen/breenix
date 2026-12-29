@@ -37,6 +37,13 @@ pub struct Segment {
     pub offset: u64,
 }
 
+/// Whether the calling process runs under READ_IMPLIES_EXEC (personality(2)).
+/// It belongs to the process, not to the memory, which a CLONE_VM child shares.
+pub fn read_implies_exec() -> bool {
+    crate::task::thread::current_thread_signals()
+        .is_some_and(|signals| signals.read_implies_exec.load(Ordering::Relaxed))
+}
+
 pub struct Mapping {
     pub segments: Option<Arc<Vec<Segment>>>,
     /// Disjoint virtual memory areas, iterated in descending start-address order.
@@ -56,10 +63,8 @@ pub struct Mapping {
     pub mmap_pending: Vec<(u64, u64)>,
     /// Free space in the mmap window derived from `vmas` and `mmap_pending`.
     pub(crate) mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
-    /// personality(2): the image started under ADDR_COMPAT_LAYOUT, and the
-    /// process runs under READ_IMPLIES_EXEC now.
+    /// personality(2): the image started under ADDR_COMPAT_LAYOUT.
     pub bottom_up: bool,
-    pub read_implies_exec: bool,
     pub image_size: u64,
     /// The most bytes mapped at once, and the stack's as of now. A stack that
     /// grows holds this mapping shared, so both are atomic.
@@ -91,7 +96,6 @@ impl Mapping {
             mmap_gaps: None,
             segments: None,
             bottom_up: false,
-            read_implies_exec: false,
             image_size: 0,
             peak_bytes: AtomicU64::new(0),
             stack_bytes: AtomicU64::new(0),
@@ -103,25 +107,13 @@ impl Mapping {
         }
     }
 
-    /// An exec's new image: its mmap window is empty but for `vmas`, and is
+    /// An exec's or a spawn's new image: its mmap window is empty but for `vmas`, and is
     /// filled in the direction `persona` asks for (personality(2)).
     pub fn start_image(&mut self, vmas: VmaIndex, persona: u32) {
         self.mmap_hint = crate::memory::vma::MMAP_REGION_END;
         self.vmas = vmas;
         self.mmap_gaps = None;
         self.bottom_up = persona & crate::process::persona::ADDR_COMPAT_LAYOUT != 0;
-        self.read_implies_exec = false;
-    }
-
-    /// The protection of a mapping asked for as `prot`: under
-    /// READ_IMPLIES_EXEC a readable one is executable, except of a file on a
-    /// noexec mount.
-    pub fn implied(&self, prot: super::vma::Protection, noexec: bool) -> super::vma::Protection {
-        use super::vma::Protection;
-        if self.read_implies_exec && !noexec && prot.contains(Protection::READ) {
-            return Protection::from_bits_truncate(prot.bits() | Protection::EXEC.bits());
-        }
-        prot
     }
 
     /// The limits that hold for a change of this space, whose lock is held:
@@ -176,11 +168,12 @@ impl Mapping {
         self.heap_end.saturating_sub(self.heap_start)
     }
 
-    /// The program's text: its executable segments, as VmExe of
+    /// The program's text: the pages of its executable segments, as VmExe of
     /// proc_pid_status(5).
     pub(crate) fn code_bytes(&self) -> u64 {
         let segments = self.segments.as_ref().map_or(&[][..], |segments| segments.as_slice());
-        segments.iter().filter(|segment| segment.flags & 1 != 0).map(|segment| segment.bytes).sum()
+        let text = segments.iter().filter(|segment| segment.flags & 1 != 0);
+        crate::fs::procfs::status_memory::covered(text.map(|segment| (segment.start, segment.start + segment.bytes)))
     }
 }
 

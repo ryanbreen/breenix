@@ -398,6 +398,9 @@ pub struct ThreadSignals {
     #[cfg(target_arch = "x86_64")]
     pub(crate) breakpoint: crate::arch_impl::x86_64::breakpoint::PendingBreakpoint,
     pub blocked: AtomicU64,
+    /// The process's READ_IMPLIES_EXEC (`Process::set_persona`), which a new
+    /// mapping reads without PROCESS_MANAGER.
+    pub read_implies_exec: AtomicBool,
     saved_mask: AtomicU64,
     saved_mask_valid: AtomicBool,
     pub wait_set: AtomicU64,
@@ -1975,6 +1978,7 @@ impl SignalState {
             // one without its creator's filters.
             thread: Arc::try_new(ThreadSignals {
                 entry: self.thread.entry.for_child(),
+                read_implies_exec: AtomicBool::new(self.thread.read_implies_exec.load(Ordering::Relaxed)),
                 ..ThreadSignals::with_mask(self.blocked())
             })?,
             handlers: self.handlers.try_clone()?,

@@ -872,6 +872,13 @@ impl Process {
         Ok(child)
     }
 
+    /// Set the execution domain, and the flag in it that new mappings read.
+    pub fn set_persona(&mut self, persona: u32) {
+        self.persona = persona;
+        let reads_execute = persona & super::persona::READ_IMPLIES_EXEC != 0;
+        self.signals.thread.read_implies_exec.store(reads_execute, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Name the row after the program it now runs.
     pub fn set_program_name(&mut self, name: String) {
         self.comm = super::comm::Comm::of_program(name.as_bytes());

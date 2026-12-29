@@ -561,6 +561,7 @@ pub(crate) fn mmap_shm(
     // What mprotect(2) may later allow: a shared mapping writes the object, so
     // it needs a descriptor open for writing; a private one writes copies.
     let may_write = !flags.contains(MmapFlags::SHARED) || shm.writable;
+    let prot = prot.implied(crate::memory::address_space::read_implies_exec());
     match super::map_range(&shm.object, addr, len, prot, flags, offset, |_| super::MappingOrigin::Mmap, may_write) {
         Ok(start) => SyscallResult::Ok(start),
         Err(e) => SyscallResult::Err(e),

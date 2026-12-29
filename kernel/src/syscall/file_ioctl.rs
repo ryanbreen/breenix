@@ -35,8 +35,8 @@ fn answer(result: Result<u64, i32>) -> SyscallResult {
 }
 
 /// The controls of a whole filesystem on a descriptor of one that keeps no
-/// `VNode`, such as procfs, devfs, and the pipes': it cannot freeze, so it is
-/// never frozen.
+/// `VNode`, such as procfs, devfs, the pipes', and the sockets': it cannot
+/// freeze, so it is never frozen.
 pub fn without_node(request: u64) -> Option<SyscallResult> {
     let refused = match request {
         FIFREEZE => EOPNOTSUPP,

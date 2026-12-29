@@ -645,6 +645,16 @@ pub(super) fn proc_figures() -> CaseResult {
         // Others may end meanwhile.
         want(after >= before + 4 * TABLES as u64 / 2, format!("{TABLES} more tables took PageTables from {before} to {after} kB"))?;
 
+        // Two files of one folder have two inodes.
+        ok("dup3", sc(nr::DUP3, &[0, 115, 0]))?;
+        let inode = |name: &str| {
+            let entry = std::fs::symlink_metadata(format!("/proc/self/{name}"));
+            entry.map(|entry| std::os::unix::fs::MetadataExt::ino(&entry)).map_err(|e| format!("{name}: {e}"))
+        };
+        let (score, link) = (inode("oom_score")?, inode("fd/115")?);
+        close(115);
+        want(score != link, format!("oom_score and fd/115 are both inode {score}"))?;
+
         let child = Child::start()?;
         let path = format!("/proc/{}/syscall", child.pid);
         if !cfg!(target_arch = "aarch64") {

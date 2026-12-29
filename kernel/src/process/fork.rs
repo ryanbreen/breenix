@@ -480,6 +480,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     if let Some(thread) = child_process.main_thread.as_mut() {
         thread.signals = child_process.signals.thread.clone();
     }
+    child_process.persona = parent_process.persona;
 
     // Verify/correct process group and session IDs.
     if child_process.pgid != parent_process.pgid {

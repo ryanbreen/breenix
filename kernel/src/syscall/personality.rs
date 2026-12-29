@@ -27,17 +27,12 @@ pub fn sys_personality(requested: u64) -> SyscallResult {
         return SyscallResult::Err(ESRCH as u64);
     };
     let previous = row.persona;
-    let space = row.address_space.clone();
     let group = row.thread_group_id.unwrap_or(pid.as_u64());
     if let Request::Set(value) = request {
         for (id, process) in manager.iter_processes_mut() {
             if process.thread_group_id.unwrap_or(id.as_u64()) == group {
-                process.persona = value;
+                process.set_persona(value);
             }
-        }
-        drop(guard);
-        if let Some(space) = space {
-            space.change_current().mapping.read_implies_exec = value & persona::READ_IMPLIES_EXEC != 0;
         }
     }
     SyscallResult::Ok(u64::from(previous))

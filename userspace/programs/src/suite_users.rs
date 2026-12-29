@@ -375,10 +375,11 @@ fn run_cleared() -> CaseResult {
 }
 
 fn main() {
-    // `ptrace-set-user-id` and `proc-figures` start a copy of this program.
+    // `ptrace-set-user-id`, `proc-figures`, and `personality` start a copy of this program.
     match std::env::args().nth(1).as_deref() {
         Some("--set-user-id") => suite_ptrace::set_user_id_program(),
         Some("--deep-stack") => return suite_proc_needs::deep_stack_program(),
+        Some("--mapping-order") => suite_sched_needs::mapping_order_program(),
         _ => {}
     }
     SUITE.run()

@@ -32,7 +32,7 @@ mod memory {
     }
 }
 mod net {
-    pub fn forget_path_mtus() {}
+    pub fn forget_v4_path_mtus() {}
     pub mod inet6 {
         pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
         pub fn set_key(key: [u8; 16]) {

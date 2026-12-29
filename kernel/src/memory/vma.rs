@@ -51,6 +51,13 @@ impl Protection {
     pub fn from_bits(bits: u32) -> Option<Self> {
         (bits & !(Self::READ.0 | Self::WRITE.0 | Self::EXEC.0) == 0).then_some(Self(bits))
     }
+
+    /// The protection a mapping asked for as `self` gets: when
+    /// `reads_execute` (`address_space::read_implies_exec`), a readable one is
+    /// executable too.
+    pub fn implied(self, reads_execute: bool) -> Self {
+        if reads_execute && self.contains(Self::READ) { Self(self.0 | Self::EXEC.0) } else { self }
+    }
 }
 
 /// Memory mapping flags (MAP_* constants from mmap)
@@ -140,6 +147,9 @@ pub struct Vma {
     pub shm: Option<crate::ipc::shmem::ShmMapping>,
     /// Object byte offset corresponding to `start`.
     pub shm_offset: u64,
+    /// The file is on a noexec mount: the mapping never gains execute
+    /// permission (mount(2), mprotect(2)).
+    pub noexec: bool,
     /// Nonzero while `map_prepared_frames` is still installing this VMA's
     /// pages: the token of that call. Faults and kernel copies into a page it
     /// has not installed yet retry, and the pieces a split leaves keep it.
@@ -163,6 +173,7 @@ impl Vma {
             backing: None,
             shm: None,
             shm_offset: 0,
+            noexec: false,
             reservation: 0,
             ahead: super::fault_ahead::FaultAhead::new(),
         }
@@ -173,6 +184,7 @@ impl Vma {
         Self {
             file_name: self.file_name.clone(),
             file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
+            noexec: self.noexec,
             reservation: self.reservation,
             shm: self.shm.clone(),
             shm_offset: self.shm_offset + start.as_u64() - self.start.as_u64(),
@@ -186,6 +198,7 @@ impl Vma {
         Self {
             file_name: self.file_name.clone(),
             file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
+            noexec: self.noexec,
             reservation: self.reservation,
             shm: self.shm.as_mut().map(|mapping| mapping.replacement()),
             shm_offset: self.shm_offset + start.as_u64() - self.start.as_u64(),

@@ -296,9 +296,6 @@ struct Binding {
     group: Option<u32>,
     owner: Weak<Socket>,
 }
-/// The dynamic ports, which no service is assigned, run from here to the last
-/// port (RFC 6335 section 6).
-const FIRST_DYNAMIC_PORT: u16 = 49152;
 /// How many bindings one hold of the registry copies: nothing caps the sockets
 /// that share a port, and interrupts are masked meanwhile.
 const COPIED_AT_ONCE: usize = 64;
@@ -344,13 +341,12 @@ impl SocketRegistry {
             b.bound.overlaps(bound) && !shared && b.owner.strong_count() != 0
         })
     }
-    /// The first dynamic port no socket has, from the one `start` picks: a
-    /// random start keeps it hard to guess (RFC 6056 section 3.3.1).
+    /// The first port of net.ipv4.ip_local_port_range that no socket has, from
+    /// the one `start` picks: a random start keeps it hard to guess
+    /// (RFC 6056 section 3.3.1).
     fn free_port(&mut self, start: usize) -> Option<u16> {
-        let count = usize::from(u16::MAX - FIRST_DYNAMIC_PORT) + 1;
         let unused = |used: &[u64; 1024]| {
-            (0..count)
-                .map(|step| FIRST_DYNAMIC_PORT + (start.wrapping_add(step) % count) as u16)
+            crate::net::tcp_ident::ephemeral_candidates(start as u64)
                 .find(|port| used[*port as usize / 64] & (1 << (port % 64)) == 0)
         };
         unused(&self.used).or_else(|| {

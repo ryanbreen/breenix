@@ -383,7 +383,6 @@ impl ForkCopy {
             }
             mapping.mmap_hint = parent.mapping.mmap_hint;
             mapping.bottom_up = parent.mapping.bottom_up;
-            mapping.read_implies_exec = parent.mapping.read_implies_exec;
             mapping.segments = parent.mapping.segments.clone();
             mapping.image_size = parent.mapping.image_size;
             mapping.image_data_size = parent.mapping.image_data_size;
@@ -1621,7 +1620,7 @@ impl ProcessManager {
             Some(page_table.publish()),
             pid.as_u64(),
         );
-        space.mapping.vmas = image_vmas;
+        space.mapping.start_image(image_vmas, inherit.as_ref().map_or(0, |inherit| inherit.persona));
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -1724,6 +1723,7 @@ impl ProcessManager {
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
                 process.persona = inherit.persona;
+                process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
                 process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
                 process.signals.thread.usage.set_nice(process.nice);
@@ -2141,7 +2141,7 @@ impl ProcessManager {
             Some(page_table.publish()),
             pid.as_u64(),
         );
-        space.mapping.vmas = image_vmas;
+        space.mapping.start_image(image_vmas, inherit.as_ref().map_or(0, |inherit| inherit.persona));
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -3808,7 +3808,6 @@ impl ProcessManager {
         }
         mapping.mmap_hint = parent_mapping.mmap_hint;
         mapping.bottom_up = parent_mapping.bottom_up;
-        mapping.read_implies_exec = parent_mapping.read_implies_exec;
         mapping.segments = parent_mapping.segments.clone();
         mapping.image_size = parent_mapping.image_size;
         mapping.image_data_size = parent_mapping.image_data_size;
@@ -5222,7 +5221,7 @@ impl ProcessManager {
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
         // Reset mmap state for the new address space
-        process.persona &= !super::persona::READ_IMPLIES_EXEC;
+        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
         space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();
@@ -5699,7 +5698,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.persona &= !super::persona::READ_IMPLIES_EXEC;
+        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
         #[cfg(target_arch = "aarch64")]
         let exec_vmas = crate::memory::vma_index::VmaIndex::new();
         space.mapping.start_image(exec_vmas, process.persona);
@@ -6147,7 +6146,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.persona &= !super::persona::READ_IMPLIES_EXEC;
+        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
         space.mapping.start_image(exec_vmas, process.persona);
         space.tables.memory_locks.clear();
 
@@ -6506,7 +6505,7 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.persona &= !super::persona::READ_IMPLIES_EXEC;
+        process.set_persona(process.persona & !super::persona::READ_IMPLIES_EXEC);
         space.mapping.start_image(crate::memory::vma_index::VmaIndex::new(), process.persona);
         space.tables.memory_locks.clear();
         process.publish_fd_table();

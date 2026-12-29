@@ -29,6 +29,7 @@ const EEXIST: i64 = 17;
 const ENODEV: i64 = 19;
 const EINVAL: i64 = 22;
 const ENOTTY: i64 = 25;
+const EOPNOTSUPP: i64 = 95;
 const ETXTBSY: i64 = 26;
 const EROFS: i64 = 30;
 const ENXIO: i64 = 6;
@@ -544,7 +545,12 @@ fn busy_while_in_use(at: &str, file: &str, last: u8) -> Checked {
     let busy = refused("unmount a frozen volume with an open file", umount(at, 0), EBUSY);
     let thawed = ok("FITHAW after a refused unmount", request(open, FITHAW, 0));
     close(open);
-    frozen.map(drop).and(busy).and(thawed.map(drop))
+    frozen.map(drop).and(busy).and(thawed.map(drop))?;
+    // A socket's filesystem cannot freeze, as on Debian: AF_INET, SOCK_DGRAM.
+    let socket = ok("socket", sc(libbreenix::syscall::nr::SOCKET, &[2, 2, 0]))?;
+    let answers = [FIFREEZE, FITHAW].map(|what| request(socket, what, 0));
+    close(socket);
+    want(answers == [-EOPNOTSUPP, -EINVAL], format!("FIFREEZE and FITHAW on a socket answered {answers:?}"))
 }
 
 /// `image_on_breenfs` in /home, or, where that is another filesystem (the test

@@ -62,7 +62,7 @@ mod sysctl_values;
 use sysctl::Sys;
 pub use pid_path::TaskFile;
 mod receive_counters;
-mod status_memory;
+pub(crate) mod status_memory;
 mod text;
 
 use alloc::string::String;
@@ -740,8 +740,8 @@ impl ProcEntryType {
             ProcEntryType::PidStat(pid) => pid_inode(*pid, 4),
             ProcEntryType::PidCmdline(pid) => pid_inode(*pid, 5),
             ProcEntryType::PidOomScoreAdj(pid) => pid_inode(*pid, 7),
-            // `pid_inode` has no slot left. This one is past the holds'.
-            ProcEntryType::PidOomScore(pid) => (1 << 63) | (*pid << 32) | 0x100,
+            // `pid_inode` has no slot left, so it has one among the holds'.
+            ProcEntryType::PidOomScore(pid) => (1 << 63) | (*pid << 32) | Hold::OOM_SCORE as u64,
             ProcEntryType::SelfLink => 11,
             ProcEntryType::PidTasks(pid) => pid_inode(*pid, 6),
             ProcEntryType::PidTask(_, tid) => task_inode(*tid, 0),

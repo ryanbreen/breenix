@@ -98,6 +98,11 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
     if revoked {
         return SyscallResult::Err(EIO);
     }
+    if !matches!(kind, FdKind::RegularFile(_) | FdKind::Directory(_)) {
+        if let Some(result) = super::file_ioctl::without_node(request) {
+            return result;
+        }
+    }
     if request == 0x541b { // FIONREAD / TIOCINQ
         let count = match &kind {
             FdKind::PtyMaster(p) => Some(p.slave_to_master.lock().available()),
@@ -188,9 +193,6 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
             Ok(value) => SyscallResult::Ok(value),
             Err(error) => SyscallResult::Err(error.0 as u64),
         };
-    }
-    if let Some(result) = super::file_ioctl::without_node(request) {
-        return result;
     }
     let resolved = resolve_terminal(kind);
     let (tty, side) = match resolved {

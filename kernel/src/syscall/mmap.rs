@@ -182,7 +182,8 @@ pub fn sys_mmap(
     let mut previous_hint = None;
     let (start_addr, end_addr, root, locks_future, prot) = {
         let space = &mut address_space.change_current();
-        let prot = space.mapping.implied(prot, file.as_ref().is_some_and(|source| source.noexec));
+        let noexec = file.as_ref().is_some_and(|source| source.noexec);
+        let prot = prot.implied(!noexec && crate::memory::address_space::read_implies_exec());
 
         // A fixed mapping (MAP_FIXED, or MAP_FIXED_NOREPLACE, which refuses to
         // replace anything) is placed at `addr` exactly. It bypasses the
@@ -473,7 +474,7 @@ fn map_lazy_private(
     let result = handle.filesystem.try_publish_lazy_private(handle, &mut |append_only| {
         mark(5);
         let space = &mut address_space.change_current();
-        let prot = space.mapping.implied(prot, source.noexec);
+        let prot = prot.implied(!source.noexec && crate::memory::address_space::read_implies_exec());
         mark(6);
         if space.tables.memory_locks.future {
             has_future_locks = true;
@@ -509,6 +510,7 @@ fn map_lazy_private(
         };
         mark(8);
         vma.file_name=file.name.clone(); vma.file_offset=pgoff*PAGE_SIZE;
+        vma.noexec = source.noexec;
         vma.backing = Some(binding);
         space.push_vma(vma);
         placed = Some(start);
@@ -795,6 +797,7 @@ fn map_file(
                 binding.cover(&vma);
                 vma.file_name = source.file.name.clone();
                 vma.file_offset = pgoff * PAGE_SIZE;
+                vma.noexec = source.noexec;
                 vma.backing = Some(binding);
                 process.push_vma(vma);
                 super::memory_advice::record_future(&mut process.tables, start, end);
@@ -847,7 +850,8 @@ fn file_vma_errno(error: &'static str) -> u64 {
 }
 
 /// mprotect's checks of `[addr, end_addr)` before any change: the range's
-/// pages in VMAs (ENOMEM), each VMA allowing `prot` (EACCES), RLIMIT_DATA for the
+/// pages in VMAs (ENOMEM), each VMA allowing `new_prot` (EACCES: a file on a
+/// noexec mount never becomes executable), RLIMIT_DATA for the
 /// private pages it makes writable (ENOMEM), and room for the two VMA splits
 /// (ENOMEM). Returns how many file VMA parts the range has. PM held.
 fn mprotect_check(
@@ -870,7 +874,7 @@ fn mprotect_check(
             return Err(super::errno::ENOMEM as u64);
         }
         part = vmas.higher(id);
-        if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
+        if vma.noexec && new_prot.contains(Protection::EXEC) || !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
             return Err(super::errno::EACCES as u64);
         }
         let next = vma.end.as_u64().min(end_addr);
@@ -948,10 +952,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
     let mut plans = alloc::vec::Vec::new();
-    let mut new_prot = new_prot;
+    // Under READ_IMPLIES_EXEC a readable part gains execute permission, unless
+    // its file is on a noexec mount.
+    let reads_execute = crate::memory::address_space::read_implies_exec();
+    let given = |vma: &Vma| new_prot.implied(reads_execute && !vma.noexec);
     let writers = {
         let process = &mut address_space.change_current();
-        new_prot = process.mapping.implied(new_prot, false);
         let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
             Ok(file_parts) => file_parts,
             Err(errno) => return SyscallResult::Err(errno),
@@ -1006,9 +1012,9 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     if plans.try_reserve(file_parts).is_err() {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
     }
-    let abandon = |plans: alloc::vec::Vec<crate::memory::file_map::ProtectPlan>,
+    let abandon = |plans: alloc::vec::Vec<(crate::memory::file_map::ProtectPlan, Protection)>,
                    vmas: &mut crate::memory::vma_index::VmaIndex| {
-        for plan in plans.into_iter().rev() {
+        for (plan, _) in plans.into_iter().rev() {
             plan.abandon(vmas);
         }
     };
@@ -1022,9 +1028,10 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         part = vmas.higher(index);
         let next = vmas.get(index).end.as_u64().min(end_addr);
         if vmas.get(index).backing.is_some() {
-            match crate::memory::file_map::protect_prepare(vmas, index, page_table, cursor, next, new_prot) {
+            let prot = given(vmas.get(index));
+            match crate::memory::file_map::protect_prepare(vmas, index, page_table, cursor, next, prot) {
                 // Room was reserved above for each file part.
-                Ok(plan) => plans.push(plan),
+                Ok(plan) => plans.push((plan, prot)),
                 Err(error) => {
                     abandon(plans, vmas);
                     return SyscallResult::Err(file_vma_errno(error));
@@ -1062,7 +1069,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // any entry changes (`anon_map::sync_for_execution`): the kernel zeroed
     // or copied each of them, or a fault mapped it ahead of itself, under a
     // protection without execute. This step does not allocate either.
-    if new_prot.contains(Protection::EXEC) {
+    if new_prot.implied(reads_execute).contains(Protection::EXEC) {
         let table = &*page_table;
         let mut from = addr;
         crate::memory::anon_map::sync_for_execution(core::iter::from_fn(|| loop {
@@ -1078,15 +1085,14 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
 
     // Commit: no step below allocates. The file parts take their new
     // protection, then each other VMA's pages and the VMA itself.
-    for plan in plans {
+    for (plan, prot) in plans {
         if let Err(error) =
-            crate::memory::file_map::protect_commit(vmas, page_table, plan, new_prot)
+            crate::memory::file_map::protect_commit(vmas, page_table, plan, prot)
         {
             return SyscallResult::Err(file_vma_errno(error));
         }
     }
     let root = page_table.level_4_frame().start_address().as_u64();
-    let new_flags = crate::memory::anon_map::page_flags(new_prot);
     let mut cursor = addr;
     let mut part = vmas.first_overlap(addr);
     while cursor < end_addr {
@@ -1099,6 +1105,8 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             cursor = next;
             continue;
         }
+        let prot = given(vmas.get(index));
+        let new_flags = crate::memory::anon_map::page_flags(prot);
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page_under_mapping_lock(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
@@ -1106,7 +1114,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                 page_table,
                 vmas.get(index),
                 page.start_address().as_u64(),
-                new_prot,
+                prot,
             ) {
                 Ok(true) => {
                     crate::memory::tlb::flush_user_page(root, page.start_address());
@@ -1124,7 +1132,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             crate::memory::tlb::flush_user_page(root, page.start_address());
         }
         // Leave the untouched prefix/suffix with their original fault permissions.
-        vmas.protect_anon(index, cursor, next, new_prot);
+        vmas.protect_anon(index, cursor, next, prot);
         cursor = next;
     }
 

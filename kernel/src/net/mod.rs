@@ -2099,10 +2099,10 @@ fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     PATH_MTU.lock().get(dst.into(), now)
 }
 
-/// Forget the estimates (/proc/sys/net/ipv4/route/flush).
-pub(crate) fn forget_path_mtus() {
+/// Forget IPv4's estimates (/proc/sys/net/ipv4/route/flush).
+pub(crate) fn forget_v4_path_mtus() {
     let _guard = net_lock_guard();
-    *PATH_MTU.lock() = pmtu::Table::new();
+    PATH_MTU.lock().forget_v4();
 }
 
 /// Learn from a Datagram Too Big report that a datagram of `quoted_len`

@@ -15,6 +15,16 @@ fn status_reports_swapped_pages_in_kibibytes() {
     assert_eq!(status_memory::vm_swap(25).to_string(), "VmSwap:\t100 kB\n");
 }
 
+/// Two executable segments may end and begin in one page.
+#[test]
+fn a_page_of_text_that_two_segments_share_counts_once() {
+    let covered = |ranges: &[(u64, u64)]| status_memory::covered(ranges.iter().copied());
+    assert_eq!(covered(&[]), 0);
+    assert_eq!(covered(&[(0x1000, 0x3000), (0x2000, 0x5000), (0x8000, 0x9000)]), 0x5000);
+    assert_eq!(covered(&[(0x1000, 0x5000), (0x2000, 0x3000), (0x4000, 0x6000)]), 0x5000);
+    assert_eq!(covered(&[(0x8000, 0x9000), (0x1000, 0x2000)]), 0x2000);
+}
+
 #[test]
 fn status_uses_the_process_page_table_count() {
     let source = include_str!("../kernel/src/fs/procfs/mod.rs");

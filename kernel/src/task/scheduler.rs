@@ -10303,11 +10303,13 @@ pub fn thread_state(tid: u64) -> Option<ThreadState> {
 
 /// Where a thread that neither runs nor waits for a CPU left user mode
 /// (proc_pid_syscall(5)): its system call's number and arguments, unless it
-/// blocked outside one, its stack pointer, and its program counter.
+/// blocked outside one, its stack pointer, and its program counter. None when
+/// the scheduler lock is busy, so a caller may hold PROCESS_MANAGER.
 #[cfg(target_arch = "aarch64")]
-pub(crate) fn blocked_at(tid: u64) -> Option<(Option<[u64; 7]>, u64, u64)> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn try_blocked_at(tid: u64) -> Option<Option<(Option<[u64; 7]>, u64, u64)>> {
     use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
-    with_scheduler(|sched| {
+    let look = |sched: &Scheduler| {
         let thread = sched.get_thread(tid)?;
         if matches!(thread.state, ThreadState::Running | ThreadState::Ready) || sched.is_current_on_any_cpu(tid) {
             return None;
@@ -10323,8 +10325,8 @@ pub(crate) fn blocked_at(tid: u64) -> Option<(Option<[u64; 7]>, u64, u64)> {
             .load(Ordering::Acquire)
             .then(|| [frame.x8, frame.x0, frame.x1, frame.x2, frame.x3, frame.x4, frame.x5]);
         Some((call, thread.context.sp_el0, frame.elr))
-    })
-    .flatten()
+    };
+    without_interrupts(|| try_lock_scheduler()?.as_ref().map(look))
 }
 
 /// Thread `tid`'s state and deadline in one nonblocking lock hold. A busy

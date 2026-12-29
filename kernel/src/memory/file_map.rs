@@ -5811,6 +5811,7 @@ pub(crate) fn fork_vmas(
         let mut child = Vma::new(parent.start, parent.end, parent.prot, parent.flags);
         child.shm = parent.shm.as_ref().map(|mapping| mapping.fork(pid.as_u64() as i32));
         child.shm_offset = parent.shm_offset;
+        child.noexec = parent.noexec;
         if let Some(binding) = &parent.backing {
             child.backing = Some(binding.fork(pid, pt)?);
         }
@@ -5910,9 +5911,9 @@ pub(crate) fn isolate(
     end: u64,
     extra_parked: usize,
 ) -> Result<VmaId, &'static str> {
-    let (vma_start, vma_end, prot, flags) = {
+    let (vma_start, vma_end, prot, flags, noexec) = {
         let vma = vmas.get(index);
-        (vma.start.as_u64(), vma.end.as_u64(), vma.prot, vma.flags)
+        (vma.start.as_u64(), vma.end.as_u64(), vma.prot, vma.flags, vma.noexec)
     };
     let Some(binding) = vmas.get(index).backing.as_ref() else {
         return Err("Not a file VMA");
@@ -6002,6 +6003,7 @@ pub(crate) fn isolate(
         rec.id = next_binding();
         let next = cuts.get(slot + 1).copied().unwrap_or(vma_end);
         let mut vma = Vma::new(VirtAddr::new(at), RangeEnd::new(next), prot, flags);
+        vma.noexec = noexec;
         vma.backing = Some(Binding {
             id: rec.id,
             handle: handle.clone(),

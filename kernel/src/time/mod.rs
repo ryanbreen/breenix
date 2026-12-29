@@ -228,9 +228,13 @@ fn update_wall<T>(f: impl FnOnce(&mut Discipline, u64) -> Result<T, u64>) -> Res
     result
 }
 
-/// The seconds that CLOCK_TAI is ahead of CLOCK_REALTIME.
-pub fn tai_offset() -> i64 {
-    DISCIPLINE.lock().tai.into()
+/// CLOCK_TAI: CLOCK_REALTIME and the seconds that ADJ_TAI set. A writer holds
+/// the lock throughout, so both are of one moment: no leap second falls
+/// between them.
+pub fn get_tai_ns() -> (i64, i64) {
+    let clock = DISCIPLINE.lock();
+    let (seconds, nanos) = get_real_time_ns();
+    (seconds + i64::from(clock.tai), nanos)
 }
 
 pub fn set_real_time_ns(secs: i64, nanos: i64) {

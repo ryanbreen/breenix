@@ -58,6 +58,8 @@ pub enum Hold {
     NsLink(NsLink),
 }
 impl Hold {
+    /// The inode slot of `oom_score`, after the last `NsLink`'s.
+    pub const OOM_SCORE: usize = 26;
     pub const NAMES: [&'static str; 16] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
         "personality", "ns", "mounts", "syscall",
@@ -122,8 +124,8 @@ impl Hold {
             Mounts => 14,
             Syscall => 15,
             NsLink(link) => 16 + link.slot(),
-            Link(n) => 26 + 2 * n as usize,
-            Info(n) => 27 + 2 * n as usize,
+            Link(n) => Self::OOM_SCORE + 1 + 2 * n as usize,
+            Info(n) => Self::OOM_SCORE + 2 + 2 * n as usize,
         }
     }
 }
@@ -147,6 +149,7 @@ fn descriptor_and_process_visibility() {
         assert!(h.private() && h.link(), "{name}");
         slots.push(h.slot());
     }
+    slots.push(Hold::OOM_SCORE);
     slots.extend([Hold::Link(0), Hold::Info(0), Hold::Link(1), Hold::Info(1)].map(Hold::slot));
     assert!(slots.windows(2).all(|pair| pair[0] < pair[1]), "{slots:?}");
     for path in ["fd/-1", "fd/01", "fd/2147483648", "fdinfo/1/x", "ns/", "ns/user/x", "ns/zzz"] {

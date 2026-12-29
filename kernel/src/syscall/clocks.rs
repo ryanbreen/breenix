@@ -32,8 +32,8 @@ pub fn less_used(clock: u32) -> Result<Timespec, ErrorCode> {
         8 => super::time::clock_gettime(0),
         9 => super::time::clock_gettime(1),
         11 => {
-            let now = super::time::clock_gettime(0)?;
-            Ok(Timespec { tv_sec: now.tv_sec + crate::time::tai_offset(), ..now })
+            let (tv_sec, tv_nsec) = crate::time::get_tai_ns();
+            Ok(Timespec { tv_sec, tv_nsec })
         }
         _ => Err(ErrorCode::InvalidArgument),
     }
