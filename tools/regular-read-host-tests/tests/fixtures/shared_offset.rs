@@ -543,6 +543,7 @@ mod syscall {
     pub mod direct_io {
         pub const UNIT: u64 = 512;
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
+        pub fn begin_read(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { Ok(()) }
         pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
     }
     // The one device call here is readv(2) of the clock, which has one record.

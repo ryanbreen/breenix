@@ -4,6 +4,11 @@
 pub mod fd_flags;
 pub mod ipc {
     pub use super::fd_flags;
+    pub mod fd {
+        pub mod status_flags {
+            pub const O_DIRECT: u32 = 0x1_0000;
+        }
+    }
     pub mod object {
         pub trait IpcFile: std::fmt::Debug + Send + Sync {}
     }

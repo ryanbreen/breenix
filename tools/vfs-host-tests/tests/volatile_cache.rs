@@ -16,6 +16,9 @@ use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
 #[path = "../../../kernel/src/syscall/synced.rs"]
 mod synced;
+#[path = "../../../kernel/src/syscall/direct_io.rs"]
+mod direct_io;
+use crate::syscall_errno as errno;
 
 const BLOCK: usize = 4096;
 const TOTAL: u64 = 16384;
@@ -174,5 +177,41 @@ fn the_flush_count_follows_the_disk_with_and_without_a_journal() {
         assert!(flushed() > reached, "an fsync did not flush the disk");
         assert_eq!(count("device_flushes") - before, flushed() - reached, "journal {journal}");
         assert_eq!(count("journal_flushes") != 0, journal);
+    }
+}
+
+/// What Debian's kernel gave for O_DIRECT reads of ext4 through read(2) and
+/// pread(2), at places before, at, and after the end of files that end in the
+/// middle of a block, at the end of one, and nowhere.
+#[test]
+fn a_direct_read_at_or_past_the_end_is_the_end_wherever_it_is() {
+    use crate::ipc::fd::status_flags::O_DIRECT;
+    const REFUSED: Result<usize, u64> = Err(errno::EINVAL as u64);
+    let (_disk, fs, node) = volume(true);
+    let read = |status, at, length: usize| {
+        direct_io::begin_read(status, fs.as_ref(), &node, at, length as u64)?;
+        fs.read(&node, at, &mut vec![0; length]).map_err(u64::from)
+    };
+    for (size, cases) in [
+        (1300, &[
+            (0, 100, REFUSED), (0, 512, Ok(512)), (0, 536, REFUSED), (0, 4096, Ok(1300)), (0, 4200, Ok(1300)),
+            (512, 512, Ok(512)), (512, 4200, Ok(788)), (1000, 512, REFUSED), (1000, 4096, REFUSED),
+            (1024, 100, REFUSED), (1024, 512, Ok(276)), (1024, 536, REFUSED), (1024, 4096, Ok(276)),
+            // dd's last read, after the 276 bytes before it, and what is past it.
+            (1300, 512, Ok(0)), (1300, 100, Ok(0)), (1301, 512, Ok(0)), (1536, 100, Ok(0)), (2000, 4200, Ok(0)), (9000, 512, Ok(0)),
+        ][..]),
+        (5000, &[
+            (0, 4096, Ok(4096)), (0, 4200, REFUSED), (1024, 4096, Ok(3976)), (4096, 536, REFUSED), (4096, 4200, Ok(904)),
+            (4096, 512, Ok(512)), (2000, 512, REFUSED), (5000, 512, Ok(0)), (5120, 512, Ok(0)),
+        ][..]),
+        (1024, &[(512, 4200, Ok(512)), (1000, 512, REFUSED), (1024, 512, Ok(0)), (1024, 100, Ok(0)), (1300, 512, Ok(0))][..]),
+        (0, &[(0, 512, Ok(0)), (0, 100, Ok(0)), (1000, 512, Ok(0))][..]),
+    ] {
+        fs.resize(&node, size, false, &|_| Ok(())).unwrap();
+        for &(at, length, wanted) in cases {
+            assert_eq!(read(O_DIRECT, at, length), wanted, "{length} bytes at {at} of {size}");
+            let plain = size.saturating_sub(at).min(length as u64) as usize;
+            assert_eq!(read(0, at, length), Ok(plain), "{length} bytes at {at} of {size}, through the cache");
+        }
     }
 }

@@ -14,7 +14,9 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
 `rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
 area has some of the same sectors, as a partition and its whole disk do.
-umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree.
+umount(2) writes everything and answers EBUSY while a file is open or a program works in the tree. A disk that is mounted
+in two places leaves each by itself, in either order, and an open file keeps only the place it was opened through. The
+last unmount ends the filesystem.
 
 ## What a disk may say
 
@@ -98,7 +100,9 @@ filesystem is gone, the disk is not marked as clean, and a check of it is due.
 
 open(2) with `O_DIRECT` passes the page cache by on a regular file of any filesystem on a disk: a write is on the disk
 when it returns, and a read comes from there. The offset and the length are multiples of 512, or the call is EINVAL. With
-`O_APPEND` the offset is the end of the file at the moment of the write.
+`O_APPEND` the offset is the end of the file at the moment of the write. A read at or past the end of the file gives 0
+wherever that is, so a program that reads block by block finds the end of a file of any length. Debian's kernel does the
+same.
 Memory needs no alignment. On a disk or a partition itself the flag changes nothing: there is no cache to pass by, and
 transfers of any length are made.
 

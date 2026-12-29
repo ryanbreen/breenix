@@ -469,10 +469,12 @@ impl<B> MountTable<B> {
     }
 
     /// The backend can take no more writes: the mount, and each copy of it in
-    /// another namespace, becomes read-only whatever is open through it.
-    /// Whether that changed their flags.
+    /// another namespace, becomes read-only whatever is open through it. Once
+    /// that mount is gone, each other mount of the filesystem does. Whether that
+    /// changed their flags.
     pub fn force_read_only(&mut self, id: usize) -> Option<bool> {
-        let shows = |m: &&Entry<B>| m.id == id || m.space != INITIAL && m.storage() == id;
+        let gone = self.get(id).is_none();
+        let shows = |m: &&Entry<B>| m.id == id || (gone || m.space != INITIAL) && m.storage() == id;
         self.entries.iter().filter(shows).fold(None, |changed, entry| {
             let changes = entry.state.flags.fetch_or(1, Ordering::AcqRel) & 1 == 0;
             Some(changed.unwrap_or(false) || changes)
@@ -578,14 +580,10 @@ impl<B> MountTable<B> {
 
     /// The refusal `remove` would give now.
     pub fn removable(&self, id: usize, force: bool) -> Result<(), Errno> {
-        // In the initial namespace a bind keeps the mount it shows. A copy in
-        // another namespace holds the filesystem, not this mount of it.
+        // What else shows the filesystem holds that, and not this mount of it:
+        // each goes by itself, the one it was made as too (umount(2)).
         let entry = self.get(id).ok_or(Errno(ENOENT))?;
-        let children = self.is_covered(entry)
-            || entry.space == INITIAL && self.entries.iter().any(|m| {
-                m.id != id && m.space == INITIAL && m.bind.is_some_and(|key| key.0 == id)
-            });
-        if children || !force && Arc::strong_count(&entry.state) != 1 {
+        if self.is_covered(entry) || !force && Arc::strong_count(&entry.state) != 1 {
             return Err(Errno(EBUSY));
         }
         Ok(())

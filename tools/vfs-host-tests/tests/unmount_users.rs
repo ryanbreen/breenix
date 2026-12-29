@@ -91,3 +91,46 @@ fn an_unmount_leaves_a_freeze_and_the_frozen_device_alone() {
     drop(open);
     assert!(*disk.bytes.lock().unwrap() == copy, "the unmount wrote to the frozen device");
 }
+
+/// One disk in two places: each is unmounted by itself, in either order, and an
+/// open file keeps only the place it was opened through (umount(2); Debian's
+/// kernel was asked). The filesystem ends with the last.
+#[test]
+fn a_disk_in_two_places_leaves_them_in_either_order() {
+    let _serial = TEST_MOUNTS.lock();
+    for (turn, first) in [0, 1].into_iter().enumerate() {
+        let places = [4_490 + 3 * turn, 4_491 + 3 * turn];
+        let other = places[1 - first];
+        let first = places[first];
+        let disk = crate::writable_owner::fixture();
+        let fs = mounted(disk.clone(), places[0]);
+        let mut second = registry::MountPoint::new(
+            places[1], format!("/second-{}", places[1]).into_bytes(), "breenfs", Default::default(),
+            registry::Backend::Fs(fs.clone()), 2, Some((0, places[1] as u64)), Some((0, 2)),
+        );
+        // As mount(2) makes the second mount of a disk (`disk_mount::join`).
+        (second.bind, second.subtree) = (Some((places[0], 2)), true);
+        registry::register(second).unwrap();
+
+        let open = registry::hold(first, true).unwrap();
+        assert_eq!(unmount(first, 0), Err(EBUSY), "a file is open there");
+        drop(open);
+        let elsewhere = registry::hold(other, true).unwrap();
+        assert_eq!(unmount(first, 0), Ok(()), "the file is open in the other place");
+        assert_eq!(registry::storage_mounts().unwrap(), [other]);
+
+        // The other place goes on.
+        let shown = registry::filesystem(other).unwrap();
+        let ino = shown.create(2, b"after", NewNode::Regular { attrs: crate::attrs::InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+        write(&fs, &shown.open(ino).unwrap(), b"written after the first went").unwrap();
+        drop(shown);
+        assert_eq!(unmount(other, 0), Err(EBUSY));
+        drop(elsewhere);
+        assert_eq!(unmount(other, 0), Ok(()));
+        drop(fs);
+        let again = BreenFs::mount(disk, Arc::new(BufferCache::new(NoWait)), 4_496, 1).unwrap();
+        let mut bytes = [0; 28];
+        assert_eq!(again.read(&again.open(ino).unwrap(), 0, &mut bytes), Ok(28));
+        assert_eq!(&bytes, b"written after the first went");
+    }
+}

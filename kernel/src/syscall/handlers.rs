@@ -1476,12 +1476,8 @@ fn read_target(target: Target<'_>, buf_ptr: u64, count: u64) -> SyscallResult {
                 Err(error) => return SyscallResult::Err(error),
             };
             let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
-            match super::direct_io::asked(status, *position, count) {
-                Ok(false) => {}
-                Ok(true) => if let Err(error) = super::direct_io::settle(node, *position, count) {
-                    return SyscallResult::Err(error);
-                },
-                Err(error) => return SyscallResult::Err(error),
+            if let Err(error) = super::direct_io::begin_read(status, fs, node, *position, count) {
+                return SyscallResult::Err(error);
             }
             let bytes_read = match read_file_at(fs, node, *position, buf_ptr, count, atime, false) {
                 Ok(bytes) => bytes,
@@ -4103,12 +4099,8 @@ fn do_pread64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64, 
         return SyscallResult::Err(super::errno::EBADF as u64);
     }
     let (fs, node) = (file.open.fs.as_ref(), &file.open.node);
-    match super::direct_io::asked(entry.status_flags(), offset as u64, count) {
-        Ok(false) => {}
-        Ok(true) => if let Err(error) = super::direct_io::settle(node, offset as u64, count) {
-            return SyscallResult::Err(error);
-        },
-        Err(error) => return SyscallResult::Err(error),
+    if let Err(error) = super::direct_io::begin_read(entry.status_flags(), fs, node, offset as u64, count) {
+        return SyscallResult::Err(error);
     }
     super::iovec::transfer_result(read_file_at(fs, node, offset as u64, buf_ptr, count, entry.updates_atime(), true))
 }
