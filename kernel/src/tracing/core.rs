@@ -275,7 +275,12 @@ pub static mut TRACE_BUFFERS: [TraceCpuBuffer; MAX_CPUS] = {
 ///
 /// GDB: `print TRACE_CPU0_WRITE_IDX`
 #[no_mangle]
-pub static TRACE_CPU0_WRITE_IDX: AtomicU64 = AtomicU64::new(0);
+pub static TRACE_CPU0_WRITE_IDX: OwnLine = OwnLine(AtomicU64::new(0));
+
+/// Alone in its cache line. CPU 0 writes it twice in each system call: anything that
+/// the linker put beside it would be slow to read on the other CPUs.
+#[repr(align(128))]
+pub struct OwnLine(AtomicU64);
 
 /// Flag indicating whether tracing has been initialized.
 static TRACE_INITIALIZED: AtomicU64 = AtomicU64::new(0);
@@ -416,7 +421,7 @@ pub fn record_event(event_type: u16, flags: u8, payload: u32) {
 
         // Update the convenience symbol for CPU 0
         if cpu_id == 0 {
-            TRACE_CPU0_WRITE_IDX.store(TRACE_BUFFERS[0].write_index() as u64, Ordering::Relaxed);
+            TRACE_CPU0_WRITE_IDX.0.store(TRACE_BUFFERS[0].write_index() as u64, Ordering::Relaxed);
         }
     }
 }

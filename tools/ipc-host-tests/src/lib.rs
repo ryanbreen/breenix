@@ -489,7 +489,7 @@ pub mod syscall {
     #[allow(dead_code)]
     pub mod multiplex {
         use super::epoll::{EpollInstance, MAX_NESTING};
-        use super::errno::ENOMEM;
+        use super::errno::{ENOMEM, RESTART_CALL};
         use super::{signalfd::{Listening, SignalFd}, sleep::WallClockWait, timerfd::{Clockwork, TimerFd}};
         use crate::fd::{FdKind, FileDescriptor};
         use crate::fs::devfs::DeviceType;
@@ -503,6 +503,14 @@ pub mod syscall {
         use alloc::sync::{Arc, Weak};
         use std::cell::Cell;
         type Others = Cell<Option<Box<dyn FnOnce()>>>;
+        /// A stop during the wait for memory is over when the wait's own check for
+        /// signals returns, and does not end a poll.
+        #[test]
+        fn a_stop_does_not_end_a_step_that_waits_for_memory() {
+            let mut answers = vec![Ok(7), Err(RESTART_CALL as u64)];
+            assert_eq!(step(|| unreachable!("no signal"), || answers.pop().unwrap()), Ok(7));
+            assert_eq!(step(|| unreachable!("no signal"), || Err::<u64, _>(ENOMEM as u64)), Err(ENOMEM as u64));
+        }
         std::thread_local! {
             /// What other threads do once the next wait has looked at its files
             /// and has not yet gone to sleep.
@@ -1721,7 +1729,10 @@ pub mod fd;
 #[path = "../../../kernel/src/memory/slab.rs"]
 pub mod fd_slab;
 use memory::{kmem, slab_cache};
+#[path = "../../test-support/oom_once.rs"]
+pub mod oom_once;
 pub mod memory {
+    pub use crate::oom_once as oom;
     pub use crate::fd_slab as slab;
     pub mod layout {
         pub fn is_valid_user_range(address: u64, _: usize) -> bool {

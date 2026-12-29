@@ -408,14 +408,16 @@ pub trait FaultEnv {
     fn kill_pending(&self) -> bool;
     /// How many processes that were ended for their memory have given it back.
     fn endings(&self) -> u64;
+    /// How often there was no process to end when one had to.
+    fn nobody_left(&self) -> u64;
     /// Reclaim has not helped: ask for a process to be ended for its memory.
     /// The progress moves once it has given that up, or when memory came free
     /// without that. The process can be the faulting one, which then has a kill
     /// pending. `insist` is for a fault that has asked so often that memory which
     /// comes free goes to others, or is less than it needs: `endings` from before
-    /// its last lookup, as one that ended since can be enough. None when nobody
-    /// can end one.
-    fn end_a_process(&self, insist: Option<u64>) -> Option<(&Progress, u64)>;
+    /// its last lookup, as one that ended since can be enough, and how often it has
+    /// insisted since that. None when nobody can end one.
+    fn end_a_process(&self, insist: Option<(u64, u32)>) -> Option<(&Progress, u64)>;
     /// Give others the CPU for a moment, without memory for a wait.
     fn pause(&self);
     /// Whether the system ends with the faulting process, as it does with the
@@ -425,8 +427,10 @@ pub trait FaultEnv {
 
 /// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
-/// How often it does that before it fails as out of memory. A user access of a
-/// vital process (`FaultEnv::is_vital`) goes on instead, and insists each time.
+/// How often it does that before it can fail as out of memory. A user access ends
+/// its process with that, so it goes on and insists while there are others to end,
+/// or memory to try with (`FaultEnv::nobody_left`), and one of a vital process
+/// (`FaultEnv::is_vital`) always.
 pub const FAULT_ENDS: u32 = 16;
 /// How many of these times, the last ones, it insists.
 pub const FAULT_INSISTS: u32 = 4;
@@ -440,6 +444,10 @@ struct FaultWaits {
     ends: u32,
     /// `FaultEnv::endings` from before the last lookup.
     endings: u64,
+    /// What it last insisted with.
+    insisted: Option<(u64, u32)>,
+    /// `FaultEnv::nobody_left` from before it last asked.
+    nobody_left: u64,
 }
 
 impl FaultWaits {
@@ -467,13 +475,19 @@ impl FaultWaits {
         }
         // A kernel copy fails without ending its process, and its system call can
         // hold what another one needs in order to exit.
-        if self.ends == FAULT_ENDS && !(from_user && env.is_vital()) {
+        let nobody_left = env.nobody_left();
+        let goes_on = from_user && (nobody_left == self.nobody_left || env.is_vital());
+        if self.ends == FAULT_ENDS && !goes_on {
             return Some(Resolution::OutOfMemory);
         }
+        self.nobody_left = nobody_left;
         self.ends = FAULT_ENDS.min(self.ends + 1);
         self.memory = 0;
-        let insist = (self.ends > FAULT_ENDS - FAULT_INSISTS).then_some(self.endings);
-        let Some((turn, seen)) = env.end_a_process(insist) else {
+        if self.ends > FAULT_ENDS - FAULT_INSISTS {
+            let before = self.insisted.filter(|(endings, _)| *endings == self.endings);
+            self.insisted = Some((self.endings, before.map_or(0, |(_, times)| times.saturating_add(1))));
+        }
+        let Some((turn, seen)) = env.end_a_process(self.insisted) else {
             return Some(Resolution::OutOfMemory);
         };
         let end = loop {
@@ -505,7 +519,7 @@ impl FaultWaits {
             // The space, or the target, makes its progress without a
             // frame: refault, as before E2.9, rather than kill a process
             // for the wait's queue entry.
-            ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Some(Resolution::Busy),
+            ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Some(Resolution::Busy),
         }
     }
 }
@@ -593,8 +607,8 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     ///   reclaim reports it cannot make progress, or when there is no memory
     ///   for the queue entry. Then, unless a kill is pending, it has a process
     ///   ended for its memory (`FaultEnv::end_a_process`) and starts again, at
-    ///   most `FAULT_ENDS` times, or without an end for a user access of a vital
-    ///   process.
+    ///   most `FAULT_ENDS` times. A user access goes on after that until nobody is
+    ///   left to end, and one of a vital process without an end.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,

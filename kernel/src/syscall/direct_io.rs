@@ -3,7 +3,7 @@
 //! is written and dropped around each transfer. An open disk or partition has
 //! no copies to drop, so the flag changes nothing there, and a transfer that
 //! does not begin and end at a sector is made all the same.
-use super::errno::EINVAL;
+use super::errno::{EINTR, EINVAL, ENOMEM, RESTART_CALL};
 use crate::fs::vfs::{FileSystem, VNode};
 use crate::ipc::fd::status_flags::O_DIRECT;
 use crate::memory::file_map;
@@ -54,14 +54,23 @@ pub(crate) fn begin_read(status: u32, fs: &dyn FileSystem, node: &VNode, at: u64
 }
 
 /// Before a read and after a write: the disk has these bytes, and memory has no
-/// copy but what a program has mapped.
+/// copy but what a program has mapped. It waits for memory: written once more, the
+/// pages are as they were.
 pub(crate) fn settle(node: &VNode, at: u64, length: u64) -> Result<(), u64> {
     if length == 0 {
         return Ok(());
     }
     let (first, last) = (at / PAGE, at.saturating_add(length).div_ceil(PAGE));
-    file_map::sync_range(node, first, last)?;
+    crate::memory::oom::with_memory(|| file_map::sync_range(node, first, last).map_err(u64::from))?;
     file_map::advise_dontneed(node, first, last);
     node.filesystem.advise_dontneed(node, at, length);
     Ok(())
+}
+
+/// `settle` at the end of a call that wrote these bytes (`synced`). A signal that ends
+/// the wait for memory leaves ENOMEM, the reason for that wait: the file has the bytes,
+/// so the call must not be made again after the handler.
+pub(crate) fn settle_written(node: &VNode, at: u64, length: u64) -> Result<(), u64> {
+    settle(node, at, length)
+        .map_err(|error| if error == EINTR as u64 || error == RESTART_CALL as u64 { ENOMEM as u64 } else { error })
 }

@@ -557,6 +557,7 @@ pub const NAMED_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
     ("users", "proc-dev/swap-pressure", 60_000),
     // It fills the memory three times, at 2.8 s a time with 8 GiB.
     ("users", "proc-dev/out-of-memory", 60_000),
+    ("users", "proc-dev/calls-in-full-memory", 60_000),
     ("toolchain", "linker/links-reference-objects", 30_000),
     ("toolchain", "c-core/corpus-three-producers", 45_000),
     ("toolchain", "c-core/hello-over-ssh", 60_000),

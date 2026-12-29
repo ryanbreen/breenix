@@ -150,6 +150,8 @@ impl UfsFile {
             };
             super::may_write(entered)?;
             let mode = crate::syscall::fifo_policy::creation_mode(mode, cred, gid, false) as u32;
+            // The daemon has the file from here on, whatever fails after that.
+            crate::memory::oom::only_once();
             match path::create(mount, parent, name, mode, flags & !(O_TRUNC | O_CREAT | O_EXCL)) {
                 Ok((attr, number)) => {
                     handle.opened(attr.node, number)?;
@@ -228,6 +230,7 @@ impl UfsFile {
         // A failed allocation drops file and queues the acquired handle too.
         let file = Arc::try_new(file).map_err(|_| ENOMEM as u64)?;
         if truncates {
+            crate::memory::oom::only_once();
             file.truncate(0)?;
         }
         Ok(file)

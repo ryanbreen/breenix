@@ -277,6 +277,9 @@ impl FaultFs<dyn FileSystem> {
     }
 }
 impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
+    fn refuses_unchanged(&self) -> bool {
+        self.inner.refuses_unchanged()
+    }
     fn disk(&self) -> Option<usize> {
         self.inner.disk()
     }

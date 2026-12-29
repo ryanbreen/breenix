@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::errno;
-use super::multiplex::{now, with_mask, WaitSet};
+use super::multiplex::{now, step, with_mask, WaitSet};
 use super::SyscallResult;
 use crate::ipc::fd::{flags, FdKind, FileDescriptor, OpenFileDescription, WatchedFile};
 use crate::ipc::poll::poll_fd;
@@ -695,7 +695,7 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
     };
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
     let mut waits = WaitSet::new(tid);
-    let result = wait_on(&epoll, events_ptr, max, deadline, &mut waits);
+    let result = wait_on(&epoll, events_ptr, max, deadline, &mut waits).map_err(|errno| errno as i32);
     // One that fails, as when a signal ends it, may not have looked again.
     waits.pass_on(|interest| result.is_ok() && epoll.has(interest));
     result
@@ -707,14 +707,14 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
 /// one slept: another wait on that file has to have it.
 fn wait_on(
     epoll: &EpollInstance, events_ptr: u64, max: usize, deadline: u64, waits: &mut WaitSet,
-) -> Result<u64, i32> {
+) -> Result<u64, u64> {
+    let ended = || errno::EINTR as u64;
     loop {
         crate::net::drain_loopback_queue();
-        let (interests, newest) = epoll.copy_interests()?;
+        let (interests, newest) = step(ended, || epoll.copy_interests().map_err(|errno| errno as u64))?;
         // One more than fits tells `report` that some are left over.
         let limit = max.saturating_add(1).min(interests.len());
-        let mut found = Vec::new();
-        found.try_reserve_exact(limit).map_err(|_| errno::ENOMEM)?;
+        let mut found = step(ended, || room(limit))?;
         let walk = Walk::new();
         let looked = interests.iter().filter_map(|interest| Some((interest, interest.look(walk)?)));
         for ready in looked.take(limit) {
@@ -723,14 +723,11 @@ fn wait_on(
         let more = found.len() > max;
         found.truncate(max);
         if !found.is_empty() {
-            let mut out = Vec::new();
-            out.try_reserve_exact(found.len() * size_of::<EpollEvent>()).map_err(|_| errno::ENOMEM)?;
+            let mut out = step(ended, || room(found.len() * size_of::<EpollEvent>()))?;
             epoll.report(&mut found, more, &mut out);
             if !out.is_empty() {
-                super::userptr::write_user_bytes(events_ptr, out.as_ptr(), out.len()).map_err(|e| {
-                    epoll.give_back(&found);
-                    e as i32
-                })?;
+                super::userptr::write_user_bytes(events_ptr, out.as_ptr(), out.len())
+                    .inspect_err(|_| epoll.give_back(&found))?;
                 return Ok((out.len() / size_of::<EpollEvent>()) as u64);
             }
             // Other calls reported all of these, or changed them, meanwhile.
@@ -742,22 +739,33 @@ fn wait_on(
             return Ok(0);
         }
         if let Some(errno) = super::check_signals_for_wait() {
-            return Err(errno);
+            return Err(errno as u64);
         }
 
-        waits.watch_queue(epoll.waiters.clone()).map_err(|e| e as i32)?;
-        for interest in interests.iter().filter(|interest| !interest.disabled) {
-            if let Some(file) = interest.file.view() {
-                let exclusive = (interest.events & EPOLLEXCLUSIVE != 0).then_some(interest.gen);
-                waits.watch(&file, interest.wanted(), exclusive).map_err(|e| e as i32)?;
+        // Without memory it has not slept yet, and begins with an empty set again.
+        step(ended, || {
+            waits.pass_on(|interest| epoll.has(interest));
+            waits.watch_queue(epoll.waiters.clone())?;
+            for interest in interests.iter().filter(|interest| !interest.disabled) {
+                if let Some(file) = interest.file.view() {
+                    let exclusive = (interest.events & EPOLLEXCLUSIVE != 0).then_some(interest.gen);
+                    waits.watch(&file, interest.wanted(), exclusive)?;
+                }
             }
-        }
-        let ready = || {
-            let walk = Walk::new();
-            epoll.interests.lock().next_gen != newest || interests.iter().any(|interest| interest.look(walk).is_some())
-        };
-        waits.park(deadline, ready).map_err(|e| e as i32)?;
+            waits.park(deadline, || {
+                let walk = Walk::new();
+                epoll.interests.lock().next_gen != newest
+                    || interests.iter().any(|interest| interest.look(walk).is_some())
+            })
+        })?;
     }
+}
+
+/// An empty vector with room for `count`.
+fn room<T>(count: usize) -> Result<Vec<T>, u64> {
+    let mut made = Vec::new();
+    made.try_reserve_exact(count).map_err(|_| errno::ENOMEM as u64)?;
+    Ok(made)
 }
 
 crate::syscall::plain_data::plain_data! {

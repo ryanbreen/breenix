@@ -672,6 +672,34 @@ fn refused_off_lock_replay_restarts_the_replay() {
     refused_replay_copy_restarts(super::measurement::ReplayMode::Deferred);
 }
 
+// Defect: only a commit's own refusals asked for a process to end when swap waits for
+// the mount. The replay before the next freeze waited for memory that no other gave.
+#[test]
+fn a_refused_replay_on_the_mount_of_swap_asks_for_a_process_to_end() {
+    use super::measurement::ReplayMode;
+    super::memory::SERVES_SWAP.set(true);
+    for (at, mode) in [ReplayMode::Shares, ReplayMode::Deferred].into_iter().enumerate() {
+        let (_disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_262 + at);
+        super::measurement::set_replay_mode(&fs, mode);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        let (live, handle) = (fs.clone(), node.clone());
+        commit_with(&fs, "publication", true, move || {
+            assert_eq!(write_at(&live, &handle, BLOCK_SIZE as u64, b"next"), Ok(4));
+        });
+        let commit = || super::measurement::as_worker(&fs, || fs.commit_generation_up_to(0, u64::MAX, true));
+        let asked = || {
+            // Replay starts by reading the stored inode for the accepted write.
+            let refused = super::dirty_heap_bound::refuse_allocation(Inode::default().encode().len(), 1, commit);
+            assert_eq!(refused, (Err(Errno(ENOMEM)), true), "{mode:?}");
+            super::memory::ASKED.take().len()
+        };
+        assert_eq!([asked(), asked(), asked()], [0, 1, 1], "{mode:?}");
+        assert_eq!(commit(), Ok(true), "{mode:?}");
+        assert_eq!(read_at(&fs, &node, BLOCK_SIZE as u64, 4), b"next");
+    }
+}
+
 /// One replay step in `mode`: a holder's share, or the worker's replay
 /// without the lock. Whether the replay completed.
 fn replay_step(fs: &Fs, mode: super::measurement::ReplayMode) -> bool {

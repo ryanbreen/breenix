@@ -31,6 +31,8 @@ mod regular_read;
 // The description's readahead state (RegularFile::readahead).
 #[allow(dead_code)] // The fixture only builds the state; it never reads ahead.
 mod memory {
+    #[path = OOM_PATH]
+    pub mod oom;
     #[path = READAHEAD_PATH]
     pub mod readahead;
     /// The page cache over this thread's disk: what goes back to it, and the
@@ -234,6 +236,7 @@ mod fs {
         }
         // The defaults are the kernel trait's.
         pub trait FileSystem {
+            fn refuses_unchanged(&self) -> bool { true }
             /// The backend stores no inode flags, so the arms' flag check
             /// passes without a getattr.
             fn inode_flags(&self) -> u32 {
@@ -296,7 +299,9 @@ mod fs {
                 }
             }
         }
+        #[derive(Clone, Copy)]
         pub enum WriteAt { Offset(u64), Append, AlignedAppend(u32) }
+        #[derive(Clone, Copy)]
         pub struct WriteReq {
             pub at: WriteAt,
             pub limit: u64,
@@ -670,7 +675,6 @@ mod syscall {
     }
     pub mod handlers {
         use super::*;
-        use crate::fs::vfs::FileSystem;
         pub(crate) use crate::regular_read;
         use crate::ipc::fd::FileDescriptor;
         pub fn read_vector(_: Option<&FileDescriptor>, _: u64, buf: u64, count: u64, _: bool) -> SyscallResult {
@@ -782,6 +786,8 @@ impl Cached {
 thread_local! {
     /// The pages that were last written back.
     static SETTLED: RefCell<std::ops::Range<u64>> = const { RefCell::new(0..0) };
+    /// What the flush that fails says.
+    static FLUSH_ERROR: Cell<i32> = const { Cell::new(syscall::errno::EIO) };
     /// What another process appends to a stored file as soon as its size was asked for.
     static GROWS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
@@ -934,7 +940,7 @@ impl Media {
             media.flushes += 1;
             let cached = std::mem::replace(&mut media.cached, 0..0);
             match media.bad.take_if(|bad| cached.contains(bad)) {
-                Some(_) => Err(syscall::errno::EIO),
+                Some(_) => Err(FLUSH_ERROR.get()),
                 None => Ok(()),
             }
         })
@@ -1626,6 +1632,23 @@ fn a_direct_write_reports_a_failed_write_back() {
             assert!(fs.bytes.lock()[4096..] == data);
             assert!(MEDIA.with_borrow(|media| media.cached.is_empty()));
         }
+    }
+}
+
+/// Defect: a signal that ended the wait for memory in the write-back of an O_DIRECT
+/// append had the call made again after the handler, and the file had its bytes twice.
+#[test]
+fn a_direct_append_is_not_made_again_after_a_signal() {
+    use syscall::errno::{EINTR, ENOMEM, RESTART_CALL};
+    let data = pattern()[..4096].to_vec();
+    for error in [EINTR, RESTART_CALL, ENOMEM] {
+        let (entry, fs) = stored_file(vec![7; 4096], O_DIRECT | O_APPEND);
+        DESCRIPTOR.set(Some(entry));
+        MEDIA.set(Media { cached: 0..0, bad: Some(4096), flushes: 0 });
+        FLUSH_ERROR.set(error);
+        let vector = [(data.as_ptr() as u64, data.len() as u64)];
+        assert_eq!(syscall::iovec::sys_writev(3, vector.as_ptr() as u64, 1), SyscallResult::Err(ENOMEM as u64));
+        assert_eq!(fs.bytes.lock().len(), 2 * 4096, "the bytes are there once");
     }
 }
 

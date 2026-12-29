@@ -112,6 +112,7 @@ pub fn sys_pipe(pipefd_ptr: u64) -> SyscallResult {
             Err(e) => {
                 // Clean up read fd on failure
                 let _ = process.fd_table.close(read_fd);
+                crate::memory::oom::note_undone();
                 log::error!("sys_pipe: Failed to allocate write fd: {}", e);
                 return SyscallResult::Err(e as u64);
             }
@@ -383,6 +384,7 @@ pub fn sys_pipe2(pipefd_ptr: u64, pipe_flags: u64) -> SyscallResult {
             Err(e) => {
                 // Clean up read fd on failure
                 let _ = process.fd_table.close(read_fd);
+                crate::memory::oom::note_undone();
                 log::error!("sys_pipe2: Failed to allocate write fd: {}", e);
                 return SyscallResult::Err(e as u64);
             }

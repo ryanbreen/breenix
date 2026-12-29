@@ -561,6 +561,10 @@
           "title": "A process that uses up memory, by new pages, by copies of shared ones, or by its stack, is killed (SIGKILL), its parent, the kernel log, vmstat, and oom_score say so, and another process goes on"
         },
         {
+          "id": "calls-in-full-memory",
+          "title": "Opening files, starting programs, logging, and talking over sockets go on without an error while another process uses up memory, with and without swap in a file"
+        },
+        {
           "id": "no-new-privs",
           "title": "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec"
         },

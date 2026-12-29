@@ -311,6 +311,7 @@ fn sys_open_create(
     use crate::fs::{attrs::InodeAttrs, errno::Errno, vfs::file::OpenFile};
     let parent = resolved.lookup_parent().ok_or(Errno(super::errno::ENOENT))?;
     let fs = &parent.filesystem;
+    before_change(&**fs);
     // create_open rechecks the absent terminal name under mutation exclusion.
     let mut entry = None;
     let inherit = core::cell::Cell::new(None);
@@ -326,6 +327,9 @@ fn sys_open_create(
             Ok(())
         })
     })?;
+    // Made again, the call would find its own file (O_EXCL).
+    crate::memory::oom::only_once();
+    crate::memory::oom::note_changed();
     // create_open's successful contract calls prepare exactly once.
     let (ino, entry) = entry.expect("create_open did not prepare its descriptor");
     if let Some(bits) = inherit.get() {
@@ -334,6 +338,14 @@ fn sys_open_create(
     }
     tell_created(resolved, false);
     Ok(entry)
+}
+
+/// `fs` is about to change something for a call that is made again when it is refused
+/// memory (`syscall::again`). One that may have begun when it refuses ends that.
+pub(super) fn before_change(fs: &dyn crate::fs::vfs::FileSystem) {
+    if !fs.refuses_unchanged() {
+        crate::memory::oom::only_once();
+    }
 }
 
 /// inotify(7): the name that `resolved` found absent is there now.
@@ -862,9 +874,11 @@ fn open_from(
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_PREPARE);
         if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
+            before_change(file.open.fs.as_ref());
             if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
+            crate::memory::oom::only_once();
         }
         let installed = sys_open_install(reserved, entry, opened);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -883,6 +897,10 @@ fn open_from(
 fn open_virtual(
     path: &str, flags: u32, mode: u32, through: Option<&MountHold>, opened: &mut Acted,
 ) -> SyscallResult {
+    // An object of these that is made or emptied here stays so.
+    if flags & (O_CREAT | O_TRUNC) != 0 {
+        crate::memory::oom::only_once();
+    }
     if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode, through, opened) {
         return result;
     }
@@ -1030,7 +1048,9 @@ fn reopen_held(
             hold,
         )?;
         if flags & O_TRUNC != 0 {
+            before_change(fs.as_ref());
             FileSystem::resize(fs.as_ref(), node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
+            crate::memory::oom::only_once();
         }
         return Ok(entry);
     }
@@ -1787,6 +1807,7 @@ fn list_directory(fd: i32, dirp: u64, count: u64, listed: &mut Acted) -> Syscall
 
     {
         let mut dir = dir_file.lock();
+        crate::memory::oom::note_changed();
         (dir.position, dir.ended) = (new_position, now_ended);
     }
     drop(records);
@@ -1849,6 +1870,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         if notify::wanted(notify::ANY) {
             return None;
         }
+        before_change(&*parent.filesystem);
         crate::fs::vfs::acl::with_acls(&*parent.filesystem, &cred, |acls| {
             parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
                 super::fifo_policy::check_parent_edit(&attrs, &cred, Some(owner), acls.of(&attrs)?)
@@ -1874,6 +1896,10 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
 
     log::debug!("sys_unlink: path={}", path);
 
+    // Memory files and queues, and the files that a program serves.
+    if matches!(resolved.target, Target::Virtual | Target::User { .. }) {
+        crate::memory::oom::only_once();
+    }
     if let Some(result) = crate::ipc::shmem::unlink_path(path) {
         return result;
     }
@@ -1951,6 +1977,7 @@ fn remove_entry(
         super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
+        before_change(&*fs);
         let remove = || fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
             expected: victim.ino,
@@ -2842,14 +2869,13 @@ fn access_resolved(
 /// For directories (/proc, /proc/trace, /proc/[pid]), returns a ProcfsDirectory fd.
 /// For files, generates the content at open time and stores it in a ProcfsFile fd.
 ///
-/// That takes memory, which the kernel does not write pages out for by itself.
-/// An open that finds none waits for `swapd` with nothing held, so that a
-/// program can read `/proc/meminfo` while memory is full. The tests' control file
-/// is not opened again: an open of it uses up the points it reports.
-fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
-    let refused = |result: &SyscallResult| path.trim_end_matches('/') != "/proc/breenix/stage-control"
-        && matches!(result, SyscallResult::Err(errno) if *errno == super::errno::ENOMEM as u64);
-    crate::memory::swap::again(refused, || open_procfs(path, flags, through, opened))
+/// The tests' control file is not opened again when there is no memory: an open of
+/// it uses up the points it reports.
+fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>, acted: &mut Acted) -> SyscallResult {
+    if path.trim_end_matches('/') == "/proc/breenix/stage-control" {
+        crate::memory::oom::only_once();
+    }
+    open_procfs(path, flags, through, acted)
 }
 
 fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut Acted) -> SyscallResult {
@@ -3092,6 +3118,7 @@ fn handle_devfs_open(
     if matches!(device.device_type, devfs::DeviceType::Sound | devfs::DeviceType::HostClipboard) {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
+        crate::memory::oom::only_once();
         let made = if device.device_type == devfs::DeviceType::Sound {
             crate::sound::File::open(admission)
         } else {
@@ -3107,6 +3134,13 @@ fn handle_devfs_open(
     }
     if device.device_type == devfs::DeviceType::Uinput {
         return open_input(Some(true), None, flags, namespace_node, reserved, None, opened);
+    }
+    // Others see the open of these: a writer's claim on a disk, a watchdog that
+    // begins, and the place for a program that serves files.
+    if devfs::disks::Node::of(device.device_type).is_some()
+        || matches!(device.device_type, devfs::DeviceType::Watchdog | devfs::DeviceType::Ufs)
+    {
+        crate::memory::oom::only_once();
     }
     if devfs::disks::Node::of(device.device_type).is_some() {
         return open_disk(device.device_type, flags, namespace_node, reserved, opened);
@@ -3393,6 +3427,8 @@ fn open_ptmx(
     reserved: Option<ReservedSlot>,
     opened: &mut Acted,
 ) -> SyscallResult {
+    // The new terminal is there for others to see.
+    crate::memory::oom::only_once();
     let (pair, entry) = match crate::tty::pty::new_master(flags) {
         Ok(made) => made,
         Err(e) => return SyscallResult::Err(e as u64),
@@ -3438,6 +3474,8 @@ fn open_input(
     }
     let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
         Some(injector) => {
+            // A reader begins with this open, and a device appears with it.
+            crate::memory::oom::only_once();
             let file = match crate::input::stream::InputFile::open(injector) {
                 Ok(file) => file,
                 Err(e) => return SyscallResult::Err(e),
@@ -4112,7 +4150,8 @@ fn handle_fifo_open(
         }
     }
 
-    // Attempt to open the FIFO
+    // Attempt to open the FIFO. The other side sees this one from here on.
+    crate::memory::oom::only_once();
     let result = if access_mode == O_RDWR {
         open_fifo_readwrite(&entry, user)
     } else if for_write {

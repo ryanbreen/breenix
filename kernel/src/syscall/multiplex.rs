@@ -479,6 +479,28 @@ impl WaitSet {
     }
 }
 
+/// A step of a poll-style wait that needs memory, and waits for it
+/// (`oom::with_memory`). A signal ends that wait as it ends the call's own, with what
+/// `ended` says: one that only stops the thread, or that is ignored, does not.
+pub(super) fn step<T>(ended: impl Fn() -> u64, mut step: impl FnMut() -> Result<T, u64>) -> Result<T, u64> {
+    loop {
+        match crate::memory::oom::with_memory(&mut step) {
+            Err(error) if error == RESTART_CALL as u64 => {
+                if super::check_signals_for_wait().is_some() {
+                    return Err(ended());
+                }
+            }
+            done => return done,
+        }
+    }
+}
+
+/// What a signal ends a wait of poll or select with. A traced thread's wait is made
+/// once more, unless a handler runs, and then until the same `deadline`.
+fn ended(select: bool, deadline: Option<u64>) -> u64 {
+    super::interrupted(if select { Again::NoHandler } else { Again::Rest }, deadline)
+}
+
 fn snapshots(fds: &[PollFd]) -> Result<Vec<Option<FileDescriptor>>, u64> {
     // x86_64: from the table the caller's row publishes to it, without
     // PROCESS_MANAGER (#1650), unless a hold of that lock is changing it.
@@ -497,17 +519,13 @@ fn snapshots(fds: &[PollFd]) -> Result<Vec<Option<FileDescriptor>>, u64> {
 }
 
 fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u64> {
-    let entries = snapshots(fds)?;
+    let start = now();
+    let deadline = timeout.map_or(u64::MAX, |n| super::kept_time().unwrap_or_else(|| start.saturating_add(n)));
+    let ended = || ended(select, timeout.map(|_| deadline));
+    let entries = step(ended, || snapshots(fds))?;
     if select && entries.iter().any(Option::is_none) {
         return Err(9);
     }
-    let start = now();
-    let deadline = timeout.map_or(u64::MAX, |n| super::kept_time().unwrap_or_else(|| start.saturating_add(n)));
-    // A traced thread's wait is made once more, unless a handler runs.
-    let ended = || {
-        let again = if select { Again::NoHandler } else { Again::Rest };
-        super::interrupted(again, timeout.map(|_| deadline))
-    };
     loop {
         crate::net::drain_loopback_queue();
         let mut ready = 0;
@@ -552,25 +570,28 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         // Sleep on every descriptor's wake source until an event or the
         // actual deadline; one that has no wake to send keeps a short rescan.
         let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
-        let mut waits = WaitSet::new(tid);
-        for (f, entry) in fds.iter().zip(&entries) {
-            if let (true, Some(entry)) = (f.fd >= 0, entry) {
-                waits.watch(entry, f.events, None)?;
-            }
-        }
-        let ret = waits.park(deadline, || {
-            fds.iter().zip(&entries).any(|(f, entry)| {
-                let Some(entry) = entry else { return false };
-                let bits = poll::poll_fd(entry, f.events);
-                if select {
-                    (f.events & events::POLLIN != 0
-                        && bits & (events::POLLIN | events::POLLHUP | events::POLLERR) != 0)
-                        || (f.events & events::POLLOUT != 0
-                            && bits & (events::POLLOUT | events::POLLERR) != 0)
-                        || (f.events & bits & events::POLLPRI != 0)
-                } else {
-                    bits != 0
+        // Without memory it has not slept yet.
+        let ret = step(ended, || {
+            let mut waits = WaitSet::new(tid);
+            for (f, entry) in fds.iter().zip(&entries) {
+                if let (true, Some(entry)) = (f.fd >= 0, entry) {
+                    waits.watch(entry, f.events, None)?;
                 }
+            }
+            waits.park(deadline, || {
+                fds.iter().zip(&entries).any(|(f, entry)| {
+                    let Some(entry) = entry else { return false };
+                    let bits = poll::poll_fd(entry, f.events);
+                    if select {
+                        (f.events & events::POLLIN != 0
+                            && bits & (events::POLLIN | events::POLLHUP | events::POLLERR) != 0)
+                            || (f.events & events::POLLOUT != 0
+                                && bits & (events::POLLOUT | events::POLLERR) != 0)
+                            || (f.events & bits & events::POLLPRI != 0)
+                    } else {
+                        bits != 0
+                    }
+                })
             })
         });
         ret.map_err(|error| if error == EINTR as u64 { ended() } else { error })?;
@@ -593,12 +614,20 @@ fn descriptor_limit() -> Result<u64, u64> {
     Ok(process.limits.get(crate::process::limits::NOFILE).soft)
 }
 
+/// Room for `count` descriptors that poll or select asks about.
+fn room(count: usize, select: bool) -> Result<Vec<PollFd>, u64> {
+    step(|| ended(select, None), || {
+        let mut fds = Vec::new();
+        fds.try_reserve_exact(count).map_err(|_| ENOMEM as u64)?;
+        Ok(fds)
+    })
+}
+
 fn poll_wait(ptr: u64, nfds: u64, timeout: Option<u64>) -> Result<u64, u64> {
     if nfds > descriptor_limit()? {
         return Err(22);
     }
-    let mut fds = Vec::new();
-    fds.try_reserve_exact(nfds as usize).map_err(|_| ENOMEM as u64)?;
+    let mut fds = room(nfds as usize, false)?;
     for _ in 0..nfds {
         super::staging::push_reserved(&mut fds, PollFd::default());
     }
@@ -713,7 +742,8 @@ fn select_wait(nfds: i32, ptrs: [u64; 3], timeout: Option<u64>) -> Result<u64, u
             userptr::read_user_bytes(set.as_mut_ptr() as *mut u8, ptr, words * 8)?;
         }
     }
-    let mut fds = Vec::new();
+    let asked = (0..words).map(|word| (sets[0][word] | sets[1][word] | sets[2][word]).count_ones() as usize).sum();
+    let mut fds = room(asked, true)?;
     for fd in 0..nfds as usize {
         let bit = 1u64 << (fd % 64);
         let mut events = 0;
@@ -726,7 +756,6 @@ fn select_wait(nfds: i32, ptrs: [u64; 3], timeout: Option<u64>) -> Result<u64, u
             }
         }
         if events != 0 {
-            fds.try_reserve(1).map_err(|_| ENOMEM as u64)?;
             super::staging::push_reserved(&mut fds, PollFd {
                 fd: fd as i32,
                 events,

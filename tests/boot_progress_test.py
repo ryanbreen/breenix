@@ -220,6 +220,7 @@ class ProgressTest(unittest.TestCase):
             ('users', 'proc-dev/swap-pressure'): 60_000,
             # It fills the memory three times, at 2.8 s a time with 8 GiB.
             ('users', 'proc-dev/out-of-memory'): 60_000,
+            ('users', 'proc-dev/calls-in-full-memory'): 60_000,
             # Network shares runs at the default except for its large SMB save (#3109).
             ('network-shares', 'smb/atomic-save'): 20_000,
         }

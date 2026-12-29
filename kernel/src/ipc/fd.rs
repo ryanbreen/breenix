@@ -1607,6 +1607,14 @@ pub(crate) fn refuse_marked_installer() -> Result<(), i32> {
     Ok(())
 }
 
+/// The table has another descriptor than before the system call, so the call is not
+/// made again when it finds no memory (`memory::oom::note_changed`).
+#[inline]
+fn note_changed() {
+    #[cfg(target_os = "breenix")]
+    crate::memory::oom::note_changed();
+}
+
 /// The descriptors of an `FdTable`.
 pub struct FdTableInner {
     /// The file descriptors (None = unused slot)
@@ -1685,6 +1693,7 @@ impl FdTableInner {
     pub fn alloc_at_least(&mut self, min_fd: i32, kind: FdKind) -> Result<i32, i32> {
         let slot = self.free_slot(min_fd.max(0) as usize)?;
         self.fds[slot] = Some(FileDescriptor::new(kind));
+        note_changed();
         Ok(slot as i32)
     }
 
@@ -1724,6 +1733,7 @@ impl FdTableInner {
         };
         let slot = self.reserved.swap_remove(index);
         self.fds[slot] = Some(entry);
+        note_changed();
         Ok(fd)
     }
 
@@ -1741,6 +1751,7 @@ impl FdTableInner {
         };
         let slot = self.reserved.swap_remove(index);
         self.fds[slot] = Some(entry);
+        note_changed();
         Ok(fd)
     }
 
@@ -1781,6 +1792,7 @@ impl FdTableInner {
     pub fn alloc_with_entry(&mut self, entry: FileDescriptor) -> Result<i32, i32> {
         let slot = self.free_slot(0)?;
         self.fds[slot] = Some(entry);
+        note_changed();
         Ok(slot as i32)
     }
 
@@ -1885,6 +1897,7 @@ impl FdTableInner {
         // The caller closes the overwritten entry outside PM, after the new
         // endpoint reference is established.
         let overwritten = self.fds[new_fd as usize].replace(entry);
+        note_changed();
         Ok((new_fd, overwritten))
     }
 
@@ -1921,6 +1934,7 @@ impl FdTableInner {
             .publish();
         entry.flags = if set_cloexec { flags::FD_CLOEXEC } else { 0 };
         self.fds[free_slot] = Some(entry);
+        note_changed();
         Ok(free_slot as i32)
     }
 

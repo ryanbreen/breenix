@@ -20,6 +20,8 @@
 //! - O_DIRECT (`direct_io`) promises the disk as well. What it writes back and
 //!   drops is the end of the call in the same way: once, for all the bytes, and
 //!   an error there is the call's.
+//! - The same holds for a flush that found no memory: the kernel makes none of
+//!   these calls again by itself (`again`), since the bytes are in the file.
 //! - A signal never has bytes put twice. Only a call that has put none is made
 //!   again after the handler (signal(7), SA_RESTART). Once some went, the signal
 //!   ends the writing, and the call returns their count, as write(2) says; the
@@ -71,7 +73,7 @@ pub(crate) fn flushed(status: u32, bytes: u64, flush: impl FnOnce(bool) -> Resul
 #[inline]
 pub(crate) fn file(status: u32, fs: &dyn FileSystem, node: &VNode, at: u64, bytes: u64) -> Result<u64, u64> {
     if status & O_DIRECT != 0 {
-        super::direct_io::settle(node, at, bytes)?;
+        super::direct_io::settle_written(node, at, bytes)?;
     }
     flushed(status, bytes, |data_only| fs.fsync(node, data_only).map_err(u64::from))
 }
