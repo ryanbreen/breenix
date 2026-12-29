@@ -859,6 +859,12 @@ impl PathCache {
         site(Site::Name);
     }
 
+    /// Let go of directory `ino`, the root of a mount that has gone, which
+    /// `cached_anchor` holds: rmdir can remove it now.
+    pub(crate) fn forget_anchor(&self, ino: u64) {
+        self.invalidate_name(ino, b"", true);
+    }
+
     /// After registry removal, stop old walks from repopulating this cache
     /// and release its handles while the removed backend is still alive.
     pub fn detach(&self, id: usize) {
@@ -1161,20 +1167,22 @@ fn uncached(parent: &VNode, name: &[u8], policy: OpenCache) -> Result<Option<(Ar
 
 // A mount anchor has no incoming name in this filesystem. The empty key is
 // reserved for these pins, and carries the same topology and reclaim rules.
-pub fn cached_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Option<Arc<VNode>> {
-    let cache = fs.pathname_cache(ino).filter(|cache| cache.mount == mount)?;
+// It is a directory of the filesystem, whichever mount shows it: the caller
+// knows through which one it came, and that one's flags and covers apply.
+pub fn cached_anchor(fs: &dyn FileSystem, ino: u64) -> Option<Arc<VNode>> {
+    let cache = fs.pathname_cache(ino)?;
     let key = cache.key(ino);
     let view = cache.view()?;
     let (set, bucket) = key.name(b"");
     set.lock(bucket).find(bucket, key, 0, b"", view)?.child.open()
 }
 
-pub(crate) fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64, policy: OpenCache) -> Result<(Arc<VNode>, NodeAttrs), Errno> {
+pub(crate) fn open_anchor(fs: &dyn FileSystem, ino: u64, policy: OpenCache) -> Result<(Arc<VNode>, NodeAttrs), Errno> {
     let with_attrs = |node: Arc<VNode>| {
         let attrs = policy.attrs(node.filesystem.as_ref(), node.ino)?;
         Ok((node, attrs))
     };
-    let Some(cache) = fs.pathname_cache(ino).filter(|cache| cache.mount == mount) else {
+    let Some(cache) = fs.pathname_cache(ino) else {
         return with_attrs(fs.open(ino)?);
     };
     let key = cache.key(ino);
@@ -1216,6 +1224,12 @@ impl Observation {
 
 pub fn node_view(node: &VNode) -> Option<View> {
     filesystem_view(node.filesystem.as_ref(), node.ino)
+}
+
+/// Whether both are looked up in one cache, and so have one view.
+pub fn same_cache(a: &VNode, b: &VNode) -> bool {
+    let instance = |node: &VNode| node.filesystem.pathname_cache(node.ino).map(|cache| cache.instance);
+    instance(a).is_some_and(|a| Some(a) == instance(b))
 }
 
 /// The view of the tree that holds `ino`.

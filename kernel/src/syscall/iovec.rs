@@ -227,7 +227,9 @@ fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec]
     if !entry.writable() {
         return Err(errno::EBADF as u64);
     }
-    disk.write(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags() & O_APPEND != 0)
+    let status = entry.status_flags();
+    let written = disk.write(&gather(vectors, 0..disk.write_buffer_size(len), false)?, status & O_APPEND != 0)?;
+    super::synced::object(status, disk, written)
 }
 
 fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u64) -> Result<u64, u64> {
@@ -301,7 +303,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
         return if len == 0 {
             Ok(0)
         } else if write {
-            device.write(offset, len, |part| gather(&vectors, part, false))
+            device.write(entry, offset, len, |part| gather(&vectors, part, false))
         } else {
             device.read(entry, offset, &vectors, len)
         };
@@ -339,6 +341,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     if let Some(file) = userspace {
         return if write {
             file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
+                .and_then(|bytes| super::synced::object(entry.status_flags(), file, bytes))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };
@@ -359,6 +362,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             direct,
             |length| user_bytes::take(&node, &vectors, length, false),
         )
+        .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, bytes))
     } else {
         if direct {
             super::direct_io::settle(&node, offset, len as u64)?;

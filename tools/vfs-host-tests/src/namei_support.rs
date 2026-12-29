@@ -1,5 +1,9 @@
 //! Minimal virtual namespaces for the native pathname fixture.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/ipc/fd_flags.rs"]
+pub mod fd_flags;
 pub mod ipc {
+    pub use super::fd_flags;
     pub mod object {
         pub trait IpcFile: std::fmt::Debug + Send + Sync {}
     }

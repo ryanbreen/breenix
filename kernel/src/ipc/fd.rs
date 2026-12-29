@@ -52,7 +52,7 @@ pub mod status_flags {
     pub const O_DIRECT: u32 = 0x4000;
     #[cfg(not(target_arch = "x86_64"))]
     pub const O_DIRECT: u32 = 0x1_0000;
-    pub use super::super::fd_flags::{O_CLOEXEC, O_CLOFORK};
+    pub use super::super::fd_flags::{O_CLOEXEC, O_CLOFORK, O_DSYNC, O_SYNC};
 }
 
 /// fcntl command constants
@@ -724,8 +724,8 @@ impl FileDescriptor {
             // sys_open_from already discarded unrelated flags.
             open_flags & !super::fd_flags::O_CLOEXEC
         } else {
-            // O_NOATIME is checked at open and is not settable through F_SETFL.
-            (open_flags & (status_flags::O_ACCMODE | crate::syscall::fs::O_NOATIME))
+            // O_NOATIME is checked at open. F_SETFL sets none of these.
+            (open_flags & (status_flags::O_ACCMODE | crate::syscall::fs::O_NOATIME | status_flags::O_SYNC))
                 | (open_flags & SETTABLE_STATUS_FLAGS)
         };
         Ok(PreparedOpen {

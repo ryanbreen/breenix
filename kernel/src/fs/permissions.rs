@@ -22,6 +22,10 @@ pub struct Credentials {
     /// The mount namespace a pathname is looked up in (`fs::vfs::mount`),
     /// read with the identity, once for a whole walk.
     pub space: usize,
+    /// Whether the process has a root directory of its own (chroot(2)), which a
+    /// walk then looks up: read with the identity too. Another process's root
+    /// is nothing to this one.
+    pub chrooted: bool,
     groups: Arc<Vec<u32>>,
     /// The capabilities the checks go by.
     capabilities: u64,
@@ -31,7 +35,7 @@ impl Credentials {
     /// The identity kernel threads act with: user and group 0, each
     /// capability, and no mask.
     pub fn kernel() -> Self {
-        Self { euid: 0, egid: 0, umask: 0, space: 0, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
+        Self { euid: 0, egid: 0, umask: 0, space: 0, chrooted: false, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
     }
 
     /// A user's, without a capability or a supplementary group.
@@ -67,11 +71,13 @@ impl Credentials {
     /// `current`, for a caller that already holds its process.
     pub fn of(process: &crate::process::Process, real: bool) -> Self {
         let ids = &process.cred;
+        let (umask, chrooted) = process.cwd.umask_and_chrooted();
         Self {
             euid: if real { ids.uid } else { ids.fsuid },
             egid: if real { ids.gid } else { ids.fsgid },
-            umask: process.cwd.umask(),
+            umask,
             space: process.namespaces.space(),
+            chrooted,
             groups: ids.groups.clone(),
             capabilities: match real {
                 false => ids.capabilities.effective(),

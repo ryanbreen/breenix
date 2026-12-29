@@ -4918,9 +4918,9 @@ const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 /// Timespec layout for utimensat (matches Linux ABI)
 #[repr(C)]
 #[derive(Copy, Clone)]
-struct UtimeTimespec {
-    tv_sec: i64,
-    tv_nsec: i64,
+pub(super) struct UtimeTimespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
 }
 
 /// utimensat(dirfd, pathname, times, flags) - Update file timestamps
@@ -4937,7 +4937,21 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
     if flags & !(AT_SYMLINK_NOFOLLOW | super::metadata::AT_EMPTY_PATH) != 0 || empty && path_ptr == 0 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
+    let times = match times_ptr {
+        0 => Ok(None),
+        address => super::userptr::copy_from_user(address as *const [UtimeTimespec; 2]).map(Some),
+    };
+    match times {
+        Ok(times) => set_times(dirfd, path_ptr, times, flags),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+/// `sys_utimensat` with its times read, for the older calls that have them in
+/// other forms (`older`). None sets both to the current time.
+pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec; 2]>, flags: u32) -> SyscallResult {
     use crate::fs::vfs::{Timestamp, attributes::TimesAccess};
+    let empty = flags & super::metadata::AT_EMPTY_PATH != 0;
     let (sec, nsec) = crate::time::get_real_time_ns();
     let current = Timestamp { sec, nsec: nsec as u32 };
     // Who may change the times (POSIX utimensat): setting both to the current
@@ -4946,17 +4960,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
     let mut access = TimesAccess::OwnerOrWrite;
 
     // Determine what atime/mtime to set
-    let (set_atime, set_mtime) = if times_ptr == 0 {
-        // NULL times = set both to current time
-        (Some(current), Some(current))
-    } else {
-        // Read two Timespec structs from userspace
-        let times: [UtimeTimespec; 2] =
-            match super::userptr::copy_from_user(times_ptr as *const [UtimeTimespec; 2]) {
-                Ok(t) => t,
-                Err(e) => return SyscallResult::Err(e),
-            };
-
+    let (set_atime, set_mtime) = if let Some(times) = times {
         // Each tv_nsec is UTIME_NOW, UTIME_OMIT, or a nanosecond count in
         // [0, 999999999]; anything else is EINVAL, checked for both before
         // either is acted on (POSIX utimensat).
@@ -4987,6 +4991,8 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         };
 
         (atime, mtime)
+    } else {
+        (Some(current), Some(current))
     };
 
     // Encode the same resolved timestamps for the unsigned nanosecond daemon ABI.

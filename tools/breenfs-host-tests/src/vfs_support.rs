@@ -18,7 +18,7 @@ pub mod syscall {
 mod attribute_support;
 pub struct HostCwd;
 impl HostCwd {
-    pub fn umask(&self) -> u32 { 0 }
+    pub fn umask_and_chrooted(&self) -> (u32, bool) { (0, false) }
     pub fn share(&self) -> Self { HostCwd }
 }
 #[allow(dead_code)]

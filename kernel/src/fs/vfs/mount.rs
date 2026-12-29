@@ -869,6 +869,15 @@ pub fn find_mount(path: &str) -> Option<usize> {
 pub fn fsid(id: usize) -> Option<[i32; 2]> {
     mount_table().fsid(id)
 }
+/// The filesystem whose files have this `st_dev`, if namespace `space` shows a
+/// mount of it (ustat(2)).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn of_device(space: usize, device: u64) -> Option<Arc<dyn FileSystem>> {
+    mount_table().iter().find_map(|entry| match &entry.backend {
+        Backend::Fs(fs) if entry.space == space && super::device_number(entry.storage(), entry.root) == device => Some(fs.clone()),
+        _ => None,
+    })
+}
 pub fn device_id(id: usize) -> Option<u64> {
     mount_table().device_id(id)
 }
@@ -1194,9 +1203,9 @@ fn remove(
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
     drop(table);
-    if let (Backend::Fs(fs), false) = (&removed.backend, shown) {
+    if let Backend::Fs(fs) = &removed.backend {
         if let Some(cache) = fs.pathname_cache(removed.root) {
-            cache.detach(storage);
+            if shown { cache.forget_anchor(removed.root) } else { cache.detach(storage) }
         }
     }
     // inotify(7): its last mount went, and the watches in it with it.

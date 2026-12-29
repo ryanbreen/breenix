@@ -228,6 +228,8 @@ mod model;
 mod metal_flash_journal;
 #[path = "../tests/journal_space.rs"]
 mod journal_space;
+#[path = "../tests/volatile_cache.rs"]
+mod volatile_cache;
 #[path = "../tests/idle_commits.rs"]
 mod idle_commits;
 #[path = "../tests/power_cut_readback.rs"]

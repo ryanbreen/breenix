@@ -450,7 +450,12 @@ mod syscall {
             descriptor_entry(fd)
         }
     }
-    /// No descriptor here has O_DIRECT.
+    /// No descriptor here has O_DSYNC.
+    pub mod synced {
+        pub fn file(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+        pub fn object<T: ?Sized>(_: u32, _: &T, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+    }
+    /// Nor O_DIRECT.
     pub mod direct_io {
         pub const UNIT: u64 = 512;
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
@@ -466,7 +471,7 @@ mod syscall {
             pub(in crate::syscall) fn of(_: &FileDescriptor) -> Option<Self> { None }
             pub(in crate::syscall) fn access(&self, _: i64, _: bool) -> Result<(), u64> { unreachable!() }
             pub(in crate::syscall) fn write(
-                &self, _: u64, _: usize, _: impl Fn(std::ops::Range<usize>) -> Result<Vec<u8>, u64>,
+                &self, _: &FileDescriptor, _: u64, _: usize, _: impl Fn(std::ops::Range<usize>) -> Result<Vec<u8>, u64>,
             ) -> Result<u64, u64> { unreachable!() }
             pub(in crate::syscall) fn read(
                 &self, _: &FileDescriptor, _: u64, vectors: &[IoVec], len: usize,

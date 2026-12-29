@@ -197,7 +197,12 @@ mod syscall {
         }
     }
     // The file under test is not a device.
-    /// No descriptor here has O_DIRECT.
+    /// No descriptor here has O_DSYNC.
+    pub mod synced {
+        pub fn file(_: u32, _: &dyn crate::fs::vfs::FileSystem, _: &crate::fs::vfs::VNode, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+        pub fn object<T: ?Sized>(_: u32, _: &T, bytes: u64) -> Result<u64, u64> { Ok(bytes) }
+    }
+    /// Nor O_DIRECT.
     pub mod direct_io {
         pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
         pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
