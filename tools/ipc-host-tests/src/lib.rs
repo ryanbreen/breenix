@@ -153,7 +153,12 @@ pub mod mount_table;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/fs/procfs/report.rs"]
 pub mod procfs_report;
+#[path = "../../test-support/notify.rs"]
+pub mod notify;
+#[path = "../../test-support/sleep_mutex.rs"]
+pub mod sleep_mutex;
 pub mod fs {
+    pub use crate::notify;
     pub use crate::checksums as breenfs;
     pub mod procfs {
         pub use crate::procfs_report::Content;
@@ -334,23 +339,7 @@ pub mod ipc {
         use crate::task::waitqueue::WaitQueue;
         pub static INPUT_READERS: std::sync::LazyLock<WaitQueue> = std::sync::LazyLock::new(WaitQueue::new);
     }
-    pub mod sleep_mutex {
-        /// How many have found one of these entered, and waited.
-        pub static WAITED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        pub struct SleepMutex<T>(std::sync::Mutex<T>);
-        impl<T> SleepMutex<T> {
-            pub const fn new(value: T) -> Self {
-                Self(std::sync::Mutex::new(value))
-            }
-            pub fn enter(&self) -> Result<std::sync::MutexGuard<'_, T>, u64> {
-                if let Ok(entered) = self.0.try_lock() {
-                    return Ok(entered);
-                }
-                WAITED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(self.0.lock().unwrap())
-            }
-        }
-    }
+    pub use crate::sleep_mutex;
     /// The initial IPC namespace, the one each of the host's processes is in.
     pub mod namespace {
         pub use crate::mq_allocation::initial as current;
@@ -468,9 +457,11 @@ pub mod syscall {
     pub mod multiplex {
         use super::epoll::{EpollInstance, MAX_NESTING};
         use super::errno::ENOMEM;
+        use super::{signalfd::{Listening, SignalFd}, sleep::WallClockWait, timerfd::{Clockwork, TimerFd}};
         use crate::fd::{FdKind, FileDescriptor};
         use crate::fs::devfs::DeviceType;
         use crate::ipc::poll::{self, events, Wakes};
+        use crate::wait::IpcDeadline;
         use crate::pipe::PipeBuffer;
         use crate::socket::object::{DeferRelease, Side, Socket};
         use crate::task::waitqueue::WaitQueue;
@@ -725,6 +716,44 @@ pub mod syscall {
             write_user_bytes(dst, src, len).map_or(0, |()| len)
         }
     }
+    /// These cases open neither a timer nor a signal set.
+    pub mod timerfd {
+        pub enum Clockwork {}
+        impl Clockwork {
+            pub fn waits(&self) -> &crate::task::waitqueue::WaitQueue {
+                match *self {}
+            }
+            pub fn wake(&self) -> crate::wait::IpcDeadline {
+                match *self {}
+            }
+        }
+        pub struct TimerFd(std::sync::Arc<Clockwork>);
+        impl TimerFd {
+            pub fn clockwork(&self) -> &std::sync::Arc<Clockwork> {
+                &self.0
+            }
+        }
+    }
+    pub mod signalfd {
+        pub enum Listening {}
+        impl Listening {
+            pub fn waits(&self) -> &crate::task::waitqueue::WaitQueue {
+                match *self {}
+            }
+            pub fn set(&self) -> u64 {
+                match *self {}
+            }
+        }
+        pub struct SignalFd(std::sync::Arc<Listening>);
+        impl SignalFd {
+            pub fn listening(&self) -> &std::sync::Arc<Listening> {
+                &self.0
+            }
+        }
+        pub fn reader() -> Option<u64> {
+            Some(1)
+        }
+    }
     pub mod sleep {
         /// The host's one thread has no set of the clock between its look and its sleep.
         pub struct WallClockWait;
@@ -811,6 +840,8 @@ pub mod process {
         pub gid: u32,
         pub euid: u32,
         pub egid: u32,
+        pub fsuid: u32,
+        pub fsgid: u32,
         pub groups: Arc<alloc::vec::Vec<u32>>,
         pub capabilities: capability::Capabilities,
     }
@@ -872,7 +903,7 @@ pub mod process {
             let ids = &m.0.cred;
             Manager(Process {
                 cred: Ids {
-                    uid: ids.uid, gid: ids.gid, euid: ids.euid, egid: ids.egid,
+                    uid: ids.uid, gid: ids.gid, euid: ids.euid, egid: ids.egid, fsuid: ids.fsuid, fsgid: ids.fsgid,
                     groups: ids.groups.clone(),
                     capabilities: ids.capabilities,
                 },
@@ -1741,6 +1772,10 @@ pub mod socket {
             pub fn notifies(&self) -> bool {
                 true
             }
+            /// None of them signals its owner.
+            pub fn set_async(&self, _: bool) -> bool {
+                false
+            }
             /// A quiet connection.
             pub fn poll(&self) -> u16 {
                 0
@@ -1762,6 +1797,10 @@ pub mod socket {
             seq: AtomicU64,
             rx_seq: AtomicU64,
             tx_seq: AtomicU64,
+        }
+        impl Common {
+            /// No socket here has O_ASYNC.
+            fn signal_change(&self) {}
         }
         include!(concat!(env!("OUT_DIR"), "/socket_wakes.rs"));
         /// The host releases a socket wherever its last reference goes.

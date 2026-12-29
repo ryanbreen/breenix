@@ -2,10 +2,11 @@
 use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
-use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, EPERM};
+use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EINVAL, ENOMEM, ENOSPC, EPERM, ETXTBSY};
+use crate::sync::{SleepGuard, SleepLock};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::{boxed::Box, sync::Arc};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use x86_64::structures::paging::{PhysFrame, Size4KiB};
 
@@ -46,6 +47,29 @@ fn find(root: &Option<Box<PageNode>>, index: u64) -> Option<PhysFrame<Size4KiB>>
         };
     }
     None
+}
+/// The lowest index from `first` on of a page that is there.
+fn next(root: &Option<Box<PageNode>>, first: u64) -> Option<u64> {
+    let mut node = root.as_deref()?;
+    // The subtree after the last turn to the left holds the indices that follow.
+    let mut after = None;
+    loop {
+        if node.index >= first {
+            return Some(node.index);
+        }
+        if node.bit == 0 {
+            return after;
+        }
+        // Lower than `first` is the subtree's lowest index, so the left half may
+        // end before `first`, and the right half begins at its own lowest index.
+        let right = node.right.as_deref()?;
+        if right.index <= first {
+            node = right;
+        } else {
+            after = Some(right.index);
+            node = node.left.as_deref()?;
+        }
+    }
 }
 fn refresh(node: &mut PageNode) {
     node.index = node.left.as_ref().map_or(node.index, |n| n.index);
@@ -131,6 +155,20 @@ fn split(
     }
 }
 
+/// The seals of a file (fcntl(2), "File Sealing"), each of which stays.
+pub(crate) mod seal {
+    /// No further seal.
+    pub(crate) const SEAL: u32 = 0x01;
+    pub(crate) const SHRINK: u32 = 0x02;
+    pub(crate) const GROW: u32 = 0x04;
+    pub(crate) const WRITE: u32 = 0x08;
+    /// No new write, while a mapping that writes already goes on.
+    pub(crate) const FUTURE_WRITE: u32 = 0x10;
+    /// The execute bits stay as they are.
+    pub(crate) const EXEC: u32 = 0x20;
+    pub(super) const ALL: u32 = 0x3f;
+}
+
 struct ShmInner {
     size: u64,
     pages: Option<Box<PageNode>>,
@@ -140,9 +178,28 @@ struct ShmInner {
     links: u32,
     resizing: bool,
     generation: u64,
+    seals: u32,
+    /// The opens that write it (`Writer`), or as a negative number the
+    /// processes that run it (`Running`): there are never both (ETXTBSY).
+    users: i32,
 }
 
 impl ShmInner {
+    /// The bytes from `offset` to `end` of the pages that are there become 0.
+    fn zero(&self, offset: u64, end: u64) {
+        let Some(frame) = find(&self.pages, offset / PAGE_SIZE) else {
+            return;
+        };
+        // SAFETY: the frame is the object's, whose lock is held, and the range lies in its page.
+        unsafe {
+            core::ptr::write_bytes(
+                (crate::memory::physical_memory_offset().as_u64() + frame.start_address().as_u64() + offset % PAGE_SIZE)
+                    as *mut u8,
+                0,
+                (end - offset) as usize,
+            );
+        }
+    }
     /// Writes through an existing mapping past EOF must not become file data.
     fn zero_tail(&self, tail: u64) {
         let offset = tail % PAGE_SIZE;
@@ -169,8 +226,14 @@ impl ShmInner {
 pub struct ShmObject {
     ino: u64,
     inner: IrqSafeMutex<ShmInner>,
-    io_busy: AtomicBool,
+    /// Held for one read of the bytes, and for the whole of a call that writes
+    /// them, cuts the file, punches a hole in it, gives it its pages, or seals
+    /// it. It sleeps: a large write copies from the caller's memory meanwhile.
+    io: SleepLock<()>,
     maps: AtomicUsize,
+    /// The shared mappings that may write, or may be made to (mprotect(2)).
+    /// It grows from 0 under `inner` only, where no seal forbids it.
+    writing_maps: AtomicUsize,
     /// The shmat calls that have found the segment and not yet returned.
     attaching: AtomicUsize,
     atime: AtomicI64,
@@ -190,12 +253,58 @@ impl Drop for Attaching {
         self.0.attaching.fetch_sub(1, Ordering::Release);
     }
 }
-/// Serialize descriptor I/O and truncate without retaining an IRQ-masking
-/// lock across allocation, user copy or PM acquisition.
-pub(crate) struct ObjectIo<'a>(&'a ShmObject);
-impl Drop for ObjectIo<'_> {
+/// An open of a file that may write it. A program is not run meanwhile, as one
+/// that runs is not opened to write (ETXTBSY: open(2), execve(2)).
+pub(crate) struct Writer(Arc<ShmObject>);
+impl Writer {
+    pub(crate) fn new(object: &Arc<ShmObject>) -> Result<Self, u64> {
+        let mut inner = object.inner.lock();
+        if inner.users < 0 {
+            return Err(ETXTBSY as u64);
+        }
+        inner.users += 1;
+        Ok(Self(object.clone()))
+    }
+}
+impl Drop for Writer {
     fn drop(&mut self) {
-        self.0.io_busy.store(false, Ordering::Release);
+        self.0.inner.lock().users -= 1;
+    }
+}
+/// A file that a process runs.
+#[derive(Debug)]
+pub(crate) struct Running(Arc<ShmObject>);
+impl Running {
+    pub(crate) fn new(object: &Arc<ShmObject>) -> Result<Self, u64> {
+        let mut inner = object.inner.lock();
+        if inner.users > 0 {
+            return Err(ETXTBSY as u64);
+        }
+        inner.users -= 1;
+        Ok(Self(object.clone()))
+    }
+    pub(crate) fn object(&self) -> &Arc<ShmObject> {
+        &self.0
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.inner.lock().users += 1;
+    }
+}
+/// Counted as a shared mapping that writes while one is being made.
+pub(crate) struct WritingMap<'a>(&'a ShmObject);
+impl Drop for WritingMap<'_> {
+    fn drop(&mut self) {
+        self.0.writing_maps.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+impl Drop for ShmObject {
+    fn drop(&mut self) {
+        use crate::fs::notify;
+        if notify::wanted(notify::ANY) {
+            notify::shared_ended(self);
+        }
     }
 }
 impl core::fmt::Debug for ShmObject {
@@ -229,9 +338,12 @@ impl ShmObject {
                 links: 1,
                 resizing: false,
                 generation: 0,
+                seals: seal::SEAL,
+                users: 0,
             }),
-            io_busy: AtomicBool::new(false),
+            io: SleepLock::new(()),
             maps: AtomicUsize::new(0),
+            writing_maps: AtomicUsize::new(0),
             attaching: AtomicUsize::new(0),
             atime: AtomicI64::new(0),
             dtime: AtomicI64::new(0),
@@ -241,6 +353,131 @@ impl ShmObject {
     }
     pub fn size(&self) -> u64 {
         self.inner.lock().size
+    }
+    pub(crate) fn seals(&self) -> u32 {
+        self.inner.lock().seals
+    }
+    /// The seals of a new object, which nobody else has yet.
+    pub(crate) fn start_seals(&self, seals: u32) {
+        self.inner.lock().seals = seals;
+    }
+    /// fcntl(2), F_ADD_SEALS: EPERM once F_SEAL_SEAL is there, and EBUSY for
+    /// F_SEAL_WRITE while a shared mapping may write. Sealing the execute bits
+    /// of a program seals its bytes too. A write that has begun ends first.
+    pub(crate) fn add_seals(&self, seals: u32) -> Result<(), u64> {
+        if seals & !seal::ALL != 0 {
+            return Err(EINVAL as u64);
+        }
+        let _io = self.io_guard();
+        let mut inner = self.inner.lock();
+        if inner.seals & seal::SEAL != 0 {
+            return Err(EPERM as u64);
+        }
+        let seals = if seals & seal::EXEC != 0 && inner.mode & 0o111 != 0 {
+            seals | seal::SHRINK | seal::GROW | seal::WRITE | seal::FUTURE_WRITE
+        } else {
+            seals
+        };
+        if seals & !inner.seals & seal::WRITE != 0 && self.writing_maps.load(Ordering::Acquire) != 0 {
+            return Err(EBUSY as u64);
+        }
+        inner.seals |= seals;
+        Ok(())
+    }
+    /// Leave to make a shared mapping that may write; None under a seal
+    /// against writes. Until it is dropped no such seal is added.
+    pub(crate) fn writing_map(&self) -> Option<WritingMap<'_>> {
+        let inner = self.inner.lock();
+        if inner.seals & (seal::WRITE | seal::FUTURE_WRITE) != 0 {
+            return None;
+        }
+        self.writing_maps.fetch_add(1, Ordering::AcqRel);
+        Some(WritingMap(self))
+    }
+    /// Read from `at` up to the file's end, with the I/O guard held.
+    pub(crate) fn read_locked(&self, at: u64, bytes: &mut [u8]) -> usize {
+        let len = (bytes.len() as u64).min(self.size().saturating_sub(at)) as usize;
+        bytes[..len].fill(0);
+        let mut done = 0;
+        while done < len {
+            let offset = at + done as u64;
+            let part = (len - done).min((PAGE_SIZE - offset % PAGE_SIZE) as usize);
+            if let Some(frame) = self.frame_at(offset) {
+                // SAFETY: frame_at holds the frame until release_frame, and the part lies in its page.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (crate::memory::physical_memory_offset().as_u64()
+                            + frame.start_address().as_u64()
+                            + offset % PAGE_SIZE) as *const u8,
+                        bytes.as_mut_ptr().add(done),
+                        part,
+                    );
+                }
+                release_frame(frame);
+            }
+            done += part;
+        }
+        len
+    }
+    /// fallocate(2): give the range its pages, and unless `keep` make the file
+    /// reach its end. ENOSPC when memory has no room for them.
+    pub(crate) fn allocate(&self, offset: u64, end: u64, keep: bool) -> Result<(), u64> {
+        let _io = self.io_guard();
+        if end > self.size() && self.seals() & seal::GROW != 0 {
+            return Err(EPERM as u64);
+        }
+        let pages = offset / PAGE_SIZE..end.div_ceil(PAGE_SIZE);
+        if pages.end - pages.start > crate::memory::frame_allocator::memory_stats().free_frames as u64 {
+            return Err(ENOSPC as u64);
+        }
+        for index in pages {
+            if crate::syscall::fatal_signal_pending() {
+                return Err(EINTR as u64);
+            }
+            if find(&self.inner.lock().pages, index).is_some() {
+                continue;
+            }
+            let (node, branch) = prepare_page(index).map_err(|_| ENOSPC as u64)?;
+            let mut inner = self.inner.lock();
+            // A fault on a mapping can have brought the page.
+            let spare = if find(&inner.pages, index).is_some() {
+                Some((node, branch))
+            } else {
+                insert(&mut inner.pages, node, branch);
+                None
+            };
+            drop(inner);
+            drop(spare);
+        }
+        if !keep && end > self.size() {
+            self.resize_locked(end)?;
+        }
+        Ok(())
+    }
+    /// fallocate(2), FALLOC_FL_PUNCH_HOLE: the range reads as zeros. Its pages
+    /// stay with the object, for a mapping may have them. The work is by the
+    /// pages that are there, not by the length of the range.
+    pub(crate) fn punch(&self, offset: u64, end: u64) -> Result<(), u64> {
+        let _io = self.io_guard();
+        if self.seals() & (seal::WRITE | seal::FUTURE_WRITE) != 0 {
+            return Err(EPERM as u64);
+        }
+        let end = end.min(self.size());
+        let mut at = offset;
+        while at < end {
+            if crate::syscall::fatal_signal_pending() {
+                return Err(EINTR as u64);
+            }
+            let inner = self.inner.lock();
+            let Some(index) = next(&inner.pages, at / PAGE_SIZE) else { break };
+            at = at.max(index * PAGE_SIZE);
+            let stop = end.min((index + 1) * PAGE_SIZE);
+            if at < stop {
+                inner.zero(at, stop);
+            }
+            at = stop;
+        }
+        Ok(())
     }
     pub fn ino(&self) -> u64 {
         self.ino
@@ -309,6 +546,9 @@ impl ShmObject {
         if !cred.owns(i.uid) {
             return Err(EPERM as u64);
         }
+        if i.seals & seal::EXEC != 0 && (i.mode ^ mode) & 0o111 != 0 {
+            return Err(EPERM as u64);
+        }
         i.mode = mode & 0o7777;
         if !cred.has(crate::process::capability::FSETID) && !cred.in_group(i.gid) {
             i.mode &= !0o2000;
@@ -338,15 +578,8 @@ impl ShmObject {
         i.mode &= !0o6000;
         Ok(())
     }
-    pub(crate) fn io_guard(&self) -> ObjectIo<'_> {
-        while self
-            .io_busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            crate::task::scheduler::yield_current();
-        }
-        ObjectIo(self)
+    pub(crate) fn io_guard(&self) -> SleepGuard<'_, ()> {
+        self.io.lock()
     }
     pub fn resize(&self, len: u64) -> Result<(), u64> {
         let _io = self.io_guard();
@@ -562,6 +795,8 @@ pub struct ShmMapping {
     origin: MappingOrigin,
     /// Whether the mapping may be made writable.
     may_write: bool,
+    /// Whether what it writes is the object's own bytes: it is shared, and may write.
+    writes_object: bool,
     /// Whether the object counts this hold; `replacement` moves the count.
     counted: bool,
     /// The process whose attachment this is. Its last detach can be the work of
@@ -572,26 +807,30 @@ pub struct ShmMapping {
 impl ShmMapping {
     /// An mmap of `object` that may be made writable.
     pub fn new(object: &Arc<ShmObject>) -> Self {
-        Self::with_origin(object, MappingOrigin::Mmap, true)
+        Self::with_origin(object, MappingOrigin::Mmap, true, true)
     }
-    pub fn with_origin(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool) -> Self {
-        Self::attach(object, origin, may_write, None, current_pid())
+    pub fn with_origin(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool, shared: bool) -> Self {
+        Self::attach(object, origin, may_write, shared && may_write, None, current_pid())
     }
     /// The one place an attach is counted, as made by `pid`.
     fn attach(
         object: &Arc<ShmObject>,
         origin: MappingOrigin,
         may_write: bool,
+        writes_object: bool,
         tree_reader: Option<Arc<crate::window::readers::Reader>>,
         pid: i32,
     ) -> Self {
         object.maps.fetch_add(1, Ordering::AcqRel);
+        if writes_object {
+            object.writing_maps.fetch_add(1, Ordering::AcqRel);
+        }
         object.record_activity(true, pid);
-        Self { object: object.clone(), origin, may_write, counted: true, pid, tree_reader }
+        Self { object: object.clone(), origin, may_write, writes_object, counted: true, pid, tree_reader }
     }
     /// The hold of the same mapping in a new child, `pid`.
     pub fn fork(&self, pid: i32) -> Self {
-        Self::attach(&self.object, self.origin, self.may_write, self.tree_reader.clone(), pid)
+        Self::attach(&self.object, self.origin, self.may_write, self.writes_object, self.tree_reader.clone(), pid)
     }
     /// Move this hold to the VMA that takes this one's place: neither an attach
     /// nor a detach.
@@ -600,6 +839,7 @@ impl ShmMapping {
             object: self.object.clone(),
             origin: self.origin,
             may_write: self.may_write,
+            writes_object: self.writes_object,
             counted: core::mem::replace(&mut self.counted, false),
             pid: self.pid,
             tree_reader: self.tree_reader.take(),
@@ -639,6 +879,9 @@ impl Drop for ShmMapping {
     fn drop(&mut self) {
         if self.counted {
             self.object.record_activity(false, self.pid);
+            if self.writes_object {
+                self.object.writing_maps.fetch_sub(1, Ordering::AcqRel);
+            }
             self.object.maps.fetch_sub(1, Ordering::AcqRel);
         }
     }

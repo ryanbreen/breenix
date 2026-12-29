@@ -10,7 +10,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 pub(crate) type HeldFd = FileDescriptor;
 
-fn rendered(args: fmt::Arguments<'_>) -> Result<Vec<u8>, u64> {
+pub(crate) fn rendered(args: fmt::Arguments<'_>) -> Result<Vec<u8>, u64> {
     super::text::render(args).map(String::into_bytes).map_err(|_| 12)
 }
 
@@ -217,7 +217,7 @@ pub(super) fn target(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
     }
 }
 
-fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
+pub(crate) fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
     use FdKind::*;
     if let Some(held) = PathOnly::held(&fd.kind) {
         return fd_target(held.try_snapshot().map_err(|e| e as u64)?);
@@ -259,15 +259,17 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
                 return rendered(format_args!("/dev/{}", disk.device_type().name()));
             }
             if let Some(name) = object.as_any().downcast_ref::<crate::ipc::shmem::ShmFile>().and_then(|file| file.memfd_name()) {
-                return joined(&[b"/memfd:", name, b" (deleted)"]);
+                return memfd_link(name);
             }
-            if object.as_any().is::<crate::syscall::eventfd::EventFd>() {
-                return rendered(format_args!("anon_inode:[eventfd]"));
-            }
-            "anon_inode:[ipc]"
+            object.link_text()
         }
     };
     rendered(format_args!("{name}"))
+}
+
+/// What /proc shows for the memfd `name` (memfd_create(2)).
+pub(crate) fn memfd_link(name: &[u8]) -> Result<Vec<u8>, u64> {
+    joined(&[b"/memfd:", name, b" (deleted)"])
 }
 
 fn joined(parts: &[&[u8]]) -> Result<Vec<u8>, u64> {
@@ -288,6 +290,10 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
             0
         };
     let cookie = fd.open_description().stream_cursor.load(core::sync::atomic::Ordering::Acquire);
+    let own = match &fd.kind {
+        Ipc(object) => Some(object.clone()),
+        _ => None,
+    };
     let (pos, mount, ino) = match fd.kind {
         RegularFile(f) => (
             *f.position.enter()?,
@@ -308,7 +314,16 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
             None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
         },
     };
-    rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n"))
+    rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n{}", OwnLines(own)))
+}
+
+/// The lines of fdinfo that only this kind of object has.
+struct OwnLines(Option<alloc::sync::Arc<dyn crate::ipc::object::IpcFile>>);
+
+impl core::fmt::Display for OwnLines {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.as_ref().map_or(Ok(()), |object| object.describe(f))
+    }
 }
 
 /// `/proc/mounts`: the caller's (proc_pid_mounts(5)).
@@ -347,7 +362,7 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
             let (space, exe) = inspect(pid, |p| {
                 Ok((p.address_space.clone().ok_or(2u64)?, p.exe.clone()))
             })?;
-            let label = exe.map(|exe| exe.name.shown()).transpose()?.unwrap_or_default();
+            let label = exe.map(|exe| exe.shown()).transpose()?.unwrap_or_default();
             super::maps::report(&space, &label, h == Hold::Smaps)
         }
         // proc_pid_mountinfo(5), proc_pid_mounts(5): the mounts of the

@@ -114,7 +114,7 @@ pub mod window {{
 }}
 pub mod mapping {{
     use std::sync::{{Arc, atomic::{{AtomicU64, AtomicUsize, Ordering}}}};
-    #[derive(Debug, Default)] pub struct ShmObject {{ pub maps: AtomicUsize }}
+    #[derive(Debug, Default)] pub struct ShmObject {{ pub maps: AtomicUsize, pub writing_maps: AtomicUsize }}
     impl ShmObject {{ pub fn record_activity(&self, _: bool, _: i32) {{}} }}
     fn current_pid() -> i32 {{ 7 }}
     {mapping}
@@ -123,7 +123,7 @@ fn main() {{
     use mapping::*;
     let state = Arc::new(window::mem::Mem::default());
     let object = Arc::new(ShmObject::default());
-    let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false);
+    let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false, true);
     // A compositor's mapping of another window, made through its claim (#4279).
     let grant = window::readers::grant_began();
     window::readers::grant_use(grant);

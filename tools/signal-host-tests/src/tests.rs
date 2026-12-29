@@ -154,15 +154,16 @@ fn a_signal_not_yet_collected_is_not_delivered() {
 }
 
 /// A realtime signal kill left pending without an instance is delivered before
-/// one sigqueue queues after it, and neither is lost.
+/// one sigqueue queues after it for the same of the thread and the process, and
+/// neither is lost.
 #[test]
 fn a_realtime_signal_without_an_instance_keeps_its_place() {
     let mut s = state();
     s.pend_unqueued(SIGRTMIN, SigInfo::sender(SI_USER, 7, 0), true);
-    assert!(s.try_generate(SIGRTMIN, SigInfo::sender(SI_QUEUE, 8, 0), false));
-    assert_eq!(s.next_info(SIGRTMIN).fields[0], 7);
+    assert!(s.try_generate(SIGRTMIN, SigInfo::sender(SI_QUEUE, 8, 0), true));
+    assert_eq!(s.next_info(SIGRTMIN).0.fields[0], 7);
     assert_eq!(s.take(SIGRTMIN).fields[0], 7);
-    assert_eq!(s.process_pending, 0, "the instance left was sent to the thread");
+    assert_eq!((s.thread_pending(), s.process_pending), (0, sig_mask(SIGRTMIN)));
     assert_eq!(s.next_deliverable_signal(), Some(SIGRTMIN), "the queued instance was lost");
     assert_eq!(s.take(SIGRTMIN).fields[0], 8);
     assert_eq!(s.pending_set(), 0);
@@ -348,6 +349,164 @@ fn a_stop_owed_to_the_tracer_ends_a_wait() {
 }
 
 use crate::seccomp::{Compiler, Insn};
+use crate::timer_groups_check::NO_MEMORY;
 use crate::signal::timers::TimerSignal;
 use alloc::sync::Arc;
 use crate::signal::types::{AltStack, IntervalTimer, Itimerval, SigInfo, SignalAction, Timeval};
+
+/// A standard signal is pending at most once for the thread and once for its
+/// process (signal(7)), and signalfd(2) gives what was sent to the thread first,
+/// and of the signals sent to one of the two the lowest number.
+#[test]
+fn the_thread_and_the_process_have_a_signal_each() {
+    let mut s = state();
+    s.set_blocked(!0);
+    let from = |pid| SigInfo::sender(SI_USER, pid, 0);
+    for (sig, pid, process) in [
+        (SIGUSR1, 1, true),
+        (SIGUSR2, 2, false),
+        (SIGUSR1, 3, false),
+        (SIGUSR1, 4, true),
+        (SIGUSR1, 5, false),
+        (SIGHUP, 6, true),
+    ] {
+        assert!(s.try_generate(sig, from(pid), process));
+    }
+    assert_eq!(s.process_pending, sig_mask(SIGUSR1) | sig_mask(SIGHUP));
+    assert_eq!(s.thread_pending(), sig_mask(SIGUSR1) | sig_mask(SIGUSR2));
+    let set = sig_mask(SIGUSR1) | sig_mask(SIGUSR2) | sig_mask(SIGHUP);
+    let taken: Vec<_> = std::iter::from_fn(|| s.take_first(set)).map(|(sig, info)| (sig, info.fields[0])).collect();
+    assert_eq!(taken, [(SIGUSR1, 3), (SIGUSR2, 2), (SIGHUP, 6), (SIGUSR1, 1)]);
+    assert_eq!((s.pending_set(), s.process_pending, s.queued_count()), (0, 0, 0));
+}
+
+/// A handler gets both of them, the thread's first in either order of sending.
+#[test]
+fn both_of_one_signal_are_delivered() {
+    for sent in [[(1, false), (2, true)], [(2, true), (1, false)]] {
+        let mut s = state();
+        s.set_handler(SIGUSR1, SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 });
+        for (pid, process) in sent {
+            assert!(s.try_generate(SIGUSR1, SigInfo::sender(SI_USER, pid, 0), process));
+        }
+        for pid in [1, 2] {
+            assert_eq!(s.next_deliverable_signal(), Some(SIGUSR1));
+            assert_eq!(s.next_info(SIGUSR1).0.fields[0], pid);
+            assert_eq!(s.take(SIGUSR1).fields[0], pid);
+        }
+        assert_eq!((s.next_deliverable_signal(), s.pending_set()), (None, 0));
+    }
+}
+
+/// The thread's signals are taken before its process's, realtime ones too, and a
+/// fault's first among each: by a handler, from the lock-free copies, and by what
+/// sigtimedwait and signalfd use. The suite's case `signal-takers` has the same
+/// from Linux.
+#[test]
+fn the_threads_signals_come_before_the_processs() {
+    let sent = [
+        (SIGHUP, true),
+        (SIGSEGV, true),
+        (SIGTERM, false),
+        (SIGRTMIN, false),
+        (SIGBUS, false),
+        (SIGRTMIN, true),
+        (SIGUSR1, true),
+    ];
+    let expected = [SIGBUS, SIGTERM, SIGRTMIN, SIGSEGV, SIGHUP, SIGUSR1, SIGRTMIN];
+    let make = || {
+        let mut s = state();
+        for (sig, process) in sent {
+            s.set_handler(sig, SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 });
+            assert!(s.try_generate(sig, SigInfo::kernel(), process));
+        }
+        s
+    };
+    let mut handled = make();
+    for sig in expected {
+        assert_eq!(handled.thread.mirror.next_deliverable(&handled.thread), Some(sig));
+        assert_eq!(handled.next_deliverable_signal(), Some(sig));
+        handled.take(sig);
+    }
+    let mut taken = make();
+    assert_eq!(std::iter::from_fn(|| taken.take_first(!0)).map(|(sig, _)| sig).collect::<Vec<_>>(), expected);
+}
+
+/// A standard signal is pending for the thread and for the process each in a place
+/// that is there already: with no memory left, neither stands for the other, a
+/// signal of the process moves to another thread, and the tracer's goes first.
+#[test]
+fn a_standard_signal_needs_no_memory() {
+    let (mut s, mut other) = (state(), state());
+    s.set_blocked(!0);
+    let from = |pid| SigInfo::sender(SI_USER, pid, 0);
+    let without_memory = |run: &mut dyn FnMut()| {
+        NO_MEMORY.set(true);
+        run();
+        NO_MEMORY.set(false);
+    };
+    without_memory(&mut || {
+        s.generate(SIGUSR1, from(1), true);
+        s.generate(SIGUSR1, from(2), false);
+        other.generate(SIGUSR2, from(3), true);
+        let moved = (!other.moves_queued(SIGUSR2)).then(|| other.take_process_directed(SIGUSR2)).flatten();
+        s.accept_moved(moved.unwrap(), SIGUSR2);
+    });
+    assert_eq!((s.thread_pending(), s.process_pending), (sig_mask(SIGUSR1), sig_mask(SIGUSR1) | sig_mask(SIGUSR2)));
+    let taken: Vec<_> = std::iter::from_fn(|| s.take_first(!0)).map(|(sig, info)| (sig, info.fields[0])).collect();
+    assert_eq!(taken, [(SIGUSR1, 2), (SIGUSR1, 1), (SIGUSR2, 3)]);
+
+    s.set_traced(true);
+    s.set_blocked(0);
+    without_memory(&mut || {
+        s.generate(SIGTERM, from(4), false);
+        s.pass(SIGTERM, from(5));
+    });
+    assert_eq!(s.next_deliverable_signal(), Some(SIGTERM));
+    assert_eq!([s.take(SIGTERM), s.take(SIGTERM)].map(|info| info.fields[0]), [5, 4]);
+}
+
+/// Two of one signal are told apart, so that a frame written for one that another
+/// thread took meanwhile is not used for the next.
+#[test]
+fn one_signal_is_not_taken_for_the_next() {
+    let mut s = state();
+    s.set_handler(SIGUSR1, SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 });
+    s.generate(SIGUSR1, SigInfo::kernel(), true);
+    let planned = s.next_info(SIGUSR1).1;
+    assert!(s.take_of_process(SIGUSR1).is_some());
+    s.generate(SIGUSR1, SigInfo::kernel(), true);
+    assert_ne!(s.next_info(SIGUSR1).1, planned);
+}
+
+/// A signal of the process that moves to a thread with one of its own is pending
+/// beside it, and is what another thread takes from there.
+#[test]
+fn a_moved_signal_of_the_process_waits_beside_the_threads_own() {
+    let (mut here, mut other) = (state(), state());
+    assert!(other.try_generate(SIGUSR1, SigInfo::sender(SI_USER, 1, 0), true));
+    assert!(here.try_generate(SIGUSR1, SigInfo::sender(SI_USER, 2, 0), false));
+    here.accept_moved(other.take_process_directed(SIGUSR1).unwrap(), SIGUSR1);
+    assert_eq!((here.thread_pending(), here.process_pending), (sig_mask(SIGUSR1), sig_mask(SIGUSR1)));
+    let (info, ..) = here.take_process_directed(SIGUSR1).unwrap();
+    assert_eq!(info.fields[0], 1);
+    assert_eq!((here.thread_pending(), here.process_pending), (sig_mask(SIGUSR1), 0));
+    assert_eq!(here.take(SIGUSR1).fields[0], 2);
+    assert_eq!(here.pending_set(), 0);
+}
+
+/// A signal sent without the lock while one of its number is pending is refused
+/// there, for only the row knows whether that one stands for it.
+#[test]
+fn a_signal_already_pending_is_left_to_the_row() {
+    let mut s = state();
+    s.set_blocked(!0);
+    assert!(s.thread.post_sent(SIGUSR1, 1, 0, true));
+    assert!(!s.thread.post_sent(SIGUSR1, 2, 0, false));
+    s.collect_sent_signals();
+    assert!(!s.thread.post_sent(SIGUSR1, 3, 0, false));
+    assert!(s.try_generate(SIGUSR1, SigInfo::sender(SI_USER, 3, 0), true));
+    assert_eq!(s.take_first(!0).map(|(_, info)| info.fields[0]), Some(1));
+    assert_eq!(s.take_first(!0).map(|(_, info)| info.fields[0]), Some(3));
+    assert_eq!(s.take_first(!0).map(|(sig, _)| sig), None);
+}

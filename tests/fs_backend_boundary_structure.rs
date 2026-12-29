@@ -150,7 +150,7 @@ fn open_and_access_check(source: &str) -> Result<(), String> {
     for item in &parsed.items {
         if let syn::Item::Fn(f) = item {
             let name = f.sig.ident.to_string();
-            if name.starts_with("sys_open") || matches!(name.as_str(),
+            if name.starts_with("sys_open") || matches!(name.as_str(), "open_from" |
                 "check_open_access" | "open_is_access_checked" | "access_resolved"
                 | "sys_access" | "sys_faccessat" | "prepare_open_descriptor") {
                 boundary.visit_item_fn(f);
@@ -173,10 +173,10 @@ fn open_and_access_check(source: &str) -> Result<(), String> {
     // calls resolve_at, and resolve_attrs_at for O_CREAT|O_EXCL; access calls
     // resolve_attrs_at, and sys_access goes through sys_faccessat. A resolver
     // miss must reach the backend through the trait's lookup.
-    let open = OpenBoundary::of(function("sys_open_from")?);
+    let open = OpenBoundary::of(function("open_from")?);
     for resolver in ["resolve_at", "resolve_attrs_at"] {
         if !open.calls_path(resolver) {
-            return Err(format!("sys_open_from must resolve names through metadata::{resolver}"));
+            return Err(format!("open_from must resolve names through metadata::{resolver}"));
         }
     }
     if !OpenBoundary::of(function("sys_faccessat")?).calls_path("resolve_attrs_at") {
@@ -900,7 +900,7 @@ fn getdents_collects_a_batch_in_one_backend_traversal() {
     let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src/syscall/fs.rs")).unwrap();
     let parsed = syn::parse_file(&source).unwrap();
     let f = parsed.items.iter().find_map(|i| match i {
-        syn::Item::Fn(f) if f.sig.ident == "sys_getdents64" => Some(f), _ => None
+        syn::Item::Fn(f) if f.sig.ident == "list_directory" => Some(f), _ => None
     }).unwrap();
     let mut traversal = Traversal::default();
     traversal.visit_block(&f.block);

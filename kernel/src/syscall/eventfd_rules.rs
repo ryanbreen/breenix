@@ -60,6 +60,11 @@ impl Count {
         Ok(())
     }
 
+    /// The count, and whether it is a semaphore's.
+    pub fn shown(&self) -> (u64, bool) {
+        (self.value, self.semaphore)
+    }
+
     pub fn is_zero(&self) -> bool {
         self.value == 0
     }

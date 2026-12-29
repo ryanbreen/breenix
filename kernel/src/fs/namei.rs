@@ -162,6 +162,9 @@ pub struct Resolved<P = String> {
     pub(crate) virtual_mount: Option<usize>,
     /// The mount and inode of `/` in the caller's mount namespace.
     namespace_root: (usize, u64),
+    /// For a native target, or an absent name, the inode of the directory that has
+    /// the name; 0 for the root of a mount.
+    pub(crate) parent: u64,
 }
 
 impl Resolved {
@@ -190,6 +193,12 @@ impl<P: AsRef<[u8]>> Resolved<P> {
             Target::Inode { mount, .. } | Target::Absent { mount, .. } => Some(mount),
             Target::Virtual | Target::User { .. } => None,
         }
+    }
+
+    /// The filesystem of a native target, as its VNodes name it.
+    pub(crate) fn device(&self) -> Option<usize> {
+        let held = self.pin.as_ref().or(self.entry_dir.as_ref()).map(|node| node.mount);
+        self.terminal_attrs.map(|(device, _)| device).or(held)
     }
 
     /// The flags of the mount the walk entered, or of the mount a followed
@@ -448,6 +457,38 @@ pub(crate) fn resolve_open_create_from(
     cred: &super::permissions::Credentials,
 ) -> Result<Resolved<Vec<u8>>, u64> {
     walk_bytes(path, Mode::Lookup { follow, probe: true }, start, cred)
+}
+
+/// What the descriptor `held` leads to, as a walk of its link in
+/// /proc/self/fd finds it.
+pub(crate) fn resolve_descriptor(
+    held: crate::fs::procfs::HeldFd,
+    cred: &super::permissions::Credentials,
+) -> Result<Resolved<Vec<u8>>, u64> {
+    let namespace_root = mounts::root_of(cred.space).ok_or(ENOENT as u64)?;
+    let mut found = Resolved {
+        path: Vec::new(),
+        target: Target::Virtual,
+        final_part: FinalPart::Name,
+        trailing_slash: false,
+        virtual_absent: false,
+        terminal_attrs: None,
+        pin: None,
+        entry_dir: None,
+        held: None,
+        entered: None,
+        virtual_mount: None,
+        namespace_root,
+        parent: 0,
+    };
+    if let Some((mount, node)) = crate::fs::procfs::held_node(&held) {
+        let attrs = node.filesystem.getattr(node.ino)?;
+        found.target = Target::Inode { mount: Mount(mount), ino: node.ino, file_type: attrs.kind };
+        found.terminal_attrs = Some((node.mount, attrs));
+        found.pin = Some(node);
+    }
+    found.held = Some(held);
+    Ok(found)
 }
 
 pub(crate) fn resolve_directory_open_from(
@@ -742,7 +783,8 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
     Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, final_part: raw.final_part,
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
         terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held,
-        entered: raw.entered, virtual_mount: raw.virtual_mount, namespace_root: raw.namespace_root })
+        entered: raw.entered, virtual_mount: raw.virtual_mount, namespace_root: raw.namespace_root,
+        parent: raw.parent })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -1007,7 +1049,7 @@ fn walk_in(
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             final_part, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root() }));
+                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root(), parent: 0 }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -1086,6 +1128,7 @@ fn walk_in(
                                 entered: None,
                                 virtual_mount: None,
                                 namespace_root: view.root(),
+                                parent: 0,
                             }));
                         }
                         crate::fs::devfs::links::target(path)
@@ -1206,6 +1249,7 @@ fn walk_in(
                         entered: None,
                         virtual_mount: None,
                         namespace_root: view.root(),
+                        parent: dir,
                     }));
                 };
                 let ino = inode.ino;
@@ -1270,7 +1314,7 @@ fn walk_in(
         return Err(ENOTDIR as u64);
     }
     let here = mounts::Here::new(view, Some(space));
-    let (mut held, mut entered, mut through) = (None, None, None);
+    let (mut held, mut entered, mut through, mut parent) = (None, None, None, 0);
     let (target, pin, entry_dir) = match top(&stack, &here) {
         Node::Fs(mount, ino) => {
             let (inode, pin) = match terminal_attrs {
@@ -1287,6 +1331,9 @@ fn walk_in(
             // The final name's directory is the frame below it, on the same
             // filesystem unless the name is a filesystem root.
             let below = stack.len().checked_sub(2).map_or_else(|| namespace_root(&here), |i| stack[i].node);
+            if let Node::Fs(dir_mount, dir) = below {
+                parent = if dir_mount == mount && !stack.is_empty() { dir } else { 0 };
+            }
             let entry_dir = match (mode, final_part, below) {
                 (Mode::Rename | Mode::Entry, FinalPart::Name, Node::Fs(dir_mount, dir))
                     if dir_mount == mount =>
@@ -1342,6 +1389,7 @@ fn walk_in(
         entered,
         virtual_mount: through,
         namespace_root: view.root(),
+        parent,
     }))
 }
 
@@ -1434,6 +1482,7 @@ fn walk_cached_prefix(
         path_cache::lookup_open_with(&parent, name, policy)
             .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
     };
+    let directory = parent.ino;
     let (target, pin, terminal_attrs) = match found {
         Ok(Some((node, attrs))) => {
             if follow && attrs.kind == NodeKind::Symlink || covered(view, mount, &attrs) {
@@ -1459,6 +1508,7 @@ fn walk_cached_prefix(
         entered: None,
         virtual_mount: None,
         namespace_root: view.root(),
+        parent: directory,
     }))
 }
 

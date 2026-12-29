@@ -17,10 +17,14 @@ use alloc::{sync::Arc, vec::Vec};
 /// (umount(2), EBUSY), and an open through the link has that mount's flags.
 #[cfg(not(test))]
 #[derive(Debug)]
-pub struct Executable {
-    pub(crate) name: Arc<HeldName>,
-    node: Arc<VNode>,
-    mount: MountHold,
+pub struct Executable(Held);
+
+#[cfg(not(test))]
+#[derive(Debug)]
+enum Held {
+    File { name: Arc<HeldName>, node: Arc<VNode>, mount: MountHold },
+    /// A program of memfd_create(2), which no pathname names.
+    Memory(crate::ipc::shmem::RunningMemfd),
 }
 
 #[cfg(not(test))]
@@ -28,11 +32,15 @@ impl Executable {
     /// The file `node`, which `path`, a physical absolute pathname, found in
     /// mount `mount`.
     pub fn new(mount: usize, node: Arc<VNode>, path: &[u8]) -> Result<Arc<Self>, Errno> {
-        Self::held(HeldName::new(mount, node.ino, path)?, node, mount::hold(mount, false)?)
+        Self::held(HeldName::new(mount, node.ino, path, 0)?, node, mount::hold(mount, false)?)
     }
 
     fn held(name: Arc<HeldName>, node: Arc<VNode>, mount: MountHold) -> Result<Arc<Self>, Errno> {
-        Arc::try_new(Self { name, node, mount }).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+        Self::shared(Held::File { name, node, mount })
+    }
+
+    fn shared(held: Held) -> Result<Arc<Self>, Errno> {
+        Arc::try_new(Self(held)).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
     }
 
     /// The program a pathname walk found. A walk through a descriptor's link
@@ -50,20 +58,41 @@ impl Executable {
         Self::held(name, node.clone(), mount)
     }
 
-    /// The physical absolute pathname as of the last rename.
+    /// The physical absolute pathname as of the last rename; for a memfd,
+    /// "memfd:" and its name.
     pub fn path(&self) -> Result<Vec<u8>, Errno> {
-        self.name.text()
+        match &self.0 {
+            Held::File { name, .. } => name.text(),
+            Held::Memory(memfd) => {
+                let mut text = Vec::new();
+                text.try_reserve_exact(6 + memfd.name().len()).map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
+                text.extend_from_slice(b"memfd:");
+                text.extend_from_slice(memfd.name());
+                Ok(text)
+            }
+        }
+    }
+
+    /// The pathname as /proc shows it.
+    pub(crate) fn shown(&self) -> Result<Vec<u8>, u64> {
+        match &self.0 {
+            Held::File { name, .. } => name.shown(),
+            Held::Memory(memfd) => crate::fs::procfs::memfd_link(memfd.name()),
+        }
     }
 
     /// A read-only open of the file, as a walk through the link gives it.
     pub(crate) fn opened(&self) -> Result<crate::ipc::fd::FileDescriptor, Errno> {
-        crate::syscall::fs::prepare_open_descriptor(
-            super::file::OpenFile::new(self.node.filesystem.clone(), self.node.clone()),
-            Some(self.name.clone()),
-            None,
-            0,
-            Some(self.mount.again()),
-        )
+        match &self.0 {
+            Held::File { name, node, mount } => crate::syscall::fs::prepare_open_descriptor(
+                super::file::OpenFile::new(node.filesystem.clone(), node.clone()),
+                Some(name.clone()),
+                None,
+                0,
+                Some(mount.again()),
+            ),
+            Held::Memory(memfd) => memfd.opened().map_err(|errno| Errno(errno as i32)),
+        }
     }
 }
 
@@ -79,10 +108,24 @@ pub fn load_image(
     killed: impl Fn() -> bool,
     purpose: Purpose,
 ) -> Result<(Image, ExecIdentity, Arc<Executable>), Errno> {
-    let program = Program::find(path.as_ref())?;
+    load_program(Program::find(path.as_ref())?, cred, killed, purpose)
+}
+
+/// `load_image` for a program that is found already.
+#[cfg(not(test))]
+pub(crate) fn load_program(
+    program: Program,
+    cred: &Credentials,
+    killed: impl Fn() -> bool,
+    purpose: Purpose,
+) -> Result<(Image, ExecIdentity, Arc<Executable>), Errno> {
     // Named before its own and its interpreter's bytes are read, which can take
     // long: a rename from here on moves the name.
-    let exe = Executable::resolved(&program.resolved, &program.node)?;
+    let exe = match &program {
+        Program::File { resolved, node, .. } => Executable::resolved(resolved, node)?,
+        Program::Memory(held) => Executable::shared(Held::Memory(memfd(held)?.run()
+            .ok_or(Errno(EACCES))?.map_err(|errno| Errno(errno as i32))?))?,
+    };
     let ((image, interpreter), identity) = with_image(
         program, cred, &killed, false, |size, read, source| {
             let mut header = [0; crate::exec_elf::ELF_HEADER];
@@ -118,10 +161,15 @@ pub fn load_image(
 
 /// What a pathname walk found, to be read as an image.
 #[cfg(not(test))]
-struct Program {
-    resolved: Resolved<Vec<u8>>,
-    fs: Arc<dyn FileSystem>,
-    node: Arc<VNode>,
+pub(crate) enum Program {
+    File { resolved: Resolved<Vec<u8>>, fs: Arc<dyn FileSystem>, node: Arc<VNode> },
+    /// The descriptor of a memfd (memfd_create(2)).
+    Memory(crate::fs::procfs::HeldFd),
+}
+
+#[cfg(not(test))]
+fn memfd(held: &crate::fs::procfs::HeldFd) -> Result<&crate::ipc::shmem::ShmFile, Errno> {
+    crate::syscall::fs::memory_file(held).filter(|file| file.memfd_name().is_some()).ok_or(Errno(EACCES))
 }
 
 #[cfg(not(test))]
@@ -132,7 +180,17 @@ impl Program {
             trace(b'!');
             Errno(errno as i32)
         })?;
+        Self::at(resolved)
+    }
+
+    /// The program that a walk, or a descriptor, led to.
+    pub(crate) fn at(mut resolved: Resolved<Vec<u8>>) -> Result<Self, Errno> {
         match resolved.target {
+            crate::fs::namei::Target::Virtual if resolved.held.is_some() => {
+                let held = resolved.held.take().ok_or(Errno(EACCES))?;
+                memfd(&held)?;
+                return Ok(Self::Memory(held));
+            }
             crate::fs::namei::Target::Inode { .. } => {}
             crate::fs::namei::Target::Absent { .. } => {
                 trace(b'!');
@@ -148,13 +206,16 @@ impl Program {
             trace(b'@');
             errno
         })?;
-        Ok(Self { resolved, fs, node })
+        Ok(Self::File { resolved, fs, node })
     }
 }
 
+/// `with_image` for a memfd. Its bytes are copied: a seal keeps them as they
+/// are, and without one they are its writers', as a shared mapping's are. It is
+/// on no mount, and its set-ID bits confer no identity.
 #[cfg(not(test))]
-fn with_image<T>(
-    Program { resolved, fs, node }: Program,
+fn with_memory<T>(
+    held: &crate::fs::procfs::HeldFd,
     cred: &Credentials,
     killed: impl Fn() -> bool,
     require_read: bool,
@@ -164,6 +225,40 @@ fn with_image<T>(
         Option<crate::exec_elf::Source<'s>>,
     ) -> Result<T, Errno>,
 ) -> Result<(T, ExecIdentity), Errno> {
+    let object = memfd(held)?.object();
+    let (mode, uid, gid, _) = object.metadata();
+    let attrs = crate::fs::attrs::InodeAttrs::new(mode, uid, gid);
+    if require_read && !cred.may(attrs, 4) {
+        return Err(Errno(EACCES));
+    }
+    let flags = MountFlags { nosuid: true, ..MountFlags::default() };
+    let identity = cred.may_exec_acl(attrs, None, flags).map_err(Errno)?;
+    let mut read = |offset: u64, bytes: &mut [u8]| {
+        if killed() {
+            return Err(Errno(EINTR));
+        }
+        let _io = object.io_guard();
+        if object.read_locked(offset, bytes) == bytes.len() { Ok(()) } else { Err(Errno(EIO)) }
+    };
+    Ok((consume(object.size(), &mut read, None)?, identity))
+}
+
+#[cfg(not(test))]
+fn with_image<T>(
+    program: Program,
+    cred: &Credentials,
+    killed: impl Fn() -> bool,
+    require_read: bool,
+    consume: impl for<'s> FnOnce(
+        u64,
+        &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Errno>,
+        Option<crate::exec_elf::Source<'s>>,
+    ) -> Result<T, Errno>,
+) -> Result<(T, ExecIdentity), Errno> {
+    let (resolved, fs, node) = match program {
+        Program::File { resolved, fs, node } => (resolved, fs, node),
+        Program::Memory(held) => return with_memory(&held, cred, killed, require_read, consume),
+    };
     trace(b'3');
     trace(b'4');
     // Refuse directories before acquiring the regular-file transfer lease.

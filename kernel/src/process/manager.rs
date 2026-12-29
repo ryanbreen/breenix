@@ -3269,73 +3269,133 @@ impl ProcessManager {
             .map(|row| row.thread_group_id.unwrap_or(pid.as_u64()))
     }
 
-    /// Move process-directed pending signals to an eligible accepting thread,
-    /// each signal's instances kept in the order they were generated.
-    /// Thread-directed instances never move. PM serializes the transfer.
+    /// Move the process's pending signals that thread `tid` does not block to its
+    /// row, from the rows of threads that block them, each signal's instances kept
+    /// in the order they were generated. Thread-directed instances never move. PM
+    /// serializes the transfer.
     pub fn route_pending_signals_to(&mut self, tid: u64) {
-        use core::sync::atomic::Ordering;
         let Some((pid, target)) = self.find_process_by_thread(tid) else {
             return;
         };
         if target.killed_by_exec { return; }
         let group = target.thread_group_id.unwrap_or(pid.as_u64());
-        let eligible =
-            !target.signals.blocked() | target.signals.thread.wait_set.load(Ordering::Acquire);
+        let mut eligible = !target.signals.blocked();
         // Scheduler expiries may have parked their process-directed bit
-        // on a blocking thread before an accepting thread entered sigwait.
+        // on a blocking thread before this one unblocked it.
         for row in self.group_rows_mut(group) {
             row.signals.collect_timer_signals(&row.itimers);
         }
         loop {
             let source = self.group_rows(group).find_map(|p| {
-                let bits = p.signals.process_pending & eligible & p.signals.blocked()
-                    & !p.signals.thread.wait_set.load(Ordering::Acquire);
+                let bits = p.signals.process_pending & eligible & p.signals.blocked();
                 (p.id != pid && bits != 0).then(|| (p.id, bits.trailing_zeros() + 1))
             });
             let Some((source, sig)) = source else {
                 break;
             };
-            // Make room on the target first, so that an instance taken off
-            // the source is never lost; without memory it stays where it is.
-            if !self.get_process_mut(pid).unwrap().signals.reserve_instance() {
-                break;
+            if !self.move_process_signal(source, pid, sig) {
+                eligible &= !crate::signal::constants::sig_mask(sig);
             }
-            let row = self.get_process_mut(source).unwrap();
-            let Some(moved) = row.signals.take_process_directed(sig) else {
-                continue;
-            };
-            let target = self.get_process_mut(pid).unwrap();
-            target.signals.accept_moved(moved, sig);
         }
+    }
+
+    /// Move the oldest `sig` pending for the process from row `from` to row `to`.
+    /// False when `to` has no memory for one that is queued, which then stays where
+    /// it is; a standard signal needs none.
+    fn move_process_signal(&mut self, from: ProcessId, to: ProcessId, sig: u32) -> bool {
+        let queued = self.get_process(from).is_some_and(|row| row.signals.moves_queued(sig));
+        if queued && !self.get_process_mut(to).is_some_and(|row| row.signals.reserve_instance()) {
+            return false;
+        }
+        let moved = self.get_process_mut(from).and_then(|row| row.signals.take_process_directed(sig));
+        match (moved, self.get_process_mut(to)) {
+            (Some(moved), Some(row)) => {
+                row.signals.accept_moved(moved, sig);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Bring standard signal `sig` to row `to`, when another row of the process keeps
+    /// one that was sent to the process: it is pending for a process once, and that
+    /// one stands for one that is sent now.
+    pub(crate) fn gather_process_signal(&mut self, to: ProcessId, sig: u32) {
+        let Some(group) = self.thread_group_of(to) else { return };
+        for row in self.group_rows_mut(group) {
+            row.signals.collect_timer_signals(&row.itimers);
+        }
+        let bit = crate::signal::constants::sig_mask(sig);
+        while !crate::signal::types::is_realtime(sig) {
+            let other = |row: &&Process| row.id != to && row.signals.process_pending & bit != 0;
+            let Some(from) = self.group_rows(group).find(other).map(|row| row.id) else { return };
+            if !self.move_process_signal(from, to, sig) {
+                return;
+            }
+        }
+    }
+
+    /// Take the signal of `set` whose turn is first for thread `tid`, for
+    /// sigtimedwait(2) and signalfd(2): one sent to the thread, else one sent to its
+    /// process, whichever row keeps that, and whatever other threads wait for.
+    pub fn take_signal(&mut self, tid: u64, set: u64) -> Option<(u32, crate::signal::SigInfo)> {
+        let (pid, target) = self.find_process_by_thread(tid)?;
+        let (group, dying) = (target.thread_group_id.unwrap_or(pid.as_u64()), target.killed_by_exec);
+        for row in self.group_rows_mut(group) {
+            row.signals.collect_timer_signals(&row.itimers);
+        }
+        let own = self.get_process(pid)?.signals.thread_pending() & set;
+        if own != 0 {
+            return self.get_process_mut(pid)?.signals.take_first(own);
+        }
+        // What exec's last thread is to have is not for one that exec ends.
+        let rows = self.group_rows(group).filter(|_| !dying);
+        let first = rows.filter_map(|row| Some((row.signals.first_of_process(set)?, row.id)));
+        let ((_, sig), source) = first.min_by_key(|((turn, _), _)| *turn)?;
+        self.gather_process_signal(source, sig);
+        Some((sig, self.get_process_mut(source)?.signals.take_of_process(sig)?))
     }
 
     /// Choose one accepting thread for any process-directed signal source.
     pub fn signal_recipient(&self, pid: ProcessId, sig: u32) -> ProcessId {
-        use core::sync::atomic::Ordering;
         let Some(group) = self.thread_group_of(pid) else { return pid; };
         let survivor = || self.group_rows(group).find(|p| !p.killed_by_exec).map(|p| p.id).unwrap_or(pid);
         self.group_rows(group).find(|p| {
-            !p.killed_by_exec && (!p.signals.is_blocked(sig)
-                || p.signals.thread.wait_set.load(Ordering::Acquire)
-                    & crate::signal::constants::sig_mask(sig) != 0)
+            !p.killed_by_exec
+                && p.signals.thread.accepts() & crate::signal::constants::sig_mask(sig) != 0
                 && p.main_thread.is_some()
         }).map(|p| p.id).unwrap_or_else(survivor)
     }
 
-    /// Queue a process signal and return its eligible recipient for the caller
-    /// to wake after releasing PM. The manager never acquires the scheduler.
+    /// A thread of the process that waits to be told of `sig`, for a signalfd
+    /// (`ThreadSignals::told`), to wake besides the one that takes the signal. It
+    /// wakes the others in turn (`signalfd::pass_on`).
+    pub fn signal_told(&self, pid: ProcessId, sig: u32) -> Option<u64> {
+        if !crate::signal::types::any_waits_to_be_told() {
+            return None;
+        }
+        self.group_rows(self.thread_group_of(pid)?)
+            .find(|row| row.signals.thread.told() & crate::signal::constants::sig_mask(sig) != 0)
+            .and_then(|row| Some(row.main_thread.as_ref()?.id))
+    }
+
+    /// Queue a process signal and return the thread for the caller to wake after
+    /// releasing PM: one that waits to be told of the signal, which then wakes the
+    /// thread that is to take it (`signalfd::pass_on`), or else that thread. The
+    /// manager never acquires the scheduler.
     pub fn queue_process_signal(&mut self, pid: ProcessId, sig: u32, info: crate::signal::SigInfo) -> Option<u64> {
-        use core::sync::atomic::Ordering;
         let recipient = self.signal_recipient(pid, sig);
+        self.gather_process_signal(recipient, sig);
+        let told = self.signal_told(pid, sig);
         let row = self.get_process_mut(recipient)?;
         row.signals.generate(sig, info, true);
-        let eligible = row.signals.has_deliverable_signals()
-            || row.signals.pending() & row.signals.thread.wait_set.load(Ordering::Acquire) != 0;
-        if !row.held_by_stop() && eligible {
-            row.main_thread.as_ref().map(|t| t.id)
-        } else {
-            None
+        if row.held_by_stop() {
+            return None;
         }
+        let pending = row.signals.process_pending & crate::signal::constants::sig_mask(sig) != 0;
+        let taken = row.signals.has_deliverable_signals()
+            || row.signals.pending() & row.signals.thread.wait_set.load(core::sync::atomic::Ordering::Acquire) != 0;
+        told.filter(|_| pending).or_else(|| row.main_thread.as_ref().filter(|_| taken).map(|thread| thread.id))
     }
 
     /// The live, unterminated rows of thread group `group`, the leader's

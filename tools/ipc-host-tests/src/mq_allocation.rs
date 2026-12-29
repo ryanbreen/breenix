@@ -2,6 +2,7 @@
 // Sending and receiving are too. Only scheduler and process access, the
 // notification's delivery, and the unused descriptor I/O methods are stubbed.
 use crate::allocation::with_budget;
+use crate::fs::notify::Acted;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
@@ -101,6 +102,8 @@ mod admission {
                 gid: 42,
                 euid: 0,
                 egid: 0,
+                fsuid: 0,
+                fsgid: 0,
                 groups: Arc::new(Vec::new()),
                 capabilities: crate::capability::Capabilities::ROOT,
             },
@@ -133,7 +136,7 @@ mod admission {
             *MQ_USAGE.lock() = Usage::new();
             process::MANAGER.set(Some(Manager(caller_process())));
             let name = b"listed-without-memory";
-            calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR).unwrap();
+            calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR, &mut Acted::new(0)).unwrap();
             let dir = MqDirectory { position: AtomicU64::new(0) };
             let mut bytes = [0u8; 4096];
             let listed = with_budget(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
@@ -567,7 +570,7 @@ mod admission {
             *MQ_USAGE.lock() = Usage::new();
             process::MANAGER.set(Some(Manager(caller_process())));
             let opened = with_budget(n, || {
-                calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR)
+                calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR, &mut Acted::new(0))
             });
             match opened {
                 Err(error) => {

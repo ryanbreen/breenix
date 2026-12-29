@@ -275,8 +275,9 @@ fn compact_code(fragment: &str) -> String {
 /// The zero-count condition, including guards that also handle a null pointer.
 const DEGENERATE_GUARD: &str = "count == 0";
 
-/// The descriptor check the guard must perform first.
-const VALIDATOR: &str = "validate_fd_for_degenerate_transfer(";
+/// The descriptor checks one of which the guard must perform first: by the number,
+/// or of the open file that the call found already.
+const VALIDATORS: [&str; 3] = ["validate_fd_for_degenerate_transfer(", "=>empty_transfer(", "=allows_empty_transfer("];
 
 /// The descriptor-independent answer the guard gives once the check passes.
 const DEGENERATE_ANSWER: &str = "SyscallResult::Ok(0)";
@@ -307,7 +308,7 @@ fn degenerate_guards(source: &str) -> Vec<(String, String)> {
 /// `Ok(0)` - in that order, on the same path.
 fn validate_guard(block: &str) -> Result<(), String> {
     let compact = compact_code(block);
-    let Some(check) = compact.find(VALIDATOR) else {
+    let Some(check) = VALIDATORS.iter().filter_map(|check| compact.find(check)).min() else {
         return Err(format!(
             "degenerate-transfer guard answers without validating the descriptor: {compact}"
         ));
@@ -320,7 +321,7 @@ fn validate_guard(block: &str) -> Result<(), String> {
             "degenerate-transfer guard answers Ok(0) before validating the descriptor: {compact}"
         ));
     }
-    if !compact.contains("returnSyscallResult::Err(e);") {
+    if !compact.contains("Err(e)=>returnSyscallResult::Err(e),") && !compact.contains("returnSyscallResult::Err(e);") {
         return Err(format!(
             "degenerate-transfer guard does not return the validator's error: {compact}"
         ));
@@ -356,20 +357,15 @@ fn the_degenerate_transfer_census_is_not_vacuous() {
 #[test]
 fn the_validator_reports_ebadf_from_the_descriptor_table() {
     let handlers = repo_text("kernel/src/syscall/handlers.rs");
-    let body = function_body(&handlers, "validate_fd_for_degenerate_transfer")
-        .expect("missing validate_fd_for_degenerate_transfer");
-    let compact = compact_code(body);
+    let body = |name: &str| compact_code(function_body(&handlers, name).unwrap_or_else(|| panic!("missing {name}")));
+    assert!(body("validate_fd_for_degenerate_transfer").contains("empty_transfer(fd,write).map(|_|())"));
+    let compact = body("empty_transfer");
     assert!(
-        compact.contains("matchprocess.fd_table.get(fd){"),
-        "the validator does not consult the calling process's descriptor table"
+        compact.contains("letentry=process.fd_table.get(fd).ok_or(super::errno::EBADFasu64)?;allows_empty_transfer(entry,write)?;"),
+        "the validator does not report EBADF from the calling process's descriptor table"
     );
-    assert!(
-        compact.contains("None=>Err(super::errno::EBADFasu64)"),
-        "the validator does not report EBADF for an absent descriptor"
-    );
-    assert!(compact.contains("Some(entry)ifmatches!(entry.kind,crate::ipc::FdKind::RegularFile(_))&&!(ifwrite{entry.writable()}else{entry.readable()})=>{Err(super::errno::EBADFasu64)}"),
+    assert!(body("allows_empty_transfer").contains("letopened_for=ifwrite{entry.writable()}else{entry.readable()};ifentry.allows_io(write)&&(opened_for||!matches!(entry.kind,crate::ipc::FdKind::RegularFile(_))){Ok(())}else{Err(super::errno::EBADFasu64)}"),
         "degenerate transfers must still enforce the requested access mode");
-    assert!(compact.contains("Some(_)=>Ok(())"));
     assert!(
         compact.contains("crate::arch_without_interrupts("),
         "the validator takes the process-manager lock without masking interrupts"

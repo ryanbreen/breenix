@@ -286,13 +286,10 @@ pub(super) fn expire() {
 /// A thread of a group, by ID, with its signal state.
 type Member<'a> = (u64, &'a ThreadSignals);
 
-/// The signals that the thread does not block or waits for.
-fn accepted(signals: &ThreadSignals) -> u64 {
-    !signals.blocked.load(Ordering::Relaxed) | signals.wait_set.load(Ordering::Acquire)
-}
-
+/// Wake the thread when it takes one of the signals of `mask` or waits to be told
+/// of one.
 fn wake((tid, signals): Member, mask: u64) {
-    if accepted(signals) & mask != 0 {
+    if (signals.accepts() | signals.told()) & mask != 0 {
         rq::notify_or_hold(tid, &[rq::Notice::Signal, rq::Notice::ChildExit]);
     }
 }
@@ -306,20 +303,23 @@ struct Recipients<'a> {
     /// For each signal, the first thread that accepts it, once the first
     /// thread of all has turned one down.
     accepting: Option<[Option<Member<'a>>; 64]>,
+    /// The signals that were asked for.
+    sent: u64,
     work: usize,
 }
 
 impl<'a> Recipients<'a> {
     fn of(&mut self, sig: u32) -> Member<'a> {
         let mask = sig_mask(sig);
-        if accepted(self.first.1) & mask != 0 {
+        self.sent |= mask;
+        if self.first.1.accepts() & mask != 0 {
             return self.first;
         }
         if self.accepting.is_none() {
             let mut accepting = [None; 64];
             let mut missing = !0u64;
             self.work += rq::each_of_group(self.pin, self.group, |tid, signals| {
-                let mut new = accepted(signals) & missing;
+                let mut new = signals.accepts() & missing;
                 missing &= !new;
                 while new != 0 {
                     accepting[new.trailing_zeros() as usize] = Some((tid, signals));
@@ -330,6 +330,17 @@ impl<'a> Recipients<'a> {
         }
         let found = self.accepting.as_ref().and_then(|found| *found.get(mask.trailing_zeros() as usize)?);
         found.unwrap_or(self.first)
+    }
+
+    /// Wake the threads that wait to be told of what was sent to the process, which
+    /// is pending now, whoever takes it.
+    fn tell(&mut self) {
+        let sent = self.sent;
+        if sent != 0 && crate::signal::types::any_waits_to_be_told() {
+            self.work += rq::each_of_group(self.pin, self.group, |tid, signals| {
+                wake((tid, signals), signals.told() & sent);
+            });
+        }
     }
 }
 
@@ -385,7 +396,7 @@ impl<'a> Pass<'a> {
             self.charged = true;
         }
         if let Some(first) = first {
-            let mut recipients = Recipients { pin: self.pin, group, first, accepting: None, work: 0 };
+            let mut recipients = Recipients { pin: self.pin, group, first, accepting: None, sent: 0, work: 0 };
             let (user_ns, system_ns) = account.split_ns();
             expire_posix(timers, &mut recipients, user_ns.saturating_add(system_ns));
             let user = user_ns / 1000;
@@ -402,6 +413,7 @@ impl<'a> Pass<'a> {
                     wake(recipient, sig_mask(sig));
                 }
             }
+            recipients.tell();
             self.work += recipients.work;
         }
         if let Some(real) = timers.real.deadline_micros() {

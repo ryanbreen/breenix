@@ -40,7 +40,7 @@ impl Credentials {
         Self { euid, egid, capabilities: 0, ..Self::kernel() }
     }
 
-    /// The calling thread's effective (or, with `real`, real) user and group,
+    /// The calling thread's file-system (or, with `real`, real) user and group,
     /// its supplementary groups and its file creation mask. A kernel thread,
     /// or boot code running before its thread is registered, gets `kernel()`.
     /// A user thread whose process cannot be found fails with `NO_PROCESS`, so it
@@ -68,8 +68,8 @@ impl Credentials {
     pub fn of(process: &crate::process::Process, real: bool) -> Self {
         let ids = &process.cred;
         Self {
-            euid: if real { ids.uid } else { ids.euid },
-            egid: if real { ids.gid } else { ids.egid },
+            euid: if real { ids.uid } else { ids.fsuid },
+            egid: if real { ids.gid } else { ids.fsgid },
             umask: process.cwd.umask(),
             space: process.namespaces.space(),
             groups: ids.groups.clone(),
