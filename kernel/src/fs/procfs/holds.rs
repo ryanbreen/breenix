@@ -258,10 +258,23 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
             if let Some(disk) = object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
                 return rendered(format_args!("/dev/{}", disk.device_type().name()));
             }
+            if let Some(name) = object.as_any().downcast_ref::<crate::ipc::shmem::ShmFile>().and_then(|file| file.memfd_name()) {
+                return joined(&[b"/memfd:", name, b" (deleted)"]);
+            }
+            if object.as_any().is::<crate::syscall::eventfd::EventFd>() {
+                return rendered(format_args!("anon_inode:[eventfd]"));
+            }
             "anon_inode:[ipc]"
         }
     };
     rendered(format_args!("{name}"))
+}
+
+fn joined(parts: &[&[u8]]) -> Result<Vec<u8>, u64> {
+    let mut text = Vec::new();
+    text.try_reserve_exact(parts.iter().map(|part| part.len()).sum()).map_err(|_| 12u64)?;
+    parts.iter().for_each(|part| text.extend_from_slice(part));
+    Ok(text)
 }
 
 // proc_pid_fdinfo(5). O_CLOEXEC is a descriptor bit, not a status flag.

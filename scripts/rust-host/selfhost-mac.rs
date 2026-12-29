@@ -98,13 +98,29 @@ fn main() -> io::Result<()> {
             "userland/crates/bu-ar/src",
             "userland/crates/bu-bytes/Cargo.toml",
             "userland/crates/bu-bytes/src",
+            "userland/crates/bu-json/Cargo.toml",
+            "userland/crates/bu-json/src",
             "userland/crates/bu-locale/Cargo.toml",
             "userland/crates/bu-locale/src",
             "userland/crates/bu-quote/Cargo.toml",
             "userland/crates/bu-quote/src",
+            "userland/crates/bu-sys/Cargo.toml",
+            "userland/crates/bu-sys/src",
+        ];
+        // What bu-sys links on Breenix is this repository's.
+        let own = [
+            "toolchain",
+            "libs/libbreenix/Cargo.toml",
+            "libs/libbreenix/src",
+            "libs/breengel-abi/Cargo.toml",
+            "libs/breengel-abi/src",
+            "libs/gpu-abi/Cargo.toml",
+            "libs/gpu-abi/src",
+            "libs/input-abi/Cargo.toml",
+            "libs/input-abi/src",
         ];
         for (repo, paths) in [
-            (repo.clone(), &["toolchain"][..]),
+            (repo.clone(), &own[..]),
             (repo.join("build/wonderland"), &shared),
         ] {
             let archive = work.join(format!("{name}.tar"));
@@ -124,6 +140,11 @@ fn main() -> io::Result<()> {
                     .arg(&source),
             )?;
         }
+        checked(
+            Command::new("python3")
+                .arg(repo.join("scripts/rust-host/workspace_top.py"))
+                .arg(&source),
+        )?;
         let staged = source.join("fixture");
         fs::create_dir(&staged)?;
         fs::create_dir(staged.join("bin"))?;

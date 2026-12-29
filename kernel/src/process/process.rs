@@ -592,6 +592,18 @@ pub struct Process {
     /// Address to write 0 to and futex-wake when this thread exits (CLONE_CHILD_CLEARTID).
     pub clear_child_tid: Option<u64>,
 
+    /// set_robust_list(2): the head of the thread's list of the robust futexes
+    /// it holds, which its end lets go of (`syscall::thread_end`).
+    pub robust_list: Option<u64>,
+
+    /// The signal that the parent gets when this process ends, which clone(2)
+    /// chooses, 0 for none (`sends_sigchld`).
+    pub exit_signal: u8,
+
+    /// What this process and those that share its signal dispositions without
+    /// being of its thread group (CLONE_SIGHAND without CLONE_THREAD) hold.
+    pub shared_handlers: Option<alloc::sync::Arc<()>>,
+
     /// This row is a thread of a vfork child still on its parent's memory: the
     /// parent waits until each such row's exec or end lets go of this.
     pub vfork: Option<super::vfork::Hold>,
@@ -826,6 +838,9 @@ impl Process {
             exec_id: 0,
             lock_owner: crate::fs::locks::LockOwner::try_new(id.as_u64())?,
             clear_child_tid: None,
+            robust_list: None,
+            exit_signal: crate::signal::constants::SIGCHLD as u8,
+            shared_handlers: None,
             vfork: None,
             exit_started: false,
             killed_by_exec: false,
@@ -880,6 +895,8 @@ impl Process {
         self.forked_without_exec = false;
         self.has_exec = true;
         self.vfork = None;
+        self.exit_signal = crate::signal::constants::SIGCHLD as u8;
+        self.shared_handlers = None;
     }
 
     /// Set the main thread for this process
@@ -1361,6 +1378,11 @@ impl Process {
     /// report it, and it is reaped as it exits.
     pub fn is_non_leader_thread(&self) -> bool {
         self.thread_group_id.is_some_and(|group| group != self.id.as_u64())
+    }
+
+    /// Whether its end is told as wait(2)'s ordinary child's is.
+    pub fn sends_sigchld(&self) -> bool {
+        u32::from(self.exit_signal) == crate::signal::constants::SIGCHLD
     }
 
     /// Reap arm of the two-event join: record `(reaper, status)` exactly once.

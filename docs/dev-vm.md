@@ -89,6 +89,13 @@ scripts/devvm.sh stop
 scripts/devvm.sh start
 ```
 
+A kernel can need newer programs than the VM has: `kernel/Cargo.toml` names the oldest Breenix commit whose programs
+it can run, as `programs` under `package.metadata`. `kernel` then stops with one line before it builds
+(`scripts/programs_first.py`). Send the programs first, with `bdev sync-userland --commit origin/main`. What the
+VM's Rust toolchain builds links that toolchain's own C library, so the same holds for the toolchain: stage this
+commit's and `provision` it, as under "Set it up" below. A VM that does not run cannot say what it has, so start it
+for that.
+
 The VM can go on running during the build, and both disks stay as they are.
 `/proc/version` in the guest names the kernel's commit. `vm/source-commit` still
 names the system disk's.

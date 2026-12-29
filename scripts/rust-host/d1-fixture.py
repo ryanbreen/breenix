@@ -8,13 +8,18 @@ from pathlib import Path
 import subprocess
 import sys
 
+import workspace_top
+
 ROOT = Path(__file__).resolve().parents[2]
 REPLAY = ROOT / "toolchain/rust-host/d1/x86_64-mac.json"
 # bar's path dependency bu-ar, its own path dependencies, and the userland
 # workspace manifest their edition and lints inherit from.
 SHARED = ["userland/Cargo.toml", *(f"userland/crates/{name}/{part}"
-          for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote")
+          for name in ("bu-ar", "bu-bytes", "bu-json", "bu-locale", "bu-quote", "bu-sys")
           for part in ("Cargo.toml", "src"))]
+# What bu-sys links on Breenix, from this repository.
+LIBRARIES = [f"libs/{name}/{part}" for name in ("libbreenix", "breengel-abi", "gpu-abi", "input-abi")
+             for part in ("Cargo.toml", "src")]
 MIB = 1 << 20
 BLOCK = 4096
 
@@ -37,12 +42,13 @@ def main(tree, mkfs, disk):
     for name in replay["workspace"].keys() - {"Cargo.toml", "Cargo.lock"}:
         workspace.extend([f"toolchain/{name}/Cargo.toml", f"toolchain/{name}/src"])
     tree.mkdir()
-    for repo, words in ((ROOT, ["HEAD", *workspace]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
+    for repo, words in ((ROOT, ["HEAD", *workspace, *LIBRARIES]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
         with subprocess.Popen(["git", "-C", repo, "archive", *words], stdout=subprocess.PIPE) as tar:
             subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
             tar.stdout.close()
             if tar.wait():
                 raise ValueError("cannot archive the D1 workspace")
+    workspace_top.move(tree)
     (tree / "breenix-d1").write_bytes(b"e25-d1\n")
     files = {str(path.relative_to(tree)): facts(path) for path in sorted(tree.rglob("*")) if path.is_file()}
     payload = sum(item["size"] for item in files.values())

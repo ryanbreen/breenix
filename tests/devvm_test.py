@@ -479,7 +479,7 @@ class DevVmTest(unittest.TestCase):
             for name in ('kernel', 'system.img', 'source-commit'):
                 (self.vm.run / name).write_text('old')
             with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run') as cargo, \
-                    patch('sys.stdout', io.StringIO()):
+                    patch.object(devvm, 'programs_reach'), patch('sys.stdout', io.StringIO()):
                 devvm.kernel(self.vm)
             self.assertEqual(cargo.call_count, 1)
             found = {path.name: path.read_text() for path in self.vm.run.iterdir() if path.stat().st_size}
@@ -496,7 +496,7 @@ class DevVmTest(unittest.TestCase):
                 built.parent.mkdir(parents=True)
                 built.write_text(text)
                 with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run'), \
-                        patch('sys.stdout', io.StringIO()):
+                        patch.object(devvm, 'programs_reach'), patch('sys.stdout', io.StringIO()):
                     devvm.kernel(vm)
 
         def start(login):

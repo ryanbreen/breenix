@@ -1064,6 +1064,12 @@ pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
     super::user_path::copy_path(&mut KernelUser, ptr, MAX_PATH_LEN)
 }
 
+/// memfd_create(2): EINVAL for a name longer than 249 bytes.
+pub(super) fn copy_memfd_name(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
+    super::user_path::copy_path(&mut KernelUser, ptr, 250)
+        .map_err(|e| if e == super::user_path::ENAMETOOLONG { super::errno::EINVAL as u64 } else { e })
+}
+
 pub(super) fn copy_xattr_name(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
     super::user_path::copy_path(&mut KernelUser, ptr, crate::fs::vfs::xattr::NAME_MAX + 1)
         .map_err(|e| if e == super::user_path::ENAMETOOLONG { super::errno::E2BIG as u64 } else { e })

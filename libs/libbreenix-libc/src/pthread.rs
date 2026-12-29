@@ -25,6 +25,7 @@ use core::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU32, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
 };
+use libbreenix::process::{clone_onto, CloneArgs};
 use libbreenix::syscall::{nr, raw};
 const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
@@ -1007,17 +1008,6 @@ pub unsafe extern "C" fn pthread_create(
     (*p).next = HEAD;
     HEAD = p;
     REGISTRY.unlock();
-    // `entry` starts as if called: AArch64 keeps SP 16-byte aligned, and the
-    // AMD64 ABI wants RSP+8 aligned at function entry, below a return
-    // address slot (zero, ending backtraces).
-    #[cfg(target_arch = "aarch64")]
-    let sp = top & !15;
-    #[cfg(target_arch = "x86_64")]
-    let sp = {
-        let sp = (top & !15) - 8;
-        *(sp as *mut usize) = 0;
-        sp
-    };
     // CLONE_SYSVSEM: a process's threads share its semadj values, as POSIX
     // keeps them per process.
     let flags = CLONE_VM
@@ -1029,15 +1019,16 @@ pub unsafe extern "C" fn pthread_create(
         | CLONE_SETTLS
         | CLONE_CHILD_CLEARTID
         | CLONE_CHILD_SETTID;
-    let r = raw::syscall6(
-        nr::CLONE,
+    let word = &(*p).clear as *const AtomicU32 as u64;
+    let args = CloneArgs {
         flags,
-        sp as u64,
-        entry as *const () as u64,
-        p as u64,
-        &(*p).clear as *const AtomicU32 as u64,
-        (*p).tp as u64,
-    ) as i64;
+        child_tid: word,
+        stack: stack as u64,
+        stack_size: ((top & !15) - stack as usize) as u64,
+        tls: (*p).tp as u64,
+        ..CloneArgs::default()
+    };
+    let r = clone_onto(&args, entry, p as u64);
     if r < 0 {
         REGISTRY.lock();
         unlink(p);

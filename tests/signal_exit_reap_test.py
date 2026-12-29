@@ -72,6 +72,7 @@ mod signal {
     pub mod constants { pub const SIGSEGV: u32 = 11; }
     pub mod delivery { pub fn terminate_thread_group_peers(_: crate::Pid, _: i32) { assert_eq!(crate::LEVELS.get(), 1); } }
 }
+mod syscall { pub mod thread_end { pub fn settle_ended(_: crate::Pid) {} } }
 struct ProcessScheduler;
 impl ProcessScheduler {
     // Closes descriptors, whose locks a system call takes with interrupts masked.

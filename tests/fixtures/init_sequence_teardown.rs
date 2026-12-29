@@ -17,6 +17,10 @@ struct World {
     leaves: i32,
     /// Twice the number of processes of no service that end, one at each look for ended children.
     strangers: i32,
+    /// Processes of no service, each with the time at which it ends.
+    orphans: Vec<(u64, i32)>,
+    /// Another process of no service has ended at each look, without an end.
+    stream: bool,
     /// These are in the list of processes, and have ended.
     zombies: Vec<i32>,
     /// /proc cannot be read until then.
@@ -140,11 +144,19 @@ mod process {
                 w.interrupted = true;
                 return Err(crate::libbreenix::error::Error::Os(crate::libbreenix::Errno::EINTR));
             }
-            if !w.ready.is_empty() {
+            let now = w.now;
+            if let Some(at) = w.orphans.iter().position(|&(end, _)| end <= now) {
+                let (_, pid) = w.orphans.remove(at);
+                w.events.push(format!("reap {pid} at {now}")); *status = 9;
+                Ok(Pid(pid))
+            } else if !w.ready.is_empty() {
                 let pid = w.ready.remove(0);
                 w.children.retain(|p| *p != pid);
                 w.events.push(format!("reap {pid}")); *status = 0;
                 Ok(Pid(pid))
+            } else if w.stream {
+                w.events.push("orphan".into());
+                Ok(Pid(500))
             } else if w.strangers > 0 {
                 w.strangers -= 1;
                 Ok(Pid(if w.strangers % 2 == 1 { 500 } else { 0 }))
@@ -249,7 +261,21 @@ fn to_serial(_: &str) {}
 fn login_terminal(_: &Definition) -> Option<Option<&str>> { None }
 const TICK_MS: u64 = 50;
 // CONSTANT
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool }
+/// Sleeps until the next orphan ends. One signal can tell of several.
+struct Wake;
+impl Wake {
+    fn lower(&mut self) { event("lower".into()); }
+    fn sleep(&mut self, _: impl Iterator<Item = i32>, at_most_ms: Option<u64>) -> bool {
+        WORLD.with(|w| {
+            let mut w = w.borrow_mut();
+            let end = w.now + at_most_ms.unwrap();
+            let next = w.orphans.iter().map(|orphan| orphan.0).min().filter(|&next| next < end);
+            w.now = next.unwrap_or(end);
+            next.is_some()
+        })
+    }
+}
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool }
 impl Supervisor {
     fn write_state(&mut self) { event("publish".into()); }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
@@ -273,7 +299,7 @@ fn supervisor() -> Supervisor {
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false,
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false,
     }
 }
 #[test]
@@ -379,6 +405,61 @@ fn a_service_starts_only_when_its_session_is_empty() {
     // One that has ended and waits for its parent, which is not in the session, holds nothing.
     let (events, end) = crash(|w| { w.zombies.push(33); w.workers.push((33, 30)); });
     assert_eq!((events, end), (vec!["signal 31 15 at 0".to_string(), LEFT.to_string()], 50));
+}
+#[test]
+fn all_that_ended_is_reaped_before_init_does_anything_about_it() {
+    let mut s = supervisor();
+    // The leaf ends between processes that init inherited, for which it writes nothing.
+    WORLD.with(|w| { let mut w = w.borrow_mut(); w.ready = vec![30]; w.orphans = vec![(0, 500), (0, 501)]; });
+    s.reap_children(None).1.unwrap();
+    WORLD.with(|w| assert_eq!(w.borrow().events[..3], ["reap 500 at 0", "reap 501 at 0", "reap 30"]));
+    WORLD.with(|w| assert!(!w.borrow().events.iter().any(|e| e.contains("Process")), "{:?}", w.borrow().events));
+    assert!(s.entries[0].pid == 0 && s.entries[0].last_exit == "code:0");
+}
+#[test]
+fn an_orphan_that_ends_between_two_passes_is_reaped_at_once() {
+    let mut s = supervisor();
+    WORLD.with(|w| w.borrow_mut().orphans = vec![(3, 500), (3, 501), (20, 502), (60, 503)]);
+    s.pause(Some(&mut Wake));
+    WORLD.with(|w| {
+        let w = w.borrow();
+        assert_eq!(w.events, ["lower", "reap 500 at 3", "reap 501 at 3", "lower", "reap 502 at 20"]);
+        assert_eq!((w.now, w.orphans.len()), (50, 1));
+    });
+    // Without a signal to tell of them, the pause only passes.
+    s.pause(None);
+    assert_eq!(now_ms(), 100);
+}
+#[test]
+fn a_stream_of_orphans_without_an_end_holds_up_no_service() {
+    let mut s = supervisor();
+    let orphans = || WORLD.with(|w| w.borrow().events.iter().filter(|e| *e == "orphan").count());
+    WORLD.with(|w| w.borrow_mut().stream = true);
+    // A look takes one portion, and says that more can have ended, so the next pass does not wait.
+    assert!(!s.reap_children(None).1.unwrap());
+    assert!(orphans() == PORTION && s.more_ended);
+    s.pause(Some(&mut Wake));
+    s.pause(None);
+    assert_eq!((orphans(), now_ms()), (PORTION, 0));
+    // A service that ends in the stream is seen to with its portion, and what it left ends in time.
+    WORLD.with(|w| {
+        let mut w = w.borrow_mut();
+        w.children.push(31);
+        w.workers.push((31, 30));
+        w.stubborn = 31;
+        w.ready.push(30);
+    });
+    s.reap_children(None).1.unwrap();
+    assert!(orphans() < 2 * PORTION && s.entries[0].pid == 0 && s.entries[0].state == State::Stopping);
+    while s.entries[0].state != State::Backoff {
+        s.sequence_poll().unwrap();
+        WORLD.with(|w| { let mut w = w.borrow_mut(); w.now += 50; assert!(w.now < 1_000); });
+    }
+    WORLD.with(|w| assert!(w.borrow().events.iter().any(|e| e == "signal 31 9 at 150")));
+    // The stream over, nothing hurries the next pass.
+    WORLD.with(|w| w.borrow_mut().stream = false);
+    s.reap_children(None).1.unwrap();
+    assert!(!s.more_ended);
 }
 #[test]
 fn mount_left_after_successful_umount_is_an_error_before_sweep() {

@@ -231,8 +231,10 @@ def prepare(args, root, tools):
     userland = workspace.parent / "userland"
     (userland / "crates").mkdir(parents=True)
     shutil.copyfile(ROOT / "userland/Cargo.toml", userland / "Cargo.toml")
-    for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote"):
-        crate = Path("userland/crates") / name
+    # What bu-sys links on Breenix comes from libs.
+    for crate in (*(Path("userland/crates") / name
+                    for name in ("bu-ar", "bu-bytes", "bu-json", "bu-locale", "bu-quote", "bu-sys")),
+                  *(Path("libs") / name for name in ("libbreenix", "breengel-abi", "gpu-abi", "input-abi"))):
         shutil.copytree(ROOT / crate / "src", workspace.parent / crate / "src")
         shutil.copyfile(ROOT / crate / "Cargo.toml", workspace.parent / crate / "Cargo.toml")
     k5 = json.loads((K5 / f"{args.arch}.json").read_text())

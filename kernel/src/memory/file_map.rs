@@ -2130,6 +2130,15 @@ impl Binding {
         }
     }
 
+    /// Give `each` the frame of every private copy that is kept for faults, and
+    /// so is not mapped here.
+    pub(crate) fn kept_copies(&self, mut each: impl FnMut(PhysFrame)) {
+        let mut inner = self.handle.map.state.inner.lock();
+        if let Some(rec) = inner.rec_mut(self.id) {
+            rec.parked.iter().for_each(|(_, page)| each(page.frame));
+        }
+    }
+
     /// Hand the private copies kept for faults to `other`, a `second` binding
     /// of the same pages, which has none.
     pub(crate) fn give_parked(&self, other: &Binding) {

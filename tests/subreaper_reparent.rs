@@ -72,6 +72,7 @@ fn production_prctl_requests() {
     let root = std::env::current_dir().unwrap();
     let path = root.join("kernel/src/syscall/prctl.rs");
     assert!(path.exists(), "missing shared prctl handler");
+    let comm = root.join("kernel/src/process/comm.rs");
     let state = reaper_state();
     run_production(format!(r#"
 extern crate alloc;
@@ -81,6 +82,9 @@ pub mod task {{ pub mod scheduler {{
 }} }}
 pub mod signal {{ pub mod constants {{ pub const NSIG: u32 = 64; }} }}
 pub mod process {{
+    #[allow(dead_code)]
+    #[path = {comm:?}]
+    pub mod comm;
     pub mod process {{ pub use crate::ReaperState; }}
     #[derive(Clone, Copy, PartialEq)]
     pub struct ProcessId(u64);
@@ -90,10 +94,10 @@ pub mod process {{
         pub fn dumpable(&self) -> bool {{ self.0 }}
         pub fn set_dumpable(&mut self, dumpable: bool) {{ self.0 = dumpable; }}
     }}
-    pub struct Row {{ pub reaper: super::ReaperState, pub thread_group_id: Option<u64>, pub cred: Cred }}
+    pub struct Row {{ pub reaper: super::ReaperState, pub thread_group_id: Option<u64>, pub cred: Cred, pub comm: comm::Comm }}
     impl Row {{
         pub fn new(thread_group_id: Option<u64>) -> Self {{
-            Self {{ reaper: super::ReaperState::try_new_process().unwrap(), thread_group_id, cred: Cred(true) }}
+            Self {{ reaper: super::ReaperState::try_new_process().unwrap(), thread_group_id, cred: Cred(true), comm: comm::Comm::new(b"cases") }}
         }}
     }}
     // The caller is thread 9 of process 10. `others` are rows it must reach
@@ -102,6 +106,9 @@ pub mod process {{
     impl Manager {{
         pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Row)> {{
             (tid == 9).then_some((ProcessId(10), &self.row))
+        }}
+        pub fn find_process_by_thread_mut(&mut self, tid: u64) -> Option<(ProcessId, &mut Row)> {{
+            (tid == 9).then_some((ProcessId(10), &mut self.row))
         }}
         pub fn group_rows_mut(&mut self, group: u64) -> impl Iterator<Item = &mut Row> {{
             std::iter::once((10, &mut self.row)).chain(self.others.iter_mut().map(|(id, row)| (*id, row)))
@@ -136,6 +143,9 @@ pub mod syscall {{
             unsafe {{ ptr.write_unaligned(*value); }}
             Ok(())
         }}
+        pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {{
+            if (ptr as usize) < 4096 {{ Err(14) }} else {{ Ok(unsafe {{ ptr.read_unaligned() }}) }}
+        }}
     }}
     // The capability requests' handler takes PR_SET_NO_NEW_PRIVS here, and
     // answers with its arguments, so a request that lost one shows.
@@ -159,17 +169,22 @@ fn requests() {{
         others: vec![(11, process::Row::new(Some(10))), (12, process::Row::new(None))],
     }});
     let mut value = [99i32, 123i32];
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(sys_prctl(37, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
-    for option in [0, 5, 36, 37, 0x42520001, 0x42520009, u64::MAX] {{
-        assert_eq!(sys_prctl(option, 0, 0), Err(38));
+    // The numbers that were Breenix's own are no requests now.
+    for option in [0, 5, 0x42520001, 0x42520007, 0x42520008, u64::MAX] {{
+        assert_eq!(sys_prctl(option, 0, 0), Err(22));
     }}
-    assert_eq!(sys_prctl(0x42520007, 2, 0), Ok(0));
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
+    let mut name = [0xffu8; 17];
+    assert_eq!(sys_prctl(15, b"a_rather_long_name\0".as_ptr() as u64, 0), Ok(0));
+    assert_eq!(sys_prctl(16, name.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(&name, b"a_rather_long_n\0\xff");
+    assert_eq!(sys_prctl(36, 2, 0), Ok(0));
+    assert_eq!(sys_prctl(37, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [1, 123]);
-    assert_eq!(sys_prctl(0x42520008, 0, 0), Err(14));
-    assert_eq!(sys_prctl(0x42520007, 0, 0), Ok(0));
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(sys_prctl(37, 0, 0), Err(14));
+    assert_eq!(sys_prctl(36, 0, 0), Ok(0));
+    assert_eq!(sys_prctl(37, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
     // PR_SET_PDEATHSIG(2const): a signal, or 0 for none. It is the process's, and
     // no fork child's.
@@ -218,7 +233,7 @@ fn requests() {{
     assert!(!state.try_fork_child().unwrap().is_subreaper());
     assert!(!state.share_thread().is_subreaper());
     *process::manager() = None;
-    assert_eq!(sys_prctl(0x42520007, 1, 0), Err(3));
+    assert_eq!(sys_prctl(36, 1, 0), Err(3));
     assert_eq!((sys_prctl(3, 0, 0), sys_prctl(4, 1, 0)), (Err(3), Err(3)));
     // PR_SCHED_CORE is refused with EINVAL, the option read as an int.
     assert_eq!(sys_prctl(62, 0, 0), Err(22));
@@ -242,17 +257,18 @@ fn production_constructors_exec_and_ancestor_selection() {
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
-        ["reaper:", "forked_without_exec:", "vfork:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:"].iter()
+        ["reaper:", "forked_without_exec:", "vfork:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:", "comm:", "exit_signal:", "shared_handlers:"].iter()
             .any(|field| line.trim_start().starts_with(field))
-    }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::").replace("super::persona::", "persona::");
-    assert_eq!(fields.lines().count(), 8);
+    }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::").replace("super::persona::", "persona::").replace("super::comm::", "comm::");
+    assert_eq!(fields.lines().count(), 11);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
-        .replacen('{', "{ let _ = (id, name, entry_point, fd_table);", 1);
+        .replacen('{', "{ let _ = (&id, &name, &entry_point, &fd_table);", 1);
     let fork = item(process_impl, "pub fn try_fork_child(").replace("child.namespaces = parent.namespaces.clone();", "");
     let methods = [new, &with_fd_table, &fork,
         item(process_impl, "pub fn note_exec(")].join("\n");
+    let comm = std::env::current_dir().unwrap().join("kernel/src/process/comm.rs");
     run_production(format!(r#"
 extern crate alloc;
 type ProcessId = u64;
@@ -274,6 +290,10 @@ mod limits {{
     }}
 }}
 {pieces}
+pub mod signal {{ pub mod constants {{ pub const SIGCHLD: u32 = 17; }} }}
+#[allow(dead_code)]
+#[path = {comm:?}]
+mod comm;
 // The execution domain's default (process::persona).
 mod persona {{ pub const PER_LINUX: u32 = 0; }}
 // What a vfork's parent waits for (process::vfork).
@@ -283,6 +303,7 @@ struct Process {{
     vfork: Option<Hold>,
     reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits>,
     ioprio: u16, persona: u32, login_tag: u64,
+    comm: comm::Comm, exit_signal: u8, shared_handlers: Option<std::sync::Arc<()>>,
 }}
 impl Process {{
     {methods}
@@ -306,7 +327,11 @@ fn lifecycle() {{
     assert!(child.vfork.is_none());
     let went_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     parent.vfork = Some(Hold(went_on.clone()));
+    // clone(2): the end of a process that has run a program is told by SIGCHLD.
+    (parent.exit_signal, parent.shared_handlers) = (10, Some(std::sync::Arc::new(())));
     parent.note_exec();
+    assert_eq!((parent.exit_signal, parent.shared_handlers.is_none()), (17, true));
+    assert_eq!(parent.comm.as_bytes(), b"");
     assert!(went_on.load(std::sync::atomic::Ordering::Acquire) && parent.vfork.is_none());
     assert!(parent.has_exec);
     assert!(!parent.forked_without_exec);
@@ -386,10 +411,11 @@ fn shared_dispatch_and_public_request_ids() {
     assert!(dispatch.contains("pub const PRCTL_SYSCALL_NUMBER: u64 = 167;"));
     assert!(item(&dispatch, "pub fn dispatch_numbered(").contains("PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2], a[3], a[4])"));
     let prctl = fs::read_to_string(root.join("kernel/src/syscall/prctl.rs")).unwrap();
-    assert!(prctl.contains("0x42520007"));
-    assert!(prctl.contains("0x42520008"));
-    assert!(prctl.contains("ENOSYS"));
+    assert!(prctl.contains("const PR_SET_CHILD_SUBREAPER: u64 = 36;"));
+    assert!(prctl.contains("const PR_GET_CHILD_SUBREAPER: u64 = 37;"));
     let wrappers = fs::read_to_string(root.join("libs/libbreenix/src/process.rs")).unwrap();
+    assert!(wrappers.contains("pub const PR_SET_CHILD_SUBREAPER: i32 = 36;"));
+    assert!(wrappers.contains("pub const PR_GET_CHILD_SUBREAPER: i32 = 37;"));
     assert!(wrappers.contains("pub fn set_child_subreaper("));
     assert!(wrappers.contains("pub fn get_child_subreaper("));
 }

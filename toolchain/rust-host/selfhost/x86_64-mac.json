@@ -1,16 +1,16 @@
 {
   "workspace": {
-    "Cargo.toml": "6601f1c4fa02bd1a3d1647ae23485bc5f1ab23d2",
-    "Cargo.lock": "9d536ab12d25f4e3f26ce4f24f4234428027f29e",
-    "bobj": "ec3106576f748c26ee5a75e13a9a264a200f55f7",
-    "bas": "abc7a83809ffab16842011edcb18e5c11bea90d6",
-    "bld": "342534156ea18cda1eea2079baa544de82b0fc43",
-    "bar": "b9d1ca8831b6ff1871065093cd3a74f48f73eafa",
-    "bnm": "a238263518708af34bb7e145ba2ae975f41e6de5",
-    "bmake": "0042ecc54dd7a4c4e5ec9acd8b2b5ba1bd317bdb",
-    "bcc": "a650a2456b5772b4f6cebbfd70b5afbfdc6fc794",
-    "brt": "1f5236dd3a01d2084e98fe1c365aab6ba22cdd6b",
-    "elfcheck": "4301ad02d2a56fb1489f740e2b5f687e8f1fdc56"
+    "Cargo.toml": "056817d6d8b195b62ed24cd4ed53f51e651c137c",
+    "Cargo.lock": "37ce4e3d60ebfa2468cfe541f3953e6e24819584",
+    "bobj": "ced43e85d4d8ecc73a75328991d784dc2ce613c9",
+    "bas": "f0d9ccbdb4bbc06347b716d3fa5705b4314d47d9",
+    "bld": "f0ebd323405699c5c8875cf300a3a354b41e3b7d",
+    "bar": "fe170f2f6cc8141bc02b291527db8a98d62d53fd",
+    "bnm": "536e8ba74e7a139ec45cb55a0dfdab8ad3c77387",
+    "bmake": "0163c7a482923050097f12dc71db8e2892876d56",
+    "bcc": "e2a33e34b1475e0540be93de9b8a0bf6945ad2f3",
+    "brt": "4a32e8047ffc59f961bb7da71fc0a5d85daf91e2",
+    "elfcheck": "9fea9b8af3b51235a85c06989b31ac8cf33b567f"
   },
   "inputs": {
     "sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-ffb67904eee61136.rlib": {
@@ -170,12 +170,12 @@
       "sha256": "45352ffa715b651cb90667a3cec668f16165f7db93d1987e923410df0434d135"
     },
     "lib/tools/libc.a": {
-      "size": 2807464,
-      "sha256": "b665483e1ddc5475c6795757e249ddd5e00b1f4006959174d9eba803fce4668d"
+      "size": 3090984,
+      "sha256": "fe3fb862bc0a08b2a198b3cf2e674f8cb475e01cc5ce98bb612ab72be23bfd9e"
     },
     "lib/tools/linker.ld": {
-      "size": 1187,
-      "sha256": "84cb49304763022d1d369cf625ed1bc95ed82c3bbcff13c3af83df0c63317033"
+      "size": 2023,
+      "sha256": "13ff5137a6927607806c16a5beac3336b89d501ee1ffcec425a4511a5b093837"
     },
     "mac-twin-rustc": {
       "size": 50616,
@@ -186,8 +186,8 @@
       "sha256": "c94f91a8521438c5bc4a69df5a7e2de28d7128b6bc637299bb17006f66b77556"
     },
     "host-bld": {
-      "size": 688160,
-      "sha256": "a5ad56fae017ce84a5c150c9e91cd245bdfc50116639c56b589e7fa55de7dd66"
+      "size": 589936,
+      "sha256": "9a78448a3939dc8cde2ad933261db2713a2d3e3897fb6bdca94e9f8573494479"
     }
   },
   "packages": [
@@ -203,32 +203,32 @@
   "comparison": "two distinct source and target roots; byte-for-byte equality",
   "outputs": {
     "bas": {
-      "size": 459144,
-      "sha256": "ab4417481296ef21ccd458b6cbb3a28e467c388a6d12e4abeefb36536ef02d56"
+      "size": 439872,
+      "sha256": "6309e040c7a0d9451e3b8bb8a94f0a38d4c985eea17862a34e1811f68a000d1c"
     },
     "bld": {
-      "size": 518664,
-      "sha256": "925197479ca2b7631f56d86c4a575548fa2e2030d79598b7f3ba7c5437103161"
+      "size": 497272,
+      "sha256": "a68873500e38bb0ac43df9e3f5f2bf068997dcaa60520069f5663dd3e0d22faf"
     },
     "bar": {
-      "size": 245936,
-      "sha256": "448b84202b0b789d6f87918b0071f80dabaabdbd348ff4e8341b9c31c3a80695"
+      "size": 382584,
+      "sha256": "fb530e7660ef39790abbdcabf680ebb14184978c82ba5d141c18cff81ae7cb1e"
     },
     "bnm": {
-      "size": 241520,
-      "sha256": "0fe5efea825a1c8a1e1e301f1388fde7807c44ddc8e6b697555de14387f47639"
+      "size": 222784,
+      "sha256": "20c870513af62192f7f8fcefe3822356596cb372c7504267b817bc42b781bc34"
     },
     "bmake": {
-      "size": 671656,
-      "sha256": "02f754da1b58a2666ad701c2ada2ae5b3830dc8cb6c4531b4c4925b11110bac2"
+      "size": 632552,
+      "sha256": "5295ef39549cc85356012da3ec729d0f1ac4aa3b41b3ec19aa9a0e113c303137"
     },
     "bcc": {
-      "size": 1420232,
-      "sha256": "c2ee8af28e374f6a909f7f83c9f513b164d0cd11e6f8859f63cc952d1cb79407"
+      "size": 1386296,
+      "sha256": "4356f234dcc1827e739ee9f00211617c01bedabc5a1e999bf4f1059103ae5c82"
     },
     "libbobj.rlib": {
-      "size": 331040,
-      "sha256": "5bf0c63d384c6fd69789f878c6479b71b8cd49bfe9bc4336cee562c5504e6a9f"
+      "size": 331072,
+      "sha256": "9641dcff78e9e6ae866dd3cfe1ce27528297a6f0fcbc73f6d1445acb310e75b7"
     }
   },
   "compiler_identity": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7",
@@ -251,7 +251,7 @@
     "--target",
     "<fixture>/targets/x86_64-breenix.json",
     "--manifest-path",
-    "<source>/toolchain/Cargo.toml",
+    "<source>/Cargo.toml",
     "-p",
     "<package>",
     "--target-dir",

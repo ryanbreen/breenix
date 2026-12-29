@@ -9,6 +9,7 @@ mod installed;
 mod ipc;
 mod keyboard;
 mod kmsg;
+mod leftovers;
 mod selection;
 mod vt;
 

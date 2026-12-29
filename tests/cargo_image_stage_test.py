@@ -58,27 +58,30 @@ class CargoImageStageTest(unittest.TestCase):
         self.check_arm_image('self-host')
 
     def test_arm_self_host_fixture_keeps_raw_image(self):
-        fixture = runpy.run_path(str(ROOT / 'scripts/rust-host/selfhost-fixture.py'))['main']
+        with patch('sys.path', [str(ROOT / 'scripts/rust-host'), *sys.path]):
+            fixture = runpy.run_path(str(ROOT / 'scripts/rust-host/selfhost-fixture.py'))['main']
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             repo = root / 'repo'
             (repo / 'toolchain/rust-host/selfhost').mkdir(parents=True)
-            (repo / 'toolchain/Cargo.toml').write_text('workspace')
+            (repo / 'toolchain/Cargo.toml').write_text('members = ["bobj"]\n')
+            (repo / 'toolchain/Cargo.lock').write_text('')
             (repo / 'build').mkdir()
             (repo / 'build/wonderland').symlink_to(ROOT / 'build/wonderland')
             subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-            subprocess.run(['git', '-C', str(repo), 'add', 'toolchain/Cargo.toml'], check=True)
+            subprocess.run(['git', '-C', str(repo), 'add', 'toolchain'], check=True)
             subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture',
                             '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture'], check=True)
-            tree_id = subprocess.check_output(['git', '-C', str(repo), 'rev-parse',
-                                               'HEAD:toolchain/Cargo.toml'], text=True).strip()
+            tree_ids = {name: subprocess.check_output(['git', '-C', str(repo), 'rev-parse',
+                                                       f'HEAD:toolchain/{name}'], text=True).strip()
+                        for name in ('Cargo.toml', 'Cargo.lock')}
             (repo / 'toolchain/rust-host/selfhost/aarch64-mac.json').write_text(
-                json.dumps({'workspace': {'Cargo.toml': tree_id}}))
+                json.dumps({'workspace': tree_ids}))
             formatter = root / 'mkfs'
             formatter.write_text("#!/bin/sh\nsize=$3\npython3 -c 'import sys; open(sys.argv[1], \"wb\").truncate(int(sys.argv[2]))' \"$6\" \"$size\"\nprintf '0 1\\n%s 1\\n' \"$((size / 4096 - 1))\"\n")
             formatter.chmod(0o755)
             disk = root / 'scratch.dat'
-            with patch.dict(fixture.__globals__, ROOT=repo):
+            with patch.dict(fixture.__globals__, ROOT=repo, LIBRARIES=[]):
                 fixture(root / 'tree', formatter, disk, 'aarch64')
             record = json.loads((root / 'self-host-build.json').read_text())
             image = root / 'tree.img'

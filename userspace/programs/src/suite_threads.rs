@@ -32,6 +32,8 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::Arc;
 
+mod suite_clone;
+
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const MMAP: u64 = 9;
@@ -50,7 +52,6 @@ mod nr {
     pub const SCHED_SETSCHEDULER: u64 = 144;
     pub const SCHED_GETSCHEDULER: u64 = 145;
     pub const SCHED_GET_PRIORITY_MIN: u64 = 147;
-    pub const CLONE: u64 = 56;
     pub const EXIT: u64 = 60;
     pub const ARCH_PRCTL: u64 = 158;
     pub const GETTID: u64 = 186;
@@ -81,7 +82,6 @@ mod nr {
     pub const SCHED_GETPARAM: u64 = 121;
     pub const SCHED_GET_PRIORITY_MIN: u64 = 126;
     pub const GETTID: u64 = 178;
-    pub const CLONE: u64 = 220;
     pub const EXIT: u64 = 93;
     pub const FUTEX: u64 = 98;
     pub const SCHED_SETAFFINITY: u64 = 122;
@@ -3698,7 +3698,9 @@ fn tls_kernel_settls() -> CaseResult {
         let stack = sc(nr::MMAP, &[0, STACK, 3, 0x22, u64::MAX, 0]);
         check(stack > 0, &format!("mmap of the thread's stack returned {}", shown(stack)))?;
         let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS;
-        let tid = sc(nr::CLONE, &[flags, stack as u64 + STACK, settls_thread as usize as u64, 0, 0, tls]);
+        let args = libbreenix::process::CloneArgs { flags, stack: stack as u64, stack_size: STACK, tls, ..Default::default() };
+        // SAFETY: the stack is the thread's alone, and it ends in settls_thread.
+        let tid = unsafe { libbreenix::process::clone_onto(&args, settls_thread, 0) };
         check(tid > 0, &format!("clone(CLONE_SETTLS) returned {}", shown(tid)))?;
         check(until(2000, || SETTLS_DONE.load(SeqCst) == 1), "the CLONE_SETTLS thread did not run within 2 s")?;
         let seen = SETTLS_SEEN.load(SeqCst);
@@ -4629,6 +4631,26 @@ static SUITE: Suite = suite("threads", "Threads", &[
         case("fifo-preempt", "A higher-priority SCHED_FIFO thread waking preempts a lower-priority one at once", sc_fifo_preempt),
         case("kernel-getscheduler", "Linux ABI: sched_getscheduler(0) reports SCHED_OTHER", sc_kernel_getscheduler),
         case("kernel-setscheduler", "Linux ABI: sched_setscheduler and sched_getparam set and read a thread's SCHED_FIFO priority", sc_kernel_setscheduler),
+    ]),
+    category("clone", "clone(2), clone3(2) & what a C library needs around them", &[
+        case("clone-refusals", "clone(2) refuses the flags that do not go together, and takes those that do", || suite_clone::run("clone-refusals")),
+        case("clone-clone3-refusals", "clone3(2) refuses the flags, signals, and stacks that clone(2) says, and leaves no child", || suite_clone::run("clone3-refusals")),
+        case("clone-sizes", "clone3 takes each size of its structure, a larger one when the rest is zero, and no other", || suite_clone::run("sizes")),
+        case("clone-threads", "Threads made by both calls have the thread pointer, the IDs in memory, and the wake at their end that their flags ask for", || suite_clone::run("threads")),
+        case("clone-registers", "A child of either call starts with the registers of its maker, and 0 as the result", || suite_clone::run("registers")),
+        case("clone-child-word", "CLONE_CHILD_SETTID puts a child's number into its own copy of the memory, on a page that nobody has touched too", || suite_clone::run("child-word")),
+        case("clone-without-clone3", "Where a seccomp filter answers that there is no clone3, a program starts threads by clone, and gets an error when clone is refused too", || suite_clone::run("without-clone3")),
+        case("clone-pidfd", "CLONE_PIDFD gives a descriptor of the child, or of a thread, that closes on exec and says when it has ended", || suite_clone::run("pidfd")),
+        case("clone-set-tid", "set_tid gives a child a number that is free, and refuses one that is not", || suite_clone::run("set-tid")),
+        case("clone-exit-signals", "A child ends with the signal that it was made with, and one without needs __WCLONE or __WALL to be waited for", || suite_clone::run("exit-signals")),
+        case("clone-parent", "CLONE_PARENT gives a child its maker's parent", || suite_clone::run("parent")),
+        case("clone-signals", "CLONE_SIGHAND shares the signal actions, and a child on the same memory alone starts without an alternate stack", || suite_clone::run("signals")),
+        case("clone-shared-memory", "A child on its maker's memory that is no thread is a process of its own", || suite_clone::run("shared-memory")),
+        case("clone-vfork-forms", "CLONE_VFORK holds the maker until the child has ended or executed, whatever else is shared", || suite_clone::run("vfork-forms")),
+        case("clone-tid-address", "set_tid_address names the word that a thread's end clears and wakes", || suite_clone::run("tid-address")),
+        case("clone-robust-list", "set_robust_list and get_robust_list keep each thread's list, with the errors that they document", || suite_clone::run("robust-list")),
+        case("clone-robust-ends", "The end of a thread, an exit, a signal, and an exec free the locks on the robust list, and wake a waiter", || suite_clone::run("robust-ends")),
+        case("clone-library-calls", "membarrier, futex with private and with a bitset, madvise, and prctl answer as a C library needs", || suite_clone::run("library-calls")),
     ]),
 ]);
 

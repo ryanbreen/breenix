@@ -10,13 +10,12 @@ them. The other five kinds have the initial namespace alone; user namespaces are
 | `/proc/<pid>/ns/` | Real | Ten links: `cgroup`, `ipc`, `mnt`, `net`, `pid`, `pid_for_children`, `time`, `time_for_children`, `user`, and `uts` |
 | `NS_GET_NSTYPE`, `NS_GET_USERNS`, `NS_GET_PARENT`, `NS_GET_OWNER_UID` | Real | Below |
 | Other nsfs requests (`NS_GET_MNTNS_ID`, the PID translations, and `NS_MNT_*`) | Not supported | ENOTTY |
-| unshare(2), and clone(2)'s `CLONE_NEWNS`, `CLONE_NEWUTS`, and `CLONE_NEWIPC` | Real | A new namespace, for root |
+| unshare(2), and clone(2)'s and clone3(2)'s `CLONE_NEWNS`, `CLONE_NEWUTS`, and `CLONE_NEWIPC` | Real | A new namespace, for root |
 | Their `CLONE_NEWCGROUP`, `CLONE_NEWNET`, `CLONE_NEWPID`, `CLONE_NEWTIME`, and `CLONE_NEWUSER` | Not supported | EINVAL, as from a kernel built without them |
 | setns(2) by namespace file or pidfd | Real | Below |
 | A bind mount of a namespace file | Real | The mount keeps the namespace |
 | pivot_root(2) | Real, in a created mount namespace | EINVAL in the initial one |
 | `/proc/<pid>/mounts`, `mountinfo`, `root`, and `cwd` | Real | Those of the process's mount namespace |
-| clone3(2) | Not in the kernel, with or without these flags | ENOSYS |
 
 ## Sources
 

@@ -1,5 +1,6 @@
 use crate::accounts::{self, Caller};
 use crate::fixture;
+use crate::leftovers::{self, Leftovers};
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
 use bu_harness::process_fixture::Tree;
 use std::fs::{self, DirBuilder, File};
@@ -84,6 +85,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         .mode(0o700)
         .create(&root)
         .map_err(|e| format!("{}: {e}", root.display()))?;
+    let left = Leftovers(root.clone());
     // The btest account passes through to the directories of its own cases.
     if callers
         .iter()
@@ -147,6 +149,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             }
             None => run(),
         };
+        leftovers::end(&scratch);
         let comparison = budget.check().and(comparison);
         remaining = budget.remaining.get();
         let cleanup = remove_scratch(&scratch);
@@ -181,6 +184,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         }
         cases.push(Json::Object(fields));
     }
+    drop(left);
     remove_scratch(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     if let Some(error) = stream_error {
         return Err(error);

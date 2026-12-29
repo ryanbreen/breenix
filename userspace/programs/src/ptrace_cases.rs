@@ -487,13 +487,6 @@ fn stack() -> u64 {
     assert!(base > 0, "mmap");
     base as u64 + 65536
 }
-/// Where Breenix's clone starts a thread: at the function that its third argument names, with the fourth as
-/// its argument. Linux ignores both, and starts it after the call.
-extern "C" fn started(body: extern "C" fn()) -> ! {
-    body();
-    sc(nr::EXIT, &[0]);
-    unreachable!()
-}
 /// Make a thread, or a child, that runs `body` on a stack of its own and then ends.
 fn clone_with(flags: u64, stack: u64, body: extern "C" fn()) -> i64 {
     let top = (stack - 16) as *mut u64;
@@ -504,8 +497,7 @@ fn clone_with(flags: u64, stack: u64, body: extern "C" fn()) -> i64 {
     #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!("svc #0", "cbnz x0, 2f", "ldr x9, [sp]", "blr x9", "mov x0, #0", "mov x8, #93", "svc #0", "2:",
-            in("x8") nr::CLONE, inlateout("x0") flags => result, in("x1") top, in("x2") started as *const (),
-            in("x3") body as *const (), in("x4") 0,
+            in("x8") nr::CLONE, inlateout("x0") flags => result, in("x1") top, in("x2") 0, in("x3") 0, in("x4") 0,
             lateout("x9") _, lateout("x30") _, clobber_abi("C"));
     }
     // SAFETY: as above.
@@ -513,7 +505,7 @@ fn clone_with(flags: u64, stack: u64, body: extern "C" fn()) -> i64 {
     unsafe {
         core::arch::asm!("syscall", "test rax, rax", "jnz 2f", "pop rax", "call rax", "xor edi, edi", "mov eax, 60",
             "syscall", "2:", inlateout("rax") nr::CLONE as i64 => result, in("rdi") flags, in("rsi") top,
-            in("rdx") started as *const (), in("r10") body as *const (), in("r8") 0, clobber_abi("C"));
+            in("rdx") 0, in("r10") 0, in("r8") 0, clobber_abi("C"));
     }
     result
 }
@@ -982,14 +974,20 @@ fn install_filter_of(traced: u64) {
     if sc(nr::PRCTL, &[38, 1, 0, 0, 0]) != 0 || sc(nr::SECCOMP, &[1, 0, head.as_ptr() as u64]) != 0 { exit(99); }
 }
 
+/// The argument of the call that a tracer skips, a number that no process has.
+const ARGUMENT: u64 = 0x7fff_0007;
+/// What a call that a tracer skips leaves for a result: x86-64 has put ENOSYS there before the
+/// tracer looks, and on ARM64 the register of the result still holds the first argument.
+const SKIPPED: i64 = if cfg!(target_arch = "x86_64") { -38 } else { ARGUMENT as i64 };
+
 fn filter() -> String {
     let mut log = String::new();
     let body = || {
         install_filter();
         let first = sc(nr::GETPPID, &[]);
         sc(nr::GETUID, &[]);
-        let second = sc(nr::GETPPID, &[]);
-        exit(if first > 0 && second == -38 { 5 } else if first == -38 { 38 } else { 6 });
+        let second = sc(nr::GETPPID, &[ARGUMENT]);
+        exit(if first > 0 && second == SKIPPED { 5 } else if first == -38 { 38 } else { 6 });
     };
     // With the event and a tracer that goes from event to event.
     let mut t = Traced::start(O_SECCOMP, body);

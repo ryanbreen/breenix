@@ -2,7 +2,7 @@
 use super::ShmObject;
 use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::ipc::object::{DirentBatch, IpcFile};
+use crate::ipc::object::{Deliver, DirentBatch, IpcFile};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::sync::{SleepGuard, SleepLock};
 use crate::memory::vma::{MmapFlags, Protection};
@@ -121,12 +121,90 @@ pub struct ShmFile {
     writable: bool,
     linkable: bool,
     position: IrqSafeMutex<u64>,
+    /// memfd_create(2)'s name for it, which only /proc shows.
+    memfd: Option<Vec<u8>>,
 }
 impl core::fmt::Debug for ShmFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ShmFile")
             .field("object", &self.object)
             .finish()
+    }
+}
+impl ShmFile {
+    /// A memory object of the caller's under no name in /dev/shm, open for
+    /// reading and writing, with the 0777 that Linux gives it.
+    pub(crate) fn memfd(name: Vec<u8>) -> Result<Self, u64> {
+        let cred = crate::fs::permissions::Credentials::current(false)?;
+        let object = ShmObject::new(0, 0o777, cred.euid, cred.egid)?;
+        object.unlink();
+        Ok(Self { object, writable: true, linkable: false, position: IrqSafeMutex::new(0), memfd: Some(name) })
+    }
+    /// Up to `count` bytes from `at`.
+    fn copied(&self, at: u64, count: usize) -> Result<Vec<u8>, u64> {
+        let _io = self.object.io_guard();
+        let len = (count as u64)
+            .min(self.object.size().saturating_sub(at))
+            .min(64 * 1024) as usize;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| errno::ENOMEM as u64)?;
+        bytes.resize(len, 0);
+        let mut done = 0;
+        while done < len {
+            let offset = at + done as u64;
+            let part =
+                (len - done).min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
+            if let Some(frame) = self.object.frame_at(offset) {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (crate::memory::physical_memory_offset().as_u64()
+                            + frame.start_address().as_u64()
+                            + offset % super::PAGE_SIZE)
+                            as *const u8,
+                        bytes.as_mut_ptr().add(done),
+                        part,
+                    );
+                }
+                super::release_frame(frame);
+            }
+            done += part;
+        }
+        Ok(bytes)
+    }
+    /// Write `bytes` at `at`, or after the last byte: how many, and from where.
+    fn put(&self, at: Option<u64>, bytes: &[u8]) -> Result<(u64, u64), u64> {
+        let _io = self.object.io_guard();
+        let start = at.unwrap_or_else(|| self.object.size());
+        if bytes.is_empty() {
+            return Ok((0, start));
+        }
+        let end = start
+            .checked_add(bytes.len() as u64)
+            .filter(|v| *v <= i64::MAX as u64)
+            .ok_or(errno::EFBIG as u64)?;
+        if end > self.object.size() && end > crate::syscall::resource::current_fsize() {
+            crate::syscall::resource::signal_fsize();
+            return Err(errno::EFBIG as u64);
+        }
+        let mut done = 0;
+        while done < bytes.len() {
+            let offset = start + done as u64;
+            let part = (bytes.len() - done)
+                .min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
+            // A page that cannot be backed is no room for the data:
+            // write(2) gives ENOSPC there and lists no ENOMEM.
+            if let Err(e) = self.object.write_page_locked(offset, &bytes[done..done + part]) {
+                let e = if e == errno::ENOMEM as u64 { errno::ENOSPC as u64 } else { e };
+                return if done == 0 { Err(e) } else { Ok((done as u64, start)) };
+            }
+            done += part;
+        }
+        Ok((done as u64, start))
+    }
+    pub(crate) fn memfd_name(&self) -> Option<&[u8]> {
+        self.memfd.as_deref()
     }
 }
 impl IpcFile for ShmFile {
@@ -164,42 +242,24 @@ impl IpcFile for ShmFile {
     }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         let old = reserve_position(&self.position);
-        let _io = self.object.io_guard();
-        let result = (|| {
-            let len = (count as u64)
-                .min(self.object.size().saturating_sub(old))
-                .min(64 * 1024) as usize;
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(len)
-                .map_err(|_| errno::ENOMEM as u64)?;
-            bytes.resize(len, 0);
-            let mut done = 0;
-            while done < len {
-                let offset = old + done as u64;
-                let part =
-                    (len - done).min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
-                if let Some(frame) = self.object.frame_at(offset) {
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            (crate::memory::physical_memory_offset().as_u64()
-                                + frame.start_address().as_u64()
-                                + offset % super::PAGE_SIZE)
-                                as *const u8,
-                            bytes.as_mut_ptr().add(done),
-                            part,
-                        );
-                    }
-                    super::release_frame(frame);
-                }
-                done += part;
-            }
-            crate::syscall::userptr::write_user_bytes(buf, bytes.as_ptr(), len)
+        let result = self.copied(old, count).and_then(|bytes| {
+            crate::syscall::userptr::write_user_bytes(buf, bytes.as_ptr(), bytes.len())
                 .map_err(|_| errno::EFAULT as u64)?;
-            Ok(len as u64)
-        })();
+            Ok(bytes.len() as u64)
+        });
         *self.position.lock() = old + result.as_ref().copied().unwrap_or(0);
         result
+    }
+    fn takes_offset(&self) -> bool {
+        true
+    }
+    fn read_at(&self, count: usize, offset: u64, _nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
+        let bytes = self.copied(offset, count)?;
+        deliver(&bytes)?;
+        Ok(bytes.len() as u64)
+    }
+    fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<u64, u64> {
+        self.put(Some(offset), bytes).map(|(written, _)| written)
     }
     fn write_buffer_size(&self, requested: usize) -> usize {
         // Return a short write rather than allocate a request-sized kernel copy.
@@ -208,37 +268,9 @@ impl IpcFile for ShmFile {
     }
     fn write(&self, bytes: &[u8], append: bool) -> Result<u64, u64> {
         let old = reserve_position(&self.position);
-        let _io = self.object.io_guard();
-        let start = if append { self.object.size() } else { old };
-        let result = (|| {
-            if bytes.is_empty() {
-                return Ok(0);
-            }
-            let end = start
-                .checked_add(bytes.len() as u64)
-                .filter(|v| *v <= i64::MAX as u64)
-                .ok_or(errno::EFBIG as u64)?;
-            if end > self.object.size() && end > crate::syscall::resource::current_fsize() {
-                crate::syscall::resource::signal_fsize();
-                return Err(errno::EFBIG as u64);
-            }
-            let mut done = 0;
-            while done < bytes.len() {
-                let offset = start + done as u64;
-                let part = (bytes.len() - done)
-                    .min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
-                // A page that cannot be backed is no room for the data:
-                // write(2) gives ENOSPC there and lists no ENOMEM.
-                if let Err(e) = self.object.write_page_locked(offset, &bytes[done..done + part]) {
-                    let e = if e == errno::ENOMEM as u64 { errno::ENOSPC as u64 } else { e };
-                    return if done == 0 { Err(e) } else { Ok(done as u64) };
-                }
-                done += part;
-            }
-            Ok(done as u64)
-        })();
-        *self.position.lock() = result.as_ref().map_or(old, |n| start + n);
-        result
+        let result = self.put((!append).then_some(old), bytes);
+        *self.position.lock() = result.as_ref().map_or(old, |(written, start)| start + written);
+        result.map(|(written, _)| written)
     }
     fn truncate(&self, len: u64) -> Result<(), u64> {
         let _io = self.object.io_guard();
@@ -338,6 +370,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
                     writable: true,
                     linkable: flags & O_EXCL == 0,
                     position: IrqSafeMutex::new(0),
+                    memfd: None,
                 })
                 .map_err(|_| errno::ENOMEM as u64)?;
                 return slot.install(FileDescriptor::try_opened(FdKind::Ipc(file), flags)?);
@@ -379,6 +412,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
                     writable: flags & 3 != 0,
                     linkable: false,
                     position: IrqSafeMutex::new(0),
+                    memfd: None,
                 })
                 .map_err(|_| errno::ENOMEM as u64)?;
                 let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
@@ -398,6 +432,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
                     writable: flags & 3 != 0,
                     linkable: false,
                     position: IrqSafeMutex::new(0),
+                    memfd: None,
                 })
                 .map_err(|_| errno::ENOMEM as u64)?;
                 let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
@@ -478,6 +513,7 @@ pub fn stat_path(path: &str, st: &mut Stat) -> Option<Result<Option<ShmFile>, u6
                 writable: false,
                 linkable: false,
                 position: IrqSafeMutex::new(0),
+                memfd: None,
             };
             file.fill_stat(st);
             Ok(Some(file))

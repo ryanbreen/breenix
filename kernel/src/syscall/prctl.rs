@@ -3,7 +3,7 @@
 //! (`syscall::capability`) and about seccomp filters (`syscall::seccomp`), and
 //! its PR_SCHED_CORE, which Breenix does not support.
 
-use super::errno::{EINVAL, ENOSYS, ESRCH};
+use super::errno::{EINVAL, ESRCH};
 use super::{userptr::{copy_from_user, copy_to_user}, SyscallResult};
 use crate::process::comm::{Comm, SIZE};
 
@@ -23,8 +23,10 @@ const PR_SET_DUMPABLE: u32 = 4;
 const PR_SET_NAME: u32 = 15;
 const PR_GET_NAME: u32 = 16;
 
-const PR_SET_CHILD_SUBREAPER: u64 = 0x42520007;
-const PR_GET_CHILD_SUBREAPER: u64 = 0x42520008;
+/// PR_SET_CHILD_SUBREAPER(2const) and PR_GET_CHILD_SUBREAPER(2const) (rust-lang
+/// libc crate, 36 and 37).
+const PR_SET_CHILD_SUBREAPER: u64 = 36;
+const PR_GET_CHILD_SUBREAPER: u64 = 37;
 
 /// PR_SCHED_CORE (rust-lang libc crate, 62): core scheduling, which keeps
 /// tasks that do not trust each other off the SMT siblings of one core.
@@ -74,7 +76,8 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
         _ => (),
     }
     if option != PR_SET_CHILD_SUBREAPER && option != PR_GET_CHILD_SUBREAPER {
-        return SyscallResult::Err(ENOSYS as u64);
+        // prctl(2)'s errno for an operation that is not recognized.
+        return SyscallResult::Err(EINVAL as u64);
     }
     let state = match caller_state() {
         Ok(state) => state,

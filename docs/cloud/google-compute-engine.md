@@ -147,8 +147,10 @@ certificates, stays. Only an sshd brings a file of `/etc`: `sshd_config`, to a m
 scripts/lanes.py run --task 'cloud kernel' --branch main -- scripts/cloud/update-kernel HOST
 ```
 
-It checks that the machine's partition table is the one that `google-image` makes, and that the running kernel has the
-EFI partition where the table does. Then it makes a new EFI volume, writes the used part of it to the EFI partition,
+It checks that the machine's partition table is the one that `google-image` makes, that the running kernel has the
+EFI partition where the table does, and that the machine's programs are not older than the kernel can run: when
+`kernel/Cargo.toml` names a commit as `programs`, the programs of that commit or a later one go to the machine before
+the kernel. Then it makes a new EFI volume, writes the used part of it to the EFI partition,
 reads it back, compares it, restarts the machine, and waits until a new kernel answers. It fails when that kernel is of
 another commit than the one it sent. The EFI partition is not mounted, so root may write to it while the system runs.
 The partitions of the system and of `/home` are mounted, and nothing opens them, or the whole disk, for writing. A
