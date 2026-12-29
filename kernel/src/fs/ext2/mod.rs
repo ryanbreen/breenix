@@ -3,6 +3,7 @@
 //! The Second Extended Filesystem (ext2) is a classic Linux filesystem.
 //! This module provides structures and functions for parsing ext2 filesystems.
 
+mod acl;
 pub mod adapter;
 #[cfg(feature = "ext2_lock_race")]
 pub mod lock_race;
@@ -16,6 +17,7 @@ pub mod block_group;
 pub mod create_node;
 pub mod dir;
 pub mod errno;
+mod ext4;
 mod directory_io;
 mod data_ops;
 mod directory_extension;
@@ -25,8 +27,9 @@ pub mod file;
 pub mod generation;
 pub mod inode;
 mod inode_index;
+mod journal;
 pub mod live_inode;
-mod mount_device;
+pub(crate) use crate::block::mount_device;
 pub(crate) mod mapped_io;
 mod namespace_alloc;
 mod namespace_ops;
@@ -35,6 +38,9 @@ mod reclaim;
 mod rename;
 mod sectors;
 pub mod superblock;
+mod volume;
+mod xattr;
+use volume::mount_volume;
 pub mod writeback;
 mod write;
 
@@ -50,10 +56,11 @@ pub use format::FORMAT;
 
 use crate::block::{claims::{Claim, Refused}, BlockDevice, BlockError};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use spin::RwLock;
 
 use create_node::dir_entry_type;
+use reclaim::PendingShrink;
 
 /// What statfs reports for a mounted ext2 filesystem.
 #[derive(Clone, Copy, Debug)]
@@ -94,12 +101,10 @@ pub struct Ext2Fs {
     /// pass starts after it.
     eviction_cursor: u32,
     shrink_reclaims: alloc::collections::BTreeMap<u32, PendingShrink>,
-}
-
-struct PendingShrink {
-    progress: reclaim::Reclaim,
-    owner: alloc::sync::Weak<()>,
-    failed: bool,
+    /// The preallocations under way, and those that were given up.
+    reserving: Vec<write::Reserving>,
+    /// Set for a mount that mount(2) made: how it is to be left.
+    volume: Option<volume::Volume>,
 }
 
 /// A live truncate caller owns its suffix work across mount-guard releases.
@@ -119,7 +124,10 @@ impl Drop for ShrinkTicket {
 pub(crate) const EXT2_READ_ONLY: &str = "Read-only filesystem";
 
 /// Bitmap transitions suffix/orphan reclamation performs per write-guard hold.
-const RECLAIM_BUDGET: usize = 128;
+const RECLAIM_BUDGET: usize = 1024;
+
+/// How often a caller asks again for memory that a step was refused.
+const MEMORY_TRIES: u32 = 10;
 
 /// What a finalizer pass left behind.
 pub(super) enum Finalize {
@@ -127,7 +135,7 @@ pub(super) enum Finalize {
     Idle,
     /// The budget ran out; continue after releasing the guard.
     More,
-    /// An I/O step failed; retry after the service's delay.
+    /// An I/O step failed, or memory is short; retry after the service's delay.
     Retry,
 }
 
@@ -180,7 +188,7 @@ impl Ext2Fs {
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
     ) -> Result<Self, &'static str> {
-        Self::mount(device, mount_id, true)
+        Self::mount(device, mount_id, true, false)
     }
 
     /// A mount that reads every block from the device: the fault-injection
@@ -190,46 +198,40 @@ impl Ext2Fs {
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
     ) -> Result<Self, &'static str> {
-        Self::mount(device, mount_id, false)
+        Self::mount(device, mount_id, false, false)
     }
 
     fn mount(
         device: alloc::boxed::Box<dyn BlockDevice>,
         mount_id: usize,
         cached: bool,
+        noload: bool,
     ) -> Result<Self, &'static str> {
         // Before the first read, so a writer cannot change what is read here.
         let claim = Claim::mount(device.extent()).map_err(|refused| match refused {
             Refused::Busy => "The disk is open for writing",
             Refused::NoMemory => "No memory for ext2 mount",
         })?;
+        Self::mount_claimed(device, claim, mount_id, cached, noload)
+    }
+
+    fn mount_claimed(
+        device: alloc::boxed::Box<dyn BlockDevice>,
+        claim: Claim,
+        mount_id: usize,
+        cached: bool,
+        noload: bool,
+    ) -> Result<Self, &'static str> {
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
-        let superblock = Ext2Superblock::read_from(device.as_ref())
-            .map_err(block_group::device_error("Failed to read ext2 superblock"))?;
-
-        if !superblock.is_valid() {
-            return Err("Invalid ext2 magic number");
-        }
-        let access = superblock.access();
-        if access != Access::Write {
-            log::warn!("ext2: features {:#x} and {:#x}: {}", { superblock.s_feature_incompat }, { superblock.s_feature_ro_compat },
-                if access == Access::Read { "mounted read-only" } else { "not mounted" });
-        }
-        if access == Access::None {
-            return Err("ext2 features that this driver does not have");
-        }
-
-        // Read block group descriptors
-        let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
-            .map_err(block_group::table_error)?;
-
+        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
         let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
             .map_err(|_| "No memory for ext2 mount")?;
-        let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, claim, failed.clone(), cached))
-            .map_err(|_| "No memory for ext2 mount")?;
-        if access == Access::Read {
-            device.remount_read_only();
+        let mut device = mount_device::MountDevice::new(device, claim, failed.clone(), cached);
+        device.overlay = overlay;
+        let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
+        if superblock.access() == Access::Read {
+            device.set_read_only(true);
         }
         Ok(Self {
             namespace: generation::Namespace::RAW,
@@ -245,6 +247,8 @@ impl Ext2Fs {
             finalization_cursor: 0,
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
+            reserving: Vec::new(),
+            volume: None,
         })
     }
 
@@ -252,6 +256,11 @@ impl Ext2Fs {
     fn activate(&mut self, name: &str) -> Result<(), &'static str> {
         let prior = if self.superblock.s_state == 1 { "clean" } else { "unclean" };
         crate::serial_println!("[storage] {} prior state={}", name, prior);
+        self.mark_dirty()
+    }
+
+    /// Take the clean mark off a mount that can write.
+    fn mark_dirty(&mut self) -> Result<(), &'static str> {
         if !self.is_read_only() {
             self.superblock.s_state &= !1;
             self.superblock.write_to(self.device.as_ref()).map_err(block_group::device_error("Failed to mark mount dirty"))?;
@@ -274,6 +283,12 @@ impl Ext2Fs {
         self.superblock.s_state |= EXT2_ERROR_FS;
         let _ = self.superblock.write_to(self.device.as_ref());
         self.failed.store(true, Ordering::Release);
+    }
+
+    /// EIO from sync(2), fsync(2), and umount(2) once a write left the tree
+    /// inconsistent: what is on the disk is not all that was written.
+    pub(crate) fn check_written(&self) -> Result<(), &'static str> {
+        if self.failed.load(Ordering::Acquire) { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
     }
 
     /// The filesystem's size and what is free in it (statfs(2)). The free
@@ -330,7 +345,17 @@ impl Ext2Fs {
     fn finalize_metadata(&mut self) -> Finalize {
         if self.is_read_only() { return Finalize::Idle; }
         let mut budget = RECLAIM_BUDGET;
-        let mut outcome = self.finalize_shrinks(&mut budget);
+        // Those whose caller could not see to it, as it was killed.
+        let given_up = loop {
+            match self.given_up(None) {
+                Ok(Some((ino, progress))) => {
+                    self.shrink_reclaims.insert(ino, PendingShrink::new(progress, alloc::sync::Weak::new()));
+                }
+                Ok(None) => break Finalize::Idle,
+                Err(_) => break Finalize::Retry,
+            }
+        };
+        let mut outcome = self.finalize_shrinks(&mut budget).merge(given_up);
         let mut after = None;
         for _ in 0..live_inode::EVICTION_BATCH {
             let Some(object) = self.live_inodes.next_times(after) else {
@@ -456,15 +481,14 @@ impl Ext2Fs {
             if *budget == 0 {
                 return outcome.merge(Finalize::More);
             }
-            if self.shrink_reclaims[&ino].owner.strong_count() != 0 {
+            if self.shrink_reclaims[&ino].has_owner() {
                 outcome = outcome.merge(Finalize::More);
                 continue;
             }
             let mut pending = self.shrink_reclaims.remove(&ino).expect("queued shrink");
-            match pending.progress.finish(self, ino, budget) {
+            match pending.advance(self, ino, budget) {
                 Ok(true) => {}
                 result => {
-                    pending.failed |= result.is_err();
                     self.shrink_reclaims.insert(ino, pending);
                     if matches!(result, Ok(false)) {
                         return outcome.merge(Finalize::More);
@@ -545,11 +569,7 @@ impl Ext2Fs {
 
     /// Failed shrink custody belongs to this inode; unrelated files remain usable.
     pub fn check_shrink(&self, inode_num: u32) -> Result<(), &'static str> {
-        if self.shrink_reclaims.contains_key(&inode_num) {
-            Err("Unfinished ext2 shrink after I/O failure")
-        } else {
-            Ok(())
-        }
+        self.shrink_reclaims.get(&inode_num).map_or(Ok(()), |pending| Err(pending.reason()))
     }
 
     fn check_data_io(&self, ino: u32) -> Result<(), &'static str> {
@@ -714,7 +734,7 @@ impl Ext2Fs {
     /// Existing shared bindings can write or gain write protection without it;
     /// their authority, not just their dirty pages, suppresses set-ID identity.
     pub fn exec_attrs(&mut self, ino: u32, inode: &Ext2Inode) -> crate::fs::attrs::InodeAttrs {
-        let mut attrs = inode.attrs();
+        let mut attrs = self.attrs_of(ino, inode);
         if self.live_inodes.get(ino).is_some_and(|object| object.map.may_change_exec_image()) {
             attrs.mode &= !(content_privilege(inode.i_mode) as u32);
         }
@@ -775,14 +795,28 @@ impl Ext2Fs {
     /// * `inode_num` - The inode number to write
     /// * `inode` - The modified inode data
     pub fn write_inode(&mut self, inode_num: u32, inode: &Ext2Inode) -> Result<(), &'static str> {
+        self.write_inode_as(inode_num, inode, inode::Behind::Stays, None)
+    }
+
+    /// `write_inode` as `Ext2Inode::write_with`.
+    pub(crate) fn write_inode_as(
+        &mut self,
+        inode_num: u32,
+        inode: &Ext2Inode,
+        behind: inode::Behind,
+        held: Option<&mut Vec<u8>>,
+    ) -> Result<(), &'static str> {
         self.ensure_writable()?;
+        let write = || {
+            inode
+                .write_with(self.device.as_ref(), inode_num, &self.superblock, &self.block_groups, behind, held)
+                .map_err(block_group::device_error("Failed to write inode"))
+        };
         if let Some(object) = self.live_inodes.get(inode_num) {
             object.map.note_disk_write(self.durable_epoch());
-            fifo_times::write_metadata(&object.ctime_pending, || {
-                self.write_inode_disk(inode_num, inode)
-            })
+            fifo_times::write_metadata(&object.ctime_pending, write)
         } else {
-            self.write_inode_disk(inode_num, inode)
+            write()
         }
     }
 
@@ -895,15 +929,7 @@ impl Ext2Fs {
             object.map.prepare_resize(before, length)?;
         }
         let result = self.resize_file_disk(inode_num, length, unprivileged).map(|progress| {
-            progress.map(|progress| {
-                let ticket = ShrinkTicket { inode: inode_num, mount: self.mount_pin, owner, _custody: custody };
-                self.shrink_reclaims.insert(inode_num, PendingShrink {
-                    progress,
-                    owner: alloc::sync::Arc::downgrade(&ticket.owner),
-                    failed: false,
-                });
-                ticket
-            })
+            progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
         if let (Some(object), Some(before)) = (mapped, before) {
             // A shrink publishes its EOF before it can fail, so the published
@@ -917,6 +943,28 @@ impl Ext2Fs {
             object.map.repair(self, inode_num.into());
         }
         result
+    }
+
+    fn queue_shrink(
+        &mut self,
+        inode: u32,
+        progress: reclaim::Reclaim,
+        owner: alloc::sync::Arc<()>,
+        custody: crate::task::thread::KillCustody,
+    ) -> ShrinkTicket {
+        let ticket = ShrinkTicket { inode, mount: self.mount_pin, owner, _custody: custody };
+        self.shrink_reclaims.insert(inode, PendingShrink::new(progress, alloc::sync::Arc::downgrade(&ticket.owner)));
+        ticket
+    }
+
+    /// After a preallocation of `inode` that failed: take back what no other
+    /// one of that file can still need. The ticket is as `begin_resize_file_as`'s.
+    pub fn begin_give_back(&mut self, inode: u32) -> Result<Option<ShrinkTicket>, &'static str> {
+        self.ensure_writable()?;
+        let custody = crate::task::thread::KillCustody::try_enter()
+            .expect("ext2 resize requires its write guard custody");
+        let owner = alloc::sync::Arc::try_new(()).map_err(|_| "No memory for resize owner")?;
+        Ok(self.given_up(Some(inode))?.map(|(ino, progress)| self.queue_shrink(ino, progress, owner, custody)))
     }
 
     /// Relatime: update after modification/change or once a day. Reload under
@@ -1834,19 +1882,26 @@ impl Ext2WriteGuard {
 
     /// Finish this syscall's suffix, keeping errors with their producer.
     /// Readers may run between batches; other mutators wait for the ticket.
+    /// While memory stays short the service has the rest: the file ends where
+    /// it is to end already, and nobody waits.
     pub fn finish_shrink(mut self, ticket: ShrinkTicket) -> Result<Self, &'static str> {
         let slot = self.slot;
+        let mut refusals = 0;
         loop {
             let fs = self.as_mut().ok_or("Missing ext2 mount")?;
             ticket.mount.verify(fs)?;
             let mut pending = fs.shrink_reclaims.remove(&ticket.inode).ok_or("Missing ext2 shrink")?;
-            assert!(pending.owner.ptr_eq(&alloc::sync::Arc::downgrade(&ticket.owner)));
+            assert!(pending.is_of(&ticket.owner));
             let mut budget = RECLAIM_BUDGET;
-            let result = pending.progress.finish(fs, ticket.inode, &mut budget);
+            let result = pending.advance(fs, ticket.inode, &mut budget);
             if matches!(result, Ok(true)) { return Ok(self); }
-            pending.failed |= result.is_err();
             fs.shrink_reclaims.insert(ticket.inode, pending);
-            if result.is_err() { return Err("Failed to reclaim resized suffix"); }
+            match result {
+                Ok(_) => {}
+                Err(reclaim::ReclaimError::NoMemory) if refusals == MEMORY_TRIES => return Ok(self),
+                Err(reclaim::ReclaimError::NoMemory) => refusals += 1,
+                Err(_) => return Err("Failed to reclaim resized suffix"),
+            }
             if crate::task::thread::current_kill_pending() { return Err(EXT2_ACQUIRE_KILLED); }
             drop(self);
             writeback::pause(1_000_000);
@@ -1856,7 +1911,8 @@ impl Ext2WriteGuard {
 
     /// Preserve writer serialization while allowing unrelated readers through.
     /// A killed caller's healthy work finishes in the service before a new
-    /// mutator enters. Failed suffixes retain their per-inode retry policy.
+    /// mutator enters. Suffixes that failed, or that lack memory, retain their
+    /// per-inode retry policy.
     fn wait_for_shrink_writer(mut self) -> Result<Self, &'static str> {
         let _wait_custody = crate::task::thread::KillCustody::try_enter()
             .expect("ext2 writer wait requires its write guard custody");
@@ -1865,7 +1921,7 @@ impl Ext2WriteGuard {
         loop {
             if let Some(fs) = self.as_ref() {
                 if let Some(pin) = pin { pin.verify(fs)?; }
-                if !fs.shrink_reclaims.values().any(|pending| pending.owner.strong_count() != 0 || !pending.failed) {
+                if !fs.shrink_reclaims.values().any(PendingShrink::holds_writers) {
                     return Ok(self);
                 }
             } else if pin.is_none() {
@@ -1915,6 +1971,14 @@ struct MountSlot {
     fs: RwLock<Option<Ext2Fs>>,
     waiters: crate::task::waitqueue::WaitQueue,
     id: AtomicUsize,
+    /// `BlockDevice::stacked` of its device, for a caller that may not wait.
+    stacked: AtomicBool,
+    /// An unmount that has not ended yet stopped the writes.
+    stopped: AtomicBool,
+    /// Its last mount has left the table. The filesystem goes with the last
+    /// open file.
+    retired: AtomicBool,
+    next: AtomicPtr<MountSlot>,
     read_name: &'static str,
     write_name: &'static str,
     commit_name: &'static str,
@@ -1926,6 +1990,10 @@ impl MountSlot {
             fs: RwLock::new(None),
             waiters: crate::task::waitqueue::WaitQueue::new(),
             id: AtomicUsize::new(usize::MAX),
+            stacked: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            next: AtomicPtr::new(core::ptr::null_mut()),
             read_name,
             write_name,
             commit_name,
@@ -1945,13 +2013,42 @@ static HOME_EXT2: &RwLock<Option<Ext2Fs>> = &HOME_SLOT.fs;
 static ROOT_MOUNT_ID: &AtomicUsize = &ROOT_SLOT.id;
 static HOME_MOUNT_ID: &AtomicUsize = &HOME_SLOT.id;
 
-// A format-3 intent can name five volumes besides its root.
-static EXTRA_SLOTS: [MountSlot; 5] = [const {
-    MountSlot::new("BOOT_EXT2_read", "BOOT_EXT2_write", "BOOT_EXT2_data_commit")
-}; 5];
+/// The first slot of every other mount. The list only grows, so it is read
+/// without a lock, and a slot whose filesystem is gone serves the next mount.
+static MORE_SLOTS: AtomicPtr<MountSlot> = AtomicPtr::new(core::ptr::null_mut());
+
+fn more_slots() -> impl Iterator<Item = &'static MountSlot> {
+    // SAFETY: a slot in the list was leaked by `take_slot`, and is only shared.
+    let slot = |at: &AtomicPtr<MountSlot>| unsafe { at.load(Ordering::Acquire).as_ref::<'static>() };
+    core::iter::successors(slot(&MORE_SLOTS), move |last| slot(&last.next))
+}
 
 fn mount_slots() -> impl Iterator<Item = &'static MountSlot> {
-    [&ROOT_SLOT, &HOME_SLOT].into_iter().chain(EXTRA_SLOTS.iter().filter(|slot| slot.id() != usize::MAX))
+    [&ROOT_SLOT, &HOME_SLOT].into_iter().chain(more_slots().filter(|slot| slot.id() != usize::MAX))
+}
+
+/// A slot for mount `id`, whose filesystem the caller puts there.
+fn take_slot(id: usize) -> Result<&'static MountSlot, &'static str> {
+    let free = |slot: &&MountSlot| {
+        slot.id.compare_exchange(usize::MAX, id, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    };
+    if let Some(slot) = more_slots().find(free) {
+        return Ok(slot);
+    }
+    let slot = MountSlot::new("EXT2_read", "EXT2_write", "EXT2_data_commit");
+    slot.id.store(id, Ordering::Relaxed);
+    let slot = alloc::boxed::Box::into_raw(
+        alloc::boxed::Box::try_new(slot).map_err(|_| "No memory for ext2 mount")?);
+    // SAFETY: it was leaked here, and no one takes it back.
+    let shared: &'static MountSlot = unsafe { &*slot };
+    let mut first = MORE_SLOTS.load(Ordering::Relaxed);
+    loop {
+        shared.next.store(first, Ordering::Relaxed);
+        match MORE_SLOTS.compare_exchange_weak(first, slot, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return Ok(shared),
+            Err(now) => first = now,
+        }
+    }
 }
 
 fn slot_for(pin: live_inode::MountPin) -> Result<&'static MountSlot, &'static str> {
@@ -2171,6 +2268,18 @@ fn accounting_fs_write(slot: &'static MountSlot) -> Result<Ext2WriteGuard, &'sta
     reclaim_fs_write(slot, false)
 }
 
+/// Give back the blocks of the files removed before now, so that statfs(2)
+/// counts them as free. Without that, after an error of the disk, it counts
+/// what there is.
+pub(super) fn settle(pin: live_inode::MountPin) {
+    let pending = read_mount(pin).is_ok_and(|guard| {
+        guard.as_ref().is_some_and(|fs| !fs.is_read_only() && fs.live_inodes.has_pending())
+    });
+    if pending {
+        let _ = slot_for(pin).and_then(accounting_fs_write);
+    }
+}
+
 /// Accounting drains the captured cohort; allocation only needs the existing
 /// pressure thresholds restored. Both retain the same per-pass disk budgets,
 /// mount identity checks and finite snapshot of the pending cohort.
@@ -2286,17 +2395,11 @@ fn mount_explicit_device(
     device: alloc::boxed::Box<dyn BlockDevice>,
     point: &crate::fs::vfs::format::ExplicitMount<'_>,
 ) -> Result<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>, crate::fs::errno::Errno> {
-    use crate::{fs::vfs::mount, syscall::errno::ENOSPC};
+    use crate::fs::vfs::mount;
     if point.path == "/" {
         return mount_root_with_flags(device, point.id, point.flags).map_err(errno::errno);
     }
 
-    let slot = if point.path == "/home" {
-        &HOME_SLOT
-    } else {
-        EXTRA_SLOTS.iter().find(|slot| slot.id() == usize::MAX)
-            .ok_or(crate::fs::errno::Errno(ENOSPC))?
-    };
     let mut fs = Ext2Fs::new(device, point.id).map_err(errno::errno)?;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
@@ -2304,6 +2407,7 @@ fn mount_explicit_device(
         .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
     let path = adapter::owned(point.path.as_bytes())?;
     let root = fs.namespace.root.into();
+    let slot = if point.path == "/home" { &HOME_SLOT } else { take_slot(point.id).map_err(errno::errno)? };
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
         point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
@@ -2383,6 +2487,11 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
         let handles = {
             let guard = read_slot(slot)?;
             match guard.as_ref() {
+                Some(fs) if fs.volume.is_some() => {
+                    fs.check_written()?;
+                    if fs.is_read_only() { return Ok(()); }
+                    fs.dirty_handles()?
+                }
                 Some(fs) if !fs.is_read_only() => fs.dirty_handles()?,
                 _ => return Ok(()),
             }
@@ -2390,6 +2499,7 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
         for handle in &handles {
             crate::memory::file_map::sync_range_with_buffer(handle, 0, u64::MAX, &mut buffer)?;
         }
+        let mut tries = MEMORY_TRIES;
         loop {
             if ext2_now_ns() >= deadline { return Err("Filesystem shutdown deadline expired"); }
             let mut guard = fs_sync_guard(slot)?;
@@ -2399,15 +2509,27 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
             let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
             let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
             match progress {
+                // It can be memory that is short for a moment.
+                Finalize::Retry if tries != 0 && fs.check_written().is_ok() => {
+                    tries -= 1;
+                    drop(guard);
+                    writeback::pause(10_000_000);
+                    continue;
+                }
                 Finalize::Retry => return Err("Filesystem finalization failed"),
                 Finalize::More => { drop(guard); writeback::pause(1_000_000); continue; }
                 Finalize::Idle => {}
+            }
+            if fs.volume.is_some() {
+                fs.leave_volume()?;
+                slot.stopped.store(true, Ordering::Release);
+                break;
             }
             if fs.failed.load(Ordering::Acquire) || fs.superblock.s_state & EXT2_ERROR_FS != 0 {
                 return Err("Filesystem has errors; refusing clean shutdown");
             }
             fs.mark_clean()?;
-            fs.device.remount_read_only();
+            fs.device.set_read_only(true);
             crate::fs::vfs::mount::remount_read_only(fs.mount_id)?;
             crate::serial_println!("[shutdown] {} clean read-only", name);
             break;

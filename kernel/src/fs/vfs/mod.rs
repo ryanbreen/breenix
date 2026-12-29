@@ -49,11 +49,14 @@ pub enum Report { Allocation, State }
 #[cfg(not(test))]
 pub mod exec;
 pub mod file;
+#[cfg(not(test))]
+pub mod disk_mount;
 pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;
 pub mod fiemap;
 pub mod freeze;
+pub mod swap_files;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
@@ -540,6 +543,21 @@ pub type RenameCheck<'a> =
 pub enum WriteAt {
     Offset(u64),
     Append,
+    /// At the end, if that is a multiple of this: O_DIRECT with O_APPEND.
+    AlignedAppend(u32),
+}
+
+impl WriteAt {
+    /// Where the write goes in a file of `size` bytes, asked under the lock
+    /// that keeps the size until the write is done. open(2), O_DIRECT: EINVAL
+    /// for a misaligned one.
+    pub fn offset(self, size: u64) -> Result<u64, Errno> {
+        match self {
+            Self::Offset(offset) => Ok(offset),
+            Self::AlignedAppend(unit) if size % u64::from(unit) != 0 => Err(Errno(crate::syscall::errno::EINVAL)),
+            Self::Append | Self::AlignedAppend(_) => Ok(size),
+        }
+    }
 }
 /// The caller snapshots its resource limit and credential decision before locking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -647,6 +665,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn keeps_size(&self) -> bool { false }
     /// The disk it is on (`block::claims::Extent::disk`), if it is on one.
     fn disk(&self) -> Option<usize> { None }
+    /// The sectors it is on, for a second mount of them to find it.
+    fn extent(&self) -> Option<crate::block::claims::Extent> { None }
     fn statfs(&self) -> Result<StatFs, Errno>;
     fn sync(&self) -> Result<(), Errno>;
     /// Verify mounted storage with backend I/O before a watchdog feed.
@@ -668,6 +688,15 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Write out what is dirty and stop. A frozen filesystem has nothing dirty:
     /// it stops without a write, and stays frozen.
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
+    /// Whether umount2(2) can stop it, as it can a filesystem on a disk that
+    /// mount(2) made.
+    fn unmountable(&self) -> bool { false }
+    /// umount2(2) with MNT_FORCE, after `shutdown` gave an error: give up what
+    /// is not on the disk, and write no more. False if it cannot.
+    fn abandon(&self) -> bool { false }
+    /// After `shutdown`: no mount shows it any more. Its device goes with this,
+    /// or with the last file that is still open.
+    fn unmounted(&self) {}
     /// An orderly power transition must preserve every final sync error.
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.shutdown(name, deadline)
@@ -821,6 +850,25 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// after `start`, in file order, at most `limit` of them.
     fn map_extents(&self, _node: &VNode, _start: u64, _limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
         Err(Errno(EOPNOTSUPP))
+    }
+    /// For swapon(2): whether every byte below the end of the file has its
+    /// place, and none is in a hole.
+    fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
+        const RUNS: usize = 128;
+        let (size, mut end) = (self.getattr(node.ino)?.size, 0);
+        while end < size {
+            let before = end;
+            for run in self.map_extents(node, end, RUNS)?.1 {
+                if run.logical > end {
+                    return Ok(false);
+                }
+                end = end.max(run.logical.saturating_add(run.length));
+            }
+            if end == before {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, Errno> {
         self.read(node, off, buf)

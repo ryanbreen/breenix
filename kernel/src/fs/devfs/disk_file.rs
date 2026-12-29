@@ -6,7 +6,8 @@
 //! partition of the persistent install. So the whole disk is refused as long as
 //! one partition of it is mounted, and a partition beside the mounted ones
 //! opens. Until it closes, a mount of those sectors is refused
-//! (`block::claims`). Root may open for reading at any time.
+//! (`block::claims`); a loop device refuses one from its first write on. Root
+//! may open for reading at any time.
 //!
 //! On a physical x86 boot the write fence lets writes reach the partition for
 //! as long as it is open for writing (`block::write_policy`).
@@ -22,6 +23,7 @@ use crate::block::Opening;
 use crate::block::{bytes, loops, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
+use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::*;
 use crate::syscall::userptr;
 use alloc::boxed::Box;
@@ -81,8 +83,14 @@ pub struct DiskFile {
     /// is closed again before the sectors can be mounted.
     #[cfg(target_arch = "x86_64")]
     _opening: Option<Opening>,
-    /// Held while the node is open for writing.
-    claim: Option<Claim>,
+    writes: bool,
+    /// Held while a loop device is open for writing: it is not made swap, and
+    /// its blocks stay where they are.
+    open: Option<Claim>,
+    /// Held while the node is open for writing. A loop device's is taken with
+    /// the first write: mount(8) and losetup(8) open one for writing to give it
+    /// a file, and hold it while they mount it.
+    claim: IrqSafeMutex<Option<Claim>>,
 }
 
 /// A node's device for one transfer or question. A loop device's size, block
@@ -90,6 +98,8 @@ pub struct DiskFile {
 enum Current<'a> {
     Disk(&'a (dyn BlockDevice + 'static)),
     Loop(loops::View),
+    /// A partition of a loop device, with its file's number (`View::file`).
+    LoopPart(&'a (dyn BlockDevice + 'static), u64),
 }
 
 impl Current<'_> {
@@ -97,6 +107,7 @@ impl Current<'_> {
         match self {
             Self::Disk(_) => &WRITING,
             Self::Loop(view) => &FILE_WRITING[(view.file() % 256) as usize],
+            Self::LoopPart(_, file) => &FILE_WRITING[(file % 256) as usize],
         }
     }
 }
@@ -108,6 +119,7 @@ impl core::ops::Deref for Current<'_> {
         match self {
             Self::Disk(device) => *device,
             Self::Loop(view) => view,
+            Self::LoopPart(device, _) => *device,
         }
     }
 }
@@ -122,14 +134,29 @@ static WRITING: SleepMutex<()> = SleepMutex::new(());
 /// which costs time alone.
 static FILE_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
 
+fn refusal(refused: Refused) -> u64 {
+    match refused {
+        Refused::Busy => EBUSY as u64,
+        Refused::NoMemory => ENOMEM as u64,
+    }
+}
+
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
     /// only for a block device: EBUSY when the system is using it.
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
+        let mut open = None;
         // Claimed before the install is looked for, so no mount comes between.
         let (device, claim) = match (node, writes) {
-            (Node::Loop(number), _) => open_loop(number, writes)?,
+            (Node::Loop(number), _) => {
+                let device: Box<dyn BlockDevice> =
+                    Box::try_new(loops::open(number).ok_or(ENXIO as u64)?).map_err(|_| ENOMEM as u64)?;
+                if writes {
+                    open = Some(Claim::open(device.extent()).map_err(refusal)?);
+                }
+                (device, None)
+            }
             (_, true) => {
                 let (device, claim) = disks::claimed_to_write(node)?;
                 (device, Some(claim))
@@ -156,7 +183,9 @@ impl DiskFile {
             position: SleepMutex::new(0),
             #[cfg(target_arch = "x86_64")]
             _opening,
-            claim,
+            writes,
+            open,
+            claim: IrqSafeMutex::new(claim),
         })
         .map_err(|_| ENOMEM as u64)
     }
@@ -165,17 +194,31 @@ impl DiskFile {
         self.node.device_type()
     }
 
+    /// Keep mounts away from now on, or EBUSY if there is one. The extent of a
+    /// loop device does not change with its file, so it needs no second look
+    /// (`find_claimed`).
+    fn claim(&self) -> Result<(), u64> {
+        if self.claim.lock().is_some() {
+            return Ok(());
+        }
+        let claim = Claim::writer(self.device.extent()).map_err(refusal)?;
+        // Another writer of this description can have been first.
+        let _second = self.claim.lock().replace(claim);
+        Ok(())
+    }
 
     fn current(&self) -> Current<'_> {
         match self.node {
             Node::Loop(number) => Current::Loop(loops::view(number)),
+            Node::LoopPart { number, .. } => Current::LoopPart(self.device.as_ref(), loops::view(number).file()),
             Node::Disk { .. } => Current::Disk(self.device.as_ref()),
         }
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
         if let Node::Loop(number) = self.node {
-            if let Some(result) = super::loop_ioctl::device(number, request, arg) {
+            let own = usize::from(self.open.is_some()) + usize::from(self.claim.lock().is_some());
+            if let Some(result) = super::loop_ioctl::device(number, request, arg, own) {
                 return result;
             }
         }
@@ -198,8 +241,9 @@ impl DiskFile {
             BLKRRPART => {
                 require_root()?;
                 let extent = self.device.extent();
-                // Only a whole disk has a table.
-                if extent.disk != self.device.identity() {
+                // Only a whole disk has a table, and one of a loop device is
+                // read only when that was asked for.
+                if !disks::is_whole(self.device.as_ref()) || self.node.loop_device().is_some_and(|number| !loops::scans(number)) {
                     return Err(EINVAL as u64);
                 }
                 if in_use(extent)? {
@@ -211,9 +255,10 @@ impl DiskFile {
             BLKDISCARD => {
                 let [offset, length] = userptr::copy_from_user(arg as *const [u64; 2])?;
                 // A discard loses data, so it takes a node open for writing.
-                if self.claim.is_none() {
+                if !self.writes {
                     return Err(EBADF as u64);
                 }
+                self.claim()?;
                 let (first, count) = bytes::sectors(self.device.as_ref(), offset, length).ok_or(EINVAL as u64)?;
                 let _writing = WRITING.enter()?;
                 self.device.discard(first, count).map_err(|error| match error {
@@ -235,7 +280,7 @@ impl DiskFile {
         use crate::block::table::{Change, Entry};
         require_root()?;
         let request: BlkpgArg = userptr::copy_from_user(arg as *const BlkpgArg)?;
-        if self.device.extent().disk != self.device.identity() {
+        if !disks::is_whole(self.device.as_ref()) {
             return Err(EINVAL as u64);
         }
         if usize::try_from(request.datalen).map_or(true, |len| len < core::mem::size_of::<BlkpgPartition>()) {
@@ -269,6 +314,7 @@ impl DiskFile {
 
     /// Write where `at` says, given the device's size.
     fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
+        self.claim()?;
         let device = self.current();
         let _writing = device.writing().enter()?;
         let offset = at(bytes::size(&*device));
@@ -276,16 +322,6 @@ impl DiskFile {
     }
 }
 
-/// An open of loop device `number`, claimed when it `writes`. Its extent does
-/// not change with its file, so it needs no second look (`find_claimed`).
-fn open_loop(number: u8, writes: bool) -> Result<(Box<dyn BlockDevice>, Option<Claim>), u64> {
-    let device = Box::try_new(loops::open(number).ok_or(ENXIO as u64)?).map_err(|_| ENOMEM as u64)?;
-    let claim = writes.then(|| Claim::writer(device.extent())).transpose().map_err(|refused| match refused {
-        Refused::Busy => EBUSY as u64,
-        Refused::NoMemory => ENOMEM as u64,
-    })?;
-    Ok((device, claim))
-}
 
 /// Whether any of these sectors are mounted, swap, or a partition of the
 /// persistent install. A disk whose table cannot be read might have it there,

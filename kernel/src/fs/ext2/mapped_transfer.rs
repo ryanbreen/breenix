@@ -164,7 +164,7 @@ impl DataFile {
                         *physical,
                     )
                     .map_err(|_| "Failed to publish mapped pointer")?;
-                    inode.i_blocks += (size / 512) as u32;
+                    inode.i_blocks = { inode.i_blocks }.wrapping_add((size / 512) as u32);
                 } else {
                     super::block_group::free_block(
                         &metadata,

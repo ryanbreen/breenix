@@ -21,6 +21,8 @@ pub const FORMAT: Format = Format {
     probe,
     uuid,
     mount,
+    #[cfg(not(test))]
+    mount_disk: None,
 };
 
 fn mount(

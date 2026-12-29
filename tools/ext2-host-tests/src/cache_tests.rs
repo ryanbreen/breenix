@@ -135,7 +135,7 @@ fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
     let mut before = [0; 512];
     disk.read_block(0, &mut before).unwrap();
-    disk.remount_read_only();
+    disk.set_read_only(true);
     assert_eq!(disk.write_block(0, &[0xff; 512]), Err(BlockError::IoError));
     assert_eq!(disk.write_blocks(0, 2, &[0xff; 1024]), Err(BlockError::IoError));
     let mut after = [0; 512];

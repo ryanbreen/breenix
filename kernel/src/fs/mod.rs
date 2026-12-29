@@ -27,6 +27,7 @@ pub mod namei;
 pub mod notify;
 pub(crate) mod permissions;
 pub mod procfs;
+pub mod fat;
 pub mod tmpfs;
 pub mod ufs;
 pub mod vfs;

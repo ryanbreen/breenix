@@ -161,12 +161,17 @@ impl Clone for FileHandle {
 
 impl Drop for FileHandle {
     fn drop(&mut self) {
-        // Only an orphan's last observer leaves work behind. Unused linked
-        // inodes are pruned by the next pin and never wake the finalizer.
-        if self.object.external_handles.fetch_sub(1, Ordering::AcqRel) == 1
-            && self.object.orphan.load(Ordering::Acquire)
-        {
-            self.object.defer();
+        // Only an orphan's last observer leaves work behind, and any last one
+        // that outlived its mount. Unused linked inodes are pruned by the next
+        // pin and never wake the finalizer.
+        if self.object.external_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
+            if self.object.orphan.load(Ordering::Acquire) {
+                self.object.defer();
+            }
+            #[cfg(not(test))]
+            if super::volume::any_retired() {
+                super::writeback::request();
+            }
         }
     }
 }
@@ -454,6 +459,25 @@ impl LiveInodes {
         {
             table.objects.remove(&object.key.inode);
         }
+    }
+
+    /// Whether a program has a file mapped.
+    #[cfg(not(test))]
+    pub fn is_mapped(&self) -> bool {
+        self.table.lock().objects.values().any(|object| !object.map.unbound())
+    }
+
+    /// For a filesystem that no mount shows any more and that writes nothing:
+    /// drop the pages, at most `budget`, of the inodes that nobody has open.
+    /// They cannot be written, and nobody can read them. Whether more of them
+    /// remain, or an open file.
+    pub(super) fn let_go(&self, budget: &mut usize) -> bool {
+        let table = self.table.lock();
+        let mut held = false;
+        for object in table.objects.values() {
+            held |= !object.unused() || object.map.discard_unobserved(budget);
+        }
+        held
     }
 
     /// Whether an external handle or an unreclaimed orphan still depends on

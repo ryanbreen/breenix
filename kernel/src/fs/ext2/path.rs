@@ -1,5 +1,5 @@
 //! Path lookup shared by kernel consumers and the ext2 host tests.
-use super::{file::read_ext2_block, Ext2Fs};
+use super::Ext2Fs;
 use alloc::vec::Vec;
 
 impl Ext2Fs {
@@ -139,10 +139,7 @@ impl Ext2Fs {
         }
 
         // Check if this is a fast symlink (target stored in i_block)
-        // Fast symlinks have i_blocks == 0 (no data blocks allocated)
-        let i_blocks = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_blocks)) };
-
-        if i_blocks == 0 && target_len <= 60 {
+        if inode.is_fast_link(&self.superblock) {
             // Fast symlink: target is stored in the i_block array
             let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
 
@@ -161,34 +158,11 @@ impl Ext2Fs {
                 Ok(bytes)
             }
         } else {
-            // Regular symlink: target is stored in a data block
-            let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
-
-            let block_num = i_block[0];
-            if block_num == 0 {
-                return Err("Symlink has no data block");
+            // A target is no longer than one block, whatever i_size says.
+            if target_len > self.superblock.block_size() {
+                return Err("Failed to read symlink data block");
             }
-
-            // Read the data block
-            // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)
-            let block_size = self.superblock.block_size();
-            let mut block_buf = [0u8; 4096]; // Max block size
-            read_ext2_block(
-                self.device.as_ref(),
-                block_num,
-                block_size,
-                &mut block_buf[..block_size],
-            )
-            .map_err(super::block_group::device_error("Failed to read symlink data block"))?;
-
-            // A target is no longer than its one block, whatever i_size says.
-            let target_bytes = block_buf[..block_size]
-                .get(..target_len)
-                .ok_or("Failed to read symlink data block")?;
-            let mut bytes = Vec::new();
-            bytes.try_reserve_exact(target_bytes.len()).map_err(|_| "No memory for symlink target")?;
-            bytes.extend_from_slice(target_bytes);
-            Ok(bytes)
+            self.read_file_range(&inode, 0, target_len)
         }
     }
 }

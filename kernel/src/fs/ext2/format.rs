@@ -15,6 +15,8 @@ pub const FORMAT: Format = Format {
     probe,
     uuid,
     mount,
+    #[cfg(not(test))]
+    mount_disk: Some(super::mount_volume),
 };
 
 /// The first half of the superblock, 1024 bytes into the device whatever its

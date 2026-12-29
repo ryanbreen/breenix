@@ -2,6 +2,7 @@
 //! (docs/devices/loop-devices.md). Each one is root's alone.
 
 use crate::block::loop_abi::*;
+use super::disks;
 use crate::block::{loop_file::File, loops};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::*;
@@ -28,15 +29,30 @@ pub fn control(request: u64, arg: u64) -> Result<u64, u64> {
     answer.map(u64::from).map_err(|errno| errno as u64)
 }
 
-/// A request on an open `/dev/loop<number>`, if it is a loop device's.
-pub fn device(number: u8, request: u64, arg: u64) -> Option<Result<u64, u64>> {
+/// A request on an open `/dev/loop<number>`, if it is a loop device's. `own`
+/// is how many claims that open has on the device.
+pub fn device(number: u8, request: u64, arg: u64, own: usize) -> Option<Result<u64, u64>> {
     if !(LOOP_SET_FD..=LOOP_CONFIGURE).contains(&request) {
         return None;
     }
-    Some(root().and_then(|()| dispatch(number, request, arg)).map(|()| 0))
+    Some(root().and_then(|()| dispatch(number, request, arg, own)).map(|()| 0))
 }
 
-fn dispatch(number: u8, request: u64, arg: u64) -> Result<(), u64> {
+fn dispatch(number: u8, request: u64, arg: u64, own: usize) -> Result<(), u64> {
+    let scanned = loops::scanned(number);
+    change(number, request, arg, own)?;
+    // LO_FLAGS_PARTSCAN: read the table of a new file, and once the flag is
+    // set, or the blocks have moved. A table that cannot be read names no
+    // partitions, and the file stays attached.
+    if loops::scanned(number).is_some_and(|now| scanned != Some(now)) {
+        if let Some(device) = loops::open(number) {
+            let _ = disks::read_table_again(&device);
+        }
+    }
+    Ok(())
+}
+
+fn change(number: u8, request: u64, arg: u64, own: usize) -> Result<(), u64> {
     let done = match request {
         LOOP_SET_FD => return attach(number, arg as i32, |writable| {
             Ok(Settings { read_only: !writable, ..Settings::NEW })
@@ -48,14 +64,14 @@ fn dispatch(number: u8, request: u64, arg: u64) -> Result<(), u64> {
         LOOP_CLR_FD => loops::detach(number),
         LOOP_SET_STATUS64 => {
             let info: Info64 = userptr::copy_from_user(arg as *const Info64)?;
-            loops::set_status(number, &info)
+            loops::set_status(number, &info, own)
         }
         LOOP_GET_STATUS64 => {
             let info = loops::status(number).map_err(|errno| errno as u64)?;
             return userptr::copy_to_user(arg as *mut Info64, &info);
         }
-        LOOP_SET_CAPACITY => loops::set_capacity(number),
-        LOOP_SET_BLOCK_SIZE => loops::set_block_size(number, arg),
+        LOOP_SET_CAPACITY => loops::set_capacity(number, own),
+        LOOP_SET_BLOCK_SIZE => loops::set_block_size(number, arg, own),
         // Direct I/O is off, and turning it on is a stub.
         LOOP_SET_DIRECT_IO => loops::status(number).and_then(|_| if arg == 0 { Ok(()) } else { Err(EINVAL) }),
         // LOOP_CHANGE_FD, and the status requests with the older structure.

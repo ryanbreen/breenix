@@ -46,6 +46,12 @@ pub mod status_flags {
     /// SIGIO to the owner when input or output becomes possible (open(2)):
     /// of Unix-domain sockets alone, by `FileDescriptor::set_async`.
     pub const O_ASYNC: u32 = 0x2000;
+    /// Transfers pass the page cache by; each architecture's number is its own
+    /// (open(2), and the libc crate's values).
+    #[cfg(target_arch = "x86_64")]
+    pub const O_DIRECT: u32 = 0x4000;
+    #[cfg(not(target_arch = "x86_64"))]
+    pub const O_DIRECT: u32 = 0x1_0000;
     pub use super::super::fd_flags::{O_CLOEXEC, O_CLOFORK};
 }
 
@@ -574,7 +580,7 @@ impl core::fmt::Debug for FileDescriptor {
 }
 
 /// Status flags F_SETFL may change. The access mode is fixed at open.
-const SETTABLE_STATUS_FLAGS: u32 = status_flags::O_APPEND | status_flags::O_NONBLOCK;
+const SETTABLE_STATUS_FLAGS: u32 = status_flags::O_APPEND | status_flags::O_NONBLOCK | status_flags::O_DIRECT;
 
 /// Access mode of a descriptor that is not created by open(2) from a caller's
 /// flags word: pipe and FIFO ends and the stdio streams are one-way (stdin is
@@ -825,7 +831,7 @@ impl FileDescriptor {
         )
     }
 
-    /// F_SETFL: replace the settable status flags (O_APPEND, O_NONBLOCK) of the
+    /// F_SETFL: replace the settable status flags (O_APPEND, O_NONBLOCK, O_DIRECT) of the
     /// open file description. The access mode and any other bit in `flags` are
     /// ignored.
     /// Atomically replace mutable status flags and return the previous word.

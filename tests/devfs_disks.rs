@@ -71,6 +71,17 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
         assert_eq!(node.numbers(), (7, u32::from(number)));
         assert!(numbers.insert(disks::rdev(7, u32::from(number))), "{name} shares a device number");
     }
+    for (number, part) in [(0, 1), (0, 255), (7, 16), (255, 1), (255, 255)] {
+        let (node, name) = (disks::Node::LoopPart { number, part }, format!("loop{number}p{part}"));
+        assert!(inodes.insert(node.device_type().inode()), "{name} shares an inode");
+        assert_eq!(disks::Node::of(node.device_type()), Some(node));
+        assert_eq!(node.name(), name.as_str());
+        assert_eq!(disks::Node::named(&name), Some(node));
+        let (major, minor) = node.numbers();
+        let rdev = disks::rdev(major, minor);
+        assert_eq!(((rdev >> 8) as u32 & 0xfff, (rdev as u32 & 0xff) | (rdev >> 12) as u32 & 0xfff00), (major, minor));
+        assert!(numbers.insert(rdev), "{name} shares a device number");
+    }
     // Disk numbers stay as they were: major 8 and the disk as the minor.
     assert_eq!(disks::rdev(8, 3), 0x803);
     let attrs = disks::attrs();
@@ -90,7 +101,7 @@ fn a_mount_is_named_by_the_partition_its_sectors_are_in() {
 #[test]
 fn only_the_exact_name_finds_a_disk_node() {
     for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null",
-        "loop", "loop01", "loop256", "loop1p1", "loop+1", "loop-control"] {
+        "loop", "loop01", "loop256", "loop1p", "loop1p0", "loop1p01", "loop1p256", "loopp1", "loop+1", "loop-control"] {
         assert_eq!(disks::Node::named(name), None, "{name}");
     }
 }

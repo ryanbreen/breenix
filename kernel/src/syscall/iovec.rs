@@ -208,6 +208,9 @@ fn read_file_vectors(
     // delivered to this request.
     let mut position = file.position.enter()?;
     let atime = entry.updates_atime();
+    if super::direct_io::asked(entry.status_flags(), *position, len as u64)? {
+        super::direct_io::settle(&file.open.node, *position, len as u64)?;
+    }
     let copied = read_into_vectors(file.open.fs.as_ref(), &file.open.node, *position, &vectors, len, atime)?;
     *position += copied;
     Ok(copied)
@@ -341,6 +344,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
         };
     }
     let (fs, node) = open.expect("regular file selected above");
+    let direct = super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
     // The backend sees one contiguous explicit-offset operation, even when
     // userspace supplied several buffers or opened the file with O_APPEND.
     if write {
@@ -352,9 +356,13 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             len,
             super::resource::current_fsize(),
             !cred.has(crate::process::capability::FSETID),
+            direct,
             |length| user_bytes::take(&node, &vectors, length, false),
         )
     } else {
+        if direct {
+            super::direct_io::settle(&node, offset, len as u64)?;
+        }
         read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())
     }
 }

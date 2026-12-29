@@ -557,13 +557,15 @@ fn a_fork_shares_slots_and_either_side_can_leave_first() {
 fn proc_swaps_has_the_reference_columns() {
     let mut text = String::new();
     report::heading(&mut text).unwrap();
-    report::line(&mut text, "/dev/disk1p2", 262143, 3, -1).unwrap();
-    report::line(&mut text, "/dev/loop0", 25_000_000, 2_500_000, 5).unwrap();
+    report::line(&mut text, "/dev/disk1p2", false, 262143, 3, -1).unwrap();
+    report::line(&mut text, "/dev/loop0", false, 25_000_000, 2_500_000, 5).unwrap();
+    report::line(&mut text, "/var/sw", true, 16383, 0, -2).unwrap();
     assert_eq!(
         text,
         "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n\
          /dev/disk1p2                            partition\t1048572\t\t12\t\t-1\n\
-         /dev/loop0                              partition\t100000000\t10000000\t5\n"
+         /dev/loop0                              partition\t100000000\t10000000\t5\n\
+         /var/sw                                 file\t\t65532\t\t0\t\t-2\n"
     );
 }
 

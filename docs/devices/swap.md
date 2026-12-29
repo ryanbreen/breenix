@@ -16,8 +16,10 @@ process shares the frame and the page is not locked. The program's image, its
 `brk` heap, its main stack, shared memory, and pages still shared after a fork
 stay in memory.
 
-**Areas and slots** (`areas.rs`, `slots.rs`). An area is one block device or
-partition with a valid header. A slot is one page of it, with a reference count.
+**Areas and slots** (`areas.rs`, `slots.rs`). An area is one block device,
+partition, or regular file with a valid header. A file is one through a loop
+device, which `swapon` makes for it, so all that follows of loop devices is true
+of it. A slot is one page of an area, with a reference count.
 A slot is in use while a process's page, a write, or a read refers to it, and it
 is not given out again until the last of them goes. A new page goes to the open
 area of the highest priority, and areas of one priority take turns.
@@ -151,7 +153,8 @@ pages back, and removes the area when no slot is in use. A page that several
 processes have is read once, into one frame that they share copy-on-write, so
 `swapoff` needs no more frames than the area has pages. While it runs, a fork
 first brings back the caller's pages in that area, so processes that fork cannot
-keep it on. If memory runs out, a read fails, a signal arrives, or ten seconds
+keep it on. For a file it returns after the file is closed, so its filesystem can be
+unmounted next. If memory runs out, a read fails, a signal arrives, or ten seconds
 pass without progress, it fails and the area is on as before, without the frames
 it had read pages into.
 
@@ -166,8 +169,9 @@ it had read pages into.
 - A slot is read only for the page that was written to it, into a frame that is
   mapped only after the whole page was read, with the permissions the page has at
   that time. No process can reach another's bytes through swap.
-- The device keeps old pages. Only root can read a device node. The file behind a
-  loop device must be root's, with no permission for the group or others (EACCES).
+- The device keeps old pages. Only root can read a device node. A swap file, and
+  the file behind a loop device, must be root's, with no permission for the group
+  or others (EACCES; Linux only warns).
   An open made before the permissions were taken away still reads it, so make the
   file with mode 0600.
 - No other loop device has any of an area's bytes: `swapon` is refused while one
@@ -176,15 +180,24 @@ it had read pages into.
 - No descriptor opened earlier can write to an area. `swapon` is refused while
   any but the loop device's own can write the file: one that was opened before
   the file was root's, or a copy of the one it was attached with. After that only
-  root can open the file. BreenFS refuses root's writes too while a device that
-  can be written has the file. tmpfs and ext2 do not.
+  root can open the file, and root's writes are refused too.
+- A swap file keeps its names while it is one, so `swapoff` finds it by its path:
+  unlink(2), and rename(2) of another file over it, are EPERM. It can be renamed
+  itself. It is neither written nor cut (ETXTBSY).
 
 ## Errors
 
 | Case | errno |
 |---|---|
 | not root | EPERM |
-| unknown flag, not a block device, a file on any filesystem, no valid header | EINVAL |
+| unknown flag, no valid header, neither a block device nor a regular file | EINVAL |
+| a file with a hole anywhere before its end, or on a filesystem without a disk, as tmpfs | EINVAL |
+| a file that was removed before `swapon` got to it | ENOENT |
+| unlink(2) of an active swap file, or rename(2) over it | EPERM |
+| a write to an active swap file, or a change of its length | ETXTBSY |
+| a file on a read-only filesystem | EROFS |
+| a file that a program has open for writing, or that is mounted or swap through a loop device | EBUSY |
+| a running program's file | ETXTBSY |
 | a name that does not exist | ENOENT |
 | mounted, open for writing, already swap, or on the installed system's disk | EBUSY |
 | a loop device while another device has some of the same bytes | EBUSY |
@@ -212,7 +225,9 @@ it had read pages into.
 - `SWAP_FLAG_DISCARD` discards the whole area once, at `swapon`, if the device
   can. Freed pages are not discarded one by one, so the policy for those alone
   (`swapon --discard=pages`) is accepted and has no effect.
-- A swap file is refused with EINVAL. Use a partition or a loop device. While the
+- A swap file is on a loop device of its own while it is swap, which `losetup`
+  and `lsblk` show, and which goes with `swapoff`. `/proc/swaps` names the file,
+  of the type `file`. While the
   filesystem that holds a loop device's file is frozen, pages in that area cannot
   be written or read, and their processes wait for the thaw. `swapd` waits too if
   it was writing one, and with it each fault that waits for a pass.

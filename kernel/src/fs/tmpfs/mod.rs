@@ -20,7 +20,7 @@ use crate::fs::{
         falloc,
         mount_request::{tmpfs_options, TmpfsOptions},
         DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove,
-        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteAt, WriteBytes, WriteError, WriteReq, WriteResult,
+        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError, WriteReq, WriteResult,
     },
 };
 use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
@@ -958,10 +958,7 @@ impl FileSystem for Tmpfs {
         self.writable()?;
         let (held, available) = state.regular(node)?;
         let size = held.size();
-        let offset = match req.at {
-            WriteAt::Offset(offset) => offset,
-            WriteAt::Append => size,
-        };
+        let offset = req.at.offset(size)?;
         if !buf.is_empty() && req.limit != u64::MAX && offset >= req.limit {
             return Err(WriteError::FileSizeLimit);
         }

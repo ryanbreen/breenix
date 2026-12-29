@@ -17,6 +17,7 @@ pub mod loop_abi;
 pub mod loop_channel;
 pub mod loop_file;
 pub mod loops;
+pub(crate) mod mount_device;
 pub mod stacked;
 pub mod stats;
 pub mod table;

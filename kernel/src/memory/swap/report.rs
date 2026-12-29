@@ -20,8 +20,9 @@ impl Display for Kib {
     }
 }
 
-/// One area, whose sizes are in pages. Each is a block device, which the
-/// report calls a partition.
-pub fn line(out: &mut impl Write, name: &str, total: u32, used: u32, priority: i32) -> Result {
-    writeln!(out, "{name:<40}partition\t{}{}{priority}", Kib(total), Kib(used))
+/// One area, whose sizes are in pages. A block device of any kind is called a
+/// partition.
+pub fn line(out: &mut impl Write, name: &str, file: bool, total: u32, used: u32, priority: i32) -> Result {
+    let kind = if file { "file\t" } else { "partition" };
+    writeln!(out, "{name:<40}{kind}\t{}{}{priority}", Kib(total), Kib(used))
 }

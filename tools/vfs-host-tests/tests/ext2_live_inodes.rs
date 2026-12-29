@@ -58,6 +58,43 @@ fn a_removed_directory_keeps_its_parent_in_the_table() {
     }
 }
 
+/// Pages in memory, with one that was not written, keep a filesystem that is
+/// unmounted only as long as a file of it is open.
+#[test]
+fn pages_do_not_keep_a_filesystem_that_is_gone() {
+    use crate::memory::file_map::bind_host;
+    let mount = MountPin { mount_id: 1, instance: 1 };
+    // The host's ext2 maps nothing, so the bytes come from another filesystem.
+    let fs = crate::tmpfs::Tmpfs::new(4_714_001, crate::vfs::mount_request::TmpfsOptions::default(), false).unwrap();
+    let ino = fs.create(fs.root().unwrap(), b"f", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = crate::vfs::WriteReq { at: crate::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    fs.write(&node, request, &[1; 3 * 4096]).unwrap();
+    let table = LiveInodes::new();
+    let handle = table.pin(mount, ino as u32, 3 * 4096).unwrap();
+    // The table's file has the pages of one that is mapped.
+    let vnode = crate::vfs::VNode::shared(
+        node.mount, node.ino, node.incarnation, node.size.clone(), Default::default(), node.filesystem.clone(),
+        handle.map.clone(), Arc::new(()),
+    );
+    let mapping = bind_host(Arc::new(vnode), 3 * 4096, true, true, true);
+    mapping.store(4096, 7).unwrap();
+    let mut budget = 1;
+    assert!(table.let_go(&mut budget), "a mapped file");
+    drop(mapping);
+    assert!(handle.map.nonempty() && handle.map.has_dirty());
+    assert!(table.let_go(&mut 64), "an open file");
+    assert!(handle.map.has_dirty(), "the pages of an open file are read");
+    drop(handle);
+    assert!(table.is_pinned());
+    let mut passes = 0;
+    while table.let_go(&mut { 1 }) {
+        passes += 1;
+        assert!(passes <= 3);
+    }
+    assert!(!table.is_pinned());
+}
+
 #[test]
 fn an_rmdir_records_the_place_of_a_held_directory() {
     use crate::storage::recorded;

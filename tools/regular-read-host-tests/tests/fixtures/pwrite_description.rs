@@ -127,7 +127,7 @@ mod fs {
             pub limit: u64,
             pub clear_setid: bool,
         }
-        pub struct WriteResult { pub bytes: usize }
+        pub struct WriteResult { pub offset: u64, pub bytes: usize }
         // Constructed only by a backend's size check; the arm matches it.
         #[allow(dead_code)]
         pub enum WriteError { FileSizeLimit }
@@ -197,6 +197,11 @@ mod syscall {
         }
     }
     // The file under test is not a device.
+    /// No descriptor here has O_DIRECT.
+    pub mod direct_io {
+        pub fn asked(_: u32, _: u64, _: u64) -> Result<bool, u64> { Ok(false) }
+        pub fn settle(_: &crate::fs::vfs::VNode, _: u64, _: u64) -> Result<(), u64> { unreachable!() }
+    }
     pub mod device_io {
         pub struct Target;
         impl Target {
@@ -263,7 +268,7 @@ impl fs::vfs::FileSystem for ClosingBackend {
         assert_eq!((offset, req.limit, req.clear_setid), (64, u64::MAX, true));
         drop(TABLE.with(|table| table.borrow_mut().take()));
         RELEASED_DURING_WRITE.with(|seen| seen.set(Some(WRITER_RELEASED.with(Cell::get))));
-        Ok(fs::vfs::WriteResult { bytes: input.len() })
+        Ok(fs::vfs::WriteResult { offset: 0, bytes: input.len() })
     }
 }
 

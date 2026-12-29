@@ -122,6 +122,8 @@ pub use syscall::SyscallResult;
 include!(concat!(env!("OUT_DIR"), "/ipc_numbers.rs"));
 #[path = "../../ext2-host-tests/src/block.rs"]
 pub mod block;
+#[path = "../../ext2-host-tests/src/breenfs.rs"]
+pub mod checksums;
 #[path = "../../ext2-host-tests/src/ext2.rs"]
 pub mod ext2;
 #[path = "../../../kernel/src/fs/permissions.rs"]
@@ -157,6 +159,7 @@ pub mod notify;
 pub mod sleep_mutex;
 pub mod fs {
     pub use crate::notify;
+    pub use crate::checksums as breenfs;
     pub mod procfs {
         pub use crate::procfs_report::Content;
         #[derive(Clone, Copy, Debug)]
