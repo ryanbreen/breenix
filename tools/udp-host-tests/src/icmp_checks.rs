@@ -207,7 +207,7 @@ fn a_contended_registry_repeats_nothing() {
     let ip = Ipv4Packet::parse(&packet).unwrap();
     let held = crate::socket::icmp::hold_registry_for_test();
     let replies = net::ICMP_OUTPUT.load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(net::ipv4::handle_loopback_ipv4(&ip), net::ipv4::Handled::Retry);
+    assert_eq!(net::ipv4::handle_loopback_ipv4(&ip, &mut net::firewall::Pass), net::ipv4::Handled::Retry);
     assert_eq!(net::ICMP_OUTPUT.load(std::sync::atomic::Ordering::Relaxed), replies);
     // The other version's sockets are not among them.
     let raw6 = crate::socket::icmp6::open_raw(58).unwrap();

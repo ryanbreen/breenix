@@ -1,15 +1,24 @@
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum TxError {
     NoRoute,
     NoBufs,
     MsgSize,
+    Filtered,
 }
+impl From<firewall::Stopped> for TxError {
+    fn from(_: firewall::Stopped) -> Self {
+        Self::Filtered
+    }
+}
+#[path = "../../test-support/no_firewall.rs"]
+pub mod firewall;
 impl TxError {
     pub fn errno(self) -> i32 {
         match self {
             Self::NoRoute => 101,
             Self::NoBufs => 105,
             Self::MsgSize => 90,
+            Self::Filtered => 1,
         }
     }
 }
@@ -297,12 +306,16 @@ pub fn send_ethernet(to: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(),
     Ok(())
 }
 /// Delivered at once, where the kernel queues it for the caller's drain.
-pub fn enqueue_local_packet(packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
-    assert_eq!(inet6::handle_local(&packet, link), ipv4::Handled::Done);
+pub fn enqueue_local_packet(
+    packet: Vec<u8>,
+    link: interface::Link,
+    mut pass: firewall::Pass,
+) -> Result<(), TxError> {
+    assert_eq!(inet6::handle_local(&packet, link, &mut pass), ipv4::Handled::Done);
     Ok(())
 }
-pub fn send_looped(packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
-    enqueue_local_packet(packet, link)
+pub fn send_looped(packet: Vec<u8>, link: interface::Link, pass: firewall::Pass) -> Result<(), TxError> {
+    enqueue_local_packet(packet, link, pass)
 }
 std::thread_local! {
     /// Run once inside the next output, after UDP has released its socket
@@ -332,7 +345,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, _: &ipv4::Fields) -> Result<()
     }
     let mut ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
     ip.link = interface::Link::Loopback;
-    ipv4::handle_loopback_ipv4(&ip);
+    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
     Ok(())
 }
 /// The kernel's, at a time that the checks know.
@@ -409,7 +422,7 @@ pub fn ip_output_as<'f>(
         if is_local_addr(dst) || link == Some(interface::Link::Loopback) {
             ip.link = interface::Link::Loopback;
         }
-        ipv4::handle_loopback_ipv4(&ip);
+        ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
     }
     Ok(())
 }

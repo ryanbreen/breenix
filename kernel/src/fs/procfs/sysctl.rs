@@ -121,6 +121,10 @@ catalog! {
     TemporaryEthernet => "/net/ipv6/conf/eth0/use_tempaddr",
     AcceptRaEthernet => "/net/ipv6/conf/eth0/accept_ra",
     AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
+    // networking/nf_conntrack-sysctl.
+    Netfilter => "/net/netfilter",
+    Connections => "/net/netfilter/nf_conntrack_count",
+    ConnectionsMost => "/net/netfilter/nf_conntrack_max",
     // namespaces(7).
     User => "/user",
     MaxIpc => "/user/max_ipc_namespaces",
@@ -243,6 +247,7 @@ impl Sys {
                 | Self::Ipv6Default
                 | Self::Ipv6All
                 | Self::Ipv6Ethernet
+                | Self::Netfilter
                 | Self::User
                 | Self::Vm
         )

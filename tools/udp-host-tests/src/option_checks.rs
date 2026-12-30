@@ -168,6 +168,33 @@ fn a_links_index_decides_not_a_forged_source_address() {
     assert_eq!(Link::from_index(1), Some(Link::Loopback));
 }
 
+/// wire.py of tools/firewall-suite has Linux say the same, except that it takes a
+/// packet from the address of everybody on its network.
+#[test]
+fn a_source_that_no_other_host_has_is_dropped() {
+    let _serial = serial();
+    let sk = endpoint();
+    sk.ops().bind(&sk, &inet(ANY, 45407)).unwrap();
+    let all = [255; 4];
+    let dropped = || net::counters::value(net::counters::Mib::IpInAddrErrors);
+    for (from, to, taken) in [
+        (HOST, HOST, false),
+        (HOST, all, false),
+        (LO, HOST, false),
+        (ANY, HOST, false),
+        (ANY, all, true),
+        ([224, 0, 0, 1], HOST, false),
+        (all, HOST, false),
+        ([10, 0, 2, 255], HOST, false),
+        ([240, 0, 0, 1], HOST, true),
+        ([10, 0, 2, 2], all, true),
+    ] {
+        let before = dropped();
+        arrive(from, to, 45407, b"x");
+        assert_eq!((recv(&sk, 8, 0).0.is_ok(), dropped() == before), (taken, taken), "{from:?} to {to:?}");
+    }
+}
+
 fn shared(port: u16) -> Arc<Socket> {
     let sk = endpoint();
     on(&sk, SOL_SOCKET, SO_REUSEPORT);
