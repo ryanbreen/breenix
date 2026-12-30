@@ -240,7 +240,10 @@ pub fn answer(data: &[u8], asker: &Asker, holder: &dyn Holder) -> Result<Reply, 
 
 /// The changes of a batch, written for those who are told.
 struct Told {
+    /// None when nobody hears.
     out: Option<Datagrams>,
+    /// There is one.
+    any: bool,
     len: usize,
     /// With the flags of the request at work.
     to: Header,
@@ -302,6 +305,7 @@ impl Told {
 
 impl Audience for Told {
     fn told(&mut self, gone: bool, change: &Change, names: &Ruleset) {
+        self.any = true;
         let Some(out) = &mut self.out else { return };
         if self.len > MOST_TOLD {
             out.failed = true;
@@ -347,6 +351,7 @@ fn batch<'a>(
     drop(current);
     let mut told = Told {
         out: None,
+        any: false,
         len: 0,
         to: Header { flags: 0, sequence: begin.sequence, port: asker.port, generation, now },
         rules: Vec::new(),
@@ -401,14 +406,16 @@ fn batch<'a>(
         return None;
     }
     let places = told.places(&next);
-    if let Err(errno) = holder.put(next) {
+    // What is there already is no new generation.
+    let put = if told.any { holder.put(next) } else { Ok(()) };
+    if let Err(errno) = put {
         acknowledge(out, asker, begin, errno.into());
         return None;
     }
     if let Some(end) = last.filter(|end| end.flags & ACK != 0) {
         acknowledge(out, asker, &end, 0.into());
     }
-    let mut events = told.out?;
+    let mut events = told.out.filter(|_| told.any)?;
     events.close();
     let to = Header { flags: 0, sequence: first.unwrap_or(begin.sequence), ..told.to };
     events.add(|out| write_generation(out, to, asker));
@@ -673,7 +680,7 @@ fn describe(out: &mut Writer, to: Header, gone: bool, change: &Change, names: &R
             out.text(1, &table.name);
             out.text(2, &set.name);
             let list = out.nest(3);
-            write_element(out, key, element, names, to.now);
+            write_element(out, set, key, element, names, to.now);
             out.end(list);
             out.close(message);
         }
@@ -746,7 +753,7 @@ fn write_set(out: &mut Writer, table: &Table, set: &Set, gone: bool) {
 
 /// One element, whose key is empty when it is for every other. `now` is in
 /// milliseconds.
-fn write_element(out: &mut Writer, key: &[u8], element: &Element, names: &Ruleset, now: u64) {
+fn write_element(out: &mut Writer, set: &Set, key: &[u8], element: &Element, names: &Ruleset, now: u64) {
     let item = out.nest(super::expr::LIST_ELEM);
     if !key.is_empty() {
         super::expr::write_value(out, 1, key);
@@ -759,7 +766,10 @@ fn write_element(out: &mut Writer, key: &[u8], element: &Element, names: &Rulese
         out.u32(3, flags);
     }
     if element.timeout != 0 {
-        out.u64(4, element.timeout);
+        // The set says it of all others.
+        if element.timeout != set.timeout {
+            out.u64(4, element.timeout);
+        }
         out.u64(5, element.expires.saturating_sub(now));
     }
     if let Some(userdata) = &element.userdata {
@@ -845,13 +855,13 @@ impl Dump {
             while self.place < set.len() && out.len() < most {
                 // From the last to the first, as Linux lists intervals.
                 if let Some((key, element)) = set.element(set.len() - 1 - self.place, now) {
-                    write_element(out, key, element, rules, now);
+                    write_element(out, set, key, element, rules, now);
                 }
                 self.place += 1;
             }
             if self.place == set.len() && out.len() < most {
                 if let Some(element) = set.every(now) {
-                    write_element(out, &[], element, rules, now);
+                    write_element(out, set, &[], element, rules, now);
                 }
                 self.place += 1;
             }

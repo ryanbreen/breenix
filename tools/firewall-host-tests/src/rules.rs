@@ -434,14 +434,16 @@ fn what_is_added_again_stays_as_long_as_it_says_now() {
     kernel.heard = true;
     let add = |item: Item| {
         let reply = kernel.send(&batch(&[whole_elements(12, "s", &[item])]));
-        items(&reply.told.unwrap().unwrap().iter().flat_map(|data| said(data)).collect::<Vec<_>>())
+        items(&reply.told.unwrap_or(Ok(Vec::new())).unwrap().iter().flat_map(|data| said(data)).collect::<Vec<_>>())
     };
     for key in [Some(1), None] {
         let told = |timeout, expires| vec![(key, false, timeout, expires)];
-        assert_eq!(add((key, false, 0, 0)), told(5000, 5000));
+        // The time that the set gives to all is not told of each.
+        assert_eq!(add((key, false, 0, 0)), told(0, 5000));
         kernel.now.set(kernel.now.get() + 1000);
-        assert_eq!(add((key, false, 5000, 0)), []);
-        assert_eq!(add((key, false, 5000, 3000)), told(5000, 3000));
+        let before = kernel.current().generation;
+        assert_eq!((add((key, false, 5000, 0)), kernel.current().generation), (vec![], before));
+        assert_eq!(add((key, false, 5000, 3000)), told(0, 3000));
         assert_eq!(add((key, false, 9000, 0)), told(9000, 9000));
         assert_eq!(listed(&kernel), told(9000, 9000));
         // It cannot stay longer than such a one does.

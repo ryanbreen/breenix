@@ -11,7 +11,7 @@ trap 'rm -rf "$dir"' EXIT
 # Without what differs between two runs: the machine counts its tables and the
 # changes of its rules, and time goes on.
 same() {
-	sed -E 's/^((add )?table .* # handle) [0-9]+$/\1 N/
+	sed -E 's/^((add |delete )?table .* # handle) [0-9]+$/\1 N/
 		s/("table": \{"family": "[a-z0-9]+", "name": "[^"]*", "handle":) [0-9]+/\1 N/g
 		s/(expires "?:? ?)[0-9a-z]+/\1N/g
 		s/new generation [0-9]+ by process [0-9]+/new generation N by process N/'
