@@ -6,9 +6,10 @@
 use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
+use crate::memory::oom_score;
 use crate::memory::file_map::{
     activate_inactive, advise_dontneed, bind, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
-    page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
+    is_free, page_daemon_pass, populate, set_lru_pool, walk_for_allocation, SETTLED,
     quarantine_frames, reclaim, MmapFlags, PageDaemon, ProcessId, ProcessPageTable, Protection, RangeEnd, VirtAddr, Vma,
     EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
 };
@@ -403,6 +404,107 @@ fn a_cache_dropped_during_an_isolation_is_freed_after_it() {
     fill_window::on_isolated(None);
     assert_eq!(*during.lock().unwrap(), Some(true), "the cache was freed while its pages were isolated: {report:?}");
     assert!(!cache.alive(), "the cache outlived the isolation");
+}
+
+/// Memory that is short, for `oom_score::turn`: only the frames `wanted` can come
+/// free.
+struct Short<'a> {
+    wanted: &'a [u64],
+    seen: u64,
+    /// How long `wait` waits at most.
+    patience: std::time::Duration,
+    /// Says when a wait begins, or that a process was ended.
+    says: &'a std::sync::mpsc::Sender<bool>,
+    found: bool,
+    ended: bool,
+}
+impl oom_score::Turn for Short<'_> {
+    fn finds_a_frame(&mut self) -> bool {
+        self.found = self.wanted.iter().any(|&pfn| is_free(pfn));
+        self.found
+    }
+    fn free(&mut self) -> u64 { 0 }
+    fn endings(&mut self) -> u64 { 0 }
+    fn is_coming(&mut self) -> bool { oom_score::LEAVING.any() }
+    fn wait(&mut self) -> bool {
+        let _ = self.says.send(false);
+        let end = std::time::Instant::now() + self.patience;
+        while SETTLED.load(Ordering::SeqCst) == self.seen {
+            if std::time::Instant::now() >= end { return false; }
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
+        true
+    }
+    fn end_one(&mut self) -> bool {
+        self.ended = true;
+        let _ = self.says.send(true);
+        true
+    }
+}
+
+/// Reclaim a file's four pages, `dirty` or not, and have another thread run
+/// production's turns for a fault that finds no frame, from when the scan has
+/// judged the pages and let go of the lists' lock until it finds a frame or ends
+/// a process. The scan goes on when that thread waits, or, if it is `stuck`, when
+/// it ended a process. Returns whether the thread ended one, and found a frame.
+fn short_during_a_scan(id: usize, dirty: bool, stuck: bool) -> (bool, bool) {
+    let (fs, made) = files(id, &[b"last"], &[4]);
+    let node = fs.open(made[0].0).unwrap();
+    let store = bind_host(node.clone(), made[0].1.len() as u64, true, true, true);
+    for page in 0..4 { store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap(); }
+    drop(store);
+    if !dirty { fs.fsync(&node, false).unwrap(); }
+    let wanted: Vec<u64> = (0..4).map(|page| node.map.cached_frame(page).unwrap()).collect();
+    let patience = std::time::Duration::from_millis(if dirty || stuck { 50 } else { 20_000 });
+    let (go, begin) = std::sync::mpsc::channel::<()>();
+    let (says, heard) = std::sync::mpsc::channel();
+    let asker = std::thread::spawn(move || {
+        begin.recv().unwrap();
+        loop {
+            let mut short = Short { wanted: &wanted, seen: SETTLED.load(Ordering::SeqCst), patience, says: &says, found: false, ended: false };
+            oom_score::turn(&mut short, None);
+            if short.found || short.ended { return (short.ended, short.found); }
+        }
+    });
+    let judged = node.clone();
+    let mut begun = false;
+    fill_window::on_judged(Some(Box::new(move |_| {
+        // The first batch can keep the pages, for their references.
+        if begun || !dirty && cached(&judged) != 0 { return; }
+        begun = true;
+        go.send(()).unwrap();
+        while !heard.recv().unwrap() && stuck {}
+    })));
+    quarantine_frames(true);
+    let report = reclaim(64, true);
+    quarantine_frames(false);
+    fill_window::on_judged(None);
+    assert_eq!(report.freed, if dirty { 0 } else { 4 }, "{report:?}");
+    asker.join().unwrap()
+}
+
+/// Defect: a scan took the last pages off the lists and lost its CPU before their
+/// frames were free. A fault found no frame, no list showed a page, and nothing said
+/// that memory was coming, so a process was ended although memory was about to
+/// be free.
+#[test]
+fn a_fault_waits_for_the_pages_that_a_scan_holds() {
+    own_lru_pool();
+    assert_eq!(short_during_a_scan(3_406_031, false, false), (false, true));
+}
+
+/// Pages that a scan puts back, and those of a scan that does not go on, put the
+/// end of a process off by one short wait.
+#[test]
+fn a_fault_does_not_wait_forever_for_the_pages_that_a_scan_holds() {
+    own_lru_pool();
+    assert_eq!(short_during_a_scan(3_406_032, true, false), (true, false));
+    assert_eq!(short_during_a_scan(3_406_033, false, true), (true, false));
+    // Each scan counts its pages back.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while oom_score::LEAVING.any() {
+        assert!(std::time::Instant::now() < end, "pages are still counted as leaving");
+    }
 }
 
 /// The shrinker's work is bounded by its target plus one batch (E1 7.3):

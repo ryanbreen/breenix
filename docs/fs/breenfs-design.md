@@ -405,10 +405,14 @@ The part ends where a node could begin, because room is counted in ranges that h
 of another of its size, on a volume that is full, can fall short by a few of those: the trees grow and shrink by nodes.
 
 **What statfs says.** `f_bfree` is FREE plus the PENDING that the next two commits free, or without PENDING while a
-reader keeps an older generation. `f_bavail` is that less K, the outstanding reservations, and the free ranges too
-small for a node. When the open generation deleted a mebibyte or more, or a cut goes on in batches, statfs publishes
-first, so a delete shows at once. Blocks that a snapshot holds are in neither. `f_bavail` can stay a little above 0
-after a write is refused, because admission includes worst-case metadata. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
+reader keeps an older generation. `f_bavail` is that less K, the outstanding reservations, the free ranges too
+small for a node, what those two commits take of the PENDING for their own copies of the SPACE tree, and what the next
+small change reserves beside its data: the worst case, in both trees, for the first bytes of an empty file or for a new
+name. So as long as it is above 0, a new name or the first 4 KiB of an empty file fits. A request that the scratch view
+of a publication refuses is decided on the trees that the publication leaves, where it reserves less. A write of several
+pages reserves more than a small one, so `f_bavail` can be a little above 0 when one is refused. When the open
+generation deleted a mebibyte or more, or a cut goes on in batches, statfs publishes first, so a delete shows at once.
+Blocks that a snapshot holds are in neither. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
 
 **A volume that is almost full** still deletes files. On a volume with one root, an operation that frees space is
 settled on a private copy when its worst-case estimate does not fit, and it is admitted when the result keeps R0

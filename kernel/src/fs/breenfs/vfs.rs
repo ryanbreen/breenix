@@ -2003,6 +2003,11 @@ impl IntoIterator for Grants {
 type FilesView<W> = Files<'static, CachedNodeStore<'static, W>>;
 // The replaced scratch view, installed N's pages and the replay's seed.
 type StaleViews<W> = (FilesView<W>, Option<Arc<FrozenPages>>, Option<FilesView<W>>);
+/// The generations for which a request without room waits for the end of a scratch
+/// view. A change that is made on one is made again on the trees that the publication
+/// leaves, and reserves several times what it takes there. Other writers can
+/// begin the next view each time.
+const SCRATCH_WAITS: u64 = 8;
 /// Replayed changes plus refreshed inodes per holder of the exclusion after an
 /// install (x11c M2). A holder's own call records at most a few changes, so
 /// the replay still gains on the record.
@@ -4918,15 +4923,34 @@ impl<W: Wait> MountState<W> {
             None => self.reservations.available(free),
         }
     }
+    /// The blocks that a small change reserves beside its data on trees that
+    /// the open generation has not changed: the first bytes of an empty file
+    /// (`reserve_data_and`), or a new name (`reserve_create`, with a symbolic
+    /// link's target). Counter arithmetic only.
+    fn small_change(&self) -> u64 {
+        let height = u64::from(self.files.root_pointer().level);
+        let (space_height, space_nodes) = self.files.files.space_geometry();
+        4 * ((6 * height + 10).max(10 * height + 3) + 2 * space_nodes + space_height)
+    }
     /// The free blocks, and those that new data can have, as statfs reports
     /// them: with the blocks that finished deletes give back as the next two
     /// commits end, for which a write that needs them waits
-    /// (`reserve_with_pressure`), and without what holds no COW node.
+    /// (`reserve_with_pressure`), without what holds no COW node, and without
+    /// `room_beside`. So as long as a block is offered, a small file can be
+    /// written.
     fn room(&self, bound: u64) -> (u64, u64) {
         let free = self.durable.free_blocks.saturating_add(self.durable_pending.map_or(0, |pending| pending.returning(bound)));
         let pieces = self.single_root(Operation::Allocate)
             .map_or(0, |contract| contract.live.blocks.saturating_sub(4 * contract.live.units));
-        (free, free.saturating_sub(self.kept_back()).saturating_sub(self.reservations.charged()).saturating_sub(pieces))
+        (free, free.saturating_sub(self.kept_back()).saturating_sub(self.reservations.charged()).saturating_sub(pieces)
+            .saturating_sub(self.room_beside(bound)))
+    }
+    /// What `room` does not offer for data: what the next small change reserves
+    /// beside it, and what the two commits take of the blocks that they give back.
+    fn room_beside(&self, bound: u64) -> u64 {
+        let (height, nodes) = self.files.files.space_geometry();
+        let taken = self.durable_pending.map_or(0, |pending| pending.returning(bound).min(pending.commits_take(height, nodes)));
+        self.small_change() + taken
     }
     /// `reserve_data` for a write. When there is no room for new data, a
     /// write over blocks that this file alone holds may still use the room
@@ -6528,10 +6552,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         for step in 0..PUBLISHED_STEPS {
             let (entries, released) = {
                 let mut state = self.inner.state.lock();
-                let live = !state.failed && !state.closed;
                 // A close is known to the open set only once it is taken from
                 // its queue. One that no page was left for is the worker's.
-                if live && state.committer.is_some() { let _ = state.retain_open(); }
+                if !state.failed && !state.closed && state.committer.is_some() {
+                    state = self.retain_queued(state, CostOp::Foreground, None).0;
+                }
+                let live = !state.failed && !state.closed;
                 (live && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries),
                     live && state.committer.is_some()
                         && (state.released.saturating_add(state.releasing) >= RELEASED || state.files.has_service_work()
@@ -8569,7 +8595,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// waits for the frozen generation, publishes the open one once, so the
     /// deletes that came before it are PENDING, and then, if what is PENDING
     /// covers what is short, waits for the commit that makes it FREE. After
-    /// that the volume is full, ENOSPC, unless a cut in batches still gives
+    /// that the volume is full, ENOSPC, at the price a request has on the
+    /// installed trees (`SCRATCH_WAITS`), unless a cut in batches still gives
     /// some back, or this change gives back what it takes and others like it
     /// hold the room and go on ending.
     /// Reserve and validate again under the new lock: publication can change
@@ -8603,6 +8630,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // The generation this caller waits for, and whether that one makes
         // FREE what was PENDING rather than publishes what was open.
         let mut limit: Option<(u64, bool)> = None;
+        // The generation from which a refusal on a scratch view decides too.
+        let mut scratch_end = None;
         // The room, and the grants that had ended, when it last had to wait.
         let (mut held, mut ended) = (0, 0);
         loop {
@@ -8683,6 +8712,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let next = generation.checked_add(1).ok_or(Errno(ENOSPC))?;
                 match limit {
                     Some((last, _)) if generation < last => last,
+                    // Not the price that decides.
+                    _ if state.files.log.is_some()
+                        && generation < *scratch_end.get_or_insert(generation.saturating_add(SCRATCH_WAITS)) => next,
                     // The open generation holds grants, and deletes whose
                     // blocks no commit counts yet (#3064).
                     None if !state.fresh || !state.grants.is_empty() => {
@@ -11455,6 +11487,48 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         JournalStep::Write(slot, entry, runs)
     }
+    /// Finish any detached batch and one snapshot of the producer queue.
+    /// Later arrivals can wait for another caller. Keep the generation open
+    /// until these touches and closes join it.
+    fn retain_queued<'a>(&'a self, mut state: MountGuard<'a, MountState<W>>, cost: CostOp, deadline: Option<u64>)
+        -> (MountGuard<'a, MountState<W>>, Result<(), Errno>)
+    {
+        let target = state.retained_batches + if state.retained_events.is_empty() { 1 } else { 2 };
+        state.retaining_for_sync += 1;
+        let mut waited = false;
+        let result = loop {
+            {
+                let _retain = self.inner.costs.span(cost, CostPhase::RetainOpen);
+                if let Err(error) = state.retain_open() { break Err(error); }
+            }
+            if state.retained_batches >= target {
+                break Ok(());
+            }
+            drop(state);
+            waited = true;
+            preemption_point();
+            state = self.mutation_lock(cost);
+            if state.failed {
+                break Err(Errno(EIO));
+            }
+            if deadline.is_some_and(|limit| monotonic_ns() >= limit) {
+                break Err(Errno(ETIMEDOUT));
+            }
+            #[cfg(not(test))]
+            if crate::task::thread::current_wait_must_unwind() {
+                break Err(Errno(EINTR));
+            }
+            if state.retained_batches >= target {
+                break Ok(());
+            }
+        };
+        state.retaining_for_sync -= 1;
+        if waited && state.retaining_for_sync == 0 {
+            // A pass of the worker that came meanwhile started no commit.
+            self.inner.signal.wake_all();
+        }
+        (state, result)
+    }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
         let receipt = {
             let mut state = self.mutation_admission_lock(CostOp::Fsync)?;
@@ -11471,38 +11545,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             if state.committer.is_none() {
                 return Ok(());
             }
-            // Finish any detached batch and one snapshot of the producer
-            // queue. Later arrivals can wait for another caller. Keep the
-            // generation open until these touches and closes join its receipt.
-            let target = state.retained_batches + if state.retained_events.is_empty() { 1 } else { 2 };
-            state.retaining_for_sync += 1;
-            let error = loop {
-                {
-                    let _retain = self.inner.costs.span(CostOp::Fsync, CostPhase::RetainOpen);
-                    if let Err(error) = state.retain_open() { break Some(error); }
-                }
-                if state.retained_batches >= target {
-                    break None;
-                }
-                drop(state);
-                preemption_point();
-                state = self.mutation_lock(CostOp::Fsync);
-                if state.failed {
-                    break Some(Errno(EIO));
-                }
-                if deadline.is_some_and(|limit| monotonic_ns() >= limit) {
-                    break Some(Errno(ETIMEDOUT));
-                }
-                #[cfg(not(test))]
-                if crate::task::thread::current_wait_must_unwind() {
-                    break Some(Errno(EINTR));
-                }
-                if state.retained_batches >= target {
-                    break None;
-                }
-            };
-            state.retaining_for_sync -= 1;
-            if let Some(error) = error {
+            // The queued touches and closes join this receipt's generation.
+            let retained;
+            (state, retained) = self.retain_queued(state, CostOp::Fsync, deadline);
+            if let Err(error) = retained {
                 drop(state);
                 // Pressure callers can retry a publication when retention ends.
                 self.inner.signal.wake_all();
@@ -12779,12 +12825,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // statfs's inputs (DEV-357(3a)): f_bfree is free + pending, and
             // f_bavail is that less charged and less what is kept back: G,
             // or on a volume holding one ROOT (D10-1R) 4 * hold_units and
-            // the free blocks that hold no node (live_free - 4 * free_units).
+            // the free blocks that hold no node (live_free - 4 * free_units),
+            // and less beside_blocks, but not below 0 (`room_beside`).
             // service_blocks is the cleanup service's part of charged
             // (DEV-363(3b)).
             let contract = state.single_root(Operation::Allocate);
             let (reserve, charged, service, hold) = state.reservations.space_inputs(contract);
-            write!(text, " reserve_blocks={} charged_blocks={} service_blocks={}", reserve, charged, service)
+            write!(text, " reserve_blocks={} charged_blocks={} service_blocks={} beside_blocks={}",
+                reserve, charged, service, state.room_beside(self.inner.mounted_root.device.reuse_bound()))
                 .map_err(|_| Errno(ENOMEM))?;
             match contract.zip(hold) {
                 Some((contract, hold)) => writeln!(

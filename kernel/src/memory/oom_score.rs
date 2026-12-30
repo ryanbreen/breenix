@@ -9,6 +9,46 @@
 //!
 //! The module has no kernel dependency.
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Pages that a thread has taken off a list or out of a process to give their
+/// memory back, and that are not free yet. No list shows them, and the thread can
+/// lose its CPU while it has them.
+pub struct Leaving {
+    pages: AtomicU64,
+    /// One waits for them (`any`).
+    awaited: AtomicBool,
+}
+
+/// Those of reclaim (`file_map::hold_isolated`) and of swap (`paging::Batch`).
+pub static LEAVING: Leaving = Leaving::new();
+
+impl Leaving {
+    pub const fn new() -> Self {
+        Self { pages: AtomicU64::new(0), awaited: AtomicBool::new(false) }
+    }
+
+    /// `pages` more are taken. Called while the lock is held that they are taken under.
+    pub fn take(&self, pages: usize) {
+        self.pages.fetch_add(pages as u64, Ordering::SeqCst);
+    }
+
+    /// `pages` of them are settled: `freed` are free by now, and the others are back
+    /// where they were. Whether one waits for them, whom the caller wakes.
+    #[must_use]
+    pub fn settle(&self, pages: usize, freed: usize) -> bool {
+        self.pages.fetch_sub(pages as u64, Ordering::SeqCst);
+        freed != 0 && self.awaited.load(Ordering::SeqCst) && self.awaited.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether there are any. The next that come free wake the one that asks. If
+    /// there are none, those there were are free to be found.
+    pub fn any(&self) -> bool {
+        self.awaited.store(true, Ordering::SeqCst);
+        self.pages.load(Ordering::SeqCst) != 0
+    }
+}
+
 /// What one that insists had for its tries, which was not enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tried {
@@ -130,7 +170,8 @@ pub trait Turn {
     fn free(&mut self) -> u64;
     /// How many of the processes that were ended have given their memory back.
     fn endings(&mut self) -> u64;
-    /// Whether memory is on its way, from a process that is gone or from `swapd`.
+    /// Whether memory is on its way, from a process that is gone, from reclaim, or
+    /// from `swapd`.
     fn is_coming(&mut self) -> bool;
     /// Wait a short time for memory to come free. Whether it did.
     fn wait(&mut self) -> bool;
@@ -157,8 +198,10 @@ pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) -> Option<(u64, u64)>
             false
         }
         Some(_) => true,
-        // Not every frame that comes free ends the wait: look once more.
-        None => kernel.finds_a_frame() || (kernel.is_coming() && (kernel.wait() || kernel.finds_a_frame())),
+        // Not every frame that comes free ends the wait, and what was on its way can
+        // have come before `is_coming` looked: look once more. The wait is short, so
+        // pages that never come free put the end off by no more than that.
+        None => kernel.finds_a_frame() || (kernel.is_coming() && kernel.wait()) || kernel.finds_a_frame(),
     };
     if !try_again && !kernel.end_one() {
         // A process that is on its way out, or one that gives memory back by

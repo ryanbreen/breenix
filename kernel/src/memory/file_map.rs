@@ -1675,8 +1675,10 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
 
 /// Take custody of the pages of `batch`, which this hold of the lists' lock
 /// isolated, for `settle_isolated` to judge without the lock. A page whose
-/// frame gives no reference goes straight back to a list.
+/// frame gives no reference goes straight back to a list. Each scan isolates its
+/// pages through here, so memory that is short knows of them (`Leaving`).
 fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolated>]) {
+    super::oom_score::LEAVING.take(batch.len());
     for (&pfn, slot) in batch.iter().zip(held) {
         *slot = Isolated::hold(frame_of(pfn)).ok();
         if slot.is_none() {
@@ -1731,7 +1733,16 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PE
     // The frames go now that no list links them, and with them any cache that
     // lost its other owners meanwhile: its drop takes the lists' lock.
     drop(held);
+    if super::oom_score::LEAVING.settle(batch.len(), freed) {
+        note_settled();
+    }
     (freed, kept)
+}
+
+/// Wake who waits for the pages of a scan.
+#[cold]
+fn note_settled() {
+    super::oom::note_settled();
 }
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the

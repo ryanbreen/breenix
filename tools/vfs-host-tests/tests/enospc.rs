@@ -44,7 +44,7 @@ fn manifest(fs: &dyn FileSystem, node: &VNode) -> (NodeAttrs, Vec<(Vec<u8>, u64)
 
 #[test]
 fn unsynced_data_reserves_bavail_without_changing_bfree() {
-    let (_disk, fs, node) = fixture();
+    let (disk, fs, node) = fixture();
     let before = fs.statfs().unwrap();
     assert_eq!(write(fs.as_ref(), &node, 0, &[0x61; 8 * 4096]).unwrap().bytes, 8 * 4096);
     let dirty = fs.statfs().unwrap();
@@ -53,7 +53,9 @@ fn unsynced_data_reserves_bavail_without_changing_bfree() {
         "8 dirty pages must be excluded from f_bavail: before={} after={}", before.available_blocks, dirty.available_blocks);
     fs.fsync(&node, false).unwrap();
     let durable = fs.statfs().unwrap();
-    assert_eq!(durable.available_blocks, durable.free_blocks.saturating_sub(4096),
+    let image = disk.bytes.lock().unwrap().clone();
+    let beside = crate::single_root_bavail::small_change(image.clone()) + crate::single_root_bavail::pending(image).1;
+    assert_eq!(durable.available_blocks, durable.free_blocks.saturating_sub(4096 + beside),
         "durable grants must be released");
     // An overwrite needs COW blocks even though st_blocks cannot grow.
     assert_eq!(write(fs.as_ref(), &node, 0, &[0x62; 8 * 4096]).unwrap().bytes, 8 * 4096);
@@ -302,7 +304,8 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         // metadata budget leaves enough room for a create. Finish staging
         // the disposable image with the offline writer, one block at a time.
         // Leave room for its metadata before remounting through the VFS.
-        let available = fs.statfs().unwrap().available_blocks;
+        fs.sync().unwrap();
+        let available = room(&disk);
         let fill_ino = fill.ino;
         let truncate_ino = truncated.ino;
         drop(fill);
@@ -365,7 +368,7 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         let freed = fs.getattr(victim).unwrap().blocks + fs.getattr(truncate_ino).unwrap().blocks;
         // NodeAttrs counts 512-byte sectors; statfs counts 4096-byte blocks.
         let freed = freed / 8;
-        let available = fs.statfs().unwrap().available_blocks;
+        let (offered, available) = (fs.statfs().unwrap().available_blocks, room(&disk));
         let metadata = metadata_blocks(&disk);
         remove_name(fs.as_ref(), b"victim", false);
         remove_name(fs.as_ref(), b"empty", true);
@@ -378,8 +381,8 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         fs.sync().unwrap();
         let after = fs.statfs().unwrap();
         let metadata_after = metadata_blocks(&disk);
-        assert!(after.available_blocks > available, "deletion did not return usable space");
-        assert_eq!(after.available_blocks as i64 - available as i64,
+        assert!(after.available_blocks > offered, "deletion did not return usable space");
+        assert_eq!(room(&disk) as i64 - available as i64,
             freed as i64 - (metadata_after as i64 - metadata as i64));
         assert_eq!(after.available_blocks,
             crate::single_root_bavail::single_root_bavail(disk.bytes.lock().unwrap().clone()));
@@ -387,6 +390,11 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         assert_eq!(fs.lookup(2, b"victim"), Err(Errno(crate::syscall_errno::ENOENT)));
         assert_eq!(fs.lookup(2, b"empty"), Err(Errno(crate::syscall_errno::ENOENT)));
     });
+}
+
+/// The room on `disk` for data and what it needs beside it.
+fn room(disk: &Disk) -> u64 {
+    crate::single_root_bavail::single_root_room(disk.bytes.lock().unwrap().clone())
 }
 
 #[path = "../../../userspace/programs/src/filesystem_enospc_fill.rs"]

@@ -9,7 +9,7 @@
 
 use super::address_space::AddressSpace;
 use super::anon_map;
-use super::oom_score::{self, Requests, Row, Tried};
+use super::oom_score::{self, Requests, Row, Tried, LEAVING};
 use super::refused_call::{Memory, Then, Waited};
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
@@ -76,6 +76,14 @@ pub(crate) fn note_freed() {
     }
 }
 
+/// Frames came free that one waits for (`Leaving::settle`). The caller can hold any
+/// lock.
+pub(crate) fn note_settled() {
+    if let Some(freed) = FREED.get() {
+        freed.advance_deferred();
+    }
+}
+
 /// The address space `space` is gone, with its frames. The caller can hold any
 /// lock.
 pub(crate) fn note_gone(space: u64) {
@@ -84,9 +92,7 @@ pub(crate) fn note_gone(space: u64) {
         ENDINGS.fetch_add(1, Ordering::SeqCst);
         let _ = ENDING.compare_exchange(space, 0, Ordering::SeqCst, Ordering::Relaxed);
     }
-    if let Some(freed) = FREED.get() {
-        freed.advance_deferred();
-    }
+    note_settled();
 }
 
 /// Sleep until memory came free since `seen`, but not past `until`. Whether it
@@ -280,6 +286,7 @@ impl Memory for ForCall {
             || TURN.load(Ordering::SeqCst)
             || REQUESTS.lock().waiting()
             || now().saturating_sub(ASKED.load(Ordering::SeqCst)) < ASKED_LATELY_NS
+            || LEAVING.any()
             || memory_leaves()
     }
 
@@ -416,10 +423,11 @@ impl oom_score::Turn for Turn {
     }
 
     fn is_coming(&mut self) -> bool {
-        // A process that is gone can still have its frames, and `swapd` can be
-        // at work.
+        // A process that is gone can still have its frames, `swapd` can be at
+        // work, and reclaim can have pages that no list shows.
         let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
-        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some()
+        let leaving = LEAVING.any();
+        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some() || leaving
     }
 
     fn wait(&mut self) -> bool {

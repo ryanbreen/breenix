@@ -750,6 +750,8 @@ pub fn best_releases<E>(
 #[derive(Clone, Copy, Default)]
 pub struct PendingSummary {
     blocks: u128,
+    /// The ranges they are stored as.
+    runs: u64,
     oldest: u64,
     newest: u64,
 }
@@ -763,12 +765,13 @@ impl PendingSummary {
                 continue;
             }
             let (_, length, generation) = pending_record(*key, bytes)?;
-            summary.include(length, generation);
+            summary.include(length, 1, generation);
         }
         Ok(summary)
     }
-    pub(super) fn include(&mut self, length: u64, generation: u64) {
+    pub(super) fn include(&mut self, length: u64, runs: u64, generation: u64) {
         self.blocks += u128::from(length);
+        self.runs += runs;
         self.oldest = if self.oldest == 0 { generation } else { self.oldest.min(generation) };
         self.newest = self.newest.max(generation);
     }
@@ -783,6 +786,14 @@ impl PendingSummary {
     /// may not, and then none is promised.
     pub fn returning(self, bound: u64) -> u64 {
         if self.newest > bound { 0 } else { u64::try_from(self.blocks).unwrap_or(0) }
+    }
+    /// The most blocks that those two commits take for their own copies of the SPACE
+    /// tree, of `height` and `nodes` (design 2.8): each copies a path for each change,
+    /// and all of its nodes at most. They give back as many, but not to FREE.
+    /// A range takes up to four changes, and a commit makes four of its own.
+    pub fn commits_take(self, height: u64, nodes: u64) -> u64 {
+        let paths = self.runs.saturating_mul(4).saturating_add(8).saturating_mul(height + 1);
+        paths.min(2 * (2 * nodes + height)).saturating_mul(4)
     }
     pub fn census(self) -> Option<(u64, u64)> {
         Some((u64::try_from(self.blocks).ok()?, self.oldest))
@@ -801,7 +812,7 @@ pub fn pending_promotion_generation<S: NodeStore>(
     btree::visit_range(store, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes| {
         preemption_point();
         let (_, length, generation) = pending_record(key, bytes)?;
-        summary.include(length, generation);
+        summary.include(length, 1, generation);
         Ok::<_, Error>(true)
     })?;
     summary.promotion_generation()
@@ -820,7 +831,7 @@ pub fn open<S: NodeStore>(store: &S, root: BlockPtr) -> Result<(FreeIndex, Quara
             free.push(start, length)?;
         } else {
             let (_, length, generation) = pending_record(key, bytes)?;
-            found.include(length, generation);
+            found.include(length, 1, generation);
         }
         Ok::<_, Error>(true)
     })?;
@@ -904,7 +915,7 @@ impl Quarantine {
     pub fn summary(&self) -> PendingSummary {
         let mut summary = self.found.unwrap_or_default();
         for (&generation, released) in &self.released {
-            summary.include(released.blocks, generation);
+            summary.include(released.blocks, released.runs.len() as u64, generation);
         }
         summary
     }
@@ -968,7 +979,7 @@ impl Quarantine {
                 if released <= found_limit {
                     staged.insert(start, length)?;
                 } else if released <= found.newest {
-                    waiting.include(length, released);
+                    waiting.include(length, 1, released);
                 }
                 Ok::<_, Error>(true)
             })?;

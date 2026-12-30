@@ -23,6 +23,10 @@ struct Volume {
     stop: Arc<HostFlag>,
     /// The worker does not write a generation with a delete, until this is cleared.
     hold: Arc<HostFlag>,
+    /// The worker makes no pass until this is cleared or a commit is asked for, and
+    /// `resting` says that it is in none.
+    rest: Arc<HostFlag>,
+    resting: Arc<HostFlag>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl core::ops::Deref for Volume {
@@ -41,10 +45,13 @@ impl Volume {
         let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 4_800_000 + usize::from(tag), 1).unwrap();
         measurement::fix_dirtyable(&fs, 40_960);
         measurement::host_worker(&fs, true);
+        measurement::sync_waits_for_worker(&fs, true);
         let stop = Arc::new(HostFlag::new(false));
         let hold = Arc::new(HostFlag::new(false));
+        let (rest, resting) = (Arc::new(HostFlag::new(false)), Arc::new(HostFlag::new(false)));
         let worker = {
             let (fs, stop, hold) = (fs.clone(), stop.clone(), hold.clone());
+            let (rest, resting) = (rest.clone(), resting.clone());
             std::thread::spawn(move || {
                 // This phase begins with the generation frozen and no lock held.
                 let frozen = fs.clone();
@@ -55,15 +62,27 @@ impl Volume {
                     }
                 })));
                 while !stop.load(Ordering::Acquire) {
+                    while rest.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                        if fs.inner.signal.requested.load(Ordering::Acquire) { rest.store(false, Ordering::Release); }
+                        resting.store(true, Ordering::Release);
+                        std::thread::yield_now();
+                    }
                     let seen = fs.inner.signal.worker.epoch();
                     if measurement::service(&fs).is_err() { break; }
-                    while fs.inner.signal.worker.epoch() == seen && !stop.load(Ordering::Acquire) {
+                    while fs.inner.signal.worker.epoch() == seen && !stop.load(Ordering::Acquire) && !rest.load(Ordering::Acquire) {
                         std::thread::sleep(std::time::Duration::from_micros(20));
                     }
                 }
             })
         };
-        Self { fs, disk, stop, hold, worker: Some(worker) }
+        Self { fs, disk, stop, hold, rest, resting, worker: Some(worker) }
+    }
+    /// Have the worker rest until a commit is asked for.
+    fn rest_worker(&self) {
+        self.fs.inner.signal.requested.store(false, Ordering::Release);
+        self.resting.store(false, Ordering::Release);
+        self.rest.store(true, Ordering::Release);
+        while !self.resting.load(Ordering::Acquire) { std::thread::yield_now(); }
     }
     fn create(&self, name: &[u8]) -> Result<Arc<VNode>, Errno> {
         let ino = self.fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) })?;
@@ -211,7 +230,6 @@ fn df_counts_a_delete_whose_commit_is_under_way() {
     let whole = v.fill(&node, 0);
     drop(node);
     v.sync().unwrap();
-    measurement::sync_waits_for_worker(&v.fs, true);
     v.hold.store(true, Ordering::Release);
     v.unlink(b"x").unwrap();
     let (_, available) = std::thread::scope(|scope| {
@@ -242,6 +260,113 @@ fn df_counts_a_file_deleted_while_it_was_open() {
         assert!(available * BS as u64 >= whole - MIB as u64, "df offers {available} blocks of {}", whole / BS as u64);
     }
     v.finish();
+}
+
+/// Defect: df took eight closes from their queue, so the room of a deleted file whose
+/// close waited behind more than that came with some later commit.
+#[test]
+fn df_counts_a_deleted_file_whose_close_waits_behind_others() {
+    let v = Volume::new(0x50);
+    let others: Vec<_> = (0..20u8).map(|i| {
+        let node = v.create(&[b'a' + i]).unwrap();
+        assert_eq!(v.write(&node, 0, &[i; BS]), Ok(BS));
+        node
+    }).collect();
+    let node = v.create(b"x").unwrap();
+    let whole = v.fill(&node, 0);
+    v.unlink(b"x").unwrap();
+    v.sync().unwrap();
+    v.rest_worker();
+    drop(node);
+    drop(others);
+    let (_, available) = v.df();
+    assert!(available * BS as u64 >= whole - MIB as u64, "df offers {available} blocks of {}", whole / BS as u64);
+    v.finish();
+}
+
+/// Defect: on a disk that was nearly full, df offered blocks, and the first write to an
+/// empty file was refused, because it reserves for its worst case in both trees.
+#[test]
+fn what_df_offers_a_small_file_gets() {
+    let v = Volume::new(0x51);
+    let mut empty: Vec<_> = (0..400).map(|i| v.create(alloc::format!("empty-{i}").as_bytes()).unwrap()).collect();
+    let big = v.create(b"big").unwrap();
+    let mut at = v.fill(&big, 0) - MIB as u64;
+    v.resize(&big, at, false, &|_| Ok(())).unwrap();
+    // By turns a new name, the first bytes of an empty file, and one block more of the
+    // big file, with a commit between them or not, until none of them fits.
+    let (mut offers, mut refused, mut names) = ([0, 0], [0, 0], 0u32);
+    for step in 0.. {
+        if step % 3 != 0 { v.sync().unwrap(); }
+        let offered = v.df().1;
+        let name = v.create(alloc::format!("small-{names:060}").as_bytes()).err();
+        assert!(offered == 0 || name.is_none(), "df offers {offered} blocks, and name {names} gets {name:?}");
+        offers[0] += u32::from(offered != 0);
+        refused[0] += u32::from(name.is_some());
+        names += u32::from(name.is_none());
+        if step % 4 != 0 { v.sync().unwrap(); }
+        let offered = v.df().1;
+        let written = v.write(empty.last().unwrap(), 0, &[b's'; BS]);
+        assert!(offered == 0 || written == Ok(BS), "df offers {offered} blocks, and an empty file gets {written:?}");
+        offers[1] += u32::from(offered != 0);
+        refused[1] += u32::from(written.is_err());
+        if written.is_ok() { empty.pop(); }
+        let more = v.write(&big, at, &[b'f'; BS]);
+        at += more.unwrap_or(0) as u64;
+        if name.is_some() && written.is_err() && more.is_err() { break; }
+    }
+    assert!(offers.iter().chain(&refused).all(|&count| count != 0) && v.df().1 == 0,
+        "{offers:?} offers and {refused:?} refusals with {names} names");
+    drop((big, empty));
+    v.unlink(b"big").unwrap();
+    v.finish();
+}
+
+/// The same with exactly so many blocks left for data and what it needs beside it, and
+/// df takes no more off than the next small change reserves.
+#[test]
+fn what_df_offers_holds_at_each_count_of_free_blocks() {
+    for (tag, deferred) in [(0x52, false), (0x53, true)] {
+        let v = Volume::new(tag);
+        if deferred { super::frozen_review::enable_deferred_metadata(&v.fs); }
+        let small = v.fs.inner.state.lock().small_change();
+        // Hold all but `left` blocks. Returns the grant and `room_beside`.
+        let hold_but = |left: u64| {
+            let mut state = v.fs.inner.state.lock();
+            let (free, room, beside) = (state.durable.free_blocks, state.room_for_data(), state.room_beside(u64::MAX));
+            (state.reservations.reserve(free, room - left, Operation::Allocate).unwrap(), beside)
+        };
+        let mut offers = 0;
+        for left in [0, 1, 40, 41, 100, small - 1, small, small + 1, small + 40, small + 100] {
+            v.sync().unwrap();
+            v.sync().unwrap();
+            v.rest_worker();
+            let (held, beside) = hold_but(left);
+            let offered = v.df().1;
+            assert!(offered <= left && offered >= left.saturating_sub(beside), "df offers {offered} of {left} blocks, less {beside}, deferred {deferred}");
+            if offered != 0 {
+                offers += 1;
+                let node = v.create(b"small").unwrap_or_else(|error| panic!("a name with {left} blocks: {error:?}"));
+                drop(node);
+                v.unlink(b"small").unwrap();
+            }
+            v.fs.inner.state.lock().reservations.release(held);
+            // An empty file of before, as its first bytes find the disk.
+            let node = v.create(b"small").unwrap();
+            v.sync().unwrap();
+            v.sync().unwrap();
+            v.rest_worker();
+            let (held, beside) = hold_but(left);
+            if v.df().1 != 0 {
+                assert_eq!(v.write(&node, 0, &[b's'; BS]), Ok(BS), "{left} blocks, less {beside}");
+            }
+            v.fs.inner.state.lock().reservations.release(held);
+            drop(node);
+            v.unlink(b"small").unwrap();
+        }
+        assert!(offers >= 3, "df offered {offers} times");
+        v.finish();
+    }
 }
 
 #[test]

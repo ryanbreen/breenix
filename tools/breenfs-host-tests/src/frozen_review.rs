@@ -1804,6 +1804,11 @@ fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
     check_image(&disk.image(), "m6-resumed");
 }
 
+/// The blocks that two more commits bring back.
+fn pending<W: Wait + 'static>(fs: &BreenFs<W>) -> u64 {
+    fs.inner.state.lock().durable_pending.unwrap().returning(u64::MAX)
+}
+
 // Installed FREE is contiguous in this empty image. Holding a grant outside
 // the create sets the exact amount of allocatable headroom for each leg.
 #[test]
@@ -1812,19 +1817,19 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
     for (leg, headroom, queued) in [(0, 128, false), (1, CREATE_THRESHOLD + 1, true)] {
         let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_250 + leg);
         enable_deferred_metadata(&fs);
-        let held = {
+        let (held, beside) = {
             let mut state = fs.inner.state.lock();
             let free = state.durable.free_blocks;
             let hold = state.reservations.available(free) - headroom;
-            state.reservations.reserve(free, hold, Operation::Allocate).unwrap()
+            (state.reservations.reserve(free, hold, Operation::Allocate).unwrap(), state.room_beside(u64::MAX))
         };
-        assert_eq!(fs.statfs().unwrap().available_blocks, headroom);
+        assert_eq!(fs.statfs().unwrap().available_blocks, headroom + pending(&fs) - beside);
         super::super::btree::measurement::take_tree_edits();
         let ino = fs.create(ROOT_DIR, b"pressure", regular()).unwrap();
         let [fs_edits, _] = super::super::btree::measurement::take_tree_edits();
         assert_eq!(fs_edits == 0, queued, "create with {headroom} blocks of headroom");
         if queued {
-            assert_eq!(fs.statfs().unwrap().available_blocks, 1);
+            assert_eq!(fs.statfs().unwrap().available_blocks, 0);
             let before = fs.inner.state.lock().durable.generation;
             let following = fs.create(ROOT_DIR, b"after-prefix", regular()).unwrap();
             let state = fs.inner.state.lock();
@@ -2387,12 +2392,12 @@ fn d8_accepted_create_keeps_its_grant_against_a_competing_allocator() {
     const QUEUED: u64 = 648;
     let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_294);
     enable_deferred_metadata(&fs);
-    let (headroom, free) = {
+    let (headroom, free, beside) = {
         let state = fs.inner.state.lock();
-        (state.reservations.available(state.durable.free_blocks), state.durable.free_blocks)
+        (state.reservations.available(state.durable.free_blocks), state.durable.free_blocks, state.room_beside(u64::MAX))
     };
     let ino = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
-    assert_eq!(fs.statfs().unwrap().available_blocks, headroom - QUEUED);
+    assert_eq!(fs.statfs().unwrap().available_blocks, headroom + pending(&fs) - QUEUED - beside);
     let pressure = {
         let mut state = fs.inner.state.lock();
         assert!(state.reservations.reserve(free, headroom - QUEUED + 1, Operation::Allocate).is_err());

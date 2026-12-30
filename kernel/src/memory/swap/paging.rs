@@ -12,6 +12,7 @@ use crate::memory::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4K
 use crate::memory::file_map::{Access, FaultOutcome};
 use crate::memory::frame_allocator::{acquire_leaf_mapping, zone_of};
 use crate::memory::oom;
+use crate::memory::oom_score::LEAVING;
 use crate::memory::process_memory::{make_cow_flags, LeafBatch, ProcessPageTable};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::signal::constants::{SIGBUS, SIGSEGV};
@@ -66,7 +67,8 @@ struct Out {
 }
 
 /// Pages taken out of an address space, on their way to the device. The batch
-/// has the write's reference to each slot.
+/// has the write's reference to each slot. `LEAVING` counts them: they can have the
+/// last slots, and then nobody asks `swapd` for a pass.
 pub(super) struct Batch {
     /// The first `held`, oldest first.
     pages: [Option<Out>; BATCH],
@@ -85,6 +87,7 @@ impl Drop for Batch {
     fn drop(&mut self) {
         for out in self.pages.iter_mut().filter_map(Option::take) {
             release(out.entry);
+            let _ = LEAVING.settle(1, 0);
         }
     }
 }
@@ -159,6 +162,7 @@ impl Batch {
                 continue;
             };
             leaves.push(leaf);
+            LEAVING.take(1);
             self.keep(Out { entry, frame: number(frame), address });
         }
         leaves.flush_keeping_frames();
@@ -224,6 +228,8 @@ impl Batch {
                 freed += usize::from(!super::is_shared(frame));
                 super::free(frame);
             }
+            // Whoever waits is woken below.
+            let _ = LEAVING.settle(1, 0);
         }
         if freed != 0 {
             oom::note_freed();
@@ -242,6 +248,7 @@ impl Batch {
         core::array::from_fn(|index| {
             self.pages[index].take().map(|out| {
                 release(out.entry);
+                let _ = LEAVING.settle(1, 0);
                 out.address
             })
         })
