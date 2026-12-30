@@ -83,8 +83,8 @@ pub(super) const CERTIFICATES: &str = "/usr/share/ca-certificates/ca-certificate
 const CERTIFICATES_SOURCE: &str = "scripts/ca-certificates.py";
 const CERTIFICATES_LINK: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// The manual pages with their index, and the script that lays them out. The index names each page
-/// that an image or a sync brought, and /usr/local/share/man is for the machine's own.
+/// The manual pages with their index, and the script that lays them out. They are the system's, as its
+/// programs are, and /usr/local/share/man is for the machine's own.
 pub(super) const MANUALS: &str = "/usr/share/man";
 const MANUALS_SOURCE: &str = "scripts/manuals.py";
 
@@ -960,17 +960,14 @@ impl Live<'_> {
         checked(output, &format!("upload {path}")).map(drop)
     }
 
-    /// The SHA-256 of each file that no build makes, by its path, the manual pages that the index
-    /// names, and what names the box's toolchain, or its processor when it has none.
-    pub fn data(&self) -> Result<(BTreeMap<String, String>, BTreeSet<String>, String)> {
+    /// The SHA-256 of each file that no build makes, by its path, and what names the box's toolchain,
+    /// or its processor when it has none.
+    pub fn data(&self) -> Result<(BTreeMap<String, String>, String)> {
         let said = String::from_utf8(self.script(&format!(
             "set +f\nfor file in {} {} {}/*.ttf; do\n\
              if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
              done\nset -f\nfor folder in {licenses} {manuals}; do\n\
              if [ -d \"$folder\" ]; then find \"$folder\" -type f -exec sha256sum {{}} +; fi\ndone\n\
-             if [ -f {manuals}/whatis ]; then\n\
-             while IFS='\t' read -r name section rest; do\n\
-             printf 'listed  %s\\n' {manuals}/\"man$section/$name.$section\"\ndone < {manuals}/whatis\nfi\n\
              echo\nif [ -e {current} ]; then cat {current}; else uname -m; fi\n",
             quote(&self.at(ORDERS)),
             quote(&self.at(CERTIFICATES)),
@@ -984,10 +981,7 @@ impl Live<'_> {
             let (digest, path) = line.split_once("  ")?;
             Some((path.strip_prefix(self.root)?.to_owned(), digest.to_owned()))
         };
-        let (listed, files): (Vec<_>, Vec<_>) =
-            files.lines().filter_map(digest).partition(|(_, digest)| digest == "listed");
-        let listed = listed.into_iter().map(|(path, _)| path).collect();
-        Ok((files.into_iter().collect(), listed, current.to_owned()))
+        Ok((files.lines().filter_map(digest).collect(), current.to_owned()))
     }
 
     /// Bring the defaults that wait on the box into /etc, and record the commit that they are of only when that has
@@ -1250,6 +1244,22 @@ impl Live<'_> {
         tree.extend(found);
         left.extend(ours);
         Ok((tree, left))
+    }
+
+    /// What the box has at the manual pages that syncs put there and that are not among the `pages` of a
+    /// checkout: those of commands that are gone. The second result is what a sync retires, those that are
+    /// still as recorded. A checkout from before the syncs brought pages says nothing.
+    pub fn pages_gone(&self, record: &Record, pages: &BTreeSet<String>) -> Result<(Tree, BTreeSet<String>)> {
+        let mut ours = recorded(record);
+        ours.retain(|path, _| is_page(path) && !pages.is_empty() && !pages.contains(*path));
+        if ours.is_empty() {
+            return Ok((Tree::new(), BTreeSet::new()));
+        }
+        let paths: Vec<_> = ours.keys().map(|path| path.to_string()).collect();
+        let found = self.inventory(&paths)?;
+        let same = found.iter().filter(|(path, entry)| ours[path.as_str()].0 == *entry);
+        let same = same.map(|(path, _)| path.clone()).collect();
+        Ok((found, same))
     }
 
     /// Take from `changes` each path to retire that the box still uses, or that cannot be moved, and
@@ -1966,14 +1976,8 @@ pub(super) fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-/// The manual pages that the box's index names, `listed`, and that a checkout with `files` has not:
-/// those of commands that are gone. A checkout from before the syncs brought pages says nothing.
-pub(super) fn pages_gone(listed: &BTreeSet<String>, files: &[(String, PathBuf)]) -> Vec<String> {
-    let pages: BTreeSet<_> = files.iter().map(|(path, _)| path).filter(|path| path.starts_with(MANUALS)).collect();
-    if pages.is_empty() {
-        return Vec::new();
-    }
-    listed.iter().filter(|path| !pages.contains(path)).cloned().collect()
+fn is_page(path: &str) -> bool {
+    path.starts_with(MANUALS)
 }
 
 /// The paths of a build that no box takes, because only our tests need them, and for a machine on the
@@ -2618,7 +2622,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             .filter(|name| is_commit(name));
         let kernel = kernel.unwrap_or(image.commit);
         // One request asks for both, so the second costs a sync no round trip.
-        let (has, listed, current) = live.data()?;
+        let (has, current) = live.data()?;
         // A box can have had the file before syncs made the link.
         if has.contains_key(CERTIFICATES) {
             live.certificates_link()?;
@@ -2627,10 +2631,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             arch @ ("x86_64" | "aarch64") => arch.to_owned(),
             _ => toolchain_arch(toolchain_id(&current)?).to_owned(),
         };
-        found = Some((record, kernel, arch, (has, listed), image.root, live.toolchain()?));
+        found = Some((record, kernel, arch, has, image.root, live.toolchain()?));
         Ok(())
     })?;
-    let (record, kernel, arch, (has, listed), root, toolchain) = found.ok_or("the box said nothing")?;
+    let (record, kernel, arch, has, root, toolchain) = found.ok_or("the box said nothing")?;
     if let Some(commit) = &named {
         if let Some(warning) = kernel_warning(repo, &kernel, commit) {
             eprintln!("bdev: warning: {warning}");
@@ -2697,7 +2701,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         guskit_fits()?;
     }
     let files = data(&source)?;
-    let gone = pages_gone(&listed, &files);
+    let pages: BTreeSet<_> = files.iter().map(|(path, _)| path.clone()).filter(|path| is_page(path)).collect();
     // A sync of some programs brings the text orders and the fonts too, where the box's differ.
     let with_data = |mut only: Vec<String>| -> Result<Vec<String>> {
         for (path, file) in files {
@@ -2800,8 +2804,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
         let (mut found, mut left) = live.survey(&wanted, &only, &record)?;
-        found.extend(live.inventory(&gone)?);
-        left.extend(gone.iter().cloned());
+        // A page that somebody changed stays, and is named below.
+        let (gone, same) = live.pages_gone(&record, &pages)?;
+        found.extend(gone);
+        left.extend(same);
         let mut changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
         let stays = live.keep(&mut changes)?;
         for (path, why) in &stays {
@@ -2820,7 +2826,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         }
         for path in found.keys().filter(|path| !wanted.contains_key(*path)) {
             let named = stays.contains_key(path) || changes.iter().any(|c| c.path == *path);
-            if only.is_empty() && !named {
+            if (only.is_empty() || is_page(path)) && !named {
                 eprintln!("KEEP {path}, a file that no recorded sync put there");
             }
         }

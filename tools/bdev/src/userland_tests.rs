@@ -1296,11 +1296,11 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
         let current = fixture.path("box").join(&TOOLCHAIN[1..]);
         fs::create_dir_all(&current).unwrap();
         fs::write(current.join("CURRENT"), "id\n").unwrap();
-        let (has, _, current) = live.data().unwrap();
+        let (has, current) = live.data().unwrap();
         assert_eq!(current, "id\n");
         // An image without a toolchain names its processor.
         fs::remove_file(fixture.path("box").join(&TOOLCHAIN[1..]).join("CURRENT")).unwrap();
-        let (_, _, current) = live.data().unwrap();
+        let (_, current) = live.data().unwrap();
         assert!(["arm64\n", "aarch64\n", "x86_64\n"].contains(&current.as_str()), "{current}");
         let digest = |text: &str| format!("{:x}", Sha256::digest(text));
         let expected = [
@@ -1334,21 +1334,29 @@ fn manual_pages_come_with_a_sync_and_go_with_their_command() {
     let fixture = Fixture::new();
     let man = fixture.path("box/usr/share/man/man1");
     fs::create_dir_all(&man).unwrap();
-    // The page of a command that is gone, and one that somebody put there.
-    for (name, text) in [("cat.1", "cat"), ("ls.1", "ls"), ("gone.1", "gone"), ("own.1", "own")] {
+    // Two pages of commands that are gone, one of which somebody changes, and one that somebody put there.
+    for (name, text) in [("cat.1", "cat"), ("ls.1", "ls"), ("gone.1", "gone"), ("edited.1", "edited"), ("own.1", "own")] {
         fs::write(man.join(name), text).unwrap();
         fs::set_permissions(man.join(name), fs::Permissions::from_mode(0o644)).unwrap();
     }
-    fs::write(man.join("../whatis"), "[\t1\tx\ncat\t1\tx\ngone\t1\tx\nls\t1\tx\n").unwrap();
+    // The index names all of them, and what it names proves nothing.
+    fs::write(man.join("../whatis"), "cat\t1\tx\nedited\t1\tx\ngone\t1\tx\nls\t1\tx\nown\t1\tx\n").unwrap();
     fixture.with(|live| {
-        let (has, listed, _) = live.data().unwrap();
-        assert_eq!(listed, ["[.1", "cat.1", "gone.1", "ls.1"].map(|name| page(&format!("man1/{name}"))).into());
-        assert_eq!(has.len(), 5);
+        let (has, _) = live.data().unwrap();
+        assert_eq!(has.len(), 6);
+        // An earlier sync, of some programs, brought these.
+        let (mut record, _) = live.record(&image("base")).unwrap();
+        let brought = live.inventory(&["cat.1", "gone.1", "edited.1"].map(|name| page(&format!("man1/{name}")))).unwrap();
+        let brought = brought.into_iter().map(|(path, entry)| Change { name: path.clone(), path, old: None, new: Some(entry) });
+        record.syncs.push(sync("base", "base", &["cat"], brought.collect()));
+        fs::write(man.join("edited.1"), "edited by hand").unwrap();
         let sent = data(repo).unwrap();
-        let gone = pages_gone(&listed, &sent);
-        assert_eq!(gone, [page("man1/[.1"), page("man1/gone.1")]);
+        let pages: BTreeSet<_> = sent.iter().map(|(path, _)| path.clone()).collect();
+        let (gone, same) = live.pages_gone(&record, &pages).unwrap();
+        assert!(gone.keys().eq(&["man1/edited.1", "man1/gone.1"].map(page)));
+        assert!(same.iter().eq(&[page("man1/gone.1")]));
         // A checkout from before the script takes none away.
-        assert_eq!(pages_gone(&listed, &[]), [""; 0]);
+        assert!(live.pages_gone(&record, &BTreeSet::new()).unwrap().0.is_empty());
 
         let differs = |(path, file): (String, PathBuf)| {
             let digest = format!("{:x}", Sha256::digest(fs::read(file).unwrap()));
@@ -1364,10 +1372,9 @@ fn manual_pages_come_with_a_sync_and_go_with_their_command() {
                 (*uid, *gid) = (fixture.uid, fixture.gid);
             }
         }
-        let (record, _) = live.record(&image("base")).unwrap();
         let (mut found, mut left) = live.survey(&wanted, &only, &record).unwrap();
-        found.extend(live.inventory(&gone).unwrap());
-        left.extend(gone);
+        found.extend(gone);
+        left.extend(same);
         let changes = select(&wanted, &found, &left, &only, &Tree::new()).unwrap();
         let said: Vec<_> = changes.iter().map(|change| (change.path.clone(), change.new.is_some())).collect();
         let expected = [("man1/cat.1", true), ("man1/new.1", true), ("whatis", true), ("man1/gone.1", false)];
@@ -1375,8 +1382,8 @@ fn manual_pages_come_with_a_sync_and_go_with_their_command() {
         let names: Vec<_> = only.iter().map(String::as_str).collect();
         live.install(record, sync("next", "base", &names, changes), built.path(), BTreeMap::new()).unwrap();
         let text = |name: &str| fs::read_to_string(man.join(name)).ok();
-        assert_eq!(["cat.1", "new.1", "ls.1", "gone.1", "own.1"].map(text).map(Option::unwrap_or_default),
-                   ["cat 2", "new", "ls", "", "own"]);
+        assert_eq!(["cat.1", "new.1", "ls.1", "gone.1", "edited.1", "own.1"].map(text).map(Option::unwrap_or_default),
+                   ["cat 2", "new", "ls", "", "edited by hand", "own"]);
     });
 }
 
