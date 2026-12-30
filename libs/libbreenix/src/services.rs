@@ -478,8 +478,7 @@ fn depends_on(services: &[Service], start: usize, target: &str) -> bool {
 /// run time): the table first, then the runtime files in name order. Also
 /// says which stanzas are wrong. What cannot be read whole is an error, and
 /// never a shorter table: whoever asked keeps the services that it has. So is
-/// a table without a way to sign in, such as one that was emptied to be
-/// written anew.
+/// a table without a service, such as one that was emptied to be written anew.
 pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), String> {
     let mut services = Vec::new();
     let mut problems = Vec::new();
@@ -495,25 +494,26 @@ pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), Strin
     };
     parse_into(&table.map_err(|e| format!("{shown}: {e}"))?, shown, &mut services, &mut problems);
     let wrong = |e: std::io::Error| format!("{RUNTIME_TABLES}: {e}");
-    let mut files = match std::fs::read_dir(root.join(RUNTIME_TABLES.trim_start_matches('/'))) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(wrong)?,
-        Err(e) if absent(&e) => Vec::new(),
-        Err(e) => return Err(wrong(e)),
+    let folder = || -> Result<Vec<(String, String)>, String> {
+        let mut files = match std::fs::read_dir(root.join(RUNTIME_TABLES.trim_start_matches('/'))) {
+            Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(wrong)?,
+            Err(e) if absent(&e) => Vec::new(),
+            Err(e) => return Err(wrong(e)),
+        };
+        files.sort();
+        files.iter().map(|name| {
+            let shown = format!("{RUNTIME_TABLES}/{}", name.to_string_lossy());
+            read(&shown).map_err(|e| format!("{shown}: {e}")).map(|text| (shown, text))
+        }).collect()
     };
-    files.sort();
-    for name in files {
-        let shown = format!("{RUNTIME_TABLES}/{}", name.to_string_lossy());
-        match read(&shown) {
-            Ok(text) => parse_into(&text, &shown, &mut services, &mut problems),
-            // Removed since the folder was read. A link that leads nowhere is still there.
-            Err(e) if absent(&e) && std::fs::symlink_metadata(root.join(shown.trim_start_matches('/'))).is_err() => {}
-            Err(e) => return Err(format!("{shown}: {e}")),
-        }
+    // A file can go, or get another name, between the list and the reading. Then the list is made once more.
+    for (shown, text) in folder().or_else(|_| folder())? {
+        parse_into(&text, &shown, &mut services, &mut problems);
     }
     check_needs(&mut services, &mut problems);
-    if !services.iter().any(signs_in) {
+    if services.is_empty() {
         let found = if problems.is_empty() { String::new() } else { format!(" ({})", problems.join("; ")) };
-        return Err(format!("{shown} has no getty, sshd, or bdm, so nobody could sign in{found}"));
+        return Err(format!("{shown} has no service{found}"));
     }
     let names = disabled(root).map_err(|e| format!("{DISABLED}: {e}"))?;
     for service in &mut services { service.enabled = !names.contains(&service.name); }
@@ -521,7 +521,7 @@ pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), Strin
 }
 
 /// Whether people sign in at this service: on a terminal, from another computer, or on the desktop.
-fn signs_in(service: &Service) -> bool {
+pub fn signs_in(service: &Service) -> bool {
     let program = service.command[0].rsplit('/').next();
     program.is_some_and(|name| ["getty", "sshd", "bdm"].contains(&name))
 }
@@ -895,16 +895,43 @@ mod tests {
         std::os::unix::fs::symlink("/gone/web", &link).unwrap();
         assert!(load(&root).unwrap_err().starts_with("/run/breenix/services.d/web: "));
         std::fs::remove_file(&link).unwrap();
-        // Emptied to be written anew, or cut off before the first service that lets people in.
-        for text in ["", "[blogd]\ncommand = /sbin/blogd\n[sshd]\ncomm"] {
+        // Emptied to be written anew, or cut off in the first service.
+        for text in ["", "[sshd]\ncomm"] {
             std::fs::write(root.join("etc/breenix/services"), text).unwrap();
-            assert!(load(&root).unwrap_err().contains("nobody could sign in"), "{text:?}");
+            assert!(load(&root).unwrap_err().contains("has no service"), "{text:?}");
         }
-        std::fs::write(root.join("etc/breenix/services"), "[login]\ncommand = /bin/getty\n").unwrap();
+        // Whether people can sign in is init's to see, and no matter of the table.
+        std::fs::write(root.join("etc/breenix/services"), "[blogd]\ncommand = /sbin/blogd\n").unwrap();
         assert_eq!(load(&root).unwrap().0.len(), 1);
         std::fs::remove_dir(root.join(&RUNTIME_TABLES[1..])).unwrap();
         std::fs::write(root.join(&RUNTIME_TABLES[1..]), "").unwrap();
         assert!(load(&root).unwrap_err().starts_with(RUNTIME_TABLES));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_goes_between_the_list_and_the_reading_is_looked_for_again() {
+        let root = std::env::temp_dir().join(format!("services-moved-{}", std::process::id()));
+        let folder = root.join(&RUNTIME_TABLES[1..]);
+        for folder in [root.join("etc/breenix"), folder.clone()] { std::fs::create_dir_all(folder).unwrap(); }
+        std::fs::write(root.join("etc/breenix/services"), "[sshd]\ncommand = /usr/sbin/sshd\n").unwrap();
+        // The first file is a pipe: who reads it has made the list, and goes on when the pipe is closed.
+        let pipe = folder.join("a");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let load_while = |moves: Vec<(&'static str, &'static str)>| {
+            let (folder, pipe) = (folder.clone(), pipe.clone());
+            std::thread::spawn(move || for (from, to) in moves {
+                let held = std::fs::File::options().write(true).open(&pipe).unwrap();
+                if !from.is_empty() { std::fs::rename(folder.join(from), folder.join(to)).unwrap(); }
+                drop(held);
+                // The reader has to have the end before the next one opens the pipe.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            });
+            load(&root).map(|(services, _)| services.len())
+        };
+        std::fs::write(folder.join("web"), "[web]\ncommand = /srv/web\n").unwrap();
+        assert_eq!(load_while(vec![("web", "later"), ("", "")]), Ok(2));
+        assert!(load_while(vec![("later", "web"), ("web", "later")]).unwrap_err().starts_with(RUNTIME_TABLES));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

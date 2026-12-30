@@ -28,10 +28,13 @@ root may.
 Start it with the system again. Only root may.
 .TP
 .B reload
-Make init read the service table again. Only root may. When it cannot be read whole, or would leave no
-way to sign in (a getty, sshd, or bdm), all services stay as they are, and when a line in it is
+Make init read the service table again. Only root may. When it cannot be read whole or has no
+service, all services stay as they are, and when a line in it is
 wrong, those that it lacks stay too. A service that runs goes on as it is, and its next start is
-what the table says then.
+what the table says then. In rescue mode this starts nothing, and says what the table is like.
+.PP
+When no getty, sshd, or bdm is left to sign in at, for example after "svc disable sshd" and a new start,
+init has a login of its own on the console, services(5).
 .PP
 A line after the answer says "done, but not recorded" when init could not write the states, on a
 full /run for example. It tries again each second. A start that needs something else first, such as

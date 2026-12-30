@@ -1283,12 +1283,18 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   state to any account; `svc start|stop|restart NAME` is allowed to root and to the account the
   service runs as (checked with SO_PEERCRED), and `svc reload`, which reads the table and
   `/run/breenix/services.d/*` again, to root. Definitions under `/run` last until the next boot.
-- **What fails ends nothing.** A table that cannot be read whole, or that has no getty, sshd, or bdm,
-  refuses the reload, and a reload with a wrong stanza removes nothing. At a boot without such a table,
-  init starts a console login alone. The control socket and the state are tried again each second, and
+- **What fails ends nothing.** A table that cannot be read whole, or that has no service,
+  refuses the reload, and a reload with a wrong stanza removes nothing. The control socket, its folder,
+  and the state are tried again each second, also when somebody removed them, and
   a line after the answer says `done, but not recorded` until then. At most 48 requests of users wait,
-  and 48 of root. Rescue mode (run level S) always has the console's getty, also a disabled one.
-  claim-lint:ok: `tests/init_requests_test.py`.
+  and 48 of root. Rescue mode (run level S) always has the console's getty, also a disabled one, and
+  `svc reload` only checks the table there. Services whose needs go in a circle stop in any order at a
+  shutdown. claim-lint:ok: `tests/init_requests_test.py`, `tests/init_shutdown_test.py`.
+- **There is always a way to sign in.** While no getty, sshd, or bdm runs or is about to in the
+  present mode, for whatever reason, init has a login of its own on the console (`console_login`), and
+  says why there and in its log. It ends when another one has run for 10 s, or waits for the console,
+  and nobody is signed in there. claim-lint:ok: `keep_a_login` in `userspace/programs/src/init_services.rs`
+  and its tests in `tests/fixtures/init_requests.rs`.
 - **What should run, and what does.** Each start, and the check of its needs, takes the definition in
   the last table that was read whole. The one that the process was started with only says how it
   reloads and stops. claim-lint:ok: `a_start_takes_what_the_last_table_says` in

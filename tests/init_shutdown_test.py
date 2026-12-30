@@ -94,7 +94,28 @@ fn run(stuck: bool, frozen: bool) -> (Vec<String>, u64) {
  }
  (LINES.with(|lines| lines.borrow().clone()), now)
 }
+/// The definitions of two tables make a circle: each one stops, and the kernel is asked.
+fn circle() {
+ LINES.with(|lines| lines.borrow_mut().clear());
+ let mut entries = vec![service("a", 7), service("b", 8), service("blogd", 9)];
+ entries[0].ran.needs = vec![Need::Service("b".into())];
+ entries[1].ran.needs = vec![Need::Service("a".into())];
+ let mut init = Supervisor { entries, notices: Notices, shutdown: Some((0x4321fedc, 0, 0)), changed: false,
+  shutdown_record: false, level: b'3', sweep_pending: false };
+ let mut now = 0;
+ while init.shutdown.is_some() && now < 120_000 {
+  for entry in &mut init.entries { if entry.state == State::Stopping { entry.state = State::Stopped; } }
+  init.shutdown_tick(now);
+  now += 50;
+ }
+ let lines = LINES.with(|lines| lines.borrow().clone());
+ assert_eq!(lines[..7], ["[shutdown] the needs of the running services go in a circle; b stops first", "[shutdown] stopping b", "kill 8 15",
+  "[shutdown] stopping a", "kill 7 15", "[shutdown] stopping blogd", "kill 9 15"]);
+ assert!(lines.iter().any(|line| line == "reboot 4321fedc"), "{lines:?}");
+}
 fn main() {
+ STUCK.store(false, Ordering::Relaxed);
+ circle();
  let (lines, ended) = run(false, false);
  assert_eq!(lines, ["[shutdown] stopping disk", "kill 7 15", "[shutdown] stopping web", "kill 8 15", "kill -1 15", "kill -1 9",
   "thaw", "logout recorded", "[shutdown] services stopped and processes reaped", "reboot 4321fedc", "[shutdown] kernel refused transition: -16", "resumed"]);
