@@ -805,9 +805,11 @@ impl Draft {
                 return Err(name.fault(EEXIST));
             }
             let start = self.next.chain(place).and_then(|chain| chain.start);
-            let other = kind.is_some() && start.is_some_and(|start| start.nat != nat);
-            if other || hook.is_some() && hook != start.map(|start| (start.hook, start.priority)) {
+            if hook.is_some() && hook != start.map(|start| (start.hook, start.priority)) {
                 return Err(if start.is_some() { EOPNOTSUPP.into() } else { name.fault(EEXIST) });
+            }
+            if kind.is_some() && start.is_some_and(|start| start.nat != nat) {
+                return Err(name.fault(EEXIST));
             }
             if let Some(drops) = drops {
                 let mut start = start.ok_or(policy.map_or(EOPNOTSUPP.into(), |policy| policy.fault(EOPNOTSUPP)))?;

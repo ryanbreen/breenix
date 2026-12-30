@@ -94,6 +94,9 @@ fn errors_and_answers_belong_to_their_question() {
     assert_eq!(wire.pass(&echo("fd00::1", "fd00::2", 128)), NEW);
     assert_eq!(wire.pass(&echo("fd00::2", "fd00::1", 129)), ESTABLISHED);
     assert_eq!(wire.pass(&echo("fd00::2", "fd00::1", 135)), UNTRACKED);
+    // A host that asks itself.
+    let own = |kind| wire.note(&packet(&echo("::1", "::1", kind), LO));
+    assert_eq!([own(129), own(128), own(129), own(128)], [INVALID, NEW, ESTABLISHED, ESTABLISHED]);
 }
 
 /// An ICMP error that quotes a packet, from a router to a host.

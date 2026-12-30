@@ -8,8 +8,9 @@ that is in use.
 
 | Script | What it checks | Must be |
 | --- | --- | --- |
-| `rules.sh` | About 300 commands: tables, chains, rules, handles, sets, maps, timeouts, whole files, and what `nft monitor` hears | The same on both |
+| `rules.sh` | About 500 commands: tables, chains, rules, handles, sets, maps, timeouts, translations, whole files, and what `nft monitor` hears | The same on both |
 | `packets.py` | About 400 lines on packets: the states of connections, chains and jumps, 56 kinds of match, what programs see of `drop` and `reject`, limits, fragments, and timeouts | The same on both |
+| `forward.py` | A machine between two networks, about 320 lines on packets of the hosts on both: forwarding and its errors, redirects, each hook, the order of chains, and translations | The same on both, but for the differences below |
 | `refused.sh` | What `nft` can say and Breenix does not do. None of it may be taken | `refused.txt` on Breenix |
 | `wire.py` | What Linux says of packets that another host forges: errors, answers, and sources | For Debian alone. `tools/firewall-host-tests/src/connections.rs` and `tools/udp-host-tests/src/option_checks.rs` have the cases, and name what is stricter on Breenix |
 
@@ -29,6 +30,31 @@ chroot /debian sh -c '(sh /suite/rules.sh; nft flush ruleset) >/tmp/rules.breeni
 chroot /debian python3 /suite/packets.py >packets.breenix
 chroot /debian sh /suite/refused.sh | diff refused.txt -
 ```
+
+`forward.py` is all the other hosts on the machine's cable. On Debian it makes that
+cable itself. On Breenix it runs beside QEMU, and the cable is a socket: start the guest
+with `BREENIX_QEMU_PRE_EXEC_GATE` naming `cable.py`, which puts the guest's card, the
+login by SSH, and a socket at port 22909 of 127.0.0.1 on one cable. The second argument is a command that runs a line of the shell as root in
+the Debian of the guest:
+
+```sh
+unshare --net sh -c 'ip link set lo up; python3 forward.py' >forward.linux
+python3 forward.py --qemu 22909 'ssh guest chroot /debian /bin/sh -c' >forward.breenix
+```
+
+It differs in these lines, on purpose. docs/networking.md says why:
+
+- `from` and `to` an address that is of one host or one link, or of nobody, and an address of
+  the machine itself: nothing on Breenix, and on Linux the packet or an error
+- `record the route` has 10.2.0.1, and Linux 10.1.0.1
+- an error for a neighbor that does not answer, or for a rejected packet, quotes a time to
+  live of 64, and Linux 63
+- a redirect for a packet that no rule lets through, or that is translated, and one of
+  IPv6's at once after another: on Linux alone
+- `a sum that is wrong stays wrong` has the outside address, and on Linux the inside one
+- IPv6 fragments that were put together for the rules leave with up to 1,280 bytes, and
+  on Linux as they came
+- which of its own IPv6 addresses the machine sends from, when each would do
 
 A user who is root only in a user namespace of their own gets nothing of the
 rules. A chroot cannot make such a namespace, so make it first:

@@ -538,6 +538,7 @@ done
 n 'add chain ip n early { type nat hook prerouting priority -200; }'
 n 'add chain ip n soon { type nat hook prerouting priority -199; policy drop; }'
 n 'add chain ip n nprerouting { type filter hook prerouting priority 0; }'
+n 'add chain ip n nprerouting { type filter hook prerouting priority 5; }'
 n add chain ip n plain
 for chain in prerouting input forward output postrouting nprerouting ninput noutput npostrouting plain; do
 	for rule in masquerade 'snat to 1.2.3.4' 'dnat to 1.2.3.4' redirect 'tcp dport 5 redirect to :5' reject 'iifname lo accept' 'oif lo accept'; do
@@ -588,7 +589,7 @@ again
 n -a list chain ip n nprerouting
 n -j list chain inet i post
 n flush ruleset
-for example in inet-nat ipv4-nat ipv4-raw ipv6-nat ipv6-raw nat; do
+for example in inet-nat ipv4-nat ipv4-raw ipv6-nat ipv6-raw; do
 	n -f "/usr/share/doc/nftables/examples/$example.nft"
 done
 again

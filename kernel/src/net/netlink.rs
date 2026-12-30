@@ -817,7 +817,7 @@ impl RouteRequest {
             _ => &[RTA_DST, RTA_SRC, RTA_OIF, RTA_TABLE, RTA_MARK, RTA_UID, RTA_IP_PROTO, RTA_SPORT, RTA_DPORT],
         };
         if attributes.get(RTA_IIF).is_some() {
-            return Err(unsupported("This host does not forward packets"));
+            return Err(unsupported("The way of a packet that another host sent is not told here"));
         }
         attributes.only(known, "A route has a destination, a gateway, a device, a metric, and an end here, and no more")?;
         let any = if family == AF_INET6 { Ip::ANY_V6 } else { Ip::ANY_V4 };

@@ -107,7 +107,9 @@ impl Way {
         let ends = if swapped { [self.to, self.from] } else { [self.from, self.to] };
         let mut kind = self.v6.into();
         if let Some((question, answers)) = self.asks {
-            kind |= u8::from(swapped != answers) << 1 | question << 2;
+            // A host that asks itself has one end.
+            let second = self.from != self.to && swapped != answers;
+            kind |= u8::from(second) << 1 | question << 2;
         }
         (Key { ends, protocol: self.protocol, kind, looped: self.looped, only: 0 }, swapped)
     }

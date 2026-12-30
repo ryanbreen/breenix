@@ -27,7 +27,7 @@ ifup(8) sets them.
 
 | Setting | Values |
 | --- | --- |
-| `accept_ra` | 1 or 2 (the same here) takes in what routers say. 0 passes over it and asks no router. What they said before stays until its time is over |
+| `accept_ra` | 1 takes in what routers say while this host is no router itself, and 2 always. 0 passes over it and asks no router. What they said before stays until its time is over |
 | `autoconf` | 1 makes addresses under routers' prefixes, and 0 makes none |
 | `use_tempaddr` | 0 makes no temporary addresses, 1 makes them, and 2 sends from them too |
 
@@ -111,6 +111,46 @@ write, so a run ends after at most 4,096 steps. Other sockets take no program.
 There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
 packet is one call to recvmsg(2).
 
+## Forwarding
+
+Breenix sends packets for other hosts on when it is told to. It is off at the start,
+and a packet for another host is then dropped, as before.
+
+```sh
+echo 1 >/proc/sys/net/ipv4/ip_forward
+echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
+```
+
+`forwarding` is there for `all`, `default`, `eth0`, and `lo` in both versions, and
+writing one changes the others as on Linux. Turning IPv6's on makes the host a router:
+it says so in its neighbor advertisements, joins the routers' group, and follows
+no router advertisements. Breenix has one network card, so it forwards between networks
+on the same link, or hands translated packets on; two addresses on `eth0` do.
+
+A forwarded packet has one hop less. Its sender is told by ICMP when it has none
+left, when there is no route, when the packet is too big and must not be cut, and when
+the next host does not answer within three seconds. A sender that could have taken a
+shorter way is told with a redirect, at longer and longer intervals
+(`send_redirects` turns IPv4's off). An IPv4 packet that may be cut is. Fragments are
+passed on as they come, unless a rule asks for connections: then the packet is put
+together for the rules, and leaves in fragments that are no longer than those it came in,
+or than 1,280 bytes for IPv6. `tools/firewall-suite/forward.py` does all of this on
+Linux and on Breenix, whose differences are here:
+
+- not forwarded are packets from or to an address that is of one host or one link, or
+  of nobody: 0/8, 127/8, 169.254/16, 240/4, `::`, `::1`, link-local and IPv4-mapped ones,
+  groups, and everybody. Neither are those from the broadcast address or from an address
+  of this host. Linux forwards some of them, and answers others with an error
+- a source route is refused, and the record of a route gets the address of the network
+  that the packet leaves to
+- an error quotes the packet as it came, before its hop was taken
+- redirects are for packets that the rules let through as they were, and IPv6's come at
+  longer and longer intervals too
+
+Groups are not forwarded, and there are no routing tables but the one, no reverse path
+filter (`rp_filter`), and no answers for others (`proxy_arp`). At most eight packets wait
+for neighbors that have not answered yet.
+
 ## The firewall
 
 The kernel filters packets by rules that `nft` sets through nfnetlink. Debian's
@@ -120,26 +160,30 @@ netlink specifications on docs.kernel.org, and recordings of what `nft` sends an
 gets on Debian.
 
 **What works.** Tables of the families `ip`, `ip6`, and `inet`. Chains of type
-`filter` on the hooks `input`, `forward`, and `output`, with a priority and a policy,
-and chains to `jump` and `goto`. Matches on interfaces, protocols, addresses, ports,
-ICMP types, TCP flags, and any other field of the IP and transport headers. `ct state`,
-`ct status`, and `ct direction`. `accept`, `drop`, `reject` with each of its kinds,
-`counter`, `limit`, `log`, comments, and verdict maps. Named sets with intervals and
-timeouts. Handles, `nft -f` as one step that is taken whole or not at all, and
-`nft monitor`.
+`filter` on the hooks `prerouting`, `input`, `forward`, `output`, and `postrouting`, and
+of type `nat` on all of them but `forward`, with a priority and a policy, and chains to
+`jump` and `goto`. Matches on interfaces, protocols, addresses, ports, ICMP types, TCP
+flags, and any other field of the IP and transport headers. `ct state`, `ct status`, and
+`ct direction`. `accept`, `drop`, `reject` with each of its kinds, `masquerade`, `snat`,
+`dnat`, `redirect`, `counter`, `limit`, `log`, comments, and verdict maps. Named sets with
+intervals and timeouts. Handles, `nft -f` as one step that is taken whole or not at all,
+and `nft monitor`.
 
-**What is refused,** with the error that Linux gives for a missing module: NAT, the
-hooks `prerouting`, `postrouting`, and `ingress`, the families `bridge`, `arp`, and
-`netdev`, marks, owners of sockets (`meta skuid`), named counters and limits, sets
-that rules add to, maps to anything but verdicts, concatenations with ranges, `queue`,
-`fib`, `ct count`, `log group`, and matches on IPv6 extension headers, IPv4 and TCP
-options, and Ethernet headers. `tools/firewall-suite/refused.txt` is the list. No rule
-is taken and then ignored.
+**What is refused,** with the error that Linux gives for a missing module: the hook
+`ingress`, chains of type `route`, the families `bridge`, `arp`, and `netdev`, marks,
+owners of sockets (`meta skuid`), named counters and limits, sets that rules add to, maps
+to anything but verdicts (`dnat to tcp dport map { ... }`), translations of whole networks
+(`snat ip prefix to`), concatenations with ranges, `notrack`, `queue`, `fib`, `ct count`,
+`log group`, and matches on IPv6 extension headers, IPv4 and TCP options, and Ethernet
+headers. `tools/firewall-suite/refused.txt` is the list. No rule is taken and then
+ignored.
 
-**Where packets pass.** Each IPv4 and IPv6 packet to this host passes `input` once,
-whole, after its fragments are put together, and before any socket or the kernel's
-own answers see it. Each one from this host passes `output` once, before it is cut
-into fragments: those of sockets, raw sockets included, and those that the kernel
+**Where packets pass.** Each IPv4 and IPv6 packet that comes passes `prerouting`, and
+then `input` if it is to this host, or `forward` and `postrouting` if it goes on. It
+does so once, whole, before any socket or the kernel's own answers see it. Its fragments
+are put together before `input`, and before `prerouting` when a rule asks for
+connections. Each one from this host passes `output` and `postrouting` once, before it
+is cut into fragments: those of sockets, raw sockets included, and those that the kernel
 makes itself, such as resets, ICMP errors, neighbor discovery, and DHCPv6. The
 loopback interface is no exception. These go around the rules:
 
@@ -150,8 +194,19 @@ loopback interface is no exception. These go around the rules:
 - on x86-64, a name lookup that the kernel makes once while it starts, before any
   rule can be set
 
-Breenix does not forward packets, so a chain on `forward` is kept and listed, and no
-packet comes to it.
+**Translation.** The first packet of a connection decides, in the chains of type `nat`,
+what all of it is translated to, and the answers are translated back. That goes
+for TCP, UDP, the questions of ICMP, and other protocols without their ports. An ICMP error about
+a translated packet is translated with the packet inside of it. `snat` and
+`dnat` take one address or a range, and with TCP and UDP one port or a range, and
+`random`, `fully-random`, and `persistent`. A connection keeps its port when no other has
+it with the same peer. Otherwise it gets another one that is free, and when 128 tries
+find none, its packet is dropped. A translated connection takes two of the 16,384 places.
+Packets to groups and to everybody are not translated.
+
+A checksum is changed by what the packet changed by, so a wrong one stays wrong. Linux
+leaves a TCP segment with a wrong checksum as it is, with the address from
+inside on it, and Breenix does not.
 
 **Connections.** While a rule asks for `ct`, the kernel follows up to 16,384
 connections. `/proc/sys/net/netfilter/nf_conntrack_count` and `nf_conntrack_max` show
@@ -160,11 +215,13 @@ documentation of its sysctls. A full table gives up the oldest that is not estab
 and drops the packet of a new one when all are, so a flood of SYNs does not push out
 an open connection.
 
-Packets from outside alone make no state. One whose source is this host itself, or an
+Packets from outside alone make no state on a host that does not forward. One whose source is this host itself, or an
 address that no host sends from, is dropped before the rules see it, and counts in
 `InAddrErrors` of `/proc/net/snmp` and `Ip6InAddrErrors` of `/proc/net/snmp6`. A
-connection has one end here and the other outside, or both here over `lo`: a packet
-that does not go the way of its end is `invalid`. An ICMP error is `related` only when
+connection has one end here and the other outside, or both here over `lo`, or both
+outside when it is forwarded: a packet that does not go the way of its end is `invalid`.
+Whoever is on the same link as both ends can forge both, and the connection between
+them, so a forwarded one never counts as established when the table is full. An ICMP error is `related` only when
 it goes to the sender of the packet that it quotes, and the connection has one from
 there. Its other numbers may be wrong, as on Linux. `tools/firewall-suite/wire.py` asks
 Linux what it says of forged packets. Breenix is stricter where a server loses nothing
