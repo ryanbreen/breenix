@@ -93,6 +93,7 @@ def stage(arch, out, records, *, developer, sysroot, targets, fixture, cargo, bl
     dev = read_json(records / 'developer' / f'{arch}.json')
     if dev['fork_commit'] != k5['fork_commit']:
         raise ValueError('the developer tools and the K5 compiler are of different commits')
+    developer_sysroot.require_whole(arch, dev['files_sha256'])
     entries = [(name, developer / name, '0755' if name.startswith(('bin/', 'lib/librustc_driver-')) or
                 name.endswith(('/bin/bld', '.so')) else '0444', digest)
                for name, digest in dev['files_sha256'].items()]

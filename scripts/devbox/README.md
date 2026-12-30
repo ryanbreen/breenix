@@ -42,7 +42,8 @@ build, `scripts/rust-host/rebuild_hosted_rustc.py k5 ARCH --tools`, whose inputs
 describes: a stage-1 build for x86-64, and `--mode pgo` for ARM64.
 `scripts/rust-host/developer_sysroot.py build` makes the host's library: std with
 backtraces, `proc_macro`, and `test`. Its `capture` then puts both and `bld` in one
-folder, and writes the pins:
+folder, and writes the pins. A library that lacks a crate is refused, there and by
+the stager:
 
 ```sh
 scripts/rust-host/developer_sysroot.py build --arch "$arch" --twin "$mac_rustc" \
@@ -185,7 +186,10 @@ the machine they run on, with the version's own library and linker. So `cargo ru
 `cargo test`, `cargo fmt`, `cargo clippy`, and `cargo doc` work as elsewhere, and
 `RUST_BACKTRACE=1` has names and lines. With `--target <arch>-breenix`, rustc takes the
 library that the commands of Breenix are built with. That one has no `test` and no
-backtraces, and rustdoc and clippy do not take it. The scripts are in
+backtraces, and rustdoc and clippy do not take it. Without a library for the host in
+`lib/rustlib`, as in a version from before December 29, 2026, rustc compiles for the
+target of the commands alone, so the scripts and the toolchain can come in either order.
+The scripts are in
 [userspace/programs/share/rust](../../userspace/programs/share/rust). A build that
 wants to choose the flags itself, as `bdev build` does, invokes
 `/opt/breenix/rust/<id>/bin/rustc` and `/opt/breenix/rust/<id>/bin/cargo`, and sets

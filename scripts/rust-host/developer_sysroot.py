@@ -24,6 +24,7 @@ import argparse
 from importlib import import_module
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,12 +38,32 @@ from kd_link import prepare_bunwind  # noqa: E402
 
 PATCH = ROOT / 'toolchain/targets/developer/std-backtrace.patch'
 TOOL_PROGRAMS = ('rustdoc', 'clippy-driver', 'cargo-clippy', 'rustfmt', 'cargo-fmt')
-CRATES = ('alloc', 'compiler_builtins', 'core', 'getopts', 'gimli', 'panic_abort', 'panic_unwind', 'proc_macro',
-          'std', 'test', 'unwind')
+# A whole library: std, proc_macro, test, the two kinds of panic, and all that they are made of.
+CRATES = ('addr2line', 'adler2', 'alloc', 'cfg_if', 'compiler_builtins', 'core', 'getopts', 'gimli', 'hashbrown',
+          'libc', 'memchr', 'miniz_oxide', 'object', 'panic_abort', 'panic_unwind', 'proc_macro', 'rustc_demangle',
+          'rustc_literal_escaper', 'rustc_std_workspace_alloc', 'rustc_std_workspace_core',
+          'rustc_std_workspace_std', 'std', 'std_detect', 'test', 'unicode_width', 'unwind')
+C_LIBRARIES = ('libbunwind.a', 'libc.a', 'libc.so')
 
 
 def triple(arch):
     return f'{arch}-breenix-hosted'
+
+
+def require_whole(arch, names):
+    """Refuse a library, given by its files' names below the root of the toolchain, that lacks a part."""
+    folder = f'lib/rustlib/{triple(arch)}'
+    names = set(names)
+    lacking = [name for name in ('target.json', *(f'lib/{name}' for name in C_LIBRARIES))
+               if f'{folder}/{name}' not in names]
+    for crate in CRATES:
+        found = [name for name in names if re.fullmatch(rf'{folder}/lib/lib{crate}-[0-9a-f]+\.rlib', name)]
+        if len(found) > 1:
+            raise ValueError(f'{triple(arch)}: more than one library {crate}')
+        if not found:
+            lacking.append(crate)
+    if lacking:
+        raise ValueError(f'{triple(arch)}: the library lacks {", ".join(lacking)}')
 
 
 def target(arch):
@@ -53,11 +74,12 @@ def target(arch):
         'linker-flavor': 'gnu-lld',
         # One std serves programs and the shared objects that rustc loads.
         'relocation-model': 'pic',
+        # bld has the script for programs itself (toolchain/bld/src/hosted.ld). rustc would give one that is
+        # here to a cdylib too, for which it is not.
         # Programs are static. A procedural macro is never crt-static, and takes libc.so.
         'crt-static-respected': True,
         'crt-static-default': True,
         'crt-static-allows-dylibs': True,
-        'link-script': (ROOT / 'userspace/programs/linker-hosted.ld').read_text(),
         # libc.a and compiler_builtins both have memcpy and its like.
         'pre-link-args': {'gnu-lld': ['--allow-multiple-definition']},
         # The C library has _start, for a program without std too.
@@ -118,9 +140,6 @@ def build(arch, twin, libc, libc_so, out):
         for rlib in sorted((work / 'target' / name / 'release/deps').glob('lib*.rlib')):
             if not rlib.name.startswith('libdeveloper_sysroot-'):
                 shutil.copyfile(rlib, lib / rlib.name)
-        for component in CRATES:
-            if len(list(lib.glob(f'lib{component}-*.rlib'))) != 1:
-                raise ValueError(f'{name}: missing or ambiguous {component}')
 
         shutil.copytree(ROOT / 'libs/bunwind', work / 'bunwind', ignore=shutil.ignore_patterns('target'))
         # The archive has a core of its own, so that its place among a link's inputs does not matter.
@@ -132,6 +151,7 @@ def build(arch, twin, libc, libc_so, out):
         prepare_bunwind(lib, lld, archive=work / 'target/bunwind' / name / 'release/libbunwind.a')
         shutil.copyfile(libc, lib / 'libc.a')
         shutil.copyfile(libc_so, lib / 'libc.so')
+        require_whole(arch, (str(path.relative_to(result)) for path in result.rglob('*')))
         for path in result.rglob('*'):
             path.chmod(0o755 if path.is_dir() else 0o644)
         result.rename(out)
@@ -148,6 +168,7 @@ def capture(arch, tools, library, bld, out):
     files.update({str(path.relative_to(library)): path for path in (library / rustlib).rglob('*')
                   if path.is_file() and path.parent.name != 'bin'})
     files[str(rustlib / 'bin/bld')] = bld
+    require_whole(arch, files)
     if out.exists() or out.is_symlink():
         raise ValueError(f'output already exists: {out}')
     for name, source in files.items():

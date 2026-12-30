@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/devbox'))
 import toolchain
 import dev_base
+import developer_sysroot
 
 
 DRIVER = 'librustc_driver-fixture.so'
@@ -189,6 +190,63 @@ class DevBaseTest(unittest.TestCase):
                     dev_base.mac_twins()
 
 
+class CompilerScriptTest(unittest.TestCase):
+    """/usr/bin/rustc, with a compiler that prints its arguments, one on a line."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.all = Path(temporary.name)
+        script = Path(toolchain.ROOT / 'userspace/programs/share/rust/rustc').read_text()
+        self.assertEqual(script.count('/opt/breenix/rust'), 1)
+        self.script = self.all / 'rustc'
+        self.script.write_text(script.replace('/opt/breenix/rust', str(self.all)))
+        for version, hosted in (('aarch64-aaaaaaaa-00000001', False), ('aarch64-aaaaaaaa-00000002', True)):
+            top = self.all / version
+            (top / 'bin').mkdir(parents=True)
+            (top / 'bin/rustc').write_text('#!/bin/sh\necho "host: aarch64-breenix-hosted"\nprintf "%s\\n" "$@"\n')
+            (top / 'bin/rustc').chmod(0o755)
+            if hosted:
+                (top / 'lib/rustlib/aarch64-breenix-hosted/lib').mkdir(parents=True)
+        self.old, self.new = 'aarch64-aaaaaaaa-00000001', 'aarch64-aaaaaaaa-00000002'
+
+    def rustc(self, version, *arguments):
+        (self.all / 'CURRENT').write_text(version + '\n')
+        run = subprocess.run(['sh', self.script, *arguments], capture_output=True, text=True, check=True, timeout=10)
+        host, *rest = run.stdout.splitlines()
+        return host, rest
+
+    def commands(self, version):
+        """What a compilation for the target of Breenix's commands begins with."""
+        top = self.all / version
+        return ['--sysroot', f'{top}/sysroot', f'-Clinker={top}/bin/bld', f'-Clink-arg=-T{top}/lib/linker.ld',
+                f'-Lnative={top}/lib', '-Clink-arg=--allow-multiple-definition', '-Cdefault-linker-libraries=no']
+
+    def test_a_version_without_a_library_for_the_host_compiles_as_before(self):
+        target = f'{self.all}/{self.old}/targets/aarch64-breenix.json'
+        self.assertEqual(self.rustc(self.old, 'hello.rs', '-o', 'hello')[1],
+                         self.commands(self.old) + ['--target', target, 'hello.rs', '-o', 'hello'])
+        self.assertEqual(self.rustc(self.old, '--target', target, 'hello.rs')[1],
+                         self.commands(self.old) + ['--target', target, 'hello.rs'])
+        for ask in (['-vV'], ['--version', '--verbose']):
+            self.assertEqual(self.rustc(self.old, *ask), ('host: aarch64-breenix', ask))
+        self.assertEqual(self.rustc(self.new, '-vV'), ('host: aarch64-breenix-hosted', ['-vV']))
+        self.assertEqual(self.rustc(self.new, 'hello.rs')[1], ['hello.rs'])
+
+    def test_only_a_target_is_a_target(self):
+        file = f'{self.all}/{self.new}/targets/x86_64-breenix.json'
+        for given, passed in ((['--target', 'x86_64-breenix'], ['--target', file]),
+                              (['--target=x86_64-breenix'], [f'--target={file}']),
+                              (['--target', file], ['--target', file])):
+            self.assertEqual(self.rustc(self.new, *given, 'a b.rs')[1], self.commands(self.new) + passed + ['a b.rs'])
+        for arguments in (['--out-dir', 'build --target=x86_64-breenix', 'main.rs'],
+                          ['--out-dir', '--target=x86_64-breenix', 'main.rs'],
+                          ['--cfg', '--target', 'x86_64-breenix', 'main.rs'],
+                          ['-o', '--target x86_64-breenix', '', "it's $HOME `ls` \\n *", 'main.rs'],
+                          ['--test', '-O', 'main.rs', '--target', 'aarch64-breenix-hosted']):
+            self.assertEqual(self.rustc(self.new, *arguments)[1], arguments)
+
+
 class ToolchainStageTest(unittest.TestCase):
     arch = 'x86_64'
 
@@ -242,7 +300,8 @@ class ToolchainStageTest(unittest.TestCase):
         library = f'lib/rustlib/{self.arch}-breenix-hosted'
         self.developer = [f'bin/{name}' for name in ('rustc', *toolchain.TOOL_PROGRAMS)] + [
             f'lib/{DRIVER}', f'{library}/target.json', f'{library}/bin/bld',
-            *(f'{library}/lib/{name}' for name in ('libtest.rlib', 'libc.a', 'libc.so'))]
+            *(f'{library}/lib/{name}' for name in developer_sysroot.C_LIBRARIES),
+            *(f'{library}/lib/lib{crate}-0123456789abcdef.rlib' for crate in developer_sysroot.CRATES)]
         self.record(self.records / f'developer/{self.arch}.json', {
             'fork_commit': compiler['fork_commit'], 'driver': DRIVER,
             'files_sha256': {name: self.put(self.inputs['developer'] / name, Path(name).name.encode())
@@ -298,6 +357,20 @@ class ToolchainStageTest(unittest.TestCase):
                 self.assertFalse(list(self.out.glob(f'{self.arch}-*')))
                 self.assertFalse((self.out.parent / 'runtime').exists())
                 path.write_bytes(original)
+
+    def test_a_library_that_lacks_a_part_is_refused(self):
+        path = self.records / f'developer/{self.arch}.json'
+        whole = json.loads(path.read_text())
+        parts = [name for name in whole['files_sha256'] if '/rustlib/' in name and not name.endswith('/bld')]
+        self.assertGreater(len(parts), 25)
+        for part in parts:
+            with self.subTest(part=part):
+                files = {name: digest for name, digest in whole['files_sha256'].items() if name != part}
+                self.record(path, {**whole, 'files_sha256': files})
+                name = re.sub('^lib|-[0-9a-f]+.rlib$', '', Path(part).name) if part.endswith('.rlib') else Path(part).name
+                with self.assertRaisesRegex(ValueError, f'the library lacks .*{re.escape(name)}$'):
+                    self.stage()
+                self.assertFalse(list(self.out.glob(f'{self.arch}-*')))
 
     def test_changed_payload_and_receipt_cannot_override_pins(self):
         for directory, name in (('bld', 'bld'), ('kd', 'ld-breenix.so')):
