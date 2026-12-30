@@ -658,17 +658,20 @@ fn pidfd() -> String {
             sc(nr::CLOSE, &[next]);
         }
     });
-    // A refused call leaves no descriptor.
+    // A refused call leaves no descriptor: the next free number stays free. It
+    // need not follow the first child's, as the runner may hold numbers above.
     log += &apart(|log| {
         let page = page();
         let first = clone(PIDFD | SIGCHLD as u64, 0, at(&page[1]), 0, 0);
         if first == 0 { exit(0) }
         let _ = writeln!(log, "{}", wait(first as i32));
+        let next = sc(nr::FCNTL, &[1, 0, 0]) as u64;
+        sc(nr::CLOSE, &[next]);
         let refused = clone3(&Args { flags: PIDFD, pidfd: 8, exit_signal: SIGCHLD as u64, ..Args::default() });
         let _ = writeln!(log, "refused {}", errno(refused));
         let second = clone(PIDFD | SIGCHLD as u64, 0, at(&page[2]), 0, 0);
         if second == 0 { exit(0) }
-        let _ = writeln!(log, "{}, the next descriptor {}", wait(second as i32), page[2].load(SeqCst) == page[1].load(SeqCst) + 1);
+        let _ = writeln!(log, "{}, the next descriptor {}", wait(second as i32), u64::from(page[2].load(SeqCst)) == next);
     });
     log
 }

@@ -257,6 +257,10 @@
           "title": "Set and remove a second address and a route, leaving the first address and its routes"
         },
         {
+          "id": "net-loopback-mtu",
+          "title": "lo takes another MTU: a datagram over it is cut, or refused under IP_PMTUDISC_DO (EMSGSIZE), and TCP connections, open ones too, keep their segments within it"
+        },
+        {
           "id": "net-proc",
           "title": "Interface, route, and protocol counters in /proc/net"
         },

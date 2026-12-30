@@ -30,8 +30,14 @@ const LEASE_ROUTES: usize = 2 + LEASE_EXTRA_ROUTES;
 /// module to forward unfragmented.
 pub const MIN_MTU: u32 = 68;
 pub const MAX_MTU: u32 = super::ethernet::ETHERNET_MTU as u32;
-/// Loopback's fixed MTU, as Linux reports for `lo`.
+/// `lo`'s MTU until somebody sets another, as Linux has it.
 pub const LOOPBACK_MTU: u32 = 65536;
+/// `lo` takes any that ifr_mtu holds, as on Linux. Below `MIN_MTU` it has no
+/// IPv4 address, and below IPv6's least MTU no `::1`: what a smaller one took
+/// comes back when `lo` goes down and up. Far below what anybody sets, a long
+/// datagram can need more fragments than its receiver puts together, and a
+/// connection from before does not learn the MTU when its address comes back.
+const LOOPBACK_MOST: u32 = i32::MAX as u32;
 
 // route(8) and the rt_flags word of /proc/net/route.
 pub const RTF_UP: u16 = 0x0001;
@@ -179,11 +185,15 @@ impl<T: Copy, const N: usize> List<T, N> {
         &self.items[..self.len]
     }
 
-    fn place(&mut self, at: usize, item: T) {
-        assert!(self.len < N && at <= self.len, "the caller checked for room");
+    /// Put `item` at `at`, ahead of what is there. ENOBUFS when the list is full.
+    fn place(&mut self, at: usize, item: T) -> Result<(), i32> {
+        if self.len >= N {
+            return Err(ENOBUFS);
+        }
         self.items.copy_within(at..self.len, at + 1);
         self.items[at] = item;
         self.len += 1;
+        Ok(())
     }
 
     fn remove(&mut self, at: usize) -> T {
@@ -363,6 +373,9 @@ pub struct NetConfig {
     /// `eth0` and `lo` are up.
     pub up: bool,
     pub loopback_up: bool,
+    /// `lo`'s MTU, and whether it has kept `::1` under it.
+    pub loopback_mtu: u32,
+    pub loopback6: bool,
     locals: List<Local, MAX_ADDRESSES>,
     /// Ordered as a lookup tries them.
     hops: List<Hop, MAX_ROUTES>,
@@ -375,9 +388,26 @@ impl NetConfig {
         mtu: MAX_MTU as u16,
         up: true,
         loopback_up: true,
+        loopback_mtu: LOOPBACK_MTU,
+        loopback6: true,
         locals: List::new(Local { ip: ANY, broadcast: ANY }),
         hops: List::new(Hop { dst: ANY, mask: ANY, gateway: ANY, source: ANY, link: None }),
     };
+
+    /// Whether IPv4 goes over `lo`.
+    pub fn loops(&self) -> bool {
+        self.loopback_up && self.loopback_mtu >= MIN_MTU
+    }
+
+    /// Whether `lo` has `::1`.
+    pub fn loops6(&self) -> bool {
+        self.loopback_up && self.loopback6
+    }
+
+    /// The longest IPv4 packet over `lo`: its length has 16 bits.
+    pub fn looped_mtu(&self) -> u16 {
+        u16::try_from(self.loopback_mtu).unwrap_or(u16::MAX)
+    }
 
     /// True when `eth0` has an address.
     pub fn has_address(&self) -> bool {
@@ -413,7 +443,7 @@ impl NetConfig {
     /// The interface a packet to `dst` leaves by, if IP output has a way to it.
     pub fn link_to(&self, dst: [u8; 4]) -> Option<Link> {
         if self.is_local(dst) {
-            self.loopback_up.then_some(Link::Loopback)
+            self.loops().then_some(Link::Loopback)
         } else if self.up && self.is_broadcast(dst) {
             Some(Link::Ethernet)
         } else {
@@ -527,6 +557,8 @@ impl RouteRequest {
 pub struct Table {
     up: bool,
     loopback_up: bool,
+    loopback_mtu: u32,
+    loopback6: bool,
     mtu: u32,
     addresses: List<Address, MAX_ADDRESSES>,
     /// Ordered by `Route::rank`, the newest first among equals.
@@ -546,6 +578,8 @@ impl Table {
         Self {
             up: true,
             loopback_up: true,
+            loopback_mtu: LOOPBACK_MTU,
+            loopback6: true,
             mtu: MAX_MTU,
             addresses,
             routes: List::new(Route::EMPTY),
@@ -621,7 +655,7 @@ impl Table {
             (true, Some(_)) => Ok(false),
             (true, None) if self.multicast.len >= MAX_MULTICAST => Err(ENOBUFS),
             (true, None) => {
-                self.multicast.place(self.multicast.len, mac);
+                self.multicast.place(self.multicast.len, mac)?;
                 Ok(true)
             }
             (false, Some(at)) => {
@@ -652,7 +686,7 @@ impl Table {
 
     pub fn mtu(&self, link: Link) -> u32 {
         match link {
-            Link::Loopback => LOOPBACK_MTU,
+            Link::Loopback => self.loopback_mtu,
             Link::Ethernet => self.mtu,
         }
     }
@@ -720,10 +754,8 @@ impl Table {
             }
             return Ok(takes_over);
         }
-        // `eth0`'s own slot stays free for a lease.
-        let spare = if takes_over { 0 } else { usize::from(!self.has_own_address()) };
-        if at.is_none() && self.addresses.len + spare >= MAX_ADDRESSES {
-            return Err(ENOBUFS);
+        if at.is_none() && !takes_over {
+            self.room_beside_a_lease()?;
         }
         let mask = class_mask(ip);
         let address = Address {
@@ -744,7 +776,7 @@ impl Table {
             None if takes_over => self.ethernet_front(),
             None => self.addresses.len,
         };
-        self.addresses.place(slot, address);
+        self.addresses.place(slot, address)?;
         self.connect(address);
         self.refresh();
         Ok(takes_over)
@@ -765,14 +797,11 @@ impl Table {
         if self.addresses().iter().any(|old| (old.link, old.ip, old.mask) == (link, ip, mask)) {
             return Err(EEXIST);
         }
-        // `eth0`'s own slot stays free for a lease.
-        if self.addresses.len + usize::from(!self.has_own_address()) >= MAX_ADDRESSES {
-            return Err(ENOBUFS);
-        }
+        self.room_beside_a_lease()?;
         let broadcast = broadcast.unwrap_or(broadcast_of(link, ip, mask));
         let address = Address { link, label, ip, mask, broadcast, leased: false, added: true };
         self.room_for_address(&address, None)?;
-        self.addresses.place(self.addresses.len, address);
+        self.addresses.place(self.addresses.len, address)?;
         self.connect(address);
         self.refresh();
         Ok(())
@@ -829,7 +858,7 @@ impl Table {
         if derived {
             address.broadcast = broadcast_of(address.link, address.ip, mask);
         }
-        self.addresses.place(at, address);
+        self.addresses.place(at, address)?;
         self.connect(address);
         self.refresh();
         Ok(())
@@ -845,7 +874,8 @@ impl Table {
 
     /// netdevice(7)'s IFF_UP. Taking an alias down removes its address; taking
     /// an interface down removes its routes, and bringing it up restores only
-    /// those to its own networks and the lease's default route.
+    /// those to its own networks and the lease's default route. ENOBUFS when
+    /// `lo` lost its address (`set_mtu`) and others have taken the place.
     pub fn set_up(&mut self, name: &Name, up: bool) -> Result<(), i32> {
         let link = self.names.of(name)?;
         if text(name).contains(&b':') {
@@ -861,7 +891,15 @@ impl Table {
             return Ok(());
         }
         match link {
-            Link::Loopback => self.loopback_up = up,
+            Link::Loopback => {
+                let gone = !self.addresses().iter().any(|address| address.ip == LOCALHOST);
+                if up && gone && self.loopback_mtu >= MIN_MTU {
+                    self.room_beside_a_lease()?;
+                    self.addresses.place(self.addresses.len, Address::LOOPBACK)?;
+                }
+                self.loopback_up = up;
+                self.loopback6 = up && self.loopback_mtu >= super::ipv6::MIN_MTU as u32;
+            }
             Link::Ethernet => self.up = up,
         }
         if up {
@@ -882,16 +920,27 @@ impl Table {
     pub fn set_mtu(&mut self, name: &Name, mtu: u32) -> Result<(), i32> {
         let link = self.names.of(name)?;
         let valid = match link {
-            Link::Loopback => mtu == LOOPBACK_MTU,
+            Link::Loopback => mtu <= LOOPBACK_MOST,
             Link::Ethernet => (MIN_MTU..=MAX_MTU).contains(&mtu),
         };
         if !valid {
             return Err(EINVAL);
         }
-        if link == Link::Ethernet {
-            self.mtu = mtu;
-            self.refresh();
+        match link {
+            Link::Loopback => {
+                self.loopback_mtu = mtu;
+                self.loopback6 &= mtu >= super::ipv6::MIN_MTU as u32;
+                while let Some(at) = self
+                    .addresses()
+                    .iter()
+                    .position(|address| mtu < MIN_MTU && address.link == Link::Loopback)
+                {
+                    self.remove_address(at);
+                }
+            }
+            Link::Ethernet => self.mtu = mtu,
         }
+        self.refresh();
         Ok(())
     }
 
@@ -952,7 +1001,7 @@ impl Table {
             }
             _ => self.room_for_route(None)?,
         }
-        self.insert_route(route);
+        self.insert_route(route)?;
         self.refresh();
         Ok(())
     }
@@ -980,14 +1029,15 @@ impl Table {
 
     /// Configure `eth0` from `lease`. A renewal of the same configuration only
     /// moves its expiry, so a default route the administrator deleted stays
-    /// deleted, unless `reinstall` says the link came back.
-    pub fn set_lease(&mut self, lease: Lease, reinstall: bool) {
+    /// deleted, unless `reinstall` says the link came back. An error leaves
+    /// `eth0` without an address, for `clear_lease` to end.
+    pub fn set_lease(&mut self, lease: Lease, reinstall: bool) -> Result<(), i32> {
         let held = self.lease.filter(|old| {
             Lease { expires_at: lease.expires_at, ..*old } == lease
         });
         self.lease = Some(lease);
         if held.is_some() && !reinstall {
-            return;
+            return Ok(());
         }
         // Held and reinstalled, the address stays, so routes added by hand do.
         let kept = self.addresses().iter().find(|address| {
@@ -1013,7 +1063,7 @@ impl Table {
                 if let Some(at) = self.addresses().iter().position(same) {
                     self.remove_address(at);
                 }
-                self.addresses.place(self.ethernet_front(), address);
+                self.addresses.place(self.ethernet_front(), address)?;
                 address
             }
         };
@@ -1024,27 +1074,26 @@ impl Table {
             self.mtu = u32::from(mtu).clamp(MIN_MTU, MAX_MTU);
         }
         self.refresh();
+        Ok(())
     }
 
-    /// Add the lease's default route, if it has one, and its other routes, unless
-    /// `eth0` is down.
+    /// Add the lease's default route, if it has one, and its other routes, as far
+    /// as there is room, unless `eth0` is down.
     fn add_lease_routes(&mut self) {
         let Some(lease) = self.lease.filter(|_| self.up) else {
             return;
         };
         let default = (lease.gateway != ANY).then_some(LeaseRoute { dst: ANY, mask: ANY, gateway: lease.gateway });
         for route in [default].into_iter().chain(lease.routes).flatten() {
-            if self.routes.len < MAX_ROUTES {
-                self.insert_route(Route {
-                    dst: route.dst,
-                    mask: route.mask,
-                    gateway: route.gateway,
-                    link: Some(Link::Ethernet),
-                    protocol: BY_DHCP,
-                    leased: true,
-                    ..Route::EMPTY
-                });
-            }
+            let _ = self.insert_route(Route {
+                dst: route.dst,
+                mask: route.mask,
+                gateway: route.gateway,
+                link: Some(Link::Ethernet),
+                protocol: BY_DHCP,
+                leased: true,
+                ..Route::EMPTY
+            });
         }
     }
 
@@ -1061,10 +1110,11 @@ impl Table {
     }
 
     /// Configure `eth0` without DHCP, replacing what it had.
-    pub fn set_static(&mut self, ip: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) {
+    pub fn set_static(&mut self, ip: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) -> Result<(), i32> {
         let routes = [None; LEASE_EXTRA_ROUTES];
-        self.set_lease(Lease { ip, mask, gateway, routes, mtu: None, expires_at: u64::MAX }, true);
+        self.set_lease(Lease { ip, mask, gateway, routes, mtu: None, expires_at: u64::MAX }, true)?;
         self.take_over_lease();
+        Ok(())
     }
 
     /// Keep the lease's address and routes, and forget they were leased.
@@ -1094,6 +1144,15 @@ impl Table {
 
     fn has_own_address(&self) -> bool {
         self.own_address().is_some()
+    }
+
+    /// ENOBUFS unless one more address, which is not `eth0`'s own, leaves a slot
+    /// for that one: a lease can bring it at any time.
+    fn room_beside_a_lease(&self) -> Result<(), i32> {
+        if self.addresses.len + usize::from(!self.has_own_address()) >= MAX_ADDRESSES {
+            return Err(ENOBUFS);
+        }
+        Ok(())
     }
 
     /// Where `eth0`'s own address goes: ahead of its aliases.
@@ -1131,19 +1190,19 @@ impl Table {
         Ok(())
     }
 
-    fn insert_route(&mut self, route: Route) {
+    fn insert_route(&mut self, route: Route) -> Result<(), i32> {
         let at = self.routes().iter().position(|old| old.rank() >= route.rank());
-        self.routes.place(at.unwrap_or(self.routes.len), route);
+        self.routes.place(at.unwrap_or(self.routes.len), route)
     }
 
     /// Add the route to `address`'s own network, unless the interface is down
-    /// or another address brought it.
+    /// or another address brought it, as far as there is room.
     fn connect(&mut self, address: Address) {
         let Some((dst, mask)) = address.network().filter(|_| self.up) else {
             return;
         };
-        if self.connected(dst, mask).is_none() && self.routes.len < MAX_ROUTES {
-            self.insert_route(Route {
+        if self.connected(dst, mask).is_none() {
+            let _ = self.insert_route(Route {
                 dst,
                 mask,
                 link: Some(Link::Ethernet),
@@ -1194,12 +1253,15 @@ impl Table {
         self.config = self.snapshot(true);
     }
 
-    /// The packet paths' view, with or without what the lease brought.
+    /// The packet paths' view, with or without what the lease brought. Its lists
+    /// are as long as the table's, so `place` has room.
     fn snapshot(&self, leased: bool) -> NetConfig {
         let mut config = NetConfig {
             mtu: self.mtu as u16,
             up: self.up,
             loopback_up: self.loopback_up,
+            loopback_mtu: self.loopback_mtu,
+            loopback6: self.loopback6,
             ..NetConfig::EMPTY
         };
         let visible = |address: &&Address| leased || !address.leased;
@@ -1210,7 +1272,7 @@ impl Table {
             if address.ip[0] != 127 {
                 let broadcast = if self.up { address.broadcast } else { ANY };
                 let at = config.locals.len;
-                config.locals.place(at, Local { ip: address.ip, broadcast });
+                let _ = config.locals.place(at, Local { ip: address.ip, broadcast });
             }
         }
         for route in self.routes().iter().filter(|route| leased || !route.leased) {
@@ -1229,7 +1291,7 @@ impl Table {
                 .or(first)
                 .map_or(ANY, |address| address.ip);
             let at = config.hops.len;
-            config.hops.place(
+            let _ = config.hops.place(
                 at,
                 Hop {
                     dst: route.dst,

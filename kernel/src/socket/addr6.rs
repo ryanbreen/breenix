@@ -167,6 +167,8 @@ pub fn source_for(
     if *dst == LOOPBACK {
         return match source {
             _ if named == Some(Link::Ethernet) => Err(ENETUNREACH),
+            // `lo` is down, or its MTU has no room for IPv6.
+            None | Some(LOOPBACK) if !crate::net::config().loopback6 => Err(EADDRNOTAVAIL),
             None | Some(LOOPBACK) => Ok(LOOPBACK),
             // A link-local address does not leave its link.
             Some(source) if ipv6::is_link_local(&source) => Err(ENETUNREACH),
@@ -209,7 +211,7 @@ pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
     if ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) {
         return Err(EINVAL);
     }
-    if *addr == UNSPECIFIED || *addr == LOOPBACK {
+    if *addr == UNSPECIFIED || *addr == LOOPBACK && crate::net::config().loops6() {
         return Ok(());
     }
     let link = if ipv6::is_link_local(addr) {
