@@ -20,7 +20,9 @@ fn main() {
     STOPPED.store(stopping.raw(), Ordering::Relaxed);
     libbreenix::signal::sigaction(libbreenix::signal::SIGTERM,
         Some(&libbreenix::signal::Sigaction::new(stop)), None).expect("blogd stop handler");
-    let boot = std::fs::read_to_string("/run/breenix/boot-id").expect("blogd boot ID");
+    // init publishes it, unless /run could not be written.
+    let boot = std::fs::read_to_string("/run/breenix/boot-id").ok().filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(libbreenix::service_logs::boot_id);
     let mut directory = PathBuf::from("/var/log");
     let mut state = PathBuf::from(format!("/run/breenix/kmsg-{}", boot.trim()));
     let mut args = std::env::args_os().skip(1);
