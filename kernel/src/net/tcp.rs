@@ -3547,7 +3547,7 @@ impl ConnTable {
             self.ports.set_reuse(id.local_ip.into(), id.local_port, &held, reuse);
         }
         let conn = self.established.get(at);
-        if conn.state == TcpState::TimeWait && conn.orphaned && self.begin_waiting(at) {
+        if conn.state == TcpState::TimeWait && conn.orphaned && self.keep_record(at) {
             return;
         }
         let conn = self.established.get_mut(at);
@@ -3690,7 +3690,7 @@ impl ConnTable {
     /// The connection at `at`, which its socket has left, enters TIME_WAIT: keep a
     /// record of it alone. False without memory for that: it stays, whole. One whose
     /// socket left later than it began ends with those that began in between.
-    fn begin_waiting(&mut self, at: usize) -> bool {
+    fn keep_record(&mut self, at: usize) -> bool {
         if self.waiting.table.len() >= time_wait::most() {
             TIME_WAIT_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
             self.remove_at(at);
