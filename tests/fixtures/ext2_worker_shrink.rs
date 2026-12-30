@@ -188,7 +188,7 @@ mod ext2 {
     @AFTER_BARRIER@
 
     pub fn service_orphans(_slot: &'static MountSlot) -> Finalize { Finalize::Idle }
-    pub fn write_held(_slot: &'static MountSlot) -> bool { false }
+    pub fn write_held(_slot: &'static MountSlot, _due: bool) -> bool { false }
 
     pub struct Handle { pub object: Object }
     pub struct Object { pub map: Map }

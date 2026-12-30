@@ -73,6 +73,10 @@ mod images;
 mod ext4_images;
 mod replayed;
 mod written;
+mod journaled;
+mod own_blocks;
+mod grown;
+mod trees;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]

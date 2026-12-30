@@ -320,7 +320,7 @@ impl Ext2Fs {
         // A replaced directory loses its name and its own `.`.
         let victim_after = match &victim {
             None => None,
-            Some((_, inode, _)) => {
+            Some((ino, inode, _)) => {
                 let mut after = *inode;
                 if inode.is_dir() {
                     after.i_links_count = 0;
@@ -328,6 +328,9 @@ impl Ext2Fs {
                     adjust_links(&mut after, -1)?;
                 }
                 after.update_timestamps(false, false, true);
+                if after.i_links_count == 0 {
+                    self.join_list(*ino, &mut after).map_err(io)?;
+                }
                 Some(after)
             }
         };
@@ -401,8 +404,9 @@ impl Ext2Fs {
         // finalizer, so nothing a name may still reach is freed.
         self.commit_writes(&writes, "Failed to write the rename").map_err(io)?;
 
-        if let (Some((_, _, handle)), Some(after)) = (victim, victim_after) {
+        if let (Some((ino, _, handle)), Some(after)) = (victim, victim_after) {
             if after.i_links_count == 0 {
+                self.note_listed(ino).map_err(io)?;
                 handle.object.orphan.store(true, Ordering::Release);
                 match handle.release_sole() {
                     Ok(object) => object.defer(),

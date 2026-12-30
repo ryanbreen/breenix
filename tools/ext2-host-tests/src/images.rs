@@ -2,6 +2,7 @@
 //! nothing wrong with, and damage that no operation may stop the kernel over.
 use crate::damage::{damage, Random};
 use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_ROOT_INO};
+use crate::ext2::write::Preallocation;
 use crate::indexed::{e2fsprogs, folder, Disk};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +25,7 @@ pub fn disk(bytes: Vec<u8>) -> Disk {
     disk
 }
 
-fn resize(fs: &mut Ext2Fs, ino: u32, size: u64) -> Result<(), &'static str> {
+pub fn resize(fs: &mut Ext2Fs, ino: u32, size: u64) -> Result<(), &'static str> {
     match fs.begin_resize_file_as(ino, size, false)? {
         Some(ticket) => fs.finish_host_shrink(ticket),
         None => Ok(()),
@@ -112,11 +113,25 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
 pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
     {
         // Little room for what is held back, and much.
-        let mut fs = mount(disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2]);
+        let has_journal = Ext2Superblock::read_from(disk).unwrap().has_journal();
+        let mut fs = if has_journal {
+            crate::ext2::HOST_ROOM.set([1 << 18, 1 << 20][seed % 2]);
+            crate::ext4_images::open_disk(disk, false).unwrap()
+        } else {
+            mount(disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2])
+        };
         let mut random = Random::new(seed as u64 + 1);
         if let Ok(shares) = fs.resolve_path("/shares") {
             assert!(!shared || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
             unlink(&mut fs, EXT2_ROOT_INO, "shares").unwrap();
+        }
+        // A disk with a journal of large blocks has too much room for this.
+        let room = fs.statfs().free_blocks as usize * fs.superblock.block_size();
+        if room > 3 << 20 {
+            let ino = fs.create_node(EXT2_ROOT_INO, "filler", 0o100644, 0, 0, 0).unwrap();
+            for at in (0..room - (5 << 19)).step_by(1 << 16) {
+                assert_eq!(write(&mut fs, ino, at, &[1; 1 << 16]), 1 << 16);
+            }
         }
         let work = fs.create_directory_in(EXT2_ROOT_INO, "work", 0o755, 0, 0).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -165,6 +180,32 @@ pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
                         Err(_) => assert!(files.contains_key(&picked)),
                     }
                 }
+                7 if !picked.is_empty() => {
+                    // Room beforehand, for which a full disk gives nothing.
+                    let data = files.get_mut(&picked).unwrap();
+                    let ino = fs.resolve_path(&format!("/work/{picked}")).unwrap();
+                    let (at, length) = (random.below(data.len() + 5000), 1 + random.below(60_000));
+                    let mut room = Preallocation::new(&mut fs, ino, at as u64, length as u64).unwrap();
+                    let done = loop {
+                        match room.advance(&mut fs, ino, 0, false) {
+                            Ok(false) => {}
+                            done => break done,
+                        }
+                    };
+                    match done {
+                        Ok(_) => {
+                            room.succeeded(&mut fs);
+                            data.resize(data.len().max(at + length), 0);
+                        }
+                        Err(error) => {
+                            assert_eq!(error, "No free blocks available");
+                            drop(room);
+                            if let Some(ticket) = fs.begin_give_back(ino).unwrap() {
+                                fs.finish_host_shrink(ticket).unwrap();
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             if step % 400 == 399 {
@@ -172,10 +213,10 @@ pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
                 crate::written::assert_clean(folder, disk, &format!("{kind}, step {step}"));
             }
         }
-        assert!(full != 0 && files.len() > 3, "the mix never filled the disk");
+        assert!(full != 0 && files.len() > 3, "{kind}: the mix never filled the disk");
         // Mounted again, it has what was written.
         drop(fs);
-        let fs = mount(disk).unwrap();
+        let fs = crate::ext4_images::open_disk(disk, false).unwrap();
         for (name, data) in &files {
             let inode = fs.read_inode(fs.resolve_path(&format!("/work/{name}")).unwrap()).unwrap();
             assert_eq!(fs.read_file_range(&inode, 0, usize::MAX).unwrap(), *data, "{name}");

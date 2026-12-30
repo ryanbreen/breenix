@@ -1,9 +1,9 @@
-//! What ext4 lays down in another way than ext2, for reading: extents, contents
-//! inside of an inode, and checksums (Linux kernel documentation, "ext4 Data
-//! Structures and Algorithms").
+//! What ext4 lays down in another way than ext2: which of its features this driver
+//! reads and writes, contents inside of an inode, and checksums (Linux kernel
+//! documentation, "ext4 Data Structures and Algorithms"). Files in extents are in
+//! `extents.rs`, and the journal in `journal.rs` and `block::journaled`.
 //!
-//! A filesystem with extents, or with a journal and any of it, is mounted
-//! read-only. An inode that was read from an ext4 has its own number and block, in
+//! An inode that was read from an ext4 has its own number and block, in
 //! two fields that ext4 does not use (`Ext2Inode::placed`), because its checksums
 //! and contents need them. Its write puts back what the disk has there.
 
@@ -25,14 +25,19 @@ const CSUM_SEED: u32 = 0x2000;
 const GUARDED: u32 = 0x100;
 /// Records of folders with the type of the file.
 const FILETYPE: u32 = 0x2;
-/// All of them that this reads: besides these extents, large directories, and
-/// inline data.
-const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | GUARDED | FLEX_BG | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
+/// Files whose blocks are in a tree of extents.
+const HAS_EXTENTS: u32 = 0x40;
+/// All of them that this reads: besides these large directories and inline data.
+const READABLE: u32 = RECOVER | META_BG | HAS_EXTENTS | BIT_64 | GUARDED | FLEX_BG | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
 const EXCLUDE_BITMAP: u32 = 0x100;
 const SPARSE_2: u32 = 0x200;
+/// `s_feature_compat` too: the journal has an area of commits in another form, and
+/// orphans are listed in a file (`ORPHANS_LISTED`).
+const FAST_COMMIT: u32 = 0x400;
+const ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat`: copies of the superblock in some groups only, files
 /// whose blocks are counted in 48 bits, descriptors of groups with flags and a
 /// checksum, folders with more folders in them than their count of links can tell,
@@ -44,21 +49,20 @@ const GDT_CSUM: u32 = 0x10;
 const DIR_NLINK: u32 = 0x20;
 const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
+/// The file of orphans can have some.
+const ORPHANS_LISTED: u32 = 0x1_0000;
 /// Those of them that this writes and that ext2 does not have.
 const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE | METADATA_CSUM;
-const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG | CSUM_SEED;
+const WRITTEN_INCOMPATIBLE: u32 = RECOVER | META_BG | HAS_EXTENTS | BIT_64 | FLEX_BG | CSUM_SEED;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
 const HUGE_FILE: u32 = 0x4_0000;
-const EXTENTS: u32 = 0x8_0000;
+pub(super) const EXTENTS: u32 = 0x8_0000;
 const INLINE: u32 = 0x1000_0000;
 
-/// The length of an extent that was reserved and not written yet is so much more.
-const RESERVED: u32 = 32_768;
-/// "The extent tree can be at most 5 levels deep."
-const DEEPEST: u32 = 5;
-const ENTRY: usize = 12;
+/// The most sectors that an inode can count.
+const MOST_SECTORS: u64 = (1 << 48) - 1;
 
 pub(super) fn word(bytes: &[u8], at: usize) -> u32 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]]).into()
@@ -89,7 +93,7 @@ impl Ext2Superblock {
     /// What the features of the filesystem let this driver do. The documentation
     /// says of a bit that one does not know: in `s_feature_incompat`, "it should
     /// not mount"; in `s_feature_ro_compat`, "it can still mount read-only"; and in
-    /// `s_feature_compat`, "it can still read/write". Two of the last are more than
+    /// `s_feature_compat`, "it can still read/write". Some of the last are more than
     /// that for an ext4 here (`has_more_to_keep`).
     ///
     /// The first format has no such words. Compressed, encrypted, or case-folded
@@ -102,7 +106,7 @@ impl Ext2Superblock {
         if needed & !(FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
         } else if needed & !WRITTEN_INCOMPATIBLE != FILETYPE
-            || written & !(SPARSE | LARGE_FILES | WRITTEN) != 0
+            || written & !(SPARSE | LARGE_FILES | WRITTEN | if self.has_journal() { ORPHANS_LISTED } else { 0 }) != 0
             || (self.has_more_to_keep() && self.is_ext4())
         {
             // Every record this driver writes has a file type.
@@ -126,6 +130,16 @@ impl Ext2Superblock {
     /// Whether the descriptors of the groups have checksums, and nothing else has.
     pub(super) fn has_old_sums(&self) -> bool {
         self.written(GDT_CSUM) && !self.written(METADATA_CSUM)
+    }
+
+    /// Whether new files and folders have their blocks in a tree of extents.
+    pub(super) fn makes_extents(&self) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_incompat } & HAS_EXTENTS != 0
+    }
+
+    /// Whether a file can have more than 2 TiB of blocks.
+    pub(super) fn counts_many_sectors(&self) -> bool {
+        self.written(HUGE_FILES)
     }
 
     /// Whether a folder's count of links can be 1 for any number of them.
@@ -180,13 +194,36 @@ impl Ext2Superblock {
         false
     }
 
-    /// Its 1024 bytes on the disk, with their checksum.
+    /// Its 1024 bytes on the disk. They are two sectors, of which a loss of power can
+    /// leave one as it was, and nothing on the disk could then be read. All that a
+    /// mount changes is in the first, and the checksum at the end of the second stays:
+    /// `s_snapshot_id`, which no system uses, gets the bits that make it hold.
     pub(super) fn store(&self, bytes: &mut [u8]) {
+        const FREE: usize = 0x184;
+        const SUM: usize = 0x3fc;
+        /// What to change at `FREE` for each bit of the checksum: that bit alone, as
+        /// many steps back as there are bits from there to the checksum.
+        const BACK: [u32; 32] = {
+            let mut table = [0; 32];
+            let mut bit = 0;
+            while bit < 32 {
+                let (mut value, mut steps) = (1u32 << bit, 8 * (SUM - FREE));
+                while steps > 0 {
+                    value = if value >> 31 != 0 { (value ^ 0x82f6_3b78) << 1 | 1 } else { value << 1 };
+                    steps -= 1;
+                }
+                table[bit] = value;
+                bit += 1;
+            }
+            table
+        };
         // SAFETY: as in `is_whole`.
         bytes.copy_from_slice(unsafe { &*(self as *const Self).cast::<[u8; 1024]>() });
         if self.seed().is_some() {
-            let sum = sum(!0, &[&bytes[..0x3fc]]);
-            bytes[0x3fc..].copy_from_slice(&sum.to_le_bytes());
+            bytes[FREE..FREE + 4].fill(0);
+            let change = sum(!0, &[&bytes[..SUM]]) ^ long(bytes, SUM);
+            let free = (0..32).filter(|bit| change >> bit & 1 != 0).fold(0, |free, bit| free ^ BACK[bit]);
+            bytes[FREE..FREE + 4].copy_from_slice(&free.to_le_bytes());
         }
     }
 
@@ -195,7 +232,7 @@ impl Ext2Superblock {
         self.s_feature_incompat & BIT_64 == 0 || self.later(0x150) == 0
     }
 
-    pub(super) fn needs_replay(&self) -> bool {
+    pub(crate) fn needs_replay(&self) -> bool {
         self.s_rev_level != 0 && { self.s_feature_incompat } & RECOVER != 0
     }
 
@@ -224,10 +261,37 @@ impl Ext2Superblock {
         self.identity[0xe8 - 104..][..4].copy_from_slice(&ino.to_le_bytes());
     }
 
-    /// Whether it has a journal, or maps of what snapshots keep, which no released
-    /// system has. An ext4 with one of them is not written.
+    /// Whether it has a journal on another disk, or one with fast commits, or maps of
+    /// what snapshots keep, which no released system has. An ext4 with one of them is
+    /// not written.
     pub(super) fn has_more_to_keep(&self) -> bool {
-        self.compatible() & (JOURNAL | EXCLUDE_BITMAP) != 0
+        self.compatible() & (FAST_COMMIT | EXCLUDE_BITMAP) != 0
+            || (self.compatible() & JOURNAL != 0 && self.journal().is_none())
+    }
+
+    /// Whether changes go through a journal. An ext3 with nothing of ext4 is written
+    /// as an ext2, and its journal stays empty.
+    pub(crate) fn has_journal(&self) -> bool {
+        self.is_ext4() && self.journal().is_some()
+    }
+
+    /// The inode of the file with orphans, if that can have some.
+    pub(super) fn orphan_file(&self) -> Option<u32> {
+        self.file_for_orphans().filter(|_| self.written(ORPHANS_LISTED))
+    }
+
+    /// The inode of the file that is there for orphans, though it can have none.
+    pub(super) fn file_for_orphans(&self) -> Option<u32> {
+        (self.compatible() & ORPHAN_FILE != 0).then(|| self.later(0x280))
+    }
+
+    /// The file with orphans has none.
+    pub(super) fn empty_orphan_file(&mut self) {
+        self.s_feature_ro_compat &= !ORPHANS_LISTED;
+    }
+
+    pub(super) fn has_wide_numbers(&self) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_incompat } & BIT_64 != 0
     }
 
     /// The inode with the journal, if it is on this device.
@@ -319,35 +383,56 @@ impl Ext2Inode {
     /// bits, or what is written has contents in a form that the disk has not.
     pub(super) fn is_impossible(&self, superblock: &Ext2Superblock) -> bool {
         (superblock.s_feature_incompat & BIT_64 != 0 && word(&{ self.i_osd2 }, 2) != 0)
-            || (self.i_flags & (EXTENTS | INLINE) != 0 && superblock.access() == Access::Write)
+            || (self.i_flags & if superblock.makes_extents() { INLINE } else { EXTENTS | INLINE } != 0
+                && superblock.access() == Access::Write)
     }
 
     /// The inode with its number, and the block that it lies in.
     pub(super) fn placed(mut self, superblock: &Ext2Superblock, ino: u32, block: u64) -> Self {
         (self.i_osd1, self.i_faddr) = (ino, block as u32);
-        // A count of 48 bits; more than 2 TiB is not told exactly.
-        let each = if self.i_flags & HUGE_FILE != 0 { superblock.block_size() as u64 / 512 } else { 1 };
-        let blocks = u64::from(self.i_blocks) | u64::from(word(&{ self.i_osd2 }, 0)) << 32;
-        self.i_blocks = blocks.saturating_mul(each).try_into().unwrap_or(u32::MAX);
+        if self.i_flags & HUGE_FILE != 0 {
+            self.set_sectors(self.sectors().saturating_mul(superblock.block_size() as u64 / 512));
+        }
         self
     }
 
-    /// Refuse a change of the blocks of an inode whose count of them is not told
-    /// exactly (`placed`): it could not be written.
+    /// The sectors of 512 bytes that the inode has. ext4 counts them in 48 bits, of
+    /// which the high 16 are in a field that ext2 has for fragments, and that are
+    /// no more there than here.
+    pub(crate) fn sectors(&self) -> u64 {
+        u64::from(self.i_blocks) | u64::from(word(&{ self.i_osd2 }, 0)) << 32
+    }
+
+    fn set_sectors(&mut self, sectors: u64) {
+        let sectors = sectors.min(MOST_SECTORS);
+        self.i_blocks = sectors as u32;
+        self.i_osd2[..2].copy_from_slice(&((sectors >> 32) as u16).to_le_bytes());
+    }
+
+    /// The inode has `count` blocks more, or less.
+    pub(super) fn add_blocks(&mut self, superblock: &Ext2Superblock, count: i64) {
+        self.set_sectors(self.sectors().saturating_add_signed(count * (superblock.block_size() / 512) as i64));
+    }
+
+    /// The inode has `count` blocks.
+    pub(super) fn count_blocks(&mut self, superblock: &Ext2Superblock, count: u32) {
+        self.set_sectors(u64::from(count) * (superblock.block_size() / 512) as u64);
+    }
+
+    /// Refuse a change of the blocks of an inode with a count of them that no disk
+    /// has: it could not be written.
     pub(super) fn check_count(&self) -> Result<(), &'static str> {
-        if self.i_blocks == u32::MAX { Err("File too large") } else { Ok(()) }
+        if self.sectors() == MOST_SECTORS { Err("File too large") } else { Ok(()) }
     }
 
     /// The inode as the disk is to have it, where it has `was`: the reverse of
-    /// `placed`. A count that is not told exactly stays.
+    /// `placed`. An impossible count stays.
     pub(super) fn stored(mut self, superblock: &Ext2Superblock, was: &Self) -> Self {
         (self.i_osd1, self.i_faddr) = (was.i_osd1, was.i_faddr);
-        if self.i_blocks == u32::MAX {
-            self.i_blocks = was.i_blocks;
-            self.i_osd2[..2].copy_from_slice(&{ was.i_osd2 }[..2]);
-        } else {
-            self.i_blocks /= if self.i_flags & HUGE_FILE != 0 { superblock.block_size() as u32 / 512 } else { 1 };
-            self.i_osd2[..2].fill(0);
+        if self.sectors() == MOST_SECTORS {
+            self.set_sectors(was.sectors());
+        } else if self.i_flags & HUGE_FILE != 0 {
+            self.set_sectors(self.sectors() / (superblock.block_size() as u64 / 512));
         }
         self
     }
@@ -363,12 +448,12 @@ impl Ext2Inode {
     /// Whether the target of this symbolic link is in `i_block`.
     pub(super) fn is_fast_link(&self, superblock: &Ext2Superblock) -> bool {
         // A block of attributes counts too.
-        let attributes = if self.i_file_acl != 0 { superblock.block_size() as u32 / 512 } else { 0 };
-        self.i_blocks <= attributes && self.i_size <= 60 && !(superblock.is_ext4() && self.i_flags & (EXTENTS | INLINE) != 0)
+        let attributes = if self.i_file_acl != 0 { superblock.block_size() as u64 / 512 } else { 0 };
+        self.sectors() <= attributes && self.i_size <= 60 && !(superblock.is_ext4() && self.i_flags & (EXTENTS | INLINE) != 0)
     }
 
     /// The start of the checksums of this inode's blocks.
-    fn seed(&self, superblock: &Ext2Superblock) -> Option<u32> {
+    pub(super) fn seed(&self, superblock: &Ext2Superblock) -> Option<u32> {
         superblock.folder_seed(self.i_osd1, self.i_generation)
     }
 }
@@ -387,82 +472,6 @@ impl Ext2Fs {
         })
         .map_err(super::block_group::device_error("Failed to read inode"))?;
         inode.ok_or("Failed to read inode")
-    }
-}
-
-/// Where block `logical` of a file with extents is, or None for one that was
-/// never written, and for how many blocks from there on the same holds.
-pub(super) fn extent<B: BlockDevice + ?Sized>(
-    device: &B,
-    inode: &Ext2Inode,
-    superblock: &Ext2Superblock,
-    logical: u32,
-) -> Result<(Option<u32>, u32), BlockError> {
-    let blocks = u64::from(superblock.s_blocks_count);
-    let mut node = [0; 4096];
-    for (bytes, pointer) in node.chunks_exact_mut(4).zip(inode.i_block) {
-        bytes.copy_from_slice(&pointer.to_le_bytes());
-    }
-    let mut length = 60;
-    let mut depth = word(&node, 6);
-    if depth > DEEPEST {
-        return Err(BlockError::IoError);
-    }
-    // The first block behind those that this part of the tree has.
-    let mut end = 1u64 << 32;
-    loop {
-        let (entries, most) = (word(&node, 2) as usize, word(&node, 4) as usize);
-        if word(&node, 0) != 0xf30a || word(&node, 6) != depth || entries > most || ENTRY * (most + 1) > length {
-            return Err(BlockError::IoError);
-        }
-        // Entry `number`, counted from 1, which is where the header ends.
-        let first = |number: usize| long(&node, ENTRY * number);
-        let (mut low, mut high) = (0, entries);
-        while low < high {
-            let middle = (low + high).div_ceil(2);
-            if first(middle) <= logical {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        if low < entries && first(low + 1) > logical {
-            end = end.min(first(low + 1).into());
-        }
-        let left = (end - u64::from(logical)).min(u32::MAX.into()) as u32;
-        if low == 0 {
-            return Ok((None, left));
-        }
-        let entry = &node[ENTRY * low..ENTRY * (low + 1)];
-        if depth == 0 {
-            let within = logical - long(entry, 0);
-            let (count, written) = match word(entry, 4) {
-                0 => return Err(BlockError::IoError),
-                count @ ..=RESERVED => (count, true),
-                count => (count - RESERVED, false),
-            };
-            if within >= count {
-                return Ok((None, left));
-            }
-            let start = u64::from(long(entry, 8)) | u64::from(word(entry, 6)) << 32;
-            if start == 0 || start + u64::from(count) > blocks {
-                return Err(BlockError::OutOfBounds);
-            }
-            return Ok((written.then_some(start as u32 + within), left.min(count - within)));
-        }
-        let block = u64::from(long(entry, 4)) | u64::from(word(entry, 8)) << 32;
-        if block == 0 || block >= blocks {
-            return Err(BlockError::OutOfBounds);
-        }
-        length = superblock.block_size();
-        depth -= 1;
-        read_ext2_block(device, block as u32, length, &mut node[..length])?;
-        if let Some(seed) = inode.seed(superblock) {
-            let tail = ENTRY * (word(&node, 4) as usize + 1);
-            if tail + 4 > length || sum(seed, &[&node[..tail]]) != long(&node, tail) {
-                return Err(BlockError::IoError);
-            }
-        }
     }
 }
 

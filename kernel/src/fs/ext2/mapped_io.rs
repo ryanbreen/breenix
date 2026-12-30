@@ -98,6 +98,7 @@ pub(crate) fn sync_mount(mount: super::live_inode::MountPin, handles: &[FileHand
             for (file, sequence) in files.iter_mut() {
                 *sequence = file.handle.object.map.disk_write_seq();
             }
+            fs.device.close();
             (fs.device.clone(), fs.mount_pin)
         };
         device.flush().map_err(super::block_group::device_error("Failed to sync mapped files"))?;

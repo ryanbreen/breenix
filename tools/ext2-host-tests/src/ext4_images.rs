@@ -133,6 +133,7 @@ fn what_e2fsprogs_writes_is_read_back_equal() {
         ("ext3", "4096", "64M", vec![]),
     ];
     for (kind, block, size, options) in &mut formats {
+        let access = if options.iter().any(|option| option.contains("inline_data") || option.contains("mmp")) { Access::Read } else { Access::Write };
         let mut args = vec!["-q", "-F", "-t", *kind, "-b", *block, "-N", "4096", "-d", source];
         args.append(options);
         args.extend([path, *size]);
@@ -145,7 +146,7 @@ fn what_e2fsprogs_writes_is_read_back_equal() {
             let (status, said) = check(&image, &bytes);
             assert_eq!(status, 0, "{args:?}: {said}");
             let mut fs = open(bytes.clone(), false).unwrap_or_else(|error| panic!("{args:?}: {error}"));
-            assert_eq!(fs.superblock.access(), if *kind == "ext3" { Access::Write } else { Access::Read });
+            assert_eq!(fs.superblock.access(), access);
             if has_index && { fs.superblock.s_feature_ro_compat } & 0x400 != 0 {
                 // Where Linux made the index, its root ends as a block of names does.
                 let root = fs.read_inode(EXT2_ROOT_INO).unwrap();
@@ -327,7 +328,7 @@ fn what_only_the_journal_has_is_read() {
             let expected = if journal.is_empty() { &before[free as usize * 1024..][..1024] } else { &[0xaa; 1024] };
             assert_eq!(block[..], *expected, "{whose}, {journal} {options:?}");
         }
-        assert!(fs.is_read_only());
+        assert!(!fs.is_read_only());
         // Without the journal it is as it was before.
         let fs = open(dirty, true).unwrap();
         assert!(fs.resolve_path("/old").is_ok() && fs.resolve_path("/made").is_err() && fs.is_read_only());

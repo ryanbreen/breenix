@@ -87,17 +87,18 @@ fn in_time(nanoseconds: u64) -> u64 {
 /// takes half of the room. Returns when it will have, if there is some.
 fn write_held(due: Option<u64>) -> Option<u64> {
     let due = due.or_else(|| HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS)))?;
-    if !HALF.swap(false, Ordering::AcqRel) && in_time(0) < due {
+    let is_due = in_time(0) >= due;
+    if !HALF.swap(false, Ordering::AcqRel) && !is_due {
         return Some(due);
     }
     // Cleared first: a write that comes meanwhile asks again.
     HELD.store(false, Ordering::Release);
     for slot in super::mount_slots() {
-        if super::write_held(slot) {
+        if super::write_held(slot, is_due) {
             HELD.store(true, Ordering::Release);
         }
     }
-    HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS))
+    HELD.load(Ordering::Acquire).then(|| if is_due { in_time(HOLD_NS) } else { due })
 }
 
 fn service() {

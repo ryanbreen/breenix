@@ -344,7 +344,7 @@ fn without_lists(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno> {
         attrs: inode.attrs(),
         nlink: inode.i_links_count.into(),
         size: inode.size(),
-        blocks: inode.i_blocks.into(),
+        blocks: inode.sectors(),
         rdev: ext2::create_node::node_device(inode),
         times: NodeTimes {
             atime: time(inode.i_atime),
@@ -1194,7 +1194,10 @@ impl FileSystem for Ext2Adapter {
                     let inode = fs.read_inode(ino).map_err(errno)?;
                     return refresh(node, &inode);
                 }
-                Err(error) => break errno(error),
+                Err(error) => {
+                    fs.read_again(ino, before, 0);
+                    break errno(error);
+                }
             }
             drop(guard);
             // Give other mount users a turn at the same boundary at which

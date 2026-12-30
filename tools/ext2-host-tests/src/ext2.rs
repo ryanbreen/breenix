@@ -22,6 +22,11 @@ pub mod writeback {
 }
 use crate::block::write_behind::Stopped;
 pub use disk_write::STEP_BYTES;
+#[path = "../../../kernel/src/fs/ext2/cached_write.rs"]
+mod cached_write;
+#[path = "file_map.rs"]
+pub mod file_map;
+pub use file_map::FileMap;
 #[path = "../../../kernel/src/fs/ext2/data_ops.rs"]
 mod data_ops;
 #[path = "../../../kernel/src/fs/ext2/ending.rs"]
@@ -32,6 +37,8 @@ pub mod durability;
 pub mod errno;
 #[path = "../../../kernel/src/fs/ext2/ext4.rs"]
 mod ext4;
+#[path = "../../../kernel/src/fs/ext2/extents.rs"]
+mod extents;
 #[path = "../../../kernel/src/fs/ext2/folders.rs"]
 pub mod folders;
 #[path = "../../../kernel/src/fs/ext2/groups.rs"]
@@ -40,6 +47,8 @@ pub mod groups;
 pub mod journal;
 #[path = "../../../kernel/src/fs/ext2/orphans.rs"]
 mod orphans;
+#[path = "../../../kernel/src/fs/ext2/listed.rs"]
+mod listed;
 #[path = "../../../kernel/src/fs/ext2/replay.rs"]
 mod replay;
 #[path = "../../../kernel/src/fs/ext2/xattr.rs"]
@@ -106,10 +115,13 @@ impl HostBarrier {
 }
 pub struct LiveInodes;
 impl LiveInodes {
-    pub fn publish_size(&self, _inode: u32, _size: u64) {}
+    pub fn publish_size(&self, inode: u32, size: u64) {
+        if let Some(object) = self.get(inode) { object.map.transition(size); }
+    }
 
-    pub fn get(&self, _inode: u32) -> Option<&LiveInode> {
-        None
+    /// The file with pages in memory that a test has (`file_map::OPEN`).
+    pub fn get(&self, inode: u32) -> Option<alloc::sync::Arc<LiveInode>> {
+        file_map::OPEN.with_borrow(|open| open.clone().filter(|object| object.key.incarnation == inode.into()))
     }
 }
 pub struct FileKey {
@@ -142,20 +154,8 @@ pub mod recorded {
     pub(super) fn held(ino: u32) -> bool { HELD.get() == Some(ino.into()) }
     pub(super) fn set<T: 'static>(place: T) { PLACE.replace(Some(Box::new(place))); }
 }
-pub struct FileMap;
 fn content_privilege(mode: u16) -> u16 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }
-}
-impl FileMap {
-    pub fn restore_disk_epoch(&self, _epoch: u64) {}
-
-    pub fn set_removed<T: 'static>(&self, from: T) { recorded::set(from) }
-
-    pub fn has_dirty(&self) -> bool { false }
-
-    pub fn note_disk_write(&self, _epoch: u64) -> u64 {
-        0
-    }
 }
 pub struct FsStats {
     pub block_size: u64,
@@ -208,9 +208,39 @@ impl HostDevice {
     /// Give the disk what the mount holds back.
     pub fn write_back(&self) -> Result<(), crate::block::BlockError> {
         match self {
-            Self::Mount(mount) => mount.write_back(),
+            Self::Mount(mount) => {
+                mount.close();
+                mount.write_back()
+            }
             Self::Bare(_) => Ok(()),
         }
+    }
+
+    fn mount(&self) -> Option<&mount_device::MountDevice> {
+        if let Self::Mount(mount) = self { Some(mount) } else { None }
+    }
+    pub fn has_room_beside(&self, more: usize) -> bool { self.mount().is_none_or(|mount| mount.has_room_beside(more)) }
+    pub fn make_room_beside(&self, more: usize) -> Result<(), crate::block::BlockError> {
+        self.mount().map_or(Ok(()), |mount| mount.make_room_beside(more))
+    }
+    pub fn has_log(&self) -> bool { self.mount().is_some_and(|mount| mount.has_log()) }
+    pub fn is_journaled(&self) -> bool { self.mount().is_some_and(|mount| mount.is_journaled()) }
+    pub fn start_log(&self) -> Result<(), crate::block::BlockError> { self.mount().unwrap().start_log() }
+    pub fn stop_log(&self) -> Result<(), crate::block::BlockError> { self.mount().unwrap().stop_log() }
+    pub fn close(&self) {
+        if let Some(mount) = self.mount() { mount.close(); }
+    }
+    pub fn want_commit(&self) {
+        if let Some(mount) = self.mount() { mount.want_commit(); }
+    }
+    pub fn note_freed(&self, count: u32) {
+        if let Some(mount) = self.mount() { mount.note_freed(count); }
+    }
+    pub fn freed(&self) -> u32 { self.mount().map_or(0, |mount| mount.freed()) }
+    /// What the service does when much is held back.
+    pub fn write_most(&self) -> Result<(), crate::block::BlockError> {
+        self.close();
+        self.mount().map_or(Ok(()), |mount| mount.write_most())
     }
 
     pub fn has_room(&self) -> bool {
@@ -295,6 +325,11 @@ impl core::ops::Deref for HostDevice {
     }
 }
 
+std::thread_local! {
+    /// How much a mount with a journal can hold back.
+    pub static HOST_ROOM: core::cell::Cell<usize> = const { core::cell::Cell::new(1 << 22) };
+}
+
 /// Of a mount that nothing has stopped.
 pub(crate) fn host_stopped() -> alloc::sync::Arc<Stopped> { alloc::sync::Arc::new(Stopped::new(|| {})) }
 
@@ -305,6 +340,7 @@ pub struct Ext2Fs {
     pub block_groups: Vec<Ext2BlockGroupDesc>,
     unlinked: crate::sync::SpinLock<Option<disk_write::Unfinished>>,
     reserving: Vec<disk_write::Reserving>,
+    listed: listed::Listed,
     durable_epoch: core::sync::atomic::AtomicU64,
     live_inodes: LiveInodes,
     dir_names: dir_names::DirNames,
@@ -338,7 +374,11 @@ impl Ext2Fs {
 
     /// The kernel waits for room before it takes the guard (`write_guard`).
     fn host_room(&self) {
-        if !self.device.has_room() { let _ = self.device.make_room(); }
+        self.ask_for_freed();
+        if !self.device.has_room() {
+            self.device.close();
+            let _ = self.device.make_room();
+        }
     }
 
     pub fn pin_inode(&self, ino: u32) -> Result<live_inode::FileHandle, &'static str> {
@@ -354,7 +394,7 @@ impl Ext2Fs {
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {
         Ok(live_inode::FileHandle {
             ino,
-            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
+            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap::default(), orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
         })
     }
     // The host fixture completes reclaim synchronously; no shrink is pending.
@@ -368,10 +408,6 @@ impl Ext2Fs {
     }
     pub fn write_file_range(&mut self, ino: u32, offset: u64, bytes: &[u8]) -> Result<usize, &'static str> {
         self.write_file_range_as(ino, offset, bytes, false)
-    }
-    pub fn write_file_range_as(&mut self, ino: u32, offset: u64, bytes: &[u8], unprivileged: bool) -> Result<usize, &'static str> {
-        self.ensure_writable()?;
-        self.write_file_range_disk(ino, offset, bytes, unprivileged, false)
     }
     // Disk-only counterpart of Ext2Fs::update_atime; the relatime predicate is
     // the production Ext2Inode::needs_atime_update shared by this harness.
@@ -464,6 +500,31 @@ impl Ext2Fs {
         panic!("the reclaim of inode {ino} does not end");
     }
 
+    /// One turn of the service for files without a name, which share its budget.
+    pub fn host_turn(&mut self, gone: &mut Vec<Gone>, budget: usize) {
+        let mut budget = budget;
+        gone.retain_mut(|gone| !self.host_finish(&mut gone.1, gone.0, &mut budget).ok().unwrap());
+    }
+
+    /// After a replay each bitmap is as its group's descriptor says: its checksum, and how
+    /// much is free. This leaves the cache, which all tests share, to others.
+    pub fn host_check_maps(device: Box<dyn crate::block::BlockDevice>, what: &str) {
+        let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
+        let device = mount_device::MountDevice::new(device, claim, host_stopped(), false);
+        let (sb, block_groups, _) = journal::open(&device, false).unwrap();
+        let mut map = vec![0; sb.block_size()];
+        for (index, group) in block_groups.iter().enumerate() {
+            let before = index as u32 * sb.s_blocks_per_group + sb.s_first_data_block;
+            let blocks = (sb.s_blocks_count - before).min(sb.s_blocks_per_group);
+            for (inodes, count, free) in [(false, blocks, group.bg_free_blocks_count), (true, sb.s_inodes_per_group, group.bg_free_inodes_count)] {
+                assert!(groups::read_map(&device, &sb, &block_groups, index, inodes, &mut map).unwrap(),
+                    "{what}: the checksum of a map of group {index}, inodes: {inodes}");
+                let clear = (0..count).filter(|bit| map[*bit as usize / 8] & 1 << (bit % 8) == 0).count();
+                assert_eq!(clear, usize::from(free), "{what}: what is free in group {index}, inodes: {inodes}");
+            }
+        }
+    }
+
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
         // An earlier test's disk can have been at the same address.
         reclaim::forget(device.as_ref());
@@ -473,7 +534,7 @@ impl Ext2Fs {
         Self::host_of(device, stopped, superblock, block_groups)
     }
     fn host_of(device: mount_device::MountDevice, stopped: alloc::sync::Arc<Stopped>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
-        Self { device: HostDevice::Mount(Box::new(device)), stopped, superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
+        Self { device: HostDevice::Mount(Box::new(device)), stopped, superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
     }
     /// Hold back up to `room` bytes of writes, as every mount of the kernel does.
     pub fn host_hold_back(self, room: usize) -> Self {
@@ -490,18 +551,38 @@ impl Ext2Fs {
     }
     /// A mount as the kernel makes it, or why there is none.
     pub fn host_open(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
+        let mut fs = Self::host_replay(device, noload)?;
+        if fs.device.has_log() { fs.mark_dirty()?; }
+        Ok(fs)
+    }
+
+    /// The part of a mount that puts the disk in order, before it begins to write.
+    pub fn host_replay(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
         reclaim::forget(device.as_ref());
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
         let stopped = host_stopped();
         let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), true);
         let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
         device.overlay = overlay;
+        if superblock.has_journal() && superblock.access() == Access::Write {
+            device.host_hold_back(HOST_ROOM.get(), superblock.block_size(), disk_write::step_blocks(&superblock, block_groups.len()));
+        }
+        if superblock.access() == Access::Write {
+            journal::prepare(&mut device, &superblock, &block_groups)?;
+        }
         if superblock.access() == Access::Read {
             device.set_read_only(true);
         }
         let mut fs = Self::host_of(device, stopped, superblock, block_groups);
         fs.end_orphans()?;
         Ok(fs)
+    }
+
+    /// The end of a mount as the kernel makes it, in the state that was found.
+    pub fn host_unmount(&mut self) -> Result<(), &'static str> {
+        self.settle(self.superblock.s_state)?;
+        self.device.set_read_only(true);
+        Ok(())
     }
     /// Lay down a fixture directory's records, block by block.
     pub fn write_directory_for_host(&self, ino: u32, data: &[u8]) -> Result<(), &'static str> {
@@ -517,13 +598,16 @@ impl Ext2Fs {
     }
     /// The kernel's mount stops writing here; the harness disk has no write
     /// fence, so a test reads the disk to see what a failure left.
-    fn fail_writes(&mut self) {}
+    fn fail_writes(&mut self) {
+        if self.device.is_journaled() { self.stopped.enter("A test left the tree in pieces"); }
+    }
     pub fn check_written(&self) -> Result<(), &'static str> {
         if self.stopped.is_set() { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
     }
     pub fn dirty_handles(&self) -> Result<Vec<live_inode::FileHandle>, &'static str> { Ok(Vec::new()) }
 
     pub fn sync(&self) -> Result<(), &'static str> {
+        self.device.close();
         self.device.flush().map_err(|_| "flush")?;
         self.durable_epoch.fetch_add(1, core::sync::atomic::Ordering::Release);
         Ok(())
@@ -650,7 +734,7 @@ pub(crate) mod reclaim_checks {
                 flushes: flushes.clone(), fail_flush: fail_flush.clone(),
             })),
             superblock: sb, block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1033,7 +1117,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1061,7 +1145,7 @@ pub(crate) mod reclaim_checks {
         group.bg_used_dirs_count = 1;
         data.lock().unwrap()[4 * 4096] = 1;
         let mut fs = Ext2Fs { stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
         inode.i_mode = EXT2_S_IFDIR | 0o700;
         // remove_directory commits the namespace and zero-link inode before
@@ -1101,7 +1185,7 @@ pub(crate) mod reclaim_checks {
             bytes[20 * 4096 + 4..20 * 4096 + 8].copy_from_slice(&512u32.to_le_bytes());
         }
         let mut fs = Ext2Fs { stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
         let mut progress = reclaim::Reclaim::shrink(inode, 13, fs.sound_map(1, &inode).unwrap());
         inode.i_links_count = 2;
@@ -1157,7 +1241,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1251,7 +1335,7 @@ pub(crate) mod reclaim_checks {
             stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(), fail: fail.clone() })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
