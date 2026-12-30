@@ -308,7 +308,8 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `settle_ms` how long the sample waited, both waits together. The proc row
   `reclaim outstanding` reports the row-owned receipt count, including reaped tombstones, receipts awaiting
   publication and receipts temporarily removed from the queues by a drain.
-- A connection in TIME_WAIT keeps its memory for 60 seconds. When the reading after the suite
+- A connection in TIME_WAIT keeps a record for 60 seconds, and all of its memory while its
+  socket is open. When the reading after the suite
   is short of more than the allowance while some are on their way out, the runner waits for
   their end, up to 70 seconds, says so
   (`SUITE_MEMORY_DETAIL <id> after tcp closing=<n> waited_ms=<ms>`), and reads again.

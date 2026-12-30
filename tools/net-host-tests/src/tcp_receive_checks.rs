@@ -24,7 +24,7 @@ fn e1_16_receive_allocation_sweep() {
     let pool = builder.finish();
     let rows: [(u32, &[u8]); 3] = [(110, b"keep"), (120, b"a"), (130, b"b")];
     let insert = |pending: &mut receive::Pending, seq, fragments: &Fragments| {
-        pending.insert(seq, fragments, 16, 16, core::iter::empty())
+        pending.insert(seq, fragments, 16, 16, receive::Others::default())
     };
     let around_keep = payload(&pool, b"new!xxxxnew?");
     let mut saw_refusal = false;

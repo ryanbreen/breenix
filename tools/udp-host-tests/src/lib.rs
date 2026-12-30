@@ -1,6 +1,7 @@
 //! Host endpoint checks use the production UDP implementation. Hardware output
 //! and timed waiting are outside these checks; the harness only delivers local
 //! datagrams and permits nonblocking receive, so it cannot certify guest waits.
+#![feature(allocator_api)]
 extern crate alloc;
 use alloc::sync::Arc;
 

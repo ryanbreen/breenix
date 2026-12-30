@@ -91,6 +91,7 @@ catalog! {
     SynAckRetries => "/net/ipv4/tcp_synack_retries",
     SynBacklog => "/net/ipv4/tcp_max_syn_backlog",
     SynCookies => "/net/ipv4/tcp_syncookies",
+    TimeWaitMost => "/net/ipv4/tcp_max_tw_buckets",
     KeepaliveTime => "/net/ipv4/tcp_keepalive_time",
     KeepaliveInterval => "/net/ipv4/tcp_keepalive_intvl",
     KeepaliveProbes => "/net/ipv4/tcp_keepalive_probes",
@@ -271,6 +272,7 @@ impl Sys {
                 | Self::Domainname
                 | Self::Printk
                 | Self::PingGroupRange
+                | Self::TimeWaitMost
                 | Self::StableSecret
                 | Self::TemporaryDefault
                 | Self::TemporaryAll
@@ -443,6 +445,14 @@ impl Sys {
                     *slot = word.parse().map_err(|_| bad)?;
                 }
                 set_ping_groups(low, high).map_err(|errno| errno as u64)
+            }
+            Self::TimeWaitMost => {
+                // networking/ip-sysctl.
+                require(Operation::NetAdmin)?;
+                if let Some(most) = whole(position, bytes)? {
+                    crate::net::tcp::time_wait::set_most(most);
+                }
+                Ok(())
             }
             Self::StableSecret => {
                 // networking/ip-sysctl: an IPv6 address, which is the key that

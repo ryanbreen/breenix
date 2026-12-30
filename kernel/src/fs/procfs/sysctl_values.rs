@@ -112,6 +112,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::SynAckRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
         Sys::SynBacklog => line!(crate::net::tcp::MAX_HALF_OPEN),
         Sys::SynCookies | Sys::Timestamps => line!(0),
+        Sys::TimeWaitMost => line!(crate::net::tcp::time_wait::most()),
         Sys::WindowScaling | Sys::Sack => line!(1),
         Sys::KeepaliveTime => line!(crate::socket::opts::Keepalive::DEFAULT.idle),
         Sys::KeepaliveInterval => line!(crate::socket::opts::Keepalive::DEFAULT.interval),

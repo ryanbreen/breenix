@@ -34,6 +34,11 @@ mod memory {
 }
 mod net {
     pub fn forget_v4_path_mtus() {}
+    pub mod tcp {
+        pub mod time_wait {
+            pub fn set_most(_: u32) {}
+        }
+    }
     pub mod inet6 {
         pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
         pub fn set_key(key: [u8; 16]) {
@@ -328,7 +333,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             "drop_caches", "flush", "hostname", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
             "max_queued_events", "max_user_instances", "max_user_namespaces", "max_user_watches", "max_uts_namespaces",
             "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk", "stable_secret",
-            "swappiness", "use_tempaddr", "use_tempaddr", "use_tempaddr"
+            "swappiness", "tcp_max_tw_buckets", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
