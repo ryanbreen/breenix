@@ -93,6 +93,8 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
 
     let suite_dir = stage.join("suite");
     let suite = super::load_suite(&suite_dir)?;
+    let lacking = fs::read_to_string(suite_dir.join(super::LACKING))
+        .map_err(|e| format!("{}: {e}", super::LACKING))?;
     let privileged = fixture::privileged(&suite)?;
     let callers = suite
         .cases
@@ -136,8 +138,6 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
     let half = Duration::from_secs(30);
     let waits = suite.cases.iter().map(|case| case.timeout).filter(|timeout| *timeout > half).max();
     let deadline = Instant::now() + 2 * half + waits.unwrap_or_default();
-    let lacking = fs::read_to_string(suite_dir.join(super::LACKING))
-        .map_err(|e| format!("{}: {e}", super::LACKING))?;
     let mut failed = 0;
     let mut unsupported = 0;
     let mut cases = Vec::new();
