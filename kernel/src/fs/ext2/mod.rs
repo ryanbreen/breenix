@@ -37,6 +37,7 @@ pub mod generation;
 pub mod inode;
 mod inode_index;
 mod journal;
+mod listed;
 pub mod live_inode;
 pub(crate) use crate::block::mount_device;
 pub(crate) mod mapped_io;
@@ -119,7 +120,7 @@ pub struct Ext2Fs {
     /// The preallocations under way, and those that were given up.
     reserving: Vec<write::Reserving>,
     /// The list of orphans that a disk with a journal has, the last one first in it.
-    listed: Vec<u32>,
+    listed: listed::Listed,
     /// Set for a mount that mount(2) made: how it is to be left.
     volume: Option<volume::Volume>,
 }
@@ -284,7 +285,7 @@ impl Ext2Fs {
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
             reserving: Vec::new(),
-            listed: Vec::new(),
+            listed: listed::Listed::default(),
             volume: None,
         };
         fs.end_orphans()?;

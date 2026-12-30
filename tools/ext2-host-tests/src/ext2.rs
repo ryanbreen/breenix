@@ -47,6 +47,8 @@ pub mod groups;
 pub mod journal;
 #[path = "../../../kernel/src/fs/ext2/orphans.rs"]
 mod orphans;
+#[path = "../../../kernel/src/fs/ext2/listed.rs"]
+mod listed;
 #[path = "../../../kernel/src/fs/ext2/replay.rs"]
 mod replay;
 #[path = "../../../kernel/src/fs/ext2/xattr.rs"]
@@ -338,7 +340,7 @@ pub struct Ext2Fs {
     pub block_groups: Vec<Ext2BlockGroupDesc>,
     unlinked: crate::sync::SpinLock<Option<disk_write::Unfinished>>,
     reserving: Vec<disk_write::Reserving>,
-    listed: Vec<u32>,
+    listed: listed::Listed,
     durable_epoch: core::sync::atomic::AtomicU64,
     live_inodes: LiveInodes,
     dir_names: dir_names::DirNames,
@@ -507,7 +509,7 @@ impl Ext2Fs {
         Self::host_of(device, stopped, superblock, block_groups)
     }
     fn host_of(device: mount_device::MountDevice, stopped: alloc::sync::Arc<Stopped>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
-        Self { device: HostDevice::Mount(Box::new(device)), stopped, superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
+        Self { device: HostDevice::Mount(Box::new(device)), stopped, superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
     }
     /// Hold back up to `room` bytes of writes, as every mount of the kernel does.
     pub fn host_hold_back(self, room: usize) -> Self {
@@ -705,7 +707,7 @@ pub(crate) mod reclaim_checks {
                 flushes: flushes.clone(), fail_flush: fail_flush.clone(),
             })),
             superblock: sb, block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1088,7 +1090,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1116,7 +1118,7 @@ pub(crate) mod reclaim_checks {
         group.bg_used_dirs_count = 1;
         data.lock().unwrap()[4 * 4096] = 1;
         let mut fs = Ext2Fs { stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
         inode.i_mode = EXT2_S_IFDIR | 0o700;
         // remove_directory commits the namespace and zero-link inode before
@@ -1156,7 +1158,7 @@ pub(crate) mod reclaim_checks {
             bytes[20 * 4096 + 4..20 * 4096 + 8].copy_from_slice(&512u32.to_le_bytes());
         }
         let mut fs = Ext2Fs { stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
         let mut progress = reclaim::Reclaim::shrink(inode, 13, fs.sound_map(1, &inode).unwrap());
         inode.i_links_count = 2;
@@ -1212,7 +1214,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,
@@ -1306,7 +1308,7 @@ pub(crate) mod reclaim_checks {
             stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(), fail: fail.clone() })),
             superblock: sb,
             block_groups: vec![group],
-            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), listed: listed::Listed::default(), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             dir_names: dir_names::DirNames::new(),
             namespace: generation::Namespace::RAW,

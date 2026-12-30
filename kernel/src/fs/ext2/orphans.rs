@@ -79,12 +79,16 @@ impl Ext2Fs {
     fn end_by_log(&mut self, list: Vec<u32>) -> Result<(), &'static str> {
         self.begin_log()?;
         // From here on in the order in which they came.
-        self.listed = list;
-        self.listed.reverse();
+        for &ino in list.iter().rev() {
+            if !self.listed.reserve() {
+                return Err(NO_MEMORY);
+            }
+            self.listed.push(ino);
+        }
         self.take_listed_file()?;
         let count = self.listed.len();
-        while let Some(&ino) = self.listed.last() {
-            self.end_listed(ino)?;
+        while self.listed.last() != 0 {
+            self.end_listed(self.listed.last())?;
         }
         self.end_log()?;
         log::info!("ext4: {} files without a name, or not yet as short as they were to be, are put in order", count);
@@ -113,7 +117,7 @@ impl Ext2Fs {
                     continue;
                 }
                 self.whole_step()?;
-                if !self.listed.contains(&ino) {
+                if !self.listed.contains(ino) {
                     let known = ino >= self.superblock.s_first_ino && ino <= self.superblock.s_inodes_count;
                     let mut inode = if known { self.read_inode(ino)? } else { return Err(DAMAGED) };
                     if inode.i_mode == 0 {
@@ -177,8 +181,10 @@ impl Ext2Fs {
     /// `inode`, which is `ino` and is about to be written, gets its place on the list
     /// of orphans of a filesystem with a journal. `note_listed` follows that write.
     pub(super) fn join_list(&mut self, ino: u32, inode: &mut Ext2Inode) -> Result<(), &'static str> {
-        if self.device.is_journaled() && !self.listed.contains(&ino) {
-            self.listed.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        if self.device.is_journaled() && !self.listed.contains(ino) {
+            if !self.listed.reserve() {
+                return Err(NO_MEMORY);
+            }
             inode.i_dtime = self.superblock.last_orphan();
         }
         Ok(())
@@ -186,7 +192,7 @@ impl Ext2Fs {
 
     /// The disk leads to `ino`, which `join_list` has made the first on the list.
     pub(super) fn note_listed(&mut self, ino: u32) -> Result<(), &'static str> {
-        if !self.device.is_journaled() || self.listed.contains(&ino) {
+        if !self.device.is_journaled() || self.listed.contains(ino) {
             return Ok(());
         }
         self.superblock.set_last_orphan(ino);
@@ -200,27 +206,22 @@ impl Ext2Fs {
 
     /// The one behind `ino` on the list, or 0.
     pub(super) fn next_listed(&self, ino: u32) -> u32 {
-        let place = self.listed.iter().rposition(|listed| *listed == ino);
-        place.and_then(|at| at.checked_sub(1)).map_or(0, |at| self.listed[at])
+        self.listed.neighbors(ino).map_or(0, |(next, _)| next)
     }
 
     /// Take `ino` off the list, if it is there: the one before it leads to the one
     /// behind it. The caller writes `inode`.
     pub(super) fn leave_list(&mut self, ino: u32, inode: &mut Ext2Inode) -> Result<(), &'static str> {
-        let Some(at) = self.listed.iter().rposition(|listed| *listed == ino) else { return Ok(()) };
-        let next = self.next_listed(ino);
-        match self.listed.get(at + 1).copied() {
-            Some(before) => {
-                let mut inode = self.read_inode(before)?;
-                inode.i_dtime = next;
-                self.write_inode_disk(before, &inode)?;
-            }
-            None => {
-                self.superblock.set_last_orphan(next);
-                self.superblock.write_to(self.device.as_ref()).map_err(device_error(UNWRITTEN))?;
-            }
+        let Some((next, before)) = self.listed.neighbors(ino) else { return Ok(()) };
+        if before == 0 {
+            self.superblock.set_last_orphan(next);
+            self.superblock.write_to(self.device.as_ref()).map_err(device_error(UNWRITTEN))?;
+        } else {
+            let mut inode = self.read_inode(before)?;
+            inode.i_dtime = next;
+            self.write_inode_disk(before, &inode)?;
         }
-        self.listed.remove(at);
+        self.listed.remove(ino);
         inode.i_dtime = 0;
         Ok(())
     }
