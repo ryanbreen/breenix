@@ -669,14 +669,20 @@ fn sys_clone_thread(
     let tls_block = crate::memory::arch_stub::VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
     // Dispatch needs the registration (`switch_tls`): a refusal is ENOMEM,
-    // before the child is published (E1-13).
+    // before the child is published (E1-13). A refusal after it drops the
+    // entry, as for fork.
     #[cfg(target_arch = "x86_64")]
-    if crate::tls::register_thread_tls(child_thread_id, tls_block).is_err() {
-        if shares_undo {
-            crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
-        }
-        return Err(super::errno::ENOMEM as u64);
-    }
+    let tls_reservation = {
+        let reserved = crate::tls::reserve_thread_tls(child_thread_id)
+            .and_then(|slot| crate::tls::register_thread_tls(child_thread_id, tls_block).map(|()| slot));
+        let Ok(slot) = reserved else {
+            if shares_undo {
+                crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
+            }
+            return Err(super::errno::ENOMEM as u64);
+        };
+        slot
+    };
 
     #[cfg(target_arch = "x86_64")]
     let stack_top_addr = x86_64::VirtAddr::new(child_stack);
@@ -942,6 +948,8 @@ fn sys_clone_thread(
     }
     manager.insert_process(row, child_pid, child_process);
     numbered.keep();
+    #[cfg(target_arch = "x86_64")]
+    tls_reservation.publish();
 
     // Publication is complete only after the row exists. Make both the row and
     // its main thread runnable while the same process-manager guard is held.
