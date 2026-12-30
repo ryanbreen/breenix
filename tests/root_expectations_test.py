@@ -10,52 +10,47 @@ from ui_idle_capture_test import function
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts/metal'))
+sys.path[:0] = [str(ROOT / 'scripts/metal'), str(ROOT / 'scripts')]
 import metal_root
+import test_image
 
 COOKIE_RECEIPT = '/usr/libexec/breenix/test/dir-blocks-count'
 
 
 class RootExpectationsTest(unittest.TestCase):
-    def test_cookie_fixture_receipt(self):
-        builder = (ROOT / 'scripts/create_ext2_disk.sh').read_text()
-        docker_start = 'mkdir -p /mnt/ext2/test/dir-blocks\n'
-        native_start = 'mkdir -p "$MOUNT_DIR/test/dir-blocks"\n'
-        fragments = (
-            (docker_start + builder.split(docker_start, 1)[1]
-             .split('# Create additional test content', 1)[0]).replace('/mnt/ext2', '${MOUNT_DIR}'),
-            native_start + builder.split(native_start, 1)[1]
-            .split('mkdir -p "$MOUNT_DIR/deep/path/to/file"', 1)[0],
-        )
-        mke2fs, debugfs = metal_root.require_e2fsprogs('mke2fs', 'debugfs')
+    def test_tests_disk(self):
+        """What scripts/test_image.py adds to a disk, on both block sizes, with the folder of the cookie case."""
+        mke2fs, debugfs, e2fsck = metal_root.require_e2fsprogs('mke2fs', 'debugfs', 'e2fsck')
         tools = Path(os.environ.get('BREENFS_TOOLS_DIR', ROOT / 'tools/breenfs/target/release'))
         for block_size, expected in ((1024, 15), (4096, 60)):
-            for fragment in fragments:
-                with self.subTest(block_size=block_size, builder=fragment.splitlines()[0]):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        work = Path(tmp)
-                        tree = work / 'tree'
-                        (tree / 'etc').mkdir(parents=True)
-                        env = dict(os.environ, MOUNT_DIR=str(tree), fixture_block_size=str(block_size),
-                                   BREENIX_EXT2_OWNERS=str(work / 'owners'))
-                        subprocess.run(['sh', '-eu', '-c', fragment], env=env, check=True)
-                        subprocess.run(
-                            ['sh', str(ROOT / 'scripts/install-layout.sh'), str(tree), str(work),
-                             str(ROOT / 'libs/libbreenix/src/layout.tsv')], env=env, check=True)
-                        receipt = tree / COOKIE_RECEIPT.lstrip('/')
-                        names = sorted(receipt.with_name('dir-blocks').iterdir())
-                        self.assertEqual([name.name for name in names],
-                                         [f'{i:0200d}' for i in range(expected)])
-                        self.assertEqual(receipt.read_bytes(), f'{expected}\n'.encode())
-                        image = work / 'root.img'
-                        # BreenFS needs at least 16,384 4 KiB blocks (design 2.9).
-                        subprocess.run([mke2fs, '-q', '-t', 'ext2', '-b', str(block_size), '-d', str(tree),
-                                        '-F', str(image), str((64 << 20) // block_size)],
-                                       check=True, capture_output=True)
-                        metal_root.convert_breenfs(image, tools, debugfs)
-                        output = subprocess.check_output(
-                            [str(tools / 'breenfs-extract'), str(image), 'cat', COOKIE_RECEIPT])
-                        self.assertEqual(output, receipt.read_bytes())
+            with self.subTest(block_size=block_size), tempfile.TemporaryDirectory() as tmp:
+                tree, programs, image = (Path(tmp) / name for name in ('tree', 'programs', 'root.img'))
+                for folder in ('etc/breenix', 'root', 'sbin', 'usr/sbin', 'usr/libexec/breenix'):
+                    (tree / folder).mkdir(parents=True)
+                for name, text in (('passwd', 'root:x:0:0::/root:/bin/bsh\n'), ('group', 'root:x:0:\nwheel:x:10:\n'),
+                                   ('shadow', 'root:!:::::::\n')):
+                    (tree / 'etc' / name).write_text(text)
+                programs.mkdir()
+                (programs / 'suite-smoke.elf').write_bytes(b'smoke')
+                # BreenFS needs at least 16,384 4 KiB blocks (design 2.9).
+                subprocess.run([mke2fs, '-q', '-t', 'ext2', '-b', str(block_size), '-d', str(tree), '-F', str(image),
+                                str((64 << 20) // block_size)], check=True, capture_output=True)
+                test_image.add(image, programs)
+                subprocess.run([e2fsck, '-fn', str(image)], check=True, capture_output=True)
+
+                def ask(command):
+                    return subprocess.run([debugfs, '-R', command, str(image)], check=True, capture_output=True).stdout
+                names = [line.split(b'/')[5].decode() for line in ask('ls -p ' + COOKIE_RECEIPT.removesuffix('-count')).split(b'\n') if line]
+                self.assertEqual(sorted(set(names) - {'', '.', '..'}), [f'{i:0200d}' for i in range(expected)])
+                self.assertEqual(ask('cat /usr/sbin/suite-smoke'), b'')
+                self.assertEqual(ask('cat /sbin/suite-smoke'), b'smoke')
+                self.assertIn(b'uw:x:2003:2003:', ask('cat /etc/passwd'))
+                self.assertIn(b'wheel:x:10:uw\n', ask('cat /etc/group'))
+                self.assertRegex(ask('stat /etc/breenix/test-users/ua').decode(), r'Mode:\s+0700[^$]*User:\s+2001\s+Group:\s+2001')
+                self.assertRegex(ask('stat /etc/shadow').decode(), r'Mode:\s+0600')
+                metal_root.convert_breenfs(image, tools, debugfs)
+                receipt = subprocess.check_output([str(tools / 'breenfs-extract'), str(image), 'cat', COOKIE_RECEIPT])
+                self.assertEqual(receipt, f'{expected}\n'.encode())
 
     def test_root_contracts(self):
         # Read the same receipt through the production case's count expression.

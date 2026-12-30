@@ -126,6 +126,7 @@ class BootInteractiveGpuGlTest(unittest.TestCase):
         (scripts / "lib").mkdir()
         shutil.copy2(ROOT / "scripts/lib/root-fs.sh", scripts / "lib")
         self.executable(scripts / "write-boot-target.sh", "#!/bin/sh\nexit 0\n")
+        (scripts / "test_image.py").write_text(f"print({str(self.root / 'target/ext2-aarch64.img')!r})\n")
         (self.root / ".deployed-commit").write_text("a" * 40 + "\n")
         (scripts / "host-slots.sh").write_text("\n".join(
             f"{name}() {{ :; }}" for name in (

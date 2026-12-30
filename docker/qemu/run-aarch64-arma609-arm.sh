@@ -485,7 +485,7 @@ for boot in $(seq 1 "$BOOTS"); do
     SERIAL_FILE="$OUTPUT_DIR/serial-$boot.txt"
     WRITABLE_DISK="$OUTPUT_DIR/ext2-writable-$boot.img"
     : > "$SERIAL_FILE"
-    cp "$EXT2_DISK" "$WRITABLE_DISK"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$WRITABLE_DISK"
     CURRENT_DISK="$WRITABLE_DISK"
 
     DRIVE_OPTS="if=none,id=ext2,format=raw,file=$WRITABLE_DISK"

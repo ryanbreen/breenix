@@ -1,0 +1,16 @@
+[package]
+name = "fsck-breenfs"
+version = "0.1.0"
+edition.workspace = true
+license = "GPL-2.0-only"
+publish.workspace = true
+
+[dependencies]
+breenfs = { path = "../../../tools/breenfs" }
+bu-diag = { path = "../../../userland/crates/bu-diag" }
+bu-opt = { path = "../../../userland/crates/bu-opt" }
+bu-probe = { path = "../../../userland/crates/bu-probe" }
+bu-sys = { path = "../../../userland/crates/bu-sys" }
+
+[lints]
+workspace = true

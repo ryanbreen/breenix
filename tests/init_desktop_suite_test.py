@@ -125,6 +125,7 @@ macro_rules! println { ($($arg:tt)*) => { print!("{}\n", format!($($arg)*)) } }
 fn run_boot_checks() { event("checks"); }
 fn reconcile_machine_state() { event("state"); }
 fn apply_sysctls() { event("sysctls"); }
+mod init_disks { pub fn mount() -> Vec<String> { super::event("disks"); Vec::new() } pub fn mount_network() -> i32 { 0 } }
 mod init_network { pub fn apply_saved_settings() -> bool { super::event("network"); true } }
 fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }
@@ -249,6 +250,7 @@ pub mod init_services {
   pub fn load(_: Scope, publish: bool) -> Self {
    assert!(publish); crate::event("load"); Self { ticks: 0, watched: 0 }
   }
+  pub fn record(&mut self, _: &[String]) {}
   pub fn tick(&mut self) {
    self.ticks += 1; assert!(self.ticks < 605, "shares wait never ended");
    crate::TICKS.store(self.ticks as u64, crate::Ordering::Relaxed); crate::event("tick");

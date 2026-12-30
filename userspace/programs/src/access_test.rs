@@ -16,22 +16,22 @@ fn main() {
     let mut failed = 0;
 
     // Test 1: Existing file exists (F_OK)
-    println!("\nTest 1: /hello.txt exists (F_OK)");
-    if check_access("/hello.txt\0", F_OK) {
-        println!("  PASS: /hello.txt exists");
+    println!("\nTest 1: /etc/passwd exists (F_OK)");
+    if check_access("/etc/passwd\0", F_OK) {
+        println!("  PASS: /etc/passwd exists");
         passed += 1;
     } else {
-        println!("  FAIL: /hello.txt not found");
+        println!("  FAIL: /etc/passwd not found");
         failed += 1;
     }
 
     // Test 2: Existing file is readable (R_OK)
-    println!("\nTest 2: /hello.txt is readable (R_OK)");
-    if check_access("/hello.txt\0", R_OK) {
-        println!("  PASS: /hello.txt is readable");
+    println!("\nTest 2: /etc/passwd is readable (R_OK)");
+    if check_access("/etc/passwd\0", R_OK) {
+        println!("  PASS: /etc/passwd is readable");
         passed += 1;
     } else {
-        println!("  FAIL: /hello.txt not readable");
+        println!("  FAIL: /etc/passwd not readable");
         failed += 1;
     }
 

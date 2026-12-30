@@ -1,6 +1,6 @@
 //! Loop devices over a backing file in memory. The registry of devices is one
 //! for the process, so each test takes numbers of its own.
-use crate::block::claims::{Claim, Extent};
+use crate::block::claims::{Claim, Extent, Refused};
 use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
@@ -737,6 +737,22 @@ fn k41_a_file_that_another_can_write_is_not_for_swap() {
     shared.written_elsewhere.store(false, Ordering::SeqCst);
     assert_eq!(loops::sole_swap(59), Ok(()));
     loops::detach(59).unwrap();
+}
+
+/// mkfs(8) has the device alone, and the file can have others (mkfs.breenfs(8)).
+#[test]
+fn an_exclusive_writer_is_that_of_one_device() {
+    let nodes = [73, 74].map(opened);
+    let shared = image(16 * 512);
+    for number in [73, 74] {
+        loops::attach(number, File(shared.clone()), FileId { mount: 0x55, device: 1, inode: 9, on: None }, Settings::NEW).unwrap();
+    }
+    let sole = Claim::sole(loops::extent(73)).unwrap();
+    assert_eq!(Claim::mount(loops::extent(73)).unwrap_err(), Refused::Busy);
+    drop(Claim::mount(loops::extent(74)).unwrap());
+    assert_eq!(loops::sole_mount(74), Ok(()));
+    drop((sole, nodes));
+    let _: [(); 2] = [73, 74].map(|number| loops::detach(number).unwrap());
 }
 
 #[test]

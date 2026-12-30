@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Compare a built ext2 image's directories and metadata with the shared layout table."""
+"""Compare a built ext2 image's directories and metadata with the shared layout table, and refuse in it what
+only our tests need (scripts/cloud/left_out.py), and trust in the keys that our tests publish."""
 import argparse
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'cloud'))
+import left_out
+import test_authorities
 
 
 def check(image, table, dev_base=False):
@@ -67,12 +73,22 @@ def check(image, table, dev_base=False):
             if not child or name in ('.', '..'):
                 continue
             path = parent + '/' + name
+            if left_out.for_tests(path):
+                raise ValueError(path + ': only our tests need it, so scripts/test_image.py adds it to their disk')
             if dev_base and parent == '/opt/breenix/rust':
                 raise ValueError('dev image must leave /opt/breenix/rust empty: ' + path)
             if mode & 0o6000 and (not stat.S_ISREG(mode) or allowed.get(path) != (mode & 0o7777, uid, gid)):
                 raise ValueError(path + ': unlisted set-ID inode')
             if stat.S_ISDIR(mode):
                 pending.append((child, path))
+            if stat.S_ISREG(mode) and path.startswith(('/etc/ssl/', '/usr/share/ca-certificates/')):
+                trusted = subprocess.run([debugfs, '-R', f'cat <{child}>', str(image)], capture_output=True, check=True)
+                test_authorities.refuse(path, test_authorities.certificates(trusted.stdout))
+    for name in ('passwd', 'group', 'shadow'):
+        text = subprocess.run([debugfs, '-R', 'cat /etc/' + name, str(image)], capture_output=True, check=True).stdout
+        accounts = {line.split(':')[0] for line in text.decode().splitlines()}
+        if tests := accounts & {record.split(':')[0] for record in left_out.ACCOUNTS}:
+            raise ValueError(f'/etc/{name}: accounts of our tests: ' + ', '.join(sorted(tests)))
     print(f'layout image metadata: {count} table rows passed')
 
 

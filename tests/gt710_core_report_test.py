@@ -360,8 +360,8 @@ class CoreReport(unittest.TestCase):
         self.assertEqual(milestone['measure'],dict(suite='gt710',categories=['core']))
         self.assertTrue(SEQUENCE['gpu_3d']('x86-metal'))
         self.assertEqual(SEQUENCE['resolve']('gpu','x86-metal',SEQUENCE['gpu_3d']('x86-metal'))[0],['gpu'])
-        # The build's producer list and the actual image placement rule, on both architectures.
+        # The build makes the suite, and the tests' disk takes each suite that a build makes, on both architectures.
         self.assertIn('"suite-gpu"',(ROOT/'userspace/programs/build.sh').read_text())
-        self.assertEqual(next(line.split()[2] for line in (ROOT/'libs/libbreenix/src/layout.tsv').read_text().splitlines() if line.startswith('bin suite-* ')), 'sbin')
+        self.assertIn("layer.install(suite, '/sbin/' + suite.stem, 0o755)",(ROOT/'scripts/test_image.py').read_text())
 
 if __name__ == '__main__': unittest.main()

@@ -1,26 +1,32 @@
-//! File read test - tests reading /hello.txt from ext2 filesystem
+//! File read test - tests reading a file that it makes in /tmp
 //!
 //! Must emit "FILE_READ_TEST_PASSED" on success.
 
 use libbreenix::fs::{self, O_RDONLY};
 use libbreenix::io::close;
 
+const FILE: &str = "/tmp/file_read_test.txt";
+const CONTENT: &[u8] = b"Hello from a file!\n";
+
 fn main() {
     println!("=== File Read Test ===");
+    if let Err(error) = std::fs::write(FILE, CONTENT) {
+        println!("FAIL: cannot make {FILE}: {error}");
+        std::process::exit(1);
+    }
 
     let mut passed = 0;
     let mut failed = 0;
 
     // Test 1: Read /hello.txt
-    println!("\nTest 1: Read /hello.txt");
-    match fs::open("/hello.txt\0", O_RDONLY) {
+    println!("\nTest 1: Read {FILE}");
+    match fs::open(FILE, O_RDONLY) {
         Ok(fd) => {
             let mut buf = [0u8; 256];
             match fs::read(fd, &mut buf) {
                 Ok(n) => {
                     println!("  Read {} bytes", n);
-                    let expected = b"Hello from ext2!\n";
-                    if n == expected.len() && &buf[..n] == expected {
+                    if &buf[..n] == CONTENT {
                         println!("  PASS: Content matches expected");
                         passed += 1;
                     } else {
@@ -30,27 +36,26 @@ fn main() {
                     }
                 }
                 Err(_) => {
-                    println!("  FAIL: Could not read /hello.txt");
+                    println!("  FAIL: Could not read {FILE}");
                     failed += 1;
                 }
             }
             let _ = close(fd);
         }
         Err(_) => {
-            println!("  FAIL: Could not open /hello.txt");
+            println!("  FAIL: Could not open {FILE}");
             failed += 1;
         }
     }
 
     // Test 2: Read as bytes (re-read same file)
     println!("\nTest 2: Read as bytes");
-    match fs::open("/hello.txt\0", O_RDONLY) {
+    match fs::open(FILE, O_RDONLY) {
         Ok(fd) => {
             let mut buf = [0u8; 256];
             match fs::read(fd, &mut buf) {
                 Ok(n) => {
-                    let expected = b"Hello from ext2!\n";
-                    if n == expected.len() && &buf[..n] == expected {
+                    if &buf[..n] == CONTENT {
                         println!("  PASS: Byte content matches");
                         passed += 1;
                     } else {
@@ -66,7 +71,7 @@ fn main() {
             let _ = close(fd);
         }
         Err(_) => {
-            println!("  FAIL: Could not open /hello.txt");
+            println!("  FAIL: Could not open {FILE}");
             failed += 1;
         }
     }
@@ -85,6 +90,7 @@ fn main() {
         }
     }
 
+    let _ = std::fs::remove_file(FILE);
     println!("\n=== Results: {}/{} passed ===", passed, passed + failed);
     if failed == 0 {
         println!("FILE_READ_TEST_PASSED");

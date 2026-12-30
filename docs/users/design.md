@@ -365,7 +365,7 @@ desktop still runs as root; a graphical login is later main-path work.
 ## 6. The `users` suite
 
 `docs/suites/users.json`, `/sbin/suite-users`, running as PID 1 on the test root.
-- **Fixtures:** test images only get `ua` 2001, `ub` 2002, `uw` 2003 (in wheel) and group `ug` 2100 (member
+- **Fixtures:** only the tests' disk (`scripts/test_image.py`) gets `ua` 2001, `ub` 2002, `uw` 2003 (in wheel) and group `ug` 2100 (member
   `ua`), with locked passwords; the persistent install leaves them out. The login and admin cases make their own
   accounts through the library with passwords set at run time, and R240 console boots stage the private console
   password for `uw` ([logins and administration](login.md)). No password or hash is committed. The image records
