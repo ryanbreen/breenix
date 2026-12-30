@@ -127,15 +127,18 @@ impl Ext2Superblock {
     /// Where `group` has the superblock or a copy of it, the descriptors behind that
     /// with the room for more, and those that lie in the groups that they describe:
     /// the first block of each and how many, or 0. The descriptors of the filesystem
-    /// are `blocks`, with `in_block` in each.
+    /// are `blocks`, with `in_block` in each. A disk that Linux made larger can have
+    /// both: a group whose own descriptor lies in the second way has none of the first
+    /// behind its copy, and a file can have that block.
     pub(super) fn copies(&self, group: u64, in_block: usize, blocks: u32) -> [(u64, u64); 3] {
         let first = u64::from(self.s_first_data_block) + group * u64::from(self.s_blocks_per_group);
         let together = self.descriptors_together().min(blocks);
         let has_superblock = u64::from(self.has_superblock(group));
-        let behind = u64::from(together) + u64::from(word(&{ self.identity }, 0xce - 104));
-        // The first two groups of those that a block describes have it, and the last.
         let (part, place) = (group / in_block as u64, group % in_block as u64);
-        let spread = part >= u64::from(together) && [0, 1, in_block as u64 - 1].contains(&place);
+        let is_spread = part >= u64::from(together);
+        let behind = if is_spread { 0 } else { u64::from(together) + u64::from(word(&{ self.identity }, 0xce - 104)) };
+        // The first two groups of those that a block describes have it, and the last.
+        let spread = is_spread && [0, 1, in_block as u64 - 1].contains(&place);
         [(first, has_superblock), (first + 1, has_superblock * behind), (first + has_superblock, u64::from(spread))]
     }
 

@@ -306,11 +306,15 @@ pub fn open(
     Ok((superblock, groups, overlay))
 }
 
-/// Let `device` know which blocks are the filesystem's own, those of its journal among
-/// them, which no file gets then (`BlockDevice::check_place`).
+/// Let `device` know which blocks are the filesystem's own, those of its journal and of
+/// its file for orphans among them, which no other file gets then
+/// (`BlockDevice::check_place`).
 fn keep_own(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc], journal: Option<&Ext2Inode>) -> Result<(), &'static str> {
+    let failed = device_error("its journal or its file for orphans cannot be read");
+    let orphans = superblock.file_for_orphans().filter(|ino| *ino != 0);
+    let orphans = orphans.map(|ino| Ext2Inode::read_from(device, ino, superblock, groups)).transpose().map_err(&failed)?;
     let mut parts = superblock.own_blocks(groups)?;
-    if let Some(inode) = journal {
+    for inode in journal.into_iter().chain(&orphans) {
         let (mut left, mut is_short) = (superblock.s_blocks_count, false);
         super::file::walk_blocks(&*device, superblock, inode, &mut |first, count| {
             let (first, end) = (u64::from(first), u64::from(first) + u64::from(count));
@@ -323,14 +327,14 @@ fn keep_own(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext
             }
             left = left.saturating_sub(count);
             left != 0 && !is_short
-        }).map_err(device_error("its journal cannot be read"))?;
+        }).map_err(&failed)?;
         if is_short {
             return Err(NO_MEMORY);
         }
-        parts.sort_unstable();
     }
+    parts.sort_unstable();
     if parts.windows(2).any(|two| two[0].1 > two[1].0) {
-        return Err("its journal is damaged");
+        return Err("its journal or its file for orphans is damaged");
     }
     // Most of them touch the next.
     let runs = || parts.chunk_by(|one, next| one.1 == next.0).map(|run| (run[0].0, run[run.len() - 1].1));

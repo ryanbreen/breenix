@@ -277,8 +277,12 @@ impl Ext2Superblock {
 
     /// The inode of the file with orphans, if that can have some.
     pub(super) fn orphan_file(&self) -> Option<u32> {
-        let has_file = self.compatible() & ORPHAN_FILE != 0 && self.written(ORPHANS_LISTED);
-        has_file.then(|| self.later(0x280))
+        self.file_for_orphans().filter(|_| self.written(ORPHANS_LISTED))
+    }
+
+    /// The inode of the file that is there for orphans, though it can have none.
+    pub(super) fn file_for_orphans(&self) -> Option<u32> {
+        (self.compatible() & ORPHAN_FILE != 0).then(|| self.later(0x280))
     }
 
     /// The file with orphans has none.

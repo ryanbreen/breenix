@@ -147,6 +147,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "invalid userland generation"
         | "its journal cannot be read"
         | "its journal is damaged"
+        | "its journal or its file for orphans cannot be read"
+        | "its journal or its file for orphans is damaged"
         | "missing userland completion record"
         | "missing userland directory"
         | "userland mount point is not a directory"

@@ -35,8 +35,18 @@ fn full(folder: &Path, options: &[&str], size: &str) -> (Vec<u8>, usize, Vec<(&'
         let journal = fs.read_inode(8).unwrap();
         own.push(("journal", get_block_num(fs.device.as_ref(), &journal, &sb, 70).unwrap().unwrap()));
     }
+    if let Some(ino) = orphans_of(&bytes(&disk)) {
+        let orphans = fs.read_inode(ino).unwrap();
+        own.push(("file for orphans", get_block_num(fs.device.as_ref(), &orphans, &sb, 1).unwrap().unwrap()));
+    }
     fs.host_unmount().unwrap();
     (bytes(&disk), block, own)
+}
+
+/// The inode of the file for orphans, if the disk with this superblock has one.
+pub fn orphans_of(disk: &[u8]) -> Option<u32> {
+    let word = |at: usize| u32::from_le_bytes(disk[1024 + at..][..4].try_into().unwrap());
+    (word(0x5c) & 0x1000 != 0).then(|| word(0x280))
 }
 
 fn debugfs(folder: &Path, image: &[u8], commands: &[String]) -> Disk {
