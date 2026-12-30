@@ -10,7 +10,7 @@
 //!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::Ipv6Addr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -50,11 +50,11 @@ fn keep_ipv6_secret(file: &Path) -> io::Result<()> {
     fs::write(IPV6_SECRET, format!("{key}\n"))
 }
 
-/// Put `bytes` in `file`, which has its name only once they are on the disk.
+/// Put `bytes` in `file`, which has its name only once they are on the disk. The
+/// name is on the disk too when this returns.
 fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = file.parent() {
-        DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
-    }
+    let dir = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
     let new = file.with_extension("new");
     if let Err(error) = fs::remove_file(&new) {
         if error.kind() != io::ErrorKind::NotFound {
@@ -64,7 +64,8 @@ fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
     out.write_all(bytes)?;
     out.sync_all()?;
-    fs::rename(&new, file)
+    fs::rename(&new, file)?;
+    File::open(dir)?.sync_all()
 }
 
 /// 16 bytes of the kernel's random pool. EAGAIN before it is ready: the boot

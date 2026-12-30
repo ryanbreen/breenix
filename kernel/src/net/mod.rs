@@ -412,23 +412,31 @@ fn takes_frame(mac: &[u8; 6]) -> bool {
 }
 
 fn configure_static(config: &StaticConfig) {
-    let _guard = net_lock_guard();
-    let mut table = INTERFACES.lock();
-    table.set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    let guard = net_lock_guard();
+    let set = INTERFACES.lock().set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    drop(guard);
+    if let Err(error) = set {
+        log::warn!("[net] eth0 did not take its fixed address: errno {error}");
+    }
     let server = u32::from_be_bytes(config.nameserver);
     STATIC_NAMESERVER.store(server, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Configure `eth0` from the DHCP client's lease, or take the lease's address
-/// and routes away. False when `lease` is refused because the client was
-/// stopped meanwhile: the administrator released it or set an address.
+/// and routes away. False when `lease` is refused, because the client was
+/// stopped meanwhile (the administrator released it or set an address) or the
+/// table has no room.
 /// `link_returned` brings back the lease's routes, those deleted by hand too.
 pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
     let guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     match lease {
         Some(_) if dhcp::held() => return false,
-        Some(lease) => table.set_lease(lease.configuration(), link_returned),
+        Some(lease) => {
+            if table.set_lease(lease.configuration(), link_returned).is_err() {
+                return false;
+            }
+        }
         None => table.clear_lease(),
     }
     drop(table);

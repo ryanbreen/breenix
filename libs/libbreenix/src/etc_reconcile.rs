@@ -1317,6 +1317,10 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         for _ in 0..2 { complete(&tree.0, &table).unwrap(); }
         assert_eq!(fs::metadata(tree.0.join("var/spool/jobs")).unwrap().mode() & 0o7777, 0o2770);
         assert_eq!(tree.read("etc/group"), b"root:x:0:\nmine:x:4:me\nmail:x:12:\ndaemon:x:1:\n");
+        // A name for display need not be UTF-8, which only a change of the accounts asks for.
+        tree.put("etc/passwd", b"root:x:0:0:Ren\xe9:/root:/bin/sh\n");
+        complete(&tree.0, &table).unwrap();
+        assert!(complete(&tree.0, &format!("{table}group tty 5\n")).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ const LEASE: Lease = Lease {
 
 fn leased() -> Table {
     let mut table = Table::new();
-    table.set_lease(LEASE, false);
+    table.set_lease(LEASE, false).unwrap();
     table
 }
 
@@ -221,7 +221,7 @@ fn administrative_changes_always_leave_room_for_a_lease() {
         refused = refused.and(table.add_route(&route([203, 0, at, 0], [255, 255, 255, 0])));
     }
     assert_eq!(refused, Err(ENOBUFS));
-    table.set_lease(LEASE, false);
+    table.set_lease(LEASE, false).unwrap();
     assert_eq!(config(table).ip_addr, LEASE.ip);
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
@@ -250,7 +250,7 @@ fn aliases_leave_a_lease_its_route_slots_too() {
     }
     assert_eq!(table.add_route(&reject(13)), Err(ENOBUFS));
     set_flags(table, "eth0", IFF_UP).unwrap();
-    table.set_lease(LEASE, false);
+    table.set_lease(LEASE, false).unwrap();
     assert_eq!(next_hop(table, [198, 51, 100, 9]), Some([198, 51, 100, 9]));
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
@@ -295,7 +295,7 @@ fn a_lease_expires_renews_and_yields_to_a_static_address() {
 
     // A renewal leaves a default route the administrator deleted deleted.
     table.delete_route(&via([0; 4], [0; 4], LEASE.gateway)).unwrap();
-    table.set_lease(Lease { expires_at: 2_000, ..LEASE }, false);
+    table.set_lease(Lease { expires_at: 2_000, ..LEASE }, false).unwrap();
     assert_eq!(next_hop(table, [8, 8, 8, 8]), None);
     assert!(table.config(|| LEASE.expires_at).is_local(LEASE.ip));
 
@@ -303,7 +303,7 @@ fn a_lease_expires_renews_and_yields_to_a_static_address() {
     assert!(!config(table).is_local(LEASE.ip));
     assert_eq!(config(table).source([8, 8, 8, 8]), [198, 51, 100, 7]);
 
-    table.set_lease(LEASE, false);
+    table.set_lease(LEASE, false).unwrap();
     assert_eq!(set(table, SIOCSIFADDR, "eth0", [192, 0, 2, 1]), Ok(Change::OwnAddress));
     table.clear_lease();
     assert_eq!(config(table).ip_addr, [192, 0, 2, 1]);
@@ -366,6 +366,30 @@ fn loopback_takes_any_mtu_and_loses_the_addresses_without_room() {
     assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
 }
 
+/// The address that `lo` gets back leaves `eth0`'s slot free, as every other does.
+#[test]
+fn the_return_of_loopback_leaves_room_for_a_lease() {
+    let table = &mut Table::new();
+    let set_mtu = |table: &mut Table, mtu: i32| ask(table, SIOCSIFMTU, "lo", &mtu.to_ne_bytes()).unwrap();
+    let there = |table: &Table| table.addresses().iter().any(|address| address.ip == [127, 0, 0, 1]);
+    set_mtu(table, 67);
+    for at in 1..8 {
+        set(table, SIOCSIFADDR, &format!("eth0:{at}"), [198, 51, 100, at]).unwrap();
+    }
+    assert_eq!(set(table, SIOCSIFADDR, "eth0:8", [198, 51, 100, 8]), Err(ENOBUFS));
+    set_mtu(table, 65536);
+    set_flags(table, "lo", 0).unwrap();
+    assert_eq!(set_flags(table, "lo", IFF_UP), Err(ENOBUFS));
+    assert!(!there(table) && !table.is_up(Link::Loopback));
+    table.set_lease(LEASE, false).unwrap();
+    assert_eq!((get(table, SIOCGIFADDR, "eth0"), table.addresses().len()), (Ok(LEASE.ip), 8));
+    // It comes back once another has gone.
+    assert_eq!(set_flags(table, "lo", IFF_UP), Err(ENOBUFS));
+    set(table, SIOCSIFADDR, "eth0:7", [0; 4]).unwrap();
+    set_flags(table, "lo", IFF_UP).unwrap();
+    assert!(there(table) && config(table).loops());
+}
+
 /// rtnetlink(7) adds addresses with the interface's own name beside the
 /// lease's, which stays DHCP's.
 #[test]
@@ -389,15 +413,15 @@ fn addresses_are_added_beside_the_lease() {
     assert_eq!(table.replace_address(&AddressRequest { label: Some(name("eth0:1")), ..first }), Err(EOPNOTSUPP));
     // Another lease takes the old one's place, and nothing else's; and one for
     // an address that was added has it.
-    table.set_lease(Lease { ip: [10, 0, 2, 77], ..LEASE }, false);
+    table.set_lease(Lease { ip: [10, 0, 2, 77], ..LEASE }, false).unwrap();
     assert_eq!(table.addresses().iter().map(|a| a.ip).collect::<Vec<_>>(), [[127, 0, 0, 1], [10, 0, 2, 77], first.ip]);
-    table.set_lease(Lease { ip: first.ip, mask: slash24, gateway: [192, 0, 2, 1], ..LEASE }, false);
+    table.set_lease(Lease { ip: first.ip, mask: slash24, gateway: [192, 0, 2, 1], ..LEASE }, false).unwrap();
     assert_eq!(table.addresses().len(), 2);
     // A slot is left for the lease.
     table.clear_lease();
     let more = (1..20).take_while(|&n| table.add_address(&ask([198, 51, n, 1], slash24)).is_ok()).count();
     assert_eq!((more, table.addresses().len()), (6, 7));
-    table.set_lease(LEASE, false);
+    table.set_lease(LEASE, false).unwrap();
     let any = AddressRequest { mask: None, ..ask([198, 51, 1, 1], slash24) };
     assert_eq!(table.delete_address(&any), Ok(false));
     assert_eq!(table.delete_address(&any), Err(EADDRNOTAVAIL));
