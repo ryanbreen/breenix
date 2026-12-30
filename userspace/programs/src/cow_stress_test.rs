@@ -17,12 +17,15 @@
 //! - No memory corruption with many shared pages
 //! - Refcounting works at scale
 //! - No performance degradation with many CoW pages
+//! - A write ends also when a fork of another thread marks its page again meanwhile
 //!
 //! Test markers:
 //! - COW_STRESS_TEST_PASSED: All tests passed
 //! - COW_STRESS_TEST_FAILED: A test failed
 
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use libbreenix::memory::sbrk;
 use libbreenix::process::{fork, waitpid, wifexited, wexitstatus, ForkResult};
@@ -43,6 +46,42 @@ const CHILD_MAGIC: u64 = 0xCAFEBABE;
 /// Generate a pattern value for a given slot
 fn pattern_for_slot(magic: u64, slot: usize) -> u64 {
     magic << 32 | (slot as u64 & 0xFFFFFFFF)
+}
+
+/// Three threads write to the pages that they share while two others fork.
+/// A write that a fork overtakes at the wrong moment would end the process with SIGSEGV.
+fn write_while_forking() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let pages: Vec<AtomicU64> = (0..8 * PAGE_SIZE / 8).map(|_| AtomicU64::new(0)).collect();
+    std::thread::scope(|scope| {
+        for writer in 0..3 {
+            let pages = &pages;
+            scope.spawn(move || {
+                let mut slot = writer;
+                while !STOP.load(Ordering::Relaxed) {
+                    pages[slot % pages.len()].fetch_add(1, Ordering::Relaxed);
+                    slot += PAGE_SIZE / 8;
+                }
+            });
+        }
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !STOP.load(Ordering::Relaxed) {
+                    match fork() {
+                        // No lock of std's: another thread may have held it.
+                        Ok(ForkResult::Child) => libbreenix::process::exit(0),
+                        Ok(ForkResult::Parent(child)) => {
+                            let mut status = 0;
+                            let _ = waitpid(child.raw() as i32, &mut status, 0);
+                        }
+                        Err(_) => std::thread::yield_now(),
+                    }
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        STOP.store(true, Ordering::Relaxed);
+    });
 }
 
 fn main() {
@@ -249,6 +288,9 @@ fn main() {
             }
 
             println!("[PARENT]   Parent writes verified");
+
+            println!("\n[PARENT] Step 9: Threads write while others fork");
+            write_while_forking();
 
             // All tests passed
             println!("\n=== CoW Stress Test PASSED ===");

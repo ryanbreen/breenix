@@ -3869,9 +3869,7 @@ impl MapState {
                     // run this section again, so a child that appears keeps
                     // no revoked page.
                     None if super::fork_copy::forming(space_id) => {
-                        while super::fork_copy::forming(space_id) {
-                            core::hint::spin_loop();
-                        }
+                        super::fork_copy::wait_for_child(space_id);
                         continue;
                     }
                     // The binding's process exec'd or exited: no thread runs

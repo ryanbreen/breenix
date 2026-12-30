@@ -98,3 +98,12 @@ and `FORMING`.
   message.
 - Structure: `tests/mapping_lock_copy_wait_structure.rs`, unchanged in meaning.
 - One ARM64 console suite boot at the branch head.
+
+## 2026-12-29: a claim has a place of its own
+
+`AddressSpace::change` may park, so a fork that waits for the mapping lock can leave its CPU with its
+claim set. With one claim per CPU, the next fork on that CPU then panicked the kernel: "a fork waited for
+its own claim" for a thread of the same process, and "a CPU makes one fork copy at a time" for another
+process. Two threads that fork while three others write to memory did it in seconds
+(`cow_stress_test`). `CLAIMS` and `FORMING` now have a place for each fork, `COPYING` stays per CPU
+because a copy does not park, and a fork that waits for another gives its CPU up.

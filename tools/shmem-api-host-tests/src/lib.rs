@@ -204,6 +204,11 @@ thread_local! {
     static ACTIVITY_THREAD:std::cell::RefCell<task::thread::Thread>=const{std::cell::RefCell::new(task::thread::Thread{cpu_account:Some(task::thread::CpuAccount{process_id:77})})};
 }
 pub mod task {
+    pub mod park {
+        pub fn retry_pause() {
+            std::thread::yield_now();
+        }
+    }
     pub mod waitqueue {
         pub struct WaitQueue;
     }

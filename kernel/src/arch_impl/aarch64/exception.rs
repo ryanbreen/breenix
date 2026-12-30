@@ -2374,6 +2374,10 @@ fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate:
 /// access, the fault was spurious:
 /// this CPU's entry for the page is dropped and the access is retried, as
 /// Linux does when the entry is valid by the time it looks.
+///
+/// The page may also be marked for copy-on-write by now: another thread broke
+/// the copy before this fault's own copy-on-write step, and a fork has marked
+/// the page again since. The retried write faults on the mark and copies.
 fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Regime) -> bool {
     let dfsc = iss & 0x3F;
     if !(0x04..=0x07).contains(&dfsc) && !(0x0D..=0x0F).contains(&dfsc) {
@@ -2395,7 +2399,7 @@ fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Re
 }
 
 /// Whether TTBR0's tables now map `far` for an EL0 access (a write if
-/// `write`); if so, this CPU's translation of the page is dropped. Called with
+/// `write`, which a copy-on-write mark allows too); if so, this CPU's translation of the page is dropped. Called with
 /// the mapping lock shared and the page-table lock held.
 fn el0_entry_allows(far: u64, write: bool) -> bool {
     const HHDM: u64 = 0xFFFF_0000_0000_0000;
@@ -2421,7 +2425,8 @@ fn el0_entry_allows(far: u64, write: bool) -> bool {
             let el0_access = entry & (1 << 6) != 0;
             let read_only = entry & (1 << 7) != 0;
             let accessed = entry & (1 << 10) != 0;
-            if !el0_access || !accessed || (write && read_only) {
+            let copy_on_write = entry & super::paging::DESC_SW_COW != 0;
+            if !el0_access || !accessed || (write && read_only && !copy_on_write) {
                 return false;
             }
             // SAFETY: invalidates this CPU's translations of one page.

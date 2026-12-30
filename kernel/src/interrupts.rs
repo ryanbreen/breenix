@@ -887,17 +887,20 @@ fn resolve_stale_write_translation(cr3: u64, addr: VirtAddr) -> bool {
         cr3,
         addr,
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
+        false,
     )
 }
 
 /// Whether every level of `cr3`'s tables maps the user page at `addr` with
 /// `needed`; if so, drop this CPU's entry for it and report the fault resolved.
+/// With `copies`, a page marked for copy-on-write counts as writable.
 fn resolve_stale_translation(
     cr3: u64,
     addr: VirtAddr,
     needed: x86_64::structures::paging::PageTableFlags,
+    copies: bool,
 ) -> bool {
-    use crate::memory::process_memory::{descriptor_entry, descriptors};
+    use crate::memory::process_memory::{descriptor_entry, descriptors, is_cow_page, make_private_flags};
     use x86_64::structures::paging::PageTableFlags;
 
     let mut table_phys = cr3 & !0xfff;
@@ -910,7 +913,10 @@ fn resolve_stale_translation(
         // (`memory::fork_copy`).
         let table = unsafe { descriptors(x86_64::PhysAddr::new(table_phys)) };
         let entry = descriptor_entry(table[index].load(core::sync::atomic::Ordering::Relaxed));
-        let flags = entry.flags();
+        let mut flags = entry.flags();
+        if copies && level == 0 && is_cow_page(flags) {
+            flags = make_private_flags(flags);
+        }
         if !flags.contains(needed) || (level > 0 && flags.contains(PageTableFlags::HUGE_PAGE)) {
             return false;
         }
@@ -1233,7 +1239,9 @@ extern "x86-interrupt" fn page_fault_handler(
     // the process touching the page in between faults on a not-present entry.
     // When the tables now allow the access the fault was spurious, and the
     // access is retried, as Linux does when the entry is valid by the time it
-    // looks.
+    // looks. So it is when a fork has marked the page again since another thread
+    // broke its copy: the retried write faults on the mark and copies. Without
+    // memory for the copy the fault ends here.
     //
     // Otherwise the fault raises SIGSEGV for the thread, or SIGKILL when it got no
     // memory. When a handler will run, the reschedule vector's return path delivers
@@ -1253,7 +1261,7 @@ extern "x86-interrupt" fn page_fault_handler(
             && accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END
             && fault_space(cr3).is_some_and(|space| {
                 let _tables = space.tables();
-                resolve_stale_translation(cr3, accessed_addr, needed)
+                resolve_stale_translation(cr3, accessed_addr, needed, signal == crate::signal::constants::SIGSEGV)
             });
         let caught = !raced
             && guard.as_mut().is_some_and(|manager| {
