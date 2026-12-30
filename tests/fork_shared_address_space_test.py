@@ -130,7 +130,8 @@ mod memory {
     #[path = FORK_COPY_PATH]
     pub(crate) mod fork_copy;
 }
-mod task { pub mod scheduler {
+mod task { pub mod park { pub fn retry_pause() { std::thread::yield_now(); } }
+pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
 }

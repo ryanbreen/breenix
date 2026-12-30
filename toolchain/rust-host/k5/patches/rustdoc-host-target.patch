@@ -1,0 +1,32 @@
+diff --git a/src/librustdoc/doctest.rs b/src/librustdoc/doctest.rs
+index 130fdff1afe..5970614a5e5 100644
+--- a/src/librustdoc/doctest.rs
++++ b/src/librustdoc/doctest.rs
+@@ -440,9 +440,12 @@ pub(crate) struct UnusedExterns {
+     unused_extern_names: Vec<String>,
+ }
+ 
+-fn add_exe_suffix(input: String, target: &TargetTuple) -> String {
++fn add_exe_suffix(input: String, target: &TargetTuple, sysroot: &Path) -> String {
+     let exe_suffix = match target {
+-        TargetTuple::TargetTuple(_) => Target::expect_builtin(target).options.exe_suffix,
++        // The host's specification can be a file of the sysroot, as it is for rustc.
++        TargetTuple::TargetTuple(_) => {
++            Target::search(target, sysroot).expect("target").0.options.exe_suffix
++        }
+         TargetTuple::TargetJson { contents, .. } => {
+             Target::from_json(contents.parse().unwrap()).unwrap().0.options.exe_suffix
+         }
+@@ -504,7 +507,11 @@ fn run_test(
+ ) -> Result<(), TestFailure> {
+     let langstr = &doctest.langstr;
+     // Make sure we emit well-formed executable names for our target.
+-    let rust_out = add_exe_suffix("rust_out".to_owned(), &rustdoc_options.target);
++    let rust_out = add_exe_suffix(
++        "rust_out".to_owned(),
++        &rustdoc_options.target,
++        &rustdoc_options.sysroot,
++    );
+     let output_file = doctest.test_opts.outdir.path().join(rust_out);
+ 
+     // Common arguments used for compiling the doctest runner.

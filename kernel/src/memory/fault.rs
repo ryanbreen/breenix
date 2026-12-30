@@ -31,6 +31,8 @@ pub(crate) struct Regime {
     unmasked: bool,
     atomic_level: bool,
     from_user: bool,
+    /// The access is the user-copy routine's, or can fail in another way.
+    copy: bool,
     steps: FaultSteps,
     /// A step ended `OutOfMemory`. That is the fault's end then: a later step would
     /// find no mapping for a page of the stack, or for one to copy.
@@ -50,15 +52,18 @@ impl Regime {
         }
         let end = step();
         self.out_of_memory.set(end == Resolution::OutOfMemory);
-        end
+        // Only a copy has an end other than its page. A raw access of the
+        // kernel runs again, as a user access does.
+        if end == Resolution::Held && !self.copy { Resolution::Busy } else { end }
     }
 
-    /// Enter for a fault: `from_user` for a user-mode access; `may_sleep`
-    /// when it is a user-mode access or a user-copy routine's, and the
-    /// interrupted context had interrupts enabled. `atomic_level` keeps the
+    /// Enter for a fault: `from_user` for a user-mode access, `copy` for a
+    /// user-copy routine's, which may both sleep if the interrupted context had
+    /// interrupts enabled (`unmasked`). `atomic_level` keeps the
     /// one preemption level x86's handler held before E2.9 around an atomic
     /// resolution.
-    pub(crate) fn enter(from_user: bool, may_sleep: bool, atomic_level: bool) -> Self {
+    pub(crate) fn enter(from_user: bool, copy: bool, unmasked: bool, atomic_level: bool) -> Self {
+        let may_sleep = (from_user || copy) && unmasked;
         let level = (from_user && may_sleep).then(crate::task::park::Braked::new);
         let mode = if may_sleep { super::address_space::fault_mode(true) } else { FaultMode::Atomic };
         let unmasked = mode == FaultMode::Sleepable;
@@ -75,6 +80,7 @@ impl Regime {
             unmasked,
             atomic_level: !unmasked && atomic_level,
             from_user,
+            copy,
             steps: FaultSteps::new(),
             out_of_memory: core::cell::Cell::new(false),
         }
@@ -90,6 +96,7 @@ impl Regime {
             unmasked: false,
             atomic_level: false,
             from_user: false,
+            copy: true,
             steps: FaultSteps::new(),
             out_of_memory: core::cell::Cell::new(false),
         }
@@ -142,6 +149,8 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
         FaultOutcome::Resolved => Lookup::Resolved,
         FaultOutcome::Signal(signal) => Lookup::Signal(signal),
         FaultOutcome::OutOfMemory => Lookup::NoMemory,
+        FaultOutcome::Again => Lookup::Again,
+        FaultOutcome::Moving => Lookup::Moving,
     }
 }
 
@@ -242,6 +251,8 @@ pub(crate) fn mapping_fault(
                 FaultOutcome::Resolved => Resolution::Resolved,
                 FaultOutcome::Signal(signal) => Resolution::Signal(signal),
                 FaultOutcome::OutOfMemory => Resolution::OutOfMemory,
+                // The access finds what there is now.
+                FaultOutcome::Again | FaultOutcome::Moving => Resolution::Busy,
                 FaultOutcome::NotFile => Resolution::Unhandled,
             },
         });
@@ -264,7 +275,7 @@ enum Left {
     Fill(super::file_map::FaultFill),
 }
 
-/// What a fault that would have had to wait and may not does: a user access
+/// What a fault that found a lock busy and may not wait does: a user access
 /// or a kernel access refaults; a copy that may not wait
 /// (`write_user_bytes_nofault`) takes its fixup.
 pub(crate) fn busy_refaults() -> bool {
@@ -272,16 +283,17 @@ pub(crate) fn busy_refaults() -> bool {
 }
 
 /// Whether a fault's resolution leaves the access to run again: resolved;
-/// a fault that would have had to wait and may not (`busy_refaults`); or a
+/// a fault that found a lock busy and may not wait (`busy_refaults`); or a
 /// user-mode access a kill ended, which returns to user mode and is taken at
 /// once by the interrupt its `Regime` arms on release. A kernel copy a kill
-/// ended takes its fixup, so its syscall unwinds with EFAULT.
+/// ended takes its fixup, so its syscall unwinds with EFAULT, and so does one
+/// that waits for a thread that may need this CPU (`Resolution::Held`).
 pub(crate) fn retried(from_user: bool, resolution: Resolution) -> bool {
     match resolution {
         Resolution::Resolved => true,
         Resolution::Busy => busy_refaults(),
         Resolution::Killed => from_user,
-        Resolution::Unhandled | Resolution::Signal(_) | Resolution::OutOfMemory => false,
+        Resolution::Unhandled | Resolution::Signal(_) | Resolution::OutOfMemory | Resolution::Held => false,
     }
 }
 

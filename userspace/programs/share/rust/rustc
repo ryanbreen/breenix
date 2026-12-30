@@ -1,5 +1,5 @@
 #!/bin/sh
-# rustc of the selected toolchain, for programs of this machine: scripts/devbox/README.md.
+# rustc of the selected toolchain: scripts/devbox/README.md.
 all=/opt/breenix/rust
 version=$(cat "$all/CURRENT" 2> /dev/null)
 top=$all/$version
@@ -7,16 +7,59 @@ if [ -z "$version" ] || [ ! -x "$top/bin/rustc" ]; then
     echo "rustc: there is no Rust toolchain in $all" >&2
     exit 127
 fi
-target=$(uname -m)-breenix
-export RUST_TARGET_PATH="${RUST_TARGET_PATH-$top/targets}"
-case " $* " in
-    # Cargo names the folder of its cache by the host, and asks for no target.
-    *" -vV "* | *" --version --verbose "*)
-        "$top/bin/rustc" "$@" | sed "s/^host: .*/host: $target/"
+# The host has its libraries and its linker where rustc looks for them. The target that the commands of
+# Breenix are built for has them elsewhere in the version, and those know it by the file of its description.
+# A version without a library for the host compiles for that target alone.
+arch=${version%%-*} hosted=y
+[ -d "$top/lib/rustlib/$arch-breenix-hosted/lib" ] || hosted=''
+option='' target='' verbose='' asks=''
+for argument do
+    shift
+    if [ "$option" ]; then
+        # The value of the option before it, whatever it looks like.
+        if [ "$option" = --target ]; then
+            target=$argument
+            case "$argument" in
+                *.json) ;;
+                *-breenix) argument=$top/targets/$argument.json ;;
+            esac
+        fi
+        option=''
+    else
+        case "$argument" in
+            --target=*)
+                target=${argument#--target=}
+                case "$target" in
+                    *.json) ;;
+                    *-breenix) argument=--target=$top/targets/$target.json ;;
+                esac
+                ;;
+            -vV | -Vv) verbose=y asks=y ;;
+            -v | --verbose) verbose=y ;;
+            -V | --version) asks=y ;;
+            --test | --help | --*=*) ;;
+            --[a-z]* | -[ACDFLWZlo]) option=$argument ;;
+        esac
+    fi
+    set -- "$@" "$argument"
+done
+if [ ! "$hosted" ]; then
+    if [ "$verbose" ] && [ "$asks" ]; then
+        # Cargo names the folder of its cache by the host, and asks for no target.
+        "$top/bin/rustc" "$@" | sed "s/^host: .*/host: $arch-breenix/"
         exit
+    fi
+    if [ ! "$target" ]; then
+        target=$arch-breenix
+        set -- --target "$top/targets/$target.json" "$@"
+    fi
+fi
+case "$target" in
+    *-breenix | *-breenix.json)
+        export RUST_TARGET_PATH="${RUST_TARGET_PATH-$top/targets}"
+        exec "$top/bin/rustc" --sysroot "$top/sysroot" -Clinker="$top/bin/bld" \
+            "-Clink-arg=-T$top/lib/linker.ld" -Lnative="$top/lib" -Clink-arg=--allow-multiple-definition \
+            -Cdefault-linker-libraries=no "$@"
         ;;
-    *" --target"*) ;;
-    *) set -- --target "$top/targets/$target.json" "$@" ;;
 esac
-exec "$top/bin/rustc" --sysroot "$top/sysroot" -Clinker="$top/bin/bld" "-Clink-arg=-T$top/lib/linker.ld" \
-    -Lnative="$top/lib" -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no "$@"
+exec "$top/bin/rustc" "$@"

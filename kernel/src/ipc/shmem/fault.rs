@@ -36,7 +36,7 @@ pub(crate) fn resolve_page(
         return FaultOutcome::Signal(crate::signal::constants::SIGBUS);
     }
     if mapping.object().resizing() {
-        return FaultOutcome::Resolved;
+        return FaultOutcome::Moving;
     }
     let offset = vma.shm_offset + page.start_address().as_u64() - vma.start.as_u64();
     if offset / PAGE_SIZE >= mapping.object().size().div_ceil(PAGE_SIZE) {
@@ -59,7 +59,8 @@ pub(crate) fn resolve_page(
     }
     let Some(frame) = mapping.object().frame_at(offset) else {
         // First-touch backing is prepared outside PM by handle_fault/populate.
-        return FaultOutcome::Resolved;
+        // A resize since then took it, or kept them from preparing it.
+        return FaultOutcome::Again;
     };
     let flags = if vma.flags.contains(MmapFlags::PRIVATE) && vma.prot.contains(Protection::WRITE) {
         crate::memory::process_memory::make_cow_flags(page_flags(vma.prot))

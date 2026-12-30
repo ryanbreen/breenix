@@ -90,7 +90,7 @@ pub(crate) fn handle_fault(
             return FaultOutcome::NotFile;
         };
         if reserved_and_absent(table, Some(vma), address) {
-            return FaultOutcome::Resolved;
+            return FaultOutcome::Moving;
         }
         if permitted(prot, access) && prepared == Err(crate::syscall::errno::ENOMEM as u64) {
             return out_of_memory();
@@ -125,6 +125,7 @@ pub(crate) fn handle_fault(
     stage::mark(stage::RELEASE);
     match filled {
         super::fault_ahead::Fill::Resolved => FaultOutcome::Resolved,
+        super::fault_ahead::Fill::Reserved => FaultOutcome::Moving,
         super::fault_ahead::Fill::NotFile => FaultOutcome::NotFile,
         super::fault_ahead::Fill::Denied => FaultOutcome::Signal(crate::signal::constants::SIGSEGV),
         super::fault_ahead::Fill::OutOfMemory => out_of_memory(),

@@ -211,6 +211,18 @@ thread_local! {
     static ACTIVITY_THREAD:std::cell::RefCell<task::thread::Thread>=const{std::cell::RefCell::new(task::thread::Thread{cpu_account:Some(task::thread::CpuAccount{process_id:77})})};
 }
 pub mod task {
+    pub mod park {
+        thread_local! {
+            /// A thread that waits for this CPU, and runs once it is given up.
+            pub static PARKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+        }
+        pub fn retry_pause() {
+            if let Some(thread) = PARKED.take() {
+                thread();
+            }
+            std::thread::yield_now();
+        }
+    }
     pub mod waitqueue {
         pub struct WaitQueue;
     }
@@ -231,7 +243,10 @@ pub mod task {
         pub fn current_cpu() -> usize {
             0
         }
+        /// Only asks for a switch, which a system call does not get.
         pub fn yield_current() {
+            let parked = super::park::PARKED.with_borrow(Option::is_some);
+            assert!(!parked, "a loop of yields waits for a thread that needs this CPU");
             std::thread::yield_now();
         }
     }
@@ -673,6 +688,8 @@ pub mod memory {
             Resolved,
             Signal(u32),
             OutOfMemory,
+            Again,
+            Moving,
         }
         impl FaultOutcome {
             pub fn delivered(self) -> Self {
@@ -1310,7 +1327,6 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     assert!(memory::fork_copy::claimed(0x1000));
     assert!(!memory::fork_copy::copying(0x1000));
     assert!(memory::fork_copy::forming(0x2000));
-    assert!(memory::fork_copy::any_forming());
     // A claim alone refuses no mutator; the copy, inside it, does.
     ParentTable.assert_not_copying();
     claim.begin_copy();
@@ -1322,10 +1338,118 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     claim.end_copy();
     memory::fork_copy::wait_for_claim(0x1000);
     assert!(!memory::fork_copy::claimed(0x1000));
-    assert!(memory::fork_copy::any_forming());
+    assert!(memory::fork_copy::forming(0x2000));
     drop(claim);
-    assert!(!memory::fork_copy::any_forming());
+    assert!(!memory::fork_copy::forming(0x2000));
 }
+/// A shrink meets a fork that waits for this CPU to go on.
+#[test]
+fn a_shrink_gives_its_cpu_up_to_the_fork_it_waits_for() {
+    let _lock = kernel_fixture();
+    let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+    let mut claim = memory::fork_copy::CopyClaim::take(0x3000, 0x4000);
+    task::park::PARKED.set(Some(Box::new(move || {
+        claim.begin_copy();
+        claim.end_copy();
+        let manager = process::manager();
+        drop(claim);
+        drop(manager);
+    })));
+    obj.resize(4096).unwrap();
+    assert!(task::park::PARKED.with_borrow(Option::is_none), "the shrink did not wait for the fork");
+    assert!(!memory::fork_copy::forming(0x4000));
+}
+/// Another thread touches a page while a shrink of its object waits for a fork. "Resolved"
+/// would run the access again at once, and with that keep the shrink from this CPU.
+#[test]
+fn a_page_of_an_object_that_is_being_resized_is_not_resolved() {
+    use memory::{file_map::{Access, FaultOutcome}, vma::Protection};
+    let _lock = kernel_fixture();
+    let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+    let base = object::map_object(&obj, 0, 2 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
+    let touch = move || {
+        let space = row_space(1);
+        let mapping = space.read();
+        let mut tables = space.tables();
+        object::resolve_page(tables.table.as_deref_mut().unwrap(), &mapping.vmas, base, Access::Write)
+    };
+    let claim = memory::fork_copy::CopyClaim::take(0x3000, 0x4000);
+    task::park::PARKED.set(Some(Box::new(move || {
+        let outcome = touch();
+        assert!(row_space(1).tables().table.as_deref().unwrap().pages.is_empty());
+        assert_ne!(outcome, FaultOutcome::Resolved, "a fault without a page runs again at once");
+        drop(claim);
+    })));
+    obj.resize(4096).unwrap();
+    // The size stands again, and the page has yet to be prepared.
+    assert_ne!(touch(), FaultOutcome::Resolved, "a fault without a page runs again at once");
+    obj.ensure_page(0).unwrap();
+    assert_eq!(touch(), FaultOutcome::Resolved);
+}
+
+/// Just before a shrink reaches a process, that forks. Process numbers come around, and
+/// clone3(2) can choose one, so the child's can be below its parent's. The child's space can
+/// also have its number long before the fork, and other processes come in between.
+#[test]
+fn a_shrink_finds_the_child_of_a_fork_whatever_its_process_number() {
+    use memory::{address_space, vma::Protection};
+    const PARENT: u64 = 100_000;
+    let _lock = kernel_fixture();
+    for child in [500, 200_000] {
+        for parent_ends in [false, true] {
+            let rows = |f: &mut dyn FnMut(&mut std::collections::BTreeMap<u64, process::Process>)| {
+                f(&mut process::manager().as_mut().unwrap().rows)
+            };
+            let made = std::cell::RefCell::new([Some(process::Process::new(PARENT)), Some(process::Process::new(child))]);
+            // These two have their spaces' numbers after the child's.
+            rows(&mut |rows| {
+                rows.insert(PARENT, made.borrow_mut()[0].take().unwrap());
+                rows.insert(600, process::Process::new(600));
+                rows.insert(300_000, process::Process::new(300_000));
+            });
+            let forked = made.borrow_mut()[1].take().unwrap();
+            let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+            CURRENT.set(PARENT);
+            let base = object::map_object(&obj, 0, 2 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
+            for page in 0..2 {
+                assert_eq!(populate_as(PARENT, base + page * 4096), Some(Ok(true)));
+            }
+            CURRENT.set(1);
+            let parent = row_space(PARENT);
+            address_space::BEFORE_READ.set(Some((parent.id(), Box::new({
+                let parent = parent.clone();
+                move || {
+                    let space = forked.address_space.clone().unwrap();
+                    let mut claim = memory::fork_copy::CopyClaim::take(1, space.id());
+                    {
+                        let (from, mut to) = (parent.write(), space.write());
+                        to.vmas = from.vmas.iter().map(|vma| vma.piece(vma.start, vma.end)).collect();
+                        let (from, mut to) = (parent.tables(), space.tables());
+                        for (&at, &(frame, flags)) in &from.table.as_deref().unwrap().pages {
+                            memory::frame_metadata::frame_incref(frame);
+                            to.table.as_deref_mut().unwrap().pages.insert(at, (frame, flags));
+                        }
+                    }
+                    claim.end_copy();
+                    let mut manager = process::manager();
+                    let rows = &mut manager.as_mut().unwrap().rows;
+                    rows.insert(child, forked);
+                    if parent_ends {
+                        rows.remove(&PARENT);
+                    }
+                    drop(claim);
+                }
+            }))));
+            obj.resize(4096).unwrap();
+            assert!(address_space::BEFORE_READ.take().is_none(), "the parent did not fork");
+            let space = row_space(child);
+            let pages: Vec<_> = space.tables().table.as_deref().unwrap().pages.keys().copied().collect();
+            assert_eq!(pages, [base], "process {child} keeps a page that the object has lost");
+            rows(&mut |rows| rows.retain(|&pid, _| pid < 500));
+        }
+    }
+}
+
 #[test]
 fn shrink_crosses_the_invalidation_chunk_boundary() {
     use memory::{vma::Protection, Addr};
