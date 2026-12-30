@@ -36,7 +36,7 @@ impl Ext2Fs {
     /// which its cache has the room. The disk can have some of it, and an inode with
     /// another size. The size goes first: the cache fills what a file has grown by
     /// with zeros, and reads no page again that lies behind the end that it knows.
-    pub(super) fn read_again(&self, inode_num: u32, offset: u64, len: u64) {
+    pub(crate) fn read_again(&self, inode_num: u32, offset: u64, len: u64) {
         let Some(object) = self.live_inodes.get(inode_num) else { return };
         if let Ok(inode) = self.read_inode(inode_num) {
             self.live_inodes.publish_size(inode_num, inode.size());

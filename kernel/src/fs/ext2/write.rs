@@ -71,7 +71,12 @@ impl Preallocation {
         }
         let block = fs.superblock.block_size() as u64;
         // Extents are reserved without a write of zeros, and it says how far it came.
-        let batch = if fs.superblock.makes_extents() { 1 << 15 } else { PREALLOCATE_BLOCKS_PER_BATCH };
+        let mut batch = if fs.superblock.makes_extents() { 1 << 15 } else { PREALLOCATE_BLOCKS_PER_BATCH };
+        // What was freed just now is not to be had before a commit.
+        let freed = fs.device.freed();
+        if freed != 0 {
+            batch = batch.min(u64::from(fs.free_now(freed) / 2).max(1));
+        }
         let end = self.end.min((self.next / block + batch) * block);
         let range = file::RangeData::Preallocate { len: end - self.next, extend: end == self.end };
         self.next += fs.update_file_range_disk(ino, self.next, range, unprivileged, false)? as u64;
@@ -232,6 +237,15 @@ impl Ext2Fs {
             }
         }
 
+        // With a journal, blocks past the end of a file are to go if the power does.
+        let is_past = matches!(range, file::RangeData::Preallocate { .. }) && self.device.is_journaled()
+            && !inode.has_extents(&self.superblock);
+        if is_past && end > inode.size() {
+            self.join_list(inode_num, &mut inode)?;
+        } else if is_past && range.extends_file() && inode.i_links_count != 0 {
+            self.leave_list(inode_num, &mut inode)?;
+        }
+
         // The bitmaps record the blocks allocated by this write, and the
         // inode links them even when the write failed part way (its size and
         // times change only on success). Persist those links on either
@@ -245,6 +259,9 @@ impl Ext2Fs {
                 &self.block_groups,
             )
             .map_err(super::block_group::device_error("Failed to write inode"));
+        if is_past && end > inode.size() {
+            self.note_listed(inode_num)?;
+        }
         // Without room for a block, none got bytes that the file does not have.
         let failed = persisted.is_err() || linked.is_err()
             || !matches!(written, Ok(_) | Err(BlockError::NoSpace));

@@ -90,7 +90,7 @@ mod ext2 {
     pub fn after_barrier(_guard: RwLockWriteGuard<'static, Option<Ext2Fs>>, outcome: Finalize) -> Finalize { outcome }
 
     pub fn service_orphans(_slot: &'static MountSlot) -> Finalize { Finalize::Idle }
-    pub fn write_held(_slot: &'static MountSlot) -> bool { false }
+    pub fn write_held(_slot: &'static MountSlot, _due: bool) -> bool { false }
 
     /// A mount has much to write.
     pub fn held_back() { writeback::held_back(true); }

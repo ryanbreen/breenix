@@ -619,6 +619,10 @@ pub trait BlockDevice: Send + Sync {
     /// Whether a write can stay in memory until a flush, or for some seconds.
     fn holds_back(&self) -> bool { false }
 
+    /// Set the bits of `map`, a filesystem's bitmap from block `start_block` on, that
+    /// were cleared, and that a loss of power could still set again.
+    fn keep_freed(&self, start_block: u64, map: &mut [u8]) { let _ = (start_block, map); }
+
     /// Largest whole-sector write that `write_blocks` issues in one command.
     /// Return 0 to keep the caller on the sector path.
     fn max_single_write_bytes(&self) -> usize { 0 }

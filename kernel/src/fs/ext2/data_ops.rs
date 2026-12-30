@@ -122,12 +122,14 @@ impl Ext2Fs {
         let mut named = 0;
         if length < inode.size() {
             named = self.sound_map(inode_num, &inode)?;
+            self.join_list(inode_num, &mut inode)?;
             // Publish EOF before modifying any content that used to be visible.
             let mut smaller = inode;
             smaller.i_size = length as u32;
             smaller.i_dir_acl = (length >> 32) as u32;
             smaller.update_timestamps(false, true, true);
             self.write_inode(inode_num, &smaller)?;
+            self.note_listed(inode_num)?;
             self.live_inodes.publish_size(inode_num, length);
         }
         let shrinking = length < inode.size();

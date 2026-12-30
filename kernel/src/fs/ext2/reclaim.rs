@@ -2,6 +2,11 @@
 //! its tail in bounded batches, so memory does not grow with file size. A
 //! batch's bits stay excluded from allocation until its deletion metadata and
 //! counts have been written.
+//!
+//! On a filesystem with a journal a batch is one step: its blocks leave the inode
+//! and become free in one transaction, so that no barrier comes between, and the
+//! journal keeps them from use until it has that. The file is on the list of
+//! orphans until the last batch (`orphans`).
 
 use super::file::TailBatch;
 use super::{Ext2Fs, Ext2Inode};
@@ -184,6 +189,7 @@ impl Attributes {
             let (_, freed) =
                 release.publish(fs.device.as_ref(), &[self.block], &fs.superblock, &mut fs.block_groups, &mut 1)?;
             fs.superblock.increment_free_blocks(freed);
+            fs.device.note_freed(freed);
         }
         self.done = true;
         Ok(())
@@ -353,6 +359,14 @@ pub(super) struct Reclaim {
     write_attempted: bool,
 }
 
+impl Ext2Fs {
+    /// Whether what was detached in `epoch` is so on the disk before anything that is
+    /// written now: a journal keeps the order.
+    fn outlasts(&self, epoch: u64) -> bool {
+        self.device.is_journaled() || self.is_durable(epoch)
+    }
+}
+
 impl Reclaim {
     pub fn prepare(fs: &Ext2Fs, ino: u32) -> Result<Self, ReclaimError> {
         let mut inode = mapped(fs.read_inode(ino).map_err(unfinished)?, &fs.superblock);
@@ -363,10 +377,12 @@ impl Reclaim {
             if error == NAMED_TWICE { ReclaimError::Abandon(error) } else { unfinished(error) }
         })?;
         let attributes = Attributes::new(inode.i_file_acl);
-        inode.i_file_acl = 0;
         inode.i_size = 0;
         inode.i_dir_acl = 0;
-        inode.i_dtime = crate::time::current_unix_time() as u32;
+        if !fs.device.is_journaled() {
+            inode.i_file_acl = 0;
+            inode.i_dtime = crate::time::current_unix_time() as u32;
+        }
         hold(fs.device.as_ref(), true, &[ino]).map_err(unfinished)?;
         Ok(Self {
             inode,
@@ -405,20 +421,29 @@ impl Reclaim {
     /// can share the barrier between this phase and `finish`. Partial failures
     /// retain the tail and quarantine; a retry stages it again before freeing.
     pub fn stage(&mut self, fs: &Ext2Fs, ino: u32, budget: &mut usize) -> Result<bool, ReclaimError> {
+        // With a journal nothing is detached before the step that frees it.
+        if fs.device.is_journaled() { Ok(false) } else { self.detach(fs, ino, budget) }
+    }
+
+    /// The next blocks that are to go, up to `most`. The bitmaps of a step have room
+    /// for some that lie in many groups.
+    fn tail(&self, fs: &Ext2Fs, most: usize) -> Result<TailBatch, ReclaimError> {
+        let take = |most| super::file::take_tail_blocks(fs.device.as_ref(), &fs.superblock, &self.inode, most, self.keep).map_err(failed);
+        let tail = take(most)?;
+        let group = |block: &u32| block.wrapping_sub(fs.superblock.s_first_data_block) / fs.superblock.s_blocks_per_group;
+        let few = super::STEP_BYTES / fs.superblock.block_size();
+        let changes = tail.blocks.windows(2).filter(|pair| group(&pair[0]) != group(&pair[1])).count();
+        if fs.device.is_journaled() && changes >= few { take(few) } else { Ok(tail) }
+    }
+
+    fn detach(&mut self, fs: &Ext2Fs, ino: u32, budget: &mut usize) -> Result<bool, ReclaimError> {
         if self.tree_done { return Ok(false); }
         if !self.free_inode {
             self.inode = fs.read_inode(ino).map_err(unfinished)?;
         }
         if self.batch.is_none() {
             if *budget == 0 { return Ok(false); }
-            let tail = super::file::take_tail_blocks(
-                fs.device.as_ref(),
-                &fs.superblock,
-                &self.inode,
-                BATCH_BLOCKS.min(*budget).min(self.named + 1),
-                self.keep,
-            )
-            .map_err(failed)?;
+            let tail = self.tail(fs, BATCH_BLOCKS.min(*budget).min(self.named + 1))?;
             if tail.blocks.len() > self.named {
                 // Another file has a pointer block of this one, and wrote it since.
                 log::warn!("ext2: the block map of inode {} changed, and keeps the rest; run e2fsck on this disk", ino);
@@ -455,6 +480,9 @@ impl Reclaim {
             let mut published = *inode;
             published.i_block = batch.tail.pointers;
             published.add_blocks(&fs.superblock, -(batch.tail.blocks.len() as i64));
+            if self.free_inode && fs.device.is_journaled() {
+                published.i_dtime = fs.next_listed(ino);
+            }
             published
                 .write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups)
                 .map_err(failed)?;
@@ -464,7 +492,7 @@ impl Reclaim {
             *inode = published;
             self.inode_published = true;
         }
-        Ok(batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) && !batch.published)
+        Ok(batch.staged_epoch.is_some_and(|epoch| !fs.outlasts(epoch)) && !batch.published)
     }
 
     /// Advance reclamation by at most `budget` bitmap transitions, while there is
@@ -480,10 +508,10 @@ impl Reclaim {
         while !self.tree_done {
             if *budget == 0 || !fs.device.has_room() { return Ok(false); }
             let mut staging_budget = BATCH_BLOCKS.min(*budget);
-            self.stage(fs, ino, &mut staging_budget)?;
+            self.detach(fs, ino, &mut staging_budget)?;
             let batch = self.batch.as_mut().expect("reclamation batch staged");
             if !batch.published {
-                if batch.staged_epoch.is_some_and(|epoch| !fs.is_durable(epoch)) {
+                if batch.staged_epoch.is_some_and(|epoch| !fs.outlasts(epoch)) {
                     // Cached writes may reorder. Detachments must be durable
                     // before the allocation bitmap can expose their blocks.
                     return Err(ReclaimError::Barrier);
@@ -491,7 +519,8 @@ impl Reclaim {
                 batch.published = true;
             }
             while batch.next < batch.tail.blocks.len() {
-                if *budget == 0 || !fs.device.has_room() {
+                // A batch of a journal is no longer than the budget, and has its room.
+                if *budget == 0 || (!fs.device.is_journaled() && !fs.device.has_room()) {
                     return Ok(false);
                 }
                 let blocks = &batch.tail.blocks[batch.next..];
@@ -506,6 +535,7 @@ impl Reclaim {
                     fs.device.as_ref(), blocks, &fs.superblock, &mut fs.block_groups, budget,
                 ).map_err(unfinished)?;
                 fs.superblock.increment_free_blocks(freed);
+                fs.device.note_freed(freed);
                 batch.next += count;
                 if release.is_empty() { batch.release = None; }
             }
@@ -530,13 +560,17 @@ impl Reclaim {
             )
             .map_err(failed)?;
             self.inode.count_blocks(&fs.superblock, retained + u32::from(self.inode.i_file_acl != 0));
+            // One without a name stays on the list until it is gone.
+            if self.inode.i_links_count != 0 {
+                fs.leave_list(ino, &mut self.inode).map_err(unfinished)?;
+            }
             self.inode
                 .write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups)
                 .map_err(failed)?;
             return Ok(true);
         }
         if !self.inode_freed {
-            if *budget == 0 {
+            if *budget == 0 || (fs.device.is_journaled() && !fs.device.has_room()) {
                 return Ok(false);
             }
             *budget -= 1;
@@ -559,6 +593,12 @@ impl Reclaim {
             }
             self.write_attempted = false;
             self.inode_freed = true;
+        }
+        if fs.device.is_journaled() {
+            fs.leave_list(ino, &mut self.inode).map_err(unfinished)?;
+            self.inode.i_file_acl = 0;
+            self.inode.i_dtime = crate::time::current_unix_time() as u32;
+            self.inode.write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups).map_err(failed)?;
         }
         persist_counts(fs)?;
         if self.attributes.release.is_some() {

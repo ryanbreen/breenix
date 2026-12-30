@@ -124,6 +124,10 @@ impl<T> SleepLock<T> {
         Self(Mutex::new(value))
     }
 
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
+    }
+
     pub fn lock(&self) -> SleepGuard<'_, T> {
         use std::sync::atomic::Ordering::SeqCst;
         self.0.try_lock().unwrap_or_else(|| {

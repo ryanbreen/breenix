@@ -281,6 +281,23 @@
    "reason": "The tables, the spare list, and the writer's buffers have their full length since the mount; a block's copy is reserved before it is filled."
   },
   {
+   "file": "kernel/src/block/journaled.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from mount(2)",
+   "rollback": "before the mount exists: the journal's lists have their full length since then",
+   "functions": [
+    "Log::note_bytes",
+    "Log::note_copies",
+    "WriteBehind::commit",
+    "WriteBehind::gather",
+    "WriteBehind::prepare_log",
+    "WriteBehind::purge",
+    "WriteBehind::put_home"
+   ],
+   "status": "converted",
+   "reason": "An entry for each slot, and a number for each block that the journal can have, are reserved at the mount; a request is never longer than the writer's buffer."
+  },
+  {
    "file": "kernel/src/block/write_policy.rs",
    "owner": "E1-18",
    "error": "ENOMEM from open(2)",
@@ -2094,7 +2111,20 @@
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
     "push",
-    "Replay::load"
+    "Replay::load",
+    "prepare"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before each push, extend, or resize."
+  },
+  {
+   "file": "kernel/src/fs/ext2/extents.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "functions": [
+    "trim",
+    "walk::go"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."
@@ -2105,7 +2135,8 @@
    "error": "ENOMEM",
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
-    "Ext2Fs::orphans"
+    "Ext2Fs::orphans",
+    "Ext2Fs::note_listed"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."

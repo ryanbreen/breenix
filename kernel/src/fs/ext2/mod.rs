@@ -118,6 +118,8 @@ pub struct Ext2Fs {
     shrink_reclaims: alloc::collections::BTreeMap<u32, PendingShrink>,
     /// The preallocations under way, and those that were given up.
     reserving: Vec<write::Reserving>,
+    /// The list of orphans that a disk with a journal has, the last one first in it.
+    listed: Vec<u32>,
     /// Set for a mount that mount(2) made: how it is to be left.
     volume: Option<volume::Volume>,
 }
@@ -253,10 +255,11 @@ impl Ext2Fs {
         let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), cached);
         let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
         device.overlay = overlay;
-        if superblock.access() == Access::Write
-            && !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back)
-        {
-            return Err("No memory for ext2 mount");
+        if superblock.access() == Access::Write {
+            if !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back) {
+                return Err("No memory for ext2 mount");
+            }
+            journal::prepare(&mut device, &superblock, &block_groups)?;
         }
         let epochs = alloc::sync::Arc::try_new(durability::Epochs::new()).map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
@@ -281,6 +284,7 @@ impl Ext2Fs {
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
             reserving: Vec::new(),
+            listed: Vec::new(),
             volume: None,
         };
         fs.end_orphans()?;
@@ -292,16 +296,6 @@ impl Ext2Fs {
         let prior = if self.superblock.s_state == 1 { "clean" } else { "unclean" };
         crate::serial_println!("[storage] {} prior state={}", name, prior);
         self.mark_dirty()
-    }
-
-    /// Take the clean mark off a mount that can write.
-    fn mark_dirty(&mut self) -> Result<(), &'static str> {
-        if !self.is_read_only() {
-            self.superblock.s_state &= !1;
-            self.superblock.write_to(self.device.as_ref()).map_err(block_group::device_error("Failed to mark mount dirty"))?;
-            self.sync()?;
-        }
-        Ok(())
     }
 
     pub fn is_read_only(&self) -> bool { self.device.is_read_only() }
@@ -350,6 +344,7 @@ impl Ext2Fs {
     /// past the mount's copy of recent blocks, for checks that compare the
     /// mount's counts with what reached the disk.
     pub fn persisted_metadata(&self) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
+        self.device.close();
         self.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
         let device = self.device.uncached();
         let superblock = Ext2Superblock::read_from(device).map_err(block_group::device_error("Failed to read superblock"))?;
@@ -1863,7 +1858,12 @@ pub struct Ext2WriteGuard {
 impl Ext2WriteGuard {
     /// The device, when a step is to wait for room for what it holds back.
     fn full(&self) -> Option<alloc::sync::Arc<mount_device::MountDevice>> {
-        self.as_ref().filter(|fs| !fs.device.has_room()).map(|fs| fs.device.clone())
+        let fs = self.as_ref()?;
+        fs.ask_for_freed();
+        if fs.device.has_room() { return None; }
+        // The guard is given and taken back between whole states of the filesystem.
+        fs.device.close();
+        Some(fs.device.clone())
     }
 
     /// Whether a long write is to let go of the guard between two of its pieces:
@@ -2134,11 +2134,17 @@ pub fn write_mount(pin: live_inode::MountPin) -> Result<Ext2WriteGuard, &'static
 }
 
 /// Give the disk what the mount holds back, without its guard: whether some is
-/// left that a later try can write.
-fn write_held(slot: &'static MountSlot) -> bool {
-    let Ok(device) = read_slot(slot).map(|guard| guard.as_ref().map(|fs| fs.device.clone())) else { return true };
+/// left that a later try can write. If it is not `due` but only much, a mount with a
+/// journal gives as much as makes room: then no commit comes for each part of a file.
+fn write_held(slot: &'static MountSlot, due: bool) -> bool {
+    let device = read_slot(slot).map(|guard| guard.as_ref().map(|fs| {
+        // Whoever reads sees a whole state.
+        fs.device.close();
+        fs.device.clone()
+    }));
+    let Ok(device) = device else { return true };
     device.is_some_and(|device| {
-        let _ = device.write_back();
+        let _ = if due || !device.is_journaled() { device.write_back() } else { device.write_most() };
         device.is_behind()
     })
 }
@@ -2718,10 +2724,11 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
         crate::fs::vfs::Report::State => {
             let guard = read_mount(pin)?;
             let fs = guard.as_ref().ok_or("Missing mount")?;
+            fs.device.close();
             fs.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
             let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(block_group::device_error("Failed to read disk state"))?;
             writeln!(text, "{} mounted={}", name,
-                if sb.s_state == 0 { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
+                if sb.s_state == 0 || sb.needs_replay() { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
                 .map_err(|_| "No memory for ext2 report")?;
         }
     }

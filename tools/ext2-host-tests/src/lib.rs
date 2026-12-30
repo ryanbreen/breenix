@@ -73,6 +73,7 @@ mod images;
 mod ext4_images;
 mod replayed;
 mod written;
+mod journaled;
 mod trees;
 
 #[cfg(test)]

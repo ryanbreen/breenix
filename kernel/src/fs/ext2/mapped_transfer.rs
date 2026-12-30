@@ -11,6 +11,7 @@ impl DataFile {
     pub(crate) fn sync(&self, first: u64, last: u64) -> Result<(), &'static str> {
         let before = {
             let _guard = super::data_commit_guard(self.handle.object.mount);
+            self.device.close();
             self.handle.object.map.disk_write_seq()
         };
         self.device
@@ -79,7 +80,7 @@ impl DataFile {
             if end > fs.max_file_size() { return Err("File too large"); }
             let inode = fs.read_inode(self.handle.object.key.inode)?;
             inode.check_count()?;
-            if inode.has_extents(&fs.superblock) {
+            if inode.has_extents(&fs.superblock) || fs.device.is_journaled() {
                 // A run of blocks gets its place, its bytes, and its extent at once.
                 let range = if new {
                     file::RangeData::Preallocate { len: bytes.len() as u64, extend: false }

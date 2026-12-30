@@ -902,6 +902,8 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
 
     fn holds_back(&self) -> bool { self.device.holds_back() }
 
+    fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
+
     fn write_as(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let len = self.validate(start, count, bytes.len())?;
         if self.block_size() != 512 { return self.device.write_as(role, start, count, &bytes[..len]); }

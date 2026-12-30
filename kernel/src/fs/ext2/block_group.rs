@@ -293,7 +293,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
         let first = superblock.s_first_data_block + bg_index as u32 * blocks_per_group;
         let bits = blocks_per_group.min(superblock.s_blocks_count.saturating_sub(first));
         if let Some(local_block) =
-            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0)
+            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0, bitmap_block)
         {
             let global_block = first + local_block;
             let byte_index = (local_block / 8) as usize;
@@ -393,6 +393,7 @@ pub(super) fn allocate_run<B: BlockDevice + ?Sized>(
             continue;
         }
         super::reclaim::mark_quarantined(device, first(index), map);
+        keep_freed(device, groups[index].bg_block_bitmap, map);
         let from = if step == 0 { goal % each } else { 0 };
         let bits = each.min(superblock.s_blocks_count.saturating_sub(first(index)));
         let is_clear = |bit: &u32| map[*bit as usize / 8] & (1 << (bit % 8)) == 0;
@@ -439,8 +440,14 @@ pub(super) fn allocate_run<B: BlockDevice + ?Sized>(
     Ok((start, count))
 }
 
-/// The first clear bit of `bitmap`, below `bits`, whose inode or block
-/// (`first` plus the bit) is at least `lowest` and not quarantined.
+/// `BlockDevice::keep_freed` for the bitmap in block `block`.
+fn keep_freed<B: BlockDevice + ?Sized>(device: &B, block: u32, map: &mut [u8]) {
+    device.keep_freed(u64::from(block) * (map.len() / device.block_size()) as u64, map);
+}
+
+/// The first clear bit of `bitmap`, which lies in block `place`, below `bits`, whose
+/// inode or block (`first` plus the bit) is at least `lowest` and not quarantined,
+/// nor a block that a loss of power could give back to its file.
 pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     device: &B,
     inode: bool,
@@ -448,7 +455,17 @@ pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     bits: u32,
     first: u32,
     lowest: u32,
+    place: u32,
 ) -> Option<u32> {
+    let mut kept = [0; 4096];
+    let bitmap = if inode {
+        bitmap
+    } else {
+        let kept = &mut kept[..bitmap.len()];
+        kept.copy_from_slice(bitmap);
+        keep_freed(device, place, kept);
+        &*kept
+    };
     // The full bytes before it say nothing, and are most of a full group.
     let start = bitmap.iter().position(|byte| *byte != 0xff)? as u32 * 8;
     (start..bits)
@@ -519,7 +536,7 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
         if !is_good {
             continue;
         }
-        let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest) else {
+        let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest, bitmap) else {
             continue;
         };
         let mut new = Vec::new();

@@ -197,6 +197,8 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
 impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
     fn is_read_only(&self) -> bool { self.device.is_read_only() }
 
+    fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
+
     fn identity(&self) -> usize {
         self.device.identity()
     }

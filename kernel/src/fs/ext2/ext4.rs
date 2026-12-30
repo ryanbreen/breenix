@@ -1,9 +1,9 @@
-//! What ext4 lays down in another way than ext2, for reading: extents, contents
-//! inside of an inode, and checksums (Linux kernel documentation, "ext4 Data
-//! Structures and Algorithms").
+//! What ext4 lays down in another way than ext2: which of its features this driver
+//! reads and writes, contents inside of an inode, and checksums (Linux kernel
+//! documentation, "ext4 Data Structures and Algorithms"). Files in extents are in
+//! `extents.rs`, and the journal in `journal.rs` and `block::journaled`.
 //!
-//! A filesystem with extents, or with a journal and any of it, is mounted
-//! read-only. An inode that was read from an ext4 has its own number and block, in
+//! An inode that was read from an ext4 has its own number and block, in
 //! two fields that ext4 does not use (`Ext2Inode::placed`), because its checksums
 //! and contents need them. Its write puts back what the disk has there.
 
@@ -34,6 +34,10 @@ const READABLE: u32 = RECOVER | META_BG | HAS_EXTENTS | BIT_64 | GUARDED | FLEX_
 const JOURNAL: u32 = 0x4;
 const EXCLUDE_BITMAP: u32 = 0x100;
 const SPARSE_2: u32 = 0x200;
+/// `s_feature_compat` too: the journal has an area of commits in another form, and
+/// orphans are listed in a file (`ORPHANS_LISTED`).
+const FAST_COMMIT: u32 = 0x400;
+const ORPHAN_FILE: u32 = 0x1000;
 /// `s_feature_ro_compat`: copies of the superblock in some groups only, files
 /// whose blocks are counted in 48 bits, descriptors of groups with flags and a
 /// checksum, folders with more folders in them than their count of links can tell,
@@ -45,9 +49,11 @@ const GDT_CSUM: u32 = 0x10;
 const DIR_NLINK: u32 = 0x20;
 const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
+/// The file of orphans can have some.
+const ORPHANS_LISTED: u32 = 0x1_0000;
 /// Those of them that this writes and that ext2 does not have.
 const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE | METADATA_CSUM;
-const WRITTEN_INCOMPATIBLE: u32 = META_BG | HAS_EXTENTS | BIT_64 | FLEX_BG | CSUM_SEED;
+const WRITTEN_INCOMPATIBLE: u32 = RECOVER | META_BG | HAS_EXTENTS | BIT_64 | FLEX_BG | CSUM_SEED;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
@@ -87,7 +93,7 @@ impl Ext2Superblock {
     /// What the features of the filesystem let this driver do. The documentation
     /// says of a bit that one does not know: in `s_feature_incompat`, "it should
     /// not mount"; in `s_feature_ro_compat`, "it can still mount read-only"; and in
-    /// `s_feature_compat`, "it can still read/write". Two of the last are more than
+    /// `s_feature_compat`, "it can still read/write". Some of the last are more than
     /// that for an ext4 here (`has_more_to_keep`).
     ///
     /// The first format has no such words. Compressed, encrypted, or case-folded
@@ -100,7 +106,7 @@ impl Ext2Superblock {
         if needed & !(FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
         } else if needed & !WRITTEN_INCOMPATIBLE != FILETYPE
-            || written & !(SPARSE | LARGE_FILES | WRITTEN) != 0
+            || written & !(SPARSE | LARGE_FILES | WRITTEN | if self.has_journal() { ORPHANS_LISTED } else { 0 }) != 0
             || (self.has_more_to_keep() && self.is_ext4())
         {
             // Every record this driver writes has a file type.
@@ -188,13 +194,18 @@ impl Ext2Superblock {
         false
     }
 
-    /// Its 1024 bytes on the disk, with their checksum.
+    /// Its 1024 bytes on the disk. They are two sectors, of which a loss of power can
+    /// leave one as it was, and nothing on the disk could then be read. All that a
+    /// mount changes is in the first, and the checksum at the end of the second stays:
+    /// `s_snapshot_id`, which no system uses, gets the bits that make it hold.
     pub(super) fn store(&self, bytes: &mut [u8]) {
+        const FREE: usize = 0x184;
         // SAFETY: as in `is_whole`.
         bytes.copy_from_slice(unsafe { &*(self as *const Self).cast::<[u8; 1024]>() });
         if self.seed().is_some() {
-            let sum = sum(!0, &[&bytes[..0x3fc]]);
-            bytes[0x3fc..].copy_from_slice(&sum.to_le_bytes());
+            let wanted = sum_before(long(bytes, 0x3fc), &bytes[FREE + 4..0x3fc]);
+            let free = sum_before(wanted, &[0; 4]) ^ sum(!0, &[&bytes[..FREE]]);
+            bytes[FREE..FREE + 4].copy_from_slice(&free.to_le_bytes());
         }
     }
 
@@ -203,7 +214,7 @@ impl Ext2Superblock {
         self.s_feature_incompat & BIT_64 == 0 || self.later(0x150) == 0
     }
 
-    pub(super) fn needs_replay(&self) -> bool {
+    pub(crate) fn needs_replay(&self) -> bool {
         self.s_rev_level != 0 && { self.s_feature_incompat } & RECOVER != 0
     }
 
@@ -232,10 +243,33 @@ impl Ext2Superblock {
         self.identity[0xe8 - 104..][..4].copy_from_slice(&ino.to_le_bytes());
     }
 
-    /// Whether it has a journal, or maps of what snapshots keep, which no released
-    /// system has. An ext4 with one of them is not written.
+    /// Whether it has a journal on another disk, or one with fast commits, or maps of
+    /// what snapshots keep, which no released system has. An ext4 with one of them is
+    /// not written.
     pub(super) fn has_more_to_keep(&self) -> bool {
-        self.compatible() & (JOURNAL | EXCLUDE_BITMAP) != 0
+        self.compatible() & (FAST_COMMIT | EXCLUDE_BITMAP) != 0
+            || (self.compatible() & JOURNAL != 0 && self.journal().is_none())
+    }
+
+    /// Whether changes go through a journal. An ext3 with nothing of ext4 is written
+    /// as an ext2, and its journal stays empty.
+    pub(crate) fn has_journal(&self) -> bool {
+        self.is_ext4() && self.journal().is_some()
+    }
+
+    /// The inode of the file with orphans, if that can have some.
+    pub(super) fn orphan_file(&self) -> Option<u32> {
+        let has_file = self.compatible() & ORPHAN_FILE != 0 && self.written(ORPHANS_LISTED);
+        has_file.then(|| self.later(0x280))
+    }
+
+    /// The file with orphans has none.
+    pub(super) fn empty_orphan_file(&mut self) {
+        self.s_feature_ro_compat &= !ORPHANS_LISTED;
+    }
+
+    pub(super) fn has_wide_numbers(&self) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_incompat } & BIT_64 != 0
     }
 
     /// The inode with the journal, if it is on this device.
@@ -296,6 +330,27 @@ pub(super) fn is_inode(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> boo
     inode_sum(superblock, ino, raw).is_none_or(|(sum, is_long)| {
         sum & 0xffff == word(raw, 124) && (!is_long || sum >> 16 == word(raw, 130))
     })
+}
+
+/// What `sum` was before it went over `bytes`, when it is `after` behind them.
+fn sum_before(after: u32, bytes: &[u8]) -> u32 {
+    /// Eight steps back from each first byte.
+    const BACK: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut first = 0;
+        while first < 256 {
+            let mut value = (first as u32) << 24;
+            let mut bit = 0;
+            while bit < 8 {
+                value = if value >> 31 != 0 { (value ^ 0x82f6_3b78) << 1 | 1 } else { value << 1 };
+                bit += 1;
+            }
+            table[first] = value;
+            first += 1;
+        }
+        table
+    };
+    bytes.iter().rev().fold(after, |sum, byte| sum << 8 ^ BACK[(sum >> 24) as usize] ^ u32::from(*byte))
 }
 
 /// Put the checksum into inode `ino`, all of whose bytes are `raw`.

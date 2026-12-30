@@ -54,8 +54,9 @@ fn ext2_schedule_current_wait(){PARKED.with(|q|assert!(!q.get().unwrap().upgrade
 extern crate alloc;use std::{cell::Cell,sync::Arc};
 thread_local!{static HELD:Cell<usize> =const{Cell::new(0)};static CROWDED:Cell<usize> =const{Cell::new(0)};static WAITS:Cell<usize> =const{Cell::new(0)};static BROKEN:Cell<bool> =const{Cell::new(false)};}
 mod mount_device{pub struct MountDevice;impl MountDevice{pub fn has_room(&self)->bool{super::CROWDED.get()==0}
+pub fn close(&self){assert_eq!(super::HELD.get(),1,"a transaction ends without the guard");}
 pub fn make_room(&self)->Result<(),()>{assert_eq!(super::HELD.get(),0,"the disk is waited for with the guard");super::WAITS.set(super::WAITS.get()+1);if super::BROKEN.get(){return Err(());}super::CROWDED.set(super::CROWDED.get()-1);Ok(())}}}
-struct Ext2Fs{device:Arc<mount_device::MountDevice>}
+struct Ext2Fs{device:Arc<mount_device::MountDevice>}impl Ext2Fs{fn ask_for_freed(&self){}}
 struct Custody;fn ext2_kill_custody(_:&())->Custody{Custody}fn readers_first(_:&'static MountSlot){assert_eq!(HELD.get(),0);}
 struct MountSlot{fs:(),waiters:()}static SLOT:MountSlot=MountSlot{fs:(),waiters:()};
 struct Inner(Option<Ext2Fs>);impl Drop for Inner{fn drop(&mut self){HELD.set(HELD.get()-1);}}

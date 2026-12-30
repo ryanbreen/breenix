@@ -1,7 +1,7 @@
 //! Trees of extents with many levels, against a model, and as e2fsprogs reads them.
 use crate::block::{write_behind::Role, BlockDevice, BlockError};
 use crate::damage::Random;
-use crate::ext2::{write::Preallocation, Ext2Fs, EXT2_ROOT_INO};
+use crate::ext2::{write::Preallocation, Ext2Fs, EXT2_ROOT_INO, HOST_ROOM};
 use crate::ext4_images::{open_disk, run};
 use crate::images::{disk, resize};
 use crate::indexed::{e2fsprogs, folder, Disk};
@@ -15,6 +15,13 @@ fn made(folder: &Path, options: &str, size: &str) -> Disk {
     let path = image.to_str().unwrap();
     run("mke2fs", &["-q", "-F", "-t", "ext4", "-b", "1024", "-N", "64", "-O", options, path, size]);
     disk(std::fs::read(&image).unwrap())
+}
+
+/// A mount that holds a megabyte back.
+fn mounted(disk: &Disk) -> Ext2Fs {
+    HOST_ROOM.set(1 << 20);
+    let fs = open_disk(disk, false).unwrap();
+    if fs.device.has_log() { fs } else { fs.host_hold_back(1 << 20) }
 }
 
 fn preallocate(fs: &mut Ext2Fs, ino: u32, at: usize, length: usize) {
@@ -45,9 +52,9 @@ fn shape(folder: &Path, disk: &Disk, file: &str) -> (usize, usize) {
 fn a_tree_of_many_levels_is_equal_to_its_model() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("trees");
-    for (seed, options) in ["extent,^has_journal", "extent,^has_journal,^metadata_csum,^64bit"].into_iter().enumerate() {
+    for (seed, options) in ["extent,^has_journal", "extent,^has_journal,^metadata_csum,^64bit", "extent"].into_iter().enumerate() {
         let disk = made(&folder, options, "48M");
-        let mut fs = open_disk(&disk, false).unwrap().host_hold_back(1 << 20);
+        let mut fs = mounted(&disk);
         let free = fs.statfs().free_blocks;
         let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
         let mut random = Random::new(seed as u64);
@@ -101,21 +108,67 @@ fn a_tree_of_many_levels_is_equal_to_its_model() {
 fn a_file_that_grows_has_few_extents() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("trees-grow");
-    let disk = made(&folder, "extent,^has_journal", "96M");
-    let mut fs = open_disk(&disk, false).unwrap().host_hold_back(1 << 20);
-    let files = ["one", "two"].map(|name| fs.create_node(EXT2_ROOT_INO, name, 0o100644, 0, 0, 0).unwrap());
-    let bytes = [7; 128 << 10];
-    for part in 0..240 {
-        for ino in files {
-            assert_eq!(fs.write_file_range(ino, part * bytes.len() as u64, &bytes).unwrap(), bytes.len());
+    for options in ["extent,^has_journal", "extent"] {
+        let disk = made(&folder, options, "96M");
+        let mut fs = mounted(&disk);
+        let files = ["one", "two"].map(|name| fs.create_node(EXT2_ROOT_INO, name, 0o100644, 0, 0, 0).unwrap());
+        let bytes = [7; 128 << 10];
+        for part in 0..240 {
+            for ino in files {
+                assert_eq!(fs.write_file_range(ino, part * bytes.len() as u64, &bytes).unwrap(), bytes.len());
+            }
+        }
+        fs.sync().unwrap();
+        assert_clean(&folder, &disk, "two files");
+        for name in ["one", "two"] {
+            // 30 MB in groups of 8 MB.
+            let (_, extents) = shape(&folder, &disk, name);
+            assert!(extents <= 24, "{name}: {extents}");
         }
     }
-    fs.sync().unwrap();
-    assert_clean(&folder, &disk, "two files");
-    for name in ["one", "two"] {
-        // 30 MB in groups of 8 MB.
-        let (_, extents) = shape(&folder, &disk, name);
-        assert!(extents <= 24, "{name}: {extents}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A file with holes can be as long as 2^32 blocks. Beyond two terabytes it has its
+/// bytes where they were written, and it gives them back.
+#[test]
+fn a_file_has_bytes_beyond_two_terabytes() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("trees-long");
+    for options in ["extent,^has_journal", "extent"] {
+        let disk = made(&folder, options, "16M");
+        let mut fs = mounted(&disk);
+        let free = fs.statfs().free_blocks;
+        let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
+        let end = BLOCK as u64 * u64::from(u32::MAX);
+        let places = [5, 1 << 31, 1 << 32, (2 << 40) - 700, (2 << 40) + 5000, 3 << 40, end - 9000];
+        for (index, at) in places.into_iter().enumerate() {
+            assert_eq!(fs.write_file_range(ino, at, &[index as u8 + 1; 1500]).unwrap(), 1500);
+        }
+        assert!(fs.write_file_range(ino, end + BLOCK as u64, &[1]).is_err());
+        fs.sync().unwrap();
+        assert_clean(&folder, &disk, options);
+        drop(fs);
+        let mut fs = mounted(&disk);
+        let inode = fs.read_inode(ino).unwrap();
+        assert_eq!(inode.size(), end - 7500);
+        for (index, at) in places.into_iter().enumerate() {
+            let around = [vec![0; if at > 9 { 9 } else { 0 }], vec![index as u8 + 1; 1500], vec![0; if at < end - 9000 { 9 } else { 0 }]].concat();
+            let from = if at > 9 { at - 9 } else { at };
+            assert!(fs.read_file_range(&inode, from, around.len()).unwrap() == around, "{options}: {at}");
+        }
+        let (_, extents) = shape(&folder, &disk, "file");
+        assert!((7..=14).contains(&extents), "{extents}");
+        resize(&mut fs, ino, (2 << 40) + 5700).unwrap();
+        let inode = fs.read_inode(ino).unwrap();
+        assert!(fs.read_file_range(&inode, (2 << 40) + 5000, 5000).unwrap() == [5; 700]);
+        fs.sync().unwrap();
+        assert_clean(&folder, &disk, options);
+        fs.unlink_in_dir(EXT2_ROOT_INO, "file").unwrap();
+        fs.host_reclaim(ino);
+        fs.sync().unwrap();
+        assert_clean(&folder, &disk, options);
+        assert_eq!(fs.statfs().free_blocks, free);
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

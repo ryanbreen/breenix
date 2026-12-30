@@ -29,11 +29,18 @@
 //! before it takes that (`make_room`). Then no write waits with the lock: there
 //! is a place for each block of one step, and memory for it when no one else has
 //! any (`Held::spare`).
+//!
+//! On a filesystem with a journal the order is that of its commits instead
+//! (`journaled`).
 
 use super::{cache_kernel::SystemCache, BlockDevice, BlockError};
 use crate::sync::{SleepLock, SpinLock};
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+#[path = "journaled.rs"]
+mod journaled;
+pub(crate) use journaled::Place;
 
 /// What a block is to its filesystem. The order of the first seven is the order
 /// in which an epoch's blocks are written.
@@ -134,6 +141,8 @@ struct Slot {
     role: Role,
     /// The next in its chain of `heads`, the newer version of a block first.
     next: u32,
+    /// Whether it was written as `Role::Freed`.
+    freed: bool,
     bytes: Vec<u8>,
 }
 
@@ -149,13 +158,21 @@ struct Held {
     /// Memory for as many blocks as one step can need, for when there is no
     /// other. What frees memory can be waiting for that step.
     spare: Vec<Vec<u8>>,
+    /// Whether an epoch is a transaction of the journal. Then only `close` ends one.
+    is_journaled: bool,
+    /// The slots with something for the journal, and the most of them that fit in it,
+    /// or 0 without one.
+    logged: usize,
+    most_logged: usize,
+    /// How many blocks became free in the open transaction, and in those that ended.
+    freed: [u32; 2],
 }
 
 impl Held {
     fn new(limit: usize, step: usize) -> Option<Self> {
         let mut held = Self {
             slots: Vec::new(), free: Vec::new(), heads: Vec::new(), order: VecDeque::new(), open: 1, roles: 0,
-            spare: Vec::new(),
+            spare: Vec::new(), is_journaled: false, logged: 0, most_logged: 0, freed: [0; 2],
         };
         held.spare.try_reserve_exact(step).ok()?;
         held.slots.try_reserve_exact(limit).ok()?;
@@ -197,6 +214,11 @@ impl Held {
     /// The version of `block` that a write of `role` changes in place. Without
     /// one, the open epoch is one that a new version can go to.
     fn place(&mut self, block: u64, role: Role) -> Option<usize> {
+        if self.is_journaled {
+            let at = self.find(block).filter(|at| self.slots[*at].epoch == self.open)?;
+            self.slots[at].freed |= role == Role::Freed;
+            return Some(at);
+        }
         let ends = match role {
             Role::Alone => true,
             Role::Freed => self.has(&[Role::Pointers, Role::NamesGone, Role::Inode, Role::NamesNew]),
@@ -223,9 +245,10 @@ impl Held {
     }
 
     fn insert(&mut self, block: u64, role: Role, bytes: Vec<u8>) {
+        let freed = role == Role::Freed;
         let role = if role == Role::Freed { Role::Taken } else { role };
         let head = self.head(block);
-        let slot = Slot { block, epoch: self.open, role, next: self.heads[head], bytes };
+        let slot = Slot { block, epoch: self.open, role, next: self.heads[head], freed, bytes };
         let at = match self.free.pop() {
             Some(at) => {
                 self.slots[at as usize] = slot;
@@ -239,10 +262,20 @@ impl Held {
         self.heads[head] = at;
         self.order.push_back(at);
         self.roles |= 1 << role as u16;
-        if role == Role::Alone { self.close(); }
+        self.logged += usize::from(role != Role::Data);
+        if role == Role::Alone && !self.is_journaled { self.close(); }
     }
 
     fn remove(&mut self, at: u32) -> Vec<u8> {
+        self.leave(at);
+        self.free.push(at);
+        let slot = &mut self.slots[at as usize];
+        self.logged -= usize::from(slot.role != Role::Data);
+        core::mem::take(&mut slot.bytes)
+    }
+
+    /// Nobody finds this version any more.
+    fn leave(&mut self, at: u32) {
         let head = self.head(self.slots[at as usize].block);
         let next = self.slots[at as usize].next;
         if self.heads[head] == at {
@@ -252,8 +285,6 @@ impl Held {
             while self.slots[before].next != at { before = self.slots[before].next as usize; }
             self.slots[before].next = next;
         }
-        self.free.push(at);
-        core::mem::take(&mut self.slots[at as usize].bytes)
     }
 }
 
@@ -263,6 +294,7 @@ struct Writer {
     batch: Vec<(Role, u64, u32)>,
     next: usize,
     bytes: Vec<u8>,
+    log: Option<journaled::Log>,
 }
 
 pub(crate) struct WriteBehind {
@@ -286,6 +318,8 @@ pub(crate) struct WriteBehind {
     /// Told of the first block that is held back, and (true) when half of the
     /// room is used.
     wake: fn(bool),
+    /// Whether there is no room before the next commit (`want_commit`).
+    wanted: AtomicBool,
 }
 
 /// The disk did not refuse this: the same write can succeed later.
@@ -300,7 +334,7 @@ impl WriteBehind {
         let sector = disk.block_size();
         if sector == 0 || size > LARGEST || size % sector != 0 { return None; }
         let limit = (bytes / size).max(2 * step);
-        let mut writer = Writer { batch: Vec::new(), next: 0, bytes: Vec::new() };
+        let mut writer = Writer { batch: Vec::new(), next: 0, bytes: Vec::new(), log: None };
         writer.batch.try_reserve_exact(limit).ok()?;
         writer.bytes.try_reserve_exact(RUN).ok()?;
         let behind = Self {
@@ -317,6 +351,7 @@ impl WriteBehind {
             ended: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             wake,
+            wanted: AtomicBool::new(false),
         };
         behind.refill().then_some(behind)
     }
@@ -351,8 +386,11 @@ impl WriteBehind {
     pub(crate) fn has_room(&self) -> bool { self.has_room_beside(0) }
 
     /// The same with `more` blocks held back besides.
-    fn has_room_beside(&self, more: usize) -> bool {
-        self.used() + more + self.step <= self.limit && self.held.lock().spare.len() >= self.step
+    pub(crate) fn has_room_beside(&self, more: usize) -> bool {
+        if self.used() + more + self.step > self.limit { return false; }
+        let held = self.held.lock();
+        held.spare.len() >= self.step && (!held.is_journaled
+            || (held.logged + more + self.step <= held.most_logged && !self.wanted.load(Ordering::Acquire)))
     }
 
     /// Give back the cache's clean copies of the device blocks from `start` to
@@ -577,16 +615,19 @@ impl WriteBehind {
 
     /// Give the disk all that was held back when this began.
     pub(crate) fn write_back(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+        // With a journal, something can be to be revoked though no block waits.
+        if self.is_journaled() { return self.write_journaled(cache, disk, || true); }
         self.write_while(cache, disk, || !self.is_empty())
     }
 
-    /// Wait until this `has_room`. The caller has no lock that others of the
-    /// mount wait for.
-    pub(crate) fn make_room(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
-        self.make_room_beside(0, cache, disk)
+    /// The same until only a small part of the room is in use.
+    pub(crate) fn write_most(&self, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+        self.write_while(cache, disk, || self.used() > self.limit / 8)
     }
 
-    fn make_room_beside(&self, more: usize, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
+    /// Wait until this `has_room_beside`. The caller has no lock that others of the
+    /// mount wait for.
+    pub(crate) fn make_room_beside(&self, more: usize, cache: &SystemCache, disk: &dyn BlockDevice) -> Result<(), BlockError> {
         // What the disk takes leaves its memory to the spare blocks.
         self.write_while(cache, disk, || !(self.refill() && self.has_room_beside(more)))?;
         if self.refill() { Ok(()) } else { Err(BlockError::OutOfMemory) }
@@ -594,6 +635,7 @@ impl WriteBehind {
 
     /// `write_back`, unless `needed` is false, also once another has written.
     fn write_while(&self, cache: &SystemCache, disk: &dyn BlockDevice, needed: impl Fn() -> bool) -> Result<(), BlockError> {
+        if self.is_journaled() { return self.write_journaled(cache, disk, needed); }
         if self.stopped.is_set() { return Err(BlockError::IoError); }
         if !needed() { return Ok(()); }
         let mut writer = self.writer.lock();
@@ -634,7 +676,7 @@ impl WriteBehind {
 
     /// One request, with the blocks of one role that lie together.
     fn write_run(&self, cache: &SystemCache, disk: &dyn BlockDevice, writer: &mut Writer) -> Result<(), BlockError> {
-        let Writer { batch, next, bytes } = writer;
+        let Writer { batch, next, bytes, .. } = writer;
         let run = &batch[*next..];
         let (role, first, _) = run[0];
         let count = run.iter().take(RUN / self.size).enumerate()
@@ -676,6 +718,7 @@ impl WriteBehind {
         let round = self.begun.fetch_add(1, Ordering::AcqRel) + 1;
         // Also a mount that holds nothing back can have stopped.
         let result = self.write_back(cache, disk).and_then(|()| {
+            if self.is_journaled() { return self.keep_rest(cache, disk); }
             let result = disk.flush();
             cache.count_flush();
             result
@@ -848,7 +891,7 @@ mod tests {
         assert_eq!(written(), 0);
         behind.write(system_cache(), &disk, Role::Data, 400, &[1; SIZE], true).unwrap();
         assert!(behind.has_room() && written() == 64);
-        behind.make_room(system_cache(), &disk).unwrap();
+        behind.make_room_beside(0, system_cache(), &disk).unwrap();
         assert_eq!(written(), 64, "room was made that was there");
         // Room for a step, and none for one more block beside it.
         for block in 300..347 { behind.write(system_cache(), &disk, Role::Data, block * 2, &[1; SIZE], true).unwrap(); }
