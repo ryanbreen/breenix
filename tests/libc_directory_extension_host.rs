@@ -45,6 +45,12 @@ mod block {
         fn holds_back(&self) -> bool {
             false
         }
+        #[allow(dead_code)] // As above.
+        fn keep_freed(&self, _: u64, _: &mut [u8]) {}
+        #[allow(dead_code)] // As above.
+        fn check_place(&self, _: u64, _: usize) -> Result<(), BlockError> {
+            Ok(())
+        }
     }
 }
 struct Ext2Superblock;
@@ -55,6 +61,27 @@ impl Ext2Superblock {
 }
 struct Ext2BlockGroupDesc {
     bg_block_bitmap: u32,
+}
+/// One with its blocks in the older form.
+struct Ext2Inode {
+    i_block: [u32; 15],
+    i_faddr: u32,
+}
+impl Ext2Inode {
+    fn has_extents(&self, _: &Ext2Superblock) -> bool {
+        false
+    }
+}
+/// tools/ext2-host-tests has folders in extents.
+mod extents {
+    use super::{BlockDevice, BlockError, Ext2Inode, Ext2Superblock};
+    type Run = Result<(Option<u32>, u32), BlockError>;
+    pub fn run<B: BlockDevice + ?Sized>(_: &B, _: &Ext2Inode, _: &Ext2Superblock, _: u32) -> Run {
+        unreachable!()
+    }
+    pub fn way<B: BlockDevice + ?Sized>(_: &B, _: &Ext2Inode, _: &Ext2Superblock, _: u32) -> Result<[u32; 5], BlockError> {
+        unreachable!()
+    }
 }
 #[path = "../kernel/src/fs/ext2/directory_extension.rs"]
 mod directory_extension;
@@ -177,9 +204,9 @@ fn publish_initializes_double_indirect_children_before_references() {
     transaction.write_block(2, &child).unwrap();
     transaction.write_block(3, &[0x55; 512]).unwrap();
     transaction.write_block(4, &[0x77; 512]).unwrap();
-    let mut addresses = [0; 15];
-    addresses[13] = 1;
-    let order = transaction.block_order(addresses, 12 + 128, 3).unwrap();
+    let mut inode = Ext2Inode { i_block: [0; 15], i_faddr: 0 };
+    inode.i_block[13] = 1;
+    let order = transaction.block_order(&inode, &Ext2Superblock, 12 + 128, 3).unwrap();
     transaction.publish(&order).unwrap();
     assert_eq!(*disk.trace.lock(), [0, 3, 2, 1, 4]);
 }
