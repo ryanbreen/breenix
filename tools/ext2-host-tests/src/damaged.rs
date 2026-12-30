@@ -90,6 +90,39 @@ fn a_symlink_longer_than_its_block_is_an_error() {
     }
 }
 
+/// A map of three levels in which every pointer of a level names the same
+/// block has a thousand million names on a disk of 512 blocks.
+#[test]
+fn a_map_that_names_a_block_again_and_again_costs_no_more_than_the_disk() {
+    for keep in [0u64, 13 * 4096] {
+        let (mut fs, data, _) = directory_fixture();
+        let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
+        fs.write_file_range(ino, 0, &[7; 14 * 4096]).unwrap();
+        let mut inode = fs.read_inode(ino).unwrap();
+        inode.i_block[14] = 100;
+        (inode.i_size, inode.i_dir_acl) = (0, 1 << 10);
+        fs.write_inode(ino, &inode).unwrap();
+        {
+            let mut bytes = data.lock().unwrap();
+            for block in 100..103u32 {
+                let at = block as usize * 4096;
+                bytes[at..at + 4096].chunks_exact_mut(4).for_each(|pointer| pointer.copy_from_slice(&(block + 1).to_le_bytes()));
+            }
+            bytes[3 * 4096 + 12] = 0xf0;
+        }
+        let ticket = fs.begin_resize_file_as(ino, keep, false).unwrap().unwrap();
+        fs.finish_host_shrink(ticket).unwrap();
+        let inode = fs.read_inode(ino).unwrap();
+        assert_eq!((inode.size(), inode.i_block[14]), (keep, 0));
+        let kept = fs.read_file_range(&inode, 0, usize::MAX).unwrap();
+        assert!(kept.len() as u64 == keep && kept.iter().all(|byte| *byte == 7));
+        // The disk goes on, and the file does too.
+        fs.write_file_range(ino, keep, &[9; 4096]).unwrap();
+        fs.unlink_in_dir(EXT2_ROOT_INO, "file").unwrap();
+        fs.host_reclaim(ino);
+    }
+}
+
 /// 1 KiB blocks, each of them pointers to block 5.
 struct Pointers;
 

@@ -215,6 +215,10 @@ pub(super) struct Reclaim {
     inode: Ext2Inode,
     batch: Option<Batch>,
     tree_done: bool,
+    /// How many blocks the map has named so far. A map that names more than
+    /// the disk has is damaged, and names some of them again and again: up to
+    /// a thousand million times on a small disk. The rest of it is dropped.
+    taken: u64,
     keep: u64,
     free_inode: bool,
     inode_published: bool,
@@ -245,6 +249,7 @@ impl Reclaim {
             inode,
             batch: None,
             tree_done: false,
+            taken: 0,
             keep: 0,
             free_inode: true,
             inode_published: false,
@@ -262,6 +267,7 @@ impl Reclaim {
             inode,
             batch: None,
             tree_done: false,
+            taken: 0,
             keep,
             free_inode: false,
             inode_published: true,
@@ -281,14 +287,20 @@ impl Reclaim {
         }
         if self.batch.is_none() {
             if *budget == 0 { return Ok(false); }
+            let left = u64::from(fs.superblock.s_blocks_count).saturating_sub(self.taken);
+            if left == 0 {
+                log::warn!("ext2: inode {} names more blocks than the disk has", ino);
+
+            }
             let tail = super::file::take_tail_blocks(
                 fs.device.as_ref(),
                 &fs.superblock,
                 self.inode.i_block,
-                BATCH_BLOCKS.min(*budget),
+                BATCH_BLOCKS.min(*budget).min(left as usize),
                 self.keep,
             )
             .map_err(failed)?;
+            self.taken += tail.blocks.len() as u64;
             *budget -= tail.blocks.len().max(1);
             for block in &tail.blocks {
                 hold(fs.device.as_ref(), false, *block);

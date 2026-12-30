@@ -12,7 +12,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 #[derive(Clone, Default)]
 pub struct Disk {
     pub bytes: Arc<Mutex<Vec<u8>>>,
-    writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
+    pub writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
     flushes: Arc<Mutex<Vec<usize>>>,
     flush_fails: Arc<AtomicBool>,
     /// How many writes come before the next one that lands and says it did not.
@@ -24,6 +24,7 @@ pub struct Disk {
 impl BlockDevice for Disk {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         let at = block as usize * 512;
+
         buf[..512].copy_from_slice(self.bytes.lock().unwrap().get(at..at + 512).ok_or(BlockError::OutOfBounds)?);
         Ok(())
     }
