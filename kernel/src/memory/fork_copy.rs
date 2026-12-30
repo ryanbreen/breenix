@@ -36,10 +36,17 @@
 //! claim with no lock held ends with the copy. The waiter may be on the CPU
 //! that the parked fork needs, so it gives the CPU up if the wait is not short.
 //!
-//! The child's table stays unpublished until the fork takes the lock again.
-//! A file revocation that finds no row for a binding of that table waits,
-//! with its locks released, until the fork publishes or abandons the child
-//! (`forming`), so it never passes over a child that is about to appear.
+//! The child's table stays unpublished until the fork takes the lock again,
+//! and stops forming only there, under the lock that publishes it. So one hold
+//! of the lock finds a child either forming or as a row, or it was abandoned;
+//! two holds can miss it between them. A file revocation that finds a
+//! binding's child forming (`file_map::live_space`), and a shared-memory one
+//! that finds any (`any_forming`), waits with its locks released
+//! (`wait_for_child`, `wait_for_children`) and looks again.
+//!
+//! These waits are the only ones for a fork. A loop around
+//! `scheduler::yield_current` is none: in a system call that only asks for a
+//! switch, and the parked fork may need this CPU.
 //!
 //! A CLONE_VM thread can fork the table it shares with another row. Fork
 //! checks its PROCESS_MANAGER guard with `after_fork_copy` to serialize
@@ -105,6 +112,11 @@ pub(crate) fn wait_for_claim(root: u64) {
 /// has published or abandoned it.
 pub(crate) fn wait_for_child(space: u64) {
     wait_while(|| forming(space));
+}
+
+/// Wait, holding no lock, until no fork builds a child table.
+pub(crate) fn wait_for_children() {
+    wait_while(any_forming);
 }
 
 /// A copy is short, but its fork may be parked on the mapping lock first, and
@@ -187,8 +199,9 @@ pub(crate) fn forming(space: u64) -> bool {
 }
 
 /// Under PM, no unpublished fork table can escape a global shm revocation.
-/// The caller releases PM and retries while this is true, allowing a child
-/// whose pages were copied outside PM to publish before the revocation scans.
+/// While this is true the caller releases PM and waits (`wait_for_children`),
+/// allowing a child whose pages were copied outside PM to publish before the
+/// revocation scans.
 pub(crate) fn any_forming() -> bool {
     FORMING
         .iter()

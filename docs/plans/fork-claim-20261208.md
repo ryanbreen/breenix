@@ -107,3 +107,13 @@ its own claim" for a thread of the same process, and "a CPU makes one fork copy 
 process. Two threads that fork while three others write to memory did it in seconds
 (`cow_stress_test`). `CLAIMS` and `FORMING` now have a place for each fork, `COPYING` stays per CPU
 because a copy does not park, and a fork that waits for another gives its CPU up.
+
+Two rules follow, both from the review of that change:
+
+- **One way to wait.** Whoever finds a fork under way waits with `wait_for_claim`, `wait_for_child`,
+  or `wait_for_children`, which give the CPU up. A loop of `yield_current` does not: in a system call
+  it only asks for a switch later, so on one CPU the fork never gets its turn.
+- **A child is found at every moment.** Its mappings are published with the binding, but its row comes
+  later. A revocation that finds no row for a space therefore asks `forming` in the same hold of
+  PROCESS_MANAGER. If the child is being formed, it waits and looks again; `tests/fork_races_test.py`
+  puts the publication at each point between the steps.

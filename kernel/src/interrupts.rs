@@ -926,6 +926,39 @@ fn resolve_stale_translation(
     true
 }
 
+/// Whether the user-copy routine's access may run again after a fault that no
+/// step resolved, because the page is mapped for it by now, or marked for
+/// copy-on-write: another thread broke the page's copy meanwhile, and a fork may
+/// have marked it since. Without this look the system call would fail with
+/// EFAULT for a buffer that is there. A fault that got no memory for its copy is
+/// not looked at again (`Regime::step`). A user-mode fault has the same look
+/// where its signal is raised (`page_fault_handler`).
+fn copy_fault_raced_mapping(
+    addr: VirtAddr,
+    error_code: PageFaultErrorCode,
+    cr3: u64,
+    regime: &crate::memory::fault::Regime,
+) -> bool {
+    use crate::memory::address_space::Lookup;
+    use x86_64::structures::paging::PageTableFlags;
+
+    let mut needed = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    if error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
+        needed |= PageTableFlags::WRITABLE;
+    }
+    let Some(space) = fault_space(cr3) else {
+        return false;
+    };
+    crate::memory::fault::retried(false, crate::memory::fault::resolve(regime, space, false, |_mapping| {
+        let _tables = space.tables();
+        if resolve_stale_translation(cr3, addr, needed, true) {
+            Lookup::Resolved
+        } else {
+            Lookup::Unhandled
+        }
+    }))
+}
+
 /// Break copy-on-write for the page at `faulting_addr` in `page_table`, the
 /// table rooted at `cr3`. Mapping lock and page-table lock held.
 fn resolve_cow_write(
@@ -1110,7 +1143,8 @@ extern "x86-interrupt" fn page_fault_handler(
                 || (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                     && handle_stack_growth(addr, cr3, false, &regime))
                 || file_mapping_fault(cr2, error_code, cr3, false, &regime)
-                    == crate::memory::file_map::FaultOutcome::Resolved;
+                    == crate::memory::file_map::FaultOutcome::Resolved
+                || copy_fault_raced_mapping(addr, error_code, cr3, &regime);
             drop(regime);
             if !resolved {
                 // SAFETY: redirects this kernel-mode frame to a label in the

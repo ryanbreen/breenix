@@ -277,7 +277,7 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
             let guard = crate::process::manager();
             if crate::memory::fork_copy::any_forming() {
                 drop(guard);
-                crate::task::scheduler::yield_current();
+                crate::memory::fork_copy::wait_for_children();
                 continue;
             }
             let Some(manager) = guard.as_ref() else {

@@ -3863,21 +3863,19 @@ impl MapState {
             };
             if low < stop {
                 match live_space(pid, space_id) {
-                    // A binding with no live address space may be a fork's
-                    // child, copied but not yet published: wait, with no
-                    // lock held, for the fork to publish or abandon it, then
-                    // run this section again, so a child that appears keeps
-                    // no revoked page.
-                    None if super::fork_copy::forming(space_id) => {
+                    // Wait, with no lock held, for the fork to publish or
+                    // abandon the child, then run this section again, so a
+                    // child that appears keeps no revoked page.
+                    SpaceState::Forming => {
                         super::fork_copy::wait_for_child(space_id);
                         continue;
                     }
                     // The binding's process exec'd or exited: no thread runs
                     // in its old table, and the table holds its own references.
-                    None => {}
+                    SpaceState::Gone => {}
                     // A fork copying the space holds its page-table lock for
                     // the copy, so this waits for the copy to end.
-                    Some(space) => {
+                    SpaceState::Live(space) => {
                         let mut tables = space.tables();
                         let inner = self.state.inner.lock();
                         let rec = inner.bindings.iter().find(|rec| rec.id == rec_id);
@@ -3931,22 +3929,40 @@ enum Entries {
     Stores,
 }
 
+/// What `live_space` found of a binding's address space.
+enum SpaceState {
+    Live(Arc<crate::memory::address_space::AddressSpace>),
+    /// A fork's child, whose pages may be copied, and which is not published yet.
+    Forming,
+    /// No row has it, and none will.
+    Gone,
+}
+
 /// The live address space a binding maps into: its process's, or, once that
 /// row has left a space its CLONE_VM siblings still run on, a sibling's. A
 /// binding whose space has no row left no longer matches: no thread runs in
 /// its old table, and the table holds its own frame references. Takes
 /// PROCESS_MANAGER, briefly, with no lock of the address space or the cache
 /// held.
-fn live_space(pid: ProcessId, space: u64) -> Option<Arc<crate::memory::address_space::AddressSpace>> {
+///
+/// A space without a row is asked for among the forming ones in the same hold:
+/// a fork publishes its child and stops forming it in one section, so a
+/// question after this one could miss the child in both places.
+fn live_space(pid: ProcessId, space: u64) -> SpaceState {
     crate::process::with_process_manager(|manager| {
         let matches = |row: &Process| {
             row.address_space.as_ref().filter(|candidate| candidate.id() == space).cloned()
         };
-        manager.get_process(pid).and_then(matches).or_else(|| {
+        let live = manager.get_process(pid).and_then(matches).or_else(|| {
             manager.iter_processes().find_map(|(_, row)| if row.is_tombstone() { None } else { matches(row) })
-        })
+        });
+        match live {
+            Some(space) => SpaceState::Live(space),
+            None if super::fork_copy::forming(space) => SpaceState::Forming,
+            None => SpaceState::Gone,
+        }
     })
-    .flatten()
+    .unwrap_or(SpaceState::Gone)
 }
 
 /// Remove one entry. Returns false when its descriptor and custody record

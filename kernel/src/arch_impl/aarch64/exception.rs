@@ -1015,9 +1015,9 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 }
             }
 
-            // A page another CPU was remapping under the process manager when
-            // this EL0 access found it: retried once the change is complete.
-            if from_el0 && el0_fault_raced_mapping(far, iss, &regime) {
+            // A page another CPU was remapping when this access found it:
+            // retried once the change is complete.
+            if fault_raced_mapping(frame_ref.elr, from_el0, far, iss, &regime) {
                 return;
             }
             drop(regime);
@@ -2378,7 +2378,15 @@ fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate:
 /// The page may also be marked for copy-on-write by now: another thread broke
 /// the copy before this fault's own copy-on-write step, and a fork has marked
 /// the page again since. The retried write faults on the mark and copies.
-fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Regime) -> bool {
+///
+/// The same holds for the user-copy routine on a system call's buffer: its
+/// accesses have EL0's rights, and without this look the call would fail with
+/// EFAULT for a buffer that is there. A fault that got no memory for its copy
+/// is not looked at again (`Regime::step`).
+fn fault_raced_mapping(elr: u64, from_el0: bool, far: u64, iss: u32, regime: &crate::memory::fault::Regime) -> bool {
+    if !from_el0 && crate::syscall::userptr::uaccess_fixup(elr, far).is_none() {
+        return false;
+    }
     let dfsc = iss & 0x3F;
     if !(0x04..=0x07).contains(&dfsc) && !(0x0D..=0x0F).contains(&dfsc) {
         return false;
@@ -2387,8 +2395,8 @@ fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Re
     let Some(space) = fault_space() else {
         return false;
     };
-    // A busy lock is retried: the refault returns to EL0.
-    crate::memory::fault::retried(true, crate::memory::fault::resolve(regime, space, true, |_mapping| {
+    // A busy lock is retried: the access faults again.
+    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(regime, space, from_el0, |_mapping| {
         let _tables = space.tables();
         if el0_entry_allows(far, write) {
             Lookup::Resolved
@@ -2396,6 +2404,15 @@ fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Re
             Lookup::Unhandled
         }
     }))
+}
+
+/// Whether the valid page descriptor `entry` allows an EL0 access.
+fn el0_leaf_allows(entry: u64, write: bool) -> bool {
+    let el0_access = entry & (1 << 6) != 0;
+    let read_only = entry & (1 << 7) != 0;
+    let accessed = entry & (1 << 10) != 0;
+    let copy_on_write = entry & super::paging::DESC_SW_COW != 0;
+    el0_access && accessed && !(write && read_only && !copy_on_write)
 }
 
 /// Whether TTBR0's tables now map `far` for an EL0 access (a write if
@@ -2422,11 +2439,7 @@ fn el0_entry_allows(far: u64, write: bool) -> bool {
             return false;
         }
         if level == 3 {
-            let el0_access = entry & (1 << 6) != 0;
-            let read_only = entry & (1 << 7) != 0;
-            let accessed = entry & (1 << 10) != 0;
-            let copy_on_write = entry & super::paging::DESC_SW_COW != 0;
-            if !el0_access || !accessed || (write && read_only && !copy_on_write) {
+            if !el0_leaf_allows(entry, write) {
                 return false;
             }
             // SAFETY: invalidates this CPU's translations of one page.

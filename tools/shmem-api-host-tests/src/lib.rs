@@ -205,7 +205,14 @@ thread_local! {
 }
 pub mod task {
     pub mod park {
+        thread_local! {
+            /// A thread that waits for this CPU, and runs once it is given up.
+            pub static PARKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+        }
         pub fn retry_pause() {
+            if let Some(thread) = PARKED.take() {
+                thread();
+            }
             std::thread::yield_now();
         }
     }
@@ -229,7 +236,10 @@ pub mod task {
         pub fn current_cpu() -> usize {
             0
         }
+        /// Only asks for a switch, which a system call does not get.
         pub fn yield_current() {
+            let parked = super::park::PARKED.with_borrow(Option::is_some);
+            assert!(!parked, "a loop of yields waits for a thread that needs this CPU");
             std::thread::yield_now();
         }
     }
@@ -1285,6 +1295,23 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     assert!(!memory::fork_copy::claimed(0x1000));
     assert!(memory::fork_copy::any_forming());
     drop(claim);
+    assert!(!memory::fork_copy::any_forming());
+}
+/// A shrink meets a fork that waits for this CPU to go on.
+#[test]
+fn a_shrink_gives_its_cpu_up_to_the_fork_it_waits_for() {
+    let _lock = kernel_fixture();
+    let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+    let mut claim = memory::fork_copy::CopyClaim::take(0x3000, 0x4000);
+    task::park::PARKED.set(Some(Box::new(move || {
+        claim.begin_copy();
+        claim.end_copy();
+        let manager = process::manager();
+        drop(claim);
+        drop(manager);
+    })));
+    obj.resize(4096).unwrap();
+    assert!(task::park::PARKED.with_borrow(Option::is_none), "the shrink did not wait for the fork");
     assert!(!memory::fork_copy::any_forming());
 }
 #[test]
