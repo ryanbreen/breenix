@@ -164,14 +164,34 @@ with Breenix's own programs, and the shared C library and its loader, `/lib/libc
 commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
-No sync brings what only our tests need (`for_tests` in `scripts/cloud/left_out.py`), and a whole one takes it off a box
-that still has it: `/hello.txt` and the other files that the tests read, if their bytes are the ones that our images gave
-them; the suites in `/sbin` that a recorded whole sync or this build made; and the accounts `sshtest`, `ua`, `ub`, `uw`,
-and `ud`, if the record is the image's, no password works, the home is empty, and the account has no process, crontab,
-mail, or folder in `/home`. It names each with `TAKE` or `RETIRE`, and what stays with `KEEP` and the reason.
+No whole sync brings what only our tests need (`for_tests` in `scripts/cloud/left_out.py`). Of what a box has of that, it
+retires the files that an earlier whole sync installed and that still have the same bytes. It takes nothing else: no
+account, group, key, or home, and no file that the record does not know, because the image brought it. If such things
+of the tests are left, the sync says so in one line at its end, with the commands that remove them.
 
-For a box whose configuration has `"cloud": true`, a sync also leaves out the test programs and
-`/usr/share/factory`, as the image does (`scripts/cloud/left_out.py`), and the record outlasts a new kernel. A box
+Such a whole sync brings the defaults of `/etc` too, in `/usr/share/factory/etc`, and then runs `/sbin/etc-reconcile`
+on the box, which does what the box's next start would do ([layout](../../docs/users/layout.md)): a new file goes to
+`/etc`, a file that nobody changed takes its new text, and one that somebody changed stays, and gets the new
+text beside it as `.factory`. A running service reads its settings when you restart it, or, for the service table,
+when you run `svc reload`. No file is removed from `/etc`, also not one whose default is gone. The record says that
+`/etc` is of a commit only after the reconciliation has ended well. If it fails, or the connection ends before it, each
+sync says at its end that it is outstanding, and the next one, of some programs or of all, runs it. A root that outlives its images, as the R240's, keeps its own accounts, so a sync does not
+bring it the defaults of `passwd`, `group`, and `shadow`.
+
+At its end a sync says in four lines which Breenix commit each part of the box is from, and which part is still from an
+older one: the programs, the files of `/etc`, the kernel, and the toolchain. A sync brings neither of the last two.
+The line of `/etc` names each file that is not the default there, because somebody changed or removed it, because
+the rules leave it to the machine, as `hostname`, or because the commit has no default for it now.
+
+`sync-userland NAME --commit REF` can take a program from a commit that does not have all of the box's, for example an
+older one. A fifth line then names it, here and after each later sync, until one without names brings it forward.
+The record does not list the libraries and the programs of `userspace/programs`: that sync alone names them, and only one
+with `--commit` and no names brings them forward.
+
+For a box whose configuration has `"cloud": true`, a sync also leaves out what the image does: the test programs, the
+defaults of `/etc` that are the machine's own, and some services. `scripts/cloud/left_out.py` has the one list. An older
+bdev, which does not filter the services, gets the answer that leaves their table out. The
+record of such a box outlasts a new kernel. A box
 without the Rust toolchain takes programs for the processor that `uname -m` names.
 
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
@@ -251,7 +271,8 @@ A userland sync sends no source. `test` sends its own, and `build` needs a `sync
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
 image's commit, the userland's Breenix commit, the Wonderland commit and version of each
-program (`programs`, and `wonderland` for those not listed), Gus Kit's commit (`guskit`), and each sync's changes with
+program (`programs`, and `wonderland` for those not listed), Gus Kit's commit (`guskit`), the Breenix commit of the
+defaults in `/etc` (`factory`), that of defaults that wait for their reconciliation (`outstanding`), and each sync's changes with
 the name, path, and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
 `/var/lib/btest`, which can be on another mount than the programs. Another system image starts
 a new record, and a new kernel alone does not. In a name that is not UTF-8, the record writes each stray byte as the
@@ -316,9 +337,8 @@ retires the old copy too, by the same rules. An image from before BusyBox left B
 each applet is a hard link to it. A whole sync retires `/bin/busybox`, whatever file it is,
 and each name, hidden ones included, in that directory or in the four command directories
 that is the same file (device and inode) as BusyBox, so a link such as `/usr/bin/ash` goes
-too, unless the box uses it. A copy with the same bytes is another file and stays. The directories stay. A sync of some programs leaves them. A sync does not touch `/etc`, `/lib`,
-or the image's own records in `/usr/lib/breenix`. New services and configuration
-therefore arrive with the next image.
+too, unless the box uses it. A copy with the same bytes is another file and stays. The directories stay. A sync of some programs leaves them, `/lib`, and the defaults of `/etc`. No sync touches
+the image's own records in `/usr/lib/breenix`.
 
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
 

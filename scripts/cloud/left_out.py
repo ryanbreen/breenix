@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """What a person's system does not have, because only our tests need it.
 
-`for_tests` names what no image has. scripts/test_image.py adds it to the tests' own image, and `bdev sync-userland`
-takes it away from a machine that still has it. `left_out` names more: what a machine on the internet does not take
-from the programs of the x86-64 server. google-image leaves that out, and so does a sync to a host whose configuration
-has "cloud": true.
+`for_tests` names what no image has. scripts/test_image.py adds it to the tests' own image. `left_out` names more: what a
+machine on the internet does not take from the programs of the x86-64 server. google-image leaves that out, and so does a
+sync to a host whose configuration has "cloud": true.
 
-  left_out.py [--tests]   read paths, one in each line, and write those that are left out: of every system with
-                          --tests, and of one on the internet without it
-  left_out.py --ours      write the files and the accounts of the tests, as `file SHA256 PATH` and `account RECORD`
-                          with tabs between them
+  left_out.py --tests           read paths, one in each line, and write those that are left out of every system
+  left_out.py                   the same, for one on the internet, and with its service table: an older bdev would
+                                install the server's
+  left_out.py --takes-services  the same without the table, for a caller that asks for it with --services
+  left_out.py --services        read the service table, and write that of a machine on the internet
+  left_out.py --ours            write what an image from before this list had of the tests, as lines of `file SHA256
+                                PATH`, `folder PATH`, and `account RECORD` with tabs between the words
 """
 import hashlib
 import re
@@ -33,8 +35,14 @@ ACCOUNTS = ('sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh',
 # Which records of /etc the tests added, the private key and the homes of the accounts, and the keys that root takes.
 FIXTURES = '/etc/breenix/test-fixtures'
 SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
-# The copy that init brings a changed /etc from. Here it has this machine's accounts and services, not the server's.
-FACTORY = '/usr/share/factory'
+# The defaults that init brings a changed /etc from. google-image writes these for the one machine; the rest are the
+# server's, as any machine has them.
+FACTORY = '/usr/share/factory/etc/'
+OWN_ETC = ('passwd', 'group', 'shadow', 'hostname', 'hosts', 'resolv.conf', 'breenix/sntp-servers')
+TABLE = FACTORY + 'breenix/services'
+# A machine without a screen starts neither the login screen nor the logins on its other terminals. The rest is for
+# test images, and for the shares of a home network.
+SERVICES = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in range(2, 7))}
 
 
 def folder_files(block=4096):
@@ -68,20 +76,34 @@ def is_test(path):
 
 
 def left_out(path):
-    return is_test(path) or under(path, (FACTORY,))
+    return is_test(path) or path.startswith(FACTORY) and path[len(FACTORY):] in OWN_ETC
+
+
+def services(table):
+    """The service table without the stanzas that this machine leaves out."""
+    stanzas = re.split(r'(?m)^(?=\[)', table)
+    kept = [stanza for stanza in stanzas[1:] if stanza[1:stanza.index(']')] not in SERVICES]
+    # The comment above a stanza stands at the end of the one before it, so all comments go.
+    return ('# The services of a machine without a screen. Format: libs/libbreenix/src/services.rs.\n\n'
+            + '\n'.join(re.sub(r'(?m)^(?:#.*)?\n', '', stanza) for stanza in kept))
 
 
 def main(arguments):
     if arguments == ['--ours']:
-        for path, data in (ROOT_FILES | folder_files()).items():
+        for path, data in ROOT_FILES.items():
             print('file', hashlib.sha256(data).hexdigest(), path, sep='\t')
+        for path in (*TEST_FOLDERS, *SECRETS[:2]):
+            print('folder', path, sep='\t')
         for record in ACCOUNTS:
             print('account', record, sep='\t')
-        return
-    if arguments not in ([], ['--tests']):
+    elif arguments == ['--services']:
+        sys.stdout.write(services(sys.stdin.read()))
+    elif arguments in ([], ['--tests'], ['--takes-services']):
+        chosen = for_tests if arguments == ['--tests'] else left_out
+        without = () if arguments else (TABLE,)
+        sys.stdout.writelines(line for line in sys.stdin if chosen(path := line.rstrip('\n')) or path in without)
+    else:
         sys.exit(__doc__)
-    chosen = for_tests if arguments else left_out
-    sys.stdout.writelines(line for line in sys.stdin if chosen(line.rstrip('\n')))
 
 
 if __name__ == '__main__':

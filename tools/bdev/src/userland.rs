@@ -47,6 +47,11 @@ const SSHD: &str = "/usr/sbin/sshd";
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 const SSHD_DEFAULT: &str = include_str!("../../../libs/libbreenix/src/ssh/sshd_config");
 const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
+/// The defaults that a start of the box brings into /etc, and the program that does so at any time.
+const FACTORY: &str = "/usr/share/factory/etc";
+const ETC_RECONCILE: &str = "/sbin/etc-reconcile";
+/// The defaults that hold accounts. A root that outlives its images has its own, which no start changes.
+const ACCOUNTS: [&str; 3] = ["passwd", "group", "shadow"];
 /// Records of the image itself: its generation, inventory, and selected toolchain.
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// The one that names the Wonderland commit of the image's programs.
@@ -250,6 +255,10 @@ pub(super) struct Record {
     pub wonderland: Option<String>,
     /// The commit of a Gus Kit that `programs` does not list.
     pub guskit: Option<String>,
+    /// The commit of the defaults of /etc, once a sync has brought them into /etc and said it.
+    pub factory: Option<String>,
+    /// The commit of the defaults that are on the box, but that no reconciliation has brought into /etc yet.
+    pub outstanding: Option<String>,
     pub programs: BTreeMap<String, Program>,
     pub syncs: Vec<Sync>,
 }
@@ -268,6 +277,8 @@ pub(super) struct Program {
     pub wonderland: String,
     /// Gus Kit's own commit, and none for another program.
     pub guskit: Option<String>,
+    /// The Breenix commit that it was built from, if that does not have all of the record's.
+    pub breenix: Option<String>,
     pub version: String,
 }
 
@@ -276,13 +287,13 @@ type Read<T> = std::result::Result<T, libjson::Error>;
 read_from_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Program { wonderland, guskit, version }
+    Program { wonderland, guskit, breenix, version }
 }
 
 write_to_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Record { image, commit, wonderland, guskit, programs, syncs }
+    Record { image, commit, wonderland, guskit, factory, outstanding, programs, syncs }
     Outdated { pid, name, files }
 }
 
@@ -344,6 +355,9 @@ impl ToJson for Program {
         if let Some(commit) = &self.guskit {
             program["guskit"] = json!(commit);
         }
+        if let Some(commit) = &self.breenix {
+            program["breenix"] = json!(commit);
+        }
         program
     }
 }
@@ -384,6 +398,8 @@ impl FromJson for Record {
             commit: value.take("commit")?,
             wonderland: value.take("wonderland")?,
             guskit: value.take("guskit")?,
+            factory: value.take("factory")?,
+            outstanding: value.take("outstanding")?,
             programs: value.take::<Option<_>>("programs")?.unwrap_or_default(),
             syncs: value.take("syncs")?,
         })
@@ -962,6 +978,81 @@ impl Live<'_> {
         Ok((files.lines().filter_map(digest).collect(), current.to_owned()))
     }
 
+    /// Bring the defaults that wait on the box into /etc, and record the commit that they are of only when that has
+    /// ended well. A sync of the whole of commit `whole` always looks. What it says is as from `reconcile_etc`, and
+    /// also None if nothing waited. `pending` is as `record` says it.
+    pub fn settle_etc(&self, record: &mut Record, pending: bool, whole: Option<&str>) -> Result<Option<Vec<String>>> {
+        let Some(commit) = whole.map(str::to_owned).or_else(|| record.outstanding.clone()) else {
+            return Ok(None);
+        };
+        let before = (record.factory.clone(), record.outstanding.clone());
+        let own = self.reconcile_etc();
+        if own.is_some() {
+            record.factory = Some(commit);
+            record.outstanding = None;
+        } else {
+            record.outstanding = Some(commit);
+        }
+        if before != (record.factory.clone(), record.outstanding.clone()) {
+            self.put_record(if pending { PENDING } else { RECORD }, record)?;
+        }
+        Ok(own)
+    }
+
+    /// Bring the new defaults into /etc now, by the rules of the box's next start, and name the files
+    /// there that are not the defaults: the ones that somebody changed or removed, those that the
+    /// rules call the machine's own, and those that the defaults no longer have. Accounts are always the
+    /// machine's own. None leaves /etc to the next start, and so does a trial of a kernel.
+    pub fn reconcile_etc(&self) -> Option<Vec<String>> {
+        let said = self.script(&format!(
+            "said=$({} 2>&1) || fail \"$said\"\nprintf '%s\\n' \"$said\"\n\
+             cd {}\nfind . ! -type d | sort | while IFS= read -r name; do\nname=${{name#./}}\n\
+             if [ -L \"$name\" ]; then [ \"$(readlink \"$name\")\" = \"$(readlink {etc}/\"$name\")\" ]\n\
+             else cmp -s \"$name\" {etc}/\"$name\"; fi || printf 'own\\t%s\\n' \"$name\"\ndone\n\
+             if [ -f {etc}/.breenix-factory ]; then\nwhile IFS=$(printf '\\t') read -r hash name; do\n\
+             if [ -z \"$name\" ] || [ -e \"$name\" ] || [ -L \"$name\" ]; then continue; fi\n\
+             if [ -e {etc}/\"$name\" ] || [ -L {etc}/\"$name\" ]; then printf 'own\\t%s\\n' \"$name\"; fi\n\
+             done < {etc}/.breenix-factory\nfi\n",
+            quote(&self.at(ETC_RECONCILE)),
+            quote(&self.at(FACTORY)),
+            etc = quote(&self.at("/etc"))
+        ));
+        match said {
+            Ok(said) => {
+                let (mut own, mut staged) = (Vec::new(), false);
+                for line in lines(&said).filter(|line| !line.is_empty()) {
+                    if let Some(name) = line.strip_prefix("own\t") {
+                        own.extend((!ACCOUNTS.contains(&name)).then(|| name.to_owned()));
+                    } else {
+                        staged |= line.contains(" trial: ");
+                        eprintln!("{line}");
+                    }
+                }
+                own.sort();
+                (!staged).then_some(own)
+            }
+            Err(error) => {
+                eprintln!("bdev: warning: the new files are not in /etc yet: {error}");
+                None
+            }
+        }
+    }
+
+    /// The toolchain that the box compiles with, and the SHA-256 of the C library in it.
+    pub fn toolchain(&self) -> Result<Option<(String, String)>> {
+        let place = quote(&self.at(TOOLCHAIN));
+        let said = String::from_utf8(self.script(&format!(
+            "if [ -e {place}/CURRENT ]; then\nid=$(cat {place}/CURRENT)\nprintf '%s\\n' \"$id\"\n\
+             cat {place}/\"$id\"/MANIFEST.json\nfi\n"
+        ))?)?;
+        let Some((id, manifest)) = said.split_once('\n') else {
+            return Ok(None);
+        };
+        let manifest: Value = libjson::from_str(manifest)?;
+        let digest = manifest["files"]["lib/libc.a"]["sha256"].as_str();
+        Ok(Some((id.to_owned(), digest.unwrap_or_default().to_owned())))
+    }
+
     /// The running programs that hold a file which the box has replaced or removed, as the
     /// executable mappings of each process name it: the program itself, or a library.
     pub fn outdated(&self) -> Result<Vec<Outdated>> {
@@ -1374,6 +1465,8 @@ impl Live<'_> {
                 // An image from before the commands came from Wonderland's checkout names none.
                 wonderland: named(GENERATION, "wonderland")?,
                 guskit: named(GENERATION, "guskit")?,
+                factory: None,
+                outstanding: None,
                 programs: BTreeMap::new(),
                 syncs: Vec::new(),
             })
@@ -1604,6 +1697,8 @@ impl Live<'_> {
             record.commit = Some(sync.commit.clone());
             record.wonderland = Some(sync.wonderland.clone());
             record.guskit.clone_from(&sync.guskit);
+            // They are of this commit once `settle_etc` has brought them into /etc.
+            record.outstanding = Some(sync.commit.clone());
             record.programs.clear();
         }
         record.programs.extend(programs);
@@ -1841,7 +1936,8 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
 pub(super) fn left_out(repo: &Path, wanted: &Tree, cloud: bool) -> Result<Vec<String>> {
     let mut child = Command::new("python3")
         .arg(repo.join("scripts/cloud/left_out.py"))
-        .args((!cloud).then_some("--tests"))
+        // `cloud_services` has the machine's own.
+        .arg(if cloud { "--takes-services" } else { "--tests" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -1852,6 +1948,23 @@ pub(super) fn left_out(repo: &Path, wanted: &Tree, cloud: bool) -> Result<Vec<St
     let output = checked(child.wait_with_output()?, "scripts/cloud/left_out.py")?;
     writer.join().map_err(|_| "a thread panicked")??;
     Ok(String::from_utf8(output)?.lines().map(str::to_owned).collect())
+}
+
+/// Give the default service table in `files` only the services that a machine on the internet has, by the
+/// image's own rule.
+pub(super) fn cloud_services(repo: &Path, files: &Path, wanted: &mut Tree) -> Result<()> {
+    let table = format!("{FACTORY}/breenix/services");
+    let Some(Entry { node: Node::File { sha256, size, .. }, .. }) = wanted.get_mut(&table) else {
+        return Ok(());
+    };
+    let file = files.join(&table[1..]);
+    let mut command = Command::new("python3");
+    command.arg(repo.join("scripts/cloud/left_out.py")).arg("--services");
+    let kept = command.stdin(fs::File::open(&file)?).output()?;
+    let kept = checked(kept, "scripts/cloud/left_out.py --services")?;
+    *sha256 = format!("{:x}", Sha256::digest(&kept));
+    *size = kept.len() as u64;
+    Ok(fs::write(file, kept)?)
 }
 
 /// Whether a path that a sync is limited to is one that `data` gives.
@@ -2094,6 +2207,9 @@ pub(super) fn changed_inputs(
 /// checkout names no commit of it, and then they do.
 pub(super) fn guskit_differs(source: &Path, record: &Record, commit: &str) -> Result<bool> {
     let program = record.programs.get("guskit");
+    if program.is_some_and(|program| program.breenix.is_some()) {
+        return Ok(true);
+    }
     let from = program.and_then(|program| program.guskit.as_ref());
     let Some(from) = from.or(record.guskit.as_ref()) else {
         return Ok(true);
@@ -2102,7 +2218,8 @@ pub(super) fn guskit_differs(source: &Path, record: &Record, commit: &str) -> Re
     Ok(!git(&source.join(GUSKIT), &args)?.is_empty())
 }
 
-/// The programs whose sources in Wonderland differ between what the box has and `commit`.
+/// The programs whose sources in Wonderland differ between what the box has and `commit`, and those that a sync by
+/// name took from a Breenix commit which does not have all of the box's.
 pub(super) fn changed(
     source: &Path,
     record: &Record,
@@ -2113,8 +2230,8 @@ pub(super) fn changed(
     let mut known = BTreeMap::new();
     let mut names = Vec::new();
     for (name, program) in sources.iter().filter(|(name, _)| *name != "guskit") {
-        let from = record.programs.get(name).map(|program| &program.wonderland);
-        let from = from.or(record.wonderland.as_ref()).ok_or(
+        let has = record.programs.get(name);
+        let from = has.map(|program| &program.wonderland).or(record.wonderland.as_ref()).ok_or(
             "the box does not say which Wonderland commit its programs are from. \
              Name the commands to sync, or sync everything with --commit origin/main",
         )?;
@@ -2122,7 +2239,7 @@ pub(super) fn changed(
             known.insert(from, changed_inputs(&wonderland, from, commit, sources)?);
         }
         let differs = |changed: &BTreeSet<String>| !changed.is_disjoint(&program.inputs);
-        if known[from].as_ref().is_none_or(differs) {
+        if has.is_some_and(|program| program.breenix.is_some()) || known[from].as_ref().is_none_or(differs) {
             names.push(name.clone());
         }
     }
@@ -2460,10 +2577,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             arch @ ("x86_64" | "aarch64") => arch.to_owned(),
             _ => toolchain_arch(toolchain_id(&current)?).to_owned(),
         };
-        found = Some((record, kernel, arch, has));
+        found = Some((record, kernel, arch, has, image.root, live.toolchain()?));
         Ok(())
     })?;
-    let (record, kernel, arch, has) = found.ok_or("the box said nothing")?;
+    let (record, kernel, arch, has, root, toolchain) = found.ok_or("the box said nothing")?;
     if let Some(commit) = &named {
         if let Some(warning) = kernel_warning(repo, &kernel, commit) {
             eprintln!("bdev: warning: {warning}");
@@ -2493,6 +2610,16 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     if arch == "x86_64" && whole && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
+    // Whether a sync of some programs takes them from a commit that does not have all of the box's.
+    let behind = !whole
+        && record.commit.as_ref().is_some_and(|has| *has != commit && !reaches(repo, has, &commit).unwrap_or(false));
+    // What the box has when the sync ends. `etc` is what the reconciliation of /etc left.
+    let now = |record: &Record, etc: Option<&[String]>, only: &[String]| {
+        let parts = parts(repo, &commit, record, etc, cloud, &kernel, toolchain.as_ref());
+        for line in parts.into_iter().chain(older(record, &commit, if behind { only } else { &[] })) {
+            eprintln!("bdev: {line}");
+        }
+    };
     // Each processor's builds have a checkout, so two machines do not wait for each other.
     let source = cache.join(format!("source-{arch}"));
     // The built files are this sync's own copies, so the next build can start while they go out.
@@ -2553,7 +2680,17 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let only = with_data(only)?;
         if only.is_empty() {
             eprintln!("bdev: no program differs in Wonderland {wonderland} and Gus Kit");
+            let (mut record, mut etc) = (record, None);
+            if record.outstanding.is_some() {
+                on_box(&mut |live, image| {
+                    let (mut found, pending) = live.record(&image)?;
+                    etc = live.settle_etc(&mut found, pending, None)?;
+                    record = found;
+                    Ok(())
+                })?;
+            }
             report(&record, None);
+            now(&record, etc.as_deref(), &only);
             return Ok(ExitCode::SUCCESS);
         }
         let built = build(&source, &arch, &only)?;
@@ -2565,7 +2702,19 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             wanted.remove(&path);
         }
     }
-    let ours = if whole { Some(Ours::of(repo)?) } else { None };
+    if cloud {
+        if whole && !wanted.keys().any(|path| path.starts_with(FACTORY)) {
+            return Err("this checkout's scripts/cloud/left_out.py is older than this bdev, and would take the \
+                        defaults of /etc off the box. Merge main into it"
+                .into());
+        }
+        cloud_services(repo, files.path(), &mut wanted)?;
+    } else if root.starts_with("gen-") {
+        for name in ACCOUNTS {
+            wanted.remove(&format!("{FACTORY}/{name}"));
+        }
+    }
+    let ours = if whole { Some(Ours::of(repo, &files.path().join("programs"))?) } else { None };
     drop(lock);
     // A command can be another name of a program. What was built is the program.
     let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();
@@ -2578,12 +2727,19 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             let program = Program {
                 wonderland,
                 guskit,
+                breenix: behind.then(|| commit.clone()),
                 version,
             };
             (name, program)
         })
         .collect();
 
+    let tests_left = |live: &Live<'_>| -> Result<()> {
+        if let Some(line) = ours.as_ref().map(|ours| live.tests_left(ours)).transpose()?.flatten() {
+            eprintln!("bdev: {line}");
+        }
+        Ok(())
+    };
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let (mut record, stopped) = live.record(&image)?;
@@ -2591,13 +2747,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             live.reached(&mut record)?;
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
-        for line in ours.iter().map(|ours| live.without_tests(ours)).collect::<Result<Vec<_>>>()?.concat() {
-            eprintln!("{line}");
-        }
-        let (mut found, mut left) = live.survey(&wanted, &only, &record)?;
-        if whole {
-            live.suites(&files.path().join("programs"), &mut found, &mut left)?;
-        }
+        let (found, left) = live.survey(&wanted, &only, &record)?;
         let mut changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
         let stays = live.keep(&mut changes)?;
         for (path, why) in &stays {
@@ -2625,8 +2775,11 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             programs.iter().all(has) && (record.commit.as_ref() == Some(&commit) || !whole);
         if changes.is_empty() && !stopped && recorded {
             eprintln!("bdev: nothing differs");
+            // Somebody can have changed a file since, and a sync can have stopped after its programs.
+            let etc = live.settle_etc(&mut record, false, whole.then_some(commit.as_str()))?;
             report(&record, None);
-            return Ok(());
+            now(&record, etc.as_deref(), &only);
+            return tests_left(live);
         }
         let sync = Sync {
             commit: commit.clone(),
@@ -2641,9 +2794,11 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             changes,
         };
         let installed = live.install(record, sync, files.path(), programs.clone());
-        let record = installed.map_err(|error| {
+        let mut record = installed.map_err(|error| {
             format!("{error}\nrun sync-userland again; it installs what still differs")
         })?;
+        // The new programs are in place, so this is what the next start would do.
+        let etc = live.settle_etc(&mut record, false, whole.then_some(commit.as_str()))?;
         if let Some(many) = live.many_retired()? {
             eprintln!("bdev: {many}");
         }
@@ -2652,7 +2807,40 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             eprintln!("bdev: {name} (process {pid}) still runs the old {files}");
         }
         report(&record, record.syncs.last());
-        Ok(())
+        now(&record, etc.as_deref(), &only);
+        tests_left(live)
+    })
+}
+
+/// The programs that syncs by name took from a commit which does not have all of the box's, and what else is in
+/// `only`, which this sync takes from such a `commit`: the record lists no library, and no program of
+/// userspace/programs.
+pub(super) fn older(record: &Record, commit: &str, only: &[String]) -> Option<String> {
+    let short = |name: &str| name.chars().take(12).collect::<String>();
+    let mut from: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, program) in &record.programs {
+        if let Some(commit) = &program.breenix {
+            from.entry(commit).or_default().push(name);
+        }
+    }
+    let mut remedies = Vec::new();
+    if !from.is_empty() {
+        remedies.push("the next sync without names brings forward what the record lists".to_owned());
+    }
+    let unlisted = |name: &&str| !is_data(name) && !record.programs.contains_key(*name);
+    let others: Vec<_> = only.iter().map(String::as_str).filter(unlisted).collect();
+    if !others.is_empty() {
+        remedies.push(format!("a sync with --commit and no names brings forward {}", others.join(", ")));
+        from.entry(commit).or_default().extend(others);
+    }
+    let from: Vec<_> = from.iter().map(|(commit, names)| format!("{} from {}", names.join(", "), short(commit))).collect();
+    (!from.is_empty()).then(|| {
+        format!(
+            "not from this box's Breenix {} or a later one: {}; {}",
+            record.commit.as_deref().map(short).unwrap_or_default(),
+            from.join("; "),
+            remedies.join(", and ")
+        )
     })
 }
 
@@ -2669,6 +2857,111 @@ pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str) -> Option<
             "cannot compare the box's kernel, {kernel}, with {commit}: {error}"
         )),
     }
+}
+
+/// The four parts of the box's system, and the commit that each is from: the programs, the files of /etc, the kernel,
+/// and the toolchain. Each line says what of a part is still older than `commit`, the sync's. `own` has the files
+/// of /etc that are not the defaults, if this sync looked.
+pub(super) fn parts(
+    repo: &Path,
+    commit: &str,
+    record: &Record,
+    own: Option<&[String]>,
+    cloud: bool,
+    kernel: &str,
+    toolchain: Option<&(String, String)>,
+) -> [String; 4] {
+    let short = |name: &str| name.chars().take(12).collect::<String>();
+    // A commit, and how it stands to this sync's.
+    let of = |has: &str| {
+        let age = if has == commit {
+            ""
+        } else if reaches(repo, has, commit).unwrap_or(false) {
+            ", older than this sync's"
+        } else {
+            ", not in this sync's"
+        };
+        format!("Breenix {}{age}", short(has))
+    };
+
+    let mut programs = record.commit.as_deref().map_or("of no known commit".into(), of);
+    for (name, commit) in [("Wonderland", &record.wonderland), ("Gus Kit", &record.guskit)] {
+        if let Some(commit) = commit {
+            programs.push_str(&format!(", {name} {}", short(commit)));
+        }
+    }
+    let other = |(name, program): (&String, &Program)| {
+        let as_all = if program.guskit.is_some() {
+            program.guskit == record.guskit
+        } else {
+            Some(&program.wonderland) == record.wonderland.as_ref()
+        };
+        (!as_all).then(|| name.clone())
+    };
+    let others: Vec<_> = record.programs.iter().filter_map(other).collect();
+    if !others.is_empty() {
+        let more = others.len().saturating_sub(8);
+        programs.push_str(&format!("; since then by name: {}", others[..others.len() - more].join(", ")));
+        if more > 0 {
+            programs.push_str(&format!(", and {more} more"));
+        }
+    }
+
+    // Before a record says of which commit they are, a cloud machine has its image's, because its syncs left them out.
+    let programs_too = record.commit.as_ref().filter(|_| !cloud && record.outstanding.is_none());
+    let mut files = match (record.factory.as_ref().or(programs_too), &record.outstanding) {
+        (Some(commit), _) => of(commit),
+        (None, None) => "of its image".into(),
+        (None, Some(_)) => "of an older commit".into(),
+    };
+    if let Some(commit) = &record.outstanding {
+        files.push_str(&format!(
+            "; those of Breenix {} are on this machine, but not in /etc: the next sync brings them there, or its next start",
+            short(commit)
+        ));
+    }
+    if let Some(own) = own.filter(|own| !own.is_empty()) {
+        files.push_str(&format!(", but these stay as this machine has them: {}", own.join(", ")));
+    }
+
+    let running = if kernel == commit {
+        of(kernel)
+    } else {
+        match image_changes(repo, kernel, commit) {
+            Ok(changes) if changes.is_empty() => format!("Breenix {}, the same as this sync's", short(kernel)),
+            Ok(_) if reaches(repo, kernel, commit).unwrap_or(false) => {
+                format!("{}: a sync brings no kernel", of(kernel))
+            }
+            _ => of(kernel),
+        }
+    };
+
+    let compiler = toolchain.map_or("none".into(), |(id, libc)| {
+        let arch = id.split('-').next().unwrap_or_default();
+        let record = format!("toolchain/rust-host/e6/{arch}.json");
+        // The first commit whose record has this C library is the one that it was made at.
+        let search = format!("-S{libc}");
+        let log = git(repo, &["log", "--format=%H", &search, commit, "--", &record]).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log).into_owned();
+        let Some(made) = log.lines().last().filter(|_| !libc.is_empty()) else {
+            return format!("{id}, of no commit in this sync's history");
+        };
+        let target = format!("{arch}-breenix.json");
+        let sources = ["libs/libbreenix-libc", "libs/libc/src", "rust-fork.toml", "toolchain/targets/e6", &target];
+        let same = git(repo, &[&["diff", "--name-only", made, commit, "--"][..], &sources].concat());
+        let age = if same.is_ok_and(|paths| paths.is_empty()) {
+            ""
+        } else {
+            ", older than this sync's: what is compiled on this machine gets its libraries"
+        };
+        format!("{id}, from Breenix {}{age}", short(made))
+    });
+    [
+        format!("programs: {programs}"),
+        format!("files of /etc: {files}"),
+        format!("kernel: {running}"),
+        format!("toolchain: {compiler}"),
+    ]
 }
 
 fn report(record: &Record, sync: Option<&Sync>) {

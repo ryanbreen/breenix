@@ -783,6 +783,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let program = |version: &str| Program {
             wonderland: "wonder".into(),
             guskit: None,
+            breenix: None,
             version: version.into(),
         };
         let record = live
@@ -854,6 +855,8 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        factory: None,
+        outstanding: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -881,10 +884,17 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     let synced = Program {
         wonderland: wonderland_commit,
         guskit: None,
+        breenix: None,
         version,
     };
     record.programs.insert("cat".into(), synced);
     assert_eq!(names(&record, &shared), ["init"]);
+    // From a Breenix commit that does not have all of the box's.
+    record.programs.get_mut("cat").unwrap().breenix = Some("older".into());
+    let written = libjson::to_string(&record.programs["cat"]);
+    assert_eq!(libjson::from_str::<Program>(&written).unwrap(), record.programs["cat"]);
+    assert_eq!(names(&record, &shared), ["cat", "init"]);
+    record.programs.get_mut("cat").unwrap().breenix = None;
     // A setting of the workspace can reach every program.
     let text = members("\"cat\", \"tac\"") + "[profile.release]\nlto = true\n";
     let settings = commit(&wonderland, &[("userland/Cargo.toml", &text)]);
@@ -909,6 +919,8 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        factory: None,
+        outstanding: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -920,12 +932,15 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
     let synced = Program {
         wonderland: "wonder".into(),
         guskit: Some(new.clone()),
+        breenix: None,
         version: "0.1.0".into(),
     };
     let written = libjson::to_string(&synced);
     assert_eq!(libjson::from_str::<Program>(&written).unwrap(), synced);
     record.programs.insert("guskit".into(), synced);
     assert!(!differs(&record, &new));
+    record.programs.get_mut("guskit").unwrap().breenix = Some("older".into());
+    assert!(differs(&record, &new));
 }
 
 #[test]
@@ -2455,104 +2470,242 @@ fn a_directory_of_root_needs_no_chown() {
 }
 
 #[test]
-fn a_whole_sync_takes_what_only_our_tests_need_and_leaves_what_a_person_changed() {
+fn a_whole_sync_brings_the_defaults_into_etc_and_reads_what_stays() {
     let fixture = Fixture::new();
-    let at = |path: &str| fixture.path("box").join(path);
-    let write = |path: &str, text: &str| {
-        fs::create_dir_all(at(path).parent().unwrap()).unwrap();
-        fs::write(at(path), text).unwrap();
-    };
-    let key = "ssh-ed25519 AAAA breenix-test-image\n";
-    // busy's number is that of the process, and paid has a password.
-    let numbers = [("sshtest", 2000), ("ua", 2001), ("ub", 2002), ("paid", 2003), ("busy", fixture.uid), ("own", 2005)];
-    let home = |name: &str| match name {
-        "sshtest" => "/etc/breenix/test-ssh/home".to_owned(),
-        _ => format!("/etc/breenix/test-users/{name}"),
-    };
-    let records: Vec<_> = numbers.iter().map(|(name, uid)| format!("{name}:x:{uid}:{uid}::{}:/bin/sh", home(name))).collect();
-    let told: String = records.iter().map(|record| format!("account\t{record}\n")).collect();
-    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
-    let files = [("hello.txt", "Hello"), ("lines.txt", "Line 1"), ("usr/libexec/breenix/deep/path/data.txt", "deep"),
-        ("usr/libexec/breenix/test/nested.txt", "nested"), ("usr/libexec/breenix/test/dir/empty", "")];
-    let told = files.iter().fold(told, |told, (path, text)| told + &format!("file\t{}\t/{path}\n", digest(text)));
-    let ours = test_files::Ours::read(&told).unwrap();
-    for (path, text) in files {
-        write(path, text);
-    }
-    write("lines.txt", "Mine");
-    write("usr/libexec/breenix/test/notes", "mine");
-    let passwd = |records: &[String]| records.iter().map(|record| format!("{record}\n")).collect::<String>();
-    write("etc/passwd", &passwd(&records).replace("own:x", "own:y"));
-    write("etc/shadow", &numbers.map(|(name, _)| format!("{name}:{}:::::::\n", if name == "paid" { "$y$" } else { "!" })).concat());
-    write("etc/group", "ug:x:2100:\n");
-    for (name, _) in numbers {
-        fs::create_dir_all(at(&home(name)[1..])).unwrap();
-    }
-    write("etc/breenix/test-ssh/home/.ssh/authorized_keys", key);
-    write("etc/breenix/test-ssh/id_ed25519", "secret");
-    write("etc/breenix/test-fixtures", "");
-    write("etc/breenix/test-users/ub/notes", "mine");
-    write("root/.ssh/authorized_keys", key);
-    write("proc/7/comm", "sh");
-    // The box's userdel has /etc for its own.
-    let userdel = format!("#!/bin/sh\nfor file in passwd shadow; do /usr/bin/sed -i '' \"/^$1:/d\" '{}'/$file; done\n", at("etc").display());
-    fs::write(fixture.path("tools/userdel"), userdel).unwrap();
-    fs::write(fixture.path("tools/groupdel"), "#!/bin/sh\n").unwrap();
-    for tool in ["userdel", "groupdel"] {
-        fs::set_permissions(fixture.path("tools").join(tool), fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let mut said = fixture.with(|live| live.without_tests(&ours).unwrap());
-    said.sort();
-    assert_eq!(said, [
-        "KEEP /lines.txt, which is not as our images had it",
-        "KEEP /usr/libexec/breenix/test, which is not empty",
-        "KEEP the account busy, which runs a process",
-        "KEEP the account own, whose record is not as our images had it",
-        "KEEP the account paid, which has a password",
-        "KEEP the account ub, whose home is not empty",
-        "TAKE /hello.txt, only for our tests",
-        "TAKE /usr/libexec/breenix/deep, only for our tests",
-        "TAKE /usr/libexec/breenix/test/dir, only for our tests",
-        "TAKE /usr/libexec/breenix/test/nested.txt, only for our tests",
-        "TAKE the account sshtest, only for our tests",
-        "TAKE the account ua, only for our tests",
-        "TAKE the test key that root listed, only for our tests",
-    ]);
-    assert_eq!(fs::read_to_string(at("lines.txt")).unwrap(), "Mine");
-    assert!(at("etc/breenix/test-users/ub/notes").exists() && !at("etc/breenix/test-users/ua").exists());
-    assert!(!at("root/.ssh").exists() && !at("etc/breenix/test-ssh/home").exists());
+    fixture.with(|live| {
+        // An image from before the program leaves it to the next start.
+        assert_eq!(live.reconcile_etc(), None);
+        for directory in ["etc/cron.d", "usr/share/factory/etc/cron.d"] {
+            fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
+        }
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\n");
+        assert_eq!(live.reconcile_etc(), Some(Vec::new()));
+        for (name, default, there) in [("motd", "new", "mine"), ("issue", "same", "same"), ("passwd", "a", "a b")] {
+            fixture.installed(&format!("usr/share/factory/etc/{name}"), default);
+            fixture.installed(&format!("etc/{name}"), there);
+        }
+        fixture.installed("usr/share/factory/etc/cron.d/removed", "job");
+        for (name, there) in [("localtime", "/zone/b"), ("os-release", "/zone/a")] {
+            symlink("/zone/a", fixture.path("box/usr/share/factory/etc").join(name)).unwrap();
+            symlink(there, fixture.path("box/etc").join(name)).unwrap();
+        }
+        // Files whose defaults are gone: one is there, and one is not.
+        fixture.installed("etc/gone", "kept");
+        let row = |name: &str| format!("{}\t{name}\n", "0".repeat(64));
+        let rows = ["cron.d/gone", "gone", "issue"].map(row).concat();
+        fixture.installed("etc/.breenix-factory", &format!("BREENIX-ETC 1\ngeneration\n{rows}"));
+        let own = ["cron.d/removed", "gone", "localtime", "motd"].map(str::to_owned).to_vec();
+        assert_eq!(live.reconcile_etc(), Some(own));
+        let trial = "[etc-reconcile] trial: /etc changes staged in /run/breenix/etc until the pair commits";
+        fixture.installed("sbin/etc-reconcile", &format!("#!/bin/sh\necho '{trial}'\n"));
+        assert_eq!(live.reconcile_etc(), None);
 
-    // Once the person's own are gone, so is all that stood beside them.
-    write("etc/passwd", "owner:x:1000:1000::/home/owner:/bin/sh\n");
-    fs::remove_dir_all(at("etc/breenix/test-users")).unwrap();
-    fs::create_dir(at("etc/breenix/test-users")).unwrap();
-    fixture.with(|live| live.without_tests(&ours).unwrap());
-    assert_eq!(fs::read_dir(at("etc/breenix")).unwrap().count(), 0);
+        assert_eq!(live.toolchain().unwrap(), None);
+        let place = fixture.path("box").join(&TOOLCHAIN[1..]);
+        fs::create_dir_all(place.join("x86_64-1-2")).unwrap();
+        fs::write(place.join("CURRENT"), "x86_64-1-2\n").unwrap();
+        let manifest = r#"{"files": {"lib/libc.a": {"sha256": "abc"}}}"#;
+        fs::write(place.join("x86_64-1-2/MANIFEST.json"), manifest).unwrap();
+        assert_eq!(live.toolchain().unwrap(), Some(("x86_64-1-2".into(), "abc".into())));
+    });
 }
 
 #[test]
-fn a_whole_sync_retires_the_suites_that_a_build_of_ours_made() {
+fn etc_is_of_a_commit_only_after_its_reconciliation_which_the_next_sync_runs() {
     let fixture = Fixture::new();
+    for directory in ["etc", "usr/share/factory/etc"] {
+        fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
+    }
+    let built = fixture.path("built");
+    let line = |record: &Record| {
+        let own = record.outstanding.is_none().then_some(&[][..]);
+        parts(Path::new("."), "new", record, own, false, "new", None)[1].clone()
+    };
     fixture.with(|live| {
-        let recorded = |text: &str| Tree::from([fixture.built("sbin/suite-users", text, "755")]);
-        sync_to(&fixture, live, "first", 1, &recorded("users")).unwrap();
-        // The image put the links and the other suites there: one as this build has it, and one that nobody knows.
-        fixture.installed("sbin/suite-fs", "fs");
-        fixture.installed("sbin/suite-mine", "mine");
-        for name in ["fs", "mine", "users"] {
-            symlink(format!("../../sbin/suite-{name}"), fixture.path("box/usr/sbin").join(format!("suite-{name}"))).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        let mut record = live.install(record, sync("old", "base", &[], Vec::new()), &built, BTreeMap::new()).unwrap();
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\n");
+        assert_eq!(live.settle_etc(&mut record, false, Some("old")).unwrap(), Some(Vec::new()));
+        assert_eq!(fixture.record()["factory"], "old");
+
+        // The connection ends right after the programs, so this is all that the box and its record have.
+        live.install(record, sync("new", "old", &[], Vec::new()), &built, BTreeMap::new()).unwrap();
+        let (mut record, stopped) = live.record(&image("base")).unwrap();
+        assert!(!stopped);
+        assert_eq!([record.commit.as_deref(), record.factory.as_deref()], [Some("new"), Some("old")]);
+        assert!(line(&record).contains("those of Breenix new are on this machine, but not in /etc"), "{}", line(&record));
+
+        // A sync by name runs it. While it fails, it stays outstanding.
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\necho full >&2\nexit 1\n");
+        record = live.install(record, sync("new", "new", &["cat"], Vec::new()), &built, BTreeMap::new()).unwrap();
+        assert_eq!(live.settle_etc(&mut record, false, None).unwrap(), None);
+        assert_eq!([&fixture.record()["factory"], &fixture.record()["outstanding"]], ["old", "new"]);
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\necho ran >> \"${0%/*}/../etc/runs\"\n");
+        for _ in 0..2 {
+            live.settle_etc(&mut record, false, None).unwrap();
         }
-        fs::create_dir(fixture.path("programs")).unwrap();
-        fs::write(fixture.path("programs/suite-fs.elf"), "fs").unwrap();
+        assert_eq!(fs::read_to_string(fixture.path("box/etc/runs")).unwrap(), "ran\n");
+        let (record, _) = live.record(&image("base")).unwrap();
+        assert_eq!([record.factory.as_deref(), record.outstanding.as_deref()], [Some("new"), None]);
+        assert_eq!(line(&record), "files of /etc: Breenix new");
+    });
+}
+
+#[test]
+fn programs_of_an_older_commit_are_named_until_a_sync_brings_them_forward() {
+    let program = |breenix: Option<&str>| Program {
+        wonderland: "w".into(),
+        guskit: None,
+        breenix: breenix.map(str::to_owned),
+        version: "1".into(),
+    };
+    let mut record = Record {
+        image: image("base"),
+        commit: Some("newer".into()),
+        wonderland: Some("w".into()),
+        guskit: None,
+        factory: None,
+        outstanding: None,
+        programs: BTreeMap::from([("cat".into(), program(None)), ("getconf".into(), program(Some("older")))]),
+        syncs: Vec::new(),
+    };
+    let forward = "the next sync without names brings forward what the record lists";
+    let first = "not from this box's Breenix newer or a later one: getconf from older";
+    assert_eq!(older(&record, "newer", &[]).unwrap(), format!("{first}; {forward}"));
+    let only = ["getconf", "/lib/libc.so", "bdm"].map(str::to_owned);
+    let first = first.replace("getconf", "getconf, /lib/libc.so, bdm");
+    let whole = "a sync with --commit and no names brings forward /lib/libc.so, bdm";
+    assert_eq!(older(&record, "older", &only).unwrap(), format!("{first}; {forward}, and {whole}"));
+    record.programs.insert("getconf".into(), program(None));
+    assert_eq!(older(&record, "newer", &[]), None);
+}
+
+#[test]
+fn a_cloud_machine_gets_the_defaults_of_etc_with_its_own_services() {
+    let fixture = Fixture::new();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let table = "usr/share/factory/etc/breenix/services";
+    let shipped = "# All.\n[sshd]\ncommand = /usr/sbin/sshd -D\n\n[bdm]\ncommand = /usr/bin/bdm\n";
+    let mut wanted = Tree::from([
+        fixture.built(table, shipped, "644"),
+        fixture.built("usr/share/factory/etc/profile", "new", "644"),
+        fixture.built("usr/share/factory/etc/passwd", "root", "644"),
+    ]);
+    assert_eq!(left_out(&repo, &wanted, true).unwrap(), ["/usr/share/factory/etc/passwd"]);
+    cloud_services(&repo, &fixture.path("built"), &mut wanted).unwrap();
+    let text = fs::read_to_string(fixture.path("built").join(table)).unwrap();
+    assert!(text.contains("[sshd]\ncommand = /usr/sbin/sshd -D\n") && !text.contains("bdm"), "{text}");
+    // The bytes that go out are the ones that the box is asked for.
+    assert_eq!(wanted[&format!("/{table}")].node, fixture.built(table, &text, "644").1.node);
+}
+
+#[test]
+fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let pins = "toolchain/rust-host/e6/x86_64.json";
+    let old = commit(repo, &[("kernel/src/main.rs", "old"), (pins, "libc1"), ("libs/libbreenix-libc/src/lib.rs", "old")]);
+    let programs = commit(repo, &[("userland/cat/src/main.rs", "new")]);
+    let new = commit(repo, &[("kernel/src/main.rs", "new"), ("libs/libbreenix-libc/src/lib.rs", "new")]);
+    let short = |name: &str| name[..12].to_owned();
+    let mut record = Record {
+        image: image("base"),
+        commit: Some(new.clone()),
+        wonderland: Some("w1".into()),
+        guskit: Some("g1".into()),
+        factory: Some(new.clone()),
+        outstanding: None,
+        programs: BTreeMap::new(),
+        syncs: Vec::new(),
+    };
+    let toolchain = ("x86_64-1-2".to_owned(), "libc1".to_owned());
+    let own = ["hostname".to_owned(), "motd".to_owned()];
+    let compiler = format!("toolchain: x86_64-1-2, from Breenix {}", short(&old));
+    let lines = parts(repo, &new, &record, Some(&own), false, &old, Some(&toolchain));
+    assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1", short(&new)));
+    let stay = "but these stay as this machine has them: hostname, motd";
+    assert_eq!(lines[1], format!("files of /etc: Breenix {}, {stay}", short(&new)));
+    assert_eq!(lines[2], format!("kernel: Breenix {}, older than this sync's: a sync brings no kernel", short(&old)));
+    assert!(lines[3].starts_with(&format!("{compiler}, older than this sync's")), "{}", lines[3]);
+
+    // A sync of one program leaves the rest where it was.
+    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, breenix: None, version: "1".into() };
+    record.commit = Some(old.clone());
+    record.factory = None;
+    record.programs = BTreeMap::from([("cat".into(), program("w2")), ("ls".into(), program("w1"))]);
+    let lines = parts(repo, &programs, &record, None, false, &old, Some(&toolchain));
+    let older = format!("Breenix {}, older than this sync's", short(&old));
+    assert_eq!(lines[0], format!("programs: {older}, Wonderland w1, Gus Kit g1; since then by name: cat"));
+    assert_eq!(lines[1], format!("files of /etc: {older}"));
+    assert_eq!(lines[2], format!("kernel: Breenix {}, the same as this sync's", short(&old)));
+    assert_eq!(lines[3], compiler);
+    // The syncs of a cloud machine left the defaults out, before they said so.
+    let lines = parts(repo, &programs, &record, None, true, &old, None);
+    assert_eq!([&lines[1], &lines[3]], ["files of /etc: of its image", "toolchain: none"]);
+}
+
+#[test]
+fn a_whole_sync_takes_of_the_tests_only_what_a_sync_installed_and_names_the_rest() {
+    let fixture = Fixture::new();
+    let write = |path: &str, text: &str| {
+        let path = fixture.path("box").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+    let (ua, ub) = ("ua:x:2001:2001::/etc/breenix/test-users/ua:/bin/bsh", "ub:x:2002:2002::/etc/breenix/test-users/ub:/bin/bsh");
+    let mut ours = test_files::Ours::read(&format!(
+        "file\t{0}\t/hello.txt\nfile\t{0}\t/lines.txt\nfolder\t/usr/libexec/breenix/test\nfolder\t/etc/breenix/test-ssh\n\
+         account\t{ua}\naccount\t{ub}\n",
+        digest("Hello")
+    ))
+    .unwrap();
+    ours.suites = ["suite-fs", "suite-users", "suite-image"].map(str::to_owned).into();
+    fixture.with(|live| {
+        assert_eq!(live.tests_left(&ours).unwrap(), None);
+        // The first sync installed three files, and one of them has other bytes now.
+        let test = "usr/libexec/breenix/test/nested.txt";
+        let first = Tree::from([
+            fixture.built("sbin/suite-users", "users", "755"),
+            fixture.built("sbin/suite-fs", "fs", "755"),
+            fixture.built(test, "nested", "644"),
+        ]);
+        fs::create_dir_all(fixture.path("box/usr/libexec/breenix/test")).unwrap();
+        sync_to(&fixture, live, "first", 1, &first).unwrap();
+        fixture.installed("sbin/suite-fs", "changed");
+        // The image put these there, and a person gave ua another key and a group.
+        let own = [
+            ("sbin/suite-image", "image"),
+            ("sbin/suite-mine", "mine"),
+            ("hello.txt", "Hello"),
+            ("lines.txt", "Mine"),
+            ("etc/passwd", &format!("root:x:0:0::/root:/bin/sh\n{ua}\n{}\n", ub.replace("/bin/bsh", "/bin/sh"))),
+            ("etc/group", "ua:x:2001:\nug:x:2100:\nfriends:x:3000:ua\n"),
+            ("etc/breenix/test-ssh/id_ed25519", "secret"),
+            ("etc/breenix/test-users/ua/.ssh/authorized_keys", "ssh-ed25519 OTHER breenix-test-image\n"),
+            ("root/.ssh/authorized_keys", "ssh-ed25519 OTHER breenix-test-image\n"),
+        ];
+        for (path, text) in own {
+            write(path, text);
+        }
         let wanted = Tree::from([fixture.built("usr/bin/cat", "cat", "755")]);
         let (record, _) = live.record(&image("base")).unwrap();
-        let (mut found, mut left) = live.survey(&wanted, &[], &record).unwrap();
-        live.suites(&fixture.path("programs"), &mut found, &mut left).unwrap();
+        let (found, left) = live.survey(&wanted, &[], &record).unwrap();
         let mut changes = select(&wanted, &found, &left, &[], &placed(&record, &found)).unwrap();
-        assert_eq!(live.keep(&mut changes).unwrap(), BTreeMap::new());
+        live.keep(&mut changes).unwrap();
         let record = live.install(record, sync("second", "first", &[], changes), &fixture.path("built"), BTreeMap::new());
-        let gone = retired(&fixture, &record.unwrap());
-        assert_eq!(gone, ["/sbin/suite-fs", "/sbin/suite-users", "/usr/sbin/suite-fs", "/usr/sbin/suite-users"]);
-        assert!(fixture.path("box/usr/sbin/suite-mine").exists());
+        assert_eq!(retired(&fixture, &record.unwrap()), ["/sbin/suite-users", &format!("/{test}")]);
+        let said = live.tests_left(&ours).unwrap().unwrap();
+        assert!(said.contains("sudo rm -r /hello.txt /usr/libexec/breenix/test /sbin/suite-fs /sbin/suite-image."), "{said}");
+        assert!(said.contains("if nobody uses them: sudo userdel ua. "), "{said}");
+        assert!(said.ends_with("/etc/breenix/test-ssh: look into them, and whether /root/.ssh/authorized_keys lists its key"), "{said}");
+        for (path, text) in own {
+            assert_eq!(fs::read_to_string(fixture.path("box").join(path)).unwrap(), text, "{path}");
+        }
+        assert_eq!(fs::read_to_string(fixture.path("box/sbin/suite-fs")).unwrap(), "changed");
+        // Where each suite is ours, the short form names them.
+        fs::remove_file(fixture.path("box/sbin/suite-mine")).unwrap();
+        assert!(live.tests_left(&ours).unwrap().unwrap().contains(" /sbin/suite-*."));
     });
 }
