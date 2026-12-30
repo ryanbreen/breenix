@@ -110,10 +110,20 @@ because a copy does not park, and a fork that waits for another gives its CPU up
 
 Two rules follow, both from the review of that change:
 
-- **One way to wait.** Whoever finds a fork under way waits with `wait_for_claim`, `wait_for_child`,
-  or `wait_for_children`, which give the CPU up. A loop of `yield_current` does not: in a system call
+- **One way to wait.** Whoever finds a fork under way waits with `wait_for_claim` or
+  `wait_for_child`, which give the CPU up. A loop of `yield_current` does not: in a system call
   it only asks for a switch later, so on one CPU the fork never gets its turn.
 - **A child is found at every moment.** Its mappings are published with the binding, but its row comes
   later. A revocation that finds no row for a space therefore asks `forming` in the same hold of
   PROCESS_MANAGER. If the child is being formed, it waits and looks again; `tests/fork_races_test.py`
   puts the publication at each point between the steps.
+
+## 2026-12-30: a walk over every address space
+
+A resize of a shared-memory object and the end of a window's claim take pages away from every process.
+They walked the processes by number, and waited until no fork was under way. But a process number does not
+say when its process was made: numbers come around, and clone3(2) can choose one. So a child could be
+published behind the walk with a page that its parent had yet to lose. Both now walk by
+`AddressSpace::id`, which only goes up, one space in each hold of PROCESS_MANAGER. A child's space has a
+higher number than its parent's, so the walk still has it ahead, and waits for a fork only when its child
+comes next (`forming_between`). The file map walks its bindings, whose numbers also only go up.

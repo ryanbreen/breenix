@@ -178,6 +178,8 @@ struct Script<'a> {
     /// The pauses that this takes. The queue for its end is full for so long.
     full: Cell<u32>,
     pauses: Cell<u32>,
+    /// What other threads do while the fault has given its CPU up.
+    others: Option<Box<dyn Fn() + 'a>>,
     vital: bool,
 }
 
@@ -245,6 +247,9 @@ impl FaultEnv for Script<'_> {
 
     fn pause(&self) {
         self.pauses.set(self.pauses.get() + 1);
+        if let Some(others) = &self.others {
+            return others();
+        }
         self.full.set(self.full.get().checked_sub(1).expect("the fault paused after the turn"));
         if self.full.get() == 0 {
             self.turns.advance();
@@ -465,12 +470,13 @@ fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     let frames = Frames::with(&[100]);
     let lookups = Cell::new(0);
     let munmap = RefCell::new(Some(space.write()));
-    let env = Script::default().then(At::Ends(
+    let env = Script { others: Some(Box::new(|| {})), ..Script::default() }.then(At::Ends(
         ProgressEnd::NoMemory,
         Box::new(|| drop(munmap.borrow_mut().take())),
     ));
     assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Busy);
     assert_eq!((lookups.get(), env.restarts.get()), (0, 0), "the fault does not run again here");
+    assert_eq!(env.pauses.get(), 1, "who holds the lock can need this CPU");
     assert!(space.tables().leaves.is_empty());
 
     // A page of an mmap that has its frames and is still installing them
@@ -478,7 +484,8 @@ fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     space.write().reserved.insert(BASE);
     let lookups = Cell::new(0);
-    let env = Script::default().then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+    let env = Script { others: Some(Box::new(|| {})), ..Script::default() }
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
     assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Busy);
     assert_eq!(lookups.get(), 1);
     assert_eq!(frames.free.lock().unwrap().len(), 1, "the fault allocated nothing");
@@ -1079,6 +1086,42 @@ fn an_atomic_fault_that_would_wait_does_not_park() {
         assert_eq!(end, Resolution::Busy, "a nofault copy takes its fixup, a user access refaults");
     }
     assert_eq!(env.parks.get(), 0, "an atomic fault never parks");
+}
+
+/// A resize sleeps while its object is marked, and an mmap while its page is reserved. A
+/// fault that runs its access again at once can keep the CPU from them for ever.
+#[test]
+fn a_fault_that_another_thread_holds_up_gives_way_to_it() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    type Held = fn() -> Lookup<Arc<Progress>>;
+    let cases: [(Held, Resolution); 3] = [
+        (|| Lookup::Moving, Resolution::Held),
+        (|| Lookup::WaitMapping, Resolution::Held),
+        // Another CPU has it for a moment, so the access can run again.
+        (|| Lookup::Again, Resolution::Busy),
+    ];
+    for (held, end) in cases {
+        for from_user in [true, false] {
+            let env = Script::default();
+            assert_eq!(space.resolve_fault(&env, from_user, FaultMode::Atomic, |_| held()), end);
+            assert_eq!((env.parks.get(), env.pauses.get()), (0, 0), "an atomic fault never parks");
+        }
+    }
+    for (held, _) in [cases[0], cases[2]] {
+        let (done, kill) = (Cell::new(false), Cell::new(false));
+        let others = || {
+            assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+            done.set(true);
+        };
+        let env = Script { others: Some(Box::new(others)), ..Script::default() };
+        let look = || if done.get() { Lookup::Resolved } else { held() };
+        assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| look()), Resolution::Resolved);
+        assert_eq!((env.parks.get(), env.pauses.get()), (0, 1));
+
+        let others = || kill.set(true);
+        let env = Script { others: Some(Box::new(others)), kill: Some(&kill), ..Script::default() };
+        assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| held()), Resolution::Killed);
+    }
 }
 
 /// A `FaultEnv` that parks for real, for faults on several threads.

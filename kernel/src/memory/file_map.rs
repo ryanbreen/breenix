@@ -6435,6 +6435,12 @@ pub(crate) enum FaultOutcome {
     /// No frame could back the page, and no process could be ended for one
     /// (`memory::oom`): the faulting process gets SIGKILL.
     OutOfMemory,
+    /// Nothing is resolved: another CPU has the lock or the frame that the
+    /// fault needs, for a moment. It looks again.
+    Again,
+    /// Nothing is resolved: another thread changes the size of what is mapped,
+    /// or is still mapping it, and may sleep before it is done.
+    Moving,
 }
 
 impl FaultOutcome {
@@ -6890,7 +6896,7 @@ fn store_shared(
 ) -> FaultOutcome {
     let object = &binding.handle;
     let at = page.start_address().as_u64();
-    let Some(mut inner) = object.map.state.inner.try_lock() else { return FaultOutcome::Resolved };
+    let Some(mut inner) = object.map.state.inner.try_lock() else { return FaultOutcome::Again };
     let Some(rec) = inner.bindings.iter().find(|rec| rec.id == binding.id) else { return FaultOutcome::NotFile };
     if rec.space != pt.address_space() || at < rec.va || !rec.covers(rec.index(at)) || !rec.writable_shared() {
         return FaultOutcome::Signal(SIGSEGV);
@@ -6988,9 +6994,9 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
         let valid = pages(inner.mapped_size);
         if index >= valid {
             // The filesystem has published a larger size that the transition has not yet
-            // applied: retry until it has.
+            // applied: look again until it has.
             if index < pages(self.object.size.load(Ordering::Acquire)) {
-                return End(FaultOutcome::Resolved);
+                return End(FaultOutcome::Moving);
             }
             return End(FaultOutcome::Signal(SIGBUS));
         }
@@ -7068,7 +7074,7 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
     }
 
     fn again(&self) -> FaultOutcome {
-        FaultOutcome::Resolved
+        FaultOutcome::Again
     }
 
     fn out_of_memory(&self) -> FaultOutcome {

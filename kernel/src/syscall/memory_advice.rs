@@ -228,11 +228,10 @@ fn populate_page(
         } else {
             Access::Execute
         };
-        if !matches!(
-            crate::memory::file_map::resolve_page(table, Some(vma), address, access),
-            FaultOutcome::Resolved
-        ) {
-            return Err(ENOMEM as u64);
+        match crate::memory::file_map::resolve_page(table, Some(vma), address, access) {
+            FaultOutcome::Resolved => {}
+            FaultOutcome::Again | FaultOutcome::Moving => return Ok(Population::Retry),
+            _ => return Err(ENOMEM as u64),
         }
         let Some((_, flags)) = table.leaf_under_mapping_lock(page) else {
             return Ok(Population::Retry);

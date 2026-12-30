@@ -41,8 +41,8 @@
 //! of the lock finds a child either forming or as a row, or it was abandoned;
 //! two holds can miss it between them. A file revocation that finds a
 //! binding's child forming (`file_map::live_space`), and a shared-memory one
-//! that finds any (`any_forming`), waits with its locks released
-//! (`wait_for_child`, `wait_for_children`) and looks again.
+//! that finds one next in its order (`forming_between`), waits with its locks
+//! released (`wait_for_child`) and looks again.
 //!
 //! These waits are the only ones for a fork. A loop around
 //! `scheduler::yield_current` is none: in a system call that only asks for a
@@ -112,11 +112,6 @@ pub(crate) fn wait_for_claim(root: u64) {
 /// has published or abandoned it.
 pub(crate) fn wait_for_child(space: u64) {
     wait_while(|| forming(space));
-}
-
-/// Wait, holding no lock, until no fork builds a child table.
-pub(crate) fn wait_for_children() {
-    wait_while(any_forming);
 }
 
 /// A copy is short, but its fork may be parked on the mapping lock first, and
@@ -198,14 +193,17 @@ pub(crate) fn forming(space: u64) -> bool {
             .any(|forming| forming.load(Ordering::Acquire) == space)
 }
 
-/// Under PM, no unpublished fork table can escape a global shm revocation.
-/// While this is true the caller releases PM and waits (`wait_for_children`),
-/// allowing a child whose pages were copied outside PM to publish before the
-/// revocation scans.
-pub(crate) fn any_forming() -> bool {
+/// The child table with the lowest number above `after` and below `before`
+/// that a fork is building, under PROCESS_MANAGER. A revocation that takes the
+/// address spaces in the order of their numbers finds it so when the next row's
+/// space is `before`, and waits for it (`wait_for_child`): its pages may have
+/// been copied before its parent lost them.
+pub(crate) fn forming_between(after: u64, before: u64) -> Option<u64> {
     FORMING
         .iter()
-        .any(|space| space.load(Ordering::Acquire) != 0)
+        .map(|space| space.load(Ordering::Acquire))
+        .filter(|&space| after < space && space < before)
+        .min()
 }
 
 /// A fork's claim on its parent's address space, from its taking under

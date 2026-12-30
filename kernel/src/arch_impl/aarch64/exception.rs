@@ -944,7 +944,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 let el0 = (saved.spsr & 0xF) == 0;
                 let uaccess = !el0 && crate::syscall::userptr::uaccess_fixup(saved.elr, far).is_some();
                 let unmasked = saved.spsr & (1 << 7) == 0;
-                crate::memory::fault::Regime::enter(el0, (el0 || uaccess) && unmasked, false)
+                crate::memory::fault::Regime::enter(el0, uaccess, unmasked, false)
             };
 
             // Try to handle as CoW fault first
@@ -1292,7 +1292,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 // May sleep and restart (E2.9), with the regime released
                 // before the signal.
                 let outcome = {
-                    let regime = crate::memory::fault::Regime::enter(true, true, false);
+                    let regime = crate::memory::fault::Regime::enter(true, false, true, false);
                     file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute, from_el0, &regime)
                 };
                 match outcome.delivered() {

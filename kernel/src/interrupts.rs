@@ -1135,7 +1135,7 @@ extern "x86-interrupt" fn page_fault_handler(
     if (stack_frame.code_segment.0 & 3) == 0 {
         let rip = stack_frame.instruction_pointer.as_u64();
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
-            let regime = crate::memory::fault::Regime::enter(false, may_retry, true);
+            let regime = crate::memory::fault::Regime::enter(false, true, may_retry, true);
             let addr = x86_64::VirtAddr::new(cr2);
             // A page of a shared file mapping that takes no stores yet
             // (`file_map::Stores`) is a write protection fault too.
@@ -1169,7 +1169,7 @@ extern "x86-interrupt" fn page_fault_handler(
         let from_user = (stack_frame.code_segment.0 & 3) == 3;
         // A user-mode fault may sleep and restart (E2.9); a raw kernel
         // access resolves without waiting, as before.
-        let regime = crate::memory::fault::Regime::enter(from_user, from_user && may_retry, true);
+        let regime = crate::memory::fault::Regime::enter(from_user, false, may_retry, true);
         let outcome = file_mapping_fault(cr2, error_code, cr3, from_user, &regime);
         drop(regime);
         match outcome.delivered() {
@@ -1227,7 +1227,7 @@ extern "x86-interrupt" fn page_fault_handler(
     let is_user_address = accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END;
     let mut signal = crate::signal::constants::SIGSEGV;
     if is_user_address {
-        let regime = crate::memory::fault::Regime::enter(from_userspace, from_userspace && may_retry, true);
+        let regime = crate::memory::fault::Regime::enter(from_userspace, false, may_retry, true);
         let handled = handle_cow_fault(accessed_addr, error_code, cr3, from_userspace, &regime)
             || (from_userspace
                 && !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)

@@ -254,97 +254,93 @@ pub(crate) fn population_snapshot(
 /// including MAP_PRIVATE copies. VMAs retain their offsets and size so later
 /// touches get SIGBUS and regrowth faults onto the new canonical object page.
 ///
+/// The spaces are walked in the order of their numbers (`AddressSpace::id`), which
+/// go up and are not used again. A process number says nothing about when its process
+/// was made: numbers come around, and clone3(2) can choose one. A fork's child has its
+/// space's number after its parent's, so a child that copied pages before its parent
+/// was walked is still ahead of the walk, either as a row or as a fork's
+/// (`fork_copy::forming_between`), and a child that copied later copied none.
+///
 /// This walk makes 0 heap allocations. A shrink that fails keeps the old size, so it may
 /// not fail once a private copy is gone: that copy's writes would be lost and
 /// the next fault would read the shared page again. The one refusal left is a
 /// mapped page without a custody record, which is an integrity fault.
 fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
-    use crate::memory::address_space::AddressSpace;
-    /// Address spaces taken in one PROCESS_MANAGER hold, kept on the stack.
-    const BATCH: usize = 16;
+    use crate::memory::fork_copy;
     let first = len.div_ceil(PAGE_SIZE) * PAGE_SIZE;
-    // The rows are walked in PID order, a batch at a time. PID allocation
-    // has no reuse (`ProcessManager::allocate_ordinary_pid`), so a row that a
-    // fork publishes during the walk has a PID above each row walked so far and is
-    // reached in a later batch. `walked` is the PID of the last row whose
-    // space was walked to its end.
+    // The number of the last space that was walked to its end. First-touch
+    // publication is blocked by object.resizing, so a walked space gains no
+    // page past `first`, and a fork of one copies 0 such pages.
     let mut walked = 0u64;
     loop {
-        // Taken under PROCESS_MANAGER and walked after it is released, each
-        // space under its own locks (E2.8).
-        let mut batch: [Option<(u64, Arc<AddressSpace>)>; BATCH] = Default::default();
-        {
+        // One space at a time is taken under PROCESS_MANAGER, and walked after
+        // it is released, under its own locks (E2.8). With more, a fork of the
+        // last could give its child a number among them.
+        let space = {
             let guard = crate::process::manager();
-            if crate::memory::fork_copy::any_forming() {
-                drop(guard);
-                crate::memory::fork_copy::wait_for_children();
-                continue;
-            }
             let Some(manager) = guard.as_ref() else {
                 return Ok(());
             };
-            let mut taken = 0;
-            for (pid, process) in manager.iter_processes() {
-                if taken == BATCH {
-                    break;
-                }
-                let pid = pid.as_u64();
-                let Some(space) = process.address_space.as_ref() else {
-                    continue;
-                };
-                if pid <= walked || batch[..taken].iter().flatten().any(|(_, seen)| Arc::ptr_eq(seen, space)) {
-                    continue;
-                }
-                batch[taken] = Some((pid, space.clone()));
-                taken += 1;
-            }
-            if taken == 0 {
-                return Ok(());
-            }
-        }
-        let mut removed = 0;
-        'spaces: for (pid, space) in batch.iter().flatten() {
-            let mapping = space.read();
-            let mut tables = space.tables();
-            let Some(table) = tables.table.as_deref_mut() else {
-                walked = *pid;
+            let next = manager
+                .iter_processes()
+                .filter_map(|(_, process)| process.address_space.as_ref())
+                .filter(|space| space.id() > walked)
+                .min_by_key(|space| space.id());
+            if let Some(child) = fork_copy::forming_between(walked, next.map_or(u64::MAX, |space| space.id())) {
+                drop(guard);
+                fork_copy::wait_for_child(child);
                 continue;
-            };
-            for vma in mapping.vmas.iter() {
-                if !vma
-                    .shm
-                    .as_ref()
-                    .is_some_and(|m| core::ptr::eq(m.object().as_ref(), object))
-                {
-                    continue;
-                }
-                let mut cursor = vma
-                    .start
-                    .as_u64()
-                    .saturating_add(first.saturating_sub(vma.shm_offset));
-                while let Some(page) = table.next_mapped_page(cursor, vma.end.as_u64()) {
-                    cursor = page.start_address().as_u64() + PAGE_SIZE;
-                    table
-                        .unmap_page_deferred(page)
-                        .map_err(|_| ENOMEM as u64)?
-                        .flush()
-                        .release();
-                    removed += 1;
-                    if removed == 64 {
-                        // This space is taken again from its start.
-                        break 'spaces;
-                    }
-                }
             }
-            walked = *pid;
-        }
-        drop(batch);
-        // First-touch publication is blocked by object.resizing, so a walked
-        // space gains no page past `first`, and a fork of one copies 0 such pages.
-        if removed == 64 {
+            match next {
+                Some(space) => space.clone(),
+                None => return Ok(()),
+            }
+        };
+        if remove_pages(&space, object, first)? {
+            walked = space.id();
+        } else {
             crate::task::scheduler::yield_current();
         }
     }
+}
+
+/// Take the pages of `object` from offset `first` on out of `space`, at most 64:
+/// whether that was all of them.
+fn remove_pages(
+    space: &crate::memory::address_space::AddressSpace, object: &ShmObject, first: u64,
+) -> Result<bool, u64> {
+    let mapping = space.read();
+    let mut tables = space.tables();
+    let Some(table) = tables.table.as_deref_mut() else {
+        return Ok(true);
+    };
+    let mut removed = 0;
+    for vma in mapping.vmas.iter() {
+        if !vma
+            .shm
+            .as_ref()
+            .is_some_and(|m| core::ptr::eq(m.object().as_ref(), object))
+        {
+            continue;
+        }
+        let mut cursor = vma
+            .start
+            .as_u64()
+            .saturating_add(first.saturating_sub(vma.shm_offset));
+        while let Some(page) = table.next_mapped_page(cursor, vma.end.as_u64()) {
+            cursor = page.start_address().as_u64() + PAGE_SIZE;
+            table
+                .unmap_page_deferred(page)
+                .map_err(|_| ENOMEM as u64)?
+                .flush()
+                .release();
+            removed += 1;
+            if removed == 64 {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Maximum mapping rights are captured at mmap/shmat, independent of later chmod. A
@@ -382,6 +378,7 @@ pub fn populate_page(
             FaultOutcome::Resolved | FaultOutcome::NotFile => Ok(table
                 .leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(VirtAddr::new(address)))
                 .is_some()),
+            FaultOutcome::Again | FaultOutcome::Moving => Ok(false),
             _ => Err(ENOMEM as u64),
         }
     })())

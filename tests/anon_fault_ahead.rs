@@ -510,7 +510,7 @@ fn the_faulting_pages_failures_are_unchanged() {
     touch(&fake, &vma, 0..1);
     assert_eq!(fill(&fake, &vma.region(), BASE, true, false), Fill::NotFile);
     let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
-    assert_eq!(fill(&fake, &reserved, BASE + 5 * PAGE, true, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &reserved, BASE + 5 * PAGE, true, true), Fill::Reserved);
     assert!(!fake.table.borrow().contains_key(&(BASE + 5 * PAGE)), "a reserved page waits for its mmap");
 }
 
@@ -532,10 +532,13 @@ fn a_fault_on_a_page_mapped_after_it_was_taken_runs_again() {
     // that does not go ahead (two threads on one page).
     let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
     fake.mapped_before_lookup.set(Some(BASE + 2 * PAGE));
+    fake.reset_work();
     assert_eq!(fill(&fake, &reserved, BASE + 2 * PAGE, true, true), Fill::Resolved);
     let plain = Vma::new(64, false);
     fake.mapped_before_lookup.set(Some(BASE + 3 * PAGE));
+    fake.reset_work();
     assert_eq!(fill(&fake, &plain.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
+    assert_eq!(fake.work().installs, 0, "the other fault's page was kept");
 
     // A fault taken on a present entry (a copy-on-write write, a stale
     // translation) is not the zero-fill's: it goes on to those handlers.
@@ -571,7 +574,7 @@ fn only_private_anonymous_writable_non_executable_non_stack_vmas_go_ahead() {
     touch(&fake, &vma, 0..1);
     let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
     fake.reset_work();
-    assert_eq!(fill(&fake, &reserved, BASE + PAGE, true, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &reserved, BASE + PAGE, true, true), Fill::Reserved);
     assert_eq!(fill(&fake, &reserved, BASE, true, false), Fill::NotFile);
     assert_eq!(fake.mapped_pages(), [BASE]);
     assert_eq!((fake.work().zeroed_frames, fake.work().headroom_reads), (0, 0));

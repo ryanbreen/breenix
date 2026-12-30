@@ -187,7 +187,7 @@ mod memory {
     }
     pub mod fault {
         #[derive(Clone, Copy, PartialEq)]
-        pub enum Resolution { Unhandled, Resolved, Signal(u32), OutOfMemory, Busy, Killed }
+        pub enum Resolution { Unhandled, Resolved, Signal(u32), OutOfMemory, Busy, Held, Killed }
         pub struct Regime;
         /// A step after one that got no memory ends the same way (`Regime::step`).
         pub fn resolve(_: &Regime, _: &crate::Space, _: bool, mut lookup: impl FnMut(&()) -> super::address_space::Lookup) -> Resolution {

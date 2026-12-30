@@ -57,7 +57,7 @@ pub(crate) trait FaultFrames {
     /// Take a frame for a private copy, if there is one: the fault can do
     /// without it (`private_store::map_absent`).
     fn take_copy(&mut self);
-    /// The end of a fault whose access runs again.
+    /// The end of a fault that has to look again.
     fn again(&self) -> Self::End;
     fn out_of_memory(&self) -> Self::End;
 }
