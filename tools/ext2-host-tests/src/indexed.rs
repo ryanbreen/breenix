@@ -265,7 +265,7 @@ fn a_disk_of_ext4_is_only_read_or_not_mounted() {
         ("ext2", "large_dir", Read),
         ("ext2", "encrypt", None),
         ("ext2", "casefold", None),
-        ("ext2", "meta_bg,^resize_inode", Read),
+        ("ext2", "meta_bg,^resize_inode", Write),
         ("ext4", "extent", Read),
     ] {
         let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", kind, "-O", features, image.to_str().unwrap(), "8M"]);

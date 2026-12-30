@@ -253,6 +253,9 @@ impl Ext2Inode {
         }
         let mut inode = Self::from_bytes(base);
         if superblock.is_ext4() {
+            if inode.is_out_of_reach(superblock) {
+                return Err(BlockError::IoError);
+            }
             let block = start_device_block / (superblock.block_size() / device_block_size) as u64;
             inode = inode.placed(superblock, inode_num, block);
         }

@@ -2,7 +2,7 @@
 //! nothing wrong with, and damage that no operation may stop the kernel over.
 use crate::damage::{damage, Random};
 use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_ROOT_INO};
-use crate::indexed::{check, e2fsprogs, folder, Disk};
+use crate::indexed::{e2fsprogs, folder, Disk};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -111,9 +111,10 @@ pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
         // Little room for what is held back, and much.
         let mut fs = mount(disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2]);
         let mut random = Random::new(seed as u64 + 1);
-        let shares = fs.resolve_path("/shares").unwrap();
-        assert!(!shared || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
-        unlink(&mut fs, EXT2_ROOT_INO, "shares").unwrap();
+        if let Ok(shares) = fs.resolve_path("/shares") {
+            assert!(!shared || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
+            unlink(&mut fs, EXT2_ROOT_INO, "shares").unwrap();
+        }
         let work = fs.create_directory_in(EXT2_ROOT_INO, "work", 0o755, 0, 0).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut full = 0;
@@ -165,8 +166,7 @@ pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
             }
             if step % 400 == 399 {
                 fs.sync().unwrap();
-                let (status, said) = check(&folder.join("now"), &disk.bytes.lock().unwrap());
-                assert_eq!(status, 0, "{kind}, step {step}: {said}");
+                crate::written::assert_clean(folder, disk, &format!("{kind}, step {step}"));
             }
         }
         assert!(full != 0 && files.len() > 3, "the mix never filled the disk");

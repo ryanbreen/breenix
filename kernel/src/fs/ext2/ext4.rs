@@ -40,7 +40,7 @@ const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
 /// Those of them that this writes and that ext2 does not have.
 pub(super) const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE;
-pub(super) const WRITTEN_INCOMPATIBLE: u32 = FLEX_BG;
+pub(super) const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
@@ -247,6 +247,12 @@ pub(super) fn is_inode(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> boo
 }
 
 impl Ext2Inode {
+    /// Whether its block of attributes has a number of more than 32 bits, which on
+    /// a disk that is mounted is none.
+    pub(super) fn is_out_of_reach(&self, superblock: &Ext2Superblock) -> bool {
+        superblock.s_feature_incompat & BIT_64 != 0 && word(&{ self.i_osd2 }, 2) != 0
+    }
+
     /// The inode with its number, and the block that it lies in.
     pub(super) fn placed(mut self, superblock: &Ext2Superblock, ino: u32, block: u64) -> Self {
         (self.i_osd1, self.i_faddr) = (ino, block as u32);

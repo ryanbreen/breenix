@@ -1,19 +1,22 @@
 //! Disks of ext4 that are written: a tree is changed on the disk and on the host
 //! alike, e2fsck finds nothing wrong with the disk, and both are equal then.
 use crate::damage::Random;
-use crate::ext2::{Access, Ext2Fs, EXT2_ROOT_INO};
+use crate::ext2::{Access, Ext2Fs, Ext2Superblock, EXT2_ROOT_INO};
 use crate::ext4_images::{compare, open_disk, run};
 use crate::images::{disk, image_of, mix, write};
-use crate::indexed::{check, e2fsprogs, folder, Disk};
+use crate::indexed::{e2fsprogs, folder, Disk};
 use std::path::{Path, PathBuf};
 
 /// Options of mke2fs for each format that is written, and the size of the disk.
-const KINDS: [(&str, &[&str], &str); 5] = [
+const KINDS: [(&str, &[&str], &str); 8] = [
     ("inodes", &["-t", "ext2", "-b", "1024", "-I", "256", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
     ("groups", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg"], "3M"),
     // Many small groups, whose bitmaps are not all in the first.
     ("small groups", &["-t", "ext4", "-b", "1024", "-g", "512", "-G", "4", "-N", "256", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg,^resize_inode"], "3M"),
     ("scattered groups", &["-t", "ext4", "-b", "1024", "-g", "1024", "-N", "256", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg,^flex_bg"], "4M"),
+    ("64 bits", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "^has_journal,^metadata_csum,uninit_bg"], "3M"),
+    ("64 bits, small groups", &["-t", "ext4", "-b", "1024", "-g", "256", "-N", "256", "-O", "^has_journal,^metadata_csum,uninit_bg,meta_bg,^resize_inode"], "3M"),
+    ("64 bits, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-O", "^has_journal,^metadata_csum,^uninit_bg"], "4M"),
     ("large inodes", &["-t", "ext2", "-b", "4096", "-I", "512", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
 ];
 
@@ -21,9 +24,45 @@ fn bytes(disk: &Disk) -> Vec<u8> {
     disk.bytes.lock().unwrap().clone()
 }
 
-fn assert_clean(folder: &Path, disk: &Disk, what: &str) {
-    let (status, said) = check(&folder.join("now"), &bytes(disk));
+/// What e2fsck finds of the disk. It does not like 64 bits without extents, so it
+/// gets such a disk with that feature, which allows files without them.
+pub fn assert_clean(folder: &Path, disk: &Disk, what: &str) {
+    let now = folder.join("now");
+    std::fs::write(&now, bytes(disk)).unwrap();
+    if { Ext2Superblock::read_from(disk).unwrap().s_feature_incompat } & 0x80 != 0 {
+        e2fsprogs("debugfs", &["-w", "-R", "feature extent", now.to_str().unwrap()]);
+    }
+    let (status, said) = e2fsprogs("e2fsck", &["-fn", now.to_str().unwrap()]);
     assert_eq!(status, 0, "{what}: {said}");
+}
+
+/// An empty filesystem. mke2fs makes none of 64 bits without extents, so both
+/// folders of one that has them get blocks in the older form, and the feature goes.
+fn empty(folder: &Path, options: &[&str], size: &str) -> Vec<u8> {
+    let image = folder.join("empty");
+    let path = image.to_str().unwrap();
+    let _ = std::fs::remove_file(&image);
+    run("mke2fs", &[&["-q", "-F"], options, &[path, size]].concat());
+    if !has_extents(options) {
+        return std::fs::read(&image).unwrap();
+    }
+    let mut commands = Vec::new();
+    for ino in [2, 11] {
+        let block = |index| {
+            let said = e2fsprogs("debugfs", &["-R", &format!("bmap <{ino}> {index}"), path]).1;
+            said.lines().find_map(|line| line.parse::<u32>().ok()).unwrap()
+        };
+        commands.extend((0..15).map(|index| format!("sif <{ino}> block[{index}] {}", if index < 12 { block(index) } else { 0 })));
+        commands.push(format!("sif <{ino}> flags 0"));
+    }
+    commands.push("feature -extent".into());
+    std::fs::write(folder.join("commands"), commands.join("\n") + "\n").unwrap();
+    run("debugfs", &["-w", "-f", folder.join("commands").to_str().unwrap(), path]);
+    std::fs::read(&image).unwrap()
+}
+
+fn has_extents(options: &[&str]) -> bool {
+    options.contains(&"ext4") && !options.iter().any(|option| option.contains("^extent"))
 }
 
 /// A tree on the disk and its equal on the host.
@@ -71,6 +110,9 @@ impl Both {
         let into = self.folders[self.random.below(self.folders.len())].clone();
         let (dir, name) = (self.ino(&into), self.name());
         let new = format!("{into}/{name}");
+        // The host has no longer paths.
+        let longest = self.folders.iter().chain(&self.files).map(String::len).max().unwrap();
+        if new.len() + longest > 800 { return }
         let host = |path: &str| PathBuf::from(format!("{}{path}", self.tree.display()));
         let above = |path: &str| path.rsplit_once('/').unwrap().0.to_string();
         match self.random.below(12) {
@@ -153,16 +195,14 @@ fn what_is_written_is_clean_and_equal() {
     let folder = folder("written");
     let keep = std::env::var_os("EXT4_WRITTEN").map(PathBuf::from);
     for (seed, (name, options, size)) in KINDS.into_iter().enumerate() {
-        let full = disk(image_of(&folder, options, size));
+        let full = disk(if has_extents(options) { empty(&folder, options, size) } else { image_of(&folder, options, size) });
         assert_eq!(open_disk(&full, false).unwrap().superblock.access(), Access::Write, "{name}");
         mix(&folder, &full, seed, false, name);
 
-        let image = folder.join("empty");
         let mut large = options.to_vec();
         let inodes = large.iter().position(|option| *option == "-N").unwrap();
         large[inodes + 1] = "2000";
-        run("mke2fs", &[&["-q", "-F"], &large[..], &[image.to_str().unwrap(), "24M"]].concat());
-        let disk = disk(std::fs::read(&image).unwrap());
+        let disk = disk(empty(&folder, &large, "24M"));
         let tree = folder.join(name);
         std::fs::create_dir(&tree).unwrap();
         let mut both = Both::new(&disk, tree.clone(), seed as u64);

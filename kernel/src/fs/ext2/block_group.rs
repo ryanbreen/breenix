@@ -94,8 +94,9 @@ impl Ext2BlockGroupDesc {
         }
 
         for (i, bytes) in buffer.chunks_exact(descriptor_size).take(bg_count).enumerate() {
-            // The high half of the inodes' place, where there is one.
-            if !superblock.is_descriptor(i as u32, bytes) || bytes.get(0x28..0x2c).is_some_and(|high| *high != [0; 4]) {
+            // The high halves of the places of both bitmaps and the inodes, where
+            // there are some.
+            if !superblock.is_descriptor(i as u32, bytes) || bytes.get(0x20..0x2c).is_some_and(|high| *high != [0; 12]) {
                 return Err(BlockError::IoError);
             }
             descriptors.push(Self::from_disk(superblock, bytes));
