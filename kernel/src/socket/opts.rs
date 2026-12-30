@@ -60,6 +60,9 @@ pub const SO_OOBINLINE: i32 = 10;
 pub const SO_PRIORITY: i32 = 12;
 pub const SO_LINGER: i32 = 13;
 pub const SO_REUSEPORT: i32 = 15;
+/// SO_SNDBUF and SO_RCVBUF without their most, for CAP_NET_ADMIN (socket(7)).
+pub const SO_SNDBUFFORCE: i32 = 32;
+pub const SO_RCVBUFFORCE: i32 = 33;
 /// Any family but AF_UNIX's is EOPNOTSUPP.
 pub const SO_PASSCRED: i32 = 16;
 pub const SO_PEERCRED: i32 = 17;
@@ -456,6 +459,13 @@ fn doubled(value: i32, min: usize) -> usize {
     ((value as u32 as usize).min(BUF_MAX) * 2).max(min)
 }
 
+/// A size given to SO_RCVBUFFORCE or SO_SNDBUFFORCE, which only an int's most
+/// caps.
+fn forced(value: i32, min: usize) -> Result<usize, i32> {
+    require(Operation::NetAdmin).map_err(|_| EPERM)?;
+    Ok((value.max(0) as usize).min(i32::MAX as usize / 2).saturating_mul(2).max(min))
+}
+
 /// A struct timeval given to SO_RCVTIMEO or SO_SNDTIMEO, in nanoseconds. Zero
 /// is no timeout, and EDOM one with an impossible fraction (POSIX setsockopt).
 /// A negative time has already passed.
@@ -556,7 +566,7 @@ pub fn setsockopt(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result
         // Another thread may wait for what the option gives at once: a larger
         // buffer has room, and a read may now return the urgent byte.
         match (level, name) {
-            (SOL_SOCKET, SO_SNDBUF) => sk.common.notify_writable(),
+            (SOL_SOCKET, SO_SNDBUF | SO_SNDBUFFORCE) => sk.common.notify_writable(),
             (SOL_SOCKET, SO_OOBINLINE) => sk.common.notify_readable(),
             _ => {}
         }
@@ -645,6 +655,16 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
         }
         SO_SNDBUF => {
             let size = doubled(int_value(val)?, SNDBUF_MIN);
+            common.with_opts(|o| o.sndbuf = size);
+            Ok(true)
+        }
+        SO_RCVBUFFORCE => {
+            let size = forced(int_value(val)?, RCVBUF_MIN)?;
+            common.with_opts(|o| o.rcvbuf = size);
+            Ok(true)
+        }
+        SO_SNDBUFFORCE => {
+            let size = forced(int_value(val)?, SNDBUF_MIN)?;
             common.with_opts(|o| o.sndbuf = size);
             Ok(true)
         }
