@@ -201,7 +201,11 @@ fn steps() -> String {
     }
     go(&mut log, pid, CONT, 0);
     // An access that fails, stepped: the signal comes in place of the end of the step, each time.
-    let pid = held(0, || store(8 as *mut u32, 1));
+    // Its handler is its own: a runtime may have one, or none.
+    let pid = held(0, || {
+        action(SIGSEGV, debug_handler as *const () as u64, SA_RESTART);
+        store(8 as *mut u32, 1)
+    });
     run_to(&mut log, pid, debug_store as *const () as u64);
     go(&mut log, pid, SINGLESTEP, 0);
     go(&mut log, pid, SINGLESTEP, 0);

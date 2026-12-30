@@ -13,7 +13,7 @@ exited 7
 take out: 0
 stop SEGV: at store, SEGV code 1, address elsewhere
 stop SEGV: at store, SEGV code 1, address elsewhere
-stop TRAP: at elsewhere, TRAP code 5, address elsewhere
+stop TRAP: at handler, TRAP code 5, address elsewhere
 take out: 0
 stop TRAP: at elsewhere, TRAP code 2, address here
 exited 0
