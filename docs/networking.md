@@ -165,7 +165,9 @@ sysctl.
 **Limits.** Setting or listing rules needs CAP_NET_ADMIN over the machine: root in
 another user namespace has none of it. There may be 128 expressions in a rule, and 16
 chains one inside the other. A `log` line goes to the kernel's log without `MAC=` and
-`UID=`, and when many come at once, some are lost.
+`UID=`, and when many come at once, some are lost. `reject` answers other hosts over
+IPv4 with at most ten ICMP errors a second, which is the kernel's bound for all of
+them, and drops the rest without a word. TCP resets have no such bound.
 
 The kernel keeps no rules over a restart, and nothing loads `/etc/nftables.conf` yet.
 
