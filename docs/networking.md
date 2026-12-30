@@ -137,15 +137,22 @@ together for the rules, and leaves in fragments that are no longer than those it
 or than 1,280 bytes for IPv6. `tools/firewall-suite/forward.py` does all of this on
 Linux and on Breenix, whose differences are here:
 
-- not forwarded are packets from or to an address that is of one host or one link, or
-  of nobody: 0/8, 127/8, 169.254/16, 240/4, `::`, `::1`, link-local and IPv4-mapped ones,
-  groups, and everybody. Neither are those from the broadcast address or from an address
-  of this host. Linux forwards some of them, and answers others with an error
+- not forwarded are packets from or to a group, and from or to what IANA's registries of
+  special-purpose addresses have as reserved by the protocol and not forwardable: 0/8,
+  127/8, 169.254/16, 192.0.0.170 and .171, 240/4, `::`, `::1`, fe80::/10, and ::ffff:0:0/96.
+  Neither are those from or to the broadcast address, or from an address of this host.
+  Linux forwards some of them, and answers others with an error. Both forward the other
+  kinds, such as those for documentation: a rule can drop them
 - a source route is refused, and the record of a route gets the address of the network
   that the packet leaves to
 - an error quotes the packet as it came, before its hop was taken
 - redirects are for packets that the rules let through as they were, and IPv6's come at
   longer and longer intervals too
+
+An IPv6 packet with a routing header goes on as it is when it is to another host: only
+the one that it is to looks at that header (RFC 8200). One to this host is never sent on. It
+is taken when no segments are left, and otherwise its sender is told that this host does
+not know the header.
 
 Groups are not forwarded, and there are no routing tables but the one, no reverse path
 filter (`rp_filter`), and no answers for others (`proxy_arp`). At most eight packets wait
@@ -203,6 +210,14 @@ a translated packet is translated with the packet inside of it. `snat` and
 it with the same peer. Otherwise it gets another one that is free, and when 128 tries
 find none, its packet is dropped. A translated connection takes two of the 16,384 places.
 Packets to groups and to everybody are not translated.
+
+A connection that is masqueraded ends when the address that it got is taken away, or
+when the interface goes down, and its next packet begins another one. With `snat` it
+keeps the address that the rule names.
+
+As on Linux, a packet that is `invalid`, such as a TCP segment whose header has an impossible
+length, is of no connection, and leaves with its address from inside: a ruleset that is not to
+let that happen drops `ct state invalid` in `forward`.
 
 A checksum is changed by what the packet changed by, so a wrong one stays wrong. Linux
 leaves a TCP segment with a wrong checksum as it is, with the address from

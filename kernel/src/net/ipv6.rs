@@ -68,6 +68,12 @@ pub fn is_v4_mapped(addr: &Addr) -> bool {
     addr[..10] == [0; 10] && addr[10..12] == [0xff; 2]
 }
 
+/// Whether no host passes on a packet from or to `addr`, by the same measure as
+/// `ipv4::never_passes`.
+pub fn never_passes(addr: &Addr) -> bool {
+    [UNSPECIFIED, LOOPBACK].contains(addr) || is_v4_mapped(addr) || is_link_local(addr) || is_multicast(addr)
+}
+
 /// A group's scope (RFC 4291 section 2.7): 1 is the interface, 2 the link.
 pub fn group_scope(addr: &Addr) -> u8 {
     addr[1] & 0xf

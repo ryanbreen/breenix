@@ -17,8 +17,12 @@
 //!
 //! A connection that is translated has a row for each of its ways, since the
 //! packets of its answers are not the first one's turned around: the first way's
-//! has all there is to know, and the answers' leads there. One of the two that is
-//! without the other is as good as none. No lock is taken inside of another.
+//! has all there is to know, and the answers' leads there. Both are put in place at
+//! once, or neither is, and one of the two that is without the other later is as good
+//! as none. Only that takes the locks of two parts, the lower one's first.
+//!
+//! One that is masqueraded has the address that this host had then, and ends when the
+//! host has it no longer, or its interface goes (iptables-extensions(8), "MASQUERADE").
 //!
 //! What the states mean is of nft(8), "CONNTRACK EXPRESSIONS", and how long a
 //! silent connection stays is of the kernel documentation of Linux, "Netfilter
@@ -303,11 +307,22 @@ struct Entry {
     number: u32,
     /// This row is the answers', and leads to the partner.
     answers: bool,
+    /// It is from an address of this host that no rule has written.
+    masqueraded: bool,
     /// The next in its chain.
     next: u16,
 }
 
 impl Entry {
+    /// The address that the first way's packets are from when they leave.
+    fn outside(&self) -> [u8; 16] {
+        match (self.answers, &self.partner) {
+            (true, _) => self.key.from_to().1.0,
+            (false, Some(answers)) => answers.from_to().1.0,
+            (false, None) => self.key.ends[usize::from(self.second)].0,
+        }
+    }
+
     fn standing(&self) -> Standing {
         let ends = self.tcp.is_some_and(|tcp| !tcp.is_open());
         match self.status & (REPLIED | ASSURED) {
@@ -362,6 +377,8 @@ pub struct Birth {
     way: Way,
     /// The way as the packet has it when it leaves the rules.
     goal: Way,
+    /// `Table::sweeps` from before its address was looked up.
+    sweeps: u32,
 }
 
 impl Birth {
@@ -393,6 +410,13 @@ impl Birth {
     pub fn disguise(&mut self, addr: [u8; 16]) {
         self.goal.from.0 = addr;
         self.mark();
+    }
+
+    /// The same, with this host's own address, which was looked up after
+    /// `Table::sweeps` was `sweeps`.
+    pub fn masquerade(&mut self, addr: [u8; 16], sweeps: u32) {
+        (self.entry.masqueraded, self.sweeps) = (true, sweeps);
+        self.disguise(addr);
     }
 
     fn mark(&mut self) {
@@ -533,9 +557,8 @@ impl Shelf {
         }
     }
 
-    /// Put a connection that is not there in its place. False without one.
-    fn add(&mut self, mut entry: Entry, chain: usize, now: u64, chain_of: impl Fn(&Key) -> usize) -> bool {
-        let Some(at) = self.room(now) else { return false };
+    /// Put a connection that is not there in a place that `room` found.
+    fn put(&mut self, at: usize, mut entry: Entry, chain: usize, now: u64, chain_of: impl Fn(&Key) -> usize) {
         if let Some(gone) = self.entries[at].map(|entry| entry.key) {
             self.remove(at, chain_of(&gone));
         }
@@ -543,13 +566,16 @@ impl Shelf {
         self.heads[chain] = at as u16;
         self.entries[at] = Some(entry);
         self.refresh(at, now);
-        true
     }
 
     /// The place for a new connection: a free one, or one whose time is over, or
-    /// the oldest of the least known. None when all are established.
-    fn room(&self, now: u64) -> Option<usize> {
-        let least = |list: &[u64]| list.iter().enumerate().min_by_key(|(_, value)| **value).map(|(at, value)| (at, *value));
+    /// the oldest of the least known. None when all are established. Place `but` is
+    /// given to another one.
+    fn room(&self, now: u64, but: Option<usize>) -> Option<usize> {
+        let least = |list: &[u64]| {
+            let others = list.iter().enumerate().filter(|(at, _)| Some(*at) != but);
+            others.min_by_key(|(_, value)| **value).map(|(at, value)| (at, *value))
+        };
         let (over, end) = least(&self.ends)?;
         if end <= now {
             return Some(over);
@@ -587,6 +613,8 @@ pub struct Table {
     /// Whether any connection was ever translated.
     turned: AtomicBool,
     numbers: AtomicU32,
+    /// How often connections were ended because an address went.
+    sweeps: AtomicU32,
 }
 
 /// The most ports that are tried for a connection.
@@ -600,13 +628,18 @@ impl Table {
         for _ in 0..PARTS {
             shelves.push(IrqSpinLock::new(Shelf::new()?));
         }
-        Ok(Self { key, shelves, turned: AtomicBool::new(false), numbers: AtomicU32::new(0) })
+        Ok(Self { key, shelves, turned: AtomicBool::new(false), numbers: AtomicU32::new(0), sweeps: AtomicU32::new(0) })
     }
 
-    /// The part and the chain of a key.
-    fn place(&self, key: &Key) -> (&IrqSpinLock<Shelf>, usize) {
+    /// The number of the part, and the chain, of a key.
+    fn spot(&self, key: &Key) -> (usize, usize) {
         let hash = key.hash(&self.key);
-        (&self.shelves[hash % PARTS], hash / PARTS % CHAINS)
+        (hash % PARTS, hash / PARTS % CHAINS)
+    }
+
+    fn place(&self, key: &Key) -> (&IrqSpinLock<Shelf>, usize) {
+        let (shelf, chain) = self.spot(key);
+        (&self.shelves[shelf], chain)
     }
 
     /// Note a packet at `now`, in milliseconds, and tell what it is, and what it
@@ -659,8 +692,19 @@ impl Table {
             _ => None,
         };
         let made = if out { Made::Out } else { Made::In };
-        let entry = Entry { key, second, made, status: 0, tcp, partner: None, number: 0, answers: false, next: NONE };
-        (entry.seen(false), Trip { birth: Some(Birth { entry, way, goal: way }), turn: None })
+        let entry = Entry {
+            key,
+            second,
+            made,
+            status: 0,
+            tcp,
+            partner: None,
+            number: 0,
+            answers: false,
+            masqueraded: false,
+            next: NONE,
+        };
+        (entry.seen(false), Trip { birth: Some(Birth { entry, way, goal: way, sweeps: 0 }), turn: None })
     }
 
     /// The row of a key at `now`.
@@ -851,33 +895,81 @@ impl Table {
     /// room for it, so that the packet is not to pass.
     pub fn add(&self, birth: Birth, now: u64) -> bool {
         let mut entry = Entry { status: birth.entry.status | CONFIRMED, ..birth.entry };
-        let insert = |entry: Entry| {
+        let chain_of = |key: &Key| self.spot(key).1;
+        // Its address was looked up before one went, and `sweep` may have been here
+        // already. Its sender sends it again, as whenever this is false.
+        let late = || birth.entry.masqueraded && self.sweeps() != birth.sweeps;
+        if birth.goal == birth.way {
             let (shelf, chain) = self.place(&entry.key);
             let mut shelf = shelf.lock();
+            if late() {
+                return false;
+            }
             // Another packet of it was faster.
-            let there = shelf.find(&entry.key, chain, now).is_some();
-            (there, there || shelf.add(entry, chain, now, |key| self.place(key).1))
-        };
-        if birth.goal == birth.way {
-            return insert(entry).1;
+            if shelf.find(&entry.key, chain, now).is_some() {
+                return true;
+            }
+            let Some(at) = shelf.room(now, None) else { return false };
+            shelf.put(at, entry, chain, now, chain_of);
+            return true;
         }
-        let answers = birth.goal.back().alone();
+        let key = birth.goal.back().alone();
         entry.key = birth.way.alone();
         entry.number = self.numbers.fetch_add(1, Ordering::Relaxed);
-        entry.partner = Some(answers);
+        entry.partner = Some(key);
+        let answers = Entry { key, partner: Some(entry.key), answers: true, ..entry };
         self.turned.store(true, Ordering::Release);
-        // That other one may have got another port, so this one is lost, and
-        // its sender sends it again.
-        let (there, added) = insert(entry);
-        if there || !added {
+        let ((first, chain), (second, other)) = (self.spot(&entry.key), self.spot(&key));
+        // The lower one is taken first, and left last.
+        let mut low = self.shelves[first.min(second)].lock();
+        let mut high = (first != second).then(|| self.shelves[first.max(second)].lock());
+        if late() {
             return false;
         }
-        let (there, added) = insert(Entry { key: answers, partner: Some(entry.key), answers: true, ..entry });
-        if there || !added {
-            self.forget(&entry.key, entry.number, now);
-            return false;
+        match &mut high {
+            None => {
+                // Another packet of it was faster, and that one may have got
+                // another port.
+                if low.find(&entry.key, chain, now).or(low.find(&key, other, now)).is_some() {
+                    return false;
+                }
+                let Some(at) = low.room(now, None) else { return false };
+                let Some(next) = low.room(now, Some(at)) else { return false };
+                low.put(at, entry, chain, now, chain_of);
+                low.put(next, answers, other, now, chain_of);
+            }
+            Some(high) => {
+                let (mine, theirs) = if first < second { (&mut low, high) } else { (high, &mut low) };
+                if mine.find(&entry.key, chain, now).or(theirs.find(&key, other, now)).is_some() {
+                    return false;
+                }
+                let (Some(at), Some(next)) = (mine.room(now, None), theirs.room(now, None)) else { return false };
+                mine.put(at, entry, chain, now, chain_of);
+                theirs.put(next, answers, other, now, chain_of);
+            }
         }
         true
+    }
+
+    /// How often `sweep` was called.
+    pub fn sweeps(&self) -> u32 {
+        self.sweeps.load(Ordering::Acquire)
+    }
+
+    /// End the masqueraded connections, of IPv6 with true, from an address that is
+    /// not there any more.
+    pub fn sweep(&self, is_there: impl Fn(bool, &[u8; 16]) -> bool) {
+        // `add` either sees this, or was before this comes to its part.
+        self.sweeps.fetch_add(1, Ordering::AcqRel);
+        for shelf in &self.shelves {
+            let mut shelf = shelf.lock();
+            for at in 0..PLACES {
+                let gone = |entry: &Entry| entry.masqueraded && !is_there(entry.key.kind & 1 != 0, &entry.outside());
+                if let Some(entry) = shelf.entries[at].filter(gone) {
+                    shelf.remove(at, self.spot(&entry.key).1);
+                }
+            }
+        }
     }
 
     /// How many connections are known at `now`.

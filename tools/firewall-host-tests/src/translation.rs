@@ -3,12 +3,13 @@
 //! address.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::damage::Random;
 use crate::nat::{rewrite, End, Side, Turn};
 use crate::run::Packet;
 use crate::support::*;
-use crate::track::{Ports, Table, ESTABLISHED, INVALID, NEW, RELATED};
+use crate::track::{Birth, Ports, Table, ESTABLISHED, INVALID, NEW, RELATED};
 
 const ICMP: u8 = 1;
 const ICMP6: u8 = 58;
@@ -205,7 +206,7 @@ struct Router {
     table: Table,
     now: u64,
     ports: Ports,
-    random: std::cell::RefCell<Random>,
+    random: std::sync::Mutex<Random>,
 }
 
 impl Router {
@@ -217,6 +218,11 @@ impl Router {
     /// lost. What comes from 10.0.0.0/24 is disguised, and what is to port 8080 of
     /// 192.0.2.1 goes to port 80 of 10.0.0.2.
     fn pass(&self, bytes: &[u8]) -> (u32, Option<Vec<u8>>) {
+        self.pass_as(bytes, |birth| birth.disguise(end("192.0.2.1", 0).0))
+    }
+
+    /// The same, with something else done to have it disguised.
+    fn pass_as(&self, bytes: &[u8], disguise: impl Fn(&mut Birth)) -> (u32, Option<Vec<u8>>) {
         let through = Packet { output: ETH0, ..packet(bytes, ETH0) };
         let (mut seen, mut trip) = self.table.look(&through, self.now);
         let mut turn = trip.turn;
@@ -225,10 +231,10 @@ impl Router {
                 birth.redirect(end("10.0.0.2", 80));
             }
             birth.passes();
-            if birth.way().from.0.starts_with(&[10, 0, 0]) {
-                birth.disguise(end("192.0.2.1", 0).0);
+            if birth.way().from.0.starts_with(&[10, 0, 0]) || birth.way().from.0[0] == 0xfd {
+                disguise(birth);
             }
-            if !self.table.settle(birth, self.ports, &|| self.random.borrow_mut().next(), self.now) {
+            if !self.table.settle(birth, self.ports, &|| self.random.lock().unwrap().next(), self.now) {
                 return (seen.state, None);
             }
             (seen, turn) = (birth.seen(), Some(birth.turn()));
@@ -332,4 +338,125 @@ fn forged_questions_through_it_leave_memory_and_time_bounded() {
     }
     assert!(router.table.count(router.now) <= crate::track::MOST);
     assert!(begin.elapsed().as_secs() < 30, "{:?}", begin.elapsed());
+}
+
+/// The table is full of open connections but for one place of each part. One that is
+/// translated needs two, so it gets both of them in two parts, or none in one.
+#[test]
+fn a_translated_connection_gets_two_places_or_none() {
+    let router = Router::new(None);
+    let (host, peer) = ("192.0.2.1", |number: u32| std::net::Ipv4Addr::from(0xc633_6400 + number).to_string());
+    // Out of this host itself, so that they count as open.
+    let open = |number: u32| {
+        let (peer, port) = (peer(number >> 14), (number & 0x3fff) as u16 + 1);
+        let out = |flags, sequence, ack| ip(host, &peer, TCP, &tcp(port, 80, flags, sequence, ack, 0));
+        let ask = out(SYN, 100, 0);
+        let (_, trip) = router.table.look(&leaving(&ask, ETH0), router.now);
+        if !trip.birth.is_some_and(|birth| router.table.add(birth, router.now)) {
+            return false;
+        }
+        router.table.look(&packet(&ip(&peer, host, TCP, &tcp(80, port, SYN | ACK, 500, 101, 0)), ETH0), router.now);
+        router.table.look(&leaving(&out(ACK, 101, 501), ETH0), router.now);
+        true
+    };
+    let there: Vec<u32> = (0..60_000).filter(|number| open(*number)).collect();
+    assert_eq!(router.table.count(router.now), crate::track::MOST);
+    // Each reset makes one of the first of them the next to go, in any part.
+    let reset = |number: u32| {
+        let segment = ip(&peer(number >> 14), host, TCP, &tcp(80, (number & 0x3fff) as u16 + 1, RST, 501, 0, 0));
+        assert_eq!(router.table.look(&packet(&segment, ETH0), router.now).0.state, ESTABLISHED);
+    };
+    // How many got in, how many of those had one way alone, and how many pushed out one
+    // and did not get in.
+    let (mut kept, mut broken, mut lost) = (0, 0, 0);
+    for round in 0..64 {
+        reset(there[usize::from(round)]);
+        for port in 0..50 {
+            let ask = sealed("10.0.0.2", "203.0.113.5", UDP, &udp(5000 + round * 50 + port, 53, 5));
+            let before = router.table.count(router.now);
+            if let Some(out) = router.pass(&ask).1 {
+                kept += 1;
+                broken += u32::from(router.pass(&answer(&out, 9)) != (ESTABLISHED, Some(answer(&ask, 9))));
+            } else {
+                lost += before - router.table.count(router.now);
+            }
+        }
+    }
+    assert!(kept > 0);
+    assert_eq!((broken, lost), (0, 0));
+    // No other open connection had to go for them.
+    for number in &there[64..] {
+        let segment = ip(host, &peer(number >> 14), TCP, &tcp((number & 0x3fff) as u16 + 1, 80, ACK, 101, 501, 0));
+        assert_eq!(router.table.look(&leaving(&segment, ETH0), router.now).0.state, ESTABLISHED);
+    }
+}
+
+/// The first packet of a connection comes twice at once. Whichever is let through has
+/// an answer that finds back.
+#[test]
+fn two_first_packets_at_once_make_one_whole_connection() {
+    let router = Router::new(None);
+    let turn = AtomicU32::new(0);
+    let meet = |at: u32| {
+        turn.fetch_add(1, Ordering::SeqCst);
+        while turn.load(Ordering::SeqCst) < 2 * at {
+            std::hint::spin_loop();
+        }
+    };
+    let broken = AtomicU32::new(0);
+    let side = || {
+        for round in 0..20_000 {
+            let from = std::net::Ipv4Addr::from(0x0a00_0002 + (round >> 14)).to_string();
+            let ask = sealed(&from, "198.51.100.1", UDP, &udp((round & 0x3fff) as u16 + 1024, 53, 5));
+            meet(2 * round + 1);
+            let out = router.pass(&ask).1;
+            meet(2 * round + 2);
+            if out.is_some_and(|out| router.pass(&answer(&out, 9)) != (ESTABLISHED, Some(answer(&ask, 9)))) {
+                broken.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(side);
+        side();
+    });
+    assert_eq!(broken.into_inner(), 0);
+}
+
+#[test]
+fn a_masqueraded_connection_ends_with_its_address() {
+    let router = Router::new(None);
+    let from = |addr: &'static str| {
+        let sweeps = router.table.sweeps();
+        move |birth: &mut Birth| birth.masquerade(end(addr, 0).0, sweeps)
+    };
+    let ask = |port: u16| sealed("10.0.0.2", "198.51.100.1", UDP, &udp(port, 53, 5));
+    let ask6 = sealed("fd00::2", "2001:db8::1", UDP, &udp(5000, 53, 5));
+    let written = router.pass(&ask(5001));
+    let first = router.pass_as(&ask(5000), from("192.0.2.1")).1.unwrap();
+    let first6 = router.pass_as(&ask6, from("2001:db8::7"));
+    // One of this host's own, whose address is that one already.
+    let own = ip("192.0.2.1", "198.51.100.1", UDP, &udp(5002, 53, 5));
+    let begins = || {
+        let (_, trip) = router.table.look(&leaving(&own, ETH0), router.now);
+        let Some(mut birth) = trip.birth else { return false };
+        from("192.0.2.1")(&mut birth);
+        assert!(router.table.settle(&mut birth, router.ports, &|| 0, router.now) && router.table.add(birth, router.now));
+        true
+    };
+    assert!(begins() && !begins());
+    // Another address is there too, and then it is alone.
+    assert_eq!(router.pass_as(&ask(5000), from("192.0.2.7")), (NEW, Some(first.clone())));
+    let late = from("192.0.2.1");
+    router.table.sweep(|v6, addr| v6 || *addr == end("192.0.2.7", 0).0);
+    assert_eq!(router.pass(&answer(&first, 9)), (NEW, Some(answer(&first, 9))));
+    assert_eq!(ends(&router.pass_as(&ask(5000), from("192.0.2.7")).1.unwrap()).0, end("192.0.2.7", 5000));
+    assert!(begins());
+    assert_eq!(router.pass(&ask(5001)), written);
+    assert_eq!(router.pass_as(&ask6, from("2001:db8::8")), first6);
+    router.table.sweep(|v6, _| !v6);
+    assert_eq!(ends(&router.pass_as(&ask6, from("2001:db8::8")).1.unwrap()).0, end("2001:db8::8", 5000));
+    // One whose address was looked up before that, and which comes to the table after.
+    assert_eq!(router.pass_as(&ask(5003), late).1, None);
+    assert!(router.pass_as(&ask(5003), from("192.0.2.7")).1.is_some());
 }

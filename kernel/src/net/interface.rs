@@ -414,6 +414,11 @@ impl NetConfig {
         self.ip_addr != ANY
     }
 
+    /// The interface addresses other than the loopback network's.
+    pub fn own(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
+        self.locals.as_slice().iter().map(|local| local.ip)
+    }
+
     /// True for an interface address other than the loopback network's.
     pub fn owns(&self, addr: [u8; 4]) -> bool {
         self.locals.as_slice().iter().any(|local| local.ip == addr)

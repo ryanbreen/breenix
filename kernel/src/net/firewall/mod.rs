@@ -43,7 +43,7 @@ use super::ipv4::{self, Ipv4Packet};
 use super::ipv6::{self, Ipv6Packet};
 use super::netlink::Options;
 use crate::process::privilege::{require, Operation};
-use crate::sync::SleepLock;
+use crate::sync::{IrqSpinLock, SleepLock};
 use crate::syscall::errno::ENOMEM;
 use crate::task::scheduler::{on_this_cpu, MAX_CPUS};
 use expr::{Log, Translates, NAT_ANY_PORT, NAT_PERSISTENT};
@@ -549,8 +549,9 @@ impl Stage {
         }
         match choice {
             Some(Choice { what: Translates::Masquerade, .. }) if !by_loopback => {
+                let sweeps = table.sweeps();
                 let Some(addr) = outside_address(self.v6, birth.to()) else { return false };
-                birth.disguise(addr);
+                birth.masquerade(addr, sweeps);
             }
             _ => {
                 if let Some(addr) = chosen(birth) {
@@ -590,6 +591,39 @@ fn outside_address(v6: bool, to: [u8; 16]) -> Option<[u8; 16]> {
     let [a, b, c, d, ..] = to;
     let config = super::config();
     config.route([a, b, c, d]).map(|hop| v4(hop.source)).filter(|addr| *addr != [0; 16])
+}
+
+/// This host's addresses may be others now, or its interface may be down: end the
+/// connections that are masqueraded with an address that is not there any more.
+/// Thread or softirq context, with no lock of `net` held.
+pub fn readdressed() {
+    type Own = ([Option<[u8; 4]>; super::interface::MAX_ADDRESSES], [Option<ipv6::Addr>; super::own6::ADDRESSES]);
+    /// Those of the last time, for a rule that translates.
+    static KNOWN: IrqSpinLock<Option<Own>> = IrqSpinLock::new(None);
+    let now = {
+        let mut known = KNOWN.lock();
+        if ACTIVE.load(Ordering::Relaxed) & TRANSLATES == 0 {
+            *known = None;
+            return;
+        }
+        let mut now: Own = ([None; _], [None; _]);
+        let config = super::config();
+        if config.up {
+            now.0.iter_mut().zip(config.own()).for_each(|(slot, addr)| *slot = Some(addr));
+            now.1 = super::inet6::own().map(|own| own.filter(|own| own.status == super::own6::Status::Valid).map(|own| own.addr));
+        }
+        if *known == Some(now) {
+            return;
+        }
+        *known = Some(now);
+        now
+    };
+    let table = on_this_cpu(|cpu| CURRENT.read(cpu, |active| active.table.clone())).flatten();
+    if let Some(table) = table {
+        table.sweep(|is_v6, addr| {
+            if is_v6 { now.1.contains(&Some(*addr)) } else { now.0.iter().flatten().any(|own| v4(*own) == *addr) }
+        });
+    }
 }
 
 /// Take a packet through some hooks.

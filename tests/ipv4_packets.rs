@@ -214,6 +214,28 @@ fn total_length_cannot_underflow_header_or_exceed_input() {
     assert!(Ipv4Packet::parse(&packet).is_none());
 }
 
+/// The first and the last address of each kind that is not passed on, and those next
+/// to them (IANA's registry of special-purpose addresses, and RFC 5771).
+#[test]
+fn addresses_of_one_link_a_group_or_nobody_are_never_passed_on() {
+    let kinds = [
+        ([0, 0, 0, 0], [0, 255, 255, 255]),
+        ([127, 0, 0, 0], [127, 255, 255, 255]),
+        ([169, 254, 0, 0], [169, 254, 255, 255]),
+        ([192, 0, 0, 170], [192, 0, 0, 171]),
+        ([224, 0, 0, 0], [255, 255, 255, 255]),
+    ];
+    for (first, last) in kinds {
+        assert!(ipv4::never_passes(first) && ipv4::never_passes(last));
+        let (first, last) = (u32::from_be_bytes(first), u32::from_be_bytes(last));
+        for next in [first.wrapping_sub(1), last.wrapping_add(1)] {
+            let next = next.to_be_bytes();
+            assert_eq!(ipv4::never_passes(next), matches!(next, [0 | 255, ..]), "{next:?}");
+        }
+    }
+    assert!(ipv4::never_passes([239, 1, 2, 3]));
+}
+
 #[test]
 fn packets_carry_the_ttl_they_are_built_with() {
     let packet =

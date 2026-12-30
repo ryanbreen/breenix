@@ -17,7 +17,7 @@ use super::icmp::{self, ICMP_DEST_UNREACHABLE, ICMP_TIME_EXCEEDED};
 use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
-use super::ipv6::{self, Addr, Ipv6Packet};
+use super::ipv6::{self, Ipv6Packet};
 use super::{arp, inet6, NetConfig, TxError};
 use crate::sync::IrqSpinLock;
 
@@ -166,10 +166,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         }
     };
     let (from, to) = (ip.src_ip, ip.dst_ip);
-    // What is of one host or one link stays there (RFC 1812 section 5.3.7, and
-    // RFC 3927 section 7), and nobody has an address of the class E.
-    let stays = |addr: [u8; 4]| matches!(addr[0], 0 | 127 | 240..) || addr[..2] == [169, 254];
-    if stays(from) || stays(to) {
+    if ipv4::never_passes(from) || ipv4::never_passes(to) {
         return Mib::IpInAddrErrors;
     }
     let options = if ip.header.len() == IPV4_HEADER_MIN_SIZE {
@@ -237,7 +234,8 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
 
 /// `forward4` for IPv6, whose routers never cut a packet: one that rules had put
 /// together leaves in fragments no longer than those it came in, or than each link
-/// takes.
+/// takes. A routing header is for whom the packet is to, and nobody on the way looks
+/// at it (RFC 8200 section 4).
 pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib {
     let came = journey.came(ip.bytes);
     let link = ip.link;
@@ -247,14 +245,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
             inet6::tell(&came, &from, kind, word, inet6::Sender::about(seen));
         }
     };
-    // What is of one host or one link stays there (RFC 4291 section 2.5.6).
-    let stays = |addr: &Addr| {
-        [ipv6::UNSPECIFIED, ipv6::LOOPBACK].contains(addr)
-            || ipv6::is_v4_mapped(addr)
-            || ipv6::is_link_local(addr)
-            || ipv6::is_multicast(addr)
-    };
-    if stays(&ip.src) || stays(&ip.dst) {
+    if ipv6::never_passes(&ip.src) || ipv6::never_passes(&ip.dst) {
         return Mib::IpInAddrErrors;
     }
     let Some(next_hop) = inet6::next_hop(&ip.dst) else {

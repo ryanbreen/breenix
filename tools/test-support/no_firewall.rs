@@ -62,6 +62,8 @@ pub fn forwards(_v6: bool) -> bool {
 
 pub fn set_forwards(_v6: bool, _on: bool) {}
 
+pub fn readdressed() {}
+
 pub fn arrives(_: &[u8], _v6: bool, _: Link, _: &mut Pass, _: &mut Journey) -> Goes {
     Goes::On
 }

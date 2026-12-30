@@ -358,6 +358,42 @@ def forwarding(lab):
         lab.show("within 5 seconds", lab.comes(5))
 
 
+# One address or more of each kind in IANA's registries of special-purpose addresses, of
+# those for groups, and of two kinds that IPv6 has given up.
+KINDS = (("0.0.0.0", "0.1.2.3", "10.77.0.1", "100.64.0.1", "127.0.0.1", "169.254.1.2", "172.16.0.1", "192.0.0.1", "192.0.0.8", "192.0.0.9",
+          "192.0.0.170", "192.0.2.1", "192.31.196.1", "192.52.193.1", "192.88.99.1", "192.168.0.1", "192.175.48.1", "198.18.0.1",
+          "198.51.100.1", "203.0.113.1", "224.0.0.9", "232.1.2.3", "239.1.2.3", "240.0.0.1", "255.255.255.255"),
+         ("::", "::1", "::10.1.0.9", "::ffff:10.1.0.9", "64:ff9b::a01:9", "64:ff9b:1::1", "100::1", "100:0:0:1::1", "2001::1", "2001:1::1",
+          "2001:2::1", "2001:3::1", "2001:4:112::1", "2001:10::1", "2001:20::1", "2001:30::1", "2001:db8::1", "2002:a01:9::1",
+          "2620:4f:8000::1", "3fff::1", "5f00::1", "fc00::1", "fe80::77", "fec0:1::1", "ff02::77", "ff05::77", "ff0e::77"))
+
+
+def kinds(lab):
+    """Packets from and to each kind of address, with a route to all of them, and those
+    that say themselves by which hosts they go."""
+    forwards(lab, 1)
+    lab.known = {5000}
+    lab.run("ip route add default via 10.2.0.9; ip -6 route add default via fd02::9")
+    for (a, b, beyond, here, dead, nowhere), addresses in zip(FAMILIES, KINDS):
+        six = ":" in a
+        print("#### " + ("IPv6" if six else "IPv4"))
+        for addr in addresses:
+            time.sleep(0.3)
+            lab.via("from " + addr, "a", packet(addr, b, *udp(addr, b, 5000, 53)))
+            lab.via("to " + addr, "a", packet(a, addr, *udp(a, addr, 5000, 53)))
+    a, b, beyond, here, dead, nowhere = FAMILIES[1]
+    lab.comes(4)
+    for left in (1, 0):
+        for target in (b, here):
+            for kind in (0, 2, 3, 4, 99):
+                time.sleep(1.1)
+                head = struct.pack(">BBBBI", 17, 2, kind, left, 0) + address(beyond)
+                lab.via("type %d with %d left, to %s" % (kind, left, target), "a", packet(a, target, 43, head + udp(a, beyond if left else target, 5000, 53)[1]))
+    said = struct.pack(">BBHI", 136, 0, 0, 0x20000000) + address(here) + b"\2\1" + HOSTS["a"][0]
+    lab.via("this machine's own advertisement", "a", packet(here, b, 58, summed(here, b, 58, said, 2), ttl=255))
+    lab.run("ip route del default; ip -6 route del default")
+
+
 def redirects(lab):
     forwards(lab, 1)
     lab.redirects = True
@@ -506,6 +542,10 @@ def swapped(whole):
     return packet(target, source, *icmp(target, source, 129 if six else 0, 0, data[4:8], data[8:]))
 
 
+def resealed(source, target, proto, data, at):
+    return proto, summed(source, target, proto, data[:at] + b"\0\0" + data[at + 2:], at)
+
+
 def nat(lab):
     forwards(lab, 1)
     for a, b, beyond, here, dead, nowhere in FAMILIES:
@@ -542,6 +582,11 @@ def nat(lab):
             made = udp(a, b, 5010, 53)
             lab.via("UDP without a sum", "a", packet(a, b, 17, made[1][:6] + b"\0\0" + made[1][8:]))
         lab.via("another protocol", "a", packet(a, b, 47, b"whatever"))
+        made = tcp(a, b, 5002, 22, SYN, 100)[1]
+        for size in (4, 15):
+            lab.via("TCP whose header is %d words" % size, "a", packet(a, b, *resealed(a, b, 6, made[:12] + bytes([size << 4]) + made[13:], 16)))
+        for size in (7, 100):
+            lab.via("UDP that says it has %d bytes" % size, "a", packet(a, b, *udp(a, b, 5002, 53, length=size)))
         time.sleep(1)
         lab.via("no hop left", "a", packet(a, b, *udp(a, b, 5002, 53), ttl=1))
         print("  a server behind it")
@@ -580,6 +625,68 @@ def nat(lab):
         lab.via("one", "a", pieces[0])
         lab.via("two", "a", pieces[1])
     lab.nft("")
+
+
+GONE = """
+table inet g {
+	chain through { type filter hook forward priority 0;
+		udp dport { 53, 71 } ct state new counter comment "UDP new"
+		udp dport { 53, 71 } ct state established counter comment "UDP established"
+		tcp dport 22 ct state new counter comment "TCP new"
+		tcp dport 22 ct state established counter comment "TCP established"
+	}
+	chain post { type nat hook postrouting priority srcnat;
+		ip saddr 10.1.0.0/24 ip daddr 10.2.0.0/24 udp dport 71 snat ip to 10.2.0.1
+		ip6 saddr fd01::/64 ip6 daddr fd02::/64 udp dport 71 snat ip6 to fd02::1
+		ip saddr 10.1.0.0/24 ip daddr 10.2.0.0/24 masquerade
+		ip6 saddr fd01::/64 ip6 daddr fd02::/64 masquerade
+	}
+}
+"""
+
+
+def gone(lab):
+    """What becomes of translated connections when this machine's address, or its
+    interface, goes."""
+    for a, b, beyond, here, dead, nowhere in FAMILIES:
+        six = ":" in a
+        print("#### " + ("IPv6" if six else "IPv4"))
+        forwards(lab, 1)
+        lab.known = {5000, 5001, 5002}
+        lab.nft(GONE)
+        there, spare = ("fd02::1", "fd02::7") if six else ("10.2.0.1", "10.2.0.7")
+        change = lambda what, addr, size: lab.run("ip %s addr %s %s/%d dev eth0 %s" % ("-6" if six else "", what, addr, size, "nodad" if six and what == "add" else ""))
+        was = counted(lab)
+
+        def each(title):
+            nonlocal was
+            print("  " + title)
+            got = lab.via("masqueraded UDP", "a", packet(a, b, *udp(a, b, 5000, 53)))
+            got += lab.via("UDP with a written address", "a", packet(a, b, *udp(a, b, 5002, 71)))
+            lab.via("masqueraded TCP", "a", packet(a, b, *tcp(a, b, 5001, 22, ACK | PSH, 101, 501, b"odd")))
+            was = counted(lab, was)
+            return got
+
+        lab.via("SYN", "a", packet(a, b, *tcp(a, b, 5001, 22, SYN, 100)))
+        lab.via("SYN ACK", "b", packet(b, there, *tcp(b, there, 22, 5001, SYN | ACK, 500, 101)))
+        for whole in each("at first"):
+            lab.via("an answer", "b", swapped(whole))
+        change("add", spare, 64 if six else 25)
+        lab.comes(0.5)
+        each("with another address")
+        change("del", there, 64 if six else 24)
+        lab.comes(0.5)
+        each("without the first")
+        change("add", there, 64 if six else 24)
+        change("del", spare, 64 if six else 25)
+        lab.comes(0.5)
+        each("with that again, and without the other")
+        lab.run("ip link set eth0 down; ip link set eth0 up; ip addr add 10.1.0.1/24 dev eth0; ip addr add 10.2.0.1/24 dev eth0; "
+                "ip -6 addr add fd01::1/64 dev eth0 nodad; ip -6 addr add fd02::1/64 dev eth0 nodad")
+        lab.comes(3)
+        each("after the interface was down")
+    lab.nft("")
+    set_up(lab)
 
 
 def here(where, port):
@@ -692,7 +799,7 @@ def say(where, port):
         print(error)
 
 
-PARTS = {"settings": settings, "forwarding": forwarding, "redirects": redirects, "hooks": hooks, "order": order, "nat": nat, "own": own}
+PARTS = {"settings": settings, "forwarding": forwarding, "kinds": kinds, "redirects": redirects, "hooks": hooks, "order": order, "nat": nat, "gone": gone, "own": own}
 
 
 def main():

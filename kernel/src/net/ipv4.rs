@@ -34,6 +34,15 @@ pub fn is_multicast(addr: [u8; 4]) -> bool {
     addr[0] & 0xf0 == 0xe0
 }
 
+/// Whether no host passes on a packet from or to `addr`, because it is of one host
+/// or one link, of a group, or of nobody: groups, and what IANA's registry of
+/// special-purpose addresses has as reserved by the protocol and not forwardable (RFC
+/// 6890). It has other kinds that are not to be forwarded, such as those for
+/// documentation, and those are left to rules, as on Linux.
+pub fn never_passes(addr: [u8; 4]) -> bool {
+    matches!(addr, [0 | 127 | 224.., ..] | [169, 254, ..] | [192, 0, 0, 170 | 171])
+}
+
 /// What the sender of a packet may choose of its header, and of the way of one
 /// to a group.
 #[derive(Clone, Copy, Debug)]
