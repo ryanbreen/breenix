@@ -15,10 +15,10 @@
 //!
 //! When the disk refuses, an ordinary unmount tells the error, and the mount stays. A detached
 //! mount's filesystem is asked again until it can. One that has stopped for good
-//! (`FileSystem::failure`) can write nothing more: it ends all the same with MNT_FORCE, with
-//! the last user of a detached mount, and as the machine stops (`shutdown`), and the
-//! kernel's log says so. One that has stopped for good and has nothing unwritten loses nothing,
-//! so an ordinary unmount takes it away like any other.
+//! (`FileSystem::failure`) can write nothing more: every unmount that comes after that ends
+//! it, and the kernel's log says so. If it stops while an ordinary unmount writes it out, that
+//! one tells the error, for nobody else has heard of it; MNT_FORCE, the last user of a
+//! detached mount, and the end of the machine (`shutdown`) end it all the same.
 //!
 //! Also builds in tools/vfs-host-tests.
 use super::{mount as registry, FileSystem};
@@ -79,7 +79,7 @@ fn force(id: usize) -> Result<(), Errno> {
 }
 
 /// Do what is left for mount `id`, which `registry::take` took. After an error the caller
-/// says `refuse`. With `gives_up` a filesystem that has stopped for good ends too.
+/// says `refuse`. With `gives_up` a filesystem that stops for good meanwhile ends too.
 fn end(id: usize, taken: Taken, gives_up: bool) -> Result<(), Errno> {
     let (fs, staged) = match taken {
         Taken::Nothing => return Ok(()),
@@ -126,8 +126,10 @@ fn refuse(id: usize, error: i32) {
     kernel::ended();
 }
 
-/// Write out what is dirty. With `gives_up`, one that has stopped for good has nothing to say.
+/// Write out what is dirty. One that had stopped for good has nothing to say, nor, with
+/// `gives_up`, one that does so now.
 fn write_out(fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
+    let gives_up = gives_up || fs.failure().is_some();
     match fs.sync() {
         Err(_) if gives_up && fs.failure().is_some() => Ok(()),
         written => written,
@@ -140,7 +142,7 @@ fn stop(id: usize, fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
     // Without this nothing is shut down: BreenFS drops what it could not write as it stops,
     // and calls that a success (`teardown_result`), which it is for who gives it up.
     write_out(fs, gives_up)?;
-    let failed = fs.failure().is_some();
+    let gives_up = gives_up || fs.failure().is_some();
     match fs.shutdown("umount", kernel::deadline()) {
         // One that the boot mounted and that never stops.
         Err(Errno(EOPNOTSUPP)) => Ok(()),
@@ -151,7 +153,7 @@ fn stop(id: usize, fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
             Ok(())
         }
         // It failed as it stopped, in the same way.
-        Ok(()) if !failed && fs.failure().is_some() => {
+        Ok(()) if fs.failure().is_some() => {
             let _ = fs.init_service();
             Err(Errno(EIO))
         }

@@ -1464,15 +1464,16 @@ fn a_write_that_fails_later_is_told_until_the_end() {
     }
 }
 
-/// umount2(2): a filesystem that stopped for good stays, with EIO, until it is given up:
-/// by MNT_FORCE, or by the last user's end after MNT_DETACH. The log then says so, once.
+/// umount2(2): a filesystem that has stopped for good ends with any unmount, or with the last
+/// user's end after MNT_DETACH, and the log says so, once. An ordinary one in which it stops
+/// tells the error first, and leaves it as it was.
 #[test]
-fn a_failed_filesystem_is_given_up_by_force_and_with_its_last_user() {
+fn a_failed_filesystem_is_given_up_by_an_unmount_and_with_its_last_user() {
     use crate::statfs_support::{mount as registry, unmount, TEST_MOUNTS};
     let _serial = TEST_MOUNTS.lock();
-    for (failed_before, given_up) in [
-        (false, unmount::MNT_FORCE), (true, unmount::MNT_FORCE), (false, unmount::MNT_DETACH), (true, unmount::MNT_DETACH),
-    ] {
+    for (failed_before, given_up) in [false, true].into_iter()
+        .flat_map(|before| [0, unmount::MNT_FORCE, unmount::MNT_DETACH].map(|flags| (before, flags)))
+    {
         let disk = Failing(FAT16.make(), Arc::new(Mutex::new(0..0)));
         let options = FatOptions::parse(b"", FatOptions::of(3, 4, 0o022)).unwrap();
         let fs = Fat::new(4_715, Box::new(disk.clone()), options, false).unwrap();
@@ -1484,18 +1485,17 @@ fn a_failed_filesystem_is_given_up_by_force_and_with_its_last_user() {
         write(&fs, &node, 0, b"some bytes").unwrap();
         drop(node);
         *disk.1.lock().unwrap() = 0..u64::MAX;
+        let was = disk.0.bytes();
         if failed_before {
             assert_eq!(fs.service(), Err(Errno(EIO)));
-        }
-        let was = disk.0.bytes();
-        for _ in 0..2 {
+        } else {
             assert_eq!(unmount::unmount(4_715, 0), Err(Errno(EIO)));
             assert_eq!(listed(&fs, ROOT), ["f"], "the refused unmount lost the file");
             assert_eq!(registry::enter((0, 4_715)).map(|_| ()), Some(()), "and its place");
         }
         let lost = || unmount::kernel::LOST.take().len();
         let user = registry::pin(4_715).unwrap();
-        if given_up == unmount::MNT_FORCE {
+        if given_up != unmount::MNT_DETACH {
             assert_eq!((unmount::unmount(4_715, given_up), lost()), (Err(Errno(EBUSY)), 0), "with a user");
             drop(user);
             assert_eq!(unmount::unmount(4_715, given_up), Ok(()));
