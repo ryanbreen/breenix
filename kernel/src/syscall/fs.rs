@@ -4940,7 +4940,13 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    let in_memory = |object: &crate::ipc::shmem::ShmObject| {
+        object.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
+    };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
+        if let Some((entry, file)) = entry.as_ref().ok().and_then(|entry| Some((entry, memory_file(entry)?))) {
+            return notify::after(entry, in_memory(file.object()), event);
+        }
         let inode = entry.and_then(|entry| super::metadata::entry_inode(&entry).map(|inode| (entry, inode)));
         match inode {
             Ok((entry, (fs, node))) => {
@@ -4985,6 +4991,9 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         let times = match user_times { Ok(times) => times, Err(e) => return SyscallResult::Err(e) };
         let result = ufs_status(crate::fs::ufs::path::utimens(mount, node, times, access == TimesAccess::Owner, &cred));
         return tell_at(result, &resolved, event);
+    }
+    if let Some(object) = super::metadata::shared_memory(&resolved) {
+        return tell_at(in_memory(&object), &resolved, event);
     }
     let crate::fs::namei::Target::Inode { mount, .. } = resolved.target else {
         return SyscallResult::Err(super::errno::ENOENT as u64);

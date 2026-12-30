@@ -62,7 +62,11 @@ pub mod fs {
             pub atime: Option<Timestamp>,
             pub mtime: Option<Timestamp>,
         }
-        pub struct Timestamp;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Timestamp {
+            pub sec: i64,
+            pub nsec: u32,
+        }
         /// fallocate(2)'s modes.
         pub mod falloc {
             pub const KEEP_SIZE: u32 = 1;
@@ -173,6 +177,9 @@ pub use masked::without_interrupts as arch_without_interrupts;
 pub mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) {
         (0, 0)
+    }
+    pub fn get_real_time_ns() -> (i64, i64) {
+        (current_unix_time_coarse(), 0)
     }
     pub fn current_unix_time_coarse() -> i64 {
         crate::ACTIVITY_TIME.with(|t| t.get())
@@ -334,13 +341,20 @@ pub mod syscall {
             pub st_size: i64,
             pub st_blksize: i64,
             pub st_blocks: i64,
+            pub st_atime: i64,
+            pub st_atime_nsec: i64,
+            pub st_mtime: i64,
+            pub st_mtime_nsec: i64,
+            pub st_ctime: i64,
+            pub st_ctime_nsec: i64,
         }
         impl Stat {
             pub fn zeroed() -> Self {
                 use crate::attrs::{Kgid, Kuid};
                 Self {
                     st_dev: 0, st_ino: 0, st_mode: 0, st_nlink: 0, st_uid: Kuid::ROOT, st_gid: Kgid::ROOT,
-                    st_size: 0, st_blksize: 0, st_blocks: 0,
+                    st_size: 0, st_blksize: 0, st_blocks: 0, st_atime: 0, st_atime_nsec: 0, st_mtime: 0,
+                    st_mtime_nsec: 0, st_ctime: 0, st_ctime_nsec: 0,
                 }
             }
         }
@@ -966,6 +980,36 @@ fn mutable_metadata_checks_owner_groups_and_unlinked_link_count() {
     assert_eq!(obj.metadata(), (0o1777, Kuid::stored(11), Kgid::stored(12), true));
     obj.unlink();
     assert!(!obj.metadata().3);
+}
+
+/// utimensat(2), and what moves the times by itself.
+#[test]
+fn a_file_in_memory_has_times_and_they_can_be_set() {
+    use attributes::TimesAccess;
+    let obj = object::ShmObject::new(0, 0o644, Kuid::stored(7), Kgid::stored(8)).unwrap();
+    let owner = fs::permissions::Credentials {
+        euid: Kuid::stored(7), egid: Kgid::stored(8), groups: vec![], umask: 0, user_ns: process::user_ns::UserNs::FIRST,
+    };
+    let other = fs::permissions::Credentials { euid: Kuid::stored(9), ..owner.clone() };
+    let at = |sec| Timestamp { sec, nsec: 5 };
+    let seconds = || {
+        let times = obj.times();
+        (times.accessed.sec, times.modified.sec, times.changed.sec)
+    };
+    ACTIVITY_TIME.with(|t| t.set(100));
+    obj.set_times(Some(at(1)), Some(at(2)), &owner, TimesAccess::Owner).unwrap();
+    assert_eq!(seconds(), (1, 2, 100));
+    obj.set_times(None, Some(at(3)), &owner, TimesAccess::Owner).unwrap();
+    assert_eq!((seconds(), obj.times().modified), ((1, 3, 100), at(3)));
+    assert_eq!(obj.set_times(Some(at(4)), None, &other, TimesAccess::Owner), Err(1));
+    assert_eq!(obj.set_times(Some(at(4)), None, &other, TimesAccess::OwnerOrWrite), Err(13));
+    ACTIVITY_TIME.with(|t| t.set(200));
+    // Cut to the length that it has.
+    obj.resize(0).unwrap();
+    assert_eq!(seconds(), (1, 200, 200));
+    ACTIVITY_TIME.with(|t| t.set(300));
+    obj.change(Mode(0o600), &owner).unwrap();
+    assert_eq!(seconds(), (1, 200, 300));
 }
 
 fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {

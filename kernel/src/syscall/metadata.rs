@@ -222,6 +222,10 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
             Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
+    if let Some(object) = shared_memory(&resolved) {
+        let result = object.change(change, &cred).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0));
+        return super::fs::tell_at(result, &resolved, event(change));
+    }
     match resolved.target {
         namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
         namei::Target::Virtual | namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
@@ -233,6 +237,11 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
         Err(error) => SyscallResult::Err(error.into()),
     }
+}
+
+/// The file of /dev/shm that a walk ended at.
+pub(crate) fn shared_memory(resolved: &namei::Resolved<alloc::vec::Vec<u8>>) -> Option<Arc<crate::ipc::shmem::ShmObject>> {
+    crate::ipc::shmem::named(resolved.virtual_path()?).flatten()
 }
 
 type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
