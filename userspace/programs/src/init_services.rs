@@ -328,16 +328,11 @@ impl Entry {
         self.since_ms = now;
     }
 
-    fn answer(&mut self, started: bool, text: &str) {
-        let mut kept = Vec::new();
-        for mut pending in self.pending.drain(..) {
-            if pending.started == started {
-                let _ = pending.stream.write_all(format!("{}\n", text).as_bytes());
-            } else {
-                kept.push(pending);
-            }
-        }
+    /// Tell those who wait for a start or an end, once the new state is published.
+    fn answer(&mut self, started: bool, text: &str, answers: &mut Vec<(UnixStream, String)>) {
+        let (told, kept): (Vec<_>, _) = self.pending.drain(..).partition(|pending| pending.started == started);
         self.pending = kept;
+        answers.extend(told.into_iter().map(|pending| (pending.stream, text.to_string())));
     }
 }
 
@@ -401,6 +396,8 @@ pub struct Supervisor {
     facts: services::Supervisor,
     listener: Option<UnixListener>,
     connections: Vec<Connection>,
+    /// What goes to those who asked, after the next state.
+    answers: Vec<(UnixStream, String)>,
     network_checked_ms: u64,
     changed: bool,
     /// The last pass changed something, on which another service may wait.
@@ -578,6 +575,7 @@ impl Supervisor {
             facts: services::Supervisor { pid: std::process::id(), began_ms: now, entropy_ms: 0, network_ms: 0 },
             listener: None,
             connections: Vec::new(),
+            answers: Vec::new(),
             network_checked_ms: 0,
             changed: true,
             moved: true,
@@ -731,6 +729,7 @@ impl Supervisor {
             self.changed = false;
             self.write_state();
         }
+        self.send_answers();
         status
     }
 
@@ -822,6 +821,7 @@ impl Supervisor {
             self.changed = false;
             self.write_state();
         }
+        self.send_answers();
         Ok((now, empty))
     }
 
@@ -1153,7 +1153,7 @@ impl Supervisor {
                 if login_terminal(&entry.def).is_none() {
                     self.notices.say(&format!("[init] {} started (PID {})", entry.def.name, pid));
                 }
-                entry.answer(true, &format!("ok started {} pid {}", entry.def.name, pid));
+                entry.answer(true, &format!("ok started {} pid {}", entry.def.name, pid), &mut self.answers);
             }
             Err(why) => {
                 self.notices.say(&format!("[init] {}: cannot start: {}", entry.def.name, why));
@@ -1161,7 +1161,7 @@ impl Supervisor {
                 entry.main_pid = 0;
                 (entry.started_ms, entry.ended_ms) = (now, now);
                 let decision = services::after_exit(entry.def.restart, 0, true, entry.quick_failures);
-                entry.answer(true, &format!("error {} did not start: {}", entry.def.name, why));
+                entry.answer(true, &format!("error {} did not start: {}", entry.def.name, why), &mut self.answers);
                 Self::schedule(entry, decision, now, &mut self.notices);
             }
         }
@@ -1317,7 +1317,7 @@ impl Supervisor {
             self.notices.say(&format!("[init] {trouble}; trying again until none is left"));
         }
         // Whoever waits for the service in `svc` hears it too.
-        for started in [false, true] { entry.answer(started, &format!("error {trouble}; init goes on trying")); }
+        for started in [false, true] { entry.answer(started, &format!("error {trouble}; init goes on trying"), &mut self.answers); }
     }
 
     /// No process of the service is left: do what was asked for, or what its policy says.
@@ -1334,7 +1334,7 @@ impl Supervisor {
             entry.crash_loop_reported = false;
             entry.failures.clear();
             entry.set(State::Stopped, now);
-            entry.answer(false, &text);
+            entry.answer(false, &text, &mut self.answers);
             match entry.after_stop {
                 AfterStop::Stay | AfterStop::Policy => {}
                 AfterStop::Start => {
@@ -1513,14 +1513,12 @@ impl Supervisor {
         };
         self.changed = true;
         match reply {
-            Ok(Some(text)) => {
-                let _ = stream.write_all(format!("ok {}\n", text).as_bytes());
-            }
+            Ok(Some(text)) => self.answers.push((stream, format!("ok {text}"))),
             Ok(None) => {}
-            Err(text) => {
-                let _ = stream.write_all(format!("error {}\n", text).as_bytes());
-            }
+            Err(text) => self.answers.push((stream, format!("error {text}"))),
         }
+        // Who asked for a shutdown ends with the other processes.
+        if self.shutdown.is_some() { self.send_answers(); }
     }
 
     /// Say whether a service starts on its own from now on. What it does at the moment stays.
@@ -1598,7 +1596,7 @@ impl Supervisor {
                     entry.failures.clear();
                     entry.set(State::Stopped, now);
                     self.notices.say(&format!("[init] {} stopped before its next start", name));
-                    entry.answer(true, &format!("error {} was stopped before it started", name));
+                    entry.answer(true, &format!("error {} was stopped before it started", name), &mut self.answers);
                     Ok(Some(format!("stopped {} (not running)", name)))
                 }
                 State::Stopped | State::Done | State::Failed => Ok(Some(format!("{} is not running ({})", name, state.name()))),
@@ -1654,7 +1652,7 @@ impl Supervisor {
                 State::Running => Self::stop(entry, AfterStop::Remove, now),
                 State::Stopping => entry.after_stop = AfterStop::Remove,
                 _ => {
-                    entry.answer(true, &format!("error {} was removed from the table", name));
+                    entry.answer(true, &format!("error {} was removed from the table", name), &mut self.answers);
                     self.entries.remove(index);
                     continue;
                 }
@@ -1696,6 +1694,13 @@ impl Supervisor {
             removed,
             problems.len()
         )
+    }
+
+    /// Who asked for a change finds it in the published state when the answer comes.
+    fn send_answers(&mut self) {
+        for (mut stream, text) in self.answers.drain(..) {
+            let _ = stream.write_all(format!("{text}\n").as_bytes());
+        }
     }
 
     fn write_state(&mut self) {

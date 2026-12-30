@@ -231,7 +231,7 @@ struct Failures;
 impl Failures { fn clear(&mut self) {} }
 impl Entry {
     fn set(&mut self, state: State, _: u64) { self.state = state; }
-    fn answer(&mut self, _: bool, _: &str) {}
+    fn answer(&mut self, _: bool, _: &str, _: &mut Vec<()>) {}
     // SURVIVED
 }
 struct Notices;
@@ -275,8 +275,9 @@ impl Wake {
         })
     }
 }
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool }
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool, answers: Vec<()> }
 impl Supervisor {
+    fn send_answers(&mut self) { self.answers.clear(); }
     fn write_state(&mut self) { event("publish".into()); }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
         assert!(decision.restart); entry.state = State::Backoff;
@@ -299,7 +300,7 @@ fn supervisor() -> Supervisor {
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false,
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false, answers: vec![],
     }
 }
 #[test]
