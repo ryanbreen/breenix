@@ -496,9 +496,9 @@ pub(super) fn mark_written<B: BlockDevice + ?Sized>(
     }
 }
 
-/// Go through a tree: `visit` gets each run of blocks, and whether it is a node, and
+/// Go through a tree: `visit` gets each run of blocks, and each node, and
 /// says whether to go on. A tree whose entries are in no order is damaged.
-fn walk<B: BlockDevice + ?Sized>(
+pub(super) fn walk<B: BlockDevice + ?Sized>(
     device: &B, inode: &Ext2Inode, superblock: &Ext2Superblock, visit: &mut dyn FnMut(u32, u32) -> Result<bool, BlockError>,
 ) -> Result<(), BlockError> {
     fn go<B: BlockDevice + ?Sized>(
@@ -596,13 +596,17 @@ pub(super) fn names<B: BlockDevice + ?Sized>(
     Ok(twice.map_or(Ok(names), Err))
 }
 
+/// The least limit with which `take_tail` surely takes something: a block, and each node
+/// above it.
+pub(super) const LEAST: usize = 1 + DEEPEST;
+
 /// `file::take_tail_blocks` for a tree of extents: at most `limit` blocks from its
-/// end, none of them before block `keep` of the file, and the nodes that these leave
-/// empty, which can be some more.
+/// end, none of them before block `keep` of the file, and among them the nodes that
+/// these leave empty.
 pub(super) fn take_tail<B: BlockDevice + ?Sized>(
     device: &B, inode: &Ext2Inode, superblock: &Ext2Superblock, limit: usize, keep: u64, batch: &mut TailBatch,
 ) -> Result<(), BlockError> {
-    batch.blocks.try_reserve_exact(limit + DEEPEST).map_err(|_| BlockError::OutOfMemory)?;
+    batch.blocks.try_reserve_exact(limit).map_err(|_| BlockError::OutOfMemory)?;
     batch.edits.try_reserve_exact(DEEPEST).map_err(|_| BlockError::OutOfMemory)?;
     let mut root = inode.root();
     let depth = word(&root, 6) as usize;
@@ -611,6 +615,7 @@ pub(super) fn take_tail<B: BlockDevice + ?Sized>(
     }
     check(&root, depth)?;
     let mut budget = limit;
+    batch.complete = true;
     trim(device, inode, superblock, &mut root, depth, keep, &mut budget, batch)?;
     if entries(&root) == 0 {
         set_word(&mut root, 6, 0);
@@ -618,11 +623,10 @@ pub(super) fn take_tail<B: BlockDevice + ?Sized>(
     let mut after = *inode;
     after.put_root(&root);
     batch.pointers = after.i_block;
-    batch.complete = budget != 0;
     Ok(())
 }
 
-/// Whether `node` is another now.
+/// Whether `node` is another now. The batch is not complete when `budget` ends this.
 #[allow(clippy::too_many_arguments)]
 fn trim<B: BlockDevice + ?Sized>(
     device: &B, inode: &Ext2Inode, superblock: &Ext2Superblock, node: &mut [u8], depth: usize, keep: u64, budget: &mut usize,
@@ -630,7 +634,9 @@ fn trim<B: BlockDevice + ?Sized>(
 ) -> Result<bool, BlockError> {
     let mut changed = false;
     while let number @ 1.. = entries(node) {
-        if *budget == 0 {
+        // A node counts before what is in it, so it can always go with its last block.
+        if *budget < 1 + usize::from(depth != 0) {
+            batch.complete = false;
             break;
         }
         if depth == 0 {
@@ -652,15 +658,15 @@ fn trim<B: BlockDevice + ?Sized>(
         below.try_reserve_exact(superblock.block_size()).map_err(|_| BlockError::OutOfMemory)?;
         below.resize(superblock.block_size(), 0);
         read_node(device, inode, superblock, block, depth - 1, &mut below)?;
+        *budget -= 1;
         let is_other = trim(device, inode, superblock, &mut below, depth - 1, keep, budget, batch)?;
         if entries(&below) == 0 {
-            // Its last block can have used the budget up. It goes all the same.
             batch.blocks.push(block);
-            *budget = budget.saturating_sub(1);
             close(node, number);
             changed = true;
             continue;
         }
+        *budget += 1;
         if is_other {
             finish(inode, superblock, &mut below);
             let mut words = Vec::new();

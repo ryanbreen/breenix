@@ -306,13 +306,54 @@ pub fn open(
     Ok((superblock, groups, overlay))
 }
 
+/// Let `device` know which blocks are the filesystem's own, those of its journal among
+/// them, which no file gets then (`BlockDevice::check_place`).
+fn keep_own(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc], journal: Option<&Ext2Inode>) -> Result<(), &'static str> {
+    let mut parts = superblock.own_blocks(groups)?;
+    if let Some(inode) = journal {
+        let (mut left, mut is_short) = (superblock.s_blocks_count, false);
+        super::file::walk_blocks(&*device, superblock, inode, &mut |first, count| {
+            let (first, end) = (u64::from(first), u64::from(first) + u64::from(count));
+            if let Some(last) = parts.last_mut().filter(|last| last.1 == first) {
+                last.1 = end;
+            } else if parts.try_reserve(1).is_ok() {
+                parts.push((first, end));
+            } else {
+                is_short = true;
+            }
+            left = left.saturating_sub(count);
+            left != 0 && !is_short
+        }).map_err(device_error("its journal cannot be read"))?;
+        if is_short {
+            return Err(NO_MEMORY);
+        }
+        parts.sort_unstable();
+    }
+    if parts.windows(2).any(|two| two[0].1 > two[1].0) {
+        return Err("its journal is damaged");
+    }
+    // Most of them touch the next.
+    let runs = || parts.chunk_by(|one, next| one.1 == next.0).map(|run| (run[0].0, run[run.len() - 1].1));
+    let each = (superblock.block_size() / device.block_size()) as u64;
+    let mut own = Vec::new();
+    own.try_reserve_exact(runs().count()).map_err(|_| NO_MEMORY)?;
+    own.extend(runs().map(|(from, end)| (from * each, end * each)));
+    device.keep_own(own);
+    Ok(())
+}
+
 /// What this mount writes goes through the filesystem's journal, if it has one
-/// (`block::journaled`). Where that cannot be, the disk stays as it is.
+/// (`block::journaled`), and never over the filesystem's own blocks for a file. Where
+/// that cannot be, the disk stays as it is.
 pub fn prepare(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc]) -> Result<(), &'static str> {
-    let Some(ino) = superblock.journal().filter(|_| superblock.has_journal() && !device.is_read_only()) else { return Ok(()) };
+    if device.is_read_only() {
+        return Ok(());
+    }
     let prepared = (|| {
         let failed = device_error("its journal cannot be read");
-        let inode = Ext2Inode::read_from(device, ino, superblock, groups).map_err(&failed)?;
+        let journal = superblock.journal().map(|ino| Ext2Inode::read_from(device, ino, superblock, groups)).transpose().map_err(&failed)?;
+        keep_own(device, superblock, groups, journal.as_ref())?;
+        let Some(inode) = journal.filter(|_| superblock.has_journal()) else { return Ok(()) };
         let mut runs: Vec<(u32, u32)> = Vec::new();
         let mut blocks = 0;
         let mut is_short = false;

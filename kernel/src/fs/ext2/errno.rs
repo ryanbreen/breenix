@@ -38,7 +38,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "ext2 filesystem larger than its device"
         | "ext4 journal has features that this driver does not have"
         | "ext4 journal is on another disk" => EINVAL,
-        "Block map names a block twice"
+        "Block belongs to the filesystem itself"
+        | "Block map names a block twice"
         | "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"
@@ -144,6 +145,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "inode is linked"
         | "invalid userland completion record"
         | "invalid userland generation"
+        | "its journal cannot be read"
         | "its journal is damaged"
         | "missing userland completion record"
         | "missing userland directory"

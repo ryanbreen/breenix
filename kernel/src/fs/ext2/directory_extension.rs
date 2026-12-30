@@ -199,6 +199,8 @@ impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
 
     fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
 
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> { self.device.check_place(start, count) }
+
     fn identity(&self) -> usize {
         self.device.identity()
     }

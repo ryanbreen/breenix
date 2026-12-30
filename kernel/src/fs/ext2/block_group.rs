@@ -48,17 +48,42 @@ pub fn table_error(error: BlockError) -> &'static str {
     if error == BlockError::OutOfMemory { "No memory for ext2 mount" } else { "Failed to read block group descriptors" }
 }
 
+/// Read the bitmaps of all groups that `blocks` lie in.
+pub(super) fn read_maps<B: BlockDevice + ?Sized>(
+    device: &B, blocks: &[u32], sb: &Ext2Superblock, groups: &[Ext2BlockGroupDesc],
+) -> Result<(), &'static str> {
+    let mut bitmap = [0; 4096];
+    for near in blocks.chunk_by(|one, next| orphan_group(*one, sb, groups) == orphan_group(*next, sb, groups)) {
+        if let Some(index) = orphan_group(near[0], sb, groups) {
+            read_map(device, sb, groups, index, false, &mut bitmap[..sb.block_size()]).map_err(device_error("Failed to read orphan bitmap"))?;
+        }
+    }
+    Ok(())
+}
+
+/// `BlockDevice::check_place` for `count` blocks that are to be given out or back.
+fn check_place<B: BlockDevice + ?Sized>(device: &B, sb: &Ext2Superblock, block: u32, count: u32) -> Result<(), &'static str> {
+    super::file::check_place(device, block, count, sb.block_size()).map_err(|_| "Block belongs to the filesystem itself")
+}
+
 impl Ext2Superblock {
     /// Whether both bitmaps and all inodes of each group lie inside of the
     /// filesystem, and not on each other, or on the superblock, the descriptors, the
     /// room for more of them, or a copy of any of these.
     pub(super) fn has_its_groups(&self, groups: &[Ext2BlockGroupDesc]) -> Result<bool, &'static str> {
+        let parts = self.own_blocks(groups)?;
+        Ok(parts.windows(2).all(|two| two[0].1 <= two[1].0)
+            && parts.last().is_none_or(|(_, end)| *end <= u64::from(self.s_blocks_count)))
+    }
+
+    /// What the filesystem is made of at places that its superblock and `groups` say,
+    /// in order: the first block of each part, and the first behind it.
+    pub(super) fn own_blocks(&self, groups: &[Ext2BlockGroupDesc]) -> Result<Vec<(u64, u64)>, &'static str> {
         const NO_MEMORY: &str = "No memory for ext2 mount";
         let size = self.block_size();
         let in_block = size / self.descriptor_size().map_err(|_| "Failed to read block group descriptors")?;
         let table = (self.s_inodes_per_group as usize * self.inode_size()).div_ceil(size) as u64;
         let descriptors = groups.len().div_ceil(in_block);
-        // The first block of each, and the first behind it.
         let mut parts: Vec<(u64, u64)> = Vec::new();
         parts.try_reserve_exact(1 + 6 * groups.len()).map_err(|_| NO_MEMORY)?;
         let mut add = |from: u64, count: u64| {
@@ -78,8 +103,7 @@ impl Ext2Superblock {
             add(group.bg_inode_table.into(), table);
         }
         parts.sort_unstable();
-        Ok(parts.windows(2).all(|two| two[0].1 <= two[1].0)
-            && parts.last().is_none_or(|(_, end)| *end <= u64::from(self.s_blocks_count)))
+        Ok(parts)
     }
 }
 
@@ -296,6 +320,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
             first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0, bitmap_block)
         {
             let global_block = first + local_block;
+            check_place(device, superblock, global_block, 1)?;
             let byte_index = (local_block / 8) as usize;
             let bit_index = (local_block % 8) as u8;
             // Found a free block - mark it as used
@@ -421,6 +446,8 @@ pub(super) fn allocate_run<B: BlockDevice + ?Sized>(
     if count == 0 {
         return Err("No free blocks available");
     }
+    let start = first(index) + bit;
+    check_place(device, superblock, start, count)?;
     // Without the marks of what is held.
     let _ = read_map(device, superblock, groups, index, false, map).map_err(device_error("Failed to read block bitmap"))?;
     for bit in bit..bit + count {
@@ -428,7 +455,6 @@ pub(super) fn allocate_run<B: BlockDevice + ?Sized>(
     }
     write_ext2_block_as(device, Role::Taken, groups[index].bg_block_bitmap, size, map)
         .map_err(device_error("Failed to write block bitmap"))?;
-    let start = first(index) + bit;
     groups[index].bg_free_blocks_count = groups[index].bg_free_blocks_count.saturating_sub(count as u16);
     note_map(superblock, &mut groups[index], false, map);
     if let Err(error) = groups::write_group(device, superblock, groups, index) {
@@ -539,6 +565,9 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
         let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest, bitmap) else {
             continue;
         };
+        if !inode {
+            check_place(device, superblock, first + bit, 1)?;
+        }
         let mut new = Vec::new();
         new.try_reserve_exact(size)
             .map_err(|_| "No memory for allocation plan")?;
@@ -598,6 +627,7 @@ impl OrphanBlockRelease {
         let mut release = Self { group, passed_over: false, remaining: 0, allocated: 0 };
         for (offset, &block) in blocks.iter().take(64).enumerate() {
             if orphan_group(block, sb, groups) != group { break; }
+            check_place(device, sb, block, 1)?;
             let local = (block - sb.s_first_data_block) % sb.s_blocks_per_group;
             let byte = &mut bitmap[local as usize / 8];
             let bit = 1 << (local % 8);
@@ -698,6 +728,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     if bg_index >= block_groups.len() {
         return Err("Block number out of range");
     }
+    check_place(device, superblock, block_num, 1)?;
 
     // Read the block bitmap block
     // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)

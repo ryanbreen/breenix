@@ -122,6 +122,21 @@ fn blocks_of_journal(disk: &Disk) -> [usize; 4] {
     [1, 2, 5, 4].map(|kind| writes.iter().filter(|(_, sector)| sector.starts_with(&[0xc0, 0x3b, 0x39, 0x98, 0, 0, 0, kind])).count())
 }
 
+/// After each commit the journal has all of a change: a replay finds each bitmap with
+/// the checksum and the count that its descriptor has.
+fn look_at_commits(made: &[u8], disk: &Disk, what: &str) {
+    let writes = disk.writes.lock().unwrap();
+    let (mut now, mut commit) = (made.to_vec(), None);
+    for (index, (at, sector)) in writes.iter().enumerate() {
+        if commit.is_some_and(|end| end != *at) {
+            Ext2Fs::host_check_maps(Box::new(crate::images::disk(now.clone())), &format!("{what}, the commit before sector {index}"));
+            commit = None;
+        }
+        now[*at..at + sector.len()].copy_from_slice(sector);
+        if commit.is_some() || sector.starts_with(&[0xc0, 0x3b, 0x39, 0x98, 0, 0, 0, 2]) { commit = Some(at + sector.len()); }
+    }
+}
+
 /// For ../linux/cuts.py: the disk before it all, each sector, and each flush.
 fn keep(name: &str, made: &[u8], disk: &Disk) {
     let Some(to) = std::env::var_os("EXT4_POWER").map(std::path::PathBuf::from) else { return };
@@ -142,6 +157,7 @@ fn keep(name: &str, made: &[u8], disk: &Disk) {
 /// that `is_one` allows for so many sectors.
 fn look_at_all(folder: &Path, name: &str, made: &[u8], disk: &Disk, step: usize, is_one: impl Fn(&Disk, usize, &str) + Sync) {
     keep(&format!("{}, {name}", folder.file_name().unwrap().to_str().unwrap().split('-').nth(2).unwrap()), made, disk);
+    look_at_commits(made, disk, name);
     let count = cuts(made, disk, step, |worker, cut, certain, what| {
         let image = folder.join(format!("cut{worker}"));
         let what = format!("{name}, {what}");
@@ -256,6 +272,58 @@ fn a_loss_of_power_leaves_a_tree_that_was() {
     }
     // One superblock at each end of a mount, and one each time that the journal is full.
     assert!(most[1] > 50 && most[3] > 2, "{most:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A file whose blocks are as many as some steps take, and many with small pieces: each
+/// step that gives them back is whole, wherever the power goes, though others sync
+/// between the steps.
+#[test]
+fn a_loss_of_power_in_a_delete_loses_no_block() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("journal-pieces");
+    let gone = |fs: &mut Ext2Fs, names: &[String]| -> Vec<_> {
+        names.iter().map(|name| {
+            let ino = fs.lookup_in_dir(&fs.read_inode(EXT2_ROOT_INO).unwrap(), name).unwrap().unwrap();
+            fs.unlink_in_dir(EXT2_ROOT_INO, name).unwrap();
+            fs.host_gone(ino)
+        }).collect()
+    };
+    // Five pieces of 4 MiB: the last one of a leaf is all that a step takes.
+    let large = [("large", &["-t", "ext4", "-b", "4096", "-N", "128", "-J", "size=4"][..], "30M", 1, 5, &[1024][..])];
+    let small = kinds().map(|(name, options, size)| (name, options, size, 6, 7, &[3, 40, 128][..]));
+    for (name, options, size, files, pieces, budgets) in large.into_iter().chain(small) {
+        let first = disk(empty(&folder, options, size));
+        HOST_ROOM.set(1 << 22);
+        let mut fs = open_disk(&first, false).unwrap();
+        let block = fs.superblock.block_size();
+        let names: Vec<_> = (0..files).map(|file| format!("file {file}")).collect();
+        for (file, name) in names.iter().enumerate() {
+            let ino = fs.create_node(EXT2_ROOT_INO, name, 0o100644, 0, 0, 0).unwrap();
+            let mut at = 0;
+            for piece in 0..pieces {
+                let length = if files == 1 { 4 << 20 } else { (1 + (file * 7 + piece * 5) % 24) * block };
+                assert_eq!(crate::images::write(&mut fs, ino, at, &vec![piece as u8 + 1; length]), length);
+                at += length + block;
+            }
+        }
+        fs.host_unmount().unwrap();
+        drop(fs);
+        let made = bytes(&first);
+        let disk = disk(made.clone());
+        let mut fs = open_disk(&disk, false).unwrap();
+        let mut left = gone(&mut fs, &names);
+        fs.sync().unwrap();
+        for turn in 0.. {
+            fs.host_turn(&mut left, budgets[turn % budgets.len()]);
+            fs.sync().unwrap();
+            if left.is_empty() { break }
+            assert!(turn < 1000, "{name}: the turns do not end");
+        }
+        fs.host_unmount().unwrap();
+        drop(fs);
+        look_at_all(&folder, name, &made, &disk, each(150), |_, _, _| {});
+    }
     std::fs::remove_dir_all(folder).unwrap();
 }
 

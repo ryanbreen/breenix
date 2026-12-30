@@ -1938,7 +1938,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2BlockGroupDesc::read_table",
-    "Ext2Superblock::has_its_groups",
+    "Ext2Superblock::own_blocks",
     "claim"
    ],
    "status": "converted"
@@ -2112,6 +2112,7 @@
    "functions": [
     "push",
     "Replay::load",
+    "keep_own",
     "prepare"
    ],
    "status": "converted",

@@ -387,6 +387,8 @@ pub(super) struct Reclaim {
     inode_freed: bool,
     /// Inode bitmap write custody. Block bitmap custody belongs to `Batch`.
     write_attempted: bool,
+    /// The step under way has changed something, and is not whole yet.
+    is_begun: bool,
 }
 
 impl Ext2Fs {
@@ -425,6 +427,7 @@ impl Reclaim {
             attributes,
             inode_freed: false,
             write_attempted: false,
+            is_begun: false,
         })
     }
 
@@ -444,6 +447,7 @@ impl Reclaim {
             attributes: Attributes::new(0),
             inode_freed: false,
             write_attempted: false,
+            is_begun: false,
         }
     }
 
@@ -473,7 +477,9 @@ impl Reclaim {
         }
         if self.batch.is_none() {
             if *budget == 0 { return Ok(false); }
-            let tail = self.tail(fs, BATCH_BLOCKS.min(*budget).min(self.named + 1))?;
+            // One more than there are shows a map that changed.
+            let least = super::extents::LEAST;
+            let tail = self.tail(fs, BATCH_BLOCKS.min(*budget).min(self.named + least).max(least))?;
             if tail.blocks.len() > self.named {
                 // Another file has a pointer block of this one, and wrote it since.
                 log::warn!("ext2: the block map of inode {} changed, and keeps the rest; run e2fsck on this disk", ino);
@@ -500,6 +506,11 @@ impl Reclaim {
                 || batch.tail.pointers != old_pointers
                 || !batch.tail.edits.is_empty())
         {
+            if fs.device.is_journaled() {
+                // What could still be refused comes before the first change.
+                super::block_group::read_maps(fs.device.as_ref(), &batch.tail.blocks, &fs.superblock, &fs.block_groups).map_err(unfinished)?;
+            }
+            self.is_begun = true;
             // No bitmap bit is freed until no disk pointer names it.
             super::file::write_pointer_blocks(
                 fs.device.as_ref(),
@@ -525,16 +536,29 @@ impl Reclaim {
         Ok(batch.staged_epoch.is_some_and(|epoch| !fs.outlasts(epoch)) && !batch.published)
     }
 
-    /// Advance reclamation by at most `budget` bitmap transitions, while there is
+    /// Advance reclamation by about `budget` bitmap transitions, while there is
     /// room for what the mount holds back. Returns `Ok(true)` after the suffix
     /// counts persist, and for an orphan after its inode allocation is released as
     /// well. It waits for no disk: `Barrier` says that one is to come first.
+    ///
+    /// With a journal the filesystem is whole after it, as others can end the
+    /// transaction then: all that it detached is free, and counted. A mount whose disk
+    /// does not let it come to that stops, and writes none of it.
     pub fn finish(
         &mut self,
         fs: &mut Ext2Fs,
         ino: u32,
         budget: &mut usize,
     ) -> Result<bool, ReclaimError> {
+        self.is_begun = false;
+        let result = self.advance(fs, ino, budget);
+        if result.is_err() && self.is_begun && fs.device.is_journaled() {
+            fs.fail_writes();
+        }
+        result
+    }
+
+    fn advance(&mut self, fs: &mut Ext2Fs, ino: u32, budget: &mut usize) -> Result<bool, ReclaimError> {
         while !self.tree_done {
             if *budget == 0 || !fs.device.has_room() { return Ok(false); }
             let mut staging_budget = BATCH_BLOCKS.min(*budget);
@@ -548,9 +572,14 @@ impl Reclaim {
                 }
                 batch.published = true;
             }
+            // With a journal it goes at once, as it was detached in this step, and has
+            // its room.
+            let mut whole = batch.tail.blocks.len() - batch.next;
+            let is_whole = fs.device.is_journaled();
+            if is_whole { *budget = budget.saturating_sub(whole); }
+            let budget = if is_whole { &mut whole } else { &mut *budget };
             while batch.next < batch.tail.blocks.len() {
-                // A batch of a journal is no longer than the budget, and has its room.
-                if *budget == 0 || (!fs.device.is_journaled() && !fs.device.has_room()) {
+                if !is_whole && (*budget == 0 || !fs.device.has_room()) {
                     return Ok(false);
                 }
                 let blocks = &batch.tail.blocks[batch.next..];
@@ -572,6 +601,7 @@ impl Reclaim {
             if !batch.tail.blocks.is_empty() {
                 persist_counts(fs)?;
             }
+            self.is_begun = false;
             let_go(fs.device.as_ref(), false, &batch.tail.blocks);
             self.tree_done = batch.tail.complete;
             self.batch = None;
@@ -594,6 +624,7 @@ impl Reclaim {
             if self.inode.i_links_count != 0 {
                 fs.leave_list(ino, &mut self.inode).map_err(unfinished)?;
             }
+            self.is_begun = true;
             self.inode
                 .write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups)
                 .map_err(failed)?;
@@ -604,16 +635,18 @@ impl Reclaim {
                 return Ok(false);
             }
             *budget -= 1;
+            let had_attributes = !self.attributes.done;
             self.attributes.give_back(fs).map_err(unfinished)?;
-            if super::inode::release_orphan_inode(
+            self.is_begun |= had_attributes;
+            let released = super::inode::release_orphan_inode(
                 fs.device.as_ref(),
                 ino,
                 &fs.superblock,
                 &mut fs.block_groups,
                 &mut self.write_attempted,
-            )
-            .map_err(unfinished)?
-            {
+            );
+            self.is_begun |= self.write_attempted;
+            if released.map_err(unfinished)? {
                 fs.superblock.increment_free_inodes();
                 if self.inode.is_dir() {
                     super::inode::note_directory_freed(ino, &fs.superblock, &mut fs.block_groups);
@@ -623,6 +656,7 @@ impl Reclaim {
             }
             self.write_attempted = false;
             self.inode_freed = true;
+            self.is_begun = true;
         }
         if fs.device.is_journaled() {
             fs.leave_list(ino, &mut self.inode).map_err(unfinished)?;

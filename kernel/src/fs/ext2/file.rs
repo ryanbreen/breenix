@@ -91,6 +91,12 @@ pub(super) fn write_ext2_block_as<B: BlockDevice + ?Sized>(
     device.write_as(role, start_device_block as u64, device_blocks_per_ext2_block, &buf[..ext2_block_size])
 }
 
+/// `BlockDevice::check_place` for `count` blocks of the filesystem from `block` on.
+pub(super) fn check_place<B: BlockDevice + ?Sized>(device: &B, block: u32, count: u32, size: usize) -> Result<(), BlockError> {
+    let sectors = size / device.block_size();
+    device.check_place(u64::from(block) * sectors as u64, count as usize * sectors)
+}
+
 /// Number of direct block pointers in the inode
 const DIRECT_BLOCKS: u32 = 12;
 
@@ -904,9 +910,13 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
 
     fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
 
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> { self.device.check_place(start, count) }
+
     fn write_as(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let len = self.validate(start, count, bytes.len())?;
         if self.block_size() != 512 { return self.device.write_as(role, start, count, &bytes[..len]); }
+        // The device gets it without its role.
+        if matches!(role, Role::Data | Role::Pointers) { self.device.check_place(start, count)?; }
         if count > self.limit {
             self.publish()?;
             // A device without memory for the request has not begun it, and
@@ -1517,30 +1527,54 @@ pub(super) fn count_tree_blocks<B: BlockDevice + ?Sized>(
     if inode.has_extents(superblock) {
         return extents::count(device, inode, superblock);
     }
-    let pointers = inode.i_block;
-    fn count<B: BlockDevice + ?Sized>(
-        device: &B,
-        sb: &Ext2Superblock,
-        pointer: u32,
-        depth: u32,
-        total: &mut u32,
-    ) -> Result<(), BlockError> {
-        if pointer == 0 || pointer < sb.s_first_data_block || pointer >= sb.s_blocks_count || *total >= sb.s_blocks_count {
-            return Ok(());
+    let mut total = 0;
+    walk_pointers(device, superblock, inode, &mut |_| {
+        total += 1;
+        total < superblock.s_blocks_count
+    })?;
+    Ok(total)
+}
+
+/// Visit each block that the pointers of a file without extents lead to, those with
+/// pointers among them, until `visit` says that it is enough.
+fn walk_pointers<B: BlockDevice + ?Sized>(
+    device: &B, superblock: &Ext2Superblock, inode: &Ext2Inode, visit: &mut dyn FnMut(u32) -> bool,
+) -> Result<(), BlockError> {
+    fn go<B: BlockDevice + ?Sized>(
+        device: &B, sb: &Ext2Superblock, pointer: u32, depth: u32, visit: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<bool, BlockError> {
+        if !has_block(sb, pointer) {
+            return Ok(true);
         }
-        *total += 1;
+        if !visit(pointer) {
+            return Ok(false);
+        }
         if depth != 0 {
             for child in read_indirect_block(device, pointer, sb.block_size())? {
-                count(device, sb, child, depth - 1, total)?;
+                if !go(device, sb, child, depth - 1, visit)? {
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
-    let mut total = 0;
-    for (index, pointer) in pointers.into_iter().enumerate() {
-        count(device, superblock, pointer, (index as u32).saturating_sub(11), &mut total)?;
+    for (index, pointer) in { inode.i_block }.into_iter().enumerate() {
+        if !go(device, superblock, pointer, (index as u32).saturating_sub(11), visit)? {
+            break;
+        }
     }
-    Ok(total)
+    Ok(())
+}
+
+/// Visit all blocks of a file, those that lead to others among them: the first of some,
+/// and how many, until `visit` says that it is enough.
+pub(super) fn walk_blocks<B: BlockDevice + ?Sized>(
+    device: &B, superblock: &Ext2Superblock, inode: &Ext2Inode, visit: &mut dyn FnMut(u32, u32) -> bool,
+) -> Result<(), BlockError> {
+    if inode.has_extents(superblock) {
+        return extents::walk(device, inode, superblock, &mut |first, count| Ok(visit(first, count)));
+    }
+    walk_pointers(device, superblock, inode, &mut |block| visit(block, 1))
 }
 
 /// The blocks that a walk of a map has come to: a page of bits for each 32768
@@ -1807,6 +1841,7 @@ pub(super) fn zero_range<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
             let mut buf = [0u8; 4096];
             read_ext2_block(data_device, block, block_size, &mut buf[..block_size])?;
             buf[from..from + (next - at) as usize].fill(0);
+            check_place(data_device, block, 1, block_size)?;
             write_ext2_block(data_device, block, block_size, &buf[..block_size])?;
         }
         at = next;

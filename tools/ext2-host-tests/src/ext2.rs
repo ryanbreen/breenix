@@ -500,6 +500,31 @@ impl Ext2Fs {
         panic!("the reclaim of inode {ino} does not end");
     }
 
+    /// One turn of the service for files without a name, which share its budget.
+    pub fn host_turn(&mut self, gone: &mut Vec<Gone>, budget: usize) {
+        let mut budget = budget;
+        gone.retain_mut(|gone| !self.host_finish(&mut gone.1, gone.0, &mut budget).ok().unwrap());
+    }
+
+    /// After a replay each bitmap is as its group's descriptor says: its checksum, and how
+    /// much is free. This leaves the cache, which all tests share, to others.
+    pub fn host_check_maps(device: Box<dyn crate::block::BlockDevice>, what: &str) {
+        let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
+        let device = mount_device::MountDevice::new(device, claim, host_stopped(), false);
+        let (sb, block_groups, _) = journal::open(&device, false).unwrap();
+        let mut map = vec![0; sb.block_size()];
+        for (index, group) in block_groups.iter().enumerate() {
+            let before = index as u32 * sb.s_blocks_per_group + sb.s_first_data_block;
+            let blocks = (sb.s_blocks_count - before).min(sb.s_blocks_per_group);
+            for (inodes, count, free) in [(false, blocks, group.bg_free_blocks_count), (true, sb.s_inodes_per_group, group.bg_free_inodes_count)] {
+                assert!(groups::read_map(&device, &sb, &block_groups, index, inodes, &mut map).unwrap(),
+                    "{what}: the checksum of a map of group {index}, inodes: {inodes}");
+                let clear = (0..count).filter(|bit| map[*bit as usize / 8] & 1 << (bit % 8) == 0).count();
+                assert_eq!(clear, usize::from(free), "{what}: what is free in group {index}, inodes: {inodes}");
+            }
+        }
+    }
+
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
         // An earlier test's disk can have been at the same address.
         reclaim::forget(device.as_ref());
@@ -541,6 +566,8 @@ impl Ext2Fs {
         device.overlay = overlay;
         if superblock.has_journal() && superblock.access() == Access::Write {
             device.host_hold_back(HOST_ROOM.get(), superblock.block_size(), disk_write::step_blocks(&superblock, block_groups.len()));
+        }
+        if superblock.access() == Access::Write {
             journal::prepare(&mut device, &superblock, &block_groups)?;
         }
         if superblock.access() == Access::Read {

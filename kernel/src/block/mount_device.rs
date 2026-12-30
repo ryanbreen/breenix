@@ -22,6 +22,7 @@ use crate::block::{
 use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Blocks that are read from elsewhere, as those that a journal has a later
@@ -45,6 +46,8 @@ pub struct MountDevice {
     /// The writes that the disk does not have yet, on a mount that says of each
     /// what it is (`BlockDevice::write_as`).
     behind: Option<WriteBehind>,
+    /// `keep_own`.
+    own: Vec<(u64, u64)>,
     /// Whether nothing is ever to be written through this mount (`seal`).
     sealed: AtomicBool,
     /// Only on a sealed mount.
@@ -63,11 +66,16 @@ impl MountDevice {
             stopped,
             cache,
             behind: None,
+            own: Vec::new(),
             sealed: AtomicBool::new(false),
             overlay: None,
             _claim: claim,
         }
     }
+
+    /// `own` is what the filesystem is made of, in order and with nothing twice: each
+    /// first block of the device, and the one behind it.
+    pub(crate) fn keep_own(&mut self, own: Vec<(u64, u64)>) { self.own = own; }
 
     /// Hold writes back, for a filesystem with blocks of `size` bytes, of which
     /// one step under its lock writes at most `step`. `wake` asks for a
@@ -185,6 +193,8 @@ impl MountDevice {
     }
 
     fn hold(&self, role: Role, start: u64, count: usize, buf: &[u8], waits: bool) -> Result<(), BlockError> {
+        // Only a file's map leads to a place for these.
+        if matches!(role, Role::Data | Role::Pointers) { self.check_place(start, count)?; }
         let Some((behind, cache)) = self.behind() else { return self.write_blocks(start, count, buf) };
         // A step that had begun when the mount stopped ends in memory, where the
         // tree stays whole. The next one finds that it has stopped.
@@ -349,6 +359,13 @@ impl BlockDevice for MountDevice {
         }
     }
 
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> {
+        let before = self.own.partition_point(|(first, _)| *first < start.saturating_add(count as u64));
+        if before == 0 || self.own[before - 1].1 <= start { return Ok(()); }
+        self.stopped.enter("A map or a bitmap gives a file a block of the ext2 filesystem itself (check the disk with e2fsck)");
+        Err(BlockError::IoError)
+    }
+
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
         if self.behind.is_some() {
             return self.write_as(Role::Alone, block, 1, buf);
@@ -404,7 +421,6 @@ impl BlockDevice for MountDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use spin::Mutex;
 

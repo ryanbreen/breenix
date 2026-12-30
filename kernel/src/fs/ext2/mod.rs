@@ -2468,7 +2468,15 @@ fn reclaim_fs_write(slot: &'static MountSlot, pressure_only: bool) -> Result<Ext
                 }
                 guard = fs_write_raw(slot)?;
             }
-            Finalize::Idle if cohort_end == objects.len() => return Ok(guard),
+            Finalize::Idle if cohort_end == objects.len() => {
+                if !pressure_only || objects.is_empty() { return Ok(guard); }
+                // A journal hides what this freed until a commit, and the guard is
+                // given again after that (`Ext2WriteGuard::full`).
+                drop(guard);
+                let guard = fs_write_raw(slot)?;
+                if let Some((pin, fs)) = pin.zip(guard.as_ref()) { pin.verify(fs)?; }
+                return Ok(guard);
+            }
             Finalize::Idle => {
                 cohort_at = cohort_end;
                 drop(guard);

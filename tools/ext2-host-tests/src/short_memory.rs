@@ -6,13 +6,19 @@ use crate::ext2::{errno::errno, file, reclaim_checks::directory_fixture, Ext2Blo
 use crate::fail_alloc::{bytes_asked, fail_nth};
 use crate::fs::errno::Errno;
 use crate::syscall::errno::ENOMEM;
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 /// Refuses the next writes of one sector, for want of memory.
 pub type Refused = Arc<Mutex<(u64, u32)>>;
+thread_local! {
+    /// The reads of a disk below that this thread made.
+    static READS: Cell<usize> = const { Cell::new(0) };
+}
 struct Refusing(Box<dyn BlockDevice>, Refused);
 impl BlockDevice for Refusing {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        READS.set(READS.get() + 1);
         self.0.read_block(block, bytes)
     }
     fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
@@ -209,7 +215,9 @@ fn a_reclaim_that_is_refused_memory_says_so_at_every_step() {
 }
 
 /// swapd reads a page back through here while memory is full: a buffer larger
-/// than the page is refused then, however near the page is.
+/// than the page is refused then, however near the page is. A test beside this
+/// one can push the blocks out of the cache that all share, and to take them in
+/// again asks for the cache's memory: the read that counts found them there.
 #[test]
 fn a_read_of_a_block_asks_for_no_more_than_the_block() {
     // In the inode, behind one block of pointers, and behind two.
@@ -217,9 +225,14 @@ fn a_read_of_a_block_asks_for_no_more_than_the_block() {
         let (mut fs, ino, _) = mounted();
         fs.write_file_range(ino, logical * 4096, &[7; 4096]).unwrap();
         let inode = fs.read_inode(ino).unwrap();
-        let (bytes, asked) =
-            bytes_asked(|| file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, logical * 4096, 4096));
-        assert_eq!(bytes.unwrap(), [7; 4096]);
+        let read = || file::read_file_range(fs.device.as_ref(), &inode, &fs.superblock, logical * 4096, 4096);
+        let near = (0..1000).find_map(|_| {
+            let before = READS.get();
+            let (bytes, asked) = bytes_asked(read);
+            assert_eq!(bytes.unwrap(), [7; 4096]);
+            (READS.get() == before).then_some(asked)
+        });
+        let asked = near.expect("no read found its blocks in the cache");
         assert!(asked <= 4096, "block {logical} asked for {asked} bytes");
     }
 }

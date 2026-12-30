@@ -131,6 +131,42 @@ pub fn ext4_made_here() -> CaseResult {
     check(bytes == vec![8; 9 << 20], "the last file has other bytes")
 }
 
+/// A person deletes a file as their disk is full, and goes on at once.
+pub fn ext4_room_of_deleted() -> CaseResult {
+    const PART: usize = 256 << 10;
+    let disk = Disk::new("full-ext4")?;
+    let (device, mount) = (&disk.device, disk.path("mount"));
+    works(&format!("mkfs.ext4 -q {device}"))?;
+    works(&format!("mount {device} {mount}"))?;
+    let make = |name: &str| fs::File::create(format!("{mount}/{name}")).map_err(|e| format!("make {name}: {e}"));
+    // Until the disk is full, or has `most` bytes of it.
+    let fill = |name: &str, most: u64| -> CaseResult {
+        let (file, part, mut end) = (make(name)?, vec![7; 1 << 20], 0);
+        while end < most {
+            match file.write_at(&part, end) {
+                Ok(count) => end += count as u64,
+                Err(e) => return check(e.raw_os_error() == Some(28), &format!("{name} at {end}: {e}")),
+            }
+        }
+        file.sync_all().map_err(|e| format!("fsync {name}: {e}"))?;
+        Ok(())
+    };
+    let open = make("open")?;
+    fill("large", 100 * MIB)?;
+    for round in 0..10 {
+        fill("rest", u64::MAX)?;
+        works("sync")?;
+        fs::remove_file(format!("{mount}/rest")).map_err(|e| format!("round {round}, remove: {e}"))?;
+        let write = || open.write_all_at(&vec![round as u8; PART], (round * PART) as u64).map_err(|e| format!("round {round}, write: {e}"));
+        let mkdir = || fs::create_dir(format!("{mount}/folder {round}")).map_err(|e| format!("round {round}, mkdir: {e}"));
+        if round % 2 == 0 { write()?; mkdir()? } else { mkdir()?; write()? }
+    }
+    drop(open);
+    works(&format!("umount {mount}"))?;
+    works(&format!("e2fsck -fn {device}"))?;
+    Ok(())
+}
+
 /// An ext4 that the system does not write becomes read-only, and mount says it.
 pub fn ext4_told_read_only() -> CaseResult {
     let disk = Disk::new("new-ext4")?;

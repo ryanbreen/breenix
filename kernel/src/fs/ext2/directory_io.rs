@@ -139,6 +139,7 @@ impl Ext2Fs {
                     }
                 })?
                 .ok_or("No space for directory data")?;
+            file::check_place(self.device.as_ref(), block, 1, block_size).map_err(|_| "Block belongs to the filesystem itself")?;
             writes
                 .try_reserve(1)
                 .map_err(|_| "No memory for directory write plan")?;
