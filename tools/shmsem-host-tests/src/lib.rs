@@ -7,6 +7,8 @@
 mod fail_alloc;
 #[path = "../../test-support/masked.rs"]
 mod masked;
+#[path = "../../test-support/progress.rs"]
+mod progress;
 extern crate alloc;
 use attributes::AttributeChange::{Mode, Owner};
 use attrs::{Kgid, Kuid};
@@ -20,6 +22,7 @@ pub mod irq_safe_mutex {
 }
 pub mod sync {
     pub use crate::masked::{IrqSpinLock as SpinLock, SleepGuard, SleepLock};
+    pub use crate::progress::Progress;
 }
 pub mod window {
     pub mod readers {
@@ -478,6 +481,9 @@ pub mod signal {
 }
 #[path = "../../../kernel/src/memory/fork_copy.rs"]
 pub mod host_fork_copy;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/space_walk.rs"]
+pub mod host_space_walk;
 #[path = "../../../kernel/src/memory/vma.rs"]
 pub mod host_vma;
 #[path = "../../../kernel/src/memory/fault_ahead.rs"]
@@ -487,7 +493,7 @@ pub mod memory {
     pub mod kmem {
         pub fn note_fault_out_of_memory() {}
     }
-    pub use crate::host_fork_copy as fork_copy;
+    pub use crate::{host_fork_copy as fork_copy, host_space_walk as space_walk};
     pub use crate::kernel_support::address_space;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
@@ -498,7 +504,7 @@ pub mod memory {
     };
     pub type HostPage = Page<Size4KiB>;
     pub mod process_memory {
-        pub use crate::kernel_support::ProcessPageTable;
+        pub use crate::kernel_support::{address_space::last_address_space, ProcessPageTable};
         pub fn is_cow_page(f: super::Flags) -> bool {
             f.contains(super::Flags::BIT_9)
         }

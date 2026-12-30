@@ -34,7 +34,8 @@
 //! The copy runs with preemption disabled, as a syscall body does, and
 //! the copying CPU ends its claim without taking a lock, so a wait for a
 //! claim with no lock held ends with the copy. The waiter may be on the CPU
-//! that the parked fork needs, so it gives the CPU up if the wait is not short.
+//! that the parked fork needs, and of a class that goes before it, so it
+//! sleeps (`ENDS`).
 //!
 //! The child's table stays unpublished until the fork takes the lock again,
 //! and stops forming only there, under the lock that publishes it. So one hold
@@ -44,9 +45,9 @@
 //! that finds one next in its order (`forming_between`), waits with its locks
 //! released (`wait_for_child`) and looks again.
 //!
-//! These waits are the only ones for a fork. A loop around
-//! `scheduler::yield_current` is none: in a system call that only asks for a
-//! switch, and the parked fork may need this CPU.
+//! These waits are the only ones for a fork, and both sleep until one gives a
+//! claim or a child up. A loop that yields or pauses is no wait: a parked fork
+//! of a class below the waiter's would not get this CPU between two rounds.
 //!
 //! A CLONE_VM thread can fork the table it shares with another row. Fork
 //! checks its PROCESS_MANAGER guard with `after_fork_copy` to serialize
@@ -54,6 +55,7 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use crate::sync::Progress;
 use crate::task::scheduler::MAX_CPUS;
 
 /// How many forks may be between their claim and their child's publication. Another waits (`must_wait`).
@@ -75,6 +77,10 @@ static FORMING: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 /// How many entries of `CLAIMS` are set, so a check with no fork anywhere
 /// reads one word.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Moves each time a fork gives up a claim, or a child's place: whoever waits
+/// for one sleeps here. Both are given up by `CopyClaim`, however its fork ends.
+static ENDS: Progress = Progress::new();
 
 fn any_holds(table: &[AtomicU64], root: u64) -> bool {
     ACTIVE.load(Ordering::Acquire) != 0
@@ -114,18 +120,15 @@ pub(crate) fn wait_for_child(space: u64) {
     wait_while(|| forming(space));
 }
 
-/// A copy is short, but its fork may be parked on the mapping lock first, and
-/// on this CPU.
+/// Sleep while `holds`. The number is read first, so an end that comes after
+/// the look ends the sleep at once.
 fn wait_while(holds: impl Fn() -> bool) {
-    const SPINS: u32 = 4096;
-    let mut spins = 0;
-    while holds() {
-        spins += 1;
-        if spins < SPINS {
-            core::hint::spin_loop();
-        } else {
-            crate::task::park::retry_pause();
+    loop {
+        let seen = ENDS.seq();
+        if !holds() {
+            return;
         }
+        ENDS.wait_moved(seen);
     }
 }
 
@@ -257,6 +260,7 @@ impl CopyClaim {
         if core::mem::replace(&mut self.claimed, false) {
             CLAIMS[self.place].store(0, Ordering::Release);
             ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            ENDS.advance_deferred();
         }
     }
 }
@@ -268,5 +272,6 @@ impl Drop for CopyClaim {
     fn drop(&mut self) {
         self.end_copy();
         FORMING[self.place].store(0, Ordering::Release);
+        ENDS.advance_deferred();
     }
 }

@@ -359,9 +359,6 @@ pub enum Lookup<W> {
     WaitMapping,
     /// Another CPU holds what the lookup needs, for a moment: look again.
     Again,
-    /// Another thread is changing what is behind the page (a resize), and may
-    /// sleep before it is done: look again once it had time to go on.
-    Moving,
 }
 
 /// A wait target with no instances, for a caller whose lookups wait only on
@@ -434,8 +431,8 @@ pub trait FaultEnv {
     fn is_vital(&self) -> bool;
 }
 
-/// How often a fault that may park looks again (`Lookup::Again`, `Lookup::Moving`)
-/// each time before it gives its CPU up for a moment.
+/// How often a fault that may park looks again (`Lookup::Again`) each time before
+/// it gives its CPU up for a moment.
 pub const FAULT_LOOKS: u32 = 1024;
 /// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
@@ -515,7 +512,7 @@ impl FaultWaits {
         self.ended(env, end)
     }
 
-    /// Before another look at what someone else has or changes, with no lock
+    /// Before another look at what another CPU has for a moment, with no lock
     /// held. The end when a kill is pending.
     fn before_look<E: FaultEnv>(&mut self, env: &E) -> Option<Resolution> {
         if env.kill_pending() {
@@ -723,10 +720,10 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                         }
                     }
                     Lookup::Again if mode == FaultMode::Atomic => return Resolution::Busy,
-                    Lookup::Wait(..) | Lookup::WaitMapping | Lookup::Moving if mode == FaultMode::Atomic => {
+                    Lookup::Wait(..) | Lookup::WaitMapping if mode == FaultMode::Atomic => {
                         return Resolution::Held;
                     }
-                    Lookup::Again | Lookup::Moving => {
+                    Lookup::Again => {
                         drop(mapping);
                         match waits.before_look(env) {
                             Some(end) => return end,

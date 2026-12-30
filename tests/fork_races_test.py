@@ -82,8 +82,10 @@ mod memory {
 @LIVE_SPACE@
     }
 }
+#[path = "@ROOT@/tools/test-support/progress.rs"]
+mod progress;
+mod sync { pub use crate::progress::Progress; }
 mod task {
-    pub mod park { pub fn retry_pause() { std::thread::yield_now(); } }
     pub mod scheduler { pub const MAX_CPUS: usize = 1; pub fn current_cpu() -> usize { 0 } }
 }
 

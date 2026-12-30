@@ -97,7 +97,7 @@ struct Parker {
 }
 
 impl Parker {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             waiters: AtomicU32::new(0),
             handed: AtomicBool::new(false),
@@ -106,7 +106,7 @@ impl Parker {
             #[cfg(not(test))]
             queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
-            host: HostPark::default(),
+            host: HostPark::new(),
         }
     }
 
@@ -316,7 +316,6 @@ pub mod host_park {
 }
 
 #[cfg(test)]
-#[derive(Default)]
 struct HostPark {
     parks: core::sync::atomic::AtomicU64,
     /// Wakes made from the release itself; in the kernel these enter the
@@ -327,6 +326,19 @@ struct HostPark {
     /// How many sleep.
     sleep: std::sync::Mutex<u32>,
     wake: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl HostPark {
+    const fn new() -> Self {
+        Self {
+            parks: core::sync::atomic::AtomicU64::new(0),
+            direct_wakes: core::sync::atomic::AtomicU64::new(0),
+            deferred_wakes: core::sync::atomic::AtomicU64::new(0),
+            sleep: std::sync::Mutex::new(0),
+            wake: std::sync::Condvar::new(),
+        }
+    }
 }
 
 /// Whether the caller must unwind for a kill before it tries again.
@@ -627,7 +639,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { seq: core::sync::atomic::AtomicU64::new(0), parker: Parker::new() }
     }
 

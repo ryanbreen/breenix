@@ -429,7 +429,7 @@ pub mod sleep_lock;
 /// journal_apply's overlay takes `SpinLock` in test and non-test builds of this crate.
 pub mod sync {
     #[cfg(test)]
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

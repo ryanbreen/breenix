@@ -1089,13 +1089,14 @@ fn an_atomic_fault_that_would_wait_does_not_park() {
 }
 
 /// A resize sleeps while its object is marked, and an mmap while its page is reserved. A
-/// fault that runs its access again at once can keep the CPU from them for ever.
+/// fault that runs its access again at once can keep the CPU from them for ever, and so can
+/// one that only pauses, if they are of a lower class: it sleeps until they are done.
 #[test]
 fn a_fault_that_another_thread_holds_up_gives_way_to_it() {
     let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     type Held = fn() -> Lookup<Arc<Progress>>;
     let cases: [(Held, Resolution); 3] = [
-        (|| Lookup::Moving, Resolution::Held),
+        (|| Lookup::Wait(Arc::default(), 0), Resolution::Held),
         (|| Lookup::WaitMapping, Resolution::Held),
         // Another CPU has it for a moment, so the access can run again.
         (|| Lookup::Again, Resolution::Busy),
@@ -1107,21 +1108,35 @@ fn a_fault_that_another_thread_holds_up_gives_way_to_it() {
             assert_eq!((env.parks.get(), env.pauses.get()), (0, 0), "an atomic fault never parks");
         }
     }
-    for (held, _) in [cases[0], cases[2]] {
-        let (done, kill) = (Cell::new(false), Cell::new(false));
-        let others = || {
-            assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
-            done.set(true);
-        };
-        let env = Script { others: Some(Box::new(others)), ..Script::default() };
-        let look = || if done.get() { Lookup::Resolved } else { held() };
-        assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| look()), Resolution::Resolved);
-        assert_eq!((env.parks.get(), env.pauses.get()), (0, 1));
+    // The object, while its resize goes on.
+    let (resizing, resized) = (Cell::new(true), Arc::new(Progress::new()));
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+        resizing.set(false);
+        resized.advance();
+    })));
+    let look = || {
+        let seen = resized.seq();
+        if resizing.get() { Lookup::Wait(resized.clone(), seen) } else { Lookup::Resolved }
+    };
+    assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| look()), Resolution::Resolved);
+    assert_eq!((env.slept.get(), env.pauses.get()), (1, 0));
 
-        let others = || kill.set(true);
-        let env = Script { others: Some(Box::new(others)), kill: Some(&kill), ..Script::default() };
-        assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| held()), Resolution::Killed);
-    }
+    // What another CPU has for a moment is looked at again, and the CPU given up in between.
+    let held = cases[2].0;
+    let (done, kill) = (Cell::new(false), Cell::new(false));
+    let others = || {
+        assert!(space.try_write().is_some(), "the fault waited with the mapping lock");
+        done.set(true);
+    };
+    let env = Script { others: Some(Box::new(others)), ..Script::default() };
+    let look = || if done.get() { Lookup::Resolved } else { held() };
+    assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| look()), Resolution::Resolved);
+    assert_eq!((env.parks.get(), env.pauses.get()), (0, 1));
+
+    let others = || kill.set(true);
+    let env = Script { others: Some(Box::new(others)), kill: Some(&kill), ..Script::default() };
+    assert_eq!(space.resolve_fault(&env, true, FaultMode::Sleepable, |_| held()), Resolution::Killed);
 }
 
 /// A `FaultEnv` that parks for real, for faults on several threads.

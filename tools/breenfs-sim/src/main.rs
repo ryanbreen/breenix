@@ -207,7 +207,7 @@ pub mod validator;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
 pub mod sync {
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

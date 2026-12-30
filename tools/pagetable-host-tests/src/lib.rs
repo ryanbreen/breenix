@@ -35,7 +35,7 @@ pub mod oom_score;
 pub mod fork_copy;
 
 pub mod sync {
-    pub use crate::{lock_core, sleep_lock, validator};
+    pub use crate::{lock_core, sleep_lock, sleep_lock::Progress, validator};
 }
 
 pub mod memory {
