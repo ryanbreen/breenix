@@ -208,12 +208,9 @@ def stage_host_key(image):
         return key.with_suffix('.pub').read_text()
 
 
-def password_entry(image, user, environment):
-    """The account's shadow line on the system disk of a stopped VM, for its next system disk.
-
-    It is the line that waits for the first boot, where init takes it away (f991c2ebb903), or else the
-    machine's own. None if there is neither.
-    The line is a secret: no message, file, or report here shows it."""
+def disk_reader(image, environment, purpose):
+    """What gives the text of a file on the system disk of a stopped VM, or None if it is not there.
+    `purpose` goes into the message when the disk cannot be read."""
     crate = ROOT / 'tools/breenfs'
     subprocess.run(['cargo', 'build', '--quiet', '--release', '--locked', '--manifest-path', crate / 'Cargo.toml',
                     '--bin', 'breenfs-extract'], check=True, env=environment)
@@ -221,7 +218,7 @@ def password_entry(image, user, environment):
     def extract(command, path):
         result = subprocess.run([crate / 'target/release/breenfs-extract', image, command, path], capture_output=True)
         if result.returncode:
-            raise ValueError(f'cannot read {path} in {image}, so the password of {user} would be lost: '
+            raise ValueError(f'cannot read {path} in {image}, so {purpose}: '
                              f'{result.stderr.decode(errors="replace").strip()}')
         return result.stdout.decode()
 
@@ -231,8 +228,19 @@ def password_entry(image, user, environment):
         return path == '/' or exists(parent) and path.encode().hex() in [
             line.split('\t')[1] for line in extract('ls', parent).splitlines()]
 
+    return lambda path: extract('cat', path) if exists(path) else None
+
+
+def password_entry(image, user, environment):
+    """The account's shadow line on the system disk of a stopped VM, for its next system disk.
+
+    It is the line that waits for the first boot, where init takes it away (f991c2ebb903), or else the
+    machine's own. None if there is neither.
+    The line is a secret: no message, file, or report here shows it."""
+    text = disk_reader(image, environment, f'the password of {user} would be lost')
+
     def entry(path):
-        lines = [line for line in extract('cat', path).splitlines() if line.split(':')[0] == user] if exists(path) else []
+        lines = [line for line in (text(path) or '').splitlines() if line.split(':')[0] == user]
         if lines and (len(lines) != 1 or lines[0].count(':') != 8):
             raise ValueError(f'{path} in {image} has no valid line for {user}')
         return lines[0] if lines else None
@@ -343,7 +351,8 @@ def digest(path):
 
 
 def programs_reach(vm):
-    """Refuse this checkout's kernel if the VM's programs are too old for it. A stopped VM cannot say what bdev sent."""
+    """Refuse this checkout's kernel if the VM's programs are too old for it. For a stopped VM its disk says what bdev
+    sent."""
     oldest = programs_first.needed()
     if oldest is None:
         return
@@ -352,9 +361,10 @@ def programs_reach(vm):
     if now and programs_first.needed(now) == oldest:
         return
     if vm.qemu() is None:
-        raise ValueError(f'this kernel needs the programs of Breenix {oldest} or later: start the VM, so that it can '
-                         'say which ones it has')
-    programs_first.require(lambda command: vm.guest(command, stdout=subprocess.PIPE).stdout, disk=disk)
+        text = disk_reader(vm.run / 'system.img', build_environment(), 'which programs the VM has is not known')
+        programs_first.require(lambda command: programs_first.of_disk(text), disk=disk)
+    else:
+        programs_first.require(lambda command: vm.guest(command, stdout=subprocess.PIPE).stdout, disk=disk)
 
 
 def kernel(vm):
