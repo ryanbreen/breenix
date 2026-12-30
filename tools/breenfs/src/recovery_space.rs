@@ -4,6 +4,7 @@
 //! the finding is that evaluator's verdict on the selected generation.
 
 use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -14,7 +15,15 @@ use breenfs::ops::Files;
 use breenfs::{recover, recovery_service as service};
 
 /// A read-only image. Writes are refused, so the check cannot repair a slot.
-struct Image(File, u64);
+pub(crate) struct Image(File, u64);
+
+impl Image {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let blocks = file.seek(SeekFrom::End(0))? / BLOCK_SIZE as u64;
+        Ok(Self(file, blocks))
+    }
+}
 
 impl BlockDevice for Image {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
@@ -44,9 +53,7 @@ impl BlockDevice for Image {
 /// for another reason, such as invalid FREE stock or the evaluator's work
 /// limit, still reports RS2 beside the format finding.
 pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)> {
-    let file = File::open(path).ok()?;
-    let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
-    let image = Image(file, blocks);
+    let image = Image::open(path).ok()?;
     let selected = recover::recover(&image, false).ok()?;
     let root = service::single_root(&image, &selected).ok()??;
     let error = match service::evaluate(&image, &selected, &service::single_root_price) {

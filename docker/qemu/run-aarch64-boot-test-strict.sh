@@ -1041,7 +1041,7 @@ run_single_test() {
 
     # Create writable copy of ext2 disk to allow filesystem write tests
     local EXT2_WRITABLE="$OUTPUT_DIR/ext2-writable.img"
-    cp "$EXT2_DISK" "$EXT2_WRITABLE"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_WRITABLE"
 
     # #522 C4: the 15s control plus three 8s worker windows need a 90s boot budget.
     # Set BREENIX_STRICT_POLL_ITERATIONS as well when extending this timeout.

@@ -495,6 +495,9 @@ stage_boot_ext2_disk() {
     mkdir -p "$staging_dir"
     BOOT_EXT2_DISK="$staging_dir/ext2-boot-target.img"
     rm -f "$BOOT_EXT2_DISK"
+    case "$DISK_OVERRIDE$BOOT_MODE" in
+        suite|program|tests) built=$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64) || exit 1 ;;
+    esac
     cp "$built" "$BOOT_EXT2_DISK" || { echo "ERROR: could not copy $built for the boot target"; exit 1; }
     writes_boot_target || return 0
     if [ "$PROBE" = true ]; then

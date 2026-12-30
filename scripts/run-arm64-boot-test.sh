@@ -142,6 +142,7 @@ rm -f "$SERIAL_OUTPUT"
 EXT2_DISK="$BREENIX_ROOT/target/ext2-aarch64.img"
 DISK_OPTS=""
 if [ -f "$EXT2_DISK" ]; then
+    EXT2_DISK=$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)
     DISK_OPTS="-device virtio-blk-device,drive=ext2disk \
         -blockdev driver=file,node-name=ext2file,filename=$EXT2_DISK \
         -blockdev driver=raw,node-name=ext2disk,file=ext2file"

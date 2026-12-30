@@ -56,7 +56,8 @@ What a disk still refuses then is given up, with a line in the log that names th
   `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
   is EIO. Blocks that were reserved and not written are zeros.
-- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`.
+- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`. mount(8)
+  says so too, names the features that stand in the way, and names mkfs.ext2 and mkfs.breenfs.
 - A journal with work to do is read, not replayed: a block that the journal has a later copy of comes from there, and the
   disk stays as it is. With `noload` the journal is left out. Fast commits are not read, so the last seconds of a disk
   that uses them can be missing.

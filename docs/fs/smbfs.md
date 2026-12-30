@@ -27,8 +27,8 @@ mount -t smb //HOST/SHARE /mnt/share -o credfile=/etc/share.cred,uid=1000,gid=10
 Other local users can then read the share but not write to it.
 
 
-At boot, init runs `mount -a` after the network is up. Put one share per
-line in `/etc/shares`, with four whitespace-separated fields:
+At boot, the service `shares` mounts what needs the network, once that is up (init has mounted the local disks of
+`/etc/fstab` before). `mount -a` mounts all of them. Put one share per line in `/etc/shares`, with four whitespace-separated fields:
 
 ```text
 //HOST/SHARE /mnt/share smb credfile=/etc/share.cred,port=445

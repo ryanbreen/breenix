@@ -33,7 +33,7 @@
 #   ./userspace/programs/build.sh                  # x86_64 (default)
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
 #   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
-#     Build only the named programs, of userland/, userspace/commands, userspace/programs, or Gus Kit,
+#     Build only the named programs, of userland/, userspace/{commands,breenfs,programs}, or Gus Kit,
 #     and what they depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
 #   ./userspace/programs/build.sh --arch aarch64 --stage DIR
 #     Build all that an image installs into DIR, and leave the installed programs as they are.
@@ -706,7 +706,7 @@ build_plan() {
             programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
             guskit/app) build_guskit "${bins[@]}" || return 1 ;;
             # shellcheck disable=SC2086 # The names are separated by spaces.
-            userland | userspace/commands | build/bcrypt-pbkdf | build/yescrypt-hash) build_packages "$group" release $names || return 1 ;;
+            userland | userspace/commands | userspace/breenfs | build/bcrypt-pbkdf | build/yescrypt-hash) build_packages "$group" release $names || return 1 ;;
             # A separate Cargo invocation, so feature unification cannot enable
             # libuitest's encoder for ordinary applications.
             artifacts) build_programs --features ui-suite-artifacts "${bins[@]}" || return 1 ;;
@@ -956,7 +956,7 @@ while read -r group names; do
     case "$group" in
         userland | userspace/commands) USERLAND_BINS+=($names) ;;
         guskit/app) GUSKIT_BINS+=($names) ;;
-        build/bcrypt-pbkdf | build/yescrypt-hash) APART_BINS+=($names) ;;
+        userspace/breenfs | build/bcrypt-pbkdf | build/yescrypt-hash) APART_BINS+=($names) ;;
     esac
 done <<< "$WHOLE_PLAN"
 

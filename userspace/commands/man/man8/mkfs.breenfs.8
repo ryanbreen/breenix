@@ -1,0 +1,65 @@
+.TH MKFS.BREENFS 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+mkfs.breenfs \- make a BreenFS file system on a disk
+.SH SYNOPSIS
+.B mkfs.breenfs
+[\-f] [\-n] [\-q] [\-L LABEL] [\-U UUID] DEVICE
+.SH DESCRIPTION
+BreenFS is the file system of Breenix itself, with checksums, snapshots, and a journal.
+No other system reads it. For a disk that also goes into another computer, use
+.BR mkfs.ext2 (8)
+or
+.BR mkfs.vfat (8).
+.PP
+DEVICE is a disk such as /dev/disk2, a partition such as /dev/disk2p1, or an image file, of
+64 MiB or more. The new file system fills it, and belongs to root.
+.PP
+If there is a file system or a partition table already, the command says what it is and
+asks whether to go on. Without a terminal to ask on, it stops. A device that is mounted,
+that is swap, or that another program uses is refused, and \-f does not change that. From before
+it looks at the device until it is done, no other program can mount the device or make a file
+system on it. That goes by the device. Two loop devices on one image are two devices to it, and
+an image file that is named itself is none: make a file system on an image only while nothing
+else uses that image.
+.TP
+.B \-L, \-\-label LABEL
+Give the file system a name of up to 64 bytes, for LABEL= in
+.BR fstab (5)
+.TP
+.B \-U, \-\-uuid UUID
+Use this UUID and not a new one. The word random asks for a new one
+.TP
+.B \-f, \-\-force
+Replace what is there without a question. \-F does the same
+.TP
+.B \-n, \-\-dry\-run
+Say what is there and what would be made, and write nothing
+.TP
+.B \-q, \-\-quiet
+Do not say what was made
+.TP
+.B \-h, \-\-help, \-V, \-\-version
+Print usage or the version and exit
+.SH EXIT STATUS
+0 when the file system was made, and 1 otherwise.
+.SH EXAMPLE
+Make one partition on a new disk, a file system in it, and mount that at each start.
+.EX
+lsblk
+echo type=83 | sudo sfdisk /dev/disk2
+sudo mkfs.breenfs \-L photos /dev/disk2p1
+sudo mkdir /photos
+echo 'LABEL=photos /photos breenfs defaults 0 2' | sudo tee \-a /etc/fstab
+sudo mount /photos
+.EE
+.PP
+Each start mounts it before the services and without a network,
+.BR fstab (5).
+.SH SEE ALSO
+.BR fsck.breenfs (8),
+.BR breenfs (8),
+.BR mkfs (8),
+.BR mount (1),
+.BR blkid (8),
+.BR sfdisk (8),
+.BR fstab (5)

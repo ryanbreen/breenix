@@ -63,7 +63,9 @@ def fingerprint(arch):
         names = subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--cached', '--others',
                                          '--exclude-standard', '--', *paths])
         return {os.fsdecode(name) for name in names.split(b'\0') if name}
-    names = listed(ROOT, 'userspace', 'userland', 'libs', 'bcrypt-pbkdf.toml', 'yescrypt-hash.toml',
+    # mkfs.breenfs and fsck.breenfs are built of the kernel's BreenFS (tools/breenfs/src/sources.rs).
+    breenfs = ('tools/breenfs', 'kernel/src/fs/breenfs', 'kernel/src/block', 'kernel/src/random/siphash.rs')
+    names = listed(ROOT, 'userspace', 'userland', 'libs', *breenfs, 'bcrypt-pbkdf.toml', 'yescrypt-hash.toml',
                    'rust-toolchain.toml', f'{arch}-breenix.json',
                    f'{arch}-breenix-hosted.json', f'{E6_TARGETS}/*.json', f'{E6_TARGETS}/*.patch',
                    'toolchain/corpus/cases', *C_BUILD)

@@ -19,8 +19,6 @@ dir usr/local/share 0755 0 0
 dir usr/local/share/man 0755 0 0
 dir usr/local/src 0755 0 0
 dir usr/libexec/breenix 0755 0 0
-dir usr/libexec/breenix/test 0755 0 0
-dir usr/libexec/breenix/deep 0755 0 0
 dir usr/share 0755 0 0
 dir usr/share/fonts 0755 0 0
 dir usr/share/factory 0755 0 0
@@ -512,6 +510,7 @@ bin fsck usr/sbin 0755 0
 bin blockdev usr/sbin 0755 0
 bin findfs usr/sbin 0755 0
 bin findmnt usr/bin 0755 0
+bin fsck-breenfs usr/sbin 0755 0
 bin fsck-ext2 usr/sbin 0755 0
 bin fsck-ext3 usr/sbin 0755 0
 bin fsck-ext4 usr/sbin 0755 0
@@ -541,6 +540,7 @@ bin e2fsck usr/sbin 0755 0
 bin fdisk usr/sbin 0755 0
 bin mkdosfs usr/sbin 0755 0
 bin mke2fs usr/sbin 0755 0
+bin mkfs-breenfs usr/sbin 0755 0
 bin mkfs-ext2 usr/sbin 0755 0
 bin mkfs-ext3 usr/sbin 0755 0
 bin mkfs-ext4 usr/sbin 0755 0
@@ -707,7 +707,6 @@ bin persistent-install sbin 0755 0
 bin persistent-migrate sbin 0755 0
 bin etc-reconcile sbin 0755 0
 bin probe sbin 0755 0
-bin suite-* sbin 0755 0
 bin bput bin 0755 0
 bin sshd usr/sbin 0755 0
 bin blogd usr/sbin 0755 0

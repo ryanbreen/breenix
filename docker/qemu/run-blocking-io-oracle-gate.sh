@@ -142,7 +142,7 @@ if diagnostics:
     print('Disclosed #559 pinned-nightly core NEON notice; no other compile diagnostics')
 PY_WARNINGS
 if [ ! -f "$BASE_IMAGE" ]; then ./scripts/create_ext2_disk.sh --arch "$ARCH"; fi
-cp "$BASE_IMAGE" "$OUTPUT_ROOT/oracle.img"
+cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" "$ARCH")" "$OUTPUT_ROOT/oracle.img"
 # Homebrew does not place e2fsprogs on PATH by default.
 DEBUGFS="${BREENIX_DEBUGFS:-debugfs}"
 if ! command -v "$DEBUGFS" >/dev/null 2>&1 && [ -x /opt/homebrew/opt/e2fsprogs/sbin/debugfs ]; then

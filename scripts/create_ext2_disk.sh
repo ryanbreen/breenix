@@ -2,10 +2,12 @@
 # Create ext2 disk image for Breenix kernel testing
 #
 # This script creates an ext2 filesystem image (payload-sized, at least 256MB) with:
-#   - Test files for filesystem testing
 #   - psh as /bin/sh and /bin/ash, and the commands of userland/ and userspace/commands/
 #   - hello_world binary for exec testing
 #   - Test binaries in /usr/libexec/breenix
+#
+# It is what a person installs: the files, suites, and accounts that only our tests need are not in it.
+# scripts/test_image.py makes the tests' own disk from it.
 #
 # Requires Docker on macOS (or mke2fs on Linux).
 #
@@ -222,22 +224,11 @@ fi
 mkdir -p "$TARGET_DIR"
 mkdir -p "$PROJECT_ROOT/testdata"
 
-# A test-only SSH key pair for the users suite's loopback logins and for test hosts:
-# made for each image build (or taken from BREENIX_TEST_SSH_KEY_DIR, so two builds that
-# must be byte-identical share one), authorized in this image only, for its test account
-# sshtest and for root (whose login sshd refuses). It is not committed, and the
-# persistent install leaves the key, the account and root's authorized keys behind.
-TEST_SSH_DIR="${BREENIX_TEST_SSH_KEY_DIR:-}"
-TEST_SSH_TEMP=
 MAN_STAGE=
 ZONES_STAGE=
 LOCALES_STAGE=
 LICENSES_STAGE=
 CERTIFICATES_STAGE=
-if [[ -z "$TEST_SSH_DIR" ]]; then
-    TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
-    TEST_SSH_TEMP=$TEST_SSH_DIR
-fi
 remove_image_temps() {
     if [[ -n "$MAN_STAGE" ]]; then
         rm -rf "$MAN_STAGE"
@@ -253,9 +244,6 @@ remove_image_temps() {
     fi
     if [[ -n "$CERTIFICATES_STAGE" ]]; then
         rm -rf "$CERTIFICATES_STAGE"
-    fi
-    if [[ -n "$TEST_SSH_TEMP" ]]; then
-        rm -rf "$TEST_SSH_TEMP"
     fi
 }
 trap remove_image_temps EXIT
@@ -277,13 +265,6 @@ LOCALES_STAGE=$(mktemp -d "$TARGET_DIR/locales.XXXXXX")
 "$SCRIPT_DIR/locales.sh" "$LOCALES_STAGE"
 CERTIFICATES_STAGE=$(mktemp -d "$TARGET_DIR/certificates.XXXXXX")
 python3 "$SCRIPT_DIR/ca-certificates.py" "$CERTIFICATES_STAGE"
-if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
-    if ! command -v ssh-keygen &> /dev/null; then
-        echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
-        exit 1
-    fi
-    ssh-keygen -q -t ed25519 -N '' -C breenix-test-image -f "$TEST_SSH_DIR/id_ed25519"
-fi
 
 # Check if we're on macOS or Linux
 if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
@@ -336,7 +317,6 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/sysctl.d:/sysctl.d:ro" \
         -v "$GENERATION_RECORD:/generation-record:ro" \
-        -v "$TEST_SSH_DIR:/test-ssh:ro" \
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
         -e "BREENIX_WAIT_STRESS=${BREENIX_WAIT_STRESS:-0}" \
         -e "BREENIX_ARCH=$ARCH" \
@@ -371,29 +351,19 @@ root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
 greeter:x:101:101:greeter:/nonexistent:/bin/nologin
-sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
             cat > /mnt/ext2/etc/group << GROUP
 root:x:0:
 www-data:x:33:
 nobody:x:65534:
 greeter:x:101:
-sshtest:x:2000:
 GROUP
 
-            # SSH: sshd generates the host key into /etc/ssh on its first start. The
-            # test-only client key logs in as sshtest, whose home is beside the key (/home
-            # is a separate disk), and is listed for root so that a test sees root refused.
-            T=/mnt/ext2/etc/breenix/test-ssh
-            mkdir -p /mnt/ext2/etc/ssh $T/home/.ssh /mnt/ext2/root/.ssh
-            cp /test-ssh/id_ed25519 $T/id_ed25519
-            cp /test-ssh/id_ed25519.pub $T/home/.ssh/authorized_keys
-            cp /test-ssh/id_ed25519.pub /mnt/ext2/root/.ssh/authorized_keys
-            chown -R 0:0 /mnt/ext2/etc/ssh $T /mnt/ext2/root
-            chown -R 2000:2000 $T/home
-            chmod 755 /mnt/ext2/etc/ssh $T
-            chmod 700 $T/home $T/home/.ssh /mnt/ext2/root /mnt/ext2/root/.ssh
-            chmod 600 $T/id_ed25519 $T/home/.ssh/authorized_keys /mnt/ext2/root/.ssh/authorized_keys
+            # sshd generates the host key into /etc/ssh on its first start.
+            mkdir -p /mnt/ext2/etc/ssh /mnt/ext2/root
+            chown 0:0 /mnt/ext2/etc/ssh /mnt/ext2/root
+            chmod 755 /mnt/ext2/etc/ssh
+            chmod 700 /mnt/ext2/root
 
             # Create /etc/bshrc - startup config for the bsh ECMAScript shell
             cat > /mnt/ext2/etc/bshrc << 'BSHRC'
@@ -433,58 +403,6 @@ SKELRC
 
             # Create /var/log for blogd kernel log persistence
             mkdir -p /mnt/ext2/var/log
-
-            # Create test files for filesystem testing
-            echo "Hello from ext2!" > /mnt/ext2/hello.txt
-            echo "Truncate test file" > /mnt/ext2/trunctest.txt
-            touch /mnt/ext2/empty.txt  # Empty file for wc testing
-            mkdir -p /mnt/ext2/test
-            echo "Nested file content" > /mnt/ext2/test/nested.txt
-            # Dense shrink fixtures start allocated before the timed suite cases.
-            fixture_block_size=$(stat -f -c %S /mnt/ext2)
-            for fixture in files-io-large-shrink files-io-large-open; do
-                dd if=/dev/zero bs="$fixture_block_size" count=129 status=none |
-                    tr "\000" Z > "/mnt/ext2/test/$fixture"
-            done
-            # A directory whose entries span at least three blocks, for the
-            # directories suite: hard links to one empty file under 200-byte
-            # names, which ext2 stores in 208-byte records.
-            mkdir -p /mnt/ext2/test/dir-blocks
-            i=0
-            while [ $((i * 208)) -le $((3 * fixture_block_size)) ]; do
-                name=$(printf "%0200d" "$i")
-                if [ "$i" -eq 0 ]; then
-                    first=$name
-                    touch "/mnt/ext2/test/dir-blocks/$first"
-                else
-                    ln "/mnt/ext2/test/dir-blocks/$first" "/mnt/ext2/test/dir-blocks/$name"
-                fi
-                i=$((i + 1))
-            done
-            printf "%s\n" "$i" > /mnt/ext2/test/dir-blocks-count
-
-            # Create additional test content
-            mkdir -p /mnt/ext2/deep/path/to/file
-            echo "Deep nested content" > /mnt/ext2/deep/path/to/file/data.txt
-
-            # Create multi-line test file for head/tail/wc testing (15 lines)
-            cat > /mnt/ext2/lines.txt << EOF
-Line 1
-Line 2
-Line 3
-Line 4
-Line 5
-Line 6
-Line 7
-Line 8
-Line 9
-Line 10
-Line 11
-Line 12
-Line 13
-Line 14
-Line 15
-EOF
 
             mkdir -p /mnt/ext2/usr/share/applications
             cp /applications-catalog /mnt/ext2/usr/share/applications/catalog
@@ -639,7 +557,7 @@ INITJS
             ls -la /mnt/ext2/bin/ 2>/dev/null || echo "    (none)"
             echo "  Test binaries in /usr/libexec/breenix:"
             ls -la /mnt/ext2/usr/libexec/breenix/ 2>/dev/null || echo "    (none)"
-            echo "  Test files:"
+            echo "  Other files:"
             find /mnt/ext2 -type f -not -path "/mnt/ext2/bin/*" -not -path "/mnt/ext2/usr/libexec/breenix/*" -exec ls -la {} \;
 
             # Unmount
@@ -718,35 +636,19 @@ root:x:0:0:root:/root:/bin/bsh
 www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
 greeter:x:101:101:greeter:/nonexistent:/bin/nologin
-sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
     cat > "$MOUNT_DIR/etc/group" << GROUP
 root:x:0:
 www-data:x:33:
 nobody:x:65534:
 greeter:x:101:
-sshtest:x:2000:
 GROUP
 
-    # SSH: sshd generates the host key into /etc/ssh on its first start. The
-    # test-only client key logs in as sshtest, whose home is beside the key (/home
-    # is a separate disk), and is listed for root so that a test sees root refused.
-    TEST_SSH_ROOT="$MOUNT_DIR/etc/breenix/test-ssh"
-    mkdir -p "$MOUNT_DIR/etc/ssh" "$TEST_SSH_ROOT/home/.ssh" "$MOUNT_DIR/root/.ssh"
-    cp "$TEST_SSH_DIR/id_ed25519" "$TEST_SSH_ROOT/id_ed25519"
-    cp "$TEST_SSH_DIR/id_ed25519.pub" "$TEST_SSH_ROOT/home/.ssh/authorized_keys"
-    cp "$TEST_SSH_DIR/id_ed25519.pub" "$MOUNT_DIR/root/.ssh/authorized_keys"
-    if [[ $EUID -eq 0 ]]; then
-        chown -R 0:0 "$MOUNT_DIR/etc/ssh" "$TEST_SSH_ROOT" "$MOUNT_DIR/root"
-        chown -R 2000:2000 "$TEST_SSH_ROOT/home"
-    else
-        for path in "$TEST_SSH_ROOT/home" "$TEST_SSH_ROOT/home/.ssh" "$TEST_SSH_ROOT/home/.ssh/authorized_keys"; do
-            printf '2000:2000\t%s\n' "$path" >> "$BREENIX_EXT2_OWNERS"
-        done
-    fi
-    chmod 755 "$MOUNT_DIR/etc/ssh" "$TEST_SSH_ROOT"
-    chmod 700 "$TEST_SSH_ROOT/home" "$TEST_SSH_ROOT/home/.ssh" "$MOUNT_DIR/root" "$MOUNT_DIR/root/.ssh"
-    chmod 600 "$TEST_SSH_ROOT/id_ed25519" "$TEST_SSH_ROOT/home/.ssh/authorized_keys" "$MOUNT_DIR/root/.ssh/authorized_keys"
+    # sshd generates the host key into /etc/ssh on its first start.
+    mkdir -p "$MOUNT_DIR/etc/ssh" "$MOUNT_DIR/root"
+    [[ $EUID -ne 0 ]] || chown 0:0 "$MOUNT_DIR/etc/ssh" "$MOUNT_DIR/root"
+    chmod 755 "$MOUNT_DIR/etc/ssh"
+    chmod 700 "$MOUNT_DIR/root"
 
     # Create /etc/bshrc - startup config for the bsh ECMAScript shell
     cat > "$MOUNT_DIR/etc/bshrc" << 'BSHRC'
@@ -786,58 +688,6 @@ SKELRC
 
     # Create /var/log for blogd kernel log persistence
     mkdir -p "$MOUNT_DIR/var/log"
-
-    # Create test files
-    echo "Hello from ext2!" > "$MOUNT_DIR/hello.txt"
-    echo "Truncate test file" > "$MOUNT_DIR/trunctest.txt"
-    touch "$MOUNT_DIR/empty.txt"  # Empty file for wc testing
-    mkdir -p "$MOUNT_DIR/test"
-    echo "Nested file content" > "$MOUNT_DIR/test/nested.txt"
-    # Match the dense fixtures installed by the Docker path above.
-    if [[ "${BREENIX_REPRODUCIBLE_EXT2:-0}" == 1 ]]; then
-        fixture_block_size="${BREENIX_EXT2_BLOCK_SIZE:-4096}"
-    else
-        fixture_block_size=$(stat -f -c %S "$MOUNT_DIR")
-    fi
-    for fixture in files-io-large-shrink files-io-large-open; do
-        dd if=/dev/zero bs="$fixture_block_size" count=129 status=none |
-            tr "\000" Z > "$MOUNT_DIR/test/$fixture"
-    done
-    # Match the multi-block directory installed by the Docker path above.
-    mkdir -p "$MOUNT_DIR/test/dir-blocks"
-    i=0
-    while [ $((i * 208)) -le $((3 * fixture_block_size)) ]; do
-        name=$(printf "%0200d" "$i")
-        if [ "$i" -eq 0 ]; then
-            first=$name
-            touch "$MOUNT_DIR/test/dir-blocks/$first"
-        else
-            ln "$MOUNT_DIR/test/dir-blocks/$first" "$MOUNT_DIR/test/dir-blocks/$name"
-        fi
-        i=$((i + 1))
-    done
-    printf '%s\n' "$i" > "$MOUNT_DIR/test/dir-blocks-count"
-    mkdir -p "$MOUNT_DIR/deep/path/to/file"
-    echo "Deep nested content" > "$MOUNT_DIR/deep/path/to/file/data.txt"
-
-    # Create multi-line test file for head/tail/wc testing (15 lines)
-    cat > "$MOUNT_DIR/lines.txt" << EOF
-Line 1
-Line 2
-Line 3
-Line 4
-Line 5
-Line 6
-Line 7
-Line 8
-Line 9
-Line 10
-Line 11
-Line 12
-Line 13
-Line 14
-Line 15
-EOF
 
     # Install TrueType fonts
     mkdir -p "$MOUNT_DIR/usr/share/fonts"
@@ -1051,11 +901,6 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo "  /bin/*, /usr/bin/* - commands of userland/, userspace/commands/, and other programs"
     echo "  /usr/libexec/breenix/* - Test binaries (*_test, test_*)"
     echo "  /usr/sbin/telnetd - telnet daemon (disabled by default)"
-    echo "  /etc/breenix/test-ssh/id_ed25519 - this image's test-only SSH key"
-    echo "  /hello.txt - test file (1 line)"
-    echo "  /lines.txt - multi-line test file (15 lines) for head/tail/wc"
-    echo "  /test/nested.txt - nested test file"
-    echo "  /deep/path/to/file/data.txt - deep nested test file"
 else
     echo "Error: Failed to create ext2 image"
     exit 1

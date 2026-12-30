@@ -542,7 +542,21 @@ skipped=0, failed=0 and passed=total=the manifest case count.
 the processor prerequisites; processes/scheduling/idle-cpu needs four.
 
 Add the binary to `userspace/programs/Cargo.toml` as `suite-<id>` and to `STD_BINARIES` in
-`userspace/programs/build.sh`; `scripts/create_ext2_disk.sh` installs `suite-*` in `/sbin`.
+`userspace/programs/build.sh`.
+
+## The tests' disk
+
+No image has what only our tests need: the suites, `/hello.txt` and the other files that they read, and the accounts
+`sshtest`, `ua`, `ub`, `uw`, and `ud`. `scripts/cloud/left_out.py` has the list, and `scripts/check-layout.py` refuses an
+image that has something of it. A launcher that boots a test takes its disk from `scripts/test_image.py`:
+
+```bash
+scripts/test_image.py aarch64                          # target/ext2-aarch64-tests.img, made again if something is newer
+scripts/test_image.py --add COPY.img --arch x86_64     # put the same into a disk of your own
+```
+
+On a machine that is older than this rule, the next whole sync retires those that an earlier sync installed and nobody
+changed. It names the rest, such as the accounts, and leaves them ([bdev](../../tools/bdev/README.md)).
 
 ## Booting a suite
 
@@ -790,7 +804,7 @@ same init-owned transition: stop service consumers in dependency order without
 restarts; unmount the shares while their SMB daemons can still service detach;
 then drain and reap the remaining daemons and service output, keeping the logger
 until its producers stop. A `shares` service in `done` state is not evidence of
-unmount: `/sbin/mount -a` exits after starting independent `smbfsd` processes.
+unmount: `/sbin/init network-disks` exits after starting independent `smbfsd` processes.
 Init owns the mount inventory and the detach results, not the GUI member.
 
 Use the supervisor's ordered stop/drain machinery (`init_services.rs`,
@@ -2431,7 +2445,7 @@ The boot's private output directory contains `users-hostssh.json` with the real 
 The suite runs as root. A case that needs another identity forks a child that becomes a
 fixture account (its supplementary groups, then setresgid and setresuid, then a refused
 setuid(0)) and reports through a pipe. The fixture accounts are ua 2001 (in group ug 2100),
-ub 2002 and uw 2003 (in wheel, 10); test images list them with locked passwords and homes under
+ub 2002 and uw 2003 (in wheel, 10); the tests' disk lists them with locked passwords and homes under
 `/etc/breenix/test-users`, and the kernel-checks cases use their IDs. Set-ID cases copy `/usr/local/test/bin/users-exec_test`
 (`userspace/programs/src/users_exec.rs`), which has no Rust `main`, so the standard library's
 start-up does not reopen closed descriptors before the program reports them. A refusal case

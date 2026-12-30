@@ -233,7 +233,7 @@ for i in $(seq 1 "$ITERATIONS"); do
     mkdir -p "$OUTPUT_DIR"
     SERIAL="$OUTPUT_DIR/serial.txt"
     : > "$SERIAL"
-    cp "$EXT2_DISK" "$OUTPUT_DIR/ext2-writable.img"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$OUTPUT_DIR/ext2-writable.img"
     bash "$BREENIX_ROOT/scripts/create-readonly-ext2-fixture.sh" \
         "$EXT2_DISK" "$OUTPUT_DIR/ext2-readonly.img"
 

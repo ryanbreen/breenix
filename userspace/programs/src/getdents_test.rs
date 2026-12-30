@@ -62,15 +62,15 @@ fn main() {
         }
     }
 
-    // Test 2: Root contains expected entries (hello.txt should exist)
-    println!("\nTest 2: Root contains hello.txt");
+    // Test 2: Root contains expected entries (etc should exist)
+    println!("\nTest 2: Root contains etc");
     match list_dir("/\0") {
         Ok(names) => {
-            if names.iter().any(|n| n == "hello.txt") {
-                println!("  PASS: Found hello.txt in root");
+            if names.iter().any(|n| n == "etc") {
+                println!("  PASS: Found etc in root");
                 passed += 1;
             } else {
-                println!("  FAIL: hello.txt not found in root directory");
+                println!("  FAIL: etc not found in root directory");
                 println!("  Available entries: {:?}", names);
                 failed += 1;
             }

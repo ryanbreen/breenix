@@ -1145,7 +1145,7 @@ qemu-system-x86_64 \
     -device virtio-blk-pci,drive=hd,bootindex=0,disable-modern=on,disable-legacy=off \
     -drive "if=none,id=placeholder,format=raw,readonly=on,file=$OUTPUT_DIR/placeholder.img" \
     -device virtio-blk-pci,drive=placeholder,disable-modern=on,disable-legacy=off \
-    -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$BREENIX_ROOT/target/ext2.img" \
+    -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$(python3 "$BREENIX_ROOT/scripts/test_image.py" x86_64)" \
     -device virtio-blk-pci,drive=ext2disk,disable-modern=on,disable-legacy=off \
     -netdev user,id=net0 \
     -device e1000,netdev=net0,mac=52:54:00:12:34:56 \

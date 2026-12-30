@@ -23,6 +23,7 @@ fn run_boot_checks() { record("checks"); }
 fn finish_boot_checks() { record("finish"); }
 fn reconcile_machine_state() { record("state"); }
 fn apply_sysctls() { record("sysctls"); }
+mod init_disks { pub fn mount() -> Vec<String> { super::record("disks"); Vec::new() } }
 mod init_network { pub fn apply_saved_settings() -> bool { super::record("network"); true } }
 fn run_boot_script() { record("script"); }
 fn desktop_gpu_ready() -> bool { record("presented"); true }
@@ -34,6 +35,7 @@ mod init_services {
         pub fn tick(&mut self) { super::record("tick"); }
         pub fn running(&self, _: &str) -> bool { true }
         pub fn fallback_to_console(&mut self) { panic!("unexpected fallback") }
+        pub fn record(&mut self, _: &[String]) {}
         pub fn run(self) -> ! { panic!("supervisor") }
     }
 }
@@ -42,7 +44,7 @@ mod init_services {
 fn desktop_boot_order() {
     // init starts no client of its own: bdm's login screen is the desktop.
     for (pid, expected) in [
-        (1, vec!["checks", "state", "sysctls", "network", "script", "load", "tick", "finish", "presented"]),
+        (1, vec!["checks", "state", "sysctls", "disks", "network", "script", "load", "tick", "finish", "presented"]),
         (2, vec!["load", "tick", "presented"]),
     ] {
         PID.store(pid, ::std::sync::atomic::Ordering::Relaxed);

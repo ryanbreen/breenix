@@ -16,6 +16,8 @@ from unittest.mock import patch
 from host_check_inputs import require_paths
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import test_image
 SPEC = importlib.util.spec_from_file_location('rust_host_stage', ROOT / 'scripts/rust_host_stage.py')
 STAGE = importlib.util.module_from_spec(SPEC)
 
@@ -35,7 +37,7 @@ class StartupProbeTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'sequence.img'
-            shutil.copyfile(seed, image)
+            shutil.copyfile(test_image.make('aarch64'), image)
             cxx_suite = HOSTED / 'aarch64-breenix-hosted/release/suite-cxx-runtime'
             for command in (
                 [sys.executable, ROOT / 'scripts/rust_host_stage.py',

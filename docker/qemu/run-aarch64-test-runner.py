@@ -34,7 +34,9 @@ def run_test(test_name, timeout=45):
     # Create writable copy to allow filesystem writes
     tmp_dir = tempfile.mkdtemp(prefix="breenix_aarch64_test_")
     ext2_writable = os.path.join(tmp_dir, "ext2-writable.img")
-    shutil.copy2(ext2_disk, ext2_writable)
+    tests_disk = subprocess.check_output([sys.executable, os.path.join(breenix_root, "scripts/test_image.py"), "aarch64"],
+                                         text=True).strip()
+    shutil.copy2(tests_disk, ext2_writable)
 
     # scripts/qemu-ui-launch.sh prints the launcher that runs QEMU's vCPU threads in macOS's
     # user-interactive priority band (the helper path off a Mac or with BREENIX_QEMU_UI=0).

@@ -3,51 +3,13 @@
 
 extern crate alloc;
 
-#[path = "../../../libs/libbreenix/src/crypto/sha256.rs"]
-pub mod sha256;
+#[cfg(not(target_os = "breenix"))]
+include!("sources.rs");
+#[cfg(target_os = "breenix")]
+include!(concat!(env!("OUT_DIR"), "/sources.rs")); // build.rs
 
-// Under cfg(test) these kernel sources compile hooks that the host-test crates
-// call (tools/breenfs-host-tests, tools/vfs-host-tests); this crate's own tests do not.
-#[cfg_attr(test, allow(dead_code))]
-#[path = "../../../kernel/src/fs/breenfs/btree.rs"]
-pub mod btree;
-
-#[path = "../../../kernel/src/fs/breenfs/format.rs"]
-pub mod format;
-
-#[path = "../../../kernel/src/fs/breenfs/crc32c.rs"]
-pub mod crc32c;
-#[path = "../../../kernel/src/fs/breenfs/deferred.rs"]
-pub mod deferred;
-#[path = "../../../kernel/src/random/siphash.rs"]
-pub mod siphash;
-
-#[cfg_attr(test, allow(dead_code))]
-#[path = "../../../kernel/src/fs/breenfs/commit.rs"]
-pub mod commit;
 pub mod populate;
-#[cfg_attr(test, allow(dead_code))]
-#[path = "../../../kernel/src/fs/breenfs/ops.rs"]
-pub mod ops;
-#[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
-pub mod ordered;
-#[path = "../../../kernel/src/fs/breenfs/recover.rs"]
-pub mod recover;
-#[path = "../../../kernel/src/fs/breenfs/recovery_service.rs"]
-pub mod recovery_service;
-#[path = "../../../kernel/src/fs/breenfs/reserve.rs"]
-pub mod reserve;
-#[path = "../../../kernel/src/fs/breenfs/space.rs"]
-pub mod space;
-#[path = "../../../kernel/src/fs/breenfs/journal.rs"]
-pub mod journal;
-#[path = "../../../kernel/src/fs/breenfs/journal_apply.rs"]
-pub mod journal_apply;
-#[path = "../../../kernel/src/fs/breenfs/front.rs"]
-pub mod front;
-#[cfg_attr(test, allow(dead_code))]
-#[path = "../../../kernel/src/fs/breenfs/txn.rs"]
-pub mod txn;
+pub mod volume;
 
 /// Convert an exclusively held, offline image. Already journalled images
 /// keep their current checkpoint; a rejected journal slot bars conversion.
@@ -60,9 +22,6 @@ pub fn convert_journal(device: &dyn block::BlockDevice) -> Result<Option<format:
     }
     journal_apply::add_region(device, chosen, journal::DEFAULT_REGION_BLOCKS)
 }
-
-#[path = "../../../kernel/src/block/read_failure.rs"]
-pub mod read_failure;
 
 /// Synchronous device surface used by the shared no_std writer.
 pub mod block {
@@ -170,20 +129,30 @@ mod tests {
     }
 }
 
-#[path = "../../../kernel/src/block/cache.rs"]
-pub mod buffer_cache;
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-#[path = "../../../kernel/src/fs/breenfs/preempt.rs"]
-pub mod preempt;
-
-/// The kernel's lock names over host locks: this offline tool has no
-/// preemption depth to raise.
+/// The kernel's locks. A program has no preemption depth to raise, so the standard library's do.
 pub mod sync {
-    pub type SpinLock<T> = spin::Mutex<T>;
+    extern crate std;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    pub struct SpinLock<T>(Mutex<T>);
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self {
+            Self(Mutex::new(value))
+        }
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+        pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+            self.0.try_lock().ok()
+        }
+    }
 }
+// kernel/src/block/cache.rs takes its lock from the crate spin. mkfs.breenfs has no outside crate.
+extern crate self as spin;
+pub use sync::SpinLock as Mutex;
 
 /// Under `cfg(test)` commit.rs and space.rs ask the kernel's checkpoint
 /// workspace whether one is active. This crate does not compile the workspace

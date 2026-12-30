@@ -4,6 +4,8 @@
 //! /usr, and /lib are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
 
+pub(super) mod test_files;
+
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
 use super::{GUSKIT, GUSKIT_APP, TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
@@ -20,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use test_files::Ours;
 
 const STATE: &str = "/var/lib/btest";
 /// Beside btest's installed.json, whose readers expect one history per package.
@@ -1928,12 +1931,13 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-/// The paths of a build that a machine on the internet does not take, by the image's own rule.
-pub(super) fn left_out(repo: &Path, wanted: &Tree) -> Result<Vec<String>> {
+/// The paths of a build that no box takes, because only our tests need them, and for a machine on the
+/// internet also what that does not take, by the images' own rule.
+pub(super) fn left_out(repo: &Path, wanted: &Tree, cloud: bool) -> Result<Vec<String>> {
     let mut child = Command::new("python3")
         .arg(repo.join("scripts/cloud/left_out.py"))
         // `cloud_services` has the machine's own.
-        .arg("--takes-services")
+        .arg(if cloud { "--takes-services" } else { "--tests" })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -2693,10 +2697,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         (sources, only, built)
     };
     let (files, mut wanted) = built;
-    if cloud {
-        for path in left_out(repo, &wanted)? {
+    if cloud || whole {
+        for path in left_out(repo, &wanted, cloud)? {
             wanted.remove(&path);
         }
+    }
+    if cloud {
         if whole && !wanted.keys().any(|path| path.starts_with(FACTORY)) {
             return Err("this checkout's scripts/cloud/left_out.py is older than this bdev, and would take the \
                         defaults of /etc off the box. Merge main into it"
@@ -2708,6 +2714,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             wanted.remove(&format!("{FACTORY}/{name}"));
         }
     }
+    let ours = if whole { Some(Ours::of(repo, &files.path().join("programs"))?) } else { None };
     drop(lock);
     // A command can be another name of a program. What was built is the program.
     let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();
@@ -2727,6 +2734,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         })
         .collect();
 
+    let tests_left = |live: &Live<'_>| -> Result<()> {
+        if let Some(line) = ours.as_ref().map(|ours| live.tests_left(ours)).transpose()?.flatten() {
+            eprintln!("bdev: {line}");
+        }
+        Ok(())
+    };
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let (mut record, stopped) = live.record(&image)?;
@@ -2766,7 +2779,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             let etc = live.settle_etc(&mut record, false, whole.then_some(commit.as_str()))?;
             report(&record, None);
             now(&record, etc.as_deref(), &only);
-            return Ok(());
+            return tests_left(live);
         }
         let sync = Sync {
             commit: commit.clone(),
@@ -2795,7 +2808,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         }
         report(&record, record.syncs.last());
         now(&record, etc.as_deref(), &only);
-        Ok(())
+        tests_left(live)
     })
 }
 

@@ -31,6 +31,7 @@ class LaunchTest(unittest.TestCase):
             (files / 'etc').mkdir()
             shutil.copy(binaries / 'suite-smoke.elf', files / 'sbin/suite-smoke')
             image = root / 'disk.img'
+            (root / 'scripts/test_image.py').write_text(f'print({str(image)!r})\n')
             image.write_bytes(bytes(4 * 1024 * 1024))
             subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-d', str(files), str(image)], env=env, check=True, capture_output=True)
             for platform in ('PARALLELS', 'VMWARE'):

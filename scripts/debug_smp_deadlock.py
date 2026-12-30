@@ -271,7 +271,9 @@ def main():
 
     # Create writable copy of ext2 disk
     ext2_writable = os.path.join(OUTPUT_DIR, "ext2-writable.img")
-    shutil.copy2(EXT2_DISK, ext2_writable)
+    tests_disk = subprocess.check_output([sys.executable, os.path.join(BREENIX_ROOT, "scripts/test_image.py"), "aarch64"],
+                                         text=True).strip()
+    shutil.copy2(tests_disk, ext2_writable)
 
     print("=" * 70)
     print("ARM64 SMP Deadlock Debug Session")

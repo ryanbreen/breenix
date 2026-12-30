@@ -28,6 +28,7 @@ fn console_text_mode() {}
 fn detach_console() {}
 fn reconcile_machine_state() { IMPORTS.with(|c| c.set(c.get() + 1)); }
 fn apply_sysctls() {}
+mod init_disks { pub fn mount() -> Vec<String> { Vec::new() } }
 mod init_network { pub fn apply_saved_settings() -> bool { true } }
 mod init_services {
     pub enum Scope { All, Logins }
@@ -37,6 +38,7 @@ mod init_services {
             super::BEFORE_SERVICES.with(|c| c.set(super::IMPORTS.with(std::cell::Cell::get)));
             Self
         }
+        pub fn record(&mut self, _: &[String]) {}
         pub fn run(self) -> ! { panic!("supervisor reached") }
     }
 }

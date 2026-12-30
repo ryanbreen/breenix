@@ -19,7 +19,7 @@ set ext2_disk "$breenix_root/target/ext2-aarch64.img"
 
 # Create writable copy to allow filesystem writes
 set ext2_writable "/tmp/breenix_aarch64_test_[pid]_ext2.img"
-file copy -force $ext2_disk $ext2_writable
+file copy -force [exec python3 "$breenix_root/scripts/test_image.py" aarch64] $ext2_writable
 
 # The accelerator wrapper applies macOS user-interactive QoS immediately before QEMU.
 # Start QEMU
