@@ -8914,11 +8914,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                     }
                     let prepared = state.files.prepare_inode(node.ino, inode).map_err(errno)?;
                     let grant = match state.reserve_write(node.ino, offset, length, first_data) {
-                        Err(AdmissionError::Denied(_)) if partly && length > BLOCK_SIZE => {
-                            // Half of it, to the end of a block.
-                            let half = offset + length as u64 / 2;
-                            most = half.next_multiple_of(BLOCK_SIZE as u64) - offset;
-                            if most >= length as u64 { most = BLOCK_SIZE as u64 - offset % BLOCK_SIZE as u64; }
+                        Err(AdmissionError::Denied(denied)) if partly => {
+                            // What the refusal leaves room for, or half of it. It
+                            // ends where a node could begin: what is free is
+                            // counted in the ranges that hold one.
+                            let unit = 4 * BLOCK_SIZE as u64;
+                            let short = denied.short.saturating_mul(BLOCK_SIZE as u64);
+                            let fits = (length as u64).saturating_sub(short).max(length as u64 / 2);
+                            let end = (offset + fits) / unit * unit;
+                            if end <= offset { return Err(AdmissionError::Denied(denied)); }
+                            most = end - offset;
                             continue;
                         }
                         grant => grant?,
