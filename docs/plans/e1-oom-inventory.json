@@ -264,6 +264,23 @@
    "reason": "The push follows a try_reserve of one entry."
   },
   {
+   "file": "kernel/src/block/write_behind.rs",
+   "owner": "E1-18",
+   "error": "BlockError::OutOfMemory to the write",
+   "rollback": "before the step that writes takes the mount's guard: the memory of a whole step is spare beforehand",
+   "functions": [
+    "Held::insert",
+    "Held::new",
+    "Held::remove",
+    "WriteBehind::put_new",
+    "WriteBehind::refill",
+    "WriteBehind::take_epoch",
+    "WriteBehind::write_run"
+   ],
+   "status": "converted",
+   "reason": "The tables, the spare list, and the writer's buffers have their full length since the mount; a block's copy is reserved before it is filled."
+  },
+  {
    "file": "kernel/src/block/write_policy.rs",
    "owner": "E1-18",
    "error": "ENOMEM from open(2)",
@@ -1956,6 +1973,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "MetadataBatch::new",
+    "MetadataBatch::write_as",
     "MetadataBatch::write_blocks",
     "read_file_range",
     "read_indirect_block",
@@ -2069,9 +2087,24 @@
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "DataFile::write"
+    "DataFile::step"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/ext2/dir_names.rs",
+   "owner": "E1-15",
+   "error": "none: the names of the directory are not kept, or BlockError::OutOfMemory for the copy of a block",
+   "rollback": "before anything of the operation changes",
+   "functions": [
+    "DirNames::grew",
+    "DirNames::put",
+    "Ext2Fs::directory_block",
+    "Names::changed",
+    "Names::read"
+   ],
+   "status": "converted",
+   "reason": "Each table and copy follows a try_reserve of its length; a table without room is dropped, and the directory is read again."
   },
   {
    "file": "kernel/src/fs/ext2/mod.rs",

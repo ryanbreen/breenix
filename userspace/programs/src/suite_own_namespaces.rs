@@ -55,6 +55,9 @@ pub(super) fn program(mut args: impl Iterator<Item = String>) -> Option<String> 
     if first == pid::PID_SHOW {
         return Some(pid::shown() + "\n");
     }
+    if first == pid::PID_ENDS {
+        return Some(String::new());
+    }
     if first != "--namespaces" {
         return None;
     }

@@ -271,7 +271,7 @@ fn held_directory_stat_names_no_ancestor_and_answers_as_the_walk_does() {
     }).unwrap();
     let start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(dir).unwrap() };
     let user = Credentials::user(2000, 0);
-    let held = |name: &[u8], follow| cached_stat_from(name, follow, Some(&start), &user).map(|(device, attrs)| {
+    let held = |name: &[u8], follow| cached_stat_from(name, follow, Some(&start), &user, &mut core::mem::MaybeUninit::uninit()).map(|(device, attrs)| {
         assert_eq!(device, root.id);
         attrs.ino
     });
@@ -767,8 +767,7 @@ fn warm_absolute_stat_uses_no_backend_passes() {
     let before = root.passes();
     assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
     assert_eq!(root.passes() - before, 0, "warm stat entered BreenFS");
-    let cached = crate::fs::native_namei::cached_stat_from(path, true, None, &cred);
-    assert_eq!(cached, Some((root.id, expected)));
+    assert_eq!(cached_stat(path, &cred), Some((root.id, expected)));
     assert_eq!(root.passes() - before, 0, "cache-only stat entered BreenFS");
 }
 
@@ -1554,7 +1553,8 @@ impl Drop for Registered {
 }
 
 fn cached_stat(path: &[u8], cred: &Credentials) -> Option<(usize, NodeAttrs)> {
-    crate::fs::native_namei::cached_stat_from(path, true, None, cred)
+    let mut room = core::mem::MaybeUninit::uninit();
+    crate::fs::native_namei::cached_stat_from(path, true, None, cred, &mut room).map(|(device, attrs)| (device, *attrs))
 }
 
 /// A writable BreenFS with one regular file, not yet in the mount table.

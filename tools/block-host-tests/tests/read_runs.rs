@@ -3,8 +3,10 @@
 mod common;
 
 use block_host_tests::block::BlockError;
-use block_host_tests::cache::BufferCache;
-use common::{pattern, Call, CountingDevice, YieldWait, RUN_CAP_BLOCKS, SIZE};
+use block_host_tests::cache::{BufferCache, READ_RUN_BYTES};
+use common::{pattern, Call, CountingDevice, YieldWait, SIZE};
+
+const RUN_CAP_BLOCKS: usize = READ_RUN_BYTES / SIZE;
 
 fn reads(calls: &[Call]) -> Vec<(u64, usize)> {
     calls
@@ -22,7 +24,7 @@ fn expect(start: u64, count: usize) -> Vec<u8> {
 
 #[test]
 fn read_misses_take_one_call_per_contiguous_run() {
-    let device = CountingDevice::patterned(1024);
+    let device = CountingDevice::patterned(4096);
     let cache = BufferCache::with_capacity(YieldWait::default(), 8 * 1024 * 1024);
     cache.read(&device, 4, &mut [0; SIZE]).unwrap();
     device.take_calls();

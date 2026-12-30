@@ -462,6 +462,15 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn request_eviction(&self) {
         self.inner.request_eviction()
     }
+    fn has_stopped(&self) -> bool {
+        self.inner.has_stopped()
+    }
+    fn reserves(&self) -> bool {
+        self.inner.reserves()
+    }
+    fn reserve(&self, node: &VNode, page: u64) -> Result<(), Errno> {
+        self.inner.reserve(node, page)
+    }
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
         self.inner.xattr_as(ino, op, cred)
     }

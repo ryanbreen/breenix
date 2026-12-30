@@ -18,8 +18,8 @@ bash "$scripts/breenfs-corrupt-fixture.sh" "$out/breenfs-corrupt-data.img" \
 rm -f "$out/breenfs-scratch.img"
 "$CARGO_TARGET_DIR/release/breenfs-mkfs" --size 67108864 "$out/breenfs-scratch.img"
 if [ "${3:-}" = --ext2-fixture ]; then
-    # A BreenFS test root's only ext2 mount: buffer-cache/write-through
-    # measures ext2's writes on it (scripts/metal/metal_disk.py EXT2_FIXTURE).
+    # A BreenFS test root's only ext2 mount: buffer-cache/synced-writes-on-disk
+    # reads what is on its disk (scripts/metal/metal_disk.py EXT2_FIXTURE).
     rm -f "$out/ext2-fixture.img"
     dd if=/dev/zero of="$out/ext2-fixture.img" bs=1048576 count=0 seek=64 2>/dev/null
     # Homebrew keeps e2fsprogs off PATH on macOS, as kernel/build.rs finds.

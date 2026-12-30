@@ -2,6 +2,36 @@
 
 use super::{block_group::device_error, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// Which writes outlast a loss of power. Each write belongs to an epoch, and a
+/// barrier ends one: it says of all writes made before it began, and of none
+/// made since, that the disk keeps them.
+pub(crate) struct Epochs {
+    open: AtomicU64,
+    durable: AtomicU64,
+}
+
+impl Epochs {
+    pub(crate) const fn new() -> Self {
+        Self { open: AtomicU64::new(0), durable: AtomicU64::new(0) }
+    }
+
+    /// The epoch of a write made now, under the mount's guard.
+    pub(crate) fn open(&self) -> u64 { self.open.load(Ordering::Acquire) }
+
+    /// Begin a barrier, under the mount's guard. Later writes have the next epoch.
+    pub(crate) fn begin(&self) -> u64 { self.open.fetch_add(1, Ordering::AcqRel) }
+
+    /// The barrier that began with `epoch` succeeded.
+    pub(crate) fn end(&self, epoch: u64) { self.durable.fetch_max(epoch + 1, Ordering::AcqRel); }
+
+    /// Whether the disk keeps the writes of `epoch`. The last number stands for
+    /// data whose own barrier has said so (`DiskState::record_data_durable`).
+    pub(crate) fn has(&self, epoch: u64) -> bool {
+        epoch == u64::MAX || epoch < self.durable.load(Ordering::Acquire)
+    }
+}
 
 /// Run `barrier` over a lease of each file that gives one. A file that cannot
 /// be leased, or a lack of memory for the leases, is this sync's error, and
@@ -60,5 +90,33 @@ impl Ext2Fs {
         self.superblock.write_to(self.device.as_ref())
             .map_err(device_error("Failed to mark filesystem clean"))?;
         self.sync()
+    }
+}
+
+/// A barrier over the writes that a mount made so far.
+#[cfg(not(test))]
+pub(crate) struct Barrier {
+    device: alloc::sync::Arc<super::mount_device::MountDevice>,
+    epochs: alloc::sync::Arc<Epochs>,
+    epoch: u64,
+}
+
+#[cfg(not(test))]
+impl Barrier {
+    /// Wait for it. This needs no guard of the mount, whose readers and writers
+    /// go on.
+    pub(crate) fn wait(self) -> Result<(), &'static str> {
+        use crate::block::BlockDevice;
+        self.device.flush().map_err(device_error("Failed to flush filesystem"))?;
+        self.epochs.end(self.epoch);
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
+impl Ext2Fs {
+    /// Begin a barrier, under the mount's guard.
+    pub(crate) fn barrier(&self) -> Barrier {
+        Barrier { device: self.device.clone(), epochs: self.epochs.clone(), epoch: self.epochs.begin() }
     }
 }

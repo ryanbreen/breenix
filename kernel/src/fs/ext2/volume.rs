@@ -120,6 +120,7 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
     let (is_volume, was, writable) = {
         let guard = read_mount(pin).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        if !read_only { fs.check_written().map_err(|_| Errno(EROFS))?; }
         (fs.volume.is_some(), fs.is_read_only(), fs.superblock.access() == Access::Write)
     };
     if !is_volume {
@@ -156,6 +157,14 @@ pub(super) fn retire(pin: MountPin) {
     let Ok(slot) = slot_for(pin) else { return };
     slot.retired.store(true, Ordering::Release);
     RETIRED.fetch_add(1, Ordering::AcqRel);
+    // The service can have the device in hand, for as long as the disk takes.
+    // Nobody waits for a disk that a mount has stopped for: the service itself
+    // gives the device back.
+    while read_mount(pin).is_ok_and(|guard| guard.as_ref()
+        .is_some_and(|fs| fs.check_written().is_ok() && Arc::strong_count(&fs.device) != 1))
+    {
+        writeback::pause(PAUSE_NS);
+    }
     for _ in 0..TRIES {
         if release(slot) {
             return;
@@ -184,11 +193,14 @@ fn release(slot: &'static MountSlot) -> bool {
         if !slot.retired.load(Ordering::Acquire) {
             return true; // Another caller did it, and the slot may be in use again.
         }
-        // Nothing is written any more (`shutdown_mount`, `abandon`).
+        // Nothing is written any more (`shutdown_mount`, `stopped`).
         let mut budget = crate::memory::file_map::EVICT_BUDGET;
         match guard.as_ref().map(|fs| fs.live_inodes.let_go(&mut budget)) {
             Some(true) if budget != 0 => return false,
             Some(true) => {} // Others have their turn between two parts.
+            // The service can still have the device in hand, and the claim on
+            // the disk goes with it.
+            _ if guard.as_ref().is_some_and(|fs| Arc::strong_count(&fs.device) != 1) => return false,
             _ => break guard,
         }
     };
@@ -197,10 +209,13 @@ fn release(slot: &'static MountSlot) -> bool {
         super::reclaim::forget(fs.device.as_ref());
     }
     slot.stacked.store(false, Ordering::Release);
+    slot.no_stores.store(false, Ordering::Release);
     slot.retired.store(false, Ordering::Release);
     RETIRED.fetch_sub(1, Ordering::AcqRel);
     slot.id.store(usize::MAX, Ordering::Release);
-    drop(guard);
+    // First the filesystem, with its claim on the disk: an unmount that waits
+    // for the guard returns then, and the next mount is not to find the claim.
     drop(fs);
+    drop(guard);
     true
 }

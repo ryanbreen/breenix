@@ -61,6 +61,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 #[path = "path_bytes.rs"]
 mod path_bytes;
@@ -611,12 +612,13 @@ fn is_beneath(fs: &dyn FileSystem, top: u64, mut ino: u64) -> Option<bool> {
 /// The attributes of one ordinary name in a held directory, as
 /// `lookup_held_directory` finds a directory. A symlink to follow, a name that
 /// is not there, and a mount on the name are left to the full walk.
-fn stat_held(
+fn stat_held<'a>(
     name: &[u8],
     follow: bool,
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
-) -> Option<(usize, NodeAttrs)> {
+    room: &'a mut MaybeUninit<NodeAttrs>,
+) -> Option<(usize, &'a NodeAttrs)> {
     let topology = path_cache::topology();
     let (mount, dir, mount_view) = search_held(name, start, cred, path_cache::OpenCache::Fill)?;
     let (node, attrs) = path_cache::lookup_terminal(dir, name, follow).ok()??;
@@ -625,7 +627,7 @@ fn stat_held(
     {
         return None;
     }
-    Some((node.map_or(dir.mount, |node| node.mount), attrs))
+    Some((node.map_or(dir.mount, |node| node.mount), room.write(attrs)))
 }
 
 pub(crate) fn resolve_attrs_from(
@@ -639,15 +641,14 @@ pub(crate) fn resolve_attrs_from(
 
 /// Resolve simple paths from a cached root directory, and one name in a held
 /// directory, without allocating a physical pathname. The full walk handles
-/// ancestry, links and crossings. In line in its one caller, which spares a copy of the
-/// answer: 3% of a stat.
-#[inline(always)]
-pub(crate) fn cached_stat_from(
+/// ancestry, links and crossings. The attributes that it finds are in `room`.
+pub(crate) fn cached_stat_from<'a>(
     path: &[u8],
     follow: bool,
     start: Option<&WorkingDir>,
     cred: &super::permissions::Credentials,
-) -> Option<(usize, NodeAttrs)> {
+    room: &'a mut MaybeUninit<NodeAttrs>,
+) -> Option<(usize, &'a NodeAttrs)> {
     if path.len() >= PATH_MAX {
         return None;
     }
@@ -661,7 +662,7 @@ pub(crate) fn cached_stat_from(
             }
         };
         if !matches!(start, WorkingDir::Root) {
-            return stat_held(path, follow, start, cred);
+            return stat_held(path, follow, start, cred, room);
         }
     }
     // Neither `..` nor a link is followed below, so the root directory counts
@@ -685,10 +686,10 @@ pub(crate) fn cached_stat_from(
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_STAT_R_SEARCH);
-        let (_, attrs) = path_cache::cached_step(&parent, name, true)?;
+        let (_, attrs) = path_cache::cached_step(&parent, name, true, room)?;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_STAT_R_STEP);
-        if follow && attrs.kind == NodeKind::Symlink || covered(&view, mount, &attrs) {
+        if follow && attrs.kind == NodeKind::Symlink || covered(&view, mount, attrs) {
             return None;
         }
         let answer = (!view.stale()).then_some((parent.mount, attrs));
@@ -714,21 +715,23 @@ pub(crate) fn cached_stat_from(
         {
             return None;
         }
-        let terminal = names.peek().is_none();
-        let (node, attrs) = path_cache::cached_step(&parent, name, terminal)?;
-        if covered(&view, root_mount, &attrs) {
-            return None;
-        }
-        if terminal {
-            if (trailing_slash && attrs.kind != NodeKind::Directory)
+        if names.peek().is_none() {
+            let (_, attrs) = path_cache::cached_step(&parent, name, true, room)?;
+            if covered(&view, root_mount, attrs)
+                || (trailing_slash && attrs.kind != NodeKind::Directory)
                 || (follow && attrs.kind == NodeKind::Symlink)
             {
                 return None;
             }
             return (!view.stale()).then_some((parent.mount, attrs));
         }
+        let mut step = MaybeUninit::uninit();
+        let (node, attrs) = path_cache::cached_step(&parent, name, false, &mut step)?;
+        if covered(&view, root_mount, attrs) {
+            return None;
+        }
         parent = node?;
-        parent_attrs = attrs;
+        parent_attrs = *attrs;
     }
     None
 }
@@ -757,9 +760,7 @@ fn search_cached_parent(
     cred: &super::permissions::Credentials,
 ) -> bool {
     view.virtual_cover((mount, parent.ino), name).is_none()
-        && path_cache::cached_attrs(parent)
-            .and_then(|attrs| live_directory(attrs).ok())
-            .is_some_and(|attrs| cred.may(attrs.attrs, 1))
+        && path_cache::cached_search_attrs(parent).is_some_and(|attrs| cred.may(attrs, 1))
 }
 
 pub(crate) fn resolve_create_from(

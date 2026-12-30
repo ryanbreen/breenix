@@ -98,7 +98,8 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
     for (seed, (block, inode)) in [("1024", "128"), ("1024", "256"), ("4096", "256"), ("2048", "512")].into_iter().enumerate() {
         let made = image(&folder, block, inode, "3M");
         let disk = disk(made);
-        let mut fs = mount(&disk).unwrap();
+        // Little room for what is held back, and much.
+        let mut fs = mount(&disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2]);
         let mut random = Random::new(seed as u64 + 1);
         let shares = fs.resolve_path("/shares").unwrap();
         assert!(inode != "256" || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
@@ -153,6 +154,7 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
                 _ => {}
             }
             if step % 400 == 399 {
+                fs.sync().unwrap();
                 let (status, said) = check(&folder.join("now"), &disk.bytes.lock().unwrap());
                 assert_eq!(status, 0, "{block} {inode}, step {step}: {said}");
             }

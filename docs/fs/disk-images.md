@@ -39,8 +39,8 @@ ordinary umount(2), and its files can still be read. What it could not write is 
 its last user after `umount -l`, and by a restart or a power-off, and the log then says so.
 
 An error that may pass (no memory, or a filesystem that is busy) stops nothing for good: a lazy unmount and a restart
-try again. A restart gives a filesystem on a loop device 40 seconds, and the others 10 together. What a disk still
-refuses then is given up, with a line in the log that names the filesystem, and the machine goes down.
+try again. A restart stops the filesystems side by side, and gives one on a loop device 40 seconds, and each other one 10.
+What a disk still refuses then is given up, with a line in the log that names the filesystem, and the machine goes down.
 
 ## ext2, ext3, and ext4
 

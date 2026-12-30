@@ -16,15 +16,19 @@ class PressureGoal(unittest.TestCase):
 use std::sync::{Mutex,atomic::{AtomicUsize,Ordering}};
 const RECLAIM_BUDGET:usize=128;
 static HELD:AtomicUsize=AtomicUsize::new(0);
-struct State{free:u64,inodes:u64,starts:Vec<usize>,snapshots:usize,id:u64,change:bool,retry:bool,more:bool,requested:bool,homes:Vec<bool>}
-impl State{const fn new()->Self{Self{free:999,inodes:32,starts:Vec::new(),snapshots:0,id:1,change:false,retry:false,more:false,requested:false,homes:Vec::new()}}}
+struct State{free:u64,inodes:u64,starts:Vec<usize>,snapshots:usize,id:u64,change:bool,retry:bool,more:bool,barrier:bool,refuse:bool,barriers:usize,requested:bool,homes:Vec<bool>}
+impl State{const fn new()->Self{Self{free:999,inodes:32,starts:Vec::new(),snapshots:0,id:1,change:false,retry:false,more:false,barrier:false,refuse:false,barriers:0,requested:false,homes:Vec::new()}}}
 static STATE:Mutex<State>=Mutex::new(State::new());
 struct Stats{free_blocks:u64,blocks:u64,free_inodes:u64}
 #[derive(Clone,Copy)]struct Pin(u64);
 impl Pin{fn verify(self,fs:&Ext2Fs)->Result<(),&'static str>{if self.0==fs.mount_pin.0{Ok(())}else{Err("changed mount")}}}
 struct LiveInodes;
 impl LiveInodes{fn pending_snapshot(&self)->Result<Vec<usize>,&'static str>{STATE.lock().unwrap().snapshots+=1;Ok((0..96).collect())}}
-enum Finalize{Idle,More,Retry}
+#[derive(Debug)]enum Finalize{Idle,More,Barrier,Retry}
+// The disk's barrier, without the guard.
+fn after_barrier(guard:Ext2WriteGuard,result:Finalize)->Finalize{
+ assert!(matches!(result,Finalize::Barrier),"{result:?}");drop(guard);assert_eq!(HELD.load(Ordering::Relaxed),0);
+ let mut s=STATE.lock().unwrap();s.barriers+=1;if s.refuse{Finalize::Retry}else{Finalize::More}}
 struct Ext2Fs{mount_pin:Pin,live_inodes:LiveInodes}
 impl Ext2Fs{
  fn statfs(&self)->Stats{let s=STATE.lock().unwrap();Stats{free_blocks:s.free,blocks:16000,free_inodes:s.inodes}}
@@ -32,6 +36,7 @@ impl Ext2Fs{
   assert_eq!(*budget,128);*budget=0;
   let mut s=STATE.lock().unwrap();s.starts.push(objects[0]);
   if s.retry{return Finalize::Retry;}
+  if std::mem::take(&mut s.barrier){return Finalize::Barrier;}
   s.free+=128;s.inodes+=32;
   if std::mem::take(&mut s.more){Finalize::More}else{Finalize::Idle}
  }
@@ -62,6 +67,10 @@ fn main(){
  {let s=STATE.lock().unwrap();assert_eq!(s.starts,[0,32,64]);assert_eq!(s.snapshots,1);assert_eq!(s.homes,[false,false,false]);}
  reset();STATE.lock().unwrap().more=true;drop(accounting_fs_write(&ROOT).unwrap());
  assert_eq!(STATE.lock().unwrap().starts,[0,0,32,64]);
+ reset();STATE.lock().unwrap().barrier=true;drop(accounting_fs_write(&ROOT).unwrap());
+ {let s=STATE.lock().unwrap();assert_eq!((&s.starts[..],s.barriers),(&[0,0,32,64][..],1),"the cohort goes on after the barrier");}
+ reset();{let mut s=STATE.lock().unwrap();s.barrier=true;s.refuse=true;}assert!(reclaim_fs_write(&ROOT,true).is_err());
+ assert!(STATE.lock().unwrap().requested);
  reset();STATE.lock().unwrap().retry=true;assert!(reclaim_fs_write(&ROOT,true).is_err());
  assert!(STATE.lock().unwrap().requested);
  reset();STATE.lock().unwrap().change=true;assert!(reclaim_fs_write(&ROOT,true).is_err(),"headroom return bypassed mount identity");

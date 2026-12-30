@@ -760,7 +760,7 @@ if [ "$MODE" = suite ] && [[ ",$SUITE," == *,filesystem,* ]]; then
         ${EXT2_FIXTURE_ARG[@]+"${EXT2_FIXTURE_ARG[@]}"}
     if [ "$ROOT_FS" = breenfs ]; then
         # A BreenFS root and its fixtures carry no ext2 mount, which
-        # buffer-cache/write-through measures. As the R240 does at /srv
+        # buffer-cache/synced-writes-on-disk reads. As the R240 does at /srv
         # (scripts/metal/metal_disk.py EXT2_FIXTURE), the boot carries the
         # empty ext2 volume, here in the home slot (device 1, just before
         # root), which the kernel mounts at /home.

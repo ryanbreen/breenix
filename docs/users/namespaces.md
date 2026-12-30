@@ -121,8 +121,9 @@ the operations of the system, and an operation that says nothing there is the fi
 - unshare(2) and setns(2) change the namespace of the caller's later children, and clone(2) starts the child in it. A process has a
   number in its own namespace and in each one above, up to 32 below the first.
 - **The first process** has number 1. A signal without a handler does nothing to it when a process of its own namespace sends it,
-  SIGKILL and SIGSTOP included, and those two work from above. It adopts the orphans of its namespace. When it ends, each other process there is killed, it is
-  waited for only after they have ended, and a fork into the namespace is ENOMEM.
+  SIGKILL and SIGSTOP included, and those two work from above. It adopts the orphans of its namespace. When it ends, each other process there is killed, and a
+  fork into the namespace is ENOMEM. It can be waited for, and its pidfd is readable, only when none of
+  them is left, not even an ended one that a parent outside or a tracer has yet to wait for (observed).
 - **Each call gives the number that its caller sees**: getpid(2), getppid(2), gettid(2), wait4(2), waitid(2), kill(2), ptrace(2), F_GETLK, F_GETOWN,
   tcgetpgrp(3), SO_PEERCRED, SCM_CREDENTIALS, si_pid, futex words of a priority-inheritance lock, System V `lpid`, and `/proc/locks`. A process
   that the caller's namespace does not show is 0, and naming one is ESRCH.

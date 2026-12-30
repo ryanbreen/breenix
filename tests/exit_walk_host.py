@@ -67,7 +67,7 @@ for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_child
              "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
              "hand_on_orphan_hangup", "set_process_group", "has_job_parent", "exit_cut_job_parent",
              "mark_orphan_hangup", "mark_parent_ended", "mark_adopted", "declines_zombies", "parent_of_process",
-             "surviving_thread",
+             "surviving_thread", "publish_end", "publish_end_of_first", "decide_zombie", "has_tracer", "held_for_tracer", "traces",
              "leader_waits_for_group", "group_has_other_live_rows"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
@@ -212,12 +212,13 @@ pub struct Row {
     pub tombstone: bool,
     pub killed_by_exec: bool,
     pub group_end_status: Option<i32>,
-    pub group_exit_reported: bool,
     pub adopted: Adopted,
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
     pub cpu: CpuAccount,
+    pub lock_owner: Count,
+    pub trace: Option<Box<ptrace::Trace<ProcessId>>>,
     pub cred: Cred,
     pub pid_ns: PidNs,
     pub members: Members,
@@ -226,7 +227,10 @@ pub struct Cred { pub uid: Kuid }
 impl Default for Cred { fn default() -> Self { Self { uid: Kuid::ROOT } } }
 /// A CPU account with nothing on it (the reap's credit is not what is tested).
 #[derive(Default)]
-pub struct CpuAccount { pub finished: Totals, pub waited: Totals }
+pub struct CpuAccount { pub finished: Totals, pub waited: Totals, ended: Cell<bool> }
+/// How many of a process's threads have not ended (`LockOwner::live_rows`).
+pub struct Count(Cell<usize>);
+impl Count { pub fn live_rows(&self) -> usize { self.0.get() } }
 /// Resource usage with nothing on it, and its totals.
 pub struct Usage;
 impl Usage { pub fn merge(&mut self, _: Usage) {} }
@@ -237,6 +241,8 @@ impl Totals {
     pub fn add(&self, _: Usage) {}
 }
 impl CpuAccount {
+    pub fn mark_exited(&self) { self.ended.set(true); }
+    pub fn exited(&self) -> bool { self.ended.get() }
     pub fn mark_reaped(&self) {}
     pub fn ticks(&self) -> u64 { 0 }
     pub fn children_ticks(&self) -> u64 { 0 }
@@ -339,8 +345,8 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
         thread_group_id: Some(group), exit_signal: signal::constants::SIGCHLD as u8, pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
-        killed_by_exec: false, group_end_status: None, group_exit_reported: false, adopted: Adopted::Settled, exit_code: None,
-        main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),
+        killed_by_exec: false, group_end_status: None, adopted: Adopted::Settled, exit_code: None,
+        main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(), lock_owner: Count(Cell::new(1)), trace: None,
         cred: Cred::default(), pid_ns: PidNs::FIRST, members: Members::Free,
     }
 }
@@ -458,7 +464,7 @@ fn an_exit_with_every_allocation_refused_completes() {
 /// pid_namespaces(7): the first process of a PID namespace adopts what is orphaned in it,
 /// a process that entered from outside included, and its own end is the others' end: no
 /// process is made there any more, they are to be sent SIGKILL once, and it is not waited
-/// for until they have ended.
+/// for until each of them has been.
 #[test]
 fn a_pid_namespace_ends_with_its_first_process() {
     let inside = PidNs::new(&PidNs::FIRST, UserNs::FIRST, 4026532000, None).unwrap();
@@ -480,7 +486,11 @@ fn a_pid_namespace_ends_with_its_first_process() {
     });
     let mut groups = Vec::with_capacity(4);
     let end = |id: u64, groups: &mut Vec<ProcessId>| {
-        with_rows(|rows| rows.get_mut(&ProcessId(id)).unwrap().terminated = true);
+        with_rows(|rows| {
+            let row = rows.get_mut(&ProcessId(id)).unwrap();
+            row.terminated = true;
+            row.lock_owner.0.set(0);
+        });
         refusing(|| exit_children(ProcessId(id), groups));
     };
     end(21, &mut groups);
@@ -491,9 +501,13 @@ fn a_pid_namespace_ends_with_its_first_process() {
     let ask = |f: fn(&mut Manager) -> bool| process::with_process_manager(f).unwrap();
     assert!(ask(|m| m.take_namespace_end().is_some()) && !ask(|m| m.take_namespace_end().is_some()));
     assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))));
-    with_rows(|rows| rows.get_mut(&ProcessId(22)).unwrap().terminated = true);
-    assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))), "23 has not ended");
-    with_rows(|rows| rows.get_mut(&ProcessId(23)).unwrap().terminated = true);
+    // The parent of 21 and 22 is 20 itself, and that of 23 is outside.
+    for (member, parent) in [(21, 20), (22, 20), (23, 5)] {
+        with_rows(|rows| rows.get_mut(&ProcessId(member)).unwrap().terminated = true);
+        assert!(ask(|m| m.leader_waits_for_group(ProcessId(20))), "{member} has not been reaped");
+        let reaped = process::with_process_manager(|m| m.reap_row(ProcessId(member), ProcessId(parent), 0)).unwrap();
+        assert!(matches!(reaped, ReapOutcome::Claimed(_)));
+    }
     assert!(!ask(|m| m.leader_waits_for_group(ProcessId(20))));
 }
 

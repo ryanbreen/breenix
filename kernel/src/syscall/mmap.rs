@@ -746,6 +746,8 @@ fn map_file(
                 let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
                 let bind_errno = |error: &'static str| if error == file_map::ROOT_FROZEN {
                     crate::syscall::errno::EBUSY as u64
+                } else if error == file_map::STOPPED {
+                    crate::syscall::errno::EROFS as u64
                 } else if error == file_map::TEXT_BUSY {
                     crate::syscall::errno::ETXTBSY as u64
                 } else {
@@ -845,6 +847,7 @@ fn file_vma_errno(error: &'static str) -> u64 {
     match error {
         "Permission denied" => crate::syscall::errno::EACCES as u64,
         crate::memory::file_map::ROOT_FROZEN => crate::syscall::errno::EBUSY as u64,
+        crate::memory::file_map::STOPPED => crate::syscall::errno::EROFS as u64,
         "Range spans more than one VMA" | "Split point outside the VMA" => {
             ErrorCode::InvalidArgument as u64
         }

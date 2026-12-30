@@ -1846,7 +1846,7 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
             .get_process(pid)
             .map(|row| row.thread_group_id.unwrap_or(pid.as_u64()));
         if let Some(leader) = group.and_then(|group| manager.get_process_mut(ProcessId::new(group))) {
-            if !leader.group_exit_reported {
+            if !leader.cpu.exited() {
                 leader.restate_exit_status(exit_code);
             }
         }
@@ -2135,7 +2135,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
 
     // Get process manager to find and update parent
     // This is safe because we're called after the caller released their lock
-    let (parent_thread_id, waiters, auto_reaped, signal_wake) = {
+    let (parent_thread_id, told) = {
         let mut manager_guard = crate::process::manager();
         let Some(ref mut manager) = *manager_guard else {
             log::warn!("notify_parent_of_termination_deferred: no process manager");
@@ -2144,12 +2144,9 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         if manager.held_for_tracer(child_pid) {
             return;
         }
-        let child_info = manager.get_process(child_pid).map(child_exit_info);
         // A parent that declines zombies reaps the child now; the row is
         // dropped once the guard is released (condition C8).
-        let auto_reaped = manager.reap_if_unwaited(child_pid);
-
-        let signal_wake = manager.queue_end_signal(parent_pid, child_pid, child_info.unwrap_or(SigInfo::kernel().into()));
+        let told = manager.process_ended(child_pid);
         // Find parent process and wake its child-status wait
         let parent_thread_id = if let Some(parent_process) = manager.get_process_mut(parent_pid) {
             // Send SIGCHLD to parent
@@ -2173,17 +2170,13 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
             );
             None
         };
-        (parent_thread_id, manager.child_waiters(parent_pid), auto_reaped, signal_wake)
+        (parent_thread_id, told)
         // manager_guard is dropped here
     };
-    drop(auto_reaped);
-    crate::syscall::pidfd::ended_or_reaped();
-    if let Some(tid) = signal_wake {
-        crate::task::scheduler::wake_for_signal(tid, true);
-    }
-
     // Wake the parent's threads blocked in waitpid (BlockedOnChildExit).
-    crate::task::process_task::wake_child_waiters(waiters, child_pid);
+    if let Some(told) = told {
+        crate::task::process_task::wake_group_parent(told, child_pid);
+    }
     // Unblock the parent's thread if it's waiting on sigsuspend
     if let Some((parent_tid, signal_eligible)) = parent_thread_id {
         // A child exit wakes waitpid even when SIGCHLD is ignored or blocked.

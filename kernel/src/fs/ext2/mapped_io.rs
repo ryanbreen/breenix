@@ -10,12 +10,38 @@ use crate::block::BlockDevice;
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
 
+/// A file whose content nobody else changes meanwhile, also without the mount's
+/// guard (`Ext2WriteGuard::wait_for_inode`).
+pub(super) struct Lease {
+    handle: FileHandle,
+    _custody: crate::task::thread::KillCustody,
+}
+
+impl Lease {
+    /// The caller has the guard, and no other has the file.
+    pub(super) fn take(handle: &FileHandle) -> Self {
+        let custody = crate::task::thread::KillCustody::try_enter()
+            .expect("data transfer under mount custody");
+        assert!(!handle.object.data_io.swap(true, Ordering::AcqRel));
+        Self { handle: handle.clone(), _custody: custody }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.handle.object.data_io.store(false, Ordering::Release);
+        if let Ok(slot) = super::slot_for(self.handle.object.mount) {
+            slot.waiters.notify_all_deferred();
+        }
+    }
+}
+
 pub(crate) struct DataFile {
     pub(super) handle: FileHandle,
     pub(super) device: Arc<MountDevice>,
     pub(super) inode: Ext2Inode,
     pub(super) superblock: Ext2Superblock,
-    _custody: crate::task::thread::KillCustody,
+    _lease: Lease,
 }
 
 impl DataFile {
@@ -27,15 +53,12 @@ impl DataFile {
         fs.check_shrink(ino)?;
         let inode = fs.read_inode(ino)?;
         if !inode.is_file() { return Err("Not a regular file"); }
-        let custody = crate::task::thread::KillCustody::try_enter()
-            .expect("data transfer under mount custody");
-        assert!(!handle.object.data_io.swap(true, Ordering::AcqRel));
         Ok(Self {
             handle: handle.clone(),
             device: fs.device.clone(),
             inode,
             superblock: fs.superblock,
-            _custody: custody,
+            _lease: Lease::take(handle),
         })
     }
 
@@ -57,7 +80,7 @@ impl DataFile {
     pub(crate) fn needs_flush(&self) -> bool {
         let guard = super::data_commit_guard(self.handle.object.mount);
         let fs = guard.as_ref().expect("pinned mount");
-        self.handle.object.map.disk_epoch() == fs.durable_epoch()
+        !fs.is_durable(self.handle.object.map.disk_epoch())
     }
 
 }
@@ -89,15 +112,6 @@ pub(crate) fn sync_mount(mount: super::live_inode::MountPin, handles: &[FileHand
         }
         Ok(())
     })
-}
-
-impl Drop for DataFile {
-    fn drop(&mut self) {
-        self.handle.object.data_io.store(false, Ordering::Release);
-        if let Ok(slot) = super::slot_for(self.handle.object.mount) {
-            slot.waiters.notify_all_deferred();
-        }
-    }
 }
 
 /// Transfer a VFS batch through the lease that protects its snapshot frames.

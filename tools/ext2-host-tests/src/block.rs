@@ -17,6 +17,7 @@ pub struct WriteTicket {
 /// Block sizes are device-specific (typically 512 bytes for raw sectors,
 /// but filesystems may use 1024, 2048, or 4096 byte blocks).
 pub trait BlockDevice: Send + Sync {
+    fn cache_units(&self) -> usize { 1 }
     fn is_read_only(&self) -> bool { false }
     fn stacked(&self) -> bool { false }
     fn hardware_disk(&self) -> Option<HardwareDisk> { None }
@@ -94,6 +95,17 @@ pub trait BlockDevice: Send + Sync {
         }
         Ok(())
     }
+
+    /// `write_blocks` of a filesystem that says what the blocks are to it. A
+    /// device that holds writes back orders them by that, and one that does not
+    /// writes them now.
+    fn write_as(&self, role: write_behind::Role, start_block: u64, block_count: usize, buf: &[u8]) -> Result<(), BlockError> {
+        let _ = role;
+        self.write_blocks(start_block, block_count, buf)
+    }
+
+    /// Whether a write can stay in memory until a flush, or for some seconds.
+    fn holds_back(&self) -> bool { false }
 
     fn max_single_write_bytes(&self) -> usize { 0 }
 
@@ -205,6 +217,9 @@ impl From<&'static str> for BlockError {
         }
     }
 }
+
+#[path = "../../../kernel/src/block/write_behind.rs"]
+pub mod write_behind;
 
 #[path = "../../../kernel/src/block/ramdisk.rs"]
 pub mod ramdisk;
