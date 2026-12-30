@@ -11,6 +11,7 @@ pub mod lock_race;
 mod fault;
 mod orphan_cache;
 mod orphan_service;
+mod orphans;
 use orphan_service::service_orphans;
 mod mapped_service;
 use mapped_service::service_mapped_writeback;
@@ -20,6 +21,8 @@ pub mod create_node;
 pub mod dir;
 pub mod errno;
 mod ext4;
+mod folders;
+mod groups;
 mod dir_names;
 mod directory_io;
 mod data_ops;
@@ -39,6 +42,7 @@ mod namespace_alloc;
 mod namespace_ops;
 mod path;
 mod reclaim;
+mod replay;
 mod rename;
 mod sectors;
 mod stopped;
@@ -242,10 +246,10 @@ impl Ext2Fs {
     ) -> Result<Self, &'static str> {
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
-        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
         let stopped = alloc::sync::Arc::try_new(Stopped::new(writeback::request))
             .map_err(|_| "No memory for ext2 mount")?;
         let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), cached);
+        let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
         device.overlay = overlay;
         if superblock.access() == Access::Write
             && !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back)
@@ -257,7 +261,7 @@ impl Ext2Fs {
         if superblock.access() == Access::Read {
             device.set_read_only(true);
         }
-        Ok(Self {
+        let mut fs = Self {
             namespace: generation::Namespace::RAW,
             superblock,
             block_groups,
@@ -276,7 +280,9 @@ impl Ext2Fs {
             shrink_reclaims: alloc::collections::BTreeMap::new(),
             reserving: Vec::new(),
             volume: None,
-        })
+        };
+        fs.end_orphans()?;
+        Ok(fs)
     }
 
     /// s_state is durable before the mount is exposed to writers.

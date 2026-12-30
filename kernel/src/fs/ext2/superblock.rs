@@ -3,7 +3,6 @@
 //! The superblock contains critical filesystem metadata and is always located
 //! at byte offset 1024 from the start of the device.
 
-use super::ext4::READABLE;
 use crate::block::{BlockDevice, BlockError};
 use core::mem;
 
@@ -21,16 +20,7 @@ pub const EXT2_ERROR_FS: u16 = 2;
 /// leaves it room.
 pub const MAX_LINKS: u16 = 32_000;
 
-/// `s_feature_incompat` bit: a directory record has the file's type in the
-/// high byte of the name's length.
-const FEATURE_FILETYPE: u32 = 2;
-
-/// The `s_feature_ro_compat` bits of what this driver keeps when it writes:
-/// copies of the superblock in some groups only (1), and files of 2 GiB and
-/// more (2).
-const WRITABLE_FEATURES: u32 = 1 | 2;
-
-/// What this driver may do with a filesystem.
+/// What this driver may do with a filesystem (`Ext2Superblock::access`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Write,
@@ -170,26 +160,6 @@ impl Ext2Superblock {
         }
     }
 
-    /// What the features of the filesystem let this driver do. ext4 marks
-    /// with them everything that ext2 does not have. Most of it is for reading
-    /// alone (`ext4`), and compressed, encrypted, or case-folded files, and a
-    /// device that is another's journal, are not for us at all.
-    pub fn access(&self) -> Access {
-        // The first format has no feature bits, and no file types.
-        let (needed, written) = match self.s_rev_level {
-            0 => (0, 0),
-            _ => (self.s_feature_incompat, self.s_feature_ro_compat),
-        };
-        if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
-            Access::None
-        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 {
-            // Every record this driver writes has a file type.
-            Access::Read
-        } else {
-            Access::Write
-        }
-    }
-
     /// Calculate block size in bytes
     ///
     /// ext2 block size is computed as: 1024 << s_log_block_size
@@ -280,23 +250,15 @@ impl Ext2Superblock {
         }
 
         // Copy superblock into the buffer
-        // Safety: We're writing the packed superblock structure as raw bytes
-        let sb_bytes = unsafe {
-            core::slice::from_raw_parts(self as *const Ext2Superblock as *const u8, superblock_size)
-        };
-        buffer[offset_in_block..offset_in_block + superblock_size].copy_from_slice(sb_bytes);
+        self.store(&mut buffer[offset_in_block..offset_in_block + superblock_size]);
 
-        // Write the blocks back
-        for i in 0..blocks_needed {
-            device.write_as(
-                crate::block::write_behind::Role::Counts,
-                (start_block + i) as u64,
-                1,
-                &buffer[i * device_block_size..(i + 1) * device_block_size],
-            )?;
-        }
-
-        Ok(())
+        // Its two sectors are one thing: the second has the checksum of both.
+        device.write_as(
+            crate::block::write_behind::Role::Counts,
+            start_block as u64,
+            blocks_needed,
+            &buffer[..blocks_needed * device_block_size],
+        )
     }
 
     /// Decrement the free inode count

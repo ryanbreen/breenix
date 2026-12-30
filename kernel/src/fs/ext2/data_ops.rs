@@ -102,6 +102,7 @@ impl Ext2Fs {
         if !inode.is_file() || length > self.max_file_size() {
             return Err("Invalid file size or type");
         }
+        inode.check_count()?;
         if unprivileged {
             inode.i_mode &= !content_privilege(inode.i_mode);
         }

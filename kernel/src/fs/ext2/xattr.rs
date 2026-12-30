@@ -160,11 +160,23 @@ fn tell<B: BlockDevice + ?Sized>(device: &B, ino: u32) {
     }
 }
 
+/// The checksum of a block of attributes, on a disk where it has one.
+fn block_sum(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> Option<u32> {
+    Some(sum(superblock.seed()?, &[&u64::from(number).to_le_bytes(), &block[..16], &[0; 4], &block[20..]]))
+}
+
+/// Put it into the block, which is to be written at `number`.
+pub(super) fn finish(superblock: &Ext2Superblock, number: u32, block: &mut [u8]) {
+    if let Some(sum) = block_sum(superblock, number, block) {
+        block[16..20].copy_from_slice(&sum.to_le_bytes());
+    }
+}
+
 /// Whether `block` with number `number` has attributes, as they were written.
-fn is_whole(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> bool {
+pub(super) fn is_whole(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> bool {
     long(block, 0) == MAGIC
-        && superblock.seed().is_none_or(|seed| {
-            sum(seed, &[&u64::from(number).to_le_bytes(), &block[..16], &[0; 4], &block[20..]]) == long(block, 16)
+        && block_sum(superblock, number, block).is_none_or(|sum| {
+            sum == long(block, 16)
         })
 }
 
