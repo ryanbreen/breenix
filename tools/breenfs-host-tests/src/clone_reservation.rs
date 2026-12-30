@@ -57,7 +57,7 @@ fn a_create_in_an_independent_staging_root_reserves_no_shared_copies() {
 
 fn writable<W: Wait>(fs: &BreenFs<W>, step: &str) {
     let state = fs.inner.state.lock();
-    assert!(!state.failed, "{step} latched the writer failed: {:?}", state.failure);
+    assert!(!state.failed, "{step} latched the writer failed: {:?}", state.failure.get());
 }
 
 /// The paired installer's `begin` makes `.breenix-incoming` and its

@@ -1,6 +1,6 @@
 //! What mount(2) and umount(2) do beyond a filesystem's own mount: a new
-//! tmpfs, a bind, a move, and a remount; pivot_root(2); the end of a mount
-//! namespace; and the mounts as proc_pid_mountinfo(5) shows them. `call`,
+//! tmpfs, a bind, a move, and a remount; pivot_root(2); which mount an unmount
+//! takes; and the mounts as proc_pid_mountinfo(5) shows them. `call`,
 //! `unmount_at`, and `pivot_root` are the system calls' entries; the
 //! operations themselves also build in tools/vfs-host-tests.
 //!
@@ -18,7 +18,7 @@ use crate::fs::tmpfs::Tmpfs;
 use crate::fs::vfs::{
     device_number, held_names,
     mount_request::tmpfs_options,
-    mount_table::{below, InodeKey},
+    mount_table::{below, InodeKey, MountPin},
     mountinfo::{device_numbers, out_of_memory, push_line, Line, Text},
     names, FileSystem, MountFlags, NodeKind, VNode,
 };
@@ -54,6 +54,9 @@ pub struct Place {
     /// Keeps rmdir(2) away until the mount is registered. A mount stacked on
     /// a virtual filesystem needs none.
     pub claim: Option<registry::Claim>,
+    /// The use of the mount that is covered, until something is mounted there. `claim` has
+    /// one too.
+    pub on: Option<MountPin>,
 }
 
 impl Place {
@@ -90,7 +93,7 @@ pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8], 
     entry.source = source;
     entry.custody = Some(place.custody);
     registry::register(entry)?;
-    drop(place.claim);
+    drop((place.claim, place.on));
     Ok(())
 }
 
@@ -136,7 +139,9 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Res
     // can have gone from every namespace while a copy shows it.
     let shown = registry::mounting(from, root)?;
     let below = below_bind(from, Some(&node), recursive)?;
-    let held = source.fs.hold_directory(node)?;
+    // A staged root volume ends when nobody has a node of it any more, so its bind keeps
+    // none. The directory stays all the same: rmdir(2) of it is refused (`shown`).
+    let held = if source.staged { None } else { Some(source.fs.hold_directory(node)?) };
     let space = place.space()?;
     let id = registry::allocate_id()?;
     let mut entry = registry::MountPoint::new(
@@ -144,7 +149,7 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Res
         place.path,
         source.kind,
         source.flags,
-        registry::Backend::Fs(source.fs),
+        registry::Backend::Fs((*source.fs).clone()),
         root,
         Some(place.cover),
         Some(place.parent),
@@ -156,9 +161,10 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Res
     entry.source = source.source;
     entry.bind = Some((source.storage, root));
     entry.subtree = true;
+    entry.staged = source.staged;
     entry.custody = Some(Arc::try_new((place.custody, held)).map_err(out_of_memory)?);
     registry::register_tree(entry, from, &below)?;
-    drop((place.claim, shown));
+    drop((place.claim, place.on, shown));
     Ok(())
 }
 
@@ -187,7 +193,7 @@ pub fn new_virtual(
 
 fn virtual_mount(
     place: Place, kind: &'static str, flags: MountFlags, source: Vec<u8>, pids: PidNs,
-) -> Result<(registry::MountPoint, Option<registry::Claim>), Errno> {
+) -> Result<(registry::MountPoint, (Option<registry::Claim>, Option<MountPin>)), Errno> {
     let space = place.space()?;
     let id = registry::allocate_id()?;
     let mut entry = registry::MountPoint::new(
@@ -206,7 +212,7 @@ fn virtual_mount(
     }
     entry.source = source;
     entry.custody = Some(place.custody);
-    Ok((entry, place.claim))
+    Ok((entry, (place.claim, place.on)))
 }
 
 /// Bind a namespace file onto the file at `place` (namespaces(7)): the mount
@@ -234,7 +240,7 @@ pub fn bind_object(object: Arc<dyn registry::Pinned>, device: u64, place: Place)
     entry.source.extend_from_slice(b"nsfs");
     entry.custody = Some(place.custody);
     registry::register(entry)?;
-    drop(place.claim);
+    drop((place.claim, place.on));
     Ok(())
 }
 
@@ -245,7 +251,7 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
     to.extend_from_slice(&place.path);
     let from = registry::mount_point(id)?;
     registry::relocate(id, place.path, place.cover, place.parent, Some(place.custody))?;
-    drop(place.claim);
+    drop((place.claim, place.on));
     // The names proc_pid_fd(5) shows for files open below it. They are
     // pathnames of the initial namespace.
     if let (Some(from), Some(registry::INITIAL)) = (from, registry::space_of(id)) {
@@ -280,19 +286,13 @@ pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8]) -> R
     changed
 }
 
-/// Unmount the tmpfs or the bind whose root directory is `ino` of mount
-/// `id`. Leaves another target to the path that unmounts it.
-pub fn unmount(id: usize, ino: u64, force: bool) -> Option<Result<(), Errno>> {
-    registry::unmount_alone(id, ino, force)
-}
-
 /// Make mount `new` the root of its namespace, and put the old root at
 /// `place` (pivot_root(2)). `/` is the namespace's root for every process
 /// that has not changed its own, so those processes move with it.
 pub fn pivot(new: usize, place: Place) -> Result<(), Errno> {
-    let Place { path, cover, parent, custody, claim } = place;
+    let Place { path, cover, parent, custody, claim, on } = place;
     registry::pivot(new, registry::PutOld { path, cover, parent, custody: Some(custody) })?;
-    drop(claim);
+    drop((claim, on));
     Ok(())
 }
 
@@ -301,20 +301,22 @@ pub fn pivot(new: usize, place: Place) -> Result<(), Errno> {
 /// directory is left out.
 pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut out = Vec::new();
-    for row in registry::info_rows(space)? {
-        let Some(path) = registry::mount_point(row.id)? else { continue };
-        let Some(point) = below(&path, within) else { continue };
+    registry::each_mount(space, |row, named, fs| {
+        let Some(path) = named? else { return Ok(()) };
+        let Some(point) = below(&path, within) else { return Ok(()) };
         let mut root = row.label;
         let mut read_only = row.flags.read_only;
         let mut device = row.device_id;
         let mut options = Text::default();
-        match &row.fs {
+        match fs {
             Some(fs) => {
-                let node = fs.open(row.root)?;
                 // stat(2)'s st_dev for a file here.
-                device = device_number(node.mount, node.ino);
-                (root, _) = names::path_from(fs.root()?, &node)?;
-                read_only = fs.failure().is_some() || fs.read_only()?;
+                device = device_number(row.storage, row.root);
+                // Only the name of another directory is on the disk.
+                if !row.whole {
+                    (root, _) = names::path_from(fs.root()?, &fs.open(row.root)?)?;
+                }
+                read_only = fs.failure().is_some() || fs.shows_read_only()?;
                 core::fmt::Write::write_str(&mut options, crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()))
                     .and_then(|()| fs.super_options(&mut options))
                     .map_err(out_of_memory)?;
@@ -341,13 +343,13 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 source: &row.source,
                 super_options: core::str::from_utf8(&super_options.0).map_err(|_| Errno(EIO))?,
             },
-        )?;
-    }
+        )
+    })?;
     Ok(out)
 }
 
 #[cfg(not(test))]
-pub use entry::{call, cover, pivot_root, procfs, teardown, tmpfs, unmount_at};
+pub use entry::{call, cover, pivot_root, procfs, tmpfs, unmount_at};
 
 /// The system calls' pathnames, credentials, and user memory.
 #[cfg(not(test))]
@@ -360,25 +362,27 @@ mod entry {
     use crate::process::user_ns::Over;
     use crate::syscall::{at_path::AT_FDCWD, metadata::resolve_at, namespace::NamespaceFile, userptr};
 
-    /// umount2(2): take the mount out of the tree whatever is on it or open.
-    const MNT_FORCE: u64 = 1;
-    const MNT_DETACH: u64 = 2;
-
     /// EINVAL unless mount `id` is in the caller's mount namespace.
     fn own(id: usize, cred: &Credentials) -> Result<(), u64> {
         if registry::space_of(id) == Some(cred.space) { Ok(()) } else { Err(EINVAL as u64) }
     }
 
+    /// `own`, for a place to mount on: ENOENT if an unmount took the mount `id` its name.
+    fn onto(id: usize, cred: &Credentials) -> Result<(), u64> {
+        Ok(registry::takes_mounts(id, cred.space)?)
+    }
+
     /// Resolve a mount point that is a directory and not already a mount, and
     /// its parent. The walk is retained as the mount's custody, and the claim
-    /// until the mount is registered.
+    /// until the mount is registered. The claim is what uses the mount that is covered.
     pub fn cover(
         raw: Vec<u8>,
         cred: &Credentials,
     ) -> Result<(namei::Resolved<Vec<u8>>, InodeKey, InodeKey, registry::Claim), u64> {
-        let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
+        let mut point = resolve_at(AT_FDCWD, &raw, true, cred)?;
         let (cover, claim) = claim_cover(&point)?;
-        own(cover.0, cred)?;
+        drop(point.take_use());
+        onto(cover.0, cred)?;
         let mut parent_path = raw;
         parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
         parent_path.extend_from_slice(b"/..");
@@ -391,13 +395,17 @@ mod entry {
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {
         let raw = userptr::copy_path_bytes_from_user(target)?;
-        let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
-        // On the root of a mount the new one is on top of it, and has that name too.
-        if let Some(at) = root_of_mount(&point) {
-            own(at.0, cred)?;
-            return placed(point, at, at, None);
+        loop {
+            let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
+            // On the root of a mount the new one is on top of it, and has that name too.
+            let Some(at) = root_of_mount(&point) else { break };
+            onto(at.0, cred)?;
+            match placed(point, at, at, None) {
+                // One that was on top has gone since the walk.
+                Err(errno) if errno == ENOENT as u64 => registry::wait_ended(at.0)?,
+                placed => return placed,
+            };
         }
-        drop(point);
         let (point, cover, parent, claim) = cover(raw, cred)?;
         placed(point, cover, parent, Some(claim))
     }
@@ -414,8 +422,9 @@ mod entry {
         (!registry::is_user(id) && registry::object(id).is_none()).then_some((id, registry::root_inode(id)?))
     }
 
+    /// The place `point`. ENOENT if an unmount has taken the mount `cover` is in.
     fn placed(
-        point: namei::Resolved<Vec<u8>>,
+        mut point: namei::Resolved<Vec<u8>>,
         cover: InodeKey,
         parent: InodeKey,
         claim: Option<registry::Claim>,
@@ -423,8 +432,11 @@ mod entry {
         let mut path = Vec::new();
         path.try_reserve_exact(point.path.len()).map_err(|_| ENOMEM as u64)?;
         path.extend_from_slice(&point.path);
+        let on = if claim.is_none() { Some(registry::pin(cover.0)?) } else { None };
+        // Which this place has now, and the new mount does not keep.
+        drop(point.take_use());
         let custody = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
-        Ok(Place { path, cover, parent, custody, claim })
+        Ok(Place { path, cover, parent, custody, claim, on })
     }
 
     /// The file `target`, to bind a namespace file onto. mount(2): ENOTDIR for
@@ -439,7 +451,7 @@ mod entry {
             _ if point.entered.is_some() => return Err(EBUSY as u64),
             _ => return Err(EINVAL as u64),
         };
-        own(mount, cred)?;
+        onto(mount, cred)?;
         // The directory that holds the file, by the pathname given, or by the
         // file's own when that one is a link to it.
         let named = |path: &[u8]| {
@@ -507,10 +519,12 @@ mod entry {
         match request.operation {
             Operation::New => Err(EINVAL as u64),
             Operation::Propagation { to, below } => {
-                Ok(registry::set_propagation(mounted_at(&named(target)?, cred)?, below, to)?)
+                let point = named(target)?;
+                Ok(registry::set_propagation(mounted_at(&point, cred)?, below, to)?)
             }
             Operation::Remount { mount_only } => {
-                let id = mounted_at(&named(target)?, cred)?;
+                let point = named(target)?;
+                let id = mounted_at(&point, cred)?;
                 if mount_only && !words.is_empty() {
                     return Err(EINVAL as u64);
                 }
@@ -595,37 +609,10 @@ mod entry {
         Ok(pivot(new_id, place)?)
     }
 
-    /// Whether any process has its working or root directory on mount `id`.
-    fn is_working_dir_on(id: usize) -> bool {
-        let guard = crate::process::manager();
-        let Some(manager) = guard.as_ref() else { return false };
-        let mut processes = manager.iter_processes();
-        processes.any(|(_, process)| process.cwd.on_mount(id))
-    }
-
-    /// umount2(2) for a tmpfs, a bind, or a copy. Leaves another mount to its
-    /// own path.
-    fn detach(id: usize, ino: u64, flags: u64) -> Option<Result<(), u64>> {
-        // "EBUSY target could not be unmounted because it is busy": an open
-        // file or directory holds the mount, and so does a working directory.
-        let alone = registry::unmounts_alone(id, ino) || !registry::is_last(id);
-        if flags == 0 && alone && is_working_dir_on(id) {
-            return Some(Err(EBUSY as u64));
-        }
-        let stop = || unmount(id, ino, flags != 0).map(|done| done.map_err(u64::from));
-        if !registry::unmounts_alone(id, ino) || !registry::is_last(id) {
-            return stop();
-        }
-        // A file here that a loop device has is not given up, forced or not.
-        let storage = registry::storage_of(id)?;
-        crate::block::loops::without_files(storage, stop).unwrap_or_else(|errno| Some(Err(errno as u64)))
-    }
-
     /// umount2(2) at the resolved target `point`. The caller is privileged.
     pub fn unmount_at(point: namei::Resolved<Vec<u8>>, flags: u64, cred: &Credentials) -> Result<(), u64> {
         let id = mounted_at(&point, cred)?;
-        // Only the mount is needed. The walk's pin on a staging root would
-        // count as a staged node in use, which refuses the unmount.
+        // Only the mount is needed, and the walk that found it uses it.
         drop(point);
         let id = registry::topmost(id, registry::root_inode(id).ok_or(EINVAL as u64)?);
         // It came with the mount that it is on, and covers what that one has there.
@@ -636,53 +623,6 @@ mod entry {
         if registry::root_of(cred.space).is_some_and(|(root, _)| root == id) {
             return Err(EINVAL as u64);
         }
-        if cred.space != registry::INITIAL && flags & MNT_DETACH != 0 && registry::covered(id) {
-            // The mounts below go with it.
-            teardown(registry::split(id)?);
-            return Ok(());
-        }
-        unmount_one(id, flags)
-    }
-
-    fn unmount_one(id: usize, flags: u64) -> Result<(), u64> {
-        let ino = registry::root_inode(id).ok_or(EINVAL as u64)?;
-        if registry::is_user(id) {
-            let mount = id as u64;
-            return crate::fs::ufs::detach(Target::User { mount, node: ufs_abi::payload::ROOT, parent: None }, flags);
-        }
-        if registry::filesystem(id).is_err() {
-            // A virtual filesystem, or a namespace file. The boot's own stay.
-            if registry::stays(id) {
-                return Err(EINVAL as u64);
-            }
-            if flags == 0 && is_working_dir_on(id) {
-                return Err(EBUSY as u64);
-            }
-            return Ok(registry::unmount(id, flags != 0)?);
-        }
-        if let Some(done) = detach(id, ino, flags) {
-            return done;
-        }
-        if flags == 0 && is_working_dir_on(id) {
-            return Err(EBUSY as u64);
-        }
-        let target = Target::Inode { mount: namei::Mount(id), ino, file_type: NodeKind::Directory };
-        match crate::fs::breenfs::mount::unmount(&target, flags) {
-            Some(done) => done?.map_or(Ok(()), |staging| staging.finish()),
-            None => Err(EINVAL as u64),
-        }
-    }
-
-    /// Unmount all of namespace `space`, which no process, file, or mount
-    /// holds any more: each mount after those on it, and with the last mount
-    /// of a filesystem the filesystem.
-    pub fn teardown(space: usize) {
-        while let Some((id, _)) = registry::leaf(space) {
-            // A filesystem that cannot stop, such as one a loop device's file
-            // is on, goes on for whoever uses it. Its mount goes regardless.
-            if unmount_one(id, MNT_FORCE).is_err() && registry::unmount(id, true).is_err() {
-                break;
-            }
-        }
+        Ok(crate::fs::vfs::unmount::unmount(id, flags)?)
     }
 }

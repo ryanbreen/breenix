@@ -2,7 +2,7 @@
 
 use super::{errno::*, SyscallResult};
 use crate::fs::{namei, notify::rules::IN_ATTRIB, permissions::Credentials};
-use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}};
+use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}, mount_table::MountPin};
 use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
 use super::at_path::AT_FDCWD;
@@ -54,9 +54,7 @@ fn directory_with_cache(fd: FileDescriptor, cache: vfs::path_cache::OpenCache) -
     if let FdKind::Ipc(ref object) = fd.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
-            let space = Credentials::current(false)?.space;
-            let mount = vfs::mount::reached(file.entered as usize, file.mount as usize, space) as u64;
-            return Ok(namei::WorkingDir::User { mount, node: file.node, handle: object.clone() });
+            return Ok(namei::WorkingDir::User { mount: file.entered, node: file.node, handle: object.clone() });
         }
     }
     let FdKind::Directory(dir) = fd.kind else {
@@ -239,21 +237,27 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
 
 type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
 
-/// The working directory, for a change of its attributes.
-pub(crate) fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
-    let target = match namei::current_working_dir() {
+/// The working directory, for a change of its attributes, and the use of its mount, which
+/// another thread of the process can leave meanwhile.
+pub(crate) fn cwd_inode(cred: &Credentials) -> Result<(Inode, Option<MountPin>), u64> {
+    let dir = namei::current_working_dir();
+    let on = match &dir {
+        namei::WorkingDir::Fs { mount, .. } => Some(vfs::mount::pin(mount.0)?),
+        _ => None,
+    };
+    let target = match dir {
         namei::WorkingDir::Root => {
             let root = namei::Mount::root(cred.space);
             vfs::mount::may_write(root.0)
                 .and_then(|()| vfs::mount::filesystem(root.0))
-                .and_then(|fs| fs.open(root.root_inode()).map(|node| (fs, node)))
+                .and_then(|fs| fs.open(root.root_inode()).map(|node| ((*fs).clone(), node)))
         }
         namei::WorkingDir::Fs { mount, dir } => {
             vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
         }
         namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
     };
-    target.map_err(Into::into)
+    target.map(|inode| (inode, on)).map_err(Into::into)
 }
 
 /// The inode of an open file, for a change of its attributes.
@@ -284,7 +288,7 @@ fn by_cwd(change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     match cwd_inode(&cred) {
-        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+        Ok(((fs, node), _on)) => update(fs.as_ref(), node.ino, change, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }

@@ -43,9 +43,9 @@ pub(crate) enum OnSignal {
     /// It ends the wait, whether or not the server has the request: that can be
     /// made again.
     Ends,
-    /// The request has bytes to put. It ends the wait until the server has taken
-    /// them. From then on nobody but the server knows whether they are in the
-    /// file, so its answer is waited for.
+    /// The request has bytes to put, or changes something else. It ends the wait
+    /// until the server has taken the request. From then on nobody but the
+    /// server knows whether it was done, so its answer is waited for.
     EndsUntilTaken,
     /// Bytes of this call are in the file, and this is the flush for them.
     Waits,

@@ -134,7 +134,7 @@ fn path_key(bytes: &[u8]) -> Result<Key, i32> {
     if attrs.kind != NodeKind::Socket {
         return Err(ECONNREFUSED);
     }
-    if !crate::fs::vfs::acl::may(&cred, &*fs, node.ino, attrs.attrs, 2) {
+    if !crate::fs::vfs::acl::may(&cred, fs.as_ref(), node.ino, attrs.attrs, 2) {
         return Err(EACCES);
     }
     Ok(Key::Path(node))

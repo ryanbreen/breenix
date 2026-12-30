@@ -71,6 +71,7 @@
 use super::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes};
+use crate::fs::vfs::mount_table::MountPin;
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
     lru::{self, PageLinks},
@@ -2094,9 +2095,18 @@ fn report_refusals(reported: &mut Reported) {
 pub struct Binding {
     id: u64,
     handle: Arc<VNode>,
+    /// The mapping uses the mount the file was opened through, also once the file is
+    /// closed.
+    mount: Option<MountPin>,
 }
 
 impl Binding {
+    /// The binding, as one that uses `mount`.
+    pub(crate) fn through(mut self, mount: Option<MountPin>) -> Self {
+        self.mount = mount;
+        self
+    }
+
     /// Widen a binding `bind_pending` registered to cover `vma`, the VMA it
     /// was registered for, with no allocation.
     pub(crate) fn cover(&self, vma: &Vma) {
@@ -2140,7 +2150,7 @@ impl Binding {
             inner.writable_shared += 1;
         }
         inner.bindings.push(rec);
-        Ok(Binding { id, handle: self.handle.clone() })
+        Ok(Binding { id, handle: self.handle.clone(), mount: self.mount.clone() })
     }
 
     /// The binding's first file page is at `va` now, and it covers `pages`:
@@ -5633,16 +5643,17 @@ impl Drop for ExecLoad {
 pub(crate) struct ExecImage<'a> {
     node: &'a Arc<VNode>,
     file: &'a dyn MappingIo,
+    mount: &'a MountPin,
     _load: ExecLoad,
     /// One claim per populated run of the image's file pages.
     population: Vec<PageClaim>,
 }
 
 impl<'a> ExecImage<'a> {
-    /// Admit an exec of `node`, read through the transfer `file` the exec
-    /// holds. A file with writers is not admitted: exec copies its pages
+    /// Admit an exec of `node`, found through `mount` and read through the transfer
+    /// `file` the exec holds. A file with writers is not admitted: exec copies its pages
     /// instead (10.3), and the copy is counted.
-    pub(crate) fn new(node: &'a Arc<VNode>, file: &'a dyn MappingIo) -> Option<Self> {
+    pub(crate) fn new(node: &'a Arc<VNode>, file: &'a dyn MappingIo, mount: &'a MountPin) -> Option<Self> {
         let mut inner = node.map.state.inner.lock();
         if inner.writers() != 0 {
             drop(inner);
@@ -5651,7 +5662,7 @@ impl<'a> ExecImage<'a> {
         }
         inner.exec_loads += 1;
         drop(inner);
-        Some(Self { node, file, _load: ExecLoad(node.map.clone()), population: Vec::new() })
+        Some(Self { node, file, mount, _load: ExecLoad(node.map.clone()), population: Vec::new() })
     }
 
     /// Read file pages `[first, first + count)` into the cache and hold them,
@@ -5723,7 +5734,8 @@ impl ExecImage<'_> {
         now: core::ops::Range<u64>,
     ) -> Result<Vma, &'static str> {
         let mut vma = Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, MmapFlags::PRIVATE);
-        vma.backing = Some(bind(self.node.clone(), ProcessId::new(0), pt, &vma, pgoff, false, None, true)?);
+        let binding = bind(self.node.clone(), ProcessId::new(0), pt, &vma, pgoff, false, None, true)?;
+        vma.backing = Some(binding.through(Some(self.mount.clone())));
         let flags = entry_flags(prot, false);
         let mut at = now.start;
         while at < now.end {
@@ -5838,7 +5850,7 @@ pub(crate) fn bind_pending(
         });
         id
     };
-    Ok(Binding { id, handle })
+    Ok(Binding { id, handle, mount: None })
 }
 
 fn is_window_vma(vma: &Vma) -> bool {
@@ -5966,6 +5978,7 @@ impl Binding {
         Ok(Binding {
             id,
             handle: self.handle.clone(),
+            mount: self.mount.clone(),
         })
     }
 }
@@ -6003,7 +6016,7 @@ pub(crate) fn isolate(
         (false, true) => &[end],
         (true, true) => &[start, end],
     };
-    let (head_id, handle) = (binding.id, binding.handle.clone());
+    let (head_id, handle, mount) = (binding.id, binding.handle.clone(), binding.mount.clone());
     vmas.try_reserve(cuts.len())
         .map_err(|_| "Out of memory for VMA split")?;
     let mut inner = handle.map.state.inner.lock();
@@ -6079,6 +6092,7 @@ pub(crate) fn isolate(
         vma.backing = Some(Binding {
             id: rec.id,
             handle: handle.clone(),
+            mount: mount.clone(),
         });
         if rec.writable_shared() {
             inner.writable_shared += 1;

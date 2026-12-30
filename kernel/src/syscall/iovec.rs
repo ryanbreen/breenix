@@ -486,10 +486,12 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     if len == 0 {
         return Ok(0);
     }
+    // A write decides once whether it is direct and synced.
+    let status = entry.status_flags();
     if let Some(file) = userspace {
         return if write {
             file.pwritev_once(offset, len, |allowed| gather(&vectors, 0..allowed, false))
-                .and_then(|bytes| super::synced::flushed(entry.status_flags(), bytes, |_| file.sync_written()))
+                .and_then(|bytes| super::synced::flushed(status, bytes, |_| file.sync_written()))
         } else {
             scatter(&vectors, &file.preadv_once(offset, len)?)
         };
@@ -498,7 +500,7 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
     // The backend sees one contiguous explicit-offset operation, even when
     // userspace supplied several buffers or opened the file with O_APPEND.
     if write {
-        super::direct_io::asked(entry.status_flags(), offset, len as u64)?;
+        super::direct_io::asked(status, offset, len as u64)?;
         let cred = crate::fs::permissions::Credentials::current(false)?;
         handlers::write_positional_file(
             fs.as_ref(),
@@ -509,9 +511,9 @@ fn transfer_open(entry: &FileDescriptor, ptr: u64, count: i32, offset: u64, writ
             cred.clears_set_id(),
             |length| user_bytes::take(&node, &vectors, length, false),
         )
-        .and_then(|bytes| super::synced::file(entry.status_flags(), fs.as_ref(), &node, offset, bytes))
+        .and_then(|bytes| super::synced::file(status, fs.as_ref(), &node, offset, bytes))
     } else {
-        let len = super::direct_io::begin_read(entry.status_flags(), fs.as_ref(), &node, offset, len as u64)? as usize;
+        let len = super::direct_io::begin_read(status, fs.as_ref(), &node, offset, len as u64)? as usize;
         read_into_vectors(fs.as_ref(), &node, offset, &vectors, len, entry.updates_atime())
     }
 }

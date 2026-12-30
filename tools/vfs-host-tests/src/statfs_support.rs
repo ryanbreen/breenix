@@ -2,10 +2,19 @@
 pub use crate::{mount_table, syscall_errno as errno, vfs::{mountinfo, FileSystem}};
 #[path = "../../../kernel/src/fs/vfs/mount.rs"]
 pub mod mount;
+#[path = "../../../kernel/src/fs/vfs/unmount.rs"]
+pub mod unmount;
 
 /// The maker of a filesystem that a test makes.
 pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
     (crate::fs::attrs::Kuid::ROOT, crate::fs::attrs::Kgid::ROOT);
+
+/// The mount that each filesystem was made as.
+pub fn storages() -> Vec<usize> {
+    let mut all = Vec::new();
+    mount::each_filesystem(|one| Ok::<(), ()>(all.push(one.number))).unwrap();
+    all
+}
 
 /// The one mount table that the tests of this process share.
 pub static TEST_MOUNTS: TestMounts = TestMounts(std::sync::Mutex::new(()));
@@ -25,8 +34,10 @@ impl TestMounts {
 
 impl Drop for HeldMounts {
     fn drop(&mut self) {
+        // After a test of a shutdown.
+        mount::go_on();
         let mut ids: Vec<_> = mount::list_mounts().into_iter().map(|(id, ..)| id).collect();
-        // Children first; a bind's source cannot go before the bind.
+        // Children first.
         while !ids.is_empty() {
             let before = ids.len();
             ids.retain(|id| mount::unmount(*id, true).is_err());

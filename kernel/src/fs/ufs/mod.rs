@@ -34,7 +34,6 @@ struct State {
     requests: RequestTable<Vec<u8>, Arc<Pending>, Answer>,
     dead: bool,
     detached: bool,
-    open_files: usize,
     releases: Option<alloc::boxed::Box<Release>>,
 }
 
@@ -131,27 +130,11 @@ pub fn get(id: u64) -> Result<Arc<Mount>, u64> {
         .ok_or(ENOTCONN as u64)
 }
 
-/// One open user file description, shared by dup/fork with its IpcFile.
-pub struct FileLease { mount: Arc<Mount>, _reference: crate::fs::vfs::mount_table::MountPin }
-
-pub fn open_file(id: u64) -> Result<FileLease, u64> {
+/// `get` for an open, which holds the mount by its descriptor or its working directory.
+fn serving(id: u64) -> Result<Arc<Mount>, u64> {
     let mount = get(id)?;
-    let reference;
-    {
-        let mut state = mount.state.lock();
-        if state.dead || state.detached {
-            return Err(ENOTCONN as u64);
-        }
-        reference = crate::fs::vfs::mount::pin(id as usize).map_err(|_| ENOTCONN as u64)?;
-        state.open_files = state.open_files.checked_add(1).ok_or(EMFILE as u64)?;
-    }
-    Ok(FileLease { mount, _reference: reference })
-}
-
-impl Drop for FileLease {
-    fn drop(&mut self) {
-        self.mount.state.lock().open_files -= 1;
-    }
+    let ended = mount.state.lock().ended();
+    if ended { Err(ENOTCONN as u64) } else { Ok(mount) }
 }
 
 /// EROFS for a change through read-only mount `id` (mount(2), MS_RDONLY).
@@ -402,7 +385,7 @@ impl IpcFile for Endpoint {
             return None;
         }
         let ended = u64::from(state.detached) + u64::from(state.dead);
-        Some((state.requests.submitted().wrapping_add(ended).wrapping_add(1), 1))
+        Some((state.requests.arrivals().wrapping_add(ended).wrapping_add(1), 1))
     }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         self.read_with_status(buf, count, false)
@@ -548,7 +531,6 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
             requests: RequestTable::new(),
             dead: false,
             detached: false,
-            open_files: 0,
             releases: None,
         }),
         readers: endpoint.readers.clone(),
@@ -567,20 +549,32 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     Ok(())
 }
 
-mod detach;
-
 fn umount(target: u64, flags: u64) -> Result<(), u64> {
+    use crate::fs::vfs::unmount::{MNT_DETACH, MNT_FORCE};
     let cred = crate::fs::permissions::Credentials::current(false)?;
     require(Operation::Mount)?;
-    detach::validate_flags(flags)?;
+    if flags & !(MNT_FORCE | MNT_DETACH) != 0 {
+        return Err(EINVAL as u64);
+    }
     let raw = userptr::copy_path_bytes_from_user(target)?;
     let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?;
     mount_ops::unmount_at(point, flags, &cred)
 }
 
-/// umount2(2) for a daemon's mount.
-pub(crate) fn detach(target: crate::fs::namei::Target, flags: u64) -> Result<(), u64> {
-    detach::mounted(target, flags)
+/// The last mount of the daemon's filesystem `bridge` has gone. The daemon reads that as the
+/// end, and what is open there, after MNT_FORCE, fails with ENOTCONN.
+pub(crate) fn unmounted(bridge: u64) {
+    let mount = {
+        let mut mounts = MOUNTS.lock();
+        let Some(index) = mounts.iter().position(|m| m.id == bridge) else { return };
+        mounts.remove(index)
+    };
+    {
+        let mut state = mount.state.lock();
+        state.detached = true;
+        state.disconnect();
+    }
+    mount.finish_ended();
 }
 
 pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> SyscallResult {

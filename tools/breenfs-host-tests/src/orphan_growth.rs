@@ -72,7 +72,7 @@ fn grow_root(fs: &Fs, mut edit: impl FnMut(usize) -> Result<(), Errno>) -> usize
 
 fn assert_writable(fs: &Fs) {
     let state = fs.inner.state.lock();
-    assert!(!state.failed, "the mount latched: {:?}", state.failure);
+    assert!(!state.failed, "the mount latched: {:?}", state.failure.get());
 }
 
 /// link prices its own item edits (reserve_metadata). The root split it

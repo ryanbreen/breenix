@@ -75,14 +75,21 @@ const STEP: usize = 8;
 /// and what is in memory can still be read. A mount never leaves this state.
 pub(crate) struct Stopped {
     since: AtomicBool,
+    /// Whether its device takes no writes (`MountDevice::set_read_only`), which can change.
+    /// Who may not wait for the mount's lock reads it here.
+    read_only: AtomicBool,
     /// Told once, for what is to be done without the disk.
     wake: fn(),
 }
 
 impl Stopped {
-    pub(crate) const fn new(wake: fn()) -> Self { Self { since: AtomicBool::new(false), wake } }
+    pub(crate) const fn new(wake: fn()) -> Self { Self { since: AtomicBool::new(false), read_only: AtomicBool::new(false), wake } }
 
     pub(crate) fn is_set(&self) -> bool { self.since.load(Ordering::Acquire) }
+
+    pub(crate) fn is_read_only(&self) -> bool { self.read_only.load(Ordering::Acquire) }
+
+    pub(crate) fn set_read_only(&self, read_only: bool) { self.read_only.store(read_only, Ordering::Release) }
 
     /// The one way into the state.
     pub(crate) fn enter(&self, why: &str) {

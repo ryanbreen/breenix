@@ -21,14 +21,20 @@ Other flags are refused.
 An endpoint read obtains one complete request. A buffer too small for the next
 message fails without consuming it. An endpoint write submits one complete
 reply; a short write is not a successful reply. Reads block when no work is
-queued; interrupted reads may be retried. Unmount detaches the namespace and
-wakes an idle daemon read with EOF. The directory's underlying ext2 contents
-become visible again. Plain unmount of a live mount with open file handles
-returns EBUSY without changing the mount. MNT_FORCE (1) or MNT_DETACH (2)
-permits unmount with open handles, invalidating them: pending and later
-operations fail with ENOTCONN. Detach releases the covered ext2 directory pin;
-open file leases retain mount storage until close. A daemon reply racing detach also
+queued; interrupted reads may be retried. The end of the mount wakes an idle
+daemon read with EOF, and the directory's underlying contents become visible
+again. Plain unmount returns EBUSY without changing the mount while anything
+uses it, also when the daemon has died. MNT_DETACH (2) takes the name away and
+nothing else: open files go on, and the daemon sees EOF when the last user
+goes. MNT_FORCE (1) ends the mount at once: pending and later operations on
+its files fail with ENOTCONN. With other mounts of the same filesystem left,
+it takes only this name away. A daemon reply racing the end also
 receives ENOTCONN, which the daemon may treat as a clean shutdown.
+
+A request ends with EINTR when a signal comes while it waits. One that changes
+something (a name, attributes, or data, and an open) ends so only until the
+server has it; from then on the caller waits for the answer, so that the
+change is not made twice. SIGKILL ends each wait.
 Daemon endpoint close or process exit marks the mount
 dead, including when an in-flight read retains the endpoint. Closing a duplicate
 of the bound endpoint also disconnects it. Pending callers wake with ENOTCONN; later operations return ENOTCONN

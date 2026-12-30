@@ -40,11 +40,16 @@ fn a_copy_that_fails_gives_the_record_back_unless_it_expired() {
     assert!(!table.is_taken(old));
     assert_eq!(table.take_next(), Some((old, "copying")));
     assert!(table.is_taken(old));
+    // The read that failed took epoll's edge with it, so this is news again.
+    let news = table.arrivals();
     table.give_back(old, "copying");
+    assert_ne!(table.arrivals(), news);
     assert!(!table.is_taken(old));
     assert_eq!(table.take_next(), Some((old, "copying")));
     assert_eq!(expired(&mut table, 10), [1]);
+    let news = table.arrivals();
     table.give_back(old, "copying");
+    assert_eq!(table.arrivals(), news, "it expired");
     assert!(table.is_taken(old));
     assert_eq!(table.take_next(), Some((live, "queued")));
     assert_eq!(table.peek_next(), None);
@@ -100,5 +105,5 @@ fn death_returns_pending_waiters_and_rejects_new_requests() {
     assert!(table.take_ended().next().is_none());
     assert_eq!(table.submit("new", 3, 10), Err(Error::Enotconn));
     // A refused request is not one that arrived.
-    assert_eq!(table.submitted(), 2);
+    assert_eq!(table.arrivals(), 2);
 }

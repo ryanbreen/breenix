@@ -532,6 +532,11 @@ impl OpenFileDescription {
         self.status.load(Ordering::Acquire)
     }
 
+    /// The mount the file was opened through, for a mapping of it.
+    pub(crate) fn mount_pin(&self) -> Option<crate::fs::vfs::mount_table::MountPin> {
+        self.mount.get().map(|held| held.pin().clone())
+    }
+
     /// Whether a read stamps the file's access time: not with O_NOATIME
     /// (open(2)), and not through a read-only mount (mount(2), MS_RDONLY).
     /// A directory's mount is known to its descriptor.

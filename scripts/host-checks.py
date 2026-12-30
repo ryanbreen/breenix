@@ -427,7 +427,6 @@ def python_check(root, group, path, timeout=900):
         "tests/breenfs_root_image_test.py": "cargo:tools/breenfs",
         "tests/metal_persistent_test.py": "cargo:tools/breenfs",
         "tests/suite_verdict_test.py": "cargo:tools/breenfs",
-        "tests/breenfs_unmount_host.py": "cargo:tools/vfs-host-tests",
         "tests/persistent_namespace_host.py": "cargo:tools/vfs-host-tests",
         "tests/console_reply_lock_test.py": "cargo:root",
         "tests/ext2_mount_data_io_test.py": "cargo:tools/ext2-host-tests",

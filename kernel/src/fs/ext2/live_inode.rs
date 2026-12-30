@@ -451,12 +451,6 @@ impl LiveInodes {
         }
     }
 
-    /// Whether a program has a file mapped.
-    #[cfg(not(test))]
-    pub fn is_mapped(&self) -> bool {
-        self.table.lock().objects.values().any(|object| !object.map.unbound())
-    }
-
     /// The first entry after `inode`.
     pub(super) fn next(&self, inode: u32) -> Option<Arc<LiveInode>> {
         use core::ops::Bound::{Excluded, Unbounded};
