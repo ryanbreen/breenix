@@ -200,11 +200,29 @@ impl Ext2Superblock {
     /// `s_snapshot_id`, which no system uses, gets the bits that make it hold.
     pub(super) fn store(&self, bytes: &mut [u8]) {
         const FREE: usize = 0x184;
+        const SUM: usize = 0x3fc;
+        /// What to change at `FREE` for each bit of the checksum: that bit alone, as
+        /// many steps back as there are bits from there to the checksum.
+        const BACK: [u32; 32] = {
+            let mut table = [0; 32];
+            let mut bit = 0;
+            while bit < 32 {
+                let (mut value, mut steps) = (1u32 << bit, 8 * (SUM - FREE));
+                while steps > 0 {
+                    value = if value >> 31 != 0 { (value ^ 0x82f6_3b78) << 1 | 1 } else { value << 1 };
+                    steps -= 1;
+                }
+                table[bit] = value;
+                bit += 1;
+            }
+            table
+        };
         // SAFETY: as in `is_whole`.
         bytes.copy_from_slice(unsafe { &*(self as *const Self).cast::<[u8; 1024]>() });
         if self.seed().is_some() {
-            let wanted = sum_before(long(bytes, 0x3fc), &bytes[FREE + 4..0x3fc]);
-            let free = sum_before(wanted, &[0; 4]) ^ sum(!0, &[&bytes[..FREE]]);
+            bytes[FREE..FREE + 4].fill(0);
+            let change = sum(!0, &[&bytes[..SUM]]) ^ long(bytes, SUM);
+            let free = (0..32).filter(|bit| change >> bit & 1 != 0).fold(0, |free, bit| free ^ BACK[bit]);
             bytes[FREE..FREE + 4].copy_from_slice(&free.to_le_bytes());
         }
     }
@@ -330,27 +348,6 @@ pub(super) fn is_inode(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> boo
     inode_sum(superblock, ino, raw).is_none_or(|(sum, is_long)| {
         sum & 0xffff == word(raw, 124) && (!is_long || sum >> 16 == word(raw, 130))
     })
-}
-
-/// What `sum` was before it went over `bytes`, when it is `after` behind them.
-fn sum_before(after: u32, bytes: &[u8]) -> u32 {
-    /// Eight steps back from each first byte.
-    const BACK: [u32; 256] = {
-        let mut table = [0; 256];
-        let mut first = 0;
-        while first < 256 {
-            let mut value = (first as u32) << 24;
-            let mut bit = 0;
-            while bit < 8 {
-                value = if value >> 31 != 0 { (value ^ 0x82f6_3b78) << 1 | 1 } else { value << 1 };
-                bit += 1;
-            }
-            table[first] = value;
-            first += 1;
-        }
-        table
-    };
-    bytes.iter().rev().fold(after, |sum, byte| sum << 8 ^ BACK[(sum >> 24) as usize] ^ u32::from(*byte))
 }
 
 /// Put the checksum into inode `ino`, all of whose bytes are `raw`.
