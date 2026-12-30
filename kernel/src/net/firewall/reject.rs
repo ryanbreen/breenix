@@ -20,7 +20,7 @@ const ACK: u8 = 16;
 
 /// The connection of an answer to a packet of the connection `seen`: it is about
 /// that one, and goes the other way.
-fn answers(seen: Seen) -> Seen {
+pub fn answers(seen: Seen) -> Seen {
     match seen.entry {
         Some((reply, status)) => Seen { state: track::RELATED, entry: Some((!reply, status)) },
         None => Seen { state: track::INVALID, entry: None },
@@ -77,9 +77,11 @@ pub fn answer4(ip: &Ipv4Packet, reject: Reject, seen: Option<Seen>) {
         // No route, the port, the host, and a prohibition (nft(8)).
         Reject::Either(code) => [0, 3, 1, 13][usize::from(code & 3)],
     };
-    // Of a packet on its way out, the error is from this host itself.
-    let from = if super::super::is_local_addr(ip.dst_ip) { ip.dst_ip } else { ip.src_ip };
-    icmp::send_error_as(&Ipv4Packet { dst_ip: from, ..*ip }, ip.payload, (ICMP_DEST_UNREACHABLE, code), seen);
+    // Of a packet on its way out or through, the error is from this host itself.
+    let config = super::super::config();
+    let own = [ip.dst_ip, ip.src_ip].into_iter().find(|addr| config.is_local(*addr));
+    let from = own.unwrap_or_else(|| config.source(ip.src_ip));
+    icmp::tell(ip, from, (ICMP_DEST_UNREACHABLE, code), 0, seen);
 }
 
 pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
@@ -104,8 +106,9 @@ pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
         Reject::Either(code) => [0, 4, 3, 1][usize::from(code & 3)],
     };
     let own = |addr: &ipv6::Addr| *addr == ipv6::LOOPBACK || inet6::is_own(addr);
-    let from = if own(&ip.dst) { ip.dst } else { ip.src };
+    let here = [ip.dst, ip.src].into_iter().find(own);
+    let Some(from) = here.or_else(|| inet6::source_to(&ip.src)) else { return };
     // What this host sent itself is answered however often it comes.
     let link = if own(&ip.src) { Link::Loopback } else { ip.link };
-    inet6::refuse(&Ipv6Packet { dst: from, link, ..*ip }, (icmpv6::DESTINATION_UNREACHABLE, code), sender);
+    inet6::tell(&Ipv6Packet { link, ..*ip }, &from, (icmpv6::DESTINATION_UNREACHABLE, code), 0, sender);
 }

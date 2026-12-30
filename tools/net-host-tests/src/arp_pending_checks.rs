@@ -3,8 +3,8 @@
 //! arrives, expires, or is dropped and counted; and replaying the queue
 //! leaves the loopback queue's byte charge alone.
 use super::arp_checks::serial;
-use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets};
-use super::{DURING_SEND, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
+use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets, run_due, Forwarded};
+use super::{icmp, DURING_SEND, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
 use core::sync::atomic::Ordering;
 
 const HOP: [u8; 4] = [10, 0, 2, 30];
@@ -19,7 +19,7 @@ fn sent() -> usize {
 }
 
 fn queue(hop: [u8; 4]) {
-    enqueue_arp_pending(hop, vec![vec![0x45; 20]]).unwrap();
+    enqueue_arp_pending(hop, vec![vec![0x45; 20]], false, None).unwrap();
 }
 
 /// Start each check at its own time with an empty queue, and leave it empty:
@@ -82,7 +82,7 @@ fn a_replay_keeps_to_an_mtu_lowered_meanwhile() {
     let _serial = serial();
     let _fresh = Fresh::start();
     for len in [1028, 576] {
-        enqueue_arp_pending(HOP, vec![vec![0x45; len]]).unwrap();
+        enqueue_arp_pending(HOP, vec![vec![0x45; len]], false, None).unwrap();
     }
     let (before, drops) = (sent(), counted_drops());
     MTU.store(576, Ordering::Relaxed);
@@ -99,16 +99,53 @@ fn a_datagram_waits_whole_or_not_at_all() {
     let _fresh = Fresh::start();
     let fragments = |count: usize| vec![vec![0x45; 1500]; count];
     let before = sent();
-    enqueue_arp_pending(HOP, fragments(23)).unwrap();
+    enqueue_arp_pending(HOP, fragments(23), false, None).unwrap();
     flush_arp_pending_packets(&HOP, &HOP_MAC);
     assert_eq!(sent(), before + 23);
     // Three of the longest datagrams have room. Nothing of a fourth is kept.
     for _ in 0..3 {
-        enqueue_arp_pending(HOP, fragments(45)).unwrap();
+        enqueue_arp_pending(HOP, fragments(45), false, None).unwrap();
     }
-    assert!(enqueue_arp_pending(HOP, fragments(45)).is_err());
+    assert!(enqueue_arp_pending(HOP, fragments(45), false, None).is_err());
     flush_arp_pending_packets(&HOP, &HOP_MAC);
     assert_eq!(sent(), before + 23 + 3 * 45);
+}
+
+/// The next hop of a packet that is forwarded is asked for three times, and then
+/// its sender is told. Such packets leave half of the places to this host's own.
+#[test]
+fn a_forwarded_packet_s_sender_is_told_when_nobody_answers() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    let quote = |last: u8| {
+        let mut quote = vec![0x45; 20];
+        quote[12..16].copy_from_slice(&[10, 9, 0, last]);
+        Some(Forwarded { quote, seen: None })
+    };
+    for last in 0..8 {
+        enqueue_arp_pending(HOP, vec![vec![0x45; 20]], true, quote(last)).unwrap();
+    }
+    assert!(enqueue_arp_pending(HOP, vec![vec![0x45; 20]], true, quote(8)).is_err());
+    queue(OTHER_HOP);
+    let wait = |ms: u64| {
+        crate::time::NOW_MS.fetch_add(ms, Ordering::Relaxed);
+        let before = sent();
+        let next = run_due();
+        (sent() - before, next.map(|next| next - crate::time::NOW_MS.load(Ordering::Relaxed)))
+    };
+    icmp::TOLD.lock().clear();
+    assert_eq!(wait(999), (0, Some(1)));
+    assert_eq!(wait(1), (8, Some(1000)));
+    assert_eq!(wait(1000), (8, Some(1000)));
+    assert_eq!(wait(999), (0, Some(1)));
+    assert_eq!(*icmp::TOLD.lock(), []);
+    assert_eq!(wait(1), (0, None));
+    let told: Vec<_> = (0..8).map(|last| ([10, 9, 0, last], (3, 1))).collect();
+    assert_eq!(*icmp::TOLD.lock(), told);
+    // This host's own still waits.
+    let before = sent();
+    flush_arp_pending_packets(&OTHER_HOP, &HOP_MAC);
+    assert_eq!(sent(), before + 1);
 }
 
 /// Another context fills the queue while a reply replays it; what cannot go

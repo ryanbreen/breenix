@@ -20,22 +20,22 @@ pub enum TxError {
     NoBufs,
     MsgSize,
 }
-pub struct Config {
+pub struct NetConfig {
     pub ip_addr: [u8; 4],
     pub gateway: [u8; 4],
 }
-impl Config {
+impl NetConfig {
     pub fn is_local(&self, addr: [u8; 4]) -> bool {
         addr[0] == 127 || addr == self.ip_addr
     }
 }
-pub fn config() -> Config {
-    Config {
+pub fn config() -> NetConfig {
+    NetConfig {
         ip_addr: [10, 0, 2, 15],
         gateway: [10, 0, 2, 2],
     }
 }
-pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
+pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_local(addr)
 }
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
@@ -138,7 +138,7 @@ pub mod igmp {
     }
 }
 pub mod parts {
-    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<Vec<u8>> {
+    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<(Vec<u8>, usize)> {
         unreachable!("no fragment is sent")
     }
 }
@@ -148,6 +148,10 @@ pub fn since_midnight() -> u32 {
 #[allow(dead_code)] // IPv4 takes the least of it.
 #[path = "../tools/test-support/no_firewall.rs"]
 pub mod firewall;
+#[path = "../tools/test-support/no_forward.rs"]
+pub mod forward;
+#[path = "../tools/test-support/no_arp_pending.rs"]
+pub mod arp_pending;
 pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link, _: firewall::Pass) -> Result<(), TxError> {
     unreachable!("no local delivery is tried again")
 }
@@ -349,7 +353,7 @@ pub mod time {
         0
     }
 }
-pub fn is_broadcast_addr_in(_: &Config, addr: [u8; 4]) -> bool {
+pub fn is_broadcast_addr_in(_: &NetConfig, addr: [u8; 4]) -> bool {
     is_broadcast_addr(addr)
 }
 

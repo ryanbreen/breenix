@@ -7,8 +7,8 @@
 
 use core::sync::atomic::Ordering;
 
-use super::expr::{Base, Compare, Ct, Expr, Log, Meta, Reject, Verdict, REGISTERS};
-use super::ruleset::{Hook, Ruleset, DEPTH};
+use super::expr::{Base, Compare, Ct, Expr, Log, Meta, Nat, Reg, Reject, Translates, Verdict, REGISTERS};
+use super::ruleset::{Hook, Ruleset, DEPTH, INET, IPV6};
 use super::track::Seen;
 
 /// An interface, or none.
@@ -126,6 +126,38 @@ pub struct Around<'a> {
     /// Which processor this is.
     pub cpu: u32,
     pub log: &'a mut dyn FnMut(&Log, &Packet, Hook),
+    /// What a rule has the packet's connection translated to.
+    pub choice: Option<Choice>,
+}
+
+/// A translation, with what a rule had in its registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub what: Translates,
+    pub addrs: Option<([u8; 16], [u8; 16])>,
+    pub ports: Option<(u16, u16)>,
+    pub flags: u32,
+}
+
+impl Choice {
+    fn of(nat: &Nat, registers: &[u8; REGISTERS]) -> Self {
+        let bytes = |at: Reg, len: usize| {
+            let mut value = [0; 16];
+            if let Some(held) = registers.get(at.at()..at.at() + len) {
+                value[..len].copy_from_slice(held);
+            }
+            value
+        };
+        let port = |at: Reg| {
+            let [high, low, ..] = bytes(at, 2);
+            u16::from_be_bytes([high, low])
+        };
+        let len = if nat.family == IPV6 { 16 } else { 4 };
+        let addrs = nat.addrs.map(|(first, last)| (bytes(first, len), bytes(last, len)));
+        // A map can have them the wrong way around.
+        let ports = nat.ports.map(|(first, last)| (port(first), port(last).max(port(first))));
+        Self { what: nat.what, addrs, ports, flags: nat.flags }
+    }
 }
 
 /// What becomes of the packet.
@@ -137,11 +169,13 @@ pub enum Outcome {
     Reject(Reject),
 }
 
-/// Run the chains at `hook`, one after another until one does not accept.
-pub fn run(rules: &Ruleset, hook: Hook, packet: &Packet, around: &mut Around) -> Outcome {
-    for &start in rules.starts(hook, packet.v6) {
+/// Run the chains `starts` of `hook`, one after another until one does not
+/// accept, or has the connection translated.
+pub fn run(rules: &Ruleset, hook: Hook, starts: &[u32], packet: &Packet, around: &mut Around) -> Outcome {
+    for &start in starts {
         let drops = rules.chain(start).and_then(|chain| chain.start).is_none_or(|start| start.drops);
         match walk(rules, start, hook, packet, around) {
+            Some(Outcome::Accept) if around.choice.is_some() => break,
             Some(Outcome::Accept) => {}
             None if !drops => {}
             None => return Outcome::Drop,
@@ -343,6 +377,11 @@ fn step(
             Step::Next
         }
         Expr::Reject(reject) => Step::Reject(*reject),
+        Expr::Nat(nat) if nat.family != INET && (nat.family == IPV6) != packet.v6 => Step::Break,
+        Expr::Nat(nat) => {
+            around.choice = Some(Choice::of(nat, registers));
+            Step::Say(Verdict::Accept)
+        }
     }
 }
 

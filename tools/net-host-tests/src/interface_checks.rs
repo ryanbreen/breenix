@@ -487,7 +487,7 @@ fn snmp_pairs_each_observed_name_with_its_count() {
         retransmitted: 3,
     };
     let mut text = String::new();
-    counters::snmp(&mut text, 64, &tcp).unwrap();
+    counters::snmp(&mut text, 64, false, &tcp).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), 10);
     assert_eq!(lines[0], "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards InDelivers OutRequests OutDiscards OutNoRoutes ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits");

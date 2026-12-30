@@ -328,6 +328,17 @@ impl<'a> Ipv6Packet<'a> {
     }
 }
 
+/// The extension header `next` at the start of `rest`, if it is one that others
+/// follow and is whole.
+pub fn chained(next: u8, rest: &[u8]) -> Option<&[u8]> {
+    matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING).then(|| extension(next, rest)).flatten()
+}
+
+/// Whether hosts on the way read the extension header `next`.
+pub fn is_for_routers(next: u8) -> bool {
+    matches!(next, HOP_BY_HOP | ROUTING)
+}
+
 /// Whether `rest`, whose first header is `next`, reaches past the extension
 /// headers.
 pub fn shows_upper(mut next: u8, mut rest: &[u8]) -> bool {

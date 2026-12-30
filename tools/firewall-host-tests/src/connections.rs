@@ -23,8 +23,8 @@ impl Wire {
 
     /// What a packet is, and let it pass.
     fn note(&self, packet: &crate::run::Packet) -> u32 {
-        let (Seen { state, .. }, birth) = self.table.look(packet, self.now);
-        assert!(birth.is_none_or(|birth| self.table.add(birth, self.now)));
+        let (Seen { state, .. }, trip) = self.table.look(packet, self.now);
+        assert!(trip.birth.is_none_or(|birth| self.table.add(birth, self.now)));
         state
     }
 
@@ -243,8 +243,8 @@ fn a_table_of_open_connections_takes_no_other() {
         for port in 0..64 {
             let (there, back) = (format!("10.1.{}.{}", host / 256, host % 256), "10.0.0.1");
             let first = ip(&there, back, TCP, &tcp(port, 80, SYN, 100, 0, 0));
-            let (_, birth) = wire.table.look(&packet(&first, ETH0), wire.now);
-            if !birth.is_none_or(|birth| wire.table.add(birth, wire.now)) {
+            let (_, trip) = wire.table.look(&packet(&first, ETH0), wire.now);
+            if !trip.birth.is_none_or(|birth| wire.table.add(birth, wire.now)) {
                 break 'fill;
             }
             wire.pass(&ip(back, &there, TCP, &tcp(80, port, SYN | ACK, 500, 101, 0)));
@@ -277,9 +277,9 @@ fn damaged_packets_find_a_place_or_none() {
         let whole = packet(&bytes, ETH0);
         let (head, body) = bytes.split_at(random.below(bytes.len()));
         let split = crate::run::Packet { head, body, ..whole };
-        let (seen, birth) = wire.table.look(&split, wire.now);
-        assert!(birth.is_none() || seen.state == NEW);
-        birth.map(|birth| wire.table.add(birth, wire.now));
+        let (seen, trip) = wire.table.look(&split, wire.now);
+        assert!(trip.birth.is_none() || seen.state == NEW);
+        trip.birth.map(|birth| wire.table.add(birth, wire.now));
         let log = crate::expr::Log { prefix: Vec::new(), level: 4, flags: 7 };
         assert!(crate::log::Line { log: &log, packet: &split }.to_string().starts_with("IN=eth0 "));
     }

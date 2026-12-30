@@ -218,6 +218,17 @@ impl<'a> Scope<'a> {
         Ok(register)
     }
 
+    /// The registers of the first and the last of a range, of `len` bytes each:
+    /// the same one without a last.
+    fn pair(&self, first: Option<Attribute>, last: Option<Attribute>, len: usize) -> Result<Option<(Reg, Reg)>, Fault> {
+        if first.is_none() {
+            return if last.is_some() { Err(EINVAL.into()) } else { Ok(None) };
+        }
+        let from = self.reads(first, len)?;
+        let to = if last.is_some() { self.reads(last, len)? } else { from };
+        Ok(Some((from, to)))
+    }
+
     /// The register that `attribute` names, of which `len` bytes are read.
     fn reads(&self, attribute: Option<Attribute>, len: usize) -> Result<Reg, Fault> {
         let (register, words) = Self::register(attribute, len)?;
@@ -365,6 +376,44 @@ pub enum Reject {
     Either(u8),
 }
 
+/// What is translated of a connection, and to what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Translates {
+    Source,
+    Destination,
+    /// The source, to the address of the interface that it leaves by.
+    Masquerade,
+    /// The destination, to this host.
+    Redirect,
+}
+
+/// `snat`, `dnat`, `masquerade`, and `redirect` (nft(8), "NAT STATEMENTS").
+#[derive(Clone, Copy, Debug)]
+pub struct Nat {
+    pub what: Translates,
+    /// The family that its addresses are of, or both.
+    pub family: u8,
+    /// Where the first and the last address of a range are, and the ports.
+    pub addrs: Option<(Reg, Reg)>,
+    pub ports: Option<(Reg, Reg)>,
+    pub flags: u32,
+}
+
+// The flags of a translation. The first two are for a list alone.
+const NAT_ADDRESSES: u32 = 1;
+const NAT_PORTS: u32 = 2;
+const NAT_RANDOM: u32 = 4;
+pub const NAT_PERSISTENT: u32 = 8;
+const NAT_FULLY_RANDOM: u32 = 16;
+/// Either has another port than the packet's own.
+pub const NAT_ANY_PORT: u32 = NAT_RANDOM | NAT_FULLY_RANDOM;
+
+/// What the chains at some hooks alone can do.
+pub const MASQUERADES: u8 = 1;
+pub const DISGUISES: u8 = 2;
+pub const REDIRECTS: u8 = 4;
+pub const REJECTS: u8 = 8;
+
 #[derive(Debug)]
 pub enum Expr {
     Meta { key: Meta, to: Reg },
@@ -381,6 +430,7 @@ pub enum Expr {
     Limit(Box<Limit>),
     Log(Box<Log>),
     Reject(Reject),
+    Nat(Nat),
 }
 
 /// The attributes of one expression, by their kinds. Each has fewer than 12.
@@ -592,8 +642,50 @@ fn read(attributes: Attributes, scope: &mut Scope) -> Result<Expr, Fault> {
                 _ => return Err(EINVAL.into()),
             }))
         }
+        b"nat" => {
+            let [_, kind, family, addr, last_addr, port, last_port, flags, ..] = parts(0b1111111)?;
+            let what = match number(kind)? {
+                0 => Translates::Source,
+                1 => Translates::Destination,
+                _ => return Err(EINVAL.into()),
+            };
+            let family = number(family)?;
+            // An address of either version has no length.
+            let len = match (family, addr) {
+                (2, _) => 4,
+                (10, _) => 16,
+                (1, None) => 0,
+                _ => return Err(EINVAL.into()),
+            };
+            let nat = Nat { what, family: family as u8, addrs: scope.pair(addr, last_addr, len)?, ports: None, flags: 0 };
+            read_nat(nat, scope, (port, last_port), flags)
+        }
+        b"masq" | b"redir" => {
+            let [_, first, second, third, ..] = parts(0b111)?;
+            let masquerades = name == b"masq";
+            let what = if masquerades { Translates::Masquerade } else { Translates::Redirect };
+            let (flags, ports) = if masquerades { (first, (second, third)) } else { (third, (first, second)) };
+            read_nat(Nat { what, family: 1, addrs: None, ports: None, flags: 0 }, scope, ports, flags)
+        }
         _ => Err(ENOENT.into()),
     }
+}
+
+/// The ports and the flags of a translation.
+fn read_nat(
+    nat: Nat,
+    scope: &Scope,
+    (port, last_port): (Option<Attribute>, Option<Attribute>),
+    flags: Option<Attribute>,
+) -> Result<Expr, Fault> {
+    let ports = scope.pair(port, last_port, 2)?;
+    let flags = or_none(flags)?;
+    // A network to a network, and an offset in a range of ports.
+    if flags & !(NAT_ADDRESSES | NAT_PORTS | NAT_ANY_PORT | NAT_PERSISTENT) != 0 {
+        return Err(EOPNOTSUPP.into());
+    }
+    let told = if nat.addrs.is_some() { NAT_ADDRESSES } else { 0 } | if ports.is_some() { NAT_PORTS } else { 0 };
+    Ok(Expr::Nat(Nat { ports, flags: flags | told, ..nat }))
 }
 
 impl Expr {
@@ -604,6 +696,19 @@ impl Expr {
             Self::Payload { base, offset, len, .. } if *base == wanted => *offset as usize + usize::from(*len),
             // A TCP header, for one, without its options.
             Self::Ct { .. } | Self::Log(_) | Self::Reject(_) => 20,
+            _ => 0,
+        }
+    }
+
+    /// Which of the things it does that not every chain can.
+    pub fn needs(&self) -> u8 {
+        match self {
+            Self::Reject(_) => REJECTS,
+            Self::Nat(nat) => match nat.what {
+                Translates::Masquerade => MASQUERADES,
+                Translates::Source => DISGUISES,
+                Translates::Destination | Translates::Redirect => REDIRECTS,
+            },
             _ => 0,
         }
     }
@@ -631,6 +736,9 @@ impl Expr {
             Self::Limit(_) => b"limit",
             Self::Log(_) => b"log",
             Self::Reject(_) => b"reject",
+            Self::Nat(Nat { what: Translates::Masquerade, .. }) => b"masq",
+            Self::Nat(Nat { what: Translates::Redirect, .. }) => b"redir",
+            Self::Nat(_) => b"nat",
         };
         out.text(EXPR_NAME as u16, name);
         let data = out.nest(EXPR_DATA as u16);
@@ -723,6 +831,37 @@ impl Expr {
                 out.u32(1, kind);
                 if let Some(code) = code {
                     out.attribute(2, &[*code]);
+                }
+            }
+            Self::Nat(nat) => {
+                let mut range = |at: u16, pair: Option<(Reg, Reg)>| {
+                    if let Some((first, last)) = pair {
+                        out.u32(at, first.number());
+                        out.u32(at + 1, last.number());
+                    }
+                };
+                match nat.what {
+                    Translates::Masquerade => {
+                        range(2, nat.ports);
+                        if nat.flags != 0 {
+                            out.u32(1, nat.flags);
+                        }
+                    }
+                    Translates::Redirect => {
+                        range(1, nat.ports);
+                        if nat.flags != 0 {
+                            out.u32(3, nat.flags);
+                        }
+                    }
+                    Translates::Source | Translates::Destination => {
+                        range(3, nat.addrs);
+                        range(5, nat.ports);
+                        out.u32(1, (nat.what == Translates::Destination).into());
+                        out.u32(2, nat.family.into());
+                        if nat.flags != 0 {
+                            out.u32(7, nat.flags);
+                        }
+                    }
                 }
             }
         }

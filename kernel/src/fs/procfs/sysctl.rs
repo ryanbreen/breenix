@@ -4,6 +4,7 @@
 use crate::ipc::pipe::{USER_PAGES_HARD, USER_PAGES_SOFT};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::fs::permissions::{Credentials, InodeAttrs, Kgid, Kuid};
+use crate::net::forward::{self, Place, Setting};
 use crate::process::capability::SYS_RESOURCE;
 use crate::process::namespace::Kind;
 use crate::process::namespaces::{require_names, user_ns, with_names};
@@ -86,6 +87,20 @@ catalog! {
     IpForward => "/net/ipv4/ip_forward",
     DefaultTtl => "/net/ipv4/ip_default_ttl",
     LocalPortRange => "/net/ipv4/ip_local_port_range",
+    Ipv4Conf => "/net/ipv4/conf",
+    Ipv4All => "/net/ipv4/conf/all",
+    Forwards4All => "/net/ipv4/conf/all/forwarding",
+    RedirectsAll => "/net/ipv4/conf/all/send_redirects",
+    Ipv4Default => "/net/ipv4/conf/default",
+    Forwards4Default => "/net/ipv4/conf/default/forwarding",
+    RedirectsDefault => "/net/ipv4/conf/default/send_redirects",
+    // By the name that the interface has until it is renamed.
+    Ipv4Ethernet => "/net/ipv4/conf/eth0",
+    Forwards4Ethernet => "/net/ipv4/conf/eth0/forwarding",
+    RedirectsEthernet => "/net/ipv4/conf/eth0/send_redirects",
+    Ipv4Loopback => "/net/ipv4/conf/lo",
+    Forwards4Loopback => "/net/ipv4/conf/lo/forwarding",
+    RedirectsLoopback => "/net/ipv4/conf/lo/send_redirects",
     Route => "/net/ipv4/route",
     RouteFlush => "/net/ipv4/route/flush",
     SynAckRetries => "/net/ipv4/tcp_synack_retries",
@@ -113,11 +128,15 @@ catalog! {
     TemporaryDefault => "/net/ipv6/conf/default/use_tempaddr",
     AcceptRaDefault => "/net/ipv6/conf/default/accept_ra",
     AutoconfDefault => "/net/ipv6/conf/default/autoconf",
+    Forwards6Default => "/net/ipv6/conf/default/forwarding",
+    Forwards6All => "/net/ipv6/conf/all/forwarding",
     TemporaryAll => "/net/ipv6/conf/all/use_tempaddr",
     AcceptRaAll => "/net/ipv6/conf/all/accept_ra",
     AutoconfAll => "/net/ipv6/conf/all/autoconf",
-    // By the name that the interface has until it is renamed.
     Ipv6Ethernet => "/net/ipv6/conf/eth0",
+    Forwards6Ethernet => "/net/ipv6/conf/eth0/forwarding",
+    Ipv6Loopback => "/net/ipv6/conf/lo",
+    Forwards6Loopback => "/net/ipv6/conf/lo/forwarding",
     TemporaryEthernet => "/net/ipv6/conf/eth0/use_tempaddr",
     AcceptRaEthernet => "/net/ipv6/conf/eth0/accept_ra",
     AutoconfEthernet => "/net/ipv6/conf/eth0/autoconf",
@@ -241,12 +260,18 @@ impl Sys {
                 | Self::Net
                 | Self::Core
                 | Self::Ipv4
+                | Self::Ipv4Conf
+                | Self::Ipv4All
+                | Self::Ipv4Default
+                | Self::Ipv4Ethernet
+                | Self::Ipv4Loopback
                 | Self::Route
                 | Self::Ipv6
                 | Self::Ipv6Conf
                 | Self::Ipv6Default
                 | Self::Ipv6All
                 | Self::Ipv6Ethernet
+                | Self::Ipv6Loopback
                 | Self::Netfilter
                 | Self::User
                 | Self::Vm
@@ -264,7 +289,7 @@ impl Sys {
     }
 
     pub fn writable(self) -> bool {
-        self.limits().is_some() || matches!(
+        self.limits().is_some() || self.forwards().is_some() || matches!(
             self,
             Self::Hostname
                 | Self::NsLastPid
@@ -291,6 +316,27 @@ impl Sys {
                 | Self::InotifyInstances
                 | Self::InotifyWatches
         )
+    }
+
+    /// What it tells of packets for other hosts, and of which interfaces.
+    /// `ip_forward` is the setting of all.
+    pub fn forwards(self) -> Option<(Setting, Place)> {
+        use Place::*;
+        Some(match self {
+            Self::IpForward | Self::Forwards4All => (Setting::Forwards4, All),
+            Self::Forwards4Default => (Setting::Forwards4, Default),
+            Self::Forwards4Ethernet => (Setting::Forwards4, Ethernet),
+            Self::Forwards4Loopback => (Setting::Forwards4, Loopback),
+            Self::Forwards6All => (Setting::Forwards6, All),
+            Self::Forwards6Default => (Setting::Forwards6, Default),
+            Self::Forwards6Ethernet => (Setting::Forwards6, Ethernet),
+            Self::Forwards6Loopback => (Setting::Forwards6, Loopback),
+            Self::RedirectsAll => (Setting::Redirects, All),
+            Self::RedirectsDefault => (Setting::Redirects, Default),
+            Self::RedirectsEthernet => (Setting::Redirects, Ethernet),
+            Self::RedirectsLoopback => (Setting::Redirects, Loopback),
+            _ => return None,
+        })
     }
 
     /// The kind of namespace whose number a file of `/proc/sys/user` limits.
@@ -543,7 +589,11 @@ impl Sys {
                 self.watch_limit().store(limit, Ordering::Relaxed);
                 Ok(())
             }
-            _ => Err(EROFS as u64),
+            _ => {
+                let (setting, place) = self.forwards().ok_or(EROFS as u64)?;
+                forward::set(setting, place, interface_setting(bytes)?);
+                Ok(())
+            }
         }
     }
 
