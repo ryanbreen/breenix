@@ -77,7 +77,7 @@ GROUPS = {
     "rust-host-crates": "Kernel host-test crates (tools/*-host-tests)",
     "rust-crates": "Standalone crates with tests outside the three workspaces",
     "rust-toolchain": "Packages of the toolchain workspace",
-    "rust-commands": "Packages of the userspace/commands workspace",
+    "rust-commands": "Packages of the userspace/commands and userspace/breenfs workspaces",
     "swift": "Swift packages (swift test)",
     "kernel-x86": "x86-64 kernel build profiles",
     "kernel-arm64": "ARM64 kernel build profiles (LLVM assembler)",
@@ -640,7 +640,8 @@ def discover(root=ROOT):
                             timeout=1800, lock="cargo:root"))
 
     # rust: the other workspaces
-    for workspace, group in (("toolchain", "rust-toolchain"), ("userspace/commands", "rust-commands")):
+    for workspace, group in (("toolchain", "rust-toolchain"), ("userspace/commands", "rust-commands"),
+                             ("userspace/breenfs", "rust-commands")):
         for crate in _members(root, workspace):
             name = _package_name(crate)
             argv = ["cargo", "test", "-p", name]
@@ -659,8 +660,9 @@ def discover(root=ROOT):
 
     # rust: standalone crates
     workspace_paths = {root.resolve()} | {c.resolve() for c in root_members}
-    workspace_paths |= {c.resolve() for w in ("toolchain", "userspace/commands") for c in _members(root, w)}
-    workspace_paths |= {(root / "toolchain").resolve(), (root / "userspace/commands").resolve()}
+    workspace_paths |= {c.resolve() for w in ("toolchain", "userspace/commands", "userspace/breenfs") for c in _members(root, w)}
+    workspace_paths |= {(root / "toolchain").resolve(), (root / "userspace/commands").resolve(),
+                        (root / "userspace/breenfs").resolve()}
     serial = serial_test_crates(root)
     fixtures = ("toolchain/corpus", "toolchain/rust-host", "toolchain/rt", "sdk/templates", "userspace/",
                 "scripts/fixtures", "tests/fixtures")

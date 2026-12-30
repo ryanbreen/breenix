@@ -45,7 +45,7 @@ def main():
 
     # Create writable copy of ext2 disk
     ext2_writable = os.path.join(OUTPUT_DIR, "ext2-writable.img")
-    os.system(f"cp {EXT2_DISK} {ext2_writable}")
+    os.system(f"cp $(python3 {BREENIX_ROOT}/scripts/test_image.py aarch64) {ext2_writable}")
 
     if not os.path.exists(KERNEL):
         print(f"ERROR: Kernel not found: {KERNEL}")

@@ -4,6 +4,7 @@
 //! the finding is that evaluator's verdict on the selected generation.
 
 use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -44,8 +45,8 @@ impl BlockDevice for Image {
 /// for another reason, such as invalid FREE stock or the evaluator's work
 /// limit, still reports RS2 beside the format finding.
 pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)> {
-    let file = File::open(path).ok()?;
-    let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
+    let mut file = File::open(path).ok()?;
+    let blocks = file.seek(SeekFrom::End(0)).ok()? / BLOCK_SIZE as u64;
     let image = Image(file, blocks);
     let selected = recover::recover(&image, false).ok()?;
     let root = service::single_root(&image, &selected).ok()??;

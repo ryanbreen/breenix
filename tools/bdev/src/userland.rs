@@ -4,6 +4,8 @@
 //! /usr, and /lib are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
 
+pub(super) mod test_files;
+
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
 use super::{GUSKIT, GUSKIT_APP, TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
@@ -20,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use test_files::Ours;
 
 const STATE: &str = "/var/lib/btest";
 /// Beside btest's installed.json, whose readers expect one history per package.
@@ -1833,10 +1836,12 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-/// The paths of a build that a machine on the internet does not take, by the image's own rule.
-pub(super) fn left_out(repo: &Path, wanted: &Tree) -> Result<Vec<String>> {
+/// The paths of a build that no box takes, because only our tests need them, and for a machine on the
+/// internet also what that does not take, by the images' own rule.
+pub(super) fn left_out(repo: &Path, wanted: &Tree, cloud: bool) -> Result<Vec<String>> {
     let mut child = Command::new("python3")
         .arg(repo.join("scripts/cloud/left_out.py"))
+        .args((!cloud).then_some("--tests"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -2555,11 +2560,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         (sources, only, built)
     };
     let (files, mut wanted) = built;
-    if cloud {
-        for path in left_out(repo, &wanted)? {
+    if cloud || whole {
+        for path in left_out(repo, &wanted, cloud)? {
             wanted.remove(&path);
         }
     }
+    let ours = if whole { Some(Ours::of(repo)?) } else { None };
     drop(lock);
     // A command can be another name of a program. What was built is the program.
     let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();
@@ -2585,7 +2591,13 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             live.reached(&mut record)?;
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
-        let (found, left) = live.survey(&wanted, &only, &record)?;
+        for line in ours.iter().map(|ours| live.without_tests(ours)).collect::<Result<Vec<_>>>()?.concat() {
+            eprintln!("{line}");
+        }
+        let (mut found, mut left) = live.survey(&wanted, &only, &record)?;
+        if whole {
+            live.suites(&files.path().join("programs"), &mut found, &mut left)?;
+        }
         let mut changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
         let stays = live.keep(&mut changes)?;
         for (path, why) in &stays {

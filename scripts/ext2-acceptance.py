@@ -14,7 +14,7 @@ if (out/'qemu.pid').exists(): raise RuntimeError('retain the previous boot folde
 out.mkdir(parents=True, exist_ok=True)
 serial=out/'serial_kernel.txt'; user=out/'serial_user.txt'; trace=out/'block-writes.txt'
 readonly=leg=='readonly'
-image=root/'target'/('ext2.img' if arch=='x86' else 'ext2-aarch64.img')
+image=pathlib.Path(subprocess.check_output([sys.executable, str(root/'scripts/test_image.py'), 'x86_64' if arch=='x86' else 'aarch64'], text=True).strip())
 shutil.copyfile(image,out/'root.img')
 shutil.copyfile(image,out/'home.img')
 marker=out/'readonly-marker.txt'; marker.write_text('Read-only ext2 acceptance fixture\n')

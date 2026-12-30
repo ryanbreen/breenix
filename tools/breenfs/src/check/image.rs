@@ -15,8 +15,9 @@ pub struct Image {
 
 impl Image {
     pub fn open(path: &Path) -> io::Result<Image> {
-        let file = File::open(path)?;
-        let bytes = file.metadata()?.len();
+        let mut file = File::open(path)?;
+        // A disk has no length of its own.
+        let bytes = file.seek(SeekFrom::End(0))?;
         Ok(Image { file, blocks: bytes / BLOCK as u64 })
     }
 

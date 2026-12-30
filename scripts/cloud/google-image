@@ -32,10 +32,12 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/metal'), str(ROOT / 'scripts/cloud')]
+from ext2_image import Ext2
 import left_out
 import metal_image
 import metal_persist
 import metal_root
+import test_image
 import vm_gpt
 import vm_site
 
@@ -49,10 +51,6 @@ FIELDS = {'OPERATOR_USER', 'OPERATOR_UID', 'OPERATOR_PASSWORD_HASH', 'HOST_NAME'
 # A machine without a screen starts neither the login screen nor the logins on its other terminals. The rest is for
 # test images, and for the shares of a home network.
 SERVICES_LEFT_OUT = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in range(2, 7))}
-FIXTURES = '/etc/breenix/test-fixtures'
-# The test image's accounts, its private key, and the keys that its root takes. Never in a machine on the internet.
-SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
-TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', *left_out.TEST_FOLDERS)
 SSHD_CONFIG = '/etc/ssh/sshd_config'
 SSHD_SETTINGS = ROOT / 'libs/libbreenix/src/ssh/sshd_config'
 PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}')
@@ -81,57 +79,6 @@ def read_site(path):
     return site
 
 
-class Ext2:
-    """The seed's tree, changed with debugfs: nothing is mounted, and no owner is lost."""
-
-    def __init__(self, image):
-        self.image = image
-        self.debugfs, = metal_root.require_e2fsprogs('debugfs')
-
-    def ask(self, command):
-        return subprocess.run([self.debugfs, '-R', command, str(self.image)], check=True, capture_output=True).stdout
-
-    def exists(self, path):
-        return b'Inode:' in self.ask('stat ' + path)
-
-    def entries(self, path):
-        """The names in a folder, each with whether it is a folder."""
-        for line in self.ask('ls -p ' + path).decode(errors='surrogateescape').splitlines():
-            fields = line.split('/')
-            if len(fields) >= 7 and fields[1] != '0' and fields[5] not in ('.', '..'):
-                yield fields[5], fields[2].startswith('04')
-
-    def change(self, commands):
-        run = subprocess.run([self.debugfs, '-w', '-f', '-', str(self.image)], check=True, capture_output=True,
-                             input=('\n'.join(commands) + '\n').encode(errors='surrogateescape'))
-        problems = [line for line in run.stderr.decode(errors='replace').splitlines()
-                    if not re.match(r'debugfs [0-9]', line)]
-        if problems:
-            raise ValueError('debugfs: ' + problems[0])
-
-    def removal(self, path, folder):
-        if not folder:
-            return ['rm ' + path]
-        commands = []
-        for name, inner in self.entries(path):
-            commands += self.removal(f'{path}/{name}', inner)
-        return commands + ['rmdir ' + path]
-
-    def remove(self, path):
-        if self.exists(path):
-            self.change(self.removal(path, b'Type: directory' in self.ask('stat ' + path)))
-
-    def write(self, path, text, mode):
-        with tempfile.NamedTemporaryFile('w', dir=self.image.parent) as source:
-            source.write(text)
-            source.flush()
-            self.change(([f'rm {path}'] if self.exists(path) else []) + [
-                f'write {source.name} {path}', f'set_inode_field {path} mode 0{0o100000 | mode:o}',
-                f'set_inode_field {path} uid 0', f'set_inode_field {path} gid 0'])
-        if self.ask('cat ' + path).decode() != text:
-            raise ValueError('the image did not keep ' + path)
-
-
 def write_etc(root, name, text, mode):
     """A file of /etc, and the copy of it that the system keeps to start afresh from."""
     root.write('/etc/' + name, text, mode)
@@ -153,10 +100,10 @@ def old_names(programs, pages):
 
 
 def account_files(root, site):
-    """/etc/passwd, group, and shadow without the test accounts and with the operator's."""
+    """/etc/passwd, group, and shadow with the operator's account, and without those of the tests, which images had."""
     fixtures = {'passwd': set(), 'group': set(), 'shadow': set()}
     members = set()
-    for line in root.ask('cat ' + FIXTURES).decode().splitlines():
+    for line in root.ask('cat ' + left_out.FIXTURES).decode().splitlines():
         kind, _, value = line.partition(' ')
         if kind == 'member':
             members.add(tuple(value.split(' ')))
@@ -168,8 +115,8 @@ def account_files(root, site):
     modes = {'passwd': 0o644, 'group': 0o644, 'shadow': 0o600}
     for name, test_lines in fixtures.items():
         lines = [line for line in root.ask('cat /etc/' + name).decode().splitlines() if line not in test_lines]
-        if not test_lines or len(lines) < 2:
-            raise ValueError('the root names no test account in ' + name)
+        if len(lines) < 2:
+            raise ValueError('the root has no accounts in ' + name)
         fields = [line.split(':') for line in lines]
         if any(field[0] == user or (name != 'shadow' and field[2] == uid) for field in fields):
             raise ValueError('the image has an account with that name or number')
@@ -202,12 +149,12 @@ def sshd_settings(root):
 def prepare_root(image, site, keep_tests):
     root = Ext2(image)
     account_files(root, site)
-    for path in SECRETS:
+    for path in (*left_out.SECRETS, *left_out.ROOT_FILES, *left_out.TEST_FOLDERS):
         root.remove(path)
-    if not keep_tests:
-        for path in TESTS:
-            root.remove(path)
-        root.change([f'rm {folder}/{name}' for folder in ('/sbin', '/usr/bin', '/usr/libexec/breenix')
+    if keep_tests:
+        test_image.add(image, ROOT / test_image.PROGRAMS['x86_64'], with_accounts=False)
+    else:
+        root.change([f'rm {folder}/{name}' for folder in ('/sbin', '/usr/sbin', '/usr/bin', '/usr/libexec/breenix')
                      for name, _ in root.entries(folder)
                      if left_out.is_test(f'{folder}/{name}')])
     # A Mac cannot hold the one test whose name is not UTF-8.

@@ -2453,3 +2453,106 @@ fn a_directory_of_root_needs_no_chown() {
         "mkdir d\nchown 0:10 d\nchmod 750 d\n"
     );
 }
+
+#[test]
+fn a_whole_sync_takes_what_only_our_tests_need_and_leaves_what_a_person_changed() {
+    let fixture = Fixture::new();
+    let at = |path: &str| fixture.path("box").join(path);
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(at(path).parent().unwrap()).unwrap();
+        fs::write(at(path), text).unwrap();
+    };
+    let key = "ssh-ed25519 AAAA breenix-test-image\n";
+    // busy's number is that of the process, and paid has a password.
+    let numbers = [("sshtest", 2000), ("ua", 2001), ("ub", 2002), ("paid", 2003), ("busy", fixture.uid), ("own", 2005)];
+    let home = |name: &str| match name {
+        "sshtest" => "/etc/breenix/test-ssh/home".to_owned(),
+        _ => format!("/etc/breenix/test-users/{name}"),
+    };
+    let records: Vec<_> = numbers.iter().map(|(name, uid)| format!("{name}:x:{uid}:{uid}::{}:/bin/sh", home(name))).collect();
+    let told: String = records.iter().map(|record| format!("account\t{record}\n")).collect();
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+    let files = [("hello.txt", "Hello"), ("lines.txt", "Line 1"), ("usr/libexec/breenix/deep/path/data.txt", "deep"),
+        ("usr/libexec/breenix/test/nested.txt", "nested"), ("usr/libexec/breenix/test/dir/empty", "")];
+    let told = files.iter().fold(told, |told, (path, text)| told + &format!("file\t{}\t/{path}\n", digest(text)));
+    let ours = test_files::Ours::read(&told).unwrap();
+    for (path, text) in files {
+        write(path, text);
+    }
+    write("lines.txt", "Mine");
+    write("usr/libexec/breenix/test/notes", "mine");
+    let passwd = |records: &[String]| records.iter().map(|record| format!("{record}\n")).collect::<String>();
+    write("etc/passwd", &passwd(&records).replace("own:x", "own:y"));
+    write("etc/shadow", &numbers.map(|(name, _)| format!("{name}:{}:::::::\n", if name == "paid" { "$y$" } else { "!" })).concat());
+    write("etc/group", "ug:x:2100:\n");
+    for (name, _) in numbers {
+        fs::create_dir_all(at(&home(name)[1..])).unwrap();
+    }
+    write("etc/breenix/test-ssh/home/.ssh/authorized_keys", key);
+    write("etc/breenix/test-ssh/id_ed25519", "secret");
+    write("etc/breenix/test-fixtures", "");
+    write("etc/breenix/test-users/ub/notes", "mine");
+    write("root/.ssh/authorized_keys", key);
+    write("proc/7/comm", "sh");
+    // The box's userdel has /etc for its own.
+    let userdel = format!("#!/bin/sh\nfor file in passwd shadow; do /usr/bin/sed -i '' \"/^$1:/d\" '{}'/$file; done\n", at("etc").display());
+    fs::write(fixture.path("tools/userdel"), userdel).unwrap();
+    fs::write(fixture.path("tools/groupdel"), "#!/bin/sh\n").unwrap();
+    for tool in ["userdel", "groupdel"] {
+        fs::set_permissions(fixture.path("tools").join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut said = fixture.with(|live| live.without_tests(&ours).unwrap());
+    said.sort();
+    assert_eq!(said, [
+        "KEEP /lines.txt, which is not as our images had it",
+        "KEEP /usr/libexec/breenix/test, which is not empty",
+        "KEEP the account busy, which runs a process",
+        "KEEP the account own, whose record is not as our images had it",
+        "KEEP the account paid, which has a password",
+        "KEEP the account ub, whose home is not empty",
+        "TAKE /hello.txt, only for our tests",
+        "TAKE /usr/libexec/breenix/deep, only for our tests",
+        "TAKE /usr/libexec/breenix/test/dir, only for our tests",
+        "TAKE /usr/libexec/breenix/test/nested.txt, only for our tests",
+        "TAKE the account sshtest, only for our tests",
+        "TAKE the account ua, only for our tests",
+        "TAKE the test key that root listed, only for our tests",
+    ]);
+    assert_eq!(fs::read_to_string(at("lines.txt")).unwrap(), "Mine");
+    assert!(at("etc/breenix/test-users/ub/notes").exists() && !at("etc/breenix/test-users/ua").exists());
+    assert!(!at("root/.ssh").exists() && !at("etc/breenix/test-ssh/home").exists());
+
+    // Once the person's own are gone, so is all that stood beside them.
+    write("etc/passwd", "owner:x:1000:1000::/home/owner:/bin/sh\n");
+    fs::remove_dir_all(at("etc/breenix/test-users")).unwrap();
+    fs::create_dir(at("etc/breenix/test-users")).unwrap();
+    fixture.with(|live| live.without_tests(&ours).unwrap());
+    assert_eq!(fs::read_dir(at("etc/breenix")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_whole_sync_retires_the_suites_that_a_build_of_ours_made() {
+    let fixture = Fixture::new();
+    fixture.with(|live| {
+        let recorded = |text: &str| Tree::from([fixture.built("sbin/suite-users", text, "755")]);
+        sync_to(&fixture, live, "first", 1, &recorded("users")).unwrap();
+        // The image put the links and the other suites there: one as this build has it, and one that nobody knows.
+        fixture.installed("sbin/suite-fs", "fs");
+        fixture.installed("sbin/suite-mine", "mine");
+        for name in ["fs", "mine", "users"] {
+            symlink(format!("../../sbin/suite-{name}"), fixture.path("box/usr/sbin").join(format!("suite-{name}"))).unwrap();
+        }
+        fs::create_dir(fixture.path("programs")).unwrap();
+        fs::write(fixture.path("programs/suite-fs.elf"), "fs").unwrap();
+        let wanted = Tree::from([fixture.built("usr/bin/cat", "cat", "755")]);
+        let (record, _) = live.record(&image("base")).unwrap();
+        let (mut found, mut left) = live.survey(&wanted, &[], &record).unwrap();
+        live.suites(&fixture.path("programs"), &mut found, &mut left).unwrap();
+        let mut changes = select(&wanted, &found, &left, &[], &placed(&record, &found)).unwrap();
+        assert_eq!(live.keep(&mut changes).unwrap(), BTreeMap::new());
+        let record = live.install(record, sync("second", "first", &[], changes), &fixture.path("built"), BTreeMap::new());
+        let gone = retired(&fixture, &record.unwrap());
+        assert_eq!(gone, ["/sbin/suite-fs", "/sbin/suite-users", "/usr/sbin/suite-fs", "/usr/sbin/suite-users"]);
+        assert!(fixture.path("box/usr/sbin/suite-mine").exists());
+    });
+}

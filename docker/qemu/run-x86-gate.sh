@@ -302,8 +302,9 @@ if [ "$PHASE" != boot ]; then
     # just built, so a stale or partial copy does not boot.
     phase_start boot-target
     rm -f target/ext2-boot-target.img
-    if ! cp testdata/ext2.img target/ext2-boot-target.img; then
-      echo "GATE: FAIL (could not copy testdata/ext2.img for the boot target)"; exit 1
+    if ! cp testdata/ext2.img target/ext2-boot-target.img \
+        || ! python3 "$REPO_DIR/scripts/test_image.py" --add target/ext2-boot-target.img --arch x86_64; then
+      echo "GATE: FAIL (could not copy testdata/ext2.img, with what the tests need, for the boot target)"; exit 1
     fi
     if ! BREENIX_HOSTKEYS=qmp "$REPO_DIR/scripts/write-boot-target.sh" "$REPO_DIR/target/ext2-boot-target.img" "${SUITES[0]}" "$REPO_DIR/userspace/programs/suite-${SUITES[0]}.elf" "$SUITE"; then
       echo "GATE: FAIL (could not write the boot target onto the ext2 disk)"; exit 1
@@ -398,7 +399,12 @@ if [ "$PHASE" = boot ]; then
   done
   echo "[gate] boot phase: inputs installed from a build phase that built the kernel in ${BUILD_SECS}s"
 fi
-[ -z "$SUITE" ] || export BREENIX_EXT2_SOURCE="$REPO_DIR/target/ext2-boot-target.img"
+if [ -n "$SUITE" ]; then
+  export BREENIX_EXT2_SOURCE="$REPO_DIR/target/ext2-boot-target.img"
+else
+  BREENIX_EXT2_SOURCE=$(python3 "$REPO_DIR/scripts/test_image.py" x86_64) || { echo "GATE: FAIL (no disk for the tests)"; exit 1; }
+  export BREENIX_EXT2_SOURCE
+fi
 export BREENIX_TEST_DISK_PREBUILT=1
 
 # Ask the launcher for the selected hardware's census, rather than counting

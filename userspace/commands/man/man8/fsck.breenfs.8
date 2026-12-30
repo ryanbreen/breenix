@@ -1,0 +1,34 @@
+.TH FSCK.BREENFS 8 "December 2026" "Breenix" "Administration"
+.SH NAME
+fsck.breenfs \- check a BreenFS file system
+.SH SYNOPSIS
+.B fsck.breenfs
+[\-f] DEVICE
+.SH DESCRIPTION
+This reads a BreenFS that is not mounted, and says what is wrong with it, one line for each
+finding. It changes nothing. After a crash or a loss of power no check is due: the next mount
+puts the journal in order. A mount that finds damage is read\-only, so that nothing gets worse.
+.PP
+To check a file system that is mounted, such as the root, use
+.B breenfs scrub
+of
+.BR breenfs (8).
+.TP
+.B \-f, \-\-force
+Read all the data of the files as well, and compare it with its checksums
+.TP
+.B \-a, \-p, \-n, \-y
+Accepted because
+.BR fsck (8)
+passes them on. They change nothing here
+.TP
+.B \-h, \-\-help, \-V, \-\-version
+Print usage or the version and exit
+.SH EXIT STATUS
+0 when the file system is clean, 4 when it is damaged, 8 when it could not be checked,
+and 16 for a usage error, as fsck(8) has them.
+.SH SEE ALSO
+.BR mkfs.breenfs (8),
+.BR breenfs (8),
+.BR fsck (8),
+.BR mount (1)

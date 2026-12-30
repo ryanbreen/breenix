@@ -1244,7 +1244,7 @@ The session shell opens the staged file as the operator. The installed `/etc/sud
 and whether sudo prompts on the terminal. bput verifies the length and digest and publishes the root-owned file
 by same-directory rename. SSH continues to refuse root login. Kernel flashes preserve the live policy file.
 
-Test images carry a test-only key pair generated at image build (not committed), authorized for the `sshtest`
+The tests' disk (`scripts/test_image.py`) has a test-only key pair of its own (not committed), authorized for the `sshtest`
 account (uid 2000, home `/etc/breenix/test-ssh/home`, since `/home` is a separate disk) and for root. The
 users suite's `ssh` category logs in with it over loopback, and checks that sshd refuses root's.
 

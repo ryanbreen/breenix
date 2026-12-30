@@ -15,6 +15,7 @@ pub mod filesystem_root;
 pub mod root_expectations;
 mod filesystem_snapshots;
 mod filesystem_write;
+mod new_disk;
 use cache_reread::{reread_is_cached, REREAD_BYTES};
 use breenix_suite::suite::{case, category, check, suite, CaseError, CaseResult, Suite};
 use libbreenix::{fs as sysfs, io as sysio, types::Fd};
@@ -71,6 +72,10 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
         case("clone-diverges", "Writable clones diverge from the live root", filesystem_snapshots::clone_diverges),
         case("delete-returns-space", "Deleting a snapshot returns its data blocks", filesystem_snapshots::delete_returns_space),
         case("delete-resumes-after-remount", "Snapshot deletion resumes after remount", filesystem_snapshots::delete_resumes_after_remount),
+    ]),
+    category("new-disk", "A person makes a file system on a new disk and mounts it", &[
+        case("breenfs-made-here", "A BreenFS made here is found by its name, keeps a file over a remount, and is not replaced unasked", new_disk::breenfs_made_here),
+        case("ext4-told-read-only", "mount says that an ext4 becomes read-only, why, and what to do", new_disk::ext4_told_read_only),
     ]),
     category("test-root", "Every suite runs with the test root on the copy-on-write filesystem", &[
         case("root-is-breenfs", "The test root is mounted as breenfs", root_is_breenfs),

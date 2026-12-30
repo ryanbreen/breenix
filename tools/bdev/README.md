@@ -164,7 +164,13 @@ with Breenix's own programs, and the shared C library and its loader, `/lib/libc
 commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
-For a box whose configuration has `"cloud": true`, a sync leaves out the test programs and
+No sync brings what only our tests need (`for_tests` in `scripts/cloud/left_out.py`), and a whole one takes it off a box
+that still has it: `/hello.txt` and the other files that the tests read, if their bytes are the ones that our images gave
+them; the suites in `/sbin` that a recorded whole sync or this build made; and the accounts `sshtest`, `ua`, `ub`, `uw`,
+and `ud`, if the record is the image's, no password works, the home is empty, and the account has no process, crontab,
+mail, or folder in `/home`. It names each with `TAKE` or `RETIRE`, and what stays with `KEEP` and the reason.
+
+For a box whose configuration has `"cloud": true`, a sync also leaves out the test programs and
 `/usr/share/factory`, as the image does (`scripts/cloud/left_out.py`), and the record outlasts a new kernel. A box
 without the Rust toolchain takes programs for the processor that `uname -m` names.
 

@@ -48,7 +48,8 @@ programs() {
         [ -f "$elf" ] || continue
         name=${elf##*/}; name=${name%.elf}
         case "$name" in
-            suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
+            # Only the tests' disk has the suites (scripts/test_image.py).
+            suite-*) continue ;;
             userland-*) name=${name#userland-} ;;
         esac
         place "$name" || continue
@@ -102,7 +103,7 @@ if [ -f "$binaries/setarch.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 fsck-ext3 fsck-ext4 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
+for name in mkfs-breenfs fsck-breenfs mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 fsck-ext3 fsck-ext4 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
     if [ -f "$root/usr/sbin/$name" ]; then
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
@@ -154,12 +155,6 @@ link_names bin usr/bin ../..
 link_names usr/bin bin ..
 link_names sbin usr/sbin ../..
 link_names usr/sbin sbin ..
-for fixture in test deep; do
-    if [ -d "$root/$fixture" ]; then
-        rmdir "$root/usr/libexec/breenix/$fixture"
-        mv "$root/$fixture" "$root/usr/libexec/breenix/$fixture"
-    fi
-done
 if [ -f "$root/usr/libexec/breenix/rust-std-child_test" ]; then
     if [ -n "${BREENIX_EXT2_OWNERS:-}" ]; then
         # APFS refuses this byte in a host filename. Create the same fixture
@@ -170,19 +165,7 @@ if [ -f "$root/usr/libexec/breenix/rust-std-child_test" ]; then
         ln "$root/usr/libexec/breenix/rust-std-child_test" "$root/usr/libexec/breenix/rust-std-child_test$(printf '\377')"
     fi
 fi
-printf 'root:!:::::::\nwww-data:*:::::::\nnobody:*:::::::\ngreeter:*:::::::\nsshtest:!:::::::\n' > "$root/etc/shadow"
-# The users suite's fixture accounts (docs/users/design.md, section 6): test images
-# only, with locked passwords. Their homes sit beside the other test credentials in
-# /etc/breenix, which the persistent install leaves behind with these lines.
-for fixture in ua:2001 ub:2002 uw:2003 ud:2004; do
-    name=${fixture%%:*}; id=${fixture#*:}
-    printf '%s:x:%s:%s:Users suite fixture:/etc/breenix/test-users/%s:/bin/bsh\n' "$name" "$id" "$id" "$name" >> "$root/etc/passwd"
-    printf '%s:x:%s:\n' "$name" "$id" >> "$root/etc/group"
-    printf '%s:!:::::::\n' "$name" >> "$root/etc/shadow"
-    mkdir -p "$root/etc/breenix/test-users/$name"
-    set_owner "$id:$id" "$root/etc/breenix/test-users/$name"
-    chmod 0700 "$root/etc/breenix/test-users/$name"
-done
+printf 'root:!:::::::\nwww-data:*:::::::\nnobody:*:::::::\ngreeter:*:::::::\n' > "$root/etc/shadow"
 # What libbreenix writes when it migrates the earlier default policy. A test
 # in Wonderland's userland/crates/bu-sudoers holds the two to the same text.
 cat > "$root/etc/sudoers" <<'SUDOERS'
@@ -318,20 +301,9 @@ cat >> "$root/etc/group" <<'GROUPS'
 adm:x:4:
 tty:x:5:
 mail:x:8:
-wheel:x:10:uw
+wheel:x:10:
 users:x:100:
-ug:x:2100:ua
 GROUPS
-# The account records the test fixtures added, verbatim, and their memberships of
-# system groups. persistent-install leaves out exactly these records, not an
-# account matched by its name.
-{
-    for file in passwd group shadow; do
-        grep -E '^(sshtest|ua|ub|uw|ud|ug):' "$root/etc/$file" | sed "s/^/$file /"
-    done
-    printf 'member wheel uw\n'
-} > "$root/etc/breenix/test-fixtures"
-chmod 0644 "$root/etc/breenix/test-fixtures"
 while read -r kind path mode uid gid; do
     case "$kind" in
         # Fixture migration replaces directories; apply metadata to the final inodes.
