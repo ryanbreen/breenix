@@ -29,7 +29,7 @@ pub mod igmp {
 }
 /// The other parts of a datagram never come.
 pub mod parts {
-    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<Vec<u8>> {
+    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<(Vec<u8>, usize)> {
         None
     }
 }
@@ -39,6 +39,10 @@ pub fn since_midnight() -> u32 {
 #[allow(dead_code)] // IPv4 takes the least of it.
 #[path = "../tools/test-support/no_firewall.rs"]
 pub mod firewall;
+#[path = "../tools/test-support/no_forward.rs"]
+pub mod forward;
+#[path = "../tools/test-support/no_arp_pending.rs"]
+pub mod arp_pending;
 pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link, _: firewall::Pass) -> Result<(), TxError> {
     unreachable!("no local delivery is tried again")
 }
@@ -54,6 +58,7 @@ pub mod domain;
 pub mod ethernet;
 #[path = "../kernel/src/net/interface.rs"]
 pub mod interface;
+use interface::NetConfig;
 #[allow(dead_code)] // Only packets sent in parts have their header alone.
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
@@ -1060,7 +1065,7 @@ fn physical_ingress_cannot_reach_or_spoof_loopback_services() {
     )
     .unwrap();
     let ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
-    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
+    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass::default());
     assert_eq!(
         TCP_DELIVERIES.load(Ordering::Relaxed),
         1,

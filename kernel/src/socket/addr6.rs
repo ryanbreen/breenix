@@ -189,7 +189,8 @@ pub fn source_for(
         }
     };
     let own = inet6::is_own(dst);
-    if link != Link::Ethernet || !inet6::on() {
+    // Its own addresses are reached by `lo` too, but one of a link by that link.
+    if link != Link::Ethernet && (!own || ipv6::is_link_local(dst)) || !inet6::on() {
         return Err(ENETUNREACH);
     }
     if !own && !group && !inet6::reaches(dst, on_link_only(sk, flags)) {

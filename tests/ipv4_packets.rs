@@ -20,22 +20,22 @@ pub enum TxError {
     NoBufs,
     MsgSize,
 }
-pub struct Config {
+pub struct NetConfig {
     pub ip_addr: [u8; 4],
     pub gateway: [u8; 4],
 }
-impl Config {
+impl NetConfig {
     pub fn is_local(&self, addr: [u8; 4]) -> bool {
         addr[0] == 127 || addr == self.ip_addr
     }
 }
-pub fn config() -> Config {
-    Config {
+pub fn config() -> NetConfig {
+    NetConfig {
         ip_addr: [10, 0, 2, 15],
         gateway: [10, 0, 2, 2],
     }
 }
-pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
+pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_local(addr)
 }
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
@@ -138,7 +138,7 @@ pub mod igmp {
     }
 }
 pub mod parts {
-    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<Vec<u8>> {
+    pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<(Vec<u8>, usize)> {
         unreachable!("no fragment is sent")
     }
 }
@@ -148,6 +148,10 @@ pub fn since_midnight() -> u32 {
 #[allow(dead_code)] // IPv4 takes the least of it.
 #[path = "../tools/test-support/no_firewall.rs"]
 pub mod firewall;
+#[path = "../tools/test-support/no_forward.rs"]
+pub mod forward;
+#[path = "../tools/test-support/no_arp_pending.rs"]
+pub mod arp_pending;
 pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link, _: firewall::Pass) -> Result<(), TxError> {
     unreachable!("no local delivery is tried again")
 }
@@ -208,6 +212,28 @@ fn total_length_cannot_underflow_header_or_exceed_input() {
     packet[0] = 0x46;
     packet[2..4].copy_from_slice(&20u16.to_be_bytes());
     assert!(Ipv4Packet::parse(&packet).is_none());
+}
+
+/// The first and the last address of each kind that is not passed on, and those next
+/// to them (IANA's registry of special-purpose addresses, and RFC 5771).
+#[test]
+fn addresses_of_one_link_a_group_or_nobody_are_never_passed_on() {
+    let kinds = [
+        ([0, 0, 0, 0], [0, 255, 255, 255]),
+        ([127, 0, 0, 0], [127, 255, 255, 255]),
+        ([169, 254, 0, 0], [169, 254, 255, 255]),
+        ([192, 0, 0, 170], [192, 0, 0, 171]),
+        ([224, 0, 0, 0], [255, 255, 255, 255]),
+    ];
+    for (first, last) in kinds {
+        assert!(ipv4::never_passes(first) && ipv4::never_passes(last));
+        let (first, last) = (u32::from_be_bytes(first), u32::from_be_bytes(last));
+        for next in [first.wrapping_sub(1), last.wrapping_add(1)] {
+            let next = next.to_be_bytes();
+            assert_eq!(ipv4::never_passes(next), matches!(next, [0 | 255, ..]), "{next:?}");
+        }
+    }
+    assert!(ipv4::never_passes([239, 1, 2, 3]));
 }
 
 #[test]
@@ -349,7 +375,7 @@ pub mod time {
         0
     }
 }
-pub fn is_broadcast_addr_in(_: &Config, addr: [u8; 4]) -> bool {
+pub fn is_broadcast_addr_in(_: &NetConfig, addr: [u8; 4]) -> bool {
     is_broadcast_addr(addr)
 }
 

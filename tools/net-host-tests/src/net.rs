@@ -107,6 +107,37 @@ static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpDatagram>> =
 #[path = "arp_pending_checks.rs"]
 mod arp_pending_checks;
 
+mod firewall {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Seen {}
+}
+/// As much of a packet as an error about it is told by.
+mod ipv4 {
+    pub struct Ipv4Packet {
+        pub src_ip: [u8; 4],
+    }
+    impl Ipv4Packet {
+        pub fn parse_prefix(quote: &[u8], _: usize) -> Option<Self> {
+            Some(Self { src_ip: quote.get(12..16)?.try_into().ok()? })
+        }
+    }
+}
+/// The errors that senders of forwarded packets are told of.
+mod icmp {
+    pub const ICMP_DEST_UNREACHABLE: u8 = 3;
+    pub const HOST_UNREACHABLE: u8 = 1;
+    pub static TOLD: spin::Mutex<Vec<([u8; 4], (u8, u8))>> = spin::Mutex::new(Vec::new());
+    pub fn tell(ip: &super::ipv4::Ipv4Packet, _: [u8; 4], kind: (u8, u8), _: u32, _: Option<super::firewall::Seen>) {
+        TOLD.lock().push((ip.src_ip, kind));
+    }
+}
+mod nd_timer {
+    pub fn note(_: Option<u64>) {}
+}
+pub fn send_ipv4_to(mac: &[u8; 6], packet: &[u8], _foreign: bool) -> Result<(), &'static str> {
+    send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet)
+}
+
 #[derive(Debug)]
 pub enum TxError {
     NoBufs,

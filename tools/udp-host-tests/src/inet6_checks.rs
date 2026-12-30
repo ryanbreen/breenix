@@ -257,6 +257,19 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     is(60, &chain, "discard");
 }
 
+/// What IANA's registry of special-purpose addresses has as reserved by the protocol,
+/// and groups.
+#[test]
+fn addresses_of_one_link_a_group_or_nobody_are_never_passed_on() {
+    let passes = |addr: &str| !ipv6::never_passes(&addr.parse::<std::net::Ipv6Addr>().unwrap().octets());
+    for addr in ["::", "::1", "::ffff:0:0", "::ffff:10.1.0.2", "fe80::1", "febf:ffff::1", "ff02::1", "ff05::2", "ff0e::1"] {
+        assert!(!passes(addr), "{addr}");
+    }
+    for addr in ["::2", "::fffe:10.1.0.2", "64:ff9b::1", "fc00::1", "fe7f::1", "fec0::1", "2001:db8::1"] {
+        assert!(passes(addr), "{addr}");
+    }
+}
+
 #[test]
 fn the_checksum_is_the_one_worked_out_by_hand() {
     // RFC 8200 section 8.1 over 52 bytes, the last a pad, by another program.

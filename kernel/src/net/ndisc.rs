@@ -200,8 +200,8 @@ pub const NUD_PERMANENT: u16 = 0x80;
 /// networking/ip-sysctl with these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trust {
-    /// 0 is to pass over them. This host forwards nothing, so 1 and 2, of which
-    /// the second counts on a router too, are the same.
+    /// 0 is to pass over them, 1 to follow them while this host is no router
+    /// itself, and 2 to follow them always.
     pub accept_ra: u8,
     /// Whether to make addresses under the prefixes in them.
     pub autoconf: bool,
@@ -272,6 +272,9 @@ pub struct Ndisc {
     key: Option<[u8; 16]>,
     temporary: Temporary,
     trust: Trust,
+    /// This host forwards packets, and is in the routers' group.
+    router: bool,
+    in_routers: bool,
     neighbors: [Option<Neighbor>; NEIGHBORS],
     /// Packets sent so far, which orders the neighbors' uses: many can fall in
     /// one millisecond.
@@ -321,6 +324,8 @@ impl Ndisc {
             key: None,
             temporary: Temporary::Off,
             trust: Trust { accept_ra: 1, autoconf: true },
+            router: false,
+            in_routers: false,
             neighbors: [const { None }; NEIGHBORS],
             sends: 0,
         }
@@ -387,7 +392,7 @@ impl Ndisc {
 
     /// Ask for a router, once there is an address to ask from.
     fn ask_routers(&mut self, now: u64, random: u64) {
-        if self.settled() && self.trust.accept_ra != 0 {
+        if self.settled() && self.follows() {
             self.routes.solicit(now, random);
         }
     }
@@ -396,12 +401,40 @@ impl Ndisc {
         self.trust
     }
 
+    /// Whether this host does what routers say.
+    fn follows(&self) -> bool {
+        self.trust.accept_ra > u8::from(self.router)
+    }
+
     /// What earlier advertisements said stays until its time is over.
     pub fn set_trust(&mut self, trust: Trust, now: u64) {
-        let before = core::mem::replace(&mut self.trust, trust);
-        if trust.accept_ra == 0 {
+        let before = (self.follows(), self.trust.autoconf);
+        self.trust = trust;
+        self.follow_routers(before, now);
+    }
+
+    /// This host is a router from now on, or it is not. A router says so to its
+    /// neighbors, is in the routers' group, and follows no redirect.
+    pub fn set_router(&mut self, router: bool, now: u64) {
+        let before = (self.follows(), self.trust.autoconf);
+        if core::mem::replace(&mut self.router, router) == router {
+            return;
+        }
+        if router {
+            // Without room for one more group, others do not find it by that.
+            self.in_routers = self.groups.join(&ipv6::ALL_ROUTERS, now).is_ok();
+        } else if core::mem::take(&mut self.in_routers) {
+            self.groups.leave(&ipv6::ALL_ROUTERS, now);
+        }
+        self.follow_routers(before, now);
+    }
+
+    /// Ask routers for what they say, when this host did not follow that `before`,
+    /// or made no addresses under it.
+    fn follow_routers(&mut self, before: (bool, bool), now: u64) {
+        if !self.follows() {
             self.routes.stop_soliciting();
-        } else if before.accept_ra == 0 || trust.autoconf && !before.autoconf {
+        } else if !before.0 || self.trust.autoconf && !before.1 {
             self.ask_routers(now, 0);
         }
     }
@@ -644,7 +677,12 @@ impl Ndisc {
     /// (`asked`) or as this host's answer. It may set a deadline (`next_due`)
     /// even when they go now.
     pub fn send(&mut self, src: &Addr, dst: &Addr, packets: Packets, asked: bool, now: u64) -> Sent {
-        let Some(hop) = self.next_hop(dst, now).filter(|_| self.own.usable(src)) else {
+        if self.own.usable(src) { self.pass_on(dst, packets, asked, now) } else { Sent::Refused }
+    }
+
+    /// `send`, for packets that need not be from this host.
+    pub fn pass_on(&mut self, dst: &Addr, packets: Packets, asked: bool, now: u64) -> Sent {
+        let Some(hop) = self.next_hop(dst, now) else {
             return Sent::Refused;
         };
         self.sends += 1;
@@ -666,7 +704,12 @@ impl Ndisc {
     /// when it is not known, or `src` may not be used: `send` says which, and
     /// starts to find it out.
     pub fn known(&mut self, src: &Addr, dst: &Addr, now: u64) -> Option<[u8; 6]> {
-        let hop = self.next_hop(dst, now).filter(|_| self.own.usable(src))?;
+        if self.own.usable(src) { self.known_to(dst, now) } else { None }
+    }
+
+    /// `known`, for a packet that need not be from this host.
+    pub fn known_to(&mut self, dst: &Addr, now: u64) -> Option<[u8; 6]> {
+        let hop = self.next_hop(dst, now)?;
         self.sends += 1;
         let sends = self.sends;
         self.find(&hop)?.used_at(now, sends)
@@ -675,7 +718,7 @@ impl Ndisc {
     /// Handle `message`, a router's advertisement in `ip`. `random` makes the
     /// probes of new addresses.
     pub fn router_advertised(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64, random: [u64; 2]) {
-        if !self.settled() || self.trust.accept_ra == 0 {
+        if !self.settled() || !self.follows() {
             return;
         }
         let Some(said) = self.routes.advertised(ip, message, now) else {
@@ -705,6 +748,9 @@ impl Ndisc {
 
     /// Handle `message`, a redirect in `ip`.
     pub fn redirected(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64) {
+        if self.router {
+            return;
+        }
         let next_hop = |routes: &Routes, dst: &Addr| {
             routes.next_hop(dst, now, self.own.connected(dst), |addr| Self::knows(&self.neighbors, addr))
         };
@@ -733,9 +779,10 @@ impl Ndisc {
             Status::Tentative | Status::Duplicate => return None,
             Status::Valid => {}
         }
+        let router = if self.router { ROUTER } else { 0 };
         let reply = |flags, dst: &Addr| {
             let option = (TARGET_LINK_ADDRESS, maker.mac);
-            Message::new((NEIGHBOR_ADVERTISEMENT, flags), &target, dst, Some(&target), option)
+            Message::new((NEIGHBOR_ADVERTISEMENT, router | flags), &target, dst, Some(&target), option)
         };
         if probing {
             let message = reply(OVERRIDE, &ipv6::ALL_NODES);

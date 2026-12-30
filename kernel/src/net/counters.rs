@@ -64,6 +64,8 @@ pub enum Mib {
     IpInUnknownProtos,
     IpInDiscards,
     IpInDelivers,
+    /// Sent on their way to another host.
+    IpForwDatagrams,
     IpOutRequests,
     IpOutDiscards,
     IpOutNoRoutes,
@@ -105,6 +107,8 @@ pub enum Mib {
     IcmpOutDestUnreachs,
     IcmpOutEchos,
     IcmpOutEchoReps,
+    IcmpOutRedirects,
+    IcmpOutTimeExcds,
     TcpActiveOpens,
     TcpPassiveOpens,
     TcpAttemptFails,
@@ -207,7 +211,9 @@ pub fn icmp_sent(kind: u8) {
     match kind {
         0 => count(Mib::IcmpOutEchoReps),
         3 => count(Mib::IcmpOutDestUnreachs),
+        5 => count(Mib::IcmpOutRedirects),
         8 => count(Mib::IcmpOutEchos),
+        11 => count(Mib::IcmpOutTimeExcds),
         _ => {}
     }
 }
@@ -282,7 +288,7 @@ const SNMP6: &[(&str, Field6)] = {
         ("Ip6InTruncatedPkts", Never),
         ("Ip6InDiscards", Counted6(IpInDiscards)),
         ("Ip6InDelivers", Counted6(IpInDelivers)),
-        ("Ip6OutForwDatagrams", Never),
+        ("Ip6OutForwDatagrams", Counted6(IpForwDatagrams)),
         ("Ip6OutRequests", Counted6(IpOutRequests)),
         ("Ip6OutDiscards", Counted6(IpOutDiscards)),
         ("Ip6OutNoRoutes", Counted6(IpOutNoRoutes)),
@@ -364,20 +370,20 @@ pub fn snmp6(out: &mut String) -> Result<(), i32> {
 
 /// /proc/net/snmp (proc_pid_net(5)): a line of names, then one of values, for
 /// each protocol. A name whose event this stack has no code for reads 0.
-pub fn snmp(out: &mut String, default_ttl: u8, tcp: &Tcp) -> Result<(), i32> {
+pub fn snmp(out: &mut String, default_ttl: u8, forwards: bool, tcp: &Tcp) -> Result<(), i32> {
     use Mib::*;
     const NEVER: Field = Is(0);
     group(
         out,
         "Ip",
         &[
-            // RFC 2011 ipForwarding: 2 is notForwarding.
-            ("Forwarding", Is(2)),
+            // RFC 2011 ipForwarding: 1 is forwarding, and 2 is notForwarding.
+            ("Forwarding", Is(if forwards { 1 } else { 2 })),
             ("DefaultTTL", Is(i64::from(default_ttl))),
             ("InReceives", Counted(IpInReceives)),
             ("InHdrErrors", Counted(IpInHdrErrors)),
             ("InAddrErrors", Counted(IpInAddrErrors)),
-            ("ForwDatagrams", NEVER),
+            ("ForwDatagrams", Counted(IpForwDatagrams)),
             ("InUnknownProtos", Counted(IpInUnknownProtos)),
             ("InDiscards", Counted(IpInDiscards)),
             ("InDelivers", Counted(IpInDelivers)),
@@ -417,10 +423,10 @@ pub fn snmp(out: &mut String, default_ttl: u8, tcp: &Tcp) -> Result<(), i32> {
             ("OutRateLimitGlobal", NEVER),
             ("OutRateLimitHost", NEVER),
             ("OutDestUnreachs", Counted(IcmpOutDestUnreachs)),
-            ("OutTimeExcds", NEVER),
+            ("OutTimeExcds", Counted(IcmpOutTimeExcds)),
             ("OutParmProbs", NEVER),
             ("OutSrcQuenchs", NEVER),
-            ("OutRedirects", NEVER),
+            ("OutRedirects", Counted(IcmpOutRedirects)),
             ("OutEchos", Counted(IcmpOutEchos)),
             ("OutEchoReps", Counted(IcmpOutEchoReps)),
             ("OutTimestamps", NEVER),

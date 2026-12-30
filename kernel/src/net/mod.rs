@@ -23,6 +23,7 @@ pub mod ethernet;
 pub(crate) mod firewall;
 pub(crate) mod flow;
 mod domain;
+pub(crate) mod forward;
 mod fragment;
 mod fragment6;
 mod parts;
@@ -77,7 +78,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use counters::Mib;
-use firewall::{Pass, Stopped};
+use firewall::{Goes, Journey, Pass, Stopped};
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net_legacy as gather_driver;
 #[cfg(target_arch = "aarch64")]
@@ -1523,14 +1524,14 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             // And one that the firewall reads more of than lies in one piece.
             let plain = ip.header.len() == ipv4::IPV4_HEADER_MIN_SIZE
                 && !crate::socket::icmp::any_raw()
-                && firewall::reads(ip.bytes.len(), ip.total_length.into());
+                && firewall::reads(ip.bytes.len(), ip.total_length.into(), || is_local_addr(ip.dst_ip));
             if ip.protocol == ipv4::PROTOCOL_TCP && plain && !ip.is_fragment() {
                 tap_received_frames(frames);
                 if !takes_frame(&frame.dst_mac) {
                     return Ok(());
                 }
                 begin_frame(&frame, frames.len());
-                ipv4::handle_ipv4_frames(&ip, packet, batch);
+                ipv4::handle_ipv4_frames(&frame, &ip, packet, batch);
                 return Ok(());
             }
         }
@@ -1543,7 +1544,8 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             tap_received_frames(frames);
             begin_frame(&frame, frames.len());
             counters::ip6_received(ipv6::HEADER_SIZE + ip.payload_len(), false);
-            if !firewall::admits6(&ip, &mut Pass::default()) {
+            // Rules that translate see it on the other way (`firewall::reads`).
+            if firewall::admits6(&ip, &mut Pass::default(), &mut Journey::default()) != Goes::On {
                 counters::count6(Mib::IpInDiscards);
                 return Ok(());
             }
@@ -1700,7 +1702,7 @@ pub(super) fn send_tcp_fragments(
     );
     match firewall::lets_out4(head.bytes(), total.into(), interface::Link::Ethernet, None) {
         Ok(_) => {}
-        Err(Stopped::Scattered) => return Err(BatchError::Unavailable),
+        Err(Stopped::Scattered | Stopped::Changes) => return Err(BatchError::Unavailable),
         // To TCP it is lost on its way.
         Err(Stopped::Filtered) => {
             counters::count(Mib::IpOutRequests);
@@ -1759,10 +1761,16 @@ pub fn send_ethernet(
     ethertype: u16,
     payload: &[u8],
 ) -> Result<(), &'static str> {
-    send_ethernet_checked(dst_mac, ethertype, payload, None).map_err(|e| match e {
+    send_ethernet_checked(dst_mac, ethertype, payload, None, false).map_err(|e| match e {
         SendError::Invalid(why) | SendError::Device(why) => why,
         SendError::NoBufs => TxError::NoBufs.description(),
     })
+}
+
+/// Send an IPv4 packet in a frame to `mac`. A `foreign` one is forwarded or
+/// translated, and can be from an address that is not this host's.
+fn send_ipv4_to(mac: &[u8; 6], packet: &[u8], foreign: bool) -> Result<(), TxError> {
+    send_ethernet_checked(mac, ethernet::ETHERTYPE_IPV4, packet, None, foreign).map_err(|_| TxError::NoBufs)
 }
 
 /// Why `send_ethernet_checked` did not send the frame.
@@ -1783,8 +1791,9 @@ fn send_ethernet_checked(
     ethertype: u16,
     payload: &[u8],
     tso_mss: Option<u16>,
+    foreign: bool,
 ) -> Result<(), SendError> {
-    let frame = prepare_ethernet_frame(dst_mac, ethertype, payload, tso_mss)?;
+    let frame = prepare_ethernet_frame(dst_mac, ethertype, payload, tso_mss, foreign)?;
     let sent = match tso_mss {
         None => driver_transmit(&frame).map_err(SendError::Device),
         #[cfg(target_arch = "aarch64")]
@@ -1803,12 +1812,13 @@ fn prepare_ethernet_frame(
     ethertype: u16,
     payload: &[u8],
     tso_mss: Option<u16>,
+    foreign: bool,
 ) -> Result<Vec<u8>, SendError> {
     use SendError::Invalid;
     if ethertype == ethernet::ETHERTYPE_IPV4 && ipv4::Ipv4Packet::parse(payload).is_none() {
         return Err(Invalid("Invalid IPv4 packet"));
     }
-    if uses_dhcp() && ethertype == ethernet::ETHERTYPE_IPV4 {
+    if uses_dhcp() && ethertype == ethernet::ETHERTYPE_IPV4 && !foreign {
         let ip = ipv4::Ipv4Packet::parse(payload).ok_or(Invalid("Invalid IPv4 packet"))?;
         // Queued packets and established sockets cannot retain an expired or
         // replaced source address. Discovery/DECLINE alone use 0.0.0.0.
@@ -2051,16 +2061,23 @@ pub(super) fn try_send_syn_ack(
     let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, marks, payload)?;
     let local = is_local_addr(dst);
     let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
-    let Ok(pass) = firewall::lets_out4(&packet, packet.len(), link, None) else {
-        // As lost on its way: the timer sends it again.
-        counters::count(Mib::IpOutDiscards);
-        return Ok(());
+    let pass = match firewall::lets_out4(&packet, packet.len(), link, None) {
+        Ok(pass) => pass,
+        Err(Stopped::Changes) => {
+            let _ = depart(&config(), &packet, way_out(&config(), dst, &marks.into())?, u16::MAX);
+            return Ok(());
+        }
+        Err(_) => {
+            // As lost on its way: the timer sends it again.
+            counters::count(Mib::IpOutDiscards);
+            return Ok(());
+        }
     };
     if local {
         return send_loopback(packet, pass);
     }
     // Reply directly to the sender of the SYN without waiting for ARP.
-    match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None) {
+    match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None, false) {
         Err(SendError::NoBufs) => Err(TxError::NoBufs),
         _ => Ok(()),
     }
@@ -2115,9 +2132,13 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
             copy.extend_from_slice(packet);
             Ok(copy)
         };
-        let pass = firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen)?;
+        let pass = match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
+            Ok(pass) => pass,
+            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu),
+            Err(_) => return Err(TxError::Filtered),
+        };
         packets.push(packet);
-        send_out(out, packets, pass, |packets| whole(&packets[0]))
+        send_out(out, packets, pass, fields.seen.is_some(), |packets| whole(&packets[0]))
     })())
 }
 
@@ -2279,12 +2300,50 @@ fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxErro
     hop.map(|hop| Out::Next(hop.next_hop(dst))).ok_or(TxError::NoRoute)
 }
 
+/// Send a whole packet of this host, which was to leave by `out`, as the firewall
+/// may translate it: to another host, maybe, and by another way then. It leaves
+/// in packets of at most `most` bytes.
+fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxError> {
+    let (mut pass, mut journey) = (Pass::default(), Journey::default());
+    let copy = |packet: &[u8]| {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(packet.len()).map_err(|_| TxError::NoBufs)?;
+        copy.extend_from_slice(packet);
+        Ok::<_, TxError>(copy)
+    };
+    let mut now = match firewall::departs(packet, false, out.link(), &mut pass, &mut journey) {
+        Goes::On => copy(packet)?,
+        Goes::As(new) => new,
+        Goes::Nowhere => return Err(TxError::Filtered),
+    };
+    let mut out = out;
+    if now[16..20] != packet[16..20] {
+        out = way_out(cfg, [now[16], now[17], now[18], now[19]], &now[8].into())?;
+    }
+    match firewall::leaves(&now, packet, false, out.link(), &mut pass, &mut journey) {
+        Goes::On => {}
+        Goes::As(new) => now = new,
+        Goes::Nowhere => return Err(TxError::Filtered),
+    }
+    if out == Out::Loopback {
+        return send_loopback(now, pass);
+    }
+    // That net is on no wire (RFC 1122 section 3.2.1.3).
+    if now[12] == 127 {
+        return Err(TxError::NoRoute);
+    }
+    let packets = forward::cut4(copy(&now)?, most.min(cfg.mtu))?;
+    send_out(out, packets, pass, true, |_| Ok(now))
+}
+
 /// Give `packets`, which the firewall lets out with `pass`, to the way `out`.
-/// `whole` makes the datagram they carry in one packet, for this host.
+/// `foreign` ones can be from an address that is not this host's. `whole` makes
+/// the datagram they carry in one packet, for this host.
 fn send_out(
     out: Out,
     packets: Vec<Vec<u8>>,
     pass: Pass,
+    foreign: bool,
     whole: impl FnOnce(&[Vec<u8>]) -> Result<Vec<u8>, TxError>,
 ) -> Result<(), TxError> {
     let next_hop = match out {
@@ -2297,7 +2356,7 @@ fn send_out(
             frames.try_reserve_exact(packets.len()).map_err(|_| TxError::NoBufs)?;
             for packet in packets.iter().filter(|_| !stays) {
                 frames.push(
-                    prepare_ethernet_frame(&mac, ethernet::ETHERTYPE_IPV4, packet, None)
+                    prepare_ethernet_frame(&mac, ethernet::ETHERTYPE_IPV4, packet, None, foreign)
                         .map_err(|_| TxError::NoBufs)?,
                 );
             }
@@ -2320,17 +2379,14 @@ fn send_out(
         if get_mac_address().is_none() {
             return Err(TxError::NoRoute);
         }
-        let queued = arp_pending::enqueue_arp_pending(next_hop, packets);
+        let queued = arp_pending::enqueue_arp_pending(next_hop, packets, foreign, None);
         // The queued packets are accepted even if this initial request
         // encounters device backpressure. A later ARP response flushes them. It is
         // asked for without room for these too, and what comes after them goes out.
         let _ = arp::request(&next_hop);
         return queued;
     };
-    for packet in &packets {
-        send_ethernet(&mac, ethernet::ETHERTYPE_IPV4, packet).map_err(|_| TxError::NoBufs)?;
-    }
-    Ok(())
+    packets.iter().try_for_each(|packet| send_ipv4_to(&mac, packet, foreign))
 }
 
 /// The milliseconds since midnight UT, for RFC 791's time stamps.
@@ -2366,8 +2422,11 @@ fn route_output(
     let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
     if out == Out::Loopback && total <= usize::from(mtu) {
         let packet = whole(fragment::DONT_FRAGMENT)?;
-        let pass = firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen)?;
-        return send_loopback(packet, pass);
+        return match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
+            Ok(pass) => send_loopback(packet, pass),
+            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu),
+            Err(_) => Err(TxError::Filtered),
+        };
     }
     // A broadcast, or a packet to a group, goes to the link whole: no path lies
     // past it that this host knows of.
@@ -2382,12 +2441,23 @@ fn route_output(
     }
     let packets = datagram_packets(src, dst, protocol, fields, payload, send)?;
     // The firewall sees the datagram, not its fragments.
-    let pass = match &packets[..] {
-        _ if !firewall::sees_output() => Pass::default(),
-        [packet] => firewall::lets_out4(packet, packet.len(), out.link(), fields.seen)?,
-        _ => firewall::lets_out4(&whole(0)?, total, out.link(), fields.seen)?,
-    };
-    send_out(out, packets, pass, |_| whole(fragment::DONT_FRAGMENT))
+    let mut pass = Pass::default();
+    if firewall::sees_output() {
+        let built;
+        let (packet, most) = match &packets[..] {
+            [packet] => (packet, mtu),
+            _ => {
+                built = whole(0)?;
+                (&built, if let pmtu::Send::Fragments(most) = send { most } else { mtu })
+            }
+        };
+        pass = match firewall::lets_out4(packet, total, out.link(), fields.seen) {
+            Ok(pass) => pass,
+            Err(Stopped::Changes) => return depart(&cfg, packet, out, most),
+            Err(_) => return Err(TxError::Filtered),
+        };
+    }
+    send_out(out, packets, pass, fields.seen.is_some(), |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)

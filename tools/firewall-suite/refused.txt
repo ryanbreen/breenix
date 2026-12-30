@@ -6,12 +6,6 @@ add table netdev d
     Error: Could not process rule: Operation not supported
 add chain inet filter mangle { type route hook output priority mangle; }
     Error: Could not process rule: No such file or directory
-add chain inet filter pre { type filter hook prerouting priority 0; }
-    Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
-add chain inet filter post { type filter hook postrouting priority 0; }
-    Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
-add chain inet filter nat { type nat hook postrouting priority srcnat; }
-    Error: Could not process rule: No such file or directory
 add chain inet filter ing { type filter hook ingress device lo priority 0; }
     Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
 -f /usr/share/doc/nftables/examples/arp-filter.nft
@@ -20,28 +14,28 @@ add chain inet filter ing { type filter hook ingress device lo priority 0; }
     /usr/share/doc/nftables/examples/bridge-filter.nft:1:1-2: Error: Could not process rule: Operation not supported
 -f /usr/share/doc/nftables/examples/ct_helpers.nft
     /usr/share/doc/nftables/examples/ct_helpers.nft:18:12-23: Error: Could not process rule: No such file or directory
--f /usr/share/doc/nftables/examples/inet-nat.nft
-    /usr/share/doc/nftables/examples/inet-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
 -f /usr/share/doc/nftables/examples/ipv4-mangle.nft
     /usr/share/doc/nftables/examples/ipv4-mangle.nft:2:23-27: Error: Could not process rule: No such file or directory
--f /usr/share/doc/nftables/examples/ipv4-nat.nft
-    /usr/share/doc/nftables/examples/ipv4-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
--f /usr/share/doc/nftables/examples/ipv4-raw.nft
-    /usr/share/doc/nftables/examples/ipv4-raw.nft:2:21-61: Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
 -f /usr/share/doc/nftables/examples/ipv6-mangle.nft
     /usr/share/doc/nftables/examples/ipv6-mangle.nft:2:23-27: Error: Could not process rule: No such file or directory
--f /usr/share/doc/nftables/examples/ipv6-nat.nft
-    /usr/share/doc/nftables/examples/ipv6-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
--f /usr/share/doc/nftables/examples/ipv6-raw.nft
-    /usr/share/doc/nftables/examples/ipv6-raw.nft:2:21-61: Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
 -f /usr/share/doc/nftables/examples/load_balancing.nft
     /usr/share/doc/nftables/examples/load_balancing.nft:48:37-40: Error: Interface does not exist
 -f /usr/share/doc/nftables/examples/nat.nft
-    /usr/share/doc/nftables/examples/nat.nft:5:8-10: Error: Could not process rule: No such file or directory
+    /usr/share/doc/nftables/examples/nat.nft:14:22-70: Error: Could not process rule: Operation not supported
 -f /usr/share/doc/nftables/examples/netdev-ingress.nft
     /usr/share/doc/nftables/examples/netdev-ingress.nft:2:1-2: Error: Could not process rule: Operation not supported
 -f /usr/share/doc/nftables/examples/secmark.nft
     /usr/share/doc/nftables/examples/secmark.nft:14:10-19: Error: Could not process rule: No such file or directory
+add map inet n to { type inet_service : ipv4_addr; }
+    Error: Could not process rule: Operation not supported
+add rule inet n pre dnat ip to tcp dport map { 80 : 1.1.1.1, 81 : 1.1.1.2 }
+    Error: Could not process rule: Operation not supported
+add rule inet n pre redirect to tcp dport map { 80 : 8080, 81 : 8081 }
+    Error: Could not process rule: Operation not supported
+add rule inet n pre dnat ip prefix to ip daddr map { 10.0.0.0/24 : 10.1.0.0/24 }
+    Error: Could not process rule: Operation not supported
+add rule inet n post snat ip prefix to 1.2.3.0/24
+    Error: Could not process rule: Operation not supported
 add counter inet t x
     Error: Could not process rule: No such file or directory
 add limit inet t l { rate 5/second }
@@ -58,10 +52,6 @@ add map inet t marks { type inet_service : mark; }
     Error: Could not process rule: Operation not supported
 add set inet t cat { type ipv4_addr . inet_service; flags interval; elements = { 1.1.1.0/24 . 1-10 } }
     Error: Could not process rule: Operation not supported
-add rule inet t c masquerade
-    Error: Could not process rule: No such file or directory
-add rule inet t c dnat ip to 1.2.3.4
-    Error: Could not process rule: No such file or directory
 add rule inet t c queue
     Error: Could not process rule: No such file or directory
 add rule inet t c queue num 3 bypass
