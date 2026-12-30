@@ -57,7 +57,7 @@ struct Supervisor { entries: Vec<Entry>, notices: Notices, shutdown: Option<(u64
 CONSTANT
 impl Supervisor {
  fn drain_logs(&mut self) {}
- fn write_state(&mut self) {}
+ fn publish_state(&mut self, _: u64) {}
  fn reap_children(&mut self, _: Option<i32>) -> (Option<i32>, Result<bool, ()>) {
   (None, Ok(!STUCK.load(Ordering::Relaxed)))
  }

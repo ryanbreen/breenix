@@ -31,10 +31,11 @@ shows, starts, stops, and restarts them.
 does the same in the words of systemd, which Breenix does not have.
 .SS Logs
 They are files in /var/log: syslog has the messages of programs, auth.log those about
-sign\-ins, messages both of them with their level, kernel.log those of the kernel, and NAME.log
-what the service NAME prints. The group adm can read them, and
+sign\-ins, kernel.log those of the kernel, and NAME.log
+what the service NAME prints. The folder journal has all messages once more, with who sent each, and
+syslogd keeps it at no more than 64 MiB. The group adm can read them, and
 .BR journalctl (1)
-shows them in one order of time.
+shows them in one order.
 blogd starts a new one of these at 1 MiB, or 256 KiB for kernel.log and NAME.log, and
 keeps four older ones.
 .BR logrotate (8)

@@ -471,38 +471,43 @@ fn depends_on(services: &[Service], start: usize, target: &str) -> bool {
 }
 
 /// Read the system table and the runtime definitions under `root` (`/` at
-/// run time): the table first, then the runtime files in name order. A
-/// missing table gives no services.
-pub fn load(root: &std::path::Path) -> (Vec<Service>, Vec<String>) {
+/// run time): the table first, then the runtime files in name order. Also
+/// says which stanzas are wrong. What cannot be read whole is an error, and
+/// never a shorter table: whoever asked keeps the services that it has.
+pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), String> {
     let mut services = Vec::new();
     let mut problems = Vec::new();
+    let read = |shown: &str| {
+        std::fs::read(root.join(shown.trim_start_matches('/'))).map(|text| String::from_utf8_lossy(&text).into_owned())
+    };
+    let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     // A paired flash's trial reads the table it staged until its pair commits.
     let staged = format!("{}/{}", crate::etc_reconcile::STAGE, TABLE.trim_start_matches("/etc/"));
-    let shown = if root.join(staged.trim_start_matches('/')).exists() { staged.as_str() } else { TABLE };
-    let table = root.join(shown.trim_start_matches('/'));
-    match std::fs::read_to_string(&table) {
-        Ok(text) => parse_into(&text, shown, &mut services, &mut problems),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => problems.push(format!("{}: {}", shown, e)),
-    }
-    let runtime = root.join(RUNTIME_TABLES.trim_start_matches('/'));
-    if let Ok(entries) = std::fs::read_dir(&runtime) {
-        let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-        paths.sort();
-        for path in paths {
-            let shown = format!("{}/{}", RUNTIME_TABLES, path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
-            match std::fs::read_to_string(&path) {
-                Ok(text) => parse_into(&text, &shown, &mut services, &mut problems),
-                Err(e) => problems.push(format!("{}: {}", shown, e)),
-            }
+    let (shown, table) = match read(&staged) {
+        Err(e) if absent(&e) => (TABLE, read(TABLE)),
+        table => (staged.as_str(), table),
+    };
+    parse_into(&table.map_err(|e| format!("{shown}: {e}"))?, shown, &mut services, &mut problems);
+    let wrong = |e: std::io::Error| format!("{RUNTIME_TABLES}: {e}");
+    let mut files = match std::fs::read_dir(root.join(RUNTIME_TABLES.trim_start_matches('/'))) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(wrong)?,
+        Err(e) if absent(&e) => Vec::new(),
+        Err(e) => return Err(wrong(e)),
+    };
+    files.sort();
+    for name in files {
+        let shown = format!("{RUNTIME_TABLES}/{}", name.to_string_lossy());
+        match read(&shown) {
+            Ok(text) => parse_into(&text, &shown, &mut services, &mut problems),
+            // Removed since the folder was read.
+            Err(e) if absent(&e) => {}
+            Err(e) => return Err(format!("{shown}: {e}")),
         }
     }
     check_needs(&mut services, &mut problems);
-    match disabled(root) {
-        Ok(names) => for service in &mut services { service.enabled = !names.contains(&service.name); },
-        Err(e) => problems.push(format!("{}: {}", DISABLED, e)),
-    }
-    (services, problems)
+    let names = disabled(root).map_err(|e| format!("{DISABLED}: {e}"))?;
+    for service in &mut services { service.enabled = !names.contains(&service.name); }
+    Ok((services, problems))
 }
 
 fn disabled(root: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
@@ -843,7 +848,7 @@ mod tests {
         std::fs::create_dir_all(root.join("etc/breenix")).unwrap();
         std::fs::write(root.join("etc/breenix/services"),
             "[sshd]\ncommand = /usr/sbin/sshd -D\n[web]\ncommand = /srv/web\nreload = USR1\n[job]\ncommand = /srv/job\n").unwrap();
-        let seen = || load(&root).0.into_iter().map(|s| (s.name, s.enabled, s.reload)).collect::<Vec<_>>();
+        let seen = || load(&root).unwrap().0.into_iter().map(|s| (s.name, s.enabled, s.reload)).collect::<Vec<_>>();
         let expected = |enabled| [("sshd", true, Some(1)), ("web", enabled, Some(crate::signal::SIGUSR1)), ("job", true, None)]
             .map(|(name, enabled, reload)| (name.to_string(), enabled, reload)).to_vec();
         assert_eq!(seen(), expected(true));
@@ -853,6 +858,26 @@ mod tests {
         }
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(parse("[a]\ncommand = /a\nreload = KILL\n").1.len(), 1);
+    }
+
+    #[test]
+    fn what_cannot_be_read_whole_is_an_error_and_no_shorter_table() {
+        let root = std::env::temp_dir().join(format!("services-whole-{}", std::process::id()));
+        for folder in ["etc/breenix", "run/breenix/services.d"] { std::fs::create_dir_all(root.join(folder)).unwrap(); }
+        assert!(load(&root).unwrap_err().starts_with("/etc/breenix/services: "));
+        std::fs::write(root.join("etc/breenix/services"), "[sshd]\ncommand = /usr/sbin/sshd\n").unwrap();
+        assert_eq!(load(&root).unwrap().0.len(), 1);
+        // A folder in the place of a file can be opened and not read, by root too.
+        for path in [&RUNTIME_TABLES[1..], &DISABLED[1..]] {
+            let bad = if path == &DISABLED[1..] { root.join(path) } else { root.join(path).join("web") };
+            std::fs::create_dir(&bad).unwrap();
+            assert!(load(&root).unwrap_err().starts_with(&format!("/{path}")), "{path}");
+            std::fs::remove_dir(&bad).unwrap();
+        }
+        std::fs::remove_dir(root.join(&RUNTIME_TABLES[1..])).unwrap();
+        std::fs::write(root.join(&RUNTIME_TABLES[1..]), "").unwrap();
+        assert!(load(&root).unwrap_err().starts_with(RUNTIME_TABLES));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

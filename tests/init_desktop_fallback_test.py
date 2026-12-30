@@ -28,6 +28,8 @@ enum Scope { Desktop, All, Logins }
 enum State { Waiting, Running, Stopping, Stopped, Failed }
 impl State { fn is_live(&self) -> bool { matches!(self, Self::Running | Self::Stopping) } }
 struct Service { name: String }
+fn console_login() -> Service { Service { name: "getty-console".into() } }
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct Entry { def: Service, state: State }
 impl Entry {
     fn new(def: Service, _: u64) -> Self { Self { def, state: State::Waiting } }
@@ -35,9 +37,10 @@ impl Entry {
 }
 fn login_terminal(service: &Service) -> Option<()> { service.name.starts_with("getty-").then_some(()) }
 mod services {
-    pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) {
-        (["bdm", "blogd", "getty-console", "getty-tty2"].iter()
-            .map(|name| crate::Service { name: name.to_string() }).collect(), vec![])
+    pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> {
+        if crate::UNREADABLE.load(crate::Ordering::Relaxed) { return Err("out of memory".into()); }
+        Ok((["bdm", "blogd", "getty-console", "getty-tty2"].iter()
+            .map(|name| crate::Service { name: name.to_string() }).collect(), vec![]))
     }
 }
 struct Notices;
@@ -90,6 +93,12 @@ fn failed_compositor_opens_login_scope() {
     assert!(s.entries[0].state == State::Failed);
     assert!(s.changed);
     assert_eq!(s.entries.iter().filter(|e| login_terminal(&e.def).is_some()).count(), 2);
+    // Without a table there is one login all the same.
+    UNREADABLE.store(true, Ordering::Relaxed);
+    let mut s = supervisor(State::Failed);
+    s.recover_desktop(0);
+    assert_eq!(s.entries.iter().filter(|e| login_terminal(&e.def).is_some()).count(), 1);
+    UNREADABLE.store(false, Ordering::Relaxed);
 }
 '''.replace('// REQUEST', request).replace('// RECOVERY', recovery)
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,8 +117,8 @@ fn failed_compositor_opens_login_scope() {
                 'impl Notices { fn alert(&mut self, _: &str) {} }',
                 'impl Notices { fn alert(&mut self, message: &str) { println!("{message}"); } }'
             ).replace(
-                'pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) {',
-                'pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) { println!("LOAD-LOGINS");'
+                'pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> {',
+                'pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> { println!("LOAD-LOGINS");'
             ) + r'''
 fn main() {
     let mut s = supervisor(State::Stopping);

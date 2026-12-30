@@ -109,7 +109,11 @@ fn request(line: &str) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = stream.write_all(format!("{}\n", line).as_bytes()) {
+    // One that is busy says so before it reads the request, and closes.
+    if let Err(e) = stream.write_all(format!("{}\n", line).as_bytes()).or_else(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    }) {
         eprintln!("svc: {}: {}", services::SOCKET, e);
         return 1;
     }

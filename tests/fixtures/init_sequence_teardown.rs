@@ -279,7 +279,7 @@ impl Wake {
 struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool, answers: Vec<()> }
 impl Supervisor {
     fn send_answers(&mut self) { self.answers.clear(); }
-    fn write_state(&mut self) { event("publish".into()); }
+    fn publish_state(&mut self, _: u64) { if ::std::mem::take(&mut self.changed) { event("publish".into()); } }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
         assert!(decision.restart); entry.state = State::Backoff;
     }

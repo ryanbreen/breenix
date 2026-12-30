@@ -25,6 +25,10 @@
 //! `disable NAME`, `reload`), and gets one line back (`ok ...` or `error ...`). The caller
 //! is identified by SO_PEERCRED: root may do anything; another account may start, stop,
 //! restart, and reload the services that run as that account.
+//!
+//! What cannot be read or written ends nothing that runs. A table that cannot be read whole is an
+//! error of the request that needed it. A state that cannot be published is tried again until it
+//! is, and the answers say so. Every request gets one answer, and only a few can wait for theirs.
 
 use std::ffi::CString;
 use std::io::{ErrorKind, Read, Write};
@@ -72,6 +76,17 @@ const TICK_MS: u64 = 50;
 const PORTION: usize = 64;
 /// A control connection that sends no whole request line in this time is closed.
 const REQUEST_MS: u64 = 2_000;
+/// So many requests can wait at once, for their line or for their answer, and the next one is told
+/// that init is busy. The last few places are root's.
+const REQUESTS: usize = 64;
+const REQUESTS_OF_USERS: usize = 48;
+/// So many descriptors stay free for init's own files and pipes when it takes a request.
+const SPARE_DESCRIPTORS: usize = 16;
+/// How long until init tries again to publish a state that it could not write.
+const STATE_RETRY_MS: u64 = 1_000;
+/// Clients know these two texts: the end of an error, and a part of an answer.
+const OVERTAKEN: &str = "a later request overtook this one";
+const UNRECORDED: &str = "done, but not recorded: ";
 /// What SIGKILL has not ended in this time is taken to be stuck in the kernel.
 const KILL_WAIT_MS: u64 = 10_000;
 /// The longest pause between two looks at the session of a service that does not end.
@@ -139,6 +154,33 @@ fn network_up() -> bool {
 /// For a getty service, the terminal it serves; an inner value without a name is the console.
 fn login_terminal(service: &Service) -> Option<Option<&str>> {
     service.command[0].ends_with("/getty").then(|| service.command.get(1).map(String::as_str))
+}
+
+/// The login on the console when no table tells of one.
+fn console_login() -> Service {
+    Service {
+        name: "getty-console".into(),
+        command: vec!["/bin/getty".into()],
+        user: "root".into(),
+        restart: services::Restart::Always,
+        needs: Vec::new(),
+        stop_timeout_ms: services::DEFAULT_STOP_TIMEOUT_MS,
+        give_up: None,
+        reload: None,
+        enabled: true,
+    }
+}
+
+/// The one login of rescue mode: the table's own for the console, but whatever it waits for is not there.
+fn rescue_login(table: Vec<Service>) -> Service {
+    let login = table.into_iter().find(|service| login_terminal(service) == Some(None)).unwrap_or_else(console_login);
+    Service { needs: Vec::new(), restart: services::Restart::Always, give_up: None, ..login }
+}
+
+/// Descriptors that nothing else gets while they are held.
+fn spare_descriptors() -> std::io::Result<Vec<std::fs::File>> {
+    let first = std::fs::File::open("/dev/null")?;
+    (0..SPARE_DESCRIPTORS).map(|_| first.try_clone()).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -400,6 +442,8 @@ pub struct Supervisor {
     answers: Vec<(UnixStream, String)>,
     network_checked_ms: u64,
     changed: bool,
+    /// The published state is not the true one: when to write it again, and why it could not be written.
+    unrecorded: Option<(u64, String)>,
     /// The last pass changed something, on which another service may wait.
     moved: bool,
     /// When the last pass looked at the clock.
@@ -558,7 +602,9 @@ impl Supervisor {
     /// Read the table and, for the system's init, open `/run/breenix` and the control socket.
     pub fn load(scope: Scope, publish: bool) -> Self {
         let now = now_ms();
-        let (mut definitions, problems) = services::load(Path::new("/"));
+        let table = services::load(Path::new("/"));
+        let unread = table.is_err();
+        let (mut definitions, problems) = table.unwrap_or_else(|why| (Vec::new(), vec![why]));
         for problem in &problems {
             print!("[init] service table: {}\n", problem);
         }
@@ -566,8 +612,13 @@ impl Supervisor {
         if !publish { definitions.iter_mut().for_each(|service| service.enabled = true); }
         // Without its display manager, the desktop's screen would stay empty.
         let desktop_fallback = scope == Scope::Desktop && definitions.iter().any(|s| s.name == DESKTOP && !s.enabled);
-        let entries: Vec<Entry> =
+        let mut entries: Vec<Entry> =
             definitions.into_iter().filter(|s| in_scope(scope, s)).map(|s| Entry::new(s, now)).collect();
+        if unread && publish {
+            print!("[init] without its table, init starts a login on the console and no other service\n");
+            entries.push(Entry::new(console_login(), now));
+            crate::detach_console();
+        }
         print!("[init] supervising {} services from {}\n", entries.len(), services::TABLE);
         let mut supervisor = Supervisor {
             scope,
@@ -580,6 +631,7 @@ impl Supervisor {
             answers: Vec::new(),
             network_checked_ms: 0,
             changed: true,
+            unrecorded: None,
             moved: true,
             looked_ms: 0,
             boot_id: String::new(),
@@ -606,8 +658,7 @@ impl Supervisor {
             };
         }
         if publish {
-            supervisor.boot_id = std::fs::read_to_string("/run/breenix/boot-id")
-                .expect("init log boot ID").trim().to_string();
+            supervisor.boot_id = crate::log_boot_id().to_string();
             supervisor.notices.log = Some(Log::new(Path::new("/var/log"), "init", &supervisor.boot_id)
                 .unwrap_or_else(|e| {
                     print!("[init] init: log unavailable; its notices are counted as lost until it is: {}\n", e);
@@ -698,6 +749,7 @@ impl Supervisor {
             }
         }
         for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
+        if let Some((again_ms, _)) = &self.unrecorded { by(*again_ms); }
         if let Some(names) = &self.names { by(names.next_ms()); }
         next
     }
@@ -727,10 +779,8 @@ impl Supervisor {
             self.mark_stable(now);
         }
         self.moved = self.changed;
-        if self.changed {
-            self.changed = false;
-            self.write_state();
-        }
+        self.publish_state(now);
+        self.answer_overtaken();
         self.send_answers();
         status
     }
@@ -798,7 +848,8 @@ impl Supervisor {
                 .map(|e| e.def.name.clone()).collect();
             if empty && outputs.is_empty() {
                 for entry in &mut self.entries { entry.set(State::Stopped, now); }
-                self.write_state();
+                self.changed = true;
+                self.publish_state(now);
                 return Ok(());
             }
             if now >= deadline {
@@ -819,10 +870,7 @@ impl Supervisor {
         self.enforce_stops(now);
         self.end_sessions(now);
         self.drain_logs();
-        if self.changed {
-            self.changed = false;
-            self.write_state();
-        }
+        self.publish_state(now);
         self.send_answers();
         Ok((now, empty))
     }
@@ -873,7 +921,8 @@ impl Supervisor {
         crate::console_text_mode();
         crate::detach_console();
         self.scope = if self.publish { Scope::All } else { Scope::Logins };
-        let (definitions, problems) = services::load(Path::new("/"));
+        let (definitions, problems) =
+            services::load(Path::new("/")).unwrap_or_else(|why| (vec![console_login()], vec![why]));
         for problem in problems {
             self.notices.alert(&format!("[init] service table: {}", problem));
         }
@@ -918,7 +967,7 @@ impl Supervisor {
     /// kernel, so it is named and left, and the filesystems still stop. A frozen
     /// filesystem refuses init's writes, so its logs keep the lines until `thaw_logs`.
     fn shutdown_tick(&mut self, now: u64) {
-        let (command, phase, deadline) = self.shutdown.unwrap();
+        let Some((command, phase, deadline)) = self.shutdown else { return };
         if phase == 0 {
             for entry in self.entries.iter_mut().filter(|e| e.survived_kill(now) && !e.left_behind) {
                 entry.left_behind = true;
@@ -958,7 +1007,8 @@ impl Supervisor {
             // A process that is left keeps its end of the output open.
             let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
             if (undrained || self.sweep_pending) && now < deadline { return; }
-            self.write_state();
+            self.changed = true;
+            self.publish_state(now);
             self.notices.alert(&if !reaped {
                 format!("[shutdown] did not exit after SIGKILL and left behind: {}", remaining_processes())
             } else if undrained {
@@ -1120,6 +1170,7 @@ impl Supervisor {
                     Log::deferred(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 }));
         }
+        if let Some(log) = &mut entry.log { log.begin(); }
         let notices = &mut self.notices;
         let result = account::read_account(Path::new("/"), &entry.def.user)
             .map_err(|why| why.to_string())
@@ -1416,22 +1467,24 @@ impl Supervisor {
     fn serve(&mut self) {
         let Some(listener) = &self.listener else { return };
         let now = now_ms();
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let uid = peer_uid(&stream);
-                    if stream.set_nonblocking(true).is_err() {
+        let mut waiting = self.connections.len() + self.answers.len()
+            + self.entries.iter().map(|entry| entry.pending.len()).sum::<usize>();
+        // Without spare descriptors, those who ask wait in the socket's queue.
+        if let Ok(_spare) = spare_descriptors() {
+            for _ in 0..PORTION {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                if stream.set_nonblocking(true).is_err() { continue; }
+                let refusal: &[u8] = match peer_uid(&stream) {
+                    None => b"error the caller's credentials are unavailable\n",
+                    Some(uid) if waiting >= if uid == 0 { REQUESTS } else { REQUESTS_OF_USERS } =>
+                        b"error init is busy with other requests; ask again in a moment\n",
+                    Some(uid) => {
+                        self.connections.push(Connection { stream, uid, opened_ms: now, line: Vec::new() });
+                        waiting += 1;
                         continue;
                     }
-                    match uid {
-                        Some(uid) => self.connections.push(Connection { stream, uid, opened_ms: now, line: Vec::new() }),
-                        None => {
-                            let mut stream = stream;
-                            let _ = stream.write_all(b"error the caller's credentials are unavailable\n");
-                        }
-                    }
-                }
-                Err(_) => break,
+                };
+                let _ = stream.write_all(refusal);
             }
         }
         let mut index = 0;
@@ -1475,17 +1528,16 @@ impl Supervisor {
             _ if self.shutdown.is_some() => Err("shutdown is in progress".to_string()),
             ["runlevel", target @ ("S" | "2" | "3" | "4" | "5")] if self.publish => {
                 let level = target.as_bytes()[0];
-                if level != self.level {
-                    let previous = self.level;
-                    self.level = level;
-                    if previous == b'S' || level == b'S' {
-                        self.reload(now);
-                    }
+                let previous = std::mem::replace(&mut self.level, level);
+                let entered = if level != previous && (previous == b'S' || level == b'S') { self.reload(now) } else { Ok(String::new()) };
+                // Without the table there is nothing to go back to, and the login of rescue mode stays.
+                if entered.is_err() { self.level = previous; }
+                if self.level != previous {
                     if let Err(error) = bu_initctl::records().level(previous, level) {
                         self.notices.alert(&format!("[init] run level accounting: {error}"));
                     }
                 }
-                Ok(Some(format!("runlevel {target} accepted")))
+                entered.map(|_| Some(format!("runlevel {target} accepted")))
             }
             ["shutdown", action @ ("halt" | "reboot" | "poweroff"), flags @ ..]
                 if self.publish && matches!(flags, [] | ["force"] | ["no-wtmp"] | ["force", "no-wtmp"]) => {
@@ -1507,7 +1559,7 @@ impl Supervisor {
                 }
             }
             ["reload"] if uid != 0 => Err("permission denied: reload needs root".to_string()),
-            ["reload"] => Ok(Some(self.reload(now))),
+            ["reload"] => self.reload(now).map(Some),
             [verb @ ("enable" | "disable"), _] if uid != 0 => Err(format!("permission denied: {verb} needs root")),
             [verb @ ("enable" | "disable"), name] => self.enable(name, *verb == "enable").map(Some),
             [verb @ ("start" | "stop" | "restart" | "reload"), name] => self.control(&mut stream, uid, verb, name, now),
@@ -1526,7 +1578,7 @@ impl Supervisor {
     /// Say whether a service starts on its own from now on. What it does at the moment stays.
     fn enable(&mut self, name: &str, enabled: bool) -> Result<String, String> {
         // The table also has services that this start of the system does not run, as the login terminals.
-        if !self.entries.iter().any(|e| e.def.name == name) && !services::load(Path::new("/")).0.iter().any(|s| s.name == name) {
+        if !self.entries.iter().any(|e| e.def.name == name) && !services::load(Path::new("/"))?.0.iter().any(|s| s.name == name) {
             return Err(format!("no service '{name}'"));
         }
         services::set_enabled(Path::new("/"), name, enabled).map_err(|e| format!("{}: {e}", services::DISABLED))?;
@@ -1573,6 +1625,8 @@ impl Supervisor {
         };
         let state = self.entries[index].state;
         match verb {
+            "stop" if self.level == b'S' && login_terminal(&self.entries[index].def) == Some(None) =>
+                Err(format!("{name} is the one way into the system in rescue mode")),
             "reload" => {
                 let Entry { def, pid, .. } = &self.entries[index];
                 let signal = def.reload.ok_or_else(|| format!("{name} has no reload; restart it"))?;
@@ -1598,7 +1652,6 @@ impl Supervisor {
                     entry.failures.clear();
                     entry.set(State::Stopped, now);
                     self.notices.say(&format!("[init] {} stopped before its next start", name));
-                    entry.answer(true, &format!("error {} was stopped before it started", name), &mut self.answers);
                     Ok(Some(format!("stopped {} (not running)", name)))
                 }
                 State::Stopped | State::Done | State::Failed => Ok(Some(format!("{} is not running ({})", name, state.name()))),
@@ -1631,20 +1684,37 @@ impl Supervisor {
     }
 
     /// Read the tables again: add new services, take changed definitions at
-    /// their next start, and stop and drop services that are gone.
-    fn reload(&mut self, now: u64) -> String {
-        let (definitions, problems) = services::load(Path::new("/"));
+    /// their next start, and stop and drop services that are gone. A table that
+    /// cannot be read changes nothing, and nothing goes on the word of one with
+    /// a stanza that is wrong: it can be the stanza of what runs. Rescue mode
+    /// needs no table: all it has is a login on the console.
+    fn reload(&mut self, now: u64) -> Result<String, String> {
+        let rescue = self.level == b'S';
+        let (table, problems) = match services::load(Path::new("/")) {
+            Ok(table) => table,
+            Err(why) if rescue => (Vec::new(), vec![why]),
+            Err(why) => {
+                self.notices.say(&format!("[init] service table: {why}; the services stay as they are"));
+                return Err(format!("{why}; the services stay as they are"));
+            }
+        };
         for problem in &problems {
             self.notices.say(&format!("[init] service table: {}", problem));
         }
-        let definitions: Vec<Service> = definitions.into_iter().filter(|s| {
-            if self.level == b'S' { login_terminal(s) == Some(None) } else { in_scope(self.scope, s) }
-        }).collect();
-        let (mut added, mut changed, mut removed) = (0, 0, 0);
+        let known: Vec<String> = table.iter().map(|service| service.name.clone()).collect();
+        let definitions: Vec<Service> = if rescue { vec![rescue_login(table)] }
+            else { table.into_iter().filter(|s| in_scope(self.scope, s)).collect() };
+        let (mut added, mut changed, mut removed, mut kept) = (0, 0, 0, 0);
         let mut index = 0;
         while index < self.entries.len() {
             let name = self.entries[index].def.name.clone();
             if definitions.iter().any(|d| d.name == name) {
+                index += 1;
+                continue;
+            }
+            if !rescue && !problems.is_empty() && !known.contains(&name) {
+                self.notices.say(&format!("[init] {name} stays as it is until the table has no wrong stanza"));
+                kept += 1;
                 index += 1;
                 continue;
             }
@@ -1682,32 +1752,67 @@ impl Supervisor {
                 None => {
                     added += 1;
                     self.entries.push(Entry::new(def, now));
-                    // The one way into the system then.
-                    if self.level == b'S' { self.entries.last_mut().expect("just added").set(State::Waiting, now); }
                 }
             }
         }
-        self.notices.say(&format!("[init] service table reloaded: {} added, {} changed, {} removed", added, changed, removed));
-        format!(
-            "reloaded {} services: {} added, {} changed, {} removed, {} problems",
-            self.entries.len(),
-            added,
-            changed,
-            removed,
-            problems.len()
-        )
+        // The one way into the system then, whether it is disabled, was stopped, or failed too often.
+        for entry in self.entries.iter_mut().filter(|e| rescue && login_terminal(&e.def) == Some(None)) {
+            match entry.state {
+                State::Running | State::Waiting => {}
+                State::Stopping => entry.after_stop = AfterStop::Start,
+                _ => {
+                    entry.next_ms = 0;
+                    entry.set(State::Waiting, now);
+                }
+            }
+        }
+        let text = format!("{added} added, {changed} changed, {removed} removed");
+        self.notices.say(&format!("[init] service table reloaded: {text}"));
+        let kept = if kept == 0 { String::new() } else { format!("; {kept} that it lacks stay until it has no problem") };
+        Ok(format!("reloaded {} services: {text}, {} problems{kept}", self.entries.len(), problems.len()))
+    }
+
+    /// A start that does not come, because something else was asked for since, is told so.
+    fn answer_overtaken(&mut self) {
+        for entry in &mut self.entries {
+            let comes = self.shutdown.is_none() && match entry.state {
+                State::Stopping => entry.after_stop == AfterStop::Start,
+                state => !matches!(state, State::Stopped | State::Done | State::Failed),
+            };
+            if !comes { entry.answer(true, &format!("error {} does not start: {OVERTAKEN}", entry.def.name), &mut self.answers); }
+        }
     }
 
     /// Who asked for a change finds it in the published state when the answer comes.
     fn send_answers(&mut self) {
+        let unrecorded = match &self.unrecorded {
+            Some((_, why)) => format!("; {UNRECORDED}{why}"),
+            None => String::new(),
+        };
         for (mut stream, text) in self.answers.drain(..) {
-            let _ = stream.write_all(format!("{text}\n").as_bytes());
+            let note = if text.starts_with("ok ") { unrecorded.as_str() } else { "" };
+            let _ = stream.write_all(format!("{text}{note}\n").as_bytes());
         }
     }
 
-    fn write_state(&mut self) {
+    /// Publish the state if it has changed, or if it is time to try again what could not be written.
+    fn publish_state(&mut self, now: u64) {
+        if !self.changed && !self.unrecorded.as_ref().is_some_and(|(again_ms, _)| now >= *again_ms) { return; }
+        self.changed = false;
+        let failed = self.unrecorded.take().is_some();
+        match self.write_state() {
+            Ok(()) if failed => self.notices.say("[init] the service state is published again"),
+            Ok(()) => {}
+            Err(why) => {
+                if !failed { self.notices.say(&format!("[init] cannot publish service state: {why}; trying again until it is written")); }
+                self.unrecorded = Some((now + STATE_RETRY_MS, format!("{}: {why}", services::STATE)));
+            }
+        }
+    }
+
+    fn write_state(&self) -> std::io::Result<()> {
         if !self.publish {
-            return;
+            return Ok(());
         }
         let statuses: Vec<Status> = self
             .entries
@@ -1735,12 +1840,9 @@ impl Supervisor {
             .collect();
         let text = services::render(&self.facts, &statuses);
         let staged = format!("{}.new", services::STATE);
-        let written = std::fs::write(&staged, text.as_bytes())
-            .and_then(|_| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)))
-            .and_then(|_| std::fs::rename(&staged, services::STATE));
-        if let Err(e) = written {
-            self.notices.say(&format!("[init] cannot publish service state: {}", e));
-        }
+        std::fs::write(&staged, text.as_bytes())?;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&staged, services::STATE)
     }
 }
 
@@ -1752,6 +1854,8 @@ impl State {
 }
 
 fn open_control() -> Result<UnixListener, String> {
+    // The state of the last start names processes that are gone. It must not stand while this one cannot be written.
+    let _ = std::fs::remove_file(services::STATE);
     for (directory, mode) in [(services::RUN_DIR, 0o755), (services::RUNTIME_TABLES, 0o755)] {
         match std::fs::create_dir(directory) {
             Ok(()) => {}

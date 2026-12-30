@@ -105,7 +105,6 @@ file var/log/account/pacct 0640 0 4
 file var/log/auth.log 0640 0 4
 file var/log/btmp 0600 0 0
 file var/log/kernel.log 0640 0 4
-file var/log/messages 0640 0 4
 file var/log/syslog 0640 0 4
 file var/log/wtmp 0644 0 0
 # The names that Debian has for the same places.

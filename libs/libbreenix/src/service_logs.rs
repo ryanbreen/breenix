@@ -2,8 +2,9 @@
 //! after rotation; services write pipes rather than archive descriptors.
 //!
 //! A log starts with its header. Its other lines are `[stdout] TEXT`, `[stderr] TEXT`, `[kernel] TEXT`, those of
-//! init, and `[log] ...`. A line `[time] 2026-12-29T19:14:03Z` says when the lines after it were written. It comes
-//! first in each file, and again when the second changes. journalctl(1) goes by it.
+//! init, and `[log] ...`. A line `[time] 2026-12-29T19:14:03Z 63.042117` says when the lines after it were written:
+//! the time of day, and the seconds since the start of the system, which nobody can set. It comes first in each file,
+//! again when the second changes, and when the service starts. journalctl(1) goes by it.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -11,6 +12,30 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::io::{poll_events::POLLIN, PollFd};
+
+/// The identity of this start of the system, which heads each log. It is the kernel's, in the form
+/// that the logs have, and one made up from the clocks if the kernel does not tell.
+pub fn boot_id() -> String {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().replace('-', "");
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("{}-{}-{}", &id[..8], &id[8..20], &id[20..]);
+    }
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}-{:x}-{:x}", wall.as_secs(), wall.subsec_nanos(), since_start())
+}
+
+/// Microseconds since the start of the system, by the clock that nobody can set.
+fn since_start() -> u64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Timespec { seconds: i64, nanoseconds: i64 }
+    extern "C" { fn clock_gettime(clock: i32, time: *mut Timespec) -> i32; }
+    const CLOCK_MONOTONIC: i32 = 1;
+    let mut time = Timespec::default();
+    // SAFETY: the call writes the seconds and nanoseconds of `time`, or nothing if it fails.
+    if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) } != 0 { return 0; }
+    time.seconds as u64 * 1_000_000 + time.nanoseconds as u64 / 1_000
+}
 
 pub const LIMIT: u64 = 262_144;
 pub const ARCHIVES: usize = 4;
@@ -26,12 +51,18 @@ pub struct Log {
     lost: u64,
     initialized: bool,
     /// What the last `[time]` line says, in the file or in `held`.
-    second: Option<u64>,
+    time: Option<Moment>,
 }
-/// The length of a `[time]` line.
-const TIME_LINE: usize = "[time] 2026-12-29T19:14:03Z\n".len();
-fn time_line(second: u64) -> String { format!("[time] {}\n", utc(second)) }
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+/// The second of the clock, and the microseconds since the start of the system.
+type Moment = (u64, u64);
+/// The most that a `[time]` line takes.
+const TIME_LINE: usize = "[time] 2026-12-29T19:14:03Z 1234567890.123456\n".len();
+fn time_line((second, since): Moment) -> String {
+    format!("[time] {} {}.{:06}\n", utc(second), since / 1_000_000, since % 1_000_000)
+}
+fn now() -> Moment {
+    (SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), since_start())
+}
 
 /// A time in seconds from 1970, as ISO 8601 has it.
 pub fn utc(second: u64) -> String {
@@ -55,8 +86,10 @@ impl Log {
     pub fn deferred(directory: &Path, name: &str, boot: &str) -> Self {
         Self { path: directory.join(format!("{}.log", name)),
             header: format!("BREENIX-LOG 1 boot={} source={} limit={} archives={}\n", boot, name, LIMIT, ARCHIVES).into_bytes(),
-            held: Vec::new(), lost: 0, initialized: false, second: None }
+            held: Vec::new(), lost: 0, initialized: false, time: None }
     }
+    /// A run of the service starts: its lines have a time of their own, and not that of the last run's words.
+    pub fn begin(&mut self) { self.time = None; }
     pub fn retry(&mut self) {
         if self.waits() { let _ = self.append(b""); }
     }
@@ -88,7 +121,7 @@ impl Log {
         let full = size.max(self.header.len() as u64) + (TIME_LINE + text.len()) as u64 > LIMIT;
         if full { rotate(&self.path)?; }
         if (full || size == 0) && !text.is_empty() && !text.starts_with(b"[time] ") {
-            text.splice(..0, time_line(*self.second.get_or_insert_with(now)).into_bytes());
+            text.splice(..0, time_line(*self.time.get_or_insert_with(now)).into_bytes());
         }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;
@@ -102,7 +135,10 @@ impl Log {
     }
     pub fn record(&mut self, data: &[u8]) {
         let now = now();
-        let time = if self.second.replace(now) == Some(now) { String::new() } else { time_line(now) };
+        let time = match self.time {
+            Some((second, _)) if second == now.0 => String::new(),
+            _ => { self.time = Some(now); time_line(now) }
+        };
         let data = [time.as_bytes(), data].concat();
         if let Err(error) = self.append(&data) { self.refused(&data, &error); }
     }
@@ -113,7 +149,7 @@ impl Log {
         } else {
             let lines = data.split_inclusive(|&b| b == b'\n').filter(|line| !line.starts_with(b"[time] "));
             self.lost = self.lost.saturating_add(lines.count().max(1) as u64);
-            self.second = None;
+            self.time = None;
         }
     }
 }
@@ -136,8 +172,7 @@ fn rotate(path: &Path) -> io::Result<()> {
 }
 
 /// The logs that syslogd and the account tools write, which open the file for each record.
-/// `messages` is for journalctl(1).
-pub const SYSTEM_LOGS: [&str; 3] = ["syslog", "auth.log", "messages"];
+pub const SYSTEM_LOGS: [&str; 2] = ["syslog", "auth.log"];
 pub const SYSTEM_LOG_LIMIT: u64 = 1_048_576;
 
 /// Rotate each of `SYSTEM_LOGS` in `directory` that has grown over its limit.

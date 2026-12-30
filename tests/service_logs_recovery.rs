@@ -204,9 +204,17 @@ fn each_file_of_a_log_says_when_its_lines_came() {
     for name in ["kernel.log", "kernel.log.1"] {
         let text = fs::read_to_string(f.0.join(name)).unwrap();
         assert!(text.len() <= LIMIT as usize);
-        assert!(text.lines().nth(1).unwrap().starts_with("[time] 20"), "{name}");
+        // The time of day, and the time since the start with its microseconds.
+        let time = text.lines().nth(1).unwrap().strip_prefix("[time] 20").unwrap();
+        assert!(time.split_once("Z ").unwrap().1.split_once('.').is_some_and(|(_, micros)| micros.len() == 6), "{time}");
         assert!(text.matches("[time] ").count() <= seconds + 1);
     }
+    // The next run's lines are not told by the time of the last run's words, also within one second.
+    let times = || f.whole().matches("[time] ").count();
+    let before = times();
+    log.begin();
+    log.record(b"up again\n");
+    assert_eq!(times(), before + 1);
 }
 
 #[test]

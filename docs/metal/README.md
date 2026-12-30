@@ -1283,6 +1283,11 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   state to any account; `svc start|stop|restart NAME` is allowed to root and to the account the
   service runs as (checked with SO_PEERCRED), and `svc reload`, which reads the table and
   `/run/breenix/services.d/*` again, to root. Definitions under `/run` last until the next boot.
+- **What fails ends nothing.** A table that cannot be read whole refuses the reload, and a reload
+  with a wrong stanza removes nothing. At a boot without a readable table, init starts a console login
+  alone. A state that cannot be written is tried again each second, and answers say `done, but not
+  recorded` until then. At most 64 requests wait, 48 of them from users. Rescue mode (run level S)
+  always has the console's getty, also a disabled one. claim-lint:ok: `tests/init_requests_test.py`.
 - **Notices.** Until the console's getty starts, init prints its supervisor notices on the console,
   so the boot's ordered markers stay there. From then on the routine ones (a service started,
   exited, killed, restarting, stopped or recovered, a terminal session on a virtual terminal, the
@@ -1322,8 +1327,10 @@ service startup: init drains the pipes, counts discarded lines and retries the s
 syslogd takes the messages of logger(1) and of the commands that log at `/dev/log`, a link to
 the socket `/run/log`, and writes them as
 `/etc/syslog.conf` says: those of the auth facilities to `/var/log/auth.log`, the others to
-`/var/log/syslog`. `/var/log/messages` has all of them in the form of RFC 5424, for journalctl(1). blogd rotates the
-three files at 1 MiB and keeps four archives of each.
+`/var/log/syslog`. blogd rotates both files at 1 MiB and keeps four archives of each. For
+journalctl(1), syslogd also keeps every message in `/var/log/journal`, with a number, the boot, the
+time since its start, and the process and user that the kernel names as the sender. It rotates
+those files itself.
 blogd drains `/dev/kmsg` to learn whether the kernel logged anything, and only then, or after
 a minute, reads `/proc/kmsg-sequence`, a
 root-only snapshot carrying absolute raw-byte offsets and a hex payload, to
