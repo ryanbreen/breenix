@@ -331,6 +331,16 @@ impl EventQueue {
         n as u32
     }
 
+    /// Task-context wake of `tid`, if it is registered.
+    pub fn wake_thread<H: Hooks>(&self, hooks: &H, tid: u64) {
+        let mut locked = self.lock(hooks);
+        let list = locked.list();
+        if let Some(at) = list.iter().position(|&other| other == tid) {
+            hooks.wake_task(tid);
+            list.remove(at);
+        }
+    }
+
     /// Wake the registered threads through the lock-free inbox, for callers
     /// that may not enter the scheduler lock (they hold the process manager,
     /// for example). Returns the count.

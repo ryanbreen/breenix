@@ -63,7 +63,7 @@ fn populated_replay_publishes_reservations_in_background() {
         let work = super::super::btree::measurement::take_mutations();
         let (outstanding, trigger) = {
             let s = fs.inner.state.lock();
-            (s.reservations.outstanding(), s.durable.free_blocks.saturating_sub(s.durable.global_reserve) / 2)
+            (s.reservations.outstanding(), s.durable.free_blocks.saturating_sub(s.kept_back() / 2) / 2)
         };
         // Each replay operation has one successful worst-case grant. Return
         // amounts are deliberately not used to enlarge this upper bound.

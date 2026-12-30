@@ -1,10 +1,12 @@
 //! The production queue against the host device.
 
 use crate::blk_queue::{
-    request_type, status, Admission, BlkQueue, ChainStorage, DmaMemory, Drain, Limits, Place, RangeTable,
-    RequestError, SubmitError, split_layout, split_queue_size, SplitLayout, FRAME_BYTES, MAX_SEGMENTS,
+    request_type, status, BlkQueue, ChainStorage, DmaMemory, Drain, Limits, RangeTable, Request, RequestError,
+    SubmitError, split_layout, split_queue_size, SplitLayout, FRAME_BYTES, MAX_SEGMENTS,
 };
 use crate::device::{self, Device, Dma, Handle, Ring, Taken};
+use crate::line::Place;
+use std::pin::Pin;
 
 const SIZE: u16 = 16;
 const DISK_SECTORS: usize = 1024;
@@ -319,119 +321,165 @@ fn the_negotiated_limits_shape_each_chain() {
     drop(mem);
 }
 
+/// The place of a request that comes now. The test keeps it to its end.
+fn place(start: u64, end: u64, kind: u32) -> Pin<Box<Place<Request>>> {
+    Box::pin(Place::new(Request { start, end, kind }))
+}
+
+fn read(start: u64, end: u64) -> Pin<Box<Place<Request>>> {
+    place(start, end, request_type::IN)
+}
+
+fn write(start: u64, end: u64) -> Pin<Box<Place<Request>>> {
+    place(start, end, request_type::OUT)
+}
+
+fn flush() -> Pin<Box<Place<Request>>> {
+    place(0, 0, request_type::FLUSH)
+}
+
 #[test]
 fn a_flush_waits_for_the_earlier_writes_and_nothing_else_waits_for_it() {
     let mut table: RangeTable<5> = RangeTable::new();
-    let Admission::Admitted(write) = table.try_admit(100, 108, true) else { panic!("first write") };
-    assert_eq!(table.try_admit(104, 112, false), Admission::Wait, "a read of written sectors");
-    assert_eq!(table.try_admit(107, 108, true), Admission::Wait, "an overlapping write");
-    let Admission::Admitted(disjoint) = table.try_admit(108, 116, true) else { panic!("disjoint write") };
-    let Admission::Admitted(read) = table.try_admit(0, 8, false) else { panic!("disjoint read") };
-    let Admission::Admitted(shared) = table.try_admit(4, 12, false) else { panic!("reads share") };
-    assert_eq!(table.try_admit(0, 4, true), Admission::Wait, "a write under reads");
+    // One that does not get in leaves the line again.
+    fn refused<const N: usize>(table: &mut RangeTable<N>, place: Pin<Box<Place<Request>>>, why: &str) {
+        assert_eq!(table.try_admit(place.as_ref()), None, "{why}");
+        table.leave_line(&place);
+    }
+    let first = table.try_admit(write(100, 108).as_ref()).expect("first write");
+    refused(&mut table, read(104, 112), "a read of written sectors");
+    refused(&mut table, write(107, 108), "an overlapping write");
+    let disjoint = table.try_admit(write(108, 116).as_ref()).expect("disjoint write");
+    let other = table.try_admit(read(0, 8).as_ref()).expect("disjoint read");
+    let shared = table.try_admit(read(4, 12).as_ref()).expect("reads share");
+    refused(&mut table, write(0, 4), "a write under reads");
     // The flush waits for the two writes that came before it, not for reads...
-    let mut turn = None;
-    assert_eq!(table.try_admit_flush(&mut turn), Admission::Wait);
-    table.release(write);
-    assert_eq!(table.try_admit_flush(&mut turn), Admission::Wait);
+    let mine = flush();
+    assert_eq!(table.try_admit(mine.as_ref()), None);
+    table.release(first);
+    assert_eq!(table.try_admit(mine.as_ref()), None);
     // ...nor for a write that comes while it waits.
-    let Admission::Admitted(later) = table.try_admit(200, 208, true) else { panic!("a write beside a waiting flush") };
+    let later = table.try_admit(write(200, 208).as_ref()).expect("a write beside a waiting flush");
     table.release(disjoint);
-    let Admission::Admitted(flush) = table.try_admit_flush(&mut turn) else { panic!("flush") };
-    assert_eq!(Some(table.turn(flush)), turn);
-    assert!(table.turn(later) > table.turn(flush) && table.turn(read) < table.turn(flush));
+    let out = table.try_admit(mine.as_ref()).expect("flush");
     // While it is out, reads and writes go on, and the next flush waits.
-    table.release(read);
-    table.release(shared);
-    table.release(later);
-    let Admission::Admitted(beside) = table.try_admit(500, 501, true) else { panic!("a write beside a flush") };
-    assert_eq!(table.try_admit(0, 501, false), Admission::Wait, "a read of written sectors");
+    [other, shared, later].map(|entry| table.release(entry));
+    let beside = table.try_admit(write(500, 501).as_ref()).expect("a write beside a flush");
+    refused(&mut table, read(0, 501), "a read of written sectors");
     table.release(beside);
-    let Admission::Admitted(other) = table.try_admit(0, 501, false) else { panic!("a read beside a flush") };
-    let mut next = None;
-    assert_eq!(table.try_admit_flush(&mut next), Admission::Wait);
-    table.release(flush);
-    let Admission::Admitted(second) = table.try_admit_flush(&mut next) else { panic!("the second flush") };
-    table.release(second);
-    table.release(other);
+    let other = table.try_admit(read(0, 501).as_ref()).expect("a read beside a flush");
+    let next = flush();
+    assert_eq!(table.try_admit(next.as_ref()), None);
+    table.release(out);
+    let second = table.try_admit(next.as_ref()).expect("the second flush");
+    [second, other].map(|entry| table.release(entry));
     assert!(table.is_empty());
     // A full table makes the next request wait too.
     for start in 0..5 {
-        assert!(matches!(table.try_admit(start * 10, start * 10 + 1, false), Admission::Admitted(_)));
+        assert!(table.try_admit(read(start * 10, start * 10 + 1).as_ref()).is_some());
     }
-    assert_eq!(table.try_admit(900, 901, false), Admission::Wait);
+    refused(&mut table, read(900, 901), "a sixth read");
     // A flush needs none of its entries.
-    assert!(matches!(table.try_admit_flush(&mut None), Admission::Admitted(_)));
+    assert!(table.try_admit(flush().as_ref()).is_some());
 }
 
 /// Flushes go in the order in which they came, whichever tries first after a
-/// release, and one that gives up holds up nobody.
+/// release, and one that gives up holds up nobody. There is no most that wait.
 #[test]
 fn a_flush_does_not_go_ahead_of_one_that_waits() {
     let mut table: RangeTable<2> = RangeTable::new();
-    let (mut turns, mut late) = ([None; 4], None);
-    let Admission::Admitted(first) = table.try_admit_flush(&mut turns[0]) else { panic!("the first flush") };
-    for turn in &mut turns[1..] {
-        assert_eq!(table.try_admit_flush(turn), Admission::Wait);
+    let first = table.try_admit(flush().as_ref()).expect("the first flush");
+    let waits: Vec<_> = (0..100).map(|_| flush()).collect();
+    for flush in waits.iter().rev() {
+        assert_eq!(table.try_admit(flush.as_ref()), None);
     }
     table.release(first);
-    assert_eq!(table.try_admit_flush(&mut late), Admission::Wait, "a flush that came last");
-    assert_eq!(table.try_admit_flush(&mut turns[2]), Admission::Wait, "the third flush");
-    table.leave_flush(turns[1].unwrap());
-    assert_eq!(table.try_admit_flush(&mut turns[3]), Admission::Wait, "the fourth flush");
-    let Admission::Admitted(third) = table.try_admit_flush(&mut turns[2]) else { panic!("the third flush") };
-    table.release(third);
-    for turn in [&mut turns[3], &mut late] {
-        let Admission::Admitted(next) = table.try_admit_flush(turn) else { panic!("the next flush") };
-        table.release(next);
+    table.leave_line(&waits[0]);
+    for (index, flush) in waits.iter().enumerate().skip(1) {
+        for later in &waits[index + 1..] {
+            assert_eq!(table.try_admit(later.as_ref()), None, "a later flush, before {index}");
+        }
+        let entry = table.try_admit(flush.as_ref()).expect("the oldest flush");
+        table.release(entry);
     }
     assert!(table.is_empty());
 }
 
-/// The chain slot that gets free is for the flush that waits, whoever asks
-/// first: a request that came later takes only another one, and a read that came
-/// before the flush and waits too goes before it.
+/// A commit's write that finds the table full gets the next entry, though
+/// readers that come later try first, each time. And a write of sectors that
+/// others read is not held up by those who come to read them after it.
+#[test]
+fn a_request_that_waits_for_the_table_goes_before_those_that_came_later() {
+    let mut table: RangeTable<2> = RangeTable::new();
+    let held = [0, 10].map(|at| table.try_admit(read(at, at + 8).as_ref()).unwrap());
+    let commit = write(100, 108);
+    assert_eq!(table.try_admit(commit.as_ref()), None, "the table is full");
+    table.release(held[0]);
+    let late = read(200, 208);
+    assert_eq!(table.try_admit(late.as_ref()), None, "a later read takes the entry of a write that waits");
+    let entry = table.try_admit(commit.as_ref()).expect("the write");
+    assert_eq!(table.try_admit(late.as_ref()), None, "the table is full again");
+    table.release(entry);
+    let entry = table.try_admit(late.as_ref()).expect("the read");
+    table.release(entry);
+
+    let over = write(12, 14);
+    assert_eq!(table.try_admit(over.as_ref()), None, "a write under a read");
+    let late = read(12, 14);
+    assert_eq!(table.try_admit(late.as_ref()), None, "a later read goes ahead of a write that waits");
+    table.release(held[1]);
+    assert_eq!(table.try_admit(late.as_ref()), None);
+    let entry = table.try_admit(over.as_ref()).expect("the write");
+    table.release(entry);
+    let entry = table.try_admit(late.as_ref()).expect("the read");
+    table.release(entry);
+    assert!(table.is_empty());
+}
+
+/// The chain slot that gets free is for the one that waits longest, whoever asks
+/// first: a request that came later takes only another one.
 #[test]
 fn a_chain_slot_goes_to_the_one_that_waits_longest() {
     let (_mem, _device, mut queue, _dma) = setup(MODERN);
     let chains = queue.chains();
-    let place = |turn, kind| Place { turn, kind };
-    let (earlier, flush) = (place(10, request_type::IN), place(20, request_type::FLUSH));
-    let later = [place(30, request_type::IN), place(31, request_type::OUT)];
+    let (earlier, middle, later) = (read(0, 1), flush(), [read(0, 1), write(0, 1)]);
     let held: Vec<usize> = (0..chains).map(|_| queue.reserve(7).unwrap()).collect();
-    for waits in [later[0], flush, earlier, later[1]] {
-        assert_eq!(queue.reserve_in_turn(1, waits, true), None);
+    for waits in [&later[0], &middle, &earlier, &later[1]] {
+        assert_eq!(queue.reserve_in_turn(1, waits.as_ref(), true), None);
     }
     // One slot: the earlier read's.
     queue.unreserve(held[0]);
-    for refused in [later[0], later[1], flush] {
-        assert_eq!(queue.reserve_in_turn(1, refused, true), None, "{refused:?}");
+    for refused in [&later[0], &later[1], &middle] {
+        assert_eq!(queue.reserve_in_turn(1, refused.as_ref(), true), None, "{:?}", refused.asks);
     }
-    assert_eq!(queue.reserve_in_turn(1, earlier, true), Some(held[0]));
+    assert_eq!(queue.reserve_in_turn(1, earlier.as_ref(), true), Some(held[0]));
     // One more: the flush's. A second one is the later read's, and not the
     // write's that came after it.
     queue.unreserve(held[1]);
-    for refused in later {
-        assert_eq!(queue.reserve_in_turn(1, refused, true), None, "{refused:?}");
+    for refused in &later {
+        assert_eq!(queue.reserve_in_turn(1, refused.as_ref(), true), None, "{:?}", refused.asks);
         assert!(!queue.may_reserve(refused));
     }
     queue.unreserve(held[2]);
-    assert_eq!(queue.reserve_in_turn(1, later[1], true), None, "a write takes the slot of a read before it");
-    assert!(queue.reserve_in_turn(1, later[0], true).is_some(), "the flush holds up more than one slot");
-    assert!(queue.reserve_in_turn(1, flush, true).is_some());
-    // A later read does not take the slot of a write that waits.
+    assert_eq!(queue.reserve_in_turn(1, later[1].as_ref(), true), None, "a write takes the slot of a read before it");
+    assert!(queue.reserve_in_turn(1, later[0].as_ref(), true).is_some(), "the flush holds up more than one slot");
+    assert!(queue.reserve_in_turn(1, middle.as_ref(), true).is_some());
+    // One that gives up keeps no slot.
+    let next = flush();
     queue.unreserve(held[1]);
-    assert_eq!(queue.reserve_in_turn(1, place(35, request_type::IN), true), None);
-    queue.leave_row(35);
-    assert!(queue.reserve_in_turn(1, later[1], true).is_some());
-    // A flush that gives up keeps no slot.
-    let next = place(40, request_type::FLUSH);
-    assert_eq!(queue.reserve_in_turn(1, next, true), None);
+    let last = write(0, 1);
+    assert_eq!(queue.reserve_in_turn(1, last.as_ref(), true), None);
+    assert!(queue.reserve_in_turn(1, later[1].as_ref(), true).is_some());
+    assert_eq!(queue.reserve_in_turn(1, next.as_ref(), true), None);
     queue.unreserve(held[0]);
-    let last = place(50, request_type::OUT);
-    assert_eq!(queue.reserve_in_turn(1, last, true), None);
-    queue.leave_row(next.turn);
-    assert!(queue.reserve_in_turn(1, last, true).is_some());
+    assert_eq!(queue.reserve_in_turn(1, last.as_ref(), true), None);
+    queue.leave_line(&next);
+    assert!(queue.reserve_in_turn(1, last.as_ref(), true).is_some());
+    // Nobody waits for a slot of a queue that stopped.
+    let lost = read(0, 1);
+    assert_eq!(queue.reserve_in_turn(1, lost.as_ref(), true), None);
+    queue.stop();
+    assert!(!lost.waits());
 }
 
 #[test]

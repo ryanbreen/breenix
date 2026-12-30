@@ -430,6 +430,11 @@ impl Ext2Fs {
         }
     }
 
+    /// Whether the finalizer leaves this file without a name as it is.
+    pub fn host_leaves(&self, ino: u32) -> bool {
+        matches!(reclaim::Reclaim::prepare(self, ino), Err(reclaim::ReclaimError::Abandon(_)))
+    }
+
     pub fn host_gone(&self, ino: u32) -> Gone {
         Gone(ino, reclaim::Reclaim::prepare(self, ino).ok().unwrap())
     }
@@ -1096,7 +1101,7 @@ pub(crate) mod reclaim_checks {
         let mut fs = Ext2Fs { stopped: host_stopped(), device: HostDevice::bare(Box::new(Disk { data: data.clone(),
             fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
-        let mut progress = reclaim::Reclaim::shrink(inode, 13);
+        let mut progress = reclaim::Reclaim::shrink(inode, 13, fs.sound_map(1, &inode).unwrap());
         inode.i_links_count = 2;
         inode.i_mtime = 42;
         fs.write_inode(1, &inode).unwrap();
@@ -1156,7 +1161,7 @@ pub(crate) mod reclaim_checks {
             namespace: generation::Namespace::RAW,
         };
         fs.write_inode(1, &inode).unwrap();
-        let mut progress = reclaim::Reclaim::shrink(inode, 14);
+        let mut progress = reclaim::Reclaim::shrink(inode, 14, fs.sound_map(1, &inode).unwrap());
         *fail.lock().unwrap() = Some(3 * 8);
         assert!(matches!(
             fs.host_finish(&mut progress, 1, &mut 7),

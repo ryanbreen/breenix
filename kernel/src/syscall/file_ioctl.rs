@@ -144,7 +144,7 @@ pub fn freeze(fd: i32, freeze: bool) -> SyscallResult {
         return SyscallResult::Err(errno);
     }
     let fs = match super::metadata::io_entry(fd) {
-        Ok(entry) => super::fs::held_filesystem(&entry),
+        Ok(entry) => super::fs::held_filesystem(&entry).map(|(_, fs)| fs),
         Err(errno) => return SyscallResult::Err(errno),
     };
     answer(match (fs, freeze) {

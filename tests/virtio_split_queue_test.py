@@ -23,6 +23,7 @@ class SplitQueue(unittest.TestCase):
             (path / "queue.rs").write_text(queue.replace('#[cfg(target_arch = "x86_64")]\n', ""))
             for name in ("queue_layout.rs", "blk_queue.rs"):
                 (path / name).write_text((SOURCE / name).read_text())
+            (path / "line.rs").write_text((ROOT / "kernel/src/sync/line.rs").read_text())
             (path / "host.rs").write_text(FIXTURE.read_text())
             subprocess.run(["rustc", "--edition=2021", "--test", str(path / "host.rs"), "-o", str(path / "host")],
                            check=True, timeout=60)

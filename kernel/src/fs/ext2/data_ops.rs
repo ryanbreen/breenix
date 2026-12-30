@@ -106,7 +106,9 @@ impl Ext2Fs {
         if unprivileged {
             inode.i_mode &= !content_privilege(inode.i_mode);
         }
+        let mut named = 0;
         if length < inode.size() {
+            named = self.sound_map(inode_num, &inode)?;
             // Publish EOF before modifying any content that used to be visible.
             let mut smaller = inode;
             smaller.i_size = length as u32;
@@ -124,6 +126,7 @@ impl Ext2Fs {
             let progress = reclaim::Reclaim::shrink(
                 inode,
                 length.div_ceil(self.superblock.block_size() as u64),
+                named,
             );
             return Ok(Some(progress));
         }

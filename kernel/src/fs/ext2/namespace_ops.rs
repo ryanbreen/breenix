@@ -59,6 +59,9 @@ impl Ext2Fs {
         if target_inode.is_dir() {
             return Err("Cannot unlink directory (use rmdir)");
         }
+        if target_inode.i_links_count == 1 {
+            self.sound_map(target_inode_num, &target_inode)?;
+        }
 
         // Pin before dropping the directory entry; an open/mapped orphan
         // keeps its allocation and incarnation until its last observer leaves.
@@ -220,6 +223,7 @@ impl Ext2Fs {
         if !is_directory_empty(&dir_data)? {
             return Err("Directory not empty");
         }
+        self.sound_map(target_inode_num, &target_inode)?;
 
         self.drop_index(parent_inode_num, &mut parent_inode, (records.base, &mut records.data))?;
         // The parent's entries with the name removed

@@ -48,6 +48,11 @@ commit, and six writers that take turns write pages of their files again and mak
 before, during, and after one commit. There each recovered page must be one whole version, no
 older than the last one an fsync confirmed.
 
+Nine workloads start on a volume that is full to its end: a delete and the write that takes its
+room, writes in place, a file cut and grown again, a hole, a write that has no room, and names.
+Each recovered volume must take a write in place, a delete, and then a new file. The report
+lists what was refused in `refused_when_full`. `crash --set disk-full` runs these alone.
+
 `full` also fills a volume to ENOSPC with data and with files, and runs the named fault sites
 (space allocation, sync receipt, cold node read, inode copy, dirty page, commit node), each in a
 child process because a refused infallible allocation aborts.

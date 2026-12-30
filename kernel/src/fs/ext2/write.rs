@@ -263,12 +263,16 @@ impl Ext2Fs {
             self.check_data_io(ino)?;
             self.link()?;
             let inode = self.read_inode(ino)?;
-            self.reserving.retain(|one| one.number != ino);
+            let named = self.sound_map(ino, &inode);
+            if named.is_ok() || named == Err(super::reclaim::NAMED_TWICE) {
+                self.reserving.retain(|one| one.number != ino);
+            }
+            let named = named?;
             // The blocks of a file without a name go with the file, and there can be
             // another that has something to give back.
             if inode.is_file() && inode.i_links_count != 0 {
                 let keep = inode.size().div_ceil(self.superblock.block_size() as u64);
-                return Ok(Some((ino, Reclaim::shrink(inode, keep))));
+                return Ok(Some((ino, Reclaim::shrink(inode, keep, named))));
             }
         }
     }

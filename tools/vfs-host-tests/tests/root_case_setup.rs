@@ -144,10 +144,8 @@ fn bytes(fs: &dyn FileSystem, node: &VNode, expected: &[u8]) {
     assert_eq!(&actual[..expected.len()], expected);
 }
 
-/// `f_bavail` with no grant outstanding: D10-1R's allowance on this one-ROOT
-/// volume, which is main's `b - G` unless FREE units bind (DEV-225(4e)).
 fn bavail(disk: &Disk) -> u64 {
-    crate::single_root_bavail::single_root_available(disk.bytes.lock().unwrap().clone(), 0)
+    crate::single_root_bavail::single_root_bavail(disk.bytes.lock().unwrap().clone())
 }
 
 fn with_root(populated: bool, run: impl FnOnce(&dyn FileSystem, &VNode, &VNode, &Disk)) {

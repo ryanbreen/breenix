@@ -87,7 +87,8 @@ impl Ext2Fs {
         Ok(())
     }
 
-    /// The inodes of the list, or None if it is not one.
+    /// The inodes of the list, or None if it is not one, or one of them has a map
+    /// that gives no block back (`sound_map`).
     fn orphans(&self, first: u32) -> Result<Option<Vec<u32>>, &'static str> {
         let mut list = Vec::new();
         // An inode that comes again is found by the last one at a power of two.
@@ -104,6 +105,11 @@ impl Ext2Fs {
             if inode.i_dtime > self.superblock.s_inodes_count && self.superblock.s_state & ENDING != 0 {
                 // It is ended, and so are those behind it.
                 break;
+            }
+            match self.sound_map(ino, &inode) {
+                Ok(_) => {}
+                Err(error) if errno(error).0 == ENOMEM => return Err(error),
+                Err(_) => return Ok(None),
             }
             list.try_reserve(1).map_err(|_| NO_MEMORY)?;
             list.push(ino);
@@ -189,15 +195,9 @@ impl Ext2Fs {
             zero_range(self.device.as_ref(), self.device.as_ref(), &inode, &self.superblock, inode.size(), keep * size as u64)
                 .map_err(device_error(FAILED))?;
         }
-        let mut most = self.superblock.s_blocks_count as usize;
         loop {
             let tail = take_tail_blocks(self.device.as_ref(), &self.superblock, inode.i_block, BATCH_BLOCKS, keep)
                 .map_err(device_error(FAILED))?;
-            most = most.saturating_sub(tail.blocks.len());
-            if most == 0 {
-                // One block is there again and again.
-                return Err("an inode has more blocks than the filesystem");
-            }
             self.release(&tail.blocks)?;
             self.sync()?;
             write_pointer_blocks(self.device.as_ref(), size, &tail.edits).map_err(device_error(FAILED))?;

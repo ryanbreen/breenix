@@ -598,6 +598,7 @@ impl Ext2Fs {
             Err(reclaim::ReclaimError::Abandon(reason)) => {
                 // The inode stays allocated on disk; stop retrying it.
                 log::warn!("ext2: leaving orphan inode {} allocated: {}", ino, reason);
+                self.orphan_reclaims.remove(&ino);
                 self.live_inodes.remove(object);
             }
             Ok(false) | Err(reclaim::ReclaimError::Barrier | reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {}

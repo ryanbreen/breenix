@@ -377,6 +377,7 @@ fn claim_errno(refused: Refused) -> i32 {
 fn errno(error: BlockError) -> i32 {
     match error {
         BlockError::OutOfMemory => ENOMEM,
+        BlockError::BackingFull => ENOSPC,
         // Its worker has stopped: it was detached meanwhile.
         BlockError::DeviceNotReady => ENXIO,
         _ => EIO,
@@ -464,8 +465,9 @@ fn closed(attachment: &Arc<Attachment>) {
 /// LOOP_CLR_FD, through an open of the device. EBUSY while a filesystem is
 /// mounted from it. With other opens it detaches at the last close
 /// (losetup(8), --detach); otherwise the file is synced and closed when this
-/// returns. EIO, as from close(2), says that data was lost: the file is
-/// detached even so.
+/// returns. An error, as from close(2), says that this sync lost data, or an
+/// earlier one that no flush has reported: the file is detached even so. A write
+/// that failed earlier has told its writer.
 pub fn detach(number: u8) -> Result<(), i32> {
     let attachment = {
         let _control = control().lock();
@@ -481,7 +483,7 @@ pub fn detach(number: u8) -> Result<(), i32> {
     };
     let synced = attachment.channel.stop();
     closed(&attachment);
-    synced.map_err(|_| EIO)
+    synced.map_err(errno)
 }
 
 /// Wait until the file that the last close took off device `number` is closed,

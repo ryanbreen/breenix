@@ -13,12 +13,13 @@
 //! written first. While it ends the mount keeps its place and takes nothing new, and only who
 //! names it waits to see whether it goes: a walk that comes there, and another unmount of it.
 //!
-//! When the disk refuses, an ordinary unmount tells the error, and the mount stays. A detached
-//! mount's filesystem is asked again until it can. One that has stopped for good
-//! (`FileSystem::failure`) can write nothing more: it ends all the same with MNT_FORCE, with
-//! the last user of a detached mount, and as the machine stops (`shutdown`), and the
-//! kernel's log says so. One that has stopped for good and has nothing unwritten loses nothing,
-//! so an ordinary unmount takes it away like any other.
+//! When a filesystem cannot write now but may later, an ordinary unmount tells the error, and
+//! the mount stays. A detached mount's filesystem is asked again until it can. One that has
+//! stopped for good (`FileSystem::failure`) can write nothing more: every unmount ends it, and
+//! the kernel's log says so. The unmount is EIO all the same when nobody was told of the
+//! failure before it began (`mount::heard`), which one that comes while it writes never was:
+//! it is the last call that can say it. After MNT_DETACH, and at the end of the machine
+//! (`shutdown`), only the log can.
 //!
 //! Also builds in tools/vfs-host-tests.
 use super::{mount as registry, FileSystem};
@@ -42,15 +43,19 @@ pub fn unmount(id: usize, flags: u64) -> Result<(), Errno> {
     if flags & MNT_FORCE != 0 && registry::is_user(id) {
         return force(id);
     }
-    let gives_up = flags & MNT_FORCE != 0;
+    // A failure from here on is this unmount's to tell, whoever else hears of it too.
+    let told = registry::was_told(id);
     // What is dirty can take long, and a filesystem on a loop device waits for the one its
     // file is on, which can be frozen. That is here, with the mount as it was for everybody,
     // and a kill ends it. What is left for the end has a deadline.
     if let Some(fs) = settled(id, registry::would_end)? {
-        write_out(&**fs, gives_up)?;
+        write_out(&**fs)?;
     }
     let taken = settled(id, registry::take)?;
-    end(id, taken, gives_up).inspect_err(|error| refuse(id, error.0))
+    match end(id, taken).inspect_err(|error| refuse(id, error.0))? {
+        End::Failed if !told => Err(Errno(EIO)),
+        _ => Ok(()),
+    }
 }
 
 /// What `ask` says of mount `id`: again while a program that has ended still gives up what it
@@ -73,19 +78,27 @@ fn settled<T>(id: usize, ask: impl Fn(usize) -> Result<T, Errno>) -> Result<T, E
 /// open there fails (ENOTCONN). One of several mounts loses its name only.
 fn force(id: usize) -> Result<(), Errno> {
     match registry::force(id)? {
-        Some(taken) => end(id, taken, true),
+        Some(taken) => end(id, taken).map(|_| ()),
         None => unmount(id, MNT_DETACH),
     }
 }
 
+/// How a filesystem that has ended was.
+enum End {
+    /// Nothing is lost, or it goes on in another mount.
+    Whole,
+    /// It had stopped for good, and what it had not written is lost.
+    Failed,
+}
+
 /// Do what is left for mount `id`, which `registry::take` took. After an error the caller
-/// says `refuse`. With `gives_up` a filesystem that has stopped for good ends too.
-fn end(id: usize, taken: Taken, gives_up: bool) -> Result<(), Errno> {
+/// says `refuse`.
+fn end(id: usize, taken: Taken) -> Result<End, Errno> {
     let (fs, staged) = match taken {
-        Taken::Nothing => return Ok(()),
+        Taken::Nothing => return Ok(End::Whole),
         Taken::Served(bridge) => {
             kernel::served_no_more(bridge);
-            return Ok(());
+            return Ok(End::Whole);
         }
         Taken::Ending { fs, staged } => (fs, staged),
     };
@@ -93,9 +106,9 @@ fn end(id: usize, taken: Taken, gives_up: bool) -> Result<(), Errno> {
         fs.end_staged()?;
         registry::finish(id)?;
         kernel::ended();
-        return Ok(());
+        return Ok(End::Whole);
     }
-    stop(id, &*fs, gives_up)?;
+    let how = stop(id, &*fs)?;
     let extent = fs.extent();
     kernel::leaves(extent);
     if let Err(error) = registry::finish(id) {
@@ -110,7 +123,7 @@ fn end(id: usize, taken: Taken, gives_up: bool) -> Result<(), Errno> {
     kernel::left(extent);
     kernel::ended();
     kernel::closed(extent);
-    Ok(())
+    Ok(how)
 }
 
 /// The filesystem of mount `id` goes on, after an `error`.
@@ -126,36 +139,31 @@ fn refuse(id: usize, error: i32) {
     kernel::ended();
 }
 
-/// Write out what is dirty. With `gives_up`, one that has stopped for good has nothing to say.
-fn write_out(fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
+/// Write out what is dirty. What one that has stopped for good says comes at the end (`End`).
+fn write_out(fs: &dyn FileSystem) -> Result<(), Errno> {
     match fs.sync() {
-        Err(_) if gives_up && fs.failure().is_some() => Ok(()),
+        Err(_) if fs.failure().is_some() => Ok(()),
         written => written,
     }
 }
 
 /// Write out what is dirty and stop. A freeze (fsfreeze(8)) holds through this: a refusal
 /// leaves the filesystem frozen.
-fn stop(id: usize, fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
+fn stop(id: usize, fs: &dyn FileSystem) -> Result<End, Errno> {
     // Without this nothing is shut down: BreenFS drops what it could not write as it stops,
-    // and calls that a success (`teardown_result`), which it is for who gives it up.
-    write_out(fs, gives_up)?;
-    let failed = fs.failure().is_some();
+    // and calls that a success (`teardown_result`).
+    write_out(fs)?;
     match fs.shutdown("umount", kernel::deadline()) {
         // One that the boot mounted and that never stops.
-        Err(Errno(EOPNOTSUPP)) => Ok(()),
+        Err(Errno(EOPNOTSUPP)) => Ok(End::Whole),
         // It can work again.
         Err(Errno(error @ (EAGAIN | EBUSY | EINTR | ENOMEM | ETIMEDOUT))) => Err(Errno(error)),
-        _ if gives_up && fs.failure().is_some() => {
+        // It did before, or as it stopped.
+        _ if fs.failure().is_some() => {
             kernel::given_up(id);
-            Ok(())
+            Ok(End::Failed)
         }
-        // It failed as it stopped, in the same way.
-        Ok(()) if !failed && fs.failure().is_some() => {
-            let _ = fs.init_service();
-            Err(Errno(EIO))
-        }
-        stopped => stopped,
+        stopped => stopped.map(|()| End::Whole),
     }
 }
 
@@ -177,8 +185,8 @@ pub fn end_idle() -> Option<u64> {
 }
 
 fn end_detached(id: usize, taken: Taken) {
-    match end(id, taken, true) {
-        Ok(()) => kernel::ended(),
+    match end(id, taken) {
+        Ok(_) => kernel::ended(),
         Err(Errno(error)) => refuse(id, error),
     }
 }

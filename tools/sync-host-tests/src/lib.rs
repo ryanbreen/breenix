@@ -6,6 +6,8 @@
 //! preemption depth, an interrupt mask, a per-CPU-ready flag and an event log,
 //! with the validator hooks routed into a real `Validator`.
 
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 

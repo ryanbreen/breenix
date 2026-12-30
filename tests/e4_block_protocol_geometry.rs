@@ -6,6 +6,11 @@ mod ata;
 mod nvme;
 #[path = "../kernel/src/drivers/virtio/blk_queue.rs"]
 mod blk_queue;
+#[path = "../kernel/src/sync/line.rs"]
+mod line;
+mod sync {
+    pub(crate) use super::line;
+}
 #[path = "../kernel/src/drivers/virtio/blk_config.rs"]
 mod virtio;
 #[path = "../tools/virtio-blk-host-tests/src/device.rs"]

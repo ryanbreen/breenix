@@ -276,9 +276,6 @@ impl Model {
             return Err(Errno::EFBIG.into());
         }
         if let Contents::File { size, bytes } = &mut self.inode_mut(ino).contents {
-            if *size == length {
-                return Ok(());
-            }
             bytes.retain(|offset, _| *offset < length);
             *size = length;
         }

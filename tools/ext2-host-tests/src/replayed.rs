@@ -258,8 +258,10 @@ fn a_mount_ends_the_files_of_the_list() {
     cut_off(&made, 1);
 
     // A list that comes back to itself is none, and so is one whose third inode
-    // cannot be. It stays for e2fsck.
-    for damage in [format!("sif <{}> dtime {}", list[4], list[1]), format!("sif <{}> mode 0", list[2])] {
+    // cannot be, or names a block twice. It stays for e2fsck.
+    for damage in [
+        format!("sif <{}> dtime {}", list[4], list[1]), format!("sif <{}> mode 0", list[2]), format!("sif <{}> block[1] {}", list[2], { longer.i_block }[0]),
+    ] {
         std::fs::write(&image, &made).unwrap();
         run("debugfs", &["-w", "-R", &damage, image.to_str().unwrap()]);
         let damaged = std::fs::read(&image).unwrap();

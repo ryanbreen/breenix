@@ -6,7 +6,7 @@ use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
 use crate::fs::vfs::held_names::HeldName;
-use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
+use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOSPC, ENXIO};
 use crate::task::thread::{claim_for_kill, custody_word};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,8 @@ struct Shared {
     fail: AtomicBool,
     /// The next sync fails.
     fail_sync: AtomicBool,
+    /// Writes and syncs find no room.
+    full: AtomicBool,
     /// A sync waits, as on a frozen filesystem.
     frozen: AtomicBool,
     /// This many more calls find no memory.
@@ -67,6 +69,9 @@ impl Backing for File {
         if self.0.fail.swap(false, Ordering::SeqCst) {
             return Err(BlockError::IoError);
         }
+        if self.0.full.load(Ordering::SeqCst) {
+            return Err(BlockError::BackingFull);
+        }
         let mut bytes = self.0.bytes.lock().unwrap();
         let at = offset as usize;
         if bytes.len() < at + data.len() {
@@ -84,6 +89,9 @@ impl Backing for File {
         self.memory()?;
         if self.0.fail_sync.swap(false, Ordering::SeqCst) {
             return Err(BlockError::IoError);
+        }
+        if self.0.full.load(Ordering::SeqCst) {
+            return Err(BlockError::BackingFull);
         }
         *self.0.durable.lock().unwrap() = self.0.bytes.lock().unwrap().clone();
         Ok(())
@@ -213,9 +221,64 @@ fn k40_a_detach_reports_a_failed_sync() {
     assert_eq!(loops::status(25).unwrap_err(), ENXIO, "the file stayed attached");
 
     attach(25, &shared, Settings::NEW).unwrap();
-    shared.fail.store(true, Ordering::SeqCst);
-    assert_eq!(node.write_blocks(2, 1, &[0xab; 512]), Err(BlockError::IoError));
-    assert_eq!(loops::detach(25), Err(EIO), "a write that failed earlier");
+    node.write_blocks(2, 1, &[0xab; 512]).unwrap();
+    shared.full.store(true, Ordering::SeqCst);
+    assert_eq!(loops::detach(25), Err(ENOSPC), "the file's blocks are allocated by its sync");
+}
+
+/// A full filesystem refuses the blocks of an image. The writes say so, and the
+/// next flush. The detach lost nothing, so it goes through, and what the file
+/// had room for is in it.
+#[test]
+fn a_file_without_room_fails_its_writes_and_not_the_detach() {
+    let (node, shared) = (opened(27), image(8 * 512));
+    attach(27, &shared, Settings::NEW).unwrap();
+    node.write_blocks(1, 1, &[0xcd; 512]).unwrap();
+    shared.full.store(true, Ordering::SeqCst);
+    assert_eq!(node.write_blocks(2, 1, &[0xab; 512]), Err(BlockError::BackingFull));
+    shared.full.store(false, Ordering::SeqCst);
+    assert_eq!(node.flush(), Err(BlockError::BackingFull));
+    shared.full.store(true, Ordering::SeqCst);
+    assert_eq!(node.write_blocks(2, 1, &[0xab; 512]), Err(BlockError::BackingFull));
+    shared.full.store(false, Ordering::SeqCst);
+    assert_eq!(loops::detach(27), Ok(()));
+    let bytes = shared.bytes.lock().unwrap();
+    assert_eq!((bytes[512], bytes[1024]), (0xcd, 2));
+}
+
+/// The sync that the device makes by itself, before the first write after 8 MiB,
+/// fails for the bytes of the writers before. Defect: the device forgot them, and
+/// a detach was a success.
+#[test]
+fn a_detach_tells_of_a_sync_that_failed_before_it() {
+    const BLOCKS: usize = 8 << 11;
+    let node = opened(120);
+    let full = || {
+        let shared = image((BLOCKS + 8) * 512);
+        attach(120, &shared, Settings::NEW).unwrap();
+        for at in (0..BLOCKS).step_by(128) {
+            node.write_blocks(at as u64, 128, &[0xab; 128 * 512]).unwrap();
+        }
+        assert_eq!(shared.syncs.load(Ordering::SeqCst), 0);
+        shared.fail_sync.store(true, Ordering::SeqCst);
+        assert_eq!(node.write_blocks(0, 1, &[1; 512]), Err(BlockError::IoError));
+        shared
+    };
+    let shared = full();
+    assert_eq!(loops::detach(120), Err(EIO));
+    assert_eq!(shared.syncs.load(Ordering::SeqCst), 2, "the bytes were forgotten");
+    assert!(shared.durable.lock().unwrap()[..BLOCKS * 512].iter().all(|byte| *byte == 0xab));
+    assert_eq!(loops::status(120).unwrap_err(), ENXIO, "the file stayed attached");
+
+    // A write between them, whose sync works, does not hide it.
+    full();
+    node.write_blocks(0, 1, &[1; 512]).unwrap();
+    assert_eq!(loops::detach(120), Err(EIO));
+
+    // A flush tells it, and then nothing is left to say.
+    full();
+    assert_eq!((node.flush(), node.flush()), (Err(BlockError::IoError), Ok(())));
+    assert_eq!(loops::detach(120), Ok(()));
 }
 
 /// Many threads share one device: each request gets its own answer.
@@ -490,7 +553,7 @@ fn k40_the_worker_bounds_unsynced_writes_and_keeps_an_error_for_the_flush() {
 fn k41_the_worker_syncs_swaps_writes_more_often() {
     let (_node, shared) = (opened(29), image(0));
     shared.bytes.lock().unwrap().resize(4 << 20, 0);
-    attach(29, &shared, Settings::NEW).unwrap();
+    loops::attach(29, File(shared.clone()), FileId { mount: 0x6d, ..FILE }, Settings::NEW).unwrap();
     let swap = Claim::swap(loops::extent(29)).unwrap();
     let device = loops::attached(29).unwrap();
     for at in 0..1024 {

@@ -9,7 +9,7 @@ const USAGE: &str = "usage: breenfs-sim <run|quick|full|sitting|crash|land-once|
   run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
-  crash [--set small|full]  the crash cases only
+  crash [--set small|full|disk-full]  the crash cases only
   land-once [--files N] [--rounds R]  design 6.1: no frozen list applied twice
   enospc [CASE]             the ENOSPC cases (BREENFS_SIM_JOURNAL=0 skips the journal cases)
   fault SITE                one named fault site (child process of `full`)

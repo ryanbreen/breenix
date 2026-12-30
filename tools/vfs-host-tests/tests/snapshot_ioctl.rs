@@ -162,6 +162,32 @@ fn recovery_space_image(kind: &str) -> Vec<u8> {
     image
 }
 
+/// `image` after one commit of the offline writer, which knows no room kept
+/// back, for files on a volume that has no room for new data.
+fn offline<const N: usize>(image: Vec<u8>, edit: impl FnOnce(&mut Files<DeviceStore<'_>>, &Device) -> [u64; N])
+    -> (Vec<u8>, [u64; N]) {
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let device = Device(recorder.clone());
+    let sb = recover::recover(&device, false).unwrap();
+    let mut files = Files::new(DeviceStore(&device), &sb, 1, true).unwrap();
+    let made = edit(&mut files, &device);
+    files.fsync(&device, &mut Committer::new(sb)).unwrap();
+    drop(files);
+    (recorder.durable_shared().to_vec(), made)
+}
+
+/// Four files of three one-page extents.
+fn small_files(files: &mut Files<DeviceStore<'_>>, device: &Device) -> [u64; 4] {
+    let at = Time { seconds: 1, nanos: 0 };
+    core::array::from_fn(|n| {
+        let ino = files.create(2, format!("temp{n}").as_bytes(), 0o600, at).unwrap();
+        for page in 0..3 {
+            files.write(device, ino, page * 8192, &[n as u8 + 1; 4096], at).unwrap();
+        }
+        ino
+    })
+}
+
 // DEV-250(2b), #3542 review: an overwrite rename is a release. Its block
 // check stays main's, and on one ROOT it may draw below H, as an unlink does,
 // and down to R0 when the replaced file goes with it (#3576). The fixture's
@@ -657,21 +683,9 @@ fn snapshot_waits_while_the_quarantine_funds_the_next_cleanup_step() {
 #[test]
 fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
     let r = orphan_cut(recovery_space_image("linked-2048")).r;
-    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let (image, small) = offline(recovery_space_image(&format!("linked-{}", r + 600)), small_files);
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
     let fs = mount(Arc::new(Device(recorder.clone())));
-    let mut small = Vec::new();
-    for n in 0..4 {
-        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
-            attrs: InodeAttrs::new(0o600, 0, 0),
-        }).unwrap();
-        let node = fs.open(ino).unwrap();
-        for page in 0..3 {
-            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
-                &[n as u8 + 1; 4096]).unwrap();
-        }
-        small.push(ino);
-    }
-    fs.sync().unwrap();
     let held: Vec<_> = [16].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
     assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
     for n in 0..4 {
@@ -701,36 +715,21 @@ fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
 #[test]
 fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
     let r = orphan_cut(recovery_space_image("linked-2048")).r;
-    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
-    let fs = mount(Arc::new(Device(recorder.clone())));
-    let heavy = fs.create(2, b"heavy", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
-    let value = [9; 4000];
-    for n in 0..600 {
-        let name = format!("user.k{n}");
-        assert_eq!(fs.xattr(heavy, Xattr::Set { name: name.as_bytes(), value: &value, mode: XattrSet::Create }),
-            Ok(0), "xattr {n}");
-        if n % 64 == 63 { fs.sync().unwrap(); }
-    }
-    let filler = fs.create(2, b"filler", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
-    let node = fs.open(filler).unwrap();
-    for page in 0..400 {
-        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 4096), limit: u64::MAX, clear_setid: false }, &[3; 4096])
-            .unwrap();
-    }
-    drop(node);
-    let mut small = Vec::new();
-    for n in 0..4 {
-        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
-            attrs: InodeAttrs::new(0o600, 0, 0),
-        }).unwrap();
-        let node = fs.open(ino).unwrap();
-        for page in 0..3 {
-            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
-                &[n as u8 + 1; 4096]).unwrap();
+    let (image, [heavy]) = offline(recovery_space_image(&format!("linked-{}", r + 600)), |files, device| {
+        let at = Time { seconds: 1, nanos: 0 };
+        let heavy = files.create(2, b"heavy", 0o600, at).unwrap();
+        for n in 0..600 {
+            files.xattr(heavy, format!("user.k{n}").as_bytes(), Some(&[9; 4000]), at).unwrap();
         }
-        small.push(ino);
-    }
-    fs.sync().unwrap();
+        let filler = files.create(2, b"filler", 0o600, at).unwrap();
+        for page in 0..400 {
+            files.write(device, filler, page * 4096, &[3; 4096], at).unwrap();
+        }
+        [heavy]
+    });
+    let (image, small) = offline(image, small_files);
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
     let before = orphan_cut(recorder.durable_shared());
     let held: Vec<_> = [heavy].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
     assert_eq!(fs.unlink_file(2, b"heavy", &|_, _| Ok(())), Some(Ok(())));

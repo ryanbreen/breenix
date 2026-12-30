@@ -596,31 +596,79 @@ fn a_freeze_ask_survives_a_refused_pass() {
     assert_eq!(durable(&fs), generation + 1);
 }
 
-/// A large writer queues just as the last one before it leaves and takes back
-/// what the queue wanted. No later writer may pass it, however small.
+/// A writer of `pages`, and its place.
+fn writer(pages: u64) -> std::pin::Pin<Box<Place<Part>>> {
+    Box::pin(Place::new(Part::new(pages)))
+}
+
+/// A mount that charges `pool`.
+fn mount_of(pool: &Arc<DirtyPool>) -> Arc<DirtyMount> {
+    DirtyMount::new(pool.clone(), Arc::new(CommitSignal::new())).unwrap()
+}
+
+/// Two writers on one mount under a 100-page limit: a heavy one of 50-page parts
+/// that retries first after each release, and a light one of three 1-page parts.
+/// Each round the drain cleans one heavy part. The light writer waits one round
+/// for each page, behind at most the heavy part that came before it. With
+/// unordered retries the heavy one would take each release.
 #[test]
-fn a_writer_that_queues_as_the_last_one_leaves_is_not_passed() {
-    const LARGE: u64 = 100;
+fn a_light_writer_waits_only_for_its_own_pages() {
     let pool = DirtyPool::for_mount().unwrap();
-    let last = QueueTicket::enter(&pool, 10).unwrap();
-    let large = Arc::new(HostMutex::new(None));
-    let (live, joined) = (pool.clone(), large.clone());
-    *pool.before_last_leaves.lock().unwrap() = Some(Box::new(move || {
-        let (queued, is_queued) = std::sync::mpsc::channel();
-        *joined.lock().unwrap() = Some(std::thread::spawn(move || {
-            let ticket = QueueTicket::enter(&live, LARGE);
-            let _ = queued.send(());
-            ticket
-        }));
-        // It queues here, or waits until the last one has left.
-        let _ = is_queued.recv_timeout(Duration::from_millis(200));
-    }));
-    last.depart();
-    let large = large.lock().unwrap().take().expect("the last writer did not leave").join().unwrap().expect("a place");
-    assert!(large.turn());
-    assert!(!pool.open_to(1, LARGE), "a later writer passes the one that waits");
-    large.depart();
-    assert!(pool.open_to(1, LARGE), "nobody waits any more");
+    let mount = mount_of(&pool);
+    let mut charged = 0;
+    let mut attempt = |pages: u64, place: &mut std::pin::Pin<Box<Place<Part>>>| {
+        let done = pool.charge(&mount, pages, 100, place.as_ref());
+        if done {
+            assert!(!place.waits());
+            *place = writer(pages);
+            charged += pages;
+        }
+        done
+    };
+    let (mut heavy, mut light) = (writer(50), writer(1));
+    assert!(attempt(50, &mut heavy) && attempt(50, &mut heavy));
+    assert!(!attempt(1, &mut light), "the light writer fit at the limit");
+    let (mut parts, mut rounds) = (0, 0);
+    while parts < 3 {
+        rounds += 1;
+        assert!(rounds <= 3, "the light writer needed {rounds} drains for {parts} pages");
+        mount.settle(mount.charge.charged() - 50);
+        attempt(50, &mut heavy);
+        parts += u32::from(attempt(1, &mut light));
+    }
+    assert!(charged > 103, "the heavy writer made no progress");
+    [heavy, light].iter().for_each(|place| drop(Turn::new(&pool, place.as_ref())));
+}
+
+/// A later writer takes no room that those before it want, all of them and not
+/// only the largest. What is free beside that it may have at once. A release
+/// wakes the oldest, by name, which wakes the next one when it goes or gives up.
+#[test]
+fn room_goes_to_the_writer_that_came_first() {
+    let pool = DirtyPool::for_mount().unwrap();
+    let (mount, other) = (mount_of(&pool), mount_of(&pool));
+    let charge = |pages, place: &std::pin::Pin<Box<Place<Part>>>| pool.charge(&mount, pages, 100, place.as_ref());
+    let [first, second, killed, late, small] = [40, 30, 90, 25, 5].map(writer);
+    assert!(charge(80, &writer(80)) && pool.try_charge(&other, 10, 100));
+    assert!(!charge(40, &first) && !charge(30, &second) && !charge(90, &killed));
+    let woken = || [&first, &second, &killed].map(|place| place.asks.room.epoch());
+    assert_eq!(woken(), [0, 0, 0]);
+    // 75 are free, for the 40 and the 30. A 25 fits beside the larger of them, and
+    // not beside both.
+    mount.settle(15);
+    assert_eq!(woken(), [1, 0, 0], "a release wakes the oldest alone");
+    drop(Turn::new(&pool, killed.as_ref()));
+    assert!(charge(5, &small), "what nobody before it wants was refused");
+    assert!(!charge(25, &late), "a later writer took room that two others wait for");
+    let before = woken()[1];
+    assert!(charge(40, &first));
+    assert_eq!(woken()[1], before + 1, "the next one was not woken");
+    assert!(charge(30, &second));
+    // The last one: nobody is before it, and it does not fit yet.
+    assert!(!charge(25, &late));
+    mount.settle(0);
+    assert!(charge(25, &late));
+    assert!(!pool.waited_for.load(Ordering::SeqCst));
 }
 
 /// Writers at the limit ask while a generation is on its way to the disk. Once

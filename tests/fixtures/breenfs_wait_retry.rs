@@ -224,6 +224,7 @@ pub mod task {
                 Self
             }
             pub fn notify_all(&self) {}
+            pub fn notify_thread(&self, _: u64) {}
             pub fn notify_one(&self) -> u32 {
                 0
             }
@@ -348,6 +349,18 @@ pub mod block {
     pub mod cache_kernel;
 }
 pub mod sync {
+    #[allow(dead_code)] // The lock uses a part of it.
+    #[path = "LINE_PATH"]
+    mod line;
+    struct SpinLock<T>(std::sync::Mutex<T>);
+    impl<T> SpinLock<T> {
+        const fn new(value: T) -> Self {
+            Self(std::sync::Mutex::new(value))
+        }
+        fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+            self.0.lock().unwrap()
+        }
+    }
     mod lock_core {
         #[derive(Clone, Copy)]
         pub struct Class;

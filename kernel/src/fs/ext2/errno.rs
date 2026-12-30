@@ -38,7 +38,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "ext2 filesystem larger than its device"
         | "ext4 journal has features that this driver does not have"
         | "ext4 journal is on another disk" => EINVAL,
-        "Block number out of range"
+        "Block map names a block twice"
+        | "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"
         | "Corrupt extended attributes"
@@ -129,7 +130,6 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Symlink has no data block"
         | "Unfinished ext2 shrink after I/O failure"
         | "Unknown ext2 mount"
-        | "an inode has more blocks than the filesystem"
         | "disk failure"
         | "ext2 content mutation requires inode transfer wait"
         | "ext2 identity space exhausted"
