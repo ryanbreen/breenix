@@ -7,7 +7,7 @@ mod clock_rate;
 mod network_time;
 mod sntp;
 
-use clock_rate::{Answer, Correction, Rate};
+use clock_rate::{Answer, Correction, Rate, Seen};
 use libbreenix::socket::{self, socket, SOCK_DGRAM, SOCK_NONBLOCK};
 use libbreenix::syscall::{nr, raw};
 use libbreenix::types::Timespec;
@@ -19,8 +19,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const STATE: &str = "/run/breenix/ntp-state";
-/// That something stepped the clock in this boot, and how often. Who sets the time by hand
-/// removes it, and the next synchronization is a first one again.
+/// That the client set the clock in this boot: how often it stepped it, and where the clock was at
+/// the last correction (`Seen`). Without it, the next synchronization is a first one.
 const STEPPED: &str = "/run/breenix/ntp-stepped";
 /// The clock's rate, for the next boot.
 const DRIFT: &str = "/var/lib/ntp/ntp.drift";
@@ -28,6 +28,8 @@ const POLL: u64 = 3600;
 /// Seconds until a server is asked about an answer that fits nothing known: more than
 /// the 16 that it has to be left alone for.
 const ASK_AGAIN: u64 = 17;
+/// Milliseconds until the client looks again whether somebody set the clock.
+const LOOK: u64 = 10_000;
 /// The clock that no correction reaches, clock_gettime(2). libbreenix has no name for it.
 const CLOCK_MONOTONIC_RAW: u32 = 4;
 
@@ -101,12 +103,56 @@ impl State {
     }
 }
 
-/// How often the clock was stepped since the boot, or since somebody set it by hand. The file is
+/// How often the clock was stepped since the boot, or since somebody else set it. The file is
 /// there before the first step, and has the number after each.
 fn steps() -> u64 {
     match fs::read_to_string(STEPPED) {
-        Ok(text) => text.trim().parse().unwrap_or(1),
+        Ok(text) => text.split_whitespace().next().and_then(|word| word.parse().ok()).unwrap_or(1),
         Err(_) => u64::from(Path::new(STEPPED).exists()),
+    }
+}
+
+/// Where the clock is, against the time since the start of the system.
+struct Clock(Seen);
+impl Clock {
+    fn here() -> Seen {
+        let (wall, raw) = both();
+        Seen { ahead: wall - i128::from(raw), raw }
+    }
+    /// What the last client left. Without that nobody knows who set the clock since.
+    fn load() -> Self {
+        let text = fs::read_to_string(STEPPED).unwrap_or_default();
+        let mut words = text.split_whitespace().skip(1);
+        let ahead = words.next().and_then(|word| word.parse().ok());
+        let raw = words.next().and_then(|word| word.parse().ok());
+        let known = ahead.zip(raw).map(|(ahead, raw)| Seen { ahead, raw });
+        let mut clock = Self(known.unwrap_or_else(Self::here));
+        if known.is_none() { clock.begin_anew(); }
+        clock.is_set();
+        clock
+    }
+    /// The next synchronization steps the clock, however far off it is.
+    fn begin_anew(&mut self) {
+        match fs::remove_file(STEPPED) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("[ntp] {STEPPED}: {e}"),
+            _ => {}
+        }
+    }
+    /// Whether somebody set the clock since the last look. Then the client begins anew.
+    fn is_set(&mut self) -> bool {
+        let last = std::mem::replace(&mut self.0, Self::here());
+        let set = last.was_set(&self.0);
+        if set {
+            println!("[ntp] somebody set the clock by {} ns; beginning anew", self.0.ahead - last.ahead);
+            self.begin_anew();
+        }
+        set
+    }
+    /// Keep the place for the next look, by this client or a later one.
+    fn save(&self, steps: u64) -> Result<(), String> {
+        let new = format!("{STEPPED}.new");
+        fs::write(&new, format!("{steps} {} {}\n", self.0.ahead, self.0.raw)).map_err(|e| e.to_string())?;
+        fs::rename(new, STEPPED).map_err(|e| e.to_string())
     }
 }
 
@@ -403,8 +449,12 @@ enum Outcome {
 }
 
 /// Without a `rate`, somebody asked for this server's time, so its one answer counts.
-fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate>) -> Result<Outcome, String> {
+fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate>, clock: &mut Clock) -> Result<Outcome, String> {
     let sample = query(server, port)?;
+    if clock.is_set() {
+        // The offset is that of a clock that is no more.
+        return Ok(Outcome::Unconfirmed);
+    }
     let offset = sample.answer.offset;
     // A marker published before the first step keeps a restarted client from taking its
     // own first answer for the boot's, including after a partial synchronization.
@@ -435,8 +485,11 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
             tv_nsec: (now % sntp::NS) as i64,
         };
         time::clock_settime(time::CLOCK_REALTIME, &ts).map_err(|e| format!("clock step: {e:?}"))?;
-        fs::write(STEPPED, format!("{}\n", steps + 1)).map_err(|e| e.to_string())?;
+        // Not a new look: that would hide somebody who set the clock just now.
+        clock.0.ahead += i128::from(offset);
+        clock.save(steps + 1)?;
     } else {
+        clock.save(steps)?;
         let mut tx = [0i64; 26];
         tx[0] = 0x8001;
         tx[1] = offset / 1000;
@@ -547,11 +600,12 @@ fn run() -> Result<(), String> {
         &fl as *const Lock as u64,
     )?;
     let mut rate = if once { None } else { Some(known_rate()?) };
-    // Such a clock is not left wrong until the next hour.
-    let set_by_hand = !Path::new(STEPPED).exists();
+    let mut clock = Clock::load();
+    // Without the file somebody else set the clock, or nobody did yet. It does not stay so for an hour.
+    let anew = !Path::new(STEPPED).exists();
     let mut retry = 16;
     let state = State::load();
-    let mut due = if once || state.syncs == 0 || set_by_hand {
+    let mut due = if once || state.syncs == 0 || anew {
         0
     } else {
         state
@@ -561,7 +615,11 @@ fn run() -> Result<(), String> {
     };
     loop {
         while mono() < due {
-            sleep(due.saturating_sub(mono()).div_ceil(1_000_000));
+            sleep(due.saturating_sub(mono()).div_ceil(1_000_000).min(LOOK));
+            if clock.is_set() {
+                due = 0;
+                retry = 16;
+            }
         }
         let (names, source) = match &server {
             Some(name) => (vec![name.clone()], "manual"),
@@ -580,7 +638,7 @@ fn run() -> Result<(), String> {
         let mut success = false;
         let mut unconfirmed = false;
         for name in names.iter().take(8) {
-            match synchronize(name, port, source, rate.as_mut()) {
+            match synchronize(name, port, source, rate.as_mut(), &mut clock) {
                 Ok(Outcome::Synchronized) => {
                     success = true;
                     break;

@@ -15,9 +15,16 @@ harness = r'''
 use std::cell::{Cell, RefCell};
 const POLL: u64 = 3600;
 const ASK_AGAIN: u64 = 17;
+const LOOK: u64 = 10_000;
 thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static DISCOVERY: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// When somebody sets the clock.
+    static SET: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+struct Clock;
+impl Clock {
+    fn is_set(&mut self) -> bool { SET.with(|at| mono() >= at.get() && at.replace(u64::MAX) != u64::MAX) }
 }
 fn mono() -> u64 { NOW.with(Cell::get) }
 fn sleep(ms: u64) { NOW.with(|t| t.set(t.get() + ms * 1_000_000)); }
@@ -36,7 +43,7 @@ enum Outcome { Synchronized, Unconfirmed }
 struct Rate;
 /// The first answer fits nothing known, and the one after it does. State above says that this
 /// one came at 0, from where the hour counts.
-fn synchronize(name: &str, port: u16, source: &str, rate: Option<&mut Rate>) -> Result<Outcome, String> {
+fn synchronize(name: &str, port: u16, source: &str, rate: Option<&mut Rate>, _: &mut Clock) -> Result<Outcome, String> {
     assert_eq!((name, port, source, rate.is_some()), ("time.example.invalid", 123, "site", true));
     match mono() / 1_000_000_000 {
         48 => Ok(Outcome::Unconfirmed),
@@ -49,13 +56,19 @@ fn poll(once: bool) -> Result<(), String> {
     let server: Option<String> = None;
     let port = 123;
     let mut rate = if once { None } else { Some(Rate) };
-    let set_by_hand = false;
+    let (mut clock, anew) = (Clock, false);
 ''' + polling + r'''
 #[test]
 fn daemon_retries_discovery_then_uses_new_configuration() {
     let gone = std::panic::catch_unwind(|| poll(false)).unwrap_err();
     assert_eq!(gone.downcast_ref(), Some(&"asked an hour later"));
     DISCOVERY.with(|calls| assert_eq!(*calls.borrow(), [0, 16, 48, 65, 3600].map(|at| at * 1_000_000_000)));
+}
+#[test]
+fn a_clock_that_somebody_set_is_not_left_for_an_hour() {
+    SET.with(|at| at.set(100 * 1_000_000_000));
+    let gone = std::panic::catch_unwind(|| poll(false)).unwrap_err();
+    assert_eq!(gone.downcast_ref::<String>().unwrap(), "asked at 105");
 }
 #[test]
 fn once_reports_missing_sources_without_retrying() {

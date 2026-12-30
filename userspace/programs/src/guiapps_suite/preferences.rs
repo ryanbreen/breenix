@@ -899,7 +899,6 @@ const ZONEINFO: &str = "/usr/share/zoneinfo";
 const SNTP_SERVERS: &str = "/etc/breenix/sntp-servers";
 const SERVICES: &str = "/run/breenix/services";
 const NTP_STATE: &str = "/run/breenix/ntp-state";
-const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
 const NTP_CLIENT: &str = "/usr/sbin/ntp_client";
 const ZIC: &str = "/usr/sbin/zic";
 const TIME_PASS: &str = "time-pass1";
@@ -1328,9 +1327,6 @@ pub fn manual_time() -> CaseResult {
     let now = epoch_of(&["+%s"])?;
     if !(expected..=expected + 30).contains(&now) {
         return Err(format!("the clock reads {now}, not {MANUAL_TIME} ({expected})").into());
-    }
-    if Path::new(NTP_STEPPED).exists() {
-        return Err(format!("{NTP_STEPPED} survives a manual time: the next synchronization would slew").into());
     }
     t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["clock"].as_str().is_some_and(|c| c.starts_with("2031-05-06 "))))?;
     t.finish()?;

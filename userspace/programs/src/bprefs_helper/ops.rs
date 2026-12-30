@@ -35,10 +35,6 @@ const PROC_NET_DEV: &str = "/proc/net/dev";
 const PROC_DHCP: &str = "/proc/breenix/dhcp";
 /// The time client's service in init's table.
 const NTP_SERVICE: &[u8] = b"ntp";
-/// The time client writes this before its first step and slews after it; a
-/// manual time removes it, so the next synchronization steps to the server's
-/// time instead of slewing from the time set by hand.
-const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
 /// The desktop's zone on a system without /etc/localtime, as a `TZ` value
 /// (`breengel::local_time`).
 const DESKTOP_ZONE: &str = "/etc/desktop-zone";
@@ -322,14 +318,9 @@ fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
 }
 
 /// Set the clock to `local`, a local date and time date reads in the zone the
-/// desktop shows, then let the time client's next synchronization step.
+/// desktop shows. The time client notices by itself that somebody set the clock.
 fn set_time(local: &str) -> Result<(), String> {
-    run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])?;
-    match std::fs::remove_file(NTP_STEPPED) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{NTP_STEPPED}: {e}")),
-    }
+    run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])
 }
 
 /// Write the desktop's times with 24 hours, or with 12.
