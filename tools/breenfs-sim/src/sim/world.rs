@@ -711,8 +711,9 @@ impl World {
         self.sys_l("stat", |world| {
             let mut inline = [0; crate::syscall::user_path::RUN];
             let path = &copy_in_inline(path, &mut inline)?;
+            let mut room = core::mem::MaybeUninit::uninit();
             let start = engine::fg_now();
-            let cached = namei::cached_stat_from(path, true, None, &world.cred);
+            let cached = namei::cached_stat_from(path, true, None, &world.cred, &mut room);
             let cached_ns = engine::fg_now() - start;
             super::counters::add_syscall("stat.cached", cached_ns);
             if let Some((_, attrs)) = cached {
@@ -720,7 +721,7 @@ impl World {
                     pieces.cached_stat_ns += cached_ns;
                     pieces.cached_stats += 1;
                 }
-                return Ok(copy_out_stat(&attrs));
+                return Ok(copy_out_stat(attrs));
             }
             let resolved = namei::resolve_attrs_from(path, true, None, &world.cred)?;
             if matches!(resolved.target, namei::Target::Absent { .. }) {

@@ -552,9 +552,9 @@ pub struct CpuAccount {
     /// The address space whose page-time counts for this process: 0 for the one
     /// it was made with, or `BORROWED_SPACE`.
     counted_space: AtomicU64,
-    /// pidfd_open(2): the thread group's last live row has ended, and its
-    /// leader has been reaped, published for pidfds to read without
-    /// PROCESS_MANAGER (`syscall::pidfd`).
+    /// The process has ended, which a wait and a pidfd both read here, and its
+    /// leader has been reaped. Set under PROCESS_MANAGER, and read by pidfds without
+    /// it (`syscall::pidfd`).
     exited: core::sync::atomic::AtomicBool,
     reaped: core::sync::atomic::AtomicBool,
 }
@@ -633,7 +633,7 @@ impl CpuAccount {
         self.resident_area.load(Ordering::Relaxed)
     }
 
-    /// The thread group's last live row has ended.
+    /// The process has ended (`ProcessManager::publish_end`).
     pub fn mark_exited(&self) {
         self.exited.store(true, Ordering::Release);
     }
@@ -2702,8 +2702,17 @@ pub(crate) fn current_number() -> Option<u64> {
     crate::arch_without_interrupts(|| current_cpu_thread().map(Thread::own_number))
 }
 
-/// The running process's PID namespace, without a lock.
+/// The running process's PID namespace, without a lock: one load and one branch until
+/// another than the first is made.
+#[inline]
 pub(crate) fn current_pid_ns() -> crate::process::pid_ns::PidNs {
+    if !crate::process::pid_ns::PidNs::any() {
+        return crate::process::pid_ns::PidNs::FIRST;
+    }
+    made_pid_ns()
+}
+
+fn made_pid_ns() -> crate::process::pid_ns::PidNs {
     crate::arch_without_interrupts(|| {
         let account = current_cpu_thread().and_then(|thread| thread.cpu_account.as_ref());
         account.map(|account| account.pid_ns.clone())

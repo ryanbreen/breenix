@@ -646,11 +646,10 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
         // The exit's children go to their reaper there, and the groups it
         // orphans with a stopped member are marked, asked once per row
         // whichever exit path gets there first (E1-13b).
-        let (receipt, signal_wake, orphaned) = pm.exit_process_locked(pid, exit_code);
-        // acct(2): the process's record, if this was its last row, and the
-        // process's exit for its pidfds.
+        let (receipt, orphaned) = pm.exit_process_locked(pid, exit_code);
+        // acct(2): the process's record, if this was its last row.
         acct::note_exit(pm, pid, acct_ctty);
-        crate::syscall::pidfd::publish_exit(pm, pid);
+        crate::syscall::pidfd::ended_or_reaped();
         {
             gpu_owner = crate::gpu::exited_locked(pm, pid);
         }
@@ -664,13 +663,16 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
         let report_claimed = pm
             .get_process_mut(pid)
             .is_some_and(|process| process.exit_notifications.claim_report(report_claimer));
+        // Last, as a parent that declines zombies has the row reaped here.
+        let leader = pm.thread_group_of(pid).map(ProcessId::new);
+        let told = leader.and_then(|leader| pm.process_ended(leader));
         (
             outcome,
             receipt,
             thread_id,
             reported_exit_code,
             orphaned,
-            signal_wake,
+            told,
             terminal_exit,
             report_claimed,
         )
@@ -684,7 +686,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
         crate::ipc::fifo::abandon_fifo_open(open);
     }
 
-    let Some((outcome, receipt, thread_id, reported_exit_code, orphaned, signal_wake, terminal_exit, report_claimed)) = locked else {
+    let Some((outcome, receipt, thread_id, reported_exit_code, orphaned, told, terminal_exit, report_claimed)) = locked else {
         return ExitOutcome::Missing;
     };
     if let Some(exit) = terminal_exit {
@@ -695,9 +697,6 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
     }
     acct::kick();
 
-    if let Some(tid) = signal_wake {
-        crate::task::scheduler::wake_for_signal(tid, true);
-    }
     if let Some(mut receipt) = receipt {
         if let Some(reclaim) = receipt.take_contents() {
             crate::task::process_task::enqueue_process_reclaim(reclaim);
@@ -706,6 +705,9 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
     #[cfg(target_arch = "x86_64")]
     crate::task::process_task::reclaim_deferred_process_resources();
 
+    if let Some(told) = told {
+        crate::task::process_task::wake_group_parent(told, pid);
+    }
     if orphaned {
         crate::syscall::signal::signal_survivors();
     }

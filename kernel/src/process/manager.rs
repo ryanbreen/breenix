@@ -1041,12 +1041,14 @@ impl ProcessManager {
     }
 
     /// Whether `pid` leads the first process of a created PID namespace in which
-    /// another process has not ended: until then it is not waited for.
+    /// another process has a row, though it may have ended: until each has been
+    /// reaped, the first is not waited for. So no row outlives the parent that it
+    /// names, whoever keeps it: the first process itself, a parent outside, or a tracer.
     fn first_has_members(&self, pid: ProcessId) -> bool {
         PidNs::any() && self.processes.live_row(&pid).is_some_and(|first| {
             !first.pid_ns.is_first() && first.pid_ns.init() == Some(pid) && {
                 let member = |row: &&Process| row.pid_ns.is_within(&first.pid_ns) && row.thread_group() != pid;
-                self.processes.values().filter(|row| !row.is_terminated()).any(|row| member(&row))
+                self.processes.values().filter(|row| !row.is_tombstone()).any(|row| member(&row))
             }
         })
     }
@@ -1075,7 +1077,7 @@ impl ProcessManager {
         for row in self.processes.values_mut().filter(|row| !row.is_tombstone()) {
             if row.id == first && members {
                 row.members = Members::Doomed;
-            } else if row.parent == Some(first) && row.is_terminated() && !row.is_non_leader_thread() {
+            } else if row.parent == Some(first) && row.is_terminated() && !row.is_non_leader_thread() && row.cpu.exited() {
                 row.adopted = Adopted::Declined;
             }
         }
@@ -1088,20 +1090,67 @@ impl ProcessManager {
             return None;
         }
         let row = self.processes.values_mut().find(|row| row.members == Members::Doomed && !row.is_tombstone())?;
-        row.members = Members::Ending;
+        row.members = Members::Free;
         Some(row.pid_ns.clone())
     }
 
-    /// The first process of a namespace whose others have ended since, once, and what
-    /// telling its parent leaves to do without PROCESS_MANAGER.
-    pub(crate) fn take_namespace_ended(&mut self) -> Option<(ProcessId, GroupExited)> {
-        if !PidNs::any() {
-            return None;
+    /// Publish the end of the process that `leader` leads, if it has come: its first
+    /// thread has ended, none of its others runs, and of a PID namespace whose first
+    /// process it is every other process has been reaped. Whoever takes away the last
+    /// of these calls this in the same hold of PROCESS_MANAGER, which decides all that a
+    /// wait and a pidfd are told of it from then on (`CpuAccount::exited`), and whether
+    /// the parent wants it as a zombie at all. For one that is traced, that is decided
+    /// as the trace ends (`end_told_late`). Whether it ended here, which is once.
+    fn publish_end(&mut self, leader: ProcessId) -> bool {
+        let over = self.processes.live_row(&leader).is_some_and(|row| {
+            // Each thread lowers the count as it ends, whoever takes its row after.
+            row.is_terminated() && !row.is_non_leader_thread() && !row.cpu.exited() && row.lock_owner.live_rows() == 0
+        });
+        if !over || self.first_has_members(leader) {
+            return false;
         }
-        let ending = |row: &&Process| row.members == Members::Ending && !row.is_tombstone();
-        let first = self.processes.values().filter(ending).map(|row| row.id).find(|&first| !self.first_has_members(first))?;
-        self.processes.live_row_mut(&first)?.members = Members::Free;
-        Some((first, self.group_exited(first)))
+        if !self.has_tracer(leader) {
+            self.decide_zombie(leader);
+        }
+        if let Some(row) = self.processes.live_row(&leader) {
+            row.cpu.mark_exited();
+        }
+        crate::syscall::pidfd::ended_or_reaped();
+        true
+    }
+
+    /// A thread of the process that `leader` leads has ended. If the process has with it
+    /// (`publish_end`), tell its parent: what is left to do without PROCESS_MANAGER.
+    pub(crate) fn process_ended(&mut self, leader: ProcessId) -> Option<GroupExited> {
+        self.publish_end(leader).then(|| self.report_exit(leader))
+    }
+
+    /// A row of `pids` has been reaped. It may have been the last that the first process
+    /// of that namespace, or of one around it, had to wait for. At most one ends here:
+    /// its own row holds the next one. Its parent is told by `take_adopted`, or by
+    /// the wait that comes first.
+    fn publish_end_of_first(&mut self, pids: &PidNs) {
+        for pids in core::iter::successors(Some(pids), |pids| pids.parent()).take_while(|pids| !pids.is_first()) {
+            let Some(first) = pids.init().filter(|&first| self.publish_end(first)) else { continue };
+            if !self.held_for_tracer(first) {
+                if let Some(row) = self.processes.live_row_mut(&first) {
+                    row.adopted = row.adopted.max(Adopted::Untold);
+                }
+            }
+        }
+    }
+
+    /// Nobody waits for `child`, a process that has ended, if its parent declines zombies
+    /// now: no wait finds it any more, and it is reaped with the word of its end.
+    fn decide_zombie(&mut self, child: ProcessId) {
+        let declined = self.processes.live_row(&child).is_some_and(|row| {
+            row.parent.is_some_and(|parent| {
+                row.sends_sigchld() && self.declines_zombies(parent) || self.is_ended_first(parent)
+            })
+        });
+        if let Some(row) = self.processes.live_row_mut(&child).filter(|_| declined) {
+            row.adopted = Adopted::Declined;
+        }
     }
 
     /// Another thread of `pid`'s process, one that has not begun to exit.
@@ -1304,10 +1353,17 @@ impl ProcessManager {
     fn end_told_late(&mut self, pid: ProcessId, tracer: ProcessId) -> Option<GroupExited> {
         let row = self.get_process(pid)?;
         let own_child = row.parent.and_then(|parent| self.thread_group_of(parent)) == Some(tracer.as_u64());
-        if row.is_non_leader_thread() || own_child {
+        let thread = row.is_non_leader_thread();
+        if !thread {
+            if self.leader_waits_for_group(pid) {
+                return None;
+            }
+            self.decide_zombie(pid);
+        }
+        if thread || own_child {
             return Some(GroupExited { signal_wake: None, waiters: None, reaped: self.reap_if_unwaited(pid) });
         }
-        (!self.leader_waits_for_group(pid)).then(|| self.report_exit(pid))
+        Some(self.report_exit(pid))
     }
 
     /// A traced thread whose tracer has ended, and the options of its trace.
@@ -2897,6 +2953,7 @@ impl ProcessManager {
         // A tombstone is no member of its process group: an orphan mark the
         // row carried is handed on below.
         let left_group = row.job.orphan_hangup.take();
+        let pids = row.pid_ns.clone();
         // The reaped child's CPU time, and that of the children it reaped, is
         // now the reaper's children's time. A thread's row shares its group's
         // account, so only a group leader's reap carries the account.
@@ -2932,6 +2989,7 @@ impl ProcessManager {
         }
         // Here, so that no path that reaps, an adopter's included, can leave it out.
         crate::syscall::pidfd::ended_or_reaped();
+        self.publish_end_of_first(&pids);
         ReapOutcome::Claimed(evicted)
     }
 
@@ -3084,28 +3142,25 @@ impl ProcessManager {
     }
 
     /// Locked half of process exit. The sole caller is
-    /// `process::exit_process_and_retire`, which drops PM before enqueueing the
+    /// `process::exit_process_and_retire`, which tells the parent if the process has
+    /// ended (`process_ended`), drops PM before enqueueing the
     /// returned receipt, and sends those that this exit left behind their
-    /// signals when the third result is true (`settle_exit_children`).
+    /// signals when the second result is true (`settle_exit_children`).
     pub(crate) fn exit_process_locked(
         &mut self,
         pid: ProcessId,
         exit_code: i32,
-    ) -> (Option<super::RetirementReceipt>, Option<u64>, bool) {
+    ) -> (Option<super::RetirementReceipt>, bool) {
         let already_terminated = match self.processes.live_row(&pid) {
             Some(process) => process.is_terminated(),
-            None => return (None, None, false),
+            None => return (None, false),
         };
         crate::tracing::providers::teardown::record_exit_request(already_terminated);
         // The rest of the thread group may still run on this row's address
         // space: it moves to one of them before this exit releases it (#1321).
         self.hand_off_address_space(pid);
 
-        // Get parent PID before we borrow the process mutably
-        let parent_pid = self.processes.live_row(&pid).and_then(|p| p.parent);
-
         let mut receipt = None;
-        let mut signal_wake = None;
         if let Some(process) = self.processes.live_row_mut(&pid) {
             if !already_terminated {
                 process.exit_notifications.seed();
@@ -3155,34 +3210,13 @@ impl ProcessManager {
         // are marked, asked once per row whichever exit path gets here first.
         let orphaned = self.settle_exit_children(pid, true);
 
-        // Class-A SIGCHLD obligation: perform the PM-owned effect and mark it
-        // completed in this same acquisition. Repeat exit paths do neither.
-        let sigchld_pending = self.processes.live_row(&pid).is_some_and(|process| {
-            matches!(
-                process.exit_notifications.sigchld,
-                super::process::ExitObligationState::Pending
-            )
-        });
-        if sigchld_pending {
-            let child_info = self
-                .processes
-                .live_row(&pid)
-                .map(crate::signal::delivery::child_exit_info);
-            // A leader whose other threads still run has not exited as a
-            // process: its parent is told when the last of them ends
-            // (`group_exited`). A thread's row is nobody's child.
-            let withheld = self.leader_waits_for_group(pid)
-                || self.held_for_tracer(pid)
-                || self.processes.live_row(&pid).is_some_and(Process::is_non_leader_thread);
-            if let (Some(parent_pid), Some(info), false) = (parent_pid, child_info, withheld) {
-                signal_wake = self.queue_end_signal(parent_pid, pid, info);
-            }
-            if let Some(process) = self.processes.live_row_mut(&pid) {
-                process.exit_notifications.complete_sigchld();
-            }
+        // Class-A SIGCHLD obligation: `process_ended` performs the PM-owned effect in this
+        // same acquisition, now or as the last thread ends. Repeat exit paths do neither.
+        if let Some(process) = self.processes.live_row_mut(&pid) {
+            process.exit_notifications.complete_sigchld();
         }
 
-        (receipt, signal_wake, orphaned)
+        (receipt, orphaned)
     }
 
     /// NOFILE is shared by CLONE_VM siblings even when their FD tables differ.
@@ -3411,7 +3445,7 @@ impl ProcessManager {
 
     /// Reap `child`, which has terminated, at once when no wait will: it is a
     /// thread of another row's process (`Process::is_non_leader_thread`), or
-    /// its parent declines zombies, or did when it adopted this one. One that is
+    /// its parent declined it (`decide_zombie`, `mark_adopted`). One that is
     /// traced has a tracer to wait for it, whatever that does with SIGCHLD. Returns the
     /// row when the join removed it, for the caller to drop after releasing PM
     /// (condition C8).
@@ -3427,12 +3461,7 @@ impl ProcessManager {
             // CPU time (`reap_row`), so it is credited to nobody.
             Some(group) => ProcessId::new(group),
             None => {
-                let parent_pid = row.parent?;
-                let declined =
-                    row.sends_sigchld() && self.declines_zombies(parent_pid) || self.is_ended_first(parent_pid);
-                if row.adopted != Adopted::Declined && !declined {
-                    return None;
-                }
+                let parent_pid = row.parent.filter(|_| row.adopted == Adopted::Declined)?;
                 self.processes.live_row_mut(&parent_pid)?.children.retain(|&id| id != child);
                 parent_pid
             }
@@ -3808,15 +3837,13 @@ impl ProcessManager {
         }
     }
 
-    /// Whether `pid` leads a thread group another row of which has not
-    /// terminated. Its exit is not reported, nor is it reaped, until the last
-    /// of them has ended: the process is still running (POSIX: a process
-    /// terminates when its last thread does). Nor is that of the first process of a
-    /// PID namespace until the others have ended.
+    /// Whether `pid` leads a process whose end has not been published
+    /// (`publish_end`). It is not reported, nor is it reaped, until its last thread
+    /// has ended: the process is still running (POSIX: a process terminates when its
+    /// last thread does). Nor is the first process of a PID namespace until the others
+    /// have been reaped.
     pub fn leader_waits_for_group(&self, pid: ProcessId) -> bool {
-        self.processes.live_row(&pid).is_some_and(|row| {
-            row.thread_group_id.map_or(true, |group| group == pid.as_u64())
-        }) && (self.group_has_other_live_rows(pid) || self.first_has_members(pid))
+        self.processes.live_row(&pid).is_some_and(|row| !row.is_non_leader_thread() && !row.cpu.exited())
     }
 
     /// Whether a row of `pid`'s thread group other than `pid` has not
@@ -3833,56 +3860,9 @@ impl ProcessManager {
         })
     }
 
-    /// The leader of the thread group of the row `thread_id` runs, when that
-    /// row is the group's last one still running and its leader has already
-    /// exited: once the row ends, the process has exited. None otherwise.
-    pub fn last_group_row_exiting(&self, thread_id: u64) -> Option<ProcessId> {
-        let (pid, row) = self.find_process_by_thread(thread_id)?;
-        let leader = ProcessId::new(row.thread_group_id.filter(|&group| group != pid.as_u64())?);
-        let leader_row = self.processes.live_row(&leader)?;
-        (leader_row.is_terminated() && !self.group_has_other_live_rows_than(leader, pid))
-            .then_some(leader)
-    }
-
-    /// Whether a row of `leader`'s thread group other than `leader` and
-    /// `exiting` has not terminated.
-    fn group_has_other_live_rows_than(&self, leader: ProcessId, exiting: ProcessId) -> bool {
-        let group = leader.as_u64();
-        self.processes.iter().any(|(&peer, row)| {
-            peer != leader
-                && peer != exiting
-                && !row.is_terminated()
-                && row.thread_group_id.unwrap_or(peer.as_u64()) == group
-        })
-    }
-
-    /// The last row of `leader`'s thread group has ended: the process has
-    /// exited. Its leader's parent, which could not reap the leader while the
-    /// group ran (`wait`), is sent SIGCHLD and woken; a parent that declines
-    /// zombies reaps it now. Under PROCESS_MANAGER; the caller runs
-    /// `GroupExited::wake_parent` once it has released it.
-    pub(crate) fn group_exited(&mut self, leader: ProcessId) -> GroupExited {
-        if self.first_has_members(leader) {
-            // It is reported by `take_namespace_ended`.
-            return GroupExited { signal_wake: None, waiters: None, reaped: None };
-        }
-        // Two rows ending together can each find itself the last one.
-        match self.processes.live_row_mut(&leader) {
-            Some(row) if !row.group_exit_reported => row.group_exit_reported = true,
-            _ => {
-                return GroupExited {
-                    signal_wake: None,
-                    waiters: None,
-                    reaped: None,
-                }
-            }
-        }
-        self.report_exit(leader)
-    }
-
     /// Tell the parent of `child`, a process that has ended: SIGCHLD, a wake for
     /// each of its threads that waits, and the reap when it declines zombies.
-    fn report_exit(&mut self, child: ProcessId) -> GroupExited {
+    pub(crate) fn report_exit(&mut self, child: ProcessId) -> GroupExited {
         if self.held_for_tracer(child) {
             // It is told once the tracer has waited (`end_told_late`).
             if let Some(row) = self.processes.live_row_mut(&child) {

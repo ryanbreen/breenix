@@ -44,6 +44,7 @@ const DONT_FOLLOW: u32 = 0x200_0000;
 const EXCL_UNLINK: u32 = 0x400_0000;
 const MASK_CREATE: u32 = 0x1000_0000;
 const MASK_ADD: u32 = 0x2000_0000;
+const ISDIR: u32 = 0x4000_0000;
 const ONESHOT: u32 = 0x8000_0000;
 
 fn mask_text(mask: u32) -> String {
@@ -63,13 +64,16 @@ struct Watcher {
     fd: i64,
     called: Vec<(i32, String)>,
     cookies: Vec<u32>,
+    /// Where the watched folders are everybody's: the files that the case opens in them. What another process does
+    /// with a file of another name, or with such a folder itself, is not told.
+    opens: Option<&'static [&'static str]>,
 }
 
 impl Watcher {
     fn new() -> Watcher {
         let fd = sc(nr::INOTIFY_INIT1, &[NONBLOCK]);
         assert!(fd >= 0, "inotify_init1: {fd}");
-        Watcher { fd, called: Vec::new(), cookies: Vec::new() }
+        Watcher { fd, called: Vec::new(), cookies: Vec::new(), opens: None }
     }
     fn add(&mut self, name: &str, file: &str, mask: u32) -> i64 {
         let got = add(self.fd, file, mask);
@@ -93,12 +97,17 @@ impl Watcher {
                 let name = &room[at + 16..at + 16 + length];
                 let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
                 let zeros = name[end..].iter().all(|&byte| byte == 0);
+                let named = String::from_utf8_lossy(&name[..end]);
+                if self.opens.is_some_and(|opens| mask & ISDIR != 0 || length > 0 && !opens.contains(&&*named)) {
+                    at += 16 + length;
+                    continue;
+                }
                 let mut text = match self.called.iter().rev().find(|(known, _)| *known == wd) {
                     Some((_, called)) => called.clone(),
                     None => format!("{wd}"),
                 };
                 let _ = write!(text, ": {}", mask_text(mask));
-                if length > 0 { let _ = write!(text, " {} ({length}{})", String::from_utf8_lossy(&name[..end]), if zeros { "" } else { " dirty" }); }
+                if length > 0 { let _ = write!(text, " {named} ({length}{})", if zeros { "" } else { " dirty" }); }
                 if cookie != 0 {
                     let index = self.cookies.iter().position(|&known| known == cookie).unwrap_or_else(|| {
                         self.cookies.push(cookie);
@@ -691,6 +700,7 @@ fn unmount() -> String {
 fn other_files() -> String {
     inside(|log, folder| {
         let mut watcher = Watcher::new();
+        watcher.opens = Some(&["ostype", "null", "event-case-1", "fifo"]);
         for (name, file) in [("status", "/proc/self/status"), ("proc", "/proc"), ("sysctl", "/proc/sys/kernel"), ("sys", "/sys"), ("null", "/dev/null"), ("dev", "/dev"), ("shm", "/dev/shm")] {
             say!(log, "{name}: {}", errno(watcher.add(name, file, ALL).min(1)));
         }

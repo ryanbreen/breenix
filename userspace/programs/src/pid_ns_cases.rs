@@ -13,6 +13,8 @@ pub const CASES: &[Case] = &[
     ("pid-orphans", Root, orphans),
     ("pid-end", Root, end),
     ("pid-end-by-exec", Root, end_with_threads),
+    ("pid-end-kept", Root, end_kept),
+    ("pid-end-zombies", Root, end_zombies),
     ("pid-wait", Root, waits),
     ("pid-signal-ids", Root, signal_ids),
     ("pid-sockets", Root, sockets),
@@ -450,6 +452,130 @@ fn end_with_threads() {
     });
     say!("{}", wait(pid));
 }
+
+/// Whether the first process, which has ended, can be waited for, and whether its pidfd says so.
+fn waited_for(first: i64, pidfd: i64) -> (i64, i64) {
+    let (mut poll, time) = ([pidfd as u32, 1], [0u64, 50_000_000]);
+    let readable = sc(nr::PPOLL, &[poll.as_mut_ptr() as u64, 1, time.as_ptr() as u64, 0, 0]);
+    (sc(nr::WAITID, &[1, first as u64, 0, 5 | 0x0100_0000, 0]), readable)
+}
+
+/// Who has ended, but has not been waited for, keeps the end of the first process back, whoever keeps it.
+fn end_kept() {
+    let go = Pipe::new();
+    say!("{}", wait(child(|| {
+        unshare(NEWPID);
+        let pid = child(|| {
+            go.get();
+            7
+        });
+        let member = child(|| 3);
+        let pidfd = sc(PIDFD_OPEN, &[pid as u64, 0]);
+        go.put(0);
+        say!("a child from outside: {:?}", waited_for(pid, pidfd));
+        say!("{}, {}", wait(member), wait(pid));
+        0
+    })));
+    let up = Pipe::new();
+    let pid = first(|| {
+        child(|| {
+            up.put(0);
+            sleep_ms(20_000);
+            0
+        });
+        go.get();
+        7
+    });
+    up.get();
+    let member = children_of(pid)[0];
+    let pidfd = sc(PIDFD_OPEN, &[pid as u64, 0]);
+    say!("PTRACE_SEIZE {}", r(sc(nr::PTRACE, &[0x4206, member as u64, 0, 0])));
+    go.put(0);
+    say!("a tracee: {:?}", waited_for(pid, pidfd));
+    say!("{}, {}", wait(member), wait(pid));
+}
+
+/// The processes that have ended, and whose parent is not there.
+fn left() -> Vec<i64> {
+    let field = |pid: i64, name: &str| status(&pid.to_string(), &[name]);
+    let mut found = numbers();
+    found.retain(|&pid| {
+        let parent = field(pid, "PPid").trim_start_matches("PPid ").to_string();
+        field(pid, "State").starts_with("State Z") && read(&format!("/proc/{parent}/stat")) == "ENOENT"
+    });
+    found
+}
+
+/// However a namespace ends, its first process takes everybody along.
+fn end_zombies() {
+    let before = left();
+    let new = |f: fn() -> i32| child_with(NEWPID | SIGCHLD, f);
+    let ends: [(&str, fn() -> i32); 4] = [
+        ("a second thread, and an ended child", || {
+            second_thread();
+            child(|| 3);
+            sleep_ms(2);
+            8
+        }),
+        ("a namespace inside, and running children", || {
+            child_with(NEWPID | SIGCHLD, || {
+                child(|| 3);
+                child(|| {
+                    sleep_ms(20_000);
+                    0
+                });
+                sleep_ms(20_000);
+                0
+            });
+            sleep_ms(2);
+            8
+        }),
+        ("a second thread that runs a program", || {
+            child(|| 3);
+            let run = || {
+                let path = c("/proc/self/exe");
+                let argv = [path.as_ptr() as u64, c(PID_ENDS).into_raw() as u64, 0];
+                sc(nr::EXECVE, &[path.as_ptr() as u64, argv.as_ptr() as u64, [0u64].as_ptr() as u64]) as i32
+            };
+            std::thread::spawn(run).join().unwrap()
+        }),
+        ("a signal from above", || {
+            second_thread();
+            child(|| 3);
+            sleep_ms(20_000);
+            0
+        }),
+    ];
+    for (index, (how, run)) in ends.into_iter().enumerate() {
+        let mut answers: Vec<String> = (0..40)
+            .map(|_| {
+                let pid = new(run);
+                if index == 3 {
+                    sleep_ms(4);
+                    kill(pid, SIGKILL);
+                }
+                wait(pid)
+            })
+            .collect();
+        answers.dedup();
+        say!("{how}: {answers:?}");
+    }
+    // Another program's child may be seen here between its parent's end and its own.
+    let mut after = left();
+    for _ in 0..50 {
+        after.retain(|pid| !before.contains(pid));
+        if after.is_empty() {
+            break;
+        }
+        sleep_ms(20);
+        let now = left();
+        after.retain(|pid| now.contains(pid));
+    }
+    say!("ended processes left without a parent: {}", after.len());
+}
+
+/// The argument for which a program ends at once.
+pub const PID_ENDS: &str = "--end-pid";
 
 pub const PID_SHOW: &str = "--show-pid";
 
