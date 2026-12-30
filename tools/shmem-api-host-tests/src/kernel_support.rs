@@ -176,14 +176,29 @@ pub mod address_space {
         id: u64,
         mapping: RwLock<Mapping>,
         tables: Mutex<Tables>,
+        changes: crate::sync::Progress,
+    }
+    /// What a fault's lookup found, as `address_space_core` has it.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Lookup<W> {
+        Unhandled,
+        Resolved,
+        Signal(u32),
+        NoMemory,
+        Wait(W, u64),
+        WaitMapping,
+        Again,
     }
     pub type MappingRead<'a> = RwLockReadGuard<'a, Mapping>;
     pub type MappingWrite<'a> = RwLockWriteGuard<'a, Mapping>;
     pub type TablesGuard<'a> = MutexGuard<'a, Tables>;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    pub fn last_address_space() -> u64 {
+        NEXT.load(std::sync::atomic::Ordering::Relaxed) - 1
+    }
     impl AddressSpace {
         /// Numbered as the kernel's are: upward, and none used twice.
         pub fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             Self {
                 id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 mapping: RwLock::new(Mapping {
@@ -195,10 +210,14 @@ pub mod address_space {
                     table: Some(Box::default()),
                     memory_locks: crate::process::MemoryLocks::default(),
                 }),
+                changes: crate::sync::Progress::new(),
             }
         }
         pub fn id(&self) -> u64 {
             self.id
+        }
+        pub fn mapping_progress(&self) -> &crate::sync::Progress {
+            &self.changes
         }
         pub fn read(&self) -> MappingRead<'_> {
             // What another process does before this space is read for the first time.
@@ -281,6 +300,9 @@ impl ProcessPageTable {
             .map(|(a, _)| HostPage::containing_address(Addr::new(*a)))
     }
     pub fn unmap_page_deferred(&mut self, page: HostPage) -> Result<ReleasedLeaf, &'static str> {
+        if crate::REFUSE_UNMAP.get() {
+            return Err("no custody record");
+        }
         self.pages
             .remove(&page.start_address().as_u64())
             .map(|p| ReleasedLeaf(p.0))

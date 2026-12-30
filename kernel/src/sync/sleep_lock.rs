@@ -99,7 +99,7 @@ struct Parker {
 }
 
 impl Parker {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             waiters: AtomicU32::new(0),
             handed: AtomicBool::new(false),
@@ -108,7 +108,7 @@ impl Parker {
             #[cfg(not(test))]
             queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
-            host: HostPark::default(),
+            host: HostPark::new(),
         }
     }
 
@@ -341,7 +341,6 @@ pub mod host_park {
 }
 
 #[cfg(test)]
-#[derive(Default)]
 struct HostPark {
     parks: core::sync::atomic::AtomicU64,
     /// Wakes made from the release itself; in the kernel these enter the
@@ -352,6 +351,19 @@ struct HostPark {
     /// How many sleep.
     sleep: std::sync::Mutex<u32>,
     wake: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl HostPark {
+    const fn new() -> Self {
+        Self {
+            parks: core::sync::atomic::AtomicU64::new(0),
+            direct_wakes: core::sync::atomic::AtomicU64::new(0),
+            deferred_wakes: core::sync::atomic::AtomicU64::new(0),
+            sleep: std::sync::Mutex::new(0),
+            wake: std::sync::Condvar::new(),
+        }
+    }
 }
 
 /// Whether the caller must unwind for a kill before it tries again.
@@ -655,14 +667,36 @@ pub struct Progress {
     parker: Parker,
 }
 
+impl AsRef<Progress> for Progress {
+    fn as_ref(&self) -> &Progress {
+        self
+    }
+}
+
 impl Progress {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { seq: core::sync::atomic::AtomicU64::new(0), parker: Parker::new() }
     }
 
     /// The current sequence number.
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::SeqCst)
+    }
+
+    /// While `look` says to wait, what to give `wait_past`. The number is read first, so
+    /// all that the look reads is as new as it, and a change after the look ends the
+    /// wait at once. What was read before this call says nothing here.
+    pub fn while_seen(&self, look: impl FnOnce() -> bool) -> Option<u64> {
+        let seen = self.seq();
+        look().then_some(seen)
+    }
+
+    /// Sleep while `look` says to wait (`wait_moved`).
+    #[track_caller]
+    pub fn wait_while(&self, mut look: impl FnMut() -> bool) {
+        while let Some(seen) = self.while_seen(&mut look) {
+            self.wait_moved(seen);
+        }
     }
 
     /// The object changed: move the sequence, then wake announced waiters.

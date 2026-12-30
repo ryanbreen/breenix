@@ -1224,9 +1224,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         open.cache = Some(node.map.downgrade());
         state.dirty_nodes.insert_reserved(node.ino);
         let generation = birth.child.created_generation;
-        node.size.store(end, Ordering::Release);
+        let sizing = node.sizing();
+        sizing.publish(end);
         *node.times.lock() = attributes(node.ino, changed.child)?.times;
-        node.map.transition(end);
+        drop(sizing);
         let count = bytes.len();
         let written = write.publish(&node.map, generation, |_, page| {
             page[offset as usize..end as usize].copy_from_slice(bytes);

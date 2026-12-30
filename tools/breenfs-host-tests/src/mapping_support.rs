@@ -6,7 +6,7 @@ use crate::{
         page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
         readahead::{self, Cost, Readahead},
     },
-    sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard},
+    sync::{Progress, SleepReadGuard, SleepRwLock, SleepWriteGuard},
     vfs::{mount_table::MountPin, CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode, WriteBytes},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
@@ -31,6 +31,7 @@ struct MapShared {
     /// The reads' readahead state (8.1).
     stream: SpinLock<Readahead>,
     inner: Mutex<MapInner>,
+    sized: Progress,
     resident: AtomicBool,
     dirty: AtomicBool,
     writeback_pending: AtomicBool,
@@ -421,6 +422,7 @@ impl MapState {
                 writeback_pending: AtomicBool::new(false),
                 eviction_pending: AtomicBool::new(false),
                 writeback_requests: AtomicU64::new(0),
+                sized: Progress::new(),
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
                 removed: spin::Once::new(),

@@ -130,7 +130,11 @@ mod memory {
     #[path = FORK_COPY_PATH]
     pub(crate) mod fork_copy;
 }
-mod task { pub mod park { pub fn retry_pause() { std::thread::yield_now(); } }
+#[allow(dead_code)]
+#[path = PROGRESS_PATH]
+mod progress;
+mod sync { pub use crate::progress::Progress; }
+mod task {
 pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
@@ -295,7 +299,8 @@ class SharedAddressSpaceFork(unittest.TestCase):
         fork_copy = ROOT / "kernel/src/memory/fork_copy.rs"
         with tempfile.TemporaryDirectory(prefix="breenix-fork-host-") as temp:
             path = Path(temp) / "fork.rs"
-            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))) + f"""
+            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy)))
+                            .replace("PROGRESS_PATH", json.dumps(str(ROOT / "tools/test-support/progress.rs"))) + f"""
 impl ProcessManager {{
     fn allocate_ordinary_pid(&mut self) -> ProcessId {{ self.allocated += 1; ProcessId(20) }}
     {begin_fork}

@@ -6,7 +6,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
 use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EINVAL, ENOMEM, ENOSPC, EPERM, ETXTBSY};
-use crate::sync::{SleepGuard, SleepLock};
+use crate::sync::{Progress, SleepGuard, SleepLock};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -179,7 +179,8 @@ struct ShmInner {
     uid: Kuid,
     gid: Kgid,
     links: u32,
-    resizing: bool,
+    /// The size that a resize in progress makes it (`Resize`).
+    resizing: Option<u64>,
     generation: u64,
     seals: u32,
     /// The opens that write it (`Writer`), or as a negative number the
@@ -252,6 +253,9 @@ pub struct ShmObject {
     /// them, cuts the file, punches a hole in it, gives it its pages, or seals
     /// it. It sleeps: a large write copies from the caller's memory meanwhile.
     io: SleepLock<()>,
+    /// Moves when a resize ends, on every way out of it. A fault and a
+    /// population sleep here while the size changes.
+    resized: Progress,
     maps: AtomicUsize,
     /// The shared mappings that may write, or may be made to (mprotect(2)).
     /// It grows from 0 under `inner` only, where no seal forbids it.
@@ -261,6 +265,26 @@ pub struct ShmObject {
     atime: AtomicI64,
     dtime: AtomicI64,
     lpid: AtomicI32,
+}
+/// A resize in progress. No page of the object is given out from its start to
+/// its end, and its end, on success or not, wakes whoever waits for that.
+struct Resize<'a>(&'a ShmObject);
+impl<'a> Resize<'a> {
+    /// Begin one to `len`, with the I/O guard held, which leaves no room for a
+    /// second. The size until now is returned too.
+    fn begin(object: &'a ShmObject, len: u64) -> (Self, u64) {
+        let mut inner = object.inner.lock();
+        debug_assert!(inner.resizing.is_none(), "a resize without the I/O guard");
+        inner.resizing = Some(len);
+        inner.generation = inner.generation.wrapping_add(1);
+        (Self(object), inner.size)
+    }
+}
+impl Drop for Resize<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().resizing = None;
+        self.0.resized.advance();
+    }
 }
 /// A shmat in progress on an object, which holds it.
 pub(crate) struct Attaching(Arc<ShmObject>);
@@ -359,13 +383,14 @@ impl ShmObject {
                 uid,
                 gid,
                 links: 1,
-                resizing: false,
+                resizing: None,
                 generation: 0,
                 seals: seal::SEAL,
                 users: 0,
                 times: Times { accessed: now, modified: now, changed: now },
             }),
             io: SleepLock::new(()),
+            resized: Progress::new(),
             maps: AtomicUsize::new(0),
             writing_maps: AtomicUsize::new(0),
             attaching: AtomicUsize::new(0),
@@ -613,36 +638,21 @@ impl ShmObject {
     }
     pub(crate) fn resize_locked(&self, len: u64) -> Result<(), u64> {
         page_count(len)?;
-        let old = loop {
-            let mut inner = self.inner.lock();
-            if !inner.resizing {
-                inner.resizing = true;
-                inner.generation = inner.generation.wrapping_add(1);
-                break inner.size;
-            }
-            drop(inner);
-            crate::task::scheduler::yield_current();
-        };
-        // No object lock held while taking PM; faults retry during this window.
-        let result = if len < old {
-            super::invalidate_object(self, len)
-        } else {
-            Ok(())
-        };
+        let (resize, old) = Resize::begin(self, len);
+        // No object lock held while taking PM; faults sleep meanwhile.
+        if len < old {
+            super::invalidate_object(self, len)?;
+        }
         let removed = {
             let mut inner = self.inner.lock();
-            if result.is_err() {
-                inner.resizing = false;
-                return result;
-            }
             inner.zero_tail(len.min(old));
             let (keep, remove) = split(inner.pages.take(), len.div_ceil(PAGE_SIZE));
             inner.pages = keep;
             inner.size = len;
-            inner.resizing = false;
             inner.was_modified();
             remove
         };
+        drop(resize);
         drop(removed);
         Ok(())
     }
@@ -652,7 +662,7 @@ impl ShmObject {
         let index = offset / PAGE_SIZE;
         let generation = {
             let inner = self.inner.lock();
-            if inner.resizing {
+            if inner.resizing.is_some() {
                 return Err(EAGAIN as u64);
             }
             if index >= inner.size.div_ceil(PAGE_SIZE) {
@@ -665,7 +675,7 @@ impl ShmObject {
         };
         let (node, branch) = prepare_page(index)?;
         let mut inner = self.inner.lock();
-        if inner.resizing || inner.generation != generation {
+        if inner.resizing.is_some() || inner.generation != generation {
             drop(inner);
             drop(node);
             return Err(EAGAIN as u64);
@@ -723,11 +733,25 @@ impl ShmObject {
         Ok(())
     }
     pub(crate) fn resizing(&self) -> bool {
-        self.inner.lock().resizing
+        self.inner.lock().resizing.is_some()
+    }
+    /// While a resize goes on, what to give `resized().wait_past` to sleep until
+    /// it ends.
+    pub(crate) fn resize_to_wait_for(&self) -> Option<u64> {
+        self.resized.while_seen(|| self.resizing())
+    }
+    pub(crate) fn resized(&self) -> &Progress {
+        &self.resized
+    }
+    /// The byte from which on a shrink in progress takes the object's pages: the
+    /// new size, in whole pages.
+    pub(crate) fn cut(&self) -> Option<u64> {
+        let inner = self.inner.lock();
+        inner.resizing.filter(|&len| len < inner.size).map(|len| len.div_ceil(PAGE_SIZE) * PAGE_SIZE)
     }
     pub(crate) fn frame_at(&self, offset: u64) -> Option<PhysFrame<Size4KiB>> {
         let inner = self.inner.lock();
-        if inner.resizing || offset / PAGE_SIZE >= inner.size.div_ceil(PAGE_SIZE) {
+        if inner.resizing.is_some() || offset / PAGE_SIZE >= inner.size.div_ceil(PAGE_SIZE) {
             return None;
         }
         let frame = find(&inner.pages, offset / PAGE_SIZE)?;

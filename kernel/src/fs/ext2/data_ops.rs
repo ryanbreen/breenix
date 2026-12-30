@@ -106,6 +106,9 @@ impl Ext2Fs {
         if unprivileged {
             inode.i_mode &= !content_privilege(inode.i_mode);
         }
+        // A shrink publishes its EOF before it can fail, and the cache follows at the end.
+        let object = self.live_inodes.get(inode_num);
+        let _sizing = object.as_ref().map(|object| object.sizing());
         let mut named = 0;
         if length < inode.size() {
             named = self.sound_map(inode_num, &inode)?;

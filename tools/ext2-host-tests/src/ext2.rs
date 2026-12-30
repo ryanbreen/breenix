@@ -124,6 +124,8 @@ pub struct LiveInode {
 impl LiveInode {
     pub fn unused(&self) -> bool { true }
 
+    pub fn sizing(&self) -> impl Sized {}
+
     // Namespace tests inspect the detached inode on disk; the kernel's
     // asynchronous orphan finalizer is outside this harness.
     pub fn defer(&self) {}

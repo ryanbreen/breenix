@@ -432,6 +432,11 @@ impl MemorySnapshot {
 /// §5.2): a fault parks through `task::park` on the progress sequence it
 /// read. A fault that finds no frame waits for a pass of `swapd` when there is
 /// room in swap, and otherwise for `memory::oom` to end a process.
+///
+/// A fault in user mode has no system call's section, and a kill takes a thread
+/// that sleeps outside of one without unwinding its stack. So each sleep here
+/// opens one (`KillCustody::ensure`): the kill stays pending, and the fault ends
+/// `Killed`.
 pub struct KernelFaultEnv;
 
 static FAULT_RESTARTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -439,8 +444,13 @@ static FAULT_RESTARTS_MOST: core::sync::atomic::AtomicU64 = core::sync::atomic::
 
 impl FaultEnv for KernelFaultEnv {
     #[track_caller]
-    fn park(&self, progress: &crate::sync::Progress, seen: u64) -> crate::sync::ProgressEnd {
-        progress.wait_past(seen)
+    fn park<W: AsRef<crate::sync::Progress>>(&self, target: W, seen: u64) -> crate::sync::ProgressEnd {
+        let Some(_custody) = crate::task::thread::KillCustody::ensure() else {
+            return crate::sync::ProgressEnd::Killed;
+        };
+        let end = target.as_ref().wait_past(seen);
+        drop(target);
+        end
     }
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
@@ -468,6 +478,8 @@ impl FaultEnv for KernelFaultEnv {
     }
 
     fn pause(&self) {
+        // A thread that a kill has claimed goes on to look for that.
+        let Some(_custody) = crate::task::thread::KillCustody::ensure() else { return };
         crate::task::park::retry_pause();
     }
 

@@ -296,9 +296,9 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
                     address = next;
                     continue 'pages;
                 }
-                // Another thread is installing the page. Let it run here: the
-                // back-off releases the syscall's brake for its halt.
-                Population::Retry => crate::task::park::retry_pause(),
+                // Another thread installs the page, or changes the size of what is
+                // behind it.
+                Population::Retry => crate::memory::fault_wait::wait_to_populate(&*current_space()?, address)?,
             }
         }
         address += PAGE_SIZE;

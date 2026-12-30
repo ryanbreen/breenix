@@ -271,6 +271,8 @@ fn main() {
         "    pub(crate) fn prepare_resize(",
         "    pub(crate) fn invalidate(",
         "    pub(crate) fn transition(",
+        "    pub(crate) fn growth_to_wait_for(&self, published",
+        "    pub(crate) fn sized(",
         "    fn unreserve(",
         "    pub(crate) fn revoke_shared_stores(",
         "    pub(crate) fn note_reserved(",
