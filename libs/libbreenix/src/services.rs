@@ -31,6 +31,9 @@
 //!   (that service is running, or ran to completion).
 //! - `stop-timeout`: seconds between SIGTERM and SIGKILL when the service is
 //!   stopped (1 to 300, default 5).
+//! - `reload`: the signal (`HUP`, `USR1`, or `USR2`) that makes the service read
+//!   its configuration again, for `svc reload NAME`. Some programs need no such
+//!   line ([`RELOADS`]).
 //! - `give-up`: an optional failure count and rolling window in seconds, e.g.
 //!   `5 10`. Opted-in services retry at the base delay, then stop and report
 //!   when that many failures occur within the window. An explicit start resets it.
@@ -50,6 +53,8 @@ use std::collections::BTreeSet;
 
 /// The system's service table.
 pub const TABLE: &str = "/etc/breenix/services";
+/// The services that do not start on their own, a name on each line: `svc disable`.
+pub const DISABLED: &str = "/etc/breenix/disabled";
 /// Service definitions that last until the next boot (`/run` is emptied at boot).
 pub const RUNTIME_TABLES: &str = "/run/breenix/services.d";
 /// init's runtime directory.
@@ -113,7 +118,14 @@ pub struct Service {
     pub needs: Vec<Need>,
     pub stop_timeout_ms: u64,
     pub give_up: Option<GiveUp>,
+    /// The signal that makes it read its configuration again.
+    pub reload: Option<i32>,
+    /// Not named in [`DISABLED`].
+    pub enabled: bool,
 }
+
+/// Programs of the system that read their configuration again on SIGHUP.
+pub const RELOADS: [&str; 5] = ["sshd", "syslogd", "inetd", "teapot", "nginx"];
 
 /// PID 1 owns machine daemons; a nested desktop starts only its display manager.
 /// Neither desktop scope starts login terminals.
@@ -230,6 +242,7 @@ struct Draft {
     needs: Option<Vec<Need>>,
     stop_timeout_ms: Option<u64>,
     give_up: Option<GiveUp>,
+    reload: Option<i32>,
     error: Option<String>,
 }
 
@@ -306,6 +319,17 @@ impl Draft {
                     .ok_or("give-up window must be 1 to 300 seconds")?;
                 self.give_up = Some(GiveUp { failures, window_ms: seconds * 1000 });
             }
+            "reload" => {
+                if self.reload.is_some() {
+                    return duplicate();
+                }
+                self.reload = Some(match value {
+                    "HUP" => crate::signal::SIGHUP,
+                    "USR1" => crate::signal::SIGUSR1,
+                    "USR2" => crate::signal::SIGUSR2,
+                    _ => return Err(format!("reload '{}' is not HUP, USR1, or USR2", value)),
+                });
+            }
             "stop-timeout" => {
                 if self.stop_timeout_ms.is_some() {
                     return duplicate();
@@ -336,7 +360,10 @@ impl Draft {
             problems.push(format!("{} disabled: the name is already defined", at));
             return;
         }
+        let known = command[0].rsplit('/').next().is_some_and(|program| RELOADS.contains(&program));
         services.push(Service {
+            reload: self.reload.or(known.then_some(crate::signal::SIGHUP)),
+            enabled: true,
             name: self.name,
             command,
             user: self.user.unwrap_or_else(|| "root".to_string()),
@@ -471,7 +498,32 @@ pub fn load(root: &std::path::Path) -> (Vec<Service>, Vec<String>) {
         }
     }
     check_needs(&mut services, &mut problems);
+    match disabled(root) {
+        Ok(names) => for service in &mut services { service.enabled = !names.contains(&service.name); },
+        Err(e) => problems.push(format!("{}: {}", DISABLED, e)),
+    }
     (services, problems)
+}
+
+fn disabled(root: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
+    match std::fs::read_to_string(root.join(DISABLED.trim_start_matches('/'))) {
+        Ok(text) => Ok(text.lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Have `name` start on its own from the next boot on, or not. The file is replaced as a whole.
+pub fn set_enabled(root: &std::path::Path, name: &str, enabled: bool) -> std::io::Result<()> {
+    let mut names = disabled(root)?;
+    if enabled != names.contains(name) { return Ok(()); }
+    if enabled { names.remove(name); } else { names.insert(name.to_string()); }
+    let path = root.join(DISABLED.trim_start_matches('/'));
+    let staged = path.with_extension("new");
+    let mut file = std::fs::File::create(&staged)?;
+    std::io::Write::write_all(&mut file, names.iter().map(|name| format!("{name}\n")).collect::<String>().as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&staged, &path)
 }
 
 /// What the supervisor does after a run ends.
@@ -531,6 +583,14 @@ pub struct Status {
     /// Whether a captured stream is still open. Once false, the supervisor has
     /// read the service's stdout and stderr to end of file into its log.
     pub output_open: bool,
+    /// Whether it starts on its own, and whether `svc reload NAME` reaches it.
+    pub enabled: bool,
+    pub reload: bool,
+    /// The main process of the last run, which `pid` is while it runs, and when that run began and
+    /// ended (0: none, and not yet).
+    pub main_pid: u32,
+    pub started_ms: u64,
+    pub ended_ms: u64,
 }
 
 /// The supervisor's own facts: when it began and when each condition first held (0: not yet).
@@ -558,7 +618,8 @@ pub fn render(supervisor: &Supervisor, statuses: &[Status]) -> String {
     );
     for s in statuses {
         text.push_str(&format!(
-            "service {} state={} user={} restart={} needs={} pid={} starts={} first={} since={} next={} quick-failures={} exit={} output={}\n",
+            "service {} state={} user={} restart={} needs={} pid={} starts={} first={} since={} next={} quick-failures={} exit={} output={} \
+             enabled={} reload={} main={} started={} ended={}\n",
             s.name,
             token(&s.state),
             token(&s.user),
@@ -571,7 +632,12 @@ pub fn render(supervisor: &Supervisor, statuses: &[Status]) -> String {
             s.next_ms,
             s.quick_failures,
             token(&s.last_exit),
-            if s.output_open { "open" } else { "drained" }
+            if s.output_open { "open" } else { "drained" },
+            if s.enabled { "yes" } else { "no" },
+            if s.reload { "yes" } else { "no" },
+            s.main_pid,
+            s.started_ms,
+            s.ended_ms
         ));
     }
     text
@@ -626,6 +692,12 @@ pub fn parse_state(text: &str) -> Result<(Supervisor, Vec<Status>), String> {
                     Some(&"drained") => false,
                     _ => return Err("state line lacks output".into()),
                 },
+                // An init from before these fields runs until the next boot.
+                enabled: text_field("enabled") != "no",
+                reload: text_field("reload") == "yes",
+                main_pid: number("main").unwrap_or(0) as u32,
+                started_ms: number("started").unwrap_or(0),
+                ended_ms: number("ended").unwrap_or(0),
             }),
             "" => {}
             other => return Err(format!("unknown state line '{}'", other)),
@@ -752,12 +824,35 @@ mod tests {
             quick_failures: 0,
             last_exit: "signal:9".into(),
             output_open: true,
+            enabled: true,
+            reload: true,
+            main_pid: 42,
+            started_ms: 900,
+            ended_ms: 850,
         }];
         let text = render(&supervisor, &statuses);
         assert_eq!(parse_state(&text).unwrap(), (supervisor, statuses));
         assert!(parse_state(&text.replace(" output=open", "")).is_err());
         assert!(parse_state("service x state\n").is_err());
         assert!(parse_state("").is_err());
+    }
+
+    #[test]
+    fn a_disabled_service_stays_in_the_table_and_reload_has_a_signal() {
+        let root = std::env::temp_dir().join(format!("services-disabled-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc/breenix")).unwrap();
+        std::fs::write(root.join("etc/breenix/services"),
+            "[sshd]\ncommand = /usr/sbin/sshd -D\n[web]\ncommand = /srv/web\nreload = USR1\n[job]\ncommand = /srv/job\n").unwrap();
+        let seen = || load(&root).0.into_iter().map(|s| (s.name, s.enabled, s.reload)).collect::<Vec<_>>();
+        let expected = |enabled| [("sshd", true, Some(1)), ("web", enabled, Some(crate::signal::SIGUSR1)), ("job", true, None)]
+            .map(|(name, enabled, reload)| (name.to_string(), enabled, reload)).to_vec();
+        assert_eq!(seen(), expected(true));
+        for enabled in [false, false, true, true] {
+            set_enabled(&root, "web", enabled).unwrap();
+            assert_eq!(seen(), expected(enabled));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(parse("[a]\ncommand = /a\nreload = KILL\n").1.len(), 1);
     }
 
     #[test]

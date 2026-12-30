@@ -1,10 +1,14 @@
 //! Bounded persistent logs. One writer owns each file; descriptors are reopened
 //! after rotation; services write pipes rather than archive descriptors.
+//!
+//! A log starts with its header. Its other lines are `[stdout] TEXT`, `[stderr] TEXT`, `[kernel] TEXT`, those of
+//! init, and `[log] ...`. A line `[time] 2026-12-29T19:14:03Z` says when the lines after it were written. It comes
+//! first in each file, and again when the second changes. journalctl(1) goes by it.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::io::{poll_events::POLLIN, PollFd};
 
@@ -21,6 +25,25 @@ pub struct Log {
     held: Vec<u8>,
     lost: u64,
     initialized: bool,
+    /// What the last `[time]` line says, in the file or in `held`.
+    second: Option<u64>,
+}
+/// The length of a `[time]` line.
+const TIME_LINE: usize = "[time] 2026-12-29T19:14:03Z\n".len();
+fn time_line(second: u64) -> String { format!("[time] {}\n", utc(second)) }
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+
+/// A time in seconds from 1970, as ISO 8601 has it.
+pub fn utc(second: u64) -> String {
+    // The Gregorian calendar repeats after 400 years, and here a year starts in March.
+    let days = second / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * day + 2) / 153;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    format!("{:04}-{month:02}-{:02}T{:02}:{:02}:{:02}Z", era * 400 + year + u64::from(month <= 2),
+        day - (153 * shifted + 2) / 5 + 1, second / 3600 % 24, second / 60 % 60, second % 60)
 }
 impl Log {
     pub fn new(directory: &Path, name: &str, boot: &str) -> io::Result<Self> {
@@ -32,7 +55,7 @@ impl Log {
     pub fn deferred(directory: &Path, name: &str, boot: &str) -> Self {
         Self { path: directory.join(format!("{}.log", name)),
             header: format!("BREENIX-LOG 1 boot={} source={} limit={} archives={}\n", boot, name, LIMIT, ARCHIVES).into_bytes(),
-            held: Vec::new(), lost: 0, initialized: false }
+            held: Vec::new(), lost: 0, initialized: false, second: None }
     }
     pub fn retry(&mut self) {
         if self.waits() { let _ = self.append(b""); }
@@ -61,27 +84,36 @@ impl Log {
             Err(e) => return Err(e),
         };
         let gap = if self.lost > 0 { format!("\n[log] lost lines={} reason=write-error\n", self.lost) } else { String::new() };
-        let more = (self.held.len() + gap.len() + data.len()) as u64;
-        if size.max(self.header.len() as u64) + more > LIMIT { rotate(&self.path)?; }
+        let mut text = [&self.held, gap.as_bytes(), data].concat();
+        let full = size.max(self.header.len() as u64) + (TIME_LINE + text.len()) as u64 > LIMIT;
+        if full { rotate(&self.path)?; }
+        if (full || size == 0) && !text.is_empty() && !text.starts_with(b"[time] ") {
+            text.splice(..0, time_line(*self.second.get_or_insert_with(now)).into_bytes());
+        }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;
         if file.metadata()?.len() == 0 { file.write_all(&self.header)?; }
         // One write, so that a freeze in between refuses all of it or nothing.
-        file.write_all(&[&self.held, gap.as_bytes(), data].concat())?;
+        file.write_all(&text)?;
         self.held.clear();
         file.sync_all()?;
         self.lost = 0;
         Ok(())
     }
     pub fn record(&mut self, data: &[u8]) {
-        if let Err(error) = self.append(data) { self.refused(data, &error); }
+        let now = now();
+        let time = if self.second.replace(now) == Some(now) { String::new() } else { time_line(now) };
+        let data = [time.as_bytes(), data].concat();
+        if let Err(error) = self.append(&data) { self.refused(&data, &error); }
     }
     /// Only init gets `WouldBlock` for a file, from a frozen filesystem (kernel/src/fs/vfs/freeze.rs).
     fn refused(&mut self, data: &[u8], error: &io::Error) {
         if error.kind() == io::ErrorKind::WouldBlock && self.lost == 0 && self.held.len() + data.len() <= HELD_LIMIT {
             self.held.extend_from_slice(data);
         } else {
-            self.lost = self.lost.saturating_add(data.iter().filter(|&&b| b == b'\n').count().max(1) as u64);
+            let lines = data.split_inclusive(|&b| b == b'\n').filter(|line| !line.starts_with(b"[time] "));
+            self.lost = self.lost.saturating_add(lines.count().max(1) as u64);
+            self.second = None;
         }
     }
 }
@@ -104,7 +136,8 @@ fn rotate(path: &Path) -> io::Result<()> {
 }
 
 /// The logs that syslogd and the account tools write, which open the file for each record.
-pub const SYSTEM_LOGS: [&str; 2] = ["syslog", "auth.log"];
+/// `messages` is for journalctl(1).
+pub const SYSTEM_LOGS: [&str; 3] = ["syslog", "auth.log", "messages"];
 pub const SYSTEM_LOG_LIMIT: u64 = 1_048_576;
 
 /// Rotate each of `SYSTEM_LOGS` in `directory` that has grown over its limit.

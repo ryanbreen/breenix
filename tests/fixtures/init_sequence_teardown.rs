@@ -223,7 +223,7 @@ enum AfterStop { Policy, Stay, Start, Remove }
 struct Definition { name: String, needs: Vec<Need>, stop_timeout_ms: u64, restart: () }
 struct Entry {
     def: Definition, state: State, pid: i32, session: i32, ended: Option<Ended>, after_stop: AfterStop,
-    stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64,
+    stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64, ended_ms: u64,
     quick_failures: u32, crash_loop_reported: bool, failures: Failures,
     next_ms: u64, log: Option<Log>, outputs: Vec<Output>,
 }
@@ -294,7 +294,7 @@ fn supervisor() -> Supervisor {
                   ("base", 20, vec![Need::Entropy]), ("blogd", 10, vec![])].into_iter().map(|(name, pid, needs)| Entry {
             def: Definition { name: name.into(), needs, stop_timeout_ms: 150, restart: () },
             state: State::Running, pid, session: pid, ended: None, after_stop: AfterStop::Start, stop_deadline_ms: 0,
-            killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, quick_failures: 0,
+            killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, ended_ms: 0, quick_failures: 0,
             crash_loop_reported: false, failures: Failures, next_ms: 0,
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,

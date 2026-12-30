@@ -131,8 +131,8 @@ rust() {
 logs() {
     said=$(logrotate -d -s /dev/null /etc/logrotate.conf 2>&1)
     same "logrotate takes its settings" "$? $(echo "$said" | grep '^error')" "0 "
-    # blogd ends syslog, auth.log, and kernel.log at a size, and the files of logrotate the others.
-    same "each log has one that ends it" "$(for log in auth.log btmp kernel.log syslog wtmp; do
+    # blogd ends syslog, auth.log, messages, and kernel.log at a size, and the files of logrotate the others.
+    same "each log has one that ends it" "$(for log in auth.log btmp kernel.log messages syslog wtmp; do
         grep -rqE --exclude='*.factory' "^[^#]*/var/log/$log( |\$)" /etc/logrotate.d && echo "$log"; done)" "btmp
 wtmp"
 }

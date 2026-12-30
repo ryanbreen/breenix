@@ -276,7 +276,7 @@ administrator's change goes through bprefs-helper:
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
-| `/var/log` | root 0755 | `auth.log`, `kernel.log`, and `syslog` 0640 root:adm |
+| `/var/log` | root 0755 | `auth.log`, `kernel.log`, `messages`, and `syslog` 0640 root:adm |
 | `/var/lib`, `/var/spool`, `/var/cache` | root 0755 | Service state |
 | `/var/spool/cron/crontabs` | root 0700 | Personal tables are root-owned, mode 0600, and published by rename. |
 | `/run` | root 0755 | Emptied by init before services start |

@@ -105,6 +105,7 @@ file var/log/account/pacct 0640 0 4
 file var/log/auth.log 0640 0 4
 file var/log/btmp 0600 0 0
 file var/log/kernel.log 0640 0 4
+file var/log/messages 0640 0 4
 file var/log/syslog 0640 0 4
 file var/log/wtmp 0644 0 0
 # The names that Debian has for the same places.
@@ -689,6 +690,7 @@ bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
 bin start-stop-daemon usr/sbin 0755 0
 bin syslogd usr/sbin 0755 0
+bin service usr/sbin 0755 0
 bin klogd usr/sbin 0755 0
 bin shutdown sbin 0755 0
 bin halt sbin 0755 0

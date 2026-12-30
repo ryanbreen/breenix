@@ -29,12 +29,21 @@ How long to wait after SIGTERM before SIGKILL, from 1 to 300 (5).
 .TP
 .BI "give\-up = " "COUNT SECONDS"
 Stop trying after that many failures in that time. A start by hand begins anew.
+.TP
+.BI "reload = " SIGNAL
+The signal that makes the program read its configuration again: HUP, USR1, or USR2. "svc reload
+NAME" sends it. sshd, syslogd, inetd, teapot, and nginx have HUP without this line.
 .PP
 A service with a wrong line does not run, and init says why in /var/log/init.log. The others are not
 affected. What a service prints goes to /var/log/NAME.log. blogd starts a new one at 256 KiB, and
 keeps four older ones, so no file of
 .BR logrotate (8)
-names it.
+names it. A line [time] in it says when the lines after it came, and
+.BR journalctl (1)
+shows that time with each.
+.PP
+/etc/breenix/disabled names the services that wait for a start by hand, one on each line. "svc
+disable NAME" and "svc enable NAME" keep it.
 .PP
 Files in /run/breenix/services.d add services until the next start of the system.
 .SH EXAMPLE

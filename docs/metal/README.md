@@ -1322,7 +1322,8 @@ service startup: init drains the pipes, counts discarded lines and retries the s
 syslogd takes the messages of logger(1) and of the commands that log at `/dev/log`, a link to
 the socket `/run/log`, and writes them as
 `/etc/syslog.conf` says: those of the auth facilities to `/var/log/auth.log`, the others to
-`/var/log/syslog`. blogd rotates both files at 1 MiB and keeps four archives of each.
+`/var/log/syslog`. `/var/log/messages` has all of them in the form of RFC 5424, for journalctl(1). blogd rotates the
+three files at 1 MiB and keeps four archives of each.
 blogd drains `/dev/kmsg` to learn whether the kernel logged anything, and only then, or after
 a minute, reads `/proc/kmsg-sequence`, a
 root-only snapshot carrying absolute raw-byte offsets and a hex payload, to

@@ -4,7 +4,9 @@ svc \- report and control the services that init supervises
 .SH SYNOPSIS
 .B svc [status [NAME...]]
 .br
-.B svc start|stop|restart NAME
+.B svc start|stop|restart|reload NAME
+.br
+.B svc enable|disable NAME
 .br
 .B svc reload
 .SH DESCRIPTION
@@ -13,12 +15,26 @@ The other commands ask init, and stop and restart return once the service has
 stopped or started again. Root may control each service, and the account that a
 service runs as may control that one.
 .TP
+.B reload NAME
+Make the service read its configuration again, without an end of its process. It is refused for
+one that has no signal for that, services(5).
+.TP
+.B disable NAME
+Do not start the service at the next start of the system, nor when the table is read again. It
+goes on if it runs. Without its display manager, bdm, the system starts with the text logins. Only
+root may.
+.TP
+.B enable NAME
+Start it with the system again. Only root may.
+.TP
 .B reload
 Make init read the service table again. Only root may.
 .SH EXIT STATUS
 status exits 0 when each named service runs or ran to completion, 3 when one does not, and 4 for an unknown name. The others exit 0 when init agrees, and 1 otherwise.
 .SH FILES
 /etc/breenix/services, the service table
+.br
+/etc/breenix/disabled, the services that do not start with the system
 .br
 /run/breenix/services, the states that init publishes
 .SH EXAMPLE
@@ -27,4 +43,6 @@ svc status sshd
 sudo svc restart cron
 .EE
 .SH SEE ALSO
-.BR init (8)
+.BR init (8),
+.BR services (5),
+.BR systemctl (1)
