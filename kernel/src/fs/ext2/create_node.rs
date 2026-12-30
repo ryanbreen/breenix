@@ -132,10 +132,7 @@ impl Ext2Fs {
         parent_after.update_timestamps(false, true, true);
         if node.is_dir() {
             // The new directory's `..` is another link to the parent.
-            parent_after.i_links_count = parent_inode
-                .i_links_count
-                .checked_add(1)
-                .ok_or("Too many links")?;
+            parent_after.i_links_count = superblock.one_more(parent_inode.i_links_count).ok_or("Too many links")?;
             inode::note_directory_used(ino, &superblock, &mut groups);
         }
         let replaced = self.read_inode(ino)?;

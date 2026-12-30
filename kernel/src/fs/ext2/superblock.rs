@@ -26,9 +26,9 @@ pub const MAX_LINKS: u16 = 32_000;
 const FEATURE_FILETYPE: u32 = 2;
 
 /// The `s_feature_ro_compat` bits of what this driver keeps when it writes:
-/// copies of the superblock in some groups only (1), and files of 2 GiB and
-/// more (2).
-const WRITABLE_FEATURES: u32 = 1 | 2;
+/// copies of the superblock in some groups only (1), files of 2 GiB and more
+/// (2), and what `ext4` writes.
+const WRITABLE_FEATURES: u32 = 1 | 2 | super::ext4::WRITTEN;
 
 /// What this driver may do with a filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,7 @@ impl Ext2Superblock {
         };
         if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
-        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 {
+        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 || (self.has_journal() && self.is_ext4()) {
             // Every record this driver writes has a file type.
             Access::Read
         } else {

@@ -2,11 +2,12 @@
 //! inside of an inode, and checksums (Linux kernel documentation, "ext4 Data
 //! Structures and Algorithms").
 //!
-//! A filesystem with any of it is mounted read-only. An inode that was read from
-//! one has its own number and block, in two fields that ext4 does not use
-//! (`Ext2Inode::placed`), because its checksums and contents need them.
+//! A filesystem with extents, or with a journal and any of it, is mounted
+//! read-only. An inode that was read from an ext4 has its own number and block, in
+//! two fields that ext4 does not use (`Ext2Inode::placed`), because its checksums
+//! and contents need them. Its write puts back what the disk has there.
 
-use super::{file::read_ext2_block, xattr, Ext2Inode, Ext2Superblock};
+use super::{file::read_ext2_block, xattr, Ext2Fs, Ext2Inode, Ext2Superblock, MAX_LINKS};
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::breenfs::crc32c::Crc32c;
 use alloc::vec::Vec;
@@ -25,9 +26,16 @@ pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | 0x2
 /// groups alone.
 const JOURNAL: u32 = 0x4;
 const SPARSE_2: u32 = 0x200;
-/// `s_feature_ro_compat`.
+/// `s_feature_ro_compat`: copies of the superblock in some groups only, files
+/// whose blocks are counted in 48 bits, folders with more folders in them than
+/// their count of links can tell, and room behind each inode for later fields.
 const SPARSE: u32 = 0x1;
+const HUGE_FILES: u32 = 0x8;
+const DIR_NLINK: u32 = 0x20;
+const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
+/// Those of them that this writes and that ext2 does not have.
+pub(super) const WRITTEN: u32 = HUGE_FILES | DIR_NLINK | EXTRA_ISIZE;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
@@ -35,8 +43,13 @@ const HUGE_FILE: u32 = 0x4_0000;
 const EXTENTS: u32 = 0x8_0000;
 const INLINE: u32 = 0x1000_0000;
 
+/// The most links that a folder counts. With more its count is 1. The
+/// documentation has 64,999 here; e2fsck wants this, and with an index alone it
+/// lets a folder keep the 1 that has fewer again.
+const COUNTED: u16 = 65_000;
+
 /// The length of an extent that was reserved and not written yet is so much more.
-const WRITTEN: u32 = 32_768;
+const RESERVED: u32 = 32_768;
 /// "The extent tree can be at most 5 levels deep."
 const DEEPEST: u32 = 5;
 const ENTRY: usize = 12;
@@ -70,7 +83,27 @@ impl Ext2Superblock {
     /// Whether structures on the disk are ext4's.
     #[inline]
     pub(super) fn is_ext4(&self) -> bool {
-        self.s_rev_level != 0 && ({ self.s_feature_incompat } & READABLE != 0 || { self.s_feature_ro_compat } & METADATA_CSUM != 0)
+        self.s_rev_level != 0
+            && ({ self.s_feature_incompat } & READABLE != 0 || { self.s_feature_ro_compat } & (WRITTEN | METADATA_CSUM) != 0)
+    }
+
+    fn written(&self, feature: u32) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_ro_compat } & feature != 0
+    }
+
+    /// The count of links of a folder that had `links` and that gets one more
+    /// folder, or None if it can have no more.
+    pub(super) fn one_more(&self, links: u16) -> Option<u16> {
+        match links {
+            1 | COUNTED.. if self.written(DIR_NLINK) => Some(1),
+            ..MAX_LINKS => Some(links + 1),
+            _ => self.written(DIR_NLINK).then_some(links + 1),
+        }
+    }
+
+    /// The bytes behind the first 128 of a new inode that are fields.
+    pub(super) fn extra_size(&self) -> usize {
+        if self.written(EXTRA_ISIZE) { word(&{ self.identity }, 0x15e - 104) as usize } else { 0 }
     }
 
     /// The start of every checksum, on a filesystem that has them.
@@ -130,6 +163,10 @@ impl Ext2Superblock {
 
     pub(super) fn set_last_orphan(&mut self, ino: u32) {
         self.identity[0xe8 - 104..][..4].copy_from_slice(&ino.to_le_bytes());
+    }
+
+    pub(super) fn has_journal(&self) -> bool {
+        self.compatible() & JOURNAL != 0
     }
 
     /// The inode with the journal, if it is on this device.
@@ -208,6 +245,20 @@ impl Ext2Inode {
         self
     }
 
+    /// The inode as the disk is to have it, where it has `was`: the reverse of
+    /// `placed`. A count that is not told exactly stays.
+    pub(super) fn stored(mut self, superblock: &Ext2Superblock, was: &Self) -> Self {
+        (self.i_osd1, self.i_faddr) = (was.i_osd1, was.i_faddr);
+        if self.i_blocks == u32::MAX {
+            self.i_blocks = was.i_blocks;
+            self.i_osd2[..2].copy_from_slice(&{ was.i_osd2 }[..2]);
+        } else {
+            self.i_blocks /= if self.i_flags & HUGE_FILE != 0 { superblock.block_size() as u32 / 512 } else { 1 };
+            self.i_osd2[..2].fill(0);
+        }
+        self
+    }
+
     pub(super) fn has_extents(&self, superblock: &Ext2Superblock) -> bool {
         self.i_flags & EXTENTS != 0 && superblock.is_ext4()
     }
@@ -226,6 +277,33 @@ impl Ext2Inode {
     /// The start of the checksums of this inode's blocks.
     fn seed(&self, superblock: &Ext2Superblock) -> Option<u32> {
         Some(sum(superblock.seed()?, &[&{ self.i_osd1 }.to_le_bytes(), &{ self.i_generation }.to_le_bytes()]))
+    }
+}
+
+impl Ext2Fs {
+    /// The links of folder `dir`, counted where its count does not tell them.
+    pub(super) fn links(&self, dir: &Ext2Inode) -> Result<u32, &'static str> {
+        if dir.i_links_count != 1 || !self.superblock.written(DIR_NLINK) {
+            return Ok(dir.i_links_count.into());
+        }
+        let records = self.read_directory(dir)?;
+        // The name that leads here and `.`, and `..` of each folder in it.
+        let mut links = 2;
+        for entry in super::dir::raw_entries(&records) {
+            let entry = entry?;
+            links += u32::from(entry.name != b"." && entry.name != b".." && entry.file_type == super::EXT2_FT_DIR);
+        }
+        Ok(links)
+    }
+
+    /// The count of a folder with `links` links.
+    pub(super) fn counted(links: u32) -> u16 {
+        if links > COUNTED.into() { 1 } else { links as u16 }
+    }
+
+    /// The count of links of the folder `dir`, which loses a folder.
+    pub(super) fn one_less(&self, dir: &Ext2Inode) -> Result<u16, &'static str> {
+        Ok(Self::counted(self.links(dir)?.checked_sub(1).ok_or("Corrupt parent link count")?))
     }
 }
 
@@ -277,8 +355,8 @@ pub(super) fn extent<B: BlockDevice + ?Sized>(
             let within = logical - long(entry, 0);
             let (count, written) = match word(entry, 4) {
                 0 => return Err(BlockError::IoError),
-                count @ ..=WRITTEN => (count, true),
-                count => (count - WRITTEN, false),
+                count @ ..=RESERVED => (count, true),
+                count => (count - RESERVED, false),
             };
             if within >= count {
                 return Ok((None, left));

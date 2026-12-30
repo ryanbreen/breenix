@@ -139,7 +139,7 @@ impl Ext2Fs {
             return Err("Parent is not a directory");
         }
         // The new directory's `..` is another link to the parent.
-        if parent_inode.i_links_count >= MAX_LINKS {
+        if self.superblock.one_more(parent_inode.i_links_count).is_none() {
             return Err("Too many links");
         }
 
@@ -235,10 +235,7 @@ impl Ext2Fs {
         // mtime and ctime change.
         let mut parent_after = parent_inode;
         parent_after.update_timestamps(false, true, true);
-        parent_after.i_links_count = parent_inode
-            .i_links_count
-            .checked_sub(1)
-            .ok_or("Corrupt parent link count")?;
+        parent_after.i_links_count = self.one_less(&parent_inode)?;
 
         // The directory loses its name and its own ".": no link remains.
         let mut target_after = target_inode;
@@ -435,7 +432,7 @@ impl Ext2Fs {
         let mut records = self.records_for(&parent_inode, link_name)?.ok_or("File already exists")?;
         self.make_directory_room(parent_inode_num, &mut parent_inode, records.base, &mut records.data, link_name.len())?;
 
-        // A target of more than 60 bytes is stored in a data block; a shorter
+        // A target of 60 bytes or more is stored in a data block; a shorter
         // one in the inode itself (a fast symlink).
         let mut new_inode = Ext2Inode::new_symlink(target);
         new_inode.i_mode = super::EXT2_S_IFLNK | (mode & 0o7777);
@@ -444,7 +441,7 @@ impl Ext2Fs {
             block[..target.len()].copy_from_slice(target);
         };
         let block: Option<&dyn Fn(u32, &mut [u8])> =
-            if target.len() > 60 { Some(&target_block) } else { None };
+            if target.len() >= 60 { Some(&target_block) } else { None };
         let ino = self.create_entry(
             parent_inode_num,
             &parent_inode,

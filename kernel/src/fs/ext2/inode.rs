@@ -490,14 +490,20 @@ impl Ext2Inode {
         behind: Behind,
         held: Option<&mut alloc::vec::Vec<u8>>,
     ) -> Result<(), BlockError> {
-        // Safety: We're reading the 128 bytes of the inode structure
-        let now = unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };
         Self::change_raw(device, inode_num, superblock, block_groups, |bytes| {
             if let Some(held) = held.filter(|held| held.capacity() - held.len() >= bytes.len()) {
                 held.extend_from_slice(bytes);
             }
             let (base, extra) = bytes.split_at_mut(128);
-            let changed = self.write_extra(&Self::from_bytes(base), extra, behind) || *base != *now;
+            let was = Self::from_bytes(base);
+            let stored = match behind {
+                _ if !superblock.is_ext4() => *self,
+                Behind::Goes => self.stored(superblock, &Self { i_osd1: 0, i_faddr: 0, ..was }),
+                _ => self.stored(superblock, &was),
+            };
+            // SAFETY: an inode is 128 bytes of plain numbers, without gaps.
+            let now = unsafe { &*(&raw const stored).cast::<[u8; 128]>() };
+            let changed = self.write_extra(&was, extra, behind, superblock.extra_size()) || *base != *now;
             base.copy_from_slice(now);
             changed
         })
@@ -521,6 +527,9 @@ impl Ext2Inode {
         let mut inode = Self::from_bytes(&raw[..128]);
         if inode.i_ctime == was.i_ctime {
             return Ok(());
+        }
+        if superblock.is_ext4() {
+            inode = inode.placed(superblock, inode_num, 0);
         }
         inode.i_ctime = was.i_ctime;
         inode.write_to(device, inode_num, superblock, block_groups)
@@ -572,12 +581,24 @@ impl Ext2Inode {
     /// length, the finer halves of the times, and extended attributes (Linux
     /// kernel documentation, ext4, "Index Nodes"). A time that changed or was
     /// set has the bits past 31 that its seconds need, and no part of a second.
+    /// `fields` of them are for a new inode, the time that it was made among them.
     /// Returns whether a byte is another now.
-    fn write_extra(&self, was: &Self, extra: &mut [u8], behind: Behind) -> bool {
+    fn write_extra(&self, was: &Self, extra: &mut [u8], behind: Behind, fields: usize) -> bool {
         let set = match behind {
             Behind::Goes => {
-                let changed = extra.iter().any(|byte| *byte != 0);
+                let mut new = [0; 32];
+                if (4..=extra.len()).contains(&fields) {
+                    new[..2].copy_from_slice(&(fields as u16).to_le_bytes());
+                    let finer = |time: u32| time >> 31;
+                    let words = [finer(self.i_ctime), finer(self.i_mtime), finer(self.i_atime), self.i_ctime, finer(self.i_ctime)];
+                    for (at, word) in (4..fields.min(24)).step_by(4).zip(words) {
+                        new[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+                let new = &new[..extra.len().min(32)];
+                let changed = !extra.starts_with(new) || extra[new.len()..].iter().any(|byte| *byte != 0);
                 extra.fill(0);
+                extra[..new.len()].copy_from_slice(new);
                 return changed;
             }
             Behind::Stays => [false; 3],
@@ -633,8 +654,8 @@ impl Ext2Inode {
     /// Create a new symbolic link inode
     ///
     /// Initializes all fields for a new symbolic link. The target path can be stored
-    /// either inline in i_block (fast symlink, for paths <= 60 bytes) or in a data
-    /// block (for longer paths).
+    /// either inline in i_block (fast symlink, for paths of less than 60 bytes, since
+    /// e2fsck wants a NUL behind it) or in a data block (for longer paths).
     ///
     /// # Arguments
     /// * `target` - The symlink target path
@@ -667,9 +688,9 @@ impl Ext2Inode {
             i_osd2: [0; 12],
         };
 
-        // Fast symlink: store target in i_block array if it fits (up to 60 bytes)
+        // Fast symlink: store target in i_block array if it fits with a NUL
         // i_block is 15 * 4 = 60 bytes
-        if target_len <= 60 {
+        if target_len < 60 {
             let target_bytes = target;
             // Safety: We're writing bytes into the i_block array which is u32[15]
             // We treat it as a byte array of 60 bytes
