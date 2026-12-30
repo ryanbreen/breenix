@@ -29,6 +29,13 @@ impl Drop for Span {
     }
 }
 
+/// The other connections with queued spans: how many, and the one with the most.
+#[derive(Default)]
+pub(super) struct Others<'a> {
+    pub count: usize,
+    pub largest: Option<&'a mut Pending>,
+}
+
 #[derive(Default)]
 pub(super) struct Pending {
     // In sequence order, disjoint, and within one receive window of RCV.NXT.
@@ -110,28 +117,18 @@ impl Pending {
 
     /// Save the whole segment's uncovered bytes within the caller's share.
     /// Reclaim from the largest other holder only after staging succeeds.
-    pub fn insert<'a>(
+    pub fn insert(
         &mut self,
         seq: u32,
         payload: &Fragments,
         limit: usize,
         shared_limit: usize,
-        others: impl Iterator<Item = &'a mut Pending>,
+        others: Others<'_>,
     ) -> Result<(), ()> {
         if shared_limit == 0 {
             return Err(());
         }
-        let mut holders = 1; // Include this connection's prospective charge.
-        let mut largest = None;
-        let mut largest_len = 0;
-        for other in others.filter(|other| other.len() != 0) {
-            holders += 1;
-            if other.len() > largest_len {
-                largest_len = other.len();
-                largest = Some(other);
-            }
-        }
-        let share = (shared_limit / holders).max(1);
+        let share = (shared_limit / (others.count + 1)).max(1);
         let limit = limit.min(share);
         // An arrival tag of 0 marks private spans until staging and reclaim
         // finish under the TCP table lock.
@@ -152,8 +149,8 @@ impl Pending {
             // global limit, the largest peer holds enough to cover the spill.
             // RFC 2018 §8 permits reclaiming SACKed data. Drop the farthest
             // spans first and leave the nearest ones for gap repair.
-            let victim = largest.expect("a gap admission over budget has another holder");
-            victim.spans.truncate(largest_len - excess);
+            let victim = others.largest.expect("a gap admission over budget has another holder");
+            victim.spans.truncate(victim.len() - excess);
         }
         self.arrival = arrival;
         let end = seq.wrapping_add(payload.len() as u32);

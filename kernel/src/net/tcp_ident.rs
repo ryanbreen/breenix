@@ -116,14 +116,20 @@ impl IsnKey {
 /// is used for this search only and is not kept, and the search does not wait
 /// for the pool to be ready: port randomization (RFC 6056 section 1) makes a
 /// port harder to guess, and a connection must not block on it.
+/// `unused(start)` finds the first from `start` on that nobody holds at all, so
+/// that a range with few ports left is not tried port by port. One that is held
+/// only at other addresses can still be free: `bind` tells.
 /// An `Ok` holding no port when the range is full; `bind`'s error otherwise.
 pub fn bind_ephemeral(
     pool: &impl Pool,
+    unused: impl Fn(u16) -> Option<u16>,
     mut bind: impl FnMut(u16) -> Result<bool, i32>,
 ) -> Result<Option<u16>, i32> {
     let mut draw = [0u8; 8];
     pool.fill(&mut draw);
-    for candidate in ephemeral_candidates(u64::from_le_bytes(draw)) {
+    let draw = u64::from_le_bytes(draw);
+    let first = ephemeral_candidates(draw).next().and_then(unused);
+    for candidate in first.into_iter().chain(ephemeral_candidates(draw)) {
         if bind(candidate)? {
             return Ok(Some(candidate));
         }
@@ -134,6 +140,50 @@ pub fn bind_ephemeral(
 /// The ephemeral range, 32768-60999, unchanged by the move to random selection.
 pub const EPHEMERAL_FIRST: u16 = 32768;
 pub const EPHEMERAL_LAST: u16 = 60999;
+
+/// A set of ports.
+pub struct PortSet([u64; 1024]);
+
+impl PortSet {
+    pub const fn new() -> Self {
+        Self([0; 1024])
+    }
+
+    pub fn insert(&mut self, port: u16) {
+        self.0[usize::from(port) / 64] |= 1 << (port % 64);
+    }
+
+    pub fn remove(&mut self, port: u16) {
+        self.0[usize::from(port) / 64] &= !(1 << (port % 64));
+    }
+
+    /// Whether it has any of the 64 ports that `port` is one of.
+    pub fn has_beside(&self, port: u16) -> bool {
+        self.0[usize::from(port) / 64] != 0
+    }
+
+    /// The first of its ports from `start` on.
+    pub fn first_from(&self, start: u16) -> Option<u16> {
+        self.first(start, u16::MAX, 0)
+    }
+
+    /// The first ephemeral port that it does not have, from the ephemeral `start` on
+    /// and then from the first (RFC 6056 section 3.3.1). It looks at 64 at a time.
+    pub fn first_free(&self, start: u16) -> Option<u16> {
+        self.first(start, EPHEMERAL_LAST, !0).or_else(|| self.first(EPHEMERAL_FIRST, start, !0))
+    }
+
+    /// The first from `start` to `last` whose bit is one after an exclusive or with `flip`.
+    fn first(&self, start: u16, last: u16, flip: u64) -> Option<u16> {
+        let (start, last) = (usize::from(start), usize::from(last));
+        let found = (start / 64..=last / 64).find_map(|at| {
+            let from = if at == start / 64 { !0 << (start % 64) } else { !0 };
+            let bits = (self.0[at] ^ flip) & from;
+            (bits != 0).then(|| at * 64 + bits.trailing_zeros() as usize)
+        });
+        found.filter(|port| *port <= last).map(|port| port as u16)
+    }
+}
 
 /// RFC 6056 section 3.3.1, Algorithm 1 ("Simple Port Randomization"): start
 /// at a random port in the range and step by one, wrapping, through the whole

@@ -54,9 +54,10 @@ fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: etc-reconcile".into());
     }
-    let report = libbreenix::etc_reconcile::reconcile_selected(root)?;
+    let mut report = libbreenix::etc_reconcile::reconcile_selected(root)?;
     // What fails here is told at the end, and the rest is done all the same.
-    let completed = if report.staged { Ok(()) } else { libbreenix::etc_reconcile::complete(root, breenix_suite::layout::TABLE) };
+    let completed = if report.staged { Ok(Vec::new()) } else { libbreenix::etc_reconcile::complete(root, breenix_suite::layout::TABLE) };
+    let completed = completed.map(|corrected| report.corrected = corrected);
     // Without them only a listing of / lacks the three names, so a failure does not stop the rest.
     match mount_points(root) {
         Ok(made) => made.iter().for_each(|name| println!("made the folder /{name}, on which the kernel mounts")),

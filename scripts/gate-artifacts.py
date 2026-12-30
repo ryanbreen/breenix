@@ -65,7 +65,7 @@ def inputs(repo):
     names = tracked(repo,
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask', *BREENFS,
         'rust-fork.toml', 'bcrypt-pbkdf.toml', 'yescrypt-hash.toml', 'scripts/lanes.py', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
-        'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/test_authorities.py', 'scripts/cloud/left_out.py', 'scripts/ca-certificates.py', 'scripts/licenses.py', *LICENSE_TEXTS, 'scripts/userland_programs.py',
+        'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/test_authorities.py', 'scripts/cloud/left_out.py', 'scripts/ca-certificates.py', 'scripts/licenses.py', 'scripts/manuals.py', *LICENSE_TEXTS, 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)

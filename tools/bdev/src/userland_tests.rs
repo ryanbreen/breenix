@@ -1314,6 +1314,80 @@ fn the_text_orders_a_new_font_and_a_license_go_without_a_build_and_by_themselves
 }
 
 #[test]
+fn manual_pages_come_with_a_sync_and_go_with_their_command() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr/share/man\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let pages = "import os, sys\nos.mkdir(sys.argv[1] + '/man1')\n\
+                 for name, text in (('man1/new.1', 'new'), ('man1/cat.1', 'cat 2'), ('man1/ls.1', 'ls'),\n\
+                 ('whatis', 'cat\\t1\\tx\\nls\\t1\\tx\\nnew\\t1\\tx\\n')):\n    open(sys.argv[1] + '/' + name, 'w').write(text)\n";
+    let sources = [
+        (".gitignore", "/target\n"),
+        ("scripts/install-layout.sh", layout),
+        ("scripts/manuals.py", pages),
+    ];
+    let head = commit(repo, &sources);
+    git(repo, &["update-ref", "refs/remotes/origin/main", &head]).unwrap();
+    let page = |name: &str| format!("{MANUALS}/{name}");
+
+    let fixture = Fixture::new();
+    let man = fixture.path("box/usr/share/man/man1");
+    fs::create_dir_all(&man).unwrap();
+    // Two pages of commands that are gone, one of which somebody changes, and one that somebody put there.
+    for (name, text) in [("cat.1", "cat"), ("ls.1", "ls"), ("gone.1", "gone"), ("edited.1", "edited"), ("own.1", "own")] {
+        fs::write(man.join(name), text).unwrap();
+        fs::set_permissions(man.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    // The index names all of them, and what it names proves nothing.
+    fs::write(man.join("../whatis"), "cat\t1\tx\nedited\t1\tx\ngone\t1\tx\nls\t1\tx\nown\t1\tx\n").unwrap();
+    fixture.with(|live| {
+        let (has, _) = live.data().unwrap();
+        assert_eq!(has.len(), 6);
+        // An earlier sync, of some programs, brought these.
+        let (mut record, _) = live.record(&image("base")).unwrap();
+        let brought = live.inventory(&["cat.1", "gone.1", "edited.1"].map(|name| page(&format!("man1/{name}")))).unwrap();
+        let brought = brought.into_iter().map(|(path, entry)| Change { name: path.clone(), path, old: None, new: Some(entry) });
+        record.syncs.push(sync("base", "base", &["cat"], brought.collect()));
+        fs::write(man.join("edited.1"), "edited by hand").unwrap();
+        let sent = data(repo).unwrap();
+        let pages: BTreeSet<_> = sent.iter().map(|(path, _)| path.clone()).collect();
+        let (gone, same) = live.pages_gone(&record, &pages).unwrap();
+        assert!(gone.keys().eq(&["man1/edited.1", "man1/gone.1"].map(page)));
+        assert!(same.iter().eq(&[page("man1/gone.1")]));
+        // A checkout from before the script takes none away.
+        assert!(live.pages_gone(&record, &BTreeSet::new()).unwrap().0.is_empty());
+
+        let differs = |(path, file): (String, PathBuf)| {
+            let digest = format!("{:x}", Sha256::digest(fs::read(file).unwrap()));
+            (has.get(&path) != Some(&digest)).then_some(path)
+        };
+        let only: Vec<_> = sent.into_iter().filter_map(differs).collect();
+        assert_eq!(only, ["man1/cat.1", "man1/new.1", "whatis"].map(page));
+        let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
+        assert!(!wanted.contains_key(&page("man1/ls.1")));
+        // The test cannot give a file to root.
+        for entry in wanted.values_mut() {
+            if let Node::File { uid, gid, .. } | Node::Dir { uid, gid, .. } = &mut entry.node {
+                (*uid, *gid) = (fixture.uid, fixture.gid);
+            }
+        }
+        let (mut found, mut left) = live.survey(&wanted, &only, &record).unwrap();
+        found.extend(gone);
+        left.extend(same);
+        let changes = select(&wanted, &found, &left, &only, &Tree::new()).unwrap();
+        let said: Vec<_> = changes.iter().map(|change| (change.path.clone(), change.new.is_some())).collect();
+        let expected = [("man1/cat.1", true), ("man1/new.1", true), ("whatis", true), ("man1/gone.1", false)];
+        assert_eq!(said, expected.map(|(name, new)| (page(name), new)));
+        let names: Vec<_> = only.iter().map(String::as_str).collect();
+        live.install(record, sync("next", "base", &names, changes), built.path(), BTreeMap::new()).unwrap();
+        let text = |name: &str| fs::read_to_string(man.join(name)).ok();
+        assert_eq!(["cat.1", "new.1", "ls.1", "gone.1", "edited.1", "own.1"].map(text).map(Option::unwrap_or_default),
+                   ["cat 2", "new", "ls", "", "edited by hand", "own"]);
+    });
+}
+
+#[test]
 fn the_shared_library_is_replaced_whole_and_its_old_users_are_named() {
     let files = tempfile::tempdir().unwrap();
     let repo = files.path();

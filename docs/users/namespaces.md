@@ -179,7 +179,7 @@ them, or a descriptor's link followed by more of a pathname, to leave its root: 
 may inspect the process through. A program run through a mount of another namespace gets no identity from its set-ID
 bits, as on a `nosuid` mount.
 
-A mount of `proc`, or a bind of `/dev`, `/proc`, or `/sys`, is where it is mounted: getcwd(2) and `..` follow the names
+A mount of `proc`, or a bind of `/dev`, `/dev/pts`, `/proc`, or `/sys`, is where it is mounted: getcwd(2) and `..` follow the names
 there, and `/dev/fd` and the like start from the caller's root, so a new root needs its own `proc` for them.
 
 pivot_root(2) follows its page. `/` is the namespace's root for each process that has not called chroot(2), so those
@@ -225,7 +225,8 @@ chroot is not confined on Breenix, as on Linux (chroot(2)), and nobody can make 
 while `CLONE_FS` was shared. setns(2) says it fails, and passing would move the sharer's root too, so Breenix
 returns EINVAL.
 
-**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's. Another mount goes on top of
+**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's, and so is one of any other directory in `/dev`, `/proc`, or
+`/sys`, such as `/dev/shm`. Another mount goes on top of
 one that is there, as on Linux, but EBUSY for a disk, and on a `ufs` mount. `MS_REMOUNT` of a mount of `/proc`, `/sys`,
 `/dev`, or `/dev/pts` is EINVAL, so none of them can become read-only. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
 mounted it. A signal's `si_uid` is the true user of the sender by the receiver's namespace, where Linux 7.0 gives

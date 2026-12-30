@@ -25,14 +25,20 @@
 //! only an exact match resets, another in-window RST draws a challenge ACK), SYN
 //! and the acknowledgement, and only then its data.
 //!
-//! Expired TIME_WAIT entries, orphaned FIN_WAIT_2 entries past 60 s and closed
-//! orphans are reaped by the timer worker. Packet handling also retires an
-//! expired matching entry, and bind checks ignore expired owners of the port.
-//!
 //! Every table lives behind one lock, `TCP_CONNECTIONS`, and grows only through
 //! fallible reservations: a segment or call that finds no memory is dropped or
 //! fails with ENOBUFS before send admission.
+//!
+//! Nobody looks through all connections for the one he wants, however many there
+//! are. A segment finds its connection or its listener by its addresses and ports,
+//! and a bind finds the counts of who holds a port (`tcp/ports.rs`). The timers
+//! take the connection with the earliest deadline, accept takes the first of its
+//! listener's queue, and what has output, a gap, or a signal due stands in a
+//! queue for that (`tcp/queues.rs`). `ConnTable::settle` brings all of this in
+//! line after each change of a connection. One in TIME_WAIT that its socket has
+//! left is only a record, whose time ends in turn (`tcp/time_wait.rs`).
 
+use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -48,6 +54,10 @@ mod congestion;
 #[cfg(test)]
 #[path = "tcp/lookup_probe.rs"]
 pub(crate) mod lookup_probe;
+#[path = "tcp/ports.rs"]
+mod ports;
+#[path = "tcp/queues.rs"]
+mod queues;
 #[path = "tcp/receive.rs"]
 mod receive;
 #[path = "tcp/recovery.rs"]
@@ -56,6 +66,8 @@ mod recovery;
 mod sack;
 #[path = "tcp/stream.rs"]
 mod stream;
+#[path = "tcp/time_wait.rs"]
+pub(crate) mod time_wait;
 #[path = "tcp/wire.rs"]
 mod wire;
 
@@ -71,7 +83,10 @@ use super::ip::{Bound, Ip};
 use super::ipv6::Marks;
 use super::socket_rows::{Inet, LISTEN};
 use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
+use ports::{Holder, PortRoom, Ports};
+use queues::{Deadlines, Link as Place, Queue, NEVER};
 use stream::Stream;
+use time_wait::{TimeWait, Waiting};
 pub use wire::{Arrived, IpFields};
 
 // Bulk queues share the main pools. Keep a slice for independent progress
@@ -185,6 +200,8 @@ static TX_SYN_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
 static TX_WINDOW_PROBES: AtomicU64 = AtomicU64::new(0);
 /// Connections given up because the peer stopped answering.
 static TIMEOUT_ABORTS: AtomicU64 = AtomicU64::new(0);
+/// Connections that left at the start of TIME_WAIT, with as many waiting as may.
+static TIME_WAIT_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 /// Fast recoveries begun.
 static TX_FAST_RECOVERIES: AtomicU64 = AtomicU64::new(0);
 /// Batches of new data the device was given to cut into segments, and the
@@ -236,34 +253,51 @@ pub fn receive_counters() -> ReceiveCounters {
     }
 }
 
-/// Set when some connection holds output it could not send: data or a FIN that IP
-/// output refused, or data a newly opened peer window lets out, or owes an ACK
-/// at the end of the receive pass. `drain_deferred_tx` takes it and runs each
-/// such connection's output again.
+/// Set when a connection has come into `ConnTable::output`: one that holds output it
+/// could not send, data or a FIN that IP output refused, or data a newly opened
+/// peer window lets out, or owes an ACK at the end of the receive pass
+/// (`TcpConnection::output_due`). `drain_deferred_tx` runs its output again.
 static TX_RETRY: AtomicBool = AtomicBool::new(false);
+/// The connections whose output IP refuses before a pass over them gives up.
+const REFUSALS: usize = 64;
 
 pub fn tcp_wake_rejected() -> u64 {
     TCP_WAKE_REJECTED.load(Ordering::Relaxed)
 }
 
-/// Run the output of each connection that holds unsent data or an unsent FIN.
-/// Called after process_rx() completes and after each round of loopback delivery.
+/// Run the output of each connection that asked for it, in the order in which they
+/// did. One that IP refuses goes to the end, for the next pass. Called after
+/// process_rx() completes and after each round of loopback delivery.
 pub fn drain_deferred_tx() {
-    if TX_RETRY.swap(false, Ordering::AcqRel) {
-        let mut stalled = false;
-        each_connection(|conn| {
-            if conn.has_output() && !conn.output() {
-                stalled = true;
-            }
-            // Data just sent carried the ACK and cleared the flag. A
-            // refused ACK keeps its delay-timer deadline.
-            if core::mem::take(&mut conn.ack_after_rx) && conn.ack_deadline_ms.is_some() {
-                conn.try_send_ack();
+    if !TX_RETRY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let mut left = usize::MAX;
+    let mut refused = 0;
+    while left != 0 && refused < REFUSALS {
+        with_tcp_connections(|connections| {
+            left = left.min(connections.output.len());
+            for _ in 0..left.min(AT_ONCE) {
+                left -= 1;
+                let Some(at) = connections.output.first() else { break };
+                let mut conn = connections.hold(at);
+                conn.output_due = false;
+                if conn.has_output() && !conn.output() {
+                    conn.output_due = true;
+                    refused += 1;
+                }
+                // Data just sent carried the ACK and cleared the flag. A
+                // refused ACK keeps its delay-timer deadline.
+                if core::mem::take(&mut conn.ack_after_rx) && conn.ack_deadline_ms.is_some() {
+                    conn.try_send_ack();
+                }
+                drop(conn);
+                connections.to_the_end(at);
             }
         });
-        if stalled {
-            TX_RETRY.store(true, Ordering::Release);
-        }
+    }
+    if refused != 0 {
+        TX_RETRY.store(true, Ordering::Release);
     }
 }
 
@@ -377,8 +411,8 @@ fn ensure_timer_thread() -> Result<(), i32> {
     }
 }
 
-/// A connection armed a timer for `deadline`: wake `ktcptimerd` if it sleeps
-/// past it. Called with the connection table held, from thread or softirq.
+/// A timer is due at `deadline`: wake `ktcptimerd` if it sleeps past it. Called
+/// with the connection table held, from thread or softirq.
 fn note_timer_deadline(deadline: u64) {
     if deadline >= TIMER_SLEEP_UNTIL_MS.load(Ordering::Acquire) {
         return;
@@ -398,84 +432,49 @@ const CORK_MS: u64 = 200;
 /// so a notice never needs memory.
 const NOTICE_BATCH: usize = 16;
 
-/// Run the connection timers that are due, and reap what has expired. Returns
-/// the earliest deadline still pending. Each hold of the table publishes the
-/// earliest it has seen as the one `ktcptimerd` sleeps until, so that an earlier
-/// arm finds it, also one between two holds. The host checks in
+/// Run the connection timers that are due, and let go of what has expired, a few per
+/// hold of the table. Returns the earliest deadline still pending. Each hold
+/// publishes the earliest there is as the one `ktcptimerd` sleeps until, so that
+/// an earlier arm finds it, also one between two holds. The host checks in
 /// `tools/tcp-host-tests` run it as `ktcptimerd` would.
 pub(crate) fn run_timers() -> Option<u64> {
-    let mut next: Option<u64> = None;
-    let mut end = usize::MAX;
-    while end != 0 {
+    loop {
         let mut notices: [Option<Notice>; NOTICE_BATCH] = Default::default();
         let mut taken = 0;
-        end = with_tcp_connections(|connections| {
+        let (next, more) = with_tcp_connections(|connections| {
             let now = now_ms();
             // What this hold arms, it counts below: no kick for it.
             TIMER_SLEEP_UNTIL_MS.store(0, Ordering::Release);
             let mut tx_available = None;
-            let end = connections.sweep(end, |connections, at| {
-                if connections.reap_at(at, now) {
-                    return true;
+            let mut left = AT_ONCE.saturating_sub(connections.end_waiting(now));
+            while left != 0 && taken < NOTICE_BATCH {
+                let Some((deadline, at)) = connections.deadlines.first() else { break };
+                left -= 1;
+                if connections.established.get(at).expired(now) {
+                    connections.remove_at(at);
+                    continue;
                 }
-                let conn = connections.established.get_mut(at);
-                if conn.rtx_deadline_ms != 0 && now >= conn.rtx_deadline_ms {
-                    conn.retransmit_timeout(now);
+                let mut conn = connections.hold(at);
+                if conn.next_deadline().is_some_and(|next| next <= now) {
+                    conn.run_due(now, &mut tx_available);
+                    notices[taken] = take_notice(&mut conn);
+                    taken += usize::from(notices[taken].is_some());
+                } else if conn.next_deadline() == Some(deadline) {
+                    break;
                 }
-                if conn.late_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.count_late_as_lost();
-                }
-                if conn.probe_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    if !conn.send_probe() {
-                        conn.probe_deadline_ms = Some(conn.quarter_round_trip());
-                    }
-                }
-                if conn.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.ack_deadline_ms = None;
-                    conn.try_send_ack();
-                }
-                if conn.cork_deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    conn.push_held();
-                }
-                if conn.defer_until_ms.is_some_and(|deadline| now >= deadline) {
-                    if conn.accept_is_behind() {
-                        conn.defer_until_ms = Some(now + DEFER_AGAIN_MS);
-                    } else {
-                        conn.end_deferral();
-                    }
-                }
-                if conn.keepalive_due(now) {
-                    conn.keepalive_timeout();
-                }
-                if conn.tx_pool_retry_ms.is_some_and(|deadline| now >= deadline) {
-                    let shared_free = *tx_available.get_or_insert_with(|| send_frames().has_free());
-                    if conn.has_tx_backing(shared_free) {
-                        conn.tx_pool_retry_ms = None;
-                        wake_connection_writers(conn);
-                    } else {
-                        conn.tx_pool_retry_ms = Some(now + TX_POOL_RETRY_MS);
-                    }
-                }
-                if conn.notify_pending != 0 {
-                    if let Some(notice) = take_notice(conn) {
-                        notices[taken] = Some(notice);
-                        taken += 1;
-                    }
-                }
-                let deadline = conn.next_deadline();
-                if !connections.reap_at(at, now) {
-                    next = next.into_iter().chain(deadline).min();
-                }
-                taken < NOTICE_BATCH
-            });
+                conn.rekey = Some(now);
+            }
+            let next = connections.first_deadline();
             TIMER_SLEEP_UNTIL_MS.store(next.unwrap_or(u64::MAX), Ordering::Release);
-            end
+            (next, left == 0 || taken == NOTICE_BATCH)
         });
         for notice in notices.into_iter().flatten() {
             notice.deliver();
         }
+        if !more {
+            return next;
+        }
     }
-    next
 }
 
 /// Set when a table is nearly full or nearly empty, or was too full for a connection.
@@ -495,14 +494,28 @@ pub(crate) fn make_room() {
     if !ROOM_WANTED.swap(false, Ordering::AcqRel) {
         return;
     }
-    let (conns, binds, listeners) = with_tcp(|tables| {
-        (tables.conns.established.wants_room(), tables.conns.binds.wants_room(), tables.listeners.wants_room())
+    let [conns, waiting, ports, listeners] = with_tcp(|tables| {
+        let conns = &tables.conns;
+        [conns.established.wants_room(), conns.waiting.table.wants_room(), conns.ports.wants_room(),
+            tables.listeners.wants_room()]
     });
-    if let Some(Ok(mut room)) = conns.map(Room::new) {
-        with_tcp_connections(|table| table.established.move_into(&mut room));
+    if let Some(size) = conns {
+        let mut deadlines = Vec::new();
+        if let (Ok(mut room), Ok(())) = (Room::new(size), deadlines.try_reserve_exact(size)) {
+            with_tcp_connections(|table| {
+                table.established.move_into(&mut room);
+                table.deadlines.move_into(&mut deadlines);
+            });
+        }
     }
-    if let Some(Ok(mut room)) = binds.map(Room::new) {
-        with_tcp_connections(|table| table.binds.move_into(&mut room));
+    if let Some(size) = waiting {
+        let mut ends = Vec::new();
+        if let (Ok(mut room), Ok(())) = (Room::new(size), ends.try_reserve_exact(size)) {
+            with_tcp_connections(|table| table.waiting.move_into(&mut room, &mut ends));
+        }
+    }
+    if let Some(Ok(mut room)) = ports.map(PortRoom::new) {
+        with_tcp_connections(|table| table.ports.move_into(&mut room));
     }
     if let Some(Ok(mut room)) = listeners.map(Room::new) {
         with_tcp(|tables| tables.listeners.move_into(&mut room));
@@ -537,6 +550,25 @@ fn tcp_timer_thread() {
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
     }
+}
+
+/// `TcpConnection::segment_acceptable`, for a receiver that waits for `next`.
+fn sequence_acceptable(seq: u32, len: u32, next: u32, window: u32, mss: u16) -> bool {
+    match (len, window) {
+        (0, 0) => seq.wrapping_sub(next) <= u32::from(mss),
+        (0, _) => seq.wrapping_sub(next) < window,
+        (_, 0) => false,
+        _ => seq.wrapping_sub(next) < window || (seq_lt(seq, next) && next.wrapping_sub(seq) < len),
+    }
+}
+
+/// Whether a segment with `len` bytes of data ends with the peer's FIN that this end has
+/// taken, the last number before `next`: the peer did not see its acknowledgment. Only
+/// this has TIME_WAIT begin again (RFC 9293 3.6.1 and 3.10.7.4). For another FIN outside
+/// the window nobody needs to know the numbers.
+fn is_fin_again(header: &TcpHeader, len: usize, next: u32) -> bool {
+    let flags = &header.flags;
+    flags.fin && flags.ack && !flags.syn && !flags.rst && header.seq_num.wrapping_add(len as u32 + 1) == next
 }
 
 /// `a` precedes `b` in sequence space (RFC 9293 3.4).
@@ -1170,10 +1202,22 @@ pub struct TcpConnection {
     parent: Option<ListenerId>,
     /// The listening socket, told once the handshake finishes.
     parent_owner: Option<Weak<Socket>>,
-    /// Its place among the listener's children, while accept may still take it.
-    place: Option<Place>,
-    /// The order in which unaccepted children finished their handshakes.
-    accept_order: u64,
+    /// The listener's queues, one of which it is in while it has a parent: which one,
+    /// and whether it goes ahead of the others.
+    children: Option<Arc<Children>>,
+    turn: Option<Turn>,
+    ahead: bool,
+    /// Its places in the queues of the table, and among the deadlines.
+    places: [Place; PLACES],
+    deadline_at: usize,
+    /// Its deadline has to be looked at anew, by the timers at this time.
+    rekey: Option<u64>,
+    /// `drain_deferred_tx` is to run its output.
+    output_due: bool,
+    /// What it holds its port with, by the counts.
+    held: Claim,
+    /// It counts as open.
+    counted: bool,
     /// The listener's TCP_DEFER_ACCEPT seconds, and until when accept leaves
     /// this child for want of data.
     defer_seconds: u16,
@@ -1330,11 +1374,9 @@ struct Urgent {
     passed: bool,
 }
 
-/// A connection's `signal_owed` may be set.
+/// A connection has come into `ConnTable::signals`.
 static SIGNALS_OWED: AtomicBool = AtomicBool::new(false);
 
-/// Orders the children whose handshakes finished, for accept.
-static NEXT_ACCEPT_ORDER: AtomicU64 = AtomicU64::new(0);
 /// The number of the next connection. A connection has its own from within the
 /// hold of the table that enters it (`snapshot`).
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
@@ -1471,12 +1513,7 @@ impl TcpConnection {
         }
         self.urgent = None;
         self.rcv_up = Some(up);
-        if self.signals_urgent {
-            self.signal_owed = true;
-            SIGNALS_OWED.store(true, Ordering::Release);
-            // This may be a softirq, which cannot send it: `ktcptimerd` does.
-            note_timer_deadline(0);
-        }
+        self.signal_owed |= self.signals_urgent;
     }
 
     /// True when no byte waits for an ordinary read. This is the predicate
@@ -1544,11 +1581,9 @@ impl TcpConnection {
 
     fn wait_for_tx_pool(&mut self) {
         if self.tx_pool_retry_ms.is_none() && send_frames().capacity() != 0 {
-            let deadline = now_ms() + TX_POOL_RETRY_MS;
-            self.tx_pool_retry_ms = Some(deadline);
             // The last reference may be released by the DMA completion path.
             // The TCP timer retries outside the frame release path.
-            note_timer_deadline(deadline);
+            self.tx_pool_retry_ms = Some(now_ms() + TX_POOL_RETRY_MS);
         }
     }
 
@@ -1652,8 +1687,15 @@ impl TcpConnection {
             notify_pending: 0,
             parent: None,
             parent_owner: None,
-            place: None,
-            accept_order: 0,
+            children: None,
+            turn: None,
+            ahead: false,
+            places: [Place::OFF; PLACES],
+            deadline_at: 0,
+            rekey: None,
+            output_due: false,
+            held: Claim::default(),
+            counted: false,
             defer_seconds: 0,
             defer_until_ms: None,
             rcv_cap: DEFAULT_RCVBUF,
@@ -1876,9 +1918,7 @@ impl TcpConnection {
     }
 
     fn schedule_ack(&mut self) {
-        let deadline = now_ms().saturating_add(ACK_DELAY_MS);
-        self.ack_deadline_ms = Some(deadline);
-        note_timer_deadline(deadline);
+        self.ack_deadline_ms = Some(now_ms().saturating_add(ACK_DELAY_MS));
     }
 
     /// Acknowledge immediately; if output is transiently full, try once more
@@ -1974,23 +2014,21 @@ impl TcpConnection {
 
     /// A deferred child has data, or its time is up: accept may take it.
     fn end_deferral(&mut self) {
-        if self.defer_until_ms.take().is_some() {
-            self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
-            self.wait_for_accept();
-        }
+        self.defer_until_ms = None;
     }
 
-    /// `acceptable` begins to hold for a listener's child.
-    fn wait_for_accept(&mut self) {
-        if let Some(place) = &mut self.place {
-            place.wait_for_accept();
+    /// The queue of its listener that it belongs in.
+    fn turn(&self) -> Option<Turn> {
+        if self.parent.is_none() {
+            return None;
         }
+        Some(if self.acceptable() { Turn::Accept } else { Turn::HalfOpen })
     }
 
     /// Whether more connections wait for accept at this child's listener than its
     /// backlog: no other may join them.
     fn accept_is_behind(&self) -> bool {
-        self.place.as_ref().is_some_and(|place| place.children.accept_is_behind())
+        self.children.as_ref().is_some_and(|children| children.accept_is_behind())
     }
 
     /// True when a segment occupying `len` sequence numbers from `seq` falls in
@@ -1999,16 +2037,7 @@ impl TcpConnection {
     /// data may come from behind a probe of up to one segment, whose bytes this
     /// end dropped: its acknowledgement and its window count (RFC 9293 3.4).
     fn segment_acceptable(&self, seq: u32, len: u32) -> bool {
-        let window = self.advertised_space() as u32;
-        match (len, window) {
-            (0, 0) => seq.wrapping_sub(self.recv_next) <= u32::from(self.recv_mss),
-            (0, _) => seq.wrapping_sub(self.recv_next) < window,
-            (_, 0) => false,
-            _ => {
-                seq.wrapping_sub(self.recv_next) < window
-                    || (seq_lt(seq, self.recv_next) && self.recv_next.wrapping_sub(seq) < len)
-            }
-        }
+        sequence_acceptable(seq, len, self.recv_next, self.advertised_space() as u32, self.recv_mss)
     }
 
     /// True once the FIN is on the wire past `send_next`'s current value: sent and
@@ -2225,7 +2254,7 @@ impl TcpConnection {
             let room = (self.send_window as usize).saturating_sub(self.tx_sent);
             if room == 0 {
                 // The peer's window is full. Its next ACK opens it and sets
-                // TX_RETRY; the retransmission timer probes it meanwhile.
+                // `output_due`; the retransmission timer probes it meanwhile.
                 self.arm_retransmit();
                 return true;
             }
@@ -2249,9 +2278,7 @@ impl TcpConnection {
                 && !self.push_end.is_some_and(|end| seq_lt(seq, end))
             {
                 if self.cork && self.cork_deadline_ms.is_none() {
-                    let deadline = now_ms() + CORK_MS;
-                    self.cork_deadline_ms = Some(deadline);
-                    note_timer_deadline(deadline);
+                    self.cork_deadline_ms = Some(now_ms() + CORK_MS);
                 }
                 return true;
             }
@@ -2361,9 +2388,7 @@ impl TcpConnection {
 
     /// A deadline for a timer that starts now.
     fn quarter_round_trip(&self) -> u64 {
-        let deadline = now_ms() + (self.srtt_ms / 4).max(1);
-        note_timer_deadline(deadline);
-        deadline
+        now_ms() + (self.srtt_ms / 4).max(1)
     }
 
     /// That time is over.
@@ -2409,9 +2434,6 @@ impl TcpConnection {
             let lone = self.data_in_flight() <= usize::from(self.mss);
             now_ms() + 2 * self.srtt_ms + if lone { PROBE_LONE_MS } else { 0 }
         });
-        if let Some(deadline) = self.probe_deadline_ms {
-            note_timer_deadline(deadline);
-        }
     }
 
     /// Send a new segment, or without one the last again (RFC 8985 section
@@ -2532,7 +2554,7 @@ impl TcpConnection {
     /// Run `output`, asking `drain_deferred_tx` to finish what it could not send.
     fn push_output(&mut self) {
         if !self.output() {
-            TX_RETRY.store(true, Ordering::Release);
+            self.output_due = true;
         }
     }
 
@@ -2582,7 +2604,6 @@ impl TcpConnection {
             _ => {}
         }
         self.state = TcpState::Closed;
-        self.place = None;
         self.pending_rx.clear();
         self.ack_deadline_ms = None;
         self.cork_deadline_ms = None;
@@ -2623,14 +2644,13 @@ impl TcpConnection {
         self.resend = Some(Resend::Other);
         self.rtt_probe = None;
         self.restart_retransmit();
-        TX_RETRY.store(true, Ordering::Release);
+        self.output_due = true;
     }
 
     fn enter_time_wait(&mut self) {
         self.state = TcpState::TimeWait;
         self.timer_since_ms = now_ms();
         self.rtx_deadline_ms = 0;
-        note_timer_deadline(self.timer_since_ms + TIME_WAIT_MS);
         self.release_finished_stream();
     }
 
@@ -2656,15 +2676,8 @@ impl TcpConnection {
         self.take_peer_window(header);
         self.handshake_done();
         self.restart_retransmit();
-        if self.parent.is_some() {
-            self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
-            if self.defer_seconds != 0 {
-                let deadline = now_ms() + u64::from(self.defer_seconds) * 1000;
-                self.defer_until_ms = Some(deadline);
-                note_timer_deadline(deadline);
-            } else {
-                self.wait_for_accept();
-            }
+        if self.parent.is_some() && self.defer_seconds != 0 {
+            self.defer_until_ms = Some(now_ms() + u64::from(self.defer_seconds) * 1000);
         }
         wake_connection_waiters(self);
     }
@@ -2730,7 +2743,6 @@ impl TcpConnection {
             self.rtx_deadline_ms = 0;
         } else if self.rtx_deadline_ms == 0 {
             self.rtx_deadline_ms = now_ms() + self.rto_ms;
-            note_timer_deadline(self.rtx_deadline_ms);
         }
     }
 
@@ -2746,9 +2758,44 @@ impl TcpConnection {
         (self.rto_ms << doublings.min(16)).min(RTO_MAX_MS)
     }
 
-    fn set_retransmit(&mut self, deadline: u64) {
-        self.rtx_deadline_ms = deadline;
-        note_timer_deadline(deadline);
+    /// Run the timers that are due. `tx_available` keeps whether the send pool has
+    /// frames, once somebody has asked.
+    fn run_due(&mut self, now: u64, tx_available: &mut Option<bool>) {
+        if self.rtx_deadline_ms != 0 && now >= self.rtx_deadline_ms {
+            self.retransmit_timeout(now);
+        }
+        if self.late_deadline_ms.is_some_and(|deadline| now >= deadline) {
+            self.count_late_as_lost();
+        }
+        if self.probe_deadline_ms.is_some_and(|deadline| now >= deadline) && !self.send_probe() {
+            self.probe_deadline_ms = Some(self.quarter_round_trip());
+        }
+        if self.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
+            self.ack_deadline_ms = None;
+            self.try_send_ack();
+        }
+        if self.cork_deadline_ms.is_some_and(|deadline| now >= deadline) {
+            self.push_held();
+        }
+        if self.defer_until_ms.is_some_and(|deadline| now >= deadline) {
+            if self.accept_is_behind() {
+                self.defer_until_ms = Some(now + DEFER_AGAIN_MS);
+            } else {
+                self.end_deferral();
+            }
+        }
+        if self.keepalive_due(now) {
+            self.keepalive_timeout();
+        }
+        if self.tx_pool_retry_ms.is_some_and(|deadline| now >= deadline) {
+            let shared_free = *tx_available.get_or_insert_with(|| send_frames().has_free());
+            if self.has_tx_backing(shared_free) {
+                self.tx_pool_retry_ms = None;
+                wake_connection_writers(self);
+            } else {
+                self.tx_pool_retry_ms = Some(now + TX_POOL_RETRY_MS);
+            }
+        }
     }
 
     /// The retransmission timer expired. The peer has not answered this many
@@ -2799,7 +2846,7 @@ impl TcpConnection {
         self.rtt_probe = None;
         self.retries += 1;
         self.rto_ms = self.backed_off(1);
-        self.set_retransmit(now + self.rto_ms);
+        self.rtx_deadline_ms = now + self.rto_ms;
     }
 
     /// Send the oldest byte into the peer's shut window, so that its answer
@@ -2819,7 +2866,7 @@ impl TcpConnection {
         self.rtt_probe = None;
         self.retries += 1;
         self.probes = self.probes.saturating_add(1);
-        self.set_retransmit(now + self.backed_off(self.probes));
+        self.rtx_deadline_ms = now + self.backed_off(self.probes);
     }
 
     /// Go back to the oldest unacknowledged byte or FIN with a congestion
@@ -2852,7 +2899,7 @@ impl TcpConnection {
         self.push_output();
         if self.tx_blocked && self.send_unack == self.send_max {
             self.retries = refusals + 1;
-            self.set_retransmit(now + self.backed_off(self.retries));
+            self.rtx_deadline_ms = now + self.backed_off(self.retries);
         } else {
             self.arm_retransmit();
         }
@@ -2977,9 +3024,6 @@ impl TcpConnection {
                 TcpState::FinWait1 => {
                     self.state = TcpState::FinWait2;
                     self.timer_since_ms = now_ms();
-                    if self.orphaned {
-                        note_timer_deadline(self.timer_since_ms + ORPHAN_FIN_WAIT2_MS);
-                    }
                     self.release_finished_stream();
                     // A close lingering on the FIN's acknowledgement may end.
                     wake_connection_waiters(self);
@@ -3001,7 +3045,7 @@ impl TcpConnection {
             || self.cc.cwnd() > cwnd_was
             || duplicate;
         if opened && self.has_output() {
-            TX_RETRY.store(true, Ordering::Release);
+            self.output_due = true;
         }
         if freed {
             wake_connection_writers(self);
@@ -3037,12 +3081,12 @@ impl TcpConnection {
     /// Append in-order bytes and any newly contiguous queued spans. A queued
     /// span that lies inside the incoming segment gives way to the incoming
     /// copy; a span it reaches only in part keeps the first copy we received.
-    fn receive_payload<'a>(
+    fn receive_payload(
         &mut self,
         seq: u32,
         payload: &Fragments,
         fin: Option<u32>,
-        others: impl Iterator<Item = &'a mut TcpConnection>,
+        others: receive::Others<'_>,
     ) -> Result<u32, ()> {
         let start = self.recv_next;
         if seq != start {
@@ -3056,7 +3100,7 @@ impl TcpConnection {
                 payload,
                 room.saturating_sub(1).min(RX_GAP_FRAGMENTS << self.rx_doublings),
                 copy_rx_frames().capacity() / 4,
-                others.map(|conn| &mut conn.pending_rx),
+                others,
             )?;
             return Ok(0);
         }
@@ -3324,14 +3368,6 @@ impl From<bool> for Claim {
 }
 
 impl Claim {
-    fn same_group(&self, other: &Self) -> bool {
-        self.group.is_some() && self.group == other.group
-    }
-
-    fn shares(&self, other: &Self) -> bool {
-        self.reuse && other.reuse || self.same_group(other)
-    }
-
     fn takes_from(&self, link: Link) -> bool {
         self.device.is_none_or(|device| device == link)
     }
@@ -3348,56 +3384,40 @@ pub struct ListenerId {
 /// The generation of the next listener, taken as a connection's number is.
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
 
-/// How many children a listener has, counted as they come, change, and go, so that
-/// no segment and no timer looks for them among the connections of its port. It
-/// changes under the table lock alone.
+/// Which of its listener's queues a child is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Its handshake has not finished, or it waits for data.
+    HalfOpen,
+    /// Accept may take it (`TcpConnection::acceptable`).
+    Accept,
+}
+
+/// The children of a listener, so that no segment, timer, or accept looks for them
+/// among the connections of its port. They change under the table lock alone.
 struct Children {
     /// listen(2)'s backlog: while more children than this wait for accept, no
     /// other connection begins.
     backlog: AtomicUsize,
-    /// Those whose handshake has not finished, or that wait for data.
-    half_open: AtomicUsize,
-    /// Those that accept may take (`TcpConnection::acceptable`).
-    waiting: AtomicUsize,
+    half_open: Queue,
+    /// From the one whose handshake finished first.
+    waiting: Queue,
 }
 
 impl Children {
     fn new(backlog: usize) -> Self {
-        Self { backlog: AtomicUsize::new(backlog), half_open: AtomicUsize::new(0), waiting: AtomicUsize::new(0) }
+        Self { backlog: AtomicUsize::new(backlog), half_open: Queue::new(), waiting: Queue::new() }
     }
 
     fn accept_is_behind(&self) -> bool {
-        self.waiting.load(Ordering::Relaxed) > self.backlog.load(Ordering::Relaxed)
-    }
-}
-
-/// One child in its listener's numbers, until it is dropped.
-struct Place {
-    children: Arc<Children>,
-    waits: bool,
-}
-
-impl Place {
-    /// A child whose handshake begins.
-    fn new(children: &Arc<Children>) -> Self {
-        children.half_open.fetch_add(1, Ordering::Relaxed);
-        Self { children: children.clone(), waits: false }
+        self.waiting.len() > self.backlog.load(Ordering::Relaxed)
     }
 
-    fn number(&self) -> &AtomicUsize {
-        if self.waits { &self.children.waiting } else { &self.children.half_open }
-    }
-
-    fn wait_for_accept(&mut self) {
-        self.number().fetch_sub(1, Ordering::Relaxed);
-        self.waits = true;
-        self.number().fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.number().fetch_sub(1, Ordering::Relaxed);
+    fn queue(&self, turn: Turn) -> &Queue {
+        match turn {
+            Turn::HalfOpen => &self.half_open,
+            Turn::Accept => &self.waiting,
+        }
     }
 }
 
@@ -3431,29 +3451,71 @@ fn listener_key(addr: Ip, port: u16) -> [u8; 18] {
     key
 }
 
-#[derive(Clone, Copy)]
-enum BindOwner {
-    Bound { at: Bound, claim: Claim },
-    Listener(ListenerId),
-    Connection(ConnectionId),
+// The queues that a connection can be in, and its listener's.
+const OUTPUT: usize = 0;
+const SIGNALS: usize = 1;
+const GAPS: usize = 2;
+const CHILDREN: usize = 3;
+const PLACES: usize = 4;
+
+/// The place of a connection in queue `which`.
+fn place(which: usize) -> impl Fn(&mut Box<TcpConnection>) -> &mut Place {
+    move |conn| &mut conn.places[which]
 }
 
-struct Binding {
-    port: u16,
-    owner: BindOwner,
-}
-
-/// The connections and their bind memberships, under the same TCP table lock.
+/// The connections, and what finds one of them, under the same TCP table lock.
 pub(crate) struct ConnTable {
-    established: Buckets<TcpConnection>,
-    binds: Buckets<Binding>,
+    established: Buckets<Box<TcpConnection>>,
+    /// Those in TIME_WAIT that no socket has any more. A connection is here or above.
+    waiting: TimeWait,
+    ports: Ports,
+    deadlines: Deadlines,
+    /// Those with `output_due`, and with `signal_owed`.
+    output: Queue,
+    signals: Queue,
+    /// Those that keep data from beyond a gap.
+    gaps: Queue,
+    /// How many are in ESTABLISHED or CLOSE_WAIT.
+    open: usize,
+}
+
+/// A connection that is being changed. When this goes, the table is settled.
+pub(crate) struct Held<'a> {
+    table: &'a mut ConnTable,
+    at: usize,
+}
+
+impl core::ops::Deref for Held<'_> {
+    type Target = TcpConnection;
+
+    fn deref(&self) -> &TcpConnection {
+        self.table.established.get(self.at)
+    }
+}
+
+impl core::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut TcpConnection {
+        self.table.established.get_mut(self.at)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.table.settle(self.at);
+    }
 }
 
 impl ConnTable {
     const fn new() -> Self {
         Self {
             established: Buckets::new(),
-            binds: Buckets::new(),
+            waiting: TimeWait::new(),
+            ports: Ports::new(),
+            deadlines: Deadlines::new(),
+            output: Queue::new(),
+            signals: Queue::new(),
+            gaps: Queue::new(),
+            open: 0,
         }
     }
 
@@ -3466,123 +3528,251 @@ impl ConnTable {
     }
 
     pub fn get(&self, id: &ConnectionId) -> Option<&TcpConnection> {
-        self.position(id).map(|index| self.established.get(index))
+        self.position(id).map(|index| &**self.established.get(index))
     }
 
-    pub fn get_mut(&mut self, id: &ConnectionId) -> Option<&mut TcpConnection> {
+    pub fn get_mut(&mut self, id: &ConnectionId) -> Option<Held<'_>> {
         let index = self.position(id)?;
-        Some(self.established.get_mut(index))
+        Some(self.hold(index))
+    }
+
+    fn hold(&mut self, at: usize) -> Held<'_> {
+        Held { table: self, at }
     }
 
     pub fn contains_key(&self, id: &ConnectionId) -> bool {
         self.position(id).is_some()
     }
 
-    fn reserve_binding(&mut self) -> Result<(), i32> {
-        #[cfg(test)]
-        lookup_probe::reserve(lookup_probe::Index::Bind)?;
-        self.binds.try_reserve_one()
-    }
-
-    fn push_binding(&mut self, port: u16, owner: BindOwner) {
-        self.binds
-            .push_reserved(&port.to_be_bytes(), Binding { port, owner });
-    }
-
-    fn bind_owners(&self, port: u16) -> impl Iterator<Item = BindOwner> + '_ {
-        self.binds
-            .candidates(&port.to_be_bytes())
-            .filter_map(move |(_, binding)| {
-                #[cfg(test)]
-                lookup_probe::visit(lookup_probe::Index::Bind);
-                (binding.port == port).then_some(binding.owner)
-            })
-    }
-
-    fn remove_binding(&mut self, port: u16, matches: impl Fn(BindOwner) -> bool) {
-        let index = self.binds.position(&port.to_be_bytes(), |binding| {
-            binding.port == port && matches(binding.owner)
-        });
-        if let Some(index) = index {
-            self.binds.remove(index);
+    /// The connection at `at` has changed: bring what finds it in line, and let go of
+    /// one that has ended. All that changes a connection ends here (`Held`), and
+    /// each step costs the same however many others there are.
+    fn settle(&mut self, at: usize) {
+        let conn = self.established.get_mut(at);
+        if conn.state == TcpState::Closed && (conn.orphaned || conn.parent.is_some()) {
+            return self.remove_at(at);
         }
-        self.note_size();
+        let reuse = conn.claim.reuse;
+        if reuse != conn.held.reuse {
+            let (id, held) = (conn.id, conn.held);
+            conn.held.reuse = reuse;
+            self.ports.set_reuse(id.local_ip.into(), id.local_port, &held, reuse);
+        }
+        let conn = self.established.get(at);
+        if conn.state == TcpState::TimeWait && conn.orphaned && self.keep_record(at) {
+            return;
+        }
+        let conn = self.established.get_mut(at);
+        let (wanted, turn) = (conn.wants_places(), conn.turn());
+        let open = matches!(conn.state, TcpState::Established | TcpState::CloseWait);
+        let next = conn.next_deadline().unwrap_or(NEVER);
+        let (deadline_at, rekey) = (conn.deadline_at, conn.rekey.take());
+        let differs = [OUTPUT, SIGNALS, GAPS].into_iter().any(|which| conn.places[which].on != wanted[which]);
+        if differs || turn != conn.turn {
+            self.set_places(at, wanted, turn);
+        }
+        let conn = self.established.get_mut(at);
+        if open != conn.counted {
+            conn.counted = open;
+            self.open = if open { self.open + 1 } else { self.open - 1 };
+        }
+        // A deadline that is later now stays where it was until the timers come to
+        // it: most are set again before that. None is due twice at one time.
+        let next = rekey.map_or(next, |now| next.max(now + 1));
+        if next < self.deadlines.at(deadline_at) || rekey.is_some() {
+            let established = &mut self.established;
+            self.deadlines.set(deadline_at, next, |entry, place| established.get_mut(entry).deadline_at = place);
+            note_timer_deadline(next);
+        }
+    }
+
+    /// Put the connection at `at` in the queues of the table that `wanted` says and the
+    /// queue of its listener that `turn` says, and take it out of the others.
+    fn set_places(&mut self, at: usize, wanted: [bool; CHILDREN], turn: Option<Turn>) {
+        for (which, queue) in [&self.output, &self.signals, &self.gaps].into_iter().enumerate() {
+            let on = self.established.get(at).places[which].on;
+            if on && !wanted[which] {
+                queue.remove(&mut self.established, at, place(which));
+            } else if wanted[which] && !on {
+                queue.push(&mut self.established, at, place(which), false);
+                match which {
+                    OUTPUT => TX_RETRY.store(true, Ordering::Release),
+                    SIGNALS => {
+                        SIGNALS_OWED.store(true, Ordering::Release);
+                        // This may be a softirq, which cannot send it: `ktcptimerd` does.
+                        note_timer_deadline(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let conn = self.established.get_mut(at);
+        let ahead = core::mem::take(&mut conn.ahead);
+        let was = core::mem::replace(&mut conn.turn, turn);
+        if was == turn {
+            return;
+        }
+        let Some(children) = conn.children.clone() else { return };
+        if turn.is_none() {
+            conn.children = None;
+        }
+        if let Some(was) = was {
+            children.queue(was).remove(&mut self.established, at, place(CHILDREN));
+        }
+        if let Some(turn) = turn {
+            children.queue(turn).push(&mut self.established, at, place(CHILDREN), ahead);
+        }
+    }
+
+    /// `drain_deferred_tx` has had its turn at the connection that is at `at`.
+    fn to_the_end(&mut self, at: usize) {
+        if self.output.first() == Some(at) {
+            self.output.remove(&mut self.established, at, place(OUTPUT));
+            self.output.push(&mut self.established, at, place(OUTPUT), false);
+        }
     }
 
     /// Have the tables resized once one is nearly full or nearly empty.
     fn note_size(&self) {
-        if self.established.wants_room().or(self.binds.wants_room()).is_some() {
+        let conns = self.established.wants_room().or(self.waiting.table.wants_room());
+        if conns.or(self.ports.wants_room()).is_some() {
             want_room();
         }
     }
 
-    /// Forget a binding. Sockets that share a port may have bound it with
-    /// different options, so the one that goes is the one made with `claim`.
-    fn unbind(&mut self, at: Bound, port: u16, claim: &Claim) {
-        self.remove_binding(port, |owner| {
-            matches!(owner, BindOwner::Bound { at: a, claim: held }
-                if a == at && (held.reuse, held.group) == (claim.reuse, claim.group))
-        });
-    }
-
-    /// Both indexes must have room before a connection takes ownership of its port.
-    fn reserve_connection(&mut self) -> Result<(), i32> {
+    /// Everything must have room before a connection takes ownership of its port.
+    fn reserve_connection(&mut self, id: &ConnectionId, claim: &Claim) -> Result<(), i32> {
         #[cfg(test)]
         lookup_probe::reserve(lookup_probe::Index::Established)?;
         self.established.try_reserve_one()?;
-        self.reserve_binding()
+        self.deadlines.try_reserve_one()?;
+        self.ports.try_reserve(id.local_ip.into(), claim)
     }
 
-    fn insert_reserved(&mut self, mut conn: TcpConnection) {
+    fn insert_reserved(&mut self, mut conn: Box<TcpConnection>) {
         let id = conn.id;
         conn.arm_retransmit();
+        conn.held = conn.claim;
+        self.ports.take(id.local_ip.into(), id.local_port, &conn.held, Holder::Connection);
         self.established.push_reserved(tuple_key(&id).bytes(), conn);
-        self.push_binding(id.local_port, BindOwner::Connection(id));
+        let at = self.established.len() - 1;
+        let established = &mut self.established;
+        self.deadlines.push_reserved(at, |entry, place| established.get_mut(entry).deadline_at = place);
+        self.settle(at);
+        self.note_size();
     }
 
-    fn remove_at(&mut self, index: usize) {
-        let conn = self.established.remove(index);
-        self.remove_binding(
-            conn.id.local_port,
-            |owner| matches!(owner, BindOwner::Connection(id) if id == conn.id),
-        );
-    }
-
-    fn remove(&mut self, id: &ConnectionId) {
-        if let Some(index) = self.position(id) {
-            self.remove_at(index);
+    /// Take the connection at `at` out of everything but the counts of its port.
+    fn detach(&mut self, at: usize) -> Box<TcpConnection> {
+        self.set_places(at, [false; CHILDREN], None);
+        let deadline_at = self.established.get(at).deadline_at;
+        let established = &mut self.established;
+        self.deadlines.remove(deadline_at, |entry, place| established.get_mut(entry).deadline_at = place);
+        let gone = self.established.remove(at);
+        self.open -= usize::from(gone.counted);
+        if at < self.established.len() {
+            // The last one has its place now.
+            let conn = self.established.get(at);
+            self.deadlines.moved(conn.deadline_at, at);
+            let children = conn.children.clone().zip(conn.turn);
+            let places = conn.places;
+            for (which, queue) in [&self.output, &self.signals, &self.gaps].into_iter().enumerate() {
+                if places[which].on {
+                    queue.moved(&mut self.established, at, place(which));
+                }
+            }
+            if let Some((children, turn)) = children {
+                children.queue(turn).moved(&mut self.established, at, place(CHILDREN));
+            }
         }
+        gone
     }
 
-    /// Show `visit` at most SWEPT_AT_ONCE connections below `end`, from the last
-    /// down, until it says to stop. Returns where the next hold goes on, 0 at the
-    /// end. It may remove the one it is shown. A removal, here or between two
-    /// holds, moves only the last connection, and only down: none is missed,
-    /// though one that moved may be shown again. `snapshot` has each once.
-    fn sweep(&mut self, end: usize, mut visit: impl FnMut(&mut Self, usize) -> bool) -> usize {
-        let part = swept(end, self.established.len());
-        let stop = part.start;
-        part.rev().find(|&at| !visit(self, at)).unwrap_or(stop)
+    fn remove_at(&mut self, at: usize) {
+        let gone = self.detach(at);
+        self.release(&gone.id, &gone.held);
     }
 
-    /// Remove the connection at `at` if it has expired.
-    fn reap_at(&mut self, at: usize, now: u64) -> bool {
-        #[cfg(test)]
-        lookup_probe::visit(lookup_probe::Index::Established);
-        let expired = self.established.get(at).expired(now);
-        if expired {
+    /// A connection has left the port that it held with `claim`.
+    fn release(&mut self, id: &ConnectionId, claim: &Claim) {
+        self.ports.release(id.local_ip.into(), id.local_port, claim, Holder::Connection);
+        self.note_size();
+    }
+
+    /// The connection at `at`, which its socket has left, enters TIME_WAIT: keep a
+    /// record of it alone. False without memory for that: it stays, whole.
+    fn keep_record(&mut self, at: usize) -> bool {
+        if self.waiting.table.len() >= time_wait::most() {
+            TIME_WAIT_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
             self.remove_at(at);
+            return true;
         }
-        expired
+        if self.waiting.try_reserve_one().is_err() {
+            want_room();
+            return false;
+        }
+        let conn = self.detach(at);
+        note_timer_deadline(conn.timer_since_ms + TIME_WAIT_MS);
+        self.waiting.push_reserved(Waiting {
+            ack: conn.segment(conn.ack_seq(), TcpFlags::ack()),
+            window: conn.advertised_space() as u32,
+            mss: conn.recv_mss,
+            v6_socket: conn.v6_socket,
+            claim: conn.held,
+            number: conn.incarnation,
+            since_ms: conn.timer_since_ms,
+            answered_ms: conn.unwanted_ack_ms,
+            place: 0,
+        });
+        self.note_size();
+        true
     }
 
-    fn connections_on_port(&self, port: u16) -> impl Iterator<Item = &TcpConnection> {
-        self.bind_owners(port).filter_map(move |owner| {
-            let BindOwner::Connection(key) = owner else {
-                return None;
-            };
-            self.get(&key)
-        })
+    /// Let go of the records whose time is up, at most AT_ONCE. Returns how many.
+    fn end_waiting(&mut self, now: u64) -> usize {
+        let mut ended = 0;
+        while ended < AT_ONCE {
+            let Some(gone) = self.waiting.take_ended(now) else { break };
+            self.release(&gone.id(), &gone.claim);
+            ended += 1;
+        }
+        ended
+    }
+
+    /// The record of `id`, unless its time is up.
+    fn waiting_position(&mut self, id: &ConnectionId) -> Option<usize> {
+        let at = self.waiting.position(id)?;
+        if self.waiting.table.get(at).end_ms() > now_ms() {
+            return Some(at);
+        }
+        self.end_wait_at(at);
+        None
+    }
+
+    fn end_wait_at(&mut self, at: usize) {
+        let gone = self.waiting.remove(at);
+        self.release(&gone.id(), &gone.claim);
+    }
+
+    fn first_deadline(&self) -> Option<u64> {
+        self.deadlines.first().map(|(deadline, _)| deadline).into_iter().chain(self.waiting.first_end()).min()
+    }
+
+    /// How many other connections keep data from beyond a gap, and the one that keeps
+    /// the most. Each has a part of `receive::GAP_SPANS`, so there are few.
+    fn other_gaps(&mut self, at: usize) -> (usize, Option<usize>) {
+        let (mut count, mut largest) = (0, None);
+        let mut next = self.gaps.first();
+        while let Some(other) = next {
+            let conn = self.established.get(other);
+            next = conn.places[GAPS].next();
+            if other != at {
+                count += 1;
+                let spans = conn.pending_rx.len();
+                largest = largest.filter(|(_, most)| *most >= spans).or(Some((other, spans)));
+            }
+        }
+        (count, largest.map(|(other, _)| other))
     }
 }
 
@@ -3647,47 +3837,16 @@ impl TcpTables {
             .or_else(|| find(Ip::ANY_V6))
     }
 
-    /// An overlapping address holds the local port unless both sockets set
-    /// SO_REUSEADDR and the other is not listening, or both bound in one
-    /// SO_REUSEPORT group. Unexpired TIME_WAIT keeps the connection's claim.
-    /// Read it from the connection itself so option and state changes are
-    /// visible without a second mutable copy.
-    fn bind_conflict(&self, at: Bound, port: u16, claim: &Claim) -> bool {
-        let now = now_ms();
-        self.conns.bind_owners(port).any(|owner| match owner {
-            BindOwner::Bound {
-                at: other,
-                claim: held,
-            } => other.overlaps(&at) && !claim.shares(&held),
-            BindOwner::Listener(id) => self.listener_conflict(id, at, claim),
-            BindOwner::Connection(id) => {
-                at.covers(id.local_ip)
-                    && self
-                        .conns
-                        .get(&id)
-                        .is_some_and(|conn| !(conn.expired(now) || claim.shares(&conn.claim)))
-            }
-        })
-    }
-
-    /// Whether listener `id` keeps a socket with `claim` from `at` on its port.
-    fn listener_conflict(&self, id: ListenerId, at: Bound, claim: &Claim) -> bool {
-        id.at.overlaps(&at)
-            && !self.listener_position(id).is_some_and(|index| {
-                claim.same_group(&self.listeners.get(index).claim)
-            })
-    }
-
     fn insert_listener(&mut self, listener: ListenSocket) -> Result<(), i32> {
         #[cfg(test)]
         lookup_probe::reserve(lookup_probe::Index::Listener)?;
         self.listeners.try_reserve_one()?;
-        self.conns.reserve_binding()?;
+        self.conns.ports.try_reserve(listener.id.at, &listener.claim)?;
         let (id, claim) = (listener.id, listener.claim);
         self.listeners
             .push_reserved(&listener_key(id.at.addr, id.port), listener);
-        self.conns.push_binding(id.port, BindOwner::Listener(id));
-        self.conns.unbind(id.at, id.port, &claim);
+        self.conns.ports.take(id.at, id.port, &claim, Holder::Listener);
+        self.conns.ports.release(id.at, id.port, &claim, Holder::Bound);
         Ok(())
     }
 }
@@ -3723,31 +3882,35 @@ pub(crate) fn with_tcp_connections<R>(f: impl FnOnce(&mut ConnTable) -> R) -> R 
 
 /// Connections or listeners looked at per hold of the table. Nothing caps how many
 /// there are, and the lock keeps interrupts out on ARM64.
-const SWEPT_AT_ONCE: usize = 64;
+const AT_ONCE: usize = 64;
 
 /// The part of a table of `len` entries that a hold looks at, when the holds
 /// before it have looked at the entries from `end` on.
 fn swept(end: usize, len: usize) -> core::ops::Range<usize> {
     let end = end.min(len);
-    end.saturating_sub(SWEPT_AT_ONCE)..end
+    end.saturating_sub(AT_ONCE)..end
 }
 
-/// What `hold` finds in a table, with the number of the entry each comes from, in
-/// the order of the numbers. `hold` adds what it finds in one part of the table
-/// (`swept`), and returns where that part starts. An entry that moved between two
-/// holds is found again, and only counts once. One whose number is `next` or
-/// higher is left out. With `next` read before the first hold, that is one made
-/// since: it can have the addresses, or the socket, of one that was found before
-/// it ended.
+/// What `hold` finds in `tables` tables, with the number of the entry each comes from,
+/// in the order of the numbers. `hold` adds what it finds in one part of a table
+/// (`swept`), and returns where that part starts. A removal between two holds moves
+/// only the last entry of a table, and only down: none is missed, though one that
+/// moved, there or to the next table, is found again, and counts once. One whose
+/// number is `next` or higher is left out. With `next` read before the first hold,
+/// that is one made since: it can have the addresses, or the socket, of one that
+/// was found before it ended.
 fn snapshot<T>(
     next: u64,
-    mut hold: impl FnMut(&mut TcpTables, usize, &mut Vec<(u64, T)>) -> usize,
+    tables: usize,
+    mut hold: impl FnMut(&mut TcpTables, usize, usize, &mut Vec<(u64, T)>) -> usize,
 ) -> Result<Vec<(u64, T)>, i32> {
     let mut found = Vec::new();
-    let mut end = usize::MAX;
-    while end != 0 {
-        found.try_reserve(SWEPT_AT_ONCE).map_err(|_| ENOMEM)?;
-        end = with_tcp(|tables| hold(tables, end, &mut found));
+    for table in 0..tables {
+        let mut end = usize::MAX;
+        while end != 0 {
+            found.try_reserve(AT_ONCE).map_err(|_| ENOMEM)?;
+            end = with_tcp(|tables| hold(tables, table, end, &mut found));
+        }
     }
     found.retain(|(number, _)| *number < next);
     found.sort_unstable_by_key(|(number, _)| *number);
@@ -3755,24 +3918,11 @@ fn snapshot<T>(
     Ok(found)
 }
 
-/// Run `f` on each connection, SWEPT_AT_ONCE per hold (`ConnTable::sweep`).
-fn each_connection(mut f: impl FnMut(&mut TcpConnection)) {
-    let mut end = usize::MAX;
-    while end != 0 {
-        end = with_tcp_connections(|connections| {
-            connections.sweep(end, |connections, at| {
-                f(connections.established.get_mut(at));
-                true
-            })
-        });
-    }
-}
-
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
 /// `retransmit_timeouts` counts timer expiries, those of a peer that went away
 /// included, as Linux's TCPTimeouts does. `syn_retransmits` are the ones of a
 /// handshake, and `timeout_aborts` the connections they ended (TCPSynRetrans and
-/// TCPAbortOnTimeout there). `retransmitted_segments` counts the
+/// TCPAbortOnTimeout there), and `time_wait_overflows` is TCPTimeWaitOverflow. `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
 /// repairs, holes SACK blocks show, tail probes, and resends after a timeout;
 /// `fast_recoveries` counts recoveries begun.
@@ -3791,6 +3941,7 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("syn_retransmits", &TX_SYN_RETRANSMITS),
         ("window_probes", &TX_WINDOW_PROBES),
         ("timeout_aborts", &TIMEOUT_ABORTS),
+        ("time_wait_overflows", &TIME_WAIT_OVERFLOWS),
         ("fast_recoveries", &TX_FAST_RECOVERIES),
         ("offload_batches", &TX_OFFLOAD_BATCHES),
         ("offload_segments", &TX_OFFLOAD_SEGMENTS),
@@ -3867,74 +4018,90 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
     // and connect before the connections are read, and has one row all the same.
     let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
     let next_connection = NEXT_CONNECTION.load(Ordering::Acquire);
-    let listeners = snapshot(next_listener, |tables, end, rows| {
+    let listeners = snapshot(next_listener, 1, |tables, _, end, rows| {
         let part = swept(end, tables.listeners.len());
         for at in part.clone() {
             let listener = tables.listeners.get(at);
             if listener.v6_socket == v6 {
                 let at = (listener.id.at.addr, listener.id.port);
-                let row = Inet { tx: listener.children.backlog.load(Ordering::Relaxed), ..Inet::new(at, LISTEN) };
+                let children = &listener.children;
+                let row = Inet {
+                    tx: children.backlog.load(Ordering::Relaxed), rx: children.waiting.len(), ..Inet::new(at, LISTEN)
+                };
                 rows.push((listener.id.generation, (row, listener.owner.clone())));
             }
         }
         part.start
     })?;
-    // Each with the listener it waits for.
-    let connections = snapshot(next_connection, |tables, end, rows| {
+    // A connection leaves the first of these tables for the second, never the
+    // other way.
+    let connections = snapshot(next_connection, 2, |tables, table, end, rows| {
         let now = now_ms();
-        tables.conns.sweep(end, |connections, at| {
-            if connections.reap_at(at, now) {
-                return true;
-            }
-            let conn = connections.established.get(at);
-            if conn.v6_socket != v6 {
-                return true;
-            }
-            // Preserve the existing Breenix TCP state codes and first four columns.
-            let state = match conn.state {
-                TcpState::Closed => return true,
-                TcpState::Established => 1,
-                TcpState::SynSent => 2,
-                TcpState::SynReceived => 3,
-                TcpState::FinWait1 => 4,
-                TcpState::FinWait2 => 5,
-                TcpState::TimeWait => 6,
-                TcpState::CloseWait => 8,
-                TcpState::LastAck => 9,
-                TcpState::Listen => 10,
-                TcpState::Closing => 11,
-            };
-            // kdoc networking/proc_net_tcp timer_active. Convert milliseconds
-            // to the exported USER_HZ (100, as in procfs pid_stat).
-            let deadline = conn.next_deadline();
-            let timer = match deadline {
-                _ if conn.state == TcpState::TimeWait => 3,
-                None => 0,
-                Some(d) if d == conn.rtx_deadline_ms => {
-                    if conn.send_window == 0 && conn.tx_buffer.len() > conn.tx_sent { 4 } else { 1 }
-                }
-                Some(_) => 2,
-            };
-            let waits = conn.parent.filter(|_| conn.acceptable()).map(|id| id.generation);
-            rows.push((conn.incarnation, (Inet {
-                local: (conn.id.local_ip, conn.id.local_port),
-                peer: (conn.id.remote_ip, conn.id.remote_port),
-                state, tx: conn.tx_buffer.len(), rx: conn.rx_len(), timer,
-                ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
-                retries: conn.retries, probes: conn.probes,
-            }, conn.owner.clone(), waits)));
-            true
-        })
+        let conns = &tables.conns;
+        if table == 0 {
+            let part = swept(end, conns.established.len());
+            rows.extend(part.clone().filter_map(|at| conns.established.get(at).row(v6, now)));
+            return part.start;
+        }
+        let part = swept(end, conns.waiting.table.len());
+        rows.extend(part.clone().filter_map(|at| {
+            let waiting = conns.waiting.table.get(at);
+            let left = waiting.end_ms().checked_sub(now).filter(|&left| left != 0 && waiting.v6_socket == v6)?;
+            Some((waiting.number, (row(&waiting.id(), 6, 3, left), None)))
+        }));
+        part.start
     })?;
-    let mut waiting = Vec::new();
-    waiting.try_reserve_exact(connections.len()).map_err(|_| ENOMEM)?;
-    waiting.extend(connections.iter().filter_map(|(_, (_, _, waits))| *waits));
-    waiting.sort_unstable();
-    let listeners = listeners.into_iter().map(move |(id, (mut row, owner))| {
-        row.rx = waiting.partition_point(|other| *other <= id) - waiting.partition_point(|other| *other < id);
-        (row, owner)
-    });
-    Ok(listeners.chain(connections.into_iter().map(|(_, (row, owner, _))| (row, owner))))
+    Ok(listeners.into_iter().chain(connections).map(|(_, row)| row))
+}
+
+/// A connection's row without data, whose timer runs out in `left` milliseconds.
+fn row(id: &ConnectionId, state: u8, timer: u8, left: u64) -> Inet {
+    let peer = (id.remote_ip, id.remote_port);
+    // In USER_HZ (100, as in procfs pid_stat).
+    Inet { peer, timer, ticks: left / 10, ..Inet::new((id.local_ip, id.local_port), state) }
+}
+
+impl TcpConnection {
+    /// Its number, and its row and owner in `rows`.
+    fn row(&self, v6: bool, now: u64) -> Option<(u64, (Inet, Option<Weak<Socket>>))> {
+        if self.v6_socket != v6 || self.expired(now) {
+            return None;
+        }
+        // Preserve the existing Breenix TCP state codes and first four columns.
+        let state = match self.state {
+            TcpState::Closed => return None,
+            TcpState::Established => 1,
+            TcpState::SynSent => 2,
+            TcpState::SynReceived => 3,
+            TcpState::FinWait1 => 4,
+            TcpState::FinWait2 => 5,
+            TcpState::TimeWait => 6,
+            TcpState::CloseWait => 8,
+            TcpState::LastAck => 9,
+            TcpState::Listen => 10,
+            TcpState::Closing => 11,
+        };
+        // kdoc networking/proc_net_tcp timer_active.
+        let deadline = self.next_deadline();
+        let timer = match deadline {
+            _ if self.state == TcpState::TimeWait => 3,
+            None => 0,
+            Some(d) if d == self.rtx_deadline_ms => {
+                if self.send_window == 0 && self.tx_buffer.len() > self.tx_sent { 4 } else { 1 }
+            }
+            Some(_) => 2,
+        };
+        let row = row(&self.id, state, timer, deadline.unwrap_or(0).saturating_sub(now));
+        let row = Inet {
+            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, ..row
+        };
+        Some((self.incarnation, (row, self.owner.clone())))
+    }
+
+    /// The queues of the table that it belongs in.
+    fn wants_places(&self) -> [bool; CHILDREN] {
+        [self.output_due, self.signal_owed, self.pending_rx.len() != 0]
+    }
 }
 
 /// The user, as a reader in `reader` reads it, and the inode of a row's socket.
@@ -3959,7 +4126,7 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
 }
 
 /// Take `addr`:`port` for a socket that binds it: EADDRINUSE when another
-/// socket holds it (`TcpTables::bind_conflict`), ENOMEM when there is no
+/// socket holds it (`Ports::conflict`), ENOMEM when there is no
 /// memory to record it.
 pub fn tcp_bind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) -> Result<(), i32> {
     let claim = claim.into();
@@ -3968,21 +4135,32 @@ pub fn tcp_bind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) -
 
 /// `tcp_bind_port`, sharing the port as far as `sharing` allows.
 fn bind_port(at: Bound, port: u16, claim: Claim, sharing: &Claim) -> Result<(), i32> {
-    with_tcp(|tables| {
-        if tables.bind_conflict(at, port, sharing) {
-            return Err(EADDRINUSE);
+    loop {
+        let bound = with_tcp_connections(|connections| {
+            // Those whose time is up have not kept the port, though their timer has yet
+            // to run. If there are more than one hold ends, the next goes on.
+            let more = connections.end_waiting(now_ms()) == AT_ONCE;
+            if connections.ports.conflict(at, port, sharing) {
+                return (!more).then_some(Err(EADDRINUSE));
+            }
+            Some(connections.ports.try_reserve(at, &claim).map(|()| {
+                connections.ports.take(at, port, &claim, Holder::Bound);
+            }))
+        });
+        if let Some(bound) = bound {
+            return bound;
         }
-        tables.conns.reserve_binding()?;
-        tables.conns.push_binding(port, BindOwner::Bound { at, claim });
-        Ok(())
-    })
+    }
 }
 
 /// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `at` with
 /// `claim`: its socket closed without listening or connecting.
 pub fn tcp_unbind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) {
     let (at, claim) = (at.into(), claim.into());
-    with_tcp_connections(|connections| connections.unbind(at, port, &claim));
+    with_tcp_connections(|connections| {
+        connections.ports.release(at, port, &claim, Holder::Bound);
+        connections.note_size();
+    });
 }
 
 /// Bind an unbound socket at `at` to a free port from the ephemeral range,
@@ -3993,7 +4171,8 @@ pub fn tcp_unbind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>)
 /// share it afterwards.
 pub fn tcp_bind_ephemeral(at: impl Into<Bound>, claim: impl Into<Claim>) -> Result<u16, i32> {
     let (at, claim) = (at.into(), claim.into());
-    let bound = super::tcp_ident::bind_ephemeral(&KernelPool, |candidate| {
+    let unused = |start| with_tcp_connections(|connections| connections.ports.unused(start));
+    let bound = super::tcp_ident::bind_ephemeral(&KernelPool, unused, |candidate| {
         match bind_port(at, candidate, claim, &Claim::default()) {
             Ok(()) => Ok(true),
             Err(EADDRINUSE) => Ok(false),
@@ -4030,14 +4209,14 @@ pub struct ConnOptions {
 /// after releasing its locks.
 pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOptions) -> bool {
     with_tcp_connections(|connections| {
-        let Some(conn) = connections.get_mut(conn_id) else {
+        let Some(mut conn) = connections.get_mut(conn_id) else {
             return false;
         };
         // Read under the table lock: an older setter must never apply a
         // snapshot after a newer setter has updated this connection.
         let options = options();
         conn.set_buffer_sizes(options.rcvbuf / 2, options.sndbuf / 2);
-        update_window(conn);
+        update_window(&mut conn);
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
         conn.marks = options.fields.to(conn.id.remote_ip);
@@ -4047,7 +4226,7 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         if options.oobinline != conn.oobinline {
             conn.oobinline = options.oobinline;
             if !conn.rx_is_empty() {
-                wake_connection_readers(conn);
+                wake_connection_readers(&mut conn);
             }
         }
         if options.keepalive.is_some() && conn.keepalive.is_none() {
@@ -4064,9 +4243,6 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         }
         if flush {
             conn.push_held();
-        }
-        if let Some(deadline) = conn.keepalive_deadline() {
-            note_timer_deadline(deadline);
         }
         flush
     })
@@ -4086,7 +4262,7 @@ pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(Marks, usize)> {
 pub fn tcp_readiness(conn_id: &ConnectionId) -> Option<u16> {
     use crate::ipc::poll::events::*;
     with_tcp_connections(|connections| {
-        let conn = connections.get_mut(conn_id)?;
+        let mut conn = connections.get_mut(conn_id)?;
         let closed = conn.state == TcpState::Closed;
         let receive_ended = conn.peer_fin || conn.recv_shutdown || closed;
         let send_ended = conn.send_shutdown || closed;
@@ -4129,7 +4305,7 @@ pub fn tcp_has_peer(conn_id: &ConnectionId) -> bool {
 /// True when a socket without SO_REUSEADDR may not bind `port` on any address.
 pub fn tcp_port_in_use(port: u16, claim: impl Into<Claim>) -> bool {
     let claim = claim.into();
-    with_tcp(|tables| tables.bind_conflict(Ip::ANY_V4.into(), port, &claim))
+    with_tcp_connections(|connections| connections.ports.conflict(Ip::ANY_V4.into(), port, &claim))
 }
 
 /// The initial sequence number for a connection on `id` (RFC 6528): the keyed
@@ -4207,9 +4383,9 @@ fn with_connection_notify<R>(
     f: impl FnOnce(&mut TcpConnection) -> R,
 ) -> Option<R> {
     let (result, notice) = with_tcp_connections(|connections| {
-        let conn = connections.get_mut(conn_id)?;
-        let result = f(conn);
-        Some((result, take_notice(conn)))
+        let mut conn = connections.get_mut(conn_id)?;
+        let result = f(&mut conn);
+        Some((result, take_notice(&mut conn)))
     })?;
     if let Some(notice) = notice {
         notice.deliver();
@@ -4262,7 +4438,7 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         remote_port: quote.dst_port,
     };
     with_tcp_connections(|connections| {
-        let Some(conn) = connections.get_mut(&id) else {
+        let Some(mut conn) = connections.get_mut(&id) else {
             return false;
         };
         let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
@@ -4286,38 +4462,38 @@ pub(crate) fn limit_loopback_mss(mtu: u32) {
     limit_connections(|remote| wire::loopback_mss_limit(mtu, remote));
 }
 
+/// Go over all connections, a few per hold, for an administrator who changed the MTU.
 fn limit_connections(limit: impl Fn(Ip) -> Option<u16>) {
-    each_connection(|conn| {
-        let Some(mss) = limit(conn.id.remote_ip).filter(|limit| conn.mss > *limit) else {
-            return;
-        };
-        let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
-        if conn.tx_buffer.len().min(sent) == 0 {
-            conn.mss = mss;
-        } else {
-            conn.resegment(mss);
-        }
-    });
+    let mut end = usize::MAX;
+    while end != 0 {
+        end = with_tcp_connections(|connections| {
+            let part = swept(end, connections.established.len());
+            for at in part.clone().rev() {
+                let mut conn = connections.hold(at);
+                let Some(mss) = limit(conn.id.remote_ip).filter(|limit| conn.mss > *limit) else {
+                    continue;
+                };
+                let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
+                if conn.tx_buffer.len().min(sent) == 0 {
+                    conn.mss = mss;
+                } else {
+                    conn.resegment(mss);
+                }
+            }
+            part.start
+        });
+    }
     drain_deferred_tx();
 }
 
 /// The counters /proc/net/snmp takes from TCP's own state.
-pub(crate) fn snmp_counters() -> Result<counters::Tcp, i32> {
-    let established = snapshot(NEXT_CONNECTION.load(Ordering::Acquire), |tables, end, found| {
-        tables.conns.sweep(end, |connections, at| {
-            let conn = connections.established.get(at);
-            if matches!(conn.state, TcpState::Established | TcpState::CloseWait) {
-                found.push((conn.incarnation, ()));
-            }
-            true
-        })
-    })?;
-    Ok(counters::Tcp {
+pub(crate) fn snmp_counters() -> counters::Tcp {
+    counters::Tcp {
         rto_min_ms: RTO_MIN_MS,
         rto_max_ms: RTO_MAX_MS,
-        established: established.len() as u64,
+        established: with_tcp_connections(|connections| connections.open) as u64,
         retransmitted: TX_RETRANSMITTED_SEGMENTS.load(Ordering::Relaxed),
-    })
+    }
 }
 
 /// A driver's borrowed byte slice must be copied before it can enter TCP's
@@ -4524,8 +4700,9 @@ fn handle_segment(
 
     // A connection takes the segment if one matches it, else a listener.
     let (notice, listener_found) = with_tcp(|tables| {
-        if let Some(index) = tables.conns.position(&conn_id) {
-            let conn = tables.conns.established.get(index);
+        let conns = &mut tables.conns;
+        if let Some(index) = conns.position(&conn_id) {
+            let conn = conns.established.get(index);
             if !conn.expired(now_ms()) {
                 // While accept is behind, what would bring it one more is dropped,
                 // as tcp(7) has it without tcp_abort_on_overflow: the peer sends its
@@ -4534,11 +4711,18 @@ fn handle_segment(
                     RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
                     return (None, true);
                 }
-                let (conn, others) = tables.conns.established.get_with_others_mut(index);
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
                     return (None, true);
                 }
+                // Only a segment beyond a gap has a use for the others that have one.
+                let (count, largest) = if payload.is_empty() || header.seq_num == conn.recv_next {
+                    (0, None)
+                } else {
+                    conns.other_gaps(index)
+                };
+                let (conn, other) = conns.established.get_with_other_mut(index, largest);
+                let others = receive::Others { count, largest: other.map(|other| &mut other.pending_rx) };
                 handle_tcp_for_connection(conn, header, payload, segments, others);
                 // A connection leaving the table owes its notice now.
                 let expired = conn.expired(now_ms());
@@ -4547,17 +4731,35 @@ fn handle_segment(
                 } else {
                     take_notice(conn)
                 };
-                if expired {
-                    tables.conns.remove_at(index);
+                if let Some(largest) = largest {
+                    conns.settle(largest);
                 }
+                conns.settle(index);
                 return (notice, true);
             }
-            tables.conns.remove_at(index);
+            conns.remove_at(index);
         }
-        let Some(index) = tables.listener_for(&conn_id, link) else {
+        let waiting = conns.waiting_position(&conn_id);
+        let listener = tables.listener_for(&conn_id, link);
+        let conns = &mut tables.conns;
+        let mut after = None;
+        if let Some(at) = waiting {
+            let old = conns.waiting.table.get(at);
+            if !old.claim.takes_from(link) {
+                return (None, true);
+            }
+            if listener.is_none() || !old.may_begin_again(header) {
+                if let Some(gone) = conns.waiting.answer(at, header, payload.len(), now_ms()) {
+                    conns.release(&gone.id(), &gone.claim);
+                }
+                return (None, true);
+            }
+            after = Some(old.ack.seq);
+        }
+        let Some(index) = listener else {
             return (None, false);
         };
-        handle_listener_segment(tables, index, local_ip, src_ip, header);
+        handle_listener_segment(tables, index, local_ip, src_ip, header, after);
         (None, true)
     });
     if let Some(notice) = notice {
@@ -4619,12 +4821,12 @@ fn handle_syn_sent(conn: &mut TcpConnection, header: &TcpHeader) {
 
 /// Handle a segment for a connection in any state past SYN_SENT, in the order
 /// of RFC 9293 3.10.7.4: sequence number, RST, SYN, ACK, URG, data, FIN.
-fn handle_tcp_for_connection<'a>(
+fn handle_tcp_for_connection(
     conn: &mut TcpConnection,
     header: &TcpHeader,
     payload: &Inbound<'_>,
     segments: u32,
-    others: impl Iterator<Item = &'a mut TcpConnection>,
+    others: receive::Others<'_>,
 ) {
     match conn.state {
         TcpState::SynSent => {
@@ -4655,12 +4857,12 @@ fn handle_tcp_for_connection<'a>(
             RX_OUTSIDE_WINDOW.fetch_add(1, Ordering::Relaxed);
         }
         // Outside the window: acknowledge it, unless it is a reset, and
-        // otherwise ignore it. A retransmitted FIN in TIME_WAIT means the
-        // peer did not see our ACK of it: the wait starts again.
+        // otherwise ignore it. The peer's FIN again in TIME_WAIT starts the
+        // wait again.
         if header.flags.rst {
             return;
         }
-        if header.flags.fin && conn.state == TcpState::TimeWait {
+        if conn.state == TcpState::TimeWait && is_fin_again(header, payload.len(), conn.recv_next) {
             conn.timer_since_ms = now_ms();
         }
         // The peer's last segment again, though, can be the only one that
@@ -4854,7 +5056,7 @@ fn handle_tcp_for_connection<'a>(
         conn.schedule_ack();
         if !full_sized {
             conn.ack_after_rx = true;
-            TX_RETRY.store(true, Ordering::Release);
+            conn.output_due = true;
         }
     } else if len != 0 && seq != start {
         // RFC 5681 §4.2: each out-of-order segment draws an immediate duplicate
@@ -4873,13 +5075,15 @@ fn handle_tcp_for_connection<'a>(
 
 /// A segment for a listener with no connection of its own (RFC 9293 3.10.7.2):
 /// a reset is ignored, an acknowledgement draws a reset, and a SYN makes a
-/// child in SYN_RECEIVED.
+/// child in SYN_RECEIVED. `after` is the next sequence number of the connection in
+/// TIME_WAIT that it replaces.
 fn handle_listener_segment(
     tables: &mut TcpTables,
     index: usize,
     local_ip: Ip,
     src_ip: Ip,
     header: &TcpHeader,
+    after: Option<u32>,
 ) {
     if header.flags.rst {
         return;
@@ -4899,7 +5103,7 @@ fn handle_listener_segment(
         return;
     }
     if header.flags.syn {
-        handle_syn_for_listener(tables, index, local_ip, src_ip, header);
+        handle_syn_for_listener(tables, index, local_ip, src_ip, header, after);
     }
 }
 
@@ -4913,11 +5117,12 @@ fn handle_syn_for_listener(
     local_ip: Ip,
     src_ip: Ip,
     header: &TcpHeader,
+    after: Option<u32>,
 ) {
     let listener = tables.listeners.get(index);
     let id = listener.id;
     let children = &listener.children;
-    if children.accept_is_behind() || children.half_open.load(Ordering::Relaxed) >= MAX_HALF_OPEN {
+    if children.accept_is_behind() || children.half_open.len() >= MAX_HALF_OPEN {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -4928,8 +5133,14 @@ fn handle_syn_for_listener(
         remote_ip: src_ip,
         remote_port: header.src_port,
     };
-    let isn = generate_isn(&conn_id);
-    let mut child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid);
+    // Larger than any the old connection has used (RFC 9293 3.6.1).
+    let isn = Some(generate_isn(&conn_id)).filter(|isn| after.is_none_or(|after| seq_lt(after, *isn)));
+    let isn = isn.or(after.map(|after| after.wrapping_add(1))).unwrap();
+    let child = Box::try_new(TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid));
+    let Ok(mut child) = child else {
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
     child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
@@ -4937,7 +5148,7 @@ fn handle_syn_for_listener(
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
-    child.place = Some(Place::new(children));
+    child.children = Some(children.clone());
     child.claim = listener.claim;
     child.v6_socket = listener.v6_socket;
     let seg = child.segment(isn, TcpFlags::syn_ack());
@@ -4949,7 +5160,7 @@ fn handle_syn_for_listener(
     };
     // The SYN+ACK is outstanding until the final ACK comes; the child's timer
     // sends it again and eventually gives up on the child.
-    if tables.conns.reserve_connection().is_err() {
+    if tables.conns.reserve_connection(&conn_id, &child.claim).is_err() {
         want_room();
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
@@ -4963,8 +5174,10 @@ fn handle_syn_for_listener(
     counters::count(Mib::TcpPassiveOpens);
     // The table lock also covers output. An ACK cannot see the indexes before
     // this reserved insertion, and allocation failure leaves no child behind.
+    if let Some(old) = after.and_then(|_| tables.conns.waiting.position(&conn_id)) {
+        tables.conns.end_wait_at(old);
+    }
     tables.conns.insert_reserved(child);
-    tables.conns.note_size();
 }
 
 /// Answer a segment no connection or listener takes with a reset
@@ -5080,7 +5293,8 @@ fn connect(
     };
 
     let isn = generate_isn(&conn_id);
-    let mut conn = TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid);
+    let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid));
+    let mut conn = conn.map_err(|_| ENOMEM)?;
     let recv_mss = conn.recv_mss;
     conn.start_as(&fields);
     conn.claim = claim;
@@ -5090,13 +5304,16 @@ fn connect(
     let syn = conn.segment(isn, TcpFlags::syn());
     conn.recv_right = u32::from(syn.window);
     conn.recv_offered_right = conn.recv_right;
-    // The same tuple can replace an expired instance or an ownerless one in
-    // TIME_WAIT. Its established and bind memberships already fit.
+    // The same tuple can replace an expired instance, but not one in TIME_WAIT,
+    // whose late segments this end could not tell from the new connection's: Linux
+    // allows that (tcp_tw_reuse) by their timestamps, which TCP does not have here.
     with_tcp_connections(|connections| {
-        let old = connections.get_mut(&conn_id);
-        if old.as_ref().is_some_and(|old| {
-            !(old.expired(now_ms()) || old.orphaned && old.state == TcpState::TimeWait)
-        }) {
+        if let Some(old) = connections.position(&conn_id) {
+            if !connections.established.get(old).expired(now_ms()) {
+                return Err(EADDRNOTAVAIL);
+            }
+            connections.remove_at(old);
+        } else if connections.waiting_position(&conn_id).is_some() {
             return Err(EADDRNOTAVAIL);
         }
         if prepare_stream {
@@ -5104,14 +5321,9 @@ fn connect(
         }
         // The table may have changed since `new` numbered it.
         conn.incarnation = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
-        if let Some(old) = old {
-            conn.arm_retransmit();
-            *old = conn;
-        } else {
-            connections.reserve_connection()?;
-            connections.insert_reserved(conn);
-        }
-        connections.unbind(at, local_port, &claim);
+        connections.reserve_connection(&conn_id, &claim)?;
+        connections.insert_reserved(conn);
+        connections.ports.release(at, local_port, &claim, Holder::Bound);
         Ok(())
     })?;
     counters::count(Mib::TcpActiveOpens);
@@ -5147,11 +5359,7 @@ pub fn tcp_listen(
     let claim = claim.into();
     let children = Arc::try_new(Children::new(backlog.min(MAX_BACKLOG))).map_err(|_| ENOMEM)?;
     with_tcp(|tables| {
-        let conflict = tables.conns.bind_owners(port).any(|owner| {
-            matches!(owner, BindOwner::Listener(other)
-                if tables.listener_conflict(other, at, &claim))
-        });
-        if conflict {
+        if tables.conns.ports.listener_conflict(at, port, &claim) {
             return Err(EADDRINUSE);
         }
         let id = ListenerId { at, port, generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed) };
@@ -5205,23 +5413,27 @@ pub fn tcp_set_backlog(id: ListenerId, backlog: usize) {
 /// taken, each reset so that its peer learns of it rather than wait on a
 /// connection nobody owns.
 pub fn tcp_unlisten(id: ListenerId) {
-    with_tcp(|tables| {
-        if let Some(index) = tables.listener_position(id) {
-            tables.listeners.remove(index);
-            if tables.listeners.wants_room().is_some() {
-                want_room();
-            }
-            tables.conns.remove_binding(id.port, |owner| {
-                matches!(owner, BindOwner::Listener(listener) if listener == id)
-            });
+    let children = with_tcp(|tables| {
+        let index = tables.listener_position(id)?;
+        let gone = tables.listeners.remove(index);
+        if tables.listeners.wants_room().is_some() {
+            want_room();
         }
+        tables.conns.ports.release(id.at, id.port, &gone.claim, Holder::Listener);
+        tables.conns.note_size();
+        Some(gone.children)
     });
     // With the listener gone, no segment makes another child.
-    let mut end = usize::MAX;
-    while end != 0 {
-        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
-            let conn = connections.established.get_mut(at);
-            if conn.parent == Some(id) {
+    let Some(children) = children else { return };
+    let mut more = true;
+    while more {
+        with_tcp_connections(|connections| {
+            for _ in 0..AT_ONCE {
+                let Some(at) = children.half_open.first().or(children.waiting.first()) else {
+                    more = false;
+                    break;
+                };
+                let mut conn = connections.hold(at);
                 if conn.state != TcpState::Closed {
                     conn.send_reset();
                 }
@@ -5229,10 +5441,8 @@ pub fn tcp_unlisten(id: ListenerId) {
                 conn.parent = None;
                 conn.parent_owner = None;
                 conn.orphaned = true;
-                connections.reap_at(at, now_ms());
             }
-            true
-        }));
+        });
     }
 }
 
@@ -5249,13 +5459,12 @@ pub(crate) fn tcp_accept_socket(id: ListenerId) -> Option<Result<ConnectionId, i
 }
 
 fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i32>> {
-    with_tcp_connections(|connections| {
-        let child = connections
-            .connections_on_port(id.port)
-            .filter(|conn| conn.parent == Some(id) && conn.acceptable())
-            .min_by_key(|conn| conn.accept_order)?
-            .id;
-        let conn = connections.get_mut(&child)?;
+    with_tcp(|tables| {
+        let first = tables.listener(id)?.children.waiting.first()?;
+        let mut conn = tables.conns.hold(first);
+        if !(conn.parent == Some(id) && conn.acceptable()) {
+            return None;
+        }
         if prepare_stream {
             if let Err(error) = conn.try_prepare_stream() {
                 return Some(Err(error));
@@ -5263,7 +5472,6 @@ fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i
         }
         conn.parent = None;
         conn.parent_owner = None;
-        conn.place = None;
         Some(Ok(conn.id))
     })
 }
@@ -5274,15 +5482,15 @@ fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i
 pub(crate) fn tcp_unaccept(id: ListenerId, child: &ConnectionId) -> bool {
     let notice = with_tcp(|tables| {
         let listener = tables.listener(id)?;
-        let (mut place, owner) = (Place::new(&listener.children), listener.owner.clone());
-        let conn = tables.conns.get_mut(child)?;
-        place.wait_for_accept();
-        conn.place = Some(place);
+        let (children, owner) = (listener.children.clone(), listener.owner.clone());
+        let mut conn = tables.conns.get_mut(child)?;
+        conn.children = Some(children);
+        conn.ahead = true;
         conn.parent = Some(id);
         conn.parent_owner = owner;
         // Another accept can have gone to sleep since.
-        wake_connection_waiters(conn);
-        Some(take_notice(conn))
+        wake_connection_waiters(&mut conn);
+        Some(take_notice(&mut conn))
     });
     let back = notice.is_some();
     if let Some(notice) = notice.flatten() {
@@ -5523,10 +5731,10 @@ pub fn tcp_recvmsg(
     resumed: bool,
 ) -> Result<RecvResult, i32> {
     with_tcp_connections(|connections| {
-        let Some(conn) = connections.get_mut(conn_id) else {
+        let Some(mut conn) = connections.get_mut(conn_id) else {
             return Ok(RecvResult::Closed);
         };
-        let result = recv_status(conn, into.len(), min, resumed)?;
+        let result = recv_status(&mut conn, into.len(), min, resumed)?;
         if let RecvResult::Data(len) = result {
             let skip = conn.skip();
             if let RecvInto::Copy(buf) = into {
@@ -5534,7 +5742,7 @@ pub fn tcp_recvmsg(
             }
             if !peek {
                 conn.consume_rx(skip, len);
-                update_window(conn);
+                update_window(&mut conn);
             }
         }
         if result == RecvResult::Empty && !peek {
@@ -5615,10 +5823,10 @@ pub(crate) fn tcp_reserve_receive(
     resumed: bool,
 ) -> Result<ReceiveReady, i32> {
     with_tcp_connections(|connections| {
-        let Some(conn) = connections.get_mut(id) else {
+        let Some(mut conn) = connections.get_mut(id) else {
             return Ok(ReceiveReady::Status(RecvResult::Closed));
         };
-        let status = recv_status(conn, cap, min, resumed)?;
+        let status = recv_status(&mut conn, cap, min, resumed)?;
         if let RecvResult::Data(len) = status {
             let token = NEXT_READER.fetch_add(1, Ordering::Relaxed);
             conn.rx_reader = token;
@@ -5723,17 +5931,14 @@ pub(crate) fn send_owed_signals() {
         return;
     }
     // One per hold, so that this needs no memory.
-    let mut end = usize::MAX;
-    while end != 0 {
-        let mut owner = None;
-        end = with_tcp_connections(|connections| connections.sweep(end, |connections, at| {
-            let conn = connections.established.get_mut(at);
-            if !core::mem::take(&mut conn.signal_owed) {
-                return true;
-            }
-            owner = conn.owner.as_ref().and_then(Weak::upgrade);
-            false
-        }));
+    let mut left = with_tcp_connections(|connections| connections.signals.len());
+    while left != 0 {
+        left -= 1;
+        let owner = with_tcp_connections(|connections| {
+            let mut conn = connections.hold(connections.signals.first()?);
+            conn.signal_owed = false;
+            conn.owner.as_ref().and_then(Weak::upgrade)
+        });
         if let Some(socket) = owner {
             socket.common.signal_owner(crate::signal::constants::SIGURG);
         }
@@ -5765,7 +5970,7 @@ pub fn tcp_recv_urgent(
 fn take_urgent(conn_id: &ConnectionId, seq: u32) -> bool {
     with_tcp_connections(|connections| {
         // Nobody else can have it from a connection that is gone.
-        let Some(conn) = connections.get_mut(conn_id) else {
+        let Some(mut conn) = connections.get_mut(conn_id) else {
             return true;
         };
         match conn.urgent_for_oob() {
@@ -5784,7 +5989,7 @@ fn take_urgent(conn_id: &ConnectionId, seq: u32) -> bool {
 /// it read in its place in the stream (POSIX recv).
 fn find_urgent(conn_id: &ConnectionId) -> Result<Option<(u32, u8)>, i32> {
     with_tcp_connections(|connections| {
-        let Some(conn) = connections.get_mut(conn_id) else {
+        let Some(mut conn) = connections.get_mut(conn_id) else {
             return Ok(None);
         };
         if conn.oobinline {
@@ -5911,7 +6116,7 @@ pub fn tcp_close_connection(
     reuse: bool,
 ) -> Result<(), &'static str> {
     with_tcp_connections(|connections| {
-        let conn = connections.get_mut(conn_id).ok_or("Connection not found")?;
+        let mut conn = connections.get_mut(conn_id).ok_or("Connection not found")?;
         conn.orphaned = true;
         conn.owner = None;
         conn.recv_shutdown = true;
@@ -5930,22 +6135,19 @@ pub fn tcp_close_connection(
                 conn.close_now();
             }
             TcpState::Established | TcpState::CloseWait => conn.queue_fin(),
-            TcpState::FinWait2 => {
-                conn.timer_since_ms = now_ms();
-                note_timer_deadline(conn.timer_since_ms + ORPHAN_FIN_WAIT2_MS);
-            }
-            TcpState::TimeWait => note_timer_deadline(conn.timer_since_ms + TIME_WAIT_MS),
+            TcpState::FinWait2 => conn.timer_since_ms = now_ms(),
             TcpState::SynReceived => {
                 conn.send_reset();
                 conn.close_now();
             }
             TcpState::SynSent | TcpState::Listen => conn.close_now(),
-            TcpState::FinWait1 | TcpState::Closing | TcpState::LastAck | TcpState::Closed => {}
+            TcpState::FinWait1
+            | TcpState::Closing
+            | TcpState::TimeWait
+            | TcpState::LastAck
+            | TcpState::Closed => {}
         }
         conn.release_finished_stream();
-        if conn.expired(now_ms()) {
-            connections.remove(conn_id);
-        }
         Ok(())
     })
 }
@@ -5972,17 +6174,15 @@ pub fn tcp_has_pending(id: ListenerId) -> bool {
 
 /// Return the number of connections ready for accept on a listener.
 pub fn tcp_pending_accept_depth(id: ListenerId) -> usize {
-    with_tcp_connections(|connections| {
-        connections
-            .connections_on_port(id.port)
-            .filter(|conn| conn.parent == Some(id) && conn.acceptable())
-            .count()
-    })
+    with_tcp(|tables| tables.listener(id).map_or(0, |listener| listener.children.waiting.len()))
 }
 
 /// Get connection state for debugging and introspection
 pub fn tcp_get_state(conn_id: &ConnectionId) -> Option<TcpState> {
-    with_tcp_connections(|connections| connections.get(conn_id).map(|c| c.state))
+    with_tcp_connections(|connections| {
+        let state = connections.get(conn_id).map(|conn| conn.state);
+        state.or(connections.waiting_position(conn_id).map(|_| TcpState::TimeWait))
+    })
 }
 
 // ============================================================================

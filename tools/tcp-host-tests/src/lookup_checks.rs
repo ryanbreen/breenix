@@ -231,8 +231,10 @@ fn tuple_hash(local_port: u16, remote_port: u16) -> u64 {
     fixture_hash::hash(&[0; 16], &key)
 }
 
-fn port_hash(port: u16) -> u64 {
-    fixture_hash::hash(&[0; 16], &port.to_be_bytes())
+/// The hashes of the counts that a holder of `port` is in, the one a bind asks for first.
+fn port_hashes(port: u16) -> Vec<u64> {
+    let keys = lookup_probe::port_keys(LOCAL_IP.into(), port);
+    keys.iter().map(|key| fixture_hash::hash(&[0; 16], key)).collect()
 }
 
 fn listener_hash(ip: [u8; 4], port: u16) -> u64 {
@@ -251,12 +253,14 @@ fn indexed_demux_and_bind_consult_only_their_buckets() {
     let target = 15000;
     let bind_port = 15001;
     let listen_port = 15002;
+    let bind_hash = port_hashes(bind_port)[0];
+    let apart = |port| port_hashes(port).iter().all(|hash| hash & 7 != bind_hash & 7);
     // Exclude the selected buckets by checking their low hash bits.
     for port in (16000..60000)
         .filter(|&port| {
             tuple_hash(port, PEER_PORT) & 7 != tuple_hash(target, PEER_PORT) & 7
-                && port_hash(port) & 7 != port_hash(bind_port) & 7
-                && port_hash(port + 1000) & 7 != port_hash(bind_port) & 7
+                && apart(port)
+                && apart(port + 1000)
                 && listener_hash(LOCAL_IP, port) & 7 != listener_hash(LOCAL_IP, listen_port) & 7
                 && listener_hash(LOCAL_IP, port) & 7 != listener_hash([0; 4], listen_port) & 7
         })
@@ -278,16 +282,16 @@ fn indexed_demux_and_bind_consult_only_their_buckets() {
         .find(|&port| tuple_hash(target, port) & 255 == tuple_hash(target, PEER_PORT) & 255)
         .unwrap();
     let other = active(target, peer).unwrap();
-    // The 96 unrelated endpoints of each kind grow the combined bind
-    // index to 512 buckets in this fixture.
+    // The 96 unrelated endpoints of each kind grow the index of the ports
+    // to 512 buckets in this fixture.
     let bind_collision = (60001..u16::MAX)
-        .find(|&port| port_hash(port) & 511 == port_hash(bind_port) & 511)
+        .find(|&port| port_hashes(port)[0] & 511 == bind_hash & 511)
         .unwrap();
     tcp_bind_port(LOCAL_IP, bind_collision, false).unwrap();
     let listener_collision = (60001..u16::MAX)
         .find(|&port| {
             listener_hash(LOCAL_IP, port) & 255 == listener_hash(LOCAL_IP, listen_port) & 255
-                && port_hash(port) & 511 != port_hash(bind_port) & 511
+                && port_hashes(port).iter().all(|hash| hash & 511 != bind_hash & 511)
         })
         .unwrap();
     listen(LOCAL_IP, listener_collision).unwrap();
@@ -444,7 +448,7 @@ fn a_pass_over_many_connections_masks_interrupts_a_few_at_a_time() {
     });
     let masked = crate::masked::longest(|| {
         assert_eq!(run_timers(), Some(2000));
-        assert_eq!(snmp_counters().unwrap().established, 0);
+        assert_eq!(snmp_counters().established, 0);
         assert_eq!(proc_net_tcp(false).unwrap().lines().count(), 1 + 20_000 + ids.len());
         send_owed_signals();
         tcp_unlisten(lookup_probe::seed_wildcard(15101, ProcessId(1)));
@@ -468,7 +472,8 @@ fn the_tables_shrink_with_a_distance_to_growing() {
     let mut ids: Vec<_> = (1..=400).map(|remote| active(15100, remote).unwrap()).collect();
     turn();
     let full = lookup_probe::table_sizes();
-    assert!(full.iter().all(|size| (400..=1024).contains(size)), "{full:?}");
+    // One port has one count at its address, and one for its version.
+    assert!((400..=1024).contains(&full[0]) && full[2] <= 8, "{full:?}");
     // Down to 100 nothing changes, and again up.
     for id in ids.drain(100..) { lookup_probe::remove(&id); turn(); }
     assert_eq!(lookup_probe::table_sizes(), full);
@@ -508,7 +513,7 @@ fn the_table_of_listeners_shrinks() {
         let size = lookup_probe::listener_table_size();
         assert!(size <= 8 || ids.len() >= size / 8, "{} listeners keep room for {size}", ids.len());
     }
-    assert!(lookup_probe::listener_table_size() <= 8 && lookup_probe::table_sizes()[1] <= 8);
+    assert!(lookup_probe::listener_table_size() <= 8 && lookup_probe::table_sizes()[2] <= 8);
 }
 
 /// A removal between two holds of a table moves another entry into the free
@@ -522,6 +527,14 @@ fn what_moves_between_two_holds_is_listed_once() {
         with_tcp_connections(|conns| conns.get_mut(&id).unwrap().state = TcpState::Established);
         id
     };
+    {
+        // The count of those that are open needs no walk.
+        let _fixture = Fixture::new();
+        let ids: Vec<_> = (1..=200).map(establish).collect();
+        assert_eq!(snmp_counters().established, 200);
+        ids[..3].iter().for_each(lookup_probe::remove);
+        assert_eq!(snmp_counters().established, 197);
+    }
     // `read` with the last connection moved to the first place after `skipped`
     // holds, and then ended, made again, and moved to the second place.
     let read = |skipped: usize, read: &dyn Fn() -> usize| {
@@ -553,7 +566,6 @@ fn what_moves_between_two_holds_is_listed_once() {
     };
     // The one hold of the listeners comes first.
     assert_eq!(read(1, &listed), 198);
-    assert_eq!(read(0, &|| snmp_counters().unwrap().established as usize), 198);
 
     let _fixture = Fixture::new();
     let listeners: Vec<_> = (15_200..15_400).map(|port| lookup_probe::seed_wildcard(port, ProcessId(1))).collect();

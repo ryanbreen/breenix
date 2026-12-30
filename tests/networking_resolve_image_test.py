@@ -15,8 +15,8 @@ SCRIPT = ROOT / 'scripts/create_ext2_disk.sh'
 
 class ResolverImageTests(unittest.TestCase):
     def check_seeds(self, source, destination, directory):
-        commands = re.findall(r'^\s*(printf .*) > "?' + re.escape(destination) + r'/(hosts|services)"?$', source, re.M)
-        self.assertEqual(len(commands), 2)
+        commands = re.findall(r'^\s*(printf .*) > "?' + re.escape(destination) + r'/(hosts)"?$', source, re.M)
+        self.assertEqual(len(commands), 1)
         etc = directory / 'etc'
         etc.mkdir()
         script = '\n'.join(command + ' > ' + shlex.quote(str(etc / filename)) for command, filename in commands)
@@ -24,7 +24,9 @@ class ResolverImageTests(unittest.TestCase):
         self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n127.0.1.1 breenix\n::1 localhost\n')
         links = re.findall(r'^\s*ln -s (\S+) "?' + re.escape(destination) + r'/resolv.conf"?$', source, re.M)
         self.assertEqual(links, ['/run/resolv.conf'], 'init writes there what the network says')
-        self.assertIn(b'http 80/tcp www\n', (etc / 'services').read_bytes())
+        # The names of ports are a file of their own.
+        self.assertRegex(source, r'cp -R "?(/etc-files|\$PROJECT_ROOT/userspace/programs/share/etc)/\.')
+        self.assertIn('http 80/tcp www www-http\n', (ROOT / 'userspace/programs/share/etc/services').read_text())
 
     def test_native_path_seeds(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -35,7 +37,8 @@ class ResolverImageTests(unittest.TestCase):
             repo = Path(temporary)
             for directory in ['scripts', 'userspace/programs/aarch64', 'fonts', 'target', 'stubs', 'docs/suites/frames', 'testdata']:
                 (repo / directory).mkdir(parents=True, exist_ok=True)
-            shutil.copy2(SCRIPT, repo / 'scripts/create_ext2_disk.sh')
+            for script in [SCRIPT, SCRIPT.with_name('manuals.py')]:
+                shutil.copy2(script, repo / 'scripts')
             shutil.copy2(ROOT / 'docs/suites/frames/PROVENANCE.json', repo / 'docs/suites/frames')
             # The Docker fixture only records argv, so its output has no filesystem to inspect.
             (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')
