@@ -9,13 +9,20 @@ This reads a BreenFS that is not mounted, and says what is wrong with it, one li
 finding. It changes nothing. After a crash or a loss of power no check is due: the next mount
 puts the journal in order. A mount that finds damage is read\-only, so that nothing gets worse.
 .PP
+A file system is clean only when a mount gives the newest state that was written to it. So these
+are errors too: a newest generation that a mount has to give up, and an entry of the journal that
+is not whole. The last entry can be like that after a loss of power that cut a write short, and
+nothing on the disk tells that from damage. A mount then gives the state before that entry, and
+the next write to the journal replaces it.
+.PP
 To check a file system that is mounted, such as the root, use
 .B breenfs scrub
 of
 .BR breenfs (8).
 .TP
 .B \-f, \-\-force
-Read all the data of the files as well, and compare it with its checksums
+Read all the data of the files as well, and compare it with its checksums. The data in the
+journal is always read
 .TP
 .B \-a, \-p, \-n, \-y
 Accepted because
@@ -25,7 +32,7 @@ passes them on. They change nothing here
 .B \-h, \-\-help, \-V, \-\-version
 Print usage or the version and exit
 .SH EXIT STATUS
-0 when the file system is clean, 4 when it is damaged, 8 when it could not be checked,
+0 when the file system is clean, 4 when it is damaged or lacks the end of its journal, 8 when it could not be checked,
 and 16 for a usage error, as fsck(8) has them.
 .SH SEE ALSO
 .BR mkfs.breenfs (8),

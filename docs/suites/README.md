@@ -555,7 +555,8 @@ scripts/test_image.py aarch64                          # target/ext2-aarch64-tes
 scripts/test_image.py --add COPY.img --arch x86_64     # put the same into a disk of your own
 ```
 
-A machine from an older image loses them with its next whole sync ([bdev](../../tools/bdev/README.md)).
+On a machine that is older than this rule, the next whole sync retires those that an earlier sync installed and nobody
+changed. It names the rest, such as the accounts, and leaves them ([bdev](../../tools/bdev/README.md)).
 
 ## Booting a suite
 

@@ -78,7 +78,10 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
   protected from mappings alone. A read-only device leaves its file as it is.
 - **The same bytes are mounted through one device at a time.** A mount is EBUSY while another device with a common
   part of the same file is mounted, unless neither device can be written (losetup(8) warns of this under
-  `--nooverlap`). Root can still open the second node and write to it, as to any disk.
+  `--nooverlap`). Root can still open the second node and write to it, as to any disk. An open for writing with
+  `O_EXCL`, which mkfs and fsck use, is for one program alone, on any disk: it is EBUSY while the device or another
+  with a common part of the file is mounted, is swap, or is open for writing, and until it is closed no other
+  program mounts one of them or opens one with `O_EXCL`.
 - **The file's filesystem does not end.** The device's open file is a user of its mount as any other: an unmount is
   EBUSY, with `MNT_FORCE` too, and after `MNT_DETACH` the filesystem runs until the device closes the file. The paired
   installer's root freeze, which makes writes fail, is EBUSY, since the filesystem on the device does not survive a

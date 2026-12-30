@@ -16,6 +16,7 @@ class ChildFailure(unittest.TestCase):
 fn run_boot_checks() {}
 fn reconcile_machine_state() {}
 fn apply_sysctls() {}
+mod init_disks { pub fn mount() -> Vec<String> { Vec::new() } }
 mod init_network { pub fn apply_saved_settings() -> bool { true } }
 fn run_boot_script() {}
 fn finish_boot_checks() {}
@@ -34,6 +35,7 @@ mod init_services {
         pub fn tick(&mut self) {}
         pub fn running(&self, _: &str) -> bool { ::std::env::args().nth(2).as_deref() != Some("bdm") }
         pub fn fallback_to_console(&mut self) { println!("LOGIN-FALLBACK"); }
+        pub fn record(&mut self, _: &[String]) {}
         pub fn run(self) -> ! { crate::std::process::exit(0) }
     }
 }

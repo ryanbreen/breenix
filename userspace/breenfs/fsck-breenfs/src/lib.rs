@@ -3,6 +3,7 @@
 //! mounts the volume, and what it cannot repair is mounted read-only.
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
+use newest::Newest;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 
 #[path = "../../../../tools/breenfs/src/check/mod.rs"]
 mod check;
+mod newest;
 #[path = "../../../../tools/breenfs/src/recovery_space.rs"]
 mod recovery_space;
 
@@ -75,11 +77,30 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             outcome.code = i32::from(UNCORRECTED);
         }
     }
-    let (status, end) = match outcome.code {
+    let mut damaged = match outcome.code {
         // The checker's 1 is for warnings alone, and that of fsck is for a repair.
-        0 | 1 => (0, "clean"),
-        4 => (UNCORRECTED, "damaged. Mount it read-only (-o ro), and copy what you need"),
+        0 | 1 => false,
+        4 => true,
         _ => return unchecked(outcome.fatal.as_deref().unwrap_or("could not be read")),
+    };
+    let mut cut = false;
+    match newest::look(path) {
+        Newest::Mounted => {}
+        Newest::Cut(why) => {
+            cut = true;
+            outcome.lines.push(format!("error {why}"));
+        }
+        Newest::Lost(why) => {
+            damaged = true;
+            outcome.lines.push(format!("error {why}"));
+        }
+    }
+    let (status, end) = if damaged {
+        (UNCORRECTED, "damaged. Mount it read-only (-o ro), and copy what you need")
+    } else if cut {
+        (UNCORRECTED, "not clean. A mount gives the state before that entry")
+    } else {
+        (0, "clean")
     };
     let shown = bu_diag::option_value(device);
     let said = bu_diag::stdout(|out| {

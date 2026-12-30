@@ -79,6 +79,7 @@ mod console_mode {
     fn apply_sysctls() {
         assert!(!SYSCTLS.swap(true, Ordering::Relaxed));
     }
+    mod init_disks { pub fn mount() -> Vec<String> { Vec::new() } }
     mod init_network {
         pub fn apply_saved_settings() -> bool {
             assert!(super::RECONCILED.load(super::Ordering::Relaxed), "the network settings follow reconciliation");
@@ -99,6 +100,7 @@ mod console_mode {
                            "only PID 1 applies the sysctl files before loading services");
                 Self(scope, publish)
             }
+            pub fn record(&mut self, _: &[String]) {}
             pub fn run(self) -> ! { std::panic::panic_any((self.0, self.1)) }
         }
     }

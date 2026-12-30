@@ -30,8 +30,13 @@ The turn of the file system in
 .BR fsck (1)
 \-A: 1, then 2, and 0 for no check. 0 if it is missing.
 .PP
-The kernel mounts / and /home itself, so they need no line. The service shares runs
-"mount \-a" when the network is up.
+The kernel mounts / and /home itself, so they need no line.
+.BR init (8)
+mounts the disks of this computer at each start, before the services and without a network.
+One that is missing or damaged is named on the console and in /var/log/init.log, and the start
+goes on, after 30 seconds at the latest. Shares, and lines with the option _netdev, are for the
+service shares, which mounts them when the network is up. The image for a cloud machine has no
+such service.
 .SH EXAMPLE
 .EX
 LABEL=PHOTOS  /srv/photos  vfat  defaults,nofail  0 2

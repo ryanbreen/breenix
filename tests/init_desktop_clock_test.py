@@ -24,6 +24,8 @@ static AMBIENT_APPS: AtomicU64 = AtomicU64::new(0);
 fn publish_log_boot_id(_: bool) { panic!("standalone log identity already prepared") }
 fn run_boot_checks() {}
 fn reconcile_machine_state() {}
+#[allow(dead_code)]
+mod init_disks { pub fn mount() -> Vec<String> { Vec::new() } }
 mod init_network { pub fn apply_saved_settings() -> bool { true } }
 fn run_boot_script() -> Option<i32> { Some(8) }
 // Public so the fake process boundary is also valid when startup no longer calls it.
@@ -107,6 +109,7 @@ pub mod init_services {
   }
   pub fn stop_for_sequence(&mut self) -> Result<(), String> { panic!("standalone stop") }
   pub fn poweroff(&mut self) {}
+  pub fn record(&mut self, _: &[String]) {}
   pub fn run(self) -> ! { panic!("end of init loop") }
  }
 }
