@@ -173,6 +173,9 @@ def states():
             ("RST far away", 0, RST, 500000000, 0, 0), ("data", 1, ACK, 101, 501, 5),
             ("RST", 0, RST | ACK, 501, 106, 0), ("ACK after it", 1, ACK, 106, 501, 0),
             ("SYN after it", 1, SYN, 700, 0, 0)))
+        run(kind + " TCP, a SYN of the one that did not begin", flow(
+            ("SYN", 1, SYN, 100, 0, 0), ("SYN ACK", 0, SYN | ACK, 500, 101, 0), ("ACK", 1, ACK, 101, 501, 0),
+            ("SYN back", 0, SYN, 9000, 0, 0), ("RST", 1, RST, 101, 0, 0), ("SYN back after it", 0, SYN, 9000, 0, 0)))
         run(kind + " TCP, refused", flow(
             ("SYN", 1, SYN, 100, 0, 0), ("RST ACK", 0, RST | ACK, 0, 101, 0), ("SYN again", 1, SYN, 100, 0, 0)))
         run(kind + " TCP, far from the window", flow(
@@ -223,7 +226,10 @@ def states():
         steps.append(("unreachable, of nothing", two, one, icmp(two, one, errors[0][1], errors[0][2], b"\0\0\0\0", quote(*unknown))))
         steps.append(("unreachable, cut short", two, one, icmp(two, one, errors[0][1], errors[0][2], b"\0\0\0\0", quote(*known)[:10])))
         steps.append(("from another address", two, one, icmp(two, one, errors[0][1], errors[0][2], b"\0\0\0\0", quote(*known))))
+        back = quote(*udp(two, one, 53, a))
+        steps.append(("unreachable, to the packet's target", one, two, icmp(one, two, errors[0][1], errors[0][2], b"\0\0\0\0", quote(*known))))
         steps.append(("UDP back", two, one, udp(two, one, 53, a)))
+        steps.append(("unreachable, of that", one, two, icmp(one, two, errors[0][1], errors[0][2], b"\0\0\0\0", back)))
         run(kind + " ICMP errors", steps)
         ask, tell = (128, 129) if ":" in one else (8, 0)
         run(kind + " echo", [
@@ -614,6 +620,20 @@ def timeouts():
     nft("add element inet t s { 9 timeout 10s }")
     raw(one, two, udp(one, two, 4000, 9))
     show("added again", was)
+    # An interval, and what is for every other port, leave whole.
+    was = table("\tmap m { type inet_service : verdict; flags interval, timeout; "
+                "elements = { 9-12 timeout 1s : drop, 20-22 : drop, * timeout 1s : drop } }\n"
+                + base(["udp dport vmap @m", 'counter comment "passed"']))
+    for wait in (0, 1.2):
+        time.sleep(wait)
+        for port in (10, 21, 99):
+            raw(one, two, udp(one, two, 4000, port))
+            was = show("port %d after %s seconds" % (port, wait), was)
+    print(subprocess.run(["nft", "list", "map", "inet", "t", "m"], text=True, capture_output=True).stdout)
+    nft("add element inet t m { 50-60 : drop, 11-13 : drop }")
+    for port in (10, 11, 55, 99):
+        raw(one, two, udp(one, two, 4000, port))
+        was = show("port %d, others added" % port, was)
 
 
 def main():

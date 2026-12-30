@@ -329,8 +329,19 @@ fn deliver(
     pass: &mut Pass,
     on_tcp: impl FnOnce(),
 ) -> Result<Handled, Mib> {
-    // RFC 1122 3.2.1.3: 127/8 must never arrive from a physical network.
-    if !local_delivery && (ip.src_ip[0] == 127 || ip.dst_ip[0] == 127) {
+    let config = super::config();
+    // What no other host can have sent: to or from 127/8, or from a group or
+    // everybody (RFC 1122 section 3.2.1.3), or from this host, which hears itself
+    // by loopback alone. One without an address yet asks all others.
+    let forged = match ip.src_ip {
+        [0, 0, 0, 0] => ip.dst_ip != [255; 4] && !is_multicast(ip.dst_ip),
+        from => {
+            is_multicast(from)
+                || super::is_local_addr_in(&config, from)
+                || super::is_broadcast_addr_in(&config, from)
+        }
+    };
+    if !local_delivery && (forged || ip.dst_ip[0] == 127) {
         return Err(Mib::IpInAddrErrors);
     }
     // Reject corrupt headers before DHCP can configure an address.
@@ -342,7 +353,6 @@ fn deliver(
         return Ok(Handled::Done);
     }
 
-    let config = super::config();
     let to_many = super::is_broadcast_addr_in(&config, ip.dst_ip)
         || is_multicast(ip.dst_ip) && igmp::joined(ip.link, ip.dst_ip);
 

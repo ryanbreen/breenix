@@ -16,8 +16,13 @@ use super::track::Seen;
 pub struct Device {
     pub index: u32,
     pub name: [u8; 16],
-    /// Its ARPHRD_ number, as netdevice(7) tells it.
+    /// Its ARPHRD_ number, as netdevice(7) tells it, from the libc crate.
     pub kind: u16,
+}
+
+impl Device {
+    pub const LOOPBACK: u16 = 772;
+    pub const ETHERNET: u16 = 1;
 }
 
 /// A packet as rules see it: whole, though its bytes can be in two pieces.

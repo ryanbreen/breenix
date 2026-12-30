@@ -8,6 +8,11 @@
 //! is established leaves only when its time is over, whatever else comes: with a
 //! part full of those, the first packet of a new connection is dropped.
 //!
+//! Anybody can put any address into a packet that comes in. So a connection is
+//! known also by whether it goes over `lo`, and on a wire by which of its ends is
+//! this host: a packet that does not go the way of its end is not of the
+//! connection. No packets from outside alone can make one established.
+//!
 //! What the states mean is of nft(8), "CONNTRACK EXPRESSIONS", and how long a
 //! silent connection stays is of the kernel documentation of Linux, "Netfilter
 //! Conntrack Sysfs variables", as are its answers to each kind of packet by
@@ -15,7 +20,7 @@
 
 use alloc::vec::Vec;
 
-use super::run::{transport, Packet};
+use super::run::{transport, Device, Packet};
 use super::track_tcp::{Fits, Segment, Stage, Tcp};
 use crate::random::siphash;
 use crate::sync::IrqSpinLock;
@@ -68,23 +73,25 @@ struct Key {
     protocol: u8,
     /// Its IP version, and of an ICMP question its type and which end asks.
     kind: u8,
+    /// It goes over `lo`.
+    looped: bool,
 }
 
 impl Key {
-    /// The key, and whether `from` is its second end.
+    /// The key on a wire, and whether `from` is its second end.
     fn new(v6: bool, protocol: u8, from: ([u8; 16], u16), to: ([u8; 16], u16)) -> (Self, bool) {
         let swapped = from > to;
         let ends = if swapped { [to, from] } else { [from, to] };
-        (Self { ends, protocol, kind: v6.into() }, swapped)
+        (Self { ends, protocol, kind: v6.into(), looped: false }, swapped)
     }
 
     fn hash(&self, key: &[u8; 16]) -> usize {
-        let mut bytes = [0; 38];
+        let mut bytes = [0; 39];
         for ((address, port), out) in self.ends.iter().zip(bytes.chunks_exact_mut(18)) {
             out[..16].copy_from_slice(address);
             out[16..].copy_from_slice(&port.to_ne_bytes());
         }
-        (bytes[36], bytes[37]) = (self.protocol, self.kind);
+        bytes[36..].copy_from_slice(&[self.protocol, self.kind, self.looped.into()]);
         siphash::hash(key, &bytes) as usize
     }
 }
@@ -177,7 +184,7 @@ fn belongs(packet: &Packet) -> Belongs {
                 // Unreachable, source quench, redirect, time exceeded, and
                 // parameter problem, and IPv6's four errors.
                 (false, 3 | 4 | 5 | 11 | 12) | (true, 1..=4) => {
-                    quoted(packet, at + 8).map_or(Belongs::Invalid, |(key, second)| Belongs::About(key, second))
+                    quoted(packet, at + 8, to).map_or(Belongs::Invalid, |(key, second)| Belongs::About(key, second))
                 }
                 // Groups, and neighbor discovery.
                 (true, 130..=136 | 143 | 151) => Belongs::None,
@@ -191,14 +198,16 @@ fn belongs(packet: &Packet) -> Belongs {
     }
 }
 
-/// The connection of the packet that an ICMP error quotes at `at`, and whether
-/// the second end sent that.
-fn quoted(packet: &Packet, at: usize) -> Option<(Key, bool)> {
+/// The connection of the packet that an ICMP error to `sender` quotes at `at`, and
+/// whether the second end sent that. An error goes to who sent the packet. The
+/// quoted lengths and TCP's numbers may be anything, as on Linux: nothing here
+/// trusts them, and TCP looks at the numbers itself.
+fn quoted(packet: &Packet, at: usize, sender: [u8; 16]) -> Option<(Key, bool)> {
     let load = |place: usize, out: &mut [u8]| packet.load(at + place, out);
     let (protocol, header) = transport(packet.v6, &load)?;
     let (from, to) = ends(packet.v6, &load)?;
     let mut start = [0; 8];
-    if !load(header, &mut start) {
+    if from != sender || !load(header, &mut start) {
         return None;
     }
     let word = |place: usize| u16::from_be_bytes([start[place], start[place + 1]]);
@@ -227,6 +236,8 @@ struct Entry {
     key: Key,
     /// The second end of the key began it.
     second: bool,
+    /// Its first packet went out.
+    out: bool,
     status: u32,
     tcp: Option<Tcp>,
     /// The next in its chain.
@@ -238,7 +249,11 @@ impl Entry {
         let ends = self.tcp.is_some_and(|tcp| !tcp.is_open());
         match self.status & (REPLIED | ASSURED) {
             _ if self.tcp.is_some_and(|tcp| matches!(tcp.stage, Stage::Reset(_))) => Standing::Asked,
-            both if both == REPLIED | ASSURED && !ends => Standing::Established,
+            // Whoever forges a question to UDP can go on after the answer to it,
+            // which he never sees.
+            both if both == REPLIED | ASSURED && !ends && (self.tcp.is_some() || self.out || self.key.looped) => {
+                Standing::Established
+            }
             0 | ASSURED => Standing::Asked,
             _ => Standing::Answered,
         }
@@ -368,9 +383,11 @@ impl Table {
     /// Note a packet at `now`, in milliseconds, and tell what it is. A packet
     /// that begins a connection comes with that, for `add` once it has passed.
     pub fn look(&self, packet: &Packet, now: u64) -> (Seen, Option<Birth>) {
+        let out = packet.output.index != 0;
+        let looped = (if out { packet.output } else { packet.input }).kind == Device::LOOPBACK;
         let (key, second, part) = match belongs(packet) {
-            Belongs::To(key, second, part) => (key, second, part),
-            Belongs::About(key, second) => return (self.related(&key, second, now), None),
+            Belongs::To(key, second, part) => (Key { looped, ..key }, second, part),
+            Belongs::About(key, second) => return (self.related(Key { looped, ..key }, second, out, now), None),
             Belongs::None => return (Seen::of(UNTRACKED), None),
             Belongs::Invalid => return (Seen::of(INVALID), None),
         };
@@ -385,6 +402,9 @@ impl Table {
                 Part::Icmp { answers } => answers,
                 _ => same || second != entry.second,
             };
+            if !looped && (entry.out != reply) != out {
+                return (Seen::of(INVALID), None);
+            }
             let fits = match (&mut entry.tcp, &part) {
                 (Some(tcp), Part::Tcp(segment)) => tcp.take(reply.into(), segment),
                 _ => Fits::Yes,
@@ -420,19 +440,30 @@ impl Table {
             Part::Tcp(segment) => Some(Tcp::new(&segment)),
             _ => None,
         };
-        let entry = Entry { key, second, status: 0, tcp, next: NONE };
+        let entry = Entry { key, second, out, status: 0, tcp, next: NONE };
         (entry.seen(false), Some(Birth { entry }))
     }
 
-    /// What an ICMP error about a connection's packet is.
-    fn related(&self, key: &Key, second: bool, now: u64) -> Seen {
-        let (shelf, chain) = self.place(key);
-        let shelf = shelf.lock();
-        let Some(entry) = shelf.find(key, chain, now).and_then(|at| shelf.entries[at].as_ref()) else {
-            return Seen::of(INVALID);
+    /// What an ICMP error is, which goes `out` or comes in, about a packet of the
+    /// second end or the first.
+    fn related(&self, key: Key, second: bool, out: bool, now: u64) -> Seen {
+        let known = |key: Key| {
+            let (shelf, chain) = self.place(&key);
+            let shelf = shelf.lock();
+            shelf.find(&key, chain, now).and_then(|at| shelf.entries[at])
         };
-        // It goes the other way than the packet that it is about.
-        Seen { state: RELATED, entry: Some((second == entry.second, entry.status)) }
+        // This host also tells itself, over `lo`, of what it cannot send by a wire.
+        let entry = known(key).or_else(|| known(Key { looped: false, ..key }).filter(|_| key.looped));
+        // It goes the other way than the packet that it is about, which has been
+        // there. Linux takes one about an answer also before there is any.
+        let fits = |entry: &Entry| {
+            let answer = second != entry.second;
+            key.looped || (entry.out != answer) != out && (!answer || entry.status & REPLIED != 0)
+        };
+        match entry.filter(fits) {
+            Some(entry) => Seen { state: RELATED, entry: Some((second == entry.second, entry.status)) },
+            None => Seen::of(INVALID),
+        }
     }
 
     /// Add a connection whose first packet has passed. False when there is no

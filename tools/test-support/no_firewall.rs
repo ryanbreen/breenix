@@ -55,7 +55,7 @@ impl Dump {
         match *self {}
     }
 
-    pub fn next(&mut self, _room: usize, _now: u64) -> Result<Vec<u8>, i32> {
+    pub fn next(&mut self, _room: usize) -> Result<Vec<u8>, i32> {
         match *self {}
     }
 }

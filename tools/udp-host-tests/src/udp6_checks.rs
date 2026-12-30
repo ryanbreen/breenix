@@ -167,6 +167,9 @@ fn datagrams_cross_the_link_with_a_checksum() {
         (sk, group)
     };
     other.ops().bind(&other, &at(UNSPECIFIED, group, 0)).unwrap();
+    // From no address only ICMPv6 comes. Linux takes others as well.
+    let nobody = try_build_udp6_packet(&UNSPECIFIED, &ipv6::ALL_NODES, 700, group, b"no").unwrap();
+    arrive(UNSPECIFIED, ipv6::ALL_NODES, 17, 1, &nobody);
     arrive(PEER, ipv6::ALL_NODES, 17, 1, &datagram(ipv6::ALL_NODES, group, b"many"));
     assert_eq!((received(&all).data, received(&other).data), (b"many".to_vec(), b"many".to_vec()));
 }

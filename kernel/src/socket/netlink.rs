@@ -268,7 +268,7 @@ impl NetlinkSock {
             return Ok(());
         };
         let room = if room < 4096 { 8192 } else { room.min(32768) };
-        let part = dump.next(room, firewall::now_ms())?;
+        let part = dump.next(room)?;
         let len = part.len();
         self.with_state(|s| {
             s.rx.try_reserve(1).map_err(|_| ENOBUFS)?;

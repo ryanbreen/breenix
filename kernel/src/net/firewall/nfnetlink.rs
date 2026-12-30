@@ -571,7 +571,7 @@ fn element_of<'a>(set: &'a Set, attribute: &Attribute, now: u64) -> Result<(&'a 
     let [_, key, _, flags] = attribute.nested().table::<4>(0b1010)?;
     let flags = flags.map_or(Ok(0), |flags| flags.u32())?;
     if flags & set::EVERY != 0 {
-        return Ok((&[], set.every.as_ref().ok_or(ENOENT)?));
+        return Ok((&[], set.every(now).ok_or(ENOENT)?));
     }
     let key = Draft::key(set, key.ok_or(EINVAL)?)?;
     let at = set.get(&key[..set.key_len], flags & set::END != 0, now).ok_or(ENOENT)?;
@@ -585,7 +585,8 @@ struct Header {
     sequence: u32,
     port: u32,
     generation: u32,
-    /// Milliseconds, for how long an element still stays.
+    /// Milliseconds, for which elements are there and how long they stay. A list has
+    /// them all as they were when it was asked for.
     now: u64,
 }
 
@@ -802,10 +803,10 @@ impl Dump {
     }
 
     /// Its next datagram, of `room` bytes or less unless one thing alone is
-    /// longer. `now` is in milliseconds.
-    pub fn next(&mut self, room: usize, now: u64) -> Result<Vec<u8>, i32> {
+    /// longer.
+    pub fn next(&mut self, room: usize) -> Result<Vec<u8>, i32> {
         let mut out = Writer::new();
-        (self.to.flags, self.to.now) = (MULTI, now);
+        self.to.flags = MULTI;
         while !self.ended {
             let (len, before) = (out.len(), (self.table, self.item, self.place));
             let went = self.step(&mut out, room);
@@ -849,7 +850,7 @@ impl Dump {
                 self.place += 1;
             }
             if self.place == set.len() && out.len() < most {
-                if let Some(element) = &set.every {
+                if let Some(element) = set.every(now) {
                     write_element(out, &[], element, rules, now);
                 }
                 self.place += 1;

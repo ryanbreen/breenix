@@ -241,10 +241,9 @@ fn device(link: Link, names: Option<&super::interface::Names>) -> Device {
     Device {
         index: link.index() as u32,
         name: names.map_or([0; 16], |names| *names.get(link)),
-        // Of the libc crate's ARPHRD_*.
         kind: match link {
-            Link::Loopback => 772,
-            Link::Ethernet => 1,
+            Link::Loopback => Device::LOOPBACK,
+            Link::Ethernet => Device::ETHERNET,
         },
     }
 }

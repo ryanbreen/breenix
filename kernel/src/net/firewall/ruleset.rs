@@ -481,10 +481,15 @@ fn absent(act: Act, attribute: Attribute) -> Result<(), Fault> {
 }
 
 impl Draft {
-    /// A copy of `current` to change at `now`, in milliseconds.
+    /// A copy of `current` to change at `now`, in milliseconds, without the elements
+    /// whose time is over.
     pub fn new(current: &Ruleset, now: u64) -> Result<Self, i32> {
+        let mut next = current.copy()?;
+        for set in next.sets.iter_mut().flatten().filter(|set| set.is_stale(now)) {
+            *set = Arc::try_new(set.copy(now)?).map_err(|_| ENOMEM)?;
+        }
         Ok(Self {
-            next: current.copy()?,
+            next,
             set_ids: Vec::new(),
             rule_ids: Vec::new(),
             tangled: false,
@@ -697,6 +702,9 @@ impl Draft {
             return Err(mode.fault(EOPNOTSUPP));
         }
         if let Some(handle) = handle {
+            if hook.or(policy).or(kind).is_some() {
+                return Err(EOPNOTSUPP.into());
+            }
             return self.rename(at, handle, name.ok_or(EINVAL)?, audience);
         }
         let name = name.ok_or(EINVAL)?;
@@ -1000,6 +1008,12 @@ impl Draft {
                 if flags & EXCLUSIVE != 0 || !same {
                     return Err(name.fault(EEXIST));
                 }
+                let set = self.set_mut(place)?;
+                (set.timeout, set.collect) = (time(timeout)?, collect_ms);
+                if size != 0 {
+                    set.size = size;
+                }
+                self.tell_set(false, at, place, audience);
                 return Ok(push(&mut self.set_ids, (id, place))?);
             }
         }
@@ -1028,16 +1042,18 @@ impl Draft {
         if state & set::ANONYMOUS != 0 {
             push(&mut self.touched, (place, self.message))?;
         }
-        if let Some(set) = self.next.set(place) {
-            audience.told(false, &Change::Set(&self.next.tables[at], set), &self.next);
-        }
+        self.tell_set(false, at, place, audience);
         Ok(())
     }
 
-    fn drop_set(&mut self, at: usize, place: u32, audience: &mut dyn Audience) -> Result<(), i32> {
+    fn tell_set(&self, gone: bool, at: usize, place: u32, audience: &mut dyn Audience) {
         if let Some(set) = self.next.set(place) {
-            audience.told(true, &Change::Set(&self.next.tables[at], set), &self.next);
+            audience.told(gone, &Change::Set(&self.next.tables[at], set), &self.next);
         }
+    }
+
+    fn drop_set(&mut self, at: usize, place: u32, audience: &mut dyn Audience) -> Result<(), i32> {
+        self.tell_set(true, at, place, audience);
         self.table_mut(at)?.sets.retain(|&other| other != place);
         self.next.sets[place as usize] = None;
         // The place may be another's before the batch is over.
@@ -1086,39 +1102,21 @@ impl Draft {
         let list = list.ok_or(EINVAL)?;
         let set = self.next.set(place).ok_or(ENOENT)?;
         self.changes(at, place, set)?;
-        let mut every = None;
         let mut new = Vec::new();
         for attribute in list.nested().each() {
             let attribute = attribute?;
-            let (key, element) = self.element(at, set, attribute).map_err(|fault| attribute.fault(fault.errno))?;
-            let Some(key) = key else {
-                every = Some((element, attribute));
-                continue;
-            };
-            push(&mut new, New { key, element, at: attribute.at })?;
+            push(&mut new, self.element(at, set, attribute).map_err(|fault| attribute.fault(fault.errno))?)?;
         }
-        let only_new = flags & EXCLUSIVE != 0;
-        let (interval, now, message) = (set.is(set::INTERVAL), self.now, self.message);
-        let leads = set.is(set::MAP);
-        let set = self.set_mut(place)?;
-        if let Some((element, attribute)) = &every {
-            match &set.every {
-                Some(there) if only_new || there.verdict != element.verdict => return Err(attribute.fault(EEXIST)),
-                Some(_) => every = None,
-                None => set.every = Some(element.clone()),
-            }
-        }
-        let new = set.add(new, only_new, now)?;
+        let (interval, leads) = (set.is(set::INTERVAL), set.is(set::MAP));
+        let new = self.set_mut(place)?.add(new, flags & EXCLUSIVE != 0)?;
         if interval && !new.is_empty() {
-            push(&mut self.touched, (place, message))?;
+            push(&mut self.touched, (place, self.message))?;
         }
         if let Some(set) = self.next.set(place) {
             let table = &self.next.tables[at];
             for New { key, element, .. } in &new {
-                audience.told(false, &Change::Element(table, set, &key[..set.key_len], element), &self.next);
-            }
-            if let Some((element, _)) = &every {
-                audience.told(false, &Change::Element(table, set, &[], element), &self.next);
+                let key = key.as_ref().map_or(&[][..], |key| &key[..set.key_len]);
+                audience.told(false, &Change::Element(table, set, key, element), &self.next);
             }
         }
         self.untangled(at, leads)
@@ -1132,9 +1130,8 @@ impl Draft {
         Ok(())
     }
 
-    /// The element in `attribute` for `set`, without a key when it is for every
-    /// one.
-    fn element(&self, at: usize, set: &Set, attribute: Attribute) -> Result<(Option<set::Key>, Element), Fault> {
+    /// The element in `attribute` for `set`.
+    fn element(&self, at: usize, set: &Set, attribute: Attribute) -> Result<New, Fault> {
         let [_, key, data, flags, timeout, expires, words, _, _] =
             attribute.nested().table::<9>(known(&[1, 2, 3, 4, 5, 6, 8]))?;
         let flags = flags.map_or(Ok(0), |flags| flags.u32())?;
@@ -1161,14 +1158,22 @@ impl Draft {
         }
         // What cannot be reached is for good.
         const LONGEST: u64 = 1 << 48;
-        let timeout = timeout.map_or(Ok(set.timeout), |timeout| timeout.u64())?.min(LONGEST);
-        let stays = expires.map_or(Ok(timeout), |expires| expires.u64())?.min(timeout);
+        // 0 says nothing.
+        let time = |time: Option<Attribute>| {
+            let time = time.map_or(Ok(0), |time| time.u64())?.min(LONGEST);
+            Ok::<_, Fault>(Some(time).filter(|time| *time != 0))
+        };
+        let (timeout, expires) = (time(timeout)?.unwrap_or(set.timeout.min(LONGEST)), time(expires)?);
+        if expires.is_some_and(|expires| expires > timeout) {
+            return Err(if timeout == 0 { EOPNOTSUPP } else { ERANGE }.into());
+        }
         let userdata = match words {
             None => None,
             Some(_) => Some(Arc::try_new(userdata(words)?).map_err(|_| ENOMEM)?),
         };
-        let expires = if timeout == 0 || end { 0 } else { self.now + stays.max(1) };
-        Ok((key, Element { end, verdict, timeout: if end { 0 } else { timeout }, expires, userdata }))
+        let (timeout, until) = if end || timeout == 0 { (0, 0) } else { (timeout, self.now + expires.unwrap_or(timeout)) };
+        let element = Element { end, verdict, timeout, expires: until, userdata };
+        Ok(New { key, element, expires: expires.is_some() && !end, at: attribute.at })
     }
 
     /// The key in `attribute`, of the set's length.
@@ -1187,10 +1192,8 @@ impl Draft {
         let (at, place, list) = self.elements(family, a)?;
         let set = self.next.set(place).ok_or(ENOENT)?;
         self.changes(at, place, set)?;
-        let (mut places, mut every) = (Vec::new(), list.is_none() && set.every.is_some());
-        // The copy to change has none whose time is over, so places are its.
         let now = self.now;
-        let set = &*self.set_mut(place)?;
+        let (mut places, mut every) = (Vec::new(), list.is_none() && set.every(now).is_some());
         match list {
             None => {
                 places.try_reserve_exact(set.len()).map_err(|_| ENOMEM)?;
@@ -1201,12 +1204,15 @@ impl Draft {
                     let attribute = attribute?;
                     let [_, key, _, flags, ..] = attribute.nested().table::<12>(known(&[1, 2, 3, 4, 5, 6, 8]))?;
                     let flags = flags.map_or(Ok(0), |flags| flags.u32())?;
+                    if flags & !(set::END | set::EVERY) != 0 {
+                        return Err(attribute.fault(EOPNOTSUPP));
+                    }
                     let found = if flags & set::EVERY != 0 {
-                        every |= set.every.is_some();
-                        set.every.as_ref().map(|_| None).ok_or(ENOENT)
+                        every |= set.every(now).is_some();
+                        set.every(now).map(|_| None).ok_or(ENOENT)
                     } else {
                         let key = Self::key(set, key.ok_or(attribute.fault(EINVAL))?).map_err(|fault| attribute.fault(fault.errno))?;
-                        set.place(&key[..set.key_len], flags & set::END != 0, now).map(Some)
+                        set.place(&key[..set.key_len], flags & set::END != 0).map(Some)
                     };
                     match found {
                         Ok(Some(place)) => push(&mut places, place)?,
@@ -1222,15 +1228,12 @@ impl Draft {
             for (key, element) in places.iter().filter_map(|&at| set.element(at, now)) {
                 audience.told(true, &Change::Element(table, set, key, element), &self.next);
             }
-            if let Some(element) = set.every.as_ref().filter(|_| every) {
+            if let Some(element) = set.every(now).filter(|_| every) {
                 audience.told(true, &Change::Element(table, set, &[], element), &self.next);
             }
         }
         let set = self.set_mut(place)?;
-        set.remove(places);
-        if every {
-            set.every = None;
-        }
+        set.remove(places, every);
         if set.is(set::INTERVAL) {
             push(&mut self.touched, (place, self.message))?;
         }

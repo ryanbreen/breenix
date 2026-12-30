@@ -134,8 +134,8 @@ pub struct Tcp {
     pub stage: Stage,
     /// The one that asked for the connection, or was seen first, and the other.
     sides: [Side; 2],
-    /// A side has asked again, for a new connection in this one's place.
-    again: Option<(u8, Side)>,
+    /// The first has asked again, for a new connection in this one's place.
+    again: Option<Side>,
     /// Its beginning was not seen.
     joined: bool,
 }
@@ -208,23 +208,20 @@ impl Tcp {
             (Stage::Asked, ACK) if from == 1 => return Fits::Yes,
             (Stage::Asked | Stage::Crossed, _) => return Fits::No,
             (Stage::Over, SYN) => return Fits::Anew,
-            (Stage::Reset(by), SYN) if by == from => return Fits::Anew,
+            // Whoever answered does not ask in the same connection.
+            (_, SYN) if from == 1 => return Fits::No,
+            (Stage::Reset(0), SYN) => return Fits::Anew,
             // The other may know no more of this connection. Its answer tells.
-            (Stage::Reset(_), SYN) => {
-                self.again = Some((from, Side::asking(segment)));
+            (_, SYN) => {
+                self.again = Some(Side::asking(segment));
                 return Fits::Yes;
             }
-            (_, SYN) if from == 0 => {
-                self.again = Some((from, Side::asking(segment)));
-                return Fits::Yes;
-            }
-            (_, SYN) => return Fits::No,
             _ => {}
         }
-        if let Some((asking, begun)) = self.again.filter(|(asking, begun)| *asking != from && segment.ack == begun.end) {
+        if let Some(begun) = self.again.filter(|begun| from == 1 && segment.ack == begun.end) {
             match segment.flags ^ ACK {
                 SYN => {
-                    self.answered(asking, begun, segment);
+                    self.answered(0, begun, segment);
                     return Fits::Yes;
                 }
                 RST => {
@@ -258,8 +255,10 @@ impl Tcp {
             }
             return Fits::Yes;
         }
-        // RFC 5961 section 5.2.
-        if !acks || after(segment.ack, it.end) || after(me.acked.wrapping_sub(me.window.max(1)), segment.ack) {
+        // RFC 5961 section 5.2. The one that asked has only the answer to
+        // acknowledge at first, and with less than that it may not have seen it.
+        let old = if self.stage == Stage::Answered && from == 0 { 0 } else { me.window.max(1) };
+        if !acks || after(segment.ack, it.end) || after(me.acked.wrapping_sub(old), segment.ack) {
             return Fits::No;
         }
         let shift = me.scale.filter(|_| segment.flags & SYN == 0).unwrap_or(0);

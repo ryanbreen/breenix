@@ -1,5 +1,5 @@
-//! The table of connections. What Linux says of the same packets is in
-//! tools/firewall-suite.
+//! The table of connections, of a host with the addresses 10.0.0.1 and fd00::1.
+//! What Linux says of the same packets is in tools/firewall-suite.
 
 use crate::support::*;
 use crate::track::{Seen, Table, ESTABLISHED, INVALID, MOST, NEW, RELATED, UNTRACKED};
@@ -8,6 +8,8 @@ const FIN: u8 = 1;
 const SYN: u8 = 2;
 const RST: u8 = 4;
 const ACK: u8 = 16;
+
+const FD00_1: [u8; 16] = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).octets();
 
 struct Wire {
     table: Table,
@@ -20,10 +22,20 @@ impl Wire {
     }
 
     /// What a packet is, and let it pass.
-    fn pass(&self, bytes: &[u8]) -> u32 {
-        let (Seen { state, .. }, birth) = self.table.look(&packet(bytes, ETH0), self.now);
+    fn note(&self, packet: &crate::run::Packet) -> u32 {
+        let (Seen { state, .. }, birth) = self.table.look(packet, self.now);
         assert!(birth.is_none_or(|birth| self.table.add(birth, self.now)));
         state
+    }
+
+    fn came(&self, bytes: &[u8]) -> u32 {
+        self.note(&packet(bytes, ETH0))
+    }
+
+    /// The same of one that goes out when it is from this host, or else comes in.
+    fn pass(&self, bytes: &[u8]) -> u32 {
+        let own = if bytes[0] >> 4 == 6 { bytes[8..].starts_with(&FD00_1) } else { bytes[12..].starts_with(&[10, 0, 0, 1]) };
+        if own { self.note(&leaving(bytes, ETH0)) } else { self.came(bytes) }
     }
 
     fn there(&self, port: u16, flags: u8, sequence: u32, ack: u32, data: usize) -> u32 {
@@ -70,19 +82,125 @@ fn a_packet_alone_begins_a_connection_or_none() {
 #[test]
 fn errors_and_answers_belong_to_their_question() {
     let wire = Wire::new();
-    let ask = ip("10.0.0.2", "10.0.0.1", UDP, &udp(5000, 53, 5));
-    let error = |quoted: &[u8]| ip("10.0.0.9", "10.0.0.2", 1, &[&[3, 1, 0, 0, 0, 0, 0, 0], quoted].concat());
-    assert_eq!(wire.pass(&error(&ask)), INVALID);
+    let ask = ip("10.0.0.1", "10.0.0.2", UDP, &udp(5000, 53, 5));
+    assert_eq!(wire.pass(&error("10.0.0.9", "10.0.0.1", &ask)), INVALID);
     assert_eq!(wire.pass(&ask), NEW);
-    assert_eq!(wire.pass(&error(&ask)), RELATED);
-    assert_eq!(wire.pass(&error(&ask[..24])), INVALID);
-    assert_eq!(wire.pass(&ip("10.0.0.1", "10.0.0.2", UDP, &udp(53, 5000, 5))), ESTABLISHED);
-    assert_eq!(wire.pass(&ip("10.0.0.1", "10.0.0.2", UDP, &udp(54, 5000, 5))), NEW);
+    assert_eq!(wire.pass(&error("10.0.0.9", "10.0.0.1", &ask)), RELATED);
+    assert_eq!(wire.pass(&error("10.0.0.9", "10.0.0.1", &ask[..24])), INVALID);
+    assert_eq!(wire.pass(&ip("10.0.0.2", "10.0.0.1", UDP, &udp(53, 5000, 5))), ESTABLISHED);
+    assert_eq!(wire.pass(&ip("10.0.0.2", "10.0.0.1", UDP, &udp(54, 5000, 5))), NEW);
     let echo = |from, to, kind| ip(from, to, 58, &[kind, 0, 0, 0, 0, 7, 0, 1]);
     assert_eq!(wire.pass(&echo("fd00::1", "fd00::2", 129)), INVALID);
     assert_eq!(wire.pass(&echo("fd00::1", "fd00::2", 128)), NEW);
     assert_eq!(wire.pass(&echo("fd00::2", "fd00::1", 129)), ESTABLISHED);
     assert_eq!(wire.pass(&echo("fd00::2", "fd00::1", 135)), UNTRACKED);
+}
+
+/// An ICMP error that quotes a packet, from a router to a host.
+fn error(router: &str, to: &str, quoted: &[u8]) -> Vec<u8> {
+    let (protocol, kind, code) = if router.contains(':') { (58, 1, 4) } else { (1, 3, 3) };
+    ip(router, to, protocol, &[&[kind, code, 0, 0, 0, 0, 0, 0], quoted].concat())
+}
+
+/// What a stranger on the wire can bring about. wire.py of tools/firewall-suite
+/// has Linux say the same, but for the two cases that name its answer.
+#[test]
+fn packets_from_outside_alone_make_no_state() {
+    for (host, other, far, router) in [("10.0.0.1", "10.0.0.3", "10.0.0.2", "10.0.0.9"), ("fd00::1", "fd00::3", "fd00::2", "fd00::9")] {
+        let wire = Wire::new();
+        let about = |made: &[u8]| wire.pass(&error(router, host, made));
+        // UDP that came in.
+        let (ask, answer) = (ip(far, host, UDP, &udp(5000, 53, 5)), ip(host, far, UDP, &udp(53, 5000, 5)));
+        assert_eq!(wire.pass(&ask), NEW);
+        assert_eq!(about(&ask), INVALID);
+        assert_eq!(wire.pass(&error(far, host, &ask)), INVALID);
+        assert_eq!(wire.pass(&error(router, far, &ask)), INVALID);
+        // Linux: related.
+        assert_eq!(about(&answer), INVALID);
+        assert_eq!(wire.pass(&answer), ESTABLISHED);
+        assert_eq!(about(&answer), RELATED);
+        assert_eq!(about(&ask), INVALID);
+        // And that went out.
+        let (ask, answer) = (ip(host, far, UDP, &udp(5001, 53, 5)), ip(far, host, UDP, &udp(53, 5001, 5)));
+        assert_eq!(wire.pass(&ask), NEW);
+        assert_eq!(about(&ask), RELATED);
+        assert_eq!(wire.pass(&error(router, other, &ask)), INVALID);
+        assert_eq!(about(&answer), INVALID);
+        assert_eq!(about(&ip(host, far, UDP, &udp(5501, 53, 5))), INVALID);
+        let mut long = ask.clone();
+        let at = long.len() - 13 + 4;
+        long[at..at + 2].copy_from_slice(&[0x27, 0x0f]);
+        assert_eq!(about(&long), RELATED);
+        assert_eq!(wire.pass(&answer), ESTABLISHED);
+        assert_eq!(about(&answer), INVALID);
+        // TCP.
+        let segment = |out: bool, flags, sequence, ack| match out {
+            true => ip(host, far, TCP, &tcp(5002, 80, flags, sequence, ack, 0)),
+            false => ip(far, host, TCP, &tcp(80, 5002, flags, sequence, ack, 0)),
+        };
+        assert_eq!(wire.pass(&segment(true, SYN, 100, 0)), NEW);
+        assert_eq!(about(&segment(true, SYN, 100, 0)), RELATED);
+        assert_eq!(about(&segment(true, SYN, 90_000_000, 0)), RELATED);
+        assert_eq!(wire.pass(&segment(false, SYN | ACK, 500, 101)), ESTABLISHED);
+        assert_eq!(about(&segment(false, SYN | ACK, 500, 101)), INVALID);
+        // A question to this host from its own address, and its answer, both
+        // from the wire. Linux drops the first, and Breenix now too, before this.
+        assert_eq!(wire.came(&ip(host, host, UDP, &udp(40000, 53, 5))), NEW);
+        assert_eq!(wire.came(&ip(host, host, UDP, &udp(53, 40000, 5))), INVALID);
+        // The same over `lo` is another connection.
+        let looped = |from, to| wire.note(&packet(&ip(host, host, UDP, &udp(from, to, 5)), LO));
+        assert_eq!([looped(40000, 53), looped(53, 40000)], [NEW, ESTABLISHED]);
+        // This host tells itself so of what a wire does not take.
+        assert_eq!(wire.note(&leaving(&error(host, host, &segment(true, ACK, 101, 501)), LO)), RELATED);
+    }
+}
+
+#[test]
+fn only_the_one_that_asked_asks_again() {
+    let wire = Wire::new();
+    // Port 80 of the other host, which this one asks.
+    let out = |port: u16, flags, sequence, ack| wire.pass(&ip("10.0.0.1", "10.0.0.2", TCP, &tcp(port, 80, flags, sequence, ack, 0)));
+    let came = |port: u16, flags, sequence, ack| wire.pass(&ip("10.0.0.2", "10.0.0.1", TCP, &tcp(80, port, flags, sequence, ack, 0)));
+    for port in 1..=4 {
+        assert_eq!(out(port, SYN, 100, 0), NEW);
+        assert_eq!(came(port, SYN | ACK, 500, 101), ESTABLISHED);
+        assert_eq!(out(port, ACK, 101, 501), ESTABLISHED);
+    }
+    assert_eq!(came(1, SYN, 9000, 0), INVALID);
+    assert_eq!(out(2, RST, 101, 0), ESTABLISHED);
+    assert_eq!(came(2, SYN, 9000, 0), INVALID);
+    assert_eq!(came(3, RST, 501, 0), ESTABLISHED);
+    assert_eq!(came(3, SYN, 9000, 0), INVALID);
+    assert_eq!(out(4, FIN | ACK, 101, 501), ESTABLISHED);
+    assert_eq!(came(4, FIN | ACK, 501, 102), ESTABLISHED);
+    assert_eq!(out(4, ACK, 102, 502), ESTABLISHED);
+    assert_eq!(came(4, SYN, 9000, 0), NEW);
+    // A SYN of both.
+    assert_eq!(out(5, SYN, 100, 0), NEW);
+    assert_eq!(came(5, SYN, 500, 0), ESTABLISHED);
+    // Whoever has not seen the answer cannot open a connection, which would stay
+    // for days. Linux takes an acknowledgment that is up to a window too low.
+    assert_eq!(wire.there(6, SYN, 100, 0, 0), NEW);
+    assert_eq!(wire.back(6, SYN | ACK, 500, 101, 0), ESTABLISHED);
+    assert_eq!([wire.there(6, ACK, 101, 500, 0), wire.there(6, ACK, 101, 502, 0)], [INVALID; 2]);
+    assert_eq!(wire.there(6, ACK, 101, 501, 0), ESTABLISHED);
+}
+
+#[test]
+fn forged_questions_to_udp_push_out_no_connection_and_keep_none_away() {
+    let wire = Wire::new();
+    let open = 1000;
+    (0..open).for_each(|port| wire.open(port));
+    for round in 0..4 * MOST as u32 {
+        let from = std::net::Ipv4Addr::from(0x0b00_0000 + round).to_string();
+        let ask = ip(&from, "10.0.0.1", UDP, &udp(9, 53, 5));
+        assert_eq!(wire.pass(&ask), NEW);
+        assert_eq!(wire.pass(&ip("10.0.0.1", &from, UDP, &udp(53, 9, 5))), ESTABLISHED);
+        assert_eq!(wire.pass(&ask), ESTABLISHED);
+    }
+    for port in 0..open {
+        assert_eq!(wire.there(port, ACK, 101, 501, 0), ESTABLISHED);
+    }
 }
 
 #[test]

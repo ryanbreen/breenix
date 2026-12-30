@@ -222,23 +222,59 @@ fn set(name: &str, flags: u32, size: u32, timeout: u64) -> Vec<u8> {
 /// Elements for, or to take from, a set: the last byte of each, whether it is
 /// the end of an interval, and its milliseconds.
 fn elements(kind: u8, name: &str, list: &[(u8, bool, u64)]) -> Vec<u8> {
+    let list: Vec<_> = list.iter().map(|&(last, end, timeout)| (Some(last), end, timeout, 0)).collect();
+    whole_elements(kind, name, &list)
+}
+
+/// The same with how long each still stays, and without a byte the one for every
+/// other key.
+fn whole_elements(kind: u8, name: &str, list: &[Item]) -> Vec<u8> {
     message(kind, if kind == 12 { CREATE } else { 0 }, 5, 1, |out| {
         out.text(1, b"t");
         out.text(2, name.as_bytes());
         let nest = out.nest(3);
-        for &(last, end, timeout) in list {
+        for &(last, end, timeout, expires) in list {
             let element = out.nest(1);
-            value(out, 1, &[10, 0, 0, last]);
+            match last {
+                Some(last) => value(out, 1, &[10, 0, 0, last]),
+                None => out.u32(3, 2),
+            }
             if end {
                 out.u32(3, 1);
             }
             if timeout != 0 {
                 out.u64(4, timeout);
             }
+            if expires != 0 {
+                out.u64(5, expires);
+            }
             out.end(element);
         }
         out.end(nest);
     })
+}
+
+type Item = (Option<u8>, bool, u64, u64);
+
+/// What a list, or an event, has of elements.
+fn items(said: &[Said]) -> Vec<Item> {
+    let mut list = Vec::new();
+    for Said { body, .. } in said.iter().filter(|said| said.kind & 0xff == 12) {
+        for (_, elements) in attributes(&body[4..]).iter().filter(|(kind, _)| *kind == 3) {
+            for (_, item) in attributes(elements) {
+                let item = attributes(&item);
+                let find = |kind: u16| item.iter().find(|(other, _)| *other == kind).map(|(_, data)| &data[..]);
+                let time = |kind| find(kind).map_or(0, |data| u64::from_be_bytes(data.try_into().unwrap()));
+                list.push((find(1).map(|key| key[7]), find(3) == Some(&[0, 0, 0, 1]), time(4), time(5)));
+            }
+        }
+    }
+    list
+}
+
+fn listed(kernel: &Kernel) -> Vec<Item> {
+    let request = message(13, 0x300, 0, 1, |out| { out.text(1, b"t"); out.text(2, b"s") });
+    items(&kernel.list(&request, 16384).0)
 }
 
 /// Drop what comes from an address of a set.
@@ -311,4 +347,114 @@ fn an_element_leaves_when_its_time_is_over() {
     kernel.now.set(start + 2001);
     assert_eq!(dropped(&kernel), []);
     assert_eq!(kernel.current().tables.len(), 1);
+}
+
+/// rules.sh has nft and Linux go through the same.
+#[test]
+fn an_interval_leaves_whole_and_so_does_the_one_for_every_key() {
+    let mut kernel = with_set(set("s", INTERVAL | TIMEOUT, 0, 0));
+    kernel.heard = true;
+    let change = |list: &[Item]| kernel.faults(&batch(&[whole_elements(12, "s", list)]));
+    let end = |last| (Some(last), true, 0, 0);
+    assert_eq!(change(&[(Some(10), false, 0, 0), end(21), (Some(30), false, 1000, 0), end(41), (None, false, 1000, 0)]), []);
+    assert_eq!(dropped(&kernel).len(), 256);
+    kernel.now.set(kernel.now.get() + 1000);
+    // Nobody finds what is over, whether or not a change has come since.
+    let there = [end(21), (Some(10), false, 0, 0)];
+    assert_eq!((listed(&kernel), dropped(&kernel)), (there.to_vec(), (10..=20).collect()));
+    let one = |last, flags| {
+        message(13, 0, 6, 1, |out| {
+            out.text(1, b"t");
+            out.text(2, b"s");
+            let nest = out.nest(3);
+            let element = out.nest(1);
+            if flags != 2 {
+                value(out, 1, &[10, 0, 0, last]);
+            }
+            out.u32(3, flags);
+            out.end(element);
+            out.end(nest);
+        })
+    };
+    for (last, flags) in [(35, 0), (41, 1), (0, 2)] {
+        assert_eq!(kernel.faults(&one(last, flags)).first().map(|fault| fault.1), Some(ENOENT), "{last}");
+    }
+    assert_eq!(change(&[(Some(50), false, 0, 0), end(61)]), []);
+    assert_eq!(change(&[(Some(35), false, 0, 0), end(43)]), []);
+    assert_eq!(dropped(&kernel), (10..=20).chain(35..=42).chain(50..=60).collect::<Vec<u8>>());
+}
+
+#[test]
+fn what_is_over_counts_for_nothing() {
+    // Its size has room for two.
+    let kernel = with_set(set("s", INTERVAL | TIMEOUT, 2, 1000));
+    let change = |list: &[(u8, bool, u64)]| kernel.faults(&batch(&[elements(12, "s", list)]));
+    assert_eq!(change(&[(1, false, 0), (3, true, 0), (5, false, 0), (7, true, 0)]), []);
+    assert_eq!(change(&[(9, false, 0), (10, true, 0)])[0].1, ENFILE);
+    kernel.now.set(kernel.now.get() + 1000);
+    assert_eq!(change(&[(9, false, 0), (10, true, 0), (12, false, 0), (13, true, 0)]), []);
+    assert_eq!(dropped(&kernel), [9, 12]);
+    // A chain that only such an element goes to is free. Linux holds it still.
+    let map = message(9, CREATE, 3, 1, |out| {
+        out.text(1, b"t");
+        out.text(2, b"m");
+        out.u32(10, 2);
+        out.u32(3, 8 | TIMEOUT);
+        out.u32(4, 7);
+        out.u32(5, 4);
+        out.u32(6, 0xffff_ff00);
+    });
+    let to = message(12, CREATE, 4, 1, |out| {
+        out.text(1, b"t");
+        out.text(2, b"m");
+        let nest = out.nest(3);
+        let element = out.nest(1);
+        value(out, 1, &[1; 4]);
+        let data = out.nest(2);
+        let verdict = out.nest(2);
+        out.u32(1, JUMP as u32);
+        out.text(2, b"c");
+        out.end(verdict);
+        out.end(data);
+        out.u64(4, 1000);
+        out.end(element);
+        out.end(nest);
+    });
+    let gone = batch(&[message(5, 0, 9, 1, |out| { out.text(1, b"t"); out.text(3, b"c") })]);
+    assert_eq!(kernel.faults(&batch(&[chain(2, "c", None), map, to])), []);
+    assert_eq!(kernel.faults(&gone)[0].1, EBUSY);
+    kernel.now.set(kernel.now.get() + 1000);
+    assert_eq!(kernel.faults(&gone), []);
+}
+
+/// As Linux does, by experiment. rules.sh has the same.
+#[test]
+fn what_is_added_again_stays_as_long_as_it_says_now() {
+    let mut kernel = with_set(set("s", TIMEOUT, 0, 5000));
+    kernel.heard = true;
+    let add = |item: Item| {
+        let reply = kernel.send(&batch(&[whole_elements(12, "s", &[item])]));
+        items(&reply.told.unwrap().unwrap().iter().flat_map(|data| said(data)).collect::<Vec<_>>())
+    };
+    for key in [Some(1), None] {
+        let told = |timeout, expires| vec![(key, false, timeout, expires)];
+        assert_eq!(add((key, false, 0, 0)), told(5000, 5000));
+        kernel.now.set(kernel.now.get() + 1000);
+        assert_eq!(add((key, false, 5000, 0)), []);
+        assert_eq!(add((key, false, 5000, 3000)), told(5000, 3000));
+        assert_eq!(add((key, false, 9000, 0)), told(9000, 9000));
+        assert_eq!(listed(&kernel), told(9000, 9000));
+        // It cannot stay longer than such a one does.
+        assert_eq!(kernel.faults(&batch(&[whole_elements(12, "s", &[(key, false, 9000, 9001)])]))[0].1, ERANGE);
+        assert_eq!(kernel.faults(&batch(&[whole_elements(14, "s", &[(key, false, 0, 0)])])), []);
+    }
+    // Of two in a message the later one.
+    assert_eq!(kernel.faults(&batch(&[elements(12, "s", &[(3, false, 700), (3, false, 900)])])), []);
+    assert_eq!(listed(&kernel), [(Some(3), false, 900, 900)]);
+    // The same for a set, which keeps what it is.
+    assert_eq!(kernel.faults(&batch(&[set("s", TIMEOUT, 1, 0)])), []);
+    assert_eq!(kernel.faults(&batch(&[whole_elements(12, "s", &[(Some(4), false, 0, 10)])]))[0].1, EOPNOTSUPP);
+    assert_eq!(kernel.faults(&batch(&[elements(12, "s", &[(4, false, 0)])]))[0].1, ENFILE);
+    assert_eq!(kernel.faults(&batch(&[elements(12, "s", &[(3, false, 0)])])), []);
+    assert_eq!(listed(&kernel), [(Some(3), false, 0, 0)]);
 }

@@ -721,12 +721,14 @@ fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>) -> bool {
     let group = ipv6::is_multicast(&ip.dst);
     // Drop what no wire has. The interface-local scope stays on its host (RFC
     // 4291 section 2.7), and so does `::1`; no packet is from a group; an
-    // IPv4-mapped address would pass for IPv4's; and a packet to one host
-    // inside a frame to many could make each of them answer it (RFC 4443
-    // section 2.4(e)).
+    // IPv4-mapped address would pass for IPv4's; a host without an address asks
+    // groups alone, by ICMPv6 (RFC 4861 section 7.1.1, and RFC 3590); and a packet
+    // to one host inside a frame to many could make each of them answer it (RFC
+    // 4443 section 2.4(e)).
     if ipv6::is_multicast(&ip.src)
         || ip.src == ipv6::LOOPBACK
         || ipv6::is_v4_mapped(&ip.src)
+        || ip.src == ipv6::UNSPECIFIED && !(group && kind.is_some())
         || group && ipv6::group_scope(&ip.dst) <= 1
         || !group && mac[0] & 1 != 0
     {

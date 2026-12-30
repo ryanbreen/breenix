@@ -122,7 +122,7 @@ impl Kernel {
         let mut dump = self.send(request).dump.unwrap();
         let (mut all, mut count) = (Vec::new(), 0);
         while !dump.is_over() {
-            let datagram = dump.next(room, self.now.get()).unwrap();
+            let datagram = dump.next(room).unwrap();
             assert!(datagram.len() <= room || said(&datagram).len() == 1);
             all.extend(said(&datagram));
             count += 1;
@@ -274,6 +274,11 @@ pub fn udp(from: u16, to: u16, data: usize) -> Vec<u8> {
     let mut datagram = [from.to_be_bytes(), to.to_be_bytes(), (8 + data as u16).to_be_bytes(), [0; 2]].concat();
     datagram.resize(8 + data, b'x');
     datagram
+}
+
+/// `bytes` as a packet that goes out at a device.
+pub fn leaving(bytes: &[u8], output: Device) -> Packet<'_> {
+    Packet { input: Device::default(), output, ..packet(bytes, output) }
 }
 
 /// `bytes` as a packet that came in at a device.

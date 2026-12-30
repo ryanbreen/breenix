@@ -466,6 +466,69 @@ n monitor nonsense
 n describe tcp dport
 n flush ruleset
 
+echo '## what runs out'
+f 'sets and maps with timeouts' <<'EOF'
+table inet t {
+	set s { type inet_service; flags interval, timeout; elements = { 10-20, 30-40 timeout 1s, 45 timeout 1s }; }
+	set few { type inet_service; flags timeout; size 2; elements = { 1 timeout 1s, 2 }; }
+	map m { type inet_service : verdict; flags interval, timeout; elements = { 7-9 timeout 1s : drop, 18 : accept, * timeout 1s : drop }; }
+	chain in { type filter hook input priority 0; tcp dport @s accept; tcp dport vmap @m; }
+}
+EOF
+n list ruleset
+sleep 1.2
+n list ruleset
+n get element inet t s '{ 15 }'
+n get element inet t s '{ 35 }'
+n get element inet t s '{ 30-40 }'
+n get element inet t m '{ 8 }'
+n get element inet t m '{ * }'
+n delete element inet t m '{ * }'
+n delete element inet t s '{ 45 }'
+n destroy element inet t m '{ * }'
+n create element inet t s '{ 45 }'
+n add element inet t s '{ 50-60 }'
+n add element inet t s '{ 35-42 }'
+n add element inet t s '{ 15-25 }'
+n add element inet t m '{ 7 : accept }'
+n add element inet t few '{ 3 }'
+n add element inet t few '{ 4 }'
+n list ruleset
+n flush ruleset
+
+echo '## what is added again'
+n 'add table inet t; add set inet t s { type inet_service; flags timeout; timeout 1h; }'
+nft monitor >"$dir/heard" 2>&1 &
+listener=$!
+sleep 1
+n add element inet t s '{ 1 comment "a", 2 timeout 2h }'
+n add element inet t s '{ 1 timeout 3h comment "b" }'
+n add element inet t s '{ 1 timeout 3h }'
+n add element inet t s '{ 1 timeout 3h expires 5m }'
+n add element inet t s '{ 2 }'
+n add element inet t s '{ 2 expires 2h }'
+n add element inet t s '{ 3 timeout 0s }'
+n create element inet t s '{ 1 timeout 4h }'
+n list set inet t s
+n add set inet t s '{ type inet_service; flags timeout; size 9; }'
+n add element inet t s '{ 4 }'
+n add element inet t s '{ 5 expires 1m }'
+n add element inet t s '{ 1 }'
+n add set inet t s '{ type inet_service; flags timeout; timeout 5m; gc-interval 3s; }'
+n add element inet t s '{ 4 }'
+n add set inet t s '{ type inet_service; flags timeout; size 2; }'
+n add element inet t s '{ 6 }'
+n list set inet t s
+n 'add map inet t m { type inet_service : verdict; flags interval, timeout; elements = { 1-5 timeout 1h : drop, * timeout 1h : drop }; }'
+n add element inet t m '{ 1-5 timeout 2h : drop, * : drop }'
+n add element inet t m '{ * : accept }'
+n list map inet t m
+sleep 1
+kill "$listener"
+wait "$listener" 2>/dev/null
+same <"$dir/heard"
+n flush ruleset
+
 echo '## who may'
 n add table inet t
 may() {
