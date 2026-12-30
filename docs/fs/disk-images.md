@@ -92,8 +92,9 @@ What a disk still refuses then is given up, with a line in the log that names th
   Then it writes them to their places up to the last whole commit, before it reads anything else, and the log says how many
   blocks that were. A read-only mount does it too. A loss of power on the way does no harm: the next mount begins again.
 - A journal may end in the middle of a transaction, or of the block of its commit, which is what a loss of power leaves.
-  Anything else is damage: a commit whose checksum differs, a block that cannot be read, and a commit or a later transaction behind the place where
-  the journal ends. Without checksums in the journal, a changed byte in a copy of a block cannot be told.
+  Anything else is damage: a commit whose checksum differs, a block that cannot be read, and a commit or a later
+  transaction behind the place where the journal ends. Without checksums in the journal, a changed byte in a copy of a
+  block cannot be told.
 - A journal is not replayed when it is damaged, when it can have fast commits, on a device that takes no writes, and on a
   disk with `mmp`, which another host can have mounted. Then nothing is written to the disk, and the mount is read-only
   as long as it lasts: `mount -o remount,rw` is EROFS. A block that the journal has a later copy of is read from there,
