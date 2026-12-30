@@ -246,6 +246,41 @@ fn a_file_without_room_fails_its_writes_and_not_the_detach() {
     assert_eq!((bytes[512], bytes[1024]), (0xcd, 2));
 }
 
+/// The sync that the device makes by itself, before the first write after 8 MiB,
+/// fails for the bytes of the writers before. Defect: the device forgot them, and
+/// a detach was a success.
+#[test]
+fn a_detach_tells_of_a_sync_that_failed_before_it() {
+    const BLOCKS: usize = 8 << 11;
+    let node = opened(120);
+    let full = || {
+        let shared = image((BLOCKS + 8) * 512);
+        attach(120, &shared, Settings::NEW).unwrap();
+        for at in (0..BLOCKS).step_by(128) {
+            node.write_blocks(at as u64, 128, &[0xab; 128 * 512]).unwrap();
+        }
+        assert_eq!(shared.syncs.load(Ordering::SeqCst), 0);
+        shared.fail_sync.store(true, Ordering::SeqCst);
+        assert_eq!(node.write_blocks(0, 1, &[1; 512]), Err(BlockError::IoError));
+        shared
+    };
+    let shared = full();
+    assert_eq!(loops::detach(120), Err(EIO));
+    assert_eq!(shared.syncs.load(Ordering::SeqCst), 2, "the bytes were forgotten");
+    assert!(shared.durable.lock().unwrap()[..BLOCKS * 512].iter().all(|byte| *byte == 0xab));
+    assert_eq!(loops::status(120).unwrap_err(), ENXIO, "the file stayed attached");
+
+    // A write between them, whose sync works, does not hide it.
+    full();
+    node.write_blocks(0, 1, &[1; 512]).unwrap();
+    assert_eq!(loops::detach(120), Err(EIO));
+
+    // A flush tells it, and then nothing is left to say.
+    full();
+    assert_eq!((node.flush(), node.flush()), (Err(BlockError::IoError), Ok(())));
+    assert_eq!(loops::detach(120), Ok(()));
+}
+
 /// Many threads share one device: each request gets its own answer.
 #[test]
 fn k40_concurrent_requests_do_not_mix() {
@@ -518,7 +553,7 @@ fn k40_the_worker_bounds_unsynced_writes_and_keeps_an_error_for_the_flush() {
 fn k41_the_worker_syncs_swaps_writes_more_often() {
     let (_node, shared) = (opened(29), image(0));
     shared.bytes.lock().unwrap().resize(4 << 20, 0);
-    attach(29, &shared, Settings::NEW).unwrap();
+    loops::attach(29, File(shared.clone()), FileId { mount: 0x6d, ..FILE }, Settings::NEW).unwrap();
     let swap = Claim::swap(loops::extent(29)).unwrap();
     let device = loops::attached(29).unwrap();
     for at in 0..1024 {

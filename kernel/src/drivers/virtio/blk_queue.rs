@@ -954,11 +954,11 @@ impl Request {
 
 /// Requests admitted to the disk, and the line of those that wait. One that
 /// conflicts with an admitted request, or with one before it in the line, waits.
-/// A flush waits for the writes that came before it, for the device promises
-/// only those that ended before the flush began (virtio 1.2, 5.2.6.2), and for
-/// the flushes that came before it; nothing else waits for a flush. It has an
-/// entry of its own, so a table full of reads and writes does not hold it up
-/// either.
+/// A flush waits for the writes that were admitted before it, for the device
+/// promises only those that ended before the flush began (virtio 1.2, 5.2.6.2),
+/// and for the flushes that came before it; nothing else waits for a flush. It
+/// has an entry of its own, so a table full of reads and writes does not hold it
+/// up either.
 pub struct RangeTable<const N: usize> {
     /// Each with its ticket.
     entries: [Option<(u64, Request)>; N],
@@ -978,6 +978,13 @@ impl<const N: usize> RangeTable<N> {
         let older = || self.line.older(&place);
         let mut admitted = self.entries.iter().flatten();
         let entry = if mine.is_flush() {
+            // A flush promises what had ended when it was asked for, and a write
+            // that still waits in the line has not. Who needs an order has waited
+            // for the end of its writes: the mounts that hold writes back
+            // (`WriteBehind::sync`, for ext2 and FAT), the others and a loop
+            // device's worker, whose writes return when they have ended, and
+            // BreenFS, which finishes its nodes and its data before each flush of
+            // a commit (`PreparedCommit::write_streamed`) and of its journal.
             let waits = self.flushing
                 || older().any(Request::is_flush)
                 || admitted.any(|(ticket, other)| other.kind == request_type::OUT && *ticket < place.ticket());

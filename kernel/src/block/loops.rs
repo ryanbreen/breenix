@@ -465,8 +465,9 @@ fn closed(attachment: &Arc<Attachment>) {
 /// LOOP_CLR_FD, through an open of the device. EBUSY while a filesystem is
 /// mounted from it. With other opens it detaches at the last close
 /// (losetup(8), --detach); otherwise the file is synced and closed when this
-/// returns. An error, as from close(2), says that this sync lost data: the file
-/// is detached even so. A write that failed earlier has told its writer.
+/// returns. An error, as from close(2), says that this sync lost data, or an
+/// earlier one that no flush has reported: the file is detached even so. A write
+/// that failed earlier has told its writer.
 pub fn detach(number: u8) -> Result<(), i32> {
     let attachment = {
         let _control = control().lock();

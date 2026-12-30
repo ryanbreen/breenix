@@ -228,8 +228,7 @@ impl Channel {
         };
         // After the last close there is no one to tell of an error: a user who
         // wanted to know has flushed.
-        // One that was not written is not synced, as a sync can wait for a thaw.
-        let synced = if writes.bytes != 0 { patiently(|| file.sync()) } else { Ok(()) };
+        let synced = writes.end(&file);
         drop(file);
         drop(worker);
         if stopping {
@@ -241,7 +240,12 @@ impl Channel {
 /// What the file has not been synced since.
 #[derive(Default)]
 struct Unsynced {
+    /// Only a sync that worked makes this 0.
     bytes: u64,
+    /// A sync that `write` made failed. The writer whose turn it was got the error
+    /// for bytes that others wrote before, and a sync after it can work without
+    /// them. So the next flush says it, or else the detach.
+    unsaid: Option<BlockError>,
     /// The next flush reports it too: a caller that kept a failed write's
     /// error to itself still learns that some of its data is missing.
     failed: Option<BlockError>,
@@ -259,8 +263,10 @@ impl Unsynced {
         // written until it does.
         if self.bytes >= if patient { MOST_UNSYNCED } else { MOST_UNSYNCED_SWAP } {
             result = call(&|| file.sync());
-            if !again(result) {
-                self.bytes = 0;
+            match result {
+                Ok(()) => self.bytes = 0,
+                Err(error) if !again(result) => self.unsaid = Some(error),
+                Err(_) => {}
             }
         }
         if result.is_ok() {
@@ -280,6 +286,14 @@ impl Unsynced {
         if result.is_ok() {
             self.bytes = 0;
         }
-        self.failed.take().map_or(result, Err)
+        let failed = self.failed.take();
+        self.unsaid.take().or(failed).map_or(result, Err)
+    }
+
+    /// The last sync, for a detach. A file that was not written is not synced, as
+    /// a sync can wait for a thaw.
+    fn end(self, file: &impl Backing) -> Result<(), BlockError> {
+        let result = if self.bytes != 0 { patiently(|| file.sync()) } else { Ok(()) };
+        self.unsaid.map_or(result, Err)
     }
 }
