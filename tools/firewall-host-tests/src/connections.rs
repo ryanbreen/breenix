@@ -103,7 +103,7 @@ fn error(router: &str, to: &str, quoted: &[u8]) -> Vec<u8> {
 }
 
 /// What a stranger on the wire can bring about. wire.py of tools/firewall-suite
-/// has Linux say the same, but for the two cases that name its answer.
+/// has Linux say the same, but for the case that names its answer.
 #[test]
 fn packets_from_outside_alone_make_no_state() {
     for (host, other, far, router) in [("10.0.0.1", "10.0.0.3", "10.0.0.2", "10.0.0.9"), ("fd00::1", "fd00::3", "fd00::2", "fd00::9")] {
@@ -144,7 +144,7 @@ fn packets_from_outside_alone_make_no_state() {
         assert_eq!(wire.pass(&segment(false, SYN | ACK, 500, 101)), ESTABLISHED);
         assert_eq!(about(&segment(false, SYN | ACK, 500, 101)), INVALID);
         // A question to this host from its own address, and its answer, both
-        // from the wire. Linux drops the first, and Breenix now too, before this.
+        // from the wire. Neither comes so far: ipv4.rs and inet6.rs drop them.
         assert_eq!(wire.came(&ip(host, host, UDP, &udp(40000, 53, 5))), NEW);
         assert_eq!(wire.came(&ip(host, host, UDP, &udp(53, 40000, 5))), INVALID);
         // The same over `lo` is another connection.

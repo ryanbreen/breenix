@@ -158,9 +158,38 @@ connections. `/proc/sys/net/netfilter/nf_conntrack_count` and `nf_conntrack_max`
 how many there are and may be. The time that each stays is the default in Linux's
 documentation of its sysctls. A full table gives up the oldest that is not established,
 and drops the packet of a new one when all are, so a flood of SYNs does not push out
-an open connection. Unlike Linux, the state does not depend on the transport checksum, a connection
-whose beginning was not seen is not checked against its window, and nothing is set by
+an open connection.
+
+Packets from outside alone make no state. One whose source is this host itself, or an
+address that no host sends from, is dropped before the rules see it, and counts in
+`InAddrErrors` of `/proc/net/snmp` and `Ip6InAddrErrors` of `/proc/net/snmp6`. A
+connection has one end here and the other outside, or both here over `lo`: a packet
+that does not go the way of its end is `invalid`. An ICMP error is `related` only when
+it goes to the sender of the packet that it quotes, and the connection has one from
+there. Its other numbers may be wrong, as on Linux. `tools/firewall-suite/wire.py` asks
+Linux what it says of forged packets. Breenix is stricter where a server loses nothing
+by it:
+
+- an ICMP error about an answer that was never sent is `invalid`, not `related`
+- the one that asks for a TCP connection must acknowledge the answer to the byte. For
+  Linux an acknowledgment that is too low opens it as well, for five days
+- a conversation over UDP that another host began never counts as established when
+  the table is full, so forged questions keep no new connection away
+- dropped as well are a packet from this network's broadcast address, and over IPv6
+  one from this host's own address, from an IPv4-mapped one, and from `::` unless it is
+  ICMPv6 to a group
+
+Unlike Linux, the state does not depend on the transport checksum, a connection whose
+beginning was not seen is not checked against its window, and nothing is set by
 sysctl.
+
+**Times.** An element whose time is over does not exist, for packets, lists, the size
+of its set, and changes alike, and an interval goes as a whole. An element that is
+added again stays as long as it says now, and a set that is added again takes the new
+timeout, and the new size if it has one. All of that is as on Linux, except for three
+things there that still count an element after its time: a chain that only it goes to
+cannot be deleted, `*` cannot have another verdict in a map with intervals, and a set
+of intervals with a size stays full.
 
 **Limits.** Setting or listing rules needs CAP_NET_ADMIN over the machine: root in
 another user namespace has none of it. There may be 128 expressions in a rule, and 16

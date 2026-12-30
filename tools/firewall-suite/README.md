@@ -8,15 +8,17 @@ that is in use.
 
 | Script | What it checks | Must be |
 | --- | --- | --- |
-| `rules.sh` | About 250 commands: tables, chains, rules, handles, sets, maps, whole files, and what `nft monitor` hears | The same on both |
+| `rules.sh` | About 300 commands: tables, chains, rules, handles, sets, maps, timeouts, whole files, and what `nft monitor` hears | The same on both |
 | `packets.py` | About 400 lines on packets: the states of connections, chains and jumps, 56 kinds of match, what programs see of `drop` and `reject`, limits, fragments, and timeouts | The same on both |
 | `refused.sh` | What `nft` can say and Breenix does not do. None of it may be taken | `refused.txt` on Breenix |
+| `wire.py` | What Linux says of packets that another host forges: errors, answers, and sources | For Debian alone. `tools/firewall-host-tests/src/connections.rs` and `tools/udp-host-tests/src/option_checks.rs` have the cases, and name what is stricter on Breenix |
 
 On Debian, in a privileged container with `nftables`, `python3`, and `iproute2`:
 
 ```sh
 unshare --net sh -c 'ip link set lo up; sh rules.sh' >rules.linux
 unshare --net sh -c 'ip link set lo up; python3 packets.py' >packets.linux
+unshare --net sh -c 'ip link set lo up; python3 wire.py'
 ```
 
 On Breenix, in a root of the same Debian with `/proc`, `/dev`, and `/sys`. The rules
