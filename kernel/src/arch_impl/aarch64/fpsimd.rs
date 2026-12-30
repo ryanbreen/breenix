@@ -21,7 +21,8 @@ pub fn capture() -> FpsimdContext {
     ctx
 }
 
-/// Load the registers of the thread `incoming` names, as the CPU's
+/// Load the registers of the thread `incoming` names, and the debug registers
+/// if a debugger steps or watches it, as the CPU's
 /// current-thread pointer changes to it from `outgoing`. Either may be null,
 /// no thread (a CPU going idle, or taking its first). The outgoing thread's
 /// registers were stored when the switch saved its context: storing them here
@@ -38,6 +39,7 @@ pub unsafe fn load_incoming(outgoing: *mut u8, incoming: *mut u8) {
     }
     if let Some(thread) = (incoming as *const Thread).as_ref() {
         restore(&thread.fpsimd);
+        super::debug::load_incoming(&thread.signals);
     }
 }
 

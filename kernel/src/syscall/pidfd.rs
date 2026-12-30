@@ -43,6 +43,9 @@ struct Named {
     /// PROCESS_MANAGER is busy.
     row: Arc<ThreadSignals>,
     group: Arc<CpuAccount>,
+    /// It is the first thread of its process, whose number goes on with the process
+    /// when another thread executes a program.
+    first: bool,
 }
 
 /// Who polls a pidfd, whatever it names: each exit and each
@@ -66,7 +69,8 @@ impl core::fmt::Debug for PidFd {
 
 /// The life of row `pid` under PROCESS_MANAGER. A process has exited once
 /// its end is published (`ProcessManager::publish_end`), a thread once its row has
-/// ended; either is reaped once its row has gone.
+/// ended, the first one as well (pidfd_open(2)); either is reaped once its row
+/// has gone.
 fn life(manager: &ProcessManager, pid: ProcessId, thread: bool) -> Life {
     match manager.get_process(pid) {
         None => Life::Reaped,
@@ -84,7 +88,12 @@ impl PidFd {
 
     /// From now on it names `row`. PROCESS_MANAGER held.
     pub(crate) fn name(&self, row: &Process) {
-        self.named.call_once(|| Named { pid: row.id, row: row.signals.thread.clone(), group: row.cpu.clone() });
+        self.named.call_once(|| Named {
+            pid: row.id,
+            row: row.signals.thread.clone(),
+            group: row.cpu.clone(),
+            first: !row.is_non_leader_thread(),
+        });
     }
 
     /// The row it names, or 0, the kernel's, which has none.
@@ -106,12 +115,14 @@ impl PidFd {
         let Some(named) = self.named.get() else {
             return Life::Running;
         };
-        let reaped = if self.thread {
-            named.row.row_reaped.load(Ordering::Acquire)
+        // The number of a first thread is its process's, which another thread may
+        // take over by an exec, and that thread's row with it.
+        let (ended, reaped) = if self.thread && !named.first {
+            (named.row.row_ended.load(Ordering::Acquire), named.row.row_reaped.load(Ordering::Acquire))
         } else {
-            named.group.reaped()
+            (named.group.first_ended(), named.group.reaped())
         };
-        published_life(self.thread, named.group.exited(), named.row.row_ended.load(Ordering::Acquire), reaped)
+        published_life(self.thread, named.group.exited(), ended, reaped)
     }
 }
 
@@ -178,9 +189,12 @@ impl IpcFile for PidFd {
         Some(self.waits.clone())
     }
 
-    /// Exit and the reaping after it each add an event, and none goes away.
+    /// Exit and the reaping after it each add an event. The one of a first
+    /// thread's end goes away when another thread executes a program, and comes
+    /// again.
     fn changes(&self) -> Option<(u64, u64)> {
-        Some((self.poll_events() as u64, 0))
+        let turns = self.named.get().filter(|_| self.thread).map_or(0, |named| named.group.first_turns() / 2);
+        Some((u64::from(turns) << 16 | self.poll_events() as u64, 0))
     }
 }
 

@@ -759,7 +759,7 @@ fn work_before_ring3(frame: &mut SyscallFrame) {
         super::ptrace::report(frame);
         if deliver_signals_on_syscall_return(frame) {
             crate::signal::delivery::hold_stopped_thread_on_syscall_return();
-        } else if !super::ptrace::owes_more() {
+        } else if !super::ptrace::owes_more(frame) {
             break;
         }
     }

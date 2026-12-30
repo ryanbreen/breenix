@@ -26,11 +26,16 @@ runs the services that /etc/breenix/services lists,
 .BR services (5),
 and
 .BR svc (8)
-shows, starts, stops, and restarts them. There is no systemctl.
+shows, starts, stops, and restarts them.
+.BR systemctl (1)
+does the same in the words of systemd, which Breenix does not have.
 .SS Logs
-They are files in /var/log, and there is no journal: syslog has the messages of programs,
-auth.log those about sign\-ins, kernel.log those of the kernel, and NAME.log what the
-service NAME prints. The group adm can read them.
+They are files in /var/log: syslog has the messages of programs, auth.log those about
+sign\-ins, kernel.log those of the kernel, and NAME.log
+what the service NAME prints. The folder journal has all messages once more, with who sent each, and
+syslogd keeps it at no more than 64 MiB. The group adm can read them, and
+.BR journalctl (1)
+shows them in one order.
 blogd starts a new one of these at 1 MiB, or 256 KiB for kernel.log and NAME.log, and
 keeps four older ones.
 .BR logrotate (8)

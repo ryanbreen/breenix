@@ -689,6 +689,7 @@ bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
 bin start-stop-daemon usr/sbin 0755 0
 bin syslogd usr/sbin 0755 0
+bin service usr/sbin 0755 0
 bin klogd usr/sbin 0755 0
 bin shutdown sbin 0755 0
 bin halt sbin 0755 0

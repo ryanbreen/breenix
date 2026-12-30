@@ -251,10 +251,11 @@ administrator's change goes through bprefs-helper:
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
-  get back what they held. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
+  get back what they held, but not when a later request came instead: that one decides. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
   synchronizing, so the service stays down across boots.
-- `time YYYY-MM-DD HH:MM:SS`, or the time with AM or PM after it, runs `date -s` with the local time in the zone shown, between 2000 and 2099, and removes
-  `/run/breenix/ntp-stepped` so the next synchronization steps the clock back rather than slewing. The helper
+- `time YYYY-MM-DD HH:MM:SS`, or the time with AM or PM after it, runs `date -s` with the local time in the zone shown, between 2000 and 2099.
+  ntp_client notices by itself that somebody set the clock, by its distance from the time since the start of the system, and
+  then steps it back at the next synchronization rather than slewing. The helper
   refuses it while network time is on. `date -s` sets the system clock only, so a manual time lasts until the next
   boot, and the pane and its sheet say so. <!-- claim-lint:ok: tests/bprefs_timeconf.rs, tests/bprefs_helper_request.rs, and the gui-apps preferences datetime cases. -->
 - `hours 12|24` writes `clock.24-hour` in `/etc/bwm.conf` and keeps the other lines. It is the switch on the pane, and
@@ -277,6 +278,7 @@ administrator's change goes through bprefs-helper:
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
 | `/var/log` | root 0755 | `auth.log`, `kernel.log`, and `syslog` 0640 root:adm |
+| `/var/log/journal` | root:adm 0750 | syslogd's journal for `journalctl`, files 0640 root:adm |
 | `/var/lib`, `/var/spool`, `/var/cache` | root 0755 | Service state |
 | `/var/spool/cron/crontabs` | root 0700 | Personal tables are root-owned, mode 0600, and published by rename. |
 | `/run` | root 0755 | Emptied by init before services start |
@@ -305,7 +307,7 @@ the table.
    - missing in `/etc`: install it;
    - unmodified (hash matches the record): replace it;
    - modified locally: keep it, write `<file>.factory` beside it and log it;
-   - factory-provided, gone from the new set and unmodified: remove it.
+   - factory-provided and gone from the new set: leave it.
 
    passwd, group, shadow, `ssh/*`, `sudoers`, `sudoers.d`, and `login.defs` are machine-owned: created only when absent,
    with required system accounts added through the library and existing lines left unchanged.

@@ -119,6 +119,34 @@ fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
         || include_str!("legacy_etc/shipped").lines().filter(|line| !line.starts_with('#'))
             .any(|line| line.split('\t').take(2).eq([hash, name]))
 }
+/// What tells a file in /etc from what may take its place there: its fingerprint, or, for what is no default, its inode.
+fn looked_at(path: &Path) -> Result<String> {
+    if let Some((bytes, mode)) = read_kind(path)? { return Ok(fingerprint(&bytes, mode)); }
+    Ok(format!("inode {}", io(fs::symlink_metadata(path), path)?.ino()))
+}
+/// renameat2(2) with RENAME_EXCHANGE: each of two names takes the other's file, in one step.
+#[cfg(target_os = "breenix")]
+fn exchange(one: &Path, other: &Path) -> std::io::Result<()> {
+    use crate::syscall::{nr, raw};
+    use std::os::unix::ffi::OsStrExt;
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const RENAME_EXCHANGE: u64 = 2;
+    let one = std::ffi::CString::new(one.as_os_str().as_bytes())?;
+    let other = std::ffi::CString::new(other.as_os_str().as_bytes())?;
+    // SAFETY: both strings end in a null and outlive the call, which only reads them.
+    let result = unsafe {
+        raw::syscall5(nr::RENAMEAT2, AT_FDCWD, one.as_ptr() as u64, AT_FDCWD, other.as_ptr() as u64, RENAME_EXCHANGE)
+    } as i64;
+    if result < 0 { Err(std::io::Error::from_raw_os_error(-result as i32)) } else { Ok(()) }
+}
+/// The host tests' stand-in, in three steps; those tests save a file only between two operations.
+#[cfg(not(target_os = "breenix"))]
+fn exchange(one: &Path, other: &Path) -> std::io::Result<()> {
+    let aside = one.with_extension("aside");
+    fs::rename(other, &aside)?;
+    fs::rename(one, other)?;
+    fs::rename(aside, one)
+}
 fn machine_owned(name: &str) -> bool {
     matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs" | "subuid" | "subgid"
         | "hostname" | "fstab" | "localtime" | "resolv.conf" | "network/interfaces" | "nginx/nginx.conf")
@@ -213,6 +241,35 @@ impl Writer<'_> {
         moved?;
         self.change(|| sync(path.parent().unwrap()))
     }
+    /// Put `bytes` at `path` in place of the file that [`looked_at`] knew as `known`. Whatever else
+    /// somebody has saved there by then goes back, and the answer is false.
+    fn replace(&mut self, path: &Path, bytes: &[u8], mode: u32, known: &str) -> Result<bool> {
+        let scratch = self.scratch(path, bytes, mode)?;
+        let ours = fingerprint(bytes, mode);
+        // Each turn puts `put` at the path, and `known` is what should come out for it.
+        let (mut put, mut known, mut replaced) = (ours.clone(), known.to_string(), true);
+        let turned = loop {
+            match self.change(|| Ok(exchange(&scratch, path))) {
+                Ok(Ok(())) => {}
+                // An editor can move the old file away before it writes the new one.
+                Ok(Err(e)) if replaced && e.kind() == std::io::ErrorKind::NotFound => { replaced = false; break Ok(()); }
+                Ok(Err(e)) => break io(Err(e), path),
+                Err(why) => break Err(why),
+            }
+            let came = match looked_at(&scratch) { Ok(came) => came, Err(why) => break Err(why) };
+            if came == known { break Ok(()); }
+            // Newer than what is there now, so it goes back, and that should come out.
+            replaced = false;
+            known = std::mem::replace(&mut put, came);
+        };
+        // After an error this can be the one copy of what somebody saved.
+        if turned.is_ok() || looked_at(&scratch).is_ok_and(|held| held == ours) {
+            self.change(|| io(fs::remove_file(&scratch), &scratch))?;
+        }
+        turned.map_err(|why| if exists(&scratch).unwrap_or(true) { format!("{why}; see {}", scratch.display()) } else { why })?;
+        self.change(|| sync(path.parent().unwrap()))?;
+        Ok(replaced)
+    }
     /// Put `bytes` at `path` only if the name is free: a hard link, which
     /// fails on an occupied name. Returns whether `path` now holds them.
     fn create(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<bool> {
@@ -240,7 +297,7 @@ impl Writer<'_> {
             let Some((occupant, kind)) = read_kind(&path)? else { continue };
             let occupant = fingerprint(&occupant, kind);
             if occupant == fingerprint(bytes, mode) { return Ok(()); }
-            if recorded == Some(&occupant) { return self.write(&path, bytes, mode); }
+            if recorded == Some(&occupant) && self.replace(&path, bytes, mode, &occupant)? { return Ok(()); }
         }
         Err(format!("{}: no free .factory name", dir.join(name).display()))
     }
@@ -276,7 +333,10 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
 /// `accounts` restores missing factory account rows. A writable persistent
 /// root's account databases are the machine's, so its boots pass false.
 /// With a `stage`, /etc is only read: what this run would write goes under
-/// the stage instead; obsolete files stay, and the record is not written.
+/// the stage instead, and the record is not written.
+///
+/// Nothing is removed from /etc. A file whose default this image does not have stays, and so does its
+/// row in the record, so that a default which comes back finds it unchanged.
 fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&Path>,
                   checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
     let factory = root.join("usr/share/factory/etc");
@@ -306,7 +366,11 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         // there than the image because somebody chose it.
         if name == "localtime" && read_kind(&etc.join(ZONE))?.is_some_and(|zone| files.get(ZONE) != Some(&zone)) { continue; }
         let target = |writer: &mut Writer| writer.parents(out, name, true);
-        if !exists(&path)? { let target = target(&mut writer)?; writer.write(&target, bytes, *mode)?; continue; }
+        if !exists(&path)? {
+            let target = target(&mut writer)?;
+            // One that somebody makes meanwhile is a local file as any other.
+            if writer.create(&target, bytes, *mode)? { continue; }
+        }
         if machine_owned(name) { continue; }
         // A symlink that was not a default, or another kind, is a local edit. Do not follow it.
         let existing = read_kind(&path)?;
@@ -320,26 +384,22 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
             (None, _) => false,
         };
         let target = target(&mut writer)?;
-        if unchanged {
-            writer.write(&target, bytes, *mode)?;
-        } else {
-            let leaf = target.file_name().unwrap().to_string_lossy().into_owned();
-            writer.sibling(target.parent().unwrap(), &leaf, bytes, *mode, previous.1.get(name))?;
-            conflicts.push(name.clone());
+        if let Some(known) = hash.filter(|_| unchanged) {
+            // A stage is new, and nobody else writes there.
+            if stage.is_some() { writer.write(&target, bytes, *mode)?; continue; }
+            if writer.replace(&target, bytes, *mode, &known)? { continue; }
         }
+        let leaf = target.file_name().unwrap().to_string_lossy().into_owned();
+        writer.sibling(target.parent().unwrap(), &leaf, bytes, *mode, previous.1.get(name))?;
+        conflicts.push(name.clone());
     }
     let missing = if conflicts.iter().any(|name| name == SERVICES) { missing_programs(root, &path_text(&etc.join(SERVICES))) } else { Vec::new() };
     if stage.is_some() { return Ok(Report { conflicts, restored, missing, staged: true }); }
-    for (name, hash) in &previous.1 {
-        if files.contains_key(name) || machine_owned(name) { continue; }
-        let path = writer.parents(&etc, name, true)?;
-        if exists(&path)? && read_kind(&path)?.is_some_and(|(bytes, mode)| fingerprint(&bytes, mode) == *hash) {
-            writer.change(|| io(fs::remove_file(&path), &path))?;
-            writer.change(|| sync(path.parent().unwrap()))?;
-        }
-    }
+    let mut rows = previous.1;
+    rows.retain(|name, _| !files.contains_key(name) && fs::symlink_metadata(etc.join(name)).is_ok());
+    rows.extend(files.iter().map(|(name, (bytes, mode))| (name.clone(), fingerprint(bytes, *mode))));
     let mut text = format!("BREENIX-ETC 1\n{}\n", generation);
-    for (name, (bytes, mode)) in &files { text.push_str(&format!("{}\t{}\n", fingerprint(bytes, *mode), name)); }
+    for (name, hash) in &rows { text.push_str(&format!("{hash}\t{name}\n")); }
     if previous.0 != generation || !exists(&record)? || regular(&record).ok().as_deref() != Some(text.as_bytes()) {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
@@ -459,9 +519,22 @@ pub fn sshd_settings(root: &Path) -> Result<()> {
 
 /// Make each directory, log, and link of the layout table that the machine lacks: what is in /run,
 /// which starts empty, and what an older image did not have. What is there stays as it is. The
-/// reconciliation brings the files and links of /etc.
+/// reconciliation brings the files and links of /etc, and [`folders`] its directories.
 fn add_missing(root: &Path, layout: &str) -> Result<()> {
-    for line in layout.lines() {
+    add(root, layout.lines().filter(|line| !of_etc(line)))
+}
+
+/// Make each directory of /etc in the layout table that the machine lacks. Not for a trial.
+pub fn folders(root: &Path, layout: &str) -> Result<()> {
+    add(root, layout.lines().filter(|line| of_etc(line) && line.starts_with("dir ")))
+}
+
+fn of_etc(line: &str) -> bool {
+    line.split_whitespace().nth(1).is_some_and(|name| name.starts_with("etc/"))
+}
+
+fn add<'a>(root: &Path, layout: impl Iterator<Item = &'a str>) -> Result<()> {
+    for line in layout {
         let row: Vec<_> = line.split_whitespace().collect();
         let (kind, name) = match row[..] {
             [kind @ ("dir" | "file"), name, _, _, _] | [kind @ "link", name, _] => (kind, name),
@@ -469,7 +542,7 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
         };
         let path = root.join(name);
         let brought = kind == "dir" || name.starts_with("var/") || name.starts_with("run/");
-        if name.starts_with("etc/") || !brought || exists(&path)? { continue; }
+        if !brought || exists(&path)? { continue; }
         if kind == "link" {
             io(std::os::unix::fs::symlink(row[2], &path), &path)?;
             continue;
@@ -506,7 +579,10 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         add_missing(root, layout)?;
         let report = selected(root, false)?;
         // A trial leaves /etc alone.
-        if !report.staged { name_servers(root)?; }
+        if !report.staged {
+            folders(root, layout)?;
+            name_servers(root)?;
+        }
         link_home_commands(root, layout)?;
         return Ok(report);
     }
@@ -540,10 +616,11 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
 }
 
 /// Reconcile configuration without clearing live runtime state. This is also
-/// the public etc-reconcile command's entry point after an administrator edit.
+/// the public etc-reconcile command's entry point after an administrator edit
+/// or an update. As at a start, accounts come back only where the root is the image's.
 pub fn reconcile_selected(root: &Path) -> Result<Report> {
     sshd_settings(root)?;
-    selected(root, true)
+    selected(root, persistent_root(root).is_none())
 }
 
 fn selected(root: &Path, accounts: bool) -> Result<Report> {
@@ -618,7 +695,7 @@ mod tests {
         assert_eq!(tree.read("etc/local"), b"operator edit\0\xff");
         assert_eq!(tree.read("etc/local.factory"), b"new");
         assert_eq!(tree.read("etc/added"), b"new");
-        assert!(!tree.0.join("etc/gone").exists());
+        assert_eq!(tree.read("etc/gone"), b"old", "no default of this image, and no edit either");
         assert_eq!(tree.read("etc/passwd"), b"root:x:0:0:local:/root:/bin/sh\noperator:x:1000:1000::/home/operator:/bin/sh\n");
         assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "new");
     }
@@ -736,7 +813,8 @@ mod tests {
         assert_eq!(tree.read("etc/added"), b"new");
         assert_eq!(tree.read("etc/local"), b"operator edit");
         assert_eq!(tree.read("etc/local.factory"), b"new");
-        assert!(!tree.0.join("etc/gone").exists() && !tree.0.join("etc/removed").exists());
+        assert_eq!(tree.read("etc/gone"), b"old");
+        assert!(!tree.0.join("etc/removed").exists());
         assert_eq!(reconcile(&tree.0, "one", &mut || Ok(())).unwrap(), Report::default());
     }
 
@@ -860,7 +938,62 @@ mod tests {
         symlink("/proc/mounts", &live).unwrap();
         fs::remove_file(&default).unwrap();
         tree.apply("f");
-        assert!(!exists(&live).unwrap(), "an image without the default removes its link");
+        assert_eq!(leads(), "/proc/mounts", "an image without the default leaves its link");
+    }
+
+    #[test]
+    fn a_file_whose_default_went_stays_and_follows_one_that_comes_back() {
+        let tree = Tree::new();
+        for name in ["table", "edited", "removed"] { tree.factory(name, b"one"); }
+        tree.apply("a");
+        for name in ["table", "edited", "removed"] { fs::remove_file(tree.0.join("usr/share/factory/etc").join(name)).unwrap(); }
+        fs::remove_file(tree.0.join("etc/removed")).unwrap();
+        for id in ["b", "c"] { assert_eq!(reconcile(&tree.0, id, &mut || Ok(())).unwrap(), Report::default()); }
+        assert_eq!(tree.read("etc/table"), b"one");
+        // bdev names those that the record still lists.
+        let listed = parse_record(&tree.read("etc/.breenix-factory")).unwrap().1;
+        assert_eq!(listed.keys().collect::<Vec<_>>(), ["edited", "table"]);
+        tree.put("etc/edited", b"mine");
+        for name in ["table", "edited", "removed"] { tree.factory(name, b"two"); }
+        assert_eq!(reconcile(&tree.0, "d", &mut || Ok(())).unwrap().conflicts, ["edited"]);
+        assert_eq!([tree.read("etc/table"), tree.read("etc/edited"), tree.read("etc/removed")], [&b"two"[..], b"mine", b"two"]);
+    }
+
+    #[test]
+    fn a_file_saved_at_any_moment_of_a_reconciliation_is_there_after_it() {
+        // An editor writes in place, or renames a new file over the old one. Some save twice.
+        let save = |tree: &Tree, in_place: bool, text: &[u8]| {
+            for name in ["etc/unchanged", "etc/added"] {
+                if in_place { tree.put(name, text); continue; }
+                tree.put("tmp/draft", text);
+                fs::rename(tree.0.join("tmp/draft"), tree.0.join(name)).unwrap();
+            }
+        };
+        let probe = upgrade_tree();
+        let mut count = 0;
+        reconcile(&probe.0, "new", &mut || { count += 1; Ok(()) }).unwrap();
+        let mut beside = 0;
+        for (moment, in_place, twice) in (0..count).flat_map(|m| [(m, true, false), (m, false, false), (m, true, true), (m, false, true)]) {
+            let tree = upgrade_tree();
+            let (mut at, mut last) = (0, &b""[..]);
+            let report = reconcile(&tree.0, "new", &mut || {
+                if at == moment { last = b"mine"; save(&tree, in_place, last); }
+                if twice && at == moment + 1 { last = b"mine, again"; save(&tree, in_place, last); }
+                at += 1;
+                Ok(())
+            }).unwrap();
+            for name in ["unchanged", "added"] {
+                let why = format!("{name}, moment={moment}, in_place={in_place}, twice={twice}");
+                assert_eq!(tree.read(&format!("etc/{name}")), last, "{why}");
+                if report.conflicts.iter().any(|kept| kept == name) {
+                    assert_eq!(tree.read(&format!("etc/{name}.factory")), b"new", "{why}");
+                    beside += 1;
+                }
+            }
+            let left: Vec<_> = snapshot(&tree.0.join("etc")).into_keys().filter(|path| path.to_string_lossy().contains("reconcile-new")).collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+        assert!(beside > 0);
     }
 
     #[test]
@@ -912,7 +1045,7 @@ mod tests {
         tree
     }
     fn service(tree: &Tree, name: &str) -> Option<crate::services::Service> {
-        let (services, problems) = crate::services::load(&tree.0);
+        let (services, problems) = crate::services::load(&tree.0).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         services.into_iter().find(|s| s.name == name)
     }
@@ -1149,6 +1282,24 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         assert_eq!(fs::read_link(tree.0.join("run/resolv.conf")).unwrap(), Path::new("/proc/net/pnp"));
         assert!(fs::symlink_metadata(tree.0.join("var/run")).unwrap().is_dir());
         assert!(!tree.0.join("etc/fstab").exists(), "the reconciliation brings it with its text");
+        // Those of /etc are made after the reconciliation, which a trial only stages.
+        let table = format!("dir etc 0755 {uid} {gid}\ndir etc/sudoers.d 0750 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\n");
+        add_missing(&tree.0, &table).unwrap();
+        assert!(!tree.0.join("etc/sudoers.d").exists());
+        for _ in 0..2 { folders(&tree.0, &table).unwrap(); }
+        assert_eq!(mode("etc/sudoers.d"), 0o750);
+        assert!(!tree.0.join("etc/fstab").exists());
+    }
+
+    #[test]
+    fn the_command_brings_new_defaults_to_a_persistent_root_and_no_accounts() {
+        let tree = persistent_tree("one", include_bytes!("service-tables/x86_64"));
+        tree.factory("profile", b"new");
+        tree.factory("passwd", b"root:x:0:0::/root:/bin/sh\nfixture:x:1:1::/:/bin/sh\n");
+        tree.put("etc/passwd", b"root:x:0:0::/root:/bin/sh\n");
+        assert_eq!(reconcile_selected(&tree.0).unwrap(), Report::default());
+        assert_eq!(tree.read("etc/profile"), b"new");
+        assert_eq!(tree.read("etc/passwd"), b"root:x:0:0::/root:/bin/sh\n");
     }
 
     #[test]

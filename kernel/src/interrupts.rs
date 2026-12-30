@@ -90,7 +90,11 @@ pub fn init_idt() {
 
         // Debug exception handler (#DB) - IDT[1]
         // Triggered by TF (Trap Flag) for single-stepping
-        idt.debug.set_handler_fn(debug_handler);
+        // It may arrive at the kernel's first instruction, on the user's stack
+        // (`arch_impl/x86_64/debug.rs`).
+        unsafe {
+            idt.debug.set_handler_fn(debug_handler).set_stack_index(gdt::DEBUG_IST_INDEX);
+        }
 
         // Breakpoint handler - must be callable from userspace
         // Set DPL=3 to allow INT3 from Ring 3
@@ -229,93 +233,87 @@ pub fn enable_virtio_irq() {
     enable_irq11();
 }
 
-extern "x86-interrupt" fn debug_handler(stack_frame: InterruptStackFrame) {
-    // Enter exception context - use preemption_hold for exceptions (not IRQs)
-    crate::per_cpu::preemption_hold();
-
-    // Check if we came from userspace
-    let from_userspace = (stack_frame.code_segment.0 & 3) == 3;
-
-    if from_userspace {
-        log::info!("🎯 #DB (DEBUG EXCEPTION) from USERSPACE - IRETQ SUCCEEDED!");
-        log::info!(
-            "  RIP: {:#x} (first user instruction after IRETQ)",
-            stack_frame.instruction_pointer.as_u64()
-        );
-        log::info!(
-            "  RSP: {:#x}, CS: {:#x} (RPL={}), SS: {:#x}",
-            stack_frame.stack_pointer.as_u64(),
-            stack_frame.code_segment.0,
-            stack_frame.code_segment.0 & 3,
-            stack_frame.stack_segment.0
-        );
-        // TODO: Clear TF flag to stop single-stepping after proving IRETQ works
-    } else {
-        log::info!(
-            "#DB (Debug Exception) from kernel at {:#x}",
-            stack_frame.instruction_pointer.as_u64()
-        );
+/// #DB: the trap after one instruction that ran with the trap flag set, or at an
+/// address that the thread's tracer watches. The flag is a tracer's step when the
+/// thread's `debug` says that it was put there for that; one left from before its
+/// tracer let it go is dropped, and any other is the program's own, for a SIGTRAP.
+/// An address that the thread is not watched for is what another thread left on
+/// this CPU, or this one before its tracer let it go.
+///
+/// In the kernel it does nothing: the kernel runs without the flag (SFMASK, and
+/// every gate), and an access of its own to a watched address stops nobody, as on
+/// Linux. GS may be the user's there still (`arch_impl/x86_64/debug.rs`).
+///
+/// Unlike an assembly interrupt entry, x86-interrupt does not switch GS: the
+/// kernel's is taken here, and the user's restored for the return to Ring 3.
+extern "x86-interrupt" fn debug_handler(mut stack_frame: InterruptStackFrame) {
+    use crate::arch_impl::x86_64::{breakpoint::from_userspace, debug};
+    let status = debug::take_status();
+    if !from_userspace(u64::from(stack_frame.code_segment.0)) {
+        return;
     }
+    unsafe {
+        core::arch::asm!("swapgs", options(nostack, preserves_flags));
+    }
+    if let Some(thread) = crate::task::thread::current_thread_signals() {
+        debug_trap(thread, status, &mut stack_frame);
+    }
+    unsafe {
+        core::arch::asm!("swapgs", options(nostack, preserves_flags));
+    }
+}
 
-    // Decrement preempt count on exception exit
-    crate::per_cpu::preemption_release();
+/// `debug_handler` for a trap of `thread`'s, the running one, for the reasons in `status` (DR6).
+fn debug_trap(thread: &crate::signal::ThreadSignals, status: u64, stack_frame: &mut InterruptStackFrame) {
+    use crate::process::ptrace::{watch, Ended};
+    use x86_64::registers::rflags::RFlags;
+    let stepped = status & watch::STEP != 0;
+    let (hits, before) = thread.debug.slots().map_or((0, false), |watch| watch.hit(status));
+    if hits == 0 && !stepped {
+        crate::arch_impl::x86_64::debug::load(thread);
+        return;
+    }
+    thread.debug.set_status(watch::QUIET | hits | status & watch::STEP);
+    let flagged = thread.debug.flagged();
+    // SAFETY: the frame returns to Ring 3, with two flags changed that the program may have either way.
+    unsafe {
+        stack_frame.as_mut().update(|frame| {
+            if flagged {
+                frame.cpu_flags.remove(RFlags::TRAP_FLAG);
+            }
+            if before {
+                // The program goes on with the instruction, and does not stop at it again.
+                frame.cpu_flags |= RFlags::RESUME_FLAG;
+            }
+        });
+    }
+    thread.debug.set_flagged(false);
+    if stepped && !flagged {
+        thread.breakpoint.trace(stack_frame.instruction_pointer.as_u64());
+    } else if stepped && thread.debug.stepped() {
+        thread.step_ended(Ended::Instruction as u32);
+    } else if hits != 0 {
+        thread.step_ended(Ended::Watch as u32);
+    } else {
+        return;
+    }
+    crate::task::scheduler::retry_after_interrupts_x86();
 }
 
 /// Rust breakpoint handler called from assembly entry point
 /// This version is called with swapgs already handled
 #[no_mangle]
 pub extern "C" fn rust_breakpoint_handler(frame_ptr: *mut u64) {
-    // Note: CLI and swapgs already handled by assembly entry
-    // No need to disable interrupts here
-
-    // Whole lines under SERIAL1 only: with several CPUs online, bytes written
-    // straight to the port land inside another CPU's line.
-    crate::serial_println!("BP_HANDLER_ENTRY!");
-
-    // Enter exception context - use preemption_hold for exceptions (not IRQs)
-    crate::serial_println!("About to call preempt_disable from BP handler");
-    crate::per_cpu::preemption_hold();
-    crate::serial_println!("Called preempt_disable from BP handler");
-
-    // Parse the frame structure
-    // Frame layout: [r15,r14,...,rax,RIP,CS,RFLAGS,RSP,SS]
-    unsafe {
-        let frame = frame_ptr;
-        let rip_ptr = frame.offset(15); // Skip 15 regs
-        let cs_ptr = frame.offset(16);
-        let _rflags_ptr = frame.offset(17);
-        let rsp_ptr = frame.offset(18);
-        let _ss_ptr = frame.offset(19);
-
-        let rip = *rip_ptr;
-        let cs = *cs_ptr;
-        let rsp = *rsp_ptr;
-
-        // CRITICAL: Do NOT advance RIP manually - CPU already advanced past INT3
-        // The saved RIP already points to the instruction after the breakpoint
-
-        let from_userspace = crate::arch_impl::x86_64::breakpoint::from_userspace(cs);
-
-        crate::serial_println!("BP from_userspace={}, CS={:#x}", from_userspace, cs);
-
-        if from_userspace {
-            // Use only serial output to avoid framebuffer issues
-            crate::serial_println!("🎉 BREAKPOINT from USERSPACE - Ring 3 SUCCESS!");
-            crate::serial_println!("  RIP: {:#x}, CS: {:#x} (RPL={})", rip, cs, cs & 3);
-            crate::serial_println!("  RSP: {:#x}", rsp);
-            if let Some(signals) = crate::task::thread::current_thread_signals() {
-                signals.breakpoint.record(rip);
-                crate::task::scheduler::retry_after_interrupts_x86();
-            }
-        } else {
-            log::debug!("Breakpoint from kernel at RIP: {:#x}", rip);
-        }
+    // Frame layout: [r15,r14,...,rax,RIP,CS,RFLAGS,RSP,SS]. The processor has
+    // advanced RIP past the INT3 already.
+    let cs = unsafe { *frame_ptr.offset(16) };
+    if !crate::arch_impl::x86_64::breakpoint::from_userspace(cs) {
+        return;
     }
-
-    // Decrement preempt count on exception exit
-    crate::serial_println!("BP handler: About to call preempt_enable");
-    crate::per_cpu::preemption_release();
-    crate::serial_println!("BP handler: Called preempt_enable, exiting handler");
+    if let Some(signals) = crate::task::thread::current_thread_signals() {
+        signals.breakpoint.breakpoint();
+        crate::task::scheduler::retry_after_interrupts_x86();
+    }
 }
 
 extern "x86-interrupt" fn double_fault_handler(

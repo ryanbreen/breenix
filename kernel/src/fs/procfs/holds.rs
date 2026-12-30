@@ -296,10 +296,9 @@ pub(crate) fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
         Socket(s) => return rendered(format_args!("socket:[{}]", s.common.ino())),
         Device(d) => return rendered(format_args!("/dev/{}", d.name())),
         StdIo(_) => "/dev/console",
-        FifoRead(path, ..)
-        | FifoWrite(path, ..)
-        | FifoReadWrite(path, ..)
-        | ProcfsDirectory { path, .. } => path,
+        FifoRead(path, ..) | FifoWrite(path, ..) | FifoReadWrite(path, ..) => path,
+        // By the numbers of its own mount, as every folder of /proc.
+        ProcfsDirectory { .. } => return namei::shown_dir(&crate::syscall::metadata::directory_of(fd)?),
         DevfsDirectory => "/dev",
         DevptsDirectory => "/dev/pts",
         PtyMaster(_) => "/dev/ptmx",
@@ -424,6 +423,8 @@ pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
             data.truncate(16 * pairs);
             Ok(data)
         }),
+        // An open of it is `super::memory`'s.
+        Hold::Mem => Err(5),
         // proc_pid_io(5). No delayed-write cancellation accounting.
         Hold::Io => with_manager(pid, |manager, p| {
             let [r, w, sr, sw, rb, wb] = crate::task::usage::group(manager, &p.cpu).io;

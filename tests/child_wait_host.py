@@ -10,7 +10,8 @@ although the process's first thread has ended, a thread created while its
 process is stopped starts stopped, and an exit closes the descriptors before the
 row can be reaped. The end of a process, and of a PID namespace, is run with another
 thread waiting, taking a tracee, or ending between any two steps of it (`mod ends`), and
-what wait, waitid, and a pidfd say never goes back.
+what wait, waitid, and a pidfd say never goes back. The hold that shows an end has queued
+SIGCHLD to whoever is to hear of it first, the parent or an outside tracer, once.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -81,9 +82,9 @@ assert "self.has_tracer(child)" in block(manager, "fn reap_if_unwaited(")
 
 # Both ways out of a thread publish the end of its process in the hold in which the row ends, as `ends::hold` does here.
 killed, locked = block(read("process/mod.rs"), "fn exit_process_and_retire("), block(manager, "fn exit_process_locked(")
-for body, order in ((exit_steps, ["process.terminate_minimal(", ".settle_exit_children(", ".reap_if_unwaited(pid)", ".process_ended(leader)", "PM lock dropped here"]),
+for body, order in ((exit_steps, ["process.terminate_minimal(", ".settle_exit_children(", ".signal_tracer(pid)", ".reap_if_unwaited(pid)", ".process_ended(leader)", "PM lock dropped here"]),
                     (locked, ["process.terminate(", ".settle_exit_children("]),
-                    (killed, ["pm.exit_process_locked(", ".process_ended(leader)", "wake_group_parent("])):
+                    (killed, ["pm.exit_process_locked(", ".signal_tracer(pid)", ".process_ended(leader)", "wake_group_parent("])):
     at = [body.index(step) for step in order]
     assert at == sorted(at), order
 
@@ -94,7 +95,7 @@ MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "g
            "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal",
            "first_of", "first_has_members", "is_ended_first", "surviving_thread", "thread_group_peer_ids",
            "settle_exit_children", "reparent_children_to_init", "mark_adopted", "take_adopted", "end_namespace",
-           "take_namespace_end", "publish_end", "process_ended", "publish_end_of_first", "decide_zombie"]
+           "take_namespace_end", "publish_end", "process_ended", "publish_end_of_first", "decide_zombie", "signal_end", "signal_tracer"]
 DELIVERY = ["wake_traced", "child_exit_info", "notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
@@ -125,7 +126,15 @@ pub mod log {
 
 #[derive(Default)]
 pub struct Entry;
-impl Entry { pub fn set_traced(&self, _: bool) {} }
+impl Entry { pub fn set_traced(&self, _: bool, _: bool) {} }
+/// What a debugger has the processor do, which no wait asks about.
+#[derive(Default)]
+pub struct Debugged;
+impl Debugged {
+    pub fn set_step(&self, _: bool) {}
+    pub fn stepped(&self) -> bool { false }
+    pub fn clear_slots(&self) {}
+}
 #[derive(Default)]
 pub struct Mirror { stopped: AtomicBool }
 impl Mirror { pub fn set_job_stopped(&self, stopped: bool) { self.stopped.store(stopped, Ordering::Relaxed); } }
@@ -136,6 +145,7 @@ pub struct ThreadSignals {
     pub return_work: AtomicBool,
     pub mirror: Mirror,
     pub entry: Entry,
+    pub debug: Debugged,
 }
 #[derive(Default)]
 pub struct Action { pub flags: u64 }
@@ -193,6 +203,7 @@ pub struct Row {
     pub exit_code: Option<i32>,
     pub reaped: bool,
     pub adopted: Adopted,
+    pub end_signalled: bool,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
     pub cpu: Arc<Cpu>,
@@ -253,6 +264,7 @@ impl Manager {
         TOLD.lock().unwrap().push((pid.0, info.0));
         None
     }
+    fn signal_wake(&self, _: ProcessId, _: u32) -> Option<u64> { None }
 }
 
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
@@ -469,7 +481,7 @@ const ECHILD: SyscallResult = SyscallResult::Err(10);
 fn row(id: u64, group: u64, parent: u64) -> Row {
     Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group), exit_signal: 17,
-        pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled,
+        pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false, adopted: Adopted::Settled, end_signalled: false,
         main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Default::default(), lock_owner: Default::default(), trace: None, pid_ns: PidNs::FIRST, exit_started: false,
         members: Members::Free, reaper: Reaper::default(),
     }
@@ -515,6 +527,8 @@ mod ends {
         static TAKEN: Cell<bool> = const { Cell::new(false) };
         /// Its parent declines zombies.
         static DECLINES: Cell<bool> = const { Cell::new(false) };
+        /// Who hears of the end first: its parent, or a tracer outside.
+        static HEARS: Cell<u64> = const { Cell::new(PARENT) };
         /// What its pidfd said last, and whether its parent was told by waitid that it has ended.
         static SAID: Cell<(i16, bool)> = const { Cell::new((0, false)) };
         static ACCOUNT: Cell<Option<Arc<Cpu>>> = const { Cell::new(None) };
@@ -553,7 +567,8 @@ mod ends {
         let published = published_life(false, cpu.exited(), false, cpu.reaped());
         let polled = readiness(Some(exact), published);
         assert_eq!(polled, readiness(None, published), "a poll depends on who holds the lock");
-        let waits = parent_runs() && !cpu.reaped();
+        // What a tracer has not taken yet, the parent does not find.
+        let waits = parent_runs() && !cpu.reaped() && HEARS.get() == PARENT;
         ACCOUNT.set(Some(cpu));
         let (before, found_before) = SAID.get();
         assert_eq!(polled & before, before, "a pidfd that was readable is not");
@@ -563,6 +578,8 @@ mod ends {
             assert!(found || !found_before, "an end that waitid told of has gone");
             assert!(DECLINES.get() || found == (polled != 0), "waitid and the pidfd differ");
         }
+        let told = TOLD.lock().unwrap().contains(&(HEARS.get(), FIRST));
+        assert!(told || polled == 0 || !parent_runs(), "an end is shown and has not queued its signal");
         SAID.set((polled, found));
     }
     fn parent_runs() -> bool { !MANAGER.lock().unwrap().as_ref().unwrap().processes[&ProcessId(PARENT)].is_terminated() }
@@ -595,6 +612,7 @@ mod ends {
             }
             let leader = row.thread_group();
             let owed = m.settle_exit_children(pid, true);
+            let _ = m.signal_tracer(pid);
             if !kill && leader != pid { let _ = m.reap_if_unwaited(pid); }
             Some((owed, m.process_ended(leader)))
         });
@@ -642,6 +660,7 @@ mod ends {
         ACCOUNT.set(Some(manager.processes[&ProcessId(FIRST)].cpu.clone()));
         TAKEN.set(false);
         DECLINES.set(declines);
+        HEARS.set(PARENT);
         SAID.set((0, false));
     }
     fn left() -> Vec<u64> {
@@ -658,7 +677,7 @@ mod ends {
             let more = BEFORE.replace(None).unwrap();
             assert_eq!(left(), [0u64; 0], "left when the other thread begins after {before} steps");
             let told: Vec<_> = TOLD.lock().unwrap().iter().filter(|told| told.1 == FIRST).map(|told| told.0).collect();
-            assert!(told == [PARENT] || !parent_runs() && matches!(told[..], [1] | [PARENT, 1]), "told {told:?}, after {before} steps");
+            assert!(told == [PARENT] || HEARS.get() != PARENT && told == [HEARS.get(), PARENT] || !parent_runs() && matches!(told[..], [1] | [PARENT, 1]), "told {told:?}, after {before} steps");
             if more > 0 { return; }
         }
     }
@@ -740,6 +759,27 @@ mod ends {
             exit(FIRST);
             run_the_killed(false);
             wait_as(OUTSIDER, 103);
+            taken_at_last(false);
+        });
+    }
+
+    /// Somebody outside traces the first process, whose end comes as the last other process is reaped. The tracer waits
+    /// at any moment, and is sent SIGCHLD all the same, and before that wait finds the end. The parent hears once the
+    /// tracer has waited.
+    #[test]
+    fn a_tracer_that_waits_early_is_sent_its_signal() {
+        from_each_step(|| { wait_as(OUTSIDER, FIRST); TAKEN.set(false); }, || {
+            begin(false, false, |ns| vec![inside(ns, exited(row(102, 102, FIRST), 3)), inside(ns, row(103, 103, FIRST))]);
+            HEARS.set(OUTSIDER);
+            {
+                let mut guard = MANAGER.lock().unwrap();
+                let first = guard.as_mut().unwrap().processes.remove(&ProcessId(FIRST)).unwrap();
+                guard.as_mut().unwrap().processes.insert(ProcessId(FIRST), traced_by(first, OUTSIDER, OUTSIDER));
+            }
+            exit(FIRST);
+            run_the_killed(false);
+            wait_as(OUTSIDER, FIRST);
+            TAKEN.set(false);
             taken_at_last(false);
         });
     }

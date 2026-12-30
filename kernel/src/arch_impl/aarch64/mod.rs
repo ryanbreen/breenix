@@ -18,6 +18,7 @@ pub mod context;
 pub mod context_switch;
 pub mod cpu;
 pub mod cpuinfo;
+pub mod debug;
 pub mod elf;
 pub mod exception;
 pub mod exception_frame;

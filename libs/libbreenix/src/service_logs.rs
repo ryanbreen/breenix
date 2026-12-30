@@ -1,12 +1,41 @@
 //! Bounded persistent logs. One writer owns each file; descriptors are reopened
 //! after rotation; services write pipes rather than archive descriptors.
+//!
+//! A log starts with its header. Its other lines are `[stdout] TEXT`, `[stderr] TEXT`, `[kernel] TEXT`, those of
+//! init, and `[log] ...`. A line `[time] 2026-12-29T19:14:03Z 63.042117` says when the lines after it were written:
+//! the time of day, and the seconds since the start of the system, which nobody can set. It comes first in each file,
+//! again when the second changes, and when the service starts. journalctl(1) goes by it.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::io::{poll_events::POLLIN, PollFd};
+
+/// The identity of this start of the system, which heads each log. It is the kernel's, in the form
+/// that the logs have, and one made up from the clocks if the kernel does not tell.
+pub fn boot_id() -> String {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().replace('-', "");
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("{}-{}-{}", &id[..8], &id[8..20], &id[20..]);
+    }
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}-{:x}-{:x}", wall.as_secs(), wall.subsec_nanos(), since_start())
+}
+
+/// Microseconds since the start of the system, by the clock that nobody can set.
+fn since_start() -> u64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Timespec { seconds: i64, nanoseconds: i64 }
+    extern "C" { fn clock_gettime(clock: i32, time: *mut Timespec) -> i32; }
+    const CLOCK_MONOTONIC: i32 = 1;
+    let mut time = Timespec::default();
+    // SAFETY: the call writes the seconds and nanoseconds of `time`, or nothing if it fails.
+    if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) } != 0 { return 0; }
+    time.seconds as u64 * 1_000_000 + time.nanoseconds as u64 / 1_000
+}
 
 pub const LIMIT: u64 = 262_144;
 pub const ARCHIVES: usize = 4;
@@ -21,6 +50,31 @@ pub struct Log {
     held: Vec<u8>,
     lost: u64,
     initialized: bool,
+    /// What the last `[time]` line says, in the file or in `held`.
+    time: Option<Moment>,
+}
+/// The second of the clock, and the microseconds since the start of the system.
+type Moment = (u64, u64);
+/// The most that a `[time]` line takes.
+const TIME_LINE: usize = "[time] 2026-12-29T19:14:03Z 1234567890.123456\n".len();
+fn time_line((second, since): Moment) -> String {
+    format!("[time] {} {}.{:06}\n", utc(second), since / 1_000_000, since % 1_000_000)
+}
+fn now() -> Moment {
+    (SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), since_start())
+}
+
+/// A time in seconds from 1970, as ISO 8601 has it.
+pub fn utc(second: u64) -> String {
+    // The Gregorian calendar repeats after 400 years, and here a year starts in March.
+    let days = second / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * day + 2) / 153;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    format!("{:04}-{month:02}-{:02}T{:02}:{:02}:{:02}Z", era * 400 + year + u64::from(month <= 2),
+        day - (153 * shifted + 2) / 5 + 1, second / 3600 % 24, second / 60 % 60, second % 60)
 }
 impl Log {
     pub fn new(directory: &Path, name: &str, boot: &str) -> io::Result<Self> {
@@ -32,8 +86,10 @@ impl Log {
     pub fn deferred(directory: &Path, name: &str, boot: &str) -> Self {
         Self { path: directory.join(format!("{}.log", name)),
             header: format!("BREENIX-LOG 1 boot={} source={} limit={} archives={}\n", boot, name, LIMIT, ARCHIVES).into_bytes(),
-            held: Vec::new(), lost: 0, initialized: false }
+            held: Vec::new(), lost: 0, initialized: false, time: None }
     }
+    /// A run of the service starts: its lines have a time of their own, and not that of the last run's words.
+    pub fn begin(&mut self) { self.time = None; }
     pub fn retry(&mut self) {
         if self.waits() { let _ = self.append(b""); }
     }
@@ -61,27 +117,39 @@ impl Log {
             Err(e) => return Err(e),
         };
         let gap = if self.lost > 0 { format!("\n[log] lost lines={} reason=write-error\n", self.lost) } else { String::new() };
-        let more = (self.held.len() + gap.len() + data.len()) as u64;
-        if size.max(self.header.len() as u64) + more > LIMIT { rotate(&self.path)?; }
+        let mut text = [&self.held, gap.as_bytes(), data].concat();
+        let full = size.max(self.header.len() as u64) + (TIME_LINE + text.len()) as u64 > LIMIT;
+        if full { rotate(&self.path)?; }
+        if (full || size == 0) && !text.is_empty() && !text.starts_with(b"[time] ") {
+            text.splice(..0, time_line(*self.time.get_or_insert_with(now)).into_bytes());
+        }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;
         if file.metadata()?.len() == 0 { file.write_all(&self.header)?; }
         // One write, so that a freeze in between refuses all of it or nothing.
-        file.write_all(&[&self.held, gap.as_bytes(), data].concat())?;
+        file.write_all(&text)?;
         self.held.clear();
         file.sync_all()?;
         self.lost = 0;
         Ok(())
     }
     pub fn record(&mut self, data: &[u8]) {
-        if let Err(error) = self.append(data) { self.refused(data, &error); }
+        let now = now();
+        let time = match self.time {
+            Some((second, _)) if second == now.0 => String::new(),
+            _ => { self.time = Some(now); time_line(now) }
+        };
+        let data = [time.as_bytes(), data].concat();
+        if let Err(error) = self.append(&data) { self.refused(&data, &error); }
     }
     /// Only init gets `WouldBlock` for a file, from a frozen filesystem (kernel/src/fs/vfs/freeze.rs).
     fn refused(&mut self, data: &[u8], error: &io::Error) {
         if error.kind() == io::ErrorKind::WouldBlock && self.lost == 0 && self.held.len() + data.len() <= HELD_LIMIT {
             self.held.extend_from_slice(data);
         } else {
-            self.lost = self.lost.saturating_add(data.iter().filter(|&&b| b == b'\n').count().max(1) as u64);
+            let lines = data.split_inclusive(|&b| b == b'\n').filter(|line| !line.starts_with(b"[time] "));
+            self.lost = self.lost.saturating_add(lines.count().max(1) as u64);
+            self.time = None;
         }
     }
 }

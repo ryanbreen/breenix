@@ -8,7 +8,7 @@
 //! those leave a choice open, the answer is what Linux 7.0 gave the probe in
 //! `userspace/programs/src/ptrace_cases.rs`.
 
-use crate::signal::constants::SIGTRAP;
+use crate::signal::constants::{SIGTRAP, TRAP_BRKPT, TRAP_HWBKPT, TRAP_TRACE};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -21,6 +21,7 @@ pub mod request {
     pub const POKEDATA: u64 = 5;
     pub const CONT: u64 = 7;
     pub const KILL: u64 = 8;
+    pub const SINGLESTEP: u64 = 9;
     pub const ATTACH: u64 = 16;
     pub const DETACH: u64 = 17;
     pub const SYSCALL: u64 = 24;
@@ -61,6 +62,188 @@ pub mod event {
     pub const STOP: u32 = 128;
 }
 
+/// The addresses at which the processor stops a thread for its tracer: the
+/// breakpoints and watchpoints of the register sets NT_ARM_HW_BREAK and
+/// NT_ARM_HW_WATCH. The control words are those of the processor's registers
+/// (Arm DDI 0601, DBGBCR<n>_EL1 and DBGWCR<n>_EL1).
+#[cfg(any(target_arch = "aarch64", test))]
+pub mod slots {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    /// As many as the architecture and the register sets have room for.
+    pub const ROOM: usize = 16;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Break = 0,
+        Watch = 1,
+    }
+
+    const ENABLED: u32 = 1;
+    /// For EL0 alone, whatever the tracer says.
+    const USER: u32 = 2 << 1;
+
+    /// What the processor's registers get for the address and control that a
+    /// tracer gives, or None for what it may not ask for: an address outside
+    /// user space, no access to watch, or bytes that are not one run in the
+    /// eight, or in the instruction, at the address.
+    pub fn checked(kind: Kind, address: u64, control: u32, user_end: u64) -> Option<[u64; 2]> {
+        if control & ENABLED == 0 {
+            return Some([address & !3, 0]);
+        }
+        if address >= user_end {
+            return None;
+        }
+        let (unit, access) = match kind {
+            Kind::Break => (4, 0),
+            Kind::Watch => (8, control & 3 << 3),
+        };
+        let bytes = (control >> 5 & 0xff) << (address % unit);
+        let run = bytes.checked_shr(bytes.trailing_zeros()).unwrap_or(0);
+        let whole = match kind {
+            // An A64 instruction is four bytes long.
+            Kind::Break => bytes == 0xf,
+            Kind::Watch => access != 0 && bytes <= 0xff && run & (run + 1) == 0 && run != 0,
+        };
+        whole.then_some([address - address % unit, u64::from(bytes << 5 | access | USER | ENABLED)])
+    }
+
+    /// One thread's, which a dispatch reads without a lock. Its tracer changes
+    /// them while it is in a stop.
+    #[derive(Default)]
+    pub struct Slots([[[AtomicU64; 2]; ROOM]; 2]);
+
+    impl Slots {
+        pub fn get(&self, kind: Kind, slot: usize) -> [u64; 2] {
+            self.0[kind as usize][slot].each_ref().map(|word| word.load(Ordering::Relaxed))
+        }
+
+        pub fn set(&self, kind: Kind, slot: usize, to: [u64; 2]) {
+            for (word, to) in self.0[kind as usize][slot].iter().zip(to) {
+                word.store(to, Ordering::Relaxed);
+            }
+        }
+
+        pub fn clear(&self) {
+            self.0.iter().flatten().flatten().for_each(|word| word.store(0, Ordering::Relaxed));
+        }
+
+        /// Whether there is one that stops the thread.
+        pub fn any(&self) -> bool {
+            self.0.iter().flatten().any(|[_, control]| control.load(Ordering::Relaxed) != 0)
+        }
+    }
+}
+
+/// The addresses at which an x86-64 program stops for its tracer, as the
+/// processor's debug registers DR0 to DR3 and DR7 have them, as Linux
+/// answered `debug_cases.rs` and Debian's gdb writes them. DR6, the status, is
+/// `Debugged::status`. The processor gets them from `armed`
+/// (`arch_impl/x86_64/debug.rs`).
+#[cfg(any(target_arch = "x86_64", test))]
+pub mod watch {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// The debug registers there are: four addresses, the status, and the control.
+    const PLACES: usize = 4;
+    pub const STATUS: usize = 6;
+    pub const CONTROL: usize = 7;
+    /// The status before anything has stopped the program, and what a step adds.
+    pub const QUIET: u64 = 0xffff_0ff0;
+    pub const STEP: u64 = 1 << 14;
+
+    /// Why a register is not set.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Refused {
+        /// There is none with this number.
+        Missing,
+        /// Not for a program to be stopped at.
+        Wrong,
+    }
+
+    /// One thread's. Its tracer changes them while it is in a stop.
+    #[derive(Default)]
+    pub struct Watch {
+        places: [AtomicU64; PLACES],
+        control: AtomicU64,
+    }
+
+    /// Place `n` of the control word `control`, when it is on: how many bytes
+    /// are watched there. The access is 0 for the instruction there, 1 for a store, and
+    /// 3 for a load as well. The one that is left is for input and output.
+    fn place(control: u64, n: usize) -> Option<Result<u64, Refused>> {
+        (control >> (2 * n) & 3 != 0).then(|| {
+            let length = [1, 2, 8, 4][(control >> (18 + 4 * n) & 3) as usize];
+            match control >> (16 + 4 * n) & 3 {
+                0 if length == 1 => Ok(length),
+                1 | 3 => Ok(length),
+                _ => Err(Refused::Wrong),
+            }
+        })
+    }
+
+    impl Watch {
+        pub fn get(&self, n: usize) -> Option<u64> {
+            match n {
+                CONTROL => Some(self.control.load(Relaxed)),
+                _ => self.places.get(n).map(|place| place.load(Relaxed)),
+            }
+        }
+
+        /// Every address lies below `user_end`, and one that is on is aligned to
+        /// its bytes, so all of them do too.
+        pub fn set(&self, n: usize, value: u64, user_end: u64) -> Result<(), Refused> {
+            let fits = |control, n, at: u64| place(control, n).is_none_or(|length| length.is_ok_and(|length| at % length == 0));
+            if n == CONTROL {
+                if !(0..PLACES).all(|n| fits(value, n, self.places[n].load(Relaxed))) {
+                    return Err(Refused::Wrong);
+                }
+                self.control.store(value, Relaxed);
+                return Ok(());
+            }
+            let place = self.places.get(n).ok_or(Refused::Missing)?;
+            if value >= user_end || !fits(self.control.load(Relaxed), n, value) {
+                return Err(Refused::Wrong);
+            }
+            place.store(value, Relaxed);
+            Ok(())
+        }
+
+        /// Whether there is one that stops the thread.
+        pub fn any(&self) -> bool {
+            self.on() != 0
+        }
+
+        /// The places that are on, a bit for each.
+        fn on(&self) -> u64 {
+            let control = self.control.load(Relaxed);
+            (0..PLACES).filter(|&n| control >> (2 * n) & 3 != 0).fold(0, |on, n| on | 1 << n)
+        }
+
+        /// What goes into DR0 to DR3, and into DR7 beside its fixed bits: the
+        /// places that are on, and nothing else that the tracer wrote.
+        pub fn armed(&self) -> ([u64; PLACES], u64) {
+            let (control, on) = (self.control.load(Relaxed), self.on());
+            let places = core::array::from_fn(|n| self.places[n].load(Relaxed));
+            let armed = (0..PLACES).filter(|n| on >> n & 1 != 0).fold(0, |armed, n| {
+                armed | 1 << (2 * n) | control & 0xf << (16 + 4 * n)
+            });
+            (places, armed)
+        }
+
+        /// Which places the processor means by `status`, DR6, which may name one
+        /// that is off; and whether the thread stands before an instruction it stops at.
+        pub fn hit(&self, status: u64) -> (u64, bool) {
+            let (hits, control) = (status & self.on(), self.control.load(Relaxed));
+            (hits, (0..PLACES).any(|n| hits >> n & 1 != 0 && control >> (16 + 4 * n) & 3 == 0))
+        }
+
+        pub fn clear(&self) {
+            self.control.store(0, Relaxed);
+        }
+    }
+}
+
 /// The words of `struct user_pt_regs` (ARM64: x0 to x30, sp, pc, and pstate)
 /// or `struct user_regs_struct` (x86-64).
 #[cfg(target_arch = "aarch64")]
@@ -68,6 +251,26 @@ pub const WORDS: usize = 34;
 #[cfg(target_arch = "x86_64")]
 pub const WORDS: usize = 27;
 pub type Registers = [u64; WORDS];
+
+/// The words of `struct user_fpsimd_state` (ARM64) or `struct
+/// user_fpregs_struct` (x86-64), as the ABI bindings of the libc crate have them.
+pub const FLOAT_WORDS: usize = if cfg!(target_arch = "aarch64") { 66 } else { 64 };
+
+/// The registers of a thread in a stop that are not in its frame. The thread
+/// gives them as it stops, and takes them back if its tracer `changed` them.
+#[derive(Clone, Copy)]
+pub struct Own {
+    pub float: [u64; FLOAT_WORDS],
+    /// The thread pointer of ARM64. On x86-64 it is one of the general registers.
+    pub tls: u64,
+    pub changed: bool,
+}
+
+impl Default for Own {
+    fn default() -> Self {
+        Self { float: [0; FLOAT_WORDS], tls: 0, changed: false }
+    }
+}
 
 /// `siginfo_t` in the Linux ABI's layout.
 pub type Info = [u64; 16];
@@ -127,8 +330,41 @@ pub enum Kind {
     Event,
     /// Before a signal is delivered.
     Signal,
+    /// After a single step.
+    Step,
     /// The process is stopped, or the tracer asked for a trap.
     Group,
+}
+
+/// Where a single step ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// After one instruction.
+    Instruction = 1,
+    /// After a system call: the processor does not trap there.
+    Call = 2,
+    /// At the first instruction of a signal's handler.
+    Handler = 3,
+    /// At an address that is watched, step or not.
+    Watch = 4,
+}
+
+impl Ended {
+    pub fn from_word(word: u32) -> Option<Self> {
+        [Self::Instruction, Self::Call, Self::Handler, Self::Watch].into_iter().find(|&ended| ended as u32 == word)
+    }
+
+    /// The si_code of its SIGTRAP, and whether si_addr says where the thread
+    /// stands: as Linux 7.0 gives them on each machine.
+    pub fn code(self) -> (i32, bool) {
+        match self {
+            Self::Instruction => (TRAP_TRACE, true),
+            Self::Call if cfg!(target_arch = "x86_64") => (TRAP_BRKPT, true),
+            Self::Call => (0, false),
+            Self::Handler => (SI_CALL, false),
+            Self::Watch => (TRAP_HWBKPT, true),
+        }
+    }
 }
 
 /// The system call a stop is at, for PTRACE_GET_SYSCALL_INFO.
@@ -169,6 +405,8 @@ pub enum Work {
     Event(u32, u64),
     /// Report the end of its system call.
     Leave,
+    /// Report the end of a single step.
+    Step(Ended),
     /// Report the stop of its process, or the trap the tracer asked for.
     Group,
     /// Report the next signal before it is delivered.
@@ -187,6 +425,11 @@ pub struct Trace<Id> {
     pub calls: bool,
     /// The end of the call it is in is to be reported.
     pub leave: bool,
+    /// The tracer let it go on with PTRACE_SINGLESTEP. The next stop ends it,
+    /// whatever that is, and so does the end of the trace. No child has it.
+    pub step: bool,
+    /// The step has ended, and the tracer has not been told.
+    pub stepped: Option<Ended>,
     /// PTRACE_INTERRUPT: any stop answers it.
     pub asked: bool,
     /// SIGCONT for the process, which it has not reported yet.
@@ -200,9 +443,13 @@ pub struct Trace<Id> {
     pub call: Call,
     /// The tracer has been told that the thread has ended.
     pub end_told: bool,
+    /// The tracer's SIGCHLD of that end was queued (`ProcessManager::signal_tracer`).
+    pub end_signalled: bool,
     /// The number it had before an exec made it the process's first thread.
     pub former: Option<u64>,
     pub stop: Option<Stop>,
+    /// With `stop`.
+    pub own: Own,
     _counted: Counted,
 }
 
@@ -225,6 +472,8 @@ impl<Id: Copy + PartialEq> Trace<Id> {
             options,
             calls: false,
             leave: false,
+            step: false,
+            stepped: None,
             asked: false,
             continued: false,
             group: false,
@@ -232,8 +481,10 @@ impl<Id: Copy + PartialEq> Trace<Id> {
             message: 0,
             call: Call::default(),
             end_told: false,
+            end_signalled: false,
             former: None,
             stop: None,
+            own: Own::default(),
             _counted: Counted::new(),
         })
     }
@@ -247,6 +498,7 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         self.options = fresh.options;
         self.calls = false;
         self.leave = false;
+        self.end_step();
         self.asked = false;
         self.continued = false;
         self.group = false;
@@ -281,6 +533,9 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         if self.leave {
             return Some(Work::Leave);
         }
+        if let Some(ended) = self.stepped {
+            return Some(Work::Step(ended));
+        }
         if self.group || self.asked || self.continued {
             return Some(Work::Group);
         }
@@ -291,6 +546,19 @@ impl<Id: Copy + PartialEq> Trace<Id> {
     /// a wait ends for it. The end of a call is reported when the call ends.
     pub fn owes_stop(&self) -> bool {
         !self.gone && (self.event.is_some() || self.group || self.asked || self.continued)
+    }
+
+    /// No step is under way any more.
+    fn end_step(&mut self) {
+        (self.step, self.stepped) = (false, None);
+    }
+
+    /// The step has ended there. Nothing, if the tracer has let the thread go
+    /// meanwhile, or asked for no step.
+    pub fn step_ended(&mut self, ended: Ended) {
+        if (self.step || ended == Ended::Watch) && self.stepped.is_none() {
+            self.stepped = Some(ended);
+        }
     }
 
     /// Its process stopped.
@@ -321,6 +589,7 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         let trap = |code: i32, signal: u32| info(signal, code, own);
         self.message = 0;
         self.asked = false;
+        self.end_step();
         let (code, info) = match what {
             What::Call => {
                 let leave = kind == Kind::Leave;
@@ -348,6 +617,14 @@ impl<Id: Copy + PartialEq> Trace<Id> {
                 }
             }
             What::Signal(signal, info) => (signal, Some(info)),
+            What::Step(ended, address) => {
+                let (code, here) = ended.code();
+                let mut info = trap(code, SIGTRAP);
+                if here {
+                    info[2] = address;
+                }
+                (SIGTRAP, Some(info))
+            }
         };
         self.stop = Some(Stop {
             kind,
@@ -400,18 +677,20 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         self.stop.as_ref().filter(|stop| !stop.reported && stop.answer.is_none()).map(|stop| stop.code)
     }
 
-    /// PTRACE_CONT and PTRACE_SYSCALL (`calls`) by `from`, with a signal to
-    /// deliver.
-    pub fn resume(&mut self, calls: bool, signal: u32, from: (u32, u32)) -> Result<(), Refused> {
+    /// PTRACE_CONT, PTRACE_SYSCALL, and PTRACE_SINGLESTEP by `from`, with a
+    /// signal to deliver.
+    pub fn resume(&mut self, how: How, signal: u32, from: (u32, u32)) -> Result<(), Refused> {
         let stop = self.stopped()?;
         (stop.answer, stop.from) = (Some(signal), from);
         let kind = stop.kind;
-        self.calls = calls;
+        self.calls = how == How::Calls;
+        self.step = how == How::Step;
         // The end of the call is told to a tracer that asks for it at the
         // call's start or at a stop inside it.
         let inside = matches!(kind, Kind::Enter | Kind::Filter(_))
             || kind == Kind::Event && self.message_is_of_a_call();
-        self.leave = calls && inside;
+        self.leave = self.calls && inside;
+        self.stepped = (self.step && inside).then_some(Ended::Call);
         Ok(())
     }
 
@@ -452,6 +731,7 @@ impl<Id: Copy + PartialEq> Trace<Id> {
         self.gone = true;
         self.calls = false;
         self.leave = false;
+        self.end_step();
         self.event = None;
         match self.stop.as_mut() {
             Some(stop) => {
@@ -473,12 +753,25 @@ impl<Id: Copy + PartialEq> Trace<Id> {
     }
 }
 
+/// How far a thread goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Up to an event or a signal (PTRACE_CONT).
+    On,
+    /// Up to a system call, or the end of one (PTRACE_SYSCALL).
+    Calls,
+    /// For one instruction (PTRACE_SINGLESTEP).
+    Step,
+}
+
 /// What a stop reports.
 #[derive(Clone, Copy, Debug)]
 pub enum What {
     Call,
     Event(u32, u64),
     Group,
+    /// The end of a step, at this address.
+    Step(Ended, u64),
     Signal(u32, Info),
 }
 
@@ -572,16 +865,16 @@ mod tests {
         assert_eq!(stop(&mut t, Kind::Enter, What::Call, None), 0x85);
         assert_eq!((t.message, t.report(true), t.report(false), t.report(false)), (1, Some(0x85), Some(0x85), None));
         assert!(!t.may_leave_stop());
-        t.resume(true, 0, BY).unwrap();
+        t.resume(How::Calls, 0, BY).unwrap();
         assert!(t.may_leave_stop() && t.leave);
-        assert_eq!(t.resume(false, 9, BY).unwrap_err(), Refused::NotStopped);
+        assert_eq!(t.resume(How::On, 9, BY).unwrap_err(), Refused::NotStopped);
         assert_eq!(t.reportable(), None);
         t.stop = None;
         assert_eq!(t.work(true), Some(Work::Leave));
         assert_eq!(stop(&mut t, Kind::Leave, What::Call, None), 0x85);
         assert_eq!((t.message, t.leave), (2, false));
         // Without the end of a call, PTRACE_SYSCALL owes none.
-        t.resume(true, 0, BY).unwrap();
+        t.resume(How::Calls, 0, BY).unwrap();
         assert!(!t.leave);
     }
 
@@ -601,7 +894,7 @@ mod tests {
         ] {
             let mut t = trace(true, option::KNOWN);
             stop(&mut t, kind, what, None);
-            t.resume(calls, 0, BY).unwrap();
+            t.resume(if calls { How::Calls } else { How::On }, 0, BY).unwrap();
             assert_eq!(t.leave, leave, "{kind:?} {calls}");
         }
     }
@@ -630,7 +923,7 @@ mod tests {
         assert!(t.may_leave_stop());
         t.stop = None;
         assert_eq!(stop(&mut t, Kind::Group, What::Group, None), 0x8005);
-        t.resume(false, 0, BY).unwrap();
+        t.resume(How::On, 0, BY).unwrap();
         t.stop = None;
         // A signal's stop is not one to listen in.
         stop(&mut t, Kind::Signal, What::Signal(SIGCONT, [0; 16]), None);
@@ -662,7 +955,7 @@ mod tests {
         // A tracer that ends after it let the thread go on changes no answer.
         let mut t = trace(true, 0);
         stop(&mut t, Kind::Signal, What::Signal(10, [0; 16]), None);
-        t.resume(false, 10, BY).unwrap();
+        t.resume(How::On, 10, BY).unwrap();
         t.let_go(0, (0, 0));
         let stop = t.leave_stop().unwrap();
         assert_eq!((stop.answer, stop.from), (Some(10), BY));
@@ -681,7 +974,7 @@ mod tests {
             let mut t = trace(true, option::KNOWN);
             stop(&mut t, kind, what, None);
             t.stop.as_mut().unwrap().call = changed;
-            t.resume(false, 0, BY).unwrap();
+            t.resume(How::On, 0, BY).unwrap();
             t.leave_stop().unwrap();
             assert_eq!(t.call.args == changed.args && t.call.number == 5, kept, "{kind:?}");
             assert!(t.leave_stop().is_none());
@@ -699,5 +992,120 @@ mod tests {
         let child = t.for_child(event::FORK).unwrap().unwrap();
         assert_eq!((child.tracer, child.options, child.seized), (TRACER, 2, false));
         assert!(any());
+    }
+
+    /// A step ends with the next stop, whatever that is, and with the trace: it is told once, after the end of a call
+    /// that was to be told, and no child has it.
+    #[test]
+    fn a_step_lasts_until_the_next_stop() {
+        let mut t = trace(true, option::KNOWN);
+        // One that nobody asked for is nothing, and neither is one of a tracer that has gone.
+        t.step_ended(Ended::Instruction);
+        assert_eq!(t.work(false), None);
+        stop(&mut t, Kind::Signal, What::Signal(10, [0; 16]), None);
+        t.resume(How::Step, 0, BY).unwrap();
+        t.leave_stop().unwrap();
+        assert!(t.step && t.work(false).is_none());
+        assert!(!t.for_child(event::FORK).unwrap().unwrap().step);
+        t.step_ended(Ended::Instruction);
+        t.step_ended(Ended::Handler);
+        assert_eq!(t.work(true), Some(Work::Step(Ended::Instruction)));
+        assert_eq!(stop(&mut t, Kind::Step, What::Step(Ended::Instruction, 0x1234), None), SIGTRAP);
+        assert_eq!(t.stop.as_ref().unwrap().info.unwrap()[1..3], [TRAP_TRACE as u64, 0x1234]);
+        assert!(!t.step && t.stepped.is_none());
+        t.resume(How::On, 0, BY).unwrap();
+        t.leave_stop().unwrap();
+        t.step_ended(Ended::Instruction);
+        assert_eq!(t.work(false), None, "a step that a stop ended goes on");
+        // A signal comes before the instruction has run.
+        stop(&mut t, Kind::Group, What::Group, None);
+        t.resume(How::Step, 0, BY).unwrap();
+        t.leave_stop().unwrap();
+        stop(&mut t, Kind::Signal, What::Signal(10, [0; 16]), None);
+        assert!(!t.step);
+        // A tracer that follows does not have the step of the one before.
+        t.resume(How::Step, 0, BY).unwrap();
+        t.let_go(0, (0, 0));
+        t.attach_again(&trace(true, 0));
+        assert!(!t.step && t.stepped.is_none());
+    }
+
+    /// The processor does not trap at the end of a call, so a step from inside one ends there.
+    #[test]
+    fn a_step_from_inside_a_call_ends_with_the_call() {
+        for (kind, what, ended) in [
+            (Kind::Enter, What::Call, Some(Work::Step(Ended::Call))),
+            (Kind::Event, What::Event(event::FORK, 40), Some(Work::Step(Ended::Call))),
+            (Kind::Event, What::Event(event::EXIT, 0), None),
+            (Kind::Leave, What::Call, None),
+        ] {
+            let mut t = trace(true, option::KNOWN);
+            stop(&mut t, kind, what, None);
+            t.resume(How::Step, 0, BY).unwrap();
+            assert_eq!((t.work(false), t.leave), (ended, false), "{kind:?}");
+            assert!(!t.owes_stop(), "a wait inside the call would end for it");
+        }
+    }
+
+    /// What the processor may be told to stop at: Linux took and refused the same (`debug_cases::watch`).
+    #[test]
+    fn an_address_to_stop_at_is_checked() {
+        use slots::{checked, Kind::{Break, Watch}, Slots};
+        const END: u64 = 1 << 47;
+        let word = |bytes: u32, access: u32| bytes << 5 | access << 3 | 2 << 1 | 1;
+        assert_eq!(checked(Watch, 0x1000, word(0xf, 2), END), Some([0x1000, u64::from(word(0xf, 2))]));
+        // The bytes count from the address, and the processor has them from the eight around it.
+        assert_eq!(checked(Watch, 0x1004, word(0xf, 1), END), Some([0x1000, u64::from(word(0xf0, 1))]));
+        assert_eq!(checked(Watch, 0x1001, word(1, 3), END), Some([0x1000, u64::from(word(2, 3))]));
+        for (address, control) in [(0x1000, word(0, 2)), (0x1000, word(5, 2)), (0x1000, word(0xf, 0)), (0x1005, word(0xf, 2)), (END, word(1, 2))] {
+            assert_eq!(checked(Watch, address, control, END), None, "{address:#x} {control:#x}");
+        }
+        assert_eq!(checked(Break, 0x1000, word(0xf, 0), END), Some([0x1000, u64::from(word(0xf, 0))]));
+        assert_eq!(checked(Break, 0x1000, word(3, 0), END), None);
+        assert_eq!(checked(Break, 0x1002, word(0xf, 0), END), None);
+        // For the kernel it is never armed, whatever the tracer writes, and one that is off may be anywhere.
+        assert_eq!(checked(Watch, 0x1000, word(0xf, 2) & !6 | 2, END).unwrap()[1], u64::from(word(0xf, 2)));
+        assert_eq!(checked(Watch, u64::MAX, 0, END).unwrap()[1], 0);
+        let slots = Slots::default();
+        slots.set(Watch, 3, [0x1000, 0]);
+        assert!(!slots.any());
+        slots.set(Watch, 3, [0x1000, u64::from(word(0xf, 2))]);
+        assert!(slots.any() && slots.get(Break, 3) == [0, 0]);
+        slots.clear();
+        assert!(!slots.any());
+    }
+
+    /// The debug registers of an x86-64 program: what its tracer may set, and what of that the processor gets.
+    #[test]
+    fn the_processor_gets_only_places_that_are_checked() {
+        use watch::{Refused, Watch, CONTROL};
+        const END: u64 = 1 << 47;
+        let watch = Watch::default();
+        assert_eq!([watch.get(0), watch.get(CONTROL), watch.get(4)], [Some(0), Some(0), None]);
+        watch.set(0, 0x1000, END).unwrap();
+        assert!(!watch.any() && watch.armed().1 == 0);
+        // Register 0 for a store of four bytes, and register 1 for code.
+        watch.set(1, 0x2000, END).unwrap();
+        watch.set(CONTROL, 0xd_0005, END).unwrap();
+        assert!(watch.any());
+        assert_eq!(watch.armed(), ([0x1000, 0x2000, 0, 0], 0xd_0005));
+        assert_eq!(watch.hit(0xffff_0ff1), (1, false));
+        assert_eq!(watch.hit(0xffff_4ff2), (2, true));
+        assert_eq!(watch.hit(0xffff_0ffc), (0, false), "a place that is off");
+        // One that is on stays aligned to its bytes.
+        assert_eq!(watch.set(0, 0x1002, END), Err(Refused::Wrong));
+        // A load too, and all that is not a place's, such as the trap on the registers themselves, stays out.
+        watch.set(CONTROL, 0xffff_ffff_000f_ff02, END).unwrap();
+        assert_eq!((watch.get(CONTROL), watch.armed().1), (Some(0xffff_ffff_000f_ff02), 0xf_0001));
+        watch.clear();
+        assert!(!watch.any());
+        // What Linux refused.
+        assert_eq!(watch.set(0, END, END), Err(Refused::Wrong));
+        assert_eq!(watch.set(4, 1, END), Err(Refused::Missing));
+        watch.set(0, 0x1001, END).unwrap();
+        for control in [0xd_0001, 0xf_0001, 0x4_0001, 0x9_0001, 0x2_0001] {
+            assert_eq!(watch.set(CONTROL, control, END), Err(Refused::Wrong), "{control:#x}");
+        }
+        assert_eq!(watch.get(CONTROL), Some(0), "a refused word was kept");
     }
 }

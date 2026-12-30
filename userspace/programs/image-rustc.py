@@ -41,7 +41,7 @@ def image_flags(args):
 def link_inputs(args):
     """The linker script and native archives that a program's flags name."""
     values = [value for flag, value in zip(args, args[1:]) if flag in ("-L", "-C")]
-    values += [value[2:] for value in args if value.startswith("-C") and len(value) > 2]
+    values += [value[2:] for value in args if value.startswith(("-C", "-L")) and len(value) > 2]
     for value in values:
         if value.startswith("native="):
             yield from sorted(Path(value.removeprefix("native=")).glob("*.a"))
@@ -67,7 +67,9 @@ if __name__ == "__main__":
     compiler, *flags = sys.argv[1:]
     # Leave build scripts, host tools, and Cargo's compiler probes alone.
     if "--target" in flags and "--crate-type" in flags and "--out-dir" in flags:
-        image_flags(flags)
+        # The commands of the development toolchain are compiled with the flags of bcargo.
+        if "BREENIX_LINK_INPUTS_ONLY" not in os.environ:
+            image_flags(flags)
         if flags[flags.index("--crate-type") + 1] == "bin":
             # rustc takes its job tokens from descriptors that Cargo opened.
             status = subprocess.run([compiler, *flags], close_fds=False).returncode
