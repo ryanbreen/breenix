@@ -535,7 +535,7 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
 /// a program that a sync brings needs them before the next start. Correct, once, those that nobody gave
 /// their rights ([`correct`]), and return a line for each. Not for a trial.
 pub fn complete(root: &Path, layout: &str) -> Result<Vec<String>> {
-    let folders = || layout.lines().filter(|line| line.starts_with("dir etc/") || line.starts_with("dir var/"));
+    let folders = || layout.lines().filter(|line| of_administrator(line));
     add(root, folders())?;
     let corrected = correct_new(root, folders())?;
     let mut groups = Vec::new();
@@ -590,6 +590,11 @@ fn correct(root: &Path, line: &str) -> Result<Option<String>> {
     io(std::os::unix::fs::chown(&path, Some(uid), Some(gid)), &path)?;
     io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
     Ok(Some(format!("/{name} had mode {:04o} and root's group, and has mode {mode:04o} and group {gid} now", there.mode() & 0o7777)))
+}
+
+/// Whether a row is a folder that is the administrator's once it is there ([`complete`]).
+fn of_administrator(line: &str) -> bool {
+    line.starts_with("dir etc/") || line.starts_with("dir var/")
 }
 
 fn of_etc(line: &str) -> bool {
@@ -656,6 +661,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         // The kernel's own mounts are on dev, proc, and sys by now.
         if row.len() != 5 || !matches!(row[0], "dir" | "file") || matches!(row[1], "dev" | "proc" | "sys") { continue; }
         let path = root.join(row[1]);
+        if of_administrator(line) && exists(&path)? { continue; }
         let mode = u32::from_str_radix(row[2], 8).map_err(|_| "invalid layout mode")?;
         let id = |column: usize| row[column].parse::<u32>().map(Some).map_err(|_| "invalid layout owner");
         let (uid, gid) = (id(3)?, id(4)?);
@@ -1413,6 +1419,8 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         let table = format!("{table}dir var/new 1777 {uid} {gid}\n");
         assert_eq!(complete(&tree.0, &table).unwrap().len(), 1);
         assert!(complete(&tree.0, &table).unwrap().is_empty());
+        // Nor does init's work at a start open them.
+        super::prepare(&tree.0, &table).unwrap();
         assert_eq!(["mail", "lock", "new"].map(rights), [(0o700, gid), (0o755, gid), (0o1777, gid)]);
         // Without its notes it opens nothing.
         tree.put("etc/.breenix-folders", b"\xff");

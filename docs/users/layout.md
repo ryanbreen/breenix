@@ -127,8 +127,9 @@ mode, with one exception: a folder that is there as `mkdir` leaves one for root 
 line on the console tells of it. That is one with root's group and mode 700, 750, or 755 where the layout has a
 group of its own, and one with mode 755 where the layout has root's group and a set-group-ID or sticky bit. Each
 folder is looked at once in the life of a machine, and `/etc/.breenix-folders` names those that were. After that
-it is the administrator's, whatever its mode, so one that somebody makes private stays private. This holds for a
-persistent root. On a root that is the image's, each start gives all folders the owner and mode of the layout.
+it is the administrator's, whatever its mode, so one that somebody makes private stays private. This holds for
+each kind of root. Elsewhere, on a root that is the image's, each start gives the folders of the layout their owner
+and mode again.
 
 The standalone `/sbin/etc-reconcile` command reconciles configuration by the same rules without
 clearing live `/tmp` or `/run` contents. `bdev sync-userland --commit` runs it after it has brought the defaults of a
