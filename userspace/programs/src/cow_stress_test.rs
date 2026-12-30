@@ -17,15 +17,20 @@
 //! - No memory corruption with many shared pages
 //! - Refcounting works at scale
 //! - No performance degradation with many CoW pages
+//! - A write ends also when a fork of another thread marks its page again meanwhile
 //!
 //! Test markers:
 //! - COW_STRESS_TEST_PASSED: All tests passed
 //! - COW_STRESS_TEST_FAILED: A test failed
 
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use libbreenix::memory::sbrk;
 use libbreenix::process::{fork, waitpid, wifexited, wexitstatus, ForkResult};
+use libbreenix::syscall::{nr, raw};
+use libbreenix::types::{clock, Timespec};
 
 /// Page size in bytes
 const PAGE_SIZE: usize = 4096;
@@ -40,9 +45,82 @@ const ALLOC_SIZE: usize = NUM_PAGES * PAGE_SIZE;
 const PARENT_MAGIC: u64 = 0xDEADBEEF;
 const CHILD_MAGIC: u64 = 0xCAFEBABE;
 
+/// What a child of step 9 exits with. Zero is also what a status that nobody wrote says.
+const CHILD_EXIT: i32 = 7;
+
 /// Generate a pattern value for a given slot
 fn pattern_for_slot(magic: u64, slot: usize) -> u64 {
     magic << 32 | (slot as u64 & 0xFFFFFFFF)
+}
+
+/// Three threads write to the pages that they share, and the kernel writes there for a fourth, while
+/// two others fork. A write that a fork overtakes at the wrong moment would end the process with
+/// SIGSEGV, or the call with an error. False if no fork worked, or if anything went wrong.
+fn write_while_forking() -> bool {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static FORKS: AtomicU64 = AtomicU64::new(0);
+    static REFUSED: AtomicU64 = AtomicU64::new(0);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static WRONG: AtomicU64 = AtomicU64::new(0);
+    let pages: Vec<AtomicU64> = (0..8 * PAGE_SIZE / 8).map(|_| AtomicU64::new(0)).collect();
+    let mut times = vec![Timespec::new(); 8 * PAGE_SIZE / size_of::<Timespec>()];
+    std::thread::scope(|scope| {
+        for writer in 0..3 {
+            let pages = &pages;
+            scope.spawn(move || {
+                let mut slot = writer;
+                while !STOP.load(Ordering::Relaxed) {
+                    pages[slot % pages.len()].fetch_add(1, Ordering::Relaxed);
+                    slot += PAGE_SIZE / 8;
+                }
+            });
+        }
+        scope.spawn(|| {
+            let mut slot = 0;
+            while !STOP.load(Ordering::Relaxed) {
+                let at = slot % times.len();
+                let time: *mut Timespec = &mut times[at];
+                // The library reads the clock without the kernel, so this is the call itself.
+                let result = unsafe { raw::syscall2(nr::CLOCK_GETTIME, clock::MONOTONIC as u64, time as u64) };
+                if result != 0 {
+                    WRONG.fetch_add(1, Ordering::Relaxed);
+                }
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                slot += PAGE_SIZE / size_of::<Timespec>();
+            }
+        });
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !STOP.load(Ordering::Relaxed) {
+                    match fork() {
+                        // No lock of std's: another thread may have held it.
+                        Ok(ForkResult::Child) => libbreenix::process::exit(CHILD_EXIT),
+                        Ok(ForkResult::Parent(child)) => {
+                            let mut status = 0;
+                            let waited = waitpid(child.raw() as i32, &mut status, 0);
+                            let right = waited.is_ok_and(|pid| pid.raw() == child.raw())
+                                && wifexited(status)
+                                && wexitstatus(status) == CHILD_EXIT;
+                            if right { &FORKS } else { &WRONG }.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            REFUSED.fetch_add(1, Ordering::Relaxed);
+                            std::thread::yield_now();
+                        }
+                    }
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        STOP.store(true, Ordering::Relaxed);
+    });
+    let [forks, refused, calls, wrong] =
+        [&FORKS, &REFUSED, &CALLS, &WRONG].map(|count| count.load(Ordering::Relaxed));
+    println!(
+        "  {} forks, {} refused, {} calls that write, {} wrong",
+        forks, refused, calls, wrong
+    );
+    forks != 0 && calls != 0 && wrong == 0
 }
 
 fn main() {
@@ -249,6 +327,13 @@ fn main() {
             }
 
             println!("[PARENT]   Parent writes verified");
+
+            println!("\n[PARENT] Step 9: Threads write while others fork");
+            if !write_while_forking() {
+                println!("[PARENT]   FAIL: no fork, a child that did not exit as it should, or a failed call");
+                println!("COW_STRESS_TEST_FAILED");
+                std::process::exit(1);
+            }
 
             // All tests passed
             println!("\n=== CoW Stress Test PASSED ===");

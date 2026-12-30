@@ -1,17 +1,20 @@
 //! ELF gABI §§2, 3 and 7: static executable sections and program headers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bobj::elf::{
-    Header, ProgramHeader, Rela, SectionHeader, ET_EXEC, PF_R, PF_W, PF_X, PT_GNU_STACK, PT_LOAD,
-    PT_TLS, SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_TLS, SHF_WRITE, SHN_ABS, SHN_LORESERVE,
-    SHT_NOBITS, SHT_PROGBITS, SHT_STRTAB, STB_GLOBAL,
+    Header, ProgramHeader, Rela, SectionHeader, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_GNU_STACK,
+    PT_LOAD, PT_TLS, SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_TLS, SHF_WRITE, SHN_ABS,
+    SHN_LORESERVE, SHT_DYNSYM, SHT_NOBITS, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, STB_GLOBAL,
 };
 
 use crate::eh_frame::{self, Index, PT_GNU_EH_FRAME};
-use crate::object::{Definition, Link, ObjectSymbol, Section, SectionId};
+use crate::object::{
+    add_string, Definition, Link, ObjectSymbol, Section, SectionId, SHF_GNU_RETAIN,
+};
 use crate::relocate::{veneer_skip, VENEER_SIZE};
 use crate::script::{LoadRole, Value};
+use crate::shared::{LINKS, PT_DYNAMIC, PT_GNU_RELRO, SHT_DYNAMIC, SHT_HASH};
 use crate::{align_up, Machine, Result, IMAGE_BASE, PAGE_SIZE};
 
 const SHF_MERGE: u64 = 0x10;
@@ -23,6 +26,8 @@ const SHT_PREINIT_ARRAY: u32 = 16;
 const ARRAY_ENTRY_SIZE: u64 = 8;
 pub(crate) const SHT_X86_64_UNWIND: u32 = 0x7000_0001; // AMD64 psABI §4.2.2, Table 4.2.
 const LOAD_COUNT: usize = 3;
+// PT_DYNAMIC and PT_GNU_RELRO.
+const SHARED_COUNT: usize = 2;
 
 // One pool per caller input section, keyed by symbol and addend so a B and
 // a BL to the same destination can share the same IP0 veneer.
@@ -184,10 +189,24 @@ impl Layout {
             header.kind,
             SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY
         );
-        let allowed =
-            SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_MERGE | SHF_STRINGS | SHF_GROUP | SHF_TLS;
+        // The linker's own sections, which it gives its data.
+        let dynamic = section.replacement_data.is_some()
+            && matches!(
+                header.kind,
+                SHT_DYNAMIC | SHT_DYNSYM | SHT_HASH | SHT_RELA | SHT_STRTAB
+            );
+        let allowed = SHF_ALLOC
+            | SHF_WRITE
+            | SHF_EXECINSTR
+            | SHF_MERGE
+            | SHF_STRINGS
+            | SHF_GROUP
+            | SHF_TLS
+            | SHF_GNU_RETAIN;
         if flags & !allowed != 0
-            || !(array || matches!(header.kind, SHT_PROGBITS | SHT_NOBITS | SHT_X86_64_UNWIND))
+            || !(array
+                || matches!(header.kind, SHT_PROGBITS | SHT_NOBITS | SHT_X86_64_UNWIND)
+                || dynamic)
             || header.link != 0
             || header.info != 0
             || (header.kind == SHT_NOBITS && flags & SHF_WRITE == 0)
@@ -241,7 +260,13 @@ impl Layout {
                             0
                         },
                     alignment: rule.align,
-                    entry_size: if array { ARRAY_ENTRY_SIZE } else { 0 },
+                    entry_size: if array {
+                        ARRAY_ENTRY_SIZE
+                    } else if dynamic {
+                        header.entry_size
+                    } else {
+                        0
+                    },
                     ..SectionHeader::default()
                 },
                 members: (0..rule.selectors.len()).map(|_| Vec::new()).collect(),
@@ -346,6 +371,7 @@ impl Layout {
             load,
             alignment: self.tls_align,
             thread_pointer,
+            address: start,
         }))
     }
 
@@ -356,7 +382,15 @@ impl Layout {
     ) -> Result<([Load; LOAD_COUNT], Option<Tls>)> {
         let base = link.script.base;
         let overflow = "bld: cannot lay out executable";
-        let programs = LOAD_COUNT + 1 + usize::from(self.tls_align != 0) + usize::from(eh_frame);
+        let programs = LOAD_COUNT
+            + 1
+            + usize::from(self.tls_align != 0)
+            + usize::from(eh_frame)
+            + if link.shared.is_some() {
+                SHARED_COUNT
+            } else {
+                0
+            };
         let mut position = (Header::SIZE + programs * ProgramHeader::SIZE) as u64;
         if !link.script.explicit {
             position = align_up(position, PAGE_SIZE).ok_or(overflow)?;
@@ -394,6 +428,31 @@ impl Layout {
             memory_end: position,
         };
         Ok(([text, rodata, data], tls))
+    }
+
+    /// The alignment of a load is that of its strictest section (gABI §7.1), or a page.
+    fn load_alignment(&self, link: &Link, load: LoadRole) -> u64 {
+        let phases = [
+            Phase::Text,
+            Phase::Rodata,
+            Phase::Data,
+            Phase::Tdata,
+            Phase::Tbss,
+            Phase::Bss,
+        ];
+        let orphans = phases
+            .into_iter()
+            .zip(&self.orphans)
+            .filter(|(phase, _)| phase.load() == load)
+            .flat_map(|(_, orphans)| orphans)
+            .map(|&id| link.section(id).header.alignment);
+        self.outputs
+            .iter()
+            .flatten()
+            .filter(|output| output.phase.load() == load)
+            .map(|output| output.header.alignment)
+            .chain(orphans)
+            .fold(PAGE_SIZE, u64::max)
     }
 
     fn define_script_symbols(&self, link: &mut Link) -> Result<()> {
@@ -630,6 +689,62 @@ struct Tls {
     load: Load,
     alignment: u64,
     thread_pointer: u64,
+    address: u64,
+}
+
+/// The file after its last load: sections that no load has, and the section headers.
+pub(crate) struct Tail {
+    bytes: Vec<u8>,
+    headers: Vec<[u8; SectionHeader::SIZE]>,
+    names: Vec<u8>,
+}
+
+impl Tail {
+    /// The names are last among the headers, and `add` puts a section before them.
+    pub(crate) fn next_index(&self) -> u16 {
+        self.headers.len() as u16 - 1
+    }
+
+    pub(crate) fn add(&mut self, name: &[u8], header: SectionHeader, data: &[u8]) -> Result<()> {
+        if self.headers.len() >= usize::from(SHN_LORESERVE) - 1 {
+            return Err("bld: executable section count exceeds limit".into());
+        }
+        let offset = align_up(self.bytes.len() as u64, header.alignment.max(1))
+            .ok_or("bld: cannot lay out executable")?;
+        self.bytes.resize(offset as usize, 0);
+        self.bytes.extend_from_slice(data);
+        let header = SectionHeader {
+            name: add_string(&mut self.names, name)?,
+            offset,
+            size: data.len() as u64,
+            ..header
+        };
+        let at = self.headers.len() - 1;
+        self.headers.insert(at, header.to_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, image: &mut Image) {
+        let names = SectionHeader {
+            name: 1,
+            kind: SHT_STRTAB,
+            offset: self.bytes.len() as u64,
+            size: self.names.len() as u64,
+            alignment: 1,
+            ..SectionHeader::default()
+        };
+        *self.headers.last_mut().expect("the names have a header") = names.to_bytes();
+        self.bytes.append(&mut self.names);
+        self.bytes.resize((self.bytes.len() + 7) & !7, 0);
+        let count = self.headers.len() as u16;
+        // ELF gABI Listing 2.1: e_shoff, e_shnum, and e_shstrndx.
+        let offset = self.bytes.len() as u64;
+        self.bytes[40..48].copy_from_slice(&offset.to_le_bytes());
+        self.bytes[60..62].copy_from_slice(&count.to_le_bytes());
+        self.bytes[62..64].copy_from_slice(&(count - 1).to_le_bytes());
+        self.bytes.extend(self.headers.iter().flatten());
+        image.bytes = self.bytes;
+    }
 }
 
 pub(crate) struct Image {
@@ -639,6 +754,7 @@ pub(crate) struct Image {
     eh_frame: Option<usize>,
     strings: usize,
     headers: usize,
+    indexes: HashMap<SectionId, u16>,
     pub(crate) bytes: Vec<u8>,
 }
 
@@ -695,7 +811,30 @@ impl Image {
                 .map_err(|reason| link.objects[id.0].section_error(link.section(id), reason))?;
             bytes[start as usize..start as usize + 4].copy_from_slice(&skip);
         }
+        // The headers list the script's outputs, and then each section that it does not name.
+        let mut indexes = HashMap::new();
+        let mut next = 1;
+        for output in layout.outputs.iter().flatten() {
+            indexes.extend(output.members.iter().flatten().map(|&id| (id, next)));
+            next += 1;
+        }
+        for (object, sections) in link
+            .objects
+            .iter()
+            .map(|object| &object.sections)
+            .enumerate()
+        {
+            for (index, _) in sections
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.output_name != 0)
+            {
+                indexes.insert((object, index), next);
+                next += 1;
+            }
+        }
         Ok(Self {
+            indexes,
             layout,
             loads,
             tls,
@@ -703,6 +842,78 @@ impl Image {
             strings,
             headers,
             bytes,
+        })
+    }
+
+    /// Where a script's output section is, if the image has it.
+    pub(crate) fn output(&self, link: &Link, name: &[u8]) -> Option<SectionHeader> {
+        let rule = link
+            .script
+            .rules
+            .iter()
+            .position(|rule| rule.name == name)?;
+        Some(self.layout.outputs[rule].as_ref()?.header)
+    }
+
+    /// PT_DYNAMIC, and the pages that the loader makes read-only once it has written them.
+    fn dynamic_headers(&self, link: &Link) -> [ProgramHeader; SHARED_COUNT] {
+        let base = link.script.base;
+        let part = |offset, end| Load {
+            offset,
+            file_end: end,
+            memory_end: end,
+        };
+        let dynamic = self
+            .output(link, b".dynamic")
+            .expect("a shared object has .dynamic");
+        let start = self.loads[2].offset;
+        let written = [
+            &b".dynamic"[..],
+            b".data.rel.ro",
+            b".init_array",
+            b".fini_array",
+            b".got",
+        ]
+        .into_iter()
+        .filter_map(|name| self.output(link, name))
+        .map(|header| header.offset + header.size)
+        .max()
+        .unwrap_or(start);
+        // The last page counts only if the load covers it.
+        let end = align_up(written, PAGE_SIZE)
+            .filter(|&end| end <= self.loads[2].file_end)
+            .unwrap_or(written & !(PAGE_SIZE - 1));
+        [
+            part(dynamic.offset, dynamic.offset + dynamic.size).header(
+                PT_DYNAMIC,
+                PF_R | PF_W,
+                base,
+                8,
+            ),
+            part(start, end).header(PT_GNU_RELRO, PF_R, base, 1),
+        ]
+    }
+
+    /// The index that an input section's output has among the section headers.
+    pub(crate) fn section_index(&self, id: SectionId) -> u16 {
+        self.indexes.get(&id).copied().unwrap_or(SHN_ABS)
+    }
+
+    pub(crate) fn tls_base(&self) -> Option<u64> {
+        self.tls.as_ref().map(|tls| tls.address)
+    }
+
+    /// Take the parts of the file after the last load, to add sections to them.
+    pub(crate) fn tail(&mut self) -> Result<Tail> {
+        let headers = self.bytes[self.headers..]
+            .as_chunks::<{ SectionHeader::SIZE }>()
+            .0
+            .to_vec();
+        self.bytes.truncate(self.strings);
+        Ok(Tail {
+            bytes: std::mem::take(&mut self.bytes),
+            headers,
+            names: std::mem::take(&mut self.layout.strings),
         })
     }
 
@@ -721,13 +932,16 @@ impl Image {
     pub(crate) fn write_headers(&mut self, link: &Link, entry: u64) {
         let base = link.script.base;
         let count = self.layout.section_count;
-        let mut header = Header::new(ET_EXEC, link.machine().elf());
+        let shared = link.shared.is_some();
+        let kind = if shared { ET_DYN } else { ET_EXEC };
+        let mut header = Header::new(kind, link.machine().elf());
         header.entry = entry;
         header.program_offset = Header::SIZE as u64;
         header.program_count = (LOAD_COUNT
             + 1
             + usize::from(self.tls.is_some())
-            + usize::from(self.eh_frame.is_some())) as u16;
+            + usize::from(self.eh_frame.is_some())
+            + if shared { SHARED_COUNT } else { 0 }) as u16;
         header.section_offset = self.headers as u64;
         header.section_count = count;
         header.section_names = count - 1;
@@ -736,8 +950,15 @@ impl Image {
         let programs = self
             .loads
             .iter()
-            .zip([PF_R | PF_X, PF_R, PF_R | PF_W])
-            .map(|(load, flags)| load.header(PT_LOAD, flags, base, PAGE_SIZE));
+            .zip([
+                (PF_R | PF_X, LoadRole::Text),
+                (PF_R, LoadRole::Rodata),
+                (PF_R | PF_W, LoadRole::Data),
+            ])
+            .map(|(load, (flags, role))| {
+                let alignment = self.layout.load_alignment(link, role);
+                load.header(PT_LOAD, flags, base, alignment)
+            });
         let tls = self.tls.as_ref().map(|tls| {
             let mut header = tls.load.header(PT_TLS, PF_R, base, tls.alignment);
             if header.file_size == 0 {
@@ -771,6 +992,12 @@ impl Image {
             .chain(tls)
             .chain(eh_frame)
             .chain([stack])
+            .chain(
+                shared
+                    .then(|| self.dynamic_headers(link))
+                    .into_iter()
+                    .flatten(),
+            )
             .enumerate()
         {
             let start = Header::SIZE + index * ProgramHeader::SIZE;
@@ -808,7 +1035,7 @@ impl Image {
                     });
                 SectionHeader {
                     name: section.output_name,
-                    flags: section.header.flags & !SHF_GROUP,
+                    flags: section.header.flags & !(SHF_GROUP | SHF_GNU_RETAIN),
                     address: base + section.output_offset,
                     offset: section.output_offset,
                     size,
@@ -823,7 +1050,21 @@ impl Image {
             alignment: 1,
             ..SectionHeader::default()
         };
-        for (index, header) in scripted.chain(orphans).chain([names]).enumerate() {
+        let mut headers: Vec<_> = scripted.chain(orphans).chain([names]).collect();
+        if shared {
+            let named = |name| {
+                let header = self.output(link, name)?;
+                headers.iter().position(|other| other.name == header.name)
+            };
+            let links = LINKS.map(|(name, linked, info)| (named(name), named(linked), info));
+            for (index, linked, info) in links {
+                if let (Some(index), Some(linked)) = (index, linked) {
+                    headers[index].link = linked as u32 + 1;
+                    headers[index].info = info;
+                }
+            }
+        }
+        for (index, header) in headers.into_iter().enumerate() {
             let start = self.headers + (index + 1) * SectionHeader::SIZE;
             self.bytes[start..start + SectionHeader::SIZE].copy_from_slice(&header.to_bytes());
         }

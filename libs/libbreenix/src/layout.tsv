@@ -109,7 +109,12 @@ file etc/subgid 0644 0 0
 file etc/subuid 0644 0 0
 file etc/ssh/sshd_config 0644 0 0
 file usr/bin/cargo 0755 0 0
+file usr/bin/cargo-clippy 0755 0 0
+file usr/bin/cargo-fmt 0755 0 0
+file usr/bin/clippy-driver 0755 0 0
 file usr/bin/rustc 0755 0 0
+file usr/bin/rustdoc 0755 0 0
+file usr/bin/rustfmt 0755 0 0
 file usr/lib/os-release 0644 0 0
 file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
 file var/log/account/pacct 0640 0 4

@@ -357,6 +357,11 @@ pub enum Lookup<W> {
     /// The page waits for the space's own mapping to change first (an mmap
     /// still installing it): the next exclusive release of the mapping lock.
     WaitMapping,
+    /// Another CPU holds what the lookup needs, for a moment: look again.
+    Again,
+    /// Another thread is changing what is behind the page (a resize), and may
+    /// sleep before it is done: look again once it had time to go on.
+    Moving,
 }
 
 /// A wait target with no instances, for a caller whose lookups wait only on
@@ -386,6 +391,10 @@ pub enum Resolution {
     /// the queue entry for a wait on the space or a target: a user access
     /// refaults, a nofault copy takes its fixup.
     Busy,
+    /// Another thread has to go on first, perhaps on this CPU, and the fault
+    /// may not wait. Refaulting in the kernel would keep the CPU from it, so
+    /// a kernel copy takes its fixup. A user access refaults, and is preempted.
+    Held,
     /// A kill ended the fault's wait, or was pending when the wait ended. No
     /// entry is installed: a user access returns to the kill at the exit, a
     /// kernel copy takes its fixup.
@@ -425,6 +434,9 @@ pub trait FaultEnv {
     fn is_vital(&self) -> bool;
 }
 
+/// How often a fault that may park looks again (`Lookup::Again`, `Lookup::Moving`)
+/// each time before it gives its CPU up for a moment.
+pub const FAULT_LOOKS: u32 = 1024;
 /// How many times a fault waits for reclaim before it has a process ended.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
 /// How often it does that before it can fail as out of memory. A user access ends
@@ -440,6 +452,7 @@ pub const FAULT_INSISTS: u32 = 4;
 #[derive(Default)]
 struct FaultWaits {
     restarts: u32,
+    looks: u32,
     memory: u32,
     ends: u32,
     /// `FaultEnv::endings` from before the last lookup.
@@ -502,6 +515,21 @@ impl FaultWaits {
         self.ended(env, end)
     }
 
+    /// Before another look at what someone else has or changes, with no lock
+    /// held. The end when a kill is pending.
+    fn before_look<E: FaultEnv>(&mut self, env: &E) -> Option<Resolution> {
+        if env.kill_pending() {
+            return Some(Resolution::Killed);
+        }
+        self.looks = self.looks.wrapping_add(1);
+        if self.looks % FAULT_LOOKS == 0 {
+            env.pause();
+        } else {
+            core::hint::spin_loop();
+        }
+        None
+    }
+
     /// What a park that ended leaves to do. None when the fault is to look
     /// again, and otherwise its end.
     fn ended<E: FaultEnv>(&mut self, env: &E, end: ProgressEnd) -> Option<Resolution> {
@@ -518,8 +546,12 @@ impl FaultWaits {
             ProgressEnd::Killed => Some(Resolution::Killed),
             // The space, or the target, makes its progress without a
             // frame: refault, as before E2.9, rather than kill a process
-            // for the wait's queue entry.
-            ProgressEnd::NoMemory | ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Some(Resolution::Busy),
+            // for the wait's queue entry. It may need this CPU for that.
+            ProgressEnd::NoMemory => {
+                env.pause();
+                Some(Resolution::Busy)
+            }
+            ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Some(Resolution::Busy),
         }
     }
 }
@@ -588,8 +620,9 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     /// writer; `mode` says whether the fault may park. This is the step both
     /// architectures' fault handlers call.
     ///
-    /// * `Atomic`: the bounded try (E2.8); a busy lock or a wait is `Busy`,
-    ///   a refault or a nofault copy's fixup. It does not park.
+    /// * `Atomic`: the bounded try (E2.8); a busy lock is `Busy`, a refault or
+    ///   a nofault copy's fixup: its holder keeps its CPU. A wait is `Held`: who
+    ///   is waited for may need this CPU. It does not park.
     /// * `Sleepable`: one try, standing aside for a waiting writer. A busy
     ///   lock, or a lookup that must wait, parks on the progress sequence it
     ///   read while it still held what told it to wait (the space's change
@@ -689,8 +722,16 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                             None => continue,
                         }
                     }
-                    Lookup::Wait(..) | Lookup::WaitMapping if mode == FaultMode::Atomic => {
-                        return Resolution::Busy;
+                    Lookup::Again if mode == FaultMode::Atomic => return Resolution::Busy,
+                    Lookup::Wait(..) | Lookup::WaitMapping | Lookup::Moving if mode == FaultMode::Atomic => {
+                        return Resolution::Held;
+                    }
+                    Lookup::Again | Lookup::Moving => {
+                        drop(mapping);
+                        match waits.before_look(env) {
+                            Some(end) => return end,
+                            None => continue,
+                        }
                     }
                     Lookup::Wait(target, seen) => {
                         // The target's reference outlives the lock.

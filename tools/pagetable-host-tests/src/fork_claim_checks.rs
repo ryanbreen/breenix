@@ -16,6 +16,9 @@
 //!   a refusal panics the kernel, and a wait does not end.
 //! - While the copy runs, a mutator that reaches the table is refused and a
 //!   reader waits until the copy is done.
+//! - The fork may park as it waits for the mapping lock. Its CPU then runs
+//!   other threads, which may fork too: one of another process claims beside
+//!   it, and one of the same process waits until the first has copied.
 use crate::address_space_checks::HostCpu;
 use crate::memory::address_space_core::AddressSpaceCore;
 use crate::memory::fork_copy::{self, CopyChecked, CopyClaim};
@@ -43,6 +46,10 @@ const ROOT: u64 = 0x7_0000;
 const CHILD: u64 = 0x8_0000;
 const COPY_ROOT: u64 = 0x9_0000;
 const COPY_CHILD: u64 = 0xa_0000;
+const PARKED_ROOT: u64 = 0xb_0000;
+const PARKED_CHILD: u64 = 0xc_0000;
+const OTHER_ROOT: u64 = 0xd_0000;
+const OTHER_CHILD: u64 = 0xe_0000;
 
 /// Long enough for a wait that ends at once; a wait for the fork does not end.
 const WATCHDOG: Duration = Duration::from_secs(5);
@@ -151,4 +158,33 @@ fn a_copy_in_progress_refuses_mutators_and_holds_readers_until_it_ends() {
     assert!(early.is_err(), "a software read went ahead while a fork copies the table");
     assert!(after.is_ok(), "the read did not go ahead once the copy ended");
     HostTable(COPY_ROOT).assert_not_copying();
+}
+
+#[test]
+fn threads_on_the_cpu_of_a_parked_fork_fork_too() {
+    scheduler::set_cpu(0);
+    let mut parked = CopyClaim::take(PARKED_ROOT, PARKED_CHILD);
+
+    // Another process, on the same CPU: its claim and copy do not meet the parked one.
+    assert!(!fork_copy::must_wait(OTHER_ROOT));
+    let mut other = CopyClaim::take(OTHER_ROOT, OTHER_CHILD);
+    other.begin_copy();
+    other.end_copy();
+    drop(other);
+    assert!(fork_copy::claimed(PARKED_ROOT) && fork_copy::forming(PARKED_CHILD));
+    assert!(!fork_copy::claimed(OTHER_ROOT) && !fork_copy::forming(OTHER_CHILD));
+
+    // Another thread of the same process, on the same CPU: it waits, and goes on once the first has copied.
+    assert!(fork_copy::must_wait(PARKED_ROOT));
+    let (waited_tx, waited) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        scheduler::set_cpu(0);
+        fork_copy::wait_for_claim(PARKED_ROOT);
+        waited_tx.send(()).unwrap();
+    });
+    assert!(waited.recv_timeout(STILL_WAITING).is_err(), "a fork went ahead beside one of the same address space");
+    parked.begin_copy();
+    parked.end_copy();
+    assert!(waited.recv_timeout(WATCHDOG).is_ok(), "the fork did not go ahead once the first had copied");
+    waiter.join().unwrap();
 }

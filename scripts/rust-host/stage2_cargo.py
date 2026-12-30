@@ -8,6 +8,8 @@ import sys
 
 HOST = 'aarch64-breenix-hosted'
 MAC = 'aarch64-apple-darwin'
+# Rust's tools beside rustc. They have its crates and its Cargo inputs.
+TOOLS = ('rustdoc', 'clippy', 'rustfmt')
 PROFILE_FLAGS = {'control': [], 'instrumented': ['-Cprofile-generate'], 'pgo': ['-Cprofile-use']}
 
 
@@ -17,7 +19,7 @@ def rustflags(env):
     return [flag for flag in flags if flag]
 
 
-def hosted_arguments(args, env, target, compiler, library):
+def hosted_arguments(args, env, target, compiler, library, tools=()):
     flags = rustflags(env)
     if 'BREENIX_RELEASE_REMAP' in env:
         remap = env['BREENIX_RELEASE_REMAP'].split('\x1f')
@@ -43,6 +45,12 @@ def hosted_arguments(args, env, target, compiler, library):
             flags.append('-Cprefer-dynamic=no')
         args.extend(('-Zunstable-options', '--config', env['BREENIX_RELEASE_CARGO_PATCHES'],
                      '--lockfile-path', env['BREENIX_RELEASE_CARGO_LOCK']))
+    elif args[:1] == ['build'] and any(tool in args for tool in tools):
+        if 'BREENIX_RELEASE_SEED_TEST' in env:
+            flags.append(f"-Lall={env['BREENIX_RELEASE_SEED_TEST']}")
+        flags.append('--cfg=getrandom_backend="custom"')
+        args.extend(('-Zunstable-options', '--config', env['BREENIX_RELEASE_CARGO_PATCHES'],
+                     '--lockfile-path', env['BREENIX_RELEASE_CARGO_LOCK']))
     if mode != 'stage1' and library in args:
         flags.append('-Cembed-bitcode=yes')
     env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
@@ -58,7 +66,8 @@ def main():
     hosted = env.get('BREENIX_RELEASE_HOST', HOST)
     if target == hosted:
         compiler = str(fork / 'compiler/rustc/Cargo.toml')
-        hosted_arguments(args, env, target, compiler, library)
+        tools = [str(fork / f'src/tools/{tool}/Cargo.toml') for tool in TOOLS]
+        hosted_arguments(args, env, target, compiler, library, tools)
         if 'BREENIX_RELEASE_PROFILE_RT' in env:
             env['RUST_COMPILER_RT_FOR_PROFILER'] = env['BREENIX_RELEASE_PROFILE_RT']
     std_libc = {MAC: 'BREENIX_RELEASE_NATIVE_LIBC', hosted: 'BREENIX_RELEASE_HOSTED_LIBC'}

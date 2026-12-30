@@ -525,7 +525,7 @@ pub fn manager_once_copied(root_of: impl Fn(&ProcessManager) -> Option<u64>) -> 
 }
 
 impl ProcessManagerGuard {
-    /// Keep this guard if the address space is available. Otherwise release it,
+    /// Keep this guard if a fork may claim the address space. Otherwise release it,
     /// wait for the copy, and acquire it again before rechecking the root.
     pub(crate) fn after_fork_copy(
         mut self,
@@ -533,7 +533,7 @@ impl ProcessManagerGuard {
     ) -> Self {
         loop {
             let root = self.as_ref().and_then(&root_of);
-            let Some(root) = root.filter(|&root| crate::memory::fork_copy::claimed(root)) else {
+            let Some(root) = root.filter(|&root| crate::memory::fork_copy::must_wait(root)) else {
                 return self;
             };
             drop(self);

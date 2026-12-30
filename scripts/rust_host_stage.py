@@ -207,6 +207,10 @@ def rustc_fixture_entries(artifacts, sysroot, targets, k5, e6, *, arch='x86_64')
     driver = k5['hosted_link']['driver']
     yield 'bin/rustc', artifacts / 'rustc', '0755', k5['hosted_rustc_sha256']
     yield f'lib/{driver}', artifacts / driver, '0755', k5['hosted_driver_sha256']
+    yield from tool_target_entries(sysroot, targets, e6, arch)
+
+
+def tool_target_entries(sysroot, targets, e6, arch):
     # The tool target is the E6 capture built by the K5 Mac twin (records e6/<arch>.json).
     files = e6_toolchain.sysroot_pins(e6, arch)
     # The suites compile for the tool target. Resolving rustc's own hosted
@@ -255,7 +259,7 @@ def rust_tools():
     return Path(libdir).parent / 'bin'
 
 
-def verify_hosted_elf(libc, compiler, driver, cargo, *, arch='x86_64', interpreter=None):
+def verify_hosted_elf(libc, compiler, driver, cargo, *, arch='x86_64', interpreter=None, tools=()):
     readobj = rust_tools() / 'llvm-readobj'
     elf_format = {'x86_64': 'elf64-x86-64', 'aarch64': 'elf64-littleaarch64'}[arch]
 
@@ -297,6 +301,11 @@ def verify_hosted_elf(libc, compiler, driver, cargo, *, arch='x86_64', interpret
     if cargo is not None:
         cargo_imports, _ = symbols(cargo, [libc.name])
         verify(cargo, cargo_imports, libc_exports)
+    for tool in tools:
+        # cargo-fmt has a std of its own. The others take that of the compiler.
+        alone = tool.name == 'cargo-fmt'
+        tool_imports, _ = symbols(tool, [libc.name] if alone else [driver.name, libc.name])
+        verify(tool, tool_imports, libc_exports if alone else libc_exports | driver_exports)
     if interpreter is not None:
         interpreter_imports, _ = symbols(interpreter, [], interpreter.name)
         verify(interpreter, interpreter_imports, set())

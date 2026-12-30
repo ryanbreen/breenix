@@ -168,7 +168,13 @@ python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch" \
 ```
 
 For ARM64 K5, use the [stage-2 profile recipe](../../../docs/plans/toolchain-pgo-20261207.md#build-recipe-and-time).
-Pass `--mode instrumented --profile <raw-directory>` for the instrumented
+
+With `--tools`, the same build makes rustdoc, clippy, and rustfmt, and applies
+`patches/rustdoc-host-target.patch` and the `stacker` patch, which the recorded
+link sets are from before. The [toolchain's stager](../../../scripts/devbox/README.md#build-the-developer-tools)
+takes that build.
+
+For ARM64, pass `--mode instrumented --profile <raw-directory>` for the instrumented
 build, then `--mode pgo --profile <merged-profile>` for each profile-use
 build. The [host acceptance record](aarch64-rebuild.json) specifies the Rust
 profile in `hosted_release.profile_sha256` and the profile used to build the
