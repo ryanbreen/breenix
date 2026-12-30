@@ -12,10 +12,14 @@ user, so they are not on `PATH`.
 
 Places that a Debian user expects have their Debian names: `/etc/os-release`, `/etc/hostname`,
 `/etc/issue`, `/etc/motd`, `/etc/fstab`, `/etc/localtime`, `/etc/subuid`, `/etc/subgid`,
-`/etc/cron.d`, `/etc/profile`, `/etc/bash.bashrc`, `/etc/logrotate.conf`, `/etc/network/interfaces`, `/etc/nginx/nginx.conf`, `/media`, `/mnt`, the
+`/etc/cron.d`, `/etc/at.deny`, `/etc/profile`, `/etc/bash.bashrc`, `/etc/logrotate.conf`, `/etc/network/interfaces`, `/etc/nginx/nginx.conf`, `/media`, `/mnt`, the
 directories of `/usr/local`, `/var/log/{wtmp,btmp}`, `/var/log/account/pacct`,
 `/var/log/sysstat`, `/var/mail`, and the links `/var/run`, `/var/lock`, and `/var/spool/mail`.
-At boot init makes those that a machine from an older image lacks. It keeps `hostname`,
+At boot init makes those that a machine from an older image lacks, and so does a sync of the whole system for the
+directories of `/etc` and `/var`. Both also add the groups that the table names, such as `daemon`, unless the machine
+has the name or the number already. The image has the folders `/dev`, `/proc`, and `/sys`, below what the kernel
+mounts there, so that a listing of `/` names them, and a sync of the whole system makes them where they are missing.
+It keeps `hostname`,
 `fstab`, `subuid`, `subgid`, and `localtime` as the machine has them.
 
 Each command is one file, in the directory that the table names. Scripts name

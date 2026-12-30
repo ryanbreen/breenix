@@ -83,6 +83,10 @@ if [ -f "$binaries/psh.elf" ]; then
         ln -s ../usr/bin/psh "$root/bin/$name"
     done
 fi
+# The second names of two programs.
+if [ -f "$binaries/mail.elf" ]; then
+    ln -s mail "$root/usr/bin/mailx"
+fi
 # Scripts name bash by this path.
 if [ -f "$binaries/bash.elf" ]; then
     ln -s ../usr/bin/bash "$root/bin/bash"
@@ -214,6 +218,12 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 */10 * * * * root sa1 1 1
 7 0 * * * root sa2 -A
 SYSSTAT
+# What sendmail(8) could not send at once waits in its queue: a letter to another user, which only
+# root can deliver, or one for a relay that did not answer.
+cat > "$root/etc/cron.d/sendmail" <<'SENDMAIL'
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+*/10 * * * * root sendmail -q
+SENDMAIL
 # teapot(8) with one site, /var/www/html. It starts when somebody starts it.
 cat > "$root/etc/nginx/nginx.conf" <<'TEAPOT'
 # The settings of teapot(8), described in teapot.conf(5).
@@ -297,10 +307,8 @@ for name in sh bash psh ash bsh; do
         [ ! -e "$root/$shell" ] || printf '/%s\n' "$shell"
     done
 done > "$root/etc/shells"
+awk '$1 == "group" { print $2 ":x:" $3 ":" }' "$table" >> "$root/etc/group"
 cat >> "$root/etc/group" <<'GROUPS'
-adm:x:4:
-tty:x:5:
-mail:x:8:
 wheel:x:10:
 users:x:100:
 GROUPS

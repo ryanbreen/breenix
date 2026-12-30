@@ -648,6 +648,8 @@ fn ssh_vi_hangup() -> CaseResult {
         cases.retain(|case| case["id"] == "hangup");
         assert_eq!(cases.len(), 1);
         fs::write(format!("{stage}/suite/manifest.json"), manifest.to_string())?;
+        // btest's list of the cases that ask for what Breenix has not: none.
+        fs::write(format!("{stage}/suite/lacking.tsv"), "")?;
         for (path, bytes) in [
             ("fixtures/lines.json", include_bytes!("../../../userland/vi/suite/fixtures/lines.json").as_slice()),
             ("golden/hangup.out", include_bytes!("../../../userland/vi/suite/golden/hangup.out").as_slice()),
@@ -675,9 +677,10 @@ fn ssh_vi_hangup() -> CaseResult {
                 && report["cases"][0]["id"] == "hangup" && report["cases"][0]["status"] == "pass");
         want(pass, run.tail())
     })();
-    fs::remove_dir_all(stage).map_err(|e| e.to_string())?;
-    fs::remove_dir(work).map_err(|e| e.to_string())?;
-    Ok(result?)
+    // What went wrong comes before what it left behind.
+    let removed = fs::remove_dir_all(stage).and(fs::remove_dir(work));
+    result?;
+    Ok(removed.map_err(|e| format!("{work}: {e}"))?)
 }
 
 fn ssh_identity() -> CaseResult {

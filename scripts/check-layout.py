@@ -42,6 +42,7 @@ def check(image, table, dev_base=False):
         if len(row) != 5 or row[0] not in ('dir', 'file'):
             continue
         kind, path, mode, uid, gid = row
+        allowed['/' + path] = (int(mode, 8), int(uid), int(gid))
         result = subprocess.run([debugfs, '-R', 'stat /' + path, str(image)], text=True, capture_output=True, check=True)
         text = result.stdout
         attrs = re.search(r'Type:\s+(\w+)\s+Mode:\s+([0-7]+)', text)
@@ -77,7 +78,7 @@ def check(image, table, dev_base=False):
                 raise ValueError(path + ': only our tests need it, so scripts/test_image.py adds it to their disk')
             if dev_base and parent == '/opt/breenix/rust':
                 raise ValueError('dev image must leave /opt/breenix/rust empty: ' + path)
-            if mode & 0o6000 and (not stat.S_ISREG(mode) or allowed.get(path) != (mode & 0o7777, uid, gid)):
+            if mode & 0o6000 and allowed.get(path) != (mode & 0o7777, uid, gid):
                 raise ValueError(path + ': unlisted set-ID inode')
             if stat.S_ISDIR(mode):
                 pending.append((child, path))

@@ -29,6 +29,12 @@ fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
     idle.write(600);
     assert_eq!(data(&idle.sent()), [(idle.data_start, 536)], "a later write fits too");
 
+    // Nor does `lo`'s reach the others.
+    tcp::limit_loopback_mss(1500);
+    assert_eq!((loopback.info().smss, busy.info().smss), (1460, 536));
+    tcp::limit_loopback_mss(65536);
+    assert_eq!(loopback.info().smss, 1460);
+
     // A larger MTU does not raise an open connection's segment size.
     tcp::limit_mss(1500);
     assert_eq!(busy.info().smss, 536);

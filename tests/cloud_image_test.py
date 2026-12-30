@@ -106,7 +106,7 @@ class Disk(unittest.TestCase):
     def test_a_machine_without_a_screen_starts_the_console_sshd_and_the_clock(self):
         table = (ROOT / 'libs/libbreenix/src/service-tables/x86_64').read_text()
         names = [line[1:-1] for line in image.left_out.services(table).splitlines() if line.startswith('[')]
-        self.assertEqual(names, ['syslogd', 'sshd', 'blogd', 'cron', 'ntp', 'getty-console'])
+        self.assertEqual(names, ['syslogd', 'sshd', 'blogd', 'cron', 'atd', 'ntp', 'getty-console'])
         self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.left_out.services(table))
 
     def test_a_sync_leaves_out_the_tests_and_what_the_machine_has_of_its_own_in_etc(self):
