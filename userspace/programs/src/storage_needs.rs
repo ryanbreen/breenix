@@ -48,9 +48,9 @@ const BLKDISCARD: u64 = 0x1277;
 const BLKPG: u64 = 0x1269;
 const BLKSSZGET: u64 = 0x1268;
 const BLKGETSIZE64: u64 = 0x8008_1272;
-const BLKPG_ADD_PARTITION: i32 = 1;
-const BLKPG_DEL_PARTITION: i32 = 2;
-const BLKPG_RESIZE_PARTITION: i32 = 3;
+pub(super) const BLKPG_ADD_PARTITION: i32 = 1;
+pub(super) const BLKPG_DEL_PARTITION: i32 = 2;
+pub(super) const BLKPG_RESIZE_PARTITION: i32 = 3;
 
 /// rename(2): RENAME_NOREPLACE and RENAME_EXCHANGE, and AT_FDCWD.
 const RENAME_NOREPLACE: u64 = 1;
@@ -60,7 +60,7 @@ const AT_FDCWD: i64 = -100;
 /// BreenFS format::BLOCK_SIZE, the unit FIBMAP counts in.
 const BLOCK: u64 = 4096;
 
-fn ioctl(fd: i32, request: u64, arg: u64) -> i64 {
+pub(super) fn ioctl(fd: i32, request: u64, arg: u64) -> i64 {
     unsafe { raw::syscall3(nr::IOCTL, fd as u64, request, arg) as i64 }
 }
 
@@ -466,14 +466,14 @@ struct BlkpgPartition {
     volname: [u8; 64],
 }
 
-fn blkpg(fd: i32, op: i32, pno: i32, start: u64, length: u64) -> i64 {
+pub(super) fn blkpg(fd: i32, op: i32, pno: i32, start: u64, length: u64) -> i64 {
     let partition = BlkpgPartition { start: start as i64, length: length as i64, pno, devname: [0; 64], volname: [0; 64] };
     let datalen = core::mem::size_of::<BlkpgPartition>() as i32;
     let arg = BlkpgArg { op, flags: 0, datalen, data: &partition as *const BlkpgPartition as u64 };
     ioctl(fd, BLKPG, &arg as *const BlkpgArg as u64)
 }
 
-fn size_of_node(path: &str) -> Result<u64, String> {
+pub(super) fn size_of_node(path: &str) -> Result<u64, String> {
     let node = File::open(path).map_err(|e| format!("open {path}: {e}"))?;
     let mut size = 0u64;
     ok("BLKGETSIZE64", ioctl(node.as_raw_fd(), BLKGETSIZE64, &mut size as *mut u64 as u64))?;

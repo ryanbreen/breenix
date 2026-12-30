@@ -7,6 +7,7 @@
 //! wait for each other when either writes, and a flush waits for prior writes.
 
 use super::{blk_config, blk_wait};
+use crate::block::topology::Topology;
 use super::blk_queue::{
     self, request_type, split_layout, split_queue_size, BlkQueue, ChainStorage, Desc,
     DmaMemory, Drain, RangeTable, Request, RequestError, RingMemory, SplitLayout, SubmitError,
@@ -609,6 +610,7 @@ struct BlockDeviceState {
     capacity: u64,
     /// The bytes of a logical block, which transfers are made of.
     block_bytes: usize,
+    topology: Topology,
     device_features: u64,
     slot: usize,
     /// Data bytes one chain carries, in whole blocks.
@@ -987,6 +989,9 @@ fn init_device(
     )?;
     let capacity = config.capacity;
     let block_bytes = blk_config::block_bytes(config.block_hint)?;
+    let topology = Topology::in_blocks(
+        config.block_hint, config.physical_exp, config.alignment_offset, config.min_io_blocks, config.opt_io_blocks,
+    );
     let limits = config.limits;
     crate::serial_println!("[virtio-blk] Device {} config: {:?}", device_index, config);
 
@@ -1073,6 +1078,7 @@ fn init_device(
             device,
             capacity,
             block_bytes,
+            topology,
             device_features,
             slot,
             chain_bytes,
@@ -1896,6 +1902,11 @@ pub fn capacity(device_index: usize) -> Option<u64> {
 /// The bytes of a logical block of a given device.
 pub fn block_bytes(device_index: usize) -> Option<usize> {
     block_device_state(device_index).ok().map(|state| state.block_bytes)
+}
+
+/// What a given device says of its physical blocks.
+pub fn topology(device_index: usize) -> Option<Topology> {
+    block_device_state(device_index).ok().map(|state| state.topology)
 }
 
 /// Check if the block device is read-only

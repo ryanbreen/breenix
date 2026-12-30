@@ -205,6 +205,7 @@ fn attach(channel: &Arc<Channel>, unit: Unit) -> Result<Option<Arc<VirtioBlockDe
         if read_only { "read-only" } else { "writable" }
     );
     let disk = Disk::new(unit, cache != Some(false), block_bytes).ok_or("no memory for a disk")?;
-    let device = VirtioBlockDevice::over(channel.clone(), Some(disk), sectors, block_bytes, flushes, read_only)?;
+    let mut device = VirtioBlockDevice::over(channel.clone(), Some(disk), sectors, block_bytes, flushes, read_only)?;
+    device.set_names(crate::block::topology::Names::new(&names[..8], &names[8..]));
     Arc::try_new(device).map(Some).map_err(|_| "no memory for a disk")
 }

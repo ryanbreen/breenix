@@ -25,6 +25,7 @@
 //! request queue, a `Channel`; a virtio-blk disk has one to itself.
 
 use super::{blk_config, blk_wait};
+use crate::block::topology::{Names, Topology};
 use super::blk_queue::{
     self, request_type, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable, Request,
     RequestError, RingMemory, SubmitError, MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
@@ -793,6 +794,9 @@ pub struct VirtioBlockDevice {
     /// a chain in whole blocks.
     block_bytes: usize,
     chain_bytes: usize,
+    topology: Topology,
+    /// Those of a disk of a SCSI host.
+    names: Option<Names>,
     flush_supported: bool,
     read_only: bool,
     writes_pending: AtomicBool,
@@ -827,7 +831,11 @@ impl VirtioBlockDevice {
         channel.start();
         let flushes = offered & u64::from(features::FLUSH) != 0;
         let read_only = offered & u64::from(features::RO) != 0;
-        Self::over(channel, None, config.capacity, block_bytes, flushes, read_only)
+        let mut disk = Self::over(channel, None, config.capacity, block_bytes, flushes, read_only)?;
+        disk.topology = Topology::in_blocks(
+            config.block_hint, config.physical_exp, config.alignment_offset, config.min_io_blocks, config.opt_io_blocks,
+        );
+        Ok(disk)
     }
 
     /// A disk of `capacity` sectors, in blocks of `block_bytes`, on `channel`.
@@ -848,6 +856,8 @@ impl VirtioBlockDevice {
             capacity,
             block_bytes,
             chain_bytes,
+            topology: Topology::plain(block_bytes as u32),
+            names: None,
             flush_supported,
             read_only,
             writes_pending: AtomicBool::new(true),
@@ -859,6 +869,21 @@ impl VirtioBlockDevice {
     /// The bytes of a logical block.
     pub fn block_bytes(&self) -> usize {
         self.block_bytes
+    }
+
+    /// What the disk says of its physical blocks.
+    pub fn topology(&self) -> Topology {
+        self.topology
+    }
+
+    pub fn names(&self) -> Option<Names> {
+        self.names
+    }
+
+    /// The disk says that these are its names.
+    #[cfg(not(test))]
+    pub(super) fn set_names(&mut self, names: Names) {
+        self.names = Some(names);
     }
 
     /// Get disk capacity in sectors

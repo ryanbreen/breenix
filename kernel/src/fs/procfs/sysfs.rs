@@ -101,6 +101,12 @@ impl Facts for Live {
                 read_only: listed.read_only,
                 sector: listed.sector,
                 read_ahead_kb: disks::READ_AHEAD / 1024,
+                physical: listed.topology.physical,
+                least: listed.topology.least,
+                best: listed.topology.best,
+                misalignment: listed.topology.misalignment(listed.first * listed.sector),
+                most: listed.most as u64,
+                names: listed.names.as_ref().map(|names| (names.vendor(), names.model())),
                 stat: listed.stats.map(|stats| stats.fields()),
                 attached: shown.as_ref().map(|(_, settings)| layout::Attached {
                     file: &file,
