@@ -136,12 +136,10 @@ pub mod slots {
 }
 
 /// The addresses at which an x86-64 program stops for its tracer, as the
-/// processor's debug registers DR0 to DR3, DR6, and DR7 have them, as Linux
-/// answered `debug_cases.rs` and Debian's gdb writes them. They are not
-/// loaded into the processor: a program that is watched is stepped, and what it
-/// may have changed is looked at after each instruction (`Watch::look`). So a
-/// store of the value that was there does not stop it, as a debugger does not
-/// tell of one either, and a load cannot be watched.
+/// processor's debug registers DR0 to DR3 and DR7 have them, as Linux
+/// answered `debug_cases.rs` and Debian's gdb writes them. DR6, the status, is
+/// `Debugged::status`. The processor gets them from `armed`
+/// (`arch_impl/x86_64/debug.rs`).
 #[cfg(any(target_arch = "x86_64", test))]
 pub mod watch {
     use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -150,9 +148,9 @@ pub mod watch {
     const PLACES: usize = 4;
     pub const STATUS: usize = 6;
     pub const CONTROL: usize = 7;
-    /// The status before anything has stopped the program.
-    const QUIET: u64 = 0xffff_0ff0;
-    const STEP: u64 = 1 << 14;
+    /// The status before anything has stopped the program, and what a step adds.
+    pub const QUIET: u64 = 0xffff_0ff0;
+    pub const STEP: u64 = 1 << 14;
 
     /// Why a register is not set.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,35 +161,22 @@ pub mod watch {
         Wrong,
     }
 
-    /// One thread's. Its tracer changes them while it is in a stop, and the
-    /// thread itself while it runs.
+    /// One thread's. Its tracer changes them while it is in a stop.
+    #[derive(Default)]
     pub struct Watch {
         places: [AtomicU64; PLACES],
-        status: AtomicU64,
         control: AtomicU64,
-        /// What was at each place that is watched for a store.
-        last: [AtomicU64; PLACES],
     }
 
-    impl Default for Watch {
-        fn default() -> Self {
-            Self {
-                places: Default::default(),
-                status: AtomicU64::new(QUIET),
-                control: AtomicU64::new(0),
-                last: Default::default(),
-            }
-        }
-    }
-
-    /// Place `n` of the control word `control`, when it is on: the bytes that
-    /// are watched for a store, or None for the instruction there.
-    fn place(control: u64, n: usize) -> Option<Result<Option<usize>, Refused>> {
+    /// Place `n` of the control word `control`, when it is on: how many bytes
+    /// are watched there. The access is 0 for the instruction there, 1 for a store, and
+    /// 3 for a load as well. The one that is left is for input and output.
+    fn place(control: u64, n: usize) -> Option<Result<u64, Refused>> {
         (control >> (2 * n) & 3 != 0).then(|| {
             let length = [1, 2, 8, 4][(control >> (18 + 4 * n) & 3) as usize];
             match control >> (16 + 4 * n) & 3 {
-                0 if length == 1 => Ok(None),
-                1 => Ok(Some(length)),
+                0 if length == 1 => Ok(length),
+                1 | 3 => Ok(length),
                 _ => Err(Refused::Wrong),
             }
         })
@@ -200,79 +185,62 @@ pub mod watch {
     impl Watch {
         pub fn get(&self, n: usize) -> Option<u64> {
             match n {
-                STATUS => Some(self.status.load(Relaxed)),
                 CONTROL => Some(self.control.load(Relaxed)),
                 _ => self.places.get(n).map(|place| place.load(Relaxed)),
             }
         }
 
+        /// Every address lies below `user_end`, and one that is on is aligned to
+        /// its bytes, so all of them do too.
         pub fn set(&self, n: usize, value: u64, user_end: u64) -> Result<(), Refused> {
-            match n {
-                STATUS => self.status.store(value, Relaxed),
-                CONTROL => {
-                    for n in 0..PLACES {
-                        if let Some(length) = place(value, n) {
-                            let unit = length?.unwrap_or(1) as u64;
-                            if self.places[n].load(Relaxed) % unit != 0 {
-                                return Err(Refused::Wrong);
-                            }
-                        }
-                    }
-                    self.control.store(value, Relaxed);
+            let fits = |control, n, at: u64| place(control, n).is_none_or(|length| length.is_ok_and(|length| at % length == 0));
+            if n == CONTROL {
+                if !(0..PLACES).all(|n| fits(value, n, self.places[n].load(Relaxed))) {
+                    return Err(Refused::Wrong);
                 }
-                _ => {
-                    let place = self.places.get(n).ok_or(Refused::Missing)?;
-                    if value >= user_end {
-                        return Err(Refused::Wrong);
-                    }
-                    place.store(value, Relaxed);
-                }
+                self.control.store(value, Relaxed);
+                return Ok(());
             }
+            let place = self.places.get(n).ok_or(Refused::Missing)?;
+            if value >= user_end || !fits(self.control.load(Relaxed), n, value) {
+                return Err(Refused::Wrong);
+            }
+            place.store(value, Relaxed);
             Ok(())
         }
 
         /// Whether there is one that stops the thread.
         pub fn any(&self) -> bool {
-            self.on().next().is_some()
+            self.on() != 0
         }
 
-        fn on(&self) -> impl Iterator<Item = (usize, u64, Option<usize>)> + '_ {
+        /// The places that are on, a bit for each.
+        fn on(&self) -> u64 {
             let control = self.control.load(Relaxed);
-            (0..PLACES).filter_map(move |n| Some((n, self.places[n].load(Relaxed), place(control, n)?.ok()?)))
+            (0..PLACES).filter(|&n| control >> (2 * n) & 3 != 0).fold(0, |on, n| on | 1 << n)
         }
 
-        /// The thread is about to run: what `read` finds now is what was there.
-        pub fn remember(&self, read: impl Fn(u64, &mut [u8]) -> bool) {
-            for (n, at, length) in self.on() {
-                if let Some(now) = length.and_then(|length| value(&read, at, length)) {
-                    self.last[n].store(now, Relaxed);
-                }
-            }
+        /// What goes into DR0 to DR3, and into DR7 beside its fixed bits: the
+        /// places that are on, and nothing else that the tracer wrote.
+        pub fn armed(&self) -> ([u64; PLACES], u64) {
+            let (control, on) = (self.control.load(Relaxed), self.on());
+            let places = core::array::from_fn(|n| self.places[n].load(Relaxed));
+            let armed = (0..PLACES).filter(|n| on >> n & 1 != 0).fold(0, |armed, n| {
+                armed | 1 << (2 * n) | control & 0xf << (16 + 4 * n)
+            });
+            (places, armed)
         }
 
-        /// The thread has run one instruction and stands at `pc`: whether it
-        /// stops, which the status then tells.
-        pub fn look(&self, pc: u64, read: impl Fn(u64, &mut [u8]) -> bool) -> bool {
-            let mut hit = 0;
-            for (n, at, length) in self.on() {
-                let stops = match length {
-                    None => at == pc,
-                    Some(length) => value(&read, at, length).is_some_and(|now| self.last[n].swap(now, Relaxed) != now),
-                };
-                hit |= u64::from(stops) << n;
-            }
-            self.status.store(QUIET | if hit == 0 { STEP } else { hit }, Relaxed);
-            hit != 0
+        /// Which places the processor means by `status`, DR6, which may name one
+        /// that is off; and whether the thread stands before an instruction it stops at.
+        pub fn hit(&self, status: u64) -> (u64, bool) {
+            let (hits, control) = (status & self.on(), self.control.load(Relaxed));
+            (hits, (0..PLACES).any(|n| hits >> n & 1 != 0 && control >> (16 + 4 * n) & 3 == 0))
         }
 
         pub fn clear(&self) {
             self.control.store(0, Relaxed);
         }
-    }
-
-    fn value(read: &impl Fn(u64, &mut [u8]) -> bool, at: u64, length: usize) -> Option<u64> {
-        let mut bytes = [0; 8];
-        read(at, &mut bytes[..length]).then(|| u64::from_ne_bytes(bytes))
     }
 }
 
@@ -377,7 +345,7 @@ pub enum Ended {
     Call = 2,
     /// At the first instruction of a signal's handler.
     Handler = 3,
-    /// Where something that is watched has changed, step or not.
+    /// At an address that is watched, step or not.
     Watch = 4,
 }
 
@@ -1107,40 +1075,35 @@ mod tests {
         assert!(!slots.any());
     }
 
-    /// The debug registers of an x86-64 program: a store that changes a value stops it behind the store, code stops it
-    /// before it runs, and the status says which.
+    /// The debug registers of an x86-64 program: what its tracer may set, and what of that the processor gets.
     #[test]
-    fn a_watched_program_stops_where_something_changed() {
-        use core::cell::Cell;
-        use watch::{Refused, Watch, CONTROL, STATUS};
+    fn the_processor_gets_only_places_that_are_checked() {
+        use watch::{Refused, Watch, CONTROL};
         const END: u64 = 1 << 47;
-        let (memory, watch) = (Cell::new(5u32), Watch::default());
-        let read = |at: u64, to: &mut [u8]| {
-            let found = at == 0x1000 && to.len() == 4;
-            if found { to.copy_from_slice(&memory.get().to_ne_bytes()); }
-            found
-        };
-        assert_eq!([watch.get(0), watch.get(STATUS), watch.get(CONTROL), watch.get(4)], [Some(0), Some(0xffff_0ff0), Some(0), None]);
+        let watch = Watch::default();
+        assert_eq!([watch.get(0), watch.get(CONTROL), watch.get(4)], [Some(0), Some(0), None]);
         watch.set(0, 0x1000, END).unwrap();
-        assert!(!watch.any());
+        assert!(!watch.any() && watch.armed().1 == 0);
         // Register 0 for a store of four bytes, and register 1 for code.
         watch.set(1, 0x2000, END).unwrap();
         watch.set(CONTROL, 0xd_0005, END).unwrap();
         assert!(watch.any());
-        watch.remember(read);
-        assert!(!watch.look(0x3000, read));
-        assert_eq!(watch.get(STATUS), Some(0xffff_4ff0));
-        memory.set(6);
-        assert!(watch.look(0x3004, read) && watch.get(STATUS) == Some(0xffff_0ff1));
-        assert!(!watch.look(0x3008, read), "told twice of one store");
-        assert!(watch.look(0x2000, read) && watch.get(STATUS) == Some(0xffff_0ff2));
+        assert_eq!(watch.armed(), ([0x1000, 0x2000, 0, 0], 0xd_0005));
+        assert_eq!(watch.hit(0xffff_0ff1), (1, false));
+        assert_eq!(watch.hit(0xffff_4ff2), (2, true));
+        assert_eq!(watch.hit(0xffff_0ffc), (0, false), "a place that is off");
+        // One that is on stays aligned to its bytes.
+        assert_eq!(watch.set(0, 0x1002, END), Err(Refused::Wrong));
+        // A load too, and all that is not a place's, such as the trap on the registers themselves, stays out.
+        watch.set(CONTROL, 0xffff_ffff_000f_ff02, END).unwrap();
+        assert_eq!((watch.get(CONTROL), watch.armed().1), (Some(0xffff_ffff_000f_ff02), 0xf_0001));
         watch.clear();
         assert!(!watch.any());
-        // What Linux refused, and loads, which are not seen here.
+        // What Linux refused.
         assert_eq!(watch.set(0, END, END), Err(Refused::Wrong));
         assert_eq!(watch.set(4, 1, END), Err(Refused::Missing));
         watch.set(0, 0x1001, END).unwrap();
-        for control in [0xd_0001, 0x4_0001, 0x9_0001, 0x2_0001, 0x3_0001] {
+        for control in [0xd_0001, 0xf_0001, 0x4_0001, 0x9_0001, 0x2_0001] {
             assert_eq!(watch.set(CONTROL, control, END), Err(Refused::Wrong), "{control:#x}");
         }
         assert_eq!(watch.get(CONTROL), Some(0), "a refused word was kept");

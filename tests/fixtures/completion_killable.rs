@@ -66,6 +66,8 @@ mod process {
     pub mod ptrace {
         // Nor a debugger.
         pub mod watch {
+            #[cfg(target_arch = "x86_64")] pub const QUIET: u64 = 0xffff_0ff0;
+            #[cfg(target_arch = "x86_64")] pub const STEP: u64 = 1 << 14;
             pub struct Watch;
             impl Watch {
                 pub fn any(&self) -> bool { false }

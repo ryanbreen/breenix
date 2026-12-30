@@ -251,7 +251,8 @@ static SUITE: Suite = suite(
             case("debug-memory-file-who", "/proc/<pid>/mem opens for whoever may trace the process, and one that is open stays so", || suite_ptrace::debug("memory-file-who")),
             case("debug-float-registers", "The registers for floating point are read, written in part or whole, and refused at an odd size", || suite_ptrace::debug("float-registers")),
             case("debug-watch", "An address that is watched, for data or for code, stops a program, a wrong one is refused, and a child and a program that was let go have none", || suite_ptrace::debug("watch")),
-            case("debug-thread-pidfds", "A PIDFD_THREAD descriptor of a thread that executes a program is hung up from then on, and one of the first thread is the process's, however often each is polled", || suite_ptrace::debug("thread-pidfds")),
+            case("debug-watch-each", "A store of the same value, a load, a step over either, and code after a handler stop a watched program; what the kernel writes, another thread, and an exec do not; and programs that take turns keep their own", || suite_ptrace::debug("watch-each")),
+            case("debug-thread-pidfds", "A PIDFD_THREAD descriptor is ready when its thread ends, the first one as well whatever the others do; one of a thread that executes a program is hung up from then on, and one of the first thread goes on with that program, however often each is polled", || suite_ptrace::debug("thread-pidfds")),
         ]),
         category("umask", "File creation mask across files, directories, fork and threads", &[
             case("umask-file", "A new file's mode is the requested mode less the umask", umask_file),

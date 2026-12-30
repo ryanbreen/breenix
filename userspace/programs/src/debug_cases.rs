@@ -20,6 +20,7 @@ pub const CASES: &[Case] = &[
     ("memory-file-who", memory_file_who),
     ("float-registers", float_registers),
     ("watch", watch),
+    ("watch-each", watch_each),
     ("thread-pidfds", thread_pidfds),
 ];
 
@@ -932,6 +933,265 @@ fn watch() -> String {
     log
 }
 
+/// What stops `pid` at `address`: 0 is the instruction there, 1 a store of four bytes, and 3 a load of them as well.
+/// None takes it away.
+#[cfg(target_arch = "aarch64")]
+fn stop_at(pid: i32, address: u64, what: Option<u64>) -> i64 {
+    let low = address % 8;
+    let (set, control) = match what {
+        Some(0) => (0x402, 0xf << 5 | 2 << 1 | 1),
+        Some(1) => (0x403, 0xf << low << 5 | 2 << 3 | 2 << 1 | 1),
+        Some(_) => (0x403, 0xf << low << 5 | 3 << 3 | 2 << 1 | 1),
+        None => (0x403, 0),
+    };
+    if what.is_none() { stop_at_words(pid, 0x402, 0, 0); }
+    stop_at_words(pid, set, if set == 0x402 { address } else { address - low }, control)
+}
+#[cfg(target_arch = "aarch64")]
+fn stop_at_words(pid: i32, set: u64, address: u64, control: u64) -> i64 {
+    let mut words = [0u64, address, control];
+    let mut piece = [words.as_mut_ptr() as u64, 24];
+    pt(SETREGSET, pid, set, piece.as_mut_ptr() as u64)
+}
+#[cfg(target_arch = "x86_64")]
+fn stop_at(pid: i32, address: u64, what: Option<u64>) -> i64 {
+    let control = |value| pt(6, pid, 848 + 56, value);
+    control(0);
+    let Some(what) = what else { return 0 };
+    pt(6, pid, 848, address);
+    control(1 | what << 16 | if what == 0 { 0 } else { 3 << 18 })
+}
+/// Whether nothing stops `pid` any more, as its registers have it.
+#[cfg(target_arch = "aarch64")]
+fn stops_nowhere(pid: i32) -> bool {
+    [0x402u64, 0x403].into_iter().all(|set| {
+        let mut words = [0u64; 3];
+        let mut piece = [words.as_mut_ptr() as u64, 24];
+        pt(GETREGSET, pid, set, piece.as_mut_ptr() as u64);
+        words[2] as u32 & 1 == 0
+    })
+}
+#[cfg(target_arch = "x86_64")]
+fn stops_nowhere(pid: i32) -> bool {
+    let mut control = 1u64;
+    pt(3, pid, 848 + 56, &raw mut control as u64);
+    control & 0xff == 0
+}
+/// Past the access at which the program stands: ARM64 stops a program before it, and x86-64 after.
+fn pass(pid: i32, address: u64, what: u64) {
+    if cfg!(target_arch = "aarch64") {
+        stop_at(pid, address, None);
+        pt(SINGLESTEP, pid, 0, 0);
+        wait(pid);
+        stop_at(pid, address, Some(what));
+    }
+}
+extern "C" fn stores_beside() {
+    store(WATCHED.as_ptr(), 1);
+    CAUGHT.store(1, Ordering::Release);
+}
+/// A store that changes nothing, a load, a step over a store, what the kernel writes, another thread, an exec, and three
+/// programs that take turns.
+fn watch_each() -> String {
+    let mut log = String::new();
+    let word = WATCHED.as_ptr();
+    let here = word as u64;
+    let pid = held(0, || { store(word, 5); store(word, 5); add(1); exit(3) });
+    say(&mut log, "watch a store", stop_at(pid, here, Some(1)));
+    go(&mut log, pid, CONT, 0);
+    pass(pid, here, 1);
+    go(&mut log, pid, CONT, 0);
+    pass(pid, here, 1);
+    say(&mut log, "watch a load too", stop_at(pid, here, Some(3)));
+    go(&mut log, pid, CONT, 0);
+    say(&mut log, "nothing", stop_at(pid, here, None));
+    go(&mut log, pid, CONT, 0);
+    // A step over a store that is watched, and one over an instruction that is.
+    let pid = held(0, || { store(word, 6); add(1); exit(3) });
+    run_to(&mut log, pid, debug_store as *const () as u64);
+    stop_at(pid, here, Some(1));
+    go(&mut log, pid, SINGLESTEP, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut status = 0u64;
+        pt(3, pid, 848 + 48, &raw mut status as u64);
+        let _ = writeln!(log, "status {status:#x}");
+    }
+    pass(pid, here, 1);
+    go(&mut log, pid, SINGLESTEP, 0);
+    stop_at(pid, here, None);
+    run_to(&mut log, pid, debug_add as *const () as u64);
+    stop_at(pid, debug_add as *const () as u64, Some(0));
+    go(&mut log, pid, SINGLESTEP, 0);
+    stop_at(pid, here, None);
+    go(&mut log, pid, CONT, 0);
+    // A handler that runs where an instruction stops the program, and the way back to it.
+    let pid = held(0, || {
+        action(SIGUSR1, debug_handler as *const () as u64, SA_RESTART);
+        add(1);
+        exit(3)
+    });
+    stop_at(pid, debug_add as *const () as u64, Some(0));
+    go(&mut log, pid, CONT, 0);
+    kill(pid, SIGUSR1);
+    if cfg!(target_arch = "aarch64") { stop_at(pid, 0, None); }
+    let _ = writeln!(log, "then a signal");
+    if go(&mut log, pid, CONT, 0) & 0xff == 0x7f && go(&mut log, pid, CONT, SIGUSR1) & 0xff == 0x7f {
+        stop_at(pid, 0, None);
+        go(&mut log, pid, CONT, 0);
+    }
+    // The flag that takes the program past such an instruction (RFLAGS.RF), and registers that are set there.
+    #[cfg(target_arch = "x86_64")]
+    {
+        const RESUME: u64 = 1 << 16;
+        let pid = held(0, || { add(1); add(2); add(3); exit(3) });
+        stop_at(pid, debug_add as *const () as u64, Some(0));
+        go(&mut log, pid, CONT, 0);
+        let (_, _, mut words) = registers(pid);
+        let _ = writeln!(log, "resume flag {}", words[FLAGS] & RESUME != 0);
+        say(&mut log, "set the same", set_registers(pid, &words));
+        go(&mut log, pid, CONT, 0);
+        words = registers(pid).2;
+        words[FLAGS] &= !RESUME;
+        say(&mut log, "set without it", set_registers(pid, &words));
+        go(&mut log, pid, CONT, 0);
+        words[FLAGS] |= RESUME;
+        say(&mut log, "set with it", set_registers(pid, &words));
+        let _ = writeln!(log, "resume flag {}", registers(pid).2[FLAGS] & RESUME != 0);
+        for _ in 0..3 {
+            if !stopped(go(&mut log, pid, CONT, 0)) { break; }
+        }
+    }
+    // The kernel writes there for the program, and reads.
+    let (r, w) = pipe();
+    let pid = held(0, || {
+        sc(nr::WRITE, &[w, [7u32].as_ptr() as u64, 4]);
+        sc(nr::READ, &[r, here, 4]);
+        add(1);
+        sc(nr::WRITE, &[w, here, 4]);
+        add(1);
+        exit(3)
+    });
+    stop_at(pid, here, Some(3));
+    let _ = writeln!(log, "the kernel's own accesses");
+    for _ in 0..3 {
+        if !stopped(go(&mut log, pid, CONT, 0)) { break; }
+    }
+    // Another thread is not stopped, and the word is its own business.
+    let pid = held(0, || {
+        CAUGHT.store(0, Ordering::Relaxed);
+        clone_with(THREAD, stack(), stores_beside);
+        while CAUGHT.load(Ordering::Acquire) == 0 { sleep_ms(1); }
+        store(word, 9);
+        exit(3)
+    });
+    stop_at(pid, here, Some(1));
+    let _ = writeln!(log, "another thread first");
+    go(&mut log, pid, CONT, 0);
+    let _ = writeln!(log, "it holds what the other wrote {}", matches!(peek(pid, here) as u32, 1 | 9));
+    pass(pid, here, 1);
+    go(&mut log, pid, CONT, 0);
+    // A program that it executes.
+    let pid = held(O_EXEC, || {
+        let arguments = [c"/bin/true".as_ptr(), core::ptr::null()];
+        sc(nr::EXECVE, &[arguments[0] as u64, arguments.as_ptr() as u64, &raw const arguments[1] as u64]);
+        exit(8);
+    });
+    stop_at(pid, here, Some(3));
+    let _ = writeln!(log, "an exec");
+    let status = go(&mut log, pid, CONT, 0);
+    if stopped(status) { let _ = writeln!(log, "nothing is watched {}", stops_nowhere(pid)); }
+    go(&mut log, pid, CONT, 0);
+    let _ = writeln!(log, "in turn: {}", in_turn());
+    log
+}
+/// A load of SS holds a trap back for one instruction, so one that is watched traps where the next one leads: at the first
+/// instruction of the kernel, for SYSCALL, INT 0x80, and INT3. Breenix alone is asked: whether the program goes on, run and
+/// stepped, and nothing but SIGTRAP stops it.
+#[cfg(target_arch = "x86_64")]
+pub fn traps_at_entry() -> Result<(), String> {
+    static SEGMENT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+    const ROUNDS: usize = 300;
+    let at = SEGMENT.as_ptr();
+    // SAFETY: SS is loaded with what it holds, and each call takes no argument.
+    let enter = || unsafe {
+        core::arch::asm!("mov word ptr [{at}], ss", at = in(reg) at);
+        for _ in 0..ROUNDS {
+            core::arch::asm!("mov ss, word ptr [{at}]", "syscall", at = in(reg) at, inlateout("rax") nr::GETPID => _,
+                out("rcx") _, out("r11") _);
+            core::arch::asm!("mov ss, word ptr [{at}]", "int 0x80", at = in(reg) at, inlateout("rax") nr::GETPID => _,
+                out("rcx") _, out("r11") _);
+            core::arch::asm!("mov ss, word ptr [{at}]", "int3", at = in(reg) at);
+        }
+        exit(3)
+    };
+    for steps in [0, 4000] {
+        let pid = held(0, enter);
+        pt(6, pid, 848, at as u64);
+        // Two bytes, for a load as well.
+        if pt(6, pid, 848 + 56, 0x7_0001) != 0 { return Err("not watched".into()); }
+        let mut stops = 0;
+        loop {
+            pt(if stops < steps { SINGLESTEP } else { CONT }, pid, 0, 0);
+            let status = wait(pid);
+            if !stopped(status) {
+                let _ = if stops >= ROUNDS && status == 3 << 8 { break } else { return Err(format!("{} after {stops} stops", status_text(status))) };
+            }
+            if status >> 8 != SIGTRAP { return Err(format!("{} after {stops} stops", status_text(status))); }
+            stops += 1;
+        }
+    }
+    Ok(())
+}
+/// Three programs store in turn, each to its own copy of the word, on whatever processors they get. The first two are
+/// watched, one for a store and one for a load as well, and the third is not, and would die of a stop that is not its own.
+fn in_turn() -> String {
+    const ROUNDS: u32 = 100;
+    let word = WATCHED.as_ptr();
+    let pipes = [pipe(), pipe(), pipe()];
+    let turns = |n: usize| for round in 0..ROUNDS {
+        let mut byte = 0u8;
+        sc(nr::READ, &[pipes[n].0, &raw mut byte as u64, 1]);
+        store(word, round);
+        sc(nr::WRITE, &[pipes[(n + 1) % 3].1, &raw const byte as u64, 1]);
+    };
+    let watched = [held(0, || turns(0)), held(0, || turns(1))];
+    let free = child(|| turns(2));
+    let mut stops = [0u32; 2];
+    let mut elsewhere = 0;
+    for (n, pid) in watched.into_iter().enumerate() {
+        stop_at(pid, word as u64, Some(if n == 0 { 1 } else { 3 }));
+        pt(CONT, pid, 0, 0);
+    }
+    sc(nr::WRITE, &[pipes[0].1, word as u64, 1]);
+    let (mut ends, mut left) = ([-1; 2], 2);
+    while left > 0 {
+        let (got, status) = wait_as(-1, WALL);
+        let Some(n) = watched.iter().position(|&pid| i64::from(pid) == got) else {
+            if got < 0 { break; }
+            // The third may be the first to end.
+            elsewhere += u32::from(status != 0);
+            continue;
+        };
+        if !stopped(status) {
+            ends[n] = status;
+            left -= 1;
+            continue;
+        }
+        let place = registers(watched[n]).2[POINTER];
+        if siginfo(watched[n]).1[2] == 4 && [debug_store as *const () as u64, debug_stored as *const () as u64, debug_loaded as *const () as u64].contains(&place) {
+            stops[n] += 1;
+        } else {
+            elsewhere += 1;
+        }
+        pass(watched[n], word as u64, if n == 0 { 1 } else { 3 });
+        pt(CONT, watched[n], 0, 0);
+    }
+    let (_, status) = wait_as(free, WALL | WNOHANG);
+    pipes.into_iter().for_each(|(r, w)| { sc(nr::CLOSE, &[r]); sc(nr::CLOSE, &[w]); });
+    format!("{stops:?} stops, {elsewhere} others, ends {ends:?} and {status}")
+}
+
 /// The first thread goes once the other is there, when this is set.
 static FIRST_ENDS: AtomicU32 = AtomicU32::new(0);
 extern "C" fn sleep_later() {
@@ -970,7 +1230,7 @@ fn thread_pidfds() -> String {
         });
         let _ = writeln!(log, "the first thread ends before: {}", first_ends == 1);
         sleep_ms(120);
-        let _ = writeln!(log, "at the start {:x?}", look());
+        let _ = writeln!(log, "{} {:x?}", if first_ends == 1 { "once it has ended" } else { "at the start" }, look());
         sleep_ms(200);
         let first = look();
         let same = (0..2000).filter(|_| look() == first).count();

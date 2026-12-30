@@ -676,6 +676,7 @@ impl ProcessManager {
         row.signals.thread.row_reaped.store(true, core::sync::atomic::Ordering::Release);
         row.id = leader;
         row.thread_group_id = None;
+        row.cpu.set_first_ended(false);
         if let Some(thread) = row.main_thread.as_mut() {
             thread.owner_pid = Some(leader.as_u64());
             if thread.ns_number != 0 {

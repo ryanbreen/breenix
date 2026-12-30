@@ -401,6 +401,9 @@ pub struct Debugged {
     ended: AtomicU32,
     /// Where the processor stops the thread, once a tracer has asked for that.
     slots: spin::Once<alloc::boxed::Box<Slots>>,
+    /// Why it last did (DR6), less what it is before that (`watch::QUIET`).
+    #[cfg(target_arch = "x86_64")]
+    status: AtomicU64,
 }
 
 /// The addresses that stop a thread.
@@ -413,10 +416,6 @@ impl Debugged {
     const STEP: u32 = 1;
     const FLAGGED: u32 = 2;
     const SLOTS: u32 = 4;
-    /// What has the thread trap after one instruction. On x86-64 the addresses
-    /// do too (`ptrace::watch`).
-    const TRAPS: u32 = if cfg!(target_arch = "x86_64") { Self::STEP | Self::SLOTS } else { Self::STEP };
-
     /// Whether there is anything to do for the thread.
     #[inline(always)]
     pub fn any(&self) -> bool {
@@ -425,17 +424,22 @@ impl Debugged {
 
     /// Whether the thread is to stop after one instruction.
     pub fn stepped(&self) -> bool {
-        self.on.load(Ordering::Relaxed) & Self::TRAPS != 0
+        self.on.load(Ordering::Relaxed) & Self::STEP != 0
     }
 
     pub fn set_step(&self, step: bool) {
         self.set(Self::STEP, step);
     }
 
-    /// Whether a step has ended that the thread has not looked at.
+    /// Why the processor last stopped the thread, as DR6 has it.
     #[cfg(target_arch = "x86_64")]
-    pub fn has_ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed) != 0
+    pub fn status(&self) -> u64 {
+        self.status.load(Ordering::Relaxed) ^ crate::process::ptrace::watch::QUIET
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub fn set_status(&self, status: u64) {
+        self.status.store(status ^ crate::process::ptrace::watch::QUIET, Ordering::Relaxed);
     }
 
     /// Whether the trap flag in the thread's registers is there for the step,

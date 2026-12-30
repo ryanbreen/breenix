@@ -16,6 +16,8 @@ and `kernel/src/arch_impl/aarch64/syscall_entry.rs` (ARM64).
 | Entry | The same word has a third bit, set while a tracer steps the thread. | The processor does not trap at the end of a system call, so the kernel ends the step there. |
 | Return | The loop behind the check gets the frame when nothing more is owed, and sets the trap after one instruction in it. | A step begins with the registers that the thread goes on with. |
 | A switch on ARM64 | `fpsimd::load_incoming` tests one word of the incoming thread, and loads its debug registers when that is set. | Each CPU has them for whichever thread it runs. |
+| A switch on x86-64 | `fpu::hand_over_with` tests, in one branch, a word of the CPU's and one of the incoming thread, and writes the debug registers when either is set. | As on ARM64, but a thread that has some also gives them up as it leaves. |
+| `#DB` on x86-64 | It runs on a stack of its own (IST), one on each CPU. | It may arrive at the kernel's first instruction, on the user's stack ([ptrace](../users/ptrace.md#breakpoints-and-steps)). |
 | `#DB` and `#BP` on x86-64 (`interrupts.rs`) | They note the end of a step, or the SIGTRAP that is due, and ask for the return path that signals take. They log nothing now. | They run in the thread's own context, and neither may take the process manager's lock. |
 
 ## Cost on the path

@@ -1140,8 +1140,8 @@ impl Process {
 
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
-        // After `row_ended`, which the parent looks for on each CPU.
+        self.note_ended();
+        // After `note_ended`, which the parent looks for on each CPU.
         self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
@@ -1165,6 +1165,15 @@ impl Process {
         }
     }
 
+    /// Its thread has ended: what a PIDFD_THREAD descriptor of it tells, the first
+    /// thread's by the number that is the process's too.
+    fn note_ended(&self) {
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        if !self.is_non_leader_thread() {
+            self.cpu.set_first_ended(true);
+        }
+    }
+
     /// This process's pid while it is a forked child that has not exec'd.
     fn forked_child_pid(&self) -> Option<u64> {
         self.forked_without_exec.then_some(self.id.as_u64())
@@ -1184,8 +1193,8 @@ impl Process {
         self.leave_record_locks();
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
-        // After `row_ended`, which the parent looks for on each CPU.
+        self.note_ended();
+        // After `note_ended`, which the parent looks for on each CPU.
         self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.

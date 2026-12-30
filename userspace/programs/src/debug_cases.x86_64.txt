@@ -226,6 +226,46 @@ stop CHLD: at elsewhere, CHLD code 1, address elsewhere
 stop TRAP: at stored, TRAP code 4, address here
 let it go: 0
 let go, it exited 0
+== watch-each
+watch a store: 0
+stop TRAP: at stored, TRAP code 4, address here
+stop TRAP: at stored, TRAP code 4, address here
+watch a load too: 0
+stop TRAP: at loaded, TRAP code 4, address here
+nothing: 0
+exited 3
+take out: 0
+stop TRAP: at stored, TRAP code 2, address here
+status 0xffff4ff1
+stop TRAP: at loaded, TRAP code 2, address here
+take out: 0
+stop TRAP: at add, TRAP code 4, address here
+exited 3
+stop TRAP: at add, TRAP code 4, address here
+then a signal
+stop USR1: at add, USR1 code 0, address -
+exited 3
+stop TRAP: at add, TRAP code 4, address here
+resume flag true
+set the same: 0
+stop TRAP: at add, TRAP code 4, address here
+set without it: 0
+stop TRAP: at add, TRAP code 4, address here
+set with it: 0
+resume flag true
+stop TRAP: at add, TRAP code 4, address here
+exited 3
+the kernel's own accesses
+exited 3
+another thread first
+stop TRAP: at stored, TRAP code 4, address here
+it holds what the other wrote true
+exited 3
+an exec
+stop TRAP exec: at elsewhere, TRAP code 1029, address -
+nothing is watched true
+exited 0
+in turn: [100, 200] stops, 0 others, ends [0, 0] and 0
 == thread-pidfds
 the first thread ends before: false
 at the start [0, 0, 0]
@@ -233,7 +273,7 @@ while the program runs [11, 0, 0], 2000 times more
 at its end [11, 1, 1]
 once waited for [11, 11, 11]
 the first thread ends before: true
-at the start [0, 0, 0]
+once it has ended [0, 0, 0]
 while the program runs [11, 0, 0], 2000 times more
 at its end [11, 1, 1]
 once waited for [11, 11, 11]

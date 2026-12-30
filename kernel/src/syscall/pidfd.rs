@@ -69,7 +69,8 @@ impl core::fmt::Debug for PidFd {
 
 /// The life of row `pid` under PROCESS_MANAGER. A process has exited once
 /// its end is published (`ProcessManager::publish_end`), a thread once its row has
-/// ended; either is reaped once its row has gone.
+/// ended, the first one as well (pidfd_open(2)); either is reaped once its row
+/// has gone.
 fn life(manager: &ProcessManager, pid: ProcessId, thread: bool) -> Life {
     match manager.get_process(pid) {
         None => Life::Reaped,
@@ -95,12 +96,6 @@ impl PidFd {
         });
     }
 
-    /// Whether it tells of one thread's end. With PIDFD_THREAD too, the first thread's
-    /// is its process's, as Linux 7.0 answered: not when that thread alone has ended.
-    fn of_thread(&self) -> bool {
-        self.thread && self.named.get().is_some_and(|named| !named.first)
-    }
-
     /// The row it names, or 0, the kernel's, which has none.
     fn pid(&self) -> ProcessId {
         self.named.get().map_or(ProcessId::new(0), |named| named.pid)
@@ -120,13 +115,14 @@ impl PidFd {
         let Some(named) = self.named.get() else {
             return Life::Running;
         };
-        let thread = self.of_thread();
-        let reaped = if thread {
-            named.row.row_reaped.load(Ordering::Acquire)
+        // The number of a first thread is its process's, which another thread may
+        // take over by an exec, and that thread's row with it.
+        let (ended, reaped) = if self.thread && !named.first {
+            (named.row.row_ended.load(Ordering::Acquire), named.row.row_reaped.load(Ordering::Acquire))
         } else {
-            named.group.reaped()
+            (named.group.first_ended(), named.group.reaped())
         };
-        published_life(thread, named.group.exited(), named.row.row_ended.load(Ordering::Acquire), reaped)
+        published_life(self.thread, named.group.exited(), ended, reaped)
     }
 }
 
@@ -184,7 +180,7 @@ impl IpcFile for PidFd {
     fn poll_events(&self) -> i16 {
         let exact = self.named.get().and_then(|named| {
             crate::process::try_manager()
-                .and_then(|guard| guard.as_ref().map(|manager| life(manager, named.pid, self.of_thread())))
+                .and_then(|guard| guard.as_ref().map(|manager| life(manager, named.pid, self.thread)))
         });
         readiness(exact, self.published())
     }
@@ -193,9 +189,12 @@ impl IpcFile for PidFd {
         Some(self.waits.clone())
     }
 
-    /// Exit and the reaping after it each add an event, and none goes away.
+    /// Exit and the reaping after it each add an event. The one of a first
+    /// thread's end goes away when another thread executes a program, and comes
+    /// again.
     fn changes(&self) -> Option<(u64, u64)> {
-        Some((self.poll_events() as u64, 0))
+        let turns = self.named.get().filter(|_| self.thread).map_or(0, |named| named.group.first_turns() / 2);
+        Some((u64::from(turns) << 16 | self.poll_events() as u64, 0))
     }
 }
 

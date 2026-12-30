@@ -473,7 +473,8 @@ const NO_OWNER: u64 = u64::MAX;
 /// read and written only by its own CPU, with interrupts masked.
 static OWNER: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(NO_OWNER) }; MAX_CPUS];
 
-/// Give this CPU's x87/SSE registers to thread `incoming`: the thread holding
+/// Give this CPU's x87/SSE registers, and its debug registers, to thread
+/// `incoming`: the thread holding
 /// them saves them, `incoming` loads what it saved and becomes the owner.
 /// Nothing happens when `incoming` already holds them. Before the CPU's first
 /// hand-over the holder is `outgoing`, the thread the dispatch is leaving (a
@@ -512,5 +513,7 @@ pub fn hand_over_with(
     }
     // SAFETY: as above.
     unsafe { (*next).fpu_mut().restore() };
+    // SAFETY: as above.
+    super::debug::load_incoming(cpu, unsafe { &(*next).signals });
     OWNER[cpu].store(incoming, Ordering::Relaxed);
 }

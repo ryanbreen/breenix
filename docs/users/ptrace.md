@@ -13,7 +13,7 @@ writes memory and registers, and says when a thread goes on. `strace` and `gdb` 
 | `PTRACE_GETREGSET`, `_SETREGSET` with `NT_PRSTATUS`, and `NT_ARM_SYSTEM_CALL` on ARM64 | Real | The general registers, and the number of the call |
 | `PTRACE_GETREGS`, `_SETREGS` | Real on x86-64 | The same registers. ARM64 has neither request, as on Linux |
 | The same with `NT_PRFPREG`, and `NT_ARM_TLS` on ARM64; `PTRACE_GETFPREGS`, `_SETFPREGS`, `_PEEKUSER`, and `_POKEUSER` on x86-64 | Real | The registers for floating point, the thread pointer, and `struct user` |
-| `NT_ARM_HW_BREAK` and `NT_ARM_HW_WATCH` on ARM64, and `u_debugreg` on x86-64 | Real, on x86-64 for stores and code | [Watched addresses](#breakpoints-and-steps) |
+| `NT_ARM_HW_BREAK` and `NT_ARM_HW_WATCH` on ARM64, and `u_debugreg` on x86-64 | Real | [Watched addresses](#breakpoints-and-steps) |
 | `PTRACE_PEEKDATA`, `_PEEKTEXT`, `_POKEDATA`, `_POKETEXT`, `/proc/<pid>/mem`, `process_vm_readv(2)`, `process_vm_writev(2)` | Real | [Memory](#the-memory-of-a-tracee) |
 | `__WALL`, `__WCLONE`, `__WNOTHREAD` of `wait4(2)` and `waitid(2)` | Real | Stops of traced threads, beside the caller's own children |
 | `TracerPid` and the state `t` in `/proc/<pid>/status`, and `t` in `/proc/<pid>/stat` | Real | |
@@ -75,15 +75,19 @@ signal is settled. A wait with a time limit keeps the time at which it ends.
 The signal of an end, SIGCHLD to the parent or to a tracer, is queued in the hold of the process manager's lock that shows the end
 to a wait and to a pidfd. Whoever sees the end finds the signal. Only the wake comes later (`signal_end`, `signal_tracer`).
 
-A `PIDFD_THREAD` descriptor of a process's first thread is the process's: it does not tell of the end of that thread alone, and it goes
-on with the new program when another thread executes one. A descriptor of another thread is hung up from the
-moment at which that thread executes a program and takes the first one's number.
+A `PIDFD_THREAD` descriptor tells of the thread that it names, the first one of a process as well: it is ready when that thread
+ends, whatever the others do (pidfd_open(2)). When another thread executes a program, it takes the first one's number, so
+the descriptor of the first thread goes on with that program, not ready until it ends, and the one of the thread
+itself is hung up from that moment. A descriptor without the flag tells of the process's end alone.
 
 ## The memory of a tracee
 
 `/proc/<pid>/mem` opens for whoever may trace the process (`PTRACE_MODE_ATTACH_FSCREDS`), and for the process itself. The question is
 asked at the open and holds from then on. The open file keeps the address space that the process had: once
-that has executed a program or ended, it reads and writes nothing (0 bytes), and never the new program.
+that has executed a program or ended, it reads and writes nothing (0 bytes), and never the new program. The file belongs to that memory, and not to
+the process: a child of vfork(2) that executes a program leaves a file that was opened for it with its parent's memory, which it was
+opened for, as proc_pid_mem(5) has it. Every number in a path below `/proc` is one of the PID namespace of that mount, for `mem` as for all
+else there (`fs/namespace_walk.rs`), so a process that is outside that namespace is not there.
 
 A debugger writes breakpoints into code, which the program itself cannot write. So `PTRACE_POKETEXT`, `PTRACE_POKEDATA`, and
 `/proc/<pid>/mem` ask for `Access::Any`, and `process_vm_writev` does not:
@@ -110,9 +114,14 @@ after that.
 - **Watched addresses on ARM64** are the processor's own, up to 16 for code and 16 for data. The CPU that is to run the thread loads them
   (`arch_impl/aarch64/debug.rs`). A thread without any costs one load at a switch, and takes nothing back that the
   thread before it left: a trap that is not its own does that.
-- **Watched addresses on x86-64** are kept, and not loaded into the processor: the thread runs one instruction at a time, and what it may
-  have changed is looked at after each (`ptrace::watch`). A program that is watched is therefore slow. gdb
-  needs them for `watch`: it does not fall back to steps of its own when they are refused.
+- **Watched addresses on x86-64** are the processor's own as well, DR0 to DR3 with DR7 (`arch_impl/x86_64/debug.rs`): four in all, for code, for
+  a store, or for a load as well, of 1, 2, 4, or 8 aligned bytes. A CPU writes them when a thread that has some gets it
+  or leaves it, and a switch between two others pays one test. What a tracer writes is checked first (`ptrace::watch`): only addresses
+  of the user's, and of DR7 only the bits of the four places. The program stops behind the access, and before the code. RFLAGS.RF takes it
+  past that code when it goes on, also after a handler. An access that the kernel makes for the program stops nobody, as on Linux.
+- **The trap may arrive in the kernel.** A load of SS holds it back for one instruction, so when that one is SYSCALL or INT, it comes at the kernel's
+  first instruction, on the user's stack and with the user's GS. `#DB` therefore has a stack of its own on each CPU, and its handler does nothing for a
+  trap from the kernel.
 
 ## Cost
 
@@ -128,9 +137,9 @@ not measured. While no thread at all is traced, a wait and an exit look for none
   go or ends, and when the tracee executes a program and loses the number that the thread waits for. Linux leaves it asleep.
 - A program goes on without a step once its tracer has ended, and without the addresses that were watched once it was let go. Linux
   leaves a step there when the tracer ends, and on ARM64 the addresses at a detach, and the program dies of SIGTRAP.
-- On x86-64 an address is watched for stores that change it. A load cannot be watched (EINVAL), so `rwatch` and `awatch` fail in gdb, and a
-  store of the value that was there already is not told. A child shows no watched addresses, and on Linux those of its parent, which do
-  not stop it.
+- On x86-64 a child shows no watched addresses, and on Linux those of its parent, which do not stop it.
+- A `PIDFD_THREAD` descriptor of a first thread that has ended is ready while other threads live, as pidfd_open(2) says. Linux 7.0
+  tells of that end only when the last thread has ended.
 - On x86-64 there is no `NT_X86_XSTATE`, so gdb shows the SSE registers and not the upper halves of AVX's.
 - A tracer cannot read a shared memory segment (shmat(2)) that the program made inaccessible.
 - `/proc/<pid>/mem` cannot be opened once more through `/proc/self/fd` (ENXIO).
@@ -148,7 +157,7 @@ not measured. While no thread at all is traced, a wait and an exit look for none
 - Black-box runs on Linux 7.0 (arm64) of `userspace/programs/src/ptrace_cases.rs`, for what the pages leave open: the order
   of stops, what `siginfo_t` holds at each, the errors, and how a wait goes on after a stop. The same for `debug_cases.rs`, on
   Linux 6.8 (x86-64) as well.
-- Arm's register descriptions (DDI 0601) for the debug registers.
+- Arm's register descriptions (DDI 0601) and Intel's manual (SDM volume 3, chapter 19) for the debug registers.
 - Debian's gdb, run on small programs of ours on Debian 13 and on Breenix, side by side.
 
 ## Tests
@@ -159,7 +168,8 @@ not measured. While no thread at all is traced, a wait and an exit look for none
 - `tests/process_group_host.py`: the exec of a set-user-ID program under a tracer, and credentials.
 - `tools/signal-host-tests`: signals that a tracer sees first, and waits that are made once more.
 - The users suite's cases of `--case ptrace` print the text that the same program printed on Linux, but for the
-  first three of the differences above. Two of them compare with what Linux printed on arm64 on both machines: the
+  first three of the differences above and the one of `PIDFD_THREAD`. Two of them compare with what Linux printed on arm64 on both machines: the
   x86-64 one that was asked refuses a `/proc/<pid>/mem` by a policy of its own, and is older than `PIDFD_THREAD`.
 - `tests/x86_breakpoint.rs`: the SIGTRAP of an `int3` and of the program's own trap flag.
+- `debug-watch-each`, on x86-64, first asks Breenix alone: a program loads SS from a watched address before each of SYSCALL, INT 0x80, and INT3, run and stepped.
 - `strace`'s own suite in Wonderland, run on Breenix (`tools/btest`).

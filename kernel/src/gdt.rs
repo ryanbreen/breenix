@@ -11,6 +11,8 @@ pub const PAGE_FAULT_IST_INDEX: u16 = 1;
 /// NMI runs on its own IST stack: a TLB-shootdown NMI can arrive between a
 /// `syscall` instruction and the entry stub's switch off the user stack.
 pub const NMI_IST_INDEX: u16 = 2;
+/// #DB may arrive there too, for an access of the user's (`arch_impl/x86_64/debug.rs`).
+pub const DEBUG_IST_INDEX: u16 = 3;
 
 /// One TSS per logical CPU: its own RSP0 and its own IST stacks.
 ///
@@ -239,6 +241,7 @@ pub fn install_ist_stacks(cpu: usize) {
         (*tss).interrupt_stack_table[PAGE_FAULT_IST_INDEX as usize] =
             per_cpu_stack::page_fault_stack(cpu);
         (*tss).interrupt_stack_table[NMI_IST_INDEX as usize] = per_cpu_stack::nmi_stack(cpu);
+        (*tss).interrupt_stack_table[DEBUG_IST_INDEX as usize] = per_cpu_stack::debug_stack(cpu);
     }
 }
 

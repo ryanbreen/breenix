@@ -28,6 +28,8 @@ use crate::signal::{SigInfo, ThreadSignals};
 use crate::task::thread::current_pid_ns;
 #[cfg(target_arch = "aarch64")]
 use crate::arch_impl::aarch64::debug;
+#[cfg(target_arch = "x86_64")]
+use crate::arch_impl::x86_64::debug;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -437,8 +439,6 @@ fn traced() -> bool {
 pub fn report(frame: &mut impl UserContext) {
     if let Some(thread) = crate::task::thread::current_thread_signals() {
         take_step_back(thread, frame);
-        #[cfg(target_arch = "x86_64")]
-        look(thread, frame);
     }
     while traced() {
         let registers = frame.registers();
@@ -474,17 +474,6 @@ fn take_step_back(thread: &ThreadSignals, frame: &mut impl UserContext) {
     }
 }
 
-/// A thread that is watched has run one instruction, or a call: it stops if that
-/// changed something its tracer watches (`ptrace::watch`).
-#[cfg(target_arch = "x86_64")]
-fn look(thread: &ThreadSignals, frame: &impl UserContext) {
-    let Some(watch) = thread.debug.slots().filter(|_| thread.debug.has_ended()) else { return };
-    let read = |at: u64, bytes: &mut [u8]| read_user_bytes(bytes.as_mut_ptr(), at, bytes.len()).is_ok();
-    if watch.look(frame.registers()[place::PC], read) {
-        thread.step_ended(StepEnded::Watch as u32);
-    }
-}
-
 /// The last thing before user mode, once nothing more is to be told: a thread
 /// that its tracer steps gets the processor's trap after one instruction. A
 /// program that has set the trap flag itself keeps it.
@@ -492,7 +481,6 @@ fn arm_step(frame: &mut impl UserContext) {
     let Some(thread) = crate::task::thread::current_thread_signals().filter(|thread| thread.debug.any()) else {
         return;
     };
-    #[cfg(target_arch = "aarch64")]
     debug::load(thread);
     if thread.debug.stepped() {
         frame.set_step(true);
@@ -506,7 +494,9 @@ fn choose_report(row: &mut Process, shown: &Registers) -> Option<Chosen> {
     crate::signal::delivery::check_and_fire_alarm(row);
     crate::signal::delivery::collect_itimer_signals(row);
     let signal = row.signals.next_traced_signal();
-    let step = StepEnded::from_word(row.signals.thread.take_step_end());
+    // What a tracer that has gone since watched is nothing to the next one.
+    let watched = row.signals.thread.debug.slots().is_some();
+    let step = StepEnded::from_word(row.signals.thread.take_step_end()).filter(|&how| how != StepEnded::Watch || watched);
     // One SIGTRAP tells of a call's end: the one of an exec is there already.
     let trap = row.signals.pending() & sig_mask(SIGTRAP) != 0;
     let trace = row.trace.as_mut()?;
@@ -1023,8 +1013,6 @@ fn signal_or_none(signal: u64) -> Result<u32, u64> {
 
 /// PTRACE_CONT, PTRACE_SYSCALL, and PTRACE_SINGLESTEP.
 fn resume(pid: ProcessId, how: How, signal: u64) -> Result<u64, u64> {
-    #[cfg(target_arch = "x86_64")]
-    remember(pid)?;
     locked(|manager| {
         let from = sender(manager, pid)?;
         let row = stopped_row(manager, pid)?;
@@ -1340,13 +1328,19 @@ fn user_word(pid: ProcessId, at: u64, to: Option<u64>) -> Result<u64, u64> {
     };
     let Some(value) = to else {
         return locked(|manager| {
-            let row = stopped_row(manager, pid)?;
-            Ok(match row.signals.thread.debug.all_slots() {
-                Some(watch) => watch.get(n).unwrap_or(0),
-                None => watch::Watch::default().get(n).unwrap_or(0),
-            })
+            let debug = &stopped_row(manager, pid)?.signals.thread.debug;
+            if n == watch::STATUS {
+                return Ok(debug.status());
+            }
+            Ok(debug.all_slots().and_then(|watch| watch.get(n)).unwrap_or(0))
         });
     };
+    if n == watch::STATUS {
+        return locked(|manager| {
+            stopped_row(manager, pid)?.signals.thread.debug.set_status(value);
+            Ok(0)
+        });
+    }
     let room = Box::try_new(watch::Watch::default()).map_err(|_| errno(ENOMEM))?;
     locked(|manager| {
         let row = stopped_row(manager, pid)?;
@@ -1358,27 +1352,6 @@ fn user_word(pid: ProcessId, at: u64, to: Option<u64>) -> Result<u64, u64> {
         row.note_trace();
         Ok(0)
     })
-}
-
-/// `pid` is about to go on: what is now at the addresses that its tracer watches
-/// is what the program had there.
-#[cfg(target_arch = "x86_64")]
-fn remember(pid: ProcessId) -> Result<(), u64> {
-    let thread = locked(|manager| {
-        let thread = &stopped_row(manager, pid)?.signals.thread;
-        Ok(thread.debug.slots().is_some().then(|| thread.clone()))
-    })?;
-    if let Some(thread) = thread {
-        let space = memory_of(pid)?;
-        if let Some(watch) = thread.debug.slots() {
-            watch.remember(|at, bytes| {
-                let first = (foreign::PAGE - at as usize % foreign::PAGE).min(bytes.len());
-                let (head, tail) = bytes.split_at_mut(first);
-                foreign::read_any(&space, at, head) && (tail.is_empty() || foreign::read_any(&space, at + first as u64, tail))
-            });
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
