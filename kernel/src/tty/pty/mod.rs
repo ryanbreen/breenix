@@ -13,9 +13,11 @@ use crate::fs::attrs::{Kgid, Kuid};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::syscall::errno::{EACCES, EIO, ENOENT, ENOMEM, ENOSPC, ESRCH};
 use crate::syscall::SyscallResult;
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{service, KthreadHandle};
 use crate::task::park::{self, WaitMode};
 use crate::task::waitqueue::WaitQueue;
-use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::sync::Arc;
 use spin::Mutex;
 
@@ -128,7 +130,7 @@ pub fn close_master_ref(pair: &Arc<PtyPair>) {
     // process's descriptors with it held. Those closes leave the hangup to
     // the hangup thread, which they wake without taking a lock.
     if crate::process::process_manager_held_on_current_cpu() {
-        if HANGUP_DAEMON_STATE.load(Ordering::Acquire) == DAEMON_RUNNING {
+        if HANGUP_DAEMON.get().is_some() {
             PENDING_HANGUPS[pair.pty_num as usize / 64]
                 .fetch_or(1 << (pair.pty_num % 64), Ordering::SeqCst);
             HANGUP_WORK.try_notify_from_irq(1);
@@ -231,10 +233,7 @@ static PENDING_HANGUPS: [AtomicU64; (MAX_PTYS as usize).div_ceil(64)] =
 /// it, without waiting for a lock.
 static HANGUP_WORK: WaitQueue = WaitQueue::new();
 
-const DAEMON_STOPPED: u8 = 0;
-const DAEMON_STARTING: u8 = 1;
-const DAEMON_RUNNING: u8 = 2;
-static HANGUP_DAEMON_STATE: AtomicU8 = AtomicU8::new(DAEMON_STOPPED);
+static HANGUP_DAEMON: FirstUse<KthreadHandle> = FirstUse::new();
 
 /// Start the hangup thread at boot, once kernel threads can be made. It lives
 /// for the rest of the boot; the first master starts it only if this failed.
@@ -250,30 +249,7 @@ pub fn init_hangup_daemon() {
 /// (`open_master` fails with ENOMEM), so no last close can need the thread
 /// and find it missing.
 pub fn ensure_hangup_daemon() -> Result<(), i32> {
-    loop {
-        match HANGUP_DAEMON_STATE.compare_exchange(
-            DAEMON_STOPPED,
-            DAEMON_STARTING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                return match crate::task::kthread::service(hangup_daemon, "kptyhup") {
-                    Ok(_) => {
-                        HANGUP_DAEMON_STATE.store(DAEMON_RUNNING, Ordering::Release);
-                        Ok(())
-                    }
-                    Err(_) => {
-                        HANGUP_DAEMON_STATE.store(DAEMON_STOPPED, Ordering::Release);
-                        Err(ENOMEM)
-                    }
-                };
-            }
-            Err(DAEMON_RUNNING) => return Ok(()),
-            // Another caller is starting it.
-            Err(_) => crate::task::scheduler::yield_current(),
-        }
-    }
+    HANGUP_DAEMON.start(|| service(hangup_daemon, "kptyhup")).map(|_| ()).map_err(|_| ENOMEM)
 }
 
 /// Runs the hangups `close_master_ref` could not run itself.

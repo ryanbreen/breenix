@@ -71,8 +71,9 @@ where
 static SERVICES: AtomicU64 = AtomicU64::new(0);
 
 /// Create and immediately start a kernel thread that runs until the machine
-/// stops, at the first use of what it serves. A suite's memory reading counts
-/// its stack as the kernel's, whichever case came first (`service_stack_pages`).
+/// stops, at the first use of what it serves: `FirstUse` calls it, which starts
+/// each service once. A suite's memory reading counts its stack as the kernel's,
+/// whichever case came first (`service_stack_pages`).
 pub fn service<F>(func: F, name: &str) -> Result<KthreadHandle, KthreadError>
 where
     F: FnOnce() + Send + 'static,

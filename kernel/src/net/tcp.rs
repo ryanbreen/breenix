@@ -154,6 +154,8 @@ pub(crate) fn provision_packet_frames() {
 }
 use crate::socket::object::Socket;
 use crate::socket::opts::Keepalive;
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{service, KthreadHandle};
 use crate::syscall::errno::{
     EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
     EPIPE, ETIMEDOUT,
@@ -368,10 +370,7 @@ const KEEPALIVE_REFUSED_MIN_MS: u64 = 100_000;
 // threads; the first connection or listener starts it only if that failed.
 // ============================================================================
 
-/// `ktcptimerd`'s thread id, 0 until it runs.
-static TIMER_TID: AtomicU64 = AtomicU64::new(0);
-/// Held by the one caller that is starting `ktcptimerd`.
-static TIMER_STARTING: AtomicBool = AtomicBool::new(false);
+static TIMER_THREAD: FirstUse<KthreadHandle> = FirstUse::new();
 /// The deadline `ktcptimerd` sleeps until, u64::MAX when it sleeps with none.
 static TIMER_SLEEP_UNTIL_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Set when a deadline earlier than the one slept for was armed.
@@ -387,28 +386,7 @@ pub fn init_timer_thread() {
 /// Start `ktcptimerd` if it is not running. Thread context, no TCP lock held.
 /// ENOMEM when the thread cannot be made; the next caller tries again.
 fn ensure_timer_thread() -> Result<(), i32> {
-    loop {
-        if TIMER_TID.load(Ordering::Acquire) != 0 {
-            return Ok(());
-        }
-        if TIMER_STARTING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            let started = crate::task::kthread::kthread_run(tcp_timer_thread, "ktcptimerd");
-            let result = match started {
-                Ok(handle) => {
-                    TIMER_TID.store(handle.tid(), Ordering::Release);
-                    Ok(())
-                }
-                Err(_) => Err(ENOMEM),
-            };
-            TIMER_STARTING.store(false, Ordering::Release);
-            return result;
-        }
-        // Another caller is starting it: wait for its outcome.
-        crate::task::scheduler::yield_current();
-    }
+    TIMER_THREAD.start(|| service(tcp_timer_thread, "ktcptimerd")).map(|_| ()).map_err(|_| ENOMEM)
 }
 
 /// A timer is due at `deadline`: wake `ktcptimerd` if it sleeps past it. Called
@@ -418,9 +396,8 @@ fn note_timer_deadline(deadline: u64) {
         return;
     }
     TIMER_KICK.store(true, Ordering::Release);
-    let tid = TIMER_TID.load(Ordering::Acquire);
-    if tid != 0 {
-        crate::task::scheduler::wake_thread_any_context(tid);
+    if let Some(thread) = TIMER_THREAD.get() {
+        crate::task::scheduler::wake_thread_any_context(thread.tid());
     }
 }
 

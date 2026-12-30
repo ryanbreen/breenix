@@ -81,12 +81,14 @@ use crate::memory::{
     vma::{MmapFlags, Protection, RangeEnd, Vma},
 };
 use crate::process::{Process, ProcessId};
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{service, KthreadHandle};
 use crate::task::thread::ThreadState;
 use crate::sync::{Progress, SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueue;
 use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 #[path = "file_map_retire.rs"]
 mod file_map_retire;
@@ -1887,10 +1889,7 @@ static PAGE_CACHE_SHRINKER: super::kmem::Shrinker = super::kmem::Shrinker::new(
     |target, _| reclaim(target, false).freed,
 );
 
-const DAEMON_ABSENT: u8 = 0;
-const DAEMON_STARTING: u8 = 1;
-const DAEMON_RUNNING: u8 = 2;
-static PAGE_DAEMON: AtomicU8 = AtomicU8::new(DAEMON_ABSENT);
+static PAGE_DAEMON: FirstUse<KthreadHandle> = FirstUse::new();
 static PAGE_DAEMON_NUDGE: crate::task::nudge::Nudge = crate::task::nudge::Nudge::new();
 static PAGE_DAEMON_PASSES: AtomicU64 = AtomicU64::new(0);
 
@@ -1911,7 +1910,7 @@ static PAGE_DAEMON_STALLED: AtomicBool = AtomicBool::new(false);
 /// Whether clean file pages, or dirty ones once they are written, can still give
 /// memory back. The daemon looks again after `DAEMON_PERIOD_NS` in any case.
 pub(crate) fn may_reclaim() -> bool {
-    PAGE_DAEMON.load(Ordering::Relaxed) == DAEMON_RUNNING
+    PAGE_DAEMON.get().is_some()
         && (!PAGE_DAEMON_STALLED.load(Ordering::Relaxed) || writeback_pages() != 0)
 }
 
@@ -1923,18 +1922,11 @@ const DAEMON_PERIOD_NS: u64 = 200_000_000;
 /// from a context that may start a kernel thread (a retaining filesystem's
 /// service start). A failed start is tried again by the next caller.
 pub(crate) fn start_page_daemon() {
-    if PAGE_DAEMON
-        .compare_exchange(DAEMON_ABSENT, DAEMON_STARTING, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
     static REGISTERED: AtomicBool = AtomicBool::new(false);
     if !REGISTERED.swap(true, Ordering::AcqRel) {
         super::kmem::register_shrinker(&PAGE_CACHE_SHRINKER);
     }
-    let started = crate::task::kthread::kthread_run(page_daemon, "pagedaemon").is_ok();
-    PAGE_DAEMON.store(if started { DAEMON_RUNNING } else { DAEMON_ABSENT }, Ordering::Release);
+    let _ = PAGE_DAEMON.start(|| service(page_daemon, "pagedaemon"));
 }
 
 /// For each zone, the frames that bring it back to its `high` watermark
@@ -5546,11 +5538,7 @@ static READAHEAD_WORK: WaitQueue = WaitQueue::new();
 /// claims, so a wake for another page costs a spurious wakeup only.
 static WINDOW_WAITERS: WaitQueue = WaitQueue::new();
 
-const WORKER_ABSENT: u8 = 0;
-const WORKER_STARTING: u8 = 1;
-const WORKER_RUNNING: u8 = 2;
-const WORKER_FAILED: u8 = 3;
-static READAHEAD_WORKER: AtomicU8 = AtomicU8::new(WORKER_ABSENT);
+static READAHEAD_WORKER: FirstUse<KthreadHandle> = FirstUse::new();
 
 /// Start the page daemon and the readahead worker at boot, from the
 /// filesystem services' start once the scheduler runs (`vfs::init_services`).
@@ -5569,15 +5557,7 @@ pub(crate) fn start_cache_services() {
 /// the caller then queues no window and takes the synchronous path, rather
 /// than spin on a starter that may be preempted on its own CPU.
 fn start_readahead_worker() -> bool {
-    match READAHEAD_WORKER.compare_exchange(WORKER_ABSENT, WORKER_STARTING, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => {
-            let started = crate::task::kthread::kthread_run(readahead_worker, "readahead").is_ok();
-            let state = if started { WORKER_RUNNING } else { WORKER_FAILED };
-            READAHEAD_WORKER.store(state, Ordering::Release);
-            started
-        }
-        Err(state) => state == WORKER_RUNNING,
-    }
+    matches!(READAHEAD_WORKER.try_start(|| service(readahead_worker, "readahead")), Some(Ok(_)))
 }
 
 /// The worker: fill and drop windows until the queue is empty, then park.

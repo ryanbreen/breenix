@@ -27,6 +27,7 @@ pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
 pub mod fallible;
+pub mod first_use;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod idle_tick;
 pub mod nice_quantum;
@@ -120,8 +121,7 @@ pub use kthread::{
 // Re-export workqueue public API for kernel-wide use
 #[allow(unused_imports)]
 pub use workqueue::{
-    flush_system_workqueue, init_workqueue, schedule_work, schedule_work_fn, Work, Workqueue,
-    WorkqueueFlags,
+    flush_system_workqueue, init_workqueue, schedule_work, Work, Workqueue, WorkqueueFlags,
 };
 
 // Re-export deferred_work public API for kernel-wide use

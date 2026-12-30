@@ -21,6 +21,8 @@ mod kernel {
     use crate::sync::SleepLock;
     use crate::syscall::errno::ENOMEM;
     use crate::task::{
+        first_use::FirstUse,
+        kthread::{service, KthreadHandle},
         park::{self, WaitMode},
         waitqueue::WaitQueue,
     };
@@ -42,10 +44,8 @@ mod kernel {
     }
 
     pub fn register(fs: &Arc<Tmpfs>) -> Result<(), Errno> {
-        static START: spin::Once<bool> = spin::Once::new();
-        if !*START.call_once(|| crate::task::kthread::service(serve, "tmpfs").is_ok()) {
-            return Err(Errno(ENOMEM));
-        }
+        static THREAD: FirstUse<KthreadHandle> = FirstUse::new();
+        THREAD.start(|| service(serve, "tmpfs")).map_err(|_| Errno(ENOMEM))?;
         let mut mounted = MOUNTED.call_once(|| SleepLock::new(Vec::new())).lock();
         mounted.retain(|fs| fs.strong_count() != 0);
         mounted.try_reserve(1).map_err(|_| Errno(ENOMEM))?;

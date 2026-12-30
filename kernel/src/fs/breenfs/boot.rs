@@ -54,7 +54,7 @@ fn mount(
         fs.root()?,
         None,
         None,
-    ))?;
+    )?)?;
     // ARM64 mounts storage before scheduler initialization. The existing
     // VFS init_services pass starts this mount's worker once scheduling is ready.
     Ok(fs)

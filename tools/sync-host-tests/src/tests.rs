@@ -325,6 +325,49 @@ fn contenders_of_a_sleep_lock_hand_it_on() {
     assert!(lock.parks() > 0, "nobody had to wait");
 }
 
+/// Defects: a failed first start was remembered for good, and first users that came
+/// together each started a service of their own.
+#[test]
+fn a_first_use_starts_one_service_and_forgets_a_failure() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    const THREADS: u32 = 8;
+    let service = crate::first_use::FirstUse::new();
+    let (starters, tries, services) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+    // As `kthread::service`: the first has no memory, and one that starts is counted.
+    let start = || {
+        assert_eq!(starters.fetch_add(1, SeqCst), 0, "two start it at once");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let first = tries.fetch_add(1, SeqCst) == 0;
+        starters.fetch_sub(1, SeqCst);
+        if first { Err("no memory") } else { Ok(services.fetch_add(1, SeqCst) + 1) }
+    };
+    let together = std::sync::Barrier::new(THREADS as usize);
+    let refused: u32 = std::thread::scope(|scope| {
+        let users: Vec<_> = (0..THREADS)
+            .map(|_| scope.spawn(|| {
+                together.wait();
+                let used = service.start(start);
+                assert!(matches!(used, Ok(1) | Err("no memory")), "{used:?}");
+                used.is_err() as u32
+            }))
+            .collect();
+        users.into_iter().map(|user| user.join().unwrap()).sum()
+    });
+    assert_eq!((refused, tries.load(SeqCst), services.load(SeqCst)), (1, 2, 1));
+    assert_eq!((service.get(), service.start(start), service.try_start(start)), (Some(&1), Ok(&1), Some(Ok(&1))));
+}
+
+/// A caller that may not sleep does not wait for the one that starts it.
+#[test]
+fn a_first_use_that_may_not_wait_leaves_the_start_to_the_other() {
+    let service = crate::first_use::FirstUse::new();
+    let started = service.start(|| {
+        assert_eq!(service.try_start(|| Ok::<_, ()>(2)), None);
+        Ok::<_, ()>(1)
+    });
+    assert_eq!(started, Ok(&1));
+}
+
 /// One that a release woke finds the lock taken again, once. After that the lock
 /// is its own at the next release: whoever tries then, tries in vain.
 #[test]

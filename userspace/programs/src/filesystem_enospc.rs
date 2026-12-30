@@ -5,7 +5,6 @@ use crate::filesystem_write::{on_scratch, tree};
 use breenix_suite::suite::{check, CaseResult};
 use libbreenix::{fs as sysfs, types::Fd};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
@@ -15,17 +14,6 @@ fn io<T>(result: std::io::Result<T>) -> Result<T, String> {
 
 fn stats(file: &File) -> Result<sysfs::Statfs, String> {
     sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64)).map_err(|e| e.to_string())
-}
-
-// A write takes the whole chunk or the part that fits, and one for which nothing fits is ENOSPC.
-fn fill(file: &mut File, chunk: &[u8]) -> CaseResult {
-    loop {
-        match file.write(chunk) {
-            Ok(n) if n > 0 => (),
-            Err(error) if error.raw_os_error() == Some(28) => return Ok(()),
-            result => return Err(format!("fill write returned {result:?}").into()),
-        }
-    }
 }
 
 fn create_fill(root: &Path) -> Result<File, String> {
@@ -60,7 +48,7 @@ pub fn delete_when_full() -> CaseResult {
         io(fs::write(scratch.work.join("truncate"), b"truncate"))?;
         let truncate = io(OpenOptions::new().write(true).open(scratch.work.join("truncate")))?;
         let mut file = create_fill(&scratch.work)?;
-        fill(&mut file, &[0x5a; 4096])?;
+        fill_observation::fill_and_observe(&mut file, &[0x5a; 4096], |_| Ok(()))?;
         io(fs::remove_file(scratch.work.join("unlink")))?;
         io(fs::remove_dir(scratch.work.join("empty")))?;
         io(truncate.set_len(0))?;

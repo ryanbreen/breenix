@@ -107,7 +107,7 @@ fn breenfs_keeps_a_swap_file() {
 fn a_stopped_filesystem_gets_no_new_mount() {
     use crate::vfs::mount_table::{Entry, MountTable};
     let entry = |id: usize, bind| {
-        let mut entry = Entry::new(id, format!("/{id}").into_bytes(), "ext4", Default::default(), (), 2, Some((1, id as u64)), Some((1, 2)));
+        let mut entry = Entry::new(id, format!("/{id}").into_bytes(), "ext4", Default::default(), (), 2, Some((1, id as u64)), Some((1, 2))).unwrap();
         entry.bind = bind;
         entry
     };

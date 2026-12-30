@@ -243,7 +243,7 @@ mod mounts {
                     GENERATION,
                     None,
                     None,
-                ))
+                ).unwrap())
                 .unwrap();
             table
                 .insert(Entry::new(
@@ -255,7 +255,7 @@ mod mounts {
                     2,
                     Some((ROOT, 22)),
                     Some((ROOT, GENERATION)),
-                ))
+                ).unwrap())
                 .unwrap();
             for (id, path, root) in [
                 (2, "/etc", 10),
@@ -274,7 +274,7 @@ mod mounts {
                         root,
                         Some((ROOT, root)),
                         Some((ROOT, GENERATION)),
-                    ))
+                    ).unwrap())
                     .unwrap();
                 table.set_bind(id, (ROOT, root)).unwrap();
             }

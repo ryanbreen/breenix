@@ -261,14 +261,14 @@ fn mount_cutover(
         let id = if path == "/root" && !persistent_rw { writer_id } else { registry::allocate_id()? };
         let mut entry = registry::MountPoint::new(
             id,
-            path.as_bytes().to_vec(),
+            copy_bytes(path.as_bytes())?,
             "breenfs",
             bind_flags,
             registry::Backend::Fs(writer.clone()),
             source,
             Some((point.id, cover)),
             Some((point.id, root)),
-        );
+        )?;
         entry.source = copy_bytes(&disk)?;
         entry.bind = Some((writer_id, source));
         entry.custody = Some(writer.open(source)?);
@@ -280,16 +280,16 @@ fn mount_cutover(
 
 impl ExplicitMount<'_> {
     pub(crate) fn entry(&self, fs: Arc<dyn FileSystem>) -> Result<registry::MountPoint, Errno> {
-        Ok(registry::MountPoint::new(
+        registry::MountPoint::new(
             self.id,
-            self.path.as_bytes().to_vec(),
+            copy_bytes(self.path.as_bytes())?,
             fs.kind()?,
             registry::MountFlags { read_only: self.flags.read_only || fs.read_only()?, ..self.flags },
             registry::Backend::Fs(fs.clone()),
             fs.root()?,
             self.cover,
             self.parent,
-        ))
+        )
     }
 }
 
@@ -372,14 +372,14 @@ pub(crate) fn mount_volatile_if_needed(
         let ino = fs.lookup(source, &path[1..])?;
         let mut entry = registry::MountPoint::new(
             id,
-            path.to_vec(),
+            copy_bytes(path)?,
             fs.kind()?,
             Default::default(),
             registry::Backend::Fs(fs.clone()),
             ino,
             Some(cover),
             Some((root_id, root_ino)),
-        );
+        )?;
         entry.custody = Some(fs.open(ino)?);
         Ok::<_, Errno>(entry)
     };

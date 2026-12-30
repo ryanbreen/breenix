@@ -26,6 +26,8 @@ impl<T> Mutex<T> {
 
 #[path = "../kernel/src/syscall/errno.rs"]
 pub mod errno;
+#[path = "fixtures/first_use.rs"]
+pub mod first_use;
 pub mod syscall {
     pub use super::errno;
 }
@@ -103,16 +105,17 @@ pub mod task {
             Some(f(&mut Scheduler))
         }
     }
+    pub use crate::first_use;
     pub mod kthread {
-        pub struct Handle;
-        impl Handle {
+        pub struct KthreadHandle;
+        impl KthreadHandle {
             pub fn tid(&self) -> u64 {
                 1
             }
         }
-        pub fn kthread_run(entry: fn(), _: &str) -> Result<Handle, ()> {
+        pub fn service(entry: fn(), _: &str) -> Result<KthreadHandle, ()> {
             assert!(crate::TIMER_ENTRY.set(entry).is_ok());
-            Ok(Handle)
+            Ok(KthreadHandle)
         }
     }
 }

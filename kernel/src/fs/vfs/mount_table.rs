@@ -274,6 +274,7 @@ pub struct Entry<B> {
 }
 
 impl<B> Entry<B> {
+    /// ENOMEM without the memory for it.
     pub fn new(
         id: usize,
         path: Vec<u8>,
@@ -283,8 +284,10 @@ impl<B> Entry<B> {
         root: u64,
         cover: Option<InodeKey>,
         parent: Option<InodeKey>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Errno> {
+        let state = MountState::new(id, flags, || {});
+        let filesystem = Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) };
+        Ok(Self {
             id,
             space: INITIAL,
             device_id: id as u64,
@@ -303,13 +306,13 @@ impl<B> Entry<B> {
             tied: false,
             propagation: Propagation::Private,
             custody: None,
-            state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            filesystem: Arc::new(Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) }),
+            state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
+            filesystem: Arc::try_new(filesystem).map_err(|_| Errno(ENOMEM))?,
             ending: None,
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
-        }
+        })
     }
 
     /// The mount's state, which a detached mount without users has no more.

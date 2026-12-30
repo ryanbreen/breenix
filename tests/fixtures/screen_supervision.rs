@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 static NOW: AtomicU64 = AtomicU64::new(1);
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Orphans of the case end without a pause.
+static ORPHANS: AtomicBool = AtomicBool::new(false);
 fn monotonic_ns() -> Option<i128> {
     if STOPPED.load(Ordering::SeqCst) {
         None
@@ -74,6 +76,7 @@ mod process {
                 Ok(Fd(8))
             }
             9 => Err(Error),
+            -1 if ORPHANS.load(Ordering::SeqCst) => Ok(Fd(40)),
             // Two orphans of the case that runs, and then the case.
             -1 => {
                 static LEFT: AtomicU64 = AtomicU64::new(3);
@@ -178,6 +181,10 @@ fn reports_and_wait_errors_are_preserved() {
     assert!(matches!(failed, Waited::Failed(Error)));
     let adopting = wait_exit(11, true, start, 10, &mut || {}, None, None, None, None, None);
     assert!(matches!(adopting, Waited::Exited(0)));
+    ORPHANS.store(true, Ordering::SeqCst);
+    let late = wait_exit(11, true, monotonic_ns(), 10, &mut || {}, None, None, None, None, None);
+    assert!(matches!(late, Waited::TimedOut(ms) if (10..20).contains(&ms)));
+    ORPHANS.store(false, Ordering::SeqCst);
     let stopped = wait_exit(10, false, start, 10, &mut || {}, None, None, None, None, None);
     assert!(matches!(stopped, Waited::ClockStopped(0)));
     STOPPED.store(false, Ordering::SeqCst);

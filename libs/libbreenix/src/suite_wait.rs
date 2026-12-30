@@ -58,12 +58,11 @@ fn wait_exit(pid: i32, adopts: bool, mut start: Option<i128>, limit_ms: u64, fra
             }
         }
         let mut status = 0;
-        match process::waitpid(if adopts { -1 } else { pid }, &mut status, WNOHANG) {
+        let reaped = match process::waitpid(if adopts { -1 } else { pid }, &mut status, WNOHANG) {
             Ok(done) if done.raw() as i32 == pid => return Waited::Exited(status),
-            Ok(done) if done.raw() != 0 => continue,
+            Ok(done) => done.raw() != 0,
             Err(error) => return Waited::Failed(error),
-            _ => {}
-        }
+        };
         let now = monotonic_ns();
         let ms = if !case_clock { ms_since(start) } else { match (start, now) {
             (Some(start), Some(now)) => (now.saturating_sub(start) as u64)
@@ -79,6 +78,10 @@ fn wait_exit(pid: i32, adopts: bool, mut start: Option<i128>, limit_ms: u64, fra
         let active_limit = if awaiting_window { 120_000 } else { limit_ms };
         if ms >= active_limit || (awaiting_window && ms_since(start) >= 120_000) {
             return Waited::TimedOut(ms);
+        }
+        // Another orphan may wait already, and is reaped before the runner sleeps.
+        if reaped {
+            continue;
         }
         if now.is_none() || (timed_out && now == last) {
             still += 1;

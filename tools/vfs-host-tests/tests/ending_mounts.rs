@@ -591,7 +591,7 @@ fn a_shutdown_takes_a_generation_and_its_writer_for_one_filesystem() {
         let cover = (generation, view.lookup(root, b"home").unwrap());
         let entry = registry::MountPoint::new(
             above, b"/home".to_vec(), "vfat", RW, registry::Backend::Fs(fs), crate::fat_tests::ROOT, Some(cover), Some((generation, root)),
-        );
+        ).unwrap();
         registry::register(entry).unwrap();
         drop(view);
         assert_eq!(crate::statfs_support::storages(), [generation, above], "a volume is one filesystem");

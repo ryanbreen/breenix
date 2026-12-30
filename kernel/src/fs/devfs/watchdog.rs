@@ -98,8 +98,8 @@ impl File {
 
     // Start the worker outside PM. A failed spawn leaves the device unarmed.
     pub fn prepare() -> Result<(), u64> {
-        static BACKEND: spin::Once<()> = spin::Once::new();
-        BACKEND.try_call_once(|| {
+        static BACKEND: crate::task::first_use::FirstUse<()> = crate::task::first_use::FirstUse::new();
+        BACKEND.start(|| {
             #[cfg(target_arch = "aarch64")]
             if STATE.lock().hardware.is_some() { return Ok(()); }
             #[cfg(target_arch = "x86_64")]

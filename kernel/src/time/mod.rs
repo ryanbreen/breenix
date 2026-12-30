@@ -5,6 +5,7 @@
 //! - PIT: Millisecond precision (1000 Hz interrupt-driven)
 //! - RTC: Second precision (CMOS real-time clock)
 
+use crate::task::first_use::FirstUse;
 use crate::task::kthread::{self, KthreadHandle};
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
@@ -255,22 +256,16 @@ pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<i64, u64> {
     let service = if root && discipline::asks_leap(tx) { Some(leap_thread()?) } else { None };
     let state = update_wall(|clock, now| clock.adjust(tx, root, now))?;
     if let Some(service) = service {
-        kthread::kthread_unpark(&service);
+        kthread::kthread_unpark(service);
     }
     Ok(state)
 }
 
 /// The thread of `leap_service`, which the first call that asks for a leap second starts.
-fn leap_thread() -> Result<KthreadHandle, u64> {
-    static THREAD: spin::Once<crate::sync::SleepLock<Option<KthreadHandle>>> = spin::Once::new();
-    let mut thread = THREAD.call_once(|| crate::sync::SleepLock::new(None)).lock();
-    if let Some(running) = &*thread {
-        return Ok(running.clone());
-    }
-    let started = kthread::service(leap_service, "leap-second")
-        .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
-    *thread = Some(started.clone());
-    Ok(started)
+fn leap_thread() -> Result<&'static KthreadHandle, u64> {
+    static THREAD: FirstUse<KthreadHandle> = FirstUse::new();
+    THREAD.start(|| kthread::service(leap_service, "leap-second"))
+        .map_err(|_| crate::syscall::errno::ENOMEM as u64)
 }
 
 /// Inserts and deletes leap seconds, at the end of each UTC day for as long as

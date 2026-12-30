@@ -32,7 +32,7 @@ use crate::fs::vfs::{mount, mount_table::MountPin, unmount};
 use crate::ipc::namespace::{Ipc, Tables};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, ESRCH};
-use crate::task::{kthread, park, waitqueue::WaitQueue};
+use crate::task::{first_use::FirstUse, kthread::{self, KthreadHandle}, park, waitqueue::WaitQueue};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -67,7 +67,7 @@ static ENDED: IrqSafeMutex<Ended> = IrqSafeMutex::new(Ended { queue: VecDeque::n
 static WAITING: AtomicBool = AtomicBool::new(false);
 
 static REAPER: WaitQueue = WaitQueue::new();
-static REAPER_RUNS: AtomicBool = AtomicBool::new(false);
+static REAPER_THREAD: FirstUse<KthreadHandle> = FirstUse::new();
 
 /// A place in `ENDED` for one namespace.
 struct Room;
@@ -133,13 +133,7 @@ fn reap() {
 }
 
 pub fn start_reaper() -> Result<(), u64> {
-    if REAPER_RUNS.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    // Two first callers can each start one, and then two share the work.
-    kthread::service(reap, "namespaces").map_err(|_| ENOMEM as u64)?;
-    REAPER_RUNS.store(true, Ordering::Release);
-    Ok(())
+    REAPER_THREAD.start(|| kthread::service(reap, "namespaces")).map(|_| ()).map_err(|_| ENOMEM as u64)
 }
 
 /// A namespace's place in the counts of `ns_limits`.

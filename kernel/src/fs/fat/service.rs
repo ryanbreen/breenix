@@ -98,6 +98,8 @@ pub(super) use kernel::{forget, register, request};
 mod kernel {
     use super::*;
     use crate::task::{
+        first_use::FirstUse,
+        kthread::{service, KthreadHandle},
         park::{self, WaitMode},
         waitqueue::WaitQueue,
     };
@@ -121,10 +123,8 @@ mod kernel {
     }
 
     pub fn register(fs: &Arc<Fat>) -> Result<(), Errno> {
-        static START: spin::Once<bool> = spin::Once::new();
-        if !*START.call_once(|| crate::task::kthread::service(serve, "vfat").is_ok()) {
-            return Err(Errno(ENOMEM));
-        }
+        static THREAD: FirstUse<KthreadHandle> = FirstUse::new();
+        THREAD.start(|| service(serve, "vfat")).map_err(|_| Errno(ENOMEM))?;
         ROUNDS.call_once(Rounds::new).register(fs)?;
         request();
         Ok(())
