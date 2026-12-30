@@ -5,7 +5,8 @@
 
 use crate::block::{BlockDevice, BlockError};
 use crate::block::write_behind::Role;
-use crate::fs::ext2::file::{read_ext2_block, write_ext2_block_as};
+use crate::fs::ext2::file::write_ext2_block_as;
+use crate::fs::ext2::groups::{self, note_inode, note_map, read_map};
 use crate::fs::ext2::Ext2Superblock;
 use alloc::vec::Vec;
 use core::mem;
@@ -97,8 +98,7 @@ impl Ext2BlockGroupDesc {
             if !superblock.is_descriptor(i as u32, bytes) || bytes.get(0x28..0x2c).is_some_and(|high| *high != [0; 4]) {
                 return Err(BlockError::IoError);
             }
-            // SAFETY: `bytes` has at least the 32 bytes of the packed struct.
-            descriptors.push(unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const Ext2BlockGroupDesc) });
+            descriptors.push(Self::from_disk(superblock, bytes));
         }
 
         Ok(descriptors)
@@ -143,6 +143,9 @@ impl Ext2BlockGroupDesc {
         descriptors: &[Self],
         previous: Option<&[Self]>,
     ) -> Result<(), BlockError> {
+        if superblock.is_ext4() {
+            return groups::write_table(device, superblock, descriptors, previous);
+        }
         let block_size = superblock.block_size();
         let descriptor_size = mem::size_of::<Ext2BlockGroupDesc>();
 
@@ -220,27 +223,21 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
     let blocks_per_group = superblock.s_blocks_per_group;
 
     // Search each block group for a free block
-    for (bg_index, bg) in block_groups.iter_mut().enumerate() {
-        // Read free blocks count safely from packed struct
-        let free_blocks =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(bg.bg_free_blocks_count)) };
-
+    for bg_index in 0..block_groups.len() {
+        let bg = &block_groups[bg_index];
+        let (free_blocks, bitmap_block) = (bg.bg_free_blocks_count, bg.bg_block_bitmap);
         if free_blocks == 0 {
             continue; // No free blocks in this group
         }
 
         // Read the block bitmap block
         // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)
-        let bitmap_block =
-            unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(bg.bg_block_bitmap)) };
         let mut bitmap_buf = [0u8; 4096]; // Max block size
-        read_ext2_block(
-            device,
-            bitmap_block,
-            block_size,
-            &mut bitmap_buf[..block_size],
-        )
-        .map_err(device_error("Failed to read block bitmap"))?;
+        if !read_map(device, superblock, block_groups, bg_index, false, &mut bitmap_buf[..block_size])
+            .map_err(device_error("Failed to read block bitmap"))?
+        {
+            continue;
+        }
 
         // Search for a free block in this group
         // Bitmap bit N corresponds to block (s_first_data_block + bg_index * blocks_per_group + N)
@@ -260,13 +257,9 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                 .map_err(device_error("Failed to write block bitmap"))?;
 
             // Update the free block count in the block group descriptor
-            // Safety: Writing to packed struct
-            unsafe {
-                core::ptr::write_unaligned(
-                    core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-                    free_blocks - 1,
-                );
-            }
+            let bg = &mut block_groups[bg_index];
+            bg.bg_free_blocks_count = free_blocks - 1;
+            note_map(superblock, bg, false, &bitmap_buf[..block_size]);
 
             if zero {
                 // Zero out the newly allocated block. Nothing references it
@@ -331,8 +324,8 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
     if size == 0 || size > 4096 {
         return Err("Invalid block size");
     }
-    for (index, group) in groups.iter_mut().enumerate() {
-        let index = index as u32;
+    for number in 0..groups.len() {
+        let (index, group) = (number as u32, &groups[number]);
         let (free, bitmap, bits, first, lowest) = if inode {
             let lowest = if superblock.s_rev_level == 0 {
                 super::inode::EXT2_FIRST_INO
@@ -357,13 +350,16 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
         old.try_reserve_exact(size)
             .map_err(|_| "No memory for allocation plan")?;
         old.resize(size, 0);
-        read_ext2_block(device, bitmap, size, &mut old).map_err(|error| {
+        let is_good = read_map(device, superblock, groups, number, inode, &mut old).map_err(|error| {
             match error {
                 BlockError::OutOfMemory => "No memory for allocation bitmap",
                 _ if inode => "Failed to read inode bitmap",
                 _ => "Failed to read block bitmap",
             }
         })?;
+        if !is_good {
+            continue;
+        }
         let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest) else {
             continue;
         };
@@ -372,7 +368,10 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
             .map_err(|_| "No memory for allocation plan")?;
         new.extend_from_slice(&old);
         new[bit as usize / 8] |= 1 << (bit % 8);
+        let group = &mut groups[number];
+        note_map(superblock, group, inode, &new);
         if inode {
+            note_inode(superblock, group, bit);
             group.bg_free_inodes_count = free - 1;
         } else {
             group.bg_free_blocks_count = free - 1;
@@ -390,8 +389,11 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
 /// the original set bits across a failed bitmap write, including one that
 /// landed partially. The caller keeps these blocks quarantined until counts
 /// persist. No bitmap image survives a mount-guard release.
+///
+/// A group whose bitmap is not to be trusted keeps the blocks: `passed_over`.
 pub(super) struct OrphanBlockRelease {
     group: Option<usize>,
+    passed_over: bool,
     remaining: usize,
     allocated: u64,
 }
@@ -410,13 +412,14 @@ impl OrphanBlockRelease {
     ) -> Result<Self, &'static str> {
         let group = orphan_group(blocks[0], sb, groups);
         let Some(index) = group else {
-            return Ok(Self { group, remaining: 1, allocated: 0 });
+            return Ok(Self { group, passed_over: false, remaining: 1, allocated: 0 });
         };
         let size = sb.block_size();
         let mut bitmap = [0u8; 4096];
-        read_ext2_block(device, groups[index].bg_block_bitmap, size, &mut bitmap[..size])
-            .map_err(device_error("Failed to read orphan bitmap"))?;
-        let mut release = Self { group, remaining: 0, allocated: 0 };
+        if !read_map(device, sb, groups, index, false, &mut bitmap[..size]).map_err(device_error("Failed to read orphan bitmap"))? {
+            return Ok(Self { group: None, passed_over: true, remaining: 1, allocated: 0 });
+        }
+        let mut release = Self { group, passed_over: false, remaining: 0, allocated: 0 };
         for (offset, &block) in blocks.iter().take(64).enumerate() {
             if orphan_group(block, sb, groups) != group { break; }
             let local = (block - sb.s_first_data_block) % sb.s_blocks_per_group;
@@ -447,7 +450,8 @@ impl OrphanBlockRelease {
             if mask != 0 {
                 let size = sb.block_size();
                 let mut bitmap = [0u8; 4096];
-                read_ext2_block(device, groups[group].bg_block_bitmap, size, &mut bitmap[..size])
+                // It was good, and is not once a write of it failed.
+                let _ = read_map(device, sb, groups, group, false, &mut bitmap[..size])
                     .map_err(device_error("Failed to read orphan bitmap"))?;
                 let mut changed = false;
                 for (offset, &block) in blocks.iter().take(count).enumerate() {
@@ -462,11 +466,12 @@ impl OrphanBlockRelease {
                     write_ext2_block_as(device, Role::Freed, groups[group].bg_block_bitmap, size, &bitmap[..size])
                         .map_err(device_error("Failed to write orphan bitmap"))?;
                 }
+                note_map(sb, &mut groups[group], false, &bitmap[..size]);
                 groups[group].bg_free_blocks_count = groups[group].bg_free_blocks_count.saturating_add(freed as u16);
             }
         }
         for (offset, block) in blocks.iter().take(count).enumerate() {
-            if mask & (1u64 << offset) == 0 {
+            if mask & (1u64 << offset) == 0 && !self.passed_over {
                 log::warn!("ext2: reclaiming block {} was not allocated", block);
             }
         }
@@ -518,20 +523,15 @@ pub fn free_block<B: BlockDevice + ?Sized>(
         return Err("Block number out of range");
     }
 
-    let bg = &mut block_groups[bg_index];
-
     // Read the block bitmap block
     // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)
-    let bitmap_block =
-        unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(bg.bg_block_bitmap)) };
+    let bitmap_block = block_groups[bg_index].bg_block_bitmap;
     let mut bitmap_buf = [0u8; 4096]; // Max block size
-    read_ext2_block(
-        device,
-        bitmap_block,
-        block_size,
-        &mut bitmap_buf[..block_size],
-    )
-    .map_err(device_error("Failed to read block bitmap"))?;
+    if !read_map(device, superblock, block_groups, bg_index, false, &mut bitmap_buf[..block_size])
+        .map_err(device_error("Failed to read block bitmap"))?
+    {
+        return Err("Failed to read block bitmap");
+    }
 
     // Clear the bit for this block
     let byte_index = (local_block / 8) as usize;
@@ -548,14 +548,9 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     })?;
 
     // Update the free block count
-    let free_blocks =
-        unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(bg.bg_free_blocks_count)) };
-    unsafe {
-        core::ptr::write_unaligned(
-            core::ptr::addr_of_mut!(bg.bg_free_blocks_count),
-            free_blocks.saturating_add(1),
-        );
-    }
+    let bg = &mut block_groups[bg_index];
+    bg.bg_free_blocks_count = bg.bg_free_blocks_count.saturating_add(1);
+    note_map(superblock, bg, false, &bitmap_buf[..block_size]);
 
     Ok(())
 }

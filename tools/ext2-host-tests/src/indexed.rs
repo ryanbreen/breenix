@@ -257,8 +257,11 @@ fn a_disk_of_ext4_is_only_read_or_not_mounted() {
         // Every record we write has a type.
         ("ext2", "none", Read),
         ("ext2", "metadata_csum", Read),
-        ("ext2", "dir_nlink", Read),
-        ("ext2", "extra_isize,huge_file", Read),
+        ("ext2", "dir_nlink", Write),
+        ("ext2", "extra_isize,huge_file,uninit_bg,flex_bg", Write),
+        // The journal of a disk is not written yet, and ext3 has none of these.
+        ("ext3", "dir_nlink", Read),
+        ("ext3", "flex_bg", Read),
         ("ext2", "large_dir", Read),
         ("ext2", "encrypt", None),
         ("ext2", "casefold", None),

@@ -750,6 +750,8 @@ pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     /// Each group's bitmap: its first sector, the one after its last, and the
     /// group's free blocks when the batch began.
     bitmaps: Vec<(u64, u64, u16)>,
+    /// The groups as they were, where their descriptors have more than counts.
+    groups: Vec<super::Ext2BlockGroupDesc>,
     /// The sectors it can hold: `LIMIT`, or 0 without memory.
     limit: usize,
     /// The device has some of the metadata.
@@ -762,10 +764,13 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
     const LIMIT: usize = 128;
 
     pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Self {
-        let (mut bitmaps, mut sectors) = (Vec::new(), Vec::new());
+        let (mut bitmaps, mut sectors, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        let keep = if superblock.has_group_flags() { groups } else { &[] };
         let room = !device.holds_back()
-            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
+            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT))
+                .and_then(|()| kept.try_reserve_exact(keep.len())).is_ok();
         if room {
+            kept.extend_from_slice(keep);
             let sectors_per_block = superblock.block_size() as u64 / 512;
             for group in groups {
                 let start = group.bg_block_bitmap as u64 * sectors_per_block;
@@ -776,6 +781,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             device,
             sectors: spin::Mutex::new(sectors),
             bitmaps,
+            groups: kept,
             limit: if room { Self::LIMIT } else { 0 },
             landed: core::sync::atomic::AtomicBool::new(false),
             ended: spin::Mutex::new(None),
@@ -812,6 +818,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
         for (group, (_, _, free)) in groups.iter_mut().zip(&self.bitmaps) {
             group.bg_free_blocks_count = *free;
         }
+        groups[..self.groups.len()].copy_from_slice(&self.groups);
     }
 
     pub(super) fn publish(&self) -> Result<(), BlockError> {

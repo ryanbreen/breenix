@@ -21,6 +21,7 @@ pub mod create_node;
 pub mod dir;
 pub mod errno;
 mod ext4;
+mod groups;
 mod dir_names;
 mod directory_io;
 mod data_ops;

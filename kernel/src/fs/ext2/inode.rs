@@ -5,7 +5,7 @@
 
 use crate::block::{BlockDevice, BlockError};
 use crate::block::write_behind::Role;
-use crate::fs::ext2::file::{read_ext2_block, write_ext2_block_as};
+use crate::fs::ext2::file::write_ext2_block_as;
 
 /// Convert a namespace inode number to ext2's on-disk width.
 pub fn ino32(ino: u64) -> Result<u32, crate::fs::errno::Errno> {
@@ -439,13 +439,17 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     write_attempted: &mut bool,
 ) -> Result<bool, &'static str> {
     let Some(adjusted) = ino.checked_sub(1) else { return Ok(false) };
-    let Some(group) = groups.get_mut((adjusted / superblock.s_inodes_per_group) as usize) else { return Ok(false) };
+    let index = (adjusted / superblock.s_inodes_per_group) as usize;
+    if index >= groups.len() { return Ok(false); }
     let local = adjusted % superblock.s_inodes_per_group;
     let size = superblock.block_size();
     if local as usize / 8 >= size { return Ok(false); }
     let mut bitmap = [0u8; 4096];
-    read_ext2_block(device, group.bg_inode_bitmap, size, &mut bitmap[..size])
+    let is_good = super::groups::read_map(device, superblock, groups, index, true, &mut bitmap[..size])
         .map_err(super::block_group::device_error("Failed to read inode bitmap"))?;
+    // One that was good is not once a write of it failed.
+    if !is_good && !*write_attempted { return Ok(false); }
+    let group = &mut groups[index];
     let bit = 1 << (local % 8);
     if bitmap[local as usize / 8] & bit != 0 {
         bitmap[local as usize / 8] &= !bit;
@@ -455,6 +459,7 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     } else if !*write_attempted {
         return Ok(false);
     }
+    super::groups::note_map(superblock, group, true, &bitmap[..size]);
     group.bg_free_inodes_count = group.bg_free_inodes_count.saturating_add(1);
     Ok(true)
 }

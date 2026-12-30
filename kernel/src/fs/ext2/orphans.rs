@@ -14,7 +14,8 @@
 //! it.
 
 use super::block_group::{device_error, OrphanBlockRelease};
-use super::file::{count_tree_blocks, read_ext2_block, take_tail_blocks, write_pointer_blocks, zero_range};
+use super::groups::read_map;
+use super::file::{count_tree_blocks, take_tail_blocks, write_pointer_blocks, zero_range};
 use super::inode::{note_directory_freed, release_orphan_inode};
 use super::reclaim::{Shared, BATCH_BLOCKS};
 use super::{Ext2BlockGroupDesc, Ext2Fs, EXT2_ERROR_FS};
@@ -104,11 +105,14 @@ impl Ext2Fs {
             let mut group = self.block_groups[index];
             let before = index as u32 * superblock.s_blocks_per_group + superblock.s_first_data_block;
             let blocks = superblock.s_blocks_per_group.min(superblock.s_blocks_count.saturating_sub(before));
-            read_ext2_block(self.device.as_ref(), group.bg_block_bitmap, size, &mut bitmap[..size])
-                .map_err(device_error("Failed to read block bitmap"))?;
+            let read = |inodes, bitmap: &mut [u8]| read_map(self.device.as_ref(), &superblock, &self.block_groups, index, inodes, bitmap);
+            if !read(false, &mut bitmap[..size]).map_err(device_error("Failed to read block bitmap"))? {
+                continue;
+            }
             group.bg_free_blocks_count = (0..blocks).filter(|bit| !is_set(&bitmap, *bit)).count() as u16;
-            read_ext2_block(self.device.as_ref(), group.bg_inode_bitmap, size, &mut bitmap[..size])
-                .map_err(device_error("Failed to read inode bitmap"))?;
+            if !read(true, &mut bitmap[..size]).map_err(device_error("Failed to read inode bitmap"))? {
+                continue;
+            }
             let inodes = 0..superblock.s_inodes_per_group;
             group.bg_free_inodes_count = inodes.clone().filter(|bit| !is_set(&bitmap, *bit)).count() as u16;
             let first = (index as u32).saturating_mul(inodes.end).saturating_add(1);

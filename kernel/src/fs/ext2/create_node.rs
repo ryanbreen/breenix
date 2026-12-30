@@ -135,7 +135,7 @@ impl Ext2Fs {
             parent_after.i_links_count = superblock.one_more(parent_inode.i_links_count).ok_or("Too many links")?;
             inode::note_directory_used(ino, &superblock, &mut groups);
         }
-        let replaced = self.read_inode(ino)?;
+        let replaced = self.read_free_inode(ino)?;
 
         let mut writes = Vec::new();
         writes

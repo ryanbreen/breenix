@@ -3,7 +3,7 @@
 //! The superblock contains critical filesystem metadata and is always located
 //! at byte offset 1024 from the start of the device.
 
-use super::ext4::READABLE;
+use super::ext4::{READABLE, WRITTEN_INCOMPATIBLE};
 use crate::block::{BlockDevice, BlockError};
 use core::mem;
 
@@ -182,7 +182,7 @@ impl Ext2Superblock {
         };
         if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
-        } else if needed != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 || (self.has_journal() && self.is_ext4()) {
+        } else if needed & !WRITTEN_INCOMPATIBLE != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 || (self.has_journal() && self.is_ext4()) {
             // Every record this driver writes has a file type.
             Access::Read
         } else {

@@ -12,8 +12,10 @@ use crate::block::{BlockDevice, BlockError};
 use crate::fs::breenfs::crc32c::Crc32c;
 use alloc::vec::Vec;
 
-/// `s_feature_incompat`: a journal has changes that the rest does not.
+/// `s_feature_incompat`: a journal has changes that the rest does not, and the
+/// bitmaps and inodes of some groups lie together in the first of them.
 const RECOVER: u32 = 0x4;
+const FLEX_BG: u32 = 0x200;
 const META_BG: u32 = 0x10;
 const BIT_64: u32 = 0x80;
 const EA_INODE: u32 = 0x400;
@@ -21,21 +23,24 @@ const CSUM_SEED: u32 = 0x2000;
 /// All of them that this reads: a journal to replay, META_BG, extents, 64BIT,
 /// multiple-mount protection, FLEX_BG, large attributes, a checksum seed, large
 /// directories, and inline data.
-pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | 0x200 | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
+pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | FLEX_BG | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
 const SPARSE_2: u32 = 0x200;
 /// `s_feature_ro_compat`: copies of the superblock in some groups only, files
-/// whose blocks are counted in 48 bits, folders with more folders in them than
-/// their count of links can tell, and room behind each inode for later fields.
+/// whose blocks are counted in 48 bits, descriptors of groups with flags and a
+/// checksum, folders with more folders in them than their count of links can tell,
+/// and room behind each inode for later fields.
 const SPARSE: u32 = 0x1;
 const HUGE_FILES: u32 = 0x8;
+const GDT_CSUM: u32 = 0x10;
 const DIR_NLINK: u32 = 0x20;
 const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
 /// Those of them that this writes and that ext2 does not have.
-pub(super) const WRITTEN: u32 = HUGE_FILES | DIR_NLINK | EXTRA_ISIZE;
+pub(super) const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE;
+pub(super) const WRITTEN_INCOMPATIBLE: u32 = FLEX_BG;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
@@ -89,6 +94,11 @@ impl Ext2Superblock {
 
     fn written(&self, feature: u32) -> bool {
         self.s_rev_level != 0 && { self.s_feature_ro_compat } & feature != 0
+    }
+
+    /// Whether the descriptors of the groups have checksums, and nothing else has.
+    pub(super) fn has_old_sums(&self) -> bool {
+        self.written(GDT_CSUM) && !self.written(METADATA_CSUM)
     }
 
     /// The count of links of a folder that had `links` and that gets one more
@@ -187,14 +197,19 @@ impl Ext2Superblock {
     /// or, with META_BG, at the start of the groups that it describes.
     pub(super) fn descriptor_block(&self, index: u32, each: u32) -> u64 {
         let first = u64::from(self.s_first_data_block);
-        if self.s_rev_level == 0 || { self.s_feature_incompat } & META_BG == 0 || index < self.later(0x104) {
+        if index < self.descriptors_together() {
             return first + 1 + u64::from(index);
         }
         let group = u64::from(index) * u64::from(each);
         first + group * u64::from(self.s_blocks_per_group) + u64::from(self.has_superblock(group))
     }
 
-    fn has_superblock(&self, group: u64) -> bool {
+    /// How many blocks of descriptors lie behind the superblock.
+    pub(super) fn descriptors_together(&self) -> u32 {
+        if self.s_rev_level == 0 || { self.s_feature_incompat } & META_BG == 0 { u32::MAX } else { self.later(0x104) }
+    }
+
+    pub(super) fn has_superblock(&self, group: u64) -> bool {
         let power = |base: u64| {
             let mut value = base;
             while value < group {
@@ -213,10 +228,7 @@ impl Ext2Superblock {
 
     /// Whether descriptor `bytes` of `group` is as it was written.
     pub(super) fn is_descriptor(&self, group: u32, bytes: &[u8]) -> bool {
-        self.seed().is_none_or(|seed| {
-            let sum = sum(seed, &[&group.to_le_bytes(), &bytes[..0x1e], &[0; 2], &bytes[0x20..]]);
-            sum & 0xffff == word(bytes, 0x1e)
-        })
+        self.descriptor_sum(group, bytes).is_none_or(|sum| u32::from(sum) == word(bytes, 0x1e))
     }
 }
 
@@ -281,6 +293,21 @@ impl Ext2Inode {
 }
 
 impl Ext2Fs {
+    /// What the disk has of an inode that is free. On ext4 it can be one that was
+    /// never written, without a checksum, and is not checked.
+    pub(super) fn read_free_inode(&self, ino: u32) -> Result<Ext2Inode, &'static str> {
+        if !self.superblock.is_ext4() {
+            return self.read_inode(ino);
+        }
+        let mut inode = None;
+        Ext2Inode::change_raw(self.device.as_ref(), ino, &self.superblock, &self.block_groups, |raw| {
+            inode = Some(Ext2Inode::from_bytes(&raw[..128]));
+            false
+        })
+        .map_err(super::block_group::device_error("Failed to read inode"))?;
+        inode.ok_or("Failed to read inode")
+    }
+
     /// The links of folder `dir`, counted where its count does not tell them.
     pub(super) fn links(&self, dir: &Ext2Inode) -> Result<u32, &'static str> {
         if dir.i_links_count != 1 || !self.superblock.written(DIR_NLINK) {

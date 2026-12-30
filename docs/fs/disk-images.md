@@ -45,7 +45,7 @@ What a disk still refuses then is given up, with a line in the log that names th
 ## ext2, ext3, and ext4
 
 - Written: what e2fsprogs makes as ext2 or ext3, with `sparse_super`, `large_file`, and `filetype`, and without a journal
-  also with `huge_file`, `dir_nlink`, and `extra_isize`. A folder that is
+  also with `huge_file`, `dir_nlink`, `extra_isize`, `flex_bg`, and `uninit_bg`. A folder that is
   changed loses its hashed index, which `e2fsck -D` makes again. A new file has no attributes but its access control
   lists. A change that fails, for example because the disk is full, is taken back whole: the link count, the times with
   their fractions, and the blocks are what they were. write(2) returns the number of bytes that are in the file.

@@ -8,8 +8,12 @@ use crate::indexed::{check, e2fsprogs, folder, Disk};
 use std::path::{Path, PathBuf};
 
 /// Options of mke2fs for each format that is written, and the size of the disk.
-const KINDS: [(&str, &[&str], &str); 2] = [
+const KINDS: [(&str, &[&str], &str); 5] = [
     ("inodes", &["-t", "ext2", "-b", "1024", "-I", "256", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
+    ("groups", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg"], "3M"),
+    // Many small groups, whose bitmaps are not all in the first.
+    ("small groups", &["-t", "ext4", "-b", "1024", "-g", "512", "-G", "4", "-N", "256", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg,^resize_inode"], "3M"),
+    ("scattered groups", &["-t", "ext4", "-b", "1024", "-g", "1024", "-N", "256", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg,^flex_bg"], "4M"),
     ("large inodes", &["-t", "ext2", "-b", "4096", "-I", "512", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
 ];
 
@@ -189,7 +193,7 @@ fn an_inode_has_the_fields_of_ext4() {
     let folder = folder("written-inode");
     let image = folder.join("image");
     let path = image.to_str().unwrap();
-    let (_, options, size) = KINDS[1];
+    let (_, options, size) = KINDS.into_iter().find(|(name, ..)| *name == "large inodes").unwrap();
     run("mke2fs", &[&["-q", "-F"], options, &[path, size]].concat());
     crate::time::UNIX_TIME.set((1 << 32) - 5);
     let disk = disk(std::fs::read(&image).unwrap());
