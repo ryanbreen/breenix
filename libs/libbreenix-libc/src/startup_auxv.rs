@@ -45,7 +45,6 @@ pub(crate) unsafe fn initialize(envp: *const *const u8) {
     );
     unsafe {
         libbreenix::time::init_clock_from_auxv(auxv);
-        libbreenix::process::init_clone_from_auxv(auxv);
     }
     #[cfg(feature = "e6")]
     crate::string::initialize();
