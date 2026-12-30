@@ -153,6 +153,10 @@ impl BlockDevice for Partition {
         Ok(())
     }
 
+    fn topology(&self) -> super::topology::Topology {
+        self.disk.topology()
+    }
+
     fn max_single_write_bytes(&self) -> usize {
         self.disk.max_single_write_bytes()
     }

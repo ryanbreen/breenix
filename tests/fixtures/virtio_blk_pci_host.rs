@@ -181,8 +181,11 @@ mod task {
 #[path = "../../kernel/src/block/read_failure.rs"]
 pub mod read_failure;
 
+#[path = "../../kernel/src/block/topology.rs"]
+pub mod topology;
+
 mod block {
-    pub use crate::read_failure;
+    pub use crate::{read_failure, topology};
     pub enum HardwareDisk {
         Virtio(usize),
     }

@@ -198,16 +198,17 @@ impl Drop for Mounted {
     }
 }
 
-/// A mount and an open for writing keep each other off the sectors they share:
-/// one partition or the whole disk, and not a partition beside it.
+/// A mount and an open for writing keep each other off a partition, and not off
+/// one beside it. The whole disk opens beside both, and takes no write to what is
+/// mounted.
 fn mounts(path: &str) -> Checked {
     const TARGET: &str = "/tmp/disk-write-test";
     let (plain, volume) = (format!("{path}p1"), format!("{path}p2"));
     ok("mkdir", fs::create_dir_all(TARGET))?;
 
-    for node in [volume.as_str(), path] {
-        let _writer = ok("open a node for writing", writing(node))?;
-        let error = Mounted::at(&volume, TARGET).err().ok_or(format!("mounted with {node} open for writing"))?;
+    {
+        let _writer = ok("open the volume for writing", writing(&volume))?;
+        let error = Mounted::at(&volume, TARGET).err().ok_or("mounted while open for writing")?;
         want(error.contains("EBUSY") || error.contains("busy"), &error)?;
     }
 
@@ -219,13 +220,20 @@ fn mounts(path: &str) -> Checked {
     want(numbers(&handle)? == numbers(&writer)?, "the handle's node")?;
     drop(writer);
 
+    let whole = ok("open the disk for writing", writing(path))?;
     let neighbour = ok("open the neighbour for writing", writing(&plain))?;
     let mounted = Mounted::at(&volume, TARGET)?;
     drop(handle);
     drop(neighbour);
     ok("write a file on the volume", fs::write(format!("{TARGET}/file"), b"mounted"))?;
     refused("open the mounted partition for writing", writing(&volume), EBUSY)?;
-    refused("open its disk for writing", writing(path), EBUSY)?;
+    let (first, end) = (u64::from(VOLUME.0) * SECTOR, u64::from(VOLUME.0 + VOLUME.1) * SECTOR);
+    for (at, len) in [(first, 1), (first - 1, 2), (end - 1, 1), (first + 8 * SECTOR, 4096)] {
+        refused("write to the mounted partition through its disk", whole.write_at(&vec![0; len], at), EBUSY)?;
+    }
+    ok("write right before the mounted partition", whole.write_all_at(&[9; SECTOR as usize], first - SECTOR))?;
+    ok("write right behind the mounted partition", whole.write_all_at(&[9; SECTOR as usize], end))?;
+    drop(whole);
     let neighbour = ok("open its neighbour for writing", writing(&plain))?;
     ok("write to its neighbour", neighbour.write_all_at(&[8; SECTOR as usize], 0))?;
     ok("fsync its neighbour", neighbour.sync_all())?;

@@ -21,6 +21,8 @@ pub(crate) mod mount_device;
 pub mod stacked;
 pub mod stats;
 pub mod table;
+pub mod topology;
+pub mod whole;
 
 pub(crate) mod read_only;
 mod boot_mount;
@@ -659,6 +661,12 @@ pub trait BlockDevice: Send + Sync {
         let _ = (start, count);
         Err(BlockError::Unsupported)
     }
+
+    /// How the disk likes to be written, as it says. A partition gives its disk's.
+    fn topology(&self) -> topology::Topology { topology::Topology::plain(self.block_size() as u32) }
+
+    /// The names the disk gives itself, if its driver is told any.
+    fn names(&self) -> Option<topology::Names> { None }
 
     /// Get the block size in bytes
     ///

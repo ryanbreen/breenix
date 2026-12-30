@@ -52,7 +52,12 @@ fn nvme_active_format_rejects_metadata_protection_and_overflow() {
     page[130] = 9;
     page[130 + 4 * 16] = 12;
     let disk = nvme::parse_namespace(&page).unwrap();
-    assert_eq!((disk.sectors, disk.logical_bytes), (512, 4096));
+    assert_eq!((disk.sectors, disk.logical_bytes, disk.writes), (512, 4096, None));
+    page[64] = 3; // Four blocks, and 256.
+    page[72] = 255;
+    assert_eq!(nvme::parse_namespace(&page).unwrap().writes, None);
+    page[24] = 0x10;
+    assert_eq!(nvme::parse_namespace(&page).unwrap().writes, Some((4, 256)));
     page[29] = 1;
     assert!(nvme::parse_namespace(&page).is_err());
     page[29] = 0;

@@ -32,6 +32,7 @@
 //! clock, which `kernel_main` calibrates before drivers are initialized.
 
 use super::block_wait::AdmissionWait;
+use crate::block::topology::{Names, Topology};
 use crate::drivers::pci::{self, Device as PciDevice};
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
@@ -335,6 +336,9 @@ pub struct NvmeController {
     nsid: u32,
     /// Size and address unit of the active namespace.
     namespace: identify::Namespace,
+    /// The model number, bytes 24 to 63 of Identify Controller (Figure 275 of
+    /// NVMe Base 2.0c).
+    names: Names,
     /// Whether the controller has a volatile write cache to flush.
     volatile_write_cache: bool,
 
@@ -386,6 +390,16 @@ impl NvmeController {
         self.namespace.logical_bytes
     }
 
+    pub fn topology(&self) -> Topology {
+        let block = self.namespace.logical_bytes as u32;
+        let (least, best) = self.namespace.writes.unwrap_or((1, 0));
+        Topology { least: block.saturating_mul(least), best: block.saturating_mul(best), ..Topology::plain(block) }
+    }
+
+    pub fn names(&self) -> Names {
+        self.names
+    }
+
     /// This path accepts CAP.MPSMIN=0 and uses one 4 KiB data page per command.
     /// A nonzero MDTS permits at least two minimum pages (NVMe Base 2.0).
     pub fn blocks_per_command(&self) -> usize {
@@ -432,7 +446,8 @@ impl NvmeController {
             cq_claim: AtomicBool::new(false),
             irq_driven,
             nsid: 0,
-            namespace: identify::Namespace { sectors: 0, logical_bytes: 512 },
+            namespace: identify::Namespace { sectors: 0, logical_bytes: 512, writes: None },
+            names: Names::new(b"", b""),
             volatile_write_cache: false,
             request_gate: RequestGate::new(),
             completion: Completion::new(),
@@ -515,6 +530,8 @@ impl NvmeController {
             },
         )?;
         ctrl.volatile_write_cache = identify.read_u8(525) & 0x1 != 0;
+        let model: [u8; 40] = core::array::from_fn(|at| identify.read_u8(24 + at));
+        ctrl.names = Names::new(b"", &model);
 
         // The first active namespace becomes the block device.
         ctrl.admin_command(

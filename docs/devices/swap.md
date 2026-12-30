@@ -216,7 +216,9 @@ it had read pages into.
 - Both calls need root (EPERM).
 - A device is claimed while it is swap. It cannot be mounted, opened for writing,
   or made swap twice, and a mounted or open one is refused (EBUSY). So is each
-  partition of the disk that holds the installed system.
+  partition of the disk that holds the installed system. The whole disk opens
+  beside a partition that is swap, and refuses each write to that
+  ([a disk and its partitions](partitions.md)).
 - A slot is read only for the page that was written to it, into a frame that is
   mapped only after the whole page was read, with the permissions the page has at
   that time. No process can reach another's bytes through swap.
