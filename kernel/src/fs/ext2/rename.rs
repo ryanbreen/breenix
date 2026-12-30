@@ -180,6 +180,9 @@ impl Ext2Fs {
                         return Err(RenameError::Busy);
                     }
                 }
+                if inode.is_dir() || inode.i_links_count == 1 {
+                    self.sound_map(ino, &inode).map_err(io)?;
+                }
                 // Held from before the disk changes, so the zero-link inode
                 // can be handed to the finalizer afterwards without allocating.
                 let handle = self.pin_loaded_inode(ino, inode.size()).map_err(io)?;

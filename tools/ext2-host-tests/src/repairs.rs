@@ -149,6 +149,22 @@ fn a_preallocation_that_fails_gives_its_blocks_back() {
     check_blocks(&fs, ino, 31);
 }
 
+/// Nor the service, which would come back to it for ever.
+#[test]
+fn a_preallocation_that_fails_gives_nothing_of_a_damaged_map_back() {
+    let (mut fs, ino, _) = mounted();
+    let mut one = Preallocation::new(&mut fs, ino, 0, 60 * BLOCK).unwrap();
+    assert!(!one.advance(&mut fs, ino, 0, false).unwrap());
+    drop(one);
+    let mut inode = fs.read_inode(ino).unwrap();
+    inode.i_block[1] = inode.i_block[0];
+    fs.write_inode(ino, &inode).unwrap();
+    let left = free(&fs);
+    assert!(fs.begin_give_back(ino).is_err_and(|error| errno(error) == Errno(crate::syscall::errno::EIO)));
+    assert!(fs.host_given_up().is_empty());
+    assert_eq!(free(&fs), left);
+}
+
 /// A program that is killed between two batches does nothing more for its blocks.
 /// The service looks as soon as it is asked, and only then.
 #[test]

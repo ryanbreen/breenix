@@ -1378,6 +1378,93 @@ pub(super) fn count_tree_blocks<B: BlockDevice + ?Sized>(
     Ok(total)
 }
 
+/// The blocks that a walk of a map has come to: a page of bits for each 32768
+/// blocks of the disk of which it has seen one.
+struct Seen(Vec<Vec<u64>>);
+
+impl Seen {
+    const WORDS: usize = 512;
+
+    fn new(superblock: &Ext2Superblock) -> Result<Self, BlockError> {
+        let count = (superblock.s_blocks_count as usize).div_ceil(Self::WORDS * 64);
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(count).map_err(|_| BlockError::OutOfMemory)?;
+        pages.resize_with(count, Vec::new);
+        Ok(Self(pages))
+    }
+
+    /// Whether the walk comes to `block`, which the disk has, for the first time.
+    fn first(&mut self, block: u32) -> Result<bool, BlockError> {
+        let (word, bit) = (block as usize / 64, 1u64 << (block % 64));
+        let page = &mut self.0[word / Self::WORDS];
+        if page.is_empty() {
+            page.try_reserve_exact(Self::WORDS).map_err(|_| BlockError::OutOfMemory)?;
+            page.resize(Self::WORDS, 0);
+        }
+        let word = &mut page[word % Self::WORDS];
+        let first = *word & bit == 0;
+        *word |= bit;
+        Ok(first)
+    }
+}
+
+/// How many blocks the map of `pointers` names, or, inside, one that it names
+/// twice, or that is the inode's block of `attributes` too. The walk ends there,
+/// so it is never longer than the disk, whatever a damaged map says. Pointers to
+/// no block of this filesystem are passed over.
+pub(super) fn tree_names<B: BlockDevice + ?Sized>(
+    device: &B,
+    superblock: &Ext2Superblock,
+    pointers: [u32; 15],
+    attributes: u32,
+) -> Result<Result<usize, u32>, BlockError> {
+    fn visit<B: BlockDevice + ?Sized>(
+        device: &B, sb: &Ext2Superblock, pointer: u32, depth: u32, seen: &mut Seen, names: &mut usize,
+    ) -> Result<Result<(), u32>, BlockError> {
+        if !has_block(sb, pointer) {
+            return Ok(Ok(()));
+        }
+        if !seen.first(pointer)? {
+            return Ok(Err(pointer));
+        }
+        *names += 1;
+        if depth != 0 {
+            for child in read_indirect_block(device, pointer, sb.block_size())? {
+                if let Err(twice) = visit(device, sb, child, depth - 1, seen, names)? {
+                    return Ok(Err(twice));
+                }
+            }
+        }
+        Ok(Ok(()))
+    }
+    if pointers[DIRECT_BLOCKS as usize..] == [0; 3] {
+        // Most files, with no memory and no read.
+        let mut names = 0;
+        for (index, &pointer) in pointers.iter().enumerate().filter(|(_, pointer)| has_block(superblock, **pointer)) {
+            if pointer == attributes || pointers[..index].contains(&pointer) {
+                return Ok(Err(pointer));
+            }
+            names += 1;
+        }
+        return Ok(Ok(names));
+    }
+    let (mut seen, mut names) = (Seen::new(superblock)?, 0);
+    if has_block(superblock, attributes) {
+        seen.first(attributes)?;
+    }
+    for (index, pointer) in pointers.into_iter().enumerate() {
+        if let Err(twice) = visit(device, superblock, pointer, (index as u32).saturating_sub(11), &mut seen, &mut names)? {
+            return Ok(Err(twice));
+        }
+    }
+    Ok(Ok(names))
+}
+
+/// Whether `pointer` names a block of this filesystem.
+fn has_block(superblock: &Ext2Superblock, pointer: u32) -> bool {
+    pointer != 0 && (superblock.s_first_data_block..superblock.s_blocks_count).contains(&pointer)
+}
+
 /// One bounded step of suffix reclamation: the last allocations of an inode's
 /// block tree in tail order, the pointer blocks that still hold earlier
 /// children with those children cleared, and the inode's new pointers.
@@ -1398,7 +1485,6 @@ std::thread_local! {
 
 /// Detach at most `limit` allocations from the tail of a block tree. Nothing
 /// is written; only the boundary path's pointer blocks (at most three) change.
-/// A `limit` of 0 drops the whole tail, and gives none of it back.
 pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
@@ -1421,8 +1507,7 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     }
     batch.blocks.try_reserve_exact(limit).map_err(|_| BlockError::OutOfMemory)?;
     batch.edits.try_reserve_exact(3).map_err(|_| BlockError::OutOfMemory)?;
-    // Dropping takes nothing from it.
-    let mut budget = limit.max(1);
+    let mut budget = limit;
     let fanout = superblock.block_size() as u64 / 4;
     let firsts = [12, 12 + fanout, 12 + fanout + fanout.pow(2)];
     for index in (0..15usize).rev() {
@@ -1433,7 +1518,7 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
         batch.pointers[index] =
             trim_tail(device, superblock, pointers[index], depth,
                 if index < 12 { index as u64 } else { firsts[index - 12] },
-                keep, limit == 0, &mut budget, &mut batch)?;
+                keep, &mut budget, &mut batch)?;
     }
     batch.complete = budget != 0;
     if batch.wild != 0 {
@@ -1449,7 +1534,6 @@ fn trim_tail<B: BlockDevice + ?Sized>(
     depth: u32,
     first: u64,
     keep: u64,
-    dropping: bool,
     budget: &mut usize,
     batch: &mut TailBatch,
 ) -> Result<u32, BlockError> {
@@ -1460,11 +1544,7 @@ fn trim_tail<B: BlockDevice + ?Sized>(
     if first + stride <= keep {
         return Ok(pointer);
     }
-    if dropping && first >= keep {
-        return Ok(0);
-    }
-    let (first_block, count) = (superblock.s_first_data_block, superblock.s_blocks_count);
-    if pointer < first_block || pointer >= count {
+    if !has_block(superblock, pointer) {
         batch.wild += 1;
         return Ok(0);
     }
@@ -1477,7 +1557,7 @@ fn trim_tail<B: BlockDevice + ?Sized>(
             }
             let trimmed = trim_tail(device, superblock, *child, depth - 1,
                 first + index as u64 * (stride / (superblock.block_size() as u64 / 4)),
-                keep, dropping, budget, batch)?;
+                keep, budget, batch)?;
             changed |= trimmed != *child;
             *child = trimmed;
         }
@@ -1487,9 +1567,6 @@ fn trim_tail<B: BlockDevice + ?Sized>(
             }
             return Ok(pointer);
         }
-    }
-    if dropping {
-        return Ok(0);
     }
     batch.blocks.push(pointer);
     *budget -= 1;

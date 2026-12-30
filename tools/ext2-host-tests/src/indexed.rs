@@ -24,7 +24,6 @@ pub struct Disk {
 impl BlockDevice for Disk {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         let at = block as usize * 512;
-
         buf[..512].copy_from_slice(self.bytes.lock().unwrap().get(at..at + 512).ok_or(BlockError::OutOfBounds)?);
         Ok(())
     }

@@ -116,6 +116,34 @@ impl Attributes {
     }
 }
 
+/// What gives back no block of a file says why.
+pub(super) const NAMED_TWICE: &str = "Block map names a block twice";
+
+/// The words of an inode that point to blocks. Fast symlinks keep their target
+/// there, and device, FIFO and socket inodes own no blocks.
+fn map_of(inode: &Ext2Inode, superblock: &super::Ext2Superblock) -> [u32; 15] {
+    let mapped = inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(superblock));
+    if mapped { inode.i_block } else { [0; 15] }
+}
+
+impl Ext2Fs {
+    /// How many blocks the map of inode `ino` names. Every way that gives blocks
+    /// of a file back asks this before it changes anything: a cut, a removal of
+    /// the last name, a preallocation that failed, and a file without a name.
+    /// When the map names one block twice, one of the two pointers can stay, and
+    /// the block would go to another file while this one still has it. Which of
+    /// them is right only a checker can tell, so nothing is given back then.
+    pub(super) fn sound_map(&self, ino: u32, inode: &Ext2Inode) -> Result<usize, &'static str> {
+        let map = map_of(inode, &self.superblock);
+        super::file::tree_names(self.device.as_ref(), &self.superblock, map, inode.i_file_acl)
+            .map_err(super::block_group::device_error("Failed to read mapped block pointer"))?
+            .map_err(|block| {
+                log::warn!("ext2: inode {} names block {} twice, and keeps its blocks; run e2fsck on this disk", ino, block);
+                NAMED_TWICE
+            })
+    }
+}
+
 fn device_key<B: BlockDevice + ?Sized>(device: &B) -> usize {
     device.identity()
 }
@@ -215,10 +243,8 @@ pub(super) struct Reclaim {
     inode: Ext2Inode,
     batch: Option<Batch>,
     tree_done: bool,
-    /// How many blocks the map has named so far. A map that names more than
-    /// the disk has is damaged, and names some of them again and again: up to
-    /// a thousand million times on a small disk. The rest of it is dropped.
-    taken: u64,
+    /// How many blocks the map can still name (`sound_map`).
+    named: usize,
     keep: u64,
     free_inode: bool,
     inode_published: bool,
@@ -234,11 +260,10 @@ impl Reclaim {
         if inode.i_links_count != 0 {
             return Err(ReclaimError::Abandon("inode is linked"));
         }
-        // Fast symlinks keep their target in i_block, and device, FIFO and
-        // socket inodes own no blocks; none of their words are pointers.
-        if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(&fs.superblock))) {
-            inode.i_block = [0; 15];
-        }
+        let named = fs.sound_map(ino, &inode).map_err(|error| {
+            if error == NAMED_TWICE { ReclaimError::Abandon(error) } else { unfinished(error) }
+        })?;
+        inode.i_block = map_of(&inode, &fs.superblock);
         let attributes = Attributes::new(inode.i_file_acl);
         inode.i_file_acl = 0;
         inode.i_size = 0;
@@ -249,7 +274,7 @@ impl Reclaim {
             inode,
             batch: None,
             tree_done: false,
-            taken: 0,
+            named,
             keep: 0,
             free_inode: true,
             inode_published: false,
@@ -261,13 +286,14 @@ impl Reclaim {
 
     /// The shortened inode is already on disk. Keep its prefix and its inode
     /// allocation. The truncating syscall drains it across bounded guard holds;
-    /// failed I/O retains custody and prevents data writes or resizing.
-    pub fn shrink(inode: Ext2Inode, keep: u64) -> Self {
+    /// failed I/O retains custody and prevents data writes or resizing. `named` is
+    /// what `sound_map` said before the shrink changed anything.
+    pub fn shrink(inode: Ext2Inode, keep: u64, named: usize) -> Self {
         Self {
             inode,
             batch: None,
             tree_done: false,
-            taken: 0,
+            named,
             keep,
             free_inode: false,
             inode_published: true,
@@ -287,20 +313,21 @@ impl Reclaim {
         }
         if self.batch.is_none() {
             if *budget == 0 { return Ok(false); }
-            let left = u64::from(fs.superblock.s_blocks_count).saturating_sub(self.taken);
-            if left == 0 {
-                log::warn!("ext2: inode {} names more blocks than the disk has", ino);
-
-            }
             let tail = super::file::take_tail_blocks(
                 fs.device.as_ref(),
                 &fs.superblock,
                 self.inode.i_block,
-                BATCH_BLOCKS.min(*budget).min(left as usize),
+                BATCH_BLOCKS.min(*budget).min(self.named + 1),
                 self.keep,
             )
             .map_err(failed)?;
-            self.taken += tail.blocks.len() as u64;
+            if tail.blocks.len() > self.named {
+                // Another file has a pointer block of this one, and wrote it since.
+                log::warn!("ext2: the block map of inode {} changed, and keeps the rest; run e2fsck on this disk", ino);
+                self.tree_done = true;
+                return Err(ReclaimError::Retry);
+            }
+            self.named -= tail.blocks.len();
             *budget -= tail.blocks.len().max(1);
             for block in &tail.blocks {
                 hold(fs.device.as_ref(), false, *block);

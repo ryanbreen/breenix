@@ -1978,6 +1978,8 @@
     "MetadataBatch::new",
     "MetadataBatch::write_as",
     "MetadataBatch::write_blocks",
+    "Seen::first",
+    "Seen::new",
     "read_file_range",
     "read_indirect_block",
     "take_tail_blocks",

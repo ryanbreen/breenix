@@ -90,36 +90,60 @@ fn a_symlink_longer_than_its_block_is_an_error() {
     }
 }
 
-/// A map of three levels in which every pointer of a level names the same
-/// block has a thousand million names on a disk of 512 blocks.
+/// Every way that gives blocks of a file back: a cut, the removal of its last
+/// name, a rename over it, a preallocation that failed, and the end of a file
+/// without a name. A map that names a block twice gives none back, and the call is
+/// EIO: once the block that a cut kept went to another file, and once the rest of
+/// the map stayed in use with no owner, and the call was a success. The last map
+/// has three levels in which every pointer of a level names the same block: a
+/// thousand million names on a disk of 512 blocks.
 #[test]
-fn a_map_that_names_a_block_again_and_again_costs_no_more_than_the_disk() {
-    for keep in [0u64, 13 * 4096] {
+fn a_map_that_names_a_block_twice_gives_no_block_back() {
+    let damage: [fn(&mut Ext2Inode, &mut [u8]); 4] = [
+        |inode, _| inode.i_block[1] = inode.i_block[0],
+        // The last pointer of the block of pointers names the first block.
+        |inode, disk| {
+            let (at, first) = (inode.i_block[12] as usize * 4096, inode.i_block[0]);
+            disk[at + 4..at + 8].copy_from_slice(&first.to_le_bytes());
+        },
+        |inode, _| inode.i_file_acl = inode.i_block[11],
+        |inode, disk| {
+            inode.i_block[14] = 100;
+            for block in 100..103u32 {
+                let at = block as usize * 4096;
+                disk[at..at + 4096].chunks_exact_mut(4).for_each(|pointer| pointer.copy_from_slice(&(block + 1).to_le_bytes()));
+            }
+        },
+    ];
+    for (case, damage) in damage.iter().enumerate() {
         let (mut fs, data, _) = directory_fixture();
         let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
         fs.write_file_range(ino, 0, &[7; 14 * 4096]).unwrap();
+        fs.create_node(EXT2_ROOT_INO, "other", 0o100644, 0, 0, 0).unwrap();
         let mut inode = fs.read_inode(ino).unwrap();
-        inode.i_block[14] = 100;
-        (inode.i_size, inode.i_dir_acl) = (0, 1 << 10);
+        damage(&mut inode, &mut data.lock().unwrap());
         fs.write_inode(ino, &inode).unwrap();
-        {
-            let mut bytes = data.lock().unwrap();
-            for block in 100..103u32 {
-                let at = block as usize * 4096;
-                bytes[at..at + 4096].chunks_exact_mut(4).for_each(|pointer| pointer.copy_from_slice(&(block + 1).to_le_bytes()));
-            }
-            bytes[3 * 4096 + 12] = 0xf0;
+        fs.sync().unwrap();
+        let was = data.lock().unwrap().clone();
+        let refused = |result: Result<(), &'static str>, way: &str| {
+            assert_eq!(result.map_err(|error| crate::ext2::errno::errno(error).0), Err(crate::syscall::errno::EIO), "{case}: {way}");
+        };
+        for keep in [0, 4096, 13 * 4096] {
+            refused(fs.begin_resize_file_as(ino, keep, false).map(drop), "a cut");
         }
-        let ticket = fs.begin_resize_file_as(ino, keep, false).unwrap().unwrap();
-        fs.finish_host_shrink(ticket).unwrap();
-        let inode = fs.read_inode(ino).unwrap();
-        assert_eq!((inode.size(), inode.i_block[14]), (keep, 0));
-        let kept = fs.read_file_range(&inode, 0, usize::MAX).unwrap();
-        assert!(kept.len() as u64 == keep && kept.iter().all(|byte| *byte == 7));
-        // The disk goes on, and the file does too.
-        fs.write_file_range(ino, keep, &[9; 4096]).unwrap();
-        fs.unlink_in_dir(EXT2_ROOT_INO, "file").unwrap();
-        fs.host_reclaim(ino);
+        refused(fs.unlink_in_dir(EXT2_ROOT_INO, "file"), "a removal");
+        let root = fs.pin_inode(EXT2_ROOT_INO).unwrap();
+        assert!(fs.rename(&root, "other", &root, "file", false).is_err(), "{case}: a rename");
+        fs.sync().unwrap();
+        assert!(*data.lock().unwrap() == was, "{case}: something changed");
+        // A file that lost its name before the damage, as a mount finds it.
+        inode.i_links_count = 0;
+        fs.write_inode(ino, &inode).unwrap();
+        assert!(fs.host_leaves(ino), "{case}: a file without a name");
+        fs.sync().unwrap();
+        assert_eq!(data.lock().unwrap()[3 * 4096..4 * 4096], was[3 * 4096..4 * 4096], "{case}: the bitmap");
+        // The disk goes on.
+        fs.unlink_in_dir(EXT2_ROOT_INO, "other").unwrap();
     }
 }
 
