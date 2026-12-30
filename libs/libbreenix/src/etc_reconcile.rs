@@ -459,9 +459,22 @@ pub fn sshd_settings(root: &Path) -> Result<()> {
 
 /// Make each directory, log, and link of the layout table that the machine lacks: what is in /run,
 /// which starts empty, and what an older image did not have. What is there stays as it is. The
-/// reconciliation brings the files and links of /etc.
+/// reconciliation brings the files and links of /etc, and [`folders`] its directories.
 fn add_missing(root: &Path, layout: &str) -> Result<()> {
-    for line in layout.lines() {
+    add(root, layout.lines().filter(|line| !of_etc(line)))
+}
+
+/// Make each directory of /etc in the layout table that the machine lacks. Not for a trial.
+pub fn folders(root: &Path, layout: &str) -> Result<()> {
+    add(root, layout.lines().filter(|line| of_etc(line) && line.starts_with("dir ")))
+}
+
+fn of_etc(line: &str) -> bool {
+    line.split_whitespace().nth(1).is_some_and(|name| name.starts_with("etc/"))
+}
+
+fn add<'a>(root: &Path, layout: impl Iterator<Item = &'a str>) -> Result<()> {
+    for line in layout {
         let row: Vec<_> = line.split_whitespace().collect();
         let (kind, name) = match row[..] {
             [kind @ ("dir" | "file"), name, _, _, _] | [kind @ "link", name, _] => (kind, name),
@@ -469,7 +482,7 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
         };
         let path = root.join(name);
         let brought = kind == "dir" || name.starts_with("var/") || name.starts_with("run/");
-        if name.starts_with("etc/") || !brought || exists(&path)? { continue; }
+        if !brought || exists(&path)? { continue; }
         if kind == "link" {
             io(std::os::unix::fs::symlink(row[2], &path), &path)?;
             continue;
@@ -506,7 +519,10 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         add_missing(root, layout)?;
         let report = selected(root, false)?;
         // A trial leaves /etc alone.
-        if !report.staged { name_servers(root)?; }
+        if !report.staged {
+            folders(root, layout)?;
+            name_servers(root)?;
+        }
         link_home_commands(root, layout)?;
         return Ok(report);
     }
@@ -540,10 +556,11 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
 }
 
 /// Reconcile configuration without clearing live runtime state. This is also
-/// the public etc-reconcile command's entry point after an administrator edit.
+/// the public etc-reconcile command's entry point after an administrator edit
+/// or an update. As at a start, accounts come back only where the root is the image's.
 pub fn reconcile_selected(root: &Path) -> Result<Report> {
     sshd_settings(root)?;
-    selected(root, true)
+    selected(root, persistent_root(root).is_none())
 }
 
 fn selected(root: &Path, accounts: bool) -> Result<Report> {
@@ -1149,6 +1166,24 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         assert_eq!(fs::read_link(tree.0.join("run/resolv.conf")).unwrap(), Path::new("/proc/net/pnp"));
         assert!(fs::symlink_metadata(tree.0.join("var/run")).unwrap().is_dir());
         assert!(!tree.0.join("etc/fstab").exists(), "the reconciliation brings it with its text");
+        // Those of /etc are made after the reconciliation, which a trial only stages.
+        let table = format!("dir etc 0755 {uid} {gid}\ndir etc/sudoers.d 0750 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\n");
+        add_missing(&tree.0, &table).unwrap();
+        assert!(!tree.0.join("etc/sudoers.d").exists());
+        for _ in 0..2 { folders(&tree.0, &table).unwrap(); }
+        assert_eq!(mode("etc/sudoers.d"), 0o750);
+        assert!(!tree.0.join("etc/fstab").exists());
+    }
+
+    #[test]
+    fn the_command_brings_new_defaults_to_a_persistent_root_and_no_accounts() {
+        let tree = persistent_tree("one", include_bytes!("service-tables/x86_64"));
+        tree.factory("profile", b"new");
+        tree.factory("passwd", b"root:x:0:0::/root:/bin/sh\nfixture:x:1:1::/:/bin/sh\n");
+        tree.put("etc/passwd", b"root:x:0:0::/root:/bin/sh\n");
+        assert_eq!(reconcile_selected(&tree.0).unwrap(), Report::default());
+        assert_eq!(tree.read("etc/profile"), b"new");
+        assert_eq!(tree.read("etc/passwd"), b"root:x:0:0::/root:/bin/sh\n");
     }
 
     #[test]

@@ -46,9 +46,6 @@ ROLES = ('esp', 'breenfs-system', 'breenfs-home')
 # The metadata server answers DNS and NTP too (docs/cloud/google-compute-engine.md, "The network").
 GOOGLE = '169.254.169.254'
 FIELDS = {'OPERATOR_USER', 'OPERATOR_UID', 'OPERATOR_PASSWORD_HASH', 'HOST_NAME', 'NAME_SERVERS', 'SNTP_SERVERS'}
-# A machine without a screen starts neither the login screen nor the logins on its other terminals. The rest is for
-# test images, and for the shares of a home network.
-SERVICES_LEFT_OUT = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in range(2, 7))}
 FIXTURES = '/etc/breenix/test-fixtures'
 # The test image's accounts, its private key, and the keys that its root takes. Never in a machine on the internet.
 SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
@@ -134,9 +131,12 @@ class Ext2:
 
 def write_etc(root, name, text, mode):
     """A file of /etc, and the copy of it that the system keeps to start afresh from."""
+    # Else the next sync would bring the server's.
+    if name not in (*left_out.OWN_ETC, 'breenix/services'):
+        raise ValueError(f'left_out.py does not say that {name} is the machine\'s own')
     root.write('/etc/' + name, text, mode)
-    if root.exists('/usr/share/factory/etc'):
-        root.write('/usr/share/factory/etc/' + name, text, mode)
+    if root.exists(left_out.FACTORY[:-1]):
+        root.write(left_out.FACTORY + name, text, mode)
 
 
 def old_names(programs, pages):
@@ -183,15 +183,6 @@ def account_files(root, site):
         write_etc(root, name, '\n'.join(lines + [added[name]]) + '\n', modes[name])
 
 
-def services(table):
-    """The service table without the stanzas that this machine leaves out."""
-    stanzas = re.split(r'(?m)^(?=\[)', table)
-    kept = [stanza for stanza in stanzas[1:] if stanza[1:stanza.index(']')] not in SERVICES_LEFT_OUT]
-    # The comment above a stanza stands at the end of the one before it, so all comments go.
-    return ('# The services of a machine without a screen. Format: libs/libbreenix/src/services.rs.\n\n'
-            + '\n'.join(re.sub(r'(?m)^(?:#.*)?\n', '', stanza) for stanza in kept))
-
-
 def sshd_settings(root):
     """Give a root that was built before the image had settings for sshd the image's. A root's own stay: they can name
     the only port that the machine's firewall lets through."""
@@ -219,7 +210,7 @@ def prepare_root(image, site, keep_tests):
     write_etc(root, 'hostname', site['host'] + '\n', 0o644)
     write_etc(root, 'hosts', f'127.0.0.1 localhost\n127.0.1.1 {site["host"]}\n', 0o644)
     sshd_settings(root)
-    write_etc(root, 'breenix/services', services(root.ask('cat /etc/breenix/services').decode()), 0o644)
+    write_etc(root, 'breenix/services', left_out.services(root.ask('cat /etc/breenix/services').decode()), 0o644)
     folders = [f'/usr/share/man/man{section}' for section in (1, 5, 8)]
     links = old_names({name for name, _ in root.entries('/usr/bin')},
                       [(folder, name) for folder in folders for name, _ in root.entries(folder)])

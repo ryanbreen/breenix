@@ -105,15 +105,17 @@ class Disk(unittest.TestCase):
 
     def test_a_machine_without_a_screen_starts_the_console_sshd_and_the_clock(self):
         table = (ROOT / 'libs/libbreenix/src/service-tables/x86_64').read_text()
-        names = [line[1:-1] for line in image.services(table).splitlines() if line.startswith('[')]
+        names = [line[1:-1] for line in image.left_out.services(table).splitlines() if line.startswith('[')]
         self.assertEqual(names, ['syslogd', 'sshd', 'blogd', 'cron', 'ntp', 'getty-console'])
-        self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
+        self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.left_out.services(table))
 
-    def test_a_sync_leaves_out_the_tests_and_the_servers_etc(self):
-        kept = ['/bin/ls', '/usr/bin/teapot', '/usr/libexec/breenix/bracket', '/usr/share/doc/breenix']
+    def test_a_sync_leaves_out_the_tests_and_what_the_machine_has_of_its_own_in_etc(self):
+        kept = ['/bin/ls', '/usr/bin/teapot', '/usr/libexec/breenix/bracket', '/usr/share/doc/breenix',
+                '/usr/share/factory/etc', '/usr/share/factory/etc/profile', '/usr/share/factory/etc/cron.d/passwd']
         dropped = ['/sbin/suite-files', '/usr/bin/fixtured', '/usr/bin/btest', '/usr/libexec/breenix/dup_test',
                    '/usr/libexec/breenix/fork_smoke', '/usr/libexec/breenix/first-look',
-                   '/usr/libexec/breenix/test/a', '/usr/share/factory/etc/passwd']
+                   '/usr/libexec/breenix/test/a', '/usr/share/factory/etc/passwd',
+                   '/usr/share/factory/etc/breenix/sntp-servers']
         self.assertEqual([path for path in kept + dropped if image.left_out.left_out(path)], dropped)
 
     def test_the_old_names_of_the_web_server_and_the_certificate_tool_are_links(self):

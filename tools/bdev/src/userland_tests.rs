@@ -854,6 +854,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        factory: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -909,6 +910,7 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        factory: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -2452,4 +2454,90 @@ fn a_directory_of_root_needs_no_chown() {
         make_directory("d", "750", 0, 10),
         "mkdir d\nchown 0:10 d\nchmod 750 d\n"
     );
+}
+
+#[test]
+fn a_whole_sync_brings_the_defaults_into_etc_and_reads_what_stays() {
+    let fixture = Fixture::new();
+    fixture.with(|live| {
+        // An image from before the program leaves it to the next start.
+        assert_eq!(live.reconcile_etc(), None);
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\n");
+        assert_eq!(live.reconcile_etc(), Some(Vec::new()));
+        let kept = "[etc-reconcile] kept local /etc/motd; wrote .factory sibling";
+        fixture.installed("sbin/etc-reconcile", &format!("#!/bin/sh\necho '{kept}'\n"));
+        assert_eq!(live.reconcile_etc(), Some(vec![kept.to_owned()]));
+
+        assert_eq!(live.toolchain().unwrap(), None);
+        let place = fixture.path("box").join(&TOOLCHAIN[1..]);
+        fs::create_dir_all(place.join("x86_64-1-2")).unwrap();
+        fs::write(place.join("CURRENT"), "x86_64-1-2\n").unwrap();
+        let manifest = r#"{"files": {"lib/libc.a": {"sha256": "abc"}}}"#;
+        fs::write(place.join("x86_64-1-2/MANIFEST.json"), manifest).unwrap();
+        assert_eq!(live.toolchain().unwrap(), Some(("x86_64-1-2".into(), "abc".into())));
+    });
+}
+
+#[test]
+fn a_cloud_machine_gets_the_defaults_of_etc_with_its_own_services() {
+    let fixture = Fixture::new();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let table = "usr/share/factory/etc/breenix/services";
+    let shipped = "# All.\n[sshd]\ncommand = /usr/sbin/sshd -D\n\n[bdm]\ncommand = /usr/bin/bdm\n";
+    let mut wanted = Tree::from([
+        fixture.built(table, shipped, "644"),
+        fixture.built("usr/share/factory/etc/profile", "new", "644"),
+        fixture.built("usr/share/factory/etc/passwd", "root", "644"),
+    ]);
+    assert_eq!(left_out(&repo, &wanted).unwrap(), ["/usr/share/factory/etc/passwd"]);
+    cloud_services(&repo, &fixture.path("built"), &mut wanted).unwrap();
+    let text = fs::read_to_string(fixture.path("built").join(table)).unwrap();
+    assert!(text.contains("[sshd]\ncommand = /usr/sbin/sshd -D\n") && !text.contains("bdm"), "{text}");
+    // The bytes that go out are the ones that the box is asked for.
+    assert_eq!(wanted[&format!("/{table}")].node, fixture.built(table, &text, "644").1.node);
+}
+
+#[test]
+fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let pins = "toolchain/rust-host/e6/x86_64.json";
+    let old = commit(repo, &[("kernel/src/main.rs", "old"), (pins, "libc1"), ("libs/libbreenix-libc/src/lib.rs", "old")]);
+    let programs = commit(repo, &[("userland/cat/src/main.rs", "new")]);
+    let new = commit(repo, &[("kernel/src/main.rs", "new"), ("libs/libbreenix-libc/src/lib.rs", "new")]);
+    let short = |name: &str| name[..12].to_owned();
+    let mut record = Record {
+        image: image("base"),
+        commit: Some(new.clone()),
+        wonderland: Some("w1".into()),
+        guskit: Some("g1".into()),
+        factory: Some(new.clone()),
+        programs: BTreeMap::new(),
+        syncs: Vec::new(),
+    };
+    let toolchain = ("x86_64-1-2".to_owned(), "libc1".to_owned());
+    let said = ["[etc-reconcile] kept local /etc/motd; wrote .factory sibling".to_owned()];
+    let compiler = format!("toolchain: x86_64-1-2, from Breenix {}", short(&old));
+    let lines = parts(repo, &new, &record, &Etc::Now(Some(&said)), &old, Some(&toolchain));
+    assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1", short(&new)));
+    assert!(lines[1].starts_with(&format!("files of /etc: Breenix {}; changed on this machine", short(&new))));
+    assert!(lines[1].ends_with(": /etc/motd"), "{}", lines[1]);
+    assert_eq!(lines[2], format!("kernel: Breenix {}, older than this sync's: a sync brings no kernel", short(&old)));
+    assert!(lines[3].starts_with(&format!("{compiler}, older than this sync's")), "{}", lines[3]);
+
+    // A sync of one program leaves the rest where it was.
+    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, version: "1".into() };
+    record.commit = Some(old.clone());
+    record.factory = None;
+    record.programs = BTreeMap::from([("cat".into(), program("w2")), ("ls".into(), program("w1"))]);
+    let lines = parts(repo, &programs, &record, &Etc::Left { cloud: false }, &old, Some(&toolchain));
+    let older = format!("Breenix {}, older than this sync's", short(&old));
+    assert_eq!(lines[0], format!("programs: {older}, Wonderland w1, Gus Kit g1; since then by name: cat"));
+    assert_eq!(lines[1], format!("files of /etc: {older}"));
+    assert_eq!(lines[2], format!("kernel: Breenix {}, the same as this sync's", short(&old)));
+    assert_eq!(lines[3], compiler);
+    // The syncs of a cloud machine left the defaults out, before they said so.
+    let lines = parts(repo, &programs, &record, &Etc::Left { cloud: true }, &old, None);
+    assert_eq!([&lines[1], &lines[3]], ["files of /etc: of its image", "toolchain: none"]);
 }

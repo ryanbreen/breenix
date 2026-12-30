@@ -116,8 +116,9 @@ leaves the files of `/etc` untouched until its pair commits
 `/etc/ssh/sshd_config` is no factory file. Init adds it where it is missing, before all of this and straight to
 `/etc`, on a trial too, because without it sshd allows passwords, and root with a key.
 
-The standalone `/sbin/etc-reconcile` command reconciles configuration without
-clearing live `/tmp` or `/run` contents. The users suite performs the same
+The standalone `/sbin/etc-reconcile` command reconciles configuration by the same rules without
+clearing live `/tmp` or `/run` contents. `bdev sync-userland --commit` runs it after it has brought the defaults of a
+commit, on every kind of machine. The users suite performs the same
 startup preparation as init, retaining any error for its layout cases to
 report through the suite runner.
 

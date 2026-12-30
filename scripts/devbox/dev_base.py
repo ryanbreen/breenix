@@ -1,4 +1,4 @@
-"""Build the x86 dev image's userland with the same inputs as bcargo."""
+"""Build the x86 dev image's userland with the compiler and the Rust library of bcargo, and this commit's C library."""
 
 from fnmatch import fnmatchcase
 import hashlib
@@ -14,6 +14,7 @@ import tomllib
 
 from rust_host_stage import ROOT, sha256
 from userland_programs import program_name
+from userspace_generation import require_e6_libc
 
 sys.path.insert(0, str(ROOT / 'userspace/programs'))
 from build_plan import WORKSPACES, metadata, package_calls
@@ -21,6 +22,7 @@ from build_plan import WORKSPACES, metadata, package_calls
 # The durable home of the pinned Mac twins: pinned-inputs holds files named by their
 # SHA-256, and toolchain/ holds the compiler closure extracted from its stored archive.
 STORE = Path.home() / '.local/share/breenix'
+OVERLAY = 'toolchain/targets/e6/std-thread-stack-min.patch'
 
 
 def members(group):
@@ -55,7 +57,8 @@ def inputs():
     files.append('toolchain/rust-host/devbox-mac.json')
     packages = [member for group in WORKSPACES for member in members(group)]
     packages += [ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
-    packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'input-abi', 'gpu-abi', 'breengel-abi'))
+    packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'libbreenix-libc', 'input-abi', 'gpu-abi', 'breengel-abi'))
+    files.append('userspace/programs/linker.ld')
     for package in packages:
         files.append(str((package / 'Cargo.toml').relative_to(ROOT)))
         files.extend(str(p.relative_to(ROOT)) for p in (package / 'src').rglob('*') if p.is_file())
@@ -141,13 +144,56 @@ def mac_twins():
     return Path(rustc).resolve(), Path(cargo).resolve()
 
 
+RECORD = 'toolchain/rust-host/e6/x86_64.json'
+# What the Rust library is compiled from besides the fork, its overlay, and the target. Nothing else in the crate counts.
+LIBC_CRATE = ('libs/libc/Cargo.toml', 'libs/libc/build.rs', 'libs/libc/src')
+
+
 def require_pinned_std():
-    built = json.loads((ROOT / 'toolchain/rust-host/e6/x86_64.json').read_text())['fork']['commit']
-    pinned = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['commit']
+    """Stop if the toolchain's Rust library, which only a new toolchain replaces, is from other sources than this
+    commit's. The C library and the linker script need no such check: each build takes this commit's own."""
+    record = json.loads((ROOT / RECORD).read_text())
+    built, pinned = record['fork']['commit'], tomllib.loads((ROOT / 'rust-fork.toml').read_text())['commit']
+    why = None
     if built != pinned:
-        raise ValueError(f'the x86-64 Rust library is commit {built[:8]}, but rust-fork.toml pins {pinned[:8]}. '
-                         'Run e6_toolchain.py capture and record, then toolchain.py stage, as '
-                         '"Move the x86-64 Rust library" in scripts/devbox/README.md shows')
+        why = f'is commit {built[:8]}, but rust-fork.toml pins {pinned[:8]}'
+    elif record['fork']['overlay_sha256'] != sha256(ROOT / OVERLAY):
+        why = f'is from before a change of {OVERLAY}'
+    elif record['targets']['targets/x86_64-breenix.json'] != sha256(ROOT / 'x86_64-breenix.json'):
+        why = 'is from before a change of x86_64-breenix.json'
+    else:
+        git = ['git', '-C', ROOT]
+        made = subprocess.check_output([*git, 'log', '-1', '--format=%H', '--', RECORD], text=True).strip()
+        # Without a commit the record itself is new.
+        if made and subprocess.run([*git, 'diff', '--quiet', made, '--', *LIBC_CRATE]).returncode:
+            why = 'is from before a change of libs/libc'
+    if why:
+        raise ValueError(f'the x86-64 Rust library {why}. This makes a new toolchain: scripts/devbox/toolchain.py renew')
+
+
+def link_inputs(out):
+    """Build this commit's C library, and return the directory with it and the linker script.
+
+    The toolchain has both too, for what is compiled on a machine, but only as they were when it was made. The recipe
+    is that of userspace/programs/build.sh, whose own archive is being written while this runs."""
+    wrapper = ROOT / 'userspace/programs/image-rustc.py'
+    crate, target = ROOT / 'libs/libbreenix-libc', out / 'libc'
+    env = {name: value for name, value in os.environ.items() if name not in ('RUSTFLAGS', 'CARGO_TARGET_DIR')}
+    env.update(RUSTC_WRAPPER=str(wrapper), CARGO_ENCODED_RUSTFLAGS=f'-Cmetadata=image_{sha256(wrapper)}')
+    subprocess.run(['cargo', 'build', '--release', '--target', ROOT / 'x86_64-breenix.json', '--target-dir', target],
+                   cwd=crate, env=env, stdout=sys.stderr, check=True)
+    built = target / 'x86_64-breenix/release/libc.a'
+    tools = subprocess.check_output([ROOT / 'scripts/breenix-cc', '--arch', 'x86_64', '--tool-dir'], text=True).strip()
+    # It keeps the time of an archive that has the same bytes as the last build's.
+    subprocess.run([sys.executable, ROOT / 'scripts/libc-clean-archive.py', '--archive', built, '--tool-dir', tools],
+                   stdout=sys.stderr, check=True)
+    require_e6_libc(built)
+    link = out / 'link'
+    link.mkdir(exist_ok=True)
+    for source in (built, ROOT / 'userspace/programs/linker.ld'):
+        if not (link / source.name).is_file() or sha256(link / source.name) != sha256(source):
+            shutil.copyfile(source, link / source.name)
+    return link
 
 
 def build(version, manifest, only=()):
@@ -164,14 +210,13 @@ def build(version, manifest, only=()):
             raise ValueError(f'{path} differs from {stage} Mac twin')
     # Only the manifest crosses into a paired builder. On the Mac check
     # the actual link inputs before letting rustc choose an rlib.
-    lib = version / 'lib'
     spec = version / 'targets' / f'{target}.json'
     rlibs = version / 'sysroot/lib/rustlib' / target / 'lib'
     files = manifest['files']
     expected = {version / name for name in files if name.startswith(f'sysroot/lib/rustlib/{target}/lib/')}
     if set(rlibs.iterdir()) != expected:
         raise ValueError('unexpected tool sysroot contents')
-    for path in (spec, lib / 'libc.a', lib / 'linker.ld', *expected):
+    for path in (spec, *expected):
         if sha256(path) != files[str(path.relative_to(version))]['sha256']:
             raise ValueError(f'{path} differs from the pinned toolchain')
 
@@ -184,12 +229,15 @@ def build(version, manifest, only=()):
                     '--bin', 'bld', '--manifest-path', ROOT / 'toolchain/Cargo.toml',
                     '--target-dir', linker_target], cwd=ROOT, env=env, check=True)
     linker = linker_target / 'release/bld'
+    link = link_inputs(out)
     flags = [f'--sysroot={version}/sysroot', f'-Clinker={linker}',
-             f'-Clink-arg=-T{lib}/linker.ld', f'-Lnative={lib}',
+             f'-Clink-arg=-T{link}/linker.ld', f'-Lnative={link}',
              '-Clink-arg=--allow-multiple-definition', '-Cdefault-linker-libraries=no',
              f'--remap-path-prefix={ROOT}=/breenix-src', '-Dwarnings']
-    # Match bcargo's clean environment and offline release profile.
+    # Match bcargo's clean environment and offline release profile. The wrapper tells Cargo what the linker reads, so
+    # that a changed C library reaches a program whose own sources are the same.
     env = dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], CARGO_HOME=str(out / 'cargo'),
+               RUSTC_WRAPPER=str(ROOT / 'userspace/programs/image-rustc.py'), BREENIX_LINK_INPUTS_ONLY='1',
                RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_TERM_COLOR='never',
                CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='1')
     if jobs := os.environ.get('CARGO_BUILD_JOBS'):
