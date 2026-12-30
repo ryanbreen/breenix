@@ -307,7 +307,7 @@ the table.
    - missing in `/etc`: install it;
    - unmodified (hash matches the record): replace it;
    - modified locally: keep it, write `<file>.factory` beside it and log it;
-   - factory-provided, gone from the new set and unmodified: remove it.
+   - factory-provided and gone from the new set: leave it.
 
    passwd, group, shadow, `ssh/*`, `sudoers`, `sudoers.d`, and `login.defs` are machine-owned: created only when absent,
    with required system accounts added through the library and existing lines left unchanged.
