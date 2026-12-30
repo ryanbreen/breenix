@@ -184,7 +184,10 @@ pub fn bind_virtual(from: usize, place: Place, recursive: bool) -> Result<(), Er
 /// well, with the flags of that mount.
 pub fn bind_devpts(from: usize, place: Place) -> Result<(), Errno> {
     let (_, flags, _, _, pids, _) = registry::virtual_source(from)?;
-    new_virtual(place, "devpts", flags, b"devpts".to_vec(), pids)
+    let mut source = Vec::new();
+    source.try_reserve_exact(6).map_err(out_of_memory)?;
+    source.extend_from_slice(b"devpts");
+    new_virtual(place, "devpts", flags, source, pids)
 }
 
 /// Mount the virtual filesystem `kind` at `place` as well. Its entries are the

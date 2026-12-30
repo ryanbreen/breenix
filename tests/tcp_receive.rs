@@ -42,7 +42,7 @@ pub mod process {
         pub struct UserNs;
         impl UserNs {
             pub fn uid(&self, user: crate::fs::attrs::Kuid) -> u32 {
-                user.0
+                user.number()
             }
         }
     }
@@ -52,11 +52,11 @@ pub mod process {
         }
     }
 }
+#[allow(dead_code)] // The tables read users alone.
+#[path = "../kernel/src/fs/ids.rs"]
+pub mod ids;
 pub mod fs {
-    pub mod attrs {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct Kuid(pub u32);
-    }
+    pub use crate::ids as attrs;
 }
 pub mod per_cpu {
     pub fn preemption_hold() {}

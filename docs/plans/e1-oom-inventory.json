@@ -2957,6 +2957,7 @@
    "functions": [
     "Text::write_str",
     "below_bind",
+    "bind_devpts",
     "bind_object",
     "entry::cover",
     "entry::pivot_root",
@@ -5568,6 +5569,8 @@
    "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
    "rollback": "Reserve send capacity before appending, receive capacity before publication and default stream capacity before publishing a connect or removing a child from the accept queue",
    "functions": [
+    "ConnTable::set_places",
+    "ConnTable::to_the_end",
     "SendPermit::prepare",
     "TcpConnection::publish_rx",
     "TcpConnection::queue_tx",
@@ -5588,7 +5591,7 @@
     "try_build_segment"
    ],
    "status": "converted",
-   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows pushes at most that many in one."
+   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows pushes at most that many in one. The queues that set_places and to_the_end push into run through links in the entries themselves, and allocate nothing."
   },
   {
    "file": "kernel/src/net/tcp/buckets.rs",
@@ -5597,10 +5600,10 @@
    "rollback": "Reserve both indexes before publishing any membership",
    "functions": [
     "Buckets::push_reserved",
-    "Buckets::try_reserve_one"
+    "Buckets::try_reserve"
    ],
    "status": "converted",
-   "reason": "try_reserve_one reserves the entry and grows the head array with try_reserve_exact before the resize, and push_reserved fills that entry capacity. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
+   "reason": "try_reserve reserves the entries and grows the head array with try_reserve_exact before the resize, and push_reserved fills that entry capacity. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
   },
   {
    "file": "kernel/src/net/tcp/receive.rs",
@@ -8500,6 +8503,51 @@
    ],
    "status": "converted",
    "reason": "The list of contexts reserves one entry under the lock that it is then added under."
+  },
+  {
+   "file": "kernel/src/net/tcp/ports.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the port is held",
+   "functions": [
+    "Ports::take"
+   ],
+   "status": "converted",
+   "reason": "try_reserve makes the room for the names of a holder before the same hold of the lock takes the port, and the set of used ports is a fixed bitmap."
+  },
+  {
+   "file": "kernel/src/net/tcp/queues.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on setup or counted SYN drop",
+   "rollback": "before the entry is in the table",
+   "functions": [
+    "Deadlines::move_into",
+    "Deadlines::push_reserved"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_one makes the room for each entry before it is added, and move_into appends only into a room with a larger capacity."
+  },
+  {
+   "file": "kernel/src/socket/udp.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the port is bound",
+   "functions": [
+    "SocketRegistry::add"
+   ],
+   "status": "converted",
+   "reason": "The list of the port reserves one entry before the push, and the set of used ports is a fixed bitmap."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_table.rs",
+   "owner": "E1-14",
+   "error": "none",
+   "rollback": "the table keeps its room",
+   "functions": [
+    "MountTable::taken_out"
+   ],
+   "status": "converted",
+   "reason": "The smaller list reserves room for more entries than there are, and without memory for it the table stays as it is."
   }
  ]
 }
