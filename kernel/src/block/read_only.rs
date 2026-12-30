@@ -34,6 +34,9 @@ impl BlockDevice for ReadOnly {
     }
     fn block_size(&self) -> usize { self.0.block_size() }
     fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+    fn topology(&self) -> super::topology::Topology { self.0.topology() }
+    fn names(&self) -> Option<super::topology::Names> { self.0.names() }
+    fn max_single_write_bytes(&self) -> usize { self.0.max_single_write_bytes() }
     fn flush(&self) -> Result<(), BlockError> { Ok(()) }
 }
 

@@ -3,6 +3,9 @@
 pub(super) struct Namespace {
     pub sectors: u64,
     pub logical_bytes: usize,
+    /// The preferred granularity and the best size of a write, in blocks (NPWG
+    /// and NOWS), if the namespace tells them.
+    pub writes: Option<(u32, u32)>,
 }
 
 pub(super) fn parse_namespace(data: &[u8; 4096]) -> Result<Namespace, &'static str> {
@@ -29,5 +32,9 @@ pub(super) fn parse_namespace(data: &[u8; 4096]) -> Result<Namespace, &'static s
     if sectors == 0 || sectors.checked_mul(logical_bytes as u64).is_none() {
         return Err("invalid NVMe namespace capacity");
     }
-    Ok(Namespace { sectors, logical_bytes })
+    // Counted from 0, and there when bit 4 of NSFEAT, OPTPERF, is set (Figure 97 of
+    // revision 1.0c).
+    let count = |at: usize| u32::from(u16::from_le_bytes([data[at], data[at + 1]])) + 1;
+    let writes = (data[24] & 1 << 4 != 0).then(|| (count(64), count(72)));
+    Ok(Namespace { sectors, logical_bytes, writes })
 }

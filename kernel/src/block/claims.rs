@@ -4,11 +4,16 @@
 //! A filesystem mounted from a disk or a partition claims its sectors for as
 //! long as it holds the device. A device node open for writing claims its own.
 //! The two exclude each other where their sectors overlap: while a partition is
-//! mounted, neither it, its whole disk, nor a partition that shares a sector
-//! with it opens for writing, and while one is open for writing, none that
-//! shares a sector with it is mounted. A partition beside a mounted one opens.
-//! open(2) and mount(2) both report the refusal as EBUSY. An open for reading
-//! makes no claim.
+//! mounted, neither it nor a partition that shares a sector with it opens for
+//! writing, and while one is open for writing, none that shares a sector with
+//! it is mounted. A partition beside a mounted one opens. open(2) and mount(2)
+//! both report the refusal as EBUSY. An open for reading makes no claim.
+//!
+//! The whole disk opens for writing while parts of it are in use, so that its
+//! table can be changed, and they come into use while it is open. Each write
+//! then claims the sectors that it touches for as long as it lasts, and is
+//! refused where one of them is in use (`block::whole`). A use of the whole
+//! disk itself refuses the open, as one of a partition does for its node.
 //!
 //! BreenFS decides which of its mounts may share a device, so their claims do
 //! not exclude each other. A filesystem that mount(2) reads from any disk is
@@ -42,6 +47,23 @@ pub struct Extent {
 }
 
 impl Extent {
+    /// Whether this is in `whole`, and less than all of it.
+    pub fn is_part_of(&self, whole: &Self) -> bool {
+        self.is_within(whole) && self != whole
+    }
+
+    fn is_within(&self, other: &Self) -> bool {
+        self.disk == other.disk
+            && self.first >= other.first
+            && self.first.saturating_add(self.sectors) <= other.first.saturating_add(other.sectors)
+    }
+
+    /// Whether these are the sectors of a partition that had only `then` before
+    /// it was made longer. What was mounted then is mounted from it still.
+    pub fn is_grown(&self, then: &Self) -> bool {
+        self.first != 0 && self.first == then.first && then.is_within(self)
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
         self.disk == other.disk
             && self.first < other.first.saturating_add(other.sectors)
@@ -54,7 +76,12 @@ enum Role {
     Mount,
     /// The one filesystem there.
     Volume,
+    /// An open partition, or a loop device that is about to lose its file.
     Writer,
+    /// A whole disk that is open for writing.
+    Disk,
+    /// The sectors of one write through a whole disk, while it lasts.
+    Write,
     /// An open for writing with O_EXCL.
     Sole,
     /// A loop device that is open for writing.
@@ -71,11 +98,20 @@ impl Role {
     fn writes(self) -> bool {
         matches!(self, Self::Writer | Self::Sole)
     }
+
+    /// Whether these sectors are written by their user alone.
+    fn alone(self) -> bool {
+        self.mounted() || matches!(self, Self::Swap | Self::Sole)
+    }
 }
 
 fn excludes((held, by): &(Extent, Role), extent: &Extent, role: Role) -> bool {
     let share = match (*by, role) {
-        (Role::Mount, Role::Mount) | (Role::Writer, Role::Writer) => true,
+        (Role::Mount, Role::Mount) => true,
+        (Role::Writer | Role::Disk | Role::Write, Role::Writer | Role::Disk | Role::Write) => true,
+        // Each write is looked at.
+        (Role::Disk | Role::Open, by) if by.alone() && extent.is_part_of(held) => true,
+        (by, Role::Disk | Role::Open) if by.alone() && held.is_part_of(extent) => true,
         // A move is short, and what is opened then sees the blocks after it.
         (Role::Open, by) => !matches!(by, Role::Swap | Role::Move),
         (by, Role::Open) => by != Role::Swap,
@@ -116,11 +152,21 @@ impl Claim {
         Self::take(extent, Role::Writer)
     }
 
+    /// The claim of a whole disk that is open for writing.
+    pub fn disk(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Disk)
+    }
+
+    /// The claim of one write through a whole disk (`whole::admit`).
+    pub fn write(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Write)
+    }
+
     pub fn sole(extent: Extent) -> Result<Self, Refused> {
         Self::take(extent, Role::Sole)
     }
 
-    /// Refused by a swap area alone.
+    /// Refused by a swap area on all of it alone.
     pub fn open(extent: Extent) -> Result<Self, Refused> {
         Self::take(extent, Role::Open)
     }
@@ -130,7 +176,7 @@ impl Claim {
     pub fn moving(extent: Extent, own: usize) -> Result<Self, Refused> {
         let mut claims = CLAIMS.lock();
         let used = claims.iter().filter(|claim| excludes(claim, &extent, Role::Move)).count();
-        let mine = claims.iter().filter(|claim| matches!(claim, (all, Role::Writer | Role::Sole | Role::Open) if *all == extent)).count().min(own);
+        let mine = claims.iter().filter(|claim| matches!(claim, (all, Role::Writer | Role::Disk | Role::Sole | Role::Open) if *all == extent)).count().min(own);
         if used > mine {
             return Err(Refused::Busy);
         }
@@ -229,13 +275,37 @@ pub fn sole(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| *role == Role::Sole && held.overlaps(&extent))
 }
 
-/// Whether a mount, a swap area, or an open for writing claims any of these sectors of the
-/// disk covered by `whole`. A writer of the whole disk does not count: it is
-/// the one changing the table, as for `partition_open_for_writing`.
-pub fn in_use(extent: Extent, whole: Extent) -> bool {
+/// Whether a filesystem or a swap area is on more than a part of these sectors.
+pub fn filled(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| {
-        held.overlaps(&extent) && *role != Role::Open && !(role.writes() && *held == whole)
+        (role.mounted() || *role == Role::Swap) && held.overlaps(&extent) && !held.is_part_of(&extent)
     })
+}
+
+/// Whether any of these sectors have a user that lets nobody else write them.
+pub fn alone(extent: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| role.alone() && held.overlaps(&extent))
+}
+
+/// Whether a claim uses any of these sectors of the disk covered by `whole`. A
+/// writer of the whole disk does not count: it is the one changing the table,
+/// as for `partition_open_for_writing`.
+fn uses((held, role): &(Extent, Role), extent: &Extent, whole: &Extent) -> bool {
+    held.overlaps(extent)
+        && !matches!(role, Role::Open | Role::Disk | Role::Write)
+        && !(role.writes() && held == whole)
+}
+
+/// Whether a mount, a swap area, or an open for writing claims any of these
+/// sectors of the disk covered by `whole`.
+pub fn in_use(extent: Extent, whole: Extent) -> bool {
+    CLAIMS.lock().iter().any(|claim| uses(claim, &extent, &whole))
+}
+
+/// Whether a partition with the sectors `then` can have the sectors `now`: all
+/// that is used of it is still in it.
+pub fn holds(now: Extent, then: Extent, whole: Extent) -> bool {
+    CLAIMS.lock().iter().all(|claim| !uses(claim, &then, &whole) || claim.0.is_within(&now))
 }
 
 /// Whether a partition of the disk covered by `whole` is open for writing. A
@@ -257,7 +327,7 @@ mod tests {
     fn a_mount_and_a_writer_exclude_each_other_where_their_sectors_overlap() {
         const DISK: usize = 0xc1a1_0001;
         let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
-        // A table read with BLKPG can name parts of a partition.
+        // BLKPG can name parts of a partition.
         let (first, last) = (at(DISK, 50, 51), at(DISK, 199, 1));
         let beside = [two, at(DISK, 0, 100), at(DISK + 1, 100, 100)];
         let mount = Claim::mount(one).unwrap();
@@ -297,6 +367,53 @@ mod tests {
         drop(Claim::mount(one).unwrap());
         assert!(mounted(one), "one mount's end released the other's claim");
         drop(mount);
+    }
+
+    /// Its table is changed so, with parts of it in use before and after the open.
+    #[test]
+    fn a_whole_disk_is_open_for_writing_beside_the_uses_of_its_parts() {
+        const DISK: usize = 0xc1a1_0009;
+        let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        for take in [Claim::mount, Claim::volume, Claim::swap, Claim::sole] {
+            let used = take(one).unwrap();
+            assert!(alone(one) && alone(whole) && !alone(two) && !filled(whole));
+            let disk = Claim::disk(whole).unwrap();
+            assert!(!in_use(two, whole) && in_use(one, whole));
+            assert_eq!(Claim::sole(whole).unwrap_err(), Refused::Busy);
+            assert_eq!(Claim::write(at(DISK, 199, 1)).unwrap_err(), Refused::Busy);
+            drop(Claim::write(two).unwrap());
+            drop(used);
+            drop(take(one).unwrap());
+            drop(Claim::writer(one).unwrap());
+            // A use of the disk itself, and that of a disk that is part of nothing.
+            assert_eq!(take(whole).unwrap_err(), Refused::Busy);
+            drop(disk);
+            let used = take(whole).unwrap();
+            assert_eq!(Claim::disk(whole).unwrap_err(), Refused::Busy);
+            assert_eq!(Claim::disk(one).unwrap_err(), Refused::Busy);
+            drop(used);
+        }
+        let mount = Claim::mount(whole).unwrap();
+        assert!(filled(whole) && filled(one));
+        drop(mount);
+        // The same of a loop device before its first write.
+        let _open = Claim::open(whole).unwrap();
+        let _swap = Claim::swap(one).unwrap();
+        drop(Claim::open(whole).unwrap());
+        assert_eq!(Claim::swap(whole).unwrap_err(), Refused::Busy);
+        // It does not move with one of its parts in use.
+        assert_eq!(Claim::moving(whole, 1).unwrap_err(), Refused::Busy);
+    }
+
+    #[test]
+    fn a_grown_partition_is_the_one_that_was_mounted() {
+        const DISK: usize = 0xc1a1_000a;
+        let one = at(DISK, 100, 100);
+        assert!(at(DISK, 100, 150).is_grown(&one) && one.is_grown(&one));
+        for other in [at(DISK, 100, 99), at(DISK, 99, 150), at(DISK + 1, 100, 150), at(DISK, 0, 1000)] {
+            assert!(!other.is_grown(&one), "{other:?}");
+        }
+        assert!(!at(DISK, 0, 1000).is_grown(&at(DISK, 0, 100)), "a partition of a disk that is mounted whole");
     }
 
     #[test]

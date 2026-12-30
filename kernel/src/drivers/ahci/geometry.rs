@@ -7,7 +7,8 @@ pub(super) struct Identify {
     pub alignment_offset: Option<u16>,
     pub flush_ext: bool,
     serial: [u8; 20],
-    model: [u8; 40],
+    /// Words 27 to 46.
+    pub model: [u8; 40],
 }
 
 impl Identify {

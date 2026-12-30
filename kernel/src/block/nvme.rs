@@ -128,6 +128,14 @@ impl BlockDevice for NvmeBlockDevice {
         self.controller.blocks_per_command() * self.block_size()
     }
 
+    fn topology(&self) -> super::topology::Topology {
+        self.controller.topology()
+    }
+
+    fn names(&self) -> Option<super::topology::Names> {
+        Some(self.controller.names())
+    }
+
     fn block_size(&self) -> usize {
         self.controller.logical_bytes()
     }
