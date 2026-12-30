@@ -14456,7 +14456,10 @@ impl BouncePool {
         Self(Mutex::new(None))
     }
     fn take(&self) -> Result<Bounce<'_>, Errno> {
-        let bytes = match self.0.lock().take() {
+        // Not in the match itself, whose value would keep the pool's lock while the
+        // new buffer waits for memory, and other fills spin on that lock.
+        let kept = self.0.lock().take();
+        let bytes = match kept {
             Some(bytes) => bytes,
             None => {
                 // One block-layer request: the most a fill's run reads at once.
