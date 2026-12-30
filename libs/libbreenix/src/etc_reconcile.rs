@@ -600,7 +600,8 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     // Account contents remain governed by the machine-owned reconciliation rule.
     for line in layout.lines() {
         let row: Vec<_> = line.split_whitespace().collect();
-        if row.len() != 5 || !matches!(row[0], "dir" | "file") { continue; }
+        // The kernel's own mounts are on dev, proc, and sys by now.
+        if row.len() != 5 || !matches!(row[0], "dir" | "file") || matches!(row[1], "dev" | "proc" | "sys") { continue; }
         let path = root.join(row[1]);
         let mode = u32::from_str_radix(row[2], 8).map_err(|_| "invalid layout mode")?;
         let id = |column: usize| row[column].parse::<u32>().map(Some).map_err(|_| "invalid layout owner");

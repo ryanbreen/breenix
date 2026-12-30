@@ -48,6 +48,10 @@ dir etc/nginx/sites-available 0755 0 0
 dir etc/nginx/sites-enabled 0755 0 0
 dir etc/nginx/snippets 0755 0 0
 dir etc/sudoers.d 0750 0 0
+# What the kernel mounts on before init runs. Names below a mount cannot be made by their path.
+dir dev 0755 0 0
+dir proc 0555 0 0
+dir sys 0555 0 0
 dir root 0700 0 0
 dir home 0755 0 0
 dir media 0755 0 0
