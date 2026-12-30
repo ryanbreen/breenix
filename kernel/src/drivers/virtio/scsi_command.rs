@@ -322,8 +322,10 @@ pub struct Disk {
 #[derive(Clone, Copy)]
 struct Part {
     first: u64,
-    /// A write to it was completed since the last flush.
+    /// A write to it was completed since the last flush, and one before the
+    /// flush that is out.
     unflushed: bool,
+    flushing: bool,
     /// The disk's losses when it last lost a write, and whether no holder was
     /// told of that yet.
     lost: u32,
@@ -347,11 +349,18 @@ struct Writes {
     losses: u32,
 }
 
+impl Part {
+    /// A loss of the disk's write cache takes a write to it.
+    fn at_risk(&self) -> bool {
+        self.unflushed || self.flushing
+    }
+}
+
 impl Writes {
     fn new() -> Option<Self> {
         let mut parts = Vec::new();
         parts.try_reserve_exact(FIRST_PARTS).ok()?;
-        parts.push(Part { first: 0, unflushed: false, lost: 0, untold: false, holders: 0 });
+        parts.push(Part { first: 0, unflushed: false, flushing: false, lost: 0, untold: false, holders: 0 });
         Some(Self { parts, out: [None; MAX_CHAINS], losses: 0 })
     }
 
@@ -382,7 +391,8 @@ impl Writes {
     /// or the next holder, who may have only the other.
     fn join(&mut self) {
         self.parts.dedup_by(|part, before| {
-            let same = part.holders == 0 && (part.unflushed, part.untold) == (before.unflushed, before.untold);
+            let same = part.holders == 0
+                && (part.unflushed, part.flushing, part.untold) == (before.unflushed, before.flushing, before.untold);
             if same {
                 before.lost = before.lost.max(part.lost);
             }
@@ -406,12 +416,12 @@ impl Writes {
             self.within(&(write.0..write.1), |part| part.unflushed = true);
         }
         let parts = &mut self.parts;
-        let all = !parts.iter().any(|part| part.unflushed);
+        let all = !parts.iter().any(Part::at_risk);
         if all && !certain {
             return false;
         }
         self.losses += 1;
-        for part in parts.iter_mut().filter(|part| all || part.unflushed) {
+        for part in parts.iter_mut().filter(|part| all || part.at_risk()) {
             part.lost = self.losses;
             part.untold = true;
         }
@@ -521,6 +531,11 @@ impl Disk {
             if let Some(free) = writes.out.iter_mut().find(|write| write.is_none()) {
                 *free = Some((sector, sector + (bytes / SECTOR_BYTES) as u64));
             }
+        } else if kind == request_type::FLUSH {
+            // The writes that end from here on are for the next flush.
+            for part in &mut self.writes.lock().parts {
+                part.flushing |= core::mem::take(&mut part.unflushed);
+            }
         }
     }
 
@@ -545,12 +560,13 @@ impl Disk {
         if gone {
             self.lost.store(true, Ordering::Release);
         }
-        if verdict == Verdict::Good {
-            if kind == request_type::OUT {
-                writes.within(&(written.0..written.1), |part| part.unflushed = true);
-            } else if kind == request_type::FLUSH {
-                writes.within(&(0..u64::MAX), |part| part.unflushed = false);
+        if kind == request_type::FLUSH {
+            for part in &mut writes.parts {
+                let flushing = core::mem::take(&mut part.flushing);
+                part.unflushed |= flushing && verdict != Verdict::Good;
             }
+        } else if kind == request_type::OUT && verdict == Verdict::Good {
+            writes.within(&(written.0..written.1), |part| part.unflushed = true);
         }
         verdict
     }
