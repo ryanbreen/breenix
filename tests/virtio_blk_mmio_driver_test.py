@@ -621,13 +621,17 @@ fn flush_slot() {
 fn write_park() {
     match PARKS.fetch_add(1, Ordering::SeqCst) {
         0 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
-        // Slot 1's stand-in owner lets go outside the driver. A writer on
-        // other sectors (thread 3) takes the slot and retires its chain
-        // through the driver.
+        // Slot 1's stand-in owner lets go outside the driver: that slot is
+        // the sleeping writer's, and no later one takes it. Slot 0's lets go
+        // too: a writer on other sectors (thread 3) takes the second slot
+        // and retires its chain through the driver.
         1 => {
             with_engine(0, |engine| {
                 assert_eq!(engine.free_slots(), 0);
                 engine.unreserve(1);
+                let later = Place { turn: u64::MAX, kind: request_type::OUT };
+                assert_eq!(engine.reserve_in_turn(0x99, later, false), None, "a later write took the slot");
+                engine.unreserve(0);
             }).unwrap();
             block_wait_host::as_thread(3, || assert_eq!(write_sectors(0, 200, &[0x5a; 512]), Ok(())));
         }

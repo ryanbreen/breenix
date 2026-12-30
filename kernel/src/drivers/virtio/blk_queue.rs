@@ -24,9 +24,9 @@
 //! ranges are serialized when either writes, and a flush covers the whole
 //! device, so it waits for the writes in flight (section 5.2.6.2: a flush
 //! commits the writes completed before it was sent). Reads and later writes go
-//! on beside it. It has its place among them all the same: once those writes
-//! have ended, the next chain slot that gets free is the flush's, however many
-//! requests came after it (`reserve_in_turn`).
+//! on beside it. Requests that wait for a chain slot get one in the order in
+//! which they came, a flush among them, so none waits for more than those that
+//! came before it (`reserve_in_turn`).
 //!
 //! Virtio-scsi's request queue has the same chains with other ends (section
 //! 5.6.6.1): a longer header, and an answer that comes before the data of a
@@ -46,9 +46,9 @@ pub const MAX_DESCRIPTORS: u16 = 256;
 pub const MAX_QUEUE_SIZE: u16 = 32768;
 /// Chain slots per device.
 pub const MAX_CHAINS: usize = 16;
-/// Places in the row for a chain slot: a table's reads and its flush, and room
-/// for the flushes of other disks on the queue.
-const ROW: usize = 64;
+/// Places in the row for a chain slot: what the tables of four disks on one
+/// queue admit.
+const ROW: usize = 4 * (MAX_ADMITTED + 1);
 /// Data frames per chain.
 pub const MAX_SEGMENTS: usize = 16;
 /// Bytes in one data frame.
@@ -521,16 +521,15 @@ impl<R: RingMemory> BlkQueue<R> {
         Some(slot)
     }
 
-    /// `reserve` for the request with this place. A flush that `waits`, for it
-    /// has no chain yet, gets the next free slot: a request that came after it
-    /// takes one only if another is left for the flush, and for each read that
-    /// came before the flush and waits too. (The writes before a flush have
-    /// ended when it comes here.) One that gives up says so with `leave_row`.
+    /// `reserve` for the request with this place. One that `waits`, for it has no
+    /// chain yet, joins the row: a request that came after it takes a slot only
+    /// if another is left for each that came before it and waits. One that gives
+    /// up says so with `leave_row`.
     pub fn reserve_in_turn(&mut self, tag: u32, place: Place, waits: bool) -> Option<usize> {
         let slot = if self.may_reserve(place) { self.reserve(tag) } else { None };
         if slot.is_some() {
             self.leave_row(place.turn);
-        } else if waits && place.kind != request_type::OUT {
+        } else if waits {
             self.join_row(place);
         }
         slot
@@ -541,18 +540,9 @@ impl<R: RingMemory> BlkQueue<R> {
         self.free_slots() > self.ahead(place)
     }
 
-    /// How many free slots are for others that wait: for a flush, those that
-    /// came before it; for another request, the flushes that came before it and
-    /// those that came before them.
+    /// How many that came before this request wait for a slot.
     fn ahead(&self, place: Place) -> usize {
-        let row = &self.row[..self.row_len];
-        let last = if place.kind == request_type::FLUSH {
-            place.turn
-        } else {
-            let flushes = row.iter().filter(|other| other.kind == request_type::FLUSH && other.turn < place.turn);
-            flushes.map(|flush| flush.turn).max().unwrap_or(0)
-        };
-        row.iter().filter(|other| other.turn < place.turn && other.turn <= last).count()
+        self.row[..self.row_len].iter().filter(|other| other.turn < place.turn).count()
     }
 
     fn join_row(&mut self, place: Place) {
@@ -564,9 +554,9 @@ impl<R: RingMemory> BlkQueue<R> {
             self.row[self.row_len] = place;
             self.row_len += 1;
         } else if place.kind == request_type::FLUSH {
-            // A read without a place still gets a slot, but not before a flush.
-            if let Some(read) = row.iter_mut().find(|other| other.kind != request_type::FLUSH) {
-                *read = place;
+            // One without a place still gets a slot, once the row has room.
+            if let Some(other) = row.iter_mut().find(|other| other.kind != request_type::FLUSH) {
+                *other = place;
             }
         }
     }

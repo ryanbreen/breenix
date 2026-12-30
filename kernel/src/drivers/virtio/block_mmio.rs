@@ -58,9 +58,8 @@ struct BlockMmioRequestGate {
     /// Callers waiting for a range or for a chain slot.
     waiters: WaitQueue,
     write_ranges: AdmissionWait,
+    /// The writes and the flush that wait for a chain slot.
     write_chains: AdmissionWait,
-    /// The flush that waits for a chain slot: the next one is for it.
-    flush_chains: AdmissionWait,
 }
 
 struct BlockMmioRequestGuard<'a> {
@@ -92,7 +91,6 @@ impl BlockMmioRequestGate {
             waiters: WaitQueue::new(),
             write_ranges: AdmissionWait::new(),
             write_chains: AdmissionWait::new(),
-            flush_chains: AdmissionWait::new(),
         }
     }
 
@@ -234,8 +232,8 @@ impl BlockMmioRequestGate {
 
     /// A chain slot is free, or a request that waited for one gave up.
     fn slot_freed(&self) {
-        self.flush_chains.wake_all();
-        self.write_chains.wake_one();
+        // Each looks at the row, for it is the one whose turn it is that goes on.
+        self.write_chains.wake_all();
         self.waiters.notify_all();
     }
 
@@ -252,7 +250,6 @@ impl BlockMmioRequestGuard<'_> {
         self.gate.wedged.store(true, Ordering::Release);
         self.gate.write_ranges.wake_all();
         self.gate.write_chains.wake_all();
-        self.gate.flush_chains.wake_all();
         self.gate.waiters.notify_all();
     }
 }
@@ -788,7 +785,6 @@ fn drain_device(device_index: usize) {
             REQUEST_GATES[device_index].wedged.store(true, Ordering::Release);
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
             REQUEST_GATES[device_index].write_chains.wake_all_from_irq();
-            REQUEST_GATES[device_index].flush_chains.wake_all_from_irq();
             REQUEST_GATES[device_index].waiters.try_notify_from_irq(u32::MAX);
         }
         fence(Ordering::SeqCst);
@@ -1415,8 +1411,7 @@ fn wait_for_slot(device_index: usize, request: &BlockMmioRequestGuard<'_>, place
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
     if place.kind != request_type::IN {
-        let chains = if place.kind == request_type::FLUSH { &gate.flush_chains } else { &gate.write_chains };
-        if !chains.wait(Some(&request.custody), free) {
+        if !gate.write_chains.wait(Some(&request.custody), free) {
             return Err(PUBLICATION_REFUSED_ERROR);
         }
         return Ok(());
@@ -1715,7 +1710,6 @@ pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> R
         }
         gate.write_ranges.wake_all();
         gate.write_chains.wake_all();
-        gate.flush_chains.wake_all();
         gate.waiters.notify_all();
     }
     let retired = with_engine(device_index, |engine| {

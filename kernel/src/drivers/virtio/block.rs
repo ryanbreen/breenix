@@ -481,10 +481,8 @@ pub struct Channel {
     chain_bytes: usize,
     /// Callers waiting for a chain slot.
     waiters: crate::task::waitqueue::WaitQueue,
+    /// The writes and the flushes that wait for a chain slot.
     write_chains: AdmissionWait,
-    /// The flushes, one of each disk, that wait for a chain slot: the next ones
-    /// are for them.
-    flush_chains: AdmissionWait,
 }
 
 impl Channel {
@@ -566,7 +564,6 @@ impl Channel {
             chain_bytes,
             waiters: crate::task::waitqueue::WaitQueue::new(),
             write_chains: AdmissionWait::new(),
-            flush_chains: AdmissionWait::new(),
         })
         .map_err(|_| "no memory for a VirtIO block queue")
     }
@@ -662,7 +659,6 @@ impl Channel {
             self.completions[slot].completion.complete(tag);
         }
         self.write_chains.wake_all();
-        self.flush_chains.wake_all();
         self.waiters.notify_all();
     }
 
@@ -675,8 +671,8 @@ impl Channel {
 
     /// A chain slot is free, or a request that waited for one gave up.
     fn slot_freed(&self) {
-        self.flush_chains.wake_all();
-        self.write_chains.wake_one();
+        // Each looks at the row, for it is the one whose turn it is that goes on.
+        self.write_chains.wake_all();
         self.waiters.notify_all();
     }
 
@@ -703,8 +699,7 @@ impl Channel {
             return Err("Block request already in progress during early boot");
         }
         if place.kind != request_type::IN {
-            let chains = if place.kind == request_type::FLUSH { &self.flush_chains } else { &self.write_chains };
-            if !chains.wait(None, free) {
+            if !self.write_chains.wait(None, free) {
                 return Err(KILLED_ERROR);
             }
             return Ok(());
@@ -752,7 +747,6 @@ impl Channel {
         }
         if outcome == Drain::Broken {
             self.write_chains.wake_all_from_irq();
-            self.flush_chains.wake_all_from_irq();
             self.waiters.notify_all();
         }
         matches!(outcome, Drain::Broken | Drain::Stopped)

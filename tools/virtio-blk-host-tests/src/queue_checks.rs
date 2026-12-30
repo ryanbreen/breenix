@@ -392,7 +392,7 @@ fn a_flush_does_not_go_ahead_of_one_that_waits() {
 /// first: a request that came later takes only another one, and a read that came
 /// before the flush and waits too goes before it.
 #[test]
-fn a_chain_slot_goes_to_the_flush_that_waits() {
+fn a_chain_slot_goes_to_the_one_that_waits_longest() {
     let (_mem, _device, mut queue, _dma) = setup(MODERN);
     let chains = queue.chains();
     let place = |turn, kind| Place { turn, kind };
@@ -408,16 +408,22 @@ fn a_chain_slot_goes_to_the_flush_that_waits() {
         assert_eq!(queue.reserve_in_turn(1, refused, true), None, "{refused:?}");
     }
     assert_eq!(queue.reserve_in_turn(1, earlier, true), Some(held[0]));
-    // One more: the flush's. A second one is anybody's.
+    // One more: the flush's. A second one is the later read's, and not the
+    // write's that came after it.
     queue.unreserve(held[1]);
     for refused in later {
         assert_eq!(queue.reserve_in_turn(1, refused, true), None, "{refused:?}");
         assert!(!queue.may_reserve(refused));
     }
     queue.unreserve(held[2]);
-    assert!(queue.reserve_in_turn(1, later[1], true).is_some(), "the flush holds up more than one slot");
-    assert_eq!(queue.reserve_in_turn(1, later[0], true), None);
+    assert_eq!(queue.reserve_in_turn(1, later[1], true), None, "a write takes the slot of a read before it");
+    assert!(queue.reserve_in_turn(1, later[0], true).is_some(), "the flush holds up more than one slot");
     assert!(queue.reserve_in_turn(1, flush, true).is_some());
+    // A later read does not take the slot of a write that waits.
+    queue.unreserve(held[1]);
+    assert_eq!(queue.reserve_in_turn(1, place(35, request_type::IN), true), None);
+    queue.leave_row(35);
+    assert!(queue.reserve_in_turn(1, later[1], true).is_some());
     // A flush that gives up keeps no slot.
     let next = place(40, request_type::FLUSH);
     assert_eq!(queue.reserve_in_turn(1, next, true), None);
@@ -425,7 +431,6 @@ fn a_chain_slot_goes_to_the_flush_that_waits() {
     let last = place(50, request_type::OUT);
     assert_eq!(queue.reserve_in_turn(1, last, true), None);
     queue.leave_row(next.turn);
-    queue.leave_row(later[0].turn);
     assert!(queue.reserve_in_turn(1, last, true).is_some());
 }
 
