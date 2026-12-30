@@ -1,6 +1,6 @@
 //! Static relocations. AMD64 psABI §§4.4 and 10.3 and AAELF64 2025Q1 §5.7.
 
-use std::collections::hash_map::Entry;
+use std::collections::{hash_map::Entry, HashMap};
 
 use bobj::elf::aarch64::{self, *};
 use bobj::elf::amd64::*;
@@ -28,11 +28,11 @@ const ADR_MASK: u32 = 0x60ff_ffe0;
 const BRANCH_MASK: u32 = 0x03ff_ffff;
 const LO12_MASK: u32 = 0x003f_fc00;
 
-fn gotpcrel(kind: u32) -> bool {
+pub(crate) fn gotpcrel(kind: u32) -> bool {
     matches!(kind, R_GOTPCREL | R_GOTPCRELX | R_REX_GOTPCRELX)
 }
 
-fn aarch64_got(kind: u32) -> bool {
+pub(crate) fn aarch64_got(kind: u32) -> bool {
     matches!(kind, R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC)
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn amd64_field_width(kind: u32) -> Option<u64> {
     })
 }
 
-fn symbol_key(object: usize, index: u32, symbol: &ObjectSymbol) -> SymbolKey {
+pub(crate) fn symbol_key(object: usize, index: u32, symbol: &ObjectSymbol) -> SymbolKey {
     if symbol.binding == STB_LOCAL {
         SymbolKey::Local(object, index)
     } else {
@@ -113,7 +113,12 @@ fn relocation_name(kind: u32) -> &'static str {
         .unwrap_or("unknown AMD64 relocation")
 }
 
-fn relocation_error(object: &Object, target: &Section, rela: Rela, reason: &str) -> String {
+pub(crate) fn relocation_error(
+    object: &Object,
+    target: &Section,
+    rela: Rela,
+    reason: &str,
+) -> String {
     let symbol = &object.symbols[rela.symbol as usize];
     let name = if !symbol.name.is_empty() {
         display(&symbol.name)
@@ -185,7 +190,8 @@ pub(crate) fn veneer_skip(displacement: u64) -> std::result::Result<[u8; 4], &'s
 }
 
 impl Link {
-    pub(crate) fn allocate_got(&mut self) -> Result<()> {
+    /// Give a GOT slot to each symbol that needs one.
+    pub(crate) fn assign_got_slots(&mut self) -> Result<()> {
         let uses_got = match self.machine() {
             Machine::Amd64 => gotpcrel,
             Machine::Aarch64 => aarch64_got,
@@ -225,6 +231,10 @@ impl Link {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn allocate_got(&mut self) -> Result<()> {
         let size = (self.got_slots.len() as u64)
             .checked_mul(GOT_ENTRY_SIZE)
             .ok_or("bld: GOT size overflow")?;
@@ -388,6 +398,10 @@ impl Link {
                 None if symbol.name.as_ref() == b"__ehdr_start" => {
                     return Ok(Some(self.script.base))
                 }
+                // The loader fills in what a shared object takes from another one.
+                None if self.shared.is_some() => {
+                    return Ok(Some(self.stub_address(&symbol.name).unwrap_or(0)))
+                }
                 None if symbol.binding == STB_WEAK => return Ok(None),
                 None => return Err("undefined symbol"),
                 Some(global) if global.definition == Definition::Common => {
@@ -452,6 +466,57 @@ impl Link {
             }
         }
         Ok(())
+    }
+
+    /// Apply the relocations of a section that no load has, which `bytes` starts with. DWARF
+    /// says nothing of an address whose code is gone, and the tools take the highest one for
+    /// that, or the one below it in the lists where the highest has a meaning.
+    pub(crate) fn relocate_debug(
+        &self,
+        id: SectionId,
+        name: &[u8],
+        offsets: &HashMap<SectionId, u64>,
+        bytes: &mut [u8],
+    ) {
+        let object = &self.objects[id.0];
+        let gone = match name {
+            b".debug_ranges" | b".debug_loc" => u64::MAX - 1,
+            _ => u64::MAX,
+        };
+        for &table in &self.section(id).relocation_tables {
+            for rela in &object.relocations[table].entries {
+                let width = match (object.machine, rela.kind) {
+                    (Machine::Amd64, R_64) | (Machine::Aarch64, R_AARCH64_ABS64) => 8,
+                    (Machine::Amd64, R_32) | (Machine::Aarch64, R_AARCH64_ABS32) => 4,
+                    // A thread's variable has no address here.
+                    _ => continue,
+                };
+                let place = usize::try_from(rela.offset).ok();
+                let Some(field) = place.and_then(|start| bytes.get_mut(start..)?.get_mut(..width))
+                else {
+                    continue;
+                };
+                let symbol = &object.symbols[rela.symbol as usize];
+                let origin = match self.globals.get(symbol.name.as_ref()) {
+                    Some(global) if symbol.binding != STB_LOCAL => global.origin,
+                    _ => (id.0, rela.symbol as usize),
+                };
+                let symbol = &self.objects[origin.0].symbols[origin.1];
+                let target = (origin.0, usize::from(symbol.section));
+                let section = self.objects[target.0].sections.get(target.1);
+                let value = match (offsets.get(&target), section) {
+                    (Some(&start), _) => start
+                        .wrapping_add(symbol.value)
+                        .wrapping_add_signed(rela.addend),
+                    (None, Some(section)) if section.live => (self.script.base
+                        + section.output_offset)
+                        .wrapping_add(symbol.value)
+                        .wrapping_add_signed(rela.addend),
+                    _ => gone,
+                };
+                field.copy_from_slice(&value.to_le_bytes()[..width]);
+            }
+        }
     }
 
     fn apply_amd64_relocation(

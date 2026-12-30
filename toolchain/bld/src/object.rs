@@ -7,15 +7,18 @@ use std::rc::Rc;
 
 use bobj::ar;
 use bobj::elf::{
-    Elf, Header, Rela, SectionHeader, Symbol, ET_DYN, ET_REL, PT_TLS, SHF_ALLOC, SHF_GROUP,
-    SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS,
-    SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_TLS,
+    Elf, Rela, SectionHeader, Symbol, ET_DYN, ET_REL, SHF_ALLOC, SHF_GROUP, SHF_WRITE, SHN_ABS,
+    SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS, SHT_PROGBITS, SHT_REL,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_OBJECT,
+    STT_TLS,
 };
 
 use crate::eh_frame::Frames;
 use crate::input::{find_library, read_file, ReadSource};
+use crate::layout::Image;
 use crate::script::Script;
-use crate::{align_up, display, Input, InputName, Machine, Result};
+use crate::shared::{Library, Shared};
+use crate::{align_up, display, Input, InputName, Machine, Result, IMAGE_BASE};
 
 #[derive(Default)]
 pub(crate) struct Section {
@@ -69,6 +72,9 @@ pub(crate) struct RelocationTable {
 }
 
 const GRP_COMDAT: u32 = 1;
+const SHF_COMPRESSED: u64 = 0x800;
+// The section stays though nothing refers to it, as in GNU ld 2.36 and later.
+pub(crate) const SHF_GNU_RETAIN: u64 = 0x20_0000;
 
 pub(crate) struct Group {
     pub(crate) section: usize,
@@ -269,6 +275,11 @@ impl Object {
         Some(&bytes[offset..offset + section.header.size as usize])
     }
 
+    /// Whether the object is a file, and not made by the linker.
+    pub(crate) fn is_input(&self) -> bool {
+        self.backing.is_some()
+    }
+
     pub(crate) fn section_error(&self, section: &Section, reason: &str) -> String {
         format!("{}: {}: {reason}", self.path, display(&section.name))
     }
@@ -422,6 +433,7 @@ pub(crate) struct Global {
 
 pub(crate) struct Link {
     pub(crate) script: Script,
+    pub(crate) shared: Option<Shared>,
     gc: bool,
     allow_multiple_definition: bool,
     signatures: HashSet<Box<[u8]>>,
@@ -444,9 +456,10 @@ impl Link {
         gc: bool,
         relocatable: bool,
         allow_multiple_definition: bool,
+        shared: Option<Shared>,
     ) -> Self {
         let mut globals = HashMap::new();
-        if !relocatable {
+        if !relocatable && shared.is_none() {
             globals.insert(
                 script.entry.as_slice().into(),
                 Global {
@@ -457,6 +470,7 @@ impl Link {
         }
         Self {
             script,
+            shared,
             gc,
             allow_multiple_definition,
             signatures: HashSet::new(),
@@ -501,7 +515,13 @@ impl Link {
             } else if bytes.starts_with(b"\x7fELF")
                 && bytes.get(16..18) == Some(&ET_DYN.to_le_bytes())
             {
-                self.check_shared_library(&path, &bytes, input)?;
+                if let Some(shared) = &mut self.shared {
+                    shared
+                        .libraries
+                        .push(Library::read(&path, &bytes, input.as_needed)?);
+                } else {
+                    self.check_shared_library(&path, &bytes, input)?;
+                }
             } else {
                 let size = bytes.len();
                 self.include_object(Object::parse(path, bytes, 0, size)?, None)?;
@@ -607,7 +627,7 @@ impl Link {
                     continue;
                 }
                 SHN_COMMON => {
-                    if !symbol.value.is_power_of_two() || symbol.value > self.script.base {
+                    if !symbol.value.is_power_of_two() || symbol.value > IMAGE_BASE {
                         return Err(format!(
                             "{}: {}: invalid common symbol alignment",
                             object.path,
@@ -647,154 +667,215 @@ impl Link {
         Ok(())
     }
 
-    pub(crate) fn write_executable_symbols(&self, bytes: &mut Vec<u8>) -> Result<()> {
-        let located = |error: bobj::Error| format!("bld: cannot add executable symbols: {error}");
-        let elf = Elf::parse(bytes).map_err(located)?;
-        let mut header = elf.header();
-        let mut sections = (0..elf.section_count())
-            .map(|index| elf.section(index).map_err(located))
-            .collect::<Result<Vec<_>>>()?;
-        if header.section_count > SHN_LORESERVE - 3 {
-            return Err("bld: executable symbol tables exceed section count limit".into());
-        }
-        let tls_base = (0..elf.program_count())
-            .map(|index| elf.program(index).map_err(located))
-            .find_map(|program| match program {
-                Ok(program) if program.kind == PT_TLS => Some(Ok(program.virtual_address)),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .transpose()?;
-        let mut section_names = elf
-            .section_data(usize::from(header.section_names))
-            .map_err(located)?
-            .expect("generated section name table has file data")
-            .to_vec();
-        let symtab_name = add_string(&mut section_names, b".symtab")?;
-        let strtab_name = add_string(&mut section_names, b".strtab")?;
+    /// ELF gABI §5.4: references and the prevailing definition together. A discarded
+    /// definition must not change the surviving definition's visibility.
+    pub(crate) fn visibility(&self, global: &Global) -> u8 {
+        let symbol = &self.objects[global.origin.0].symbols[global.origin.1];
+        merge_visibility(global.reference_visibility, symbol.other & 7)
+    }
 
-        let allocated = self.objects.iter().flat_map(|object| &object.sections);
-        let rules: HashSet<_> = allocated
-            .filter(|section| section.live && section.eligible())
-            .filter_map(|section| section.output.map(|(rule, _)| rule))
-            .collect();
-        // The section headers list nonempty script outputs in rule order,
-        // then orphans. Each orphan carries its unique section-name offset.
-        let mut rule_index = 0..self.script.rules.len();
-        let mut by_rule = vec![0; self.script.rules.len()];
-        let mut by_name = HashMap::new();
-        for index in 1..header.section_names {
-            if let Some(rule) = rule_index.find(|rule| rules.contains(rule)) {
-                by_rule[rule] = index;
-            } else {
-                by_name.insert(sections[usize::from(index)].name, index);
+    /// The address and size of a definition that the output keeps, and its input section.
+    pub(crate) fn placed(&self, global: &Global) -> Option<(u64, u64, SectionId)> {
+        let (object, index) = global.origin;
+        let symbol = &self.objects[object].symbols[index];
+        let (id, value, size) = if global.definition == Definition::Common {
+            (self.common?, global.common_offset, global.common_size)
+        } else {
+            (
+                (object, usize::from(symbol.section)),
+                symbol.value,
+                symbol.size,
+            )
+        };
+        let input = self.objects[id.0].sections.get(id.1)?;
+        let kept = input.eligible() && input.live && value <= input.header.size;
+        kept.then(|| (self.script.base + input.output_offset + value, size, id))
+    }
+
+    /// Write what no load has: the symbol table, and debugging information unless `strip_debug`.
+    /// Breenix's debuggers and Rust's backtraces read both from the file.
+    pub(crate) fn write_symbols(&self, image: &mut Image, strip_debug: bool) -> Result<()> {
+        let mut symbols = [Vec::new(), Vec::new()]; // Local symbols precede the others (gABI §5.1).
+        let mut strings = vec![0];
+        let tls_base = image.tls_base();
+        let mut add =
+            |local: bool, name: &[u8], symbol: &ObjectSymbol, other, section, value, size: u64| {
+                let value = if symbol.kind == STT_TLS && section != SHN_ABS {
+                    tls_base
+                        .and_then(|base| u64::checked_sub(value, base))
+                        .ok_or_else(|| {
+                            format!("bld: {}: TLS symbol has no template", display(name))
+                        })?
+                } else {
+                    value
+                };
+                let table = &mut symbols[usize::from(!local)];
+                let binding = if local { STB_LOCAL } else { symbol.binding };
+                table.extend_from_slice(&add_string(&mut strings, name)?.to_le_bytes());
+                table.push((binding << 4) | symbol.kind);
+                table.push(other);
+                table.extend_from_slice(&u16::to_le_bytes(section));
+                table.extend_from_slice(&value.to_le_bytes());
+                table.extend_from_slice(&size.to_le_bytes());
+                Ok::<_, String>(())
+            };
+        for (object_id, object) in self.objects.iter().enumerate() {
+            for symbol in &object.symbols {
+                let id = (object_id, usize::from(symbol.section));
+                if symbol.binding == STB_LOCAL
+                    && matches!(symbol.kind, STT_FUNC | STT_OBJECT)
+                    && !symbol.name.is_empty()
+                {
+                    if let Some(section) = object.sections.get(id.1).filter(|section| section.live)
+                    {
+                        let address = self.script.base + section.output_offset + symbol.value;
+                        add(
+                            true,
+                            &symbol.name,
+                            symbol,
+                            symbol.other,
+                            image.section_index(id),
+                            address,
+                            symbol.size,
+                        )?;
+                    }
+                }
             }
         }
         let mut globals: Vec<_> = self.globals.iter().collect();
         globals.sort_unstable_by_key(|(name, _)| *name);
-        let mut strings = vec![0];
-        let mut symbols = vec![0; 24]; // ELF gABI §§5.1, 5.6: STN_UNDEF.
         for (name, global) in globals {
             if global.definition == Definition::Undefined {
                 continue;
             }
             let (object, index) = global.origin;
             let symbol = &self.objects[object].symbols[index];
-            // Merge references with the prevailing definition. A discarded
-            // definition must not change the surviving definition's visibility.
-            let visibility = merge_visibility(global.reference_visibility, symbol.other & 7);
-            if matches!(visibility, 1 | 2 | 6) {
-                continue;
-            }
-            let (section, address, size) = if symbol.section == SHN_ABS {
-                (SHN_ABS, symbol.value, symbol.size)
-            } else {
-                let (id, value, size) = if global.definition == Definition::Common {
-                    let Some(id) = self.common else { continue };
-                    (id, global.common_offset, global.common_size)
-                } else {
-                    (
-                        (object, usize::from(symbol.section)),
+            let visibility = self.visibility(global);
+            // ELF gABI §5.4: no other component sees a hidden symbol, so it becomes local.
+            let local = matches!(visibility, 1 | 2 | 6);
+            let other = (symbol.other & !7) | visibility;
+            if symbol.section == SHN_ABS {
+                if !local {
+                    add(
+                        false,
+                        name,
+                        symbol,
+                        other,
+                        SHN_ABS,
                         symbol.value,
                         symbol.size,
-                    )
-                };
-                let input = self.section(id);
-                if !input.eligible() || !input.live {
-                    continue;
+                    )?;
                 }
-                if value > input.header.size {
-                    return Err(format!(
-                        "{}: {}: symbol offset outside section",
-                        self.objects[object].path,
-                        display(name)
-                    ));
-                }
-                let section = match input.output {
-                    Some((rule, _)) => by_rule[rule],
-                    None => by_name[&input.output_name],
-                };
-                let address = self.script.base + input.output_offset + value;
-                let address = if symbol.kind == STT_TLS {
-                    tls_base
-                        .and_then(|base| address.checked_sub(base))
-                        .ok_or_else(|| {
-                            format!(
-                                "{}: {}: TLS symbol has no template",
-                                self.objects[object].path,
-                                display(name)
-                            )
-                        })?
-                } else {
-                    address
-                };
-                (section, address, size)
-            };
-            let name = add_string(&mut strings, name)?;
-            symbols.extend_from_slice(&name.to_le_bytes());
-            symbols.push((symbol.binding << 4) | symbol.kind);
-            symbols.push((symbol.other & !7) | visibility);
-            symbols.extend_from_slice(&section.to_le_bytes());
-            symbols.extend_from_slice(&address.to_le_bytes());
-            symbols.extend_from_slice(&size.to_le_bytes());
+                continue;
+            }
+            if let Some((address, size, id)) = self.placed(global) {
+                add(
+                    local,
+                    name,
+                    symbol,
+                    other,
+                    image.section_index(id),
+                    address,
+                    size,
+                )?;
+            } else if self.objects[object]
+                .sections
+                .get(usize::from(symbol.section))
+                .is_some_and(|section| section.live && symbol.value > section.header.size)
+            {
+                return Err(format!(
+                    "{}: {}: symbol offset outside section",
+                    self.objects[object].path,
+                    display(name)
+                ));
+            }
         }
 
-        // The section-name table sits after the last file-backed load. Move
-        // only the non-loadable tail to make room for the two new tables.
-        let names = &mut sections[usize::from(header.section_names)];
-        bytes.truncate(names.offset as usize);
-        names.size = section_names.len() as u64;
-        bytes.extend_from_slice(&section_names);
-        bytes.resize((bytes.len() + 7) & !7, 0);
-        sections.push(SectionHeader {
-            name: symtab_name,
+        let mut tail = image.tail()?;
+        let debug = self.debug_sections(strip_debug);
+        let mut offsets = HashMap::new();
+        for (_, inputs) in &debug {
+            let mut size = 0;
+            for &id in inputs {
+                let header = &self.section(id).header;
+                size =
+                    align_up(size, header.alignment.max(1)).ok_or("bld: debug layout overflow")?;
+                offsets.insert(id, size);
+                size += header.size;
+            }
+        }
+        for (name, inputs) in &debug {
+            let mut bytes = Vec::new();
+            for &id in inputs {
+                bytes.resize(offsets[&id] as usize, 0);
+                let section = self.section(id);
+                bytes.extend_from_slice(self.objects[id.0].data(section).unwrap_or_default());
+                let start = offsets[&id] as usize;
+                self.relocate_debug(id, name, &offsets, &mut bytes[start..]);
+            }
+            let first = self.section(inputs[0]).header;
+            let header = SectionHeader {
+                kind: SHT_PROGBITS,
+                flags: first.flags & !SHF_GROUP,
+                entry_size: first.entry_size,
+                alignment: inputs
+                    .iter()
+                    .map(|&id| self.section(id).header.alignment)
+                    .max()
+                    .unwrap_or(1),
+                ..SectionHeader::default()
+            };
+            tail.add(name, header, &bytes)?;
+        }
+        let [local, mut other] = symbols;
+        let mut table = vec![0; 24]; // ELF gABI §§5.1, 5.6: STN_UNDEF.
+        table.extend(local);
+        let info = u32::try_from(table.len() / 24).map_err(|_| "bld: too many symbols")?;
+        table.append(&mut other);
+        let header = SectionHeader {
             kind: SHT_SYMTAB,
-            offset: bytes.len() as u64,
-            size: symbols.len() as u64,
-            link: u32::from(header.section_count) + 1,
-            info: 1,
+            link: u32::from(tail.next_index()) + 1,
+            info,
             alignment: 8,
             entry_size: 24,
             ..SectionHeader::default()
-        });
-        bytes.extend_from_slice(&symbols);
-        sections.push(SectionHeader {
-            name: strtab_name,
+        };
+        tail.add(b".symtab", header, &table)?;
+        let header = SectionHeader {
             kind: SHT_STRTAB,
-            offset: bytes.len() as u64,
-            size: strings.len() as u64,
             alignment: 1,
             ..SectionHeader::default()
-        });
-        bytes.extend_from_slice(&strings);
-        bytes.resize((bytes.len() + 7) & !7, 0);
-        header.section_offset = bytes.len() as u64;
-        header.section_count += 2;
-        for section in sections {
-            bytes.extend_from_slice(&section.to_bytes());
-        }
-        bytes[..Header::SIZE].copy_from_slice(&header.to_bytes());
+        };
+        tail.add(b".strtab", header, &strings)?;
+        tail.finish(image);
         Ok(())
+    }
+
+    /// The sections that no load has, by the names that the output keeps.
+    fn debug_sections(&self, strip_debug: bool) -> Vec<(&[u8], Vec<SectionId>)> {
+        let mut found: Vec<(&[u8], Vec<SectionId>)> = Vec::new();
+        let mut by_name = HashMap::new();
+        for (object_id, object) in self.objects.iter().enumerate() {
+            for (index, section) in object.sections.iter().enumerate().skip(1) {
+                // rustc reads a crate's metadata from the .rustc section of its shared object.
+                let wanted = section.name.starts_with(b".debug_") && !strip_debug
+                    || section.name.as_ref() == b".rustc" && self.shared.is_some();
+                if wanted
+                    && !section.discarded
+                    && section.header.kind == SHT_PROGBITS
+                    && section.header.flags & (SHF_ALLOC | SHF_COMPRESSED) == 0
+                    && section.header.size != 0
+                {
+                    let next = found.len();
+                    let at = *by_name.entry(section.name.as_ref()).or_insert(next);
+                    if at == next {
+                        found.push((&section.name, Vec::new()));
+                    }
+                    found[at].1.push((object_id, index));
+                }
+            }
+        }
+        found
     }
 
     pub(crate) fn section(&self, (object, section): SectionId) -> &Section {
@@ -843,7 +924,7 @@ impl Link {
                 section.output = self.script.match_section(&section.name);
                 let keep = section.output.is_some_and(|(rule, selector)| {
                     self.script.rules[rule].selectors[selector].keep
-                });
+                }) || section.header.flags & SHF_GNU_RETAIN != 0;
                 if !self.gc || keep {
                     section.live = true;
                     if self.gc {
@@ -855,17 +936,24 @@ impl Link {
         if !self.gc {
             return;
         }
-        // GNU ld §2.1: follow relocation edges from ENTRY and KEEP roots.
-        let entry = self
-            .globals
-            .get_mut(self.script.entry.as_slice())
-            .expect("entry was registered when the link was created");
-        match entry.definition {
-            Definition::Undefined => {}
-            Definition::Common => entry.live_common = true,
-            Definition::Weak | Definition::Strong => {
-                let (object, symbol) = entry.origin;
-                self.mark_symbol(object, symbol, &mut pending);
+        // GNU ld §2.1: follow relocation edges from ENTRY and KEEP roots. A shared object
+        // has the symbols that it exports in the place of an entry.
+        let roots = match self.shared {
+            Some(_) => self.exported(),
+            None => vec![self.script.entry.as_slice().into()],
+        };
+        for name in roots {
+            let root = self
+                .globals
+                .get_mut(&name)
+                .expect("a root is a known global");
+            match root.definition {
+                Definition::Undefined => {}
+                Definition::Common => root.live_common = true,
+                Definition::Weak | Definition::Strong => {
+                    let (object, symbol) = root.origin;
+                    self.mark_symbol(object, symbol, &mut pending);
+                }
             }
         }
         let mut visited_groups = HashSet::new();
@@ -970,7 +1058,7 @@ impl Link {
     }
 }
 
-fn add_string(table: &mut Vec<u8>, name: &[u8]) -> Result<u32> {
+pub(crate) fn add_string(table: &mut Vec<u8>, name: &[u8]) -> Result<u32> {
     let offset = u32::try_from(table.len())
         .map_err(|_| "bld: executable string table exceeds the ELF offset limit")?;
     table.extend_from_slice(name);

@@ -105,6 +105,14 @@ impl Script {
         Ok(script)
     }
 
+    pub(crate) fn defines(&self, name: &[u8]) -> bool {
+        let inside = self.rules.iter().flat_map(|rule| &rule.assignments);
+        self.assignments
+            .iter()
+            .chain(inside.map(|(_, assignment)| assignment))
+            .any(|assignment| assignment.name == name)
+    }
+
     pub(crate) fn unwind_output(&mut self, name: &[u8]) -> Result<(usize, usize)> {
         let mut matching = self
             .rules
@@ -590,10 +598,17 @@ mod tests {
             );
         }
 
-        let number = String::from_utf8_lossy(script)
-            .replace("MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))", "64");
+        let number =
+            String::from_utf8_lossy(script).replace("MAX(ALIGNOF(.tdata), ALIGNOF(.tbss))", "64");
         let rules = Script::parse(path, number.as_bytes()).ok().unwrap().rules;
-        assert_eq!(rules.iter().find(|rule| rule.name == b".tdata").unwrap().align, 64);
+        assert_eq!(
+            rules
+                .iter()
+                .find(|rule| rule.name == b".tdata")
+                .unwrap()
+                .align,
+            64
+        );
 
         for (from, to) in [
             ("0x40000000", "0x10000000000000000"),

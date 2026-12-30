@@ -9,6 +9,7 @@ mod object;
 mod relocatable;
 mod relocate;
 mod script;
+mod shared;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -21,6 +22,7 @@ use bobj::elf::{aarch64::EM_AARCH64, EM_X86_64};
 use input::{FileSource, ReadSource};
 use object::{Definition, Link};
 use script::Script;
+use shared::Shared;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -58,7 +60,8 @@ impl Machine {
 }
 
 const USAGE: &str = "usage: bld -o OUTPUT [-nostdlib] [-r | [-T SCRIPT] [--gc-sections] [--eh-frame-hdr]] [-Map FILE]\n\
-       \x20      [-s | --strip-all | -S | --strip-debug]\n\
+       \x20      [-shared [-soname NAME] [--version-script FILE]]\n\
+       \x20      [-s | --strip-all | -S | --strip-debug] [-static]\n\
        \x20      [-L DIRECTORY] [-Bstatic | -Bdynamic] [-l NAME | -l:FILE]\n\
        \x20      [--whole-archive | --no-whole-archive | --start-group |\n\
        \x20       --end-group | OBJECT | ARCHIVE] ...";
@@ -88,6 +91,10 @@ struct Options {
     allow_multiple_definition: bool,
     executable_symbols: bool,
     strip_all: bool,
+    strip_debug: bool,
+    shared: bool,
+    soname: Option<OsString>,
+    exports: Option<PathBuf>,
 }
 
 impl Options {
@@ -98,6 +105,8 @@ impl Options {
         let mut whole_archive = false;
         let mut static_only = false;
         let mut as_needed = false;
+        let mut all_static = false;
+        let mut own_search = true;
         while let Some(arg) = args.next() {
             // GNU ld §2.1 allows attached operands for these short options.
             let (flag, attached) = match arg.as_encoded_bytes() {
@@ -132,8 +141,10 @@ impl Options {
                     continue;
                 }
                 // GNU ld 2.45 §2.1 disables implicit library search.
-                // bld has no implicit library search directories.
-                b"-nostdlib" => continue,
+                b"-nostdlib" => {
+                    own_search = false;
+                    continue;
+                }
                 b"-L" => {
                     options.search.push(operand()?.into());
                     continue;
@@ -155,12 +166,42 @@ impl Options {
                     options.executable_symbols = true;
                     continue;
                 }
-                // Executables already have a non-executable PT_GNU_STACK.
-                b"-z" if operand()? == "noexecstack" => continue,
+                // An output has a non-executable PT_GNU_STACK, and a shared object
+                // is loaded with all its relocations applied and PT_GNU_RELRO.
+                b"-z" if matches!(operand()?.as_bytes(), b"noexecstack" | b"now" | b"relro") => {
+                    continue
+                }
+                b"-shared" | b"--shared" => {
+                    options.shared = true;
+                    continue;
+                }
+                b"-static" | b"--static" => {
+                    all_static = true;
+                    continue;
+                }
+                b"-soname" | b"--soname" | b"-h" => {
+                    options.soname = Some(operand()?);
+                    continue;
+                }
+                b"--version-script" => options.exports.insert(PathBuf::new()),
+                [b'-', b's', b'o', b'n', b'a', b'm', b'e', b'=', name @ ..]
+                | [b'-', b'-', b's', b'o', b'n', b'a', b'm', b'e', b'=', name @ ..] => {
+                    options.soname = Some(OsStr::from_bytes(name).to_os_string());
+                    continue;
+                }
+                flag if flag.starts_with(b"--version-script=") => {
+                    let path = OsStr::from_bytes(&flag[b"--version-script=".len()..]);
+                    options.exports = Some(path.into());
+                    continue;
+                }
+                // An exported name without a definition is no error, and
+                // each definition binds in its object.
+                b"--no-undefined-version" | b"-Bsymbolic" => continue,
                 // GNU ld §2.1 applies this optimization to shared output.
                 b"-O1" => continue,
                 b"-S" | b"--strip-debug" => {
                     options.executable_symbols = true;
+                    options.strip_debug = true;
                     continue;
                 }
                 b"-s" | b"--strip-all" => {
@@ -235,13 +276,36 @@ impl Options {
             return Err("bld: -r cannot be combined with -T or --gc-sections".into());
         }
         if options.relocatable && options.strip_all {
-            return Err("bld: -r cannot be combined with --strip-all: relocations name symbols".into());
+            return Err(
+                "bld: -r cannot be combined with --strip-all: relocations name symbols".into(),
+            );
         }
         if options.relocatable && options.eh_frame_hdr {
             return Err("bld: -r cannot be combined with --eh-frame-hdr".into());
         }
+        if options.shared && (options.relocatable || options.map.is_some()) {
+            return Err("bld: -shared cannot be combined with -r or -Map".into());
+        }
+        if !options.shared && options.exports.is_some() {
+            return Err("bld: --version-script needs -shared".into());
+        }
+        if all_static && !options.shared {
+            for input in options.inputs.iter_mut().flatten() {
+                input.static_only = true;
+            }
+        }
+        // As in a compiler's own folder, the libraries for programs are beside the linker's.
+        if let Some(lib) = own_libraries().filter(|_| own_search) {
+            options.search.push(lib);
+        }
         Ok(options)
     }
+}
+
+/// `../lib` from the folder of this program.
+fn own_libraries() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.parent()?.join("lib")).filter(|lib| lib.is_dir())
 }
 
 fn align_up(value: u64, align: u64) -> Option<u64> {
@@ -283,17 +347,29 @@ fn write_map(path: &Path, link: &Link, relocatable: bool) -> io::Result<()> {
 
 fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
     let script = match options.script {
+        // The scripts of programs do not fit an object without a fixed address.
+        _ if options.shared => shared::script()?,
         Some((path, prior_search_paths)) => {
             let path = input::find_script(path, &options.search[..prior_search_paths])?;
             Script::parse(&path, &input::read_file(&path, source)?)?
         }
         None => Script::default(),
     };
+    let shared = if options.shared {
+        let exports = match &options.exports {
+            Some(path) => Some(shared::exports(path, &input::read_file(path, source)?)?),
+            None => None,
+        };
+        Some(Shared::new(options.soname.as_deref(), exports))
+    } else {
+        None
+    };
     let mut link = Link::new(
         script,
         options.gc,
         options.relocatable,
         options.allow_multiple_definition,
+        shared,
     );
     for group in options.inputs {
         link.include_group(&group, &options.search, source)?;
@@ -315,16 +391,28 @@ fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
             .transpose()?
             .flatten();
         link.allocate_common()?;
+        link.assign_got_slots()?;
+        if options.shared {
+            link.allocate_shared()?;
+        }
         link.allocate_got()?;
         let mut image = layout::Image::new(&mut link, index.as_ref())?;
-        let entry = link.entry_address()?;
+        let entry = if options.shared {
+            link.check_absolute()?;
+            0
+        } else {
+            link.entry_address()?
+        };
         link.relocate(&mut image)?;
+        if options.shared {
+            link.write_shared(&mut image)?;
+        }
         if let Some(index) = index {
             index.write(&link, &mut image)?;
         }
         image.write_headers(&link, entry);
-        if options.executable_symbols && !options.strip_all {
-            link.write_executable_symbols(&mut image.bytes)?;
+        if (options.executable_symbols || options.shared) && !options.strip_all {
+            link.write_symbols(&mut image, options.strip_debug)?;
         }
         (image.bytes, 0o777, "executable")
     };
