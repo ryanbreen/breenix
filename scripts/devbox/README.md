@@ -33,31 +33,29 @@ output parent to create the versioned copy without modifying the box.
 
 ## Move the x86-64 Rust library
 
-The x86-64 program build refuses a library that is not the commit
-`rust-fork.toml` pins. After that pin moves, capture the library on the Mac
-with the K5 Mac twin, record it, and stage a new version. It takes about two
-minutes, and needs no box and no boot. The compiler, Cargo, linker, and
-runtime stay the same, so they come from the version it replaces. `$twin` is
-the `bin/rustc` of the extracted compiler described below.
+The x86-64 commands are compiled against the Rust library of the toolchain,
+and linked with the C library and the linker script of the commit that they
+are built from. The build makes those two itself, so a change in
+`libs/libbreenix-libc` needs no new toolchain.
+
+The Rust library comes only with a toolchain. The program build stops when its
+sources are newer: `rust-fork.toml`, the standard library's overlay in
+`toolchain/targets/e6`, `x86_64-breenix.json`, or `libs/libc`. One command
+makes the new toolchain, in about two minutes, with no box and no boot:
 
 ```sh
-store="$HOME/.local/share/breenix/toolchain"
-old="$HOME/Library/Caches/breenix-devbox/toolchain-e6"  # and id, its current version
-userspace/programs/build.sh --arch x86_64 -p pgrep      # builds libc.a too
-scripts/rust-host/e6_toolchain.py capture --arch x86_64 --twin "$twin" --out "$store/e6/x86_64-new"
-scripts/rust-host/e6_toolchain.py record --arch x86_64 --twin "$twin" --capture "$store/e6/x86_64-new" \
-    --bld "$old/toolchain/$id/bin" --kd "$old/runtime/$id"
-scripts/devbox/toolchain.py stage --arch x86_64 --out "$old/toolchain" --fixture "$store/e6/x86_64-new" \
-    --artifacts DIR --cargo "$old/toolchain/$id/bin/cargo" \
-    --bld "$old/toolchain/$id/bin" --kd "$old/runtime/$id"
+scripts/devbox/toolchain.py renew  # --version DIR, or BREENIX_E6_DEVBOX
 ```
 
-Build and capture in one [lane](../../docs/lanes.md) command, and record in
-your own worktree, because it changes a tracked file. `DIR` holds that
-version's `bin/rustc` and `lib/librustc_driver-*.so`, side by side. Put the new
-`MANIFEST.json`'s SHA-256 in `manifest_sha` in `bcargo`, replay the x86-64
-self-host and D1 Mac receipts under `toolchain/rust-host/`, and set
-`BREENIX_E6_DEVBOX` to the new version. The old one stays beside it.
+The compiler, Cargo, linker, and runtime stay the same, so they come from the
+version it replaces, which stays beside the new one. It writes
+`toolchain/rust-host/e6/x86_64.json` and the pins in `bcargo`: run it in your
+own worktree, and commit both. Then replay the x86-64 self-host and D1 Mac
+receipts under `toolchain/rust-host/`, and set `BREENIX_E6_DEVBOX` to the new
+version.
+
+A box that compiles for itself uses the C library in its toolchain, as it was
+when that was made. `bdev sync-userland` says so when it is older.
 
 ## Build the x86 development image
 

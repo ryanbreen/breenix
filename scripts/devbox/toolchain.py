@@ -134,6 +134,44 @@ def stage(arch, out, records, *, artifacts, sysroot, targets, fixture, cargo, bl
     return toolchain_id
 
 
+BCARGO = ROOT / 'userspace/commands/btest/bootstrap/bcargo'
+
+
+def renew(version):
+    """Make the x86-64 toolchain again with this commit's Rust library, and record it. Return the new version's ID.
+
+    The compiler, Cargo, linker, and runtime stay those of `version`, beside which the new one is staged."""
+    import dev_base as builder
+    arch, version = 'x86_64', version.resolve()
+    if toolchain_arch(verify_version(version)) != arch:
+        raise ValueError(f'{version.name} is not an {arch} toolchain')
+    out, runtime = version.parent, runtime_path(version.parent, version.name)
+    twin, _ = builder.mac_twins()
+    # One small program brings the C library and the library sources that the capture reads.
+    env = {name: value for name, value in os.environ.items() if name not in ('BREENIX_E6_DEVBOX', 'BREENIX_DEV_BASE')}
+    subprocess.run([ROOT / 'userspace/programs/build.sh', '--arch', arch, '-p', 'pgrep'], env=env, stdout=sys.stderr,
+                   check=True)
+    with tempfile.TemporaryDirectory(prefix='.devbox-renew-', dir=out.parent) as temporary:
+        capture, artifacts = Path(temporary) / 'capture', Path(temporary) / 'rustc'
+        e6_toolchain.capture(arch, twin, capture)
+        record = e6_toolchain.write_record(arch, capture, twin, runtime, version / 'bin')
+        artifacts.mkdir()
+        for path in (version / 'bin/rustc', *(version / 'lib').glob('librustc_driver-*.so')):
+            (artifacts / path.name).symlink_to(path)
+        toolchain_id = stage(arch, out, RECORDS, artifacts=artifacts, sysroot=capture / 'sysroot', targets=ROOT,
+                             fixture=capture, cargo=version / 'bin/cargo', bld=version / 'bin', kd=runtime)
+    text = BCARGO.read_text()
+    for name, digest in (('manifest_sha', sha256(out / toolchain_id / 'MANIFEST.json')),
+                         ('hello_sha', read_json(record)['hello_o_sha256'])):
+        text, count = re.subn(rf'\b{name}=[0-9a-f]{{64}}\n', f'{name}={digest}\n', text)
+        if count != 1:
+            raise ValueError(f'{BCARGO} has no {name}')
+    BCARGO.write_text(text)
+    print(f'Commit {record.relative_to(ROOT)} and {BCARGO.relative_to(ROOT)}, '
+          f'and set BREENIX_E6_DEVBOX to {out / toolchain_id}', file=sys.stderr)
+    return toolchain_id
+
+
 def current_line(out, toolchain_id, installed_digests):
     arch = toolchain_arch(toolchain_id)
     path = out / toolchain_id / 'MANIFEST.json'
@@ -311,6 +349,10 @@ def main():
     publish.add_argument('--image', type=Path, required=True)
     publish.add_argument('--arch', choices=ARCHES, default='x86_64', help="the root's architecture")
     publish.add_argument('--dev-base', action='store_true', help='include the development commands')
+    again = commands.add_parser('renew', help="make the x86-64 toolchain again with this commit's Rust library, "
+                                              'record it, and print its ID')
+    again.add_argument('--version', type=Path, default=os.environ.get('BREENIX_E6_DEVBOX'),
+                       help='the version that it replaces; BREENIX_E6_DEVBOX by default')
     programs = commands.add_parser('programs', help='build the x86-64 development commands, or check those in '
                                                     'BREENIX_DEV_BASE, and print their directory')
     programs.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
@@ -325,6 +367,10 @@ def main():
             result = stage(args.arch, args.out, RECORDS, targets=ROOT, **paths)
         elif args.command == 'release':
             result = release(args.version, args.image, args.arch, dev_base=args.dev_base)
+        elif args.command == 'renew':
+            if args.version is None:
+                raise ValueError('renew needs --version, or BREENIX_E6_DEVBOX')
+            result = renew(args.version)
         elif args.command == 'programs':
             import dev_base as builder
             version = args.version.resolve()
