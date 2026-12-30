@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::netlink::{differences, Row};
 use super::{inet6, nd_timer, rtnetlink};
-use crate::socket::netlink::Listeners;
+use crate::socket::netlink::{Listeners, NETLINK_ROUTE};
 use crate::sync::SleepLock;
 
 /// The sockets in a group.
@@ -76,7 +76,7 @@ pub fn tell() {
 fn tell_since(known: &mut Option<Vec<Row>>) {
     let Some(before) = known else { return };
     // Without memory for the lists it is all told of after the next change.
-    if let (Ok(after), Ok(listeners)) = (rtnetlink::everything(), Listeners::now()) {
+    if let (Ok(after), Ok(listeners)) = (rtnetlink::everything(), Listeners::of(NETLINK_ROUTE)) {
         // Rounded up as the times in the lists are, so that 500 s are 500.
         let now = inet6::now_ms().div_ceil(1_000) as u32;
         differences(before, &after, now, |group, notice| listeners.tell(group, &notice));

@@ -5,6 +5,7 @@ use super::inet6_checks::*;
 use super::tests::serial;
 use super::*;
 use crate::errno::*;
+use crate::net::firewall::Pass;
 use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload, LOOPBACK, UNSPECIFIED};
@@ -166,6 +167,9 @@ fn datagrams_cross_the_link_with_a_checksum() {
         (sk, group)
     };
     other.ops().bind(&other, &at(UNSPECIFIED, group, 0)).unwrap();
+    // From no address only ICMPv6 comes. Linux takes others as well.
+    let nobody = try_build_udp6_packet(&UNSPECIFIED, &ipv6::ALL_NODES, 700, group, b"no").unwrap();
+    arrive(UNSPECIFIED, ipv6::ALL_NODES, 17, 1, &nobody);
     arrive(PEER, ipv6::ALL_NODES, 17, 1, &datagram(ipv6::ALL_NODES, group, b"many"));
     assert_eq!((received(&all).data, received(&other).data), (b"many".to_vec(), b"many".to_vec()));
 }
@@ -434,7 +438,7 @@ fn hostile_packets_change_nothing() {
     for seed in &seeds {
         for len in 0..seed.len() {
             inet6::receive(&MAC, &seed[..len]);
-            inet6::handle_local(&seed[..len], Link::Loopback);
+            inet6::handle_local(&seed[..len], Link::Loopback, &mut Pass);
         }
     }
     assert_eq!(recv(&sk, 10, 0).0, Err(EAGAIN), "a cut datagram");
@@ -449,7 +453,7 @@ fn hostile_packets_change_nothing() {
             packet.resize(random::next_u64() as usize % 200, random::next_u64() as u8);
         }
         inet6::receive(&MAC, &packet);
-        inet6::handle_local(&packet, Link::Ethernet);
+        inet6::handle_local(&packet, Link::Ethernet, &mut Pass);
         while let (Ok(_), msg) = recv(&sk, 2000, 0) {
             // The fields no checksum covers may differ.
             assert!(msg.data.len() <= 7);
@@ -465,7 +469,7 @@ fn hostile_packets_change_nothing() {
         if let Some(first) = packet.first_mut() {
             *first = 0x60;
         }
-        inet6::handle_local(&packet, Link::Ethernet);
+        inet6::handle_local(&packet, Link::Ethernet, &mut Pass);
         if let Some(ip) = Ipv6Packet::parse(&packet, Link::Ethernet) {
             let _ = (ip.payload(), ip.draws_errors());
         }

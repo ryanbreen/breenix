@@ -1,0 +1,166 @@
+add table bridge b
+    Error: Could not process rule: Operation not supported
+add table arp a
+    Error: Could not process rule: Operation not supported
+add table netdev d
+    Error: Could not process rule: Operation not supported
+add chain inet filter mangle { type route hook output priority mangle; }
+    Error: Could not process rule: No such file or directory
+add chain inet filter pre { type filter hook prerouting priority 0; }
+    Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
+add chain inet filter post { type filter hook postrouting priority 0; }
+    Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
+add chain inet filter nat { type nat hook postrouting priority srcnat; }
+    Error: Could not process rule: No such file or directory
+add chain inet filter ing { type filter hook ingress device lo priority 0; }
+    Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
+-f /usr/share/doc/nftables/examples/arp-filter.nft
+    /usr/share/doc/nftables/examples/arp-filter.nft:1:1-2: Error: Could not process rule: Operation not supported
+-f /usr/share/doc/nftables/examples/bridge-filter.nft
+    /usr/share/doc/nftables/examples/bridge-filter.nft:1:1-2: Error: Could not process rule: Operation not supported
+-f /usr/share/doc/nftables/examples/ct_helpers.nft
+    /usr/share/doc/nftables/examples/ct_helpers.nft:18:12-23: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/inet-nat.nft
+    /usr/share/doc/nftables/examples/inet-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/ipv4-mangle.nft
+    /usr/share/doc/nftables/examples/ipv4-mangle.nft:2:23-27: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/ipv4-nat.nft
+    /usr/share/doc/nftables/examples/ipv4-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/ipv4-raw.nft
+    /usr/share/doc/nftables/examples/ipv4-raw.nft:2:21-61: Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
+-f /usr/share/doc/nftables/examples/ipv6-mangle.nft
+    /usr/share/doc/nftables/examples/ipv6-mangle.nft:2:23-27: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/ipv6-nat.nft
+    /usr/share/doc/nftables/examples/ipv6-nat.nft:2:26-28: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/ipv6-raw.nft
+    /usr/share/doc/nftables/examples/ipv6-raw.nft:2:21-61: Error: Chain of type "filter" is not supported, perhaps kernel support is missing?
+-f /usr/share/doc/nftables/examples/load_balancing.nft
+    /usr/share/doc/nftables/examples/load_balancing.nft:48:37-40: Error: Interface does not exist
+-f /usr/share/doc/nftables/examples/nat.nft
+    /usr/share/doc/nftables/examples/nat.nft:5:8-10: Error: Could not process rule: No such file or directory
+-f /usr/share/doc/nftables/examples/netdev-ingress.nft
+    /usr/share/doc/nftables/examples/netdev-ingress.nft:2:1-2: Error: Could not process rule: Operation not supported
+-f /usr/share/doc/nftables/examples/secmark.nft
+    /usr/share/doc/nftables/examples/secmark.nft:14:10-19: Error: Could not process rule: No such file or directory
+add counter inet t x
+    Error: Could not process rule: No such file or directory
+add limit inet t l { rate 5/second }
+    Error: Could not process rule: No such file or directory
+add set inet t dyn { type ipv4_addr; flags dynamic, timeout; timeout 1m; }
+    Error: Could not process rule: Operation not supported
+add rule inet t c tcp dport 22 meter m { ip saddr limit rate 5/minute } accept
+    Error: Could not process rule: Operation not supported
+add set inet t cnt { type ipv4_addr; counter; elements = { 1.1.1.1 } }
+    Error: Could not process rule: Operation not supported
+add map inet t datas { type ipv4_addr : inet_service; elements = { 1.1.1.1 : 80 } }
+    Error: Could not process rule: Operation not supported
+add map inet t marks { type inet_service : mark; }
+    Error: Could not process rule: Operation not supported
+add set inet t cat { type ipv4_addr . inet_service; flags interval; elements = { 1.1.1.0/24 . 1-10 } }
+    Error: Could not process rule: Operation not supported
+add rule inet t c masquerade
+    Error: Could not process rule: No such file or directory
+add rule inet t c dnat ip to 1.2.3.4
+    Error: Could not process rule: No such file or directory
+add rule inet t c queue
+    Error: Could not process rule: No such file or directory
+add rule inet t c queue num 3 bypass
+    Error: Could not process rule: No such file or directory
+add rule inet t c notrack
+    Error: Could not process rule: No such file or directory
+add rule inet t c fib daddr type local accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c fib saddr . iif oif missing drop
+    Error: Could not process rule: No such file or directory
+add rule inet t c osf name "Linux" accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c ct count over 5 drop
+    Error: Could not process rule: No such file or directory
+add rule inet t c last
+    Error: Could not process rule: No such file or directory
+add rule inet t c meta mark set 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct mark set 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta mark 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct mark 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct zone 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct helper "ftp" accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct expiration 1m accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct original packets 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct l3proto ipv4 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct original ip saddr 1.2.3.4 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ct original proto-dst 22 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ip ttl set 5
+    Error: Could not process rule: Operation not supported
+add rule inet t c tcp option maxseg size 100 accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c tcp option maxseg size set 100
+    Error: Could not process rule: No such file or directory
+add rule inet t c tcp option sack-perm exists accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c exthdr frag exists drop
+    Error: Could not process rule: No such file or directory
+add rule inet t c exthdr hbh exists drop
+    Error: Could not process rule: No such file or directory
+add rule inet t c ip option rr exists drop
+    Error: Could not process rule: No such file or directory
+add rule inet t c rt mtu 1500 accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c meta time > 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta hour 1-5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta day 1 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta cgroup 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta random & 1 == 0 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c numgen inc mod 2 vmap { 0 : accept, 1 : drop }
+    Error: Could not process rule: No such file or directory
+add rule inet t c jhash ip saddr mod 2 0 accept
+    Error: Could not process rule: No such file or directory
+add rule inet t c ether saddr 02:00:00:00:00:01 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c vlan id 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta skgid 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta priority 5 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c @ih,0,8 0x45 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c @ll,0,8 0x45 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ether type arp accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c ip saddr . tcp dport { 1.1.1.0/24 . 1-5 } accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c meta mark set tcp dport map { 1 : 2 }
+    Error: Could not process rule: Operation not supported
+add rule inet t c log level audit
+    Error: Could not process rule: Operation not supported
+add rule inet t c log group 1 snaplen 5 queue-threshold 5
+    Error: Could not process rule: No such file or directory
+add rule inet t c meta skuid 1000 accept
+    Error: Could not process rule: Operation not supported
+add rule inet t c tproxy to :80
+    Error: Transparent proxy support requires transport protocol match
+add rule inet t c oif lo ct mark 5 drop
+    Error: Could not process rule: Operation not supported
+and what is left:
+table inet t {
+	chain c {
+		type filter hook input priority filter; policy accept;
+	}
+}

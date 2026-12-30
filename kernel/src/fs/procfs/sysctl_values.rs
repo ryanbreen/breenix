@@ -120,6 +120,8 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::CongestionControl | Sys::CongestionControls => line!("cubic"),
         // ipv6(7).
         Sys::BindV6Only => line!(0),
+        Sys::Connections => line!(crate::net::firewall::connections()),
+        Sys::ConnectionsMost => line!(crate::net::firewall::CONNECTIONS),
         Sys::Somaxconn => line!(crate::syscall::socket::SOMAXCONN),
         Sys::Rmem | Sys::Wmem => line!(crate::socket::opts::BUF_MAX),
         Sys::RmemDefault | Sys::WmemDefault => line!(crate::socket::opts::BUF_DEFAULT),
@@ -171,6 +173,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::Ipv6Default
         | Sys::Ipv6All
         | Sys::Ipv6Ethernet
+        | Sys::Netfilter
         | Sys::User
         | Sys::Vm => return super::listing(Sys::children(node.path()).map(Sys::name)),
     }?;

@@ -80,6 +80,9 @@ pub(crate) const SOMAXCONN: i32 = 4096;
 /// receive returns a short count; a datagram or record longer than this is
 /// EMSGSIZE (longer than UDP's limit, and than an AF_UNIX send buffer).
 const MAX_IO: usize = 256 * 1024;
+/// The most of a netlink message, whose socket may have a buffer as large: a
+/// change of the firewall's rules is one message.
+const MAX_NETLINK: usize = 4 << 20;
 
 const CMSG_HDR: usize = 16;
 
@@ -657,7 +660,8 @@ fn sigpipe(result: Result<usize, i32>, flags: u32) -> Result<usize, i32> {
 /// moves them in pieces of at most MAX_IO and returns the bytes sent once a
 /// piece goes short or fails after earlier pieces went (Linux returns the
 /// count, and raises no SIGPIPE, once anything was sent). A datagram or
-/// record goes whole, and one longer than MAX_IO is EMSGSIZE. `control`
+/// record goes whole, and one longer than MAX_IO, or for netlink than the
+/// socket's buffer, is EMSGSIZE. `control`
 /// and `dest` go with the first piece, and the credentials with each, as a
 /// reader can take any of them alone.
 fn send_all(
@@ -685,15 +689,19 @@ fn send_all(
         };
         return sigpipe(result, flags);
     }
-    if sk.kind != SOCK_STREAM && len > MAX_IO {
+    let most = match sk.proto {
+        SocketProto::Netlink(_) => sk.common.sndbuf().clamp(MAX_IO, MAX_NETLINK),
+        _ => MAX_IO,
+    };
+    if sk.kind != SOCK_STREAM && len > most {
         return Err(EMSGSIZE);
     }
-    let mut piece = super::handlers::zeros(len.min(MAX_IO)).map_err(|errno| errno as i32)?;
+    let mut piece = super::handlers::zeros(len.min(most)).map_err(|errno| errno as i32)?;
     let mut cred = send_cred(sk);
     let mut control = Some(control);
     let mut sent = 0;
     loop {
-        let take = (len - sent).min(MAX_IO);
+        let take = (len - sent).min(most);
         let piece = &mut piece[..take];
         let result = fill(sent, piece).and_then(|()| {
             let control = match control.take() {

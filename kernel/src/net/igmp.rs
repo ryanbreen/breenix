@@ -324,7 +324,8 @@ pub fn run_due() -> Option<u64> {
         // To the link alone, for each router on it to look at (RFC 2113), with
         // the precedence of network control.
         let alert = Options::ROUTER_ALERT;
-        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, link: Some(Link::Ethernet), loops: false };
+        let link = Some(Link::Ethernet);
+        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, link, loops: false, seen: None };
         // Without an address or a way out it is lost, as on a wire.
         let _ = super::ip_output_as(super::config().ip_addr, to, PROTOCOL_IGMP, fields, &bytes, pmtu::PROBE);
     }
