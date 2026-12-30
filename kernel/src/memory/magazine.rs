@@ -42,8 +42,7 @@ pub const CONTENTION_LIMIT: u64 = 16;
 /// Surplus magazines of each kind one update returns, so an exchange's work
 /// stays bounded; the rest stay unused and are counted again next interval.
 const TRIM_BATCH: usize = 8;
-/// Magazines one shrinker call may retire beyond its target in pages, as
-/// 7.2's fixed batch (the allocator's `RECLAIM_BATCH_FRAMES`).
+/// Magazines one shrinker call may retire beyond its target in pages (7.2).
 const SHRINK_BATCH: usize = 8;
 /// Magazines of each class a reading release leaves room for on each
 /// registered CPU (`Kmem::reading_room`): a CPU's first allocation and free

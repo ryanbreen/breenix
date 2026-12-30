@@ -3,6 +3,7 @@
 //! (design 2.8).
 use super::*;
 use super::super::{abi::{SnapshotRequest, SNAPSHOT_CREATE, SNAPSHOT_DELETE}, commit::DeviceStore};
+use super::super::preempt::context::{self, Event};
 use super::fill_interface::{superblock, Disk, YieldWait};
 use alloc::vec;
 use std::sync::atomic::AtomicBool as HostFlag;
@@ -20,6 +21,8 @@ struct Volume {
     fs: Arc<Fs>,
     disk: Arc<Disk>,
     stop: Arc<HostFlag>,
+    /// The worker holds the next generation that it freezes, until this is cleared.
+    hold: Arc<HostFlag>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl core::ops::Deref for Volume {
@@ -39,9 +42,19 @@ impl Volume {
         measurement::fix_dirtyable(&fs, 40_960);
         measurement::host_worker(&fs, true);
         let stop = Arc::new(HostFlag::new(false));
+        let hold = Arc::new(HostFlag::new(false));
         let worker = {
-            let (fs, stop) = (fs.clone(), stop.clone());
+            let (fs, stop, hold) = (fs.clone(), stop.clone(), hold.clone());
             std::thread::spawn(move || {
+                let mut frozen = false;
+                context::observer(Some(alloc::boxed::Box::new(move |event| match event {
+                    Event::Phase { op: "commit", phase: "drain-dirty", begin: true } => frozen = true,
+                    Event::Point if frozen => {
+                        frozen = false;
+                        while hold.load(Ordering::Acquire) { std::thread::yield_now(); }
+                    }
+                    _ => {}
+                })));
                 while !stop.load(Ordering::Acquire) {
                     let seen = fs.inner.signal.worker.epoch();
                     if measurement::service(&fs).is_err() { break; }
@@ -51,7 +64,7 @@ impl Volume {
                 }
             })
         };
-        Self { fs, disk, stop, worker: Some(worker) }
+        Self { fs, disk, stop, hold, worker: Some(worker) }
     }
     fn create(&self, name: &[u8]) -> Result<Arc<VNode>, Errno> {
         let ino = self.fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) })?;
@@ -187,6 +200,30 @@ fn the_room_of_a_deleted_file_is_there_for_the_next_write() {
         names.swap(0, 1);
     }
     v.unlink(names[0]).unwrap();
+    v.finish();
+}
+
+/// Defect: a worker that took the generation of a delete, and had not written
+/// it yet, left df with the room from before the delete.
+#[test]
+fn df_counts_a_delete_whose_commit_is_under_way() {
+    let v = Volume::new(0x4e);
+    let node = v.create(b"x").unwrap();
+    let whole = v.fill(&node, 0);
+    drop(node);
+    v.sync().unwrap();
+    v.hold.store(true, Ordering::Release);
+    v.unlink(b"x").unwrap();
+    let (_, available) = std::thread::scope(|scope| {
+        scope.spawn(|| v.sync().unwrap());
+        while v.fs.inner.state.lock().pending.is_none() { std::thread::yield_now(); }
+        v.fs.inner.signal.requested.store(false, Ordering::Release);
+        let df = scope.spawn(|| v.df());
+        while !df.is_finished() && !v.fs.inner.signal.requested.load(Ordering::Acquire) { std::thread::yield_now(); }
+        v.hold.store(false, Ordering::Release);
+        df.join().unwrap()
+    });
+    assert!(available * BS as u64 >= whole - MIB as u64, "df offers {available} blocks of {}", whole / BS as u64);
     v.finish();
 }
 

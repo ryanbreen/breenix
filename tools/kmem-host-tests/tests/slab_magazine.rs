@@ -787,7 +787,7 @@ fn the_slab_shrinker_does_bounded_work_and_counts_the_pages_it_returns() {
     let returned = pages_before - world.pages_in_use();
     assert_eq!(reported, returned, "the shrinker reported {reported} pages and gave back {returned}");
     let retired = depot_before - world.kmem.class_stats(class).depot_rounds;
-    let bound = (1 + kmem_core::RECLAIM_BATCH_FRAMES) * 15;
+    let bound = (1 + 8) * 15;
     assert!(retired <= bound, "a target of 1 page retired {retired} rounds, past the bound of {bound}");
     assert!(reported >= 1);
 }
@@ -855,6 +855,24 @@ fn a_frame_request_with_no_frame_gets_back_pages_other_cpus_magazines_hold() {
     let returned = before - world.pages_in_use();
     assert!(returned >= 1, "the slow path gave back {returned} pages");
     assert!(freed >= 1, "the slow path reported {freed} frames, so the frame allocator would not retry");
+}
+
+/// The writer of a large file in memory full of clean file pages asks for one
+/// frame after another, and each reclaim drains every CPU's magazines and page
+/// caches first. With a batch of 8 frames, 1,024 frames took 114 reclaims.
+#[test]
+fn a_thousand_frames_take_sixteen_reclaims() {
+    let world = World::registered(2);
+    world.shrinkers.register(Box::leak(Box::new(Shrinker::new("pages", 28, || 1 << 20, |target, _| target))));
+    let (mut free, mut reclaims) = (0, 0);
+    for _ in 0..1024 {
+        if free == 0 {
+            free = world.reclaim_frames(1, false);
+            reclaims += 1;
+        }
+        free -= 1;
+    }
+    assert!(reclaims <= 16, "{reclaims} reclaims");
 }
 
 /// The R240 at 8090eef3c, breengel windows/churn: "kinds magazines +1". A reading

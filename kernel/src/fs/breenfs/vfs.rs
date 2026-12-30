@@ -1651,6 +1651,8 @@ struct MountState<W: Wait + 'static> {
     // The blocks of the files the open generation deletes or cuts, which
     // statfs publishes before it counts (`publish_entries`).
     released: u64,
+    // The same of the frozen generation, until it is durable.
+    releasing: u64,
     // Roots a queued delete or rename changes, with the generation that
     // carries the change (design 7.3a). Each mark lives until that
     // generation installs, or until the mount fails and stops publishing,
@@ -6514,8 +6516,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// before it looks for entries, so a freeze waits for its checkpoint.
     ///
     /// The room of a file just deleted counts too, from RELEASED blocks on:
-    /// its delete is published first, with the steps that a cut in batches
-    /// still owes, up to PUBLISHED_STEPS of them.
+    /// its delete is published first, whether its generation is open or the
+    /// worker has just taken it, with the steps that a cut in batches still
+    /// owes, up to PUBLISHED_STEPS of them.
     fn publish_entries(&self) -> Result<(), Errno> {
         const RELEASED: u64 = 256;
         const PUBLISHED_STEPS: usize = 64;
@@ -6526,7 +6529,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let live = !state.failed && !state.closed;
                 (live && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries),
                     live && state.committer.is_some()
-                        && (state.released >= RELEASED || state.files.has_service_work() || state.files.reclaims_orphans()))
+                        && (state.released.saturating_add(state.releasing) >= RELEASED || state.files.has_service_work() || state.files.reclaims_orphans()))
             };
             match (&hold, entries, released) {
                 (_, false, false) => break,
@@ -7116,6 +7119,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 replay_held: 0,
                 landed_short: 0,
                 released: 0,
+                releasing: 0,
                 first_write_space: 0,
                 replay_space: 0,
                 drain_growth: 0,
@@ -10269,6 +10273,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.durable_units = installed_units;
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
+                state.releasing = 0;
                 *self.inner.mounted_root.device.published.lock() = Some(sb.clone());
                 // The publication keeps its own reference: no page is freed here.
                 let installed_pages = state.pending.take();
@@ -11167,7 +11172,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.fork_reserved = 0;
         state.replay_held = 0;
         state.landed_short = 0;
-        state.released = 0;
+        state.releasing = core::mem::take(&mut state.released);
         state.first_write_space = 0;
         state.replay_space = 0;
         let unchanged = state.fresh && dirty_blocks == 0;

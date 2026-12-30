@@ -212,6 +212,7 @@ struct ZoneMirror {
     free: AtomicU64,
     min: AtomicU64,
     low: AtomicU64,
+    high: AtomicU64,
     aside: AtomicU64,
     reserve: AtomicU64,
     pressure: AtomicBool,
@@ -224,6 +225,7 @@ impl ZoneMirror {
             free: AtomicU64::new(0),
             min: AtomicU64::new(0),
             low: AtomicU64::new(0),
+            high: AtomicU64::new(0),
             aside: AtomicU64::new(0),
             reserve: AtomicU64::new(0),
             pressure: AtomicBool::new(false),
@@ -235,6 +237,7 @@ impl ZoneMirror {
         self.free.store(zone.free_frames(), Ordering::Relaxed);
         self.min.store(zone.marks().min, Ordering::Relaxed);
         self.low.store(zone.marks().low, Ordering::Relaxed);
+        self.high.store(zone.marks().high, Ordering::Relaxed);
         self.aside.store(zone.aside(), Ordering::Relaxed);
         self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
         if self.pressure.load(Ordering::Relaxed) != zone.pressure() {
@@ -1313,8 +1316,8 @@ fn zone_counts(wait: bool) -> [ZoneStats; ZONES] {
         stat.present = mirror.present.load(Ordering::Relaxed);
         stat.free = mirror.free.load(Ordering::Relaxed);
         stat.min = mirror.min.load(Ordering::Relaxed);
-        stat.low = stat.min * 5 / 4;
-        stat.high = stat.min * 3 / 2;
+        stat.low = mirror.low.load(Ordering::Relaxed);
+        stat.high = mirror.high.load(Ordering::Relaxed);
         stat.reserve = mirror.reserve.load(Ordering::Relaxed);
         stat.pressure = mirror.pressure.load(Ordering::Relaxed);
     }

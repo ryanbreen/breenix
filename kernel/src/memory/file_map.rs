@@ -1913,7 +1913,7 @@ pub(crate) fn may_reclaim() -> bool {
 }
 
 /// The least time between two looks of the page daemon while its passes free
-/// nothing.
+/// nothing. After a pass that freed pages, the next pressure is answered at once.
 const DAEMON_PERIOD_NS: u64 = 200_000_000;
 
 /// Register the page cache's shrinker and start the page daemon, once,
@@ -1934,12 +1934,12 @@ pub(crate) fn start_page_daemon() {
     PAGE_DAEMON.store(if started { DAEMON_RUNNING } else { DAEMON_ABSENT }, Ordering::Release);
 }
 
-/// For each zone, the frames that bring it back to its `high` watermark
-/// (E1 5.3) while it is under pressure, and 0 otherwise.
+/// For each zone, the frames that bring it back to its `high` watermark and
+/// its fallback reserve (E1 5.3) while it is under pressure, and 0 otherwise.
 fn pressure_wants() -> [usize; super::zone::ZONES] {
     super::frame_allocator::zone_stats().map(|zone| {
         if zone.pressure {
-            zone.high.saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
+            (zone.high + zone.reserve).saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
         } else {
             0
         }
@@ -1948,9 +1948,9 @@ fn pressure_wants() -> [usize; super::zone::ZONES] {
 
 /// The page daemon's state between its rounds (12.4).
 pub(crate) struct PageDaemon {
-    /// The last round's pass freed 0 pages: pressure alone does not end the
-    /// next round's wait early, or the daemon would run pass after pass
-    /// while 0 pages are reclaimable.
+    /// The last round's pass freed 0 pages, or only a refusal called for the
+    /// round: the next round's wait lasts its period, or the daemon would run
+    /// pass after pass while 0 pages are reclaimable.
     stalled: bool,
 }
 
@@ -1959,8 +1959,9 @@ impl PageDaemon {
         Self { stalled: false }
     }
 
-    /// One round: `wait(early)` sleeps, one period at most under pressure, ending early once
-    /// `early()` holds, which it does not after a round that freed 0 pages;
+    /// One round: `wait(early, stalled)` sleeps, one period at least when
+    /// `stalled`, and otherwise until a zone comes under pressure, not at all
+    /// if `early()` holds, which it does not after a round that freed 0 pages;
     /// then each zone under pressure in `wants()` (each zone's want, 0 for
     /// a zone not under pressure) gets a pass of its own, by its own want,
     /// through `pass(zones, want)`, which returns the pages it freed: a
@@ -1971,16 +1972,17 @@ impl PageDaemon {
     pub(crate) fn round<const N: usize>(
         &mut self,
         wants: impl Fn() -> [usize; N],
-        wait: impl FnOnce(&dyn Fn() -> bool),
+        refused: impl FnOnce() -> bool,
+        wait: impl FnOnce(&dyn Fn() -> bool, bool),
         mut pass: impl FnMut(core::ops::Range<usize>, usize) -> usize,
     ) -> Option<usize> {
         let stalled = self.stalled;
-        wait(&|| !stalled && wants().iter().any(|&want| want != 0));
+        wait(&|| !stalled && wants().iter().any(|&want| want != 0), stalled);
         let mut freed = None;
         for (zone, want) in wants().into_iter().enumerate().filter(|&(_, want)| want != 0) {
             *freed.get_or_insert(0) += pass(zone..zone + 1, want);
         }
-        self.stalled = freed == Some(0);
+        self.stalled = freed.map_or_else(refused, |freed| freed == 0);
         freed
     }
 }
@@ -1999,7 +2001,8 @@ fn page_daemon() {
     loop {
         let ran = daemon.round(
             pressure_wants,
-            |early| {
+            || super::frame_allocator::refusals() != reported.seen,
+            |early, stalled| {
                 sleeper.lower();
                 if early() {
                     return;
@@ -2009,7 +2012,7 @@ fn page_daemon() {
                 let due = super::frame_allocator::refusals() != reported.seen
                     || pressure_wants().iter().any(|&want| want != 0);
                 let next = now_ns().saturating_add(DAEMON_PERIOD_NS);
-                sleeper.rest(next, due.then_some(next));
+                sleeper.rest(if stalled { next } else { 0 }, due.then_some(next));
             },
             |zones, mut want| {
                 let share = want * usize::from(super::swap::swappiness()) / 200;

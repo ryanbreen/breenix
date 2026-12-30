@@ -690,12 +690,25 @@ fn a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list() {
 fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
     let mut daemon = PageDaemon::new();
     let wants = || [PAGES_PER_HOLD, 0];
-    let mut early = Vec::new();
+    let mut waits = Vec::new();
     for _ in 0..2 {
-        let ran = daemon.round(wants, |ready| early.push(ready()), |_, _| 0);
+        let ran = daemon.round(wants, || false, |ready, period| waits.push((ready(), period)), |_, _| 0);
         assert_eq!(ran, Some(0), "the round's pass");
     }
-    assert_eq!(early, [true, false], "the rounds' early wake conditions");
+    assert_eq!(waits, [(true, false), (false, true)], "the rounds' early wake conditions, and whether they wait a period");
+}
+
+/// Defect: the daemon slept 200 ms after each pass, whatever the pass freed, and
+/// a writer fills the frames it freed in 10. Only a look with nothing to free, or
+/// one that a refused request alone called for, is followed by a period's wait.
+#[test]
+fn the_page_daemon_waits_no_period_after_a_pass_that_freed_pages() {
+    let mut daemon = PageDaemon::new();
+    let mut waits = Vec::new();
+    for (want, refused) in [(64, false), (0, false), (64, true), (0, true), (64, false), (0, false)] {
+        daemon.round(|| [want], || refused, |_, period| waits.push(period), |_, want| want);
+    }
+    assert_eq!(waits, [false, false, false, false, true, false]);
 }
 
 /// With only zone 1 (Normal) under pressure, the daemon's pass reclaims
@@ -707,13 +720,13 @@ fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
 fn the_page_daemon_reclaims_each_pressured_zone_alone() {
     let mut daemon = PageDaemon::new();
     let mut passes = Vec::new();
-    daemon.round(|| [0, 64], |_| {}, |zones, want| {
+    daemon.round(|| [0, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
     });
     assert_eq!(passes, [(1..2, 64)], "the passes with only Normal under pressure");
     passes.clear();
-    daemon.round(|| [32, 64], |_| {}, |zones, want| {
+    daemon.round(|| [32, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
     });
