@@ -24,6 +24,8 @@ struct Entry<Request, Waiter> {
 pub struct RequestTable<Request, Waiter, Reply> {
     entries: VecDeque<Entry<Request, Waiter>>,
     next_id: Option<u64>,
+    /// How many requests were given back.
+    returned: u64,
     is_dead: bool,
     reply: core::marker::PhantomData<Reply>,
 }
@@ -33,6 +35,7 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
         Self {
             entries: VecDeque::new(),
             next_id: Some(0),
+            returned: 0,
             is_dead: false,
             reply: core::marker::PhantomData,
         }
@@ -62,9 +65,10 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
         Ok(id)
     }
 
-    /// How many requests have been submitted.
-    pub fn submitted(&self) -> u64 {
-        self.next_id.unwrap_or(u64::MAX)
+    /// How often a request came for the daemon to read: a new one, or one that
+    /// was given back.
+    pub fn arrivals(&self) -> u64 {
+        self.next_id.unwrap_or(u64::MAX).wrapping_add(self.returned)
     }
 
     pub fn has_capacity(&self) -> bool {
@@ -88,6 +92,7 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
     pub fn give_back(&mut self, id: u64, request: Request) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
             entry.request = Some(request);
+            self.returned = self.returned.wrapping_add(1);
         }
     }
 

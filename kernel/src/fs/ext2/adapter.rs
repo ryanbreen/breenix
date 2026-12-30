@@ -23,10 +23,35 @@ use core::sync::atomic::Ordering;
 
 pub struct Ext2Adapter {
     mount: MountPin,
+    /// In the mount table.
+    #[cfg(not(test))]
+    mounted: Option<Mounted>,
+}
+
+/// What the mount table asks of a filesystem, with its lock held, and what a list of mounts
+/// shows of it (`FileSystem::failure`): the guard can wait for the disk, and these are words.
+#[cfg(not(test))]
+struct Mounted {
+    extent: crate::block::claims::Extent,
+    /// Of one that mount(2) made.
+    options: Option<Arc<ext2::volume::Options>>,
+    stopped: Arc<crate::block::write_behind::Stopped>,
 }
 impl Ext2Adapter {
     pub fn new(mount: MountPin) -> Self {
-        Self { mount }
+        Self {
+            mount,
+            #[cfg(not(test))]
+            mounted: None,
+        }
+    }
+
+    /// The backend of `fs` in the mount table.
+    #[cfg(not(test))]
+    pub fn of(fs: &Ext2Fs) -> Self {
+        let extent = crate::block::BlockDevice::extent(&*fs.device);
+        let options = fs.volume.as_ref().map(|volume| volume.options.clone());
+        Self { mount: fs.mount_pin, mounted: Some(Mounted { extent, options, stopped: fs.stopped.clone() }) }
     }
 
     /// No system call writes one.
@@ -415,6 +440,10 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn extent(&self) -> Option<crate::block::claims::Extent> {
+        #[cfg(not(test))]
+        if let Some(mounted) = &self.mounted {
+            return Some(mounted.extent);
+        }
         let guard = read_mount(self.mount).ok()?;
         guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device))
     }
@@ -425,13 +454,25 @@ impl FileSystem for Ext2Adapter {
     }
 
     #[cfg(not(test))]
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        if hold { ext2::volume::refuse_mapped(self.mount).map_err(errno) } else { Ok(()) }
+    fn unmountable(&self) -> bool {
+        self.mounted.as_ref().is_some_and(|mounted| mounted.options.is_some())
     }
 
     #[cfg(not(test))]
-    fn unmountable(&self) -> bool {
-        ext2::volume::is_volume(self.mount)
+    fn failure(&self) -> Option<(&'static str, i32)> {
+        let stopped = match &self.mounted {
+            Some(mounted) => mounted.stopped.is_set(),
+            None => read_mount(self.mount).ok()?.as_ref()?.check_written().is_err(),
+        };
+        stopped.then_some(("ext2", EIO))
+    }
+
+    #[cfg(not(test))]
+    fn shows_read_only(&self) -> Result<bool, Errno> {
+        match &self.mounted {
+            Some(mounted) => Ok(mounted.stopped.is_read_only() || mounted.stopped.is_set()),
+            None => self.read_only(),
+        }
     }
 
     fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
@@ -442,20 +483,6 @@ impl FileSystem for Ext2Adapter {
         ext2::file::for_each_data_run(fs.device.as_ref(), &inode, &fs.superblock, 0, 0, |_, count| blocks += u64::from(count))
             .map_err(|error| errno(ext2::block_group::device_error("Failed to read mapped block pointer")(error)))?;
         Ok(blocks == inode.size().div_ceil(fs.superblock.block_size() as u64))
-    }
-
-    #[cfg(not(test))]
-    fn abandon(&self) -> bool {
-        ext2::stopped::give_up(self.mount, true)
-    }
-
-    /// A mount that has stopped does not keep the machine up.
-    #[cfg(not(test))]
-    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
-        match self.shutdown(name, deadline) {
-            Err(_) if ext2::stopped::give_up(self.mount, false) => Ok(()),
-            result => result,
-        }
     }
 
     #[cfg(not(test))]
@@ -475,12 +502,16 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn sync_flags(&self) -> u32 {
-        read_mount(self.mount).map_or(0, |guard| guard.as_ref().map_or(0, Ext2Fs::sync_flags))
+        match &self.mounted {
+            Some(mounted) => mounted.options.as_ref().map_or(0, |options| options.sync.load(Ordering::Relaxed)),
+            None => read_mount(self.mount).map_or(0, |guard| guard.as_ref().map_or(0, Ext2Fs::sync_flags)),
+        }
     }
 
     #[cfg(not(test))]
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
-        let noatime = read_mount(self.mount).is_ok_and(|guard| guard.as_ref().is_some_and(Ext2Fs::keeps_atime));
+        let options = self.mounted.as_ref().and_then(|mounted| mounted.options.as_ref());
+        let noatime = options.is_some_and(|options| options.noatime.load(Ordering::Relaxed));
         out.write_str(if noatime { ",noatime" } else { "" })
     }
 
@@ -570,10 +601,7 @@ impl FileSystem for Ext2Adapter {
 
     fn init_service(&self) -> Result<(), Errno> {
         #[cfg(not(test))]
-        {
-            ext2::writeback::init().map_err(errno)?;
-            ext2::volume::resume(self.mount).map_err(errno)?;
-        }
+        ext2::writeback::init().map_err(errno)?;
         Ok(())
     }
 
@@ -1176,12 +1204,11 @@ impl FileSystem for Ext2Adapter {
             guard = acquire()?;
         };
         // The blocks past the end of the file go back, by this call or, if it
-        // cannot, by the service.
+        // cannot, by the service, which the end of the allocation asks.
         drop(allocation);
         if let Some(Ok(Some(ticket))) = guard.as_mut().map(|fs| fs.begin_give_back(ino)) {
             let _ = guard.finish_shrink(ticket);
         }
-        ext2::writeback::request();
         Err(failure)
     }
 

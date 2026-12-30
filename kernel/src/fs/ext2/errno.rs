@@ -99,9 +99,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Failed to write superblock"
         | "Failed to zero allocated block"
         | "Filesystem disappeared during shutdown"
-        | "Filesystem finalization failed"
         | "Filesystem has errors; refusing clean shutdown"
-        | "Filesystem shutdown deadline expired"
         | "Invalid UTF-8 in symlink target"
         | "Invalid block number (below first data block)"
         | "Invalid block size"
@@ -203,6 +201,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         "Directory not empty" => ENOTEMPTY,
         "Cannot create hard link to directory" => EPERM,
         "Read-only filesystem" => EROFS,
+        "Filesystem shutdown deadline expired" => ETIMEDOUT,
         _ => return None,
     }))
 }

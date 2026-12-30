@@ -94,8 +94,10 @@ fn the_request_keeps_its_open_description_through_publication() {
     assert!(syscall.contains("ifletSome(file)=file{returnmatchmap_file(&file,"));
     let map_file = code(item(MMAP, "fn map_file("));
     assert!(compact(&map_file).starts_with("fnmap_file(source:&FileMapping,"));
-    // Its one use reads the description's O_NOATIME after publication (#3948).
-    assert_eq!(identifiers(&map_file, "_description").count(), 1);
+    // It is only borrowed: for the description's O_NOATIME after publication (#3948), and
+    // for the mount that the mapping holds.
+    assert_eq!(identifiers(&map_file, "_description").count(), 2);
+    assert!(compact(&map_file).contains("binding.through(source._description.mount_pin())"));
     assert!(compact(&map_file).contains("published?;ifsource._description.updates_atime(){"));
 }
 

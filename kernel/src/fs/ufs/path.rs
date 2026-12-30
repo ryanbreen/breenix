@@ -7,8 +7,16 @@ use ufs_abi::{payload::{Attr, SetTimes, Writer}, Op, Request, NAME_MAX};
 
 pub fn attrs(attr: Attr) -> InodeAttrs { InodeAttrs::new(attr.mode, attr.uid, attr.gid) }
 
+/// One request. A signal ends the wait for one that only asks. One that changes
+/// something is waited for once the server has it, and so is one that has the
+/// server keep a file open: a mkdir that is made again finds its own directory.
 pub fn request(mount: u64, op: Op, node: u64, payload: &[u8]) -> Result<Vec<u8>, u64> {
-    request_until(mount, op, node, payload, OnSignal::Ends)
+    let signal = match op {
+        Op::Lookup | Op::Getattr | Op::Readdir | Op::Read | Op::Fsync | Op::Statfs | Op::Parent => OnSignal::Ends,
+        Op::Setattr | Op::Open | Op::Write | Op::Create | Op::Mkdir | Op::Unlink | Op::Rmdir | Op::Rename
+        | Op::RenameNew | Op::Release => OnSignal::EndsUntilTaken,
+    };
+    request_until(mount, op, node, payload, signal)
 }
 
 /// `request`, with a wait that a signal ends as `signal` says.

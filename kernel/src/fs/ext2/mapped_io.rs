@@ -101,6 +101,10 @@ pub(crate) fn sync_mount(mount: super::live_inode::MountPin, handles: &[FileHand
             (fs.device.clone(), fs.mount_pin)
         };
         device.flush().map_err(super::block_group::device_error("Failed to sync mapped files"))?;
+        // A handle keeps the filesystem in its slot, and nothing else here does.
+        if files.is_empty() {
+            return Ok(());
+        }
         let _guard = super::data_commit_guard(pin);
         for (file, sequence) in files.iter() {
             file.handle.object.map.record_data_durable(*sequence);

@@ -113,6 +113,8 @@ pub(crate) type ReadInterpreter<'a> =
 pub(crate) struct Source<'a> {
     pub(crate) node: &'a alloc::sync::Arc<crate::fs::vfs::VNode>,
     pub(crate) file: &'a dyn crate::fs::vfs::MappingIo,
+    /// The mount the image was found through, which its mappings use.
+    pub(crate) mount: &'a crate::fs::vfs::mount_table::MountPin,
 }
 #[cfg(test)]
 pub(crate) type Source<'a> = core::marker::PhantomData<&'a ()>;
@@ -1017,7 +1019,8 @@ impl MappedElf {
         let machine = arch::EM_AARCH64;
         // Admitted before the headers are read: from here no writer can
         // change the file under this exec (docs/plans/e3-page-cache.md 10.3).
-        let exec = source.and_then(|source| crate::memory::file_map::ExecImage::new(source.node, source.file));
+        let exec = source
+            .and_then(|source| crate::memory::file_map::ExecImage::new(source.node, source.file, source.mount));
         let headers = Headers::read(header, file_len, machine,
             crate::memory::layout::USER_STACK_REGION_END, read)?;
         let needs_interpreter = purpose == Purpose::Exec && headers.interpreter_path().is_some();
@@ -1120,8 +1123,9 @@ impl MappedElf {
                 self.copied,
                 open,
                 |table, interpreter, bias, read, source| {
-                    let exec = source
-                        .and_then(|source| crate::memory::file_map::ExecImage::new(source.node, source.file));
+                    let exec = source.and_then(|source| {
+                        crate::memory::file_map::ExecImage::new(source.node, source.file, source.mount)
+                    });
                     let mut target = KernelImage { table: table.as_mut(), map_page, exec, vmas: &mut vmas };
                     interpreter.load_image(read, &mut target, bias)
                 },

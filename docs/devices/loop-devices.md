@@ -79,9 +79,10 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
 - **The same bytes are mounted through one device at a time.** A mount is EBUSY while another device with a common
   part of the same file is mounted, unless neither device can be written (losetup(8) warns of this under
   `--nooverlap`). Root can still open the second node and write to it, as to any disk.
-- **The file's filesystem is not unmounted.** That is EBUSY while a device has a file there, with `MNT_FORCE` and
-  `MNT_DETACH` too, and it is refused before the unmount stops any write, since the filesystem on the device does not
-  survive a failed one. The paired installer's root freeze, which makes writes fail, is EBUSY for the same reason.
+- **The file's filesystem does not end.** The device's open file is a user of its mount as any other: an unmount is
+  EBUSY, with `MNT_FORCE` too, and after `MNT_DETACH` the filesystem runs until the device closes the file. The paired
+  installer's root freeze, which makes writes fail, is EBUSY, since the filesystem on the device does not survive a
+  failed write.
 
 ## Lifetimes
 
@@ -129,20 +130,15 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    switched off (`DEFERRED_ADMISSION` in `breenfs/vfs.rs`) has a wait of the same kind: a writer keeps the mount's
    one exact-edit gate at the dirty limit, and the thread needs that gate. Turning the path on needs an answer to
    that first.
-7. **Shutdown thaws each filesystem before it stops one, and stops the loop mounts first** (`vfs/boot.rs`). Each has
-   40 seconds, longer than the thread waits for memory (below). If one is not done by then the shutdown is refused,
-   with its changes kept, and the filesystem with its file goes on. A loop mount that has failed does not refuse a
-   shutdown. One without space for some mapped pages does not refuse it either: it commits its other changes, and
-   the pages that fit, in the order of the files. If the time ends before that is settled, a try that has written
-   pages for the first time refuses the shutdown, and the next one goes on from there. A try that has only had
-   pages refused goes on without them, because the next would end the same way. Ctrl-Alt-Del, when it restarts the machine itself,
-   does so whatever the filesystems answer: reboot(2) gives it the action of LINUX_REBOOT_CMD_RESTART, which is
-   immediate. If a loop mount has refused then, the changes since the last commit of the other filesystems are lost
-   too.
+7. **Shutdown thaws each filesystem before it stops one, and stops those on loop devices first**, the last one mounted
+   first (`shutdown` in `vfs/unmount.rs`). It holds each filesystem itself, whatever becomes of its mounts meanwhile.
+   Each has 40 seconds, longer than the thread waits for memory (below), and is asked again after an error that may
+   pass. One without space for some mapped pages commits its other changes, and the pages that fit, in the order of
+   the files. What is not written by then is given up, with a line in the kernel's log that names the filesystem, and
+   the machine goes down: no disk can keep it up.
 8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
    device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
-   then, and the filesystem with its file cannot be unmounted. An unmount notes its mount under the lock, so that no
-   device takes a file there meanwhile, and lets go of it. Writes to a loop node have a lock for each file too, or
+   then, and the filesystem with its file cannot be unmounted. Writes to a loop node have a lock for each file too, or
    nearly: 256 of them for the files there are.
 
 The page daemon does not write pages, so it has no part in this. A loop device on a file in a loop mount is a longer
@@ -153,12 +149,12 @@ another while it has one.
 inner one's dirty pages then stay, so a program that keeps writing to it can fill the dirty limit, and writers on
 other filesystems wait for the thaw too. Freeze the inner filesystem first to avoid that.
 
-An unmount of the inner filesystem waits for the thaw as well. It syncs first, while it can still be interrupted
-with the mount left as it was. If its last commit then has to wait again it is EBUSY after 10 seconds, with the
-changes kept and the mount in use as before; other mounts give their changes up at that point. A read from the
-device has no such limit, so one that comes behind a held write waits for the thaw. An EBUSY that comes
-after the last commit, while the mount's own thread still ends, leaves the mount without writes, and a second unmount
-finishes it.
+An unmount of the inner filesystem waits for the thaw as well. Only who names that mount waits with it: unshare(2), a
+bind, and an unmount elsewhere do not. The unmount syncs first, while it can still be interrupted with the mount left
+as it was. If its last commit then has to wait again it is EBUSY after 10 seconds (ETIMEDOUT for FAT), with the
+changes kept and the mount in use as before. A read or a write that the device has already taken has no such limit, so
+on FAT and ext2, whose unmount writes itself, the unmount then goes on at the thaw. An EBUSY that comes after the last
+commit, while the mount's own thread still ends, leaves the mount without writes, and a second unmount finishes it.
 
 A request on a loop node waits for the thaw even when its caller is killed, since the thread may still be using the
 caller's memory. Init does not shut the machine down while such a process is left, so thaw the outer filesystem first.

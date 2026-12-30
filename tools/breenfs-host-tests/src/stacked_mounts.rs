@@ -394,7 +394,13 @@ fn a_stop_does_not_wait_at_the_dirty_limit() {
 /// of files that have data from the second offset on: (name, stored, data from).
 fn nearly_full(tag: u8, id: usize, spare: u64, files: &[(&str, usize, usize)])
     -> (Arc<Device>, Arc<BufferCache<YieldWait>>, Arc<Fs>, Vec<Arc<VNode>>) {
-    let (device, cache, fs) = mounted(tag, id, true);
+    nearly_full_on(true, tag, id, spare, files)
+}
+
+/// The same on a loop device or on a disk.
+fn nearly_full_on(stacked: bool, tag: u8, id: usize, spare: u64, files: &[(&str, usize, usize)])
+    -> (Arc<Device>, Arc<BufferCache<YieldWait>>, Arc<Fs>, Vec<Arc<VNode>>) {
+    let (device, cache, fs) = mounted(tag, id, stacked);
     let named = |name: &str| {
         let attrs = InodeAttrs::new(0o100600, 0, 0);
         let ino = fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs }).unwrap();
@@ -509,12 +515,14 @@ fn a_run_of_pages_that_fits_in_part_is_progress() {
 /// Stores that do not fit are lost at an orderly shutdown, but they do not keep
 /// the machine up, however many files they are in. A try whose time ends before
 /// that is settled refuses only if it wrote pages that no try before it did.
+/// Defect: a disk's filesystem gave up at the first page without space, with
+/// everything that had not been committed.
 #[test]
-fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
+fn a_full_mount_commits_the_rest_at_a_shutdown() {
     let names: Vec<_> = (0..40).map(|n| std::format!("hole{n}")).collect();
     let files: Vec<_> = names.iter().map(|name| (name.as_str(), MIB / 4, MIB / 4)).collect();
-    for (tag, id, late) in [(0xb0, 3_640_017, false), (0xb2, 3_640_021, true)] {
-        let (device, cache, fs, nodes) = nearly_full(tag, id, 64, &files);
+    for (tag, id, late, stacked) in [(0xb0, 3_640_017, false, true), (0xb2, 3_640_021, true, true), (0xb7, 3_640_029, false, false)] {
+        let (device, cache, fs, nodes) = nearly_full_on(stacked, tag, id, 64, &files);
         let kept = fs.lookup(ROOT_DIR, b"filler").unwrap();
         fs.setattr(kept, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
         let before = fs.inner.state.lock().durable.generation;

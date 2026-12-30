@@ -74,6 +74,8 @@ pub const MS_REMOUNT: u64 = 0x20;
 pub const MS_BIND: u64 = 0x1000;
 /// Move an existing mount.
 pub const MS_MOVE: u64 = 0x2000;
+/// umount2(2): end a filesystem that a process serves although files are open on it.
+pub const MNT_FORCE: u32 = 1;
 /// umount2(2): detach now, and clean up once the mount is no longer busy.
 pub const MNT_DETACH: u32 = 2;
 

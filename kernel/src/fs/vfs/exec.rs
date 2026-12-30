@@ -7,7 +7,7 @@ use crate::syscall::errno::{EACCES, EINTR, EIO, EISDIR};
 #[cfg(not(test))]
 use crate::exec_elf::{Image, MappedElf, Purpose};
 #[cfg(not(test))]
-use crate::fs::{namei::Resolved, vfs::{held_names::HeldName, mount, mount_table::MountHold}};
+use crate::fs::{namei::Resolved, vfs::{held_names::HeldName, mount, mount_table::{MountHold, MountPin}}};
 #[cfg(not(test))]
 use alloc::{sync::Arc, vec::Vec};
 
@@ -270,6 +270,7 @@ fn with_image<T>(
         Program::File { resolved, fs, node } => (resolved, fs, node),
         Program::Memory(held) => return with_memory(&held, cred, killed, require_read, consume),
     };
+    let mount = pin(&resolved, &node)?;
     trace(b'3');
     trace(b'4');
     // Refuse directories before acquiring the regular-file transfer lease.
@@ -289,12 +290,22 @@ fn with_image<T>(
     let transfer = fs.mapping_io(&node)?;
     let _bindings = node.map.block_mapping_bindings().map_err(Errno)?;
     let flags = resolved.exec_flags(cred.space).ok_or(Errno(crate::syscall::errno::ENOENT))?;
-    let source = crate::exec_elf::Source { node: &node, file: &*transfer };
+    let source = crate::exec_elf::Source { node: &node, file: &*transfer, mount: &mount };
     let (image, identity) = read_image(fs.as_ref(), &node, flags, cred, killed, require_read,
         |size, read| consume(size, read, Some(source)))?;
     drop(_bindings);
     drop(transfer);
     Ok((image, identity))
+}
+
+/// The mount an image was found through. One found through a descriptor's link has the
+/// descriptor's.
+#[cfg(not(test))]
+fn pin(found: &Resolved<Vec<u8>>, node: &VNode) -> Result<MountPin, Errno> {
+    match found.held.as_ref().and_then(|held| held.mount()) {
+        Some(held) => Ok(held.pin().clone()),
+        None => mount::pin(found.mount().map_or(node.mount, |mount| mount.0)),
+    }
 }
 
 fn image_kind(kind: NodeKind) -> Result<(), Errno> {
