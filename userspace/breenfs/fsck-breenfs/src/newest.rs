@@ -4,8 +4,8 @@
 //! the writer's own code, because the question is what a mount does.
 use crate::recovery_space::Image;
 use breenfs::format::{decode_superblock_slot, Superblock, BLOCK_SIZE};
-use breenfs::journal::{entry_valid, Cursor, Header, ScanEnd};
-use breenfs::{block::BlockDevice, journal_apply, recover};
+use breenfs::journal::{entry_valid, Cursor, Header, ScanEnd, ENTRY_MAGIC};
+use breenfs::{block::{BlockDevice, BlockError}, journal_apply, recover};
 use std::path::Path;
 
 pub enum Newest {
@@ -51,7 +51,13 @@ pub fn look(path: &Path) -> Newest {
     let missing = match end {
         Some(ScanEnd::Checksum) => "is not whole",
         Some(ScanEnd::Data) => "has not all of its data",
-        Some(ScanEnd::Header | ScanEnd::Full) | None => return Newest::Mounted,
+        // The scan ends so at a header that does not fit, too, and does not say why.
+        Some(ScanEnd::Header) => match broken_entry(&device, &chosen, next) {
+            Err(e) => return Newest::Lost(format!("the journal cannot be read ({e:?})")),
+            Ok(true) => "is not whole",
+            Ok(false) => return Newest::Mounted,
+        },
+        Some(ScanEnd::Full) | None => return Newest::Mounted,
     };
     Newest::Cut(format!(
         "entry {}, the last of the journal, {missing}: a loss of power cut it short, or it is damaged",
@@ -78,7 +84,7 @@ fn later_entry(
     device: &Image,
     chosen: &Superblock,
     next: Cursor,
-) -> Result<Option<u64>, breenfs::block::BlockError> {
+) -> Result<Option<u64>, BlockError> {
     let Some(journal) = chosen.journal() else {
         return Ok(None);
     };
@@ -93,13 +99,56 @@ fn later_entry(
         }) else {
             continue;
         };
-        let mut entry = vec![0; header.entry_blocks() as usize * BLOCK_SIZE];
-        for (i, part) in entry.chunks_mut(BLOCK_SIZE).enumerate() {
-            device.read_block(journal.start + at + i as u64, part)?;
-        }
-        if entry_valid(&entry) {
+        if whole(device, journal.start + at, &header)? {
             newest = Some(header.seq);
         }
     }
     Ok(newest)
+}
+
+/// Whether the entry with this header, at this block, has the bytes that were written.
+fn whole(device: &Image, at: u64, header: &Header) -> Result<bool, BlockError> {
+    let mut entry = vec![0; header.entry_blocks() as usize * BLOCK_SIZE];
+    for (i, part) in entry.chunks_mut(BLOCK_SIZE).enumerate() {
+        device.read_block(at + i as u64, part)?;
+    }
+    Ok(entry_valid(&entry))
+}
+
+/// Whether an entry stands where the scan found none that follows. It is at `next`, or at the
+/// start of the region if it did not fit there. An entry is what begins as one, and what lacks
+/// only that beginning. One of an earlier round, or of the file system before this one, is whole.
+fn broken_entry(device: &Image, chosen: &Superblock, next: Cursor) -> Result<bool, BlockError> {
+    let Some(journal) = chosen.journal() else {
+        return Ok(false);
+    };
+    let here = next.head % journal.blocks;
+    let mut block = vec![0; BLOCK_SIZE];
+    for at in [Some(here), (here != 0).then_some(0)].into_iter().flatten() {
+        device.read_block(journal.start + at, &mut block)?;
+        let begins = block[..8] == ENTRY_MAGIC;
+        block[..8].copy_from_slice(&ENTRY_MAGIC);
+        let header = Header::parse(&block)
+            .filter(|header| at + u64::from(header.entry_blocks()) <= journal.blocks);
+        let holds = match &header {
+            Some(header) => whole(device, journal.start + at, header)?,
+            None => false,
+        };
+        let follows = match &header {
+            Some(header) if holds => header.uuid == chosen.fs_uuid && header.seq >= next.seq,
+            _ if !begins => false,
+            // At the start of the region is also the oldest entry of this round. That one has a
+            // lower number, and it would have fitted at `next`.
+            _ if at != here => {
+                let seq = u64::from_le_bytes(block[40..48].try_into().unwrap_or_default());
+                let blocks = u32::from_le_bytes(block[48..52].try_into().unwrap_or_default());
+                seq >= next.seq || u64::from(blocks) > journal.blocks - here
+            }
+            _ => true,
+        };
+        if follows {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

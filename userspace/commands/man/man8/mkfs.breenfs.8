@@ -18,8 +18,9 @@ If there is a file system or a partition table already, the command says what it
 asks whether to go on. Without a terminal to ask on, it stops. A device that is mounted,
 that is swap, or that another program uses is refused, and \-f does not change that. From before
 it looks at the device until it is done, no other program can mount the device or make a file
-system on it, also not through another loop device. That does not hold for an image file: do not
-name the same file twice at once.
+system on it. That goes by the device. Two loop devices on one image are two devices to it, and
+an image file that is named itself is none: make a file system on an image only while nothing
+else uses that image.
 .TP
 .B \-L, \-\-label LABEL
 Give the file system a name of up to 64 bytes, for LABEL= in

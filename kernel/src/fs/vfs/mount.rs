@@ -166,6 +166,17 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
     Ok(())
 }
 
+/// `register` for a filesystem that was read from a disk just now. The caller may
+/// have waited long for that disk, and one that was killed meanwhile mounts nothing:
+/// init(8) starts the services after it has given up a slow disk.
+#[cfg(not(test))]
+pub fn register_disk(entry: MountPoint) -> Result<(), Errno> {
+    if crate::syscall::fatal_signal_pending() {
+        return Err(Errno(crate::syscall::errno::EINTR));
+    }
+    register(entry)
+}
+
 /// Batch registration from a mounting backend's already selected namespace.
 /// The callback may only build entries; it must not lock or access storage.
 pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(), Errno>) -> Result<(), Errno> {

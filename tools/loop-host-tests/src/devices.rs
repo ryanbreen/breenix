@@ -1,6 +1,6 @@
 //! Loop devices over a backing file in memory. The registry of devices is one
 //! for the process, so each test takes numbers of its own.
-use crate::block::claims::{Claim, Extent};
+use crate::block::claims::{Claim, Extent, Refused};
 use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
@@ -711,31 +711,20 @@ fn k41_a_file_that_another_can_write_is_not_for_swap() {
     loops::detach(59).unwrap();
 }
 
-/// mkfs(8) opens the device so. Through another device with the same bytes it would erase what is
-/// mounted, or what another mkfs(8) writes.
+/// mkfs(8) has the device alone, and the file can have others (mkfs.breenfs(8)).
 #[test]
-fn an_exclusive_writer_shares_no_byte_of_the_file_with_a_device_in_use() {
-    let file = FileId { mount: 0x55, device: 1, inode: 9, on: None };
+fn an_exclusive_writer_is_that_of_one_device() {
+    let nodes = [73, 74].map(opened);
     let shared = image(16 * 512);
-    let window = |offset| Settings { offset, size_limit: 8 * 512, ..Settings::NEW };
-    let nodes = [73, 74, 75].map(opened);
-    // A device without a file has nothing to share.
-    assert_eq!(loops::sole_open(73), Ok(()));
-    for (number, offset) in [(73, 0), (74, 7 * 512), (75, 8 * 512)] {
-        loops::attach(number, File(shared.clone()), file, window(offset)).unwrap();
+    for number in [73, 74] {
+        loops::attach(number, File(shared.clone()), FileId { mount: 0x55, device: 1, inode: 9, on: None }, Settings::NEW).unwrap();
     }
-    for take in [Claim::mount, Claim::volume, Claim::swap, Claim::writer, Claim::sole] {
-        let used = take(loops::extent(73)).unwrap();
-        assert_eq!([74, 75].map(loops::sole_open), [Err(EBUSY), Ok(())]);
-        drop(used);
-    }
-    let _open = Claim::open(loops::extent(73)).unwrap();
-    assert_eq!(loops::sole_open(74), Ok(()));
-    let _sole = Claim::sole(loops::extent(74)).unwrap();
-    assert_eq!([73, 75].map(loops::sole_mount), [Err(EBUSY); 2]);
-    drop((_sole, _open));
-    drop(nodes);
-    let _: [(); 3] = [73, 74, 75].map(|number| loops::detach(number).unwrap());
+    let sole = Claim::sole(loops::extent(73)).unwrap();
+    assert_eq!(Claim::mount(loops::extent(73)).unwrap_err(), Refused::Busy);
+    drop(Claim::mount(loops::extent(74)).unwrap());
+    assert_eq!(loops::sole_mount(74), Ok(()));
+    drop((sole, nodes));
+    let _: [(); 2] = [73, 74].map(|number| loops::detach(number).unwrap());
 }
 
 #[test]

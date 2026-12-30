@@ -137,7 +137,7 @@ fn main() {
     // command operands to the client before decoding boot-mode strings.
     if std::process::id() != 1 && !matches!(
         std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
-        Some("service-io-check" | "network-settings" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
+        Some("service-io-check" | "network-settings" | "network-disks" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
     ) {
         let result = bu_initctl::main(std::env::args_os());
         std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
@@ -149,6 +149,10 @@ fn main() {
     // The boot step that applies the saved network settings, run as a child.
     if std::env::args().nth(1).as_deref() == Some("network-settings") {
         std::process::exit(i32::from(!init_network::apply_saved_settings()));
+    }
+    // The service `shares`.
+    if std::env::args().nth(1).as_deref() == Some("network-disks") {
+        std::process::exit(init_disks::mount_network());
     }
     let mode = std::env::args().nth(1);
     let sequence_entry = mode.as_deref() == Some("sequence");

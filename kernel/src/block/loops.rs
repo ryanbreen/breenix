@@ -618,25 +618,13 @@ pub fn sole_swap(number: u8) -> Result<(), i32> {
 }
 
 /// A mount of device `number` asks once it holds its claim:
-/// EBUSY while the same bytes are mounted, swap, or open for writing with O_EXCL
-/// through another device. Of two mounts that ask at once, both can be refused,
-/// but one at most goes on.
+/// EBUSY while the same bytes are mounted or swap through another device. Of two
+/// mounts that ask at once, both can be refused, but one at most goes on.
 pub fn sole_mount(number: u8) -> Result<(), i32> {
     let _control = control().lock();
     let attachment = current(number)?;
     let geometry = *attachment.geometry.lock();
-    let sole = || shared(&attachment, &geometry, |number, _| claims::sole(extent(number)));
-    if mounted_elsewhere(&attachment, &geometry) || sole() { Err(EBUSY) } else { Ok(()) }
-}
-
-/// The same for an open for writing with O_EXCL: EBUSY while another device with
-/// some of the same bytes is in use at all. An open of a partition asks for the
-/// whole file. A device without a file shares nothing.
-pub fn sole_open(number: u8) -> Result<(), i32> {
-    let _control = control().lock();
-    let Ok(attachment) = current(number) else { return Ok(()) };
-    let geometry = *attachment.geometry.lock();
-    if shared(&attachment, &geometry, |number, _| claims::held(extent(number))) { Err(EBUSY) } else { Ok(()) }
+    if mounted_elsewhere(&attachment, &geometry) { Err(EBUSY) } else { Ok(()) }
 }
 
 /// BLKROSET, for the opens and mounts after it. ENXIO without a file.

@@ -171,9 +171,6 @@ impl DiskFile {
         if (writes || exclusive) && in_use(device.extent())? || exclusive && !writes && claims::sole(device.extent()) {
             return Err(EBUSY as u64);
         }
-        if let (true, Some(number)) = (writes && exclusive, node.loop_device()) {
-            loops::sole_open(number).map_err(|errno| errno as u64)?;
-        }
         if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {
             return Err(EROFS as u64);
         }

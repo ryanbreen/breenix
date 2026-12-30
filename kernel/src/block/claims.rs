@@ -24,7 +24,8 @@
 //!
 //! An open for writing with O_EXCL is the only use of its sectors: no mount,
 //! swap area, or writer has any of them until it closes. So what mkfs(8) finds
-//! on a disk is what it replaces.
+//! on a disk is what it replaces. It goes by the device alone: two loop devices
+//! on one file are two devices here.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -228,11 +229,6 @@ pub fn sole(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| *role == Role::Sole && held.overlaps(&extent))
 }
 
-/// Whether anything has any of these sectors but an open that has written nothing.
-pub fn held(extent: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role != Role::Open && held.overlaps(&extent))
-}
-
 /// Whether a mount, a swap area, or an open for writing claims any of these sectors of the
 /// disk covered by `whole`. A writer of the whole disk does not count: it is
 /// the one changing the table, as for `partition_open_for_writing`.
@@ -338,7 +334,6 @@ mod tests {
             for (first, second) in [(one, one), (one, whole), (whole, one)] {
                 let used = take(first).unwrap();
                 assert_eq!(Claim::sole(second).unwrap_err(), Refused::Busy);
-                assert!(held(second));
                 drop(used);
                 let sole = Claim::sole(first).unwrap();
                 assert_eq!(take(second).unwrap_err(), Refused::Busy);
@@ -352,7 +347,6 @@ mod tests {
         assert!(partition_open_for_writing(whole) && in_use(one, whole));
         drop(own);
         let _open = Claim::open(whole).unwrap();
-        assert!(!held(whole));
         let _own = Claim::sole(whole).unwrap();
         assert!(!partition_open_for_writing(whole) && !in_use(one, whole));
         drop(Claim::moving(whole, 2).unwrap());

@@ -5,12 +5,19 @@ use breenfs::journal::{encode_entry, Cursor, Writer};
 use breenfs::journal_apply::{self, Record};
 use breenfs::{populate::ImageRuns, recover, volume::Volume};
 use std::fs::{self, File};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
 #[path = "../../../../tools/breenfs/src/image_device.rs"]
 mod image_device;
 use image_device::ImageDevice;
+#[allow(dead_code)]
+#[path = "../src/newest.rs"]
+mod newest;
+#[allow(dead_code)]
+#[path = "../../../../tools/breenfs/src/recovery_space.rs"]
+mod recovery_space;
 
 const BLOCKS: u64 = 16384;
 const ROOT_FOLDER: u64 = 2;
@@ -33,10 +40,9 @@ fn append(device: &ImageDevice, chosen: &Superblock, at: Cursor, name: &[u8], in
     Cursor { head: at.head + 2, seq: at.seq + 1, record: at.record + 1 }
 }
 
-#[test]
-fn what_a_mount_leaves_out_is_not_clean() {
-    let disk = std::env::temp_dir().join(format!("fsck-breenfs-newest-{}", std::process::id()));
-    let file = File::options().read(true).write(true).create(true).truncate(true).open(&disk).unwrap();
+/// A file system without files.
+fn made(disk: &Path) -> ImageDevice {
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(disk).unwrap();
     file.set_len(BLOCKS * BLOCK_SIZE as u64).unwrap();
     let device = ImageDevice { file: Mutex::new(file), blocks: BLOCKS, written: Mutex::new(None) };
     let volume = Volume {
@@ -51,7 +57,50 @@ fn what_a_mount_leaves_out_is_not_clean() {
     };
     let mut open = volume.begin(&device).unwrap();
     ImageRuns::new(&device).commit(open.files, &mut open.committer).unwrap();
+    device
+}
 
+#[test]
+fn no_byte_of_the_last_entry_changes_unseen() {
+    let disk = std::env::temp_dir().join(format!("fsck-breenfs-bytes-{}", std::process::id()));
+    let device = made(&disk);
+    let first = recover::recover(&device, false).unwrap();
+    let journal = first.journal().unwrap();
+    let start = Cursor { head: journal.head, seq: journal.seq, record: journal.record };
+    let next = append(&device, &first, start, b"a", FIRST_FILE);
+    let clean = || matches!(newest::look(&disk), newest::Newest::Mounted);
+    let mut whole = [0; BLOCK_SIZE];
+    // The only entry, and one after another, where the scan asks for more of the header.
+    for (block, bytes) in [(journal.start, BLOCK_SIZE), (journal.start + next.head, 72)] {
+        if block != journal.start {
+            append(&device, &first, next, b"b", FIRST_FILE + 1);
+        }
+        assert!(clean());
+        device.read_block(block, &mut whole).unwrap();
+        let seen: Vec<_> = (0..bytes)
+            .filter(|&at| {
+                let mut bytes = whole;
+                bytes[at] ^= 1;
+                device.write_block(block, &bytes).unwrap();
+                clean()
+            })
+            .collect();
+        assert_eq!(seen, [], "clean with another byte there");
+        device.write_block(block, &whole).unwrap();
+    }
+    // What an earlier round of the journal left there is whole, and so is what is no entry.
+    let old = encode_entry(first.fs_uuid, start.record, 0, 1, (0, 0), &[], 0).unwrap();
+    for bytes in [&old[..], &[7; BLOCK_SIZE]] {
+        device.write_block(journal.start + next.head + 2, bytes).unwrap();
+        assert!(clean());
+    }
+    fs::remove_file(disk).unwrap();
+}
+
+#[test]
+fn what_a_mount_leaves_out_is_not_clean() {
+    let disk = std::env::temp_dir().join(format!("fsck-breenfs-newest-{}", std::process::id()));
+    let device = made(&disk);
     let check = |status: i32, sentence: &str| {
         for full in [&[][..], &["-f"]] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_fsck-breenfs"));

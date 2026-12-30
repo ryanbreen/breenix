@@ -32,11 +32,17 @@ The turn of the file system in
 .PP
 The kernel mounts / and /home itself, so they need no line.
 .BR init (8)
-mounts the disks of this computer at each start, before the services and without a network.
-One that is missing or damaged is named on the console and in /var/log/init.log, and the start
-goes on, after 30 seconds at the latest. Shares, and lines with the option _netdev, are for the
-service shares, which mounts them when the network is up. The image for a cloud machine has no
-such service.
+mounts the disks of this computer once at each start, before the services and without a network.
+After 30 seconds the start goes on, and no further line is tried. Each line that is not mounted
+then is named on the console and in /var/log/init.log, or in the log alone with nofail. No disk is
+mounted later by itself, because it would cover what a service has written in its folder
+meanwhile: use "mount \-a" for that.
+.PP
+Shares, and lines with the option _netdev, are for the service shares, which mounts them when the
+network is up. The image for a cloud machine has no such service.
+.PP
+Lines for /, /proc, /sys, /run, /dev, and what is below /dev are left out at the start, with a word
+in the log. The system has mounted those places itself.
 .SH EXAMPLE
 .EX
 LABEL=PHOTOS  /srv/photos  vfat  defaults,nofail  0 2

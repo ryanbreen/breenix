@@ -11,7 +11,7 @@ puts the journal in order. A mount that finds damage is read\-only, so that noth
 .PP
 A file system is clean only when a mount gives the newest state that was written to it. So these
 are errors too: a newest generation that a mount has to give up, and an entry of the journal that
-is not whole. The last entry can be like that after a loss of power that cut a write short, and
+is not whole, whatever part of it is wrong. The last entry can be like that after a loss of power that cut a write short, and
 nothing on the disk tells that from damage. A mount then gives the state before that entry, and
 the next write to the journal replaces it.
 .PP

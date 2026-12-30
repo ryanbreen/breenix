@@ -804,7 +804,7 @@ same init-owned transition: stop service consumers in dependency order without
 restarts; unmount the shares while their SMB daemons can still service detach;
 then drain and reap the remaining daemons and service output, keeping the logger
 until its producers stop. A `shares` service in `done` state is not evidence of
-unmount: `/sbin/mount -a` exits after starting independent `smbfsd` processes.
+unmount: `/sbin/init network-disks` exits after starting independent `smbfsd` processes.
 Init owns the mount inventory and the detach results, not the GUI member.
 
 Use the supervisor's ordered stop/drain machinery (`init_services.rs`,
