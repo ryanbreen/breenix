@@ -2130,11 +2130,23 @@
    "reason": "A try_reserve secures the room before each push, extend, or resize."
   },
   {
+   "file": "kernel/src/fs/ext2/listed.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "functions": [
+    "Listed::reserve"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before the table gets its new length, and the old one stays without it."
+  },
+  {
    "file": "kernel/src/fs/ext2/orphans.rs",
    "owner": "E1-15",
    "error": "ENOMEM",
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
+    "Ext2Fs::end_by_log",
     "Ext2Fs::orphans",
     "Ext2Fs::note_listed"
    ],
@@ -2249,7 +2261,7 @@
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "hold"
+    "Quarantine::join"
    ],
    "status": "converted"
   },
