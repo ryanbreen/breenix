@@ -125,7 +125,7 @@ macro_rules! println { ($($arg:tt)*) => { print!("{}\n", format!($($arg)*)) } }
 fn run_boot_checks() { event("checks"); }
 fn reconcile_machine_state() { event("state"); }
 fn apply_sysctls() { event("sysctls"); }
-mod init_disks { pub fn mount() -> Vec<String> { super::event("disks"); Vec::new() } }
+mod init_disks { pub fn mount() -> Vec<String> { super::event("disks"); Vec::new() } pub fn mount_network() -> i32 { 0 } }
 mod init_network { pub fn apply_saved_settings() -> bool { super::event("network"); true } }
 fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }
