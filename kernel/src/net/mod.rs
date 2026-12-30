@@ -2056,7 +2056,8 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
     counted((|| {
         let cfg = config();
         let out = way_out(&cfg, dst, fields)?;
-        if out != Out::Loopback && packet.len() > usize::from(cfg.mtu) {
+        let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+        if packet.len() > usize::from(mtu) {
             return Err(TxError::MsgSize);
         }
         let mut packets = Vec::new();
@@ -2131,7 +2132,7 @@ pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
         || !is_broadcast_addr_in(&cfg, dst)
             && cfg.route(dst).is_some_and(|hop| hop.link == Some(interface::Link::Loopback));
     if local {
-        return interface::LOOPBACK_MTU;
+        return cfg.looped_mtu().into();
     }
     let link = u32::from(cfg.mtu);
     if matches!(mode, pmtu::WANT | pmtu::DO) {
@@ -2212,7 +2213,7 @@ fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxErro
     let group = ipv4::is_multicast(dst);
     let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
     if own || link == Some(interface::Link::Loopback) {
-        return if cfg.loopback_up { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
+        return if cfg.loops() { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
     }
     if !cfg.up {
         return Err(TxError::NoRoute);
@@ -2304,7 +2305,8 @@ fn route_output(
     }
     let out = way_out(&cfg, dst, &fields)?;
     let whole = |_: &[Vec<u8>]| ipv4::Ipv4Packet::try_build(src, dst, protocol, fields, payload);
-    if out == Out::Loopback {
+    let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+    if out == Out::Loopback && total <= usize::from(mtu) {
         return send_loopback(whole(&[])?);
     }
     // A broadcast, or a packet to a group, goes to the link whole: no path lies
@@ -2313,7 +2315,7 @@ fn route_output(
         (pmtu::WANT | pmtu::DO, Out::Next(_)) => learned_path_mtu(dst).unwrap_or(u16::MAX),
         _ => u16::MAX,
     };
-    let send = pmtu::plan(mode, total, cfg.mtu, path);
+    let send = pmtu::plan(mode, total, mtu, path);
     if let pmtu::Send::TooBig(_) = send {
         counters::count(Mib::IpFragFails);
         return Err(TxError::MsgSize);

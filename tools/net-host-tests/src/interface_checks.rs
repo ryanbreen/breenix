@@ -66,6 +66,11 @@ fn next_hop(table: &Table, dst: [u8; 4]) -> Option<[u8; 4]> {
     config(table).route(dst).map(|hop| hop.next_hop(dst))
 }
 
+/// The number at the start of an answer.
+fn word(answer: Result<(Change, [u8; 16]), i32>) -> Result<i32, i32> {
+    answer.map(|(_, data)| i32::from_ne_bytes(data[..4].try_into().unwrap()))
+}
+
 #[test]
 fn interfaces_answer_the_netdevice_requests() {
     let table = &mut leased();
@@ -82,9 +87,6 @@ fn interfaces_answer_the_netdevice_requests() {
     assert_eq!(get(table, SIOCGIFBRDADDR, "eth0"), Ok([10, 0, 2, 255]));
     assert_eq!(get(table, SIOCGIFBRDADDR, "lo"), Ok([0; 4]));
 
-    let word = |answer: Result<(Change, [u8; 16]), i32>| {
-        answer.map(|(_, data)| i32::from_ne_bytes(data[..4].try_into().unwrap()))
-    };
     assert_eq!(word(ask(table, SIOCGIFMTU, "lo", &[])), Ok(65536));
     assert_eq!(word(ask(table, SIOCGIFMTU, "eth0", &[])), Ok(1500));
     assert_eq!(word(ask(table, SIOCGIFINDEX, "eth0", &[])), Ok(2));
@@ -322,6 +324,46 @@ fn mtu_bounds_and_private_requests() {
     assert_eq!(dhcp, Ok(Private::Dhcp(Link::Ethernet)));
     assert!(!privileged(SIOCGIFMTU) && !privileged(SIOCGARP));
     assert!(inet_only(SIOCGIFADDR) && !inet_only(SIOCGIFFLAGS));
+}
+
+/// What Linux 7.0 did with `lo`: a small MTU takes the addresses it has no room
+/// for, and they come back when `lo` goes down and up.
+#[test]
+fn loopback_takes_any_mtu_and_loses_the_addresses_without_room() {
+    let table = &mut leased();
+    let set_mtu = |table: &mut Table, mtu: i32| {
+        ask(table, SIOCSIFMTU, "lo", &mtu.to_ne_bytes()).map(|a| a.0)
+    };
+    let addresses = |table: &Table| {
+        let v4 = table.addresses().iter().filter(|address| address.link == Link::Loopback).count();
+        (v4, config(table).loops(), config(table).loops6())
+    };
+    let down_and_up = |table: &mut Table| {
+        set_flags(table, "lo", 0).unwrap();
+        set_flags(table, "lo", IFF_UP).unwrap();
+    };
+    assert_eq!((set_mtu(table, -1), addresses(table)), (Err(EINVAL), (1, true, true)));
+    for mtu in [1280, 100_000, i32::MAX, 1500] {
+        assert_eq!(set_mtu(table, mtu), Ok(Change::LoopbackMtu(mtu as u32)));
+        assert_eq!(word(ask(table, SIOCGIFMTU, "lo", &[])), Ok(mtu));
+        assert_eq!(addresses(table), (1, true, true));
+    }
+    assert_eq!((config(table).looped_mtu(), config(table).mtu), (1500, 1500));
+    set_mtu(table, 1279).unwrap();
+    set_mtu(table, 65536).unwrap();
+    assert_eq!((config(table).looped_mtu(), addresses(table)), (u16::MAX, (1, true, false)));
+    down_and_up(table);
+    assert_eq!(addresses(table), (1, true, true));
+    set(table, SIOCSIFADDR, "lo:1", [192, 0, 2, 5]).unwrap();
+    set_mtu(table, 67).unwrap();
+    assert_eq!(addresses(table), (0, false, false));
+    down_and_up(table);
+    assert_eq!(addresses(table), (0, false, false));
+    set_mtu(table, 68).unwrap();
+    down_and_up(table);
+    assert_eq!(addresses(table), (1, true, false));
+    // `eth0` keeps what it has.
+    assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
 }
 
 /// rtnetlink(7) adds addresses with the interface's own name beside the

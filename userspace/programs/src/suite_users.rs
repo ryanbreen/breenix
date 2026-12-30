@@ -111,6 +111,7 @@ static SUITE: Suite = suite(
             case("prompt-line", "A shell starts its prompt on a new line after ^C or ^Z ends the wait for a job", suite_proc_devices::prompt_line),
             case("net-interfaces", "List both interfaces' addresses, flags, and hardware addresses, and refuse a user's change", suite_net_config::interfaces),
             case("net-alias", "Set and remove a second address and a route, leaving the first address and its routes", suite_net_config::alias),
+            case("net-loopback-mtu", "lo takes another MTU: a datagram over it is cut, or refused under IP_PMTUDISC_DO (EMSGSIZE), and TCP connections, open ones too, keep their segments within it", suite_net_config::loopback_mtu),
             case("net-proc", "Interface, route, and protocol counters in /proc/net", suite_net_config::proc_files),
             case("net-arp", "Set, read, and delete a permanent ARP entry", suite_net_config::arp_cache),
             case("net-dhcp", "The DHCP lease state agrees with the interface, and only root may control it", suite_net_config::dhcp_state),

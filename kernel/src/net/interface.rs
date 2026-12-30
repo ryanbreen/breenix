@@ -30,8 +30,12 @@ const LEASE_ROUTES: usize = 2 + LEASE_EXTRA_ROUTES;
 /// module to forward unfragmented.
 pub const MIN_MTU: u32 = 68;
 pub const MAX_MTU: u32 = super::ethernet::ETHERNET_MTU as u32;
-/// Loopback's fixed MTU, as Linux reports for `lo`.
+/// `lo`'s MTU until somebody sets another, as Linux has it.
 pub const LOOPBACK_MTU: u32 = 65536;
+/// `lo` takes any that ifr_mtu holds, as on Linux. Below `MIN_MTU` it has no
+/// IPv4 address, and below IPv6's least MTU no `::1`: what a smaller one took
+/// comes back when `lo` goes down and up.
+const LOOPBACK_MOST: u32 = i32::MAX as u32;
 
 // route(8) and the rt_flags word of /proc/net/route.
 pub const RTF_UP: u16 = 0x0001;
@@ -363,6 +367,9 @@ pub struct NetConfig {
     /// `eth0` and `lo` are up.
     pub up: bool,
     pub loopback_up: bool,
+    /// `lo`'s MTU, and whether it has kept `::1` under it.
+    pub loopback_mtu: u32,
+    pub loopback6: bool,
     locals: List<Local, MAX_ADDRESSES>,
     /// Ordered as a lookup tries them.
     hops: List<Hop, MAX_ROUTES>,
@@ -375,9 +382,26 @@ impl NetConfig {
         mtu: MAX_MTU as u16,
         up: true,
         loopback_up: true,
+        loopback_mtu: LOOPBACK_MTU,
+        loopback6: true,
         locals: List::new(Local { ip: ANY, broadcast: ANY }),
         hops: List::new(Hop { dst: ANY, mask: ANY, gateway: ANY, source: ANY, link: None }),
     };
+
+    /// Whether IPv4 goes over `lo`.
+    pub fn loops(&self) -> bool {
+        self.loopback_up && self.loopback_mtu >= MIN_MTU
+    }
+
+    /// Whether `lo` has `::1`.
+    pub fn loops6(&self) -> bool {
+        self.loopback_up && self.loopback6
+    }
+
+    /// The longest IPv4 packet over `lo`: its length has 16 bits.
+    pub fn looped_mtu(&self) -> u16 {
+        u16::try_from(self.loopback_mtu).unwrap_or(u16::MAX)
+    }
 
     /// True when `eth0` has an address.
     pub fn has_address(&self) -> bool {
@@ -413,7 +437,7 @@ impl NetConfig {
     /// The interface a packet to `dst` leaves by, if IP output has a way to it.
     pub fn link_to(&self, dst: [u8; 4]) -> Option<Link> {
         if self.is_local(dst) {
-            self.loopback_up.then_some(Link::Loopback)
+            self.loops().then_some(Link::Loopback)
         } else if self.up && self.is_broadcast(dst) {
             Some(Link::Ethernet)
         } else {
@@ -527,6 +551,8 @@ impl RouteRequest {
 pub struct Table {
     up: bool,
     loopback_up: bool,
+    loopback_mtu: u32,
+    loopback6: bool,
     mtu: u32,
     addresses: List<Address, MAX_ADDRESSES>,
     /// Ordered by `Route::rank`, the newest first among equals.
@@ -546,6 +572,8 @@ impl Table {
         Self {
             up: true,
             loopback_up: true,
+            loopback_mtu: LOOPBACK_MTU,
+            loopback6: true,
             mtu: MAX_MTU,
             addresses,
             routes: List::new(Route::EMPTY),
@@ -652,7 +680,7 @@ impl Table {
 
     pub fn mtu(&self, link: Link) -> u32 {
         match link {
-            Link::Loopback => LOOPBACK_MTU,
+            Link::Loopback => self.loopback_mtu,
             Link::Ethernet => self.mtu,
         }
     }
@@ -861,7 +889,14 @@ impl Table {
             return Ok(());
         }
         match link {
-            Link::Loopback => self.loopback_up = up,
+            Link::Loopback => {
+                self.loopback_up = up;
+                self.loopback6 = up && self.loopback_mtu >= super::ipv6::MIN_MTU as u32;
+                let gone = !self.addresses().iter().any(|address| address.ip == LOCALHOST);
+                if up && gone && self.loopback_mtu >= MIN_MTU && self.addresses.len < MAX_ADDRESSES {
+                    self.addresses.place(self.addresses.len, Address::LOOPBACK);
+                }
+            }
             Link::Ethernet => self.up = up,
         }
         if up {
@@ -882,16 +917,27 @@ impl Table {
     pub fn set_mtu(&mut self, name: &Name, mtu: u32) -> Result<(), i32> {
         let link = self.names.of(name)?;
         let valid = match link {
-            Link::Loopback => mtu == LOOPBACK_MTU,
+            Link::Loopback => mtu <= LOOPBACK_MOST,
             Link::Ethernet => (MIN_MTU..=MAX_MTU).contains(&mtu),
         };
         if !valid {
             return Err(EINVAL);
         }
-        if link == Link::Ethernet {
-            self.mtu = mtu;
-            self.refresh();
+        match link {
+            Link::Loopback => {
+                self.loopback_mtu = mtu;
+                self.loopback6 &= mtu >= super::ipv6::MIN_MTU as u32;
+                while let Some(at) = self
+                    .addresses()
+                    .iter()
+                    .position(|address| mtu < MIN_MTU && address.link == Link::Loopback)
+                {
+                    self.remove_address(at);
+                }
+            }
+            Link::Ethernet => self.mtu = mtu,
         }
+        self.refresh();
         Ok(())
     }
 
@@ -1200,6 +1246,8 @@ impl Table {
             mtu: self.mtu as u16,
             up: self.up,
             loopback_up: self.loopback_up,
+            loopback_mtu: self.loopback_mtu,
+            loopback6: self.loopback6,
             ..NetConfig::EMPTY
         };
         let visible = |address: &&Address| leased || !address.leased;
