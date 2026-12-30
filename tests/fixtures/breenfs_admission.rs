@@ -47,11 +47,9 @@ impl Progress {
         Ok(())
     }
 }
-struct Queue;
-impl Queue { fn idle(&self) -> bool { true } }
 struct Charged(Cell<u64>);
 impl Charged { fn charged(&self) -> u64 { self.0.get() } }
-struct Pool { progress: Progress, queue: Queue, count: Charged, throttles: Cell<usize> }
+struct Pool { progress: Progress, count: Charged, throttles: Cell<usize> }
 impl Pool {
     fn limits(&self) -> Limits { Limits { limit: LIMIT, background: LIMIT / 2 } }
     fn writers(&self) -> u64 { 1 }
@@ -61,11 +59,14 @@ impl Pool {
         fits
     }
     fn note_throttle(&self) { self.throttles.set(self.throttles.get() + 1); }
-    fn ask_all(&self) {}
+    fn ask_all(&self, _: u64) {}
+    fn open_to(&self, _: u64, _: u64) -> bool { true }
+    fn place(&self, _: Option<&QueueTicket>) -> &Progress { &self.progress }
+    fn may_fit(&self, _: &DirtyMount, pages: u64, limit: u64) -> bool { self.count.charged() + pages <= limit }
 }
 struct QueueTicket;
 impl QueueTicket {
-    fn enter(_: &'static Pool) -> Option<QueueTicket> { Some(QueueTicket) }
+    fn enter(_: &'static Pool, _: u64) -> Option<QueueTicket> { Some(QueueTicket) }
     fn turn(&self) -> bool { true }
     fn depart(self) {}
 }
@@ -136,7 +137,7 @@ impl<W: Wait + 'static> BreenFs<W> {
 fn fixture(worker: usize, detached: bool) -> BreenFs<()> {
     let pool: &'static Pool = Box::leak(Box::new(Pool {
         progress: Progress { state: RefCell::new(None), worker: Cell::new(worker), waits: Cell::new(0) },
-        queue: Queue, count: Charged(Cell::new(0)), throttles: Cell::new(0),
+        count: Charged(Cell::new(0)), throttles: Cell::new(0),
     }));
     // One page below the limit: a 64-page charge does not fit.
     let state = Rc::new(Lock(RefCell::new(MountState {

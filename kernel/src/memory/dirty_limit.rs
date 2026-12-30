@@ -215,7 +215,8 @@ const NO_TICKET: u64 = u64::MAX;
 /// Throttled writers retry in arrival order (11.5), so a light writer is not
 /// starved behind a heavy one: each takes a ticket when its charge fails, and
 /// only the ticket being served may charge. A writer that arrives while
-/// tickets are queued queues behind them instead of charging. The head leaves
+/// tickets are queued queues behind them, unless what it charges fits beside
+/// what they want (`breenfs::dirty_pool`). The head leaves
 /// the queue when its charge fits, or when it is killed; a killed writer
 /// behind the head marks its ticket, and the head's departure skips it.
 ///
@@ -240,6 +241,12 @@ impl ArrivalQueue {
     pub fn idle(&self) -> bool {
         let serving = self.serving.load(Ordering::SeqCst);
         self.next.load(Ordering::SeqCst) == serving
+    }
+
+    /// The ticket being served, while a writer is queued.
+    pub fn head(&self) -> Option<u64> {
+        let serving = self.serving.load(Ordering::SeqCst);
+        (self.next.load(Ordering::SeqCst) != serving).then_some(serving)
     }
 
     /// Queue behind the writers already waiting. While the queue is full

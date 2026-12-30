@@ -135,11 +135,16 @@ bdev --host HOST sync-userland --commit origin/main        # all of them, and Br
 ```
 
 The first sync after a new image is one with `--commit`, as the image does not say which Breenix commit its programs
-are from. The machine keeps a record from then on. A sync sends the files that differ, and changes `/bin`, `/sbin`,
-`/lib`, and `/usr` alone, besides its record in `/var/lib/btest`. It leaves `/etc`, `/home`, `/root`, the rest of
-`/var`, and `/usr/local` as they are, so what the machine is there for, such as its services, a web site, or
-certificates, stays. Only an sshd brings a file of `/etc`: `sshd_config`, to a machine that has none. It also leaves out what the image leaves out (`scripts/cloud/left_out.py`): the test programs, and
-`/usr/share/factory`, which on this machine has its own accounts.
+are from. The machine keeps a record from then on. A sync sends the files that differ to `/bin`, `/sbin`, `/lib`, and
+`/usr`. One with `--commit` and no names brings the new files of `/etc` too, as on every machine: a file that nobody
+changed takes its new text, and one that somebody changed stays, with the new text beside it as `.factory`, and the sync
+names it. So what the machine is there for, such as its services, a web site, or certificates, stays, as do `/home`,
+`/root`, the rest of `/var`, and `/usr/local`. The sync ends with four lines that say which commit the programs, the
+files of `/etc`, the kernel, and the toolchain are from.
+
+A sync leaves out what the image leaves out, and `scripts/cloud/left_out.py` has the one list: the test programs, the
+files of `/etc` that are this machine's own (its accounts, names, and servers), and the services that need a screen, a
+home network, or a test.
 
 **The kernel** comes with `update-kernel`, and a restart:
 

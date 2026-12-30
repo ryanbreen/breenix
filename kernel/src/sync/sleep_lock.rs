@@ -18,8 +18,18 @@
 //!   increment-then-recheck are the store-buffering shape, so both sides go
 //!   through `park::announce` and `park::should_wake`, which carry the full
 //!   barrier (§3.4);
-//! * each park is one bounded round, so a missed wake costs a retry, not a
-//!   hang;
+//! * a contender of an exclusive lock looks at it for a while before it parks,
+//!   for most are held for a few microseconds, less than a park and a wake
+//!   cost; a release wakes the contender that waits longest, and only when no
+//!   other is at hand to take the lock, or one has waited long
+//!   ([`Parker::hand_on`]). Few threads then pass a busy lock around while the
+//!   rest sleep (Dice, "Malthusian Locks", EuroSys 2017);
+//! * a new contender may take an exclusive lock that a release has just freed
+//!   before the woken one gets to it. That happens to a woken contender once: it
+//!   then waits in a row of its own, and the next release gives the lock to that
+//!   row without freeing it ([`SleepLock::wait_to_be_given`]);
+//! * a release that may admit several, and a progress sequence, wake each
+//!   waiter;
 //! * blocking entry points reject hard IRQ before trying the lock; other
 //!   contexts that `park::context` refuses keep the spin fallback.
 //!
@@ -32,17 +42,54 @@ use core::{
     marker::PhantomData,
     ops::{Deref, DerefMut},
     panic::Location,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
+
+/// How long a contender of an exclusive lock looks at it before it parks:
+/// about what the park and its wake cost.
+const LOOK_NS: u64 = 20_000;
+/// How many look at once.
+const LOOKERS: u32 = 2;
+/// How long a parked contender may wait for a wake while others are at hand.
+const TURN_NS: u64 = 500_000;
+/// In `SleepLock::passed_over`, beside the count: the lock is one of theirs.
+const GIVEN: u32 = 1 << 31;
+
+fn clock_ns() -> u64 {
+    #[cfg(not(test))]
+    {
+        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+        seconds * 1_000_000_000 + nanos
+    }
+    #[cfg(test)]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    }
+}
 
 /// An interruptible acquisition gave up: a kill must unwind the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interrupted;
 
+/// How a contender's park ended.
+struct Parked {
+    /// False when an interruptible acquisition must unwind for a kill.
+    go_on: bool,
+    /// A release woke it.
+    woken: bool,
+}
+
 /// The contenders' side of a sleeping lock: the announced count and the
 /// queue they park on.
 struct Parker {
     waiters: AtomicU32,
+    /// A contender of an exclusive lock was woken and has not tried it yet.
+    handed: AtomicBool,
+    /// The contenders of an exclusive lock that look at it now.
+    lookers: AtomicU32,
+    /// From when on a release wakes a contender though others are at hand.
+    turn_ns: AtomicU64,
     #[cfg(not(test))]
     queue: crate::task::waitqueue::WaitQueue,
     #[cfg(test)]
@@ -53,6 +100,9 @@ impl Parker {
     fn new() -> Self {
         Self {
             waiters: AtomicU32::new(0),
+            handed: AtomicBool::new(false),
+            lookers: AtomicU32::new(0),
+            turn_ns: AtomicU64::new(0),
             #[cfg(not(test))]
             queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
@@ -68,6 +118,74 @@ impl Parker {
         let announced = self.waiters.load(Ordering::SeqCst) != 0;
         if announced {
             self.wake();
+        }
+    }
+
+    /// Call `take` until it succeeds, for `LOOK_NS` at most.
+    fn look(&self, take: impl Fn() -> bool) -> bool {
+        #[cfg(test)]
+        if host_park::installed() {
+            return false;
+        }
+        let mut taken = false;
+        if self.lookers.fetch_add(1, Ordering::SeqCst) < LOOKERS {
+            let end = clock_ns() + LOOK_NS;
+            while !taken && clock_ns() < end {
+                (0..8).for_each(|_| core::hint::spin_loop());
+                taken = take();
+            }
+        }
+        self.lookers.fetch_sub(1, Ordering::SeqCst);
+        taken
+    }
+
+    /// After a release of an exclusive lock: wake the contender that waits
+    /// longest, unless another is at hand: one that was woken before and is
+    /// still on its way, or, until the longest wait has lasted `TURN_NS`, one
+    /// that looks at the lock.
+    ///
+    /// Each of them stops being at hand (`handed` false, `lookers` one less)
+    /// before it looks at the lock for the last time, and a release frees the
+    /// lock before it asks who is at hand. So either that contender finds the
+    /// lock free, or the release sees that it has gone and wakes one. Whoever
+    /// takes the lock hands it on in turn, and one that gives up does so at
+    /// once.
+    fn hand_on(&self) {
+        #[cfg(not(test))]
+        let announced = crate::task::park::should_wake(&self.waiters);
+        #[cfg(test)]
+        let announced = self.waiters.load(Ordering::SeqCst) != 0;
+        if !announced || self.handed.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = clock_ns();
+        if self.lookers.load(Ordering::SeqCst) != 0 && now < self.turn_ns.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.handed.swap(true, Ordering::SeqCst) {
+            self.turn_ns.store(now + TURN_NS, Ordering::Relaxed);
+            if !self.wake_one() {
+                // Announced and not in the queue yet: it looks at the lock there.
+                self.handed.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// `park` for one turn at an exclusive lock (`hand_on`).
+    fn park_for_turn(&self, free: impl Fn() -> bool, interruptible: bool) -> Parked {
+        let parked = self.park(free, interruptible);
+        self.handed.store(false, Ordering::SeqCst);
+        parked
+    }
+
+    /// Wake the contender that waits longest, if one is announced.
+    fn released_to_one(&self) {
+        #[cfg(not(test))]
+        let announced = crate::task::park::should_wake(&self.waiters);
+        #[cfg(test)]
+        let announced = self.waiters.load(Ordering::SeqCst) != 0;
+        if announced {
+            self.wake_one();
         }
     }
 
@@ -88,14 +206,14 @@ impl Parker {
     }
 
     /// Park until a release or, for an interruptible acquisition, a kill; the
-    /// caller tries again. False when that acquisition must unwind for a kill.
+    /// caller tries again, unless that acquisition must unwind for a kill.
     ///
     /// There is no deadline. Each release stores first and then calls
     /// `released` or `released_deferred`, whose barrier pairs with `announce`'s:
     /// either the releaser reads this thread's count and wakes the queue, or
     /// `free`, checked under the queue's lock, reads the release.
     #[cfg(not(test))]
-    fn park(&self, free: impl Fn() -> bool, interruptible: bool) -> bool {
+    fn park(&self, free: impl Fn() -> bool, interruptible: bool) -> Parked {
         use crate::task::{
             park::{self, WaitEnd, WaitMode},
             thread::{current_wait_must_unwind, KillCustody},
@@ -115,7 +233,7 @@ impl Parker {
             }
             Ok(_) => {}
         }
-        !interruptible || !current_wait_must_unwind()
+        Parked { go_on: !interruptible || !current_wait_must_unwind(), woken: matches!(end, Ok(WaitEnd::Woken)) }
     }
 
     #[cfg(not(test))]
@@ -126,26 +244,44 @@ impl Parker {
         self.queue.notify_all();
     }
 
+    /// Wake the oldest contender. False when none is in the queue.
+    #[cfg(not(test))]
+    fn wake_one(&self) -> bool {
+        self.queue.notify_one() != 0
+    }
+
     #[cfg(test)]
-    fn park(&self, free: impl Fn() -> bool, _interruptible: bool) -> bool {
+    fn wake_one(&self) -> bool {
+        self.host.direct_wakes.fetch_add(1, Ordering::SeqCst);
+        let sleep = self.host.sleep.lock().unwrap();
+        self.host.wake.notify_one();
+        *sleep != 0
+    }
+
+    #[cfg(test)]
+    fn park(&self, free: impl Fn() -> bool, _interruptible: bool) -> Parked {
         self.waiters.fetch_add(1, Ordering::SeqCst);
         self.host.parks.fetch_add(1, Ordering::SeqCst);
         let mut sleep = self.host.sleep.lock().unwrap();
-        while !free() {
-            if host_park::installed() {
+        let woken = !free();
+        if host_park::installed() {
+            while !free() {
                 // The other thread's turn may release this lock and wake
                 // its contenders, which takes `sleep`.
                 drop(sleep);
                 host_park::run();
                 sleep = self.host.sleep.lock().unwrap();
-                continue;
             }
-            // No deadline, as in the kernel: a release that wakes nobody hangs the test.
+        } else if woken {
+            // One wake ends it, as in the kernel, and there is no deadline: a
+            // release that wakes nobody hangs the test.
+            *sleep += 1;
             sleep = self.host.wake.wait(sleep).unwrap();
+            *sleep -= 1;
         }
         drop(sleep);
         self.waiters.fetch_sub(1, Ordering::SeqCst);
-        true
+        Parked { go_on: true, woken }
     }
 
     #[cfg(test)]
@@ -188,7 +324,8 @@ struct HostPark {
     direct_wakes: core::sync::atomic::AtomicU64,
     /// Wakes routed through the deferred path (`release_deferred`).
     deferred_wakes: core::sync::atomic::AtomicU64,
-    sleep: std::sync::Mutex<()>,
+    /// How many sleep.
+    sleep: std::sync::Mutex<u32>,
     wake: std::sync::Condvar,
 }
 
@@ -250,6 +387,10 @@ fn note_released(class: &Class) {
 pub struct SleepLock<T> {
     held: AtomicBool,
     parker: Parker,
+    /// How many contenders wait in `given` after another took the lock that a
+    /// release woke them for, and `GIVEN`.
+    passed_over: AtomicU32,
+    given: Parker,
     class: Class,
     value: UnsafeCell<T>,
 }
@@ -261,17 +402,27 @@ unsafe impl<T: Send> Sync for SleepLock<T> {}
 impl<T> SleepLock<T> {
     #[track_caller]
     pub fn new(value: T) -> Self {
-        Self { held: AtomicBool::new(false), parker: Parker::new(), class: Class::here(), value: UnsafeCell::new(value) }
+        Self {
+            held: AtomicBool::new(false),
+            parker: Parker::new(),
+            passed_over: AtomicU32::new(0),
+            given: Parker::new(),
+            class: Class::here(),
+            value: UnsafeCell::new(value),
+        }
     }
 
     #[track_caller]
     pub fn lock(&self) -> SleepGuard<'_, T> {
         require_blocking_context(&self.class);
         loop {
-            if let Some(guard) = self.try_lock() {
-                return guard;
+            if self.take() || self.parker.look(|| !self.is_locked() && self.take()) {
+                return self.taken();
             }
-            self.parker.park(|| !self.held.load(Ordering::SeqCst), false);
+            let parked = self.parker.park_for_turn(|| !self.held.load(Ordering::SeqCst), false);
+            if parked.woken && (self.take() || self.wait_to_be_given(false)) {
+                return self.taken();
+            }
         }
     }
 
@@ -283,22 +434,91 @@ impl<T> SleepLock<T> {
         require_blocking_context(&self.class);
         loop {
             if must_unwind() {
-                return Err(Interrupted);
+                break;
             }
-            if let Some(guard) = self.try_lock() {
-                return Ok(guard);
+            if self.take() || self.parker.look(|| !self.is_locked() && self.take()) {
+                return Ok(self.taken());
             }
-            if !self.parker.park(|| !self.held.load(Ordering::SeqCst), true) {
-                return Err(Interrupted);
+            let parked = self.parker.park_for_turn(|| !self.held.load(Ordering::SeqCst), true);
+            if !parked.go_on {
+                break;
+            }
+            if parked.woken && (self.take() || self.wait_to_be_given(true)) {
+                return Ok(self.taken());
             }
         }
+        // A wake may have been for this one: hand it on.
+        if self.take() {
+            self.release();
+        }
+        Err(Interrupted)
     }
 
     #[track_caller]
     pub fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
-        self.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed).ok()?;
+        if self.take() { Some(self.taken()) } else { None }
+    }
+
+    /// The wait of a contender that a release woke, and that found the lock
+    /// taken again. From here on a release gives the lock to one that waits here,
+    /// and `held` stays set, so no other can take it in between. False when an
+    /// interruptible acquisition must unwind for a kill.
+    ///
+    /// The release that is under way may not have seen this contender. It then
+    /// frees the lock, looks here again, and wakes it (`release`).
+    fn wait_to_be_given(&self, interruptible: bool) -> bool {
+        self.passed_over.fetch_add(1, Ordering::SeqCst);
+        let mine = || self.accept() || {
+            let taken = !self.is_locked() && self.take();
+            if taken {
+                self.passed_over.fetch_sub(1, Ordering::SeqCst);
+            }
+            taken
+        };
+        let ready = || self.passed_over.load(Ordering::SeqCst) & GIVEN != 0 || !self.held.load(Ordering::SeqCst);
+        loop {
+            if mine() || self.given.look(mine) {
+                return true;
+            }
+            if !self.given.park(ready, interruptible).go_on {
+                // The lock may be given to this one by now: it hands it on.
+                let before = self.passed_over.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| Some((over & !GIVEN) - 1));
+                if before.is_ok_and(|before| before & GIVEN != 0) {
+                    self.release();
+                }
+                return false;
+            }
+        }
+    }
+
+    /// Take the lock that a release gave to those that wait for it.
+    fn accept(&self) -> bool {
+        self.passed_over
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| (over & GIVEN != 0).then(|| (over & !GIVEN) - 1))
+            .is_ok()
+    }
+
+    /// Give the lock, which stays held, to those that a release woke in vain.
+    /// False when there is none.
+    fn give(&self) -> bool {
+        let given = self.passed_over
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| (over != 0).then_some(over | GIVEN))
+            .is_ok();
+        if given {
+            self.given.released_to_one();
+        }
+        given
+    }
+
+    fn take(&self) -> bool {
+        self.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed).is_ok()
+    }
+
+    /// The guard of an exclusion that `take` gave.
+    #[track_caller]
+    fn taken(&self) -> SleepGuard<'_, T> {
         note_acquired(&self.class);
-        Some(SleepGuard { lock: self, not_send: PhantomData })
+        SleepGuard { lock: self, not_send: PhantomData }
     }
 
     pub fn is_locked(&self) -> bool {
@@ -316,14 +536,26 @@ impl<T> SleepLock<T> {
     /// Host checks: contended acquisitions that parked.
     #[cfg(test)]
     pub fn parks(&self) -> u64 {
-        self.parker.host.parks.load(Ordering::SeqCst)
+        self.parker.host.parks.load(Ordering::SeqCst) + self.given.host.parks.load(Ordering::SeqCst)
+    }
+
+    /// Host checks: contenders that sleep now.
+    #[cfg(test)]
+    pub fn asleep(&self) -> u32 {
+        *self.parker.host.sleep.lock().unwrap() + *self.given.host.sleep.lock().unwrap()
     }
 
     // Release first, then wake: the wake runs with this lock free.
     fn release(&self) {
-        note_released(&self.class);
+        if self.give() {
+            return;
+        }
         self.held.store(false, Ordering::SeqCst);
-        self.parker.released();
+        if self.passed_over.load(Ordering::SeqCst) != 0 {
+            self.given.released_to_one();
+        } else {
+            self.parker.hand_on();
+        }
     }
 }
 
@@ -354,6 +586,7 @@ impl<T> DerefMut for SleepGuard<'_, T> {
 
 impl<T> Drop for SleepGuard<'_, T> {
     fn drop(&mut self) {
+        note_released(&self.lock.class);
         self.lock.release();
     }
 }
@@ -488,7 +721,7 @@ impl Progress {
 
     #[cfg(test)]
     pub fn wait_moved(&self, seen: u64) {
-        self.wait_past(seen);
+        while self.wait_past(seen) != ProgressEnd::Advanced {}
     }
 
     /// Host builds: park on the condition variable until the sequence moves.

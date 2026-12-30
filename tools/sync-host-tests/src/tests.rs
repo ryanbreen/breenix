@@ -5,7 +5,7 @@
 
 use crate::lock_core::Class;
 use crate::model::{self, Cpu, Event, IrqSpinLock, SpinLock};
-use crate::sleep_lock::SleepRwLock;
+use crate::sleep_lock::{SleepLock, SleepRwLock};
 use crate::validator::{Acquisition, Kind, Violation};
 
 fn fresh() {
@@ -303,6 +303,62 @@ fn a_guard_taken_before_per_cpu_init_and_dropped_after_leaves_the_depth() {
     drop(late_guard);
     drop(early_irq);
     assert_eq!(model::with(|cpu| (cpu.depth, cpu.irqs_enabled)), (0, true));
+}
+
+// ----------------------------------------------------------------- SleepLock
+
+/// A release wakes one contender. Each of them gets its turn: one that is
+/// left asleep beside a free lock hangs this test.
+#[test]
+fn contenders_of_a_sleep_lock_hand_it_on() {
+    const THREADS: u64 = 12;
+    const TURNS: u64 = 20_000;
+    let lock = SleepLock::new(0u64);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| (0..TURNS).for_each(|_| *lock.lock() += 1));
+        }
+    });
+    assert_eq!(*lock.lock(), THREADS * TURNS);
+    assert!(lock.parks() > 0, "nobody had to wait");
+}
+
+/// One that a release woke finds the lock taken again, once. After that the lock
+/// is its own at the next release: whoever tries then, tries in vain.
+#[test]
+fn a_woken_contender_is_passed_over_once() {
+    let lock = SleepLock::new(0u64);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut guard = lock.lock();
+        scope.spawn(|| {
+            let mut mine = lock.lock();
+            *mine = 1;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        });
+        let mut passed = 0;
+        loop {
+            // It sleeps, for the first time or after it came in vain.
+            while lock.parks() <= passed || lock.asleep() != 1 {
+                std::thread::yield_now();
+            }
+            drop(guard);
+            match lock.try_lock() {
+                Some(again) => guard = again,
+                None => break,
+            }
+            passed += 1;
+            if passed > 1 {
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(guard);
+                panic!("a woken contender was passed over twice");
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(*lock.lock(), 1);
 }
 
 // --------------------------------------------------------------- SleepRwLock

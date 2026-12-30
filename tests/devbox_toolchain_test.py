@@ -28,11 +28,10 @@ class DevBaseTest(unittest.TestCase):
             target = 'x86_64-breenix'
             (root / 'sysroot/lib/rustlib' / target / 'lib').mkdir(parents=True)
             files = {}
-            for name in (f'targets/{target}.json', 'lib/libc.a', 'lib/linker.ld'):
-                path = root / name
-                path.parent.mkdir(exist_ok=True)
-                path.touch()
-                files[name] = {'sha256': dev_base.sha256(path)}
+            path = root / f'targets/{target}.json'
+            path.parent.mkdir()
+            path.touch()
+            files[f'targets/{target}.json'] = {'sha256': dev_base.sha256(path)}
             twins = {}
             for stage, tool in (('k5', 'rustc'), ('k7', 'cargo')):
                 path = root / tool
@@ -41,10 +40,6 @@ class DevBaseTest(unittest.TestCase):
                 record = root / 'toolchain/rust-host' / stage / 'x86_64.json'
                 record.parent.mkdir(parents=True)
                 record.write_text(json.dumps({f'mac_{tool}_sha256': dev_base.sha256(path)}))
-
-            (root / 'toolchain/rust-host/e6').mkdir()
-            (root / 'toolchain/rust-host/e6/x86_64.json').write_text(json.dumps({'fork': {'commit': 'a' * 40}}))
-            (root / 'rust-fork.toml').write_text(f'commit = "{"a" * 40}"\n')
 
             def build(args, **kwargs):
                 if '--target-dir' not in args:
@@ -59,15 +54,77 @@ class DevBaseTest(unittest.TestCase):
 
             with patch.dict(os.environ, twins), patch.object(dev_base, 'ROOT', root), \
                     patch.object(dev_base, 'inputs', return_value='0' * 64), \
+                    patch.object(dev_base, 'require_pinned_std'), \
+                    patch.object(dev_base, 'link_inputs', return_value=root / 'link'), \
                     patch.object(dev_base, 'WORKSPACES', ('userland',)), \
                     patch.object(dev_base, 'programs', return_value=[('host', '/usr/bin/host', '0755', 0)]), \
                     patch.object(dev_base, 'metadata', return_value={'packages': [{'name': 'host', 'dependencies': []}]}), \
                     patch.object(subprocess, 'run', build):
                 out = dev_base.build(root, {'files': files})
                 self.assertEqual(dev_base.prebuilt(out, 'host').read_bytes(), b'host')
-                (root / 'rust-fork.toml').write_text(f'commit = "{"b" * 40}"\n')
-                with self.assertRaisesRegex(ValueError, 'is commit aaaaaaaa, but rust-fork.toml pins bbbbbbbb'):
-                    dev_base.build(root, {'files': files})
+
+    def test_a_toolchain_older_than_the_rust_library_s_sources_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)):
+            root = Path(tmp)
+
+            def write(name, text):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+
+            def git(*args):
+                subprocess.run(['git', '-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True,
+                               stdout=subprocess.DEVNULL)
+
+            sources = {'rust-fork.toml': f'commit = "{"a" * 40}"\n', dev_base.OVERLAY: 'overlay',
+                       'x86_64-breenix.json': '{}', 'libs/libc/src/lib.rs': 'one', 'libs/libc/README.md': 'one'}
+            for name, text in sources.items():
+                write(name, text)
+            write(dev_base.RECORD, json.dumps({
+                'fork': {'commit': 'a' * 40, 'overlay_sha256': dev_base.sha256(root / dev_base.OVERLAY)},
+                'targets': {'targets/x86_64-breenix.json': dev_base.sha256(root / 'x86_64-breenix.json')}}))
+            git('init', '-q')
+            git('add', '-A')
+            git('commit', '-qm', 'record')
+            write('libs/libc/README.md', 'two')
+            dev_base.require_pinned_std()
+            for name, text, why in (
+                    ('rust-fork.toml', f'commit = "{"b" * 40}"\n', 'is commit aaaaaaaa, but rust-fork.toml pins bbbbbbbb'),
+                    (dev_base.OVERLAY, 'other', 'is from before a change of toolchain/targets/e6'),
+                    ('x86_64-breenix.json', '{ }', 'is from before a change of x86_64-breenix.json'),
+                    ('libs/libc/src/lib.rs', 'two', 'is from before a change of libs/libc')):
+                write(name, text)
+                with self.assertRaisesRegex(ValueError, f'{why}.*scripts/devbox/toolchain.py renew'):
+                    dev_base.require_pinned_std()
+                write(name, sources[name])
+            # Committed after the record too.
+            write('libs/libc/src/lib.rs', 'two')
+            git('commit', '-qam', 'libc')
+            with self.assertRaisesRegex(ValueError, 'libs/libc'):
+                dev_base.require_pinned_std()
+
+    def test_a_receipt_ends_with_each_source_that_the_check_for_a_stale_library_has(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)), \
+                patch.object(dev_base, 'WORKSPACES', ()):
+            root = Path(tmp)
+            real = dev_base.sha256
+            changed = []
+
+            # Every other input is there with no text.
+            def digest(path):
+                path = Path(path)
+                return 'changed' if path in changed else real(path) if path.is_file() else ''
+
+            (root / 'libs/libc/src/unix').mkdir(parents=True)
+            for name in ('src/lib.rs', 'src/unix/mod.rs', 'Cargo.toml', 'build.rs', 'README.md'):
+                (root / 'libs/libc' / name).touch()
+            with patch.object(dev_base, 'sha256', digest):
+                before = dev_base.inputs()
+                for name in ('rust-fork.toml', dev_base.RECORD, dev_base.OVERLAY, 'x86_64-breenix.json',
+                             'libs/libc/Cargo.toml', 'libs/libc/build.rs', 'libs/libc/src/unix/mod.rs'):
+                    changed[:] = [root / name]
+                    self.assertNotEqual(dev_base.inputs(), before, name)
+                changed[:] = [root / 'libs/libc/README.md']
+                self.assertEqual(dev_base.inputs(), before)
 
     def test_a_source_restored_with_its_old_time_is_compiled_again(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)):

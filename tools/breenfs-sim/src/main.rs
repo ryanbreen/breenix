@@ -149,6 +149,9 @@ pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 #[allow(dead_code, unused_imports)]
+#[path = "../../test-support/namespaces.rs"]
+pub mod namespaces;
+#[allow(dead_code, unused_imports)]
 #[path = "../../vfs-host-tests/src/attribute_support.rs"]
 mod attribute_support;
 pub use attribute_support::{process, task, test_control};

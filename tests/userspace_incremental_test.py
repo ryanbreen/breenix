@@ -60,6 +60,12 @@ class IncrementalTests(unittest.TestCase):
             self.assertFalse(build())
 
     def test_a_changed_libc_relinks_a_userland_command(self):
+        # As build.sh and as the development toolchain's build (scripts/devbox/dev_base.py) call it.
+        for flag, more in (('-L native=', {}), ('-Lnative=', {'BREENIX_LINK_INPUTS_ONLY': '1'})):
+            with self.subTest(flag):
+                self.relinks(flag, more)
+
+    def relinks(self, flag, more):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
             (project / 'src').mkdir()
@@ -73,7 +79,7 @@ class IncrementalTests(unittest.TestCase):
             env = {key: value for key, value in os.environ.items()
                    if key not in ('CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR')}
             env.update(RUSTC_WRAPPER=str(ROOT / 'userspace/programs/image-rustc.py'),
-                       RUSTFLAGS=f'-L native={archive.parent}')
+                       RUSTFLAGS=f'{flag}{archive.parent}', **more)
             def fresh():
                 done = subprocess.run(['cargo', 'build', '--offline', '--target', host, '--message-format=json'],
                                       cwd=project, env=env, capture_output=True, text=True)
