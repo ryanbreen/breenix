@@ -313,6 +313,13 @@ pub fn handle_ipv4(frame: &EthernetFrame, ip: &Ipv4Packet) {
     let _ = handle_ipv4_packet(ip, By::frame(frame), &mut Pass::default(), || super::tcp::handle_tcp(ip, ip.payload));
 }
 
+/// Handle a packet that a tunnel device's program wrote, in a frame to many when it
+/// says so. It is kept for another try, as the queue it came from holds it.
+pub(super) fn handle_from_tunnel(ip: &Ipv4Packet, to_many: bool, pass: &mut Pass) -> Handled {
+    let by = if to_many { By::Many } else { By::Frame };
+    handle_ipv4_packet(ip, by, pass, || super::tcp::handle_tcp(ip, ip.payload))
+}
+
 /// Only the kernel's local-delivery queue may supply loopback addresses.
 /// Ethernet addresses cannot establish this provenance: peers can spoof them.
 pub fn handle_loopback_ipv4(ip: &Ipv4Packet, pass: &mut Pass) -> Handled {
@@ -372,7 +379,8 @@ fn deliver(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnOnce()) -> R
     if internet_checksum(ip.header) != 0 {
         return Err(Mib::IpInHdrErrors);
     }
-    if ip.protocol == PROTOCOL_UDP && !ip.is_fragment() && super::dhcp::receive(ip) {
+    let leases = ip.protocol == PROTOCOL_UDP && !ip.is_fragment() && !matches!(ip.link, Link::Tunnel(_));
+    if leases && super::dhcp::receive(ip) {
         counters::count(Mib::UdpInDatagrams);
         return Ok(Handled::Done);
     }
@@ -448,7 +456,7 @@ fn on_its_way(
     if options.is_routed() && by != By::Loopback {
         return Err(Mib::IpInDiscards);
     }
-    let at = if to_many { config.ip_addr } else { ip.dst_ip };
+    let at = if to_many { config.address_on(ip.link) } else { ip.dst_ip };
     let options = options.arrived(at, |addr| config.is_local(addr), super::since_midnight());
     // Its records are this host's to fill in, in a copy.
     let mut whole = Vec::new();

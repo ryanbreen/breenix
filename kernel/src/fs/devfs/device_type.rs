@@ -43,6 +43,8 @@ pub enum DeviceType {
     Tty,
     /// /dev/rtc0 - read-only platform real-time clock
     Rtc,
+    /// /dev/net/tun - a program's end of a tunnel device (`crate::net::tunnel`)
+    Tunnel,
     /// /dev/seat0 - the console seat, whose owner the display, the input
     /// event reader and sound admit (`seat`)
     Seat,
@@ -131,6 +133,7 @@ impl DeviceType {
             DeviceType::Seat => 53,
             DeviceType::Sound => 55,
             DeviceType::HostClipboard => 56,
+            DeviceType::Tunnel => 57,
             DeviceType::Ptmx => 7,
             DeviceType::Tty0 => 8,
             DeviceType::Vt(n) => 10 + *n as u64,

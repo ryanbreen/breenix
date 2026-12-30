@@ -893,8 +893,10 @@ fn open_virtual(
     match path {
         "/dev" => return handle_devfs_directory_open(flags, through, opened),
         "/dev/pts" => return handle_devpts_directory_open(flags, through, opened),
-        "/dev/input" => return open_input(None, None, flags, None, None, through, opened),
         _ => {}
+    }
+    if let Some(folder) = crate::fs::devfs::entries::folder(path) {
+        return open_folder(folder, flags, through, opened);
     }
     // open(2), EINVAL: "The filesystem does not support the O_DIRECT flag." Of
     // the virtual files, a disk's node alone does.
@@ -2792,7 +2794,7 @@ fn access_resolved(
                     SyscallResult::Err(EACCES as u64)
                 } else { SyscallResult::Ok(0) };
             }
-            if resolved.is_mount_point() || resolved.virtual_path() == Some("/dev/input") {
+            if resolved.is_mount_point() || resolved.virtual_path().and_then(crate::fs::devfs::entries::folder).is_some() {
                 return SyscallResult::Ok(0);
             }
             if let Some(device) = resolved.virtual_path().unwrap_or("").strip_prefix("/dev/") {
@@ -3133,7 +3135,7 @@ fn handle_devfs_open(
     // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
     if device.device_type == devfs::DeviceType::InputEvents {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
-        return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None, opened);
+        return open_input(false, Some(admission), flags, namespace_node, reserved, opened);
     }
     // Sound and the host's clipboard are the seat's too. An assignment since the
     // admission ends their use as one after the open does.
@@ -3156,7 +3158,14 @@ fn handle_devfs_open(
         return SyscallResult::Err(13); // EACCES
     }
     if device.device_type == devfs::DeviceType::Uinput {
-        return open_input(Some(true), None, flags, namespace_node, reserved, None, opened);
+        return open_input(true, None, flags, namespace_node, reserved, opened);
+    }
+    if device.device_type == devfs::DeviceType::Tunnel {
+        if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
+        return match crate::net::tunnel::File::open() {
+            Ok(object) => install_object(object, flags, namespace_node, reserved, opened),
+            Err(e) => SyscallResult::Err(e),
+        };
     }
     // Others see the open of these: a writer's claim on a disk, a watchdog that
     // begins, and the place for a program that serves files.
@@ -3481,64 +3490,58 @@ fn open_ptmx(
 
 /// Each input open creates one independently queued reader or virtual device.
 /// A reader is taken back when the seat is next assigned; `seat` is the
-/// admission an event reader was opened under. With no `injector` it opens the
-/// directory /dev/input, entered through the mount `through`.
+/// admission an event reader was opened under.
 fn open_input(
-    injector: Option<bool>, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
-    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
-    through: Option<&MountHold>, opened: &mut Acted,
+    injector: bool, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
+    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>, opened: &mut Acted,
 ) -> SyscallResult {
-    use crate::ipc::fd::FileDescriptor;
-    if injector.is_none() && flags & (3 | O_CREAT | O_TRUNC) != 0 {
-        return SyscallResult::Err(super::errno::EISDIR as u64);
-    }
-    if injector.is_some() && flags & O_DIRECTORY != 0 {
+    if flags & O_DIRECTORY != 0 {
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
     }
-    let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
-        Some(injector) => {
-            // A reader begins with this open, and a device appears with it.
-            crate::memory::oom::only_once();
-            let file = match crate::input::stream::InputFile::open(injector) {
-                Ok(file) => file,
-                Err(e) => return SyscallResult::Err(e),
-            };
-            // The reader is registered, so an assignment from here on takes it
-            // back; one since the admission has raised the generation instead.
-            if seat.is_some_and(|admission| !admission.holds()) {
-                return SyscallResult::Err(super::errno::EACCES as u64);
-            }
-            file
-        }
-        None => match alloc::sync::Arc::try_new(crate::fs::devfs::input::Directory::default()) {
-            Ok(directory) => directory,
-            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
-        },
-    };
-    let entry = match FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
-        Ok(entry) => entry.with_inode(namespace_node).on_mount(through.map(MountHold::again)),
+    // A reader begins with this open, and a device appears with it.
+    crate::memory::oom::only_once();
+    let file = match crate::input::stream::InputFile::open(injector) {
+        Ok(file) => file,
         Err(e) => return SyscallResult::Err(e),
     };
-    let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
-    let mut guard = crate::process::manager();
-    match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
-        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry, opened) {
-            Ok(fd) => SyscallResult::Ok(fd as u64), Err(e) => SyscallResult::Err(e as u64),
-        },
-        None => SyscallResult::Err(3),
+    // The reader is registered, so an assignment from here on takes it
+    // back; one since the admission has raised the generation instead.
+    if seat.is_some_and(|admission| !admission.holds()) {
+        return SyscallResult::Err(super::errno::EACCES as u64);
+    }
+    install_object(file, flags, namespace_node, reserved, opened)
+}
+
+/// Open a directory of /dev that holds one device, entered through the mount `through`.
+fn open_folder(
+    folder: &'static crate::fs::devfs::entries::Folder, flags: u32, through: Option<&MountHold>, opened: &mut Acted,
+) -> SyscallResult {
+    if flags & (3 | O_CREAT | O_TRUNC) != 0 {
+        return SyscallResult::Err(super::errno::EISDIR as u64);
+    }
+    let Ok(directory) = alloc::sync::Arc::try_new(crate::fs::devfs::folder::Directory::open(folder)) else {
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    };
+    match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(directory), flags) {
+        Ok(entry) => install_entry(entry.on_mount(through.map(MountHold::again)), None, opened),
+        Err(e) => SyscallResult::Err(e),
     }
 }
 
 /// Give the calling process a descriptor on a new open of `object`.
-#[cfg(target_arch = "aarch64")]
 fn install_object(
     object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>, flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>, opened: &mut Acted,
 ) -> SyscallResult {
-    let entry = match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
-        Ok(entry) => entry.with_inode(namespace_node),
-        Err(e) => return SyscallResult::Err(e),
-    };
+    match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
+        Ok(entry) => install_entry(entry.with_inode(namespace_node), reserved, opened),
+        Err(e) => SyscallResult::Err(e),
+    }
+}
+
+fn install_entry(
+    entry: crate::ipc::fd::FileDescriptor, reserved: Option<ReservedSlot>, opened: &mut Acted,
+) -> SyscallResult {
     let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
     let mut guard = crate::process::manager();
     match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {

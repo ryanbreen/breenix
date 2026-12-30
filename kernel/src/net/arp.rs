@@ -1,21 +1,14 @@
 //! ARP (Address Resolution Protocol) implementation
 //!
-//! Implements RFC 826 for IPv4-to-Ethernet address resolution.
+//! Implements RFC 826 for IPv4-to-Ethernet address resolution, on `eth0` and on
+//! the tunnel devices that carry Ethernet frames.
 
 use spin::Mutex;
 
+use super::interface::Link;
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::netdevice::{ATF_COM, ATF_PERM};
 use crate::syscall::errno::ENOBUFS;
-
-// Use parent module's driver abstraction
-fn get_mac_address() -> Option<[u8; 6]> {
-    super::get_mac_address()
-}
-
-fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
-    super::driver_transmit(data)
-}
 
 /// ARP hardware type for Ethernet
 pub const ARP_HTYPE_ETHERNET: u16 = 1;
@@ -41,6 +34,7 @@ const MAX_PERMANENT: usize = ARP_CACHE_SIZE / 2;
 /// ARP cache entry
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
+    pub link: Link,
     pub ip: [u8; 4],
     pub mac: [u8; 6],
     /// Set by arp(7)'s ATF_PERM: neither relearned nor evicted.
@@ -52,6 +46,10 @@ impl Entry {
     /// is complete.
     pub fn flags(&self) -> i32 {
         ATF_COM | if self.permanent { ATF_PERM } else { 0 }
+    }
+
+    fn is_of(&self, link: Link, ip: &[u8; 4]) -> bool {
+        self.link == link && self.ip == *ip
     }
 }
 
@@ -163,27 +161,29 @@ fn arp_frame(
     frame
 }
 
-/// Handle an incoming ARP packet
-pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
+/// Handle an ARP packet that came by `link`
+pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
     crate::tracing::providers::net_rx::count_arp();
 
     let config = super::config();
-    let our_mac = match get_mac_address() {
+    let our_mac = match super::link_mac(link) {
         Some(mac) => mac,
         None => return,
     };
 
-    super::dhcp::observe_arp(arp.sender_mac, arp.sender_ip, arp.target_ip);
+    if link == Link::Ethernet {
+        super::dhcp::observe_arp(arp.sender_mac, arp.sender_ip, arp.target_ip);
+    }
     // An unconfigured interface must not answer probes for 0.0.0.0.
-    if !config.has_address() {
+    if !config.has_address_on(link) {
         return;
     }
 
     // Always learn from ARP packets (update cache with sender info)
-    if update_cache(&arp.sender_ip, &arp.sender_mac) {
+    if update_cache(link, &arp.sender_ip, &arp.sender_mac) {
         super::notices::changed();
     }
-    super::flush_arp_pending_packets(&arp.sender_ip, &arp.sender_mac);
+    super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
 
     // Check if this ARP is for us
     if !config.owns(arp.target_ip) {
@@ -200,10 +200,10 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
                 &arp.sender_ip,
             );
 
-            let _ = driver_transmit(&arp_frame(&our_mac, &eth_frame.src_mac, &reply));
+            let _ = super::transmit_frame(link, &arp_frame(&our_mac, &eth_frame.src_mac, &reply));
         }
         ARP_OP_REPLY => {
-            if arp.sender_ip == config.gateway {
+            if link == Link::Ethernet && arp.sender_ip == config.gateway {
                 static NOTICE: crate::log_notice::Node = crate::log_notice::Node::new();
                 static POSTED: core::sync::atomic::AtomicBool =
                     core::sync::atomic::AtomicBool::new(false);
@@ -227,16 +227,16 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
 /// Update the ARP cache with a new entry. Returns whether that is news.
 /// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64 because the
 /// network softirq also calls this through process_rx → handle_arp.
-fn update_cache(ip: &[u8; 4], mac: &[u8; 6]) -> bool {
+fn update_cache(link: Link, ip: &[u8; 4], mac: &[u8; 6]) -> bool {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
 
-    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.ip == *ip));
+    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
     let before = known.and_then(|at| cache[at]);
     if before.is_some_and(|entry| entry.permanent) {
         return false;
     }
-    store(&mut cache, known, Entry { ip: *ip, mac: *mac, permanent: false });
+    store(&mut cache, known, Entry { link, ip: *ip, mac: *mac, permanent: false });
     before.is_none_or(|entry| entry.mac != *mac)
 }
 
@@ -253,29 +253,29 @@ fn store(cache: &mut [Option<Entry>; ARP_CACHE_SIZE], at: Option<usize>, entry: 
 }
 
 /// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent.
-pub fn set(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+pub fn set(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
-    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.ip == *ip));
-    let others = cache.iter().flatten().filter(|entry| entry.permanent && entry.ip != *ip);
+    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
+    let others = cache.iter().flatten().filter(|entry| entry.permanent && !entry.is_of(link, ip));
     if permanent && others.count() >= MAX_PERMANENT {
         return Err(ENOBUFS);
     }
-    store(&mut cache, known, Entry { ip: *ip, mac: *mac, permanent });
+    store(&mut cache, known, Entry { link, ip: *ip, mac: *mac, permanent });
     Ok(())
 }
 
 /// Delete an entry (SIOCDARP); false when `ip` has no entry.
-pub fn remove(ip: &[u8; 4]) -> bool {
+pub fn remove(link: Link, ip: &[u8; 4]) -> bool {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
-    let known = cache.iter_mut().find(|slot| slot.is_some_and(|entry| entry.ip == *ip));
+    let known = cache.iter_mut().find(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
     known.is_some_and(|slot| slot.take().is_some())
 }
 
-/// The entry for `ip`.
-pub fn entry(ip: &[u8; 4]) -> Option<Entry> {
-    entries().into_iter().flatten().find(|entry| entry.ip == *ip)
+/// The entry for `ip` on `link`.
+pub fn entry(link: Link, ip: &[u8; 4]) -> Option<Entry> {
+    entries().into_iter().flatten().find(|entry| entry.is_of(link, ip))
 }
 
 /// The cache's entries, in order.
@@ -288,17 +288,17 @@ pub fn entries() -> [Option<Entry>; ARP_CACHE_SIZE] {
 /// Look up a MAC address in the ARP cache.
 /// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64 to prevent
 /// same-CPU re-entry from the network softirq.
-pub fn lookup(ip: &[u8; 4]) -> Option<[u8; 6]> {
+pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
     let _guard = super::net_lock_guard();
     let cache = ARP_CACHE.lock();
-    let mac = cache.iter().flatten().find(|entry| entry.ip == *ip).map(|entry| entry.mac);
+    let mac = cache.iter().flatten().find(|entry| entry.is_of(link, ip)).map(|entry| entry.mac);
     mac
 }
 
-/// Send an ARP request for an IP address
-pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
+/// Send an ARP request for an IP address on `link`
+pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
     let source = super::config().source(*target_ip);
-    let our_mac = get_mac_address().ok_or("Network device not initialized")?;
+    let our_mac = super::link_mac(link).ok_or("Network device not initialized")?;
 
     let arp_packet = ArpPacket::build(
         ARP_OP_REQUEST,
@@ -308,7 +308,7 @@ pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
         target_ip,
     );
 
-    driver_transmit(&arp_frame(&our_mac, &BROADCAST_MAC, &arp_packet))?;
+    super::transmit_frame(link, &arp_frame(&our_mac, &BROADCAST_MAC, &arp_packet))?;
 
     Ok(())
 }
@@ -317,14 +317,18 @@ pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
 pub fn clear() {
     let _guard = super::net_lock_guard();
     for slot in ARP_CACHE.lock().iter_mut() {
-        if slot.is_some_and(|entry| !entry.permanent) {
+        if slot.is_some_and(|entry| entry.link == Link::Ethernet && !entry.permanent) {
             *slot = None;
         }
     }
 }
 
-/// Empty the cache, permanent entries included, when the interface goes down.
-pub fn flush() {
+/// Drop the entries of `link`, permanent ones included, when it goes down.
+pub fn flush(link: Link) {
     let _guard = super::net_lock_guard();
-    *ARP_CACHE.lock() = [None; ARP_CACHE_SIZE];
+    for slot in ARP_CACHE.lock().iter_mut() {
+        if slot.is_some_and(|entry| entry.link == link) {
+            *slot = None;
+        }
+    }
 }

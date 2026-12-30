@@ -313,6 +313,10 @@
           "title": "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM"
         },
         {
+          "id": "net-tun",
+          "title": "A TUN device of /dev/net/tun answers echoes and carries datagrams both ways, loses cut and damaged packets, is its owner's once it stays, and goes when it is closed"
+        },
+        {
           "id": "inet6-loopback",
           "title": "A user in ping_group_range pings ::1 with ICMPv6 echo requests alone, under the kernel's identifier, and is told the reply's address, interface, and hop limit"
         },

@@ -227,7 +227,8 @@ const POLLERR: u16 = 0x008;
 const SOCK_STREAM: u16 = 1;
 const MSG_PEEK: u32 = 0x2;
 
-fn release_may_run_here() -> bool {
+/// Whether a close made here may finish: it can wait for a lock and send.
+pub(crate) fn release_may_run_here() -> bool {
     !(crate::per_cpu::in_irq_context()
         || crate::process::process_manager_held_on_current_cpu()
         || crate::tracing::providers::teardown::scheduler_scope_active()

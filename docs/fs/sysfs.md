@@ -29,6 +29,8 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, `alignment_offset`, and `subsystem`; a partition also has `partition` and `start`, and a disk `queue/` with `logical_block_size`, `physical_block_size`, `minimum_io_size`, `optimal_io_size`, `max_sectors_kb`, `max_hw_sectors_kb`, and `read_ahead_kb`, and `device/model` and `device/vendor` if it has names ([a disk and its partitions](../devices/partitions.md)) |
 | `devices/block/loopN/loop/` | While loop device N has a file: `backing_file`, `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio` ([loop devices](../devices/loop-devices.md)) |
 | `class/block/`, `block/`, `dev/block/MAJOR:MINOR` | Links to those directories |
+| `class/net/NAME` | A link to the interface's directory: `devices/net/eth0`, or `devices/virtual/net/NAME` for `lo` and the [tunnel devices](../networking.md#tunnel-devices) |
+| `devices/net/eth0/`, `devices/virtual/net/NAME/` | `address`, `addr_len`, `broadcast`, `carrier`, `flags`, `ifindex`, `mtu`, `operstate`, `tx_queue_len`, `type`, `statistics/`, and others of an interface, all to be read only; a tunnel device also has `tun_flags`, `owner`, and `group`. `carrier` is EINVAL while the interface is down |
 | `class/watchdog/watchdog0/`, `class/rtc/rtc0/` | See `docs/devices/watchdog-and-rtc.md` |
 
 Sources: statfs(2), cpuset(7), and the rust-lang libc crate. The kernel's CPU topology, memory-hotplug, and
@@ -90,7 +92,7 @@ the `profile` cargo feature (`kernel/src/profile/`) is separate and unchanged.
 
 - `tools/sysfs-host-tests`: the layout's CPU lists, CPU directories, memory blocks across a hole and two ranges, a
   block in two zones, the pool files, meminfo's lines, the huge-page refusal by privilege, and lookup edges with
-  unique inodes.
+  unique inodes; `src/net.rs` has the network interfaces and their files.
 - `tools/vfs-host-tests` (`statfs_reports_distinct_nonzero_mount_ids`): `/sys` reports `SYSFS_MAGIC`.
 - Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
   `--case report-needs`. Each write they make is refused, so the cases leave CPU, memory, and pool state as they found it.

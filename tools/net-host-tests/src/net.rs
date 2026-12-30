@@ -35,6 +35,8 @@ mod config_rows;
 mod counters;
 #[path = "interface_checks.rs"]
 mod interface_checks;
+#[path = "tunnel_checks.rs"]
+mod tunnel_checks;
 #[allow(dead_code)] // IP output sets Don't Fragment itself.
 #[path = "../../../kernel/src/net/fragment.rs"]
 mod fragment;
@@ -78,7 +80,7 @@ pub fn config() -> interface::NetConfig {
     table.config(|| 0)
 }
 
-pub fn get_mac_address() -> Option<[u8; 6]> {
+pub fn link_mac(_: interface::Link) -> Option<[u8; 6]> {
     Some(HOST_MAC)
 }
 
@@ -86,7 +88,7 @@ pub fn get_mac_address() -> Option<[u8; 6]> {
 /// refuse the heap around the code that transmits them.
 pub static TRANSMITTED: spin::Mutex<(usize, [u8; 64])> = spin::Mutex::new((0, [0; 64]));
 
-pub fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
+pub fn transmit_frame(_: interface::Link, data: &[u8]) -> Result<(), &'static str> {
     let mut sent = TRANSMITTED.lock();
     sent.0 += 1;
     let len = data.len().min(sent.1.len());
@@ -134,7 +136,7 @@ mod icmp {
 mod nd_timer {
     pub fn note(_: Option<u64>) {}
 }
-pub fn send_ipv4_to(mac: &[u8; 6], packet: &[u8], _foreign: bool) -> Result<(), &'static str> {
+pub fn send_ipv4_to(_: interface::Link, mac: &[u8; 6], packet: &[u8], _foreign: bool) -> Result<(), &'static str> {
     send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet)
 }
 
@@ -161,7 +163,7 @@ pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Resul
     }
     let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
         .map_err(|_| "No buffer space available")?;
-    driver_transmit(&frame)
+    transmit_frame(interface::Link::Ethernet, &frame)
 }
 
 pub mod dhcp {

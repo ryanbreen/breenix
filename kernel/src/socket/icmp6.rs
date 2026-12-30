@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
-use super::addr6::{bindable, marks, source_for};
+use super::addr6::{bindable, link_by, marks, source_for};
 use super::datagram::{
     forgets_errors, forgets_paths, named, poll_bits, scope_of, takes_from, too_big, Arrival, ErrorQueue,
     PacketQueue, Report, Wants, MSG_ERRQUEUE,
@@ -27,7 +27,6 @@ use super::opts::{ICMP6_FILTER, IPPROTO_ICMPV6, IPPROTO_IPV6, IPV6_CHECKSUM, SOL
 use super::wait::wait_until;
 use crate::net::icmpv6::{self, Quote, ECHO_REPLY, ECHO_REQUEST, MESSAGE_HEADER};
 use crate::net::inet6::{self, Sender};
-use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
 use crate::process::privilege::{require, Operation};
@@ -346,7 +345,7 @@ impl ProtoOps for Icmp6Sock {
             let dst = if addr == UNSPECIFIED { LOOPBACK } else { addr };
             let local = self.with_state(|s| s.local);
             let sticky = sk.common.with_opts(|o| o.sticky);
-            let source = source_for(sk, &dst, scope_id, local, sticky, 0)?;
+            let (source, _) = source_for(sk, &dst, scope_id, local, sticky, 0)?;
             if !self.raw {
                 self.identify(sk)?;
             }
@@ -380,11 +379,11 @@ impl ProtoOps for Icmp6Sock {
             }
             None => {
                 let (addr, _) = peer.ok_or(EDESTADDRREQ)?;
-                (addr, scope_of(&addr, Link::Ethernet))
+                (addr, scope_of(&addr, link_by(local.into())))
             }
         };
         let info = msg.control6.info.or_else(|| sk.common.with_opts(|o| o.sticky));
-        let src = source_for(sk, &dst, scope_id, local, info, msg.flags)?;
+        let (src, by) = source_for(sk, &dst, scope_id, local, info, msg.flags)?;
         let next = sk.protocol as u8;
         let built;
         let message = match self.with_state(|s| s.checksum_at) {
@@ -399,7 +398,7 @@ impl ProtoOps for Icmp6Sock {
             None => msg.data,
         };
         let marks = marks(sk, dst.into(), &msg.control6);
-        let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
+        let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit(), by });
         let sent = inet6::output(&src, &dst, next, marks, message, sender)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
@@ -447,13 +446,15 @@ impl ProtoOps for Icmp6Sock {
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| {
             let port = if self.raw { sk.protocol } else { s.ident.unwrap_or(0) };
-            named(true, s.local_ip().into(), port, Link::Ethernet)
+            let local = s.local_ip().into();
+            named(true, local, port, link_by(local))
         }))
     }
 
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        let (addr, port) = self.with_state(|s| s.peer).ok_or(ENOTCONN)?;
-        Ok(named(true, addr.into(), port, Link::Ethernet))
+        let (local, peer) = self.with_state(|s| (s.local_ip(), s.peer));
+        let (addr, port) = peer.ok_or(ENOTCONN)?;
+        Ok(named(true, addr.into(), port, link_by(local.into())))
     }
 
     fn poll(&self, sk: &Socket) -> u16 {

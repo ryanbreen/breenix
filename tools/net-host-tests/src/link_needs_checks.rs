@@ -7,7 +7,7 @@
 //! names the man page the kernel follows instead.
 use super::config_rows;
 use super::fragment::{self, Piece, MORE_FRAGMENTS};
-use super::interface::{name, Link, Table};
+use super::interface::{name, Link, Names, Table};
 use super::ip::Ip;
 use super::link_layer::*;
 use super::netdevice::*;
@@ -67,7 +67,7 @@ fn a_downed_interface_takes_a_new_name_every_request_then_uses() {
     let mut flags = ifreq("net0", &IFF_UP.to_ne_bytes());
     interface_request(&mut table, &DEVICE, SIOCSIFFLAGS, &mut flags).unwrap();
     let mut rows = String::new();
-    config_rows::routes(&mut rows, table.routes(), table.names()).unwrap();
+    config_rows::routes(&mut rows, table.routes(), table.names(), |_| true).unwrap();
     assert!(rows.contains("\nnet0\t"), "{rows}");
     // The name its own interface had is free again.
     down(&mut table, "lo");
@@ -254,11 +254,11 @@ fn link_addresses_and_frames_read_as_packet_7_gives_them() {
 #[test]
 fn a_packet_bind_names_any_interface_or_a_present_one() {
     let absent = Device { mac: None, carrier: false };
-    assert_eq!(bound_link(0, &absent), Ok(None));
-    assert_eq!(bound_link(1, &absent), Ok(Some(Link::Loopback)));
-    assert_eq!(bound_link(2, &absent), Err(ENODEV));
-    assert_eq!(bound_link(2, &DEVICE), Ok(Some(Link::Ethernet)));
+    assert_eq!(bound_link(&Names::DEFAULT, 0, &absent), Ok(None));
+    assert_eq!(bound_link(&Names::DEFAULT, 1, &absent), Ok(Some(Link::Loopback)));
+    assert_eq!(bound_link(&Names::DEFAULT, 2, &absent), Err(ENODEV));
+    assert_eq!(bound_link(&Names::DEFAULT, 2, &DEVICE), Ok(Some(Link::Ethernet)));
     for index in [-1, 3, 999] {
-        assert_eq!(bound_link(index, &DEVICE), Err(ENODEV), "index {index}");
+        assert_eq!(bound_link(&Names::DEFAULT, index, &DEVICE), Err(ENODEV), "index {index}");
     }
 }

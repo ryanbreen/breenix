@@ -6,7 +6,7 @@ use super::tests::serial;
 use super::udp6_checks::{bound, datagram, known_peer};
 use super::*;
 use crate::errno::*;
-use crate::net::interface::Link;
+use crate::net::interface::{Link, Names};
 use crate::net::ipv6::{self, Addr, Ipv6Packet};
 use crate::net::{icmpv6, inet6, FRAMES};
 use crate::process::privilege::EUID;
@@ -102,7 +102,7 @@ fn a_group_is_received_and_reported_while_a_socket_is_in_it() {
     assert!(hears());
     assert_eq!(wait(1000), [joined], "and once more in case it was lost");
     assert_eq!(group(&second, IPV6_JOIN_GROUP, GROUP, 0), Ok(()));
-    let listed = inet6::igmp6("eth0").unwrap();
+    let listed = inet6::igmp6(&Names::DEFAULT).unwrap();
     assert!(listed.contains("2    eth0            ff020000000000000000000000001234     2 00000000 0\n"), "{listed}");
     // What the options refuse.
     assert_eq!(group(&first, IPV6_JOIN_GROUP, GROUP, 2), Err(EADDRINUSE));

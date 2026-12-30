@@ -223,7 +223,7 @@ fn listeners_hear_the_difference() {
     };
     let address = |ip: Ip, valid| {
         let label = None;
-        Row::Address(AddressRow { index: 2, ip, prefix: 24, scope: 0, flags: 0, label, broadcast: None, preferred: FOREVER, valid })
+        Row::Address(AddressRow { index: 2, ip, peer: ip, prefix: 24, scope: 0, flags: 0, label, broadcast: None, preferred: FOREVER, valid })
     };
     let neighbor = |last, state| {
         let ip = Ip::from([192, 0, 2, last]);
@@ -286,6 +286,7 @@ fn answers_say_what_became_of_each_request() {
             let row = AddressRow {
                 index: 2,
                 ip: Ip::from([192, 0, 2, last]),
+                peer: Ip::from([192, 0, 2, last]),
                 prefix: 24,
                 scope: SCOPE_GLOBAL,
                 flags: 0,

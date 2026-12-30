@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::addr::SockAddr;
-use super::addr6::{check_bind, marks, way, Asked, Name, Way};
+use super::addr6::{check_bind, link_by, marks, way, Asked, Name, Way};
 use super::datagram::{
     forgets_errors, forgets_paths, group_link, hears, named, poll_bits, takes_from, too_big, Arrival,
     ErrorQueue, PacketQueue, Refused, Report, Sending, Wants, MSG_ERRQUEUE,
@@ -616,7 +616,7 @@ impl ProtoOps for UdpSock {
                 let name = Name::of(sk, addr)?;
                 let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
                 let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
-                let Way { src, dst } = connect_way(&config, sk, &name, local)?;
+                let Way { src, dst, .. } = connect_way(&config, sk, &name, local)?;
                 self.ensure_bound(sk)?;
                 crate::socket::udp::with_locked_masked(self, |s| {
                     s.peer = Some((dst, name.port));
@@ -635,7 +635,7 @@ impl ProtoOps for UdpSock {
         // concurrent send/connect calls cannot append using a stale destination.
         let plan = |s: &mut UdpState, config: &NetConfig| {
             let to = if let Some(cork) = &s.cork {
-                Name::kept(cork.header.way.dst, cork.header.dst_port)
+                Name::kept(cork.header.way.dst, cork.header.dst_port, cork.header.way.src)
             } else if let Some(dest) = &msg.dest {
                 let name = Name::of(sk, dest)?;
                 if name.port == 0 {
@@ -644,7 +644,7 @@ impl ProtoOps for UdpSock {
                 name
             } else {
                 let (addr, port) = s.peer.ok_or(EDESTADDRREQ)?;
-                Name::kept(addr, port)
+                Name::kept(addr, port, s.source.unwrap_or(addr))
             };
             let asked =
                 Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
@@ -794,12 +794,12 @@ impl ProtoOps for UdpSock {
         let (addr, port) = crate::socket::udp::with_locked_masked(self, |s| {
             (s.local_ip(Ip::any(v6)), s.local.map_or(0, |(_, port)| port))
         });
-        Ok(named(v6, addr, port, Link::Ethernet))
+        Ok(named(v6, addr, port, link_by(addr)))
     }
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
-        let peer = crate::socket::udp::with_locked_masked(self, |s| s.peer);
+        let (peer, source) = crate::socket::udp::with_locked_masked(self, |s| (s.peer, s.source));
         let (addr, port) = peer.ok_or(ENOTCONN)?;
-        Ok(named(sk.family == AF_INET6, addr, port, Link::Ethernet))
+        Ok(named(sk.family == AF_INET6, addr, port, link_by(source.unwrap_or(addr))))
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
@@ -869,7 +869,7 @@ fn way_from(
 
 /// Give a datagram to IP.
 fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net::TxError> {
-    let Header { way: Way { src, dst }, src_port, dst_port, marks, link } = *header;
+    let Header { way: Way { src, dst, by }, src_port, dst_port, marks, link } = *header;
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)?;
         let sending = Sending::of(sk, marks, link);
@@ -877,7 +877,7 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     }
     let (src, dst) = (&src.as_v6(), &dst.as_v6());
     let packet = crate::net::udp::try_build_udp6_packet(src, dst, src_port, dst_port, data)?;
-    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
+    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit(), by });
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 

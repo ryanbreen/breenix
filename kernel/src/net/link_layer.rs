@@ -1,7 +1,7 @@
 //! What packet(7) sockets share with the stack: `struct sockaddr_ll`, how a
 //! frame is classed for `sll_pkttype`, and which frames a socket's protocol
 //! takes. The numbers are the libc crate's (AF_PACKET, ETH_P_ALL, ETH_P_ARP,
-//! the PACKET_* types, ARPHRD_ETHER, ARPHRD_LOOPBACK); the layout is its `sockaddr_ll`.
+//! the PACKET_* types, and the ARPHRD_* ones); the layout is its `sockaddr_ll`.
 //!
 //! Pure; `socket/packet.rs` is the socket, and `net/mod.rs` taps the frames.
 
@@ -11,9 +11,13 @@ pub const AF_PACKET: u16 = 17;
 /// ETH_P_ALL (packet(7)): a socket bound to it takes frames of any type. In
 /// host order; sockets give it in network order.
 pub const ETH_P_ALL: u16 = 0x0003;
+const ETH_P_IP: u16 = 0x0800;
+const ETH_P_IPV6: u16 = 0x86dd;
+/// The hardware types: a card, `lo`, and a TUN, which has no hardware address and no
+/// header ahead of a packet.
 pub const ARPHRD_ETHER: u16 = 1;
-/// `lo`'s hardware type.
 pub const ARPHRD_LOOPBACK: u16 = 772;
+pub const ARPHRD_NONE: u16 = 65_534;
 
 // sll_pkttype (packet(7)).
 pub const PACKET_HOST: u8 = 0;
@@ -98,9 +102,22 @@ pub struct Frame<'a> {
     pub bytes: &'a [u8],
     pub ethertype: u16,
     pub pkttype: u8,
+    /// How long the header ahead of its packet is: a TUN's frames have none.
+    pub header: usize,
 }
 
 impl<'a> Frame<'a> {
+    /// An IP packet without a header ahead of it, as a TUN carries it. None for
+    /// anything else.
+    pub fn bare(bytes: &'a [u8], outgoing: bool) -> Option<Self> {
+        let ethertype = match bytes.first()? >> 4 {
+            4 => ETH_P_IP,
+            6 => ETH_P_IPV6,
+            _ => return None,
+        };
+        Some(Self { bytes, ethertype, pkttype: if outgoing { PACKET_OUTGOING } else { PACKET_HOST }, header: 0 })
+    }
+
     /// Class `bytes`, an Ethernet frame this host received (packet(7)'s
     /// PACKET_HOST, BROADCAST, MULTICAST, or OTHERHOST by its destination) or
     /// sent (PACKET_OUTGOING). None for a frame too short for its header.
@@ -121,7 +138,7 @@ impl<'a> Frame<'a> {
         } else {
             PACKET_OTHERHOST
         };
-        Some(Self { bytes, ethertype: u16::from_be_bytes([bytes[12], bytes[13]]), pkttype })
+        Some(Self { bytes, ethertype: u16::from_be_bytes([bytes[12], bytes[13]]), pkttype, header: ETHERNET_HEADER })
     }
 
     /// Whether a socket bound to `protocol` (host order; 0 takes no frame) takes
@@ -132,25 +149,27 @@ impl<'a> Frame<'a> {
     }
 
     /// The source address a receive reports: the frame's sender, on the
-    /// interface `ifindex` of the type `hatype`.
+    /// interface `ifindex` of the type `hatype`. A bare packet's has no address.
     pub fn source(&self, ifindex: i32, hatype: u16) -> LinkAddr {
         let mut addr = [0; 8];
-        addr[..6].copy_from_slice(&self.bytes[6..12]);
+        if self.header != 0 {
+            addr[..6].copy_from_slice(&self.bytes[6..12]);
+        }
         LinkAddr {
             protocol: self.ethertype,
             ifindex,
             hatype,
             pkttype: self.pkttype,
-            halen: 6,
+            halen: if self.header != 0 { 6 } else { 0 },
             addr,
             whole: true,
         }
     }
 
     /// What a receive gets: the whole frame on SOCK_RAW, the payload after
-    /// the Ethernet header on SOCK_DGRAM.
+    /// the header on SOCK_DGRAM.
     pub fn data(&self, raw: bool) -> &'a [u8] {
-        if raw { self.bytes } else { &self.bytes[ETHERNET_HEADER..] }
+        if raw { self.bytes } else { &self.bytes[self.header..] }
     }
 }
 

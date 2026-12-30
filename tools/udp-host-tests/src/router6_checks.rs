@@ -3,6 +3,7 @@
 //! 7217), the choice of one to send from (RFC 6724), and DNS servers (RFC 8106).
 use super::inet6_checks::*;
 use super::tests::serial;
+use crate::net::interface::{Link, Names};
 use crate::net::ipv6::{self, Addr, Marks};
 use crate::errno::{EADDRNOTAVAIL, EEXIST, EHOSTUNREACH, EINVAL, ENOENT, EOPNOTSUPP, ESRCH};
 use crate::net::ndisc::{self, Status, Temporary};
@@ -76,15 +77,15 @@ fn usual() {
 
 /// The addresses made from prefixes.
 fn made() -> Vec<Own> {
-    inet6::own().into_iter().flatten().skip(1).collect()
+    inet6::own(Link::Ethernet).into_iter().flatten().skip(1).collect()
 }
 
 /// Send a UDP segment from the address chosen for `dst`, and say from which,
 /// and where the frame went.
 fn sent_to(dst: Addr) -> Option<(Addr, [u8; 6])> {
-    let src = inet6::source_to(&dst)?;
+    let src = inet6::source_to(&dst, None)?;
     frames();
-    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT };
+    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT, by: None };
     inet6::output(&src, &dst, ipv6::UDP, Marks::from(64), &[0; 8], sender).ok()?;
     let sent = frames();
     assert_eq!(sent.len(), 1);
@@ -106,7 +107,7 @@ fn the_routes_are_listed() {
         format!("{dst:0<32} {len:02x} {any} 00 {via} {metric:08x} 00000001 00000000 {flags:08x} {device:>8}\n")
     };
     let router = "fe80000000000000".to_owned() + "0000000000000001";
-    assert_eq!(inet6::ipv6_route("lo", "eth0", true).unwrap(), [
+    assert_eq!(inet6::ipv6_route(&Names::DEFAULT, true).unwrap(), [
         row(&format!("{:0>32}", 1), 128, &any, 0, 0x8020_0001, "lo"),
         row("20010db80001", 64, &any, 256, 0x0044_0001, "eth0"),
         row("fe80", 64, &any, 256, 1, "eth0"),
@@ -139,9 +140,9 @@ fn temporary_addresses_follow_one_another() {
     let first = temporary()[0];
     assert_eq!((temporary().len(), &first.addr[..8], first.status), (1, &PREFIX[..8], Status::Valid));
     assert!(first.addr[8..] != lasting[8..] && first.valid_until <= now() + 48 * 3_600_000);
-    assert_eq!(inet6::source_to(&FAR), Some(lasting));
+    assert_eq!(inet6::source_to(&FAR, None), Some(lasting));
     set(Temporary::Preferred);
-    assert_eq!(inet6::source_to(&FAR), Some(first.addr));
+    assert_eq!(inet6::source_to(&FAR, None), Some(first.addr));
     // The router cannot make it last, and the next one comes before its end.
     days(30);
     assert_eq!(temporary()[0].preferred_until, first.preferred_until);
@@ -151,7 +152,7 @@ fn temporary_addresses_follow_one_another() {
     let both = temporary();
     assert_eq!((both.len(), both[0].addr, both[1].status), (2, first.addr, Status::Valid));
     after(3000);
-    assert!(both[0].deprecated(now()) && inet6::source_to(&FAR) == Some(both[1].addr));
+    assert!(both[0].deprecated(now()) && inet6::source_to(&FAR, None) == Some(both[1].addr));
     // Turned off, they stay for their time, and none follows.
     set(Temporary::Off);
     after(first.valid_until - now());
@@ -192,7 +193,7 @@ fn a_host_can_pass_over_routers() {
     fresh();
     inet6::set_trust(|trust| trust.accept_ra = 0);
     usual();
-    assert!(made().is_empty() && !inet6::reaches(&FAR, false));
+    assert!(made().is_empty() && !inet6::reaches(&FAR, None, false));
     let asked = || {
         let frames = core::mem::take(&mut *FRAMES.lock().unwrap());
         frames.iter().any(|(_, packet)| packet[6] == ipv6::ICMPV6 && packet[40] == 133)
@@ -204,7 +205,7 @@ fn a_host_can_pass_over_routers() {
     after(1_000);
     assert!(asked());
     usual();
-    assert!(made().is_empty() && inet6::reaches(&host(PREFIX, 9), true), "a router, and no address");
+    assert!(made().is_empty() && inet6::reaches(&host(PREFIX, 9), None, true), "a router, and no address");
     inet6::set_trust(|trust| trust.autoconf = true);
     usual();
     assert_eq!(made().len(), 1);
@@ -216,7 +217,7 @@ const CHANGE: Mode = Mode { create: false, exclusive: false, replace: true };
 
 fn manual(addr: Addr, prefix: u8) -> Manual {
     let lifetimes = Lifetimes { preferred: FOREVER, valid: FOREVER };
-    Manual { addr, prefix, connects: true, checked: true, lifetimes }
+    Manual { addr, prefix, peer: None, connects: true, checked: true, lifetimes }
 }
 
 fn way(dst: Addr, len: u8, to: Hop, metric: u32) -> Route {
@@ -231,36 +232,36 @@ fn addresses_are_set_and_removed_by_hand() {
     fresh();
     let addr = host(PREFIX, 0x99);
     let near = host(PREFIX, 9);
-    inet6::set_address(&manual(addr, 64), ADD).unwrap();
+    inet6::set_address(Link::Ethernet, &manual(addr, 64), ADD).unwrap();
     assert!(!inet6::is_own(&addr), "until it is checked");
     (0..2).for_each(|_| after(1000));
-    assert!(inet6::is_own(&addr) && inet6::reaches(&near, true) && !inet6::reaches(&FAR, false));
-    assert_eq!(inet6::set_address(&manual(addr, 64), ADD), Err(EEXIST));
-    assert_eq!(inet6::set_address(&manual(host(PREFIX, 1), 64), CHANGE), Err(ENOENT));
+    assert!(inet6::is_own(&addr) && inet6::reaches(&near, None, true) && !inet6::reaches(&FAR, None, false));
+    assert_eq!(inet6::set_address(Link::Ethernet, &manual(addr, 64), ADD), Err(EEXIST));
+    assert_eq!(inet6::set_address(Link::Ethernet, &manual(host(PREFIX, 1), 64), CHANGE), Err(ENOENT));
     for (bad, len, errno) in [(ipv6::ALL_NODES, 64, EADDRNOTAVAIL), (ipv6::LOOPBACK, 128, EADDRNOTAVAIL), (near, 129, EADDRNOTAVAIL)] {
-        assert_eq!(inet6::set_address(&manual(bad, len), ADD), Err(errno));
+        assert_eq!(inet6::set_address(Link::Ethernet, &manual(bad, len), ADD), Err(errno));
     }
     let brief = Manual { lifetimes: Lifetimes { preferred: 0, valid: 60_000 }, connects: false, ..manual(addr, 64) };
-    inet6::set_address(&brief, REPLACE).unwrap();
-    assert!(!inet6::reaches(&near, false), "noprefixroute");
+    inet6::set_address(Link::Ethernet, &brief, REPLACE).unwrap();
+    assert!(!inet6::reaches(&near, None, false), "noprefixroute");
     after(60_000);
     assert!(made().is_empty());
     // Of another node's: it is not used.
-    inet6::set_address(&manual(addr, 64), ADD).unwrap();
+    inet6::set_address(Link::Ethernet, &manual(addr, 64), ADD).unwrap();
     arrive_icmp(PEER, ipv6::ALL_NODES, 255, neighbor(136, 0x20, addr, &link_option(2, PEER_MAC)));
     assert_eq!(made()[0].status, Status::Duplicate);
-    assert_eq!(inet6::remove_address(&addr, 63), Err(EADDRNOTAVAIL));
-    inet6::remove_address(&addr, 64).unwrap();
-    assert_eq!(inet6::remove_address(&addr, 64), Err(EADDRNOTAVAIL));
-    assert_eq!(inet6::remove_address(&OWN, 64), Err(EOPNOTSUPP));
+    assert_eq!(inet6::remove_address(Link::Ethernet, &addr, 63), Err(EADDRNOTAVAIL));
+    inet6::remove_address(Link::Ethernet, &addr, 64).unwrap();
+    assert_eq!(inet6::remove_address(Link::Ethernet, &addr, 64), Err(EADDRNOTAVAIL));
+    assert_eq!(inet6::remove_address(Link::Ethernet, &OWN, 64), Err(EOPNOTSUPP));
     // It outlives the link, and a router's prefix does not take its place.
     let quiet = Manual { checked: false, ..manual(addr, 64) };
-    inet6::set_address(&quiet, ADD).unwrap();
+    inet6::set_address(Link::Ethernet, &quiet, ADD).unwrap();
     assert!(inet6::is_own(&addr));
     usual();
     fresh();
     assert_eq!((made().len(), made()[0].addr, made()[0].status), (1, addr, Status::Valid));
-    inet6::forget_set();
+    inet6::forget_set(Link::Ethernet);
     fresh();
     assert!(made().is_empty());
 }
@@ -273,9 +274,9 @@ fn addresses_set_by_hand_come_back_with_the_link() {
     fresh();
     let [first, second, quiet] = [1, 2, 3].map(|net| host([0x20, 1, 0x0d, 0xb8, 0, net, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1));
     for addr in [first, second] {
-        inet6::set_address(&manual(addr, 64), ADD).unwrap();
+        inet6::set_address(Link::Ethernet, &manual(addr, 64), ADD).unwrap();
     }
-    inet6::set_address(&Manual { checked: false, ..manual(quiet, 64) }, ADD).unwrap();
+    inet6::set_address(Link::Ethernet, &Manual { checked: false, ..manual(quiet, 64) }, ADD).unwrap();
     OFFLINE.store(true, Ordering::Relaxed);
     inet6::refresh();
     OFFLINE.store(false, Ordering::Relaxed);
@@ -293,9 +294,9 @@ fn addresses_set_by_hand_come_back_with_the_link() {
         inet6::address_flags(&own, 0) & 2 != 0
     };
     assert_eq!([first, quiet].map(nodad), [false, true]);
-    inet6::set_address(&manual(quiet, 64), REPLACE).unwrap();
+    inet6::set_address(Link::Ethernet, &manual(quiet, 64), REPLACE).unwrap();
     assert!(!nodad(quiet) && inet6::is_own(&quiet));
-    inet6::forget_set();
+    inet6::forget_set(Link::Ethernet);
 }
 
 /// Of the routes to a destination the longest prefix is taken, and then the
@@ -308,53 +309,53 @@ fn routes_are_set_and_removed_by_hand() {
     (0..2).for_each(|_| after(1000));
     let far = [0x20, 1, 0x0d, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let any = ipv6::UNSPECIFIED;
-    let hop = || inet6::next_hop(&FAR);
+    let hop = || inet6::next_hop(&FAR, None).map(|(_, hop)| hop);
     assert_eq!(hop(), Some(ROUTER));
-    inet6::set_route(way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
+    inet6::set_route(Link::Ethernet, way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
     assert_eq!(hop(), Some(SECOND));
-    assert_eq!(inet6::set_route(way(FAR, 48, Hop::Link, 1024), ADD), Err(EEXIST), "the host's bits do not count");
-    inet6::set_route(way(FAR, 48, Hop::Link, 1024), REPLACE).unwrap();
+    assert_eq!(inet6::set_route(Link::Ethernet, way(FAR, 48, Hop::Link, 1024), ADD), Err(EEXIST), "the host's bits do not count");
+    inet6::set_route(Link::Ethernet, way(FAR, 48, Hop::Link, 1024), REPLACE).unwrap();
     assert_eq!(hop(), Some(FAR));
-    inet6::set_route(way(far, 48, Hop::Refused, 10), ADD).unwrap();
-    assert_eq!((hop(), inet6::reaches(&FAR, false)), (None, false));
+    inet6::set_route(Link::Ethernet, way(far, 48, Hop::Refused, 10), ADD).unwrap();
+    assert_eq!((hop(), inet6::reaches(&FAR, None, false)), (None, false));
     let which = |dst, len, to, metric| Which { dst, len, to, metric, protocol: None };
     // Of another protocol: `way` has 3, a router 9, and an address 2.
     let of = |dst, len, protocol| Which { protocol: Some(protocol), ..which(dst, len, None, None) };
     for (dst, len, protocol) in [(far, 48, 4), (any, 0, 4), (PREFIX, 64, 2)] {
-        assert_eq!(inet6::remove_route(&of(dst, len, protocol)), Err(ESRCH));
+        assert_eq!(inet6::remove_route(Some(Link::Ethernet), &of(dst, len, protocol)), Err(ESRCH));
     }
-    assert_eq!(inet6::remove_route(&which(far, 48, Some(Hop::Via(PEER)), None)), Err(ESRCH));
-    inet6::remove_route(&which(far, 48, Some(Hop::Refused), None)).unwrap();
-    inet6::remove_route(&which(far, 48, None, Some(1024))).unwrap();
+    assert_eq!(inet6::remove_route(Some(Link::Ethernet), &which(far, 48, Some(Hop::Via(PEER)), None)), Err(ESRCH));
+    inet6::remove_route(Some(Link::Ethernet), &which(far, 48, Some(Hop::Refused), None)).unwrap();
+    inet6::remove_route(Some(Link::Ethernet), &which(far, 48, None, Some(1024))).unwrap();
     assert_eq!(hop(), Some(ROUTER));
     // A default route beside the router's: the metric says which.
-    inet6::set_route(way(any, 0, Hop::Via(SECOND), 2000), ADD).unwrap();
+    inet6::set_route(Link::Ethernet, way(any, 0, Hop::Via(SECOND), 2000), ADD).unwrap();
     assert_eq!(hop(), Some(ROUTER));
-    inet6::set_route(way(any, 0, Hop::Via(SECOND), 100), ADD).unwrap();
+    inet6::set_route(Link::Ethernet, way(any, 0, Hop::Via(SECOND), 100), ADD).unwrap();
     assert_eq!(hop(), Some(SECOND));
     // A router's own route can be removed too, until it tells of it again.
-    inet6::remove_route(&which(any, 0, None, Some(100))).unwrap();
-    inet6::remove_route(&which(any, 0, Some(Hop::Via(ROUTER)), None)).unwrap();
+    inet6::remove_route(Some(Link::Ethernet), &which(any, 0, None, Some(100))).unwrap();
+    inet6::remove_route(Some(Link::Ethernet), &which(any, 0, Some(Hop::Via(ROUTER)), None)).unwrap();
     assert_eq!(hop(), Some(SECOND));
     let gone = host([0x20, 1, 0x0d, 0xb8, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1);
     for (to, errno) in [(Hop::Via(ipv6::ALL_NODES), EINVAL), (Hop::Via(OWN), EINVAL)] {
-        assert_eq!(inet6::set_route(way(gone, 64, to, 1), ADD), Err(errno));
+        assert_eq!(inet6::set_route(Link::Ethernet, way(gone, 64, to, 1), ADD), Err(errno));
     }
-    inet6::remove_route(&which(any, 0, None, None)).unwrap();
-    assert_eq!(inet6::set_route(way(gone, 64, Hop::Via(FAR), 1), ADD), Err(EHOSTUNREACH), "a gateway is a neighbor");
-    inet6::set_route(Route { on_link: true, ..way(gone, 64, Hop::Via(FAR), 1) }, ADD).unwrap();
-    assert_eq!(inet6::next_hop(&gone), Some(FAR), "or is said to be one");
-    inet6::remove_route(&which(gone, 64, None, None)).unwrap();
+    inet6::remove_route(Some(Link::Ethernet), &which(any, 0, None, None)).unwrap();
+    assert_eq!(inet6::set_route(Link::Ethernet, way(gone, 64, Hop::Via(FAR), 1), ADD), Err(EHOSTUNREACH), "a gateway is a neighbor");
+    inet6::set_route(Link::Ethernet, Route { on_link: true, ..way(gone, 64, Hop::Via(FAR), 1) }, ADD).unwrap();
+    assert_eq!(inet6::next_hop(&gone, None), Some((Link::Ethernet, FAR)), "or is said to be one");
+    inet6::remove_route(Some(Link::Ethernet), &which(gone, 64, None, None)).unwrap();
     let near = host(gone, 0x99);
-    inet6::set_address(&Manual { checked: false, ..manual(near, 64) }, ADD).unwrap();
-    assert_eq!(inet6::remove_route(&of(gone, 64, 3)), Err(ESRCH));
-    inet6::remove_route(&of(gone, 64, 2)).unwrap();
-    inet6::remove_address(&near, 64).unwrap();
+    inet6::set_address(Link::Ethernet, &Manual { checked: false, ..manual(near, 64) }, ADD).unwrap();
+    assert_eq!(inet6::remove_route(Some(Link::Ethernet), &of(gone, 64, 3)), Err(ESRCH));
+    inet6::remove_route(Some(Link::Ethernet), &of(gone, 64, 2)).unwrap();
+    inet6::remove_address(Link::Ethernet, &near, 64).unwrap();
     // They wait for the next link, and go with the interface.
-    inet6::set_route(way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
+    inet6::set_route(Link::Ethernet, way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
     fresh();
     assert_eq!(hop(), Some(SECOND));
-    inet6::forget_set();
+    inet6::forget_set(Link::Ethernet);
     assert_eq!(hop(), None);
 }
 
@@ -364,29 +365,29 @@ fn neighbors_are_set_and_removed_by_hand() {
     let _serial = serial();
     fresh();
     let mac = [2, 0, 0, 0, 0, 0x77];
-    inet6::set_neighbor(&PEER, mac, ndisc::NUD_PERMANENT, ADD).unwrap();
-    assert_eq!(inet6::set_neighbor(&PEER, mac, ndisc::NUD_PERMANENT, ADD), Err(EEXIST));
-    assert_eq!(inet6::set_neighbor(&OWN, mac, ndisc::NUD_PERMANENT, ADD), Err(EINVAL));
+    inet6::set_neighbor(Link::Ethernet, &PEER, mac, ndisc::NUD_PERMANENT, ADD).unwrap();
+    assert_eq!(inet6::set_neighbor(Link::Ethernet, &PEER, mac, ndisc::NUD_PERMANENT, ADD), Err(EEXIST));
+    assert_eq!(inet6::set_neighbor(Link::Ethernet, &OWN, mac, ndisc::NUD_PERMANENT, ADD), Err(EINVAL));
     arrive_icmp(PEER, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, PEER_MAC)));
     assert_eq!(sent_to(PEER).unwrap().1, mac);
-    let listed = inet6::neighbors()[0].unwrap();
+    let listed = inet6::neighbors(Link::Ethernet)[0].unwrap();
     assert_eq!((listed.addr, listed.mac, listed.state), (PEER, Some(mac), ndisc::NUD_PERMANENT));
     // Half of the table is left to learn in.
     let other = |n: usize| host([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], n as u8);
-    let set = (1..40).take_while(|&n| inet6::set_neighbor(&other(n), mac, ndisc::NUD_PERMANENT, ADD).is_ok());
+    let set = (1..40).take_while(|&n| inet6::set_neighbor(Link::Ethernet, &other(n), mac, ndisc::NUD_PERMANENT, ADD).is_ok());
     assert_eq!(set.count(), ndisc::NEIGHBORS / 2 - 1);
     // They outlive the link, unlike what was learned, and go when the interface
     // is taken down.
-    inet6::set_neighbor(&other(40), mac, ndisc::NUD_REACHABLE, ADD).unwrap();
+    inet6::set_neighbor(Link::Ethernet, &other(40), mac, ndisc::NUD_REACHABLE, ADD).unwrap();
     fresh();
     assert_eq!(sent_to(PEER).unwrap().1, mac);
-    assert_eq!(inet6::neighbors().iter().flatten().count(), ndisc::NEIGHBORS / 2);
-    inet6::set_neighbor(&PEER, PEER_MAC, ndisc::NUD_STALE, CHANGE).unwrap();
+    assert_eq!(inet6::neighbors(Link::Ethernet).iter().flatten().count(), ndisc::NEIGHBORS / 2);
+    inet6::set_neighbor(Link::Ethernet, &PEER, PEER_MAC, ndisc::NUD_STALE, CHANGE).unwrap();
     assert_eq!(sent_to(PEER).unwrap().1, PEER_MAC);
-    inet6::remove_neighbor(&PEER).unwrap();
-    assert_eq!(inet6::remove_neighbor(&PEER), Err(ENOENT));
-    inet6::forget_set();
-    assert!(inet6::neighbors().iter().all(Option::is_none));
+    inet6::remove_neighbor(Link::Ethernet, &PEER).unwrap();
+    assert_eq!(inet6::remove_neighbor(Link::Ethernet, &PEER), Err(ENOENT));
+    inet6::forget_set(Link::Ethernet);
+    assert!(inet6::neighbors(Link::Ethernet).iter().all(Option::is_none));
 }
 
 fn solicitations() -> Vec<Vec<u8>> {
@@ -429,13 +430,13 @@ fn a_prefix_makes_a_stable_private_address() {
     let _serial = serial();
     inet6::set_key([7; 16]);
     fresh();
-    assert_eq!(inet6::source_to(&FAR), Some(OWN), "the only one there is");
-    assert!(!inet6::reaches(&FAR, false));
+    assert_eq!(inet6::source_to(&FAR, None), Some(OWN), "the only one there is");
+    assert!(!inet6::reaches(&FAR, None, false));
     usual();
     let own = made()[0];
     assert_eq!((made().len(), &own.addr[..8], own.status), (1, &PREFIX[..8], Status::Tentative));
     assert_ne!(own.addr[8..], OWN[8..], "the hardware address is not in it");
-    assert!(inet6::has(&own.addr) && !inet6::is_own(&own.addr));
+    assert!(inet6::link_of(&own.addr) == Some(Link::Ethernet) && !inet6::is_own(&own.addr));
     // It is checked like the first: one probe within a second, then a second.
     frames();
     after(1000);
@@ -453,9 +454,9 @@ fn a_prefix_makes_a_stable_private_address() {
     let near = host(PREFIX, 9);
     let (src, to) = sent_to(near).unwrap();
     assert_eq!((src, to), (own.addr, ipv6::group_mac(&ipv6::solicited_node(&near))), "asks for its address");
-    assert!(inet6::reaches(&near, true) && !inet6::reaches(&FAR, true));
+    assert!(inet6::reaches(&near, None, true) && !inet6::reaches(&FAR, None, true));
     // A link-local neighbor is spoken to from the link-local address.
-    assert_eq!(inet6::source_to(&PEER), Some(OWN));
+    assert_eq!(inet6::source_to(&PEER, None), Some(OWN));
 
     // Answers come back to the address asked, from off the link too.
     arrive_icmp(FAR, own.addr, 60, vec![128, 0, 0, 0, 0, 1, 0, 2]);
@@ -463,7 +464,7 @@ fn a_prefix_makes_a_stable_private_address() {
     assert_eq!((reply.len(), reply[0].0), (1, ROUTER_MAC));
     assert_eq!((&reply[0].1[8..24], &reply[0].1[24..40]), (&own.addr[..], &FAR[..]));
 
-    let shown = inet6::if_inet6("lo", "eth0", true).unwrap();
+    let shown = inet6::if_inet6(&Names::DEFAULT, true).unwrap();
     let hex: String = own.addr.iter().map(|byte| format!("{byte:02x}")).collect();
     assert!(shown.contains(&format!("{hex} 02 40 00 00     eth0\n")), "{shown}");
 
@@ -595,7 +596,7 @@ fn the_best_router_that_answers_is_taken() {
     // One that stops forwarding is dropped.
     hear(ROUTER, advert(0, 0, 0, &[]));
     hear(SECOND, advert(0, 0, 0, &[]));
-    assert!(!inet6::reaches(&FAR, false));
+    assert!(!inet6::reaches(&FAR, None, false));
 }
 
 /// RFC 4861 section 7.2.5: a router that became a host says so when it
@@ -734,7 +735,7 @@ fn the_next_change_of_a_list_is_known() {
     let start = NOW_MS.load(Ordering::Relaxed) - 5_000;
     assert_eq!(inet6::next_change(), Some(start + 10_000));
     after(5_000);
-    assert!(!inet6::reaches(&FAR, false));
+    assert!(!inet6::reaches(&FAR, None, false));
     assert_eq!(inet6::next_change(), Some(start + 600_000));
     after(590_000);
     assert_eq!(inet6::next_change(), Some(start + u64::from(HOUR) * 1000));
@@ -769,7 +770,7 @@ fn a_hostile_advertisement_changes_nothing() {
     let untouched = |why: &str| {
         let servers = inet6::servers().iter().all(Option::is_none);
         inet6::domains(|_| panic!("{why}"));
-        assert!(made().is_empty() && servers && !inet6::reaches(&FAR, false), "{why}");
+        assert!(made().is_empty() && servers && !inet6::reaches(&FAR, None, false), "{why}");
         assert_eq!(inet6::hop_limit(), 64, "{why}");
     };
     arrive_icmp(ROUTER, ipv6::ALL_NODES, 254, good.clone());
@@ -807,7 +808,7 @@ fn a_hostile_advertisement_changes_nothing() {
             after(1000);
         }
     }
-    assert!(inet6::own()[0].is_some_and(|own| own.addr == OWN && own.status == Status::Valid));
+    assert!(inet6::own(Link::Ethernet)[0].is_some_and(|own| own.addr == OWN && own.status == Status::Valid));
     assert!(made().len() < 9);
     frames();
 }

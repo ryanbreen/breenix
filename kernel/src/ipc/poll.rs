@@ -176,7 +176,7 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                     }
                 }
                 DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
-                | DeviceType::HostClipboard => {}
+                | DeviceType::HostClipboard | DeviceType::Tunnel => {}
                 DeviceType::Seat | DeviceType::LoopControl => {} // Only its ioctl.
                 DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => {} // Open as a `DiskFile`.
                 DeviceType::Ptmx => {} // Never an open descriptor: open gives a master.
@@ -302,7 +302,7 @@ pub fn device_wakes(device: crate::fs::devfs::DeviceType) -> Wakes {
         DeviceType::Random | DeviceType::Urandom | DeviceType::Null | DeviceType::Zero | DeviceType::Full
         | DeviceType::Watchdog | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial | DeviceType::InputEvents
         | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound | DeviceType::HostClipboard | DeviceType::Seat
-        | DeviceType::LoopControl | DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..)
+        | DeviceType::Tunnel | DeviceType::LoopControl | DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..)
         | DeviceType::Ptmx | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => Wakes::Never,
     }
 }

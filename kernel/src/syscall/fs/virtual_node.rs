@@ -40,11 +40,18 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
     if let Some(result) = crate::ipc::shmem::stat_path(path, &mut st) {
         return result.map(|file| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Shared)));
     }
+    if let Some(folder) = devfs::entries::folder(path) {
+        st.st_dev = DEVFS_DEVICE;
+        st.st_ino = folder.ino;
+        st.st_mode = devfs::entries::FOLDER_MODE;
+        st.st_nlink = 2;
+        return Ok((st, SyntheticNode::Named));
+    }
     match path {
-        "/dev" | "/dev/pts" | "/dev/input" => {
+        "/dev" | "/dev/pts" => {
             st.st_dev = if path == "/dev/pts" { DEVPTS_DEVICE } else { DEVFS_DEVICE };
-            st.st_ino = if path == "/dev/input" { devfs::input::INODE } else { 1 };
-            st.st_mode = S_IFDIR | if path == "/dev/input" { 0o555 } else { 0o755 };
+            st.st_ino = 1;
+            st.st_mode = S_IFDIR | 0o755;
             st.st_nlink = 2;
         }
         _ if path.starts_with("/dev/pts/") => {

@@ -31,13 +31,30 @@ use interface::NetConfig;
 /// Set while the interface has no default route.
 pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
-/// The kernel's interface table with one address, as QEMU configures it.
-pub fn config() -> interface::NetConfig {
+/// The TUNSETIFF flags of a tunnel device that is up, or 0 for none.
+pub static TUNNEL: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+/// What went out by it.
+pub static GIVEN: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+/// The kernel's interface table with one address, as QEMU configures it, and the
+/// tunnel device: 10.9.0.1/24.
+fn table() -> interface::Table {
     let mut table = interface::Table::new();
     let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
     let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
     table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway).unwrap();
-    let mut config = table.config(|| 0);
+    let tunnel = TUNNEL.load(core::sync::atomic::Ordering::Relaxed);
+    if tunnel != 0 {
+        let name = *b"t0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        let root = interface::Asker { root: true, user: 0, in_group: &|_| false };
+        table.attach(&name, tunnel, [2, 0, 0, 0, 0, 9], &root).unwrap();
+        table.set_address(&name, [10, 9, 0, 1]).unwrap();
+        table.set_netmask(&name, [255, 255, 255, 0]).unwrap();
+        table.set_up(&name, true).unwrap();
+    }
+    table
+}
+pub fn config() -> interface::NetConfig {
+    let mut config = table().config(|| 0);
     config.mtu = MTU.load(core::sync::atomic::Ordering::Relaxed);
     config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);
     config
@@ -93,11 +110,19 @@ pub mod ip;
 pub mod ipv4;
 #[path = "../../../kernel/src/net/pmtu.rs"]
 pub mod pmtu;
-/// The interface names the socket options read.
+/// The interface names the socket options read, and the tunnel device.
 pub mod control {
-    pub fn names() -> super::interface::Names {
-        super::interface::Names::DEFAULT
+    use super::interface::{List, Names, Tunnel, MAX_TUNNELS};
+    pub fn names() -> Names {
+        *super::table().names()
     }
+    pub fn tunnels() -> List<Tunnel, MAX_TUNNELS> {
+        super::table().tunnel_list()
+    }
+}
+/// The interface with this index.
+pub fn link_of(index: i32) -> Option<interface::Link> {
+    control::names().link(index)
 }
 #[path = "../../../kernel/src/net/udp.rs"]
 pub mod udp;
@@ -228,6 +253,9 @@ pub mod ipv6;
 pub mod mld;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
+#[allow(dead_code)] // The hardware types; no packet socket is here.
+#[path = "../../../kernel/src/net/link_layer.rs"]
+pub mod link_layer;
 #[path = "../../../kernel/src/net/netlink.rs"]
 pub mod netlink;
 #[allow(dead_code)] // The text of the tables, whose rows netlink has too.
@@ -297,8 +325,11 @@ pub fn own_mac() -> Option<[u8; 6]> {
     (!offline).then_some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
 }
 pub fn apply_multicast_filter() {}
-pub fn send_ethernet(to: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(), &'static str> {
-    assert_eq!(ethertype, ethernet::ETHERTYPE_IPV6, "IPv4 output here is `ip_output`");
+pub fn send_ipv6_to(link: interface::Link, to: &[u8; 6], payload: &[u8]) -> Result<(), &'static str> {
+    if let interface::Link::Tunnel(_) = link {
+        GIVEN.lock().unwrap().push(payload.to_vec());
+        return Ok(());
+    }
     if REFUSE.load(core::sync::atomic::Ordering::Relaxed) {
         return Err("refused");
     }
@@ -330,6 +361,24 @@ std::thread_local! {
 }
 /// The IPv4 packets sent to the wire, whole, while a check asks for them.
 pub static SENT: std::sync::Mutex<Option<Vec<Vec<u8>>>> = std::sync::Mutex::new(None);
+/// What a tunnel device's program wrote, as `tunnel.rs` hands it to IP: in a frame to
+/// many when `to_many` says so.
+#[cfg(test)]
+pub fn from_tunnel(link: interface::Link, to_many: bool, data: &[u8]) {
+    let mut pass = firewall::Pass::default();
+    let mac = if to_many { [0xff; 6] } else { [0; 6] };
+    match data.first().map(|byte| byte >> 4) {
+        Some(4) => {
+            if let Some(ip) = ipv4::Ipv4Packet::parse(data) {
+                ipv4::handle_from_tunnel(&ipv4::Ipv4Packet { link, ..ip }, to_many, &mut pass);
+            }
+        }
+        Some(6) => {
+            inet6::receive_from(link, &mac, data, &mut pass);
+        }
+        _ => {}
+    }
+}
 /// ICMP packets IP output accepted.
 pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// The kernel's IP output as PROBE: Don't Fragment, refused over the MTU.

@@ -15,7 +15,7 @@ mod idle_reclaim;
 static RELEASE_DEFERRED: AtomicBool = AtomicBool::new(false);
 
 /// A close that may not finish where it was made has queued the rest: a socket's
-/// release, the wakes of a UFS mount or an flock, or a namespace's end. Wakes the
+/// release, the wakes of a UFS mount or an flock, a tunnel, or a namespace's end. Wakes the
 /// reclaim daemon, for a machine with no idle CPU to make the pass. The caller may
 /// hold any lock, or be an interrupt handler.
 pub(crate) fn release_deferred() {
@@ -97,6 +97,7 @@ pub fn reclaim_deferred_process_resources() -> bool {
     crate::socket::object::drain_release_queue();
     crate::fs::ufs::wake_deferred();
     crate::fs::flock::wake_deferred();
+    crate::net::tunnel::drain_abandoned();
     crate::process::namespaces::kick();
     let progressed = reclaim_deferred_process_resources_for_pass(my_pass, false);
     RECLAIM_DRAIN_ACTIVE.store(false, Ordering::Release);

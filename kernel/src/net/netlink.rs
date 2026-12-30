@@ -8,9 +8,10 @@
 
 use alloc::vec::Vec;
 
-use super::interface::{self, Name, IFNAMSIZ};
+use super::interface::{self, Kind, Name, Tunnel, IFNAMSIZ};
 use super::ip::Ip;
 use super::ipv6;
+use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
 use super::router6::BY_ROUTER;
 use super::socket_rows::Inet;
 use crate::syscall::errno::{EINVAL, ENOBUFS, EOPNOTSUPP};
@@ -313,6 +314,17 @@ impl Writer {
         self.attribute(kind, &value.to_ne_bytes());
     }
 
+    /// An attribute of those that `write` puts.
+    fn nested(&mut self, kind: u16, write: impl FnOnce(&mut Self)) {
+        let start = self.bytes.len();
+        self.attribute(kind, &[]);
+        write(self);
+        if !self.failed {
+            let len = (self.bytes.len() - start) as u16;
+            self.bytes[start..start + 2].copy_from_slice(&len.to_ne_bytes());
+        }
+    }
+
     fn ip(&mut self, kind: u16, ip: &Ip) {
         let (bytes, len, _) = octets(ip);
         self.attribute(kind, &bytes[..len]);
@@ -506,8 +518,19 @@ const IFLA_ALT_IFNAME: u16 = 53;
 /// The bit of IFLA_EXT_MASK that leaves the counters out.
 const SKIP_STATISTICS: u32 = 8;
 
-const ARPHRD_ETHER: u16 = 1;
-const ARPHRD_LOOPBACK: u16 = 772;
+// What IFLA_LINKINFO holds, and what is in its data for a tunnel device
+// (`IFLA_TUN_*`).
+const IFLA_INFO_KIND: u16 = 1;
+const IFLA_INFO_DATA: u16 = 2;
+const IFLA_TUN_OWNER: u16 = 1;
+const IFLA_TUN_GROUP: u16 = 2;
+const IFLA_TUN_TYPE: u16 = 3;
+const IFLA_TUN_PI: u16 = 4;
+const IFLA_TUN_VNET_HDR: u16 = 5;
+const IFLA_TUN_PERSIST: u16 = 6;
+const IFLA_TUN_MULTI_QUEUE: u16 = 7;
+/// The kind of link that tunnel devices are, TAPs too.
+const TUNNELS: &[u8] = b"tun";
 
 /// RFC 2863's states of a link.
 pub const OPERATIONAL_UNKNOWN: u8 = 0;
@@ -526,7 +549,11 @@ pub struct LinkRequest {
     pub change: u32,
     pub mtu: Option<u32>,
     pub statistics: bool,
-    /// It asks for the links of another one, or of a kind, and there are none.
+    /// Its new hardware address.
+    pub mac: Option<[u8; 6]>,
+    /// It asks for the tunnel devices alone.
+    pub tunnels: bool,
+    /// It asks for the links of another one, or of another kind, and there are none.
     pub nothing: bool,
 }
 
@@ -540,8 +567,8 @@ impl LinkRequest {
         let (fixed, attributes) = Attributes::after(body, LINK_HEADER)?;
         if matches!(request.kind, NEW_LINK | SET_LINK) {
             attributes.only(
-                &[IFLA_IFNAME, IFLA_MTU, IFLA_EXT_MASK],
-                "Only a link's name, its MTU, and whether it is up can be set here",
+                &[IFLA_IFNAME, IFLA_MTU, IFLA_ADDRESS, IFLA_EXT_MASK],
+                "Only a link's name, its MTU, its address, and whether it is up can be set here",
             )?;
         }
         let name = match attributes.name(IFLA_IFNAME)? {
@@ -549,13 +576,15 @@ impl LinkRequest {
             None => attributes.name(IFLA_ALT_IFNAME)?,
         };
         let shown = attributes.number(IFLA_EXT_MASK)?.unwrap_or(0) & SKIP_STATISTICS == 0;
-        let nothing = attributes.number(IFLA_MASTER)?.is_some_and(|master| master != 0)
-            || attributes.get(IFLA_LINKINFO).is_some();
+        let kind = attributes.get(IFLA_LINKINFO).map(|info| Attributes(info).get(IFLA_INFO_KIND).unwrap_or(&[]));
+        let tunnels = kind.is_some_and(|kind| kind.split(|&byte| byte == 0).next() == Some(TUNNELS));
+        let nothing = attributes.number(IFLA_MASTER)?.is_some_and(|master| master != 0) || kind.is_some() && !tunnels;
+        let mac = attributes.get(IFLA_ADDRESS).map(hardware).transpose()?;
         let (flags, change) = (word(fixed, 8), word(fixed, 12));
         // As Linux did, 0 changes all that `flags` has.
         let change = if change == 0 { flags } else { change };
         let index = word(fixed, 4) as i32;
-        Ok(Self { index, name, flags, change, mtu: attributes.number(IFLA_MTU)?, statistics: shown, nothing })
+        Ok(Self { index, name, flags, change, mtu: attributes.number(IFLA_MTU)?, statistics: shown, mac, tunnels, nothing })
     }
 }
 
@@ -565,6 +594,8 @@ pub struct LinkRow {
     pub index: i32,
     pub name: Name,
     pub loopback: bool,
+    /// It is a tunnel device, with these settings.
+    pub tunnel: Option<Tunnel>,
     pub flags: u32,
     pub mtu: u32,
     /// The least and the most it can be.
@@ -577,17 +608,48 @@ pub struct LinkRow {
 }
 
 impl LinkRow {
+    /// It has no link layer.
+    fn bare(&self) -> bool {
+        self.tunnel.is_some_and(|tunnel| tunnel.kind == Kind::Tun)
+    }
+
+    /// Its ARPHRD_* type.
+    pub fn hardware(&self) -> u16 {
+        match self.loopback {
+            true => ARPHRD_LOOPBACK,
+            false if self.bare() => ARPHRD_NONE,
+            false => ARPHRD_ETHER,
+        }
+    }
+
+    /// Its own address in the link layer, and the one of all there.
+    pub fn addresses(&self) -> Option<([u8; 6], [u8; 6])> {
+        (!self.bare()).then_some((self.mac, [if self.loopback { 0 } else { 0xff }; 6]))
+    }
+
+    /// The packets that wait to go. Output goes straight to a card's own ring.
+    pub fn queue(&self) -> u32 {
+        self.tunnel.map_or(0, |tunnel| tunnel.kind.queue())
+    }
+
+    /// `state`, by the name that sysfs has for it.
+    pub fn state_name(&self) -> &'static str {
+        match self.state {
+            OPERATIONAL_UP => "up",
+            OPERATIONAL_DOWN => "down",
+            _ => "unknown",
+        }
+    }
+
     pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
         answer.message(to, NEW_LINK, 0, |m| {
-            let hardware = if self.loopback { ARPHRD_LOOPBACK } else { ARPHRD_ETHER };
             m.put(&[0; 2]);
-            m.put(&hardware.to_ne_bytes());
+            m.put(&self.hardware().to_ne_bytes());
             for part in [self.index as u32, self.flags, 0] {
                 m.put(&part.to_ne_bytes());
             }
             m.text(IFLA_IFNAME, interface::text(&self.name));
-            // Output goes straight to the device's own ring.
-            m.number(IFLA_TXQLEN, 0);
+            m.number(IFLA_TXQLEN, self.queue());
             m.attribute(IFLA_OPERSTATE, &[self.state]);
             m.attribute(IFLA_LINKMODE, &[0]);
             m.number(IFLA_MTU, self.mtu);
@@ -596,8 +658,13 @@ impl LinkRow {
             m.number(IFLA_GROUP, 0);
             m.attribute(IFLA_CARRIER, &[self.carrier.into()]);
             m.text(IFLA_QDISC, b"noqueue");
-            m.attribute(IFLA_ADDRESS, &self.mac);
-            m.attribute(IFLA_BROADCAST, &[if self.loopback { 0 } else { 0xff }; 6]);
+            if let Some((own, all)) = self.addresses() {
+                m.attribute(IFLA_ADDRESS, &own);
+                m.attribute(IFLA_BROADCAST, &all);
+            }
+            if let Some(tunnel) = &self.tunnel {
+                m.nested(IFLA_LINKINFO, |m| tunnel_info(m, tunnel));
+            }
             if let Some(counts) = self.statistics {
                 let mut bytes = [0; 25 * 8];
                 for (to, count) in bytes.chunks_mut(8).zip(counts) {
@@ -607,6 +674,27 @@ impl LinkRow {
             }
         });
     }
+}
+
+/// What IFLA_LINKINFO tells of a tunnel device.
+fn tunnel_info(m: &mut Writer, tunnel: &Tunnel) {
+    m.text(IFLA_INFO_KIND, TUNNELS);
+    m.nested(IFLA_INFO_DATA, |m| {
+        for (kind, id) in [(IFLA_TUN_OWNER, tunnel.owner), (IFLA_TUN_GROUP, tunnel.group)] {
+            if let Some(id) = id {
+                m.number(kind, id);
+            }
+        }
+        m.attribute(IFLA_TUN_TYPE, &[tunnel.kind.flag() as u8]);
+        for (kind, set) in [
+            (IFLA_TUN_PI, tunnel.informs),
+            (IFLA_TUN_VNET_HDR, false),
+            (IFLA_TUN_PERSIST, tunnel.persists),
+            (IFLA_TUN_MULTI_QUEUE, false),
+        ] {
+            m.attribute(kind, &[set.into()]);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +738,9 @@ pub fn address_index(request: &Request) -> i32 {
 pub struct AddressRequest {
     pub index: i32,
     pub ip: Ip,
+    /// The other end's address, `ip` itself where there is none. Absent to take away
+    /// an IPv4 address whatever that is.
+    pub peer: Option<Ip>,
     /// Absent to take away an IPv4 address whatever its prefix is.
     pub prefix: Option<u8>,
     pub scope: u8,
@@ -671,9 +762,6 @@ impl AddressRequest {
         )?;
         let far = attributes.address(IFA_ADDRESS, family)?;
         let ip = attributes.address(IFA_LOCAL, family)?.or(far).ok_or(malformed("An address is missing"))?;
-        if far.is_some_and(|far| far != ip) {
-            return Err(unsupported("No link here leads to one peer alone"));
-        }
         if prefix > bits(&ip) {
             return Err(malformed("The prefix is longer than the address"));
         }
@@ -689,6 +777,7 @@ impl AddressRequest {
         Ok(Self {
             index: word(fixed, 4) as i32,
             ip,
+            peer: far,
             prefix: (request.kind == NEW_ADDRESS || far.is_some() || !ip.is_v4()).then_some(prefix),
             scope,
             flags,
@@ -705,6 +794,8 @@ impl AddressRequest {
 pub struct AddressRow {
     pub index: i32,
     pub ip: Ip,
+    /// The other end's address, `ip` itself where there is none.
+    pub peer: Ip,
     pub prefix: u8,
     pub scope: u8,
     pub flags: u32,
@@ -721,8 +812,8 @@ impl AddressRow {
             let (_, _, family) = octets(&self.ip);
             m.put(&[family, self.prefix, self.flags as u8, self.scope]);
             m.put(&self.index.to_ne_bytes());
-            m.ip(IFA_ADDRESS, &self.ip);
-            if self.ip.is_v4() {
+            m.ip(IFA_ADDRESS, &self.peer);
+            if self.ip.is_v4() || self.peer != self.ip {
                 m.ip(IFA_LOCAL, &self.ip);
             }
             if let Some(broadcast) = &self.broadcast {
@@ -1037,7 +1128,7 @@ impl Row {
     fn is(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Link(a), Self::Link(b)) => a.index == b.index,
-            (Self::Address(a), Self::Address(b)) => (a.index, a.ip, a.prefix) == (b.index, b.ip, b.prefix),
+            (Self::Address(a), Self::Address(b)) => (a.index, a.ip, a.peer, a.prefix) == (b.index, b.ip, b.peer, b.prefix),
             (Self::Route(a), Self::Route(b)) => {
                 (a.table, a.to, a.len, a.metric) == (b.table, b.to, b.len, b.metric)
                     // A router and an address by hand can both have a prefix.

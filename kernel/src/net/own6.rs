@@ -78,6 +78,8 @@ pub struct Own {
     pub origin: Origin,
     /// How many of its first bits its neighbors share.
     pub prefix: u8,
+    /// The other end of its link, whose neighbors `prefix` tells of then.
+    pub peer: Option<Addr>,
     /// Whether it makes the addresses under its prefix neighbors. Under a
     /// router's prefix they are only if the router says so.
     pub connects: bool,
@@ -102,6 +104,7 @@ impl Own {
             addr,
             origin,
             prefix: PREFIX,
+            peer: None,
             connects: false,
             status: Status::Tentative,
             checked: true,
@@ -118,6 +121,12 @@ impl Own {
         if self.checked {
             (self.status, self.probe) = (Status::Tentative, Probe::Due(due));
         }
+    }
+
+    /// The addresses it makes neighbors of, if it does.
+    fn connected(&self) -> Option<(Addr, u8)> {
+        let connects = self.connects && (self.prefix < 128 || self.peer.is_some());
+        connects.then(|| (masked(&self.peer.unwrap_or(self.addr), self.prefix), self.prefix))
     }
 
     /// When it is first probed, or 0 once it was.
@@ -165,6 +174,8 @@ impl Own {
 pub struct Manual {
     pub addr: Addr,
     pub prefix: u8,
+    /// The other end of its link, if it names one.
+    pub peer: Option<Addr>,
     pub connects: bool,
     /// Whether it is checked for a duplicate before it is used.
     pub checked: bool,
@@ -424,6 +435,7 @@ impl Addresses {
         }
         let set = |own: Own| Own {
             origin: Origin::Manual,
+            peer: new.peer,
             connects: new.connects,
             status: if new.checked { own.status } else { Status::Valid },
             checked: new.checked,
@@ -471,9 +483,7 @@ impl Addresses {
 
     /// The prefixes that addresses set by hand make neighbors of, each once.
     pub fn connecting(&self) -> impl Iterator<Item = (Addr, u8)> + '_ {
-        let of = |slot: &Option<Own>| {
-            slot.filter(|own| own.connects && own.prefix < 128).map(|own| (masked(&own.addr, own.prefix), own.prefix))
-        };
+        let of = |slot: &Option<Own>| slot.as_ref().and_then(Own::connected);
         let new = move |at: usize| of(&self.0[at]).filter(|own| !self.0[..at].iter().any(|slot| of(slot) == Some(*own)));
         (0..ADDRESSES).filter_map(new)
     }
@@ -482,7 +492,7 @@ impl Addresses {
     /// that made them so stay. Returns whether there was one.
     pub fn disconnect(&mut self, prefix: &Addr, len: u8) -> bool {
         let mut found = false;
-        for own in self.iter_mut().filter(|own| own.connects && own.prefix == len && under(&own.addr, prefix, len)) {
+        for own in self.iter_mut().filter(|own| own.connected() == Some((masked(prefix, len), len))) {
             own.connects = false;
             found = true;
         }

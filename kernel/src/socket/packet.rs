@@ -14,6 +14,8 @@
 //!   its way in, behind an Ethernet header without addresses. One that `lo` had no
 //!   room for is not. Of what the host sends, a socket for one ethertype sees
 //!   nothing, as on Linux.
+//! - A tunnel device's packets are seen as `eth0`'s are. A TUN's have no header and
+//!   no addresses.
 //! - PACKET_ADD_MEMBERSHIP asks `eth0` for a group, for all groups, or for
 //!   every frame (promiscuous mode), until PACKET_DROP_MEMBERSHIP or the
 //!   socket's end. What it brings, every packet socket receives.
@@ -44,9 +46,10 @@ use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{int_value, SOL_SOCKET, SO_DETACH_FILTER, SO_LOCK_FILTER};
 use super::wait::wait_until;
 use crate::net::ethernet::{ETHERTYPE_IPV4, ETHERTYPE_IPV6};
+use crate::net::interface::{Kind, Link, Tunnel};
 use crate::net::link_layer::{
-    self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER, ARPHRD_LOOPBACK, ETHERNET_HEADER, PACKET_MULTICAST,
-    PACKET_OTHERHOST,
+    self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE, ETHERNET_HEADER,
+    PACKET_MULTICAST, PACKET_OTHERHOST,
 };
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
@@ -270,6 +273,27 @@ pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
     offer(&frame, ETHERNET_INDEX, sender.map(core::ptr::from_ref));
 }
 
+/// The same for `bytes`, which went by the tunnel device `link`.
+pub fn tap_link(link: Link, bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
+    if !any_open() {
+        return;
+    }
+    let Some(tunnel) = tunnel(link.index()) else { return };
+    let frame = match tunnel.kind {
+        Kind::Tun => Frame::bare(bytes, outgoing),
+        Kind::Tap => Frame::of(bytes, tunnel.mac, outgoing),
+    };
+    if let Some(frame) = frame {
+        offer(&frame, link.index(), sender.map(core::ptr::from_ref));
+    }
+}
+
+/// The tunnel device with this index, up or down.
+fn tunnel(ifindex: i32) -> Option<Tunnel> {
+    let tunnels = crate::net::control::tunnels();
+    tunnels.as_slice().iter().find(|tunnel| i32::from(tunnel.index) == ifindex).copied()
+}
+
 /// What packet sockets see of a packet that goes through `lo` besides itself. It
 /// waits with the packet, and `tap` shows both.
 pub struct Looped {
@@ -354,7 +378,11 @@ impl PacketSock {
     /// socket takes it; true when queued.
     fn deliver(&self, sk: &Socket, frame: &Frame, ifindex: i32, time: u64) -> bool {
         let limit = sk.common.rcvbuf();
-        let hatype = if ifindex == LOOPBACK_INDEX { ARPHRD_LOOPBACK } else { ARPHRD_ETHER };
+        let hatype = match frame.header {
+            0 => ARPHRD_NONE,
+            _ if ifindex == LOOPBACK_INDEX => ARPHRD_LOOPBACK,
+            _ => ARPHRD_ETHER,
+        };
         self.with_state(|s| {
             if !frame.wanted_by(s.protocol) || s.ifindex != 0 && s.ifindex != ifindex {
                 return false;
@@ -364,7 +392,7 @@ impl PacketSock {
                 let taken = filter.run(&filter::Packet {
                     frame: frame.bytes,
                     start: frame.bytes.len() - data.len(),
-                    network: ETHERNET_HEADER,
+                    network: frame.header,
                     protocol: frame.ethertype,
                     kind: frame.pkttype,
                     interface: ifindex,
@@ -438,6 +466,28 @@ impl PacketSock {
         })?;
         crate::net::apply_multicast_filter();
         Ok(())
+    }
+
+    /// What a send gives a tunnel device: a TUN takes `data` as it is, whatever the
+    /// socket's kind, and a TAP what `frame` makes.
+    fn tunnel_frame(
+        &self,
+        data: &[u8],
+        to: Option<&LinkAddr>,
+        protocol: u16,
+        tunnel: &Tunnel,
+    ) -> Result<Vec<u8>, i32> {
+        let mtu = tunnel.mtu as usize;
+        if tunnel.kind == Kind::Tap {
+            return self.frame(data, to, protocol, Some(tunnel.mac), mtu);
+        }
+        if data.len() > mtu {
+            return Err(EMSGSIZE);
+        }
+        let mut packet = Vec::new();
+        packet.try_reserve_exact(data.len()).map_err(|_| ENOBUFS)?;
+        packet.extend_from_slice(data);
+        Ok(packet)
     }
 
     /// The frame a send puts on the wire: `data` itself on SOCK_RAW, or
@@ -537,7 +587,14 @@ impl ProtoOps for PacketSock {
                 let frame = self.frame(msg.data, to.as_ref(), protocol, crate::net::own_mac(), mtu)?;
                 crate::net::packet_transmit(&frame, sk).map_err(|_| ENOBUFS)?;
             }
-            _ => return Err(ENXIO),
+            _ => {
+                let tunnel = tunnel(ifindex).ok_or(ENXIO)?;
+                if !tunnel.up {
+                    return Err(ENETDOWN);
+                }
+                let packet = self.tunnel_frame(msg.data, to.as_ref(), protocol, &tunnel)?;
+                crate::net::tunnel::give_from(Link::Tunnel(tunnel.index), packet, sk).map_err(|_| ENOBUFS)?;
+            }
         }
         Ok(msg.data.len())
     }
@@ -598,7 +655,14 @@ impl ProtoOps for PacketSock {
                 None => (ARPHRD_ETHER, 0),
             },
             LOOPBACK_INDEX => (ARPHRD_LOOPBACK, 6),
-            _ => (0, 0),
+            _ => match tunnel(ifindex) {
+                Some(Tunnel { kind: Kind::Tap, mac, .. }) => {
+                    addr[..6].copy_from_slice(&mac);
+                    (ARPHRD_ETHER, 6)
+                }
+                Some(_) => (ARPHRD_NONE, 0),
+                None => (0, 0),
+            },
         };
         Ok(SockAddr::Packet(LinkAddr {
             protocol,

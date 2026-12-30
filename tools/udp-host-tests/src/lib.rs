@@ -167,6 +167,9 @@ pub fn recv(
 mod fail_alloc;
 
 #[cfg(test)]
+#[path = "../../test-support/damage.rs"]
+mod damage;
+#[cfg(test)]
 mod dhcp6_checks;
 #[cfg(test)]
 mod fragment6_checks;
@@ -186,6 +189,8 @@ mod netlink_checks;
 mod option_checks;
 #[cfg(test)]
 mod router6_checks;
+#[cfg(test)]
+mod tunnel_checks;
 #[cfg(test)]
 mod udp6_checks;
 #[cfg(test)]

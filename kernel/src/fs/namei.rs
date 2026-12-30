@@ -359,7 +359,7 @@ fn virtual_entry(path: &str) -> Option<bool> {
     }
     if path == "/dev"
         || path == "/proc"
-        || path == "/dev/input"
+        || crate::fs::devfs::entries::folder(path).is_some()
         || path == "/dev/pts"
         || path == "/dev/shm"
         || path == "/dev/mqueue"

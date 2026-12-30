@@ -395,7 +395,7 @@ fn the_return_of_loopback_leaves_room_for_a_lease() {
 #[test]
 fn addresses_are_added_beside_the_lease() {
     let table = &mut leased();
-    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet, ip, mask: Some(mask), broadcast: None, label: None };
+    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet, ip, mask: Some(mask), peer: None, broadcast: None, label: None };
     let slash24 = [255, 255, 255, 0];
     let first = ask([192, 0, 2, 7], slash24);
     table.add_address(&first).unwrap();
@@ -541,7 +541,7 @@ fn proc_rows_match_the_observed_bytes() {
     let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
     table.add_route(&reject).unwrap();
     let mut text = String::new();
-    config_rows::routes(&mut text, table.routes(), table.names()).unwrap();
+    config_rows::routes(&mut text, table.routes(), table.names(), |_| true).unwrap();
     assert!(text.lines().all(|line| line.len() == 127), "{text}");
     let rows: Vec<_> = text.lines().map(str::trim_end).collect();
     assert_eq!(

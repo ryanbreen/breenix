@@ -86,6 +86,11 @@ pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::
     device.is_none() || config.link_to(dst) == device
 }
 
+/// There is no tunnel device.
+pub fn link_toward(_: ip::Ip) -> interface::Link {
+    interface::Link::Ethernet
+}
+
 pub fn net_lock_guard() -> crate::masked::Masked {
     crate::masked::Masked::enter()
 }
@@ -98,6 +103,7 @@ pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
 /// IPv6 output to the harness's peer, from one link-local address. The
 /// kernel's own is checked in tools/udp-host-tests.
 pub mod inet6 {
+    use super::interface::Link;
     use super::ipv6::{self, Addr, Marks};
     use super::{packet, BatchError, TxError};
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -109,7 +115,7 @@ pub mod inet6 {
         HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
         64
     }
-    pub fn link_mtu() -> u16 {
+    pub fn link_mtu(_: super::interface::Link) -> u16 {
         super::config().mtu
     }
     pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
@@ -131,27 +137,27 @@ pub mod inet6 {
         Tcp,
     }
 
-    pub fn on() -> bool {
-        true
+    pub fn is_on(link: Link) -> bool {
+        link == Link::Ethernet
     }
-    pub fn has(addr: &Addr) -> bool {
-        *addr == LOCAL6
+    pub fn link_of(addr: &Addr) -> Option<Link> {
+        (*addr == LOCAL6).then_some(Link::Ethernet)
     }
     pub fn is_own(addr: &Addr) -> bool {
         *addr == LOCAL6
     }
-    pub fn reaches(dst: &Addr, _on_link: bool) -> bool {
+    pub fn reaches(dst: &Addr, _: Option<Link>, _on_link: bool) -> bool {
         ipv6::is_link_local(dst)
     }
-    pub fn source_to(_dst: &Addr) -> Option<Addr> {
+    pub fn source_to(_dst: &Addr, _: Option<Link>) -> Option<Addr> {
         Some(LOCAL6)
     }
     pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
         let probes = fit.mode == 3;
         let path = match *dst {
             ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
-            _ if probes => link_mtu().into(),
-            _ => LEARNED.load(Ordering::Relaxed).min(link_mtu().into()),
+            _ if probes => super::config().mtu.into(),
+            _ => LEARNED.load(Ordering::Relaxed).min(super::config().mtu.into()),
         };
         path.min(fit.most)
     }
@@ -183,6 +189,11 @@ pub mod icmpv6 {
     pub fn draws_errors(_: u8) -> bool {
         unreachable!("no ICMPv6 runs here")
     }
+}
+
+/// The interface with this index.
+pub fn link_of(index: i32) -> Option<interface::Link> {
+    control::names().link(index)
 }
 
 /// The interface names the socket options read.

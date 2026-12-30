@@ -3,7 +3,7 @@
 use alloc::string::String;
 use core::fmt::{self, Write};
 
-use super::interface::{Names, Route};
+use super::interface::{Link, Names, Route};
 
 const ENOMEM: i32 = 12;
 
@@ -79,7 +79,8 @@ fn route_line(
 
 /// The whole of /proc/net/route, in destination order. The reference and use
 /// counts are Linux's historical zeros; no route here sets a metric of TCP's.
-pub fn routes(out: &mut String, routes: &[Route], names: &Names) -> Result<(), i32> {
+/// Those by an interface that is not `there` are left out.
+pub fn routes(out: &mut String, routes: &[Route], names: &Names, there: impl Fn(Link) -> bool) -> Result<(), i32> {
     route_line(out, |out| out.write_str(ROUTE))?;
     // The table is short, so print its routes by repeatedly taking the next
     // in (destination, prefix, position) order.
@@ -87,8 +88,9 @@ pub fn routes(out: &mut String, routes: &[Route], names: &Names) -> Result<(), i
         let route = &routes[at];
         (u32::from_be_bytes(route.dst), u32::from_be_bytes(route.mask), at)
     };
+    let shown = |at: &usize| routes[*at].link.is_none_or(&there);
     let mut last = None;
-    while let Some(next) = (0..routes.len()).map(key).filter(|key| Some(*key) > last).min() {
+    while let Some(next) = (0..routes.len()).filter(shown).map(key).filter(|key| Some(*key) > last).min() {
         last = Some(next);
         let route = &routes[next.2];
         route_line(out, |out| {

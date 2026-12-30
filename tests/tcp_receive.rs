@@ -200,7 +200,7 @@ pub mod inet6 {
     pub fn hop_limit() -> u8 {
         unreachable!()
     }
-    pub fn link_mtu() -> u16 {
+    pub fn link_mtu(_: super::interface::Link) -> u16 {
         unreachable!()
     }
     pub fn is_own(_: &Addr) -> bool {
@@ -271,6 +271,14 @@ pub struct Config {
 }
 pub fn config() -> Config {
     Config { ip_addr: LOCAL, mtu: 1500 }
+}
+impl Config {
+    pub fn mtu_by(&self, _: interface::Link) -> u16 {
+        self.mtu
+    }
+}
+pub fn link_toward(_: ip::Ip) -> interface::Link {
+    interface::Link::Ethernet
 }
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr

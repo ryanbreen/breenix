@@ -18,6 +18,7 @@
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
 //! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
+//! - `/dev/net/tun` - A program's end of a tunnel device (`docs/networking.md`)
 //! - `/dev/sound` - Samples to play, where there is a sound device (`docs/devices/sound.md`)
 //! - `/dev/host-clipboard` - The clipboard of the host, where it shares it
 //!   (`docs/gui/shared-clipboard.md`)
@@ -51,7 +52,7 @@ pub mod disk_file;
 pub mod loop_ioctl;
 pub use device_type::DeviceType;
 mod screen_capture;
-pub mod input;
+pub mod folder;
 pub mod seat;
 pub use entries::{SHM_DIRECTORY_INO, SHM_DIRECTORY_MODE};
 
@@ -118,6 +119,7 @@ impl DeviceType {
             DeviceType::Seat => "seat0",
             DeviceType::Sound => "sound",
             DeviceType::HostClipboard => "host-clipboard",
+            DeviceType::Tunnel => "net/tun",
             DeviceType::Ptmx => "ptmx",
             DeviceType::Tty0 => VT_NAMES[0],
             DeviceType::Vt(n) => VT_NAMES[*n as usize],
@@ -153,7 +155,7 @@ impl DeviceType {
     /// The node's type, permission bits, owner and group, which open, stat
     /// and access checks read (`docs/users/design.md`, section 2). The
     /// data sinks and sources, the controlling terminal and the multiplexor
-    /// are for everyone; the console and the screens are root's; a virtual
+    /// are for everyone, and so is `/dev/net/tun`, whose requests ask who it is; the console and the screens are root's; a virtual
     /// terminal is root's and writable by the tty group until a login gives it
     /// to an account; `/dev/tty0` stays root's, because its descriptor follows
     /// the foreground to other accounts' terminals; the clock is read-only.
@@ -161,7 +163,7 @@ impl DeviceType {
         let (permissions, gid) = match self {
             DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => return disks::attrs(),
             DeviceType::LoopControl => (0o600, 0),
-            DeviceType::Random | DeviceType::Urandom => (0o666, 0),
+            DeviceType::Random | DeviceType::Urandom | DeviceType::Tunnel => (0o666, 0),
             DeviceType::Watchdog => (0o600, 0),
             DeviceType::Null | DeviceType::Zero | DeviceType::Full | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
@@ -255,6 +257,8 @@ pub fn init() {
     devfs.devices.push(DeviceNode::new(DeviceType::Watchdog, 10, 130));
     // devices.txt: 10 is the miscellaneous devices, and 237 is loop-control.
     devfs.devices.push(DeviceNode::new(DeviceType::LoopControl, 10, 237));
+    // Documentation/networking/tuntap: 10 200.
+    devfs.devices.push(DeviceNode::new(DeviceType::Tunnel, 10, 200));
     devfs.devices.push(DeviceNode::new(DeviceType::Zero, 1, 5)); // /dev/zero
     devfs.devices.push(DeviceNode::new(DeviceType::Full, 1, 7)); // full(4)
 
@@ -350,7 +354,8 @@ pub fn list_devices() -> Result<Vec<String>, u64> {
     let mut names: Vec<String> = devfs
         .devices
         .iter()
-        .map(|d| if d.device_type == DeviceType::InputEvents { String::from("input") } else { String::from(&*d.device_type.name()) })
+        .map(|d| d.device_type.name())
+        .map(|name| String::from(entries::folder_of(&name).map_or(&*name, |folder| folder.name)))
         .collect();
     names.push(String::from("shm"));
     names.push(String::from("mqueue"));
@@ -408,7 +413,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
-        | DeviceType::HostClipboard => Err(-22),
+        | DeviceType::HostClipboard | DeviceType::Tunnel => Err(-22),
         DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
         DeviceType::Rtc => Err(-22), // Its interrupts belong to an open description (`time::rtc_tick`).
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
@@ -445,7 +450,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::Sound
-        | DeviceType::HostClipboard | DeviceType::LoopControl => Err(22),
+        | DeviceType::HostClipboard | DeviceType::LoopControl | DeviceType::Tunnel => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())

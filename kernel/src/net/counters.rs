@@ -23,7 +23,7 @@ pub static LOOPBACK: Interface = Interface::new();
 pub static ETHERNET: Interface = Interface::new();
 
 impl Interface {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             rx_packets: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),

@@ -119,6 +119,30 @@ impl Facts for Live {
         }
         Ok(())
     }
+
+    fn interfaces(&self, each: &mut dyn FnMut(&layout::Interface<'_>)) {
+        use crate::net::interface::text;
+        crate::net::rtnetlink::list_links(true, &mut |row| {
+            each(&layout::Interface {
+                index: row.index as u16,
+                name: core::str::from_utf8(text(&row.name)).unwrap_or(""),
+                real: !row.loopback && row.tunnel.is_none(),
+                hardware: row.hardware(),
+                addresses: row.addresses(),
+                flags: row.flags as u16,
+                mtu: row.mtu,
+                queue: row.queue(),
+                carrier: (row.flags & 1 != 0).then_some(row.carrier),
+                state: row.state_name(),
+                statistics: row.statistics.unwrap_or_default(),
+                tunnel: row.tunnel.map(|tunnel| layout::Tunnel {
+                    flags: tunnel.flags(),
+                    owner: tunnel.owner,
+                    group: tunnel.group,
+                }),
+            });
+        });
+    }
 }
 
 /// The node `path` names.

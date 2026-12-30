@@ -391,6 +391,8 @@ fn device(link: Link, names: Option<&super::interface::Names>) -> Device {
         kind: match link {
             Link::Loopback => Device::LOOPBACK,
             Link::Ethernet => Device::ETHERNET,
+            Link::Tunnel(_) if super::link_mac(link).is_some() => Device::ETHERNET,
+            Link::Tunnel(_) => super::link_layer::ARPHRD_NONE,
         },
     }
 }
@@ -570,7 +572,7 @@ impl Stage {
             (Hook::Output, true) => Some(ipv6::LOOPBACK),
             (Hook::Output, false) => Some(v4([127, 0, 0, 1])),
             (_, true) if super::inet6::is_own(&to) => Some(to),
-            (_, true) => super::inet6::source_to(&from),
+            (_, true) => super::inet6::source_to(&from, None),
             (_, false) => Some(super::config().ip_addr).filter(|addr| *addr != [0; 4]).map(v4),
         }
     }
@@ -586,18 +588,18 @@ fn v4(addr: [u8; 4]) -> [u8; 16] {
 /// This host's address on the way to `to`.
 fn outside_address(v6: bool, to: [u8; 16]) -> Option<[u8; 16]> {
     if v6 {
-        return super::inet6::source_to(&to);
+        return super::inet6::source_to(&to, None);
     }
     let [a, b, c, d, ..] = to;
     let config = super::config();
     config.route([a, b, c, d]).map(|hop| v4(hop.source)).filter(|addr| *addr != [0; 16])
 }
 
-/// This host's addresses may be others now, or its interface may be down: end the
+/// This host's addresses may be others now, or an interface may be down: end the
 /// connections that are masqueraded with an address that is not there any more.
 /// Thread or softirq context, with no lock of `net` held.
 pub fn readdressed() {
-    type Own = ([Option<[u8; 4]>; super::interface::MAX_ADDRESSES], [Option<ipv6::Addr>; super::own6::ADDRESSES]);
+    type Own = ([Option<[u8; 4]>; super::interface::MAX_ADDRESSES], [Option<ipv6::Addr>; 2 * super::own6::ADDRESSES]);
     /// Those of the last time, for a rule that translates.
     static KNOWN: IrqSpinLock<Option<Own>> = IrqSpinLock::new(None);
     let now = {
@@ -608,10 +610,8 @@ pub fn readdressed() {
         }
         let mut now: Own = ([None; _], [None; _]);
         let config = super::config();
-        if config.up {
-            now.0.iter_mut().zip(config.own()).for_each(|(slot, addr)| *slot = Some(addr));
-            now.1 = super::inet6::own().map(|own| own.filter(|own| own.status == super::own6::Status::Valid).map(|own| own.addr));
-        }
+        now.0.iter_mut().zip(config.own_up()).for_each(|(slot, addr)| *slot = Some(addr));
+        super::inet6::usable(&mut now.1);
         if *known == Some(now) {
             return;
         }
@@ -713,14 +713,21 @@ fn enter(hook: Hook, packet: &[u8], len: usize, v6: bool, link: Link, pass: &mut
 
 /// What the rules have a packet do that is forwarded to `output`. `now` is the
 /// packet as it is to leave, but for its source, and `came` as it came.
-pub fn crosses(now: &[u8], came: &[u8], v6: bool, output: Link, pass: &mut Pass, journey: &mut Journey) -> Goes {
+pub fn crosses(
+    now: &[u8],
+    came: &[u8],
+    v6: bool,
+    (input, output): (Link, Link),
+    pass: &mut Pass,
+    journey: &mut Journey,
+) -> Goes {
     let mut bytes = Bytes::Here(now);
-    let stage = |hook| Stage { hook, v6, input: Some(Link::Ethernet), output: Some(output) };
+    let stage = |hook| Stage { hook, v6, input: Some(input), output: Some(output) };
     let stages = [stage(Hook::Forward), stage(Hook::Postrouting)];
     match travel(&stages, &mut bytes, now.len(), true, pass, &mut journey.trip) {
         Said::Accept => bytes.goes(),
         Said::Reject(reject) => {
-            refuse(came, came.len(), v6, Link::Ethernet, reject, pass.seen);
+            refuse(came, came.len(), v6, input, reject, pass.seen);
             Goes::Nowhere
         }
         _ => Goes::Nowhere,

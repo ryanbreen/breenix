@@ -107,7 +107,7 @@ pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
     };
     let own = |addr: &ipv6::Addr| *addr == ipv6::LOOPBACK || inet6::is_own(addr);
     let here = [ip.dst, ip.src].into_iter().find(own);
-    let Some(from) = here.or_else(|| inet6::source_to(&ip.src)) else { return };
+    let Some(from) = here.or_else(|| inet6::source_to(&ip.src, None)) else { return };
     // What this host sent itself is answered however often it comes.
     let link = if own(&ip.src) { Link::Loopback } else { ip.link };
     inet6::tell(&Ipv6Packet { link, ..*ip }, &from, (icmpv6::DESTINATION_UNREACHABLE, code), 0, sender);

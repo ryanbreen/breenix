@@ -5,9 +5,9 @@
 use alloc::string::String;
 use core::sync::atomic::Ordering;
 
-use super::interface::{self, Link, Name};
+use super::interface::{self, Link, List, Name, Tunnel, MAX_TUNNELS};
 use super::netdevice::{self, Change, Device};
-use super::{forward, arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp};
+use super::{forward, arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp, tunnel};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -20,7 +20,14 @@ pub fn device() -> Device {
 /// The interface a packet socket binds to, with the machine's device as it is
 /// now (`netdevice::bound_link`).
 pub fn bound_link(index: i32) -> Result<Option<Link>, i32> {
-    netdevice::bound_link(index, &device())
+    netdevice::bound_link(&names(), index, &device())
+}
+
+/// The tunnel devices.
+pub fn tunnels() -> List<Tunnel, MAX_TUNNELS> {
+    let _guard = super::net_lock_guard();
+    let tunnels = super::INTERFACES.lock().tunnel_list();
+    tunnels
 }
 
 /// Carry out an interface request (netdevice(7)).
@@ -36,15 +43,20 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             // Under the table's lock, so that a lease arriving now finds the
             // address taken (`configure_lease`).
             Change::OwnAddress => dhcp::hold_static(),
-            Change::None | Change::Mtu(_) | Change::LoopbackMtu(_) | Change::Multicast(_) => {}
+            Change::None
+            | Change::Mtu(_)
+            | Change::LoopbackMtu(_)
+            | Change::Multicast(_)
+            | Change::Tunnel(_)
+            | Change::TunnelDown(_) => {}
         }
         change
     };
     match change {
         Change::Down => {
             super::wake_dhcp_worker();
-            arp::flush();
-            inet6::forget_set();
+            arp::flush(Link::Ethernet);
+            inet6::forget_set(Link::Ethernet);
             inet6::refresh();
         }
         Change::OwnAddress => dhcp::forget_lease(),
@@ -53,6 +65,17 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             inet6::refresh();
         }
         Change::LoopbackMtu(mtu) => tcp::limit_loopback_mss(mtu),
+        Change::Tunnel(link) => {
+            tcp::limit_tunnel_mss(link, super::config().mtu_by(link));
+            tunnel::changed(link);
+            inet6::refresh();
+        }
+        Change::TunnelDown(link) => {
+            arp::flush(link);
+            inet6::forget_set(link);
+            tunnel::changed(link);
+            inet6::refresh();
+        }
         Change::Multicast(_) => super::apply_multicast_filter(),
         Change::Up => {
             super::wake_dhcp_worker();
@@ -100,18 +123,22 @@ pub fn route(
 pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Result<(), i32> {
     let ask = netdevice::arp_request(arpreq)?;
     let named = !interface::text(&ask.device).is_empty();
-    let on_ethernet = !named || link_named(&ask.device, &device())? == Link::Ethernet;
+    let link = if named {
+        link_named(&ask.device, &device())?
+    } else {
+        super::config().route(ask.ip).and_then(|hop| hop.link).unwrap_or(Link::Ethernet)
+    };
     match request {
         netdevice::SIOCGARP => {
             if !named {
                 return Err(ENODEV);
             }
-            let entry = arp::entry(&ask.ip).filter(|_| on_ethernet).ok_or(ENXIO)?;
+            let entry = arp::entry(link, &ask.ip).ok_or(ENXIO)?;
             netdevice::arp_answer(arpreq, entry.mac, entry.flags());
             Ok(())
         }
         netdevice::SIOCDARP => {
-            if on_ethernet && arp::remove(&ask.ip) {
+            if arp::remove(link, &ask.ip) {
                 notices::changed();
                 Ok(())
             } else {
@@ -123,24 +150,28 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
             if ask.flags & netdevice::ATF_PUBL != 0 {
                 return Err(EOPNOTSUPP);
             }
-            if ask.flags & netdevice::ATF_COM == 0 || !ask.ethernet || !on_ethernet {
+            if ask.flags & netdevice::ATF_COM == 0 || !ask.ethernet || link == Link::Loopback {
                 return Err(EINVAL);
             }
-            set_neighbor(&ask.ip, &ask.mac, ask.flags & netdevice::ATF_PERM != 0)
+            set_neighbor(link, &ask.ip, &ask.mac, ask.flags & netdevice::ATF_PERM != 0)
         }
     }
 }
 
-/// Set the hardware address of a host on `eth0`'s networks.
-pub fn set_neighbor(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+/// Set the hardware address of a host on `link`'s networks. EOPNOTSUPP on a device
+/// without any.
+pub fn set_neighbor(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
     let config = super::config();
-    let on_ethernet = |hop: &interface::Hop| hop.on_link() && hop.link == Some(Link::Ethernet);
-    if !config.route(*ip).is_some_and(on_ethernet) || config.is_local(*ip) {
+    if config.points(link) {
+        return Err(EOPNOTSUPP);
+    }
+    let there = |hop: &interface::Hop| hop.on_link() && hop.link == Some(link);
+    if !config.route(*ip).is_some_and(there) || config.is_local(*ip) {
         return Err(ENETUNREACH);
     }
-    arp::set(ip, mac, permanent)?;
+    arp::set(link, ip, mac, permanent)?;
     notices::changed();
-    super::flush_arp_pending_packets(ip, mac);
+    super::flush_arp_pending_packets(link, ip, mac);
     Ok(())
 }
 
@@ -223,11 +254,19 @@ fn add_driver_drops(traffic: &mut config_rows::Traffic) {
 
 /// What `link` has carried and lost.
 pub fn traffic(link: Link) -> config_rows::Traffic {
-    let counted = match link {
-        Link::Loopback => &counters::LOOPBACK,
-        Link::Ethernet => &counters::ETHERNET,
-    };
-    let mut traffic = config_rows::Traffic {
+    match link {
+        Link::Loopback => carried(&counters::LOOPBACK),
+        Link::Ethernet => {
+            let mut traffic = carried(&counters::ETHERNET);
+            add_driver_drops(&mut traffic);
+            traffic
+        }
+        Link::Tunnel(_) => tunnel::counted(link, carried).unwrap_or_default(),
+    }
+}
+
+fn carried(counted: &counters::Interface) -> config_rows::Traffic {
+    config_rows::Traffic {
         rx_bytes: counted.rx_bytes.load(Ordering::Relaxed),
         rx_packets: counted.rx_packets.load(Ordering::Relaxed),
         multicast: counted.rx_multicast.load(Ordering::Relaxed),
@@ -235,18 +274,14 @@ pub fn traffic(link: Link) -> config_rows::Traffic {
         tx_packets: counted.tx_packets.load(Ordering::Relaxed),
         tx_dropped: counted.tx_dropped.load(Ordering::Relaxed),
         ..config_rows::Traffic::default()
-    };
-    if link == Link::Ethernet {
-        add_driver_drops(&mut traffic);
     }
-    traffic
 }
 
 /// /proc/net/dev.
 pub fn proc_net_dev() -> Result<String, i32> {
     let mut out = text(config_rows::DEV)?;
     let names = names();
-    for link in Link::ALL {
+    for link in names.links() {
         if netdevice::present(link, &device()).is_err() {
             continue;
         }
@@ -263,9 +298,10 @@ pub fn proc_net_route() -> Result<String, i32> {
         let routes = (table.route_list(), *table.names());
         routes
     };
-    let shown = if device().mac.is_some() { routes.as_slice() } else { &[] };
+    // Without a card nothing goes by one.
+    let present = device().mac.is_some();
     let mut out = String::new();
-    config_rows::routes(&mut out, shown, &names)?;
+    config_rows::routes(&mut out, routes.as_slice(), &names, |link| present || link != Link::Ethernet)?;
     Ok(out)
 }
 
@@ -274,7 +310,7 @@ pub fn proc_net_arp() -> Result<String, i32> {
     let mut out = text(config_rows::ARP)?;
     let names = names();
     for entry in arp::entries().iter().flatten() {
-        config_rows::arp_row(&mut out, entry.ip, entry.mac, entry.flags(), names.text(Link::Ethernet))?;
+        config_rows::arp_row(&mut out, entry.ip, entry.mac, entry.flags(), names.text(entry.link))?;
     }
     Ok(out)
 }
@@ -318,7 +354,7 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
         let mut joined = alloc::vec::Vec::new();
         let groups = super::igmp::groups(Link::Ethernet)?;
         joined.try_reserve_exact(inet6::GROUPS + groups.len()).map_err(|_| ENOMEM)?;
-        let macs = inet6::groups().map(|(addr, _)| ipv6::group_mac(&addr));
+        let macs = inet6::groups(Link::Ethernet).map(|(addr, _)| ipv6::group_mac(&addr));
         for mac in macs.chain(groups.iter().map(|(addr, _)| super::igmp::group_mac(*addr))) {
             // Two groups can share an address.
             if !added.contains(&mac) && !joined.contains(&mac) {
@@ -336,24 +372,23 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
 
 /// /proc/net/if_inet6: the interfaces' IPv6 addresses (proc_pid_net(5)).
 pub fn proc_net_if_inet6() -> Result<String, i32> {
-    let names = names();
-    inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), super::config().loops6())
+    inet6::if_inet6(&names(), super::config().loops6())
 }
 
 /// /proc/net/ipv6_route: IPv6's routes.
 pub fn proc_net_ipv6_route() -> Result<String, i32> {
-    let names = names();
-    inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), super::config().loops6())
+    inet6::ipv6_route(&names(), super::config().loops6())
 }
 
-/// /proc/net/igmp6: the groups that `eth0` receives for IPv6.
+/// /proc/net/igmp6: the groups that the interfaces receive for IPv6.
 pub fn proc_net_igmp6() -> Result<String, i32> {
-    inet6::igmp6(names().text(Link::Ethernet))
+    inet6::igmp6(&names())
 }
 
 /// /proc/net/igmp: the IPv4 groups of the interfaces that are up.
 pub fn proc_net_igmp() -> Result<String, i32> {
     let config = super::config();
-    let up = [(Link::Loopback, config.loopback_up), (Link::Ethernet, config.up && device().mac.is_some())];
-    super::igmp::proc_net_igmp(&names(), up.into_iter().filter(|(_, up)| *up).map(|(link, _)| link))
+    let (names, device) = (names(), device());
+    let up = names.links().filter(|link| config.is_up(*link) && netdevice::present(*link, &device).is_ok());
+    super::igmp::proc_net_igmp(&names, up)
 }

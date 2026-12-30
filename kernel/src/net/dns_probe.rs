@@ -24,7 +24,7 @@ pub fn run(lease: Lease) -> bool {
     query[12..].copy_from_slice(QUESTION);
     for _ in 0..5 {
         // Retry gateway discovery too: a newly forwarding link may lose ARP.
-        let _ = super::arp::request(&lease.gateway);
+        let _ = super::arp::request(super::interface::Link::Ethernet, &lease.gateway);
         let _ = super::ping(lease.gateway);
         if let Ok(datagram) = udp::try_build_udp_packet(lease.ip_addr, server, PORT, 53, &query) {
             let _ = super::send_ipv4(server, super::ipv4::PROTOCOL_UDP, &datagram);

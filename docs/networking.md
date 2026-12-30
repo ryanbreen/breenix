@@ -111,6 +111,50 @@ write, so a run ends after at most 4,096 steps. Other sockets take no program.
 There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
 packet is one call to recvmsg(2).
 
+## Tunnel devices
+
+A program makes an interface of its own with `/dev/net/tun` and is the wire of it: what
+the stack sends there it reads, and what it writes comes in as from a card, through the
+firewall, the routes, and forwarding. A TUN carries IP packets of both versions, and a TAP
+Ethernet frames. Wonderland's `ssh -w` works by it, and `ip tuntap` lists, adds, and
+deletes the devices.
+
+```sh
+ip tuntap add mode tun name t0 user USER
+ip addr add 10.9.0.1/24 dev t0
+ip link set t0 up mtu 1400
+ip -d link show t0
+```
+
+- `TUNSETIFF` takes `IFF_TUN`, `IFF_TAP`, `IFF_NO_PI`, and `IFF_TUN_EXCL`, and a name, one
+  with `%d` for the lowest number that is free, or none. `TUNGETIFF`, `TUNGETFEATURES`,
+  `TUNSETPERSIST`, `TUNSETOWNER`, `TUNSETGROUP`, and `TUNSETLINK` with the device's own type
+  are there too.
+- To make a device needs CAP_NET_ADMIN. One that stays (`TUNSETPERSIST`) may be taken by
+  its owner and by its group. With neither, it is root's alone, where Linux gives it to anyone.
+- One read is one packet, cut to the buffer, and one write or writev(2) is one packet. A write
+  that is no packet is EINVAL, and one while the device is down is EIO. A read waits while
+  nothing is there, or is EAGAIN with O_NONBLOCK, and poll(2) tells of both.
+- The packets that wait for the program are 500 for a TUN and 1,000 for a TAP, and at most
+  4 MiB. More are lost, and counted in the interface's statistics.
+- The interface is in netlink, `/proc/net/dev`, and `/sys/class/net`, and is set as the
+  others are. A device goes when its program closes it, unless it stays.
+- A TUN has no neighbors, so its IPv6 address is valid at once, and nothing asks for it.
+
+There can be 8 devices. There are no several queues, no header for a virtual machine, no
+polled input, and no TUNSETIFINDEX. A device is renamed only while it is down. A tunnel
+follows no router advertisements, and IPv4's reports of groups go by `eth0` alone. A
+connection between link-local addresses over a tunnel takes its segment size from `eth0`'s
+MTU.
+
+On one laptop, a copy of 200 MB from one ARM64 guest to another took 3.2 seconds through
+`ssh -w` over a TUN and 2.7 over a TAP, encrypted and over the emulated card, where `lo`
+took 0.36 seconds for the same bytes. A round trip through the tunnel took 0.3 to 0.45 ms.
+
+`tools/net-host-tests` checks the devices' names, rights, and addresses,
+`tools/udp-host-tests` gives the stack packets that are cut, damaged, and too long, and
+the users suite's case `net-tun` is the program at the end of a TUN.
+
 ## Forwarding
 
 Breenix sends packets for other hosts on when it is told to. It is off at the start,
