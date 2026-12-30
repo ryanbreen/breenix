@@ -33,6 +33,7 @@ n 'add rule inet n pre dnat ip to tcp dport map { 80 : 1.1.1.1, 81 : 1.1.1.2 }'
 n 'add rule inet n pre redirect to tcp dport map { 80 : 8080, 81 : 8081 }'
 n 'add rule inet n pre dnat ip prefix to ip daddr map { 10.0.0.0/24 : 10.1.0.0/24 }'
 n 'add rule inet n post snat ip prefix to 1.2.3.0/24'
+nft delete table inet n
 n 'add counter inet t x'
 n 'add limit inet t l { rate 5/second }'
 n 'add set inet t dyn { type ipv4_addr; flags dynamic, timeout; timeout 1m; }'
