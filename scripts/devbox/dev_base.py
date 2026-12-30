@@ -177,7 +177,7 @@ def link_inputs(out):
     The toolchain has both too, for what is compiled on a machine, but only as they were when it was made. The recipe
     is that of userspace/programs/build.sh, whose own archive is being written while this runs."""
     wrapper = ROOT / 'userspace/programs/image-rustc.py'
-    crate, target = ROOT / 'libs/libbreenix-libc', out / 'libc'
+    crate, target = ROOT / 'libs/libbreenix-libc', out / '.libc'
     env = {name: value for name, value in os.environ.items() if name not in ('RUSTFLAGS', 'CARGO_TARGET_DIR')}
     env.update(RUSTC_WRAPPER=str(wrapper), CARGO_ENCODED_RUSTFLAGS=f'-Cmetadata=image_{sha256(wrapper)}')
     subprocess.run(['cargo', 'build', '--release', '--target', ROOT / 'x86_64-breenix.json', '--target-dir', target],
@@ -188,7 +188,7 @@ def link_inputs(out):
     subprocess.run([sys.executable, ROOT / 'scripts/libc-clean-archive.py', '--archive', built, '--tool-dir', tools],
                    stdout=sys.stderr, check=True)
     require_e6_libc(built)
-    link = out / 'link'
+    link = out / '.link'  # Commands have the names without a dot.
     link.mkdir(exist_ok=True)
     for source in (built, ROOT / 'userspace/programs/linker.ld'):
         if not (link / source.name).is_file() or sha256(link / source.name) != sha256(source):
