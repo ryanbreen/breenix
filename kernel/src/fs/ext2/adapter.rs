@@ -23,11 +23,19 @@ use core::sync::atomic::Ordering;
 
 pub struct Ext2Adapter {
     mount: MountPin,
-    /// Its sectors, and whether mount(2) made it: what the mount table asks, with its lock
-    /// held, of a filesystem that is mounted. Neither changes, and the guard can wait for the
-    /// disk.
+    /// In the mount table.
     #[cfg(not(test))]
-    mounted: Option<(crate::block::claims::Extent, bool)>,
+    mounted: Option<Mounted>,
+}
+
+/// What the mount table asks of a filesystem, with its lock held, and what a list of mounts
+/// shows of it (`FileSystem::failure`): the guard can wait for the disk, and these are words.
+#[cfg(not(test))]
+struct Mounted {
+    extent: crate::block::claims::Extent,
+    /// Of one that mount(2) made.
+    options: Option<Arc<ext2::volume::Options>>,
+    stopped: Arc<crate::block::write_behind::Stopped>,
 }
 impl Ext2Adapter {
     pub fn new(mount: MountPin) -> Self {
@@ -42,7 +50,8 @@ impl Ext2Adapter {
     #[cfg(not(test))]
     pub fn of(fs: &Ext2Fs) -> Self {
         let extent = crate::block::BlockDevice::extent(&*fs.device);
-        Self { mount: fs.mount_pin, mounted: Some((extent, fs.volume.is_some())) }
+        let options = fs.volume.as_ref().map(|volume| volume.options.clone());
+        Self { mount: fs.mount_pin, mounted: Some(Mounted { extent, options, stopped: fs.stopped.clone() }) }
     }
 
     /// No system call writes one.
@@ -432,8 +441,8 @@ impl FileSystem for Ext2Adapter {
 
     fn extent(&self) -> Option<crate::block::claims::Extent> {
         #[cfg(not(test))]
-        if let Some((extent, _)) = self.mounted {
-            return Some(extent);
+        if let Some(mounted) = &self.mounted {
+            return Some(mounted.extent);
         }
         let guard = read_mount(self.mount).ok()?;
         guard.as_ref().map(|fs| crate::block::BlockDevice::extent(&*fs.device))
@@ -446,13 +455,24 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn unmountable(&self) -> bool {
-        self.mounted.is_some_and(|(_, volume)| volume)
+        self.mounted.as_ref().is_some_and(|mounted| mounted.options.is_some())
     }
 
     #[cfg(not(test))]
     fn failure(&self) -> Option<(&'static str, i32)> {
-        let guard = read_mount(self.mount).ok()?;
-        guard.as_ref().is_some_and(|fs| fs.check_written().is_err()).then_some(("ext2", EIO))
+        let stopped = match &self.mounted {
+            Some(mounted) => mounted.stopped.is_set(),
+            None => read_mount(self.mount).ok()?.as_ref()?.check_written().is_err(),
+        };
+        stopped.then_some(("ext2", EIO))
+    }
+
+    #[cfg(not(test))]
+    fn shows_read_only(&self) -> Result<bool, Errno> {
+        match &self.mounted {
+            Some(mounted) => Ok(mounted.stopped.is_read_only() || mounted.stopped.is_set()),
+            None => self.read_only(),
+        }
     }
 
     fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {
@@ -482,12 +502,16 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn sync_flags(&self) -> u32 {
-        read_mount(self.mount).map_or(0, |guard| guard.as_ref().map_or(0, Ext2Fs::sync_flags))
+        match &self.mounted {
+            Some(mounted) => mounted.options.as_ref().map_or(0, |options| options.sync.load(Ordering::Relaxed)),
+            None => read_mount(self.mount).map_or(0, |guard| guard.as_ref().map_or(0, Ext2Fs::sync_flags)),
+        }
     }
 
     #[cfg(not(test))]
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
-        let noatime = read_mount(self.mount).is_ok_and(|guard| guard.as_ref().is_some_and(Ext2Fs::keeps_atime));
+        let options = self.mounted.as_ref().and_then(|mounted| mounted.options.as_ref());
+        let noatime = options.is_some_and(|options| options.noatime.load(Ordering::Relaxed));
         out.write_str(if noatime { ",noatime" } else { "" })
     }
 

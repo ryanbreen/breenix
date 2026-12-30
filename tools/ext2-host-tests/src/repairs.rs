@@ -177,6 +177,72 @@ fn the_end_of_a_preallocation_has_the_service_take_its_blocks() {
     assert_eq!((looks.get(), free(&fs.borrow())), (1, before - 4), "blocks behind the end stay");
 }
 
+/// Defect: the service passed over the blocks of a killed caller as long as another reserved
+/// some of the same file, and nobody asked it again when that one had succeeded.
+#[test]
+fn a_preallocation_that_succeeds_leaves_no_blocks_of_a_killed_one() {
+    let (mut fs, ino, _) = mounted();
+    let before = free(&fs);
+    let mut killed = Preallocation::new(&mut fs, ino, 0, 60 * BLOCK).unwrap();
+    assert!(!killed.advance(&mut fs, ino, 0, false).unwrap());
+    let mut beside = Preallocation::new(&mut fs, ino, 0, 4 * BLOCK).unwrap();
+    assert!(beside.advance(&mut fs, ino, 0, false).unwrap());
+    let asked = Rc::new(Cell::new(0));
+    writeback::SERVICE.set(Some(Box::new({
+        let asked = asked.clone();
+        move || asked.set(asked.get() + 1)
+    })));
+    drop(killed);
+    assert_eq!(asked.replace(0), 1);
+    assert!(fs.host_given_up().is_empty(), "the other one is under way");
+    beside.succeeded(&mut fs);
+    writeback::SERVICE.set(None);
+    assert_eq!(asked.get(), 1, "nobody asked the service again");
+    for (_, ticket) in fs.host_given_up() { fs.finish_host_shrink(ticket).unwrap(); }
+    assert_eq!(free(&fs), before - 4, "blocks behind the end stay");
+}
+
+/// Defect: ten refusals ended the last writes of a mount, and the shutdown took that for an
+/// error of the disk. Only time ends them, and a mount that has stopped.
+#[test]
+fn only_time_ends_the_last_writes_of_a_mount() {
+    use crate::ext2::ending::{take_turns, Turn};
+    const FOR_GOOD: &str = "the disk has gone";
+    let turns = |deadline: u64, turn: &dyn Fn(u32) -> Result<Turn, &'static str>| {
+        let (clock, count) = (Cell::new(1_000), Cell::new(0));
+        let pause = |time| clock.set(clock.get() + time);
+        let answer = take_turns(deadline, || clock.get(), pause, |error| error == FOR_GOOD, || {
+            count.set(count.get() + 1);
+            turn(count.get())
+        });
+        (answer.map_err(|error| errno(error).0), count.get(), clock.get())
+    };
+    let refused = |count| if count % 2 == 0 { Ok(Turn::Refused) } else { Err("No memory for ext2 mount") };
+    // Both kinds of refusal, and then it goes.
+    let (answer, count, _) = turns(10_000_000_000, &|count| if count < 900 { refused(count) } else { Ok(Turn::Done) });
+    assert_eq!((answer, count), (Ok(()), 900));
+    // The time is over, with the refusal that was last, or without one.
+    let (answer, count, clock) = turns(1_000_000_000, &|_| Err("No memory for ext2 mount"));
+    assert_eq!(answer, Err(crate::syscall::errno::ENOMEM));
+    assert!(count > 10 && clock >= 1_000_000_000);
+    for more in [|| Ok(Turn::More), || Ok(Turn::Refused)] {
+        assert_eq!(turns(1_000_000_000, &|_| more()).0, Err(crate::syscall::errno::ETIMEDOUT));
+    }
+    // Without a deadline each refusal after some progress has ten seconds of its own.
+    let (answer, _, clock) = turns(u64::MAX, &|count| match count {
+        1..=900 => refused(count),
+        901 => Ok(Turn::More),
+        902..=1801 => refused(count),
+        _ => Ok(Turn::Done),
+    });
+    assert_eq!(answer, Ok(()));
+    assert!(clock > 10_000_000_000);
+    let (answer, _, clock) = turns(u64::MAX, &|_| Ok(Turn::Refused));
+    assert!(answer.is_err() && clock < 11_000_000_000);
+    // No other turn for a disk that the mount has stopped for.
+    assert_eq!(turns(u64::MAX, &|_| Err(FOR_GOOD)).1, 1);
+}
+
 /// The first of two has nothing to give back, as its file has no name any more.
 #[test]
 fn a_preallocation_of_a_file_without_a_name_hides_no_other() {

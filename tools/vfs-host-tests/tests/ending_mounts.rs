@@ -1,6 +1,7 @@
 //! A mount while its filesystem ends, as the machine stops, and while a system call uses it:
 //! what others then do, with the order of the steps held by the filesystem itself.
 use super::*;
+use crate::boot_mount_tests::cut_over;
 use crate::fat_tests::{on_disk, unwritten, waiting};
 use crate::vfs::{DirEnt, LinkCheck, NodeAttrs, NodeKind, RenameCheck, RenameMode, SetAttr, StatFs};
 use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst}, mpsc::channel, Mutex};
@@ -9,7 +10,7 @@ use std::time::Duration;
 const LONG: Duration = Duration::from_secs(5);
 
 /// A filesystem that first tells of each step of its end, and takes that for the answer when
-/// it is an error.
+/// it is an error. It tells too that a list of mounts asks it for its state.
 struct Told {
     fs: Arc<dyn FileSystem>,
     /// On a loop device.
@@ -41,7 +42,10 @@ impl FileSystem for Told {
     }
     fn stacked(&self) -> bool { self.stacked }
     fn unmountable(&self) -> bool { self.fs.unmountable() }
-    fn failure(&self) -> Option<(&'static str, i32)> { self.fs.failure() }
+    fn failure(&self) -> Option<(&'static str, i32)> {
+        (self.step)("failure").unwrap();
+        self.fs.failure()
+    }
     fn kind(&self) -> Result<&'static str, Errno> { self.fs.kind() }
     fn root(&self) -> Result<u64, Errno> { self.fs.root() }
     fn statfs(&self) -> Result<StatFs, Errno> { self.fs.statfs() }
@@ -230,19 +234,20 @@ fn a_place_on_a_detached_mount_is_not_there() {
     assert_eq!(registry::takes_mounts(id, 0), Err(Errno(ENOENT)));
 }
 
-/// Defect: a shutdown passed over a filesystem on a loop device that said EIO, in silence. One
-/// error is tried again, and what a disk still refuses is told, while the others are written.
+/// Defect: a shutdown passed over a filesystem on a loop device that said EIO, in silence. An
+/// error that may pass is tried again, however often it comes, and what a disk still refuses is
+/// told, while the others are written.
 #[test]
 fn a_shutdown_tries_again_and_tells_what_a_disk_refuses() {
     let tree = Tree::new();
     let [passes, stays] = [(); 2].map(|()| registry::allocate_id().unwrap());
     let ((written, disk), asked) = (unwritten(passes), AtomicU32::new(0));
     on_name(&tree, b"a", passes, Told::new(written, true, move |step| {
-        if step == "shutdown" && asked.fetch_add(1, SeqCst) < 2 { Err(Errno(EAGAIN)) } else { Ok(()) }
+        if step == "shutdown" && asked.fetch_add(1, SeqCst) < 50 { Err(Errno(EAGAIN)) } else { Ok(()) }
     }));
     let (refused, unwritten_disk) = unwritten(stays);
     on_name(&tree, b"b", stays, Told::new(refused, true, |step| if step == "shutdown" { Err(Errno(EIO)) } else { Ok(()) }));
-    unmount::kernel::PAUSES.store(2, SeqCst);
+    unmount::kernel::PAUSES.store(50, SeqCst);
     assert_eq!(unmount::shutdown(), Ok(()));
     assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
     assert_eq!(on_disk(&unwritten_disk), None);
@@ -401,6 +406,15 @@ fn a_shutdown_waits_for_what_ends_already_and_nobody_ends_anything_after_it() {
     }
 }
 
+/// Wait for the end of the filesystem that says how many had come to theirs when it was asked.
+fn is_over(asked: &Mutex<std::sync::mpsc::Receiver<u32>>) -> bool {
+    let Ok(before) = asked.lock().unwrap().recv_timeout(LONG) else { return false };
+    while unmount::kernel::ENDED.load(SeqCst) == before {
+        std::thread::yield_now();
+    }
+    true
+}
+
 /// Defect: the disks shared one time as the machine stopped, and one after another: a disk that
 /// took all of it left none to the next, whose data was lost although it would have taken it.
 #[test]
@@ -411,7 +425,7 @@ fn a_slow_disk_takes_no_time_from_another_as_the_machine_stops() {
     let (asked, gate) = (Mutex::new(asked), Mutex::new(gate));
     let (fs, disk) = unwritten(beside);
     let healthy = Told::new(fs, false, move |step| {
-        if step == "shutdown" { tell.send(()).unwrap() }
+        if step == "shutdown" { tell.send(unmount::kernel::ENDED.load(SeqCst)).unwrap() }
         Ok(())
     });
     on_name(&tree, b"a", beside, healthy.clone());
@@ -424,8 +438,8 @@ fn a_slow_disk_takes_no_time_from_another_as_the_machine_stops() {
         move |step| {
             if step == "shutdown" {
                 // The other one is asked while this one stops, and this one's time runs out.
-                let beside = asked.lock().unwrap().recv_timeout(LONG);
-                early.store(beside.is_err() || lower.deadline.load(SeqCst) != 0, SeqCst);
+                let beside = is_over(&asked);
+                early.store(!beside || lower.deadline.load(SeqCst) != 0, SeqCst);
                 unmount::kernel::CLOCK.fetch_add(60_000_000_000, SeqCst);
                 let _ = gate.lock().unwrap().recv_timeout(LONG);
             }
@@ -475,4 +489,202 @@ fn a_sync_that_waits_for_one_filesystem_keeps_no_other() {
         assert_eq!(registry::each_filesystem(|one| one.fs.sync()), Ok(()));
         assert_eq!(said.lock().unwrap().take(), Some(Ok(Ok(()))));
     }
+}
+
+/// Defect: a list of mounts had a use of every filesystem while it asked one of them for its
+/// state, and the unmount of another waited for that.
+#[test]
+fn a_list_of_mounts_that_waits_for_one_filesystem_keeps_no_other() {
+    let lists: [fn() -> Result<Vec<u8>, Errno>; 2] = [|| registry::mounts_text(0, b"/"), || mount_ops::info(0, b"/")];
+    for list in lists {
+        for first in [true, false] {
+            let tree = Tree::new();
+            let [waits, other] = [(); 2].map(|()| registry::allocate_id().unwrap());
+            if !first {
+                on_name(&tree, b"b", other, unwritten(other).0);
+            }
+            let said = Arc::new(Mutex::new(None));
+            on_name(&tree, b"a", waits, Told::new(unwritten(waits).0, false, {
+                let said = said.clone();
+                move |step| {
+                    if step == "failure" && said.lock().unwrap().is_none() {
+                        let (tell, done) = channel();
+                        std::thread::spawn(move || tell.send(unmount(other, 0)));
+                        *said.lock().unwrap() = Some(done.recv_timeout(LONG));
+                    }
+                    Ok(())
+                }
+            }));
+            if first {
+                on_name(&tree, b"b", other, unwritten(other).0);
+            }
+            let text = String::from_utf8(list().unwrap()).unwrap();
+            assert_eq!(said.lock().unwrap().take(), Some(Ok(Ok(()))));
+            // The one that went is passed over, unless its line was there already.
+            assert_eq!((text.contains(" /a "), text.contains(" /b ")), (true, !first), "{text}");
+        }
+    }
+}
+
+/// Defect: a list of mounts asked a filesystem for its options under the lock that it has
+/// while its disk works. They are words that are read without it.
+#[test]
+fn a_list_of_mounts_waits_for_no_disk() {
+    let tree = Tree::new();
+    let id = registry::allocate_id().unwrap();
+    let (fs, gate) = waiting(id);
+    on_name(&tree, b"a", id, fs.clone());
+    *gate.0.lock().unwrap() = 1;
+    let syncing = std::thread::spawn(move || fs.sync());
+    stopped(&gate);
+    let (tell, listed) = channel();
+    let reading = std::thread::spawn(move || {
+        tell.send(registry::mounts_text(0, b"/")).unwrap();
+        tell.send(mount_ops::info(0, b"/")).unwrap();
+    });
+    let texts = [(); 2].map(|()| listed.recv_timeout(LONG));
+    go(&gate, 0);
+    syncing.join().unwrap().unwrap();
+    reading.join().unwrap();
+    for text in texts {
+        let text = String::from_utf8(text.expect("it waited for the disk").unwrap()).unwrap();
+        assert!(text.contains(" /a "), "{text}");
+    }
+}
+
+/// Defect: a volume that shows a read-only generation at `/` and its writer below was two
+/// filesystems. The thaw of a shutdown went to the generation, which refused it, so the last
+/// data of a loop device on the frozen writer had no way to its file. Without `/root` the
+/// writer was listed as itself too, and stopped before that data came.
+#[test]
+fn a_shutdown_takes_a_generation_and_its_writer_for_one_filesystem() {
+    use crate::vfs::{WriteAt, WriteReq};
+    for (root_mounted, frozen, known) in [(true, true, true), (false, false, true), (false, true, true), (false, true, false)] {
+        let _registry = TEST_MOUNTS.lock();
+        let (generation, writer_id) = cut_over();
+        let writer = registry::filesystem(registry::find_mount("/var").unwrap()).unwrap();
+        if !root_mounted {
+            assert_eq!(unmount(registry::find_mount("/root").unwrap(), 0), Ok(()));
+        }
+        let above = registry::allocate_id().unwrap();
+        let (fs, disk) = unwritten(above);
+        // Its last data goes to its file on the writer.
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let fs = Told::new(fs, true, {
+            let (writer, said) = (writer.clone(), said.clone());
+            move |step| {
+                if step == "shutdown" {
+                    let thawed = writer.thaw() == Err(Errno(EINVAL));
+                    let attrs = InodeAttrs::new(0o600, 0, 0);
+                    let to_file = writer.create(writer.root().unwrap(), b"image", NewNode::Regular { attrs }).and_then(|ino| {
+                        let at = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+                        writer.write(&*writer.open(ino)?, at, b"the last data").map_err(|error| error.errno())
+                    });
+                    said.lock().unwrap().push((thawed, to_file.map(|_| ())));
+                }
+                Ok(())
+            }
+        });
+        let view = registry::filesystem(generation).unwrap();
+        let root = view.root().unwrap();
+        let cover = (generation, view.lookup(root, b"home").unwrap());
+        let entry = registry::MountPoint::new(
+            above, b"/home".to_vec(), "vfat", RW, registry::Backend::Fs(fs), crate::fat_tests::ROOT, Some(cover), Some((generation, root)),
+        );
+        registry::register(entry).unwrap();
+        drop(view);
+        assert_eq!(crate::statfs_support::storages(), [generation, above], "a volume is one filesystem");
+        *unmount::kernel::FILES_ON.lock().unwrap() = if known { vec![(above, writer_id)] } else { vec![] };
+        if frozen {
+            writer.freeze().unwrap();
+        }
+        assert_eq!(unmount::shutdown(), Ok(()));
+        assert_eq!(*said.lock().unwrap(), [(true, Ok(()))], "/root mounted: {root_mounted}, frozen: {frozen}");
+        assert_eq!(unmount::kernel::LOST.take(), []);
+        assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
+        // The writer has stopped, after that.
+        let attrs = InodeAttrs::new(0o600, 0, 0);
+        assert!(writer.create(writer.root().unwrap(), b"late", NewNode::Regular { attrs }).is_err());
+    }
+}
+
+/// A volume that is still at `/` does not end with the last of its writable binds.
+#[test]
+fn the_last_writable_bind_leaves_the_volume_running() {
+    let _registry = TEST_MOUNTS.lock();
+    let (generation, _) = cut_over();
+    let writer = registry::filesystem(registry::find_mount("/var").unwrap()).unwrap();
+    for name in ["/root", "/etc", "/var", "/opt", "/srv", "/tmp", "/run"] {
+        assert_eq!(unmount(registry::find_mount(name).unwrap(), 0), Ok(()), "{name}");
+    }
+    let attrs = InodeAttrs::new(0o600, 0, 0);
+    writer.create(writer.root().unwrap(), b"after", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(crate::statfs_support::storages(), [generation]);
+    drop(writer);
+}
+
+/// Defect: a shutdown without the memory for a thread stopped that filesystem itself, and a
+/// disk that never answered kept the machine and all other disks. The thread is asked for again.
+#[test]
+fn a_shutdown_without_a_thread_does_not_wait_for_a_disk() {
+    let tree = Tree::new();
+    let [hangs, beside] = [(); 2].map(|()| registry::allocate_id().unwrap());
+    let ((tell, asked), (go_on, gate)) = (channel(), channel::<()>());
+    let (asked, gate) = (Mutex::new(asked), Mutex::new(gate));
+    let coordinator = std::thread::current().id();
+    let early = Arc::new(AtomicBool::new(false));
+    on_name(&tree, b"a", hangs, Told::new(unwritten(hangs).0, false, {
+        let early = early.clone();
+        move |step| {
+            if step == "shutdown" {
+                let beside = is_over(&asked);
+                early.store(!beside || std::thread::current().id() == coordinator, SeqCst);
+                unmount::kernel::CLOCK.fetch_add(60_000_000_000, SeqCst);
+                let _ = gate.lock().unwrap().recv_timeout(LONG);
+            }
+            Ok(())
+        }
+    }));
+    let (fs, disk) = unwritten(beside);
+    on_name(&tree, b"b", beside, Told::new(fs, false, move |step| {
+        if step == "shutdown" { tell.send(unmount::kernel::ENDED.load(SeqCst)).unwrap() }
+        Ok(())
+    }));
+    unmount::kernel::NO_THREADS.store(1, SeqCst);
+    unmount::shutdown().unwrap();
+    assert!(!early.load(SeqCst), "it was stopped by the shutdown's own thread, or the other one was not asked");
+    assert_eq!(unmount::kernel::LOST.take(), [("/a".to_string(), ETIMEDOUT)]);
+    assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
+    go_on.send(()).unwrap();
+    while registry::is_held_up(hangs) {
+        std::thread::yield_now();
+    }
+}
+
+/// The same when there is no thread at all: its time ends it, and it is told as lost.
+#[test]
+fn a_shutdown_that_gets_no_thread_goes_on_when_the_time_is_over() {
+    let tree = Tree::new();
+    let id = registry::allocate_id().unwrap();
+    let asked = Arc::new(AtomicBool::new(false));
+    on_name(&tree, b"a", id, Told::new(unwritten(id).0, false, {
+        let asked = asked.clone();
+        move |step| {
+            asked.fetch_or(step == "shutdown", SeqCst);
+            Ok(())
+        }
+    }));
+    unmount::kernel::NO_THREADS.store(u32::MAX, SeqCst);
+    let late = std::thread::spawn(|| {
+        while unmount::kernel::NO_THREADS.load(SeqCst) > u32::MAX - 100 {
+            std::thread::yield_now();
+        }
+        unmount::kernel::CLOCK.fetch_add(10_000_000_000, SeqCst);
+    });
+    let answer = unmount::shutdown();
+    unmount::kernel::NO_THREADS.store(0, SeqCst);
+    late.join().unwrap();
+    assert_eq!((answer, asked.load(SeqCst)), (Ok(()), false));
+    let lost = unmount::kernel::LOST.take();
+    assert!(lost.contains(&("/a".to_string(), ETIMEDOUT)), "{lost:?}");
 }

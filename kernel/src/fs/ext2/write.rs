@@ -55,6 +55,8 @@ impl Preallocation {
     pub(super) fn succeeded(mut self, fs: &mut Ext2Fs) {
         let Some(owner) = self.owner.take().map(|owner| Arc::downgrade(&owner)) else { return };
         fs.reserving.retain(|other| !other.owner.ptr_eq(&owner));
+        // The service passed over a given-up one of the same file as long as this was under way.
+        if fs.reserving.iter().any(|other| other.owner.strong_count() == 0) { super::writeback::request(); }
     }
 
     /// Commit one block-aligned batch under the mount guard. When a resize

@@ -11,15 +11,20 @@ use crate::block::{claims::Claim, BlockDevice};
 use crate::fs::{errno::Errno, vfs::{mount as registry, mount_request::DiskWords, FileSystem}};
 use crate::syscall::errno::{EINVAL, EIO, EROFS};
 use alloc::{boxed::Box, sync::Arc};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 pub(super) struct Volume {
     /// `s_state` before this mount.
     state: u16,
+    pub(super) options: Arc<Options>,
+}
+
+/// What mount(2) can change of it. A list of mounts reads them without the guard.
+pub(super) struct Options {
     /// mount(8) noatime.
-    noatime: bool,
+    pub(super) noatime: AtomicBool,
     /// `FileSystem::sync_flags`.
-    sync: u32,
+    pub(super) sync: AtomicU32,
 }
 
 /// Mounts that are gone and whose filesystem is not.
@@ -49,7 +54,9 @@ pub fn mount_volume(
     if fs.superblock.s_state & 1 == 0 && !fs.is_read_only() {
         log::warn!("ext2: this filesystem was not unmounted; check it with e2fsck");
     }
-    fs.volume = Some(Volume { state: fs.superblock.s_state, noatime: options.noatime, sync: options.sync });
+    let kept = Options { noatime: AtomicBool::new(options.noatime), sync: AtomicU32::new(options.sync) };
+    let kept = Arc::try_new(kept).map_err(|_| errno("No memory for ext2 mount"))?;
+    fs.volume = Some(Volume { state: fs.superblock.s_state, options: kept });
     fs.count_mount();
     let backend = Arc::try_new(Ext2Adapter::of(&fs)).map_err(|_| errno("No memory for ext2 mount"))?;
     writeback::init().map_err(errno)?;
@@ -74,11 +81,11 @@ pub fn mount_volume(
 
 impl Ext2Fs {
     pub(super) fn sync_flags(&self) -> u32 {
-        self.volume.as_ref().map_or(0, |volume| volume.sync)
+        self.volume.as_ref().map_or(0, |volume| volume.options.sync.load(Ordering::Relaxed))
     }
 
     pub(super) fn keeps_atime(&self) -> bool {
-        self.volume.as_ref().is_some_and(|volume| volume.noatime)
+        self.volume.as_ref().is_some_and(|volume| volume.options.noatime.load(Ordering::Relaxed))
     }
 
     /// The time of this mount, and one more of them (`Ext2Superblock::mount_history`).
@@ -139,10 +146,10 @@ pub(super) fn remount(pin: MountPin, read_only: bool, data: &[u8]) -> Result<(),
             return Err(Errno(EROFS)); // The device takes no writes.
         }
     }
-    let mut guard = fs_write_raw(slot).map_err(errno)?;
-    if let Some(volume) = guard.as_mut().and_then(|fs| fs.volume.as_mut()) {
-        volume.noatime = options.noatime;
-        volume.sync = options.sync;
+    let guard = fs_write_raw(slot).map_err(errno)?;
+    if let Some(volume) = guard.as_ref().and_then(|fs| fs.volume.as_ref()) {
+        volume.options.noatime.store(options.noatime, Ordering::Relaxed);
+        volume.options.sync.store(options.sync, Ordering::Relaxed);
     }
     Ok(())
 }

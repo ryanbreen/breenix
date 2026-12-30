@@ -42,9 +42,12 @@ enum Used {
     Filesystem(Arc<Filesystem>),
 }
 
-/// What the mounts of one filesystem share.
+/// What the mounts of one filesystem share, and what makes them one: a read-only view of a
+/// volume and the binds of its writer too, which have a `storage` each (`Entry::join`).
 #[derive(Debug)]
 struct Filesystem {
+    /// The mount that it was made as, which can have gone while another shows it.
+    number: usize,
     /// The kernel's uses, and `AWAITED`.
     uses: AtomicUsize,
     /// Called when the last of them has ended and somebody was told of it before.
@@ -299,7 +302,7 @@ impl<B> Entry<B> {
             propagation: Propagation::Private,
             custody: None,
             state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            filesystem: Arc::new(Filesystem { uses: AtomicUsize::new(0), unused: || {} }),
+            filesystem: Arc::new(Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {} }),
             ending: None,
             refusals: 0,
             ask_at: 0,
@@ -377,6 +380,16 @@ impl<B> Entry<B> {
     /// for a copy in another namespace the mount that filesystem was made as.
     pub fn storage(&self) -> usize {
         self.bind.map_or(self.id, |(storage, _)| storage)
+    }
+
+    /// The filesystem it shows, by the first mount of that one. Two `storage`s can be one.
+    pub fn filesystem(&self) -> usize {
+        self.filesystem.number
+    }
+
+    /// Show the filesystem of `other`, which is in the table, by a `storage` of its own.
+    pub fn join(&mut self, other: &Entry<B>) {
+        self.filesystem = other.filesystem.clone();
     }
 
     /// Whether this is the root of a mount namespace.
@@ -634,7 +647,7 @@ impl<B> MountTable<B> {
 
     fn is_shared(&self, entry: &Entry<B>) -> bool {
         self.entries.iter().any(|m| {
-            m.id != entry.id && m.storage() == entry.storage() && (m.staged || !entry.staged)
+            m.id != entry.id && m.filesystem() == entry.filesystem() && (m.staged || !entry.staged)
         })
     }
 
@@ -962,12 +975,9 @@ impl<B> MountTable<B> {
 
     /// The filesystem made next after the one made as `after`, or the first, of the mounts
     /// that are `wanted`: by the mount that it was made as, or by one of those that are left.
-    /// The volume behind a read-only view of it at `/` was made as a bind
-    /// (`boot::mount_cutover`), and the view speaks for it.
     pub fn next_filesystem(&self, after: Option<usize>, wanted: impl Fn(&Entry<B>) -> bool) -> Option<&Entry<B>> {
-        let stands = |m: &Entry<B>| m.bind.is_none() || self.get(m.storage()).is_none();
-        let later = |m: &&Entry<B>| after.is_none_or(|after| m.storage() > after) && stands(m) && wanted(m);
-        self.entries.iter().filter(later).min_by_key(|m| m.storage())
+        let later = |m: &&Entry<B>| after.is_none_or(|after| m.filesystem() > after) && wanted(m);
+        self.entries.iter().filter(later).min_by_key(|m| (m.filesystem(), m.bind.is_some()))
     }
 
     /// Hold mount `id` for an open file. One opened for writing counts as a

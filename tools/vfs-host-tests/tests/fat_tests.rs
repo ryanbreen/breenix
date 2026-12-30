@@ -26,7 +26,7 @@ use std::{
     },
 };
 
-const ROOT: u64 = 1;
+pub(crate) const ROOT: u64 = 1;
 /// December 28, 2026, 12:00:00.
 const NOW: u64 = 1_798_459_200;
 

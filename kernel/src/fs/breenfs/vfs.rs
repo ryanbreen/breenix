@@ -1262,6 +1262,9 @@ struct Mount<W: Wait + 'static> {
     #[cfg(test)]
     write_pool: Mutex<Arc<DirtyPool>>,
     state: MountLock<MountState<W>>,
+    // Why the mount failed. A list of mounts reads it without the state lock,
+    // which a tree edit can hold while it reads a node.
+    failure: Arc<spin::Once<(&'static str, i32)>>,
     device: Arc<dyn BlockDevice>,
     owner: Option<WritableOwner>,
     data: Box<DataBlocks>,
@@ -1543,7 +1546,8 @@ struct MountState<W: Wait + 'static> {
     durable_units: u64,
     durable_pending: Option<PendingSummary>,
     failed: bool,
-    failure: Option<(&'static str, i32)>,
+    /// `Mount::failure`, set once.
+    failure: Arc<spin::Once<(&'static str, i32)>>,
     // A block could not be read, named as `failure` will name it, and changes
     // wait: the mount admits no more of them, and the commit worker writes
     // those out before the mount fails (`write_out`, design 2.7).
@@ -4436,13 +4440,13 @@ impl<W: Wait> MountState<W> {
         Replayed::Done
     }
     fn fail(&mut self, branch: &'static str, failure: impl Into<MountFailure>) {
-        if self.failure.is_some() { return; }
+        if self.failure.is_completed() { return; }
         self.path_cache.invalidate_view();
         let (error, publication) = match failure.into() {
             MountFailure::Other(error) => (error, None),
             MountFailure::Publication(error) => (Errno(EIO), Some(error)),
         };
-        self.failure = Some((branch, error.0));
+        self.failure.call_once(|| (branch, error.0));
         self.failed = true;
         // The latched mount's pages keep their bytes until unmount but leave
         // the dirty count, so no other mount's writer waits on them (11.5).
@@ -4503,7 +4507,7 @@ impl<W: Wait> MountState<W> {
         })) {
             return;
         }
-        if self.failure.is_none() && self.damaged.is_none() {
+        if !self.failure.is_completed() && self.damaged.is_none() {
             self.metadata_error = match error {
                 ops::Error::Metadata(failure) => Some(failure),
                 _ => None,
@@ -6947,6 +6951,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // state in its final storage instead of passing a Mount by value to
         // Arc::try_new on the early boot stack.
         let mut inner = Arc::<Mount<W>>::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
+        let failure = Arc::try_new(spin::Once::new()).map_err(|_| Errno(ENOMEM))?;
         Arc::get_mut(&mut inner).expect("new mount storage is unique").write(Mount {
             events: events.clone(),
             path_cache: path_cache.clone(),
@@ -7008,7 +7013,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 durable_units,
                 durable_pending,
                 failed: false,
-                failure: None,
+                failure: failure.clone(),
                 damaged: None,
                 metadata_error: None,
                 read_refusal_reported: false,
@@ -7047,6 +7052,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 dirty_in_flight: 0,
                 inodes: InodeCache::new(ram),
             }),
+            failure,
             device,
             owner,
             data,
@@ -12696,11 +12702,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.inner.costs.report(self.inner.id, self.inner.root_id, text).map_err(|_| Errno(ENOMEM))
     }
     fn failure(&self) -> Option<(&'static str, i32)> {
-        self.inner.state.lock().failure
+        self.inner.failure.get().copied()
     }
     fn read_only(&self) -> Result<bool, Errno> {
         // Mount status describes the current latch without advancing replay.
         Ok(self.inner.state.lock_interruptible()?.read_only())
+    }
+    /// Without the state lock, so a failure is shown once it is declared (`damaged` comes first).
+    fn shows_read_only(&self) -> Result<bool, Errno> {
+        Ok(!self.inner.writable || self.failure().is_some())
     }
     fn max_file_size(&self) -> Result<u64, Errno> {
         Ok((1 << 63) - 4096)
@@ -14074,6 +14084,10 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     }
     fn init_service(&self) -> Result<(), Errno> {
         self.writer.init_service()
+    }
+    /// The freeze is the writer's, whichever mount it was asked through.
+    fn thaw(&self) -> Result<(), Errno> {
+        self.writer.thaw()
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.writer.shutdown(name, deadline)

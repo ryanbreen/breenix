@@ -571,6 +571,20 @@ fn cutover_serves_the_generation_with_writable_system_binds_and_home() {
     }
 }
 
+/// A machine as it boots: a read-only generation at `/`, and binds of its writer on `/root` and
+/// six more. The mounts that the generation and the writer have as their `storage`.
+pub(crate) fn cut_over() -> (usize, usize) {
+    let intent = captured(CUTOVER);
+    let mut plan = boot::prepare_mounts(Some(&intent), &formats(), |guid, _, _| {
+        Ok(if guid == NEW_SYSTEM { cutover_system() } else { breenfs(NEW_HOME) })
+    }).unwrap().unwrap().into_iter();
+    let line = plan.next().unwrap();
+    let id = mount::allocate_id().unwrap();
+    let point = line.point(id, None, None);
+    line.mount(&formats(), &point).unwrap();
+    (id, mount::find_mount("/root").unwrap())
+}
+
 fn cutover_system() -> Box<SparseBreenFsDisk> {
     let disk = Box::new(SparseBreenFsDisk::default());
     let sb = Superblock {

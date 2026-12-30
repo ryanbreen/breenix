@@ -177,7 +177,8 @@ pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(
     Ok(())
 }
 
-/// Publish a generation and its default-root binds as one namespace change.
+/// Publish a generation and its default-root binds as one namespace change. They are one
+/// filesystem, which the first entry speaks for: `writer` keeps its `st_dev` and its caches.
 pub(crate) fn register_cutover(mut entries: Vec<MountPoint>, writer: usize) -> Result<(), Errno> {
     let mut inserted = Vec::with_capacity(entries.len());
     let mut removed = Vec::with_capacity(entries.len());
@@ -185,6 +186,9 @@ pub(crate) fn register_cutover(mut entries: Vec<MountPoint>, writer: usize) -> R
         for mut entry in entries.drain(..) {
             let id = entry.id;
             entry.device_id = writer as u64;
+            if let Some(view) = inserted.first().and_then(|id| table.get(*id)) {
+                entry.join(view);
+            }
             if let Err(error) = table.insert(entry) {
                 for id in inserted.into_iter().rev() {
                     removed.push(table.remove(id, true).expect("unpublished cutover mount"));
@@ -876,15 +880,15 @@ pub fn path_is_mount(path: &[u8]) -> bool {
 /// A filesystem that is mounted.
 #[derive(Clone)]
 pub struct Mounted {
-    /// The mount that it was made as, which can have gone while another shows it.
-    pub storage: usize,
+    /// `Entry::filesystem`: the mount that it was made as, which can have gone.
+    pub number: usize,
     pub fs: InUse,
 }
 
 impl Mounted {
     /// `root`, `home`, or where it is mounted, and for one that has lost its name its device.
     pub fn name(&self) -> String {
-        described(self.storage)
+        described(self.number)
     }
 }
 
@@ -893,7 +897,7 @@ impl Mounted {
 pub fn next_filesystem(after: Option<usize>) -> Option<Mounted> {
     let table = mount_table();
     let entry = table.next_filesystem(after, |entry| matches!(entry.backend, Backend::Fs(_)) && !entry.is_ending())?;
-    Some(Mounted { storage: entry.storage(), fs: in_use(entry).ok()? })
+    Some(Mounted { number: entry.filesystem(), fs: in_use(entry).ok()? })
 }
 
 /// `f` for each filesystem, one after another until one fails. Only the one that `f` has is in
@@ -901,7 +905,7 @@ pub fn next_filesystem(after: Option<usize>) -> Option<Mounted> {
 pub fn each_filesystem<E>(mut f: impl FnMut(&Mounted) -> Result<(), E>) -> Result<(), E> {
     let mut after = None;
     while let Some(one) = next_filesystem(after) {
-        after = Some(one.storage);
+        after = Some(one.number);
         f(&one)?;
     }
     Ok(())
@@ -913,9 +917,9 @@ pub fn stop() -> Result<Vec<Mounted>, Errno> {
     let mut table = mount_table();
     let mut all: Vec<Mounted> = Vec::new();
     all.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
-    while let Some(entry) = table.next_filesystem(all.last().map(|one| one.storage), |entry| matches!(entry.backend, Backend::Fs(_))) {
+    while let Some(entry) = table.next_filesystem(all.last().map(|one| one.number), |entry| matches!(entry.backend, Backend::Fs(_))) {
         let Backend::Fs(fs) = &entry.backend else { break };
-        all.push(Mounted { storage: entry.storage(), fs: InUse { fs: fs.clone(), _held: entry.pin_ending() } });
+        all.push(Mounted { number: entry.filesystem(), fs: InUse { fs: fs.clone(), _held: entry.pin_ending() } });
     }
     table.stop(true);
     Ok(all)
@@ -926,10 +930,15 @@ pub fn go_on() {
     mount_table().stop(false);
 }
 
-/// Whether the filesystem that was made as `storage` ends now, or None if it has ended.
-pub fn ends_now(storage: usize) -> Option<bool> {
+/// `Entry::filesystem` of the files whose `VNode::mount` is `storage`.
+pub fn filesystem_of(storage: usize) -> Option<usize> {
+    mount_table().iter().find(|entry| entry.storage() == storage).map(Entry::filesystem)
+}
+
+/// Whether the filesystem that was made as `number` ends now, or None if it has ended.
+pub fn ends_now(number: usize) -> Option<bool> {
     let table = mount_table();
-    let mut shown = table.iter().filter(|entry| entry.storage() == storage).peekable();
+    let mut shown = table.iter().filter(|entry| entry.filesystem() == number).peekable();
     shown.peek()?;
     Some(shown.any(Entry::is_ending))
 }
@@ -948,7 +957,7 @@ fn name_of(entry: &MountPoint) -> Result<String, Errno> {
 /// `Mounted::name` of the filesystem of mount `id`, or made as it, for the kernel's log.
 pub fn described(id: usize) -> String {
     let table = mount_table();
-    let entry = table.get(id).or_else(|| table.iter().find(|entry| entry.storage() == id));
+    let entry = table.get(id).or_else(|| table.iter().find(|entry| entry.filesystem() == id));
     entry.and_then(|entry| name_of(entry).ok()).unwrap_or_default()
 }
 
@@ -1288,6 +1297,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
 }
 
 /// One mount as `/proc/<pid>/mountinfo` needs it, copied out of the table.
+/// It has no use of the filesystem: `each_mount` has one at a time.
 pub struct InfoRow {
     pub id: usize,
     pub parent: usize,
@@ -1298,16 +1308,40 @@ pub struct InfoRow {
     pub source: Vec<u8>,
     pub generation: Vec<u8>,
     pub root: u64,
+    /// `Entry::storage`, by which its files have their `st_dev`.
+    pub storage: usize,
+    /// `root` is the filesystem's own root directory.
+    pub whole: bool,
     pub device_id: u64,
-    pub fs: Option<InUse>,
+    /// It shows a filesystem of the kernel's.
+    native: bool,
     pub user: bool,
     pub propagation: Propagation,
     /// What a namespace file's mount shows as its root.
     pub label: Vec<u8>,
 }
 
-/// The mounts of namespace `space`, without those that are being unmounted.
-pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
+/// `f` for each mount of namespace `space`, one after another until one fails, with what
+/// `mount_point` says of it and its filesystem. A mount that is being unmounted, or that goes
+/// meanwhile, is passed over. As with `each_filesystem`, only the filesystem that `f` has is in
+/// use, and none while a name is looked up: what one of them waits for keeps no other from
+/// ending.
+pub fn each_mount(
+    space: usize,
+    mut f: impl FnMut(InfoRow, Result<Option<Vec<u8>>, Errno>, Option<&InUse>) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    for row in info_rows(space)? {
+        let point = mount_point(row.id);
+        let fs = if row.native { filesystem(row.id).ok() } else { None };
+        if row.native && fs.is_none() {
+            continue;
+        }
+        f(row, point, fs.as_ref())?;
+    }
+    Ok(())
+}
+
+fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
     let table = mount_table();
     let mut rows = Vec::new();
     rows.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
@@ -1321,8 +1355,12 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
             source: copy_bytes(&entry.source)?,
             generation: copy_bytes(&entry.generation)?,
             root: entry.root,
+            storage: entry.storage(),
+            whole: entry.bind.is_none_or(|(on, root)| {
+                table.get(on).is_some_and(|made_as| made_as.bind.is_none() && made_as.root == root)
+            }),
             device_id: entry.device_id,
-            fs: in_use(entry).ok(),
+            native: matches!(entry.backend, Backend::Fs(_)),
             user: matches!(entry.backend, Backend::User(_)),
             propagation: entry.propagation,
             label: match &entry.backend {
@@ -1602,36 +1640,36 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
 /// A program may read them when memory is short, so a refused allocation is ENOMEM.
 pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     use core::fmt::Write;
-    let rows = info_rows(space)?;
     let mut out = Text::default();
-    for user in [false, true] {
-        for row in rows.iter().filter(|row| row.user == user) {
-            // A mount point that cannot be named now keeps the name it was given.
-            let named = match mount_point(row.id) {
-                Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
-                named => named.ok().flatten(),
-            };
-            let given = named.as_deref().unwrap_or(&row.path);
-            let Some(path) = super::mount_table::below(given, within) else { continue };
-            if user {
-                ufs::mounts_line::push_mount_line(&mut out.0, &row.source, path, row.flags.options()).map_err(out_of_memory)?;
-                continue;
-            }
-            let failure = row.fs.as_ref().and_then(|fs| fs.failure());
-            let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
-            let source = if row.generation.is_empty() { &row.source } else { &row.generation };
-            super::mountinfo::push_source(&mut out.0, source, row.kind)?;
-            out.write_str(" ").map_err(out_of_memory)?;
-            super::mountinfo::escaped(&mut out.0, path)?;
-            // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
-            let sync = row.fs.as_ref().map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
-            let (access, others) = flags.options().split_at(2);
-            write!(out, " {} {access}{sync}{others}", row.kind)
-                .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
-                .and_then(|()| out.write_str(" 0 0\n"))
-                .map_err(out_of_memory)?;
+    // They stand after all others.
+    let mut daemons = Vec::new();
+    each_mount(space, |row, point, fs| {
+        // A mount point that cannot be named now keeps the name it was given.
+        let named = match point {
+            Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
+            named => named.ok().flatten(),
+        };
+        let given = named.as_deref().unwrap_or(&row.path);
+        let Some(path) = super::mount_table::below(given, within) else { return Ok(()) };
+        if row.user {
+            return ufs::mounts_line::push_mount_line(&mut daemons, &row.source, path, row.flags.options()).map_err(out_of_memory);
         }
-    }
+        let failure = fs.and_then(|fs| fs.failure());
+        let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
+        let source = if row.generation.is_empty() { &row.source } else { &row.generation };
+        super::mountinfo::push_source(&mut out.0, source, row.kind)?;
+        out.write_str(" ").map_err(out_of_memory)?;
+        super::mountinfo::escaped(&mut out.0, path)?;
+        // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
+        let sync = fs.map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
+        let (access, others) = flags.options().split_at(2);
+        write!(out, " {} {access}{sync}{others}", row.kind)
+            .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
+            .and_then(|()| out.write_str(" 0 0\n"))
+            .map_err(out_of_memory)
+    })?;
+    out.0.try_reserve_exact(daemons.len()).map_err(out_of_memory)?;
+    out.0.extend_from_slice(&daemons);
     Ok(out.0)
 }
 

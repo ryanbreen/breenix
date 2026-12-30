@@ -12,7 +12,7 @@ pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
 /// The mount that each filesystem was made as.
 pub fn storages() -> Vec<usize> {
     let mut all = Vec::new();
-    mount::each_filesystem(|one| Ok::<(), ()>(all.push(one.storage))).unwrap();
+    mount::each_filesystem(|one| Ok::<(), ()>(all.push(one.number))).unwrap();
     all
 }
 

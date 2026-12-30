@@ -325,6 +325,9 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn read_only(&self) -> Result<bool, Errno> {
         self.inner.read_only()
     }
+    fn shows_read_only(&self) -> Result<bool, Errno> {
+        self.inner.shows_read_only()
+    }
     fn max_file_size(&self) -> Result<u64, Errno> {
         self.inner.max_file_size()
     }

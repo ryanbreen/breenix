@@ -37,7 +37,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 mod dir;
 mod disk;
@@ -117,6 +117,7 @@ struct Node {
 
 struct State {
     volume: Volume,
+    /// `noatime` and `sync` are those of the start: `Fat::options` has them as they are.
     options: FatOptions,
     /// By inode number.
     nodes: Vec<Box<Node>>,
@@ -138,6 +139,12 @@ pub struct Fat {
     /// An unmount has written the last.
     stopped: AtomicBool,
     failure: AtomicBool,
+    /// The options that mount(2) can change. A list of mounts reads them, and `state` can be
+    /// held for as long as the disk takes.
+    noatime: AtomicBool,
+    sync: AtomicU32,
+    /// The other options, which stay.
+    options: FatOptions,
     mappings: AtomicBool,
     state: SleepRwLock<State>,
     me: spin::Once<Weak<Fat>>,
@@ -701,6 +708,9 @@ impl Fat {
             read_only: AtomicBool::new(read_only),
             stopped: AtomicBool::new(false),
             failure: AtomicBool::new(false),
+            noatime: AtomicBool::new(options.noatime),
+            sync: AtomicU32::new(options.sync),
+            options,
             mappings: AtomicBool::new(false),
             state: SleepRwLock::new(state),
             me: spin::Once::new(),
@@ -709,6 +719,10 @@ impl Fat {
         fs.me.call_once(|| Arc::downgrade(&fs));
         service::register(&fs)?;
         Ok(fs)
+    }
+
+    fn options(&self) -> FatOptions {
+        FatOptions { noatime: self.noatime.load(Ordering::Relaxed), sync: self.sync.load(Ordering::Relaxed), ..self.options }
     }
 
     /// The state, for more than reading what is in memory.
@@ -900,7 +914,7 @@ impl Fat {
             let count = length.min(bytes.len() as u64) as usize;
             state.volume.disk.read(at, &mut bytes[..count]).map(|()| count)
         })?;
-        if atime && done != 0 && !state.options.noatime && self.writable().is_ok() {
+        if atime && done != 0 && !self.noatime.load(Ordering::Relaxed) && self.writable().is_ok() {
             // The entry has the day alone.
             let (now, offset) = (now(), state.options.offset);
             if held.live.read_at.load(Ordering::Acquire) == 0 && !held.entry.read_on(now, offset) {
@@ -1125,10 +1139,7 @@ impl FileSystem for Fat {
     /// The device of a filesystem that was mounted read-only may take no
     /// writes, and one with an error gets none.
     fn remount(&self, read_only: bool, data: &[u8]) -> Result<(), Errno> {
-        let options = {
-            let state = self.state.read();
-            FatOptions::parse(data, FatOptions { sync: 0, ..state.options })?
-        };
+        let options = FatOptions::parse(data, FatOptions { sync: 0, ..self.options() })?;
         if read_only {
             self.stop(u64::MAX)?;
             self.read_only.store(true, Ordering::Release);
@@ -1144,18 +1155,17 @@ impl FileSystem for Fat {
             self.stopped.store(false, Ordering::Release);
             self.read_only.store(false, Ordering::Release);
         }
-        let mut state = self.enter()?;
-        state.options.noatime = options.noatime;
-        state.options.sync = options.sync;
+        self.noatime.store(options.noatime, Ordering::Relaxed);
+        self.sync.store(options.sync, Ordering::Relaxed);
         Ok(())
     }
 
     fn sync_flags(&self) -> u32 {
-        self.state.read().options.sync
+        self.sync.load(Ordering::Relaxed)
     }
 
     fn super_options(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
-        self.state.read().options.show(out)
+        self.options().show(out)
     }
 
     fn max_file_size(&self) -> Result<u64, Errno> {

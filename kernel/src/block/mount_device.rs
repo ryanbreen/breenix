@@ -22,7 +22,6 @@ use crate::block::{
 use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Blocks that are read from elsewhere, as those that a journal has a later
 /// copy of are.
@@ -41,7 +40,6 @@ pub(crate) trait Overlay: Send + Sync {
 pub struct MountDevice {
     inner: Box<dyn BlockDevice>,
     stopped: Arc<Stopped>,
-    read_only: AtomicBool,
     cache: Option<&'static SystemCache>,
     /// The writes that the disk does not have yet, on a mount that says of each
     /// what it is (`BlockDevice::write_as`).
@@ -56,11 +54,10 @@ impl MountDevice {
     /// Fault-injection mounts pass cached=false so device faults remain visible.
     pub(crate) fn new(inner: Box<dyn BlockDevice>, claim: Claim, stopped: Arc<Stopped>, cached: bool) -> Self {
         let cache = cached.then(cache_kernel::system_cache);
-        let read_only = inner.is_read_only();
+        stopped.set_read_only(inner.is_read_only());
         Self {
             inner,
             stopped,
-            read_only: AtomicBool::new(read_only),
             cache,
             behind: None,
             overlay: None,
@@ -192,7 +189,7 @@ impl MountDevice {
     }
 
     pub(crate) fn set_read_only(&self, read_only: bool) {
-        self.read_only.store(read_only, Ordering::Release);
+        self.stopped.set_read_only(read_only || self.inner.is_read_only());
     }
 
     fn writable(&self) -> Result<(), BlockError> {
@@ -235,7 +232,7 @@ impl BlockDevice for MountDevice {
         self.inner.extent()
     }
     fn is_read_only(&self) -> bool {
-        self.read_only.load(Ordering::Acquire) || self.inner.is_read_only()
+        self.stopped.is_read_only() || self.inner.is_read_only()
     }
     fn stacked(&self) -> bool {
         self.inner.stacked()
@@ -339,7 +336,7 @@ impl BlockDevice for MountDevice {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
-    use core::sync::atomic::AtomicUsize;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use spin::Mutex;
 
     fn mount(inner: Box<dyn BlockDevice>, cached: bool) -> MountDevice {

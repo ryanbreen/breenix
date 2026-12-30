@@ -186,53 +186,54 @@ fn end_detached(id: usize, taken: Taken) {
 /// A filesystem as the machine stops.
 struct Stopping {
     one: registry::Mounted,
-    /// `Mounted::name`, for when no mount shows it any more.
-    name: String,
     /// The one of the others that the file of its disk is on, if that is known.
     on: Option<usize>,
-    /// The end of its time, once it has been asked to stop.
+    /// The end of its time, from its turn on.
     until: Option<u64>,
-    /// The error of its answer, and 0 for none.
-    said: Arc<AtomicI32>,
+    /// A thread stops it.
+    asked: bool,
+    answer: Arc<Answer>,
     over: bool,
 }
 
-/// `Stopping::said` before the answer.
+/// What the thread that stops a filesystem shares with who waits for it.
+struct Answer {
+    /// `Mounted::name`, for when no mount shows it any more.
+    name: String,
+    /// The error, 0 for none, and `RUNS` before the end.
+    said: AtomicI32,
+}
+
 const RUNS: i32 = -1;
 
 impl Stopping {
     /// Whether its last data goes into a file that is, or may be, on `below`. What is on
     /// another filesystem was mounted after it.
     fn writes_to(&self, below: &Stopping) -> bool {
-        self.one.fs.stacked() && self.one.storage > below.one.storage
-            && self.on.is_none_or(|on| on == below.one.storage)
+        self.one.fs.stacked() && self.one.number > below.one.number
+            && self.on.is_none_or(|on| on == below.one.number)
     }
 
-    /// Ask it to stop, in a thread of its own: neither a disk that is slow nor one that never
-    /// answers keeps the others from being written.
+    /// Its turn has come: have a thread of its own stop it, since neither a disk that is slow
+    /// nor one that never answers keeps the others from being written. Without the memory for
+    /// a thread it is asked again, as long as it has time.
     fn ask(&mut self) {
         /// More than a loop device's worker waits for memory (`loop_channel`).
         const LOOP_SECONDS: u64 = 40;
-        let until = kernel::later(if self.one.fs.stacked() { LOOP_SECONDS } else { 10 });
-        self.until = Some(until);
-        let answer = move |one: &registry::Mounted, name: &str| stop_for_good(one, name, until).map_or_else(|error| error.0, |()| 0);
-        let asked = {
-            let (one, name, said) = (self.one.clone(), self.name.clone(), self.said.clone());
-            move || {
-                let answer = answer(&one, &name);
-                drop(one);
-                said.store(answer, Ordering::Release);
-                kernel::ended();
-            }
-        };
-        if !kernel::in_a_thread(asked) {
-            self.said.store(answer(&self.one, &self.name), Ordering::Release);
-        }
+        let seconds = if self.one.fs.stacked() { LOOP_SECONDS } else { 10 };
+        let until = *self.until.get_or_insert_with(|| kernel::later(seconds));
+        let (one, answer) = (self.one.clone(), self.answer.clone());
+        self.asked = kernel::in_a_thread(move || {
+            let said = stop_for_good(&one, &answer.name, until).map_or_else(|error| error.0, |()| 0);
+            drop(one);
+            answer.said.store(said, Ordering::Release);
+            kernel::ended();
+        });
     }
 
     /// What it said, or that its time is over: how that went, or None while it has some left.
     fn answer(&self) -> Option<Result<(), i32>> {
-        match self.said.load(Ordering::Acquire) {
+        match self.answer.said.load(Ordering::Acquire) {
             RUNS if self.gives_up().is_none_or(|end| !kernel::past(end)) => None,
             RUNS => Some(Err(ETIMEDOUT)),
             0 => Some(Ok(())),
@@ -243,7 +244,8 @@ impl Stopping {
     /// When nobody waits for its answer any more: a BreenFS on a loop device takes up to ten
     /// seconds more than its time to end its last pass.
     fn gives_up(&self) -> Option<u64> {
-        self.until.map(|until| until.saturating_add(15_000_000_000))
+        let more = if self.asked { 15_000_000_000 } else { 0 };
+        self.until.map(|until| until.saturating_add(more))
     }
 }
 
@@ -253,33 +255,37 @@ impl Stopping {
 /// already is waited for like the others. Each has a time of its own, and they stop side by
 /// side, but for one whose data another writes to: it is asked when that one is over. What a
 /// disk still refuses at the end of its time is given up, with a line in the log, and the
-/// machine goes on. An error comes from a machine without the memory to begin, which goes on as
-/// it was.
+/// machine goes on. Only threads of their own wait for a disk, never this one, which has the
+/// time of all. An error comes from a machine without the memory to begin, which goes on as it
+/// was.
 pub fn shutdown() -> Result<(), Errno> {
     let mut all = list_stopping().inspect_err(|_| {
         registry::go_on();
         last_user_gone();
     })?;
     // The last commit of a filesystem on a loop device writes the file that its device is on,
-    // so a frozen one is thawed before any stops. One that is not frozen refuses that.
+    // so a frozen one is thawed before any stops. One that is not frozen refuses that, and none
+    // waits for a disk with it.
     for this in &all {
         let _ = this.one.fs.thaw();
     }
     while all.iter().any(|this| !this.over) {
         for at in 0..all.len() {
             let waits = |above: &Stopping| !above.over && above.writes_to(&all[at]);
-            if all[at].until.is_none() && !all.iter().any(waits) {
+            if !all[at].asked && !all[at].over && !all.iter().any(waits) {
                 all[at].ask();
             }
         }
         let runs = |this: &&Stopping| !this.over && this.until.is_some();
-        let first = all.iter().filter(runs).filter_map(Stopping::gives_up).min();
+        // One that has its turn and no thread yet is asked again soon.
+        let soon = all.iter().any(|this| runs(&this) && !this.asked).then(kernel::soon);
+        let first = all.iter().filter(runs).filter_map(Stopping::gives_up).chain(soon).min();
         kernel::wait_while(|| all.iter().filter(runs).all(|this| this.answer().is_none()), first);
         for this in all.iter_mut().filter(|this| !this.over) {
             let Some(answer) = this.answer() else { continue };
             this.over = true;
             if let Err(error) = answer {
-                kernel::lost(&this.name, error);
+                kernel::lost(&this.answer.name, error);
             }
         }
     }
@@ -291,18 +297,21 @@ fn list_stopping() -> Result<Vec<Stopping>, Errno> {
     let mut all = Vec::new();
     all.try_reserve_exact(listed.len()).map_err(|_| Errno(ENOMEM))?;
     for one in &listed {
-        let on = kernel::file_on(one).filter(|on| listed.iter().any(|other| other.storage == *on));
-        let said = Arc::try_new(AtomicI32::new(RUNS)).map_err(|_| Errno(ENOMEM))?;
-        all.push(Stopping { one: one.clone(), name: one.name(), on, until: None, said, over: false });
+        let on = kernel::file_on(one).and_then(registry::filesystem_of);
+        let on = on.filter(|on| listed.iter().any(|other| other.number == *on));
+        let answer = Answer { name: one.name(), said: AtomicI32::new(RUNS) };
+        let answer = Arc::try_new(answer).map_err(|_| Errno(ENOMEM))?;
+        all.push(Stopping { one: one.clone(), on, until: None, asked: false, answer, over: false });
     }
     Ok(all)
 }
 
-/// Ask a filesystem to stop, and again until the time `until` after an error that may pass.
+/// Ask a filesystem to stop, and again after an error that may pass, as often as that comes:
+/// only the time `until` ends that.
 fn stop_for_good(one: &registry::Mounted, name: &str, until: u64) -> Result<(), Errno> {
     // An unmount that was under way writes the data itself, and can leave it after an error.
-    kernel::wait_while(|| registry::ends_now(one.storage) == Some(true), Some(until));
-    match registry::ends_now(one.storage) {
+    kernel::wait_while(|| registry::ends_now(one.number) == Some(true), Some(until));
+    match registry::ends_now(one.number) {
         None => return Ok(()),
         Some(true) => return Err(Errno(EBUSY)),
         Some(false) => {}
@@ -374,6 +383,11 @@ mod kernel {
         now() >= time
     }
 
+    /// When a thread that could not be made is asked for again.
+    pub fn soon() -> u64 {
+        now().saturating_add(10_000_000)
+    }
+
     /// Let others run for a moment, unless it is `until` already.
     pub fn pause(until: u64) -> bool {
         let goes_on = !past(until);
@@ -423,8 +437,7 @@ mod kernel {
         let _ = wait(goes_on, until, WaitMode::Uninterruptible);
     }
 
-    /// The filesystem that the file of `one`'s disk is on, by the mount it was made as, for a
-    /// loop device.
+    /// What the file of `one`'s disk is on, for a loop device (`VNode::mount`).
     pub fn file_on(one: &registry::Mounted) -> Option<usize> {
         one.fs.extent().and_then(|extent| loops::number_of(extent.disk)).and_then(loops::file_mount)
     }
@@ -547,6 +560,10 @@ pub mod kernel {
     pub static CLOCK: AtomicU64 = AtomicU64::new(1 << 62);
     /// How often a filesystem is still asked again as the machine stops.
     pub static PAUSES: AtomicU32 = AtomicU32::new(0);
+    /// How often the end of a filesystem was told.
+    pub static ENDED: AtomicU32 = AtomicU32::new(0);
+    /// How often no thread can be made.
+    pub static NO_THREADS: AtomicU32 = AtomicU32::new(0);
     /// How often the end of the kernel's last use of a filesystem was told.
     pub static UNUSED: AtomicU32 = AtomicU32::new(0);
     /// Filesystems on a loop device, each with the one that the device's file is on.
@@ -595,7 +612,9 @@ pub mod kernel {
         APART.with_borrow_mut(|apart| apart.push(id));
         super::end_detached(id, taken);
     }
-    pub fn ended() {}
+    pub fn ended() {
+        ENDED.fetch_add(1, SeqCst);
+    }
     pub fn leaves(_: Option<Extent>) {}
     pub fn left(_: Option<Extent>) {}
     pub fn closed(_: Option<Extent>) {}
@@ -615,6 +634,9 @@ pub mod kernel {
     pub fn past(time: u64) -> bool {
         CLOCK.load(SeqCst) >= time
     }
+    pub fn soon() -> u64 {
+        CLOCK.load(SeqCst)
+    }
     pub fn pause(_: u64) -> bool {
         PAUSES.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
     }
@@ -624,10 +646,13 @@ pub mod kernel {
         }
     }
     pub fn file_on(one: &super::registry::Mounted) -> Option<usize> {
-        FILES_ON.lock().unwrap().iter().find(|(above, _)| *above == one.storage).map(|(_, below)| *below)
+        FILES_ON.lock().unwrap().iter().find(|(above, _)| *above == one.number).map(|(_, below)| *below)
     }
     pub fn in_a_thread(work: impl FnOnce() + Send + 'static) -> bool {
-        std::thread::spawn(work);
-        true
+        let refused = NO_THREADS.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok();
+        if !refused {
+            std::thread::spawn(work);
+        }
+        !refused
     }
 }

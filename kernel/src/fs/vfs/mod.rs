@@ -706,9 +706,13 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn report_mapping_cache(&self, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }
     /// Diagnostic counters only; must not wait for mutation exclusion.
     fn mutation_costs(&self, _name: &str, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }
-    /// First latched backend failure, read without the mount-table lock.
+    /// First latched backend failure, read without the mount-table lock. A list of mounts asks
+    /// a mounted filesystem for this, for `shows_read_only`, `sync_flags`, and `super_options`:
+    /// they wait for no disk, and for no lock that is held while one works.
     fn failure(&self) -> Option<(&'static str, i32)> { None }
     fn read_only(&self) -> Result<bool, Errno>;
+    /// `read_only` for such a list.
+    fn shows_read_only(&self) -> Result<bool, Errno> { self.read_only() }
     /// Change the filesystem's own options for mount(2)'s MS_REMOUNT, after
     /// the caller found no file open for writing if `read_only`. By default a
     /// filesystem has no options: the mount's flags make it read-only,

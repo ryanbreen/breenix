@@ -24,6 +24,8 @@ use crate::block::write_behind::Stopped;
 pub use disk_write::STEP_BYTES;
 #[path = "../../../kernel/src/fs/ext2/data_ops.rs"]
 mod data_ops;
+#[path = "../../../kernel/src/fs/ext2/ending.rs"]
+pub mod ending;
 #[path = "../../../kernel/src/fs/ext2/durability.rs"]
 pub mod durability;
 #[path = "../../../kernel/src/fs/ext2/errno.rs"]

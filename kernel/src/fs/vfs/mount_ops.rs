@@ -301,20 +301,22 @@ pub fn pivot(new: usize, place: Place) -> Result<(), Errno> {
 /// directory is left out.
 pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut out = Vec::new();
-    for row in registry::info_rows(space)? {
-        let Some(path) = registry::mount_point(row.id)? else { continue };
-        let Some(point) = below(&path, within) else { continue };
+    registry::each_mount(space, |row, named, fs| {
+        let Some(path) = named? else { return Ok(()) };
+        let Some(point) = below(&path, within) else { return Ok(()) };
         let mut root = row.label;
         let mut read_only = row.flags.read_only;
         let mut device = row.device_id;
         let mut options = Text::default();
-        match &row.fs {
+        match fs {
             Some(fs) => {
-                let node = fs.open(row.root)?;
                 // stat(2)'s st_dev for a file here.
-                device = device_number(node.mount, node.ino);
-                (root, _) = names::path_from(fs.root()?, &node)?;
-                read_only = fs.failure().is_some() || fs.read_only()?;
+                device = device_number(row.storage, row.root);
+                // Only the name of another directory is on the disk.
+                if !row.whole {
+                    (root, _) = names::path_from(fs.root()?, &fs.open(row.root)?)?;
+                }
+                read_only = fs.failure().is_some() || fs.shows_read_only()?;
                 core::fmt::Write::write_str(&mut options, crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()))
                     .and_then(|()| fs.super_options(&mut options))
                     .map_err(out_of_memory)?;
@@ -341,8 +343,8 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 source: &row.source,
                 super_options: core::str::from_utf8(&super_options.0).map_err(|_| Errno(EIO))?,
             },
-        )?;
-    }
+        )
+    })?;
     Ok(out)
 }
 
