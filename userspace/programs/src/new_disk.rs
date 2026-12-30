@@ -86,13 +86,58 @@ pub fn breenfs_made_here() -> CaseResult {
     check(kept == "kept", &format!("the file has {kept:?}"))
 }
 
+/// A disk of ext4 as mkfs.ext4 makes it is written, filled to its end, and whole after that.
+pub fn ext4_made_here() -> CaseResult {
+    let disk = Disk::new("made-ext4")?;
+    let (device, mount) = (&disk.device, disk.path("mount"));
+    let error = |what: &str| { let what = what.to_owned(); move |e: std::io::Error| format!("{what}: {e}") };
+    works(&format!("mkfs.ext4 -q {device}"))?;
+    let said = works(&format!("mount {device} {mount}"))?;
+    check(!said.contains("read-only"), &format!("mount said {said:?}"))?;
+    fs::create_dir(format!("{mount}/folder")).map_err(error("mkdir"))?;
+    for index in 0..300 {
+        fs::write(format!("{mount}/folder/{index}"), vec![index as u8; index * 20]).map_err(error("write a small file"))?;
+    }
+    let large = fs::File::create(format!("{mount}/large")).map_err(error("make a large file"))?;
+    let (mut end, part) = (0, vec![7; 1 << 20]);
+    let full = loop {
+        match large.write_at(&part, end) {
+            Ok(count) => end += count as u64,
+            Err(e) => break e.raw_os_error(),
+        }
+    };
+    check(full == Some(28) && end > 100 * MIB, &format!("{end} bytes were written, and then {full:?}"))?;
+    large.sync_all().map_err(error("fsync"))?;
+    drop(large);
+    let clean = || -> CaseResult {
+        works(&format!("umount {mount}"))?;
+        works(&format!("e2fsck -fn {device}"))?;
+        works(&format!("mount {device} {mount}"))?;
+        Ok(())
+    };
+    clean()?;
+    check(fs::metadata(format!("{mount}/large")).map_err(error("stat"))?.len() == end, "the large file has another length")?;
+    fs::remove_file(format!("{mount}/large")).map_err(error("remove the large file"))?;
+    for index in (0..300).step_by(2) {
+        fs::remove_file(format!("{mount}/folder/{index}")).map_err(error("remove a small file"))?;
+    }
+    fs::write(format!("{mount}/again"), vec![8; 9 << 20]).map_err(error("write once more"))?;
+    clean()?;
+    for index in (1..300).step_by(2) {
+        let bytes = fs::read(format!("{mount}/folder/{index}")).map_err(error("read a small file"))?;
+        check(bytes == vec![index as u8; index * 20], &format!("file {index} has other bytes"))?;
+    }
+    let bytes = fs::read(format!("{mount}/again")).map_err(error("read"))?;
+    check(bytes == vec![8; 9 << 20], "the last file has other bytes")
+}
+
 /// An ext4 that the system does not write becomes read-only, and mount says it.
 pub fn ext4_told_read_only() -> CaseResult {
     let disk = Disk::new("new-ext4")?;
     let mount = disk.path("mount");
-    works(&format!("mkfs.ext4 -q {}", disk.device))?;
+    works(&format!("mkfs.ext4 -q -O mmp {}", disk.device))?;
     let said = works(&format!("mount -o rw {} {mount}", disk.device))?;
-    check(["source write-protected, mounted read-only", "extent", "mkfs.breenfs"].iter().all(|word| said.contains(word)),
+    check(["source write-protected, mounted read-only", "mmp", "mkfs.breenfs"].iter().all(|word| said.contains(word)),
         &format!("mount said {said:?}"))?;
     let refused = fs::write(format!("{mount}/letter"), "").map_err(|e| e.raw_os_error());
     check(refused == Err(Some(30)), &format!("a write gave {refused:?}"))

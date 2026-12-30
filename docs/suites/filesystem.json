@@ -142,7 +142,8 @@
       "title": "A person makes a file system on a new disk and mounts it",
       "cases": [
         { "id": "breenfs-made-here", "title": "A BreenFS made here is found by its name, keeps a file over a remount, and is not replaced unasked" },
-        { "id": "ext4-told-read-only", "title": "mount says that an ext4 becomes read-only, why, and what to do" },
+        { "id": "ext4-made-here", "title": "An ext4 made here without options is written, filled to its end, and whole after that" },
+        { "id": "ext4-told-read-only", "title": "mount says that an ext4 with a feature that is not written becomes read-only, why, and what to do" },
         { "id": "partition-beside-mounted", "title": "With one partition mounted, its disk takes a new table and another partition, and refuses each write to the mounted one" }
       ]
     },
