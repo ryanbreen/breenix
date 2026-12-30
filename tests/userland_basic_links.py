@@ -57,6 +57,8 @@ class BasicLinks(unittest.TestCase):
             self.assertEqual(os.readlink(root / 'sbin/mount'), '../usr/bin/mount')
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
+            for name in ('etc', 'usr/share/factory/etc'):
+                self.assertIn('ID=breenix', (root / name / 'os-release').read_text())
             # The second names that Wonderland's names.tsv has for programs.
             for name, program in {'mailq': 'sendmail', 'newaliases': 'sendmail', 'rbash': 'bash', 'mac2unix': 'dos2unix',
                                   'unix2mac': 'unix2dos'}.items():
