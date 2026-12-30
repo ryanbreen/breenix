@@ -175,7 +175,7 @@ fn minimized_seed_1_closed_orphan_is_absent() {
 }
 
 #[test]
-fn minimized_seed_2_same_size_truncate_preserves_times() {
+fn minimized_seed_2_same_size_truncate_sets_the_times() {
     // Deletion-minimized seed 2: retain the allocations that give the target
     // inode 26, then truncate it to 4095 twice at distinct logical times.
     let keep = [0, 15, 24, 28, 32, 78, 80, 97, 100, 108, 110, 124, 152];
