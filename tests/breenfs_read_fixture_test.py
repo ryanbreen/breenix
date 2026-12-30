@@ -49,7 +49,7 @@ printf '%s\\n' "${BREENFS_READ_ARGS[@]+${BREENFS_READ_ARGS[@]}}"
         self.assertLess(fixture, launch.index('-device virtio-blk-device,drive=ext2'))
 
     def test_a_breenfs_root_filesystem_boot_carries_the_ext2_volume_at_home(self):
-        """DEV-363(3): buffer-cache/write-through measures ext2's writes; a BreenFS root has no ext2 mount,
+        """DEV-363(3): buffer-cache/synced-writes-on-disk reads an ext2 disk; a BreenFS root has no ext2 mount,
         so the boot builds the empty ext2 volume and attaches it in the home slot, which the kernel mounts."""
         source = (ROOT / 'scripts/boot-interactive.sh').read_text()
         block = source.split('BREENFS_READ_ARGS=()', 1)[1].split('# End breenfs read fixture.', 1)[0]

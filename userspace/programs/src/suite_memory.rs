@@ -19,6 +19,7 @@
 //! store and a call, each at a known address, so a fault anywhere else still kills the
 //! case. Every expected fault is checked for its signal, si_code and si_addr. Children
 //! report back through pipes, never through the memory under test.
+mod ext2_disk;
 mod suite_memory_mremap;
 use libbreenix::process::{self, ForkResult};
 use libbreenix::signal::Sigaction;
@@ -2010,22 +2011,31 @@ fn sh_file_independent() -> CaseResult {
 }
 
 fn sh_file_msync_read() -> CaseResult {
-    // A sparse file has no disk blocks until its pages are written out, and st_blocks
-    // counts the blocks on disk, so blocks present when MS_SYNC returns show it wrote the
-    // stores. read() alone cannot show that: it returns the cached pages before any sync.
+    // read() cannot show what MS_SYNC wrote: it returns the cached pages before any sync.
+    // ext2's disk shows it itself. On another filesystem, where a sparse file has no disk
+    // blocks until its pages are written out, st_blocks does, which counts these.
     let len = 2 * PAGE;
     let f = TempFile::new("msync-read", &[])?;
     zero("ftruncate to 8 KiB", sc(nr::FTRUNCATE, &[f.fd as u64, len as u64]))?;
     check(disk_blocks(f.fd)? == 0, "a file extended by ftruncate already has disk blocks, so st_blocks cannot show what msync writes")?;
     let p = map(0, len, RW, MAP_SHARED, f.fd)?;
     fill(p, len, 13);
-    let stored = disk_blocks(f.fd)?;
-    value("blocks-before", stored, "", None);
-    prerequisites::delayed_allocation(stored, (len / 512) as i64)?;
-    zero("msync(MS_SYNC)", msync(p, len, MS_SYNC))?;
-    let synced = disk_blocks(f.fd)?;
-    value("blocks-after", synced, "", None);
-    check(synced >= (len / 512) as i64, &format!("when msync(MS_SYNC) returned, the file had {synced} of the {} disk blocks its stored pages need", len / 512))?;
+    let path = f.path.to_str().expect("an ASCII path");
+    if let Some(device) = ext2_disk::device_of(path)? {
+        zero("msync(MS_SYNC)", msync(p, len, MS_SYNC))?;
+        let found = ext2_disk::read(&device, path)?;
+        let same = found.iter().enumerate().take_while(|(off, byte)| **byte == pat(*off, 13)).count();
+        check(found.len() == len && same == len,
+            &format!("when msync(MS_SYNC) returned, {device} had {} bytes of the file, and {same} of {len} as stored", found.len()))?;
+    } else {
+        let stored = disk_blocks(f.fd)?;
+        value("blocks-before", stored, "", None);
+        prerequisites::delayed_allocation(stored, (len / 512) as i64)?;
+        zero("msync(MS_SYNC)", msync(p, len, MS_SYNC))?;
+        let synced = disk_blocks(f.fd)?;
+        value("blocks-after", synced, "", None);
+        check(synced >= (len / 512) as i64, &format!("when msync(MS_SYNC) returned, the file had {synced} of the {} disk blocks its stored pages need", len / 512))?;
+    }
     let back = pread_n(f.fd, len, 0)?;
     check(back.len() == len, &format!("read() returned {} bytes of a {len}-byte file", back.len()))?;
     match (0..len).find(|&off| back[off] != pat(off, 13)) {
@@ -2669,7 +2679,7 @@ static SUITE: Suite = suite(
             case("private-cow-spread", "After fork, a copy-on-write break in the lowest pages of a 32 MiB MAP_PRIVATE mapping costs at most 3 times one in its highest pages", sh_private_cow_spread),
             case("file-child-sees", "A child's store into a MAP_SHARED file mapping inherited across fork is seen through the parent's mapping and by read()", sh_file_child_sees),
             case("file-independent", "Two processes that each map the same file MAP_SHARED see each other's stores", sh_file_independent),
-            case("file-msync-read", "Stores into a MAP_SHARED mapping of a sparse file are on disk when msync(MS_SYNC) returns: the file has the disk blocks they need (st_blocks), and read() returns them", sh_file_msync_read),
+            case("file-msync-read", "Stores into a MAP_SHARED mapping of a sparse file are on the disk when msync(MS_SYNC) returns: the disk itself has them on ext2, and elsewhere the file has the disk blocks they need (st_blocks); read() returns them", sh_file_msync_read),
             case("file-write-seen", "A write() to a file is seen at once through an existing MAP_SHARED mapping of it", sh_file_write_seen),
             case("file-private", "Stores into a MAP_PRIVATE file mapping are not written to the file and not seen by another process's MAP_SHARED mapping of it", sh_file_private),
             case("child-unmaps", "A child's munmap of an inherited MAP_SHARED anonymous mapping makes its own reads raise SEGV_MAPERR at the byte read, and leaves the parent's view, and its later stores, in place", sh_child_unmaps),

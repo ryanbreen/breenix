@@ -1130,9 +1130,9 @@ Resident pages are read from VmRSS in `/proc/<pid>/status`, locked memory from V
 and free memory from MemFree in `/proc/meminfo`, all as Linux reports them. A mapping's own
 resident pages are measured as the drop in VmRSS across munmap of just that mapping, which
 holds whether the kernel maps pages when they are touched or at once. `shared/file-msync-read`
-shows that MS_SYNC wrote the stores by the disk blocks of a sparse file: fstat's st_blocks
-counts blocks on disk, while read() returns cached pages before any sync; it emits a suite-rejecting SKIP if the
-stores alone gave the file its blocks (#1614). Each case reports what it asserts on as VALUE records: bytes mapped,
+shows that MS_SYNC wrote the stores, which read() cannot, as it returns cached pages before any sync. On an ext2
+root it reads them from the disk itself. On another one it goes by the disk blocks of a sparse file, which fstat's
+st_blocks counts, and emits a suite-rejecting SKIP if the stores alone gave the file its blocks (#1614). Each case reports what it asserts on as VALUE records: bytes mapped,
 resident pages, fault counts, stale accesses, the time a first touch or a copy-on-write
 fault takes per page, and the longest munmap or mprotect while other processors used the
 page.

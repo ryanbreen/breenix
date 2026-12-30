@@ -4,6 +4,9 @@ import subprocess
 import tempfile
 import unittest
 
+from gt710_gr_live_unwind_test import item
+from ui_idle_capture_test import run_rust
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,6 +26,25 @@ class MountDataIo(unittest.TestCase):
             result = subprocess.run([binary], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('1 passed', result.stdout)
+
+    def test_service_waits_for_no_work_that_only_it_does(self):
+        # A killed caller's shrink is queued, then another file's mapped page.
+        ext2 = (ROOT / 'kernel/src/fs/ext2/mod.rs').read_text()
+        reclaim = (ROOT / 'kernel/src/fs/ext2/reclaim.rs').read_text()
+        source = (ROOT / 'tests/fixtures/ext2_worker_shrink.rs').read_text().replace('@ROOT@', str(ROOT))
+        for name, text, marker in (
+            ('@PENDING@', reclaim, 'pub(super) struct PendingShrink'),
+            ('@PENDING_IMPL@', reclaim, 'impl PendingShrink'),
+            ('@FINALIZE@', ext2, 'pub(super) enum Finalize'),
+            ('@MERGE@', ext2, 'impl Finalize'),
+            ('@SHRINKS@', ext2, 'fn finalize_shrinks('),
+            ('@WAIT@', ext2, 'fn wait_for_shrink_writer('),
+            ('@SYNC_GUARD@', ext2, 'fn fs_sync_guard('),
+            ('@AFTER_BARRIER@', ext2, 'fn after_barrier('),
+        ):
+            source = source.replace(name, item(text, marker))
+        result = run_rust(source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reserved_blocks_transfer_without_namespace_and_publish_after_data(self):
         # kernel/src/fs/ext2/mapped_transfer.rs and memory/file_map_disk.rs,

@@ -5,7 +5,7 @@ impl Ext2Fs {
     /// Stage and release a bounded allocation batch, retaining quarantine
     /// and the detachment barrier across guard releases.
     pub(super) fn finalize_pending_orphans(&mut self) -> Finalize {
-        if self.is_read_only() { return Finalize::Idle; }
+        if self.is_read_only() || self.stopped.is_set() { return Finalize::Idle; }
         let mut budget = RECLAIM_BUDGET;
         let Some(objects) = self.live_inodes.pending(self.finalization_cursor) else {
             return Finalize::Retry;

@@ -33,6 +33,7 @@ use super::{
     add_directory_entry, dir_entry_type, is_directory_empty, remove_entry, update_directory_entry,
     Ext2Fs, Ext2Inode, EXT2_FT_DIR, MAX_LINKS, EXT2_ROOT_INO,
 };
+use crate::block::write_behind::Role;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
@@ -222,10 +223,10 @@ impl Ext2Fs {
                 };
                 match new_data.as_mut() {
                     Some(data) => self
-                        .make_directory_room(new_dir, &mut new_dir_inode, data, new_name.len())
+                        .make_directory_room(new_dir, &mut new_dir_inode, 0, data, new_name.len())
                         .map_err(grow_err)?,
                     None => {
-                        self.make_directory_room(old_dir, &mut old_dir_inode, &mut old_data, new_name.len())
+                        self.make_directory_room(old_dir, &mut old_dir_inode, 0, &mut old_data, new_name.len())
                             .map_err(grow_err)?;
                         new_dir_inode = old_dir_inode;
                     }
@@ -337,15 +338,15 @@ impl Ext2Fs {
         }
         match (&new_image, &new_data) {
             (Some(image), Some(data)) => {
-                self.plan_blocks(&new_dir_inode, data, image, named_at, &mut writes).map_err(io)?;
-                self.plan_blocks(&old_dir_inode, &old_data, &old_image, 0, &mut writes).map_err(io)?;
+                self.plan_blocks(&new_dir_inode, 0, data, image, named_at, Role::Alone, &mut writes).map_err(io)?;
+                self.plan_blocks(&old_dir_inode, 0, &old_data, &old_image, 0, Role::Alone, &mut writes).map_err(io)?;
             }
             _ => self
-                .plan_blocks(&old_dir_inode, &old_data, &old_image, named_at, &mut writes)
+                .plan_blocks(&old_dir_inode, 0, &old_data, &old_image, named_at, Role::Alone, &mut writes)
                 .map_err(io)?,
         }
         if let Some((data, image)) = &moved {
-            self.plan_blocks(&source_inode, data, image, 0, &mut writes).map_err(io)?;
+            self.plan_blocks(&source_inode, 0, data, image, 0, Role::Alone, &mut writes).map_err(io)?;
         }
         writes.try_reserve(4).map_err(|_| RenameError::NoMemory)?;
         // Counts that fall go last, once the names they counted are gone.

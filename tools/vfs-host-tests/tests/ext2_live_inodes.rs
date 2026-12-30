@@ -15,7 +15,11 @@ use crate::{
 use live_inode::{LiveInodes, MountPin};
 use std::sync::Arc;
 
-pub struct Ext2Fs { mount_id: usize, mount_pin: MountPin }
+#[path = "../../../kernel/src/fs/ext2/stopped.rs"]
+mod stopped;
+#[path = "ext2_stopped.rs"]
+mod stopped_mount;
+use stopped_mount::{fs_write_raw, slot_for, Ext2Fs, Finalize};
 mod writeback {
     pub fn request() {}
     pub fn request_orphan() {}
@@ -38,16 +42,16 @@ fn a_removed_directory_keeps_its_parent_in_the_table() {
     let (parent, child) = (12, 13);
     for hold in [false, true] {
         let table = LiveInodes::new();
-        let removed = table.pin(mount, child, 0).unwrap();
-        let handle = table.pin(mount, parent, 0).unwrap();
+        let removed = table.pin(mount, child, 0, 0).unwrap();
+        let handle = table.pin(mount, parent, 0, 0).unwrap();
         let before = handle.object.key.incarnation;
         let kept = hold.then(|| Arc::new(handle.clone()) as Arc<_>);
         removed.map.set_removed(RemovedFrom::new(parent.into(), before, b"d", kept).unwrap());
         drop(handle);
-        for ino in 100..200 { drop(table.pin(mount, ino, 0).unwrap()); }
+        for ino in 100..200 { drop(table.pin(mount, ino, 0, 0).unwrap()); }
         assert_eq!(table.get(parent).is_some(), hold);
         let from = removed.map.removed().unwrap();
-        let again = table.pin(mount, parent, 0).unwrap();
+        let again = table.pin(mount, parent, 0, 0).unwrap();
         assert_eq!(again.object.key.incarnation == from.incarnation, hold);
         drop(again);
         // The hold ends with the removed directory.
@@ -72,7 +76,7 @@ fn pages_do_not_keep_a_filesystem_that_is_gone() {
     let request = crate::vfs::WriteReq { at: crate::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
     fs.write(&node, request, &[1; 3 * 4096]).unwrap();
     let table = LiveInodes::new();
-    let handle = table.pin(mount, ino as u32, 3 * 4096).unwrap();
+    let handle = table.pin(mount, ino as u32, 3 * 4096, 0).unwrap();
     // The table's file has the pages of one that is mapped.
     let vnode = crate::vfs::VNode::shared(
         node.mount, node.ino, node.incarnation, node.size.clone(), Default::default(), node.filesystem.clone(),

@@ -514,10 +514,11 @@ impl UnixQueue {
         self.bytes -= msg.charge();
         Some(msg)
     }
-    /// Drop the first message.
+    /// Drop the first message, where it stands: taking it out would copy its 21 words.
     pub fn discard(&mut self) {
-        if let Some(msg) = self.messages.pop_front() {
+        if let Some(msg) = self.messages.front() {
             self.bytes -= msg.charge();
+            self.messages.drain(..1);
         }
     }
     pub fn consume(&mut self, n: usize) {

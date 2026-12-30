@@ -4,7 +4,8 @@
 //! inode and block bitmaps, inode table, and data blocks.
 
 use crate::block::{BlockDevice, BlockError};
-use crate::fs::ext2::file::{read_ext2_block, write_ext2_block};
+use crate::block::write_behind::Role;
+use crate::fs::ext2::file::{read_ext2_block, write_ext2_block_as};
 use crate::fs::ext2::Ext2Superblock;
 use alloc::vec::Vec;
 use core::mem;
@@ -170,7 +171,7 @@ impl Ext2BlockGroupDesc {
                 };
                 if buffer[..bytes.len()] == *bytes { continue; }
             }
-            device.write_blocks(((bgdt_block + block_index) * block_size / device_block_size) as u64,
+            device.write_as(Role::Counts, ((bgdt_block + block_index) * block_size / device_block_size) as u64,
                 block_size / device_block_size, &buffer[..block_size])?;
         }
 
@@ -255,7 +256,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
             bitmap_buf[byte_index] |= 1 << bit_index;
 
             // Write the updated bitmap back to disk
-            write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size])
+            write_ext2_block_as(device, Role::Taken, bitmap_block, block_size, &bitmap_buf[..block_size])
                 .map_err(device_error("Failed to write block bitmap"))?;
 
             // Update the free block count in the block group descriptor
@@ -272,7 +273,7 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
                 // yet, so a failure hands the block back to the bitmap.
                 let zero_buf = [0u8; 4096]; // Max block size
                 if let Err(error) =
-                    write_ext2_block(device, global_block, block_size, &zero_buf[..block_size])
+                    write_ext2_block_as(device, Role::Data, global_block, block_size, &zero_buf[..block_size])
                 {
                     let _ = free_block(device, global_block, superblock, block_groups);
                     return Err(device_error("Failed to zero allocated block")(error));
@@ -458,7 +459,7 @@ impl OrphanBlockRelease {
                     *byte &= !bit;
                 }
                 if changed {
-                    write_ext2_block(device, groups[group].bg_block_bitmap, size, &bitmap[..size])
+                    write_ext2_block_as(device, Role::Freed, groups[group].bg_block_bitmap, size, &bitmap[..size])
                         .map_err(device_error("Failed to write orphan bitmap"))?;
                 }
                 groups[group].bg_free_blocks_count = groups[group].bg_free_blocks_count.saturating_add(freed as u16);
@@ -541,7 +542,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     }
 
     // Write the updated bitmap back
-    write_ext2_block(device, bitmap_block, block_size, &bitmap_buf[..block_size]).map_err(|error| {
+    write_ext2_block_as(device, Role::Freed, bitmap_block, block_size, &bitmap_buf[..block_size]).map_err(|error| {
         super::reclaim::hold(device, false, block_num);
         device_error("Failed to write block bitmap")(error)
     })?;

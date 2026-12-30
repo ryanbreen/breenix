@@ -63,6 +63,12 @@ fn main() {
     let procfs = fs::read_to_string(source).unwrap();
     let lookup = &procfs[procfs.find("pub fn file_entry(").unwrap()..];
     fs::write(out.join("file_entry.rs"), &lookup[..lookup.find("\n}").unwrap()+2]).unwrap();
+    // How a mount that is gone gives its filesystem back.
+    let source = "../../kernel/src/fs/ext2/volume.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let volume = fs::read_to_string(source).unwrap();
+    let release = &volume[volume.find("fn release(slot").unwrap()..];
+    fs::write(out.join("ext2_release.rs"), &release[..release.find("\n}").unwrap() + 2]).unwrap();
     let start = text
         .find("#[repr(C)]\n#[derive(Clone, Copy, Default)]\nstruct Statfs")
         .unwrap();

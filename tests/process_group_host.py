@@ -27,8 +27,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
     "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal", "parent_of_process",
     "surviving_thread", "traces", "has_tracer", "held_for_tracer",
-    "first_of", "first_has_members", "is_ended_first", "end_namespace", "take_namespace_end", "take_namespace_ended",
-    "group_exited",
+    "first_of", "first_has_members", "is_ended_first", "end_namespace", "take_namespace_end",
 )).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::").replace("super::process::", "")
 # ptrace(2)'s states, without their own tests, which tools/process-needs-host-tests runs.
 ptrace = (ROOT / "kernel/src/process/ptrace.rs").read_text().split("#[cfg(test)]")[0]
@@ -80,7 +79,7 @@ PTRACE_STATES
 pub struct Process {
     /// The process's number, whichever of its threads the row is.
     pub id: ProcessId,
-    pub group_exit_reported: bool,
+    pub cpu: Account,
     pub trace: Option<Box<ptrace::Trace<ProcessId>>>,
     pub reaper: ReaperState,
     pub thread_group_id: Option<u64>,
@@ -105,11 +104,14 @@ pub struct Process {
     pub pid_ns: PidNs,
     pub members: Members,
 }
+/// Whether the process has ended (`CpuAccount::exited`).
+#[derive(Default)]
+pub struct Account(std::cell::Cell<bool>);
+impl Account { fn exited(&self) -> bool { self.0.get() } }
 impl Process {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
     fn thread_group(&self) -> ProcessId { ProcessId(self.thread_group_id.unwrap()) }
-    fn sends_sigchld(&self) -> bool { u32::from(self.exit_signal) == signal::constants::SIGCHLD }
     fn is_non_leader_thread(&self) -> bool { self.pgid.0 >= THREADS }
     // This harness has no signal mirror; retain the published credential identity.
     fn publish_identity(&self) {
@@ -180,7 +182,7 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
     }
     Process {
         id: ProcessId(group),
-        group_exit_reported: false,
+        cpu: Account::default(),
         trace: None,
         reaper: ReaperState::try_new_process().unwrap(),
         thread_group_id: Some(group),
@@ -338,7 +340,9 @@ mod survivors {
             manager.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(subreaper == 30);
             let action = &mut manager.processes.live_row_mut(&ProcessId(subreaper)).unwrap().signals.sigchld;
             (action.ignore, action.flags) = (ignore, flags);
-            manager.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
+            let ended = manager.processes.live_row_mut(&ProcessId(20)).unwrap();
+            ended.terminated = true;
+            ended.cpu.0.set(true);
             // 11 is a thread of process 10 and the parent of 21, which has a thread, 22,
             // that runs on, and of 23, which has stopped.
             manager.processes.live_row_mut(&ProcessId(11)).unwrap().pgid = ProcessId(crate::THREADS + 11);

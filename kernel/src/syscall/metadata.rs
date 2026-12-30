@@ -128,23 +128,25 @@ fn held_start(
     super::at_path::directory_start(fd, absolute, lookup)
 }
 
-pub(crate) enum StatTarget {
-    Cached(usize, crate::fs::vfs::NodeAttrs),
+pub(crate) enum StatTarget<'a> {
+    Cached(usize, &'a crate::fs::vfs::NodeAttrs),
     Walked(namei::Resolved<alloc::vec::Vec<u8>>),
 }
 
-pub(crate) fn resolve_stat_at(
+/// The attributes come from the cache through `room`, or with the walk's answer.
+pub(crate) fn resolve_stat_at<'a>(
     fd: i32,
     path: &[u8],
     follow: bool,
     cred: &Credentials,
-) -> Result<StatTarget, u64> {
+    room: &'a mut core::mem::MaybeUninit<crate::fs::vfs::NodeAttrs>,
+) -> Result<StatTarget<'a>, u64> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
     let start = held_start(fd, path.starts_with(b"/"), directory)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_START);
-    if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {
+    if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred, room) {
         return Ok(StatTarget::Cached(device, attrs));
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]

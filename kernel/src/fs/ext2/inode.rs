@@ -4,7 +4,8 @@
 //! file type detection, permissions handling, and inode reading from block devices.
 
 use crate::block::{BlockDevice, BlockError};
-use crate::fs::ext2::file::{read_ext2_block, write_ext2_block};
+use crate::block::write_behind::Role;
+use crate::fs::ext2::file::{read_ext2_block, write_ext2_block_as};
 
 /// Convert a namespace inode number to ext2's on-disk width.
 pub fn ino32(ino: u64) -> Result<u32, crate::fs::errno::Errno> {
@@ -449,7 +450,7 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     if bitmap[local as usize / 8] & bit != 0 {
         bitmap[local as usize / 8] &= !bit;
         *write_attempted = true;
-        write_ext2_block(device, group.bg_inode_bitmap, size, &bitmap[..size])
+        write_ext2_block_as(device, Role::Freed, group.bg_inode_bitmap, size, &bitmap[..size])
             .map_err(super::block_group::device_error("Failed to write inode bitmap"))?;
     } else if !*write_attempted {
         return Ok(false);
@@ -556,8 +557,10 @@ impl Ext2Inode {
 
         // Write back only the sectors containing this inode.
         for i in first_sector..sector_end {
-            device.write_block(
+            device.write_as(
+                Role::Inode,
                 start_device_block + i as u64,
+                1,
                 &block_buf[i * device_block_size..(i + 1) * device_block_size],
             )?;
         }

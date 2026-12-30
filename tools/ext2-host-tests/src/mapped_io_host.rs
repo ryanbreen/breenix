@@ -41,6 +41,11 @@ impl Handle {
 /// The pinned device, a concrete type as the kernel's `Arc<MountDevice>` is:
 /// the transfer reaches its `flush` through the `BlockDevice` trait.
 pub struct PinnedDevice(pub Box<dyn BlockDevice>);
+impl PinnedDevice {
+    pub fn write_unlocked(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        self.0.write_blocks(start, count, bytes)
+    }
+}
 impl BlockDevice for PinnedDevice {
     fn read_block(&self, start: u64, out: &mut [u8]) -> Result<(), BlockError> {
         self.0.read_block(start, out)

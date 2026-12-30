@@ -37,6 +37,7 @@ pub mod partition;
 #[cfg(target_arch = "x86_64")]
 pub mod ramdisk;
 pub mod virtio;
+pub mod write_behind;
 pub mod read_failure;
 use read_failure::VirtioReadFailure;
 #[cfg(all(feature = "testing", not(feature = "interactive")))]
@@ -602,6 +603,21 @@ pub trait BlockDevice: Send + Sync {
         }
         Ok(())
     }
+
+    /// `write_blocks` of a filesystem that says what the blocks are to it. A
+    /// device that holds writes back orders them by that, and one that does not
+    /// writes them now.
+    fn write_as(&self, role: write_behind::Role, start_block: u64, block_count: usize, buf: &[u8]) -> Result<(), BlockError> {
+        let _ = role;
+        self.write_blocks(start_block, block_count, buf)
+    }
+
+    /// What one block counts for in the cache's hits and misses. A filesystem
+    /// whose blocks are several of its disk's counts in the disk's.
+    fn cache_units(&self) -> usize { 1 }
+
+    /// Whether a write can stay in memory until a flush, or for some seconds.
+    fn holds_back(&self) -> bool { false }
 
     /// Largest whole-sector write that `write_blocks` issues in one command.
     /// Return 0 to keep the caller on the sector path.

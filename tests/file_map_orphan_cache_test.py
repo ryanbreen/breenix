@@ -91,7 +91,8 @@ fn pending(&self,_cursor:u32)->Option<Vec<Rc<Object>>>{
 }
 fn has_pending(&self)->bool{self.pending.get()}
 }
-struct Ext2Fs{live_inodes:Registry,finalization_cursor:u32,fail_disk:bool,disk_calls:usize,read_only:bool}
+struct Stopped(Cell<bool>);impl Stopped{fn is_set(&self)->bool{self.0.get()}}
+struct Ext2Fs{live_inodes:Registry,finalization_cursor:u32,fail_disk:bool,disk_calls:usize,read_only:bool,stopped:Stopped}
 impl Ext2Fs{
 fn is_read_only(&self)->bool{self.read_only}
 fn finalize_orphans(&mut self,objects:&[Rc<Object>],budget:&mut usize)->Finalize{
@@ -107,7 +108,7 @@ fn main(){
     assert!(empty.unused());assert!(!empty.map.discard_unobserved(&mut 64));
     let object=Rc::new(Object{map:Map{pages:Cell::new(4003)}});
     let mut fs=Ext2Fs{live_inodes:Registry{object:object.clone(),pending:Cell::new(true),refuse:Cell::new(false)},
-        finalization_cursor:0,fail_disk:true,disk_calls:0,read_only:false};
+        finalization_cursor:0,fail_disk:true,disk_calls:0,read_only:false,stopped:Stopped(Cell::new(false))};
     for _ in 0..62{
         let before=object.map.pages.get();assert_eq!(fs.finalize_pending_orphans(),Finalize::More);
         assert_eq!(before-object.map.pages.get(),64);assert_eq!(fs.disk_calls,0);
@@ -121,6 +122,9 @@ fn main(){
     fs.live_inodes.refuse.set(false);
     object.map.pages.set(3);fs.read_only=true;
     assert_eq!(fs.finalize_pending_orphans(),Finalize::Idle);assert_eq!(object.map.pages.get(),3);
+    // `settle_stopped` drops them, without the disk.
+    fs.read_only=false;fs.stopped.0.set(true);let calls=fs.disk_calls;
+    assert_eq!(fs.finalize_pending_orphans(),Finalize::Idle);assert_eq!(fs.disk_calls,calls);
 }
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)

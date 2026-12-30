@@ -560,6 +560,7 @@ use core::panic::PanicInfo;
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {{ loop {{}} }}
 mod memory {{
+    pub mod file_map {{ pub fn store_unwaited(_: u64, _: &[u8]) -> usize {{ 0 }} }}
     pub mod layout {{
         mod aarch64_const {{
 {constants(arm, {"USERSPACE_BASE", "USER_STACK_REGION_START", "USER_STACK_REGION_END"})}

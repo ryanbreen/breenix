@@ -1,6 +1,7 @@
 //! Exercise the filesystem interface, cache and BreenFS guest volumes.
 mod breenfs_flushes;
 mod cache_reread;
+mod ext2_disk;
 mod filesystem_read;
 mod archive_metadata;
 mod storage_needs;
@@ -34,7 +35,7 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
     ]),
     category("buffer-cache", "The shared buffer cache: verified misses, write groups and flush ordering", &[
         case("reread-from-cache", "A second file read issues no device reads", reread_from_cache),
-        case("write-through", "Writes reach the device before returning", write_through),
+        case("synced-writes-on-disk", "On ext2, a write through O_SYNC and one before fsync are on the disk when the call returns, and a plain write is seen at once by another program and is on the disk after sync", synced_writes_on_disk),
         case("fsync-flush", "fsync flush follows the file's last device write", fsync_flush),
         case("o-sync-flush", "Each write through O_SYNC or O_DSYNC flushes the disk before it returns", o_sync_flush),
     ]),
@@ -113,7 +114,7 @@ fn root_is_breenfs() -> CaseResult {
 fn io<T>(result: std::io::Result<T>) -> Result<T, String> { result.map_err(|e| e.to_string()) }
 
 #[derive(Debug)]
-struct CacheCounters { hits: u64, misses: u64, reads: u64, writes: u64, write_seq: u64, pending: u64, flush_seq: u64 }
+struct CacheCounters { hits: u64, misses: u64, reads: u64, write_seq: u64, flush_seq: u64 }
 
 fn cache_counters() -> Result<CacheCounters, String> {
     let text = io(fs::read_to_string("/proc/block/cache"))?;
@@ -129,8 +130,8 @@ fn cache_counters() -> Result<CacheCounters, String> {
     if rows.len() != names.len() || rows.iter().zip(names).any(|(row, name)| row.0 != name) {
         return Err(format!("invalid cache counter table: {text:?}"));
     }
-    Ok(CacheCounters { hits: rows[0].1, misses: rows[1].1, reads: rows[2].1, writes: rows[3].1, write_seq: rows[3].2,
-        pending: rows[4].1, flush_seq: rows[5].2 })
+    Ok(CacheCounters { hits: rows[0].1, misses: rows[1].1, reads: rows[2].1, write_seq: rows[3].2,
+        flush_seq: rows[5].2 })
 }
 
 struct CacheFile(PathBuf);
@@ -228,18 +229,43 @@ fn ext2_cache_file(name: &str) -> Result<(CacheFile, File), CaseError> {
     Ok((path, file))
 }
 
-fn write_through() -> CaseResult {
-    let (_path, mut file) = ext2_cache_file("write-through")?;
-    for byte in 0..4u8 {
-        let before = cache_counters()?;
-        let data = [byte; 4096];
-        let written = io(file.write(&data))?;
-        let after = cache_counters()?;
-        check(written == data.len(), &format!("short write: {written}"))?;
-        check(after.writes > before.writes && after.pending == 0,
-            &format!("write did not complete: {before:?} -> {after:?}"))?;
+/// write(2): "A successful return from write() does not make any guarantee that
+/// data has been committed to disk." open(2) has that for O_SYNC, fsync(2) for
+/// what came before it, and sync(2) for everything. What the disk has is read
+/// from the disk, past the mount.
+fn synced_writes_on_disk() -> CaseResult {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_SYNC: i32 = 0o4010000;
+    extern "C" {
+        fn sync();
     }
-    Ok(())
+    let (path, file) = ext2_cache_file("synced-writes")?;
+    let name = path.0.to_str().ok_or("the file's path")?;
+    let device = ext2_disk::device_of(name)?.ok_or("the file's mount has no disk")?;
+    let mut content = Vec::new();
+    let mut write = |file: &File, byte: u8| {
+        let at = content.len() as u64;
+        content.resize(content.len() + 3000, byte);
+        io(file.write_all_at(&[byte; 3000], at)).map(|()| content.clone())
+    };
+    let on_disk = |after: &str, expected: &[u8]| {
+        let found = ext2_disk::read(&device, name)?;
+        let same = found.iter().zip(expected).take_while(|(found, expected)| found == expected).count();
+        check(found == expected, &format!("after {after}, {device} has {} bytes of the file, and {same} of {} as written",
+            found.len(), expected.len()))
+    };
+    let through = io(File::options().write(true).custom_flags(O_SYNC).open(&path.0))?;
+    on_disk("a write through O_SYNC", &write(&through, b'o')?)?;
+    let expected = write(&file, b'f')?;
+    io(file.sync_all())?;
+    on_disk("fsync", &expected)?;
+    let expected = write(&file, b'p')?;
+    let seen = io(Command::new("/bin/cat").arg(&path.0).output())?;
+    check(seen.status.success() && seen.stdout == expected,
+        &format!("cat ended with {}, and got {} bytes of {}", seen.status, seen.stdout.len(), expected.len()))?;
+    // SAFETY: sync(2) takes nothing.
+    unsafe { sync() };
+    on_disk("sync", &expected)
 }
 
 /// The root file's fsync. On ext2 the flush goes through the buffer cache
@@ -300,7 +326,7 @@ fn o_sync_flush() -> CaseResult {
     const O_DSYNC: i32 = 0o10000;
     const O_SYNC: i32 = 0o4010000;
     if filesystem_root::declared()? != filesystem_root::RootFs::Breenfs {
-        // ext2's writes are on the device when they return, and are not counted here.
+        // synced-writes-on-disk looks at ext2's disk itself.
         return Ok(());
     }
     let path = CacheFile::new("o-sync");

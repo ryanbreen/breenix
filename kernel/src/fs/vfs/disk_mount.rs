@@ -7,7 +7,7 @@ use super::{
     mount_request::{DiskWords, FatOptions},
     FileSystem, MountFlags,
 };
-use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice};
+use crate::block::{claims::{look_or_claim, Claim, Extent, Found}, loops, mount_device::MountDevice, write_behind::Stopped};
 use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
 use crate::syscall::{errno::*, userptr};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -79,7 +79,8 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
             mount(device, claim, id, words, &mut publish)?;
         }
         Words::Fat(options) => {
-            let device = Box::try_new(MountDevice::new(device, claim, Arc::default(), true)).map_err(|_| ENOMEM as u64)?;
+            let stopped = Arc::try_new(Stopped::new(|| ())).map_err(|_| ENOMEM as u64)?;
+            let device = Box::try_new(MountDevice::new(device, claim, stopped, true)).map_err(|_| ENOMEM as u64)?;
             let fs = Fat::new(id, device, options, flags.read_only)?;
             if let Err(error) = publish(fs.clone(), fs.root()?, flags.read_only) {
                 let _ = fs.shutdown("mount", u64::MAX);

@@ -1100,14 +1100,13 @@ extern "x86-interrupt" fn page_fault_handler(
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
             let regime = crate::memory::fault::Regime::enter(false, may_retry, true);
             let addr = x86_64::VirtAddr::new(cr2);
-            let resolved = if is_potential_cow {
-                handle_cow_fault(addr, error_code, cr3, false, &regime)
-            } else {
-                (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
+            // A page of a shared file mapping that takes no stores yet
+            // (`file_map::Stores`) is a write protection fault too.
+            let resolved = (is_potential_cow && handle_cow_fault(addr, error_code, cr3, false, &regime))
+                || (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                     && handle_stack_growth(addr, cr3, false, &regime))
-                    || file_mapping_fault(cr2, error_code, cr3, false, &regime)
-                        == crate::memory::file_map::FaultOutcome::Resolved
-            };
+                || file_mapping_fault(cr2, error_code, cr3, false, &regime)
+                    == crate::memory::file_map::FaultOutcome::Resolved;
             drop(regime);
             if !resolved {
                 // SAFETY: redirects this kernel-mode frame to a label in the
