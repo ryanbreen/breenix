@@ -48,6 +48,10 @@ pub(super) static SLAB_STAMP_FAILED: AtomicU64 = AtomicU64::new(0);
 /// slab_settle_spins_max=`), against `SLAB_SETTLE_SPINS` (DEV-166(5)).
 pub(super) static SLAB_SETTLE_SPUN: AtomicU64 = AtomicU64::new(0);
 pub(super) static SLAB_SETTLE_SPUN_MAX: AtomicU64 = AtomicU64::new(0);
+/// The epoch of the last reading release begun.
+pub fn last_release() -> u64 {
+    RELEASE_LAST.load(Ordering::Relaxed)
+}
 /// Whether a reading release is running (`ReleaseTurn`).
 pub(super) static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Span operations begun and ended (`SpanOp`).

@@ -61,19 +61,19 @@ pub(crate) mod stage {
 /// The frame is allocated and zeroed under the mapping lock alone and
 /// installed under the page-table lock only if the page is still absent
 /// (`install_absent`): another fault on the same page may have installed it
-/// first. A private anonymous fault that continues its VMA's last forward
-/// run maps the pages after it too (`fault_ahead`). No PROCESS_MANAGER, and
+/// first. A private anonymous fault that continues its VMA's last run, up or
+/// down, maps the pages on from it too (`fault_ahead`). No PROCESS_MANAGER, and
 /// no sleep: the signal of an access that cannot complete is the caller's to
 /// raise. A fault taken on an absent entry (`absent`) whose page another
-/// fault has mapped since runs again (`fault_ahead::fill`). The pages from
-/// `limit` up are not looked at: the first of them is in swap.
+/// fault has mapped since runs again (`fault_ahead::fill`). No page outside
+/// `clear` is looked at: one can be in swap.
 pub(crate) fn handle_fault(
     space: &super::address_space::AddressSpace,
     mapping: &super::address_space::Mapping,
     address: u64,
     access: Access,
     absent: bool,
-    limit: u64,
+    clear: core::ops::Range<u64>,
 ) -> FaultOutcome {
     let Some(vma) = mapping.vmas.find(address) else {
         return FaultOutcome::NotFile;
@@ -115,7 +115,7 @@ pub(crate) fn handle_fault(
     stage::mark(stage::LOOKUP);
     // A reserved VMA's fill ends before it plans a run (`fault_ahead::fill`).
     let region = super::fault_ahead::Region {
-        end: vma.end.as_u64().min(limit),
+        range: vma.start.as_u64().max(clear.start)..vma.end.as_u64().min(clear.end),
         reserved: vma.reservation != 0,
         ahead: super::fault_ahead::goes_ahead(vma.flags.bits(), prot.bits(), vma.shm.is_some())
             .then_some(&vma.ahead),

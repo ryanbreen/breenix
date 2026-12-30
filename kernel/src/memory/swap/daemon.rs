@@ -63,6 +63,11 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
     Some((passes, seen))
 }
 
+/// The last area was given up: `swapd` needs its spare tables no longer.
+pub(super) fn rest() {
+    WAKE.notify_all();
+}
+
 fn swapd() {
     let _paging = park::Paging::new();
     let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
@@ -70,7 +75,7 @@ fn swapd() {
     // once a second device is short.
     let (mut batch, mut late) = (Batch::new(), Batch::new());
     loop {
-        let asked = || WANTED.load(Ordering::SeqCst) != 0;
+        let asked = || WANTED.load(Ordering::SeqCst) != 0 || !super::on() && !batch.spare.is_empty();
         let retry = late.waiting().then(|| super::now() + RETRY_NS);
         let _ = park::wait(&WAKE, asked, retry, WaitMode::Uninterruptible);
         // Read before the pass, so what comes free during it counts.
@@ -79,6 +84,9 @@ fn swapd() {
         let mut freed = late.write() + batch.write();
         set_short(&mut batch, &mut late);
         if want == 0 {
+            if !super::on() {
+                batch.spare = Default::default();
+            }
             continue;
         }
         // An earlier pass can have taken this request's zones with its own.

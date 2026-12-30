@@ -7282,6 +7282,18 @@
    "file": "kernel/src/task/fallible.rs",
    "owner": "E1-13",
    "status": "converted",
+   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
+   "rollback": "before any row moves",
+   "functions": [
+    "keep_queue_room",
+    "keep_room"
+   ],
+   "reason": "The replacement takes try_reserve_exact before append moves the rows into it."
+  },
+  {
+   "file": "kernel/src/task/fallible.rs",
+   "owner": "E1-13",
+   "status": "converted",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
@@ -7292,6 +7304,17 @@
     "try_to_vec"
    ],
    "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved left with E2.8's merge, whose hand-off moves no row's superseded roots."
+  },
+  {
+   "file": "kernel/src/task/scheduler/deadline_heap.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
+   "rollback": "before any row moves",
+   "functions": [
+    "DeadlineHeap::keep_total"
+   ],
+   "reason": "The replacement takes try_reserve_exact before append moves the rows into it."
   },
   {
    "file": "kernel/src/task/scheduler/deadline_heap.rs",

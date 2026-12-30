@@ -3444,6 +3444,8 @@ const PROCESS_ROW_MAP_READERS: &[&str] = &[
     // Room for a row, which `insert` or `put` then fills.
     "reserve",
     "reserve_place",
+    // The room past the rows goes back; no row leaves.
+    "release_spare",
 ];
 
 fn process_row_map_mutation_offsets(source: &str, mask: &[bool]) -> Vec<(usize, String)> {

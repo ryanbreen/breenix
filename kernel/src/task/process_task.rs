@@ -71,7 +71,8 @@ static DEFERRED_FAULT_EXIT_BUFFERS: [DeferredFaultExitBuffer; scheduler::MAX_CPU
 /// It has room for each listed thread from before the thread runs
 /// (`reserve_fault_exit_room`), so an exit is never refused for want of memory:
 /// a thread has one entry at most, and an entry that is run gives its room back
-/// to the list, which does not shrink.
+/// to the list, which shrinks only to the room its threads are owed
+/// (`release_fault_exit_spare`).
 static DEFERRED_FAULT_EXIT_OVERFLOW: spin::Mutex<alloc::collections::VecDeque<u64>> =
     spin::Mutex::new(alloc::collections::VecDeque::new());
 
@@ -84,6 +85,15 @@ pub(crate) fn reserve_fault_exit_room(threads: usize) -> Result<(), crate::task:
             .lock()
             .try_reserve(threads + scheduler::MAX_CPUS)
             .map_err(|_| crate::task::fallible::NoMemory)
+    })
+}
+
+/// Give back the room past what `reserve_fault_exit_room` holds for `threads` threads.
+pub(crate) fn release_fault_exit_spare(threads: usize) -> bool {
+    crate::arch_without_interrupts(|| {
+        let mut overflow = DEFERRED_FAULT_EXIT_OVERFLOW.lock();
+        let owed = overflow.len() + threads + scheduler::MAX_CPUS;
+        crate::task::fallible::keep_queue_room(&mut overflow, owed)
     })
 }
 
@@ -2478,7 +2488,7 @@ fn boot_finish_reclaim_pass(boot_test_owned: bool) {
 #[path = "reclaim_queue.rs"]
 mod reclaim_queue;
 pub use reclaim_queue::{reserve_process_reclaim, ReclaimRoom};
-pub(crate) use reclaim_queue::{enqueue_process_reclaim, enqueue_reserved_process_reclaim};
+pub(crate) use reclaim_queue::{enqueue_process_reclaim, enqueue_reserved_process_reclaim, release_reclaim_spare};
 use reclaim_queue::{push_pending_or_abandon, taken_from_queue, unpark_sweep_with_snapshot};
 
 #[path = "exit_receipt.rs"]

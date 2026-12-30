@@ -421,6 +421,17 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of
   them is its kept empty span) and `used_bytes`.
+- After the verdict's detail, `SUITE_MEMORY_DETAIL <id> new holder epoch=<release> bytes=<bytes>
+  blocks=<n> callers=<offset>,...` names who asked for the kernel heap's blocks above a page
+  that were taken between the two readings and are held still: the return addresses on the
+  stack that asked, the nearest first, as offsets in the kernel's code. `holders_unnamed` sums the blocks
+  without a row of their own. `scripts/heap-holders.py SERIAL-LOG KERNEL` prints the pages and the
+  functions of each. Only a suite boot keeps the table (`kernel/src/memory/heap_holders.rs`), and
+  only ARM64's names the callers.
+- The tables of threads and processes keep the room of the most there were at once, so the release
+  gives back what is past the threads, processes, and reservations there are (`task::release_spare`).
+  The room was 16 to 20 pages after `users`, whose limit cases make many. After the last swapoff,
+  `swapd` gives back the tables that it kept to swap with when memory has run out.
 - A daemon that lives through both readings is the suite's memory, so a daemon's resident
   set must not grow with what a suite asks of it: smbfsd writes each page of its two 64 KiB
   I/O buffers before its first request, so they are resident at both readings (gui-apps' SMB

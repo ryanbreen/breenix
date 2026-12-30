@@ -228,6 +228,7 @@ pub struct Row {
     pub members: Members,
 }
 pub struct Cred { pub uid: Kuid }
+impl Cred { pub fn leave(&mut self) {} }
 impl Default for Cred { fn default() -> Self { Self { uid: Kuid::ROOT } } }
 /// A CPU account with nothing on it (the reap's credit is not what is tested).
 #[derive(Default)]

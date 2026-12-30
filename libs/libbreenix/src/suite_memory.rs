@@ -143,6 +143,8 @@ fn boot_settled() -> bool {
 #[derive(Clone)]
 pub struct Sample {
     pub free: u64,
+    /// The complete reading release that stamped these figures; 0 without one.
+    pub release: u64,
     heap_free_kb: u64,
     owners: Vec<(String, u64)>,
     receipts: u64,
@@ -234,9 +236,9 @@ struct ArenaSlack {
     slack: u64,
 }
 
-/// A complete reading release's stamp: its free count, the span arenas
-/// and the slab size classes.
-type Stamp = (u64, Vec<ArenaSlack>, Vec<ClassSlack>, Option<CacheStamp>);
+/// A complete reading release's stamp: its number and free count, the span
+/// arenas and the slab size classes.
+type Stamp = (u64, u64, Vec<ArenaSlack>, Vec<ClassSlack>, Option<CacheStamp>);
 
 /// The last complete reading release's stamp in `/proc/breenix/kmem`: the
 /// free pages it recorded after it (`span_release ... free_pages=`), the
@@ -296,6 +298,7 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
         return Ok(None);
     }
     Ok(Some((
+        last,
         free,
         arenas.into_iter().map(|(_, arena)| arena).collect(),
         classes.into_iter().map(|(_, class)| class).collect(),
@@ -339,12 +342,12 @@ fn read() -> Result<Sample, String> {
     let reclaim_outstanding = reclaim_outstanding.ok_or("/proc/breenix/frames has no reclaim outstanding row")?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas, classes, cache) = match release_stamp(&kmem)? {
-        Some((free, arenas, classes, cache)) => (free, Some(arenas), classes, cache),
-        None => (mem_free, None, Vec::new(), None),
+    let (release, free, arenas, classes, cache) = match release_stamp(&kmem)? {
+        Some((release, free, arenas, classes, cache)) => (release, free, Some(arenas), classes, cache),
+        None => (0, mem_free, None, Vec::new(), None),
     };
     Ok(Sample {
-        free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None,
+        free, release, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None,
         classes, class_floor: Vec::new(), cache,
     })
 }
@@ -406,7 +409,7 @@ fn closing_stamp(sample: &Sample) -> Result<(Vec<ArenaSlack>, Vec<ClassSlack>), 
     release_caches().map_err(|error| std::format!("the closing release was not complete: {error}"))?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas, classes, cache) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
+    let (_, free, arenas, classes, cache) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
     let held = sample.arenas.as_deref().ok_or("the reading's span arenas were not from one complete release")?;
     if free != sample.free {
         return Err(std::format!("the free count moved from {} to {}", sample.free, free));

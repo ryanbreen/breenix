@@ -1563,6 +1563,7 @@ impl Suite {
             if self.gui { crate::suite_stage::memory_owners("after"); }
             if let (Some(before), Some(after)) = (before.as_ref(), after.as_ref()) {
                 emit(&memory_record::verdict_detail(self.id, before, after));
+                memory_holders(self.id, before.release..after.release);
             }
             let (line, reclaimed) = memory_record::verdict(self.id, before.as_ref(), after.as_ref());
             emit(&line);
@@ -1839,6 +1840,19 @@ fn memory_heap_detail(id: &str, when: &str) {
     }
 }
 
+/// Who asked for the heap blocks above a page that were taken between the two
+/// readings' `releases` and are held still (`kernel/src/memory/heap_holders.rs`).
+/// `scripts/heap-holders.py` names the callers.
+fn memory_holders(id: &str, releases: std::ops::Range<u64>) {
+    let Ok(kmem) = std::fs::read_to_string("/proc/breenix/kmem") else { return };
+    for line in kmem.lines().filter(|line| line.starts_with("holder")) {
+        let epoch = line.split_whitespace().find_map(|word| word.strip_prefix("epoch=")?.parse::<u64>().ok());
+        if epoch.map_or(true, |epoch| releases.contains(&epoch)) {
+            emit(&std::format!("SUITE_MEMORY_DETAIL {id} new {line}"));
+        }
+    }
+}
+
 fn gui_memory_census(action: u64) -> i64 {
     use crate::gpu::abi::{test_control::{resident_census as op, RESIDENT_CENSUS}, SYS_TEST_CONTROL};
     let call = || {
@@ -1874,7 +1888,7 @@ fn memory_failure_detail(id: &str) {
     // with no live object show here and not in the frame owners (DEV-139).
     match std::fs::read_to_string("/proc/breenix/kmem") {
         Ok(kmem) => {
-            for line in kmem.lines() {
+            for line in kmem.lines().filter(|line| !line.starts_with("holder")) {
                 emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem {line}"));
             }
         }

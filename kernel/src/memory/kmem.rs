@@ -797,6 +797,7 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     super::frame_allocator::write_zone_stats(out)?;
     super::kva::write_stats(out)?;
     super::large::write_stats(out)?;
+    super::heap_holders::write(out)?;
     write_slab_stamp(out)
 }
 

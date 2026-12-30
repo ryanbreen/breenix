@@ -325,6 +325,7 @@ pub(crate) fn turn_on(
     // swapon(2): EPERM when the most areas there can be are on.
     added.map(|_| ()).map_err(|_refused| {
         ON.fetch_sub(1, Ordering::Relaxed);
+        daemon::rest();
         EPERM as u64
     })
 }
@@ -383,6 +384,7 @@ fn empty(index: usize) -> Result<Option<u8>, u64> {
         };
         if let Some(area) = removed {
             ON.fetch_sub(1, Ordering::Relaxed);
+            daemon::rest();
             set_aside();
             // The claim, the device, and the slots go with no lock held.
             let device = crate::block::loops::number_of(area.device.device.extent().disk);

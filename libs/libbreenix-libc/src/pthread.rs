@@ -113,7 +113,10 @@ impl Lock {
 }
 
 unsafe fn map(len: usize, prot: u64) -> *mut u8 {
-    let r = raw::syscall6(nr::MMAP, 0, len as u64, prot, 0x22, u64::MAX, 0) as i64;
+    map_as(len, prot, 0x22)
+}
+unsafe fn map_as(len: usize, prot: u64, flags: u64) -> *mut u8 {
+    let r = raw::syscall6(nr::MMAP, 0, len as u64, prot, flags, u64::MAX, 0) as i64;
     if r < 0 {
         null_mut()
     } else {
@@ -305,7 +308,8 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
     };
     let mut base = cached_mapping(len, guard);
     if base.is_null() {
-        base = map(len, 3);
+        // MAP_STACK: no page is mapped before the thread asks for it.
+        base = map_as(len, 3, 0x2_0022);
         if base.is_null() {
             return null_mut();
         }

@@ -173,6 +173,9 @@ impl Capabilities {
     pub const ROOT: Self =
         Self { effective: ALL, permitted: ALL, inheritable: 0, bounding: ALL, ambient: 0, securebits: 0 };
 
+    pub const NONE: Self =
+        Self { effective: 0, permitted: 0, inheritable: 0, bounding: 0, ambient: 0, securebits: 0 };
+
     /// Whether the effective set holds `cap`, which is a right only over what the
     /// thread's own user namespace owns (`user_ns::holds_over`).
     fn has(&self, cap: u32) -> bool {

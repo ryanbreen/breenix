@@ -104,6 +104,23 @@ fn early_wakes_do_not_grow_a_reserved_heap() {
 }
 
 #[test]
+fn a_heap_gives_back_the_room_past_its_threads() {
+    let mut heap = DeadlineHeap::new();
+    heap.reserve_total(500).unwrap();
+    for tid in 0..6 {
+        heap.push(Reverse((100 - tid, tid)), |_, _| true);
+    }
+    assert_eq!(refusing(|| assert!(!heap.keep_total(8))), 1);
+    assert!(heap.capacity() >= 500 && heap.len() == 6);
+    assert!(heap.keep_total(8));
+    assert_eq!(heap.capacity(), 8);
+    // The room it keeps is enough for the threads it has it for.
+    assert_eq!(refusing(|| (6..8).for_each(|tid| heap.push(Reverse((100 - tid, tid)), |_, _| true))), 0);
+    assert!(heap.keep_total(3) && heap.len() == 8);
+    assert_eq!(std::iter::from_fn(|| heap.pop()).map(|entry| entry.0 .1).collect::<Vec<_>>(), [7, 6, 5, 4, 3, 2, 1, 0]);
+}
+
+#[test]
 fn a_repeated_deadline_fits_a_full_heap() {
     // One thread re-arms the same deadline while the heap is full of live
     // entries of others: the entry it already has times out its wait.

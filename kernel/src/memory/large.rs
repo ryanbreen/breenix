@@ -49,7 +49,7 @@ struct Locked {
 #[path = "large_spans.rs"]
 mod large_spans;
 use large_spans::{drain_retained, span_allocate, span_free, Released, SPANS_MAPPED, SPANS_UNMAPPED};
-pub use large_spans::{release_kept_spans, write_stats};
+pub use large_spans::{last_release, release_kept_spans, write_stats};
 
 impl Locked {
     const fn new(id: usize) -> Self {
