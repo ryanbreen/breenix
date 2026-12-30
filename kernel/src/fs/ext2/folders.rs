@@ -31,7 +31,7 @@ const NOT_READ: &str = "Failed to read directory data";
 const NOT_WRITTEN: &str = "Failed to write directory block";
 
 /// Whether `record` is no room for a name, but the end of a block.
-pub(super) fn is_tail(record: &[u8]) -> bool {
+pub fn is_tail(record: &[u8]) -> bool {
     record.starts_with(TAIL)
 }
 
