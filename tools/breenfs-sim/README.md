@@ -43,6 +43,11 @@ last operation started, no earlier than the last change, before its fsync, to ea
 fsync was acknowledged. `BREENFS_SIM_CRASH_SELFTEST=1` runs the negative control (a device that
 loses its last completed flush), which must fail.
 
+Two groups of workloads write in place: five write a file's own bytes again before and after a
+commit, and six writers that take turns write pages of their files again and make small files
+before, during, and after one commit. There each recovered page must be one whole version, no
+older than the last one an fsync confirmed.
+
 `full` also fills a volume to ENOSPC with data and with files, and runs the named fault sites
 (space allocation, sync receipt, cold node read, inode copy, dirty page, commit node), each in a
 child process because a refused infallible allocation aborts.
