@@ -164,6 +164,11 @@ with Breenix's own programs, and the shared C library and its loader, `/lib/libc
 commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
+No whole sync brings what only our tests need (`for_tests` in `scripts/cloud/left_out.py`). Of what a box has of that, it
+retires the files that an earlier whole sync installed and that still have the same bytes. It takes nothing else: no
+account, group, key, or home, and no file that the record does not know, because the image brought it. If such things
+of the tests are left, the sync says so in one line at its end, with the commands that remove them.
+
 Such a whole sync brings the defaults of `/etc` too, in `/usr/share/factory/etc`, and then runs `/sbin/etc-reconcile`
 on the box, which does what the box's next start would do ([layout](../../docs/users/layout.md)): a new file goes to
 `/etc`, a file that nobody changed takes its new text, and one that somebody changed stays, and gets the new
@@ -183,7 +188,7 @@ older one. A fifth line then names it, here and after each later sync, until one
 The record does not list the libraries and the programs of `userspace/programs`: that sync alone names them, and only one
 with `--commit` and no names brings them forward.
 
-For a box whose configuration has `"cloud": true`, a sync leaves out what the image does: the test programs, the
+For a box whose configuration has `"cloud": true`, a sync also leaves out what the image does: the test programs, the
 defaults of `/etc` that are the machine's own, and some services. `scripts/cloud/left_out.py` has the one list. An older
 bdev, which does not filter the services, gets the answer that leaves their table out. The
 record of such a box outlasts a new kernel. A box

@@ -268,7 +268,7 @@ boot_once() {
     mkdir -p "$dir"
     CURRENT_SERIAL="$dir/serial.txt"
     local ext2="$dir/ext2-writable.img"
-    cp "$EXT2_DISK" "$ext2"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$ext2"
 
     qemu_host_lock_acquire
     timeout 40 python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \

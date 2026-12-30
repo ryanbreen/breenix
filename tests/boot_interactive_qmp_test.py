@@ -87,6 +87,8 @@ class BootInteractiveQmpTest(unittest.TestCase):
         shutil.copytree(ROOT / "docs", self.root / "docs")
         (scripts / "boot-commit.sh").write_text("boot_commit() { echo test; }\n")
         self.executable(scripts / "write-boot-target.sh", '#!/bin/sh\nexit 0\n')
+        # The disk that a test makes here has its suites already.
+        (scripts / "test_image.py").write_text(f"print({str(self.root / 'target/ext2-aarch64.img')!r})\n")
         (scripts / "host-slots.sh").write_text("\n".join(
             f"{name}() {{ :; }}" for name in (
                 "host_slots_start", "host_slot_acquire", "host_slot_serial",

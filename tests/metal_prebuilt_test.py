@@ -361,7 +361,7 @@ class PortableRootTest(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'root'
-            home = root / 'etc/breenix/test-ssh/home/.ssh'
+            home = root / 'home/person/.ssh'
             home.mkdir(parents=True)
             (home / 'authorized_keys').write_bytes(b'fixture-key\n')
             (home / 'authorized_keys').chmod(0o600)
@@ -388,13 +388,13 @@ class PortableRootTest(unittest.TestCase):
             self.assertRegex(stat('/plain'), r'User:\s+0\s+Group:\s+0')
             self.assertIn('Links: 2', stat('/linked'))
             self.assertRegex(stat('/var/log/auth.log'), r'User:\s+0\s+Group:\s+4')
-            self.assertRegex(stat('/etc/breenix/test-users/ua'), r'User:\s+2001\s+Group:\s+2001')
+            self.assertRegex(stat('/home/person'), r'User:\s+2000\s+Group:\s+2000')
             self.assertRegex(stat('/usr/bin/sudo'), r'Mode:\s+04755')
             self.assertIn('Links: 2', stat('/usr/libexec/breenix/rust-std-child_test'))
             self.assertEqual(subprocess.check_output([debugfs, '-R',
                 b'cat /usr/libexec/breenix/rust-std-child_test\xff', str(image)],
                 stderr=subprocess.DEVNULL), b'fixture child')
-            self.assertRegex(stat('/etc/breenix/test-ssh/home/.ssh/authorized_keys'),
+            self.assertRegex(stat('/home/person/.ssh/authorized_keys'),
                              r'Mode:\s+0600')
             self.assertEqual(subprocess.check_output([debugfs, '-R', 'cat /plain', str(image)],
                                                      stderr=subprocess.DEVNULL), b'payload\x00bytes')

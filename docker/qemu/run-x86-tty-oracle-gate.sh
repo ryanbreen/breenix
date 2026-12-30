@@ -233,6 +233,7 @@ if [ ! -f "$EXT2_IMG" ]; then
     echo "Re-run with --rebuild-userspace to build userspace and create it."
     false
 fi
+EXT2_IMG=$(python3 "$BREENIX_ROOT/scripts/test_image.py" x86_64)
 
 rm -rf "$OUTPUT_ROOT"
 mkdir -p "$OUTPUT_ROOT"

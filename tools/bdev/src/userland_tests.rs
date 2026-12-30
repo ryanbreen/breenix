@@ -2591,7 +2591,7 @@ fn a_cloud_machine_gets_the_defaults_of_etc_with_its_own_services() {
         fixture.built("usr/share/factory/etc/profile", "new", "644"),
         fixture.built("usr/share/factory/etc/passwd", "root", "644"),
     ]);
-    assert_eq!(left_out(&repo, &wanted).unwrap(), ["/usr/share/factory/etc/passwd"]);
+    assert_eq!(left_out(&repo, &wanted, true).unwrap(), ["/usr/share/factory/etc/passwd"]);
     cloud_services(&repo, &fixture.path("built"), &mut wanted).unwrap();
     let text = fs::read_to_string(fixture.path("built").join(table)).unwrap();
     assert!(text.contains("[sshd]\ncommand = /usr/sbin/sshd -D\n") && !text.contains("bdm"), "{text}");
@@ -2643,4 +2643,69 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
     // The syncs of a cloud machine left the defaults out, before they said so.
     let lines = parts(repo, &programs, &record, None, true, &old, None);
     assert_eq!([&lines[1], &lines[3]], ["files of /etc: of its image", "toolchain: none"]);
+}
+
+#[test]
+fn a_whole_sync_takes_of_the_tests_only_what_a_sync_installed_and_names_the_rest() {
+    let fixture = Fixture::new();
+    let write = |path: &str, text: &str| {
+        let path = fixture.path("box").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+    let (ua, ub) = ("ua:x:2001:2001::/etc/breenix/test-users/ua:/bin/bsh", "ub:x:2002:2002::/etc/breenix/test-users/ub:/bin/bsh");
+    let mut ours = test_files::Ours::read(&format!(
+        "file\t{0}\t/hello.txt\nfile\t{0}\t/lines.txt\nfolder\t/usr/libexec/breenix/test\nfolder\t/etc/breenix/test-ssh\n\
+         account\t{ua}\naccount\t{ub}\n",
+        digest("Hello")
+    ))
+    .unwrap();
+    ours.suites = ["suite-fs", "suite-users", "suite-image"].map(str::to_owned).into();
+    fixture.with(|live| {
+        assert_eq!(live.tests_left(&ours).unwrap(), None);
+        // The first sync installed three files, and one of them has other bytes now.
+        let test = "usr/libexec/breenix/test/nested.txt";
+        let first = Tree::from([
+            fixture.built("sbin/suite-users", "users", "755"),
+            fixture.built("sbin/suite-fs", "fs", "755"),
+            fixture.built(test, "nested", "644"),
+        ]);
+        fs::create_dir_all(fixture.path("box/usr/libexec/breenix/test")).unwrap();
+        sync_to(&fixture, live, "first", 1, &first).unwrap();
+        fixture.installed("sbin/suite-fs", "changed");
+        // The image put these there, and a person gave ua another key and a group.
+        let own = [
+            ("sbin/suite-image", "image"),
+            ("sbin/suite-mine", "mine"),
+            ("hello.txt", "Hello"),
+            ("lines.txt", "Mine"),
+            ("etc/passwd", &format!("root:x:0:0::/root:/bin/sh\n{ua}\n{}\n", ub.replace("/bin/bsh", "/bin/sh"))),
+            ("etc/group", "ua:x:2001:\nug:x:2100:\nfriends:x:3000:ua\n"),
+            ("etc/breenix/test-ssh/id_ed25519", "secret"),
+            ("etc/breenix/test-users/ua/.ssh/authorized_keys", "ssh-ed25519 OTHER breenix-test-image\n"),
+            ("root/.ssh/authorized_keys", "ssh-ed25519 OTHER breenix-test-image\n"),
+        ];
+        for (path, text) in own {
+            write(path, text);
+        }
+        let wanted = Tree::from([fixture.built("usr/bin/cat", "cat", "755")]);
+        let (record, _) = live.record(&image("base")).unwrap();
+        let (found, left) = live.survey(&wanted, &[], &record).unwrap();
+        let mut changes = select(&wanted, &found, &left, &[], &placed(&record, &found)).unwrap();
+        live.keep(&mut changes).unwrap();
+        let record = live.install(record, sync("second", "first", &[], changes), &fixture.path("built"), BTreeMap::new());
+        assert_eq!(retired(&fixture, &record.unwrap()), ["/sbin/suite-users", &format!("/{test}")]);
+        let said = live.tests_left(&ours).unwrap().unwrap();
+        assert!(said.contains("sudo rm -r /hello.txt /usr/libexec/breenix/test /sbin/suite-fs /sbin/suite-image."), "{said}");
+        assert!(said.contains("if nobody uses them: sudo userdel ua. "), "{said}");
+        assert!(said.ends_with("/etc/breenix/test-ssh: look into them, and whether /root/.ssh/authorized_keys lists its key"), "{said}");
+        for (path, text) in own {
+            assert_eq!(fs::read_to_string(fixture.path("box").join(path)).unwrap(), text, "{path}");
+        }
+        assert_eq!(fs::read_to_string(fixture.path("box/sbin/suite-fs")).unwrap(), "changed");
+        // Where each suite is ours, the short form names them.
+        fs::remove_file(fixture.path("box/sbin/suite-mine")).unwrap();
+        assert!(live.tests_left(&ours).unwrap().unwrap().contains(" /sbin/suite-*."));
+    });
 }

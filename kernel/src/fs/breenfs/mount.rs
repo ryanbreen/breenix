@@ -98,7 +98,7 @@ pub fn mount(
     // Publish after validating the source, recovery state and mount point.
     // Start before publication: a visible writable mount can receive fsync.
     fs.init_service().map_err(|e| e.0 as u64)?;
-    if let Err(error) = registry::register(entry) {
+    if let Err(error) = registry::register_disk(entry) {
         fs.shutdown("mount", u64::MAX).map_err(|e| e.0 as u64)?;
         return Err(error.0 as u64);
     }

@@ -6,8 +6,9 @@
 
 `programs` are binaries of userspace/programs. `artifacts` are the ones built apart with
 ui-suite-artifacts. guskit/app is Gus Kit, from its own checkout. The other groups are workspaces,
-userland (Wonderland's commands) and userspace/commands (Breenix's own), and build/bcrypt-pbkdf and
-build/yescrypt-hash, programs with a repository of their own (bcrypt-pbkdf.toml and yescrypt-hash.toml).
+userland (Wonderland's commands), userspace/commands (Breenix's own), and userspace/breenfs (the ones
+that share the kernel's sources of BreenFS), and build/bcrypt-pbkdf and build/yescrypt-hash, programs with
+a repository of their own (bcrypt-pbkdf.toml and yescrypt-hash.toml).
 A line is one call for their packages. Cargo joins the
 features that one call's packages ask of a shared dependency, so packages that would change
 each other's dependencies get separate calls, and each program is the one its own call builds.
@@ -29,6 +30,7 @@ HOSTED = ('suite-rust-host',)
 GUSKIT = 'guskit/app'
 # Where the packages with one program each are.
 WORKSPACES = ('userland', 'userspace/commands')
+BREENFS = 'userspace/breenfs'
 # Installed names of a program with another name: links that scripts/install-layout.sh makes,
 # and the one program that build.sh renames.
 LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found',
@@ -132,7 +134,7 @@ def main():
                 for name in binaries(package)] if names else []
     guskit = [name for package in metadata(f'{GUSKIT}/Cargo.toml', '--no-deps')['packages'] for name in binaries(package)]
     layout = (ROOT / 'libs/libbreenix/src/layout.tsv').read_text()
-    groups = WORKSPACES
+    groups = (*WORKSPACES, BREENFS)
     for name in APART:
         if not names or name in names:
             pinned(ROOT, name)

@@ -286,7 +286,9 @@ def inner(args):
     rust_link_build = None
     build_companions = build_fixtures or workload
     hosted = rust_host or cxx_runtime or llvm or dynamic or rust_link or hosted_toolchain
-    root = tmp / 'ext2-staged.img' if 'sdk' in suites or build_fixtures or transfer or hosted else seed
+    test_image = clone / 'scripts/test_image.py'
+    tests = bool(args.suite or args.features) and test_image.is_file()
+    root = tmp / 'ext2-staged.img' if 'sdk' in suites or build_fixtures or transfer or hosted or tests else seed
     try:
         started = time.time()
         if not local:
@@ -399,6 +401,8 @@ def inner(args):
                 return 1
             if root != seed:
                 shutil.copyfile(seed, root)
+            if tests:
+                subprocess.run([sys.executable, str(test_image), '--add', str(root), '--arch', 'x86_64'], check=True)
             if transfer:
                 debugfs, = require_e2fsprogs('debugfs')
                 transfer_fixture.stage(root, debugfs, binary=clone / 'userspace/programs/suite-transfer-fixture.elf')

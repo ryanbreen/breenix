@@ -1,4 +1,4 @@
-//! lseek test for ext2 filesystem
+//! lseek test, of a file that it makes in /tmp
 //!
 //! Tests seek operations with SEEK_SET, SEEK_CUR, SEEK_END.
 //! Must emit "LSEEK_TEST_PASSED" on success.
@@ -7,6 +7,7 @@ use libbreenix::fs::{self, O_RDONLY, SEEK_SET, SEEK_CUR, SEEK_END};
 use libbreenix::io::close;
 use libbreenix::types::Fd;
 
+const FILE: &str = "/tmp/lseek_test.txt";
 const HELLO_CONTENT: &[u8] = b"Hello from ext2!\n";
 const HELLO_SIZE: u64 = 17;
 
@@ -34,10 +35,14 @@ fn main() {
     let mut passed = 0;
     let mut failed = 0;
 
-    let fd = match fs::open("/hello.txt\0", O_RDONLY) {
+    if let Err(error) = std::fs::write(FILE, HELLO_CONTENT) {
+        println!("FAIL: cannot make {FILE}: {error}");
+        std::process::exit(1);
+    }
+    let fd = match fs::open(FILE, O_RDONLY) {
         Ok(f) => f,
         Err(_) => {
-            println!("FAIL: Cannot open /hello.txt");
+            println!("FAIL: Cannot open {FILE}");
             std::process::exit(1);
         }
     };
@@ -114,6 +119,7 @@ fn main() {
     }
 
     let _ = close(fd);
+    let _ = std::fs::remove_file(FILE);
 
     println!("\n=== Results: {}/{} passed ===", passed, passed + failed);
     if failed == 0 {

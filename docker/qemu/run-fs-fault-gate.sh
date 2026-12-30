@@ -251,7 +251,7 @@ rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
 if [ "$ARCH" = "aarch64" ]; then
-    cp "$EXT2_DISK" "$OUTPUT_DIR/ext2-writable.img"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$OUTPUT_DIR/ext2-writable.img"
     qemu_host_lock_acquire
     timeout 60 python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \
         -M virt,gic-version=3 -cpu max -m 512 -smp 4 \
@@ -286,7 +286,7 @@ else
         -device virtio-blk-pci,drive=hd,bootindex=0,disable-modern=on,disable-legacy=off \
         -drive "if=none,id=testdisk,format=raw,readonly=on,file=$BREENIX_ROOT/target/test_binaries.img" \
         -device virtio-blk-pci,drive=testdisk,disable-modern=on,disable-legacy=off \
-        -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$BREENIX_ROOT/target/ext2.img" \
+        -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$(python3 "$BREENIX_ROOT/scripts/test_image.py" x86_64)" \
         -device virtio-blk-pci,drive=ext2disk,disable-modern=on,disable-legacy=off \
         -machine "pc,accel=${BREENIX_QEMU_ACCEL:-tcg}" -cpu "${BREENIX_QEMU_CPU:-qemu64}" -smp 1 -m 512 \
         -display none -no-reboot -no-shutdown \

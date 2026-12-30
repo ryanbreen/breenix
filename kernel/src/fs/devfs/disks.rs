@@ -242,8 +242,8 @@ mod hardware {
     }
 
     /// The disk or partition a node names, claimed for an open for writing.
-    pub fn claimed_to_write(node: Node) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
-        claimed_from(|| device_to_write(node), Claim::writer)
+    pub fn claimed_to_write(node: Node, exclusive: bool) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
+        claimed_from(|| device_to_write(node), if exclusive { Claim::sole } else { Claim::writer })
     }
 
     fn claimed_from(

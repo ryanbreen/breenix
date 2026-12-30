@@ -222,7 +222,7 @@ if [ "$ARCH" = "aarch64" ]; then
         echo "Error: ext2 disk not found at $EXT2_DISK" >&2
         exit 1
     fi
-    cp "$EXT2_DISK" "$OUTPUT_DIR/ext2-writable.img"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$OUTPUT_DIR/ext2-writable.img"
     qemu_host_lock_acquire "$QEMU_BIN"
     python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" --accel tcg "$QEMU_BIN" \
         -M virt,gic-version=3 -cpu max -m 512 -smp 4 \

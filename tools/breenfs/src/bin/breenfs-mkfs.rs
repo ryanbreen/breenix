@@ -1,8 +1,9 @@
 //! Initial-image writer; on-disk layouts and tree edits come from the breenfs core.
-use breenfs::commit::{Committer, DeviceStore};
+use breenfs::commit::DeviceStore;
 use breenfs::format::*;
 use breenfs::ops::{Files, SetAttr};
 use breenfs::populate::ImageRuns;
+use breenfs::volume::{self, Volume};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -127,7 +128,7 @@ fn args() -> Result<Args> {
         }
     }
     let size = size.ok_or("--size is required")?;
-    if !(16384..=1 << 48).contains(&(size / BLOCK_SIZE as u64)) {
+    if !volume::BLOCKS.contains(&(size / BLOCK_SIZE as u64)) {
         return Err("size must be 16384 to 2^48 blocks".into());
     }
     Ok(Args {
@@ -361,32 +362,17 @@ fn mkfs(a: Args) -> Result<()> {
         blocks: total,
         written: Mutex::new(a.extents.then(BTreeMap::new)),
     };
-    let mut writer = [0; 32];
-    let writer_name = if a.journal { b"breenfs-mkfs v2" } else { b"breenfs-mkfs v1" };
-    writer[..writer_name.len()].copy_from_slice(writer_name);
-    let sb = Superblock {
-        fs_uuid: a.uuid,
-        generation: 1,
-        slot: 1,
-        total_blocks: total,
-        global_reserve: (total / 200).clamp(4096, 262144),
-        next_root_id: 2,
-        dirhash_key: a.hash_key,
-        commit_time: now,
-        mkfs_time: now,
+    let volume::Open { mut files, mut committer, journal } = operation(Volume {
+        blocks: total,
+        uuid: a.uuid,
+        hash_key: a.hash_key,
         label: a.label,
-        writer,
-        ..Superblock::default()
-    };
-    let mut files = operation(Files::format(DeviceStore(&device), &sb))?;
-    let mut committer = Committer::format(sb);
-    if a.journal {
-        let journal = operation(files.allocate_initial_journal())?;
-        if old.is_some() {
-            breenfs::journal_apply::initialize_region(&device, journal)
-                .map_err(|e| format!("journal initialization: {e:?}"))?;
-        }
-        committer.set_journal(journal);
+        time: now,
+        writer: if a.journal { b"breenfs-mkfs v2" } else { b"breenfs-mkfs v1" },
+        journal: a.journal,
+        used: old.is_some(),
+    }.begin(&device))?;
+    if let Some(journal) = journal {
         // The image's hole supplies zeroes. Include that range when a
         // sparse installer copies the image onto an existing device.
         if let Some(written) = device.written.lock().map_err(|_| "image write ledger poisoned")?.as_mut() {

@@ -85,7 +85,7 @@ timeout 60 docker run --rm \
     --name "$CONTAINER_NAME" \
     -v "$UEFI_IMG:/breenix/breenix-uefi.img:ro" \
     -v "$BREENIX_ROOT/target/test_binaries.img:/breenix/test_binaries.img:ro" \
-    -v "$BREENIX_ROOT/target/ext2.img:/breenix/ext2.img:ro" \
+    -v "$(python3 "$BREENIX_ROOT/scripts/test_image.py" x86_64):/breenix/ext2.img:ro" \
     -v "$OUTPUT_DIR:/output" \
     "$IMAGE_NAME" \
     qemu-system-x86_64 \

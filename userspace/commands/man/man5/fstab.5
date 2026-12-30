@@ -6,7 +6,7 @@ Each line of /etc/fstab has one file system, in fields with blanks between them.
 that starts with # is a comment. A blank in a field is \e040, and a tab \e011.
 .TP
 .B source
-A device such as /dev/vdb1, UUID=ID or LABEL=NAME as
+A device such as /dev/disk1p1, UUID=ID or LABEL=NAME as
 .BR blkid (1)
 shows them, or //HOST/SHARE for a share.
 .TP
@@ -30,8 +30,19 @@ The turn of the file system in
 .BR fsck (1)
 \-A: 1, then 2, and 0 for no check. 0 if it is missing.
 .PP
-The kernel mounts / and /home itself, so they need no line. The service shares runs
-"mount \-a" when the network is up.
+The kernel mounts / and /home itself, so they need no line.
+.BR init (8)
+mounts the disks of this computer once at each start, before the services and without a network.
+After 30 seconds the start goes on, and no further line is tried. Each line that is not mounted
+then is named on the console and in /var/log/init.log, or in the log alone with nofail. No disk is
+mounted later by itself, because it would cover what a service has written in its folder
+meanwhile: use "mount \-a" for that.
+.PP
+Shares, and lines with the option _netdev, are for the service shares, which mounts them when the
+network is up. The image for a cloud machine has no such service.
+.PP
+Lines for /, /proc, /sys, /run, /dev, and what is below /dev are left out at the start, with a word
+in the log. The system has mounted those places itself.
 .SH EXAMPLE
 .EX
 LABEL=PHOTOS  /srv/photos  vfat  defaults,nofail  0 2

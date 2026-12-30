@@ -181,7 +181,7 @@ while [ "$boot" -le "$BOOTS" ]; do
     SERIAL="$RUN_DIR/serial.txt"
     CURRENT_SERIAL="$SERIAL"
     : > "$SERIAL"
-    cp "$EXT2_DISK" "$RUN_DIR/ext2-writable.img"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$RUN_DIR/ext2-writable.img"
 
     echo "Booting the ARM64 production profile (boot $boot/$BOOTS)..."
     qemu_host_lock_acquire

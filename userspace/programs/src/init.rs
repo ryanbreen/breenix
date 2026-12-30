@@ -15,6 +15,7 @@ mod init_slept;
 mod init_wake;
 mod init_bwm_environment;
 mod init_network;
+mod init_disks;
 
 use libbreenix::process::spawnv;
 use libbreenix::process::{getpid, spawn, waitpid};
@@ -136,7 +137,7 @@ fn main() {
     // command operands to the client before decoding boot-mode strings.
     if std::process::id() != 1 && !matches!(
         std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
-        Some("service-io-check" | "network-settings" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
+        Some("service-io-check" | "network-settings" | "network-disks" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
     ) {
         let result = bu_initctl::main(std::env::args_os());
         std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
@@ -148,6 +149,10 @@ fn main() {
     // The boot step that applies the saved network settings, run as a child.
     if std::env::args().nth(1).as_deref() == Some("network-settings") {
         std::process::exit(i32::from(!init_network::apply_saved_settings()));
+    }
+    // The service `shares`.
+    if std::env::args().nth(1).as_deref() == Some("network-disks") {
+        std::process::exit(init_disks::mount_network());
     }
     let mode = std::env::args().nth(1);
     let sequence_entry = mode.as_deref() == Some("sequence");
@@ -214,6 +219,7 @@ fn main() {
     run_boot_checks();
     reconcile_machine_state();
     apply_sysctls();
+    let disks = if pid == 1 { init_disks::mount() } else { Vec::new() };
     init_network::apply_saved_settings();
     let _ = run_boot_script();
     // The services start on the supervisor's first pass; the rest of the ARM64 start-up
@@ -224,6 +230,7 @@ fn main() {
         init_services::Scope::All
     };
     let mut supervisor = init_services::Supervisor::load(scope, pid == 1);
+    supervisor.record(&disks);
     supervisor.tick();
     #[cfg(target_arch = "aarch64")]
     start_bounce();
@@ -373,13 +380,17 @@ fn run_console_mode() -> ! {
     console_text_mode();
     detach_console();
     let pid = getpid().map(|p| p.raw()).unwrap_or(0);
+    let mut disks = Vec::new();
     if pid == 1 {
         reconcile_machine_state();
         apply_sysctls();
+        disks = init_disks::mount();
         init_network::apply_saved_settings();
     }
     let scope = if pid == 1 { init_services::Scope::All } else { init_services::Scope::Logins };
-    init_services::Supervisor::load(scope, pid == 1).run()
+    let mut supervisor = init_services::Supervisor::load(scope, pid == 1);
+    supervisor.record(&disks);
+    supervisor.run()
 }
 
 /// Release init's terminal before starting daemons or independent login sessions.
@@ -403,10 +414,12 @@ fn detach_console() {
 fn run_desktop_mode() -> ! {
     print!("[init] mode desktop\n");
     let system = std::process::id() == 1;
+    let mut disks = Vec::new();
     if system {
         run_boot_checks();
         reconcile_machine_state();
         apply_sysctls();
+        disks = init_disks::mount();
         init_network::apply_saved_settings();
         let _ = run_boot_script();
     }
@@ -414,6 +427,7 @@ fn run_desktop_mode() -> ! {
     // session. init starts no client of its own, since a window of root's would show on
     // the login screen.
     let mut supervisor = init_services::Supervisor::load(init_services::Scope::Desktop, system);
+    supervisor.record(&disks);
     supervisor.tick();
     if system {
         finish_boot_checks();

@@ -21,6 +21,11 @@
 //! area. So does a loop device whose blocks are about to be others of its file.
 //! An open of a loop device for writing keeps only these two away until its
 //! first write, since mount(8) has the device open while it mounts it.
+//!
+//! An open for writing with O_EXCL is the only use of its sectors: no mount,
+//! swap area, or writer has any of them until it closes. So what mkfs(8) finds
+//! on a disk is what it replaces. It goes by the device alone: two loop devices
+//! on one file are two devices here.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -50,6 +55,8 @@ enum Role {
     /// The one filesystem there.
     Volume,
     Writer,
+    /// An open for writing with O_EXCL.
+    Sole,
     /// A loop device that is open for writing.
     Open,
     Swap,
@@ -59,6 +66,10 @@ enum Role {
 impl Role {
     fn mounted(self) -> bool {
         matches!(self, Self::Mount | Self::Volume)
+    }
+
+    fn writes(self) -> bool {
+        matches!(self, Self::Writer | Self::Sole)
     }
 }
 
@@ -105,6 +116,10 @@ impl Claim {
         Self::take(extent, Role::Writer)
     }
 
+    pub fn sole(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Sole)
+    }
+
     /// Refused by a swap area alone.
     pub fn open(extent: Extent) -> Result<Self, Refused> {
         Self::take(extent, Role::Open)
@@ -115,7 +130,7 @@ impl Claim {
     pub fn moving(extent: Extent, own: usize) -> Result<Self, Refused> {
         let mut claims = CLAIMS.lock();
         let used = claims.iter().filter(|claim| excludes(claim, &extent, Role::Move)).count();
-        let mine = claims.iter().filter(|claim| matches!(claim, (all, Role::Writer | Role::Open) if *all == extent)).count().min(own);
+        let mine = claims.iter().filter(|claim| matches!(claim, (all, Role::Writer | Role::Sole | Role::Open) if *all == extent)).count().min(own);
         if used > mine {
             return Err(Refused::Busy);
         }
@@ -209,19 +224,24 @@ pub fn swap_on(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| *role == Role::Swap && held.overlaps(&extent))
 }
 
+/// Whether an open for writing with O_EXCL has any of these sectors.
+pub fn sole(extent: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Sole && held.overlaps(&extent))
+}
+
 /// Whether a mount, a swap area, or an open for writing claims any of these sectors of the
 /// disk covered by `whole`. A writer of the whole disk does not count: it is
 /// the one changing the table, as for `partition_open_for_writing`.
 pub fn in_use(extent: Extent, whole: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| {
-        held.overlaps(&extent) && *role != Role::Open && !(*role == Role::Writer && *held == whole)
+        held.overlaps(&extent) && *role != Role::Open && !(role.writes() && *held == whole)
     })
 }
 
 /// Whether a partition of the disk covered by `whole` is open for writing. A
 /// writer of the whole disk does not count: it is the one changing the table.
 pub fn partition_open_for_writing(whole: Extent) -> bool {
-    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Writer && *held != whole && held.disk == whole.disk)
+    CLAIMS.lock().iter().any(|(held, role)| role.writes() && *held != whole && held.disk == whole.disk)
 }
 
 #[cfg(test)]
@@ -302,6 +322,35 @@ mod tests {
         let writer = Claim::writer(whole).unwrap();
         assert_eq!(Claim::swap(one).unwrap_err(), Refused::Busy);
         drop(writer);
+    }
+
+    /// Two mkfs(8) at once, and one beside every other use of the disk.
+    #[test]
+    fn an_exclusive_writer_is_the_only_use_of_its_sectors() {
+        const DISK: usize = 0xc1a1_0008;
+        let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        let takes = [Claim::sole, Claim::writer, Claim::mount, Claim::volume, Claim::swap];
+        for take in takes {
+            for (first, second) in [(one, one), (one, whole), (whole, one)] {
+                let used = take(first).unwrap();
+                assert_eq!(Claim::sole(second).unwrap_err(), Refused::Busy);
+                drop(used);
+                let sole = Claim::sole(first).unwrap();
+                assert_eq!(take(second).unwrap_err(), Refused::Busy);
+                drop(sole);
+            }
+        }
+        let own = Claim::sole(one).unwrap();
+        assert!(super::sole(whole) && !super::sole(two));
+        drop(Claim::sole(two).unwrap());
+        // As for any writer, the table of the disk is not read again meanwhile, but by itself.
+        assert!(partition_open_for_writing(whole) && in_use(one, whole));
+        drop(own);
+        let _open = Claim::open(whole).unwrap();
+        let _own = Claim::sole(whole).unwrap();
+        assert!(!partition_open_for_writing(whole) && !in_use(one, whole));
+        drop(Claim::moving(whole, 2).unwrap());
+        assert_eq!(Claim::moving(whole, 1).unwrap_err(), Refused::Busy);
     }
 
     /// Two mount(2) calls for one disk, by the names of a partition and of the

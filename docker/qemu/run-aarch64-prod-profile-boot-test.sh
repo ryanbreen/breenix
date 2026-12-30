@@ -533,7 +533,7 @@ if [ ! -f "$EXT2_DISK" ]; then
 fi
 
 EXT2_WRITABLE="$OUTPUT_DIR/ext2-writable.img"
-cp "$EXT2_DISK" "$EXT2_WRITABLE"
+cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_WRITABLE"
 
 echo "Booting the ARM64 production profile..."
 qemu_host_lock_acquire

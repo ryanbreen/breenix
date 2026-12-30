@@ -5,9 +5,9 @@ The implementation for the users effort's `layout` milestone uses
 executable placement. `scripts/install-layout.sh` consumes it during image
 creation, and `scripts/check-layout.py` compares the resulting ext2 image's
 metadata with its directory, file, and link rows. The installer uses the same table
-for generation mount-point modes. Test programs and the `test` and `deep`
-fixtures live under `/usr/libexec/breenix`, including the libc suite's applet links, and so do
-the programs that only init, the boot checks, and the suites start. They are no commands of a
+for generation mount-point modes. Test programs live under `/usr/libexec/breenix`,
+including the libc suite's applet links, and so do the `test` and `deep` fixtures of the
+tests' disk ([suites](../suites/README.md#the-tests-disk)) and the programs that only init, the boot checks, and the suites start. They are no commands of a
 user, so they are not on `PATH`.
 
 Places that a Debian user expects have their Debian names: `/etc/os-release`, `/etc/hostname`,

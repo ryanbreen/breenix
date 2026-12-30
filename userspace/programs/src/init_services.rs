@@ -704,6 +704,13 @@ impl Supervisor {
         supervisor
     }
 
+    /// Keep in init's log what the console showed before there was a supervisor.
+    pub fn record(&mut self, lines: &[String]) {
+        if let Some(log) = &mut self.notices.log {
+            for line in lines { log.record(format!("{} {line}\n", now_ms()).as_bytes()); }
+        }
+    }
+
     pub fn run(mut self) -> ! {
         let mut watch = if self.publish { super::init_slept::Watch::start() } else { None };
         let mut wake = Wake::new()

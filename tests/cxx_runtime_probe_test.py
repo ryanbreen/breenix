@@ -15,6 +15,8 @@ import unittest
 from host_check_inputs import require_paths
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import test_image
 PROGRAMS = ROOT / 'userspace/programs'
 LLVM_BIN = Path('/opt/homebrew/opt/llvm/bin')
 PROBES = ('static-init-order', 'guarded-static', 'containers-threads')
@@ -61,7 +63,7 @@ class CxxRuntimeProbeTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'cxx-runtime.img'
-            shutil.copyfile(seed, image)
+            shutil.copyfile(test_image.make('aarch64'), image)
             for command in (
                 [sys.executable, ROOT / 'scripts/rust_host_stage.py', '--arch', 'aarch64',
                  '--image', image, '--suite', 'cxx-runtime'],

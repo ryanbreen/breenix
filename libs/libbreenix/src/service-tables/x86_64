@@ -34,9 +34,10 @@ command = /usr/sbin/ntp_client
 restart = on-failure
 needs = network-up
 
+# What needs the network, of /etc/fstab and /etc/shares. init has mounted the disks before.
 # claim-lint:ok: restart is a setting parsed by libs/libbreenix/src/services.rs.
 [shares]
-command = /sbin/mount -a
+command = /sbin/init network-disks
 restart = never
 needs = network-up
 
