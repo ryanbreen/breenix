@@ -46,6 +46,8 @@ mod abi {
  #[derive(Clone,Copy)]pub struct WindowEvent {pub kind:u16,pub pressed:u32,pub button:u32,pub serial:u64}
  pub struct WinInfo {pub x:i32,pub y:i32}
 }
+// The login of the fixture account ends before the first timed wait.
+mod session {pub struct Fixture;impl Fixture {pub fn login()->Result<Self,String>{Ok(Self)}}}
 struct Child {pid:i32,reap_ns:u64}
 impl Child {
  fn signal(&self,sig:i32)->CaseResult {signal::kill(self.pid,sig)}
@@ -71,8 +73,9 @@ impl Desktop {
  FOCUS
 }
 fn children(_:i32,name:&str)->Result<Vec<i32>,String> {
- // init's one bdm, found at once; the timed wait is for the bwm it starts.
+ // init's one bdm and its session, found at once; the timed wait is for the bwm it starts.
  if name=="bdm" {return Ok(vec![3]);}
+ if name=="bsession" {return Ok(vec![4]);}
  if STATE.with(|s|s.borrow().killed) {advance(125_750_000);Ok(vec![if failing("supervisor"){7}else{8}])} else {Ok(vec![7])}
 }
 fn content(_:&mut Desktop,_:&Client)->CaseResult {

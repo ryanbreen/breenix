@@ -19,7 +19,9 @@ class RawSerial(unittest.TestCase):
 struct Device { busy: usize, stuck: bool, reads: usize, writes: usize, lost: usize, accepted: Vec<u8> }
 static UART: std::sync::Mutex<Device> = std::sync::Mutex::new(Device {
     busy: 0, stuck: false, reads: 0, writes: 0, lost: 0, accepted: Vec::new() });
-mod x86_64 { pub mod instructions { pub mod port {
+mod x86_64 { pub mod instructions {
+pub mod interrupts { pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() } }
+pub mod port {
     pub struct Port<T> { address: u16, kind: core::marker::PhantomData<T> }
     impl Port<u8> {
         pub fn new(address: u16) -> Self { Self { address, kind: core::marker::PhantomData } }
@@ -35,6 +37,7 @@ mod x86_64 { pub mod instructions { pub mod port {
         }
     }
 }}}
+mod panic_serial { pub fn write(store: impl FnOnce()) { store() } }
 CODE
 #[test] fn finite_fifo_receives_every_capture_byte() {
     *UART.lock().unwrap() = Device { busy: 0, stuck: false, reads: 0, writes: 0, lost: 0, accepted: Vec::new() };

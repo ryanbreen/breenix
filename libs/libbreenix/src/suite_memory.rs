@@ -121,7 +121,7 @@ const PAGE_BYTES: u64 = 4096;
 
 /// `kernel_stack::KERNEL_STACK_PAGES` for ARM64 and x86-64 production suite boots.
 /// Host scorers read this definition from the suite's retained runner source.
-const CACHE_WORKER_STACK_PAGES: u64 = 32;
+const SERVICE_STACK_PAGES: u64 = 32;
 
 /// The longest a sample waits for reclamation to finish.
 pub const SETTLE_MS: u64 = 5000;
@@ -168,12 +168,11 @@ pub struct Sample {
     cache: Option<CacheStamp>,
 }
 
-/// Boot-lifetime mapping tables and the two global page-cache worker stacks.
+/// Boot-lifetime mapping tables, and the stacks of the kernel services that start at their first use.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CacheStamp {
     kva_tables: u64,
-    pagedaemon: u64,
-    readahead: u64,
+    services: u64,
 }
 
 /// One slab size class's slabs, live objects, empty slabs and slack pages
@@ -257,11 +256,10 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
         match words.split_first() {
             Some((&"span_release", rest)) => {
                 let free = field(rest, "free_pages").ok_or_else(|| std::format!("the span_release row has no free_pages: {line:?}"))?;
-                let keys = ["kva_tables", "pagedaemon", "readahead"];
+                let keys = ["kva_tables", "services"];
                 let cache = match keys.map(|key| field(rest, key)) {
-                    [Some(kva_tables), Some(pagedaemon), Some(readahead)] =>
-                        Some(CacheStamp { kva_tables, pagedaemon, readahead }),
-                    [None, None, None] if !rest.iter().any(|word|
+                    [Some(kva_tables), Some(services)] => Some(CacheStamp { kva_tables, services }),
+                    [None, None] if !rest.iter().any(|word|
                         word.split_once('=').is_some_and(|(key, _)| keys.contains(&key))) => None,
                     _ => return Err(std::format!("incomplete cache stamp: {line:?}")),
                 };
@@ -620,8 +618,8 @@ impl Sample {
             class.size, class.slabs, class.live, class.empty, class.slack,
         ));
         let cache = self.cache.map(|cache| std::format!(
-            "SUITE_MEMORY_DETAIL {id} {when} cache kva_tables={} pagedaemon={} readahead={}",
-            cache.kva_tables, cache.pagedaemon, cache.readahead,
+            "SUITE_MEMORY_DETAIL {id} {when} cache kva_tables={} services={}",
+            cache.kva_tables, cache.services,
         ));
         arenas.chain(classes).chain(cache).collect()
     }
@@ -805,12 +803,8 @@ fn cache_credit(before: &Sample, after: &Sample) -> Result<i64, String> {
         _ => return Err(String::from("cache residency requires both reading stamps")),
     };
     let owners = |side, sample: &Sample, stamp: CacheStamp| {
-        for (worker, pages) in [("pagedaemon", stamp.pagedaemon), ("readahead", stamp.readahead)] {
-            if pages != 0 && pages != CACHE_WORKER_STACK_PAGES {
-                return Err(std::format!(
-                    "{side} {worker} must be zero or one kernel stack ({CACHE_WORKER_STACK_PAGES} pages)"
-                ));
-            }
+        if stamp.services % SERVICE_STACK_PAGES != 0 {
+            return Err(std::format!("{side} services must be whole kernel stacks ({SERVICE_STACK_PAGES} pages each)"));
         }
         let owner = |name, stamped| {
             let mut values = sample.owners.iter().filter_map(|(key, pages)| (key == name).then_some(*pages));
@@ -820,15 +814,15 @@ fn cache_credit(before: &Sample, after: &Sample) -> Result<i64, String> {
             }
         };
         Ok((owner("page_tables", stamp.kva_tables)?,
-            owner("kernel_stacks", stamp.pagedaemon + stamp.readahead)?))
+            owner("kernel_stacks", stamp.services)?))
     };
     let (old_tables, old_stacks) = owners("before", before, old)?;
     let (new_tables, new_stacks) = owners("after", after, new)?;
     let table_cap = new_tables.saturating_sub(old_tables);
     let stack_growth = new_stacks.saturating_sub(old_stacks);
-    let stack_cap = stack_growth - stack_growth % CACHE_WORKER_STACK_PAGES;
+    let stack_cap = stack_growth - stack_growth % SERVICE_STACK_PAGES;
     let tables = new.kva_tables as i64 - old.kva_tables as i64;
-    let stacks = (new.pagedaemon + new.readahead) as i64 - (old.pagedaemon + old.readahead) as i64;
+    let stacks = new.services as i64 - old.services as i64;
     Ok(tables.min(table_cap as i64) + stacks.min(stack_cap as i64))
 }
 

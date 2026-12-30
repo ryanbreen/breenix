@@ -5440,10 +5440,11 @@
    "functions": [
     "Ipv4Packet::try_build",
     "Ipv4Packet::try_build_as",
-    "deliver"
+    "deliver",
+    "on_its_way"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it. deliver reserves the copy of a received packet with options exactly, and counts one without memory for it in IpInDiscards."
+   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it. on_its_way reserves the copy of a received packet with options exactly, and counts one without memory for it in IpInDiscards."
   },
   {
    "file": "kernel/src/net/control.rs",
@@ -6187,12 +6188,13 @@
    "functions": [
     "Graph::add",
     "Graph::enter",
+    "UnixMsg::admit",
     "UnixMsg::new",
     "UnixQueue::push",
     "UnixQueue::push_stream"
    ],
    "status": "converted",
-   "reason": "Graph::try_reserve makes room for the edges and nodes that Graph::add and Graph::enter push, UnixMsg::new reserves its payload, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
+   "reason": "Graph::try_reserve makes room for the edges and nodes that Graph::add and Graph::enter push, UnixMsg::admit reserves the copy of the data, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
   },
   {
    "file": "kernel/src/socket/unix_ns.rs",
@@ -6446,6 +6448,7 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
+    "discard_anonymous",
     "dontneed_pass",
     "sys_madvise",
     "sys_mlock",
@@ -8304,6 +8307,199 @@
    ],
    "status": "converted",
    "reason": "The line reserves MAX_CANON bytes when the terminal is made, and type_char adds only below that."
+  },
+  {
+   "file": "kernel/src/block/table.rs",
+   "owner": "E1-18",
+   "error": "Error::NoMemory",
+   "rollback": "before the disk is written",
+   "functions": [
+    "install",
+    "logical"
+   ],
+   "status": "converted",
+   "reason": "Each entry follows a try_reserve of one."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished text",
+   "functions": [
+    "mounts_text"
+   ],
+   "status": "converted",
+   "reason": "The rows of mounts that a user's program serves are written apart, and copied into room that try_reserve_exact made."
+  },
+  {
+   "file": "kernel/src/net/firewall/expr.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the rule is in the draft",
+   "functions": [
+    "read_list"
+   ],
+   "status": "converted",
+   "reason": "The list reserves an entry for each expression that was counted first."
+  },
+  {
+   "file": "kernel/src/net/firewall/mod.rs",
+   "owner": "E1-16",
+   "error": "the packet is dropped",
+   "rollback": "before the packet is changed",
+   "functions": [
+    "Bytes::own"
+   ],
+   "status": "converted",
+   "reason": "Each reserves with try_reserve_exact the bytes or entries that it then adds."
+  },
+  {
+   "file": "kernel/src/net/firewall/nfnetlink.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM, or ENOBUFS to one who listens",
+   "rollback": "before the draft is published",
+   "functions": [
+    "Datagrams::close",
+    "Told::places",
+    "Told::told",
+    "batch"
+   ],
+   "status": "converted",
+   "reason": "Each entry follows a try_reserve, and one without room marks the answer as failed."
+  },
+  {
+   "file": "kernel/src/net/firewall/ruleset.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "the draft is dropped whole, and the rules in use stay",
+   "functions": [
+    "Draft::delete_elements",
+    "Draft::drop_rules",
+    "Draft::new_rule",
+    "Draft::set_name",
+    "Ruleset::follow",
+    "Ruleset::uses",
+    "cloned",
+    "push"
+   ],
+   "status": "converted",
+   "reason": "Each list reserves its length, or one entry, before it grows."
+  },
+  {
+   "file": "kernel/src/net/firewall/set.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "the draft is dropped whole, and the set in use stays",
+   "functions": [
+    "Set::add",
+    "Set::copy",
+    "Set::push"
+   ],
+   "status": "converted",
+   "reason": "add reserves both lists at the message's length, and Set::reserve makes the room that copy and add fill through push."
+  },
+  {
+   "file": "kernel/src/net/firewall/track.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the table is published",
+   "functions": [
+    "Shelf::new",
+    "Table::new"
+   ],
+   "status": "converted",
+   "reason": "The parts and their places are reserved whole, and the table never grows."
+  },
+  {
+   "file": "kernel/src/net/firewall/wire.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the bytes are read by anyone",
+   "functions": [
+    "Writer::put",
+    "copied"
+   ],
+   "status": "converted",
+   "reason": "A writer without room is marked as failed, and finish says so."
+  },
+  {
+   "file": "kernel/src/net/forward.rs",
+   "owner": "E1-16",
+   "error": "the packet is dropped and counted",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "copy",
+    "cut4"
+   ],
+   "status": "converted",
+   "reason": "The copy reserves the packet's length, and the list of parts an entry for each."
+  },
+  {
+   "file": "kernel/src/net/fragment6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the first fragment is queued",
+   "functions": [
+    "split"
+   ],
+   "status": "converted",
+   "reason": "Each fragment reserves its whole length, and the list an entry for each."
+  },
+  {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS; no redirect",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "depart",
+    "redirect"
+   ],
+   "status": "converted",
+   "reason": "depart reserves the packet's length, and redirect the most that an ICMPv6 error may have."
+  },
+  {
+   "file": "kernel/src/net/mod.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "depart"
+   ],
+   "status": "converted",
+   "reason": "Each reserves with try_reserve_exact the bytes or entries that it then adds."
+  },
+  {
+   "file": "kernel/src/process/pid_ns.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the names are given out",
+   "functions": [
+    "PidNs::names"
+   ],
+   "status": "converted",
+   "reason": "The numbers reserve one for each level."
+  },
+  {
+   "file": "kernel/src/socket/netlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the part of the list is queued",
+   "functions": [
+    "NetlinkSock::list"
+   ],
+   "status": "converted",
+   "reason": "The queue reserves one entry for the part."
+  },
+  {
+   "file": "kernel/src/syscall/aio.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "before the context is one of the address space",
+   "functions": [
+    "keep"
+   ],
+   "status": "converted",
+   "reason": "The list of contexts reserves one entry under the lock that it is then added under."
   }
  ]
 }

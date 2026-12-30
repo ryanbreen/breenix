@@ -91,10 +91,11 @@ class DiskTest(existing.StateTest):
                     sha='a' * 40, stub=temporary, suite='', features='', local=local)
                 clone, out, tmp = build.paths(args)
                 out.mkdir(parents=True)
+                targets = clone / 'target/metal' if local else tmp
                 for path in (clone / 'tools/breenfs/Cargo.toml', clone / 'testdata/ext2.img',
                              clone / 'target/release/build/breenix-0/out/breenix-uefi.img',
-                             tmp / 'stub-target' / build.STUB_RELEASE / 'metal-efi-stub.efi',
-                             tmp / 'stub-target' / build.STUB_RELEASE / 'metal-boot-manager.efi'):
+                             targets / 'stub-target' / build.STUB_RELEASE / 'metal-efi-stub.efi',
+                             targets / 'stub-target' / build.STUB_RELEASE / 'metal-boot-manager.efi'):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b'fixture')
                 calls = []
@@ -110,6 +111,7 @@ class DiskTest(existing.StateTest):
                             binary = target / 'x86_64-unknown-linux-gnu/release' / name
                             binary.parent.mkdir(parents=True, exist_ok=True)
                             binary.write_bytes(name.encode())
+                    existing.cargo_reports_image(command, options, clone)
                     return 0
                 with (patch.dict(os.environ, CARGO_BUILD_JOBS='4', CARGO_HOME=str(Path(temporary) / 'cargo')),
                       patch.object(build.subprocess, 'call', side_effect=call),

@@ -2156,7 +2156,7 @@ fn stop_child(pid: i32) -> &'static str {
     if signal::kill(pid, SIGKILL).is_err() {
         return "; SIGKILL failed, the case may still be running";
     }
-    match wait_exit(pid, monotonic_ns(), 1000, &mut || {}, None, None, None, None, None) {
+    match wait_exit(pid, false, monotonic_ns(), 1000, &mut || {}, None, None, None, None, None) {
         Waited::Exited(_) => "",
         Waited::Failed(_) => "; waitpid failed after SIGKILL",
         Waited::TimedOut(_) | Waited::ClockStopped(_) | Waited::Published(_) => "; still running after SIGKILL",
@@ -2519,12 +2519,14 @@ fn run_case_body(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool,
                 }
                 None => (None, None, None),
             };
+            // A session's supervisor is the runner's child too, and is waited for by name.
+            let adopts = is_pid_one() && session.is_none();
             let mut waited = {
                 let mut frame = || {
                     if let Some(fd) = live_reader { feed.drain(fd); }
                     screen.frame(feed);
                 };
-                wait_exit(pid, start, logic_limit_ms, &mut frame, window.map(|(r, _)| r), tell, Some(reader), stage, results.as_mut())
+                wait_exit(pid, adopts, start, logic_limit_ms, &mut frame, window.map(|(r, _)| r), tell, Some(reader), stage, results.as_mut())
             };
             if let Waited::Published(message) = waited {
                 // The case has reported: its measured window ends before the stage composes.
@@ -2534,7 +2536,7 @@ fn run_case_body(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool,
                     screen.stage_result(crate::suite_stage::sample(p));
                 }
                 if let Some(fd) = answer { let _ = io::write(fd, &[1]); }
-                waited = match wait_exit(pid, monotonic_ns(), if session.is_some() && case.collects { logic_limit_ms.saturating_sub(ms_since(start)) } else { 5_000 }, &mut || {}, None, None, None, None, results.as_mut()) {
+                waited = match wait_exit(pid, adopts, monotonic_ns(), if session.is_some() && case.collects { logic_limit_ms.saturating_sub(ms_since(start)) } else { 5_000 }, &mut || {}, None, None, None, None, results.as_mut()) {
                     Waited::TimedOut(_) => Waited::TimedOut(ms),
                     other => other,
                 };

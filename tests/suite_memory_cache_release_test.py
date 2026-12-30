@@ -28,46 +28,46 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def cache_records(verdict, shortfall, before, after):
     records = serial(ARENAS, ARENAS, verdict, other=(10, 10 + shortfall))
-    for when, (tables, table_owner, daemon, ahead, stack_owner) in (
+    for when, (tables, table_owner, services, stack_owner) in (
         ('before', before), ('after', after),
     ):
         label = f'SUITE fixture MEMORY {when}'
         line = next(line for line in records.splitlines() if line.startswith(label))
         owners = f'page_tables={table_owner} kernel_stacks={stack_owner}'
         detail = (f'SUITE_MEMORY_DETAIL fixture {when} cache kva_tables={tables} '
-                  f'pagedaemon={daemon} readahead={ahead}')
+                  f'services={services}')
         records = records.replace(line, f'{line} {owners}\n{detail}', 1)
     return records
 
 
 class CacheRelease(unittest.TestCase):
-    def test_retained_kva_tables_and_cache_workers_leave_other_pages_charged(self):
+    def test_retained_kva_tables_and_service_stacks_leave_other_pages_charged(self):
         for uncredited, verdict in ((35, 'PASS'), (49, 'FAIL')):
             with self.subTest(uncredited=uncredited):
                 records = cache_records(verdict, 22 + 32 + uncredited,
-                                        (16, 27, 0, 0, 480), (38, 49, 32, 0, 512))
+                                        (16, 27, 0, 480), (38, 49, 32, 512))
                 ok, reason = score(records)
                 self.assertEqual(ok, verdict == 'PASS', reason)
                 if not ok:
                     self.assertIn('49 counted', reason)
 
     def test_scorer_limits_credit_to_owner_growth_in_whole_stacks(self):
-        before = (16, 27, 0, 0, 480)
+        before = (16, 27, 0, 480)
         for after, credit in (
-            ((49, 49, 0, 0, 480), 22),
-            ((16, 27, 32, 0, 511), 0),
-            ((16, 27, 32, 32, 520), 32),
+            ((49, 49, 0, 480), 22),
+            ((16, 27, 32, 511), 0),
+            ((16, 27, 64, 520), 32),
         ):
             with self.subTest(after=after):
                 ok, reason = score(cache_records('FAIL', credit + 49, before, after))
                 self.assertFalse(ok, reason)
                 self.assertIn('49 counted', reason)
 
-    def test_scorer_rejects_a_daemon_stamp_larger_than_one_stack(self):
-        ok, reason = score(cache_records('PASS', 64, (16, 27, 0, 0, 480), (16, 27, 64, 0, 544)))
+    def test_scorer_rejects_a_stamp_that_is_no_whole_stack(self):
+        ok, reason = score(cache_records('PASS', 64, (16, 27, 0, 480), (16, 27, 33, 544)))
         self.assertFalse(ok, reason)
-        self.assertIn('pagedaemon', reason)
-        self.assertIn('one kernel stack', reason)
+        self.assertIn('services', reason)
+        self.assertIn('whole kernel stacks', reason)
 
     def test_reading_releases_clean_cache_and_still_counts_a_leak(self):
         source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
@@ -120,13 +120,13 @@ mod fixture {
         REFUSE.store(false, Ordering::Relaxed);
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
-        let (tables, table_growth, daemon, ahead, stack_growth) = match CACHE_SETUP.load(Ordering::Relaxed) {
-            0 => (16, 0, 0, 0, 0),
-            1 => (38, 22, 32, 0, 32),
-            2 => (49, 22, 0, 0, 0),
-            3 => (16, 0, 32, 0, 31),
-            4 => (16, 0, 32, 32, 40),
-            5 => (16, 0, 64, 0, 64),
+        let (tables, table_growth, services, stack_growth) = match CACHE_SETUP.load(Ordering::Relaxed) {
+            0 => (16, 0, 0, 0),
+            1 => (38, 22, 32, 32),
+            2 => (49, 22, 0, 0),
+            3 => (16, 0, 32, 31),
+            4 => (16, 0, 64, 40),
+            5 => (16, 0, 33, 64),
             _ => unreachable!(),
         };
         let infrastructure = table_growth + stack_growth;
@@ -140,7 +140,7 @@ mod fixture {
             // A kernel with no span blocks: one arena, no spans, as a complete release left it,
             // and the free count it recorded (nothing changes between a release and its read).
             "/proc/breenix/kmem" => Ok(format!(
-                "span_release last=1 complete=1 free_pages={} kva_tables={tables} pagedaemon={daemon} readahead={ahead}\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
+                "span_release last=1 complete=1 free_pages={} kva_tables={tables} services={services}\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
                 1000 - used)),
             _ => panic!("unexpected path {path}"),
         }
@@ -209,7 +209,7 @@ fn cache_credit_cannot_exceed_owner_growth() {
     fixture::HELD.store(0, Ordering::Relaxed);
     let after = memory::settled().unwrap();
     let detail = memory::verdict_detail("fixture", &before, &after);
-    assert!(detail.contains("pagedaemon") && detail.contains("one kernel stack"), "{detail}");
+    assert!(detail.contains("services") && detail.contains("whole kernel stacks"), "{detail}");
     assert!(!memory::verdict("fixture", Some(&before), Some(&after)).1);
 }
 

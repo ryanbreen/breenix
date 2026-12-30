@@ -364,6 +364,23 @@ fn small_tree(table: &mut MountTable<()>) -> [usize; 4] {
     [root, outer, inner, bind]
 }
 
+/// Defect: the table kept the room of all the namespaces that there ever were at one time.
+#[test]
+fn the_table_gives_back_the_room_of_ended_namespaces() {
+    let mut table = MountTable::new();
+    let mounts = small_tree(&mut table);
+    for _ in 0..40 {
+        table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+    }
+    assert!(table.room() >= 164);
+    let copies: Vec<_> = table.iter().map(|entry| entry.id).filter(|id| !mounts.contains(id)).collect();
+    for id in copies.into_iter().rev() {
+        table.remove(id, false).unwrap();
+    }
+    assert!(table.room() <= 32, "room for {}", table.room());
+    assert_eq!(table.iter().map(|entry| entry.id).collect::<Vec<_>>(), mounts);
+}
+
 // mount_namespaces(7): "the mount list of the namespace is a copy of the mount
 // list of the caller's previous mount namespace", and changes there are not
 // seen here.

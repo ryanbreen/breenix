@@ -29,7 +29,9 @@ const FRAME_MS: i128 = 66;
 /// A wait that timed out with the monotonic clock standing still counts towards
 /// `CLOCK_STALL_WAKES`, which ends the wait as a stopped clock. (A poll's timeout runs on
 /// that clock, so a stopped clock wakes the runner only through the pipes.)
-fn wait_exit(pid: i32, mut start: Option<i128>, limit_ms: u64, frame: &mut dyn FnMut(), window: Option<Fd>, published: Option<Fd>, mut report: Option<Fd>, mut stage: Option<(Fd, Fd)>, mut results: Option<&mut ResultPipe<'_>>) -> Waited {
+/// With `adopts`, the case's orphans are the runner's to reap meanwhile, as they are init's: the
+/// end of a PID namespace waits until each of its processes is reaped (pid_namespaces(7)).
+fn wait_exit(pid: i32, adopts: bool, mut start: Option<i128>, limit_ms: u64, frame: &mut dyn FnMut(), window: Option<Fd>, published: Option<Fd>, mut report: Option<Fd>, mut stage: Option<(Fd, Fd)>, mut results: Option<&mut ResultPipe<'_>>) -> Waited {
     let case_clock = report.is_some();
     let mut awaiting_window = window.is_some();
     let mut excluded_before = 0;
@@ -56,8 +58,9 @@ fn wait_exit(pid: i32, mut start: Option<i128>, limit_ms: u64, frame: &mut dyn F
             }
         }
         let mut status = 0;
-        match process::waitpid(pid, &mut status, WNOHANG) {
+        match process::waitpid(if adopts { -1 } else { pid }, &mut status, WNOHANG) {
             Ok(done) if done.raw() as i32 == pid => return Waited::Exited(status),
+            Ok(done) if done.raw() != 0 => continue,
             Err(error) => return Waited::Failed(error),
             _ => {}
         }

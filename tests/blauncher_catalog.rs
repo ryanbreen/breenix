@@ -96,12 +96,15 @@ fn shipped_catalog_modes_match_installed_programs() {
         }
         let name = program.strip_prefix("/usr/bin/").expect("GUI program must be in /usr/bin");
         if entry.mode == Mode::Gui {
-            assert!(binaries.lines().any(|line| line.trim() == format!("\"{name}\"")), "{}: {program} is not installed by build.sh", entry.name);
+            let installed = binaries.lines().any(|line| line.trim() == format!("\"{name}\"")) || name == "guskit" && build.contains("build_guskit");
+            assert!(installed, "{}: {program} is not installed by build.sh", entry.name);
         }
         let legacy = std::path::PathBuf::from(format!("userspace/programs/src/{name}.rs"));
         let package = std::path::PathBuf::from(format!("userland/{name}/src"));
         let sources = if legacy.is_file() {
             vec![legacy]
+        } else if name == "guskit" {
+            vec!["guskit/app/src/guskit.rs".into()]
         } else {
             // Userland entry points delegate to their package library.
             vec![package.join("main.rs"), package.join("lib.rs")]

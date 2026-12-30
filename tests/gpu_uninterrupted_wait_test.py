@@ -162,6 +162,7 @@ mod task {
         }
     }
 }
+mod memory { pub mod oom { pub fn before_another_look(error: i32) -> Result<(), i32> { Err(error) } } }
 mod time { pub mod wakeup { pub fn arm(_at: u64) -> bool { true } } }
 mod syscall {
     use std::sync::atomic::Ordering;

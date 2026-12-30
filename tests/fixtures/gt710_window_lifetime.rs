@@ -147,11 +147,15 @@ mod memory {
             pub fn caller_limits(&self) -> &Limits {
                 &self.limits
             }
+            // HEAP_BYTES
         }
         #[derive(Default)]
         pub struct Tables {
             pub stack_top: u64,
             pub stack_bottom: u64,
+        }
+        impl Tables {
+            // STACK_BYTES
         }
         pub struct AddressSpace {
             mapping: Lock<Mapping>,

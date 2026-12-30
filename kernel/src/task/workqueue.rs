@@ -32,7 +32,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use spin::Mutex;
 
 use super::kthread::{
-    kthread_join, kthread_park_if, kthread_run, kthread_should_stop, kthread_stop, kthread_unpark,
+    kthread_join, kthread_park_if, kthread_should_stop, kthread_stop, kthread_unpark, service,
     KthreadHandle,
 };
 
@@ -299,7 +299,7 @@ impl Workqueue {
         if worker_guard.is_none() {
             let wq = Arc::clone(self);
             let thread_name = self.name;
-            match kthread_run(
+            match service(
                 move || {
                     worker_thread_fn(wq);
                 },

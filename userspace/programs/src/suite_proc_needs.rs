@@ -614,8 +614,9 @@ fn deep(frames: u32) -> Result<u64, String> {
 }
 
 /// Show the size of the first thread's stack before and after it grows.
-pub(super) fn deep_stack_program() {
+pub(super) fn deep_stack_program() -> ! {
     println!("{:?} {:?}", kilobytes("/proc/self/status", "VmStack"), deep(16));
+    std::process::exit(0)
 }
 
 /// Figures of proc_pid_status(5) and proc_meminfo(5) that follow what a process

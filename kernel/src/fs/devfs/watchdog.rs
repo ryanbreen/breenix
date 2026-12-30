@@ -109,7 +109,7 @@ impl File {
                     return Ok(());
                 }
             }
-            crate::task::kthread::kthread_run(software, "dev-watchdog")
+            crate::task::kthread::service(software, "dev-watchdog")
                 .map(|_| ()).map_err(|_| errno::ENOMEM as u64)
         }).map(|_| ())
     }

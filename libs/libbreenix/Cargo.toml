@@ -87,11 +87,6 @@ path = "../../tests/atomic_file.rs"
 required-features = ["std"]
 
 [[test]]
-name = "reset_termios"
-path = "../../tests/reset_termios.rs"
-required-features = ["std"]
-
-[[test]]
 name = "ssh_cipher_throughput"
 path = "../../tests/ssh_cipher_throughput.rs"
 required-features = ["std"]

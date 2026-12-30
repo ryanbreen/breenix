@@ -260,6 +260,9 @@ cat > "$fixture/bin/qemu-system-aarch64" <<'PY'
 import hashlib, json, os, socket, subprocess, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+# The launcher asks which sound backends QEMU has before it starts a machine.
+if args == ['-audiodev', 'help']:
+    sys.exit()
 root = Path(os.environ['CAPTURE'])
 run = root / 'run'
 (root / 'qemu-args').write_text('\n'.join(args) + '\n')

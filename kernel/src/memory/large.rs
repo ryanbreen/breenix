@@ -72,10 +72,11 @@ static VMAP_MOVES: AtomicU64 = AtomicU64::new(0);
 /// The live vmap blocks' sizes, as their callers asked for them.
 static VMAP_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// Counts only boot-lifetime cache infrastructure. The growth witness is
-/// compared across the free count but is not part of the proc record.
-fn cache_stamp() -> Option<((u64, u64), (u64, u64))> {
-    Some((kva::table_stamp()?, super::file_map::cache_worker_stack_pages()?))
+/// Counts only what stays until the machine stops: the windows' tables, and
+/// the stacks of the services. The growth witness is compared across the free
+/// count but is not part of the proc record.
+fn cache_stamp() -> Option<((u64, u64), u64)> {
+    Some((kva::table_stamp()?, crate::task::kthread::service_stack_pages()))
 }
 
 static SPAN_DRAIN: kmem::Drain = kmem::Drain::new("span-empty", drain_retained);

@@ -32,7 +32,7 @@ use crate::fs::vfs::{mount, mount_table::MountPin, unmount};
 use crate::ipc::namespace::{Ipc, Tables};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, ESRCH};
-use crate::task::{kthread::kthread_run, park, waitqueue::WaitQueue};
+use crate::task::{kthread, park, waitqueue::WaitQueue};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -137,7 +137,7 @@ pub fn start_reaper() -> Result<(), u64> {
         return Ok(());
     }
     // Two first callers can each start one, and then two share the work.
-    kthread_run(reap, "namespaces").map_err(|_| ENOMEM as u64)?;
+    kthread::service(reap, "namespaces").map_err(|_| ENOMEM as u64)?;
     REAPER_RUNS.store(true, Ordering::Release);
     Ok(())
 }

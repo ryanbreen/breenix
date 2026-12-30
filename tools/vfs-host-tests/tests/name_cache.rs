@@ -2560,8 +2560,13 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
 // The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names
 // share a set and bucket both stay cached while the set has a free way, and
 // unlinking the one in the bucket's second way retires that binding.
+// Other tests fill the same set of the one cache (crate::in_own_process).
 #[test]
 fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
+    crate::in_own_process(module_path!(), "a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way", a_fill_keeps_a_colliding_name);
+}
+
+fn a_fill_keeps_a_colliding_name() {
     use crate::vfs::path_cache::cost_test;
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
@@ -2599,6 +2604,10 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
 /// each stat of such a file asked its mount.
 #[test]
 fn a_file_name_stays_cached_beside_a_colliding_directory_name() {
+    crate::in_own_process(module_path!(), "a_file_name_stays_cached_beside_a_colliding_directory_name", a_name_stays_beside_a_directory);
+}
+
+fn a_name_stays_beside_a_directory() {
     use crate::vfs::path_cache::cost_test;
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");

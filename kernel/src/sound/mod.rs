@@ -222,7 +222,7 @@ fn start() -> Result<(), u64> {
     static PLAYER: spin::Once<()> = spin::Once::new();
     sound_mmio::irq().ok_or(ENXIO as u64)?;
     PLAYER
-        .try_call_once(|| crate::task::kthread::kthread_run(player, "sound").map(|_| ()).map_err(|_| ENOMEM as u64))
+        .try_call_once(|| crate::task::kthread::service(player, "sound").map(|_| ()).map_err(|_| ENOMEM as u64))
         .map(|_| ())
 }
 

@@ -122,7 +122,7 @@ mod kernel {
 
     pub fn register(fs: &Arc<Fat>) -> Result<(), Errno> {
         static START: spin::Once<bool> = spin::Once::new();
-        if !*START.call_once(|| crate::task::kthread::kthread_run(serve, "vfat").is_ok()) {
+        if !*START.call_once(|| crate::task::kthread::service(serve, "vfat").is_ok()) {
             return Err(Errno(ENOMEM));
         }
         ROUNDS.call_once(Rounds::new).register(fs)?;

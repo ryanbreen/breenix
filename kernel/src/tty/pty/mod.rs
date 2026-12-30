@@ -258,7 +258,7 @@ pub fn ensure_hangup_daemon() -> Result<(), i32> {
             Ordering::Acquire,
         ) {
             Ok(_) => {
-                return match crate::task::kthread::kthread_run(hangup_daemon, "kptyhup") {
+                return match crate::task::kthread::service(hangup_daemon, "kptyhup") {
                     Ok(_) => {
                         HANGUP_DAEMON_STATE.store(DAEMON_RUNNING, Ordering::Release);
                         Ok(())

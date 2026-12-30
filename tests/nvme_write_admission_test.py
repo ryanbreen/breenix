@@ -35,6 +35,7 @@ class NvmeWriteAdmission(unittest.TestCase):
             path = Path(directory)
             parts = [re.search(rf"^const {name}: [^;]+;", source, re.M)[0] for name in constants]
             parts.extend([
+                "#[allow(dead_code)] // The model takes a write of any size.",
                 f'#[path = "{driver / "identify.rs"}"] mod identify;',
                 item(source, "struct DmaPage"),
                 "#[derive(Default)] " + item(source, "struct Command"),

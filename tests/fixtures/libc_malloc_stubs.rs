@@ -7,6 +7,7 @@ pub mod syscall {
         pub const FUTEX: u64 = 1;
         pub const MMAP: u64 = 2;
         pub const MUNMAP: u64 = 3;
+        pub const MREMAP: u64 = 4;
     }
 }
 
@@ -76,6 +77,18 @@ pub mod raw {
     pub unsafe fn syscall2(number: u64, addr: u64, len: u64) -> u64 {
         assert_eq!(number, crate::syscall::nr::MUNMAP);
         munmap(addr as *mut u8, len as usize) as u64
+    }
+
+    /// A mapping always moves, as one may with MREMAP_MAYMOVE.
+    pub unsafe fn syscall4(number: u64, addr: u64, old: u64, new: u64, flags: u64) -> u64 {
+        assert_eq!((number, flags), (crate::syscall::nr::MREMAP, 1));
+        let moved = mmap(std::ptr::null_mut(), new as usize, 0, 0, -1, 0);
+        if moved == MAP_FAILED {
+            return (-12i64) as u64;
+        }
+        std::ptr::copy_nonoverlapping(addr as *const u8, moved, old.min(new) as usize);
+        munmap(addr as *mut u8, old as usize);
+        moved as u64
     }
 
     pub unsafe fn syscall3(number: u64, addr: u64, len: u64, advice: u64) -> u64 {

@@ -11,6 +11,14 @@ impl<T> Mutex<T> {
     }
 }
 mod block {
+    pub mod write_behind {
+        #[derive(Clone, Copy, PartialEq)]
+        #[allow(dead_code)]
+        pub enum Role {
+            Data,
+            Counts,
+        }
+    }
     #[derive(Debug)]
     pub enum BlockError {
         IoError,
@@ -26,6 +34,17 @@ mod block {
         fn flush(&self) -> Result<(), BlockError>;
         fn read_block(&self, sector: u64, bytes: &mut [u8]) -> Result<(), BlockError>;
         fn write_block(&self, sector: u64, bytes: &[u8]) -> Result<(), BlockError>;
+        fn write_blocks(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+            let mut sectors = (start..).zip(bytes.chunks_exact(self.block_size())).take(count);
+            sectors.try_for_each(|(sector, bytes)| self.write_block(sector, bytes))
+        }
+        #[allow(dead_code)] // `Extension` has its own.
+        fn write_as(&self, _: write_behind::Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+            self.write_blocks(start, count, bytes)
+        }
+        fn holds_back(&self) -> bool {
+            false
+        }
     }
 }
 struct Ext2Superblock;

@@ -1157,7 +1157,27 @@ impl<B> MountTable<B> {
         if self.is_covered(entry) || !force && (entry.is_ending() || !entry.unused()) {
             return Err(Errno(EBUSY));
         }
-        Ok(self.entries.remove(at))
+        Ok(self.taken_out(at))
+    }
+
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    /// The mount at `at`, out of the table. The table gives back the room of the
+    /// copies that ended namespaces had, when there is memory to move the others.
+    fn taken_out(&mut self, at: usize) -> Entry<B> {
+        let entry = self.entries.remove(at);
+        let room = 2 * self.entries.len().max(8);
+        if self.entries.capacity() > 2 * room {
+            let mut smaller = Vec::new();
+            if smaller.try_reserve_exact(room).is_ok() {
+                smaller.append(&mut self.entries);
+                self.entries = smaller;
+            }
+        }
+        entry
     }
 
     /// Whether a filesystem would end with mount `id` if it were unmounted now: EBUSY while
@@ -1198,7 +1218,7 @@ impl<B> MountTable<B> {
         if self.is_covered(&self.entries[at]) {
             return Err(Errno(EBUSY));
         }
-        Ok(Some(self.entries.remove(at)))
+        Ok(Some(self.taken_out(at)))
     }
 
     /// The filesystem of mount `id`, which `take` left, goes on at the time `now`, and so do

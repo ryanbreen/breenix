@@ -229,6 +229,10 @@ mod process {
         pub fn thread_group_of(&self, pid: ProcessId) -> Option<u64> {
             self.get_process(pid).map(|row| row.thread_group_id.unwrap_or(row.id.0))
         }
+        /// Whether a process, a group, or a session has this number.
+        pub fn goes_by(&self, id: ProcessId) -> bool {
+            self.rows.iter().any(|row| [row.id, row.pgid, row.sid].contains(&id))
+        }
         /// The group's rows that have not exited.
         pub fn group_rows(&self, group: u64) -> impl Iterator<Item = &Process> {
             self.rows.iter().filter(move |row| !row.exited && row.thread_group_id.unwrap_or(row.id.0) == group)
@@ -808,7 +812,7 @@ fn foreground_group_requests() {
         let mut group = -1i32;
         dispatch(&terminal, side, TIOCGPGRP, &raw mut group as u64).map(|_| group)
     };
-    assert_eq!([set(OTHER as i32), set(999), set(-1), set(JOB as i32)], [Err(EPERM), Err(EPERM), Err(EINVAL), Ok(0)]);
+    assert_eq!([set(OTHER as i32), set(999), set(-1), set(JOB as i32)], [Err(EPERM), Err(ESRCH), Err(EINVAL), Ok(0)]);
     assert_eq!(dispatch(&terminal, Side::Slave, TIOCSPGRP, 0), Err(RESTART_CALL), "the leader is in the background now");
     run_as(JOB);
     assert_eq!(dispatch(&terminal, Side::Slave, TIOCSPGRP, 0), Err(EFAULT));

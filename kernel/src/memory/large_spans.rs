@@ -27,8 +27,7 @@ pub(super) static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
 /// MemFree in pages as the last complete reading release left it.
 pub(super) static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
 pub(super) static RELEASE_KVA_TABLES: AtomicU64 = AtomicU64::new(0);
-pub(super) static RELEASE_PAGEDAEMON: AtomicU64 = AtomicU64::new(0);
-pub(super) static RELEASE_READAHEAD: AtomicU64 = AtomicU64::new(0);
+pub(super) static RELEASE_SERVICES: AtomicU64 = AtomicU64::new(0);
 
 /// The times a reading release takes the slab classes' stamp and its free
 /// count while a slab page operation moved, or was in flight, between them.
@@ -378,12 +377,11 @@ pub fn release_kept_spans() -> bool {
     SLAB_SETTLE_SPUN_MAX.fetch_max(settle_spins as u64, Ordering::Relaxed);
     complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
-    let Some(((_, tables), (daemon, ahead))) = cache else { return false };
+    let Some(((_, tables), services)) = cache else { return false };
     if complete {
         RELEASE_FREE.store(free, Ordering::SeqCst);
         RELEASE_KVA_TABLES.store(tables, Ordering::SeqCst);
-        RELEASE_PAGEDAEMON.store(daemon, Ordering::SeqCst);
-        RELEASE_READAHEAD.store(ahead, Ordering::SeqCst);
+        RELEASE_SERVICES.store(services, Ordering::SeqCst);
         RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
     }
     complete
@@ -476,8 +474,7 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
     let free = RELEASE_FREE.load(Ordering::SeqCst);
     let tables = RELEASE_KVA_TABLES.load(Ordering::SeqCst);
-    let daemon = RELEASE_PAGEDAEMON.load(Ordering::SeqCst);
-    let ahead = RELEASE_READAHEAD.load(Ordering::SeqCst);
+    let services = RELEASE_SERVICES.load(Ordering::SeqCst);
     let last = RELEASE_LAST.load(Ordering::SeqCst);
     let retries = SLAB_STAMP_RETRIES.load(Ordering::Relaxed);
     let failed = SLAB_STAMP_FAILED.load(Ordering::Relaxed);
@@ -485,8 +482,8 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let spun_max = SLAB_SETTLE_SPUN_MAX.load(Ordering::Relaxed);
     writeln!(
         out,
-        "span_release last={last} complete={complete} free_pages={free} kva_tables={tables} pagedaemon={daemon} \
-         readahead={ahead} slab_stamp_retries={retries} \
+        "span_release last={last} complete={complete} free_pages={free} kva_tables={tables} services={services} \
+         slab_stamp_retries={retries} \
          slab_stamp_failed={failed} slab_settle_spins={spun} slab_settle_spins_max={spun_max}"
     )?;
     for id in arena_ids() {

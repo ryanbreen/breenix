@@ -45,7 +45,7 @@ pub(super) fn start() -> Result<(), u64> {
     if PASSES.is_completed() {
         return Ok(());
     }
-    crate::task::kthread::kthread_run(swapd, "swapd").map_err(|_| ENOMEM as u64)?;
+    crate::task::kthread::service(swapd, "swapd").map_err(|_| ENOMEM as u64)?;
     PASSES.call_once(Progress::new);
     Ok(())
 }

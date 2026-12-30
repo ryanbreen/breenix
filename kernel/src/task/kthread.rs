@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{fence, AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use spin::Mutex;
 
@@ -65,6 +65,26 @@ where
     F: FnOnce() + Send + 'static,
 {
     kthread_run_with(func, name, scheduler::spawn_admitted)
+}
+
+/// The threads `service` started.
+static SERVICES: AtomicU64 = AtomicU64::new(0);
+
+/// Create and immediately start a kernel thread that runs until the machine
+/// stops, at the first use of what it serves. A suite's memory reading counts
+/// its stack as the kernel's, whichever case came first (`service_stack_pages`).
+pub fn service<F>(func: F, name: &str) -> Result<KthreadHandle, KthreadError>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let started = kthread_run(func, name)?;
+    SERVICES.fetch_add(1, Ordering::Release);
+    Ok(started)
+}
+
+/// The pages of the stacks of the threads `service` started.
+pub fn service_stack_pages() -> u64 {
+    SERVICES.load(Ordering::Acquire) * crate::memory::kernel_stack::KERNEL_STACK_PAGES
 }
 
 /// Create a kernel thread whose per-CPU work requires it to stay on `cpu`.

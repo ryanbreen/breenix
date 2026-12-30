@@ -267,7 +267,7 @@ fn leap_thread() -> Result<KthreadHandle, u64> {
     if let Some(running) = &*thread {
         return Ok(running.clone());
     }
-    let started = kthread::kthread_run(leap_service, "leap-second")
+    let started = kthread::service(leap_service, "leap-second")
         .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
     *thread = Some(started.clone());
     Ok(started)

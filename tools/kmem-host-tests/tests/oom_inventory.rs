@@ -168,6 +168,8 @@ struct Visitor<'a> {
     in_fn: usize,
     test_depth: usize,
     exclude_boot_tests: bool,
+    /// Whether the call that is visited next has a `?` after it.
+    tried: bool,
     scan: &'a mut Scan,
 }
 
@@ -345,11 +347,20 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         syn::visit::visit_expr_call(self, call);
     }
 
+    fn visit_expr_try(&mut self, tried: &'ast syn::ExprTry) {
+        self.tried = matches!(&*tried.expr, syn::Expr::MethodCall(_));
+        syn::visit::visit_expr_try(self, tried);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        // The collections' reserve and reserve_exact take one argument; a
-        // same-named call with another arity is some other type's method.
-        let other_reserve = matches!(name.as_str(), "reserve" | "reserve_exact") && call.args.len() != 1;
+        // The collections' reserve and reserve_exact take one argument, give
+        // nothing that `?` could take, and are never called on `self`; any other
+        // call of that name is some other type's method.
+        let tried = std::mem::take(&mut self.tried);
+        let own = matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
+        let other_reserve = matches!(name.as_str(), "reserve" | "reserve_exact")
+            && (call.args.len() != 1 || tried || own);
         if ALLOCATING_METHODS.contains(&name.as_str()) && !other_reserve {
             let unconditional = matches!(
                 name.as_str(),
@@ -393,6 +404,7 @@ fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
             in_fn: 0,
             test_depth: 0,
             exclude_boot_tests: !include_boot_tests,
+            tried: false,
             scan: &mut file_scan,
         }
         .visit_file(&parsed);

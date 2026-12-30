@@ -59,6 +59,8 @@ class WindowLifetimes(unittest.TestCase):
             '// MAPPED_BYTES': item(limits, 'pub fn mapped_bytes('),
             '// LIMITS_RESERVE': item(limits, 'pub fn reserve_gpu_bytes('),
             '// LIMITS_RELEASE': item(limits, '    pub fn release_gpu_bytes('),
+            '// HEAP_BYTES': item(space, 'pub(crate) fn heap_bytes('),
+            '// STACK_BYTES': item(space, 'pub fn stack_bytes('),
             '// SPACE_RESERVE': item(space, 'pub fn reserve_gpu_bytes('),
             '// CHARGED_BYTES': item(window, 'pub fn charged_bytes('),
             '// UNMAP_ALL': item(ops, 'fn unmap_all('),

@@ -73,6 +73,8 @@ pub struct Limits {{ gpu_bytes: AtomicU64 }}
 pub struct Mapping {{ image_size: u64, heap_end: u64, heap_start: u64,
     vmas: memory::vma_index::VmaIndex, group: u64, limits: Limits }}
 pub struct Tables {{ stack_top: u64, stack_bottom: u64 }}
+impl Mapping {{ fn heap_bytes(&self) -> u64 {{ self.heap_end - self.heap_start }} }}
+impl Tables {{ fn stack_bytes(&self) -> u64 {{ self.stack_top - self.stack_bottom }} }}
 {mapped}
 fn main() {{
     window::create();

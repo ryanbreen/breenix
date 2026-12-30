@@ -43,7 +43,7 @@ mod kernel {
 
     pub fn register(fs: &Arc<Tmpfs>) -> Result<(), Errno> {
         static START: spin::Once<bool> = spin::Once::new();
-        if !*START.call_once(|| crate::task::kthread::kthread_run(serve, "tmpfs").is_ok()) {
+        if !*START.call_once(|| crate::task::kthread::service(serve, "tmpfs").is_ok()) {
             return Err(Errno(ENOMEM));
         }
         let mut mounted = MOUNTED.call_once(|| SleepLock::new(Vec::new())).lock();

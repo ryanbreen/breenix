@@ -1,6 +1,6 @@
 //! Draws the console font.
 //!
-//! Every character is a few strokes and curves, which `ascii` and `latin` place by the
+//! Every character is a few strokes and curves, which `ascii`, `latin`, and `signs` place by the
 //! measures in `face`. `pen` turns them into coverage. `cargo run --release` writes the
 //! tables that `libs/console-font` holds, and the test says that they are what it draws.
 //! After a change to a shape, look at the letters at their true size too: see README.md.
@@ -8,15 +8,19 @@
 mod ascii;
 mod face;
 mod latin;
+#[path = "../../../libs/console-font/src/marks.rs"]
+mod marks;
 mod pen;
+mod signs;
 
 use std::path::Path;
 
 /// The characters of each table, in its order.
-fn parts() -> [(&'static str, Vec<char>); 2] {
+fn parts() -> [(&'static str, Vec<char>); 3] {
     [
         ("ascii", (' '..='~').chain(['\u{fffd}']).collect()),
         ("latin", ('\u{a1}'..='\u{17f}').filter(|c| *c != '\u{ad}').collect()),
+        ("marks", marks::MARKS.to_vec()),
     ]
 }
 
@@ -27,7 +31,7 @@ fn tables() -> Vec<(String, Vec<u8>)> {
             .iter()
             .flat_map(|&c| {
                 let mut hand = ascii::Hand::new(face);
-                hand.draw(c);
+                if marks::MARKS.contains(&c) { hand.sign(c) } else { hand.draw(c) }
                 hand.d.coverage(face.width, face.height, face.baseline)
             })
             .collect()

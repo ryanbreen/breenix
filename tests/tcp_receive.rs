@@ -38,6 +38,25 @@ pub mod process {
     pub mod process {
         pub type ProcessId = u64;
     }
+    pub mod user_ns {
+        pub struct UserNs;
+        impl UserNs {
+            pub fn uid(&self, user: crate::fs::attrs::Kuid) -> u32 {
+                user.0
+            }
+        }
+    }
+    pub mod namespaces {
+        pub fn user_ns() -> super::user_ns::UserNs {
+            super::user_ns::UserNs
+        }
+    }
+}
+pub mod fs {
+    pub mod attrs {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Kuid(pub u32);
+    }
 }
 pub mod per_cpu {
     pub fn preemption_hold() {}
@@ -124,7 +143,7 @@ pub mod socket {
             pub family: u16,
         }
         pub struct Common {
-            pub uid: u32,
+            pub uid: crate::fs::attrs::Kuid,
         }
         impl Common {
             pub fn ino(&self) -> u64 {
@@ -169,6 +188,10 @@ pub mod reassembly;
 #[allow(dead_code)] // No fragment reaches TCP.
 #[path = "../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[path = "../tools/test-support/no_arp_pending.rs"]
+pub mod arp_pending;
+#[path = "../tools/test-support/no_firewall.rs"]
+pub mod firewall;
 pub mod icmpv6 {
     pub fn draws_errors(_: u8) -> bool {
         unreachable!("no ICMPv6 runs here")
@@ -268,9 +291,10 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 pub struct Config {
     pub ip_addr: [u8; 4],
     pub mtu: u16,
+    pub loopback_mtu: u32,
 }
 pub fn config() -> Config {
-    Config { ip_addr: LOCAL, mtu: 1500 }
+    Config { ip_addr: LOCAL, mtu: 1500, loopback_mtu: 65536 }
 }
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr

@@ -361,6 +361,7 @@ mod tests {
 
     /// A scratch root with a generation's /etc and a store, owned by the test
     /// user, who stands in for root (files cannot be given away without privilege).
+    /// A test that is root itself, as in a container, has another user as its operator.
     struct Tree {
         root: PathBuf,
         uid: u32,
@@ -386,7 +387,10 @@ mod tests {
             for (file, mode) in [("passwd", 0o644), ("group", 0o644), ("shadow", 0o600)] {
                 fs::set_permissions(root.join("etc").join(file), fs::Permissions::from_mode(mode)).unwrap();
             }
-            let (uid, gid) = unsafe { (getuid(), getgid()) };
+            let (uid, gid) = match unsafe { (getuid(), getgid()) } {
+                (0, _) => (1000, 1000),
+                own => own,
+            };
             Tree { root, uid, gid }
         }
 

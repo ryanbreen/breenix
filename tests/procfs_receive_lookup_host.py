@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production procfs read path with one registered entry."""
+"""Exercise the production procfs lookup with one registered entry."""
 
 from pathlib import Path
 import subprocess
@@ -20,7 +20,8 @@ FIXTURE = r'''
 extern crate alloc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ProcEntryType { TraceReceiveCounters }
+#[allow(dead_code)] // No sysctl is registered here.
+enum ProcEntryType { TraceReceiveCounters, Bus(()), Sysfs(()), Sysctl(()) }
 
 impl ProcEntryType {
     fn name(&self) -> &'static str { "rx_counters" }
@@ -29,6 +30,10 @@ impl ProcEntryType {
 
 #[derive(Clone)]
 pub struct ProcEntry { entry_type: ProcEntryType }
+
+impl ProcEntry {
+    fn new(entry_type: ProcEntryType) -> Self { Self { entry_type } }
+}
 
 struct ProcFs { entries: [ProcEntry; 1] }
 
@@ -40,23 +45,27 @@ static PROCFS: ProcFs = ProcFs {
     entries: [ProcEntry { entry_type: ProcEntryType::TraceReceiveCounters }],
 };
 
+mod bus { pub fn lookup(_: &str) -> Option<()> { None } }
+mod sysfs { pub fn lookup(_: &str) -> Option<()> { None } }
 fn lookup_pid_path(_: &str) -> Option<ProcEntry> { None }
 fn lookup_pid_relative(_: &str) -> Option<ProcEntry> { None }
 fn lookup_trace_teardown_path(_: &str) -> Option<ProcEntry> { None }
-type Content = Vec<u8>;
-fn open_entry(_: ProcEntryType) -> Result<Content, i32> { Ok(vec![42]) }
 
 #[test]
 fn receive_counters_require_the_registered_path() {
-    assert_eq!(read_file("/proc/trace/rx_counters"), Ok(vec![42]));
-    assert_eq!(read_file("trace/rx_counters"), Ok(vec![42]));
-    assert_eq!(read_file("/proc/rx_counters"), Err(-2));
+    let counters = |entry: Option<ProcEntry>| {
+        entry.is_some_and(|entry| entry.entry_type == ProcEntryType::TraceReceiveCounters)
+    };
+    assert!(counters(lookup_by_path("/proc/trace/rx_counters")));
+    assert!(counters(lookup("trace/rx_counters")));
+    assert!(lookup_by_path("/proc/rx_counters").is_none());
+    assert!(lookup("rx_counters").is_none());
 }
 '''
 
 
 if __name__ == "__main__":
-    production = "\n".join(function(name) for name in ("lookup", "lookup_by_path", "read_file"))
+    production = "\n".join(function(name) for name in ("lookup", "lookup_by_path"))
     with tempfile.TemporaryDirectory(prefix="breenix-procfs-lookup-") as tmp:
         source = Path(tmp) / "lookup.rs"
         binary = Path(tmp) / "lookup"
