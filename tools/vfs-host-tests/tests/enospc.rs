@@ -325,6 +325,14 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         let fill = fs.open(fill_ino).unwrap();
         let truncated = fs.open(truncate_ino).unwrap();
         assert!(fs.statfs().unwrap().free_blocks >= 4096, "setup spent the global reserve");
+        // What takes no more than it gives back works on a full disk.
+        for (from, to) in [(b"symlink", b"renamed"), (b"renamed", b"symlink")] {
+            fs.rename(2, from, 2, to, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        }
+        for mode in [0o600, 0o640] {
+            fs.setattr(fill.ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
+        }
+        for _ in 0..3 { fs.sync().unwrap(); }
         let before = namespace_manifest(fs.as_ref());
         crate::time::with_unix_time(20, || {
             for new in [NewNode::Directory { attrs }, NewNode::Regular { attrs },
@@ -343,10 +351,6 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
                 name: b"user.new", value: b"refused", mode: XattrSet::Create,
             }), Err(Errno(ENOSPC)));
             assert_eq!(fs.link(fill.ino, 2, b"alias", &|_, _| Ok(())), Err(Errno(ENOSPC)));
-            assert_eq!(fs.rename(2, b"symlink", 2, b"renamed", RenameMode::Replace,
-                &|_, _, _, _| Ok(())), Err(Errno(ENOSPC)));
-            assert_eq!(fs.setattr(fill.ino, SetAttr { mode: Some(0o600), ..SetAttr::default() }),
-                Err(Errno(ENOSPC)));
             assert_eq!(fs.create_open(2, b"opened", NodeKind::Regular, &|_| Ok(attrs),
                 &mut |_| panic!("prepare ran without a reservation")), Err(Errno(ENOSPC)));
         });
@@ -377,7 +381,8 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         assert!(after.available_blocks > available, "deletion did not return usable space");
         assert_eq!(after.available_blocks as i64 - available as i64,
             freed as i64 - (metadata_after as i64 - metadata as i64));
-        assert_eq!(after.available_blocks, after.free_blocks.saturating_sub(4096));
+        assert_eq!(after.available_blocks,
+            crate::single_root_bavail::single_root_bavail(disk.bytes.lock().unwrap().clone()));
         assert_eq!(fs.getattr(truncate_ino).unwrap().size, 0);
         assert_eq!(fs.lookup(2, b"victim"), Err(Errno(crate::syscall_errno::ENOENT)));
         assert_eq!(fs.lookup(2, b"empty"), Err(Errno(crate::syscall_errno::ENOENT)));
@@ -440,8 +445,9 @@ fn durable_fill_delete_remount_allows_tiny_write() {
     let mut offset = 0;
     loop {
         match write(fs.as_ref(), &node, offset, &bytes) {
+            // The last one is short: what has room goes in.
             Ok(result) => {
-                assert_eq!(result.bytes, bytes.len());
+                assert!(result.bytes > 0);
                 offset += result.bytes as u64;
             }
             Err(error) => { assert_eq!(error.errno(), Errno(ENOSPC)); break; }

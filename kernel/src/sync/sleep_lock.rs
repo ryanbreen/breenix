@@ -26,8 +26,8 @@
 //!   rest sleep (Dice, "Malthusian Locks", EuroSys 2017);
 //! * a new contender may take an exclusive lock that a release has just freed
 //!   before the woken one gets to it. That happens to a woken contender once: it
-//!   then waits in a row of its own, and the next release gives the lock to that
-//!   row without freeing it ([`SleepLock::wait_to_be_given`]);
+//!   then waits in a line, and the next release gives the lock to the oldest
+//!   there without freeing it ([`SleepLock::wait_to_be_given`]);
 //! * a release that may admit several, and a progress sequence, wake each
 //!   waiter;
 //! * blocking entry points reject hard IRQ before trying the lock; other
@@ -36,7 +36,7 @@
 //! Host builds (`cfg(test)`, in `tools/breenfs-host-tests` and
 //! `tools/sync-host-tests`) park on a condition variable instead.
 
-use super::lock_core::{Class, NotSend};
+use super::{line::{Line, Place}, lock_core::{Class, NotSend}};
 use core::{
     cell::UnsafeCell,
     marker::PhantomData,
@@ -52,8 +52,10 @@ const LOOK_NS: u64 = 20_000;
 const LOOKERS: u32 = 2;
 /// How long a parked contender may wait for a wake while others are at hand.
 const TURN_NS: u64 = 500_000;
-/// In `SleepLock::passed_over`, beside the count: the lock is one of theirs.
-const GIVEN: u32 = 1 << 31;
+#[cfg(not(test))]
+type LineLock = super::SpinLock<Line<u64>>;
+#[cfg(test)]
+type LineLock = std::sync::Mutex<Line<u64>>;
 
 fn clock_ns() -> u64 {
     #[cfg(not(test))]
@@ -244,6 +246,29 @@ impl Parker {
         self.queue.notify_all();
     }
 
+    /// The caller, by the name that `wake_thread` takes.
+    fn caller() -> u64 {
+        #[cfg(not(test))]
+        {
+            crate::task::scheduler::current_thread_id().unwrap_or(0)
+        }
+        #[cfg(test)]
+        {
+            0
+        }
+    }
+
+    /// Wake the contender `tid`, if it is in the queue.
+    fn wake_thread(&self, tid: u64) {
+        #[cfg(not(test))]
+        self.queue.notify_thread(tid);
+        #[cfg(test)]
+        {
+            let _ = tid;
+            self.wake();
+        }
+    }
+
     /// Wake the oldest contender. False when none is in the queue.
     #[cfg(not(test))]
     fn wake_one(&self) -> bool {
@@ -387,8 +412,9 @@ fn note_released(class: &Class) {
 pub struct SleepLock<T> {
     held: AtomicBool,
     parker: Parker,
-    /// How many contenders wait in `given` after another took the lock that a
-    /// release woke them for, and `GIVEN`.
+    /// The contenders that wait in `given` after another took the lock that a
+    /// release woke them for, and how many they are.
+    line: LineLock,
     passed_over: AtomicU32,
     given: Parker,
     class: Class,
@@ -405,6 +431,7 @@ impl<T> SleepLock<T> {
         Self {
             held: AtomicBool::new(false),
             parker: Parker::new(),
+            line: LineLock::new(Line::new()),
             passed_over: AtomicU32::new(0),
             given: Parker::new(),
             class: Class::here(),
@@ -460,30 +487,32 @@ impl<T> SleepLock<T> {
     }
 
     /// The wait of a contender that a release woke, and that found the lock
-    /// taken again. From here on a release gives the lock to one that waits here,
-    /// and `held` stays set, so no other can take it in between. False when an
-    /// interruptible acquisition must unwind for a kill.
+    /// taken again. From here on a release gives the lock to the oldest that waits
+    /// here, by name, and `held` stays set, so no other can take it in between.
+    /// False when an interruptible acquisition must unwind for a kill.
     ///
     /// The release that is under way may not have seen this contender. It then
-    /// frees the lock, looks here again, and wakes it (`release`).
+    /// frees the lock, looks here again, and wakes one (`release`).
     fn wait_to_be_given(&self, interruptible: bool) -> bool {
+        let place = core::pin::pin!(Place::new(Parker::caller()));
+        self.line().join(place.as_ref());
         self.passed_over.fetch_add(1, Ordering::SeqCst);
-        let mine = || self.accept() || {
-            let taken = !self.is_locked() && self.take();
-            if taken {
+        let leave = || {
+            let waited = self.line().leave(&place);
+            if waited {
                 self.passed_over.fetch_sub(1, Ordering::SeqCst);
             }
-            taken
+            waited
         };
-        let ready = || self.passed_over.load(Ordering::SeqCst) & GIVEN != 0 || !self.held.load(Ordering::SeqCst);
+        let mine = || !place.waits() || !self.is_locked() && self.take() && leave();
+        let ready = || !place.waits() || !self.held.load(Ordering::SeqCst);
         loop {
             if mine() || self.given.look(mine) {
                 return true;
             }
             if !self.given.park(ready, interruptible).go_on {
                 // The lock may be given to this one by now: it hands it on.
-                let before = self.passed_over.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| Some((over & !GIVEN) - 1));
-                if before.is_ok_and(|before| before & GIVEN != 0) {
+                if !leave() {
                     self.release();
                 }
                 return false;
@@ -491,23 +520,23 @@ impl<T> SleepLock<T> {
         }
     }
 
-    /// Take the lock that a release gave to those that wait for it.
-    fn accept(&self) -> bool {
-        self.passed_over
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| (over & GIVEN != 0).then(|| (over & !GIVEN) - 1))
-            .is_ok()
+    fn line(&self) -> impl DerefMut<Target = Line<u64>> + '_ {
+        let line = self.line.lock();
+        #[cfg(test)]
+        let line = line.unwrap();
+        line
     }
 
-    /// Give the lock, which stays held, to those that a release woke in vain.
-    /// False when there is none.
+    /// Give the lock, which stays held, to the oldest that a release woke in
+    /// vain. False when there is none.
     fn give(&self) -> bool {
-        let given = self.passed_over
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |over| (over != 0).then_some(over | GIVEN))
-            .is_ok();
-        if given {
-            self.given.released_to_one();
+        if self.passed_over.load(Ordering::SeqCst) == 0 {
+            return false;
         }
-        given
+        let Some(tid) = self.line().serve() else { return false };
+        self.passed_over.fetch_sub(1, Ordering::SeqCst);
+        self.given.wake_thread(tid);
+        true
     }
 
     fn take(&self) -> bool {

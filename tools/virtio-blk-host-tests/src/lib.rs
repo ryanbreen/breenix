@@ -13,7 +13,11 @@ mod blk_queue;
 #[path = "../../../kernel/src/drivers/virtio/scsi_command.rs"]
 mod scsi_command;
 
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
+
 mod sync {
+    pub use crate::line;
     pub use spin::Mutex as IrqSpinLock;
 }
 

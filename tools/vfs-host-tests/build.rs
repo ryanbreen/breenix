@@ -50,7 +50,8 @@ fn main() {
         &text[start..start + text[start..].find("\n}").unwrap() + 2]
     });
     fs::write(out.join("syncfs.rs"), sync.join("\n").replace("crate::fs::ufs::", "super::ufs::")
-        .replace("crate::ipc::fd::", "super::").replace("super::fs::", "").replace("crate::fs::vfs::", "crate::vfs::")).unwrap();
+        .replace("crate::ipc::fd::", "super::").replace("super::fs::", "")
+        .replace("crate::fs::vfs::mount::", "crate::statfs_support::mount::").replace("crate::fs::vfs::", "crate::vfs::")).unwrap();
     let stat = &text[text.find("/// stat structure (Linux").unwrap()
         ..text.find("use crate::fs::permissions::Credentials as FileCredentials").unwrap()];
     let source = "../../kernel/src/syscall/fs/virtual_node.rs";

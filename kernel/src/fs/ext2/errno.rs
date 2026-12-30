@@ -38,7 +38,8 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "ext2 filesystem larger than its device"
         | "ext4 journal has features that this driver does not have"
         | "ext4 journal is on another disk" => EINVAL,
-        "Block number out of range"
+        "Block map names a block twice"
+        | "Block number out of range"
         | "Clean state did not reach disk"
         | "Corrupt directory entry"
         | "Corrupt extended attributes"

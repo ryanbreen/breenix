@@ -258,8 +258,18 @@ struct CountEdit {
     /// the checksums of its data blocks. It has no REF item yet, and
     /// settlement claims its blocks from FREE.
     allocation: Option<(Kind, Vec<u32>)>,
+    /// `carve` made this run from blocks that a stored run held, so
+    /// settlement claims nothing from FREE for it.
+    piece: bool,
+    /// `carve` gave this run's blocks to its pieces and to PENDING, so its
+    /// REF goes and its blocks are not quarantined again.
+    carved: bool,
 }
 impl CountEdit {
+    /// The first change of a run whose REF item says `stored`.
+    fn of(stored: u32) -> Self {
+        Self { stored, keeps_outgoing: false, allocation: None, piece: false, carved: false }
+    }
     fn try_clone(&self) -> Result<Self, NoMemory> {
         let allocation = match &self.allocation {
             Some((kind, crcs)) => {
@@ -270,7 +280,8 @@ impl CountEdit {
             }
             None => None,
         };
-        Ok(Self { stored: self.stored, keeps_outgoing: self.keeps_outgoing, allocation })
+        Ok(Self { stored: self.stored, keeps_outgoing: self.keeps_outgoing, allocation,
+            piece: self.piece, carved: self.carved })
     }
 }
 
@@ -972,6 +983,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
     }
     fn count(&mut self, start: u64, length: u64) -> Result<u32, Error> {
+        let known = self.known_count(start, length).is_some();
+        let count = self.references(start, length)?;
+        if !known { self.counts.put((start, length), count).map_err(no_memory)?; }
+        Ok(count)
+    }
+    /// The references that items and nodes hold to a run.
+    pub fn references(&self, start: u64, length: u64) -> Result<u32, Error> {
         if let Some(count) = self.known_count(start, length) {
             return Ok(count);
         }
@@ -979,10 +997,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             frozen: None, reads: &self.reads, pool: None, fingers: None };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _step = crate::profile::Step::enter(crate::profile::CK_COUNT);
-        let r = space::reference(&original, self.original_space, start, length)?
-            .ok_or(Error::Invalid)?;
-        self.counts.put((start, length), r.refcount).map_err(no_memory)?;
-        Ok(r.refcount)
+        Ok(space::reference(&original, self.original_space, start, length)?.ok_or(Error::Invalid)?.refcount)
     }
     fn reserve(&mut self, length: u64, kind: Kind, crcs: &[u32]) -> Result<u64, Error> {
         self.reserve_extent(length, kind, crcs, None, false)
@@ -1063,7 +1078,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         self.allocated.try_insert(start).map_err(no_memory)?;
         edit_crcs.extend_from_slice(crcs);
-        let count_edit = CountEdit { stored: 0, keeps_outgoing: false, allocation: Some((kind, edit_crcs)) };
+        let count_edit = CountEdit { allocation: Some((kind, edit_crcs)), ..CountEdit::of(0) };
         if self.count_edits.put((start, length), count_edit).map_err(no_memory)?.is_some() {
             return Err(Error::Invalid);
         }
@@ -1097,6 +1112,56 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             if length == crcs.len() as u64 { Ok(start) } else { Err(Error::Invalid) }
         })
     }
+    /// `allocate_data_run` in the smallest free range that holds the run, not
+    /// near a goal: on a full volume the ranges that hold a node stay whole.
+    pub fn allocate_data_fitting(&mut self, crcs: &[u32]) -> Result<(u64, u64), Error> {
+        self.healthy()?;
+        let result = self.reserve_extent(crcs.len() as u64, Kind::Data, crcs, None, true);
+        self.result(result)
+    }
+
+    /// Replace a data run by its `kept` pieces, each `(offset, blocks)` in
+    /// the run in ascending order, and release the blocks between them. Each
+    /// piece starts with the one reference of the item the caller then puts
+    /// in place of an item of the run. The caller replaces all of those, so
+    /// the run's own count reaches zero.
+    pub fn carve(&mut self, start: u64, length: u64, kept: &[(u64, u64)]) -> Result<(), Error> {
+        self.healthy()?;
+        let result = (|| {
+            let crcs = match self.count_edits.get(&(start, length)) {
+                Some(CountEdit { allocation: Some((Kind::Data, crcs)), piece: true, .. }) => {
+                    let mut copy = Vec::new();
+                    copy.try_reserve_exact(crcs.len()).map_err(no_memory)?;
+                    copy.extend_from_slice(crcs);
+                    copy
+                }
+                Some(CountEdit { allocation: Some(_), .. }) => return Err(Error::Invalid),
+                _ => space::reference(&self.view(), self.space_root, start, length)?
+                    .filter(|r| r.kind == Kind::Data as u8).ok_or(Error::Invalid)?.crcs,
+            };
+            let before = self.count(start, length)?;
+            let mut at = 0;
+            for &(offset, blocks) in kept {
+                let stop = offset.checked_add(blocks).filter(|&stop| offset >= at && blocks != 0 && stop <= length)
+                    .ok_or(Error::Invalid)?;
+                if offset != at { self.stage(start + at, offset - at)?; }
+                let mut own = Vec::new();
+                own.try_reserve_exact(blocks as usize).map_err(no_memory)?;
+                own.extend_from_slice(crcs.get(offset as usize..stop as usize).ok_or(Error::Invalid)?);
+                self.counts.put((start + offset, blocks), 1).map_err(no_memory)?;
+                let piece = CountEdit { allocation: Some((Kind::Data, own)), piece: true, ..CountEdit::of(0) };
+                if self.count_edits.put((start + offset, blocks), piece).map_err(no_memory)?.is_some() {
+                    return Err(Error::Invalid);
+                }
+                at = stop;
+            }
+            if at != length { self.stage(start + at, length - at)?; }
+            self.count_edits.try_get_or_insert_with((start, length), || CountEdit::of(before))
+                .map_err(no_memory)?.carved = true;
+            Ok(())
+        })();
+        self.result(result)
+    }
     /// Reserve one physical data run, which may cover only a prefix. Record
     /// its actual length so settlement and EXTENT ownership agree. `goal` is
     /// the block that would continue the file's existing data; without one the
@@ -1123,7 +1188,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             let before = self.count(start, length)?;
             let count = before.checked_add(1).ok_or(space::Error::EMLINK)?;
             self.counts.put((start, length), count).map_err(no_memory)?;
-            self.count_edits.try_get_or_insert_with((start, length), || CountEdit { stored: before, keeps_outgoing: false, allocation: None })
+            self.count_edits.try_get_or_insert_with((start, length), || CountEdit::of(before))
                 .map_err(no_memory)?;
             Ok(())
         })();
@@ -1155,7 +1220,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 }
             }
             let count_edit = self.count_edits.try_get_or_insert_with((start, length),
-                || CountEdit { stored: before, keeps_outgoing: false, allocation: None }).map_err(no_memory)?;
+                || CountEdit::of(before)).map_err(no_memory)?;
             count_edit.keeps_outgoing = children;
             if count == 0 && count_edit.allocation.is_some() {
                 self.released_new += 1;
@@ -1892,7 +1957,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
-            let claims = runs.iter().filter(|run| run.edit.allocation.is_some())
+            let claims = runs.iter().filter(|run| run.edit.allocation.is_some() && !run.edit.piece)
                 .map(|run| (run.start, run.length));
             space::claim_all(&mut EditStore { txn: self, tree: 2 }, root, claims)?;
         }
@@ -1920,13 +1985,17 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     }
                 };
                 if count != 0 {
+                    // Every item of a carved run names one of its pieces.
+                    if edit.carved { return Err(Error::Invalid); }
                     changes.put(start, length, &reference)?;
                     continue;
                 }
                 if !allocated {
                     changes.remove(start, length)?;
                 }
-                if !edit.keeps_outgoing {
+                if edit.carved {
+                    // `carve` staged what its pieces do not hold.
+                } else if !edit.keeps_outgoing {
                     self.stage(start, length)?;
                 } else if reference.kind == Kind::FsNode as u8 {
                     changes.mark_dead(start)?;

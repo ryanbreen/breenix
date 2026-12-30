@@ -17,6 +17,7 @@ class WaitRetry(unittest.TestCase):
             "MOUNT_PATH": "kernel/src/fs/breenfs/mount_lock.rs",
             "PM_OWNER_PATH": "kernel/src/process/owner_query.rs",
             "SLEEP_LOCK_PATH": "kernel/src/sync/sleep_lock.rs",
+            "LINE_PATH": "kernel/src/sync/line.rs",
             "PARK_RELEASE_PATH": "kernel/src/task/park_sleep_release.rs",
         }.items():
             fixture = fixture.replace(marker, str(ROOT / path))

@@ -114,8 +114,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // and applied only when the caller has the grant. A refusal of
                 // either leaves the open transaction as it was, so the attempt
                 // can be made again after a commit frees space.
+                let mut removed = 0;
                 let prepared = state.files.files.prepare(|files| {
-                    let removed = files.remove_range(ino, first, last)?;
+                    removed = files.remove_range(ino, first, last)?;
                     inode.nblocks = inode.nblocks.checked_sub(removed).ok_or(ops::Error::EIO)?;
                     inode.ctime = now();
                     inode.mtime = inode.ctime;
@@ -126,9 +127,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 });
                 let (_, prepared) = state.observed(prepared)?;
                 let grant = state.reserve_trim_batch(ino)?;
-                Ok(Some((first, last, grant, prepared)))
+                Ok(Some((first, last, removed, grant, prepared)))
             })?;
-        let Some((first, last, grant, prepared)) = plan else {
+        let Some((first, last, removed, grant, prepared)) = plan else {
             return Ok(end);
         };
         // A hole has no DATA record. Force fsync to use the checkpoint.
@@ -137,6 +138,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let result = state.files.files.apply_prepared(prepared);
         state.finish_metadata(&[ino], grant, result)?;
+        state.released = state.released.saturating_add(removed);
         node.map.commit_punch(first / BLOCK, last / BLOCK);
         node.map.note_change(state.open_generation());
         Ok(last)

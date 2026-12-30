@@ -4415,12 +4415,11 @@ fn stats_fields(s: &[u64; 15], space: Option<&breenfs_statfs_space::SpaceInputs>
         check(s[0] == expected.statfs_magic && s[1] == 4096,
             "statfs did not report the declared root format and block size")?;
         let space = space.ok_or("BreenFS statfs read without its state-row inputs")?;
-        // D10-1R (DEV-250(2a)): the exact available count of the reported
-        // inputs, with the reserve of design 2.8.
+        // The exact available count of the reported inputs (design 2.8).
         let available = space.available()?;
-        check(s[2] > 0 && s[3] <= s[2] && space.free == s[3]
+        check(s[2] > 0 && s[3] <= s[2] && space.free + space.pending == s[3]
             && space.reserve == expected.reserve_blocks(s[2]) && available == s[4],
-            &format!("statfs total {} free {} available {} differ from the D10-1R count {available} of {space:?}",
+            &format!("statfs total {} free {} available {} differ from the count {available} of {space:?}",
                 s[2], s[3], s[4]))?;
         space.idle_charge()?;
         check(expected.inode_capacity(s[5], s[6]), "invalid inode capacity")?;

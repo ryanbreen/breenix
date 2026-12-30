@@ -778,6 +778,12 @@ impl PendingSummary {
         }
         self.newest.checked_add(2).map(Some).ok_or(Error::Invalid)
     }
+    /// The blocks that come back to FREE by themselves, as two more commits
+    /// end. While a reader pins a generation older than `bound` allows, some
+    /// may not, and then none is promised.
+    pub fn returning(self, bound: u64) -> u64 {
+        if self.newest > bound { 0 } else { u64::try_from(self.blocks).unwrap_or(0) }
+    }
     pub fn census(self) -> Option<(u64, u64)> {
         Some((u64::try_from(self.blocks).ok()?, self.oldest))
     }

@@ -160,6 +160,11 @@ impl WaitQueue {
         self.queue.wake_n(&KernelHooks, 1)
     }
 
+    /// Wake `tid`, if it is registered. The context of `notify_all`.
+    pub fn notify_thread(&self, tid: u64) {
+        self.queue.wake_thread(&KernelHooks, tid);
+    }
+
     /// Wake up to `max` registered threads from a hard interrupt, without
     /// spinning. Returns 0 when the queue is busy; its holder then pays the
     /// wakes when it unlocks.

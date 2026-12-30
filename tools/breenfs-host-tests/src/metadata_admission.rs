@@ -186,8 +186,8 @@ fn retained_grants_publish_before_admission_refuses_without_pending_ranges() {
     );
     // Request just beyond current availability, but within the durable capacity.
     // This is the same ledger admission the namespace/data estimate calls.
-    let blocks = state.reservations.available(state.durable.free_blocks) + 1;
-    assert!(blocks <= state.durable.free_blocks - state.durable.global_reserve);
+    let blocks = state.room_for_data() + 1;
+    assert!(blocks <= state.durable.free_blocks - state.kept_back());
     let admitted = fs.reserve_with_pressure(
         super::CostOp::Create, state,
         || Ok(fs.inner.state.lock()),

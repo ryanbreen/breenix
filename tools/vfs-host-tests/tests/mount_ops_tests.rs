@@ -222,7 +222,7 @@ fn a_walk_waits_to_see_whether_a_mount_goes() {
         copied_at.recv_timeout(Duration::from_secs(20)).expect("the copy waits");
         assert!(answer.recv_timeout(Duration::from_millis(100)).is_err(), "it did not wait");
         go(&gate, if refused { 3 } else { 0 });
-        assert_eq!(ended.join().unwrap(), if refused { Err(Errno(EIO)) } else { Ok(()) });
+        assert_eq!(ended.join().unwrap(), if refused { Err(Errno(ENOMEM)) } else { Ok(()) });
         for _ in 0..2 {
             let on = answer.recv_timeout(Duration::from_secs(20)).unwrap();
             assert_eq!(on, if refused { id } else { tree.root });

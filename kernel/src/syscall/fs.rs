@@ -4958,7 +4958,13 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    let in_memory = |object: &crate::ipc::shmem::ShmObject| {
+        object.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
+    };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
+        if let Some((entry, file)) = entry.as_ref().ok().and_then(|entry| Some((entry, memory_file(entry)?))) {
+            return notify::after(entry, in_memory(file.object()), event);
+        }
         let inode = entry.and_then(|entry| super::metadata::entry_inode(&entry).map(|inode| (entry, inode)));
         match inode {
             Ok((entry, (fs, node))) => {
@@ -5003,6 +5009,9 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         let times = match user_times { Ok(times) => times, Err(e) => return SyscallResult::Err(e) };
         let result = ufs_status(crate::fs::ufs::path::utimens(mount, node, times, access == TimesAccess::Owner, &cred));
         return tell_at(result, &resolved, event);
+    }
+    if let Some(object) = super::metadata::shared_memory(&resolved) {
+        return tell_at(in_memory(&object), &resolved, event);
     }
     let crate::fs::namei::Target::Inode { mount, .. } = resolved.target else {
         return SyscallResult::Err(super::errno::ENOENT as u64);
@@ -5074,13 +5083,15 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
     // Through the description, which reports a failed writeback of the
     // file once (docs/plans/e3-page-cache.md 11.6).
     let result = match &entry.kind {
-        FdKind::RegularFile(file) => file.open.fsync(false),
+        FdKind::RegularFile(file) => {
+            crate::fs::vfs::mount::heard(file.open.node.mount, &*file.open.fs, file.open.fsync(false))
+        }
         FdKind::Directory(dir) => {
             let (fs, node) = {
                 let dir = dir.lock();
                 (dir.open.fs.clone(), dir.open.node.clone())
             };
-            fs.fsync(&node, false)
+            crate::fs::vfs::mount::heard(node.mount, &*fs, fs.fsync(&node, false))
         }
         _ => return SyscallResult::Err(super::errno::EINVAL as u64),
     };
@@ -5347,7 +5358,10 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
             };
         }
     }
-    match held_filesystem(&entry).map_or(Ok(()), |fs| fs.sync()) {
+    let sync = |(storage, fs): (usize, alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>)| {
+        crate::fs::vfs::mount::heard(storage, &*fs, fs.sync())
+    };
+    match held_filesystem(&entry).map_or(Ok(()), sync) {
         Ok(()) => SyscallResult::Ok(0),
         Err(error) => SyscallResult::Err(error.into()),
     }
@@ -5394,16 +5408,22 @@ pub fn sys_sync_file_range(fd: i32, offset: i64, count: i64, flags: u32) -> Sysc
     }
 }
 
-/// The filesystem that holds the open file: a FIFO's and a device's by its name on
-/// a volume too. A socket, a pipe, and what is in /proc or /dev have none.
-pub(super) fn held_filesystem(entry: &crate::ipc::fd::FileDescriptor) -> Option<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>> {
+/// The filesystem that holds the open file, and the `VNode::mount` of its files: a
+/// FIFO's and a device's by its name on a volume too. A socket, a pipe, and what is in /proc or /dev have none.
+pub(super) fn held_filesystem(
+    entry: &crate::ipc::fd::FileDescriptor,
+) -> Option<(usize, alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>)> {
+    let of = |node: &crate::fs::vfs::VNode| (node.mount, node.filesystem.clone());
     match &entry.kind {
-        FdKind::RegularFile(file) => Some(file.open.fs.clone()),
-        FdKind::Directory(dir) => Some(dir.lock().open.fs.clone()),
-        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
-            crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| node.filesystem.clone())
+        FdKind::RegularFile(file) => Some((file.open.node.mount, file.open.fs.clone())),
+        FdKind::Directory(dir) => {
+            let dir = dir.lock();
+            Some((dir.open.node.mount, dir.open.fs.clone()))
         }
-        _ => entry.namespace_node.as_ref().map(|node| node.filesystem.clone()),
+        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
+            crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| of(&node))
+        }
+        _ => entry.namespace_node.as_ref().map(|node| of(node)),
     }
 }
 
@@ -5683,7 +5703,10 @@ pub(crate) fn held_memory(
 /// The memory file that `fd` holds, also through O_PATH.
 pub(crate) fn memory_file(fd: &crate::ipc::fd::FileDescriptor) -> Option<&crate::ipc::shmem::ShmFile> {
     let FdKind::Ipc(object) = &PathOnly::held(&fd.kind).unwrap_or(fd).kind else { return None };
-    object.as_any().downcast_ref()
+    match object.as_any().downcast_ref() {
+        Some(PathFile { node: virtual_node::SyntheticNode::Shared(file), .. }) => Some(file),
+        _ => object.as_any().downcast_ref(),
+    }
 }
 
 fn ufs_status(result: Result<(), u64>) -> SyscallResult {

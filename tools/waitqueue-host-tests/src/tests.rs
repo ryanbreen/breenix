@@ -453,6 +453,19 @@ fn wake_one_removes_only_the_oldest() {
 }
 
 #[test]
+fn a_wake_by_name_wakes_that_thread_alone() {
+    let model = Model::with_threads(&[W, V]);
+    let queue = EventQueue::new();
+    assert!(queue.add(&model, W));
+    queue.wake_thread(&model, V);
+    assert!(!model.events().iter().any(|e| matches!(e, Event::WakeTask { .. })), "one that does not wait was woken");
+    assert!(queue.add(&model, V));
+    queue.wake_thread(&model, V);
+    assert!(queue.contains(&model, W) && !queue.contains(&model, V));
+    assert_eq!(model.events().last(), Some(&Event::WakeTask { tid: V, masked: true }));
+}
+
+#[test]
 fn wake_all_empties_the_queue() {
     let model = Model::with_threads(&[W, V]);
     let queue = EventQueue::new();

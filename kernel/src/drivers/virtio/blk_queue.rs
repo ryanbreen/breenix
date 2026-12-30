@@ -24,9 +24,10 @@
 //! ranges are serialized when either writes, and a flush covers the whole
 //! device, so it waits for the writes in flight (section 5.2.6.2: a flush
 //! commits the writes completed before it was sent). Reads and later writes go
-//! on beside it. Requests that wait for a chain slot get one in the order in
-//! which they came, a flush among them, so none waits for more than those that
-//! came before it (`reserve_in_turn`).
+//! on beside it. Each request takes its place in line as it comes, before it
+//! asks for anything (`sync::line`), and keeps it from the table to the chain
+//! slots: it gets nothing that one before it still waits for, so none waits for
+//! more than those that came before it.
 //!
 //! Virtio-scsi's request queue has the same chains with other ends (section
 //! 5.6.6.1): a longer header, and an answer that comes before the data of a
@@ -36,7 +37,8 @@
 //! Pure computation over the `RingMemory` and `DmaMemory` traits, so the host
 //! tests compile this file as is.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use crate::sync::line::{Line, Place};
+use core::pin::Pin;
 
 /// The most descriptors the engine uses of a queue. A legacy device fixes its
 /// queue's size, which can be larger: the rings then wrap at that size, and the
@@ -46,9 +48,6 @@ pub const MAX_DESCRIPTORS: u16 = 256;
 pub const MAX_QUEUE_SIZE: u16 = 32768;
 /// Chain slots per device.
 pub const MAX_CHAINS: usize = 16;
-/// Places in the row for a chain slot: what the tables of four disks on one
-/// queue admit.
-const ROW: usize = 4 * (MAX_ADMITTED + 1);
 /// Data frames per chain.
 pub const MAX_SEGMENTS: usize = 16;
 /// Bytes in one data frame.
@@ -346,9 +345,8 @@ pub struct BlkQueue<R> {
     /// Each slot's owner tag, from `reserve` until its result is taken.
     tags: [u32; MAX_CHAINS],
     chains: usize,
-    /// The flushes and the reads that wait for a slot, in no order.
-    row: [Place; ROW],
-    row_len: usize,
+    /// The requests that wait for a slot.
+    line: Line<Request>,
     /// Driver-private descriptor free list and chain links.
     next_free: [u16; MAX_DESCRIPTORS as usize],
     links: [u16; MAX_DESCRIPTORS as usize],
@@ -386,8 +384,7 @@ impl<R: RingMemory> BlkQueue<R> {
             slots: [Slot::Free; MAX_CHAINS],
             tags: [0; MAX_CHAINS],
             chains: storage.len(),
-            row: [Place { turn: 0, kind: 0 }; ROW],
-            row_len: 0,
+            line: Line::new(),
             next_free: [0; MAX_DESCRIPTORS as usize],
             links: [0; MAX_DESCRIPTORS as usize],
             chain_len: [0; MAX_DESCRIPTORS as usize],
@@ -522,51 +519,26 @@ impl<R: RingMemory> BlkQueue<R> {
     }
 
     /// `reserve` for the request with this place. One that `waits`, for it has no
-    /// chain yet, joins the row: a request that came after it takes a slot only
-    /// if another is left for each that came before it and waits. One that gives
-    /// up says so with `leave_row`.
-    pub fn reserve_in_turn(&mut self, tag: u32, place: Place, waits: bool) -> Option<usize> {
-        let slot = if self.may_reserve(place) { self.reserve(tag) } else { None };
+    /// chain yet, joins the line. One that gives up says so with `leave_line`.
+    pub fn reserve_in_turn(&mut self, tag: u32, place: Pin<&Place<Request>>, waits: bool) -> Option<usize> {
+        let slot = if self.may_reserve(&place) { self.reserve(tag) } else { None };
         if slot.is_some() {
-            self.leave_row(place.turn);
+            self.line.leave(&place);
         } else if waits {
-            self.join_row(place);
+            self.line.join(place);
         }
         slot
     }
 
-    /// Whether a slot is free for the request with this place.
-    pub fn may_reserve(&self, place: Place) -> bool {
-        self.free_slots() > self.ahead(place)
+    /// Whether a slot is free for the request with this place, besides one for
+    /// each that came before it and waits.
+    pub fn may_reserve(&self, place: &Place<Request>) -> bool {
+        self.free_slots() > self.line.older(place).count()
     }
 
-    /// How many that came before this request wait for a slot.
-    fn ahead(&self, place: Place) -> usize {
-        self.row[..self.row_len].iter().filter(|other| other.turn < place.turn).count()
-    }
-
-    fn join_row(&mut self, place: Place) {
-        let row = &mut self.row[..self.row_len];
-        if row.iter().any(|other| other.turn == place.turn) {
-            return;
-        }
-        if self.row_len < ROW {
-            self.row[self.row_len] = place;
-            self.row_len += 1;
-        } else if place.kind == request_type::FLUSH {
-            // One without a place still gets a slot, once the row has room.
-            if let Some(other) = row.iter_mut().find(|other| other.kind != request_type::FLUSH) {
-                *other = place;
-            }
-        }
-    }
-
-    /// The request of `turn` waits for no slot any longer.
-    pub fn leave_row(&mut self, turn: u64) {
-        if let Some(index) = self.row[..self.row_len].iter().position(|other| other.turn == turn) {
-            self.row_len -= 1;
-            self.row[index] = self.row[self.row_len];
-        }
+    /// The request waits for no slot any longer.
+    pub fn leave_line(&mut self, place: &Place<Request>) {
+        self.line.leave(place);
     }
 
     /// Give back a reserved slot that was not submitted.
@@ -888,6 +860,8 @@ impl<R: RingMemory> BlkQueue<R> {
     /// ignored until the device is reset and the queue rebuilt.
     pub fn stop(&mut self) {
         self.stopped = true;
+        // Nobody waits for a slot of a stopped queue.
+        while self.line.serve().is_some() {}
         for slot in &mut self.slots[..self.chains] {
             if matches!(slot, Slot::Staged { .. } | Slot::Issued { .. }) {
                 *slot = Slot::Lost;
@@ -952,127 +926,107 @@ impl<R: RingMemory> BlkQueue<R> {
     }
 }
 
-/// Requests that a table admits to its disk at once, and flushes that wait in
-/// its row.
+/// Requests that a table admits to its disk at once.
 pub const MAX_ADMITTED: usize = 32;
 
-/// The order in which requests came to the disks: one count, for several disks
-/// can share a queue.
-static TURNS: AtomicU64 = AtomicU64::new(0);
-
-fn take_turn() -> u64 {
-    TURNS.fetch_add(1, Ordering::Relaxed) + 1
-}
-
-/// The place of a request among those that came to the disks: its turn (never
-/// 0), and its `request_type`.
+/// What a request asks of its disk: the sectors `[start, end)`, none for a flush.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub turn: u64,
+pub struct Request {
+    pub start: u64,
+    pub end: u64,
+    /// Its `request_type`.
     pub kind: u32,
 }
 
-#[derive(Clone, Copy)]
-struct Admitted {
-    start: u64,
-    end: u64,
-    write: bool,
-    turn: u64,
+impl Request {
+    pub const FLUSH: Self = Self { start: 0, end: 0, kind: request_type::FLUSH };
+
+    fn is_flush(&self) -> bool {
+        self.kind == request_type::FLUSH
+    }
+
+    /// Overlapping ranges wait for each other when either writes.
+    fn conflicts(&self, other: &Self) -> bool {
+        (self.kind == request_type::OUT || other.kind == request_type::OUT)
+            && other.start < self.end && self.start < other.end
+    }
 }
 
-/// Requests admitted to the disk. Overlapping ranges wait for each other
-/// when either writes. A flush waits for the writes that came before it, for
-/// the device promises only those that ended before the flush began (virtio
-/// 1.2, 5.2.6.2), and for the flushes that came before it; nothing else waits
-/// for a flush. It has an entry of its own, so a table full of reads and writes
-/// does not hold it up either.
+/// Requests admitted to the disk, and the line of those that wait. One that
+/// conflicts with an admitted request, or with one before it in the line, waits.
+/// A flush waits for the writes that were admitted before it, for the device
+/// promises only those that ended before the flush began (virtio 1.2, 5.2.6.2),
+/// and for the flushes that came before it; nothing else waits for a flush. It
+/// has an entry of its own, so a table full of reads and writes does not hold it
+/// up either.
 pub struct RangeTable<const N: usize> {
-    entries: [Option<Admitted>; N],
-    /// The turn of the flush that is admitted, or 0.
-    flush: u64,
-    /// The turns of the flushes that wait, or 0. One that finds the row full
-    /// waits without a turn until there is room.
-    flushes: [u64; MAX_ADMITTED],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admission {
-    Admitted(usize),
-    /// An admitted request conflicts, or the table is full: wait for a release.
-    Wait,
+    /// Each with its ticket.
+    entries: [Option<(u64, Request)>; N],
+    flushing: bool,
+    line: Line<Request>,
 }
 
 impl<const N: usize> RangeTable<N> {
     pub const fn new() -> Self {
-        Self { entries: [None; N], flush: 0, flushes: [0; MAX_ADMITTED] }
+        Self { entries: [None; N], flushing: false, line: Line::new() }
     }
 
-    /// Admit the sectors `[start, end)`.
-    pub fn try_admit(&mut self, start: u64, end: u64, write: bool) -> Admission {
-        let conflict = self.entries.iter().flatten().any(|other| {
-            (other.write || write) && other.start < end && start < other.end
-        });
-        if conflict {
-            return Admission::Wait;
-        }
-        match self.entries.iter().position(Option::is_none) {
-            Some(index) => {
-                self.entries[index] = Some(Admitted { start, end, write, turn: take_turn() });
-                Admission::Admitted(index)
-            }
-            None => Admission::Wait,
-        }
-    }
-
-    /// Admit a flush once the writes and the flushes that came before it have
-    /// ended. Its first attempt takes its `turn`, so none that comes later goes
-    /// ahead of it. A flush that gives up says so with `leave_flush`.
-    pub fn try_admit_flush(&mut self, turn: &mut Option<u64>) -> Admission {
-        let mine = match *turn {
-            Some(mine) => mine,
-            None => {
-                let Some(place) = self.flushes.iter_mut().find(|place| **place == 0) else {
-                    return Admission::Wait;
-                };
-                *place = take_turn();
-                *turn.insert(*place)
-            }
+    /// Admit the request with this place, and return its entry, or have it wait
+    /// in the line for a release. One that gives up says so with `leave_line`.
+    pub fn try_admit(&mut self, place: Pin<&Place<Request>>) -> Option<usize> {
+        let mine = &place.asks;
+        let older = || self.line.older(&place);
+        let mut admitted = self.entries.iter().flatten();
+        let entry = if mine.is_flush() {
+            // A flush promises what had ended when it was asked for, and a write
+            // that still waits in the line has not. Who needs an order has waited
+            // for the end of its writes: the mounts that hold writes back
+            // (`WriteBehind::sync`, for ext2 and FAT), the others and a loop
+            // device's worker, whose writes return when they have ended, and
+            // BreenFS, which finishes its nodes and its data before each flush of
+            // a commit (`PreparedCommit::write_streamed`) and of its journal.
+            let waits = self.flushing
+                || older().any(Request::is_flush)
+                || admitted.any(|(ticket, other)| other.kind == request_type::OUT && *ticket < place.ticket());
+            (!waits).then_some(N)
+        } else if admitted.any(|(_, other)| other.conflicts(mine)) {
+            None
+        } else {
+            // One entry is for each that came before.
+            let mut free = (0..N).filter(|&entry| self.entries[entry].is_none());
+            older().filter(|other| !other.is_flush())
+                .try_fold((), |(), other| if other.conflicts(mine) { None } else { free.next().map(drop) })
+                .and_then(|()| free.next())
         };
-        let wait = self.flush != 0
-            || self.flushes.iter().any(|&other| other != 0 && other < mine)
-            || self.entries.iter().flatten().any(|other| other.write && other.turn < mine);
-        if wait {
-            return Admission::Wait;
+        match entry {
+            None => {
+                self.line.join(place);
+            }
+            Some(entry) => {
+                self.line.leave(&place);
+                match self.entries.get_mut(entry) {
+                    Some(free) => *free = Some((place.ticket(), *mine)),
+                    None => self.flushing = true,
+                }
+            }
         }
-        self.leave_flush(mine);
-        self.flush = mine;
-        Admission::Admitted(N)
+        entry
     }
 
-    /// The flush of `turn` waits no longer.
-    pub fn leave_flush(&mut self, turn: u64) {
-        if let Some(place) = self.flushes.iter_mut().find(|place| **place == turn) {
-            *place = 0;
-        }
+    /// The request waits no longer.
+    pub fn leave_line(&mut self, place: &Place<Request>) {
+        self.line.leave(place);
     }
 
-    /// The turn of an admitted request.
-    pub fn turn(&self, index: usize) -> u64 {
-        match self.entries.get(index) {
-            Some(entry) => entry.map_or(0, |entry| entry.turn),
-            None => self.flush,
-        }
-    }
-
-    pub fn release(&mut self, index: usize) {
-        match self.entries.get_mut(index) {
+    pub fn release(&mut self, entry: usize) {
+        match self.entries.get_mut(entry) {
             Some(entry) => *entry = None,
-            None => self.flush = 0,
+            None => self.flushing = false,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.iter().all(Option::is_none) && self.flush == 0 && self.flushes.iter().all(|&turn| turn == 0)
+        self.entries.iter().all(Option::is_none) && !self.flushing && self.line.iter().next().is_none()
     }
 }
 

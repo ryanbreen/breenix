@@ -139,6 +139,7 @@ fn main() {{
     let available = |free, total, charged| SpaceInputs {{
         durable_generation: 1,
         free,
+        pending: 0,
         reserve: breenfs.reserve_blocks(total),
         charged,
         service: 0,

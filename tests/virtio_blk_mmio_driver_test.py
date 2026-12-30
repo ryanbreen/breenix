@@ -83,7 +83,7 @@ ITEMS = [
     'impl RingMemory for MmioRing',
     'struct DirectMap;', 'impl DmaMemory for DirectMap', 'struct DeviceQueue', 'impl DeviceQueue',
     'fn with_engine<R>(', 'fn drain_device(', 'fn stop_device(', 'struct TransferFailure',
-    'fn request_error_reason(', "enum Data<'a>", 'fn transfer(', 'fn wait_in_row(', 'fn wait_for_slot(',
+    'fn request_error_reason(', "enum Data<'a>", 'fn transfer(', 'fn wait_in_line(', 'fn wait_for_slot(',
     'pub fn write_sectors(', 'pub fn flush(', 'fn block_mmio_virt_base(',
     'fn report_queue_state(', 'pub fn handle_interrupt(',
 ]
@@ -109,9 +109,12 @@ use mmio::VirtioMmioDevice;
 use block_wait::AdmissionWait;
 use task::thread::KillCustody;
 mod sync {
-    pub use crate::spin::Mutex as IrqSpinLock;
+    pub(crate) use crate::{line, spin::Mutex as IrqSpinLock};
 }
+#[path = "@LINE@"] mod line;
 use blk_queue::*;
+use line::Place;
+use std::pin::{pin, Pin};
 
 const MAX_BLOCK_DEVICES: usize = 1;
 const SAFETY: Duration = Duration::from_secs(10);
@@ -546,6 +549,18 @@ fn report() {
         "the report released the engine and left the completed chain's waiter stranded");
 }
 
+/// The harness's own requests, which do not wait.
+impl BlockMmioRequestGate {
+    fn try_admit(&self, start: u64, end: u64, kind: u32) -> Option<usize> {
+        let place = pin!(Place::new(Request { start, end, kind }));
+        self.with_table(|table| {
+            let entry = table.try_admit(place.as_ref());
+            table.leave_line(&place);
+            entry
+        })
+    }
+}
+
 static HELD: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LATER: AtomicUsize = AtomicUsize::new(usize::MAX);
 static PARKS: AtomicU32 = AtomicU32::new(0);
@@ -556,7 +571,7 @@ fn flush_park() {
     let gate = &REQUEST_GATES[0];
     match PARKS.fetch_add(1, Ordering::SeqCst) {
         0 => {
-            LATER.store(gate.try_admit(100, 108, true).expect("a write beside a waiting flush"), Ordering::SeqCst);
+            LATER.store(gate.try_admit(100, 108, request_type::OUT).expect("a write beside a waiting flush"), Ordering::SeqCst);
             gate.release(HELD.load(Ordering::SeqCst));
         }
         _ => panic!("the flush waited for a write that came after it"),
@@ -568,7 +583,7 @@ fn flush_turn() {
     AUTO_DEVICE.store(true, Ordering::SeqCst);
     let gate = &REQUEST_GATES[0];
     // A write on sectors 0..8 is in flight when the flush arrives.
-    HELD.store(gate.try_admit(0, 8, true).expect("the write"), Ordering::SeqCst);
+    HELD.store(gate.try_admit(0, 8, request_type::OUT).expect("the write"), Ordering::SeqCst);
     *PARK_HOOK.lock().unwrap() = Some(flush_park);
     assert_eq!(flush(0), Ok(()));
     *PARK_HOOK.lock().unwrap() = None;
@@ -577,11 +592,11 @@ fn flush_turn() {
     gate.release(LATER.load(Ordering::SeqCst));
     assert!(!gate.is_busy(), "the flush left a claim behind it");
     // A flush that cannot wait is refused.
-    let held = gate.try_admit(0, 8, true).unwrap();
+    let held = gate.try_admit(0, 8, request_type::OUT).unwrap();
     CAN_SLEEP.store(false, Ordering::SeqCst);
     assert!(flush(0).is_err());
     CAN_SLEEP.store(true, Ordering::SeqCst);
-    let entry = gate.try_admit(200, 208, true).expect("a write after a refused flush");
+    let entry = gate.try_admit(200, 208, request_type::OUT).expect("a write after a refused flush");
     gate.release(entry);
     gate.release(held);
 }
@@ -591,12 +606,12 @@ fn flush_turn() {
 fn flush_slot_park() {
     assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "the flush did not get the free slot");
     let gate = &REQUEST_GATES[0];
-    let entry = gate.try_admit(200, 208, false).expect("the later read");
-    let place = Place { turn: gate.turn(entry), kind: request_type::IN };
+    let entry = gate.try_admit(200, 208, request_type::IN).expect("the later read");
+    let place = pin!(Place::new(Request { start: 200, end: 208, kind: request_type::IN }));
     LATER.store(entry, Ordering::SeqCst);
     with_engine(0, |engine| {
         engine.unreserve(1);
-        assert_eq!(engine.reserve_in_turn(0x99, place, true), None, "a later read took the flush's slot");
+        assert_eq!(engine.reserve_in_turn(0x99, place.as_ref(), false), None, "a later read took the flush's slot");
     }).unwrap();
     gate.slot_freed();
 }
@@ -629,8 +644,8 @@ fn write_park() {
             with_engine(0, |engine| {
                 assert_eq!(engine.free_slots(), 0);
                 engine.unreserve(1);
-                let later = Place { turn: u64::MAX, kind: request_type::OUT };
-                assert_eq!(engine.reserve_in_turn(0x99, later, false), None, "a later write took the slot");
+                let later = pin!(Place::new(Request { start: 200, end: 201, kind: request_type::OUT }));
+                assert_eq!(engine.reserve_in_turn(0x99, later.as_ref(), false), None, "a later write took the slot");
                 engine.unreserve(0);
             }).unwrap();
             block_wait_host::as_thread(3, || assert_eq!(write_sectors(0, 200, &[0x5a; 512]), Ok(())));
@@ -657,7 +672,7 @@ fn release_killed_commit() {
 fn killed_commit() {
     setup(features::FLUSH);
     AUTO_DEVICE.store(true, Ordering::SeqCst);
-    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, request_type::OUT).unwrap(), Ordering::SeqCst);
     with_engine(0, |engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
@@ -670,7 +685,7 @@ fn killed_commit() {
         assert_eq!(PARKS.load(Ordering::SeqCst), 2);
         assert_eq!(device_log(), [(request_type::OUT, 0)]);
         drop(section);
-        let held = REQUEST_GATES[0].try_admit(0, 8, true).unwrap();
+        let held = REQUEST_GATES[0].try_admit(0, 8, request_type::OUT).unwrap();
         assert_eq!(write_sectors(0, 0, &[0x5a; 512]), Err(block::read_failure::KILLED_ERROR));
         assert_eq!(flush(0), Err(block::read_failure::KILLED_ERROR));
         REQUEST_GATES[0].release(held);
@@ -695,7 +710,7 @@ fn stop_queue() {
         stop_device(0, BlockMmioRequestGuard {
             gate: &REQUEST_GATES[0],
             entry: HELD.load(Ordering::SeqCst),
-            turn: 0,
+            place: pin!(Place::new(Request::FLUSH)).as_ref(),
             release_on_drop: true,
             custody: KillCustody::try_enter().unwrap(),
             io: IoContext::Sleepable,
@@ -718,7 +733,7 @@ fn stop_wakes_writers(by_interrupt: bool) {
     setup(features::FLUSH);
     AUTO_DEVICE.store(true, Ordering::SeqCst);
     STOP_BY_INTERRUPT.store(by_interrupt, Ordering::SeqCst);
-    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, request_type::OUT).unwrap(), Ordering::SeqCst);
     with_engine(0, |engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
@@ -750,7 +765,7 @@ fn stop_during_pool_copy() {
 fn write_under_refusal() {
     setup(features::FLUSH);
     AUTO_DEVICE.store(true, Ordering::SeqCst);
-    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, request_type::OUT).unwrap(), Ordering::SeqCst);
     with_engine(0, |engine| {
         assert_eq!(engine.reserve(0x51), Some(0));
         assert_eq!(engine.reserve(0x52), Some(1));
@@ -825,7 +840,8 @@ fn read_behind_started_write(returned: fn()) {
     let ticket = start_write(0, 0, &[0x33; 512]).expect("start_write").expect("a started write");
     device_take();
     *BEFORE_WAIT_CHECK.lock().unwrap() = Some(returned);
-    let guard = REQUEST_GATES[0].admit(0, 1, false).expect("the read is admitted once the write returns");
+    let place = pin!(Place::new(Request { start: 0, end: 1, kind: request_type::IN }));
+    let guard = REQUEST_GATES[0].admit(place.as_ref()).expect("the read is admitted once the write returns");
     assert!(BEFORE_WAIT_CHECK.lock().unwrap().is_none(), "the read never waited for the started write");
     let mut bytes = [0u8; 512];
     let read = transfer(0, block_device_state(0).unwrap(), guard, 0, Data::Read(&mut bytes));
@@ -858,9 +874,10 @@ fn started_write_reset() {
     assert!(STARTED[0].lock()[returned_record].is_none(), "returned write kept its record");
     let gate = &REQUEST_GATES[0];
     // Inspect the ranges directly, independent of the wedged admission gate.
-    let recycled = gate.try_admit(0, 1, true).expect("returned write kept its range");
-    assert!(gate.try_admit(1, 2, true).is_none(), "lost write released its range");
-    assert_eq!(gate.admit(0, 1, true).err(), Some(BLOCK_MMIO_WEDGED_ERROR));
+    let recycled = gate.try_admit(0, 1, request_type::OUT).expect("returned write kept its range");
+    assert!(gate.try_admit(1, 2, request_type::OUT).is_none(), "lost write released its range");
+    let place = pin!(Place::new(Request { start: 0, end: 1, kind: request_type::OUT }));
+    assert_eq!(gate.admit(place.as_ref()).err(), Some(BLOCK_MMIO_WEDGED_ERROR));
 
     // A late used entry still names the lost chain. It must have no effect
     // on the quarantined range, DMA descriptors, or the recycled range.
@@ -874,7 +891,7 @@ fn started_write_reset() {
         assert_eq!(engine.free_descriptors(), descriptors);
     }).unwrap();
     assert!(STARTED[0].lock()[lost_record].as_ref().unwrap().entry.is_some());
-    assert!(gate.try_admit(0, 1, true).is_none(), "recycled range was released twice");
+    assert!(gate.try_admit(0, 1, request_type::OUT).is_none(), "recycled range was released twice");
     gate.release(recycled);
 }
 
@@ -947,6 +964,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         wait_module = f'#[path = "{wait}"] mod blk_wait; #[path = "{driver / "blk_config.rs"}"] mod blk_config;' if 'blk_wait::' in source else ''
         harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
                    .replace('@MMIO@', str(driver / 'mmio.rs'))
+                   .replace('@LINE@', str(ROOT / 'kernel/src/sync/line.rs'))
                    .replace('@READ_FAILURE@', str(ROOT / 'kernel/src/block/read_failure.rs'))
                    .replace('@BLK_WAIT@', wait_module)
                    .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
