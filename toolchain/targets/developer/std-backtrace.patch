@@ -1,0 +1,61 @@
+--- a/backtrace/src/symbolize/gimli.rs
++++ b/backtrace/src/symbolize/gimli.rs
+@@ -43,6 +43,7 @@
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "aix",
++        target_os = "breenix",
+         target_os = "cygwin",
+     ))] {
+         #[path = "gimli/mmap_unix.rs"]
+@@ -223,6 +224,7 @@
+         use libs_illumos::native_libraries;
+     } else if #[cfg(all(
+         any(
++            target_os = "breenix",
+             target_os = "linux",
+             target_os = "fuchsia",
+             target_os = "freebsd",
+--- a/backtrace/src/symbolize/gimli/libs_dl_iterate_phdr.rs
++++ b/backtrace/src/symbolize/gimli/libs_dl_iterate_phdr.rs
+@@ -10,6 +10,40 @@
+ use alloc::vec::Vec;
+ use core::ffi::CStr;
+ use core::slice;
++
++/// The libc crate has no names for these on Breenix (LSB Core 5.0, dl_iterate_phdr).
++#[cfg(target_os = "breenix")]
++#[allow(non_camel_case_types)]
++mod libc {
++    pub use ::libc::{c_char, c_int, c_void, size_t};
++
++    #[repr(C)]
++    pub struct Elf64_Phdr {
++        p_type: u32,
++        p_flags: u32,
++        p_offset: u64,
++        pub p_vaddr: u64,
++        p_paddr: u64,
++        p_filesz: u64,
++        pub p_memsz: u64,
++        p_align: u64,
++    }
++
++    #[repr(C)]
++    pub struct dl_phdr_info {
++        pub dlpi_addr: u64,
++        pub dlpi_name: *const c_char,
++        pub dlpi_phdr: *const Elf64_Phdr,
++        pub dlpi_phnum: u16,
++    }
++
++    unsafe extern "C" {
++        pub fn dl_iterate_phdr(
++            callback: Option<unsafe extern "C" fn(*mut dl_phdr_info, size_t, *mut c_void) -> c_int>,
++            data: *mut c_void,
++        ) -> c_int;
++    }
++}
+ 
+ struct CallbackData {
+     libs: Vec<Library>,

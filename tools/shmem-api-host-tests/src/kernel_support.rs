@@ -137,6 +137,11 @@ pub mod address_space {
         pub static READS_EXECUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
+    thread_local! {
+        /// The number of a space, and what another process does before that is read next.
+        pub static BEFORE_READ: std::cell::RefCell<Option<(u64, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+    }
+
     pub fn read_implies_exec() -> bool {
         READS_EXECUTE.get()
     }
@@ -168,6 +173,7 @@ pub mod address_space {
         pub memory_locks: crate::process::MemoryLocks,
     }
     pub struct AddressSpace {
+        id: u64,
         mapping: RwLock<Mapping>,
         tables: Mutex<Tables>,
     }
@@ -175,8 +181,11 @@ pub mod address_space {
     pub type MappingWrite<'a> = RwLockWriteGuard<'a, Mapping>;
     pub type TablesGuard<'a> = MutexGuard<'a, Tables>;
     impl AddressSpace {
+        /// Numbered as the kernel's are: upward, and none used twice.
         pub fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             Self {
+                id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 mapping: RwLock::new(Mapping {
                     vmas: Vec::new(),
                     mmap_hint: crate::memory::layout::MMAP_REGION_END,
@@ -188,7 +197,14 @@ pub mod address_space {
                 }),
             }
         }
+        pub fn id(&self) -> u64 {
+            self.id
+        }
         pub fn read(&self) -> MappingRead<'_> {
+            // What another process does before this space is read for the first time.
+            if BEFORE_READ.with_borrow(|next| next.as_ref().is_some_and(|&(id, _)| id == self.id)) {
+                BEFORE_READ.take().expect("just seen").1();
+            }
             self.mapping.read().unwrap()
         }
         pub fn write(&self) -> MappingWrite<'_> {

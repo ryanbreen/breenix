@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/devbox'))
 import toolchain
 import dev_base
+import developer_sysroot
 
 
 DRIVER = 'librustc_driver-fixture.so'
@@ -189,6 +190,63 @@ class DevBaseTest(unittest.TestCase):
                     dev_base.mac_twins()
 
 
+class CompilerScriptTest(unittest.TestCase):
+    """/usr/bin/rustc, with a compiler that prints its arguments, one on a line."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.all = Path(temporary.name)
+        script = Path(toolchain.ROOT / 'userspace/programs/share/rust/rustc').read_text()
+        self.assertEqual(script.count('/opt/breenix/rust'), 1)
+        self.script = self.all / 'rustc'
+        self.script.write_text(script.replace('/opt/breenix/rust', str(self.all)))
+        for version, hosted in (('aarch64-aaaaaaaa-00000001', False), ('aarch64-aaaaaaaa-00000002', True)):
+            top = self.all / version
+            (top / 'bin').mkdir(parents=True)
+            (top / 'bin/rustc').write_text('#!/bin/sh\necho "host: aarch64-breenix-hosted"\nprintf "%s\\n" "$@"\n')
+            (top / 'bin/rustc').chmod(0o755)
+            if hosted:
+                (top / 'lib/rustlib/aarch64-breenix-hosted/lib').mkdir(parents=True)
+        self.old, self.new = 'aarch64-aaaaaaaa-00000001', 'aarch64-aaaaaaaa-00000002'
+
+    def rustc(self, version, *arguments):
+        (self.all / 'CURRENT').write_text(version + '\n')
+        run = subprocess.run(['sh', self.script, *arguments], capture_output=True, text=True, check=True, timeout=10)
+        host, *rest = run.stdout.splitlines()
+        return host, rest
+
+    def commands(self, version):
+        """What a compilation for the target of Breenix's commands begins with."""
+        top = self.all / version
+        return ['--sysroot', f'{top}/sysroot', f'-Clinker={top}/bin/bld', f'-Clink-arg=-T{top}/lib/linker.ld',
+                f'-Lnative={top}/lib', '-Clink-arg=--allow-multiple-definition', '-Cdefault-linker-libraries=no']
+
+    def test_a_version_without_a_library_for_the_host_compiles_as_before(self):
+        target = f'{self.all}/{self.old}/targets/aarch64-breenix.json'
+        self.assertEqual(self.rustc(self.old, 'hello.rs', '-o', 'hello')[1],
+                         self.commands(self.old) + ['--target', target, 'hello.rs', '-o', 'hello'])
+        self.assertEqual(self.rustc(self.old, '--target', target, 'hello.rs')[1],
+                         self.commands(self.old) + ['--target', target, 'hello.rs'])
+        for ask in (['-vV'], ['--version', '--verbose']):
+            self.assertEqual(self.rustc(self.old, *ask), ('host: aarch64-breenix', ask))
+        self.assertEqual(self.rustc(self.new, '-vV'), ('host: aarch64-breenix-hosted', ['-vV']))
+        self.assertEqual(self.rustc(self.new, 'hello.rs')[1], ['hello.rs'])
+
+    def test_only_a_target_is_a_target(self):
+        file = f'{self.all}/{self.new}/targets/x86_64-breenix.json'
+        for given, passed in ((['--target', 'x86_64-breenix'], ['--target', file]),
+                              (['--target=x86_64-breenix'], [f'--target={file}']),
+                              (['--target', file], ['--target', file])):
+            self.assertEqual(self.rustc(self.new, *given, 'a b.rs')[1], self.commands(self.new) + passed + ['a b.rs'])
+        for arguments in (['--out-dir', 'build --target=x86_64-breenix', 'main.rs'],
+                          ['--out-dir', '--target=x86_64-breenix', 'main.rs'],
+                          ['--cfg', '--target', 'x86_64-breenix', 'main.rs'],
+                          ['-o', '--target x86_64-breenix', '', "it's $HOME `ls` \\n *", 'main.rs'],
+                          ['--test', '-O', 'main.rs', '--target', 'aarch64-breenix-hosted']):
+            self.assertEqual(self.rustc(self.new, *arguments)[1], arguments)
+
+
 class ToolchainStageTest(unittest.TestCase):
     arch = 'x86_64'
 
@@ -201,7 +259,7 @@ class ToolchainStageTest(unittest.TestCase):
         self.out = self.root / 'publish/toolchain'
         self.records = self.root / 'records'
         self.inputs = {name: self.root / name for name in (
-            'artifacts', 'sysroot', 'targets', 'fixture', 'bld', 'kd')}
+            'developer', 'sysroot', 'targets', 'fixture', 'bld', 'kd')}
         self.inputs['cargo'] = self.root / 'cargo'
         self.put(self.inputs['cargo'], b'cargo')
         compiler = {
@@ -209,8 +267,8 @@ class ToolchainStageTest(unittest.TestCase):
             'compiler_tree': 'b' * 40,
             'llvm_commit': 'c' * 40,
             'mac_rustc_sha256': '1' * 64,
-            'hosted_rustc_sha256': self.put(self.inputs['artifacts'] / 'rustc', b'rustc'),
-            'hosted_driver_sha256': self.put(self.inputs['artifacts'] / DRIVER, b'driver'),
+            'hosted_rustc_sha256': hashlib.sha256(b'K5 rustc').hexdigest(),
+            'hosted_driver_sha256': hashlib.sha256(b'K5 driver').hexdigest(),
             'hosted_link': {'driver': DRIVER},
             # The legacy capture stays in K5 for the compiler's link replay.
             'sysroot': {'files_sha256': {
@@ -238,6 +296,16 @@ class ToolchainStageTest(unittest.TestCase):
             'cargo_sha256': hashlib.sha256(b'cargo').hexdigest(),
         })
         bld_digest = self.put(self.inputs['bld'] / 'bld', b'bld')
+        # The compiler of the K5 record was built alone. That of a toolchain came with the tools.
+        library = f'lib/rustlib/{self.arch}-breenix-hosted'
+        self.developer = [f'bin/{name}' for name in ('rustc', *toolchain.TOOL_PROGRAMS)] + [
+            f'lib/{DRIVER}', f'{library}/target.json', f'{library}/bin/bld',
+            *(f'{library}/lib/{name}' for name in developer_sysroot.C_LIBRARIES),
+            *(f'{library}/lib/lib{crate}-0123456789abcdef.rlib' for crate in developer_sysroot.CRATES)]
+        self.record(self.records / f'developer/{self.arch}.json', {
+            'fork_commit': compiler['fork_commit'], 'driver': DRIVER,
+            'files_sha256': {name: self.put(self.inputs['developer'] / name, Path(name).name.encode())
+                             for name in self.developer}})
         self.record(self.inputs['bld'] / 'build.json', {'files_sha256': {'bld': bld_digest}})
         self.runtime = {name: self.put(self.inputs['kd'] / name, name.encode())
                         for name in ('ld-breenix.so', 'libc.so')}
@@ -277,7 +345,7 @@ class ToolchainStageTest(unittest.TestCase):
         )
 
     def test_digest_refusal_leaves_no_candidate(self):
-        for path in (self.inputs['artifacts'] / DRIVER, self.inputs['sysroot'] / self.tool_rlib,
+        for path in (self.inputs['developer'] / 'lib' / DRIVER, self.inputs['sysroot'] / self.tool_rlib,
                      self.inputs['cargo'], self.inputs['targets'] / f'{self.arch}-breenix.json',
                      self.inputs['fixture'] / 'lib/tools/libc.a', self.inputs['bld'] / 'bld',
                      self.inputs['kd'] / 'ld-breenix.so', self.inputs['kd'] / 'libc.so'):
@@ -289,6 +357,20 @@ class ToolchainStageTest(unittest.TestCase):
                 self.assertFalse(list(self.out.glob(f'{self.arch}-*')))
                 self.assertFalse((self.out.parent / 'runtime').exists())
                 path.write_bytes(original)
+
+    def test_a_library_that_lacks_a_part_is_refused(self):
+        path = self.records / f'developer/{self.arch}.json'
+        whole = json.loads(path.read_text())
+        parts = [name for name in whole['files_sha256'] if '/rustlib/' in name and not name.endswith('/bld')]
+        self.assertGreater(len(parts), 25)
+        for part in parts:
+            with self.subTest(part=part):
+                files = {name: digest for name, digest in whole['files_sha256'].items() if name != part}
+                self.record(path, {**whole, 'files_sha256': files})
+                name = re.sub('^lib|-[0-9a-f]+.rlib$', '', Path(part).name) if part.endswith('.rlib') else Path(part).name
+                with self.assertRaisesRegex(ValueError, f'the library lacks .*{re.escape(name)}$'):
+                    self.stage()
+                self.assertFalse(list(self.out.glob(f'{self.arch}-*')))
 
     def test_changed_payload_and_receipt_cannot_override_pins(self):
         for directory, name in (('bld', 'bld'), ('kd', 'ld-breenix.so')):
@@ -315,7 +397,7 @@ class ToolchainStageTest(unittest.TestCase):
         version = self.out / toolchain_id
         manifest = json.loads((version / 'MANIFEST.json').read_text())
         expected = {
-            'bin/rustc', 'bin/cargo', 'bin/bld', f'lib/{DRIVER}',
+            *self.developer, 'bin/cargo', 'bin/bld',
             'lib/libc.a', 'lib/linker.ld', f'sysroot/{self.tool_rlib}',
             f'targets/{self.arch}-breenix.json', f'targets/{self.arch}-breenix-hosted.json',
         }
@@ -327,7 +409,7 @@ class ToolchainStageTest(unittest.TestCase):
                          expected | {'MANIFEST.json'})
         for name, facts in manifest['files'].items():
             path = version / name
-            mode = 0o755 if name.startswith('bin/') or name.endswith('.so') else 0o444
+            mode = 0o755 if '/bin/' in f'/{name}' or name.endswith('.so') else 0o444
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
             self.assertEqual(facts, {
                 'size': path.stat().st_size, 'mode': f'{mode:04o}',
@@ -420,15 +502,19 @@ class ToolchainStageTest(unittest.TestCase):
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
         e6 = json.loads((self.records / f'e6/{self.arch}.json').read_text())
         self.record(self.records / f'e6/{self.arch}.json', {**e6, 'runtime': self.runtime})
+        # A program written on Breenix that loads objects takes the same C library.
+        library = f'lib/rustlib/{self.arch}-breenix-hosted/lib/libc.so'
+        developer = json.loads((self.records / f'developer/{self.arch}.json').read_text())
+        developer['files_sha256'][library] = self.put(self.inputs['developer'] / library, b'\x7fELF libc.so')
+        self.record(self.records / f'developer/{self.arch}.json', developer)
         return self.stage()
 
     def test_replace_usr_keeps_selection_and_installs_commands(self):
         version = self.out / self.stage_elf_runtime()
-        digest = self.put(self.root / 'btest', b'\x7fELF btest')
-        (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
-        for name in ('bbench', 'sshd', 'clear', 'reset', 'yes'):
+        stamp = dev_base.inputs()
+        for name, *_ in dev_base.programs():
             digest = self.put(self.root / name, b'\x7fELF ' + name.encode())
-            (self.root / f'{name}.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
+            (self.root / f'{name}.sha256').write_text(f'{stamp} {digest}\n')
         mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
         image = self.root / 'replacement.img'
         subprocess.run([mke2fs, '-q', '-t', 'ext2', image, '8M'], check=True)
@@ -440,6 +526,9 @@ class ToolchainStageTest(unittest.TestCase):
                 prefix = '04' if kind == 'dir' else '010'
                 commands.extend([f'set_inode_field /{path} mode {prefix}{mode}',
                                  f'set_inode_field /{path} uid {uid}', f'set_inode_field /{path} gid {gid}'])
+            elif line.startswith('link '):
+                kind, path, target = line.split()
+                commands.append(f'symlink /{path} {target}')
         subprocess.run([debugfs, '-w', '-f', '-', image], input='\n'.join(commands) + '\n',
                        text=True, check=True, capture_output=True)
         with patch.object(toolchain, 'RECORDS', self.records), patch.dict(

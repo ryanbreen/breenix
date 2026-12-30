@@ -198,8 +198,9 @@ pub fn unmap(mem: &Mem, start: u64) {
 /// Remove the pages any address space has faulted in through tree mappings made with claim
 /// `grant`, which has ended. The walk covers each process's space, not only the holder's: a process that shares
 /// the holder's space without being in its thread group (`clone` with `CLONE_VM` alone) keeps
-/// that space after the holder exits or execs. The rows are taken in PID order, 16 at a time,
-/// as `ipc::shmem`'s resize walker takes them, and pages are removed 64 at a time with the
+/// that space after the holder exits or execs. The spaces are taken in the order of their
+/// numbers, one at a time, as `ipc::shmem`'s resize walker takes them, so it does not matter which
+/// process number a process on one has. Pages are removed 64 at a time with the
 /// space's locks dropped between batches; a fault cannot put one back, because
 /// `ipc::shmem::resolve_page` refuses an ended reader (`readers::Reader::ended`) under the same
 /// page-table lock. Window mappings are not copied by fork, so a fork still forming holds no such page.
@@ -207,7 +208,6 @@ pub fn unmap(mem: &Mem, start: u64) {
 pub fn revoke_claim(grant: u64) {
     use crate::memory::address_space::AddressSpace;
     use crate::memory::process_memory::Revoked;
-    const SPACES: usize = 16;
     const PAGES: usize = 64;
     debug_assert!(!super::readers::grant_live(grant));
     // No mapping was made through this claim or a later one, so no page is left to remove
@@ -217,33 +217,21 @@ pub fn revoke_claim(grant: u64) {
     }
     let mut walked = 0u64;
     loop {
-        let mut batch: [Option<(u64, Arc<AddressSpace>)>; SPACES] = Default::default();
-        let taken = crate::process::with_process_manager(|manager| {
-            let mut taken = 0;
-            for (pid, process) in manager.iter_processes() {
-                if taken == SPACES {
-                    break;
-                }
-                let pid = pid.as_u64();
-                let Some(space) = process.address_space.as_ref() else { continue };
-                if pid <= walked || batch[..taken].iter().flatten().any(|(_, seen)| Arc::ptr_eq(seen, space)) {
-                    continue;
-                }
-                batch[taken] = Some((pid, space.clone()));
-                taken += 1;
-            }
-            taken
-        })
-        .unwrap_or(0);
-        if taken == 0 {
+        let next = crate::process::with_process_manager(|manager| {
+            manager
+                .iter_processes()
+                .filter_map(|(_, process)| process.address_space.as_ref())
+                .filter(|space| space.id() > walked)
+                .min_by_key(|space| space.id())
+                .cloned()
+        });
+        let Some(space) = next.flatten() else {
             return;
+        };
+        while revoke_in(&space, grant, PAGES) == PAGES {
+            crate::task::scheduler::yield_current();
         }
-        for (pid, space) in batch.iter().flatten() {
-            while revoke_in(space, grant, PAGES) == PAGES {
-                crate::task::scheduler::yield_current();
-            }
-            walked = walked.max(*pid);
-        }
+        walked = space.id();
     }
 
     /// Remove up to `limit` pages of `space` mapped through `grant`: the count removed.

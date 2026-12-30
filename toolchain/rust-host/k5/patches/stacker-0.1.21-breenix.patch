@@ -1,0 +1,24 @@
+diff --git a/src/backends/mod.rs b/src/backends/mod.rs
+index 8da895d..d16138d 100644
+--- a/src/backends/mod.rs
++++ b/src/backends/mod.rs
+@@ -7,6 +7,7 @@ cfg_if! {
+         pub use windows::guess_os_stack_limit;
+     } else if #[cfg(any(
+         target_os = "linux",
++        target_os = "breenix",
+         target_os = "solaris",
+         target_os = "netbsd",
+         target_os = "freebsd",
+diff --git a/src/backends/unix.rs b/src/backends/unix.rs
+index 97ef209..0e77634 100644
+--- a/src/backends/unix.rs
++++ b/src/backends/unix.rs
+@@ -1,6 +1,6 @@
+ #[cfg(any(target_os = "freebsd", target_os = "dragonfly", target_os = "illumos"))]
+ use libc::pthread_attr_get_np as get_attr;
+-#[cfg(any(target_os = "linux", target_os = "solaris", target_os = "netbsd"))]
++#[cfg(any(target_os = "linux", target_os = "breenix", target_os = "solaris", target_os = "netbsd"))]
+ use libc::pthread_getattr_np as get_attr;
+ 
+ pub unsafe fn guess_os_stack_limit() -> Option<usize> {

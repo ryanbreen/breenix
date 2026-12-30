@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Rebuild one K5 or X2 hosted rustc link set in a fresh directory."""
+"""Rebuild one K5 or X2 hosted rustc link set in a fresh directory.
+
+With --tools, rustdoc, clippy-driver, cargo-clippy, rustfmt, and cargo-fmt are built beside rustc and its
+driver. They are of the compiler that made them, so a toolchain takes all of them from one build."""
 
 import argparse
 import json
@@ -14,7 +17,9 @@ import tempfile
 import tomllib
 
 from cxx_runtime import ARCHES, ROOT, digest
+from developer_sysroot import TOOL_PROGRAMS
 from kd_link import prepare_bunwind
+from stage2_cargo import TOOLS
 
 
 MAC = 'aarch64-apple-darwin'
@@ -76,6 +81,8 @@ def patched_cargo(args, record):
     for source in sorted((RECORDS / 'k5/patches').glob('*-breenix.patch')):
         name, version = source.name.removesuffix('-breenix.patch').rsplit('-', 1)
         crate = f'{name}-{version}'
+        if name == 'stacker' and not args.tools:
+            continue  # The recorded link sets are from before it.
         archive, checksum = registry_archive(args.cargo_home, registry, name, version)
         stamp = patch_dir / f'{crate}.sha256'
         expected = f'{checksum} {digest(source)}\n'
@@ -100,7 +107,7 @@ def patched_cargo(args, record):
         if (package['name'], package['version']) in versions:
             sections[index] = re.sub(r'^(?:source|checksum) = .*\n', '', section, flags=re.MULTILINE)
     lock.write_text('\n[[package]]\n'.join(sections))
-    if digest(lock) != record['ruling_108']['lockfile']['local_sha256']:
+    if not args.tools and digest(lock) != record['ruling_108']['lockfile']['local_sha256']:
         raise ValueError('the hosted Cargo lockfile differs from the X2 ruling 108 receipt')
     return config, lock, native_libc
 
@@ -209,6 +216,26 @@ def publish_link_set(args, stage_dir, files):
         candidate.rename(destination)
 
 
+def seed_test(args, target, out):
+    """Build crate test, which rustdoc links, for the seed libraries of a stage-1 build: they have none."""
+    lock = tomllib.loads((args.fork / 'library/Cargo.lock').read_text())
+    version = {package['name']: package['version'] for package in lock['package']}
+    registry = args.cargo_home / 'registry/src'
+    width, = registry.glob(f"*/unicode-width-{version['unicode-width']}/src/lib.rs")
+    getopts, = registry.glob(f"*/getopts-{version['getopts']}/src/lib.rs")
+    out.mkdir()
+    for name, edition, source in (('unicode_width', '2021', width), ('getopts', '2021', getopts),
+                                  ('test', '2024', args.fork / 'library/test/src/lib.rs')):
+        run(args.stage0 / 'bin/rustc', '--crate-name', name, f'--edition={edition}', '--crate-type=lib', source,
+            '--target', target, '--sysroot', out, f'-Lall={args.seed_std}', f'-L{out}', '--out-dir', out,
+            '-Copt-level=3', '-Crelocation-model=pic', '-Zforce-unstable-if-unmarked', '--cap-lints=allow',
+            '-Cmetadata=seed', *(('--extern', 'getopts', '--extern', 'libc') if name == 'test' else ()),
+            *(f'--remap-path-prefix={path}={label}' for path, label in source_roots(args)),
+            cwd=args.fork, env=dict(os.environ, RUSTC_BOOTSTRAP='1', RUST_TARGET_PATH=str(ROOT),
+                                    CFG_RELEASE_CHANNEL='dev'))
+    return out
+
+
 def prepare(args, record):
     tools = args.stage0 / 'lib/rustlib' / MAC / 'bin'
     lld = tools / 'gcc-ld/ld.lld'
@@ -288,6 +315,8 @@ def prepare(args, record):
                X2_RUSTC=str(rustc), X2_SYSROOT_DEPS=str(args.seed_std))
     if args.mode == 'instrumented':
         env['BREENIX_RELEASE_PROFILE_RT'] = str(profile_runtime(args.fork, scratch))
+    if args.tools and args.mode == 'stage1':
+        env['BREENIX_RELEASE_SEED_TEST'] = str(seed_test(args, target, scratch / 'seed-test'))
     if native_libc:
         # Bootstrap builds std in the nested library workspace. Its libc
         # patch must be workspace-relative for both the hosted and Mac std.
@@ -306,6 +335,7 @@ def main():
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--configure-only', action='store_true')
+    parser.add_argument('--tools', action='store_true', help='build rustdoc, clippy, and rustfmt too')
     parser.add_argument('--publish', action='store_true', help='publish a matching set to the host-check cache')
     parser.add_argument('--mode', choices=('stage1', 'instrumented', 'pgo'), default='stage1')
     parser.add_argument('--jobs', type=int, choices=range(1, 9), default=4)
@@ -325,9 +355,11 @@ def main():
         parser.error('the output directory must be fresh')
     if args.cargo_inputs != args.fork / PATCH_DIRECTORY:
         parser.error(f'--cargo-inputs must be {PATCH_DIRECTORY} inside the private Rust checkout')
-    pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
+    # The hosted pin has since moved in std alone. A compiler of another commit would have another
+    # version, and could not read the libraries that the K5 Mac twin makes.
+    pin = json.loads((RECORDS / 'k5/aarch64.json').read_text())['fork_commit']
     if output('git', '-C', args.fork, 'rev-parse', 'HEAD') != pin:
-        raise ValueError('the compiler checkout differs from the hosted Rust pin')
+        raise ValueError(f'the compiler checkout is not at {pin}, the commit of the K5 record')
     record = json.loads((RECORDS / 'x2.json').read_text())
     if args.link_set == 'k5':
         if args.arch == 'x86_64':
@@ -339,7 +371,7 @@ def main():
     else:
         selected = record if args.arch == 'x86_64' else json.loads((RECORDS / 'x2-aarch64.json').read_text())
         libc_sha256 = selected['artifacts']['libc']['sha256']
-    if digest(args.kd / 'libc.so') != libc_sha256:
+    if not args.tools and digest(args.kd / 'libc.so') != libc_sha256:
         raise ValueError('the shared libc differs from the selected K5 or X2 link record')
     tree = ('git', '-C', args.fork, 'status', '--porcelain', '--ignore-submodules=none',
             '--', 'compiler', 'src/llvm-project')
@@ -348,8 +380,15 @@ def main():
     config_file, env, target = prepare(args, record)
     if args.configure_only:
         return
+    if args.tools:
+        # Without this, rustdoc runs doc tests only for targets that are built into the compiler.
+        patch = RECORDS / 'k5/patches/rustdoc-host-target.patch'
+        apply = ('git', '-C', args.fork, 'apply')
+        if subprocess.run((*apply, '--reverse', '--check', patch), capture_output=True).returncode:
+            run(*apply, patch)
     stage = '1' if args.mode == 'stage1' else '2'
-    argv = [sys.executable, 'x.py', 'build', '--stage', stage, 'compiler/rustc', '--host',
+    tools = [f'src/tools/{tool}' for tool in TOOLS] if args.tools else []
+    argv = [sys.executable, 'x.py', 'build', '--stage', stage, 'compiler/rustc', *tools, '--host',
             ROOT / f'{target}.json', '--config', config_file, '--verbose']
     if args.mode != 'stage1':
         option = 'generate' if args.mode == 'instrumented' else 'use'
@@ -360,11 +399,14 @@ def main():
     hosted = args.out / 'build' / target / f'stage{stage}'
     stage_dir = args.out / 'stage'
     driver, = (hosted / 'lib').glob('librustc_driver-*.so')
-    for path, directory in ((hosted / 'bin/rustc', 'bin'), (driver, 'lib'), (args.kd / 'libc.so', 'lib')):
+    built = args.out / 'build' / MAC / f'stage{int(stage) - 1}-tools-bin'
+    programs = [(hosted / 'bin/rustdoc' if name == 'rustdoc' else built / name, 'bin')
+                for name in (TOOL_PROGRAMS if args.tools else ())]
+    for path, directory in ((hosted / 'bin/rustc', 'bin'), *programs, (driver, 'lib'),
+                            (args.kd / 'libc.so', 'lib')):
         (stage_dir / directory).mkdir(exist_ok=True)
         shutil.copy2(path, stage_dir / directory / path.name)
-    for name in ('rustc.map', f'{driver.name}.map'):
-        path = stage_dir / 'maps' / name
+    for path in sorted((stage_dir / 'maps').glob('*.map')):
         pending = path.with_suffix('.normalized')
         temporary = re.compile(r'/breenix-build/tmp/rustc[\w]+/')
         link_roots = ((args.out, '/breenix-build'), (args.hosted_llvm, '/breenix-llvm'),

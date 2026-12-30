@@ -15,8 +15,10 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, require_compiler_identities,
-                             require_e2fsprogs, rustc_fixture_entries, sha256, stage_files, tool_target_link_inputs,
+                             require_e2fsprogs, sha256, stage_files, tool_target_entries, tool_target_link_inputs,
                              verify_hosted_elf)
+import developer_sysroot
+from developer_sysroot import TOOL_PROGRAMS
 from userspace_generation import require_legacy
 
 ARCHES = ('x86_64', 'aarch64')
@@ -78,16 +80,24 @@ def verify_retained_runtime(directory, files):
             raise ValueError(f'staged runtime differs: {path}')
 
 
-def stage(arch, out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd):
-    require_legacy(out, records, artifacts, sysroot, targets, fixture, cargo, bld, kd)
+def stage(arch, out, records, *, developer, sysroot, targets, fixture, cargo, bld, kd):
+    require_legacy(out, records, developer, sysroot, targets, fixture, cargo, bld, kd)
     k5, k6, k7 = (read_json(records / name / f'{arch}.json')
                   for name in ('k5', 'k6', 'k7'))
     require_compiler_identities(k5, k6, k7, arch)
     # The tool target, its link inputs, bld and the runtime are the E6 capture
     # (scripts/rust-host/e6_toolchain.py, toolchain/rust-host/e6/<arch>.json).
-    # The compiler, its driver and Cargo keep their K5 and K7 pins.
+    # Cargo keeps its K7 pin. The compiler, its driver, the tools of the same build, and the libraries for
+    # programs written on Breenix are the developer capture (scripts/rust-host/developer_sysroot.py).
     e6 = read_json(records / 'e6' / f'{arch}.json')
-    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5, e6, arch=arch))
+    dev = read_json(records / 'developer' / f'{arch}.json')
+    if dev['fork_commit'] != k5['fork_commit']:
+        raise ValueError('the developer tools and the K5 compiler are of different commits')
+    developer_sysroot.require_whole(arch, dev['files_sha256'])
+    entries = [(name, developer / name, '0755' if name.startswith(('bin/', 'lib/librustc_driver-')) or
+                name.endswith(('/bin/bld', '.so')) else '0444', digest)
+               for name, digest in dev['files_sha256'].items()]
+    entries.extend(tool_target_entries(sysroot, targets, e6, arch))
     entries.extend(tool_target_link_inputs(fixture, e6))
     entries.extend([
         ('bin/cargo', cargo, '0755', k7['cargo_sha256']),
@@ -110,8 +120,9 @@ def stage(arch, out, records, *, artifacts, sysroot, targets, fixture, cargo, bl
                                            runtime_digests[name])
                          for name, source, mode in runtime_entries}
         verify_hosted_elf(runtime / 'libc.so', version / 'bin/rustc',
-                          version / 'lib' / k5['hosted_link']['driver'], version / 'bin/cargo', arch=arch,
-                          interpreter=runtime / 'ld-breenix.so' if arch == 'aarch64' else None)
+                          version / 'lib' / dev['driver'], version / 'bin/cargo', arch=arch,
+                          interpreter=runtime / 'ld-breenix.so' if arch == 'aarch64' else None,
+                          tools=[version / 'bin' / name for name in TOOL_PROGRAMS])
         manifest = {'fork_commit': k5['fork_commit'], 'files': files, 'runtime': runtime_files}
         toolchain_id = manifest_id(arch, manifest)
         manifest_path = version / 'MANIFEST.json'
@@ -152,13 +163,12 @@ def renew(version):
     subprocess.run([ROOT / 'userspace/programs/build.sh', '--arch', arch, '-p', 'pgrep'], env=env, stdout=sys.stderr,
                    check=True)
     with tempfile.TemporaryDirectory(prefix='.devbox-renew-', dir=out.parent) as temporary:
-        capture, artifacts = Path(temporary) / 'capture', Path(temporary) / 'rustc'
+        capture, developer, library = (Path(temporary) / name for name in ('capture', 'developer', 'library'))
         e6_toolchain.capture(arch, twin, capture)
         record = e6_toolchain.write_record(arch, capture, twin, runtime, version / 'bin')
-        artifacts.mkdir()
-        for path in (version / 'bin/rustc', *(version / 'lib').glob('librustc_driver-*.so')):
-            (artifacts / path.name).symlink_to(path)
-        toolchain_id = stage(arch, out, RECORDS, artifacts=artifacts, sysroot=capture / 'sysroot', targets=ROOT,
+        developer_sysroot.build(arch, twin, capture / 'lib/tools/libc.a', runtime / 'libc.so', library)
+        developer_record = developer_sysroot.capture(arch, version, library, version / 'bin/bld', developer)
+        toolchain_id = stage(arch, out, RECORDS, developer=developer, sysroot=capture / 'sysroot', targets=ROOT,
                              fixture=capture, cargo=version / 'bin/cargo', bld=version / 'bin', kd=runtime)
     text = BCARGO.read_text()
     for name, digest in (('manifest_sha', sha256(out / toolchain_id / 'MANIFEST.json')),
@@ -167,7 +177,7 @@ def renew(version):
         if count != 1:
             raise ValueError(f'{BCARGO} has no {name}')
     BCARGO.write_text(text)
-    print(f'Commit {record.relative_to(ROOT)} and {BCARGO.relative_to(ROOT)}, '
+    print(f'Commit {record.relative_to(ROOT)}, {developer_record.relative_to(ROOT)}, and {BCARGO.relative_to(ROOT)}, '
           f'and set BREENIX_E6_DEVBOX to {out / toolchain_id}', file=sys.stderr)
     return toolchain_id
 
@@ -209,6 +219,10 @@ def require_e6_version(toolchain_id, files, runtime):
     pins.update({f'lib/{Path(name).name}': facts['sha256']
                  for name, facts in e6_toolchain.tool_inputs(e6).items()})
     pins['bin/bld'] = e6['bld']
+    # The libraries for programs written on Breenix come with the same C library and linker.
+    hosted = f'lib/rustlib/{arch}-breenix-hosted'
+    pins.update({f'{hosted}/bin/bld': e6['bld'], f'{hosted}/lib/libc.so': e6['runtime']['libc.so'],
+                 f'{hosted}/lib/libc.a': pins['lib/libc.a']})
     rlibs = f'sysroot/{e6_toolchain.tool_sysroot(arch)}/'
     if ({name for name in files if name.startswith(rlibs)} != {name for name in pins if name.startswith(rlibs)}
             or any(files.get(name, {}).get('sha256') != digest for name, digest in pins.items())
@@ -321,7 +335,7 @@ def default_inputs(arch):
     return {
         'fixture': fixture,
         'sysroot': input_path('BREENIX_K5_SYSROOT', fixture / 'sysroot'),
-        'artifacts': programs / 'rustc' / arch,
+        'developer': input_path('BREENIX_DEVELOPER_TOOLS', cache / 'developer' / arch),
         'cargo': input_path('BREENIX_K7_STAGE', cache / 'k7/stage1') / cargo,
         'bld': programs / 'rust-link' / arch,
         'kd': input_path('BREENIX_KD_BUILD_DIR', programs / kd),
@@ -337,7 +351,8 @@ def main():
     staging.add_argument('--fixture', type=Path,
                          help='E6 tool target capture with lib/tools/{libc.a,linker.ld}')
     staging.add_argument('--sysroot', type=Path)
-    staging.add_argument('--artifacts', type=Path, help='K5 directory with rustc and its driver')
+    staging.add_argument('--developer', type=Path, help='developer capture: rustc, its driver, the tools, and '
+                                                        'the libraries for programs written on Breenix')
     staging.add_argument('--cargo', type=Path)
     staging.add_argument('--bld', type=Path, help='directory containing the pinned bld')
     staging.add_argument('--kd', type=Path, help='directory containing the pinned runtime')
