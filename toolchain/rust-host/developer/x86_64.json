@@ -9,7 +9,7 @@
     "bin/rustdoc": "d44efdaa624b907b15e01975e66cfe00ef8c454d19ea7eee18b788c096d77552",
     "bin/rustfmt": "c6d584d6e1ac27bae7da5a6fb73c34064412dbc0f87702579ac0f3ed3c2fc716",
     "lib/librustc_driver-67725b06bc3df8c1.so": "bed5733b3364218d2b338dd54bf50dfd030bdf9d13eb24252857976799b29b80",
-    "lib/rustlib/x86_64-breenix-hosted/bin/bld": "669f6c0eb39fc1e0d213723f1426613bde4cb1c7520fc4be744c8e6951d999b2",
+    "lib/rustlib/x86_64-breenix-hosted/bin/bld": "67338a14ff770749a472a2e4b09c0ea0915452c9fe49eedc4b29a1bcbe122067",
     "lib/rustlib/x86_64-breenix-hosted/lib/libaddr2line-0f82edd77e992fbf.rlib": "5db74925c9cbae6ad361b53eb953f3b1f6fc6fa6e6dd684f9b827a2752fceff3",
     "lib/rustlib/x86_64-breenix-hosted/lib/libadler2-13d87eba069cd680.rlib": "11095912851d8e51dbcbdc64cf1fafb6e9e7dbf1ddefe7041eea13dc6dce1f80",
     "lib/rustlib/x86_64-breenix-hosted/lib/liballoc-82d59e3a5fddebd0.rlib": "f33a2571769f432e585f495e2afb6450ef7d9e721ddf4daaecae3f180fb0a683",

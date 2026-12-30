@@ -4,7 +4,7 @@
     "Cargo.lock": "37ce4e3d60ebfa2468cfe541f3953e6e24819584",
     "bobj": "ced43e85d4d8ecc73a75328991d784dc2ce613c9",
     "bas": "f0d9ccbdb4bbc06347b716d3fa5705b4314d47d9",
-    "bld": "c84804b95801731d2bc8f98cc9124fa788d87c62",
+    "bld": "04e7f4d1ce397e5d5ccef11acb787af9cb41d561",
     "bar": "fe170f2f6cc8141bc02b291527db8a98d62d53fd",
     "bnm": "536e8ba74e7a139ec45cb55a0dfdab8ad3c77387",
     "bmake": "0163c7a482923050097f12dc71db8e2892876d56",
@@ -186,8 +186,8 @@
       "sha256": "c94f91a8521438c5bc4a69df5a7e2de28d7128b6bc637299bb17006f66b77556"
     },
     "host-bld": {
-      "size": 673376,
-      "sha256": "9d206eeb1762dea2287c231e4776bd25b1f12c8b8fb368b32a3f03d6c33ef5a8"
+      "size": 673360,
+      "sha256": "ffdd3af1734e3ca155f241e681d3ea79c9ad98214f5d5d26905d07b23fca3bf9"
     }
   },
   "packages": [
@@ -208,7 +208,7 @@
     },
     "bld": {
       "size": 583296,
-      "sha256": "a65a32f87800aed2b1c4cb3d1aeb3ec93944552b332b80385cd619a9f573c599"
+      "sha256": "b485495bef0dcbf2851cc417df99774569985ef8ca0ad92c7b05eee5376ea44e"
     },
     "bar": {
       "size": 382584,
