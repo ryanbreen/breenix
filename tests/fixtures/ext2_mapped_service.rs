@@ -2,17 +2,11 @@
 //! mapped-data pass (`mapped_service.rs`). The device stand-in checks, while a
 //! data write is in flight, that a namespace operation can take the mount.
 extern crate alloc;
-extern crate self as spin;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
-/// `spin::Once` as writeback.rs's init uses it.
-pub struct Once<T>(OnceLock<T>);
-impl<T> Once<T> {
-    pub const fn new() -> Self { Self(OnceLock::new()) }
-    pub fn call_once(&self, f: impl FnOnce() -> T) -> &T { self.0.get_or_init(f) }
-}
+#[path = "@ROOT@/tests/fixtures/first_use.rs"]
+pub mod first_use;
 
 static CREATED: AtomicBool = AtomicBool::new(false);
 static DATA_WRITES: AtomicUsize = AtomicUsize::new(0);
@@ -43,9 +37,11 @@ mod task {
         }
         pub fn schedule_current_wait() {}
     }
+    pub use crate::first_use;
     pub mod kthread {
+        pub type KthreadHandle = ();
         /// Run the service on the calling thread.
-        pub fn kthread_run(entry: fn(), _name: &str) -> Result<(), ()> { entry(); Ok(()) }
+        pub fn service(entry: fn(), _name: &str) -> Result<(), ()> { entry(); Ok(()) }
     }
     pub mod scheduler {
         // Called from writeback.rs only on x86_64 hosts.

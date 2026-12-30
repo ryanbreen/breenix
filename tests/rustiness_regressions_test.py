@@ -30,6 +30,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "target/rustiness-host"
+# Miri interprets a test itself: a runner that is set for the host's own programs has no part in it.
+MIRI_TARGET = "aarch64-unknown-linux-gnu"
 
 
 def run_test(fixture, name=None, *, expected=1, miri=False, miriflags="-Zmiri-symbolic-alignment-check"):
@@ -50,7 +52,7 @@ def run_test(fixture, name=None, *, expected=1, miri=False, miriflags="-Zmiri-sy
                 'edition = "2021"\n[lib]\npath = "regression.rs"\n[workspace]\n'
             )
             env = dict(os.environ, MIRIFLAGS=miriflags, RUSTFLAGS="-Dwarnings")
-            run = subprocess.run(["cargo", "miri", "test", "--lib", *([name] if name else []),
+            run = subprocess.run(["cargo", "miri", "test", "--target", MIRI_TARGET, "--lib", *([name] if name else []),
                                                "--", *(["--exact"] if name else [])],
                                  cwd=path, env=env, check=True, timeout=55, capture_output=True, text=True)
         else:

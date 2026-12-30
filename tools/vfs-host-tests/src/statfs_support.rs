@@ -113,7 +113,7 @@ mod dispatch {
                 2,
                 None,
                 None,
-            ))
+            ).unwrap())
             .unwrap();
             mounts.push((
                 path,
@@ -135,7 +135,7 @@ mod dispatch {
             1,
             None,
             None,
-        ))
+        ).unwrap())
         .unwrap();
         mounts.push((
             "/ufs",

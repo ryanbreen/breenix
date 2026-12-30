@@ -172,7 +172,8 @@ class WmStep(unittest.TestCase):
             text = text.replace(old, new)
         text = text.replace(f'DONE passed={len(SELECTED)} failed={len(NAMES) - len(SELECTED)}', f'DONE passed={len(passed)} failed={len(NAMES) - len(passed)}')
         (self.path / 'serial.txt').write_text(text)
-        for number, required in ((4, step4), (7, NAMES)):
+        step7 = json.loads((ROOT / 'docs/gui/gt710-step-21-7.json').read_text())['cases']
+        for number, required in ((4, step4), (7, step7)):
             with self.subTest(step=number):
                 self.assertEqual(API['record_wm_capture'](self.path, SHA, number), 1)
                 report = json.loads((self.path / 'gt710-wm-step.json').read_text())

@@ -209,9 +209,14 @@ fn a_reclaim_that_is_refused_memory_says_so_at_every_step() {
 }
 
 /// swapd reads a page back through here while memory is full: a buffer larger
-/// than the page is refused then, however near the page is.
+/// than the page is refused then, however near the page is. A block of pointers
+/// that another test drove out of the one block cache would be asked for too.
 #[test]
 fn a_read_of_a_block_asks_for_no_more_than_the_block() {
+    crate::in_own_process(module_path!(), "a_read_of_a_block_asks_for_no_more_than_the_block", read_each_kind_of_block);
+}
+
+fn read_each_kind_of_block() {
     // In the inode, behind one block of pointers, and behind two.
     for logical in [0u64, 12, 12 + 1024 + 5] {
         let (mut fs, ino, _) = mounted();

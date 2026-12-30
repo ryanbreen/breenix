@@ -1,6 +1,8 @@
 //! Task-context suffix and orphan finalization. Idle waits are event driven;
 //! only a spent guard budget or an I/O failure needs a timed retry.
 
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{self, KthreadHandle};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -44,10 +46,10 @@ pub(super) fn request_orphan() {
 }
 
 pub fn init() -> Result<(), &'static str> {
-    static START: spin::Once<Result<(), &'static str>> = spin::Once::new();
-    *START.call_once(|| crate::task::kthread::kthread_run(service, "ext2-writeback")
+    static THREAD: FirstUse<KthreadHandle> = FirstUse::new();
+    THREAD.start(|| kthread::service(service, "ext2-writeback"))
         .map(|_| ())
-        .map_err(|_| "Failed to start ext2 finalization service"))
+        .map_err(|_| "Failed to start ext2 finalization service")
 }
 
 fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> bool) {

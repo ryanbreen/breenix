@@ -50,11 +50,16 @@ class VirtioReadContext(unittest.TestCase):
         self.assertIn('if thread.refuses_block()', function(scheduler, 'block_current_for_io_publish'))
         self.assertIn('self.must_not_sleep()', function(thread, 'refuses_block'))
         waitqueue = (ROOT / 'kernel/src/task/waitqueue.rs').read_text()
-        self.assertIn('block_current_for_io_publish', function(waitqueue, 'publish_blocked'))
+        self.assertIn('publish_unless(', function(waitqueue, 'publish_blocked'))
+        self.assertIn('block_current_for_io_publish', function(waitqueue, 'publish_unless'))
         harness = r'''
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+#[path = "@LINE@"] pub mod line;
+mod sync { pub use crate::line; }
 #[path = "@BLK_QUEUE@"] mod blk_queue;
-use blk_queue::{Admission, RangeTable};
+use blk_queue::{request_type, RangeTable, Request};
+use line::Place;
+use std::pin::{pin, Pin};
 const MAX_ADMITTED: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum IoContext { Sleepable, EarlyBoot }
 const BLOCK_MMIO_WEDGED_ERROR: &str = "Block MMIO device wedged after an abandoned request";
@@ -132,8 +137,10 @@ fn main() {
     // while another request still owns the sectors this read covers. No
     // media failure occurs.
     THREAD.kill_custody.store(KILL_PENDING | 1, Ordering::Release);
-    OWNER.store(GATE.try_admit(0, 8, true).expect("the other owner's write"), Ordering::Relaxed);
-    let result = GATE.admit(4, 12, false);
+    let owner = pin!(Place::new(Request { start: 0, end: 8, kind: request_type::OUT }));
+    OWNER.store(GATE.attempt(owner.as_ref()).expect("the other owner's write"), Ordering::Relaxed);
+    let place = pin!(Place::new(Request { start: 4, end: 12, kind: request_type::IN }));
+    let result = GATE.admit(place.as_ref());
     let guard = match result {
         Ok(guard) => guard,
         Err(reason) => panic!("context refusal would latch metadata device-read: {reason}"),
@@ -151,6 +158,7 @@ fn main() {
 }
 '''.replace('@PREDICATE@', predicate).replace('@CUSTODY_DROP@', custody_drop).replace('@CUSTODY@', custody)
         harness = harness.replace('@CUSTODY_STRUCT@', block(thread, thread.index('pub struct KillCustody')))
+        harness = harness.replace('@LINE@', str(ROOT / 'kernel/src/sync/line.rs'))
         harness = harness.replace('@BLK_QUEUE@', str(ROOT / 'kernel/src/drivers/virtio/blk_queue.rs'))
         # Unused production helpers and doubles are expected in this one-path model.
         with tempfile.TemporaryDirectory() as tmp:

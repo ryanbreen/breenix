@@ -37,7 +37,7 @@ class CheckEvidence(unittest.TestCase):
             evidence = temp / 'evidence'
             evidence.touch()
             record = record.replace('"/dev/screen-evidence"', f'"{evidence}"')
-            fixture = 'struct Children; impl Children { fn acknowledge(&mut self, _: &(), _: &()) -> Vec<u32> { vec![42] } } let mut children = Children; let listed = (); let frame = ();'
+            fixture = 'struct Children; impl Children { fn acknowledge(&mut self, _: &(), _: &()) -> Vec<u32> { vec![42] } } let mut children = Children; let shown = (); let frame = ();'
             (temp / 'check.rs').write_text('mod launch { ' + record + ' pub(super) fn check() { ' + fixture + acknowledgment + ' } }\nfn main() { launch::check(); }')
             compiler = ['rustc', '--edition=2021', '-Dwarnings']
             subprocess.run(compiler + [str(temp / 'check.rs'), '-o', str(temp / 'check')], check=True)

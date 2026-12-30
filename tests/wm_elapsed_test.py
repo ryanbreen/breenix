@@ -23,6 +23,7 @@ class ElapsedReporting(unittest.TestCase):
         ]:
             source = source.replace(token, '\n'.join(item(text, s) for s in signatures if s in text))
         source = source.replace('std::fs::', 'crate::guest_fs::')
+        source = source.replace('super::session::', 'crate::session::')
         run_rust(self, source)
 
 

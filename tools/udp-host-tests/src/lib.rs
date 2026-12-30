@@ -7,6 +7,11 @@ use alloc::sync::Arc;
 
 #[path = "../../test-support/masked.rs"]
 pub mod masked;
+#[cfg(test)]
+#[path = "../../test-support/own_process.rs"]
+mod own_process;
+#[cfg(test)]
+use own_process::in_own_process;
 #[path = "../../../kernel/src/log_notice.rs"]
 pub mod log_notice;
 pub mod serial {

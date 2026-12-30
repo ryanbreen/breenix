@@ -159,6 +159,11 @@ impl Drawing {
         self.shapes.push((Shape::Polygon(points), None, true));
     }
 
+    /// What a closed path is around.
+    pub fn fill(&mut self, path: Path) {
+        self.polygon(path.0);
+    }
+
     pub fn rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
         self.polygon(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
     }

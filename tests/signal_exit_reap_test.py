@@ -48,7 +48,10 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
 fn wake_fault_exit_daemon() {}
 mod scheduler { pub const MAX_CPUS: usize = 8; }
 mod task {
-    pub mod fallible { #[derive(Debug)] pub struct NoMemory; }
+    pub mod fallible {
+        #[derive(Debug)] pub struct NoMemory;
+        pub fn keep_queue_room<T>(_: &mut std::collections::VecDeque<T>, _: usize) -> bool { true }
+    }
     pub mod park {
         pub struct Braked;
         impl Braked { pub fn new() -> Self { crate::LEVELS.set(crate::LEVELS.get() + 1); Self } }

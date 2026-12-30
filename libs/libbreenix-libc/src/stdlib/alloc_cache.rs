@@ -455,6 +455,16 @@ fn thread_id_register() -> u64 {
     unsafe {
         core::arch::asm!("mrs {}, tpidrro_el0", out(reg) id, options(nomem, nostack, preserves_flags));
     }
+    // A Linux host has zero there for every thread, so its tests tell threads by their thread pointer.
+    #[cfg(all(test, target_os = "linux"))]
+    let id = {
+        let pointer: u64;
+        // SAFETY: as above.
+        unsafe {
+            core::arch::asm!("mrs {}, tpidr_el0", out(reg) pointer, options(nomem, nostack, preserves_flags));
+        }
+        id ^ pointer
+    };
     #[cfg(test)]
     let id = id ^ TEST_FORK_CHILD_ID.load(Relaxed);
     id

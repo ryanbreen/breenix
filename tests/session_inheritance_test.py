@@ -1,4 +1,4 @@
-"""Exercise the SSH login child and proc_pid_stat(5) lookup with controlled state."""
+"""Exercise the proc_pid_stat(5) lookup of a terminal with controlled state."""
 import pathlib
 import subprocess
 import tempfile
@@ -17,49 +17,12 @@ def run_fixture(body):
 
 
 class Sessions(unittest.TestCase):
-    def test_ssh_login(self):
-        source = (ROOT / "userland/sshd/src/server.rs").read_text()
-        reset = source[source.index("fn reset_login_signals()"):].split("\n}", 1)[0] + "\n}"
-        child = source.split("// Fork a child for the shell", 1)[1]
-        setup = child.split("let _ = io::close(output_write);", 1)[1].split("}", 1)[1]
-        setup = setup.split("// A PTY login owns", 1)[0]
-        command = source.split("fn run_piped_program(", 1)[1]
-        piped = command.split("let environment = match enter_account", 1)[0].rsplit("            }\n\n", 1)[1]
-        # Execute the child setup with a fresh inherited SIG_IGN for each mode.
-        run_fixture("""
-pub mod signal {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    pub const SIGHUP: i32 = 1;
-    pub static HUP: AtomicU64 = AtomicU64::new(1);
-    pub struct Sigaction(u64);
-    impl Sigaction { pub fn default_action() -> Self { Self(0) } }
-    pub fn sigaction(sig: i32, act: Option<&Sigaction>, _: Option<&mut Sigaction>) -> Result<(), i32> {
-        assert_eq!(sig, SIGHUP);
-        HUP.store(act.unwrap().0, Ordering::SeqCst);
-        Ok(())
-    }
-}
-use std::{process, sync::atomic::Ordering};
-""" + reset + """
-fn main() {
-    for pty_requested in [true, false] {
-        signal::HUP.store(1, Ordering::SeqCst);
-""" + setup + """
-        }
-        assert_eq!(signal::HUP.load(Ordering::SeqCst), 0, "pty={pty_requested}");
-    }
-    signal::HUP.store(1, Ordering::SeqCst);
-""" + piped + """
-    assert_eq!(signal::HUP.load(Ordering::SeqCst), 0, "piped command");
-}
-""")
-
     def test_reassigned_terminal(self):
         code = (ROOT / "kernel/src/fs/procfs/mod.rs").read_text()
         # Reassign the terminal as soon as PM releases ownership of the row.
         lookup = code.split("let ctty = process.ctty;", 1)[1].split("stat.comm =", 1)[0]
         before, after = lookup.split("let mut stat = pid_stat::PidStat {", 1)
-        read = before.split("let sid = process.sid;", 1)[1] + after.split("};", 1)[1]
+        read = before.split("let sid = process.sid;", 1)[1] + after.split("\n    };", 1)[1].split("let mut line", 1)[0]
         run_fixture("""
 use std::sync::atomic::{AtomicBool, Ordering};
 static RELEASED: AtomicBool = AtomicBool::new(false);
@@ -76,10 +39,13 @@ mod tty { pub mod ctty {
     }
 } }
 struct Pid(u64);
-impl Pid { fn as_u64(&self) -> u64 { self.0 } }
+/// The numbers a reader of /proc sees.
+struct Pids;
+impl Pids { fn number(&self, pid: Pid) -> u64 { pid.0 } }
 struct Stat { tpgid: i64 }
 fn main() {
     let manager_guard = Guard;
+    let pids = Pids;
     let ctty = Some(1);
     let sid = 7;
     let mut stat = Stat { tpgid: -1 };

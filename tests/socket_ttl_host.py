@@ -23,11 +23,13 @@ code = "#![allow(dead_code)]\n" + constants + f"""
 const EINVAL: i32 = 22;
 const DEFAULT_TTL: u8 = {neighbor("kernel/src/net/ipv4.rs", "DEFAULT_TTL")};
 const IFNAMSIZ: usize = {neighbor("kernel/src/net/interface.rs", "IFNAMSIZ")};
+mod groups4 {{ pub const REQUEST: usize = {neighbor("kernel/src/socket/groups4.rs", "REQUEST")}; }}
+mod ip_options {{ pub const MAX: usize = {neighbor("kernel/src/net/ip_options.rs", "MAX")}; }}
 mod groups6 {{ pub const REQUEST: usize = {neighbor("kernel/src/socket/groups6.rs", "REQUEST")}; }}
 struct PktInfo6; impl PktInfo6 {{ const SIZE: usize = 20; }}
 struct OptBuf; impl OptBuf {{ const MAX: usize = {neighbor("kernel/src/socket/object.rs", "MAX")}; }}
 """
-code += "\n".join(function(name) for name in ("value_len", "result_len", "ttl_value", "int_value"))
+code += "\n".join(function(name) for name in ("is_small", "value_len", "result_len", "ttl_value", "int_or_byte", "int_value"))
 code += r'''
 fn main() {
     for room in 0..16 {

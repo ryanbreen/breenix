@@ -878,6 +878,8 @@ fn numbers() -> Vec<i64> {
 }
 
 fn proc_inside() {
+    // The runner may have a terminal, which stat would name.
+    sc(nr::SETSID, &[]);
     let outer = getpid();
     let pid = first(|| {
         say!("the outer /proc has more than its own {}, and its number there {}", numbers().len() > 1, link("/proc/self") != "1");

@@ -34,7 +34,9 @@ File-cache frames stayed at 419.
   allocates one 128 KiB stack on ARM64. Closing the scratch volume stops the
   per-mount commit thread. The global daemon remains available to all mounts.
   The readahead worker has the same one-stack lifetime when a native cache
-  read queues its first async window. The stamp identifies the two separately.
+  read queues its first async window. Both start at boot since then, and the
+  stamp counts the stacks of the services that start at their first use
+  (`kthread::service`).
 - Kernel window mappings in the writable cases, including the peak heap work
   in the ENOSPC cases, can allocate additional tables. `kva_map::map_range`
   shares each directory and leaf table by address. Unmap and its flush return

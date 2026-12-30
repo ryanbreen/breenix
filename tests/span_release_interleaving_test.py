@@ -578,8 +578,8 @@ type SpanArena = SimArena;
 
 /// The cache residency stamp a release takes with its free count: no
 /// kernel VA tables or cache workers here, so it is constant and taken.
-fn cache_stamp() -> Option<((u64, u64), (u64, u64))> {
-    Some(((0, 0), (0, 0)))
+fn cache_stamp() -> Option<((u64, u64), u64)> {
+    Some(((0, 0), 0))
 }
 
 struct Locked {

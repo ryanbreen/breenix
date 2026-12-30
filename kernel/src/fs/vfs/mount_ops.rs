@@ -88,7 +88,7 @@ pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8], 
         root,
         Some(place.cover),
         Some(place.parent),
-    );
+    )?;
     entry.space = space;
     entry.source = source;
     entry.custody = Some(place.custody);
@@ -153,7 +153,7 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Res
         root,
         Some(place.cover),
         Some(place.parent),
-    );
+    )?;
     entry.space = space;
     entry.device_id = source.device_id;
     entry.kept = source.kept;
@@ -184,7 +184,10 @@ pub fn bind_virtual(from: usize, place: Place, recursive: bool) -> Result<(), Er
 /// well, with the flags of that mount.
 pub fn bind_devpts(from: usize, place: Place) -> Result<(), Errno> {
     let (_, flags, _, _, pids, _) = registry::virtual_source(from)?;
-    new_virtual(place, "devpts", flags, b"devpts".to_vec(), pids)
+    let mut source = Vec::new();
+    source.try_reserve_exact(6).map_err(out_of_memory)?;
+    source.extend_from_slice(b"devpts");
+    new_virtual(place, "devpts", flags, source, pids)
 }
 
 /// Mount the virtual filesystem `kind` at `place` as well. Its entries are the
@@ -212,7 +215,7 @@ fn virtual_mount(
         0,
         Some(place.cover),
         Some(place.parent),
-    );
+    )?;
     entry.space = space;
     if kind == "devfs" {
         entry.device_id = registry::DEVFS_DEVICE;
@@ -240,7 +243,7 @@ pub fn bind_object(object: Arc<dyn registry::Pinned>, device: u64, place: Place)
         0,
         Some(place.cover),
         Some(place.parent),
-    );
+    )?;
     entry.space = space;
     entry.device_id = device;
     entry.source.try_reserve_exact(4).map_err(out_of_memory)?;

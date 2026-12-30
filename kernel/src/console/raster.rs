@@ -131,9 +131,16 @@ impl Font {
             _ => cell.character(),
         };
         console_font::glyph(character, weight, self.size)
+            .or_else(|| console_font::mark(character, weight, self.size))
             .or_else(|| console_font::glyph('?', weight, self.size))
             .expect("the console font has '?'")
     }
+}
+
+/// Whether the built-in font or `boxdraw` has a shape for `character`.
+pub fn draws(character: u16) -> bool {
+    matches!(character, 0x20..=0x7e | 0xa0..=0x17f) || boxdraw::draws(character)
+        || char::from_u32(character.into()).is_some_and(console_font::is_mark)
 }
 
 /// ioctl_kd(2) consolefontdesc and unipair. The unmodified 32-byte
@@ -328,7 +335,7 @@ pub fn draw_text(frame: &mut [u8], layout: &Layout, row: usize, text: &[Cell],
                 } else if let Some(bits) = bits {
                     if dy < font.glyph_height() && bits[dy * bits.len() / font.glyph_height()]
                         & (0x80 >> (dx * 8 / width)) != 0 { 255 } else { 0 }
-                } else if (0x2500..=0x257f).contains(&glyph) {
+                } else if boxdraw::draws(glyph) {
                     boxdraw::coverage(glyph, width, font.line_height(), dx, dy)
                 } else if dy < font.glyph_height() {
                     let image = raster.as_ref().unwrap();
@@ -369,7 +376,7 @@ pub fn expected_text(font: Font, text: &[Cell], cursor: Option<usize>, x: usize,
         let line = y * bits.len() / font.glyph_height();
         let bit = (x % font.glyph_width()) * 8 / font.glyph_width();
         if bits.get(line).is_some_and(|byte| (byte >> (7 - bit)) & 1 != 0) { 255 } else { 0 }
-    } else if (0x2500..=0x257f).contains(&face.position(cell.glyph)) {
+    } else if boxdraw::draws(face.position(cell.glyph)) {
         boxdraw::coverage(
             face.position(cell.glyph),
             font.glyph_width(),

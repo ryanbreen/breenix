@@ -42,7 +42,11 @@ pub fn latch_init_program(exe_path: &[u8]) {
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        ENABLED.store(exe_path.starts_with(SUITE_PREFIX), Ordering::Release);
+        let suite = exe_path.starts_with(SUITE_PREFIX);
+        if suite {
+            crate::memory::heap_holders::start();
+        }
+        ENABLED.store(suite, Ordering::Release);
     }
 }
 
@@ -276,11 +280,12 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             let magazines = crate::memory::kmem::release_slab_caches();
             let gpu = magazines && crate::gpu::release_table_spare();
             let windows = magazines && crate::window::release_spare();
+            let threads = magazines && crate::task::release_spare();
             crate::per_cpu::preemption_release();
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
             let stacks = crate::memory::kernel_stack::release_kept();
-            if block.kept != 0 || !magazines || !gpu || !windows || !slab || !spans || !stacks {
+            if block.kept != 0 || !magazines || !gpu || !windows || !threads || !slab || !spans || !stacks {
                 return err(EAGAIN);
             }
             SyscallResult::Ok(block.released as u64)

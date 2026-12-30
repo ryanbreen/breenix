@@ -9,6 +9,7 @@ use crate::memory::address_space::{current, AddressSpace, Mapping, Tables, FAULT
 use crate::memory::anon_map;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
+use crate::memory::fault_ahead::MAX_RUN;
 use crate::memory::file_map::{Access, FaultOutcome};
 use crate::memory::frame_allocator::{acquire_leaf_mapping, zone_of};
 use crate::memory::oom;
@@ -313,8 +314,8 @@ impl Failed {
 
 /// What a fault finds at an address when swap is on.
 pub(crate) enum Found {
-    /// The page is not in swap, and neither is any before this address.
-    NotSwapped(u64),
+    /// The page is not in swap, and neither is any other in this range.
+    NotSwapped(Range<u64>),
     Fault(FaultOutcome),
 }
 
@@ -332,11 +333,14 @@ pub(crate) fn look(
     let page = address & !(PAGE - 1);
     let tables = space.tables();
     let Some(swapped) = tables.table.as_deref().map(|table| &table.swapped) else {
-        return Found::NotSwapped(u64::MAX);
+        return Found::NotSwapped(0..u64::MAX);
     };
-    let Some((first, entry)) = swapped.next(page, u64::MAX) else { return Found::NotSwapped(u64::MAX) };
+    // Below the page, only as far as a fault may map pages with it.
+    let below = page.saturating_sub((MAX_RUN as u64 - 1) * PAGE);
+    let start = if swapped.next(below, page).is_some() { page } else { below };
+    let Some((first, entry)) = swapped.next(page, u64::MAX) else { return Found::NotSwapped(start..u64::MAX) };
     if first != page {
-        return Found::NotSwapped(first);
+        return Found::NotSwapped(start..first);
     }
     let prot = mapping.vmas.find(address).map_or(Protection::NONE, |vma| vma.prot);
     Found::Fault(if !anon_map::permitted(prot, access) {

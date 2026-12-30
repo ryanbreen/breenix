@@ -365,7 +365,7 @@ pub mod sync {
         #[derive(Clone, Copy)]
         pub struct Class;
         impl Class {
-            pub fn here() -> Self {
+            pub const fn here() -> Self {
                 Self
             }
         }

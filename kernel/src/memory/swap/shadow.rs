@@ -48,6 +48,10 @@ impl Spare {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
     fn table<T: Part>(&mut self) -> Result<Box<T>, NoMemory> {
         const {
             assert!(size_of::<T>() == size_of::<Chunk>() && align_of::<T>() == align_of::<Chunk>());

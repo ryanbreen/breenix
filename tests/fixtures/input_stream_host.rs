@@ -2,6 +2,11 @@
 extern crate alloc;
 extern crate self as libbreenix;
 
+#[path = "../../kernel/src/syscall/plain_data.rs"]
+pub mod plain_data;
+mod syscall {
+    pub use crate::plain_data;
+}
 pub mod ui_clock {
     pub fn now_ns() -> u64 {
         100

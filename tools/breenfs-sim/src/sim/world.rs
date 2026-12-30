@@ -359,7 +359,7 @@ impl World {
             root,
             None,
             None,
-        ))?;
+        ).unwrap())?;
         let probe = fs.clone();
         engine::with(|engine| {
             engine.epoch = measurement::worker_epoch(&probe);

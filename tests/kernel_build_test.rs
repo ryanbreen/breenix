@@ -184,6 +184,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
                 symlink(build.repo.join("kernel").join(name), kernel.join(name)).unwrap();
             }
             for source in INPUTS.map(|(source, _)| source).into_iter().chain([
+                "src/release.rs",
                 "src/arch_impl/aarch64/linker.ld",
                 "src/gpu/gk208/gr/firmware.rs",
             ]) {
@@ -191,7 +192,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 symlink(build.repo.join("kernel").join(source), path).unwrap();
             }
-            for name in ["docs", "tools", "toolchain", "libs", "scripts"] {
+            for name in ["docs", "tools", "toolchain", "userland", "libs", "scripts"] {
                 symlink(build.repo.join(name), build.scratch.join(name)).unwrap();
             }
             fs::write(

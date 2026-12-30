@@ -24,7 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static TRIPPED: AtomicBool = AtomicBool::new(false);
 #[path="POLICY"] pub mod policy;
 #[path="GRID_PATH"] pub mod grid;
-mod raster { pub fn nearest_colour(_: [u8; 3]) -> u8 { unreachable!() } }
+mod raster {
+    pub fn nearest_colour(_: [u8; 3]) -> u8 { unreachable!() }
+    pub fn draws(character: u16) -> bool { character < 0x80 }
+}
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { println!($($arg)*) } }
 pub use crate as log;
 #[macro_export] macro_rules! info {

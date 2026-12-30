@@ -804,14 +804,18 @@ impl Grid {
     }
 
     fn put(&mut self, value: u32) {
+        // Marks that join the character before them, and signs without a width. The grid keeps one
+        // character for a cell, so they are not shown, and what follows stays in its column.
+        if !self.bitmap && matches!(value, 0x300..=0x36f | 0x200b..=0x200f | 0x2060 | 0xfe00..=0xfe0f | 0xfeff) {
+            return;
+        }
         if self.state.cursor.pending_wrap {
             self.state.cursor.pending_wrap = false;
             self.state.cursor.col = 0;
             self.index();
         }
-        let glyph = match value {
-            0x20..=0x7e | 0xa0..=0x17f | 0x2500..=0x257f => value as u16,
-            0xa0..=0xffff if self.bitmap => value as u16,
+        let glyph = match u16::try_from(value) {
+            Ok(glyph) if super::raster::draws(glyph) || self.bitmap && glyph >= 0xa0 => glyph,
             _ => b'?' as u16,
         };
         let cursor = self.state.cursor;

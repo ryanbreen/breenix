@@ -138,7 +138,9 @@ impl KernelHeap {
 
 /// Allocate from the kernel heap through the front, in `ctx`.
 pub(super) fn allocate(layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
-    ALLOCATOR.allocate_or_reclaim(layout, ctx)
+    let block = ALLOCATOR.allocate_or_reclaim(layout, ctx)?;
+    super::heap_holders::took(block.as_ptr(), layout.size());
+    Ok(block)
 }
 
 impl KernelHeap {
@@ -168,12 +170,15 @@ unsafe impl GlobalAlloc for KernelHeap {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ALLOC);
         if let Some(ptr) = super::checkpoint::allocate(layout) { return ptr; }
-        self.allocate_or_reclaim(layout, kmem::Ctx::Normal)
-            .map_or(core::ptr::null_mut(), NonNull::as_ptr)
+        let block = self.allocate_or_reclaim(layout, kmem::Ctx::Normal)
+            .map_or(core::ptr::null_mut(), NonNull::as_ptr);
+        super::heap_holders::took(block, layout.size());
+        block
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if unsafe { super::checkpoint::release(ptr) } { return; }
+        super::heap_holders::gives(ptr, layout.size());
         unsafe { self.front().deallocate(NonNull::new_unchecked(ptr), layout) }
     }
 
@@ -197,11 +202,19 @@ unsafe impl GlobalAlloc for KernelHeap {
         }
         // A block that keeps its place (6.6) is freed later with the new
         // layout by the layer that holds it.
+        super::heap_holders::gives(ptr, layout.size());
         unsafe {
-            self.front()
-                .reallocate(NonNull::new_unchecked(ptr), layout, new_size, &kmem::KernelCpu)
+            match self.front().reallocate(NonNull::new_unchecked(ptr), layout, new_size, &kmem::KernelCpu) {
+                Ok(block) => {
+                    super::heap_holders::took(block.as_ptr(), new_size);
+                    block.as_ptr()
+                }
                 // A new block can wait for memory as any other request does.
-                .map_or_else(|_| self.move_block(ptr, layout, new_size), NonNull::as_ptr)
+                Err(_) => {
+                    super::heap_holders::took(ptr, layout.size());
+                    self.move_block(ptr, layout, new_size)
+                }
+            }
         }
     }
 }

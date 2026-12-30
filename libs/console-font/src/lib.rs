@@ -5,8 +5,12 @@
 //! that it names. `tools/console-font` draws the tables, and its README.md says how.
 //!
 //! It has printable ASCII, Latin-1, Latin Extended-A, and U+FFFD, in the regular and bold
-//! weights of four sizes. A cell is 7, 9, 11, or 14 pixels wide.
+//! weights of four sizes. A cell is 7, 9, 11, or 14 pixels wide. `mark` has the characters
+//! beside the letters (`MARKS`), apart, so that only a program that draws them holds them.
 #![no_std]
+
+mod marks;
+pub use marks::MARKS;
 
 /// A size of the font, which is its cells' height in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +56,8 @@ macro_rules! tables {
                 *include_bytes!(concat!("tables/ascii-", $size, "-", $weight, ".bin"));
             pub static LATIN: [u8; super::LATIN * $size * $width] =
                 *include_bytes!(concat!("tables/latin-", $size, "-", $weight, ".bin"));
+            pub static MARKS: [u8; super::MARKS.len() * $size * $width] =
+                *include_bytes!(concat!("tables/marks-", $size, "-", $weight, ".bin"));
         }
     )*};
 }
@@ -107,6 +113,31 @@ pub const fn place(character: char) -> Option<(usize, bool)> {
         0xae..=0x17f => Some((c - 0xa2, true)),
         _ => None,
     }
+}
+
+/// The place in `MARKS` of `character`, or of the mark that it looks like.
+fn mark_place(character: char) -> Option<usize> {
+    let shape = match character {
+        '\u{2011}' => '\u{2010}', // Hyphens. The first is one that a line does not break at.
+        '\u{2012}' => '\u{2013}', // Dashes.
+        '\u{2015}' => '\u{2014}',
+        '\u{25ba}' => '\u{25b6}', // Pointers.
+        '\u{25c4}' => '\u{25c0}',
+        _ => character,
+    };
+    MARKS.binary_search(&shape).ok()
+}
+
+/// Whether `mark` has a cell for `character`.
+pub fn is_mark(character: char) -> bool {
+    mark_place(character).is_some()
+}
+
+/// The cell of a character beside the letters, or `None` if it is not in `MARKS` and looks like none there.
+pub fn mark(character: char, weight: FontWeight, height: RasterHeight) -> Option<Glyph> {
+    let table: &'static [u8] = table!(MARKS, weight, height);
+    let size = height.val() * height.width();
+    Some(Glyph { width: height.width(), cell: &table[mark_place(character)? * size..][..size] })
 }
 
 /// One character's cell. A pixel's coverage goes from 0, all background, to 255, all ink.
@@ -171,6 +202,25 @@ mod tests {
                     let same = all().find(|(other, cell_of)| *other < c && cell_of.cell == cell.cell);
                     if let Some((other, _)) = same {
                         assert!([('Ð', 'Đ')].contains(&(other, c)), "{other:?} and {c:?} at {height:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `mark_place` searches a list in order, and a mark is no letter and looks like no other.
+    #[test]
+    fn each_mark_has_a_cell_of_its_own() {
+        assert!(MARKS.windows(2).all(|pair| pair[0] < pair[1]));
+        for height in HEIGHTS {
+            for weight in [FontWeight::Regular, FontWeight::Bold] {
+                for (at, &c) in MARKS.iter().enumerate() {
+                    let cell = mark(c, weight, height).unwrap().cell;
+                    assert!(glyph(c, weight, height).is_none() && cell.iter().any(|&ink| ink != 0), "{c:?}");
+                    for &other in &MARKS[..at] {
+                        let same = mark(other, weight, height).unwrap().cell == cell;
+                        // At some sizes a dash is as long as a minus sign.
+                        assert!(!same || (other, c) == ('–', '−'), "{other:?} and {c:?} at {height:?}");
                     }
                 }
             }

@@ -28,7 +28,7 @@ fn covered() -> MountTable<()> {
             1,
             Some((0, 42)),
             Some((0, 9)),
-        ))
+        ).unwrap())
         .unwrap();
     table
 }
