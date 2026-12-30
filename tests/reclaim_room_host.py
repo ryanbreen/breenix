@@ -109,10 +109,8 @@ pub mod process {
 pub static ABANDONED: AtomicUsize = AtomicUsize::new(0);
 
 pub mod task {
-    pub mod fallible {
-        #[derive(Debug)]
-        pub struct NoMemory;
-    }
+    #[path = "@@ROOT@@/kernel/src/task/fallible.rs"]
+    pub mod fallible;
     pub mod process_task {
         use core::sync::atomic::Ordering;
 
@@ -170,7 +168,7 @@ pub mod task {
         #[path = "@@ROOT@@/kernel/src/task/reclaim_queue.rs"]
         mod reclaim_queue;
         pub use reclaim_queue::{reserve_process_reclaim, ReclaimRoom};
-        pub(crate) use reclaim_queue::enqueue_process_reclaim;
+        pub(crate) use reclaim_queue::{enqueue_process_reclaim, release_reclaim_spare};
         use reclaim_queue::{push_pending_or_abandon, taken_from_queue, unpark_sweep_with_snapshot};
 
         /// The drain's removal from the queue (`reclaim_drain.rs`), in the queue's hold.
@@ -238,6 +236,10 @@ fn an_exit_under_a_refusing_allocator_queues_its_receipt() {
     let mut taken: Vec<PendingProcessReclaim> = (0..ROWS).map(|_| take()).collect();
     // Rows created while those receipts are out of the queue.
     let mut second: Vec<Row> = (ROWS + 1..=2 * ROWS).map(create).collect();
+    // A release of the queue's spare room leaves what the rows and the taken receipts are owed.
+    drop((100..200).map(create).collect::<Vec<Row>>());
+    assert!(process_task::release_reclaim_spare());
+    assert_eq!(process_task::PENDING_PROCESS_RECLAIMS.lock().capacity() as u64, 2 * ROWS);
     for row in second.iter_mut() {
         assert!(exit(row), "pid {}'s exit did not queue its receipt", row.pid);
     }

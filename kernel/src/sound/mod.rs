@@ -18,6 +18,8 @@ use crate::ipc::object::IpcFile;
 use crate::ipc::poll::events::POLLOUT;
 use crate::sync::{IrqSpinLock, SpinLock};
 use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EINVAL, ENOMEM, ENOTTY, ENXIO, EPERM};
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{service, KthreadHandle};
 use crate::task::park::{self, WaitEnd, WaitMode};
 use crate::task::waitqueue::WaitQueue;
 use crate::window::events::now_ns;
@@ -219,11 +221,9 @@ fn player() {
 
 /// Start the player at the first use, outside PROCESS_MANAGER.
 fn start() -> Result<(), u64> {
-    static PLAYER: spin::Once<()> = spin::Once::new();
+    static PLAYER: FirstUse<KthreadHandle> = FirstUse::new();
     sound_mmio::irq().ok_or(ENXIO as u64)?;
-    PLAYER
-        .try_call_once(|| crate::task::kthread::kthread_run(player, "sound").map(|_| ()).map_err(|_| ENOMEM as u64))
-        .map(|_| ())
+    PLAYER.start(|| service(player, "sound")).map(|_| ()).map_err(|_| ENOMEM as u64)
 }
 
 /// The console requests that `console_tone` runs. A machine without a sound

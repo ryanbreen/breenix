@@ -45,9 +45,17 @@ pub(super) fn processes() -> CaseResult {
     all(pid::CASES, include_str!("pid_ns_cases.txt"))
 }
 
+/// Run as one of the programs that the cases start, and end; return when the arguments name none.
+pub(super) fn run_program(args: impl Iterator<Item = String>) {
+    if let Some(text) = program(args) {
+        print!("{text}");
+        std::process::exit(0);
+    }
+}
+
 /// The cases start this program to see whom a program runs as, and `--namespaces KIND [CASE]` writes the text that is
 /// compared with Linux's. None for any other argument.
-pub(super) fn program(mut args: impl Iterator<Item = String>) -> Option<String> {
+fn program(mut args: impl Iterator<Item = String>) -> Option<String> {
     let first = args.next()?;
     if first == user::SHOW {
         return Some(user::shown() + "\n");

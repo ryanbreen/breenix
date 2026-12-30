@@ -66,7 +66,7 @@ MODULE_REL="kernel/src/fs/vfs/fault.rs"
 # the unrelated, pre-existing `ec0_fault_inject` feature contains it as a
 # substring, and a needle that swept that in would make this ratchet a
 # permanent red rather than a check.
-NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject'
+NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|run_fs_fault_leg|mod fault_inject'
 CFG_ATTR='#\[cfg\(feature = "fs_fault_inject"\)\]'
 
 scan() {
@@ -86,9 +86,10 @@ scan() {
                 sub(/^[ \t]*/, "", trimmed)
                 if (trimmed == "") next
                 if (line ~ /#\[cfg\(feature = "fs_fault_inject"\)\]/) { guarded = 1; next }
-                # A bare module name belongs to this leg only in the two filesystem modules.
+                # A bare module name belongs to this leg only under fs/: memory has a fault module too.
                 fault_module = (FILENAME ~ /\/kernel\/src\/fs\/(ext2|vfs)\/mod\.rs$/ &&
-                    line ~ /(^|[^[:alnum:]_])mod[[:space:]]+fault([[:space:];{]|$)/)
+                    line ~ /(^|[^[:alnum:]_])mod[[:space:]]+fault([[:space:];{]|$)/) ||
+                    (FILENAME ~ /\/kernel\/src\/fs\// && line ~ /super::fault::/)
                 if (line ~ needle || fault_module) {
                     is_comment = (trimmed ~ /^\/\// || trimmed ~ /^\/\*/ || trimmed ~ /^\*/)
                     if (!is_comment && !guarded) printf "  UNGUARDED: %s:%d: %s\n", FILENAME, FNR, trimmed

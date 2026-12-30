@@ -37,6 +37,7 @@ mod memory {
         #[derive(Default)]
         pub struct Mapping {
             pub vmas: Vmas,
+            pub bottom_up: bool,
             pub mmap_hint: u64,
             pub mmap_pending: Vec<(u64, u64)>,
             pub mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
@@ -99,6 +100,14 @@ fn placement_does_not_rescan_live_vmas() {
     ];
     assert!(observed.iter().all(|&(small, large)| large <= small + 32),
         "VMA endpoint reads for 64 and 4096 live VMAs (dense, fragmented): {observed:?}");
+}
+
+#[test]
+fn compat_layout_takes_the_lowest_gap() {
+    let mut process = process_with([(FLOOR, FLOOR + P), (FLOOR + 2 * P, FLOOR + 4 * P)]);
+    process.mapping.bottom_up = true;
+    assert_eq!(place_below_hint(&mut process, 2 * P), Some(FLOOR + 4 * P));
+    assert_eq!(place_below_hint(&mut process, P), Some(FLOOR + P));
 }
 
 #[test]

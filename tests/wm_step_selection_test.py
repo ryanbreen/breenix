@@ -25,7 +25,8 @@ class WindowManagerSelectionsTest(unittest.TestCase):
                 self.assertEqual(selection['added'], len(set(selected) - previous))
                 self.assertEqual(selected, [case for case in cases if case in set(selected)])
                 previous = set(selected)
-        self.assertEqual(previous, set(cases))
+        # A case that joined the suite after the last step is in no step.
+        self.assertLessEqual(previous, set(cases))
 
 
 if __name__ == '__main__':

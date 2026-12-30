@@ -191,19 +191,19 @@ pub(crate) fn mapping_fault(
             return Lookup::WaitMapping;
         }
         super::anon_map::stage::mark(super::anon_map::stage::LOOKUP);
-        let mut limit = u64::MAX;
+        let mut clear = 0..u64::MAX;
         if super::swap::on() {
             let mut swapped = None;
             let slot = if may_fill { Some(&mut swapped) } else { None };
             match super::swap::look(space, mapping, address, access, slot) {
-                super::swap::Found::NotSwapped(next) => limit = next,
+                super::swap::Found::NotSwapped(around) => clear = around,
                 super::swap::Found::Fault(outcome) => {
                     *left = swapped.map(Left::Swapped);
                     return lookup_of(space, mapping, address, outcome);
                 }
             }
         }
-        let outcome = match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
+        let outcome = match super::anon_map::handle_fault(space, mapping, address, access, absent, clear) {
             FaultOutcome::NotFile => {
                 let mut fill = None;
                 let slot = if may_fill { Some(&mut fill) } else { None };

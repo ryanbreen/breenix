@@ -136,7 +136,7 @@ fn raise_and_press_in_separate_reads_share_a_source() {
             // Press, release, and press again.
             (41+i as u64, Event::MouseButton { button: breengel::buttons::LEFT, pressed: i % 2 == 1, x: 8, y: 8 })
         };
-        handler(&Delivered { serial, event, time_ns: 100, clicks: 1, modifiers: Default::default() });
+        handler(&Delivered { serial, event, time_ns: 100, clicks: 1, modifiers: Default::default(), num_lock: false });
     }, frames);
     assert_eq!(click(3).spheres, initial.spheres);
     assert_ne!(click(4).spheres, initial.spheres);

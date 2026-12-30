@@ -2545,7 +2545,8 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let (cover, parent) = (Some((root_id, home_ino)), Some((root_id, root_ino)));
     crate::fs::vfs::mount::register(crate::fs::vfs::mount::MountPoint::new(
         mount_id, path, "ext2", flags, crate::fs::vfs::mount::Backend::Fs(backend.clone()),
-        root, cover, parent)).map_err(|_| "Mount registration failed")?;
+        root, cover, parent)
+        .map_err(|_| "No memory for ext2 mount")?).map_err(|_| "Mount registration failed")?;
     // Registration, which can be refused, precedes activation's s_state
     // write (E1-15 review M2).
     if let Err(error) = fs.activate("home") {
@@ -2580,7 +2581,7 @@ fn mount_explicit_device(
     mount::register(mount::MountPoint::new(
         point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
-    ))?;
+    )?)?;
     // Registration, which can be refused, precedes activation's s_state
     // write (E1-15 review M2).
     if let Err(error) = fs.activate(point.path) {

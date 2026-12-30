@@ -60,6 +60,7 @@ impl Registers {
 }
 struct Bar { size: u64 }
 struct Device { bars: [Bar; 2] }
+impl Device { fn claim(&self, driver: &str) { assert_eq!(driver, "gk208"); } }
 mod timer { pub fn rdtsc() -> u64 { 1 } }
 mod native { pub fn suite_requested() -> bool { true } }
 mod channel {

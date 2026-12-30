@@ -27,7 +27,7 @@ fn add(
             root,
             cover,
             parent,
-        ))
+        ).unwrap())
         .unwrap();
     id
 }
@@ -234,7 +234,7 @@ fn generation_root_hides_record_and_registers_shared_binds() {
 fn device_id_comes_from_the_entry() {
     let mut table = MountTable::new();
     let id = table.allocate_id().unwrap();
-    let mut entry = Entry::new(id, b"/dev".to_vec(), "devfs", MountFlags::default(), (), 0, None, None);
+    let mut entry = Entry::new(id, b"/dev".to_vec(), "devfs", MountFlags::default(), (), 0, None, None).unwrap();
     entry.device_id = 0xffff0002;
     table.insert(entry).unwrap();
     assert_eq!(table.device_id(id), Some(0xffff0002));
@@ -279,7 +279,7 @@ fn failed_root_registration_leaves_no_entry() {
     write_mount(disk.pin()).unwrap().as_mut().unwrap().host_set_namespace(ns);
     // "/etc" registers before "/root", whose path this entry already holds.
     let mut table = MountTable::new();
-    table.insert(Entry::new(1000, b"/root".to_vec(), "test", MountFlags::default(), (), 2, None, None)).unwrap();
+    table.insert(Entry::new(1000, b"/root".to_vec(), "test", MountFlags::default(), (), 2, None, None).unwrap()).unwrap();
     let registered = {
         let guard = read_mount(disk.pin()).unwrap();
         fs.register_root(guard.as_ref().unwrap(), MountFlags::default(), &mut table, || ())
@@ -362,6 +362,23 @@ fn small_tree(table: &mut MountTable<()>) -> [usize; 4] {
     let bind = add(table, b"/b", flags, 1, Some((root, 11)), Some((root, 2)));
     table.set_bind(bind, (outer, 1)).unwrap();
     [root, outer, inner, bind]
+}
+
+/// Defect: the table kept the room of all the namespaces that there ever were at one time.
+#[test]
+fn the_table_gives_back_the_room_of_ended_namespaces() {
+    let mut table = MountTable::new();
+    let mounts = small_tree(&mut table);
+    for _ in 0..40 {
+        table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+    }
+    assert!(table.room() >= 164);
+    let copies: Vec<_> = table.iter().map(|entry| entry.id).filter(|id| !mounts.contains(id)).collect();
+    for id in copies.into_iter().rev() {
+        table.remove(id, false).unwrap();
+    }
+    assert!(table.room() <= 32, "room for {}", table.room());
+    assert_eq!(table.iter().map(|entry| entry.id).collect::<Vec<_>>(), mounts);
 }
 
 // mount_namespaces(7): "the mount list of the namespace is a copy of the mount
@@ -508,7 +525,7 @@ fn a_mount_keeps_its_place_while_its_filesystem_ends() {
     let take = |table: &mut MountTable<()>| table.take(id, |_| Ok(true)).map(|taken| matches!(taken, Taken::Ending));
     let mount_there = |table: &mut MountTable<()>| {
         let new = table.allocate_id().unwrap();
-        let entry = Entry::new(new, b"/a".to_vec(), "fixture", MountFlags::default(), (), 1, Some((root, 10)), Some((root, 2)));
+        let entry = Entry::new(new, b"/a".to_vec(), "fixture", MountFlags::default(), (), 1, Some((root, 10)), Some((root, 2))).unwrap();
         table.insert(entry)
     };
     let user = table.pin(id).unwrap();
@@ -588,7 +605,7 @@ fn a_detached_mount_ends_with_its_last_user() {
     // A mount whose directory's namespace ended meanwhile has nowhere to go.
     let id = table.allocate_id().unwrap();
     let mut late = Entry::new(id, b"/x".to_vec(), "fixture", MountFlags::default(), (), 1,
-        Some((outer, 9)), Some((outer, 1)));
+        Some((outer, 9)), Some((outer, 1))).unwrap();
     late.space = space;
     assert_eq!(table.insert(late), Err(Errno(ENOENT)));
 }

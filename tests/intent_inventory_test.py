@@ -26,7 +26,7 @@ class IntentInventoryTest(unittest.TestCase):
                 'composition/damage-screen','composition/irq-bound','composition/no-change-commit',
                 'composition/inflight-bound','composition/fbinfo-geometry','scanout/root-only',
                 'scanout/completion','scanout/boundary-stated','scanout/device-path',
-                'composition/composite-record','composition/damage-work','windows/distinct-content','scanout/mode-set'},
+                'composition/composite-record','composition/damage-work','windows/distinct-content','windows/lost-frame','scanout/mode-set'},
         }
         for suite in ('gpu','breengel'):
             doc=json.loads((ROOT/f'docs/suites/{suite}.json').read_text())

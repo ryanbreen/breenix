@@ -8,7 +8,8 @@ kernel source:
 
 - one helper writes TPIDRRO_EL0, in the same instruction sequence that writes
   TPIDR_EL0, the thread pointer of the thread being put on the CPU, and no
-  other code in the kernel writes either register. A thread therefore keeps
+  other code in the kernel writes either register, but for `write_tls`, which
+  sets the running thread's own thread pointer. A thread therefore keeps
   the ID installed with it until another thread is installed: a signal
   delivery or a signal return returns to the same thread and changes
   neither register;
@@ -30,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / 'kernel/src'
 CONTEXT_SWITCH = 'kernel/src/arch_impl/aarch64/context_switch.rs'
 HELPER = 'fn install_thread_registers('
+# Sets the running thread's own pointer; the next switch stores it with the thread.
+OWN_POINTER = ('kernel/src/arch_impl/aarch64/context.rs', 'pub fn write_tls(')
 # Functions that put a thread on a CPU, and the arguments each must pass.
 FROM_THREAD = ('thread.context.tpidr_el0', 'thread.own_number()')
 FROM_DISPATCH_RECORD = ('tpidr_el0', 'thread_number')
@@ -89,6 +92,8 @@ class ThreadIdRegister(unittest.TestCase):
             text = code_only(text)
             if path == ROOT / CONTEXT_SWITCH:
                 text = text.replace(helper, '')
+            if path == ROOT / OWN_POINTER[0]:
+                text = text.replace(item(text, OWN_POINTER[1]) or '', '')
             for match in WRITE.finditer(text):
                 line = text.count('\n', 0, match.start()) + 1
                 stray.append(f'{path.relative_to(ROOT)}:{line}: {match.group(0)}')

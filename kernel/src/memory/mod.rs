@@ -25,6 +25,7 @@ pub mod frame_tally;
 #[cfg(feature = "boot_tests")]
 mod frame_tally_core;
 pub mod heap;
+pub mod heap_holders;
 pub(crate) mod checkpoint;
 mod heap_index;
 pub mod kmem;

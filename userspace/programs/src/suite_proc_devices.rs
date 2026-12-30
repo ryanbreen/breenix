@@ -257,6 +257,11 @@ pub(super) fn offsets() -> CaseResult {
     for op in [VECTORS.0, VECTORS.1] {
         assert_eq!(vector(op, fd, bytes.as_mut_ptr(), 0), ESPIPE, "a terminal");
     }
+    // The terminal's screen stays allocated until it is given back (ioctl_vt(2), VT_DISALLOCATE).
+    drop(terminal);
+    let console = open("tty0", true, true);
+    let given_back = unsafe { raw::syscall3(nr::IOCTL, console.as_raw_fd() as u64, 0x5608, 8) } as i64;
+    assert_eq!(given_back, 0, "the terminal's screen is given back");
     Ok(())
 }
 

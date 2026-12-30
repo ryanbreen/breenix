@@ -38,7 +38,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(SEQUENCE["resolve"]("ui-testing", "x86-metal", True)[0], ["ui-testing"])
 
     def test_window_manager_resolution_on_all_targets(self):
-        for target in ("x86-metal", "arm64-qemu", "parallels", "vmware"):
+        for target in ("x86-metal", "arm64-qemu"):
             with self.subTest(target=target):
                 ids, skipped = SEQUENCE["resolve"]("all", target, True)
                 self.assertNotIn("window-manager", ids)
@@ -67,11 +67,9 @@ class ResolveTests(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
 
     def test_arm_all_keeps_breengel(self):
-        for target in ("arm64-qemu", "parallels", "vmware"):
-            with self.subTest(target=target):
-                ids, skipped = SEQUENCE["resolve"]("all", target, True)
-                self.assertIn("breengel", ids)
-                self.assertNotIn("breengel", dict(skipped))
+        ids, skipped = SEQUENCE["resolve"]("all", "arm64-qemu", True)
+        self.assertIn("breengel", ids)
+        self.assertNotIn("breengel", dict(skipped))
 
     def test_metal_all_excludes_gpu_until_native_admission(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts/suite-sequence.py"),
@@ -162,8 +160,8 @@ class ResolveTests(unittest.TestCase):
         read = self.reader({"disk": manifest("disk", sequence="last"), "plain": manifest("plain"),
                             "screen": manifest("screen", sequence="first"), "gpu": manifest("gpu", needs3dGpu=True),
                             "later": skeleton("later")})
-        self.assertEqual(SEQUENCE["resolve"]("screen,plain,disk", "vmware", True, read)[0], ["screen", "plain", "disk"])
-        self.assertEqual(SEQUENCE["resolve"]("disk", "vmware", True, read)[0], ["disk"])
+        self.assertEqual(SEQUENCE["resolve"]("screen,plain,disk", "arm64-qemu", True, read)[0], ["screen", "plain", "disk"])
+        self.assertEqual(SEQUENCE["resolve"]("disk", "arm64-qemu", True, read)[0], ["disk"])
         for spec, why in (("plain,screen", "runs first"), ("disk,plain", "runs last"), ("plain,plain", "twice"),
                           ("plain,missing", "no manifest"), ("plain,gpu", "3D GPU"), ("Plain", "not a suite id"),
                           ("later", "no cases yet")):

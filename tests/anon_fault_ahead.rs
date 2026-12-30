@@ -248,7 +248,7 @@ impl Vma {
     }
 
     fn region(&self) -> Region<'_> {
-        Region { end: self.end, reserved: false, ahead: self.ahead.then_some(&self.word) }
+        Region { range: BASE..self.end, reserved: false, ahead: self.ahead.then_some(&self.word) }
     }
 }
 
@@ -305,7 +305,7 @@ fn the_anonymous_touch_row_takes_4100_faults_for_65536_pages() {
 }
 
 #[test]
-fn strided_backward_and_random_touches_take_one_fault_per_page() {
+fn strided_and_random_touches_take_one_fault_per_page() {
     let mut random = Vec::new();
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut even: Vec<u64> = (0..512).map(|index| index * 2).collect();
@@ -315,10 +315,9 @@ fn strided_backward_and_random_touches_take_one_fault_per_page() {
         seed ^= seed << 17;
         random.push(even.swap_remove((seed % even.len() as u64) as usize));
     }
-    let patterns: [(&str, Vec<u64>); 4] = [
+    let patterns: [(&str, Vec<u64>); 3] = [
         ("stride 2", (0..1024).step_by(2).collect()),
         ("stride 3", (0..1024).step_by(3).collect()),
-        ("backward", (0..1024).rev().collect()),
         ("random", random),
     ];
     for (name, pattern) in patterns {
@@ -336,9 +335,37 @@ fn strided_backward_and_random_touches_take_one_fault_per_page() {
 }
 
 #[test]
+fn a_backward_touch_takes_as_many_faults_as_a_forward_one() {
+    for pages in [3u64, 15, 16, 17, 256, 1000] {
+        let fake = Fake::new(1 << 20);
+        let vma = Vma::new(pages, true);
+        assert_eq!(touch(&fake, &vma, (0..pages).rev()), forward_faults(pages), "{pages} pages");
+        assert_eq!(fake.mapped_pages(), (0..pages).map(|index| BASE + index * PAGE).collect::<Vec<_>>());
+        fake.assert_accounted(1 << 20);
+    }
+    // A present page ends a run down as it does one up, and the frames for the pages below go back.
+    let fake = Fake::new(1 << 20);
+    let vma = Vma::new(64, true);
+    let present = BASE + 53 * PAGE;
+    let resident = fake.take(true).unwrap();
+    fake.table.borrow_mut().insert(present, resident);
+    touch(&fake, &vma, (0..64).rev());
+    assert_eq!(fake.table.borrow()[&present], resident, "a run replaced a present page");
+    assert_eq!(fake.runs.borrow()[..4], [1, 2, 4, 3]);
+    fake.assert_accounted(1 << 20);
+    // No page below the range is mapped, where one can be in swap.
+    let fake = Fake::new(1 << 20);
+    let vma = Vma::new(64, true);
+    touch(&fake, &vma, [40, 39]);
+    let region = Region { range: BASE + 36 * PAGE..vma.end, ..vma.region() };
+    assert_eq!(fill(&fake, &region, BASE + 37 * PAGE, true, true), Fill::Resolved);
+    assert_eq!(fake.mapped_pages(), (36..=40).map(|index| BASE + index * PAGE).collect::<Vec<_>>());
+}
+
+#[test]
 fn the_window_doubles_on_hits_and_resets_on_a_miss() {
     let word = FaultAhead::new();
-    let end = BASE + 1024 * PAGE;
+    let end = &(BASE..BASE + 1024 * PAGE);
     let mut page = BASE;
     let mut runs = Vec::new();
     for _ in 0..7 {
@@ -354,19 +381,24 @@ fn the_window_doubles_on_hits_and_resets_on_a_miss() {
     assert_eq!(plan.pages, 1);
     word.record(elsewhere, plan.pages, plan);
     assert_eq!(word.plan(elsewhere + PAGE, end).pages, 2);
-    // The page before the last fault is a miss too.
-    assert_eq!(word.plan(elsewhere - PAGE, end).pages, 1);
+    // The page before the last fault is a hit downward.
+    let down = word.plan(elsewhere - PAGE, end);
+    assert_eq!((down.pages, down.down), (2, true));
+    word.record(elsewhere - PAGE, down.pages, down);
+    assert_eq!(word.plan(elsewhere - 3 * PAGE, end).pages, 4);
+    // Turning around starts over.
+    assert_eq!((word.plan(elsewhere, end).pages, word.plan(elsewhere, end).down), (2, false));
     // A run is cut at the VMA's end.
-    let near_end = end - 3 * PAGE;
-    word.record(near_end - 8 * PAGE, 8, word.plan(near_end - 8 * PAGE, end));
+    let range = end;
+    let end = range.end;
     let fresh = FaultAhead::new();
     for (start, pages) in [(end - 20 * PAGE, 1), (end - 19 * PAGE, 2), (end - 17 * PAGE, 4), (end - 13 * PAGE, 8), (end - 5 * PAGE, 5)] {
-        let plan = fresh.plan(start, end);
+        let plan = fresh.plan(start, range);
         assert_eq!(plan.pages, pages);
         fresh.record(start, plan.pages, plan);
     }
     // A fresh word is a miss even for a fault at address 0.
-    assert_eq!(FaultAhead::new().plan(0, 16 * PAGE).pages, 1);
+    assert_eq!(FaultAhead::new().plan(0, &(0..16 * PAGE)).pages, 1);
 }
 
 #[test]
@@ -509,7 +541,7 @@ fn the_faulting_pages_failures_are_unchanged() {
     assert_eq!(fill(&fake, &vma.region(), BASE, false, true), Fill::Denied);
     touch(&fake, &vma, 0..1);
     assert_eq!(fill(&fake, &vma.region(), BASE, true, false), Fill::NotFile);
-    let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
+    let reserved = Region { range: BASE..vma.end, reserved: true, ahead: Some(&vma.word) };
     assert_eq!(fill(&fake, &reserved, BASE + 5 * PAGE, true, true), Fill::Reserved);
     assert!(!fake.table.borrow().contains_key(&(BASE + 5 * PAGE)), "a reserved page waits for its mmap");
 }
@@ -530,7 +562,7 @@ fn a_fault_on_a_page_mapped_after_it_was_taken_runs_again() {
 
     // The same race in a VMA whose mmap is still installing it, and in one
     // that does not go ahead (two threads on one page).
-    let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
+    let reserved = Region { range: BASE..vma.end, reserved: true, ahead: Some(&vma.word) };
     fake.mapped_before_lookup.set(Some(BASE + 2 * PAGE));
     fake.reset_work();
     assert_eq!(fill(&fake, &reserved, BASE + 2 * PAGE, true, true), Fill::Resolved);
@@ -572,7 +604,7 @@ fn only_private_anonymous_writable_non_executable_non_stack_vmas_go_ahead() {
     let fake = Fake::new(1 << 20);
     let vma = Vma::new(64, true);
     touch(&fake, &vma, 0..1);
-    let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
+    let reserved = Region { range: BASE..vma.end, reserved: true, ahead: Some(&vma.word) };
     fake.reset_work();
     assert_eq!(fill(&fake, &reserved, BASE + PAGE, true, true), Fill::Reserved);
     assert_eq!(fill(&fake, &reserved, BASE, true, false), Fill::NotFile);
@@ -645,14 +677,14 @@ fn report_single_page_instructions() {
     // to plan the run, and writing it after the install. Measured against
     // the same loop without the word, best of seven runs of a million.
     const MISSES: u64 = 1_000_000;
-    let end = BASE + MISSES * 4 * PAGE;
+    let range = BASE..BASE + MISSES * 4 * PAGE;
     let run = |with_word: bool| {
         let word = FaultAhead::new();
         let start = instructions();
         for index in 0..MISSES {
             let page = std::hint::black_box(BASE + index * 2 * PAGE);
             if with_word {
-                let plan = word.plan(page, end);
+                let plan = word.plan(page, &range);
                 word.record(page, plan.pages, plan);
                 std::hint::black_box(plan.pages);
             } else {

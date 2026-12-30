@@ -278,6 +278,17 @@ mod grid_tests {
     }
 
     #[test]
+    fn the_signs_of_full_screen_programs_stay_and_others_are_one_question_mark() {
+        let mut g = grid(20, 2);
+        // The frame of a list, a gauge, a graph, a service's state, and a prompt.
+        g.write("┤↑(-)├▒░█⣿●✓❯–…⎺".as_bytes());
+        assert_eq!(text(&g, 0), "┤↑(-)├▒░█⣿●✓❯–…⎺");
+        // A letter of a script that the font lacks, a picture, a combining accent, and an emoji's selector.
+        g.write("\r\nЖ漢🙂e\u{301}✔\u{fe0f}!".as_bytes());
+        assert_eq!((text(&g, 1), g.cursor()), ("???e✔!".into(), (1, 6)));
+    }
+
+    #[test]
     fn a_grid_larger_than_its_storage_is_cut_to_it() {
         let mut g = grid(10_000, 10_000);
         assert_eq!(
@@ -370,7 +381,7 @@ mod grid_tests {
 
 mod raster_tests {
     use super::grid::{Cell, BLANK};
-    use super::raster::{clear, draw_row, expected_colour, Font, Layout, PALETTE};
+    use super::raster::{clear, draw_row, draws, expected_colour, Font, Layout, PALETTE};
 
     fn cells(bytes: &[u8]) -> Vec<Cell> {
         bytes
@@ -489,6 +500,29 @@ mod raster_tests {
                 }
                 let padding = layout.line(y).end..(y + 1) * layout.stride_bytes;
                 assert!(frame[padding].iter().all(|&byte| byte == 0xaa));
+            }
+        }
+    }
+
+    /// Each character that the grid keeps has a shape of its own, and not the question mark's.
+    #[test]
+    fn every_kept_character_is_drawn() {
+        for size in Font::SIZES {
+            let font = Font::new(size);
+            let (width, height) = (font.glyph_width(), font.line_height());
+            let shape = |c: u16| -> Vec<[u8; 3]> {
+                let text = [Cell { glyph: c, ..BLANK }];
+                (0..width * height).map(|at| expected_colour(font, &text, None, at % width, at / width)).collect()
+            };
+            let (unknown, blank) = (shape(b'?'.into()), shape(b' '.into()));
+            for c in (0x80..=0xffff).filter(|&c| draws(c)) {
+                let drawn = shape(c);
+                assert!(drawn != unknown && (drawn != blank || matches!(c, 0xa0 | 0x2800)), "{c:#x} at {size:?}");
+            }
+            // The two halves of a cell, and an eighth and the seven others, fill it and share nothing.
+            for (one, other) in [(0x2580, 0x2584), (0x258c, 0x2590), (0x2598, 0x259f), (0x259a, 0x259e)] {
+                let (one, other, full) = (shape(one), shape(other), shape(0x2588));
+                assert!(one.iter().zip(&other).all(|(a, b)| (*a == full[0]) != (*b == full[0])));
             }
         }
     }

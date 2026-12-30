@@ -132,6 +132,8 @@ pub enum Errno {
     ENONET = 64,
     /// Protocol error
     EPROTO = 71,
+    /// The call is to be made again
+    ERESTART = 85,
     /// Value too large for its type
     EOVERFLOW = 75,
     /// Too many users
@@ -152,6 +154,8 @@ pub enum Errno {
     EHOSTDOWN = 112,
     /// No route to host
     EHOSTUNREACH = 113,
+    /// Operation canceled
+    ECANCELED = 125,
 }
 
 impl Errno {
@@ -234,6 +238,7 @@ impl Errno {
             64 => Errno::ENONET,
             71 => Errno::EPROTO,
             75 => Errno::EOVERFLOW,
+            85 => Errno::ERESTART,
             87 => Errno::EUSERS,
             88 => Errno::ENOTSOCK,
             89 => Errno::EDESTADDRREQ,
@@ -243,6 +248,7 @@ impl Errno {
             103 => Errno::ECONNABORTED,
             112 => Errno::EHOSTDOWN,
             113 => Errno::EHOSTUNREACH,
+            125 => Errno::ECANCELED,
             _ => Errno::EINVAL, // Unknown error
         }
     }

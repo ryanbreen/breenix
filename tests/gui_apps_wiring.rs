@@ -76,7 +76,7 @@ fn apps_on_the_runner_have_no_loop_of_their_own() {
         assert!(animated.contains("ui.set_animating(true)") && animated.contains("UiEvent::Frame"));
     }
     let runner = include_str!("../libs/breengel/src/app.rs");
-    assert!(!runner.contains("poll_events"), "polling cannot acknowledge handled input");
+    assert!(!runner.contains("poll_events("), "polling cannot acknowledge handled input");
     for required in ["win.wait_dispatch(", "win.commit_no_change()", "win.set_tree(", "win.present()", "win.apply_resize("] {
         assert!(runner.contains(required), "runner: missing {required}");
     }

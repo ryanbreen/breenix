@@ -11,11 +11,17 @@
 //! 8. Release after the coordinator is preempted (x86)
 
 use crate::task::workqueue::{
-    flush_system_workqueue, schedule_work, schedule_work_fn, Work, Workqueue, WorkqueueFlags,
+    flush_system_workqueue, schedule_work, Work, Workqueue, WorkqueueFlags,
 };
 use crate::{arch_disable_interrupts, arch_enable_interrupts, arch_halt};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+fn schedule_work_fn(func: impl FnOnce() + Send + 'static, name: &'static str) -> Arc<Work> {
+    let work = Work::new(func, name);
+    assert!(schedule_work(Arc::clone(&work)), "work '{name}' was not queued");
+    work
+}
 
 pub fn test_workqueue() {
     static EXEC_COUNT: AtomicU32 = AtomicU32::new(0);

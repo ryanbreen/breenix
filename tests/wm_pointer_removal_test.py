@@ -61,7 +61,8 @@ class PointerRemoval(unittest.TestCase):
                 self.assertTrue(previous <= set(selected))
                 self.assertEqual(selection['added'], len(set(selected) - previous))
             previous = set(selected)
-        self.assertEqual(previous, set(runner))
+        # A case that joined the suite after the last step is in no step.
+        self.assertLessEqual(previous, set(runner))
 
     def test_manifest_capture_passes(self):
         report = self.score(self.names)

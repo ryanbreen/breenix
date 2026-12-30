@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn fixture(name: &str, statuses: &[Option<(&str, usize)>]) -> PathBuf {
-    let root = std::env::current_dir().unwrap().join("target/breengel-census-fixtures").join(name);
+    let root = std::env::temp_dir().join(format!("breengel-census-{}-{name}", std::process::id()));
     if root.exists() { fs::remove_dir_all(&root).unwrap(); }
     fs::create_dir_all(&root).unwrap();
     for (i, status) in statuses.iter().enumerate() {

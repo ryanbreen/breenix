@@ -595,10 +595,18 @@ before setting `fg := to`; the pending `from` loses presentation authority if it
 ### 5.1 Cells
 
 A cell holds one character from the repertoire, a foreground and a background palette index (0-15), and the
-attribute bits bold, underline, reverse and invisible. The repertoire is U+0020-U+007E, U+00A0-U+00FF,
-U+0100-U+017F (from the font) and U+2500-U+257F (box drawing, generated geometrically at each cell size by
-Breenix's own code). A malformed UTF-8 sequence and a character outside the repertoire are shown as one cell
-of `?`. Characters are one cell wide. U+00A0 draws as a space; U+00AD draws as a hyphen
+attribute bits bold, underline, reverse and invisible. The repertoire is:
+
+- from the font, U+0020-U+007E, U+00A0-U+017F, and the marks that programs draw their screens with, which
+  `libs/console-font/src/marks.rs` lists: dashes, quotation marks, arrows, mathematical signs, the VT100's scan
+  lines, squares, triangles, circles, check marks, and crosses;
+- generated geometrically at each cell size by Breenix's own code, lines (U+2500-U+257F), blocks and shades
+  (U+2580-U+259F), and Braille (U+2800-U+28FF).
+
+A malformed UTF-8 sequence and a character outside the repertoire are shown as one cell of `?`. Characters are one
+cell wide, so a wide one (an ideograph, an emoji) leaves what follows it one column too far to the left. Combining
+accents (U+0300-U+036F), joiners and marks without a width (U+200B-U+200F, U+2060, U+FEFF), and variation selectors
+(U+FE00-U+FE0F) are not shown and take no cell. U+00A0 draws as a space; U+00AD draws as a hyphen
 in this fixed grid. Erased, inserted and scrolled-in cells are spaces with the current colour pair and no
 attribute flags.
 
@@ -608,9 +616,9 @@ attribute flags.
 - **The cursor** fills the two cursor-band pixel rows of the cursor cell in the cell's displayed foreground
   colour. It does not blink, so a read-back sees one state.
 - **Antialiasing:** a font sample `a` (0-255) blends the displayed foreground `fg` and background `bg`
-  per channel as `(fg * a + bg * (255 - a) + 127) / 255`, integer division. Box-drawing strokes use
-  binary coverage over the whole cell, including the cursor band, to join adjacent rows. Their arm weights,
-  dash counts, rounded corners and diagonals are the geometry table in `kernel/src/console/boxdraw.rs` (V3).
+  per channel as `(fg * a + bg * (255 - a) + 127) / 255`, integer division. Lines, blocks, and Braille
+  use the whole cell, including the cursor band, to join adjacent rows, with binary coverage except for the three
+  shades, which are flat at 64, 128, and 192. Their shapes are in `kernel/src/console/boxdraw.rs` (V3).
 
 ### 5.2 Palette
 

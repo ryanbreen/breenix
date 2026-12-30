@@ -228,7 +228,7 @@ fn volatile_mounts_replace_read_only_generation_binds() {
             ino,
             Some((root_id, ino)),
             Some((root_id, root_ino)),
-        );
+        ).unwrap();
         entry.bind = Some((root_id, ino));
         mount::register(entry).unwrap();
     }

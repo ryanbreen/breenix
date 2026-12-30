@@ -14,7 +14,7 @@ class PausePreemption(unittest.TestCase):
         recovery = (ROOT / "kernel/src/gpu/gk208/ce/recovery.rs").read_text()
         pause = recovery[recovery.index("fn pause()"):recovery.index("pub(super) fn probe(")]
         blocking = (ROOT / "kernel/src/syscall/blocking_io.rs").read_text()
-        wait = blocking[blocking.index("pub(crate) fn wait_prepared("):blocking.index("/// PM-free adapter")]
+        wait = blocking[blocking.index("pub(crate) fn wait_prepared("):blocking.index("/// Wait until a pipe has bytes")]
         release = (ROOT / "kernel/src/task/park_sleep_release.rs").read_text()
         park = (ROOT / "kernel/src/task/park.rs").read_text()
         brake = item(park, "pub fn braked_for_prepared_wait(")
@@ -108,6 +108,7 @@ mod task {
         }
     }
 }
+mod memory { pub mod oom { pub fn before_another_look(error: i32) -> Result<(), i32> { Err(error) } } }
 mod syscall {
     use crate::*;
     pub fn check_signals_for_restartable_wait() -> Option<i32> {

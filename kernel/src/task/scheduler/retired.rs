@@ -8,7 +8,7 @@
 //! sorted. A thread that starts and ends others all the time has a few dozen
 //! waiting here, and pays for this pass each time.
 
-use crate::task::fallible::{push_reserved, NoMemory};
+use crate::task::fallible::{keep_room, push_reserved, NoMemory};
 use alloc::vec::Vec;
 
 pub(super) struct Retired<F>(Vec<(u64, F)>);
@@ -25,6 +25,11 @@ impl<F: Copy> Retired<F> {
     /// Room for `count` more threads, so `list` does not allocate.
     pub(super) fn try_reserve(&mut self, count: usize) -> Result<(), NoMemory> {
         self.0.try_reserve(count).map_err(|_| NoMemory)
+    }
+
+    /// Give back the room past the entries. A pass reserves its own (`try_reserve`).
+    pub(super) fn release_spare(&mut self) -> bool {
+        keep_room(&mut self.0, 0)
     }
 
     /// Keep the entries of the threads in `dead`, and list the others of them

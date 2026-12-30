@@ -7,7 +7,8 @@ use crate::vfs::{DirEnt, LinkCheck, NodeAttrs, NodeKind, RenameCheck, RenameMode
 use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst}, mpsc::channel, Mutex};
 use std::time::Duration;
 
-const LONG: Duration = Duration::from_secs(5);
+/// How long a hang takes to fail, on a machine with much other work too.
+const LONG: Duration = Duration::from_secs(60);
 
 /// A filesystem that first tells of each step of its end, and takes that for the answer when
 /// it is an error. It tells too that a list of mounts asks it for its state.
@@ -590,7 +591,7 @@ fn a_shutdown_takes_a_generation_and_its_writer_for_one_filesystem() {
         let cover = (generation, view.lookup(root, b"home").unwrap());
         let entry = registry::MountPoint::new(
             above, b"/home".to_vec(), "vfat", RW, registry::Backend::Fs(fs), crate::fat_tests::ROOT, Some(cover), Some((generation, root)),
-        );
+        ).unwrap();
         registry::register(entry).unwrap();
         drop(view);
         assert_eq!(crate::statfs_support::storages(), [generation, above], "a volume is one filesystem");
@@ -627,6 +628,10 @@ fn the_last_writable_bind_leaves_the_volume_running() {
 /// disk that never answered kept the machine and all other disks. The thread is asked for again.
 #[test]
 fn a_shutdown_without_a_thread_does_not_wait_for_a_disk() {
+    crate::in_own_process(module_path!(), "a_shutdown_without_a_thread_does_not_wait_for_a_disk", a_shutdown_without_a_thread);
+}
+
+fn a_shutdown_without_a_thread() {
     let tree = Tree::new();
     let [hangs, beside] = [(); 2].map(|()| registry::allocate_id().unwrap());
     let ((tell, asked), (go_on, gate)) = (channel(), channel::<()>());

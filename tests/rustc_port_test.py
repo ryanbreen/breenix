@@ -960,7 +960,10 @@ class RustcPort(unittest.TestCase):
         original = subprocess.check_output(['git', 'show', 'ee084de1d:aarch64-breenix.json'], cwd=ROOT)
         self.assertEqual(record['measurement']['target_sha256'], hashlib.sha256(original).hexdigest())
         current = e6_toolchain.sha256(ROOT / 'aarch64-breenix.json')
-        self.assertEqual(dict(record['measurement'], target_sha256=current), measurement)
+        # The record was measured when builds ran at a lower priority.
+        command = record['measurement']['command']
+        self.assertEqual(command[:2], ['taskpolicy', '-b'])
+        self.assertEqual(dict(record['measurement'], target_sha256=current, command=command[2:]), measurement)
         self.assertIn(measurement['verdict'], {'vector-registers', 'integer-registers'})
         self.assertTrue(measurement['instructions'])
 

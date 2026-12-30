@@ -165,6 +165,9 @@ fn page() -> DmaPage {
     }
 }
 
+/// What the controller calls itself, which no write reads.
+struct Names;
+
 fn main() {
     let mut identify_data = [0u8; PAGE_SIZE];
     identify_data[..8].copy_from_slice(&64u64.to_le_bytes());
@@ -186,6 +189,7 @@ fn main() {
         irq_driven: true,
         nsid: 1,
         namespace: identify::parse_namespace(&identify_data).unwrap(),
+        names: Names,
         volatile_write_cache: false,
         request_gate: RequestGate::new(),
         completion: Completion(AtomicU32::new(0)),

@@ -185,7 +185,7 @@ impl Ext2Adapter {
             ns.root.into(),
             None,
             None,
-        ))?;
+        )?)?;
         for (name, target) in generation_binds(ns) {
             let id = table.allocate_id()?;
             let mut path = Vec::new();
@@ -202,7 +202,7 @@ impl Ext2Adapter {
                 target.into(),
                 Some((native, target.into())),
                 Some((native, ns.root.into())),
-            );
+            )?;
             entry.bind = Some((native, target.into()));
             table.insert(entry)?;
         }

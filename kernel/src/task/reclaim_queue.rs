@@ -65,6 +65,15 @@ pub fn reserve_process_reclaim() -> Result<ReclaimRoom, crate::task::fallible::N
     })
 }
 
+/// Give back the queue's room past its receipts and the entries owed to rooms.
+pub(crate) fn release_reclaim_spare() -> bool {
+    crate::arch_without_interrupts(|| {
+        let mut pending = PENDING_PROCESS_RECLAIMS.lock();
+        let owed = pending.len() + RECLAIM_ROOM_RESERVED.load(Ordering::Acquire);
+        crate::task::fallible::keep_room(&mut pending, owed)
+    })
+}
+
 /// `enqueue_process_reclaim` into the room `room` holds, which does not
 /// allocate. With no room it queues as `enqueue_process_reclaim` does.
 pub(crate) fn enqueue_reserved_process_reclaim(

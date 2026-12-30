@@ -1388,10 +1388,11 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
     fn a_folder_is_corrected_once_and_then_it_is_the_administrators() {
         let tree = Tree::new();
         let (uid, gid) = fs::metadata(&tree.0).map(|meta| (meta.uid(), meta.gid())).unwrap();
-        // The folders' own group is one that the tests' user is in, too.
+        // The folders' own group is one that the tests' user is in, too. A user in one group alone, as in the
+        // tests' container, cannot give a folder another, and /var/mail stays as it is there.
         let groups = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
         let groups = String::from_utf8(groups).unwrap();
-        let own: u32 = groups.split_whitespace().map(|group| group.parse().unwrap()).find(|group| *group != gid).unwrap();
+        let own: u32 = groups.split_whitespace().map(|group| group.parse().unwrap()).find(|group| *group != gid).unwrap_or(gid);
         let table = format!("dir var 0755 {uid} {gid}\ndir var/mail 1777 {uid} {own}\ndir var/tmp 1777 {uid} {gid}\n\
             dir var/lock 1777 {uid} {gid}\ndir var/log 0755 {uid} {gid}\ndir var/jobs 2770 {uid} {own}\n");
         let set = |name: &str, mode| fs::set_permissions(tree.0.join("var").join(name), fs::Permissions::from_mode(mode)).unwrap();
@@ -1401,14 +1402,13 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         }
         std::os::unix::fs::symlink("elsewhere", tree.0.join("var/jobs")).unwrap();
         let said = complete(&tree.0, &table).unwrap();
-        assert_eq!(said, [
-            format!("/var/mail had mode 0700 and root's group, and has mode 1777 and group {own} now"),
-            format!("/var/lock had mode 0755 and root's group, and has mode 1777 and group {gid} now"),
-        ]);
+        let mail = format!("/var/mail had mode 0700 and root's group, and has mode 1777 and group {own} now");
+        let lock = format!("/var/lock had mode 0755 and root's group, and has mode 1777 and group {gid} now");
+        assert_eq!(said, if own == gid { vec![lock] } else { vec![mail, lock] });
         let rights = |name: &str| fs::symlink_metadata(tree.0.join("var").join(name)).map(|meta| (meta.mode() & 0o7777, meta.gid())).unwrap();
         // With root's group in the table, nothing tells a folder of mkdir from one that somebody made private.
         assert_eq!(["mail", "tmp", "lock", "log", "elsewhere"].map(rights),
-                   [(0o1777, own), (0o700, gid), (0o1777, gid), (0o700, gid), (0o700, gid)]);
+                   [(if own == gid { 0o700 } else { 0o1777 }, own), (0o700, gid), (0o1777, gid), (0o700, gid), (0o700, gid)]);
 
         // Now they are the administrator's, even as mkdir would leave them.
         std::os::unix::fs::chown(tree.0.join("var/mail"), None, Some(gid)).unwrap();

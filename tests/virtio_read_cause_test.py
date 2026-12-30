@@ -31,6 +31,7 @@ class VirtioReadCause(unittest.TestCase):
         enum += '\n' + block(errors, errors.index("impl From<&'static str> for BlockError"))
         write_block = block(wrapper, wrapper.index('fn write_block(', arm))
         finish = block(wrapper, wrapper.index('fn finish_write(', arm))
+        each = block(wrapper, wrapper.index('fn each(', arm))
         detail = ROOT / 'kernel/src/block/read_failure.rs'
         if detail.exists():
             types = f'#[path = "{detail}"] pub mod read_failure;\nuse read_failure::VirtioReadFailure;'
@@ -75,9 +76,6 @@ mod block_driver {{
             _ => Ok(()),
         }}
     }}
-    pub fn write_sector(device: usize, sector: u64, bytes: &[u8; 512]) -> Result<(), &'static str> {{
-        write_sectors(device, sector, bytes)
-    }}
     pub fn start_write(device: usize, sector: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, &'static str> {{
         write_sectors(device, sector, bytes)?;
         Ok((sector == 0).then_some(crate::block::WriteTicket {{ bytes: bytes.len() }}))
@@ -95,9 +93,11 @@ impl Request {{
     fn completed(self, _: usize) {{}}
     fn started(self) {{}}
 }}
+const SECTOR_SIZE: usize = 512;
 struct VirtioBlockWrapper {{ block_size: usize, device_index: usize, stats: Option<&'static Stats> }}
 impl VirtioBlockWrapper {{
     fn num_blocks(&self) -> u64 {{ 1_000_000 }}
+    {each}
     {method}
     {write}
     {write_block}
