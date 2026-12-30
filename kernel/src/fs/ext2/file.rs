@@ -599,7 +599,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     let mut made = Made { parent: None, blocks: [0; 3], count: 0 };
     if table == 0 {
         table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
-        inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
+        inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
         inode.i_block[root] = table;
         made.add(None, root as u32, table);
     }
@@ -618,7 +618,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
                 }
                 Err(error) => return Err(error),
             };
-            inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
+            inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
             if let Err(error) = write_pointer(device, table, block_size, entry, next) {
                 // Another failed write may have landed all the same.
                 if error != BlockError::OutOfMemory {
@@ -746,10 +746,13 @@ pub fn write_file<B: BlockDevice + ?Sized>(
 /// them itself, and gets each the same way.
 pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
-    sectors: spin::Mutex<Vec<(u64, [u8; 512])>>,
+    /// Each with whether it is one of the descriptors or the superblock.
+    sectors: spin::Mutex<Vec<(u64, bool, [u8; 512])>>,
     /// Each group's bitmap: its first sector, the one after its last, and the
     /// group's free blocks when the batch began.
     bitmaps: Vec<(u64, u64, u16)>,
+    /// The groups as they were, where their descriptors have more than counts.
+    groups: Vec<super::Ext2BlockGroupDesc>,
     /// The sectors it can hold: `LIMIT`, or 0 without memory.
     limit: usize,
     /// The device has some of the metadata.
@@ -762,10 +765,13 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
     const LIMIT: usize = 128;
 
     pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Self {
-        let (mut bitmaps, mut sectors) = (Vec::new(), Vec::new());
+        let (mut bitmaps, mut sectors, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        let keep = if superblock.has_group_flags() { groups } else { &[] };
         let room = !device.holds_back()
-            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
+            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT))
+                .and_then(|()| kept.try_reserve_exact(keep.len())).is_ok();
         if room {
+            kept.extend_from_slice(keep);
             let sectors_per_block = superblock.block_size() as u64 / 512;
             for group in groups {
                 let start = group.bg_block_bitmap as u64 * sectors_per_block;
@@ -776,6 +782,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             device,
             sectors: spin::Mutex::new(sectors),
             bitmaps,
+            groups: kept,
             limit: if room { Self::LIMIT } else { 0 },
             landed: core::sync::atomic::AtomicBool::new(false),
             ended: spin::Mutex::new(None),
@@ -812,25 +819,28 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
         for (group, (_, _, free)) in groups.iter_mut().zip(&self.bitmaps) {
             group.bg_free_blocks_count = *free;
         }
+        groups[..self.groups.len()].copy_from_slice(&self.groups);
     }
 
     pub(super) fn publish(&self) -> Result<(), BlockError> {
         self.check()?;
         // Do not hold even this private lock over device completion waits.
         let mut sectors = core::mem::take(&mut *self.sectors.lock());
-        // Submit staged allocation bits before staged references in this batch.
+        // Submit staged allocation bits, and then what is free, before staged
+        // references in this batch.
         // Device-cache durability and ordering still require the enclosing barrier.
-        sectors.sort_unstable_by_key(|(sector, _)| (!self.bitmap(*sector), *sector));
+        let rank = |(sector, is_count, _): &(u64, bool, [u8; 512])| if self.bitmap(*sector) { 0 } else if *is_count { 1 } else { 2 };
+        sectors.sort_unstable_by_key(|sector| (rank(sector), sector.0));
         let mut bytes = [0u8; 4096];
         let mut at = 0;
         while at < sectors.len() {
             let start = at;
             at += 1;
             while at < sectors.len() && at - start < 8 && sectors[at].0 == sectors[at - 1].0 + 1
-                && self.bitmap(sectors[at].0) == self.bitmap(sectors[start].0) {
+                && rank(&sectors[at]) == rank(&sectors[start]) {
                 at += 1;
             }
-            for (slot, (_, data)) in sectors[start..at].iter().enumerate() {
+            for (slot, (_, _, data)) in sectors[start..at].iter().enumerate() {
                 bytes[slot * 512..(slot + 1) * 512].copy_from_slice(data);
             }
             self.write_through(Role::Alone, sectors[start].0, at - start, &bytes[..(at - start) * 512])
@@ -865,12 +875,12 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
         if self.block_size() != 512 { return self.device.read_blocks(start, count, bytes); }
         let cached = {
             let sectors = self.sectors.lock();
-            (0..count).all(|i| sectors.iter().any(|(sector, _)| *sector == start + i as u64))
+            (0..count).all(|i| sectors.iter().any(|(sector, ..)| *sector == start + i as u64))
         };
         if !cached { self.device.read_blocks(start, count, &mut bytes[..len])?; }
         let sectors = self.sectors.lock();
         for i in 0..count {
-            if let Some((_, data)) = sectors.iter().find(|(sector, _)| *sector == start + i as u64) {
+            if let Some((_, _, data)) = sectors.iter().find(|(sector, ..)| *sector == start + i as u64) {
                 bytes[i * 512..(i + 1) * 512].copy_from_slice(data);
             }
         }
@@ -900,19 +910,19 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
         self.check()?;
         let needed = {
             let sectors = self.sectors.lock();
-            sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, _)| *number == start + *i as u64)).count()
+            sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, ..)| *number == start + *i as u64)).count()
         };
         if needed > self.limit { self.publish()?; }
         let mut sectors = self.sectors.lock();
         for i in 0..count {
             let sector = start + i as u64;
             let input = &bytes[i * 512..(i + 1) * 512];
-            if let Some((_, data)) = sectors.iter_mut().find(|(number, _)| *number == sector) {
+            if let Some((_, _, data)) = sectors.iter_mut().find(|(number, ..)| *number == sector) {
                 data.copy_from_slice(input);
             } else {
                 let mut data = [0u8; 512];
                 data.copy_from_slice(input);
-                sectors.push((sector, data));
+                sectors.push((sector, role == Role::Counts, data));
             }
         }
         Ok(())
@@ -1124,7 +1134,7 @@ pub(super) fn link_block<B: BlockDevice + ?Sized>(
         });
     }
     // i_blocks counts 512-byte sectors.
-    inode.i_blocks = { inode.i_blocks }.wrapping_add((superblock.block_size() / 512) as u32);
+    inode.i_blocks = { inode.i_blocks }.saturating_add((superblock.block_size() / 512) as u32);
     Ok(())
 }
 
@@ -1346,7 +1356,8 @@ fn write_indirect_block<B: BlockDevice + ?Sized>(
     write_ext2_block_as(device, Role::Pointers, block_num, block_size, &block_buf[..block_size])
 }
 
-/// Count allocated data and pointer blocks in a retained inode tree.
+/// Count allocated data and pointer blocks in a retained inode tree, at most
+/// as many as the disk has: a damaged map can name one block many times over.
 pub(super) fn count_tree_blocks<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
@@ -1357,28 +1368,111 @@ pub(super) fn count_tree_blocks<B: BlockDevice + ?Sized>(
         sb: &Ext2Superblock,
         pointer: u32,
         depth: u32,
-    ) -> Result<u32, BlockError> {
-        if pointer == 0 || pointer < sb.s_first_data_block || pointer >= sb.s_blocks_count {
-            return Ok(0);
+        total: &mut u32,
+    ) -> Result<(), BlockError> {
+        if pointer == 0 || pointer < sb.s_first_data_block || pointer >= sb.s_blocks_count || *total >= sb.s_blocks_count {
+            return Ok(());
         }
-        let mut total = 1;
+        *total += 1;
         if depth != 0 {
             for child in read_indirect_block(device, pointer, sb.block_size())? {
-                total += count(device, sb, child, depth - 1)?;
+                count(device, sb, child, depth - 1, total)?;
             }
         }
-        Ok(total)
+        Ok(())
     }
     let mut total = 0;
     for (index, pointer) in pointers.into_iter().enumerate() {
-        total += count(
-            device,
-            superblock,
-            pointer,
-            (index as u32).saturating_sub(11),
-        )?;
+        count(device, superblock, pointer, (index as u32).saturating_sub(11), &mut total)?;
     }
     Ok(total)
+}
+
+/// The blocks that a walk of a map has come to: a page of bits for each 32768
+/// blocks of the disk of which it has seen one.
+struct Seen(Vec<Vec<u64>>);
+
+impl Seen {
+    const WORDS: usize = 512;
+
+    fn new(superblock: &Ext2Superblock) -> Result<Self, BlockError> {
+        let count = (superblock.s_blocks_count as usize).div_ceil(Self::WORDS * 64);
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(count).map_err(|_| BlockError::OutOfMemory)?;
+        pages.resize_with(count, Vec::new);
+        Ok(Self(pages))
+    }
+
+    /// Whether the walk comes to `block`, which the disk has, for the first time.
+    fn first(&mut self, block: u32) -> Result<bool, BlockError> {
+        let (word, bit) = (block as usize / 64, 1u64 << (block % 64));
+        let page = &mut self.0[word / Self::WORDS];
+        if page.is_empty() {
+            page.try_reserve_exact(Self::WORDS).map_err(|_| BlockError::OutOfMemory)?;
+            page.resize(Self::WORDS, 0);
+        }
+        let word = &mut page[word % Self::WORDS];
+        let first = *word & bit == 0;
+        *word |= bit;
+        Ok(first)
+    }
+}
+
+/// How many blocks the map of `pointers` names, or, inside, one that it names
+/// twice, or that is the inode's block of `attributes` too. The walk ends there,
+/// so it is never longer than the disk, whatever a damaged map says. Pointers to
+/// no block of this filesystem are passed over.
+pub(super) fn tree_names<B: BlockDevice + ?Sized>(
+    device: &B,
+    superblock: &Ext2Superblock,
+    pointers: [u32; 15],
+    attributes: u32,
+) -> Result<Result<usize, u32>, BlockError> {
+    fn visit<B: BlockDevice + ?Sized>(
+        device: &B, sb: &Ext2Superblock, pointer: u32, depth: u32, seen: &mut Seen, names: &mut usize,
+    ) -> Result<Result<(), u32>, BlockError> {
+        if !has_block(sb, pointer) {
+            return Ok(Ok(()));
+        }
+        if !seen.first(pointer)? {
+            return Ok(Err(pointer));
+        }
+        *names += 1;
+        if depth != 0 {
+            for child in read_indirect_block(device, pointer, sb.block_size())? {
+                if let Err(twice) = visit(device, sb, child, depth - 1, seen, names)? {
+                    return Ok(Err(twice));
+                }
+            }
+        }
+        Ok(Ok(()))
+    }
+    if pointers[DIRECT_BLOCKS as usize..] == [0; 3] {
+        // Most files, with no memory and no read.
+        let mut names = 0;
+        for (index, &pointer) in pointers.iter().enumerate().filter(|(_, pointer)| has_block(superblock, **pointer)) {
+            if pointer == attributes || pointers[..index].contains(&pointer) {
+                return Ok(Err(pointer));
+            }
+            names += 1;
+        }
+        return Ok(Ok(names));
+    }
+    let (mut seen, mut names) = (Seen::new(superblock)?, 0);
+    if has_block(superblock, attributes) {
+        seen.first(attributes)?;
+    }
+    for (index, pointer) in pointers.into_iter().enumerate() {
+        if let Err(twice) = visit(device, superblock, pointer, (index as u32).saturating_sub(11), &mut seen, &mut names)? {
+            return Ok(Err(twice));
+        }
+    }
+    Ok(Ok(names))
+}
+
+/// Whether `pointer` names a block of this filesystem.
+fn has_block(superblock: &Ext2Superblock, pointer: u32) -> bool {
+    pointer != 0 && (superblock.s_first_data_block..superblock.s_blocks_count).contains(&pointer)
 }
 
 /// One bounded step of suffix reclamation: the last allocations of an inode's
@@ -1389,6 +1483,8 @@ pub(super) struct TailBatch {
     pub edits: Vec<(u32, Vec<u32>)>,
     pub pointers: [u32; 15],
     pub complete: bool,
+    /// Pointers to no block of this filesystem, which are dropped unfreed.
+    wild: usize,
 }
 
 #[cfg(test)]
@@ -1411,6 +1507,7 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
         edits: Vec::new(),
         pointers,
         complete: false,
+        wild: 0,
     };
     // The batch's room comes first: at most `limit` blocks, and the
     // boundary path's pointer blocks, one per indirection level.
@@ -1434,6 +1531,9 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
                 keep, &mut budget, &mut batch)?;
     }
     batch.complete = budget != 0;
+    if batch.wild != 0 {
+        log::warn!("ext2: dropped {} out-of-range block pointers", batch.wild);
+    }
     Ok(batch)
 }
 
@@ -1454,10 +1554,8 @@ fn trim_tail<B: BlockDevice + ?Sized>(
     if first + stride <= keep {
         return Ok(pointer);
     }
-    let (first_block, count) = (superblock.s_first_data_block, superblock.s_blocks_count);
-    if pointer < first_block || pointer >= count {
-        // A wild pointer names no block of this filesystem; drop it unfreed.
-        log::warn!("ext2: dropping out-of-range block pointer {}", pointer);
+    if !has_block(superblock, pointer) {
+        batch.wild += 1;
         return Ok(0);
     }
     if depth > 0 {

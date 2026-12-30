@@ -11,6 +11,7 @@ pub mod lock_race;
 mod fault;
 mod orphan_cache;
 mod orphan_service;
+mod orphans;
 use orphan_service::service_orphans;
 mod mapped_service;
 use mapped_service::service_mapped_writeback;
@@ -20,6 +21,8 @@ pub mod create_node;
 pub mod dir;
 pub mod errno;
 mod ext4;
+mod folders;
+mod groups;
 mod dir_names;
 mod directory_io;
 mod data_ops;
@@ -39,6 +42,7 @@ mod namespace_alloc;
 mod namespace_ops;
 mod path;
 mod reclaim;
+mod replay;
 mod rename;
 mod sectors;
 mod stopped;
@@ -242,10 +246,10 @@ impl Ext2Fs {
     ) -> Result<Self, &'static str> {
         // The allocator and file mappings use 512-byte device sectors.
         let device = sectors::of(device)?;
-        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
         let stopped = alloc::sync::Arc::try_new(Stopped::new(writeback::request))
             .map_err(|_| "No memory for ext2 mount")?;
         let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), cached);
+        let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
         device.overlay = overlay;
         if superblock.access() == Access::Write
             && !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back)
@@ -257,7 +261,7 @@ impl Ext2Fs {
         if superblock.access() == Access::Read {
             device.set_read_only(true);
         }
-        Ok(Self {
+        let mut fs = Self {
             namespace: generation::Namespace::RAW,
             superblock,
             block_groups,
@@ -276,7 +280,9 @@ impl Ext2Fs {
             shrink_reclaims: alloc::collections::BTreeMap::new(),
             reserving: Vec::new(),
             volume: None,
-        })
+        };
+        fs.end_orphans()?;
+        Ok(fs)
     }
 
     /// s_state is durable before the mount is exposed to writers.
@@ -592,6 +598,7 @@ impl Ext2Fs {
             Err(reclaim::ReclaimError::Abandon(reason)) => {
                 // The inode stays allocated on disk; stop retrying it.
                 log::warn!("ext2: leaving orphan inode {} allocated: {}", ino, reason);
+                self.orphan_reclaims.remove(&ino);
                 self.live_inodes.remove(object);
             }
             Ok(false) | Err(reclaim::ReclaimError::Barrier | reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {}
@@ -813,7 +820,6 @@ impl Ext2Fs {
         }
         let result = self.write_file_range_disk(inode_num, offset, data, unprivileged, false);
         if let Some(object) = mapped {
-            object.map.transition(object.size.load(Ordering::Acquire));
             match result {
                 Ok(written) => object.map.commit_write(offset, data[..written].into()),
                 Err(_) => object.map.invalidate(offset, data.len() as u64),
@@ -958,9 +964,6 @@ impl Ext2Fs {
             progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
         if let (Some(object), Some(before)) = (mapped, before) {
-            // A shrink publishes its EOF before it can fail, so the published
-            // size is followed on failure too.
-            object.map.transition(object.size.load(Ordering::Acquire));
             let boundary = before.min(length);
             if result.is_err() && boundary % 4096 != 0 {
                 // The tail zeroing of the boundary block may not have landed.

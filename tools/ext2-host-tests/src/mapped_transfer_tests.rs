@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// MOUNT and the device hooks are shared; the checks take turns.
-static SERIAL: Mutex<()> = Mutex::new(());
+pub static SERIAL: Mutex<()> = Mutex::new(());
 static CREATED: AtomicBool = AtomicBool::new(false);
 static IN_CALLBACK: AtomicBool = AtomicBool::new(false);
 static FLUSH_MAP: Mutex<Option<Arc<MapState>>> = Mutex::new(None);

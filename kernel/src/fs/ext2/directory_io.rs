@@ -12,7 +12,7 @@
 //!
 //! Only the directory blocks whose records change are written, so the writes
 //! of a change do not grow with the directory.
-use super::{block_group, dir, file, inode::Behind, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_INDEX_FL};
+use super::{block_group, dir, file, folders, inode::Behind, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock};
 use crate::block::{write_behind::Role, BlockError};
 use alloc::vec::Vec;
 use super::directory_extension::Extension;
@@ -25,6 +25,9 @@ pub(super) enum Write<'a> {
         block: u32,
         old: &'a [u8],
         new: &'a [u8],
+        /// For a block of names, the start of its checksum, if it has one. It is
+        /// computed when the block is written.
+        seed: Option<u32>,
     },
     /// A block the plan allocated, which nothing reaches until a later write
     /// of the plan links it. Undoing the plan clears its bitmap bit, so the
@@ -117,6 +120,7 @@ impl Ext2Fs {
             return Err("Invalid directory write plan");
         }
         drop(self.dir_names.take(dir));
+        let seed = self.superblock.folder_seed(dir.i_osd1, dir.i_generation);
         let base = base / block_size;
         let blocks = old.len() / block_size;
         let first = first / block_size;
@@ -143,6 +147,7 @@ impl Ext2Fs {
                 block,
                 old: &old[range.clone()],
                 new: &new[range],
+                seed,
             });
         }
         Ok(())
@@ -152,9 +157,7 @@ impl Ext2Fs {
     fn apply(&mut self, write: &Write, held: &mut Vec<u8>) -> Result<(), ()> {
         let size = self.superblock.block_size();
         match write {
-            Write::Block { role, block, new, .. } => {
-                file::write_ext2_block_as(self.device.as_ref(), *role, *block, size, new).map_err(|_| ())
-            }
+            Write::Block { role, block, new, seed, .. } => self.write_planned(*role, *block, new, *seed),
             Write::Fresh { block, new } => {
                 file::write_ext2_block_as(self.device.as_ref(), Role::Data, *block, size, new).map_err(|_| ())
             }
@@ -164,13 +167,22 @@ impl Ext2Fs {
         }
     }
 
+    fn write_planned(&self, role: Role, block: u32, bytes: &[u8], seed: Option<u32>) -> Result<(), ()> {
+        let size = self.superblock.block_size();
+        let write = |bytes: &[u8]| file::write_ext2_block_as(self.device.as_ref(), role, block, size, bytes).map_err(|_| ());
+        let Some(seed) = seed else { return write(bytes) };
+        let mut summed = [0; 4096];
+        let summed = &mut summed[..size];
+        summed.copy_from_slice(bytes);
+        folders::finish(seed, summed);
+        write(summed)
+    }
+
     /// Restore what one planned write replaced. The last of `held` is the bytes
     /// of its inode, if it is one's.
     fn undo<'a>(&mut self, write: &Write, held: &mut impl Iterator<Item = &'a [u8]>) -> Result<(), ()> {
         match write {
-            Write::Block { block, old, .. } => {
-                file::write_ext2_block(self.device.as_ref(), *block, self.superblock.block_size(), old).map_err(|_| ())
-            }
+            Write::Block { block, old, seed, .. } => self.write_planned(Role::Alone, *block, old, *seed),
             Write::Fresh { .. } => Ok(()),
             Write::Inode { ino, old, .. } | Write::New { ino, old, .. } => {
                 let raw = held.next().ok_or(())?;
@@ -199,29 +211,6 @@ impl Write<'_> {
 }
 
 impl Ext2Fs {
-    /// Take the index of the directory `ino` away before its records change:
-    /// this driver does not keep one, and an index that misses a name, or
-    /// whose root an entry took the place of, is damage to whoever reads it.
-    /// A complete change of its own, on the disk before any that needs it: the
-    /// records say everything that the index did. A disk with a write cache may
-    /// keep a later write and lose this one, so it is flushed. If that fails, the
-    /// flag goes back, for the next change to try again. `inode` is the caller's copy.
-    pub(super) fn drop_index(&mut self, ino: u32, inode: &mut Ext2Inode) -> Result<(), &'static str> {
-        if inode.i_flags & EXT2_INDEX_FL == 0 {
-            return Ok(());
-        }
-        let mut plain = *inode;
-        plain.i_flags &= !EXT2_INDEX_FL;
-        if let Err(error) = self.write_inode(ino, &plain).and_then(|()| self.sync()) {
-            if self.write_inode(ino, inode).is_err() {
-                self.fail_writes();
-            }
-            return Err(error);
-        }
-        *inode = plain;
-        Ok(())
-    }
-
     /// Make room in the directory `dir_ino` for an entry with a `name_len`-byte name,
     /// which takes the directory's index away (`drop_index`).
     /// `data` holds the directory's records from byte `base` on, to its end unless one of
@@ -238,7 +227,7 @@ impl Ext2Fs {
         data: &mut Vec<u8>,
         name_len: usize,
     ) -> Result<(), &'static str> {
-        self.drop_index(dir_ino, inode)?;
+        self.drop_index(dir_ino, inode, (base, data))?;
         if dir::has_room(data, name_len)? {
             return Ok(());
         }
@@ -251,9 +240,9 @@ impl Ext2Fs {
         let new_size = u32::try_from(end + size).map_err(|_| "No space in directory")?;
         data.try_reserve_exact(size)
             .map_err(|_| "No memory for directory data")?;
-        // One empty record spanning the block: inode 0, rec_len the block size.
+        // One empty record spanning the block: inode 0.
         let mut record = [0u8; 4096];
-        record[4..6].copy_from_slice(&(size as u16).to_le_bytes());
+        folders::close(self.superblock.folder_seed(dir_ino, inode.i_generation), &mut record[..size], 0);
 
         let mut groups = Vec::new();
         groups.try_reserve_exact(self.block_groups.len()).map_err(|_| "No memory for directory transaction")?;
@@ -266,7 +255,7 @@ impl Ext2Fs {
             .map_err(block_group::device_error("Failed to write directory block"))?;
         file::set_block_num(&transaction, &mut grown, &self.superblock, &mut groups, logical, block)
             .map_err(|e| if e == BlockError::NoSpace { "No space for directory addressing" } else { block_group::device_error("Failed to link directory block")(e) })?;
-        grown.i_blocks = { grown.i_blocks }.wrapping_add((size / 512) as u32);
+        grown.i_blocks = { grown.i_blocks }.saturating_add((size / 512) as u32);
         grown.i_size = new_size;
         grown.write_to(&transaction, dir_ino, &self.superblock, &groups)
             .map_err(block_group::device_error("Failed to write inode"))?;

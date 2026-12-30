@@ -136,7 +136,7 @@ pub(super) fn most_room(dir_data: &[u8]) -> u16 {
         if usize::from(len) < MIN_DIR_ENTRY_SIZE || usize::from(len) > rest.len() {
             return 0;
         }
-        let used = if [i0, i1, i2, i3] == [0; 4] { 0 } else { required_entry_size(usize::from(name_len)) as u16 };
+        let used = if super::folders::is_tail(rest) { len } else if [i0, i1, i2, i3] == [0; 4] { 0 } else { required_entry_size(usize::from(name_len)) as u16 };
         most = most.max(len.saturating_sub(used));
         rest = &rest[usize::from(len)..];
     }
@@ -167,7 +167,7 @@ fn find_room(dir_data: &[u8], name_len: usize) -> Result<Option<Room>, &'static 
             return Err("Corrupt directory entry");
         }
         if entry_inode == 0 {
-            if rec_len >= new_entry_size {
+            if rec_len >= new_entry_size && !super::folders::is_tail(&dir_data[offset..]) {
                 return Ok(Some(Room::Empty { offset, rec_len }));
             }
         } else {
@@ -182,7 +182,7 @@ fn find_room(dir_data: &[u8], name_len: usize) -> Result<Option<Room>, &'static 
 }
 
 /// Write a directory entry at the given offset
-fn write_dir_entry(
+pub(super) fn write_dir_entry(
     dir_data: &mut [u8],
     offset: usize,
     inode: u32,

@@ -102,10 +102,16 @@ impl Ext2Fs {
         if !inode.is_file() || length > self.max_file_size() {
             return Err("Invalid file size or type");
         }
+        inode.check_count()?;
         if unprivileged {
             inode.i_mode &= !content_privilege(inode.i_mode);
         }
+        // A shrink publishes its EOF before it can fail, and the cache follows at the end.
+        let object = self.live_inodes.get(inode_num);
+        let _sizing = object.as_ref().map(|object| object.sizing());
+        let mut named = 0;
         if length < inode.size() {
+            named = self.sound_map(inode_num, &inode)?;
             // Publish EOF before modifying any content that used to be visible.
             let mut smaller = inode;
             smaller.i_size = length as u32;
@@ -123,6 +129,7 @@ impl Ext2Fs {
             let progress = reclaim::Reclaim::shrink(
                 inode,
                 length.div_ceil(self.superblock.block_size() as u64),
+                named,
             );
             return Ok(Some(progress));
         }

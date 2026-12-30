@@ -402,7 +402,7 @@ fn regular_inode(fs: &Ext2Fs, ino: u32) -> Result<Ext2Inode, Errno> {
 }
 
 fn refresh(node: &VNode, inode: &Ext2Inode) -> Result<(), Errno> {
-    node.size.store(inode.size(), Ordering::Release);
+    node.resized(inode.size());
     *node.times.lock() = without_lists(node.ino, inode)?.times;
     Ok(())
 }
@@ -1192,7 +1192,6 @@ impl FileSystem for Ext2Adapter {
                 Ok(true) => {
                     allocation.succeeded(fs);
                     let inode = fs.read_inode(ino).map_err(errno)?;
-                    node.map.transition(inode.size());
                     return refresh(node, &inode);
                 }
                 Err(error) => break errno(error),

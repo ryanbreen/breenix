@@ -199,15 +199,19 @@ pub fn unmap(mem: &Mem, start: u64) {
 /// `grant`, which has ended. The walk covers each process's space, not only the holder's: a process that shares
 /// the holder's space without being in its thread group (`clone` with `CLONE_VM` alone) keeps
 /// that space after the holder exits or execs. The spaces are taken in the order of their
-/// numbers, one at a time, as `ipc::shmem`'s resize walker takes them, so it does not matter which
-/// process number a process on one has. Pages are removed 64 at a time with the
+/// numbers, one at a time (`SpaceWalk`), so it does not matter which process number a process on
+/// one has. A space numbered since the walk began has none of these pages: the claim had ended by
+/// then, so a fault in it is refused them, and window mappings are not copied by fork and end at
+/// exec. Pages are removed 64 at a time with the
 /// space's locks dropped between batches; a fault cannot put one back, because
 /// `ipc::shmem::resolve_page` refuses an ended reader (`readers::Reader::ended`) under the same
-/// page-table lock. Window mappings are not copied by fork, so a fork still forming holds no such page.
+/// page-table lock. For the same reason a fork still forming holds no such page, and the walk does not
+/// wait for one.
 /// No registry lock or PROCESS_MANAGER held.
 pub fn revoke_claim(grant: u64) {
     use crate::memory::address_space::AddressSpace;
     use crate::memory::process_memory::Revoked;
+    use crate::memory::space_walk::SpaceWalk;
     const PAGES: usize = 64;
     debug_assert!(!super::readers::grant_live(grant));
     // No mapping was made through this claim or a later one, so no page is left to remove
@@ -215,23 +219,16 @@ pub fn revoke_claim(grant: u64) {
     if !super::readers::grant_used(grant) {
         return;
     }
-    let mut walked = 0u64;
+    let mut walk = SpaceWalk::new();
     loop {
-        let next = crate::process::with_process_manager(|manager| {
-            manager
-                .iter_processes()
-                .filter_map(|(_, process)| process.address_space.as_ref())
-                .filter(|space| space.id() > walked)
-                .min_by_key(|space| space.id())
-                .cloned()
-        });
+        let next = crate::process::with_process_manager(|manager| walk.next_row(manager));
         let Some(space) = next.flatten() else {
             return;
         };
         while revoke_in(&space, grant, PAGES) == PAGES {
             crate::task::scheduler::yield_current();
         }
-        walked = space.id();
+        walk.walked(&space);
     }
 
     /// Remove up to `limit` pages of `space` mapped through `grant`: the count removed.

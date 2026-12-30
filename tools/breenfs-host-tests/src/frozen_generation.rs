@@ -691,11 +691,11 @@ struct ShortageWait {
 /// D10-1R's ordinary allowance on a one-ROOT volume (DEV-225(4e),
 /// DEV-250(2a)), written out from its definition rather than read from the
 /// ledger: main's block formula `free - G - charged`, bounded by the FREE
-/// units above the hold H = max(G/4, R) at four blocks a unit, less the
+/// units above the hold H = max(G/4, 2R) at four blocks a unit, less the
 /// charged blocks the live stock has not yet spent.
 fn d10_allowance(free: u64, reserve: u64, charged: u64, live: (u64, u64), floor_units: u64) -> u64 {
     let main = free.saturating_sub(reserve).saturating_sub(charged);
-    let hold = (reserve / 4).max(floor_units);
+    let hold = (reserve / 4).max(2 * floor_units);
     let spent = free.saturating_sub(live.0);
     let unspent = charged.saturating_sub(spent);
     let units = live.1.saturating_sub(hold).saturating_mul(4).saturating_sub(unspent);
@@ -1075,10 +1075,10 @@ fn readdir_many_admits_under_captured_headroom_during_publication() {
         let held = probe.map(|headroom| {
             let mut state = fs.inner.state.lock();
             let free = state.durable.free_blocks;
-            let available = state.reservations.available(free);
+            let available = state.room_for_data();
             assert!(available >= headroom);
             let held = state.reservations.reserve(free, available - headroom, Operation::Allocate).unwrap();
-            assert_eq!(state.reservations.available(free), headroom);
+            assert_eq!(state.room_for_data(), headroom);
             held
         });
         fs.create_open(dir, name.as_bytes(), NodeKind::Regular,
@@ -1218,7 +1218,7 @@ fn height_one_create_and_first_write_admit_a_cascading_split() {
             // Test exactly the calculated admission headroom, with the
             // unrelated grant still held during prepare and publication.
             let headroom = if create { 44 + cap } else { 125 + cap };
-            let held = state.reservations.available(free) - headroom;
+            let held = state.room_for_data() - headroom;
             (free, cap, state.reservations.reserve(free, held, Operation::Allocate).unwrap())
         };
         let node = if create {

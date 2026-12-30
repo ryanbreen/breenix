@@ -6,7 +6,6 @@ use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{Deliver, DirentBatch, Gather, IpcFile, Scatter, WriteAt};
 use crate::ipc::sleep_mutex::SleepMutex;
-use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::sync::{SleepGuard, SleepLock};
 use crate::memory::vma::{MmapFlags, Protection};
 use crate::syscall::{errno, fs::Stat, SyscallResult};
@@ -63,7 +62,9 @@ fn fill_directory(st: &mut Stat) {
     st.st_blksize = 4096;
 }
 struct ShmDirectory {
-    cookie: IrqSafeMutex<u64>,
+    /// The place in the directory. A call that reads or moves it holds the lock
+    /// from its start to its end, and the next one sleeps until then.
+    cookie: SleepLock<u64>,
 }
 impl core::fmt::Debug for ShmDirectory {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -81,9 +82,9 @@ impl IpcFile for ShmDirectory {
         fill_directory(st);
     }
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
-        let old = reserve_position(&self.cookie);
-        let result = seek_position(old, 0, offset, whence, true);
-        *self.cookie.lock() = result.as_ref().copied().unwrap_or(old);
+        let mut cookie = self.cookie.lock();
+        let result = seek_position(*cookie, 0, offset, whence, true);
+        *cookie = result.as_ref().copied().unwrap_or(*cookie);
         result
     }
     fn read(&self, _buf: u64, _count: usize) -> Result<u64, u64> {
@@ -93,39 +94,19 @@ impl IpcFile for ShmDirectory {
         Err(errno::EISDIR as u64)
     }
     fn getdents(&self, dirp: u64, count: usize) -> Result<u64, u64> {
-        // Reserve the description's cookie without holding an IRQ-safe lock
-        // during user access. A concurrent reader retries instead of copying
-        // the same batch. u64::MAX is outside the inode cookie domain.
-        let offset = loop {
-            let mut cookie = self.cookie.lock();
-            if *cookie != u64::MAX {
-                let offset = *cookie;
-                *cookie = u64::MAX;
-                break offset;
-            }
-            drop(cookie);
-            crate::task::scheduler::yield_current();
-        };
-        let batch = directory_entries(offset, count);
-        let result = batch.and_then(|batch| {
-            let bytes = batch.as_bytes();
-            crate::syscall::userptr::write_user_bytes(dirp, bytes.as_ptr(), bytes.len())
-                .map_err(|_| errno::EFAULT as u64)?;
-            let next = if bytes.is_empty() {
-                offset
-            } else {
-                let mut at = 0;
-                let mut next = offset;
-                while at < bytes.len() {
-                    next = u64::from_ne_bytes(bytes[at + 8..at + 16].try_into().unwrap());
-                    at += u16::from_ne_bytes(bytes[at + 16..at + 18].try_into().unwrap()) as usize;
-                }
-                next
-            };
-            Ok((bytes.len() as u64, next))
-        });
-        *self.cookie.lock() = result.as_ref().map_or(offset, |(_, next)| *next);
-        result.map(|(len, _)| len)
+        // Held through the copy to the caller, which can fault and sleep, so that no
+        // other reader of this description gets the same batch.
+        let mut cookie = self.cookie.lock();
+        let batch = directory_entries(*cookie, count)?;
+        let bytes = batch.as_bytes();
+        crate::syscall::userptr::write_user_bytes(dirp, bytes.as_ptr(), bytes.len())
+            .map_err(|_| errno::EFAULT as u64)?;
+        let mut at = 0;
+        while at < bytes.len() {
+            *cookie = u64::from_ne_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+            at += u16::from_ne_bytes(bytes[at + 16..at + 18].try_into().unwrap()) as usize;
+        }
+        Ok(bytes.len() as u64)
     }
 }
 pub struct ShmFile {
@@ -368,6 +349,9 @@ impl ShmFile {
     /// Write `bytes`, for which there is `room`, at `start` with the I/O guard held:
     /// how many went.
     fn put_locked(&self, start: u64, bytes: &[u8]) -> Result<u64, u64> {
+        if !bytes.is_empty() {
+            self.object.was_modified();
+        }
         let mut done = 0;
         while done < bytes.len() {
             let offset = start + done as u64;
@@ -402,6 +386,10 @@ impl IpcFile for ShmFile {
         st.st_size = self.object.size() as i64;
         st.st_blksize = 4096;
         st.st_blocks = (self.object.allocated_pages() * 8) as i64;
+        let times = self.object.times();
+        (st.st_atime, st.st_atime_nsec) = (times.accessed.sec, times.accessed.nsec.into());
+        (st.st_mtime, st.st_mtime_nsec) = (times.modified.sec, times.modified.nsec.into());
+        (st.st_ctime, st.st_ctime_nsec) = (times.changed.sec, times.changed.nsec.into());
     }
     fn change(
         &self,
@@ -597,7 +585,7 @@ pub fn open_path(
                 return Err(errno::EISDIR as u64);
             }
             let file = Arc::try_new(ShmDirectory {
-                cookie: IrqSafeMutex::new(0),
+                cookie: SleepLock::new(0),
             })
             .map_err(|_| errno::ENOMEM as u64)?;
             let entry = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
@@ -1059,18 +1047,6 @@ pub fn link_fd(fd: i32, path: &str) -> Option<SyscallResult> {
     })()))
 }
 
-fn reserve_position(position: &IrqSafeMutex<u64>) -> u64 {
-    loop {
-        let mut p = position.lock();
-        if *p != u64::MAX {
-            let old = *p;
-            *p = u64::MAX;
-            return old;
-        }
-        drop(p);
-        crate::task::scheduler::yield_current();
-    }
-}
 fn seek_position(
     old: u64,
     size: u64,

@@ -149,11 +149,17 @@ impl BlockDevice for Breaking {
 }
 
 /// Defect: BreenFS calls it a success when it stops without having written everything, and
-/// so an unmount of either kind dropped what the disk had not taken, and told nobody. An
-/// ordinary one keeps it, and who gives it up is told in the log.
+/// so an unmount of either kind dropped what the disk had not taken, and told nobody. The
+/// ordinary one in which the disk refuses says so, and after MNT_DETACH the log does.
 #[test]
 fn what_a_failed_volume_could_not_write_is_not_dropped_in_silence() {
     let _serial = TEST_MOUNTS.lock();
+    for flags in [0, MNT_DETACH] {
+        a_failed_volume_ends(flags);
+    }
+}
+
+fn a_failed_volume_ends(flags: u64) {
     let disk = Arc::new(Breaking(crate::writable_owner::fixture(), Default::default()));
     let fs = mounted(disk.clone(), 4_486);
     let node = create(&fs, b"kept");
@@ -166,12 +172,12 @@ fn what_a_failed_volume_could_not_write_is_not_dropped_in_silence() {
         assert_eq!(fs.read(&node, 0, &mut bytes), Ok(15));
         assert_eq!(&bytes, b"not on the disk");
     };
-    for _ in 0..2 {
-        assert_eq!(unmount(4_486, 0), Err(EIO));
-        assert!(registry::enter((0, 4_486)).is_some());
-        read();
-    }
     let lost = || unmount::kernel::LOST.take().len();
+    if flags == 0 {
+        assert_eq!((unmount(4_486, 0), lost()), (Err(EIO), 1));
+        assert!(registry::filesystem(4_486).is_err());
+        return;
+    }
     let user = registry::pin(4_486).unwrap();
     assert_eq!(unmount(4_486, MNT_DETACH), Ok(()));
     assert!(registry::enter((0, 4_486)).is_none());

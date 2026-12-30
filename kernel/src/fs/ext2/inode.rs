@@ -5,7 +5,7 @@
 
 use crate::block::{BlockDevice, BlockError};
 use crate::block::write_behind::Role;
-use crate::fs::ext2::file::{read_ext2_block, write_ext2_block_as};
+use crate::fs::ext2::file::write_ext2_block_as;
 
 /// Convert a namespace inode number to ext2's on-disk width.
 pub fn ino32(ino: u64) -> Result<u32, crate::fs::errno::Errno> {
@@ -253,6 +253,9 @@ impl Ext2Inode {
         }
         let mut inode = Self::from_bytes(base);
         if superblock.is_ext4() {
+            if inode.is_impossible(superblock) {
+                return Err(BlockError::IoError);
+            }
             let block = start_device_block / (superblock.block_size() / device_block_size) as u64;
             inode = inode.placed(superblock, inode_num, block);
         }
@@ -439,13 +442,17 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     write_attempted: &mut bool,
 ) -> Result<bool, &'static str> {
     let Some(adjusted) = ino.checked_sub(1) else { return Ok(false) };
-    let Some(group) = groups.get_mut((adjusted / superblock.s_inodes_per_group) as usize) else { return Ok(false) };
+    let index = (adjusted / superblock.s_inodes_per_group) as usize;
+    if index >= groups.len() { return Ok(false); }
     let local = adjusted % superblock.s_inodes_per_group;
     let size = superblock.block_size();
     if local as usize / 8 >= size { return Ok(false); }
     let mut bitmap = [0u8; 4096];
-    read_ext2_block(device, group.bg_inode_bitmap, size, &mut bitmap[..size])
+    let is_good = super::groups::read_map(device, superblock, groups, index, true, &mut bitmap[..size])
         .map_err(super::block_group::device_error("Failed to read inode bitmap"))?;
+    // One that was good is not once a write of it failed.
+    if !is_good && !*write_attempted { return Ok(false); }
+    let group = &mut groups[index];
     let bit = 1 << (local % 8);
     if bitmap[local as usize / 8] & bit != 0 {
         bitmap[local as usize / 8] &= !bit;
@@ -455,6 +462,7 @@ pub(super) fn release_orphan_inode<B: BlockDevice + ?Sized>(
     } else if !*write_attempted {
         return Ok(false);
     }
+    super::groups::note_map(superblock, group, true, &bitmap[..size]);
     group.bg_free_inodes_count = group.bg_free_inodes_count.saturating_add(1);
     Ok(true)
 }
@@ -490,14 +498,20 @@ impl Ext2Inode {
         behind: Behind,
         held: Option<&mut alloc::vec::Vec<u8>>,
     ) -> Result<(), BlockError> {
-        // Safety: We're reading the 128 bytes of the inode structure
-        let now = unsafe { core::slice::from_raw_parts(self as *const Ext2Inode as *const u8, 128) };
         Self::change_raw(device, inode_num, superblock, block_groups, |bytes| {
             if let Some(held) = held.filter(|held| held.capacity() - held.len() >= bytes.len()) {
                 held.extend_from_slice(bytes);
             }
             let (base, extra) = bytes.split_at_mut(128);
-            let changed = self.write_extra(&Self::from_bytes(base), extra, behind) || *base != *now;
+            let was = Self::from_bytes(base);
+            let stored = match behind {
+                _ if !superblock.is_ext4() => *self,
+                Behind::Goes => self.stored(superblock, &Self { i_osd1: 0, i_faddr: 0, ..was }),
+                _ => self.stored(superblock, &was),
+            };
+            // SAFETY: an inode is 128 bytes of plain numbers, without gaps.
+            let now = unsafe { &*(&raw const stored).cast::<[u8; 128]>() };
+            let changed = self.write_extra(&was, extra, behind, superblock.extra_size()) || *base != *now;
             base.copy_from_slice(now);
             changed
         })
@@ -521,6 +535,9 @@ impl Ext2Inode {
         let mut inode = Self::from_bytes(&raw[..128]);
         if inode.i_ctime == was.i_ctime {
             return Ok(());
+        }
+        if superblock.is_ext4() {
+            inode = inode.placed(superblock, inode_num, 0);
         }
         inode.i_ctime = was.i_ctime;
         inode.write_to(device, inode_num, superblock, block_groups)
@@ -551,33 +568,43 @@ impl Ext2Inode {
             )?;
         }
 
-        if !change(&mut block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()]) {
+        let raw = &mut block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()];
+        if !change(raw) {
             return Ok(());
         }
+        super::ext4::finish_inode(superblock, inode_num, raw);
 
-        // Write back only the sectors containing this inode.
-        for i in first_sector..sector_end {
-            device.write_as(
-                Role::Inode,
-                start_device_block + i as u64,
-                1,
-                &block_buf[i * device_block_size..(i + 1) * device_block_size],
-            )?;
-        }
-
-        Ok(())
+        // Only the sectors with this inode, all of them at once.
+        device.write_as(
+            Role::Inode,
+            start_device_block + first_sector as u64,
+            sector_end - first_sector,
+            &block_buf[first_sector * device_block_size..sector_end * device_block_size],
+        )
     }
 
     /// `extra` is what an inode of more than 128 bytes has behind them: its
     /// length, the finer halves of the times, and extended attributes (Linux
     /// kernel documentation, ext4, "Index Nodes"). A time that changed or was
     /// set has the bits past 31 that its seconds need, and no part of a second.
+    /// `fields` of them are for a new inode, the time that it was made among them.
     /// Returns whether a byte is another now.
-    fn write_extra(&self, was: &Self, extra: &mut [u8], behind: Behind) -> bool {
+    fn write_extra(&self, was: &Self, extra: &mut [u8], behind: Behind, fields: usize) -> bool {
         let set = match behind {
             Behind::Goes => {
-                let changed = extra.iter().any(|byte| *byte != 0);
+                let mut new = [0; 32];
+                if (4..=extra.len()).contains(&fields) {
+                    new[..2].copy_from_slice(&(fields as u16).to_le_bytes());
+                    let finer = |time: u32| time >> 31;
+                    let words = [finer(self.i_ctime), finer(self.i_mtime), finer(self.i_atime), self.i_ctime, finer(self.i_ctime)];
+                    for (at, word) in (4..fields.min(24)).step_by(4).zip(words) {
+                        new[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+                let new = &new[..extra.len().min(32)];
+                let changed = !extra.starts_with(new) || extra[new.len()..].iter().any(|byte| *byte != 0);
                 extra.fill(0);
+                extra[..new.len()].copy_from_slice(new);
                 return changed;
             }
             Behind::Stays => [false; 3],
@@ -633,8 +660,8 @@ impl Ext2Inode {
     /// Create a new symbolic link inode
     ///
     /// Initializes all fields for a new symbolic link. The target path can be stored
-    /// either inline in i_block (fast symlink, for paths <= 60 bytes) or in a data
-    /// block (for longer paths).
+    /// either inline in i_block (fast symlink, for paths of less than 60 bytes, since
+    /// e2fsck wants a NUL behind it) or in a data block (for longer paths).
     ///
     /// # Arguments
     /// * `target` - The symlink target path
@@ -667,9 +694,9 @@ impl Ext2Inode {
             i_osd2: [0; 12],
         };
 
-        // Fast symlink: store target in i_block array if it fits (up to 60 bytes)
+        // Fast symlink: store target in i_block array if it fits with a NUL
         // i_block is 15 * 4 = 60 bytes
-        if target_len <= 60 {
+        if target_len < 60 {
             let target_bytes = target;
             // Safety: We're writing bytes into the i_block array which is u32[15]
             // We treat it as a byte array of 60 bytes

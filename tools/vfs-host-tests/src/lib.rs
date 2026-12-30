@@ -207,6 +207,8 @@ pub use breenfs::{btree, commit_policy, preempt, recording};
 pub mod test_image;
 /// The kernel's lock types (E2.6a), compiled unchanged: BreenFS's
 /// `MountLock` is a `sync::SleepLock`.
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[path = "../../../kernel/src/sync/validator.rs"]
@@ -214,7 +216,8 @@ pub mod validator;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
 pub mod sync {
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::line;
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

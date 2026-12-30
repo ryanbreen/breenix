@@ -31,7 +31,7 @@ use super::directory_io::Write;
 use super::live_inode::FileHandle;
 use super::{
     add_directory_entry, dir_entry_type, is_directory_empty, remove_entry, update_directory_entry,
-    Ext2Fs, Ext2Inode, EXT2_FT_DIR, MAX_LINKS, EXT2_ROOT_INO,
+    Ext2Fs, Ext2Inode, EXT2_FT_DIR, EXT2_ROOT_INO,
 };
 use crate::block::write_behind::Role;
 use alloc::vec::Vec;
@@ -113,6 +113,16 @@ fn adjust_links(inode: &mut Ext2Inode, delta: i32) -> Result<(), RenameError> {
 }
 
 impl Ext2Fs {
+    /// The folder gets `delta` more folders, or fewer.
+    fn adjust_folders(&self, dir: &mut Ext2Inode, delta: i32) -> Result<(), RenameError> {
+        dir.i_links_count = match delta {
+            1.. => self.superblock.one_more(dir.i_links_count).ok_or(RenameError::TooManyLinks)?,
+            0 => return Ok(()),
+            _ => self.one_less(dir).map_err(io)?,
+        };
+        Ok(())
+    }
+
     /// Rename the entry `old_name` in the directory `old_dir` holds to
     /// `new_name` in the directory `new_dir` holds, replacing what that name
     /// names. Each directory is the one a pathname walk found and holds, so
@@ -137,7 +147,7 @@ impl Ext2Fs {
 
         let mut old_data = self.read_directory(&old_dir_inode).map_err(io)?;
         let source = super::dir::find_inode_bytes(&old_data, old_name).map_err(io)?.ok_or(RenameError::NotFound)?;
-        let source_inode = self.read_inode(source).map_err(io)?;
+        let mut source_inode = self.read_inode(source).map_err(io)?;
         let source_is_dir = source_inode.is_dir();
         if want_dir && !source_is_dir {
             return Err(RenameError::NotDirectory);
@@ -180,6 +190,9 @@ impl Ext2Fs {
                         return Err(RenameError::Busy);
                     }
                 }
+                if inode.is_dir() || inode.i_links_count == 1 {
+                    self.sound_map(ino, &inode).map_err(io)?;
+                }
                 // Held from before the disk changes, so the zero-link inode
                 // can be handed to the finalizer afterwards without allocating.
                 let handle = self.pin_loaded_inode(ino, inode.size()).map_err(io)?;
@@ -189,15 +202,19 @@ impl Ext2Fs {
         let victim_is_dir = victim.as_ref().is_some_and(|(_, inode, _)| inode.is_dir());
         // The moved directory's `..` is a new link to its new parent.
         let raise_parent = source_is_dir && !same_dir;
-        if raise_parent && victim.is_none() && new_dir_inode.i_links_count >= MAX_LINKS {
+        if raise_parent && victim.is_none() && self.superblock.one_more(new_dir_inode.i_links_count).is_none() {
             return Err(RenameError::TooManyLinks);
         }
 
-        self.drop_index(old_dir, &mut old_dir_inode).map_err(io)?;
-        if same_dir {
-            new_dir_inode = old_dir_inode;
-        } else {
-            self.drop_index(new_dir, &mut new_dir_inode).map_err(io)?;
+        self.drop_index(old_dir, &mut old_dir_inode, (0, &mut old_data)).map_err(io)?;
+        match &mut new_data {
+            None => new_dir_inode = old_dir_inode,
+            Some(data) => self.drop_index(new_dir, &mut new_dir_inode, (0, data)).map_err(io)?,
+        }
+        // Its `..` changes, which is in the first block of an index. The checksum of
+        // that block is not one of a block of names.
+        if source_is_dir && !same_dir && self.superblock.seed().is_some() {
+            self.drop_index(source, &mut source_inode, (0, &mut [])).map_err(io)?;
         }
 
         // A new name in a directory with no room for it: that directory gets
@@ -293,10 +310,10 @@ impl Ext2Fs {
         let gained = i32::from(source_is_dir) - i32::from(victim_is_dir);
         let lost = i32::from(source_is_dir);
         if same_dir {
-            adjust_links(&mut new_dir_after, gained - lost)?;
+            self.adjust_folders(&mut new_dir_after, gained - lost)?;
         } else {
-            adjust_links(&mut new_dir_after, gained)?;
-            adjust_links(&mut old_dir_after, -lost)?;
+            self.adjust_folders(&mut new_dir_after, gained)?;
+            self.adjust_folders(&mut old_dir_after, -lost)?;
         }
         let mut source_after = source_inode;
         source_after.update_timestamps(false, false, true);
@@ -305,7 +322,11 @@ impl Ext2Fs {
             None => None,
             Some((_, inode, _)) => {
                 let mut after = *inode;
-                adjust_links(&mut after, if inode.is_dir() { -2 } else { -1 })?;
+                if inode.is_dir() {
+                    after.i_links_count = 0;
+                } else {
+                    adjust_links(&mut after, -1)?;
+                }
                 after.update_timestamps(false, false, true);
                 Some(after)
             }
@@ -317,7 +338,8 @@ impl Ext2Fs {
         adjust_links(&mut source_raised, 1)?;
         let mut new_dir_raised = new_dir_inode;
         if raise_parent {
-            adjust_links(&mut new_dir_raised, 1)?;
+            // A moment later it can have lost the replaced directory's, and else has room.
+            new_dir_raised.i_links_count = self.superblock.one_more(new_dir_raised.i_links_count).unwrap_or(new_dir_raised.i_links_count);
         }
 
         let mut writes = Vec::new();

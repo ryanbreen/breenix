@@ -17,6 +17,7 @@
 //! also run the lock validator (`validator`, §4.2) from the acquisition and
 //! release hooks.
 
+pub mod line;
 pub mod lock_core;
 pub mod sleep_lock;
 pub mod validator;

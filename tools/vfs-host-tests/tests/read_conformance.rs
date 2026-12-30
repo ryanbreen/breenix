@@ -504,8 +504,7 @@ fn read_subset(names: usize) {
             4096,
             tree.sb.total_blocks,
             tree.sb.free_blocks,
-            // One ROOT: D10-1R's allowance, at most main's b - G (DEV-225(4e)).
-            crate::single_root_bavail::single_root_available(tree.image.clone(), 0),
+            crate::single_root_bavail::single_root_bavail(tree.image.clone()),
             255
         )
     );

@@ -732,13 +732,27 @@ pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Back off when no waiter could be published (no memory for the entry):
-/// let another thread run here until the next interrupt, then return with
-/// the caller's depth. A caller holding more than the one level this
-/// releases still keeps its CPU for the halt, which records a receipt at the
-/// caller's site (design §3.5).
+/// Back off when no waiter could be published (no memory for the entry), or
+/// when nobody announces what the caller waits for: sleep for a moment, on the
+/// thread's own timer, which needs no memory. A thread that only asked for a
+/// switch would stay ready, and one of a lower class would not run before it.
+///
+/// Where the caller may not sleep, let another thread run here until the next
+/// interrupt, then return with the caller's depth. A caller holding more than
+/// the one level this releases still keeps its CPU for the halt, which records a
+/// receipt at the caller's site (design §3.5).
 #[track_caller]
 pub(crate) fn retry_pause() {
+    /// About as long as the halt below lasts, which the next timer tick ends.
+    const PAUSE_NS: u64 = 1_000_000;
+    if context() == ParkContext::Sleepable {
+        let until = Some(HOOKS.now_ns() + PAUSE_NS);
+        let end = park_core::wait_any(&HOOKS, site(), &[], || false, until, WaitMode::Uninterruptible);
+        // One that is being killed may not publish a wait, and does not sleep.
+        if matches!(end, Ok(WaitEnd::Timeout | WaitEnd::Woken)) {
+            return;
+        }
+    }
     crate::task::scheduler::set_resched_wanted();
     let released = release_for_sleep();
     if !may_switch_now() {

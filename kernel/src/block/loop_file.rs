@@ -13,7 +13,7 @@ use crate::fs::vfs::held_names::HeldName;
 use crate::fs::vfs::{device_number, FileSystem, VNode, WriteAt, WriteReq};
 use crate::ipc::fd::{FdKind, FileDescriptor, RegularFile};
 use crate::memory::file_map::{DiskFile, MapState};
-use crate::syscall::errno::{EBADF, EINVAL, ENOMEM};
+use crate::syscall::errno::{EBADF, EINVAL, ENOMEM, ENOSPC};
 use crate::task::park::Braked;
 use alloc::sync::Arc;
 use core::sync::atomic::AtomicU64;
@@ -28,7 +28,11 @@ pub struct File {
 }
 
 fn error(error: Errno) -> BlockError {
-    if error == Errno(ENOMEM) { BlockError::OutOfMemory } else { BlockError::IoError }
+    match error {
+        Errno(ENOMEM) => BlockError::OutOfMemory,
+        Errno(ENOSPC) => BlockError::BackingFull,
+        _ => BlockError::IoError,
+    }
 }
 
 impl File {

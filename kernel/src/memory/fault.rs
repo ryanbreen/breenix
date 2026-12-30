@@ -15,6 +15,7 @@ use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, 
 #[cfg(target_arch = "aarch64")]
 use super::arch_stub::{Page, Size4KiB, VirtAddr};
 use super::file_map::{Access, FaultOutcome};
+use super::fault_wait::{lookup_of, Mover};
 use crate::task::thread::KillCustody;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
@@ -142,18 +143,6 @@ pub(crate) fn resolve(
     regime.step(|| regime.steps.step(|| space.resolve_fault(&KernelFaultEnv, from_user, regime.mode, lookup)))
 }
 
-/// A resolution step's `FaultOutcome` as a lookup result.
-pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
-    match outcome {
-        FaultOutcome::NotFile => Lookup::Unhandled,
-        FaultOutcome::Resolved => Lookup::Resolved,
-        FaultOutcome::Signal(signal) => Lookup::Signal(signal),
-        FaultOutcome::OutOfMemory => Lookup::NoMemory,
-        FaultOutcome::Again => Lookup::Again,
-        FaultOutcome::Moving => Lookup::Moving,
-    }
-}
-
 /// What a write fault is that copy-on-write did not resolve: one without a
 /// frame for the copy when the page still has the mark. The caller holds the
 /// page-table lock.
@@ -196,7 +185,7 @@ pub(crate) fn mapping_fault(
     super::anon_map::stage::mark(super::anon_map::stage::ENTRY);
     crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
-    let lookup = |mapping: &super::address_space::Mapping, left: &mut Option<Left>| -> Lookup<NoTarget> {
+    let lookup = |mapping: &super::address_space::Mapping, left: &mut Option<Left>| -> Lookup<Mover> {
         super::anon_map::stage::mark(super::anon_map::stage::LOCK);
         if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
@@ -210,11 +199,11 @@ pub(crate) fn mapping_fault(
                 super::swap::Found::NotSwapped(next) => limit = next,
                 super::swap::Found::Fault(outcome) => {
                     *left = swapped.map(Left::Swapped);
-                    return lookup_of(outcome);
+                    return lookup_of(space, mapping, address, outcome);
                 }
             }
         }
-        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
+        let outcome = match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
             FaultOutcome::NotFile => {
                 let mut fill = None;
                 let slot = if may_fill { Some(&mut fill) } else { None };
@@ -233,7 +222,8 @@ pub(crate) fn mapping_fault(
                 }
                 outcome
             }
-        })
+        };
+        lookup_of(space, mapping, address, outcome)
     };
     // A kernel copy's syscall has a section, and sees the kill at its end.
     let killed = || from_user && crate::task::park::kill_pending();

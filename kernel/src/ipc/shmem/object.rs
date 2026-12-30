@@ -1,11 +1,12 @@
 //! Sparse shared storage. Allocations and page zeroing run outside object/PM locks.
 use crate::fs::attrs::{Kgid, Kuid};
-use crate::fs::vfs::attributes::{change_metadata, AttributeChange};
+use crate::fs::vfs::attributes::{change_metadata, timestamp_change, AttributeChange, TimesAccess};
+use crate::fs::vfs::Timestamp;
 use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
 use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EINVAL, ENOMEM, ENOSPC, EPERM, ETXTBSY};
-use crate::sync::{SleepGuard, SleepLock};
+use crate::sync::{Progress, SleepGuard, SleepLock};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -178,15 +179,35 @@ struct ShmInner {
     uid: Kuid,
     gid: Kgid,
     links: u32,
-    resizing: bool,
+    /// The size that a resize in progress makes it (`Resize`).
+    resizing: Option<u64>,
     generation: u64,
     seals: u32,
     /// The opens that write it (`Writer`), or as a negative number the
     /// processes that run it (`Running`): there are never both (ETXTBSY).
     users: i32,
+    times: Times,
+}
+
+/// What stat(2) shows. Reads do not move the first, and neither do accesses
+/// through a mapping the second.
+#[derive(Clone, Copy)]
+pub(crate) struct Times {
+    pub(crate) accessed: Timestamp,
+    pub(crate) modified: Timestamp,
+    pub(crate) changed: Timestamp,
+}
+
+fn now() -> Timestamp {
+    let (sec, nsec) = crate::time::get_real_time_ns();
+    Timestamp { sec, nsec: nsec as u32 }
 }
 
 impl ShmInner {
+    fn was_modified(&mut self) {
+        self.times.modified = now();
+        self.times.changed = self.times.modified;
+    }
     /// The bytes from `offset` to `end` of the pages that are there become 0.
     fn zero(&self, offset: u64, end: u64) {
         let Some(frame) = find(&self.pages, offset / PAGE_SIZE) else {
@@ -232,6 +253,9 @@ pub struct ShmObject {
     /// them, cuts the file, punches a hole in it, gives it its pages, or seals
     /// it. It sleeps: a large write copies from the caller's memory meanwhile.
     io: SleepLock<()>,
+    /// Moves when a resize ends, on every way out of it. A fault and a
+    /// population sleep here while the size changes.
+    resized: Progress,
     maps: AtomicUsize,
     /// The shared mappings that may write, or may be made to (mprotect(2)).
     /// It grows from 0 under `inner` only, where no seal forbids it.
@@ -241,6 +265,26 @@ pub struct ShmObject {
     atime: AtomicI64,
     dtime: AtomicI64,
     lpid: AtomicI32,
+}
+/// A resize in progress. No page of the object is given out from its start to
+/// its end, and its end, on success or not, wakes whoever waits for that.
+struct Resize<'a>(&'a ShmObject);
+impl<'a> Resize<'a> {
+    /// Begin one to `len`, with the I/O guard held, which leaves no room for a
+    /// second. The size until now is returned too.
+    fn begin(object: &'a ShmObject, len: u64) -> (Self, u64) {
+        let mut inner = object.inner.lock();
+        debug_assert!(inner.resizing.is_none(), "a resize without the I/O guard");
+        inner.resizing = Some(len);
+        inner.generation = inner.generation.wrapping_add(1);
+        (Self(object), inner.size)
+    }
+}
+impl Drop for Resize<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().resizing = None;
+        self.0.resized.advance();
+    }
 }
 /// A shmat in progress on an object, which holds it.
 pub(crate) struct Attaching(Arc<ShmObject>);
@@ -329,6 +373,7 @@ pub(crate) fn release_frame(frame: PhysFrame<Size4KiB>) {
 impl ShmObject {
     pub fn new(size: u64, mode: u32, uid: Kuid, gid: Kgid) -> Result<Arc<ShmObject>, u64> {
         page_count(size)?;
+        let now = now();
         Arc::try_new(Self {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: IrqSafeMutex::new(ShmInner {
@@ -338,12 +383,14 @@ impl ShmObject {
                 uid,
                 gid,
                 links: 1,
-                resizing: false,
+                resizing: None,
                 generation: 0,
                 seals: seal::SEAL,
                 users: 0,
+                times: Times { accessed: now, modified: now, changed: now },
             }),
             io: SleepLock::new(()),
+            resized: Progress::new(),
             maps: AtomicUsize::new(0),
             writing_maps: AtomicUsize::new(0),
             attaching: AtomicUsize::new(0),
@@ -479,6 +526,7 @@ impl ShmObject {
             }
             at = stop;
         }
+        self.was_modified();
         Ok(())
     }
     pub fn ino(&self) -> u64 {
@@ -531,6 +579,7 @@ impl ShmObject {
     pub fn unlink(&self) {
         let mut inner = self.inner.lock();
         inner.links = inner.links.saturating_sub(1);
+        inner.times.changed = now();
     }
     pub fn links(&self) -> u32 {
         self.inner.lock().links
@@ -541,6 +590,7 @@ impl ShmObject {
             .links
             .checked_add(1)
             .ok_or(crate::syscall::errno::EMLINK as u64)?;
+        inner.times.changed = now();
         Ok(())
     }
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
@@ -556,7 +606,28 @@ impl ShmObject {
             return Err(EPERM as u64);
         }
         (i.uid, i.gid, i.mode) = metadata;
+        i.times.changed = now();
         Ok(())
+    }
+    pub(crate) fn times(&self) -> Times {
+        self.inner.lock().times
+    }
+    /// utimensat(2). None leaves a time as it is.
+    pub(crate) fn set_times(
+        &self, atime: Option<Timestamp>, mtime: Option<Timestamp>, cred: &crate::fs::permissions::Credentials,
+        access: TimesAccess,
+    ) -> Result<(), u64> {
+        let mut i = self.inner.lock();
+        let attrs = crate::fs::attrs::InodeAttrs::of(0o100000 | i.mode, i.uid, i.gid);
+        timestamp_change(attrs, atime, mtime, cred, access)?;
+        i.times.accessed = atime.unwrap_or(i.times.accessed);
+        i.times.modified = mtime.unwrap_or(i.times.modified);
+        i.times.changed = now();
+        Ok(())
+    }
+    /// The bytes of the file have changed.
+    pub(crate) fn was_modified(&self) {
+        self.inner.lock().was_modified();
     }
     pub(crate) fn io_guard(&self) -> SleepGuard<'_, ()> {
         self.io.lock()
@@ -567,35 +638,21 @@ impl ShmObject {
     }
     pub(crate) fn resize_locked(&self, len: u64) -> Result<(), u64> {
         page_count(len)?;
-        let old = loop {
-            let mut inner = self.inner.lock();
-            if !inner.resizing {
-                inner.resizing = true;
-                inner.generation = inner.generation.wrapping_add(1);
-                break inner.size;
-            }
-            drop(inner);
-            crate::task::scheduler::yield_current();
-        };
-        // No object lock held while taking PM; faults retry during this window.
-        let result = if len < old {
-            super::invalidate_object(self, len)
-        } else {
-            Ok(())
-        };
+        let (resize, old) = Resize::begin(self, len);
+        // No object lock held while taking PM; faults sleep meanwhile.
+        if len < old {
+            super::invalidate_object(self, len)?;
+        }
         let removed = {
             let mut inner = self.inner.lock();
-            if result.is_err() {
-                inner.resizing = false;
-                return result;
-            }
             inner.zero_tail(len.min(old));
             let (keep, remove) = split(inner.pages.take(), len.div_ceil(PAGE_SIZE));
             inner.pages = keep;
             inner.size = len;
-            inner.resizing = false;
+            inner.was_modified();
             remove
         };
+        drop(resize);
         drop(removed);
         Ok(())
     }
@@ -605,7 +662,7 @@ impl ShmObject {
         let index = offset / PAGE_SIZE;
         let generation = {
             let inner = self.inner.lock();
-            if inner.resizing {
+            if inner.resizing.is_some() {
                 return Err(EAGAIN as u64);
             }
             if index >= inner.size.div_ceil(PAGE_SIZE) {
@@ -618,7 +675,7 @@ impl ShmObject {
         };
         let (node, branch) = prepare_page(index)?;
         let mut inner = self.inner.lock();
-        if inner.resizing || inner.generation != generation {
+        if inner.resizing.is_some() || inner.generation != generation {
             drop(inner);
             drop(node);
             return Err(EAGAIN as u64);
@@ -676,11 +733,25 @@ impl ShmObject {
         Ok(())
     }
     pub(crate) fn resizing(&self) -> bool {
-        self.inner.lock().resizing
+        self.inner.lock().resizing.is_some()
+    }
+    /// While a resize goes on, what to give `resized().wait_past` to sleep until
+    /// it ends.
+    pub(crate) fn resize_to_wait_for(&self) -> Option<u64> {
+        self.resized.while_seen(|| self.resizing())
+    }
+    pub(crate) fn resized(&self) -> &Progress {
+        &self.resized
+    }
+    /// The byte from which on a shrink in progress takes the object's pages: the
+    /// new size, in whole pages.
+    pub(crate) fn cut(&self) -> Option<u64> {
+        let inner = self.inner.lock();
+        inner.resizing.filter(|&len| len < inner.size).map(|len| len.div_ceil(PAGE_SIZE) * PAGE_SIZE)
     }
     pub(crate) fn frame_at(&self, offset: u64) -> Option<PhysFrame<Size4KiB>> {
         let inner = self.inner.lock();
-        if inner.resizing || offset / PAGE_SIZE >= inner.size.div_ceil(PAGE_SIZE) {
+        if inner.resizing.is_some() || offset / PAGE_SIZE >= inner.size.div_ceil(PAGE_SIZE) {
             return None;
         }
         let frame = find(&inner.pages, offset / PAGE_SIZE)?;

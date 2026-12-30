@@ -1,6 +1,8 @@
 //! Host locks behind the kernel's names. The sleeping types are the kernel's
 //! own file, which parks on a condition variable in a host test.
 
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]

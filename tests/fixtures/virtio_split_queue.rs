@@ -3,7 +3,11 @@
 #![allow(dead_code)]
 
 mod blk_queue;
+mod line;
 mod queue;
+mod sync {
+    pub(crate) use super::line;
+}
 
 mod memory {
     pub mod dma {

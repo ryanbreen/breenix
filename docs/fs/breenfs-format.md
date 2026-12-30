@@ -217,9 +217,10 @@ A detached corrupt allocation is identified without claiming a pathname.
 Before changing anything, an operation reserves its data blocks, its paths' FS-tree nodes not yet copied in this
 transaction, and one split per level. The transaction also holds space-tree nodes for its space-item changes (three
 per allocated node or extent), at most min(changes × (space height + 1), 2 × space nodes + space height). A failed
-reservation returns ENOSPC with nothing changed. `global_reserve` (clamp(floor(total_blocks/200), 4096, 262144) blocks) serves only
-operations that free space (unlink, rmdir, truncation, snapshot deletion, xattr removal); `f_bavail` excludes it and
-outstanding reservations. Overwrites need new blocks and can return ENOSPC. A commit that runs out of space is a bug:
+reservation returns ENOSPC with nothing changed. New data and new names leave `global_reserve` (clamp(floor(total_blocks/200),
+4096, 262144) blocks) free, or more where the recovery of a volume with one root needs it. Half of that serves
+changes that give back what they take, and the rest serves operations that free space. `f_bavail` excludes it and
+outstanding reservations. A write over blocks that a snapshot shares needs new blocks. A commit that runs out of space is a bug:
 the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
 
 ### 2.9 Limits, features and versions

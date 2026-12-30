@@ -354,9 +354,9 @@ fn a_read_only_mount_beside_the_writer_reads_its_fsynced_state() {
 mod guest_space;
 
 /// DEV-357(3a): files-io's statfs cases compute f_bavail from the inputs the
-/// state row reports, by D10-1R's formula, and require equality. On this
-/// one-ROOT volume the unit guard binds once files are written, so main's
-/// block formula alone (free - reserve - charged) is not the reported count.
+/// state row reports and require equality. On this one-ROOT volume some free
+/// blocks hold no node once files are written, so what is free less the
+/// reserve and the charge is not the reported count.
 #[test]
 fn the_state_row_reports_statfs_inputs() {
     let device = journalled();
@@ -366,11 +366,12 @@ fn the_state_row_reports_statfs_inputs() {
         let mut text = String::new();
         fs.report(Report::State, "root", &mut text).unwrap();
         let space = guest_space::SpaceInputs::parse(guest_space::root_row(&text).unwrap()).unwrap();
-        assert!(space.single_root.is_some(), "{when}: one ROOT, so D10-1R applies: {text}");
-        assert_eq!((space.free, space.reserve), (stats.free_blocks, 4096), "{when}: {text}");
+        assert!(space.single_root.is_some(), "{when}: one ROOT: {text}");
+        let free = space.free + space.pending;
+        assert_eq!((free, space.reserve), (stats.free_blocks, 4096), "{when}: {text}");
         assert_eq!(space.available().unwrap(), stats.available_blocks, "{when}: {text}");
-        assert_eq!(stats.available_blocks < space.free - space.reserve - space.charged, binds,
-            "{when}: whether the unit guard binds: {text}");
+        assert_eq!(stats.available_blocks < free - space.reserve - space.charged, binds,
+            "{when}: whether some free blocks hold no node: {text}");
     };
     check(&fs, "fresh mount", false);
     let gone = file(&fs, b"gone", &[0xa5; 12288]);

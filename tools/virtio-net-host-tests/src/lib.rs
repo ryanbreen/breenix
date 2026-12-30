@@ -15,6 +15,11 @@ extern crate self as log;
 extern crate self as x86_64;
 
 pub mod device;
+#[path = "../../../kernel/src/sync/line.rs"]
+mod line;
+mod sync {
+    pub(crate) use super::line;
+}
 pub mod net;
 pub mod support;
 

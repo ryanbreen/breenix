@@ -1,16 +1,16 @@
 //! Files that inotify(7) watches and that have lost their last name. Such a watch
 //! ends with IN_DELETE_SELF once nothing has the file open or mapped, which is when
 //! its last VNode goes. While there is no such file, a VNode's end tests one flag.
-use super::VNode;
+use super::{FileSize, VNode};
 use crate::sync::SpinLock;
 use alloc::{sync::{Arc, Weak}, vec::Vec};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 struct Gone {
     mount: usize,
     ino: u64,
     /// What the VNodes of the incarnation share.
-    size: Weak<AtomicU64>,
+    size: Weak<FileSize>,
     /// Told, with no lock held, when the last of them has gone.
     ended: fn(usize, u64),
 }
@@ -48,7 +48,7 @@ pub(super) fn leave(node: &mut VNode) {
     }
     // Its share of the size goes here, under the lock, so that the last of
     // several VNodes that go at once finds itself the last.
-    let Ok(none) = Arc::try_new(AtomicU64::new(0)) else { return };
+    let Ok(none) = Arc::try_new(FileSize::new(0)) else { return };
     let kept = usize::from(node.filesystem.keeps_size());
     let mut list = GONE.lock();
     let size = Arc::downgrade(&core::mem::replace(&mut node.size, none));

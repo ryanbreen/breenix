@@ -182,6 +182,11 @@ fn next_address_space() -> u64 {
     NEXT_ADDRESS_SPACE.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The highest number that a space has until now (`ProcessPageTable::address_space`).
+pub(crate) fn last_address_space() -> u64 {
+    NEXT_ADDRESS_SPACE.load(core::sync::atomic::Ordering::Relaxed) - 1
+}
+
 /// What revoking one user page found.
 pub(crate) enum Revoked {
     /// Neither a descriptor nor a custody record.

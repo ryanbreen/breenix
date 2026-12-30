@@ -13,7 +13,7 @@ use crate::{
     vfs::{FileSystem, NewNode, Remove},
 };
 use live_inode::{LiveInodes, MountPin};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 #[path = "../../../kernel/src/fs/ext2/stopped.rs"]
 mod stopped;
@@ -98,6 +98,61 @@ fn pages_do_not_keep_a_filesystem_that_is_gone() {
         assert!(passes <= 3);
     }
     assert!(!table.is_pinned());
+}
+
+/// A file of one page, mapped with room for more.
+fn mapped(table: &LiveInodes, mount: MountPin) -> (live_inode::FileHandle, crate::memory::file_map::HostBinding) {
+    let handle = table.pin(mount, 12, 4096, 0).unwrap();
+    let vnode = crate::vfs::VNode::shared(
+        1, 12, 1, handle.size.clone(), Default::default(), handle.filesystem.clone(), handle.map.clone(), Arc::new(()),
+    );
+    let mapping = crate::memory::file_map::bind_unpopulated(Arc::new(vnode), 8 * 4096);
+    (handle, mapping)
+}
+
+/// A fault on a page that the file has, and its cache not yet, sleeps until the cache
+/// comes to the size. Whoever published that sees to it, however the call ends.
+#[test]
+fn a_size_that_is_published_takes_the_cache_along_when_the_call_fails() {
+    let mount = MountPin { mount_id: 1, instance: 1 };
+    let table = LiveInodes::new();
+    let (handle, _mapping) = mapped(&table, mount);
+    let sleeps = || handle.map.growth_to_wait_for(|| handle.size.load(Ordering::Acquire));
+    // fallocate(2)'s last batch, after which the inode cannot be read.
+    table.publish_size(12, 3 * 4096);
+    assert_eq!(sleeps(), None, "nobody ends this sleep");
+    // What fails between the size and the cache, inside another change of the size.
+    let fails = |size| {
+        let sizing = handle.sizing();
+        sizing.publish(size);
+        Err::<(), _>(sleeps().expect("a fault waits for the end of the change"))
+    };
+    let outer = handle.sizing();
+    let seen = fails(4 * 4096).unwrap_err();
+    assert_eq!(sleeps(), Some(seen), "the cache came to the size before the outer change ended");
+    drop(outer);
+    assert_eq!(sleeps(), None);
+    assert_ne!(handle.map.sized().seq(), seen, "nobody wakes the fault");
+    // The inode got its size, and the write failed after that. The next open finds it.
+    drop(table.pin(mount, 12, 5 * 4096, 0).unwrap());
+    assert_eq!((handle.size.load(Ordering::Acquire), sleeps()), (5 * 4096, None));
+}
+
+/// The size that a fault read can be gone before it sleeps. It has then to sleep with a
+/// number from before that, which has moved.
+#[test]
+fn a_fault_sleeps_with_a_number_from_before_the_sizes() {
+    let table = LiveInodes::new();
+    let (handle, _mapping) = mapped(&table, MountPin { mount_id: 1, instance: 1 });
+    let seen = handle.map.growth_to_wait_for(|| {
+        let sizing = handle.sizing();
+        sizing.publish(3 * 4096);
+        let size = handle.size.load(Ordering::Acquire);
+        drop(sizing);
+        handle.resized(4096);
+        size
+    });
+    assert_ne!(seen, Some(handle.map.sized().seq()), "the file has grown and shrunk, and nobody ends this sleep");
 }
 
 #[test]

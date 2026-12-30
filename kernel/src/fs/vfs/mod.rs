@@ -6,7 +6,7 @@ use crate::fs::{attrs::{InodeAttrs, Kgid, Kuid}, errno::Errno};
 use crate::memory::file_map::{FillBatch, MapState};
 use crate::syscall::errno::EOPNOTSUPP;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{any::Any, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
+use core::{any::Any, sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}};
 use spin::Mutex;
 
 /// fallocate(2) mode bits shared with libbreenix.
@@ -119,13 +119,54 @@ pub const fn device_number(mount: usize, ino: u64) -> u64 {
     (mount as u64 + 1) | (ino & TREE_BITS) >> 34
 }
 
+/// The size of an inode as its filesystem has published it. The file's cache comes
+/// to it a moment later (`Sizing`), and a fault on a page between the two sizes
+/// sleeps until then. Only a `Sizing` changes it.
+pub struct FileSize {
+    published: AtomicU64,
+    /// The changes under way, one inside another.
+    changes: AtomicU32,
+}
+
+impl FileSize {
+    pub fn new(size: u64) -> Self {
+        Self { published: AtomicU64::new(size), changes: AtomicU32::new(0) }
+    }
+
+    pub fn load(&self, order: Ordering) -> u64 {
+        self.published.load(order)
+    }
+}
+
+/// A change of an inode's size, by its filesystem and under the lock that it changes
+/// files with. The filesystem may publish a size ahead of the file's cache, and has to
+/// do more in between that can fail. When this ends, on success, error, or a kill, the
+/// cache comes to the size that is published by then, and whoever waits for that
+/// wakes. Of changes inside one another, the last to end does it.
+#[must_use = "the cache comes to the size when this is dropped"]
+pub struct Sizing<'a>(&'a FileSize, &'a MapState);
+
+impl Sizing<'_> {
+    pub fn publish(&self, size: u64) {
+        self.0.published.store(size, Ordering::Release);
+    }
+}
+
+impl Drop for Sizing<'_> {
+    fn drop(&mut self) {
+        if self.0.changes.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.1.transition(self.0.load(Ordering::Acquire));
+        }
+    }
+}
+
 /// An open inode. The opaque backend pin retains its incarnation; dropping it
 /// must do no I/O. Opens of one incarnation share its size and mapping state.
 pub struct VNode {
     pub mount: usize,
     pub ino: u64,
     pub incarnation: u64,
-    pub size: Arc<AtomicU64>,
+    pub size: Arc<FileSize>,
     pub map: MapState,
     pub filesystem: Arc<dyn FileSystem>,
     pub times: Mutex<NodeTimes>,
@@ -149,7 +190,7 @@ impl VNode {
             mount,
             ino,
             incarnation,
-            size: Arc::try_new(AtomicU64::new(size))
+            size: Arc::try_new(FileSize::new(size))
                 .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
             map: MapState::new(size, durable_epoch, filesystem.clone())?,
             filesystem,
@@ -177,7 +218,7 @@ impl VNode {
             mount,
             ino,
             incarnation,
-            size: Arc::try_new(AtomicU64::new(size))
+            size: Arc::try_new(FileSize::new(size))
                 .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
             map,
             filesystem,
@@ -193,7 +234,7 @@ impl VNode {
         mount: usize,
         ino: u64,
         incarnation: u64,
-        size: Arc<AtomicU64>,
+        size: Arc<FileSize>,
         times: NodeTimes,
         filesystem: Arc<dyn FileSystem>,
         map: MapState,
@@ -243,6 +284,20 @@ impl VNode {
             readahead_windows: AtomicBool::new(false),
         })
         .map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+    }
+
+    /// Begin a change of the size.
+    pub fn sizing(&self) -> Sizing<'_> {
+        self.size.changes.fetch_add(1, Ordering::AcqRel);
+        Sizing(&self.size, &self.map)
+    }
+
+    /// The file has this size now, and so has its cache, unless a `Sizing` around this
+    /// has yet to end.
+    pub fn resized(&self, size: u64) {
+        if self.size.load(Ordering::Acquire) != size {
+            self.sizing().publish(size);
+        }
     }
 
     /// Borrow the backend's retained inode handle without changing its lifetime.

@@ -11,6 +11,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[path = "@ROOT@/kernel/src/fs/breenfs/vfs_admission.rs"]
 mod admission;
+#[allow(dead_code)] // The pool here has no line: nobody comes before the writer.
+#[path = "@ROOT@/kernel/src/sync/line.rs"]
+mod line;
+use line::Place;
+use std::pin::Pin;
 
 // The caller is no loop device's worker, and does not stop the mount
 // (docs/devices/loop-devices.md).
@@ -47,6 +52,17 @@ impl Progress {
         Ok(())
     }
 }
+thread_local! { static PROGRESS: Cell<Option<&'static Progress>> = const { Cell::new(None) }; }
+/// Where the writer sleeps: until the pool's progress.
+struct Room;
+impl Room {
+    fn epoch(&self) -> u64 { PROGRESS.get().unwrap().epoch() }
+    fn wait(&self, observed: u64, deadline: Option<u64>) -> Result<(), Errno> { PROGRESS.get().unwrap().wait(observed, deadline) }
+}
+struct Part { room: Room }
+impl Part { fn new(_: u64) -> Part { Part { room: Room } } }
+struct Turn<'a>(std::marker::PhantomData<&'a Place<Part>>);
+impl<'a> Turn<'a> { fn new(_: &Pool, _: Pin<&'a Place<Part>>) -> Turn<'a> { Turn(std::marker::PhantomData) } }
 struct Charged(Cell<u64>);
 impl Charged { fn charged(&self) -> u64 { self.0.get() } }
 struct Pool { progress: Progress, count: Charged, throttles: Cell<usize> }
@@ -60,15 +76,7 @@ impl Pool {
     }
     fn note_throttle(&self) { self.throttles.set(self.throttles.get() + 1); }
     fn ask_all(&self, _: u64) {}
-    fn open_to(&self, _: u64, _: u64) -> bool { true }
-    fn place(&self, _: Option<&QueueTicket>) -> &Progress { &self.progress }
-    fn may_fit(&self, _: &DirtyMount, pages: u64, limit: u64) -> bool { self.count.charged() + pages <= limit }
-}
-struct QueueTicket;
-impl QueueTicket {
-    fn enter(_: &'static Pool, _: u64) -> Option<QueueTicket> { Some(QueueTicket) }
-    fn turn(&self) -> bool { true }
-    fn depart(self) {}
+    fn charge(&self, mount: &DirtyMount, pages: u64, limit: u64, _: Pin<&Place<Part>>) -> bool { self.try_charge(mount, pages, limit) }
 }
 struct DirtyMount { pool: &'static Pool }
 impl DirtyMount { fn pool(&self) -> &'static Pool { self.pool } }
@@ -139,6 +147,7 @@ fn fixture(worker: usize, detached: bool) -> BreenFs<()> {
         progress: Progress { state: RefCell::new(None), worker: Cell::new(worker), waits: Cell::new(0) },
         count: Charged(Cell::new(0)), throttles: Cell::new(0),
     }));
+    PROGRESS.set(Some(&pool.progress));
     // One page below the limit: a 64-page charge does not fit.
     let state = Rc::new(Lock(RefCell::new(MountState {
         dirty_bytes: (LIMIT - 1) * BLOCK_SIZE as u64,

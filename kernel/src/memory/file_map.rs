@@ -82,7 +82,7 @@ use crate::memory::{
 };
 use crate::process::{Process, ProcessId};
 use crate::task::thread::ThreadState;
-use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
+use crate::sync::{Progress, SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueue;
 use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
@@ -341,6 +341,9 @@ struct MapShared {
     binding_gate: spin::RwLock<()>,
     /// Threads sleeping until `binding_gate` is released.
     binding_waiters: WaitQueue,
+    /// Moves when the cache has come to the size that the filesystem published
+    /// (`transition`). A fault past the size that the cache still has sleeps here.
+    sized: Progress,
     eviction_pending: AtomicBool,
     resident: AtomicBool,
     dirty: AtomicBool,
@@ -2101,6 +2104,13 @@ pub struct Binding {
 }
 
 impl Binding {
+    /// The file, while its cache has yet to come to a larger size, and what to sleep
+    /// with until then (`MapState::growth_to_wait_for`).
+    pub(crate) fn growth_to_wait_for(&self) -> Option<(Arc<VNode>, u64)> {
+        let seen = self.handle.map.growth_to_wait_for(|| self.handle.size.load(Ordering::Acquire))?;
+        Some((self.handle.clone(), seen))
+    }
+
     /// The binding, as one that uses `mount`.
     pub(crate) fn through(mut self, mount: Option<MountPin>) -> Self {
         self.mount = mount;
@@ -2638,6 +2648,7 @@ impl MapState {
                 }),
                 binding_gate: spin::RwLock::new(()),
                 binding_waiters: WaitQueue::new(),
+                sized: Progress::new(),
                 eviction_pending: AtomicBool::new(false),
                 resident: AtomicBool::new(false),
                 dirty: AtomicBool::new(false),
@@ -3273,6 +3284,7 @@ impl MapState {
             inner.pages.truncate_from(0);
             (core::mem::replace(&mut inner.poisoned, PageVec::new()), core::mem::replace(&mut inner.holes, PageVec::new()))
         };
+        self.state.sized.advance_deferred();
         drop(stale);
     }
 
@@ -3699,19 +3711,19 @@ impl MapState {
     }
 
     /// Bring the cache to `size`, the EOF the filesystem published, on success or
-    /// failure of the mutation. Growth moves the EOF and records the bound
-    /// pages it makes valid as Holes, in the room `prepare_write` or
-    /// `prepare_resize` reserved, so a fault gives each a zero frame. A shrink
-    /// drops the cache, Holes, poison and parked copies past the new EOF, in
+    /// failure of the mutation. Its caller is the end of a change of the size
+    /// (`fs::vfs::Sizing`). Growth moves the EOF and records the bound pages it
+    /// makes valid as Holes, in the room `prepare_write` or `prepare_resize`
+    /// reserved, so a fault gives each a zero frame. A shrink drops the cache, Holes, poison and parked copies past the new EOF, in
     /// place, and removes every entry there. Allocates nothing when prepared.
     /// claim-lint:ok: kernel/src/memory/file_map.rs transition retains the reserved-capacity PageVec and revocation algorithm.
     pub(crate) fn transition(&self, size: u64) {
         self.unreserve(size);
-        let old = {
+        let shrunk_from = 'size: {
             let mut inner = self.state.inner.lock();
             let old = inner.mapped_size;
             if size == old {
-                return;
+                break 'size None;
             }
             inner.mapped_size = size;
             let boundary = old.min(size);
@@ -3724,7 +3736,7 @@ impl MapState {
             }
             if size > old {
                 inner.add_holes(pages(old), pages(size));
-                return;
+                break 'size None;
             }
             // A population's copy of the boundary page or a page past the new
             // EOF holds bytes the file no longer has.
@@ -3740,9 +3752,28 @@ impl MapState {
             inner.holes.truncate_from(keep);
             inner.poisoned.truncate_from(keep);
             self.refresh(&inner);
-            old
+            Some(old)
         };
-        self.revoke(pages(size), pages(old), Entries::All);
+        // The cache has the size now, or had it before.
+        self.state.sized.advance_deferred();
+        if let Some(old) = shrunk_from {
+            self.revoke(pages(size), pages(old), Entries::All);
+        }
+    }
+
+    /// While the cache has yet to come to the size `published`, a larger one, what to
+    /// give `sized().wait_past` to sleep until it has. Both sizes are read by the look: the
+    /// one that told the fault to wait can be gone by now. None too while another CPU has
+    /// the map lock, which a fault only tries.
+    pub(crate) fn growth_to_wait_for(&self, published: impl FnOnce() -> u64) -> Option<u64> {
+        self.state.sized.while_seen(|| {
+            let published = published();
+            self.state.inner.try_lock().is_some_and(|inner| pages(inner.mapped_size) < pages(published))
+        })
+    }
+
+    pub(crate) fn sized(&self) -> &Progress {
+        &self.state.sized
     }
 
     /// Before the file ends at `size`: in the page at the smaller size, the
@@ -5873,15 +5904,14 @@ fn is_window_vma(vma: &Vma) -> bool {
         .is_some_and(|m| m.origin() == crate::ipc::shmem::MappingOrigin::Window)
 }
 
-/// The ranges of `vmas` a fork leaves out of the child: window mappings, which the
-/// kernel marks do-not-copy.
+/// The ranges of `vmas` a fork leaves out of the child, as its shared objects have it.
 pub(crate) fn dontcopy_ranges(vmas: &VmaIndex) -> Result<Vec<(u64, u64)>, &'static str> {
     let mut ranges = Vec::new();
-    for vma in vmas.iter().filter(|v| is_window_vma(v)) {
+    for range in vmas.iter().filter_map(crate::ipc::shmem::not_for_a_fork) {
         ranges
             .try_reserve(1)
             .map_err(|_| "Out of memory for child VMAs")?;
-        ranges.push((vma.start.as_u64(), vma.end.as_u64()));
+        ranges.push(range);
     }
     Ok(ranges)
 }
@@ -6439,7 +6469,8 @@ pub(crate) enum FaultOutcome {
     /// fault needs, for a moment. It looks again.
     Again,
     /// Nothing is resolved: another thread changes the size of what is mapped,
-    /// or is still mapping it, and may sleep before it is done.
+    /// or is still mapping it, and may sleep before it is done. The fault sleeps
+    /// until then (`memory::fault_wait`).
     Moving,
 }
 
@@ -6994,7 +7025,7 @@ impl<'a> super::fault_frames::FaultFrames for FileFrames<'a> {
         let valid = pages(inner.mapped_size);
         if index >= valid {
             // The filesystem has published a larger size that the transition has not yet
-            // applied: look again until it has.
+            // applied: the fault waits until it has.
             if index < pages(self.object.size.load(Ordering::Acquire)) {
                 return End(FaultOutcome::Moving);
             }

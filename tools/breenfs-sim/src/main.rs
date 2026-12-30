@@ -198,6 +198,8 @@ pub use breenfs::{btree, commit_policy, preempt, recording};
 #[path = "../../breenfs-host-tests/src/test_image.rs"]
 pub mod test_image;
 #[allow(dead_code, unused_imports)]
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[allow(dead_code, unused_imports)]
@@ -207,7 +209,8 @@ pub mod validator;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
 pub mod sync {
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::line;
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

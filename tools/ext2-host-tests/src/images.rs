@@ -2,7 +2,7 @@
 //! nothing wrong with, and damage that no operation may stop the kernel over.
 use crate::damage::{damage, Random};
 use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_ROOT_INO};
-use crate::indexed::{check, e2fsprogs, folder, Disk};
+use crate::indexed::{e2fsprogs, folder, Disk};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -62,6 +62,10 @@ pub fn write(fs: &mut Ext2Fs, ino: u32, at: usize, bytes: &[u8]) -> usize {
 /// A tree with small and large files, a link, a hole, attributes, and a folder
 /// with an index, on inodes of `inode` bytes.
 fn image(folder: &Path, block: &str, inode: &str, size: &str) -> Vec<u8> {
+    image_of(folder, &["-t", "ext2", "-b", block, "-I", inode, "-N", "128"], size)
+}
+
+pub fn image_of(folder: &Path, kind: &[&str], size: &str) -> Vec<u8> {
     let (tree, image) = (folder.join("tree"), folder.join("image"));
     std::fs::create_dir_all(tree.join("dir/below")).unwrap();
     std::fs::write(tree.join("small"), "small\n").unwrap();
@@ -78,8 +82,10 @@ fn image(folder: &Path, block: &str, inode: &str, size: &str) -> Vec<u8> {
     link("small", "link");
     link(&"long/".repeat(30), "long-link");
     let (tree, path) = (tree.to_str().unwrap(), image.to_str().unwrap());
-    let args = ["-q", "-F", "-t", "ext2", "-b", block, "-I", inode, "-N", "128", "-d", tree, path, size];
-    let (status, said) = e2fsprogs("mke2fs", &args);
+    // The same disk each time, so that a case of the damage below is one too.
+    let same = "7d1f8a52-3c64-4b0e-9a17-5e2c90b4d6f3";
+    let seed = format!("hash_seed={same}");
+    let (status, said) = e2fsprogs("mke2fs", &[&["-q", "-F", "-U", same, "-E", &seed], kind, &["-d", tree, path, size]].concat());
     assert_eq!(status, 0, "{said}");
     e2fsprogs("e2fsck", &["-fyD", path]);
     // A block of attributes that belongs to two files, as e2fsprogs writes one.
@@ -96,14 +102,22 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("mix");
     for (seed, (block, inode)) in [("1024", "128"), ("1024", "256"), ("4096", "256"), ("2048", "512")].into_iter().enumerate() {
-        let made = image(&folder, block, inode, "3M");
-        let disk = disk(made);
+        let disk = disk(image(&folder, block, inode, "3M"));
+        mix(&folder, &disk, seed, inode == "256", &format!("{block} {inode}"));
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// The changes, and the check. `/shares` has a block of attributes if it is `shared`.
+pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
+    {
         // Little room for what is held back, and much.
-        let mut fs = mount(&disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2]);
+        let mut fs = mount(disk).unwrap().host_hold_back([1 << 14, 1 << 20][seed % 2]);
         let mut random = Random::new(seed as u64 + 1);
-        let shares = fs.resolve_path("/shares").unwrap();
-        assert!(inode != "256" || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
-        unlink(&mut fs, EXT2_ROOT_INO, "shares").unwrap();
+        if let Ok(shares) = fs.resolve_path("/shares") {
+            assert!(!shared || fs.read_inode(shares).unwrap().i_file_acl != 0, "no block of attributes");
+            unlink(&mut fs, EXT2_ROOT_INO, "shares").unwrap();
+        }
         let work = fs.create_directory_in(EXT2_ROOT_INO, "work", 0o755, 0, 0).unwrap();
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut full = 0;
@@ -155,20 +169,18 @@ fn a_long_mix_of_changes_leaves_nothing_for_e2fsck() {
             }
             if step % 400 == 399 {
                 fs.sync().unwrap();
-                let (status, said) = check(&folder.join("now"), &disk.bytes.lock().unwrap());
-                assert_eq!(status, 0, "{block} {inode}, step {step}: {said}");
+                crate::written::assert_clean(folder, disk, &format!("{kind}, step {step}"));
             }
         }
         assert!(full != 0 && files.len() > 3, "the mix never filled the disk");
         // Mounted again, it has what was written.
         drop(fs);
-        let fs = mount(&disk).unwrap();
+        let fs = mount(disk).unwrap();
         for (name, data) in &files {
             let inode = fs.read_inode(fs.resolve_path(&format!("/work/{name}")).unwrap()).unwrap();
             assert_eq!(fs.read_file_range(&inode, 0, usize::MAX).unwrap(), *data, "{name}");
         }
     }
-    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// Everything that a program can ask of the filesystem, once.
@@ -235,6 +247,10 @@ fn ten_thousand_damaged_disks_stop_nothing() {
             use_all(&mut fs);
         }
         assert_eq!(disk.bytes.lock().unwrap().len(), length);
+        // Case 9413 has a map that names more blocks than the disk has. Its
+        // removal once ran for minutes, and wrote gigabytes.
+        let written = disk.writes.lock().unwrap().len();
+        assert!(written < 20 * length / 512, "case {case} wrote {written} sectors");
     }
     assert!(mounted > 5000, "only {mounted} of the damaged disks were mounted");
     std::fs::remove_dir_all(folder).unwrap();
