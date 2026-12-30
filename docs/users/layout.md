@@ -122,6 +122,12 @@ leaves the files of `/etc` untouched until its pair commits
 `/etc/ssh/sshd_config` is no factory file. Init adds it where it is missing, before all of this and straight to
 `/etc`, on a trial too, because without it sshd allows passwords, and root with a key.
 
+A folder of the layout below `/etc` or `/var` that is missing is made. One that is there keeps its owner and
+mode, with one exception: a folder that the layout gives a group of its own, or a set-group-ID or sticky bit,
+and that is there as `mkdir` leaves one for root (mode 700, 750, or 755, and root's group), gets those of the
+layout, and a line on the console tells of it. Nobody has given such a folder any rights, because a stricter
+mode set with `chmod` leaves the group as it was.
+
 The standalone `/sbin/etc-reconcile` command reconciles configuration by the same rules without
 clearing live `/tmp` or `/run` contents. `bdev sync-userland --commit` runs it after it has brought the defaults of a
 commit, on every kind of machine. The users suite performs the same

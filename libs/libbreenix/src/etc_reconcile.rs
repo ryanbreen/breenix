@@ -34,6 +34,8 @@ pub struct Report {
     /// Stanzas of a kept service table whose program this image lacks, as
     /// `/etc/breenix/services [NAME] PROGRAM`. A trial with any does not commit.
     pub missing: Vec<String>,
+    /// The system's folders that got the owner and mode of the layout table again ([`complete`]).
+    pub corrected: Vec<String>,
     /// This boot is an uncommitted trial: the changes went to [`STAGE`].
     pub staged: bool,
 }
@@ -48,6 +50,7 @@ impl Report {
         let sibling = if self.staged { "staged its .factory sibling" } else { "wrote .factory sibling" };
         lines.extend(self.conflicts.iter().map(|name| format!("[etc-reconcile] kept local /etc/{name}; {sibling}")));
         let outcome = if self.staged { "; this trial will not commit" } else { "" };
+        lines.extend(self.corrected.iter().map(|folder| format!("[etc-reconcile] {folder}")));
         lines.extend(self.missing.iter().map(|line| format!("[etc-reconcile] {line}: this image has no such program{outcome}")));
         lines
     }
@@ -396,7 +399,7 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         conflicts.push(name.clone());
     }
     let missing = if conflicts.iter().any(|name| name == SERVICES) { missing_programs(root, &path_text(&etc.join(SERVICES))) } else { Vec::new() };
-    if stage.is_some() { return Ok(Report { conflicts, restored, missing, staged: true }); }
+    if stage.is_some() { return Ok(Report { conflicts, restored, missing, corrected: Vec::new(), staged: true }); }
     let mut rows = previous.1;
     rows.retain(|name, _| !files.contains_key(name) && fs::symlink_metadata(etc.join(name)).is_ok());
     rows.extend(files.iter().map(|(name, (bytes, mode))| (name.clone(), fingerprint(bytes, *mode))));
@@ -405,7 +408,7 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     if previous.0 != generation || !exists(&record)? || regular(&record).ok().as_deref() != Some(text.as_bytes()) {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
-    Ok(Report { conflicts, restored, missing, staged: false })
+    Ok(Report { conflicts, restored, missing, corrected: Vec::new(), staged: false })
 }
 
 fn path_text(path: &Path) -> String { fs::read_to_string(path).unwrap_or_default() }
@@ -527,16 +530,43 @@ fn add_missing(root: &Path, layout: &str) -> Result<()> {
 }
 
 /// Give the machine the groups of the layout table that it lacks, and the directories of /etc and /var:
-/// a program that a sync brings needs them before the next start. Not for a trial.
-pub fn complete(root: &Path, layout: &str) -> Result<()> {
-    add(root, layout.lines().filter(|line| line.starts_with("dir etc/") || line.starts_with("dir var/")))?;
+/// a program that a sync brings needs them before the next start. Correct those that nobody gave their
+/// rights ([`correct`]), and return a line for each. Not for a trial.
+pub fn complete(root: &Path, layout: &str) -> Result<Vec<String>> {
+    let folders = || layout.lines().filter(|line| line.starts_with("dir etc/") || line.starts_with("dir var/"));
+    add(root, folders())?;
+    let mut corrected = Vec::new();
+    for line in folders() {
+        corrected.extend(correct(root, line)?);
+    }
     let mut groups = Vec::new();
     for line in layout.lines().filter_map(|line| line.strip_prefix("group ")) {
         let (name, gid) = line.split_once(' ').ok_or("invalid layout group")?;
         groups.push((name, gid.parse().map_err(|_| "invalid layout group")?));
     }
-    if groups.is_empty() { return Ok(()); }
-    crate::accounts::system_groups(root, &groups)
+    if !groups.is_empty() { crate::accounts::system_groups(root, &groups)?; }
+    Ok(corrected)
+}
+
+/// A folder for more than root has a group of its own, or a set-group-ID or sticky bit. If it is there as
+/// mkdir(1) leaves one for root, with root's group and without those bits, then nobody has ever given it
+/// rights: who makes one stricter with chmod(1) does not change its group. So it gets those of the table.
+/// Any other stays as its owner wants it.
+fn correct(root: &Path, line: &str) -> Result<Option<String>> {
+    let row: Vec<_> = line.split_whitespace().collect();
+    let [_, name, mode, uid, gid] = row[..] else { return Ok(None) };
+    let mode = u32::from_str_radix(mode, 8).map_err(|_| "invalid layout mode")?;
+    let id = |text: &str| text.parse::<u32>().map_err(|_| "invalid layout owner");
+    let (uid, gid) = (id(uid)?, id(gid)?);
+    let path = root.join(name);
+    let (there, top) = (io(fs::symlink_metadata(&path), &path)?, io(fs::metadata(root), root)?);
+    let plain = (there.uid(), there.gid()) == (top.uid(), top.gid()) && matches!(there.mode() & 0o7777, 0o700 | 0o750 | 0o755);
+    // A link that somebody put in its place is no folder of the system's.
+    if !there.is_dir() || !plain || gid == top.gid() && mode & 0o7000 == 0 { return Ok(None); }
+    // The mode comes last, because a change of the owner can clear a set-group-ID bit.
+    io(std::os::unix::fs::chown(&path, Some(uid), Some(gid)), &path)?;
+    io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
+    Ok(Some(format!("/{name} had mode {:04o} and root's group, and has mode {mode:04o} and group {gid} now", there.mode() & 0o7777)))
 }
 
 fn of_etc(line: &str) -> bool {
@@ -587,13 +617,13 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     if persistent_root(root).is_some() {
         clear_volatile(root)?;
         add_missing(root, layout)?;
-        let report = selected(root, false)?;
+        let mut report = selected(root, false)?;
         // A trial leaves /etc alone.
         if !report.staged {
             name_servers(root)?;
         }
         link_home_commands(root, layout)?;
-        if !report.staged { complete(root, layout)?; }
+        if !report.staged { report.corrected = complete(root, layout)?; }
         return Ok(report);
     }
     // Existing generations may predate new standard directories and log modes.
@@ -621,10 +651,10 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     }
     clear_volatile(root)?;
     add_missing(root, layout)?;
-    let report = reconcile_selected(root)?;
+    let mut report = reconcile_selected(root)?;
     name_servers(root)?;
     link_home_commands(root, layout)?;
-    complete(root, layout)?;
+    report.corrected = complete(root, layout)?;
     Ok(report)
 }
 
@@ -1321,6 +1351,26 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         tree.put("etc/passwd", b"root:x:0:0:Ren\xe9:/root:/bin/sh\n");
         complete(&tree.0, &table).unwrap();
         assert!(complete(&tree.0, &format!("{table}group tty 5\n")).is_err());
+    }
+
+    /// Defect: /var/mail that somebody had made with mkdir stayed 0700 root:root, and at could not write a letter.
+    #[test]
+    fn a_folder_that_nobody_gave_rights_gets_those_of_the_table() {
+        let tree = Tree::new();
+        let (uid, gid) = fs::metadata(&tree.0).map(|meta| (meta.uid(), meta.gid())).unwrap();
+        let table = format!("dir var 0755 {uid} {gid}\ndir var/mail 1777 {uid} {gid}\ndir var/tmp 1777 {uid} {gid}\n\
+            dir var/log 0755 {uid} {gid}\ndir var/jobs 2770 {uid} {gid}\n");
+        let set = |name: &str, mode| fs::set_permissions(tree.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        for (name, mode) in [("mail", 0o700), ("tmp", 0o1770), ("log", 0o700), ("elsewhere", 0o700)] {
+            fs::create_dir_all(tree.0.join("var").join(name)).unwrap();
+            set(&format!("var/{name}"), mode);
+        }
+        std::os::unix::fs::symlink("elsewhere", tree.0.join("var/jobs")).unwrap();
+        let said = complete(&tree.0, &table).unwrap();
+        assert_eq!(said, [format!("/var/mail had mode 0700 and root's group, and has mode 1777 and group {gid} now")]);
+        let mode = |name: &str| fs::symlink_metadata(tree.0.join("var").join(name)).unwrap().mode() & 0o7777;
+        assert_eq!(["mail", "tmp", "log", "elsewhere"].map(mode), [0o1777, 0o1770, 0o700, 0o700]);
+        assert!(complete(&tree.0, &table).unwrap().is_empty());
     }
 
     #[test]
