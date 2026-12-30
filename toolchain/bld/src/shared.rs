@@ -3,19 +3,22 @@
 //! a definition binds inside its object, and every reference to another object is
 //! resolved when the object is loaded.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
 use bobj::elf::{
     aarch64::*, amd64::*, Elf, Rela, SectionHeader, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_ABS,
     SHN_UNDEF, SHT_DYNSYM, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, STB_GLOBAL, STB_LOCAL, STB_WEAK,
+    STT_OBJECT, STT_TLS,
 };
 
 use crate::layout::Image;
 use crate::object::{add_string, Definition, Global, Link, SectionId, SymbolKey};
-use crate::relocate::{aarch64_got, gotpcrel, relocation_error, symbol_key, R_AARCH64_PREL64};
-use crate::script::{LoadRole, Script};
+use crate::relocate::{
+    aarch64_got, gotpcrel, relocation_error, EHDR_START, R_AARCH64_PREL64, STT_GNU_IFUNC,
+};
+use crate::script::LoadRole;
 use crate::{display, Machine, Result};
 
 pub(crate) const SHT_HASH: u32 = 5;
@@ -42,6 +45,14 @@ const DT_RELACOUNT: u64 = 0x6fff_fff9;
 
 const SYMBOL_SIZE: u64 = 24;
 const STUB_SIZE: u64 = 16;
+const STT_COMMON: u8 = 5; // ELF gABI Table 5.6.
+                          // DT_NEEDED and DT_SONAME are beside these.
+const FIXED_TAGS: usize = 5;
+const RELOCATION_TAGS: usize = 4;
+const ARRAYS: [(&[u8], u64, u64); 2] = [
+    (b".init_array", DT_INIT_ARRAY, DT_INIT_ARRAYSZ),
+    (b".fini_array", DT_FINI_ARRAY, DT_FINI_ARRAYSZ),
+];
 
 /// The section headers that name another section: its name, and sh_info.
 pub(crate) const LINKS: [(&[u8], &[u8], u32); 4] = [
@@ -50,13 +61,6 @@ pub(crate) const LINKS: [(&[u8], &[u8], u32); 4] = [
     (b".rela.dyn", b".dynsym", 0),
     (b".dynamic", b".dynstr", 0),
 ];
-
-pub(crate) fn script() -> Result<Script> {
-    Script::parse(
-        Path::new("bld (shared object)"),
-        include_bytes!("shared.ld"),
-    )
-}
 
 /// A `--version-script` with one anonymous version: the names after `global:`, and `local: *`.
 pub(crate) fn exports(path: &Path, bytes: &[u8]) -> Result<HashSet<Box<[u8]>>> {
@@ -70,13 +74,14 @@ pub(crate) fn exports(path: &Path, bytes: &[u8]) -> Result<HashSet<Box<[u8]>>> {
     if words.next() != Some("{") {
         return Err(invalid());
     }
-    let (mut names, mut global) = (HashSet::new(), true);
+    let (mut names, mut global, mut others) = (HashSet::new(), true, true);
     loop {
         match words.next().ok_or_else(invalid)? {
             "global:" => global = true,
             "local:" => global = false,
-            "}" if words.next().is_none() => return Ok(names),
-            "*" if !global => {}
+            // Without `local: *`, the names that it does not list stay global.
+            "}" if !others && words.next().is_none() => return Ok(names),
+            "*" if !global => others = false,
             name if global && !name.contains(['*', '?', '[', '{', '}', ':', '"']) => {
                 names.insert(name.as_bytes().into());
             }
@@ -88,12 +93,11 @@ pub(crate) fn exports(path: &Path, bytes: &[u8]) -> Result<HashSet<Box<[u8]>>> {
 /// A shared library among the inputs, by the name that the loader looks for.
 pub(crate) struct Library {
     name: Vec<u8>,
-    symbols: HashSet<Box<[u8]>>,
-    as_needed: bool,
+    pub(crate) symbols: HashSet<Box<[u8]>>,
 }
 
 impl Library {
-    pub(crate) fn read(path: &str, bytes: &[u8], as_needed: bool) -> Result<Self> {
+    pub(crate) fn read(path: &str, bytes: &[u8]) -> Result<Self> {
         let located = |error: bobj::Error| format!("{path}: {error}");
         let elf = Elf::parse(bytes).map_err(located)?;
         let mut library = Self {
@@ -103,7 +107,6 @@ impl Library {
                 .as_encoded_bytes()
                 .to_vec(),
             symbols: HashSet::new(),
-            as_needed,
         };
         for index in 1..elf.section_count() {
             let header = elf.section(index).map_err(located)?;
@@ -148,7 +151,7 @@ pub(crate) struct Shared {
     pub(crate) libraries: Vec<Library>,
     /// The dynamic symbols after the null one: the imports, and then the exports.
     symbols: Vec<Box<[u8]>>,
-    imports: BTreeMap<Box<[u8]>, usize>,
+    imports: HashMap<Box<[u8]>, usize>,
     /// The imports that are called, in the order of their stubs.
     stubs: Vec<Box<[u8]>>,
     /// Addresses in data, which the loader fills in.
@@ -174,9 +177,22 @@ enum Need {
     Nothing,
     Address,
     Slot,
-    Stub,
+    Branch,
     /// A distance, which only a definition in this object has.
-    Local,
+    Distance,
+}
+
+/// What a reference in a shared object stands for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Meaning {
+    /// What the loader finds in the other objects.
+    Import,
+    /// An address in this object, which moves with it.
+    Inside,
+    /// A value that stays: an absolute symbol, or the symbol of index zero.
+    Fixed,
+    /// A weak reference without a definition that may not leave this object. It is zero.
+    Missing,
 }
 
 fn need(machine: Machine, kind: u32) -> std::result::Result<Need, &'static str> {
@@ -184,8 +200,8 @@ fn need(machine: Machine, kind: u32) -> std::result::Result<Need, &'static str> 
         Machine::Amd64 => match kind {
             R_NONE => Need::Nothing,
             R_64 => Need::Address,
-            R_PLT32 => Need::Stub,
-            R_PC32 | R_PC64 => Need::Local,
+            R_PLT32 => Need::Branch,
+            R_PC32 | R_PC64 => Need::Distance,
             _ if gotpcrel(kind) => Need::Slot,
             R_32 | R_32S => return Err("a shared object needs position-independent code"),
             _ => return Err("unsupported relocation in a shared object"),
@@ -193,7 +209,7 @@ fn need(machine: Machine, kind: u32) -> std::result::Result<Need, &'static str> 
         Machine::Aarch64 => match kind {
             R_AARCH64_NONE | R_AARCH64_NONE_LEGACY => Need::Nothing,
             R_AARCH64_ABS64 => Need::Address,
-            R_AARCH64_CALL26 | R_AARCH64_JUMP26 => Need::Stub,
+            R_AARCH64_CALL26 | R_AARCH64_JUMP26 => Need::Branch,
             _ if aarch64_got(kind) => Need::Slot,
             R_AARCH64_PREL64
             | R_AARCH64_PREL32
@@ -207,7 +223,7 @@ fn need(machine: Machine, kind: u32) -> std::result::Result<Need, &'static str> 
             | R_AARCH64_LDST128_ABS_LO12_NC
             | R_AARCH64_CONDBR19
             | R_AARCH64_TSTBR14
-            | R_AARCH64_LD_PREL_LO19 => Need::Local,
+            | R_AARCH64_LD_PREL_LO19 => Need::Distance,
             R_AARCH64_ABS32 => return Err("a shared object needs position-independent code"),
             _ => return Err("unsupported relocation in a shared object"),
         },
@@ -219,17 +235,51 @@ impl Link {
         self.shared.as_ref().expect("a shared link")
     }
 
-    /// The name that a reference has in the other objects, if this one does not define it.
-    fn import(&self, object: usize, symbol: u32) -> Option<&[u8]> {
-        let symbol = &self.objects[object].symbols[symbol as usize];
-        let undefined = symbol.binding != STB_LOCAL
-            && self
-                .globals
-                .get(symbol.name.as_ref())
-                .is_none_or(|global| global.definition == Definition::Undefined)
-            // The script defines these once the layout is known.
-            && !self.script.defines(&symbol.name);
-        undefined.then_some(&symbol.name)
+    fn meaning(&self, object: usize, index: u32) -> std::result::Result<Meaning, &'static str> {
+        let symbol = &self.objects[object].symbols[index as usize];
+        if index == 0 {
+            Ok(Meaning::Fixed) // gABI §6.1: STN_UNDEF.
+        } else if symbol.binding == STB_LOCAL {
+            Ok(self.defined(object, index as usize))
+        } else {
+            self.named(&symbol.name)
+        }
+    }
+
+    fn named(&self, name: &[u8]) -> std::result::Result<Meaning, &'static str> {
+        let global = &self.globals[name];
+        match global.definition {
+            Definition::Weak | Definition::Strong => {
+                Ok(self.defined(global.origin.0, global.origin.1))
+            }
+            Definition::Common => Ok(Meaning::Inside),
+            // The script defines its symbols once the layout is known.
+            Definition::Undefined if name == EHDR_START || self.script.defines(name) => {
+                Ok(Meaning::Inside)
+            }
+            Definition::Undefined if !global.stays() => Ok(Meaning::Import),
+            Definition::Undefined if global.required => {
+                Err("undefined symbol, which its visibility keeps in this object")
+            }
+            Definition::Undefined => Ok(Meaning::Missing),
+        }
+    }
+
+    fn defined(&self, object: usize, index: usize) -> Meaning {
+        let object = &self.objects[object];
+        // The symbols of the script are addresses too.
+        if object.symbols[index].section == SHN_ABS && object.is_input() {
+            Meaning::Fixed
+        } else {
+            Meaning::Inside
+        }
+    }
+
+    fn slot_meaning(&self, key: &SymbolKey) -> std::result::Result<Meaning, &'static str> {
+        match key {
+            SymbolKey::Global(name) => self.named(name),
+            &SymbolKey::Local(object, index) => self.meaning(object, index),
+        }
     }
 
     fn loaded(&self, global: &Global) -> bool {
@@ -261,7 +311,7 @@ impl Link {
     }
 
     /// Find what the loader has to supply, and make room for it before the layout.
-    pub(crate) fn allocate_shared(&mut self) -> Result<()> {
+    pub(crate) fn allocate_shared(&mut self, all_defined: bool) -> Result<()> {
         let machine = self.machine();
         let (mut imports, mut stubs) = (BTreeSet::new(), BTreeSet::new());
         let mut addresses = Vec::new();
@@ -274,33 +324,56 @@ impl Link {
                 for &table in &target.relocation_tables {
                     for &rela in &object.relocations[table].entries {
                         let error = |reason| relocation_error(object, target, rela, reason);
-                        let import = self
-                            .import(object_id, rela.symbol)
-                            .filter(|_| rela.symbol != 0);
                         let need = need(machine, rela.kind).map_err(error)?;
+                        if matches!(need, Need::Nothing) {
+                            continue;
+                        }
+                        let symbol = &object.symbols[rela.symbol as usize];
+                        let meaning = self.meaning(object_id, rela.symbol).map_err(error)?;
+                        let import = meaning == Meaning::Import;
+                        if import && symbol.kind == STT_TLS {
+                            return Err(error("thread-local variable of another object"));
+                        }
                         match need {
-                            Need::Nothing => continue,
-                            Need::Address if !writable => {
-                                return Err(error(
-                                    "address in a read-only section of a shared object",
-                                ))
+                            Need::Address if import || meaning == Meaning::Inside => {
+                                if !writable {
+                                    return Err(error(
+                                        "address in a read-only section of a shared object",
+                                    ));
+                                }
+                                addresses.push(((object_id, index), rela));
                             }
-                            Need::Address => addresses.push(((object_id, index), rela)),
-                            Need::Slot => {}
-                            Need::Stub => {
-                                if let Some(name) = import {
-                                    stubs.insert(Box::<[u8]>::from(name));
+                            // Each call goes to the start of the stub, and x86-64 counts from the
+                            // end of the field. A stub of a missing function jumps to zero.
+                            Need::Branch if import || meaning == Meaning::Missing => {
+                                let start = match machine {
+                                    Machine::Amd64 => -4,
+                                    Machine::Aarch64 => 0,
+                                };
+                                if rela.addend != start && target.header.flags & SHF_EXECINSTR != 0
+                                {
+                                    return Err(error(
+                                        "call into the middle of a function of another object",
+                                    ));
+                                }
+                                if import || machine == Machine::Amd64 {
+                                    stubs.insert(symbol.name.clone());
                                 }
                             }
-                            Need::Local if import.is_some() => {
+                            Need::Distance if import => {
                                 return Err(error(
                                     "a shared object needs position-independent code",
                                 ))
                             }
-                            Need::Local => {}
+                            Need::Branch | Need::Distance if meaning != Meaning::Inside => {
+                                return Err(error(
+                                    "distance from a shared object to an address that does not move",
+                                ))
+                            }
+                            _ => {}
                         }
-                        if let Some(name) = import {
-                            imports.insert(Box::<[u8]>::from(name));
+                        if import {
+                            imports.insert(symbol.name.clone());
                         }
                     }
                 }
@@ -312,21 +385,49 @@ impl Link {
                 .entry(SymbolKey::Global(name.clone()))
                 .or_insert(next);
         }
-        let relocations = (addresses.len() + self.got_slots.len()) as u64;
+        let mut relocations = addresses.len() as u64;
+        for key in self.got_slots.keys() {
+            let meaning = self.slot_meaning(key)?;
+            relocations += u64::from(matches!(meaning, Meaning::Import | Meaning::Inside));
+        }
+        let arrays = ARRAYS
+            .iter()
+            .filter(|(name, ..)| {
+                self.objects
+                    .iter()
+                    .flat_map(|object| &object.sections)
+                    .filter_map(|section| section.output.filter(|_| section.live))
+                    .any(|(rule, _)| self.script.rules[rule].name == *name)
+            })
+            .count();
 
         let exports = self.exported();
+        if let Some(wanted) = self.shared().exports.as_ref().filter(|_| all_defined) {
+            let missing = wanted.iter().find(|&name| {
+                self.globals
+                    .get(name)
+                    .is_none_or(|global| global.definition == Definition::Undefined)
+            });
+            if let Some(name) = missing {
+                return Err(format!(
+                    "bld: {}: undefined symbol in the version script",
+                    display(name)
+                ));
+            }
+        }
+        for name in imports.iter().chain(&exports) {
+            if name.contains(&b'@') {
+                return Err(format!(
+                    "bld: {}: symbol versions are unsupported",
+                    display(name)
+                ));
+            }
+        }
         let shared = self.shared.as_mut().expect("a shared link");
         shared.stubs = stubs.into_iter().collect();
         shared.addresses = addresses;
         shared.symbols = imports.into_iter().chain(exports).collect();
         shared.imports = shared.symbols.iter().cloned().zip(1..).collect();
-        shared.libraries.retain(|library| {
-            !library.as_needed
-                || shared
-                    .symbols
-                    .iter()
-                    .any(|name| library.symbols.contains(name))
-        });
         let mut seen = HashSet::new();
         shared
             .libraries
@@ -344,7 +445,13 @@ impl Link {
                 .sum::<usize>()
             + shared.soname.as_ref().map_or(0, |name| name.len() + 1);
         let symbols = shared.symbols.len() as u64;
-        let tags = 13 + shared.libraries.len() + 1;
+        // The last entry is DT_NULL.
+        let tags = FIXED_TAGS
+            + if relocations == 0 { 0 } else { RELOCATION_TAGS }
+            + 2 * arrays
+            + usize::from(shared.soname.is_some())
+            + shared.libraries.len()
+            + 1;
         let stubs = shared.stubs.len() as u64;
         let read = SHF_ALLOC;
         for (name, kind, flags, size, entry_size) in [
@@ -451,50 +558,40 @@ impl Link {
         let (mut near, mut far) = (Vec::new(), Vec::new());
         for (slot, key) in slots.into_iter().enumerate() {
             let offset = got + slot as u64 * 8;
-            let import = match key.expect("every slot has a key") {
-                SymbolKey::Global(name)
-                    if self
-                        .globals
-                        .get(name)
-                        .is_none_or(|g| g.definition == Definition::Undefined) =>
-                {
-                    Some(shared.imports[name])
-                }
-                _ => None,
-            };
-            match import {
-                Some(symbol) => far.push(Rela {
+            let key = key.expect("every slot has a key");
+            match (self.slot_meaning(key)?, key) {
+                (Meaning::Import, SymbolKey::Global(name)) => far.push(Rela {
                     offset,
                     kind: glob_dat,
-                    symbol: symbol as u32,
+                    symbol: shared.imports[name] as u32,
                     addend: 0,
                 }),
-                None => near.push(Rela {
+                (Meaning::Inside, _) => near.push(Rela {
                     offset,
                     kind: relative,
                     symbol: 0,
                     addend: value(image, offset),
                 }),
+                _ => {}
             }
         }
         for &((object, section), rela) in &shared.addresses {
             let offset = self.section((object, section)).output_offset + rela.offset;
-            match self
-                .import(object, rela.symbol)
-                .filter(|_| rela.symbol != 0)
-            {
-                Some(name) => far.push(Rela {
+            if self.meaning(object, rela.symbol)? == Meaning::Import {
+                let name = &self.objects[object].symbols[rela.symbol as usize].name;
+                far.push(Rela {
                     offset,
                     kind: symbolic,
                     symbol: shared.imports[name] as u32,
                     addend: rela.addend,
-                }),
-                None => near.push(Rela {
+                });
+            } else {
+                near.push(Rela {
                     offset,
                     kind: relative,
                     symbol: 0,
                     addend: value(image, offset),
-                }),
+                });
             }
         }
         near.sort_unstable_by_key(|rela| rela.offset);
@@ -532,14 +629,30 @@ impl Link {
                 .get(name)
                 .filter(|g| g.definition != Definition::Undefined);
             if let Some(global) = defined {
-                let (address, size, section) = self.placed(global).ok_or_else(|| {
-                    format!("bld: {}: exported symbol has no address", display(name))
-                })?;
+                let error = |reason| format!("bld: {}: exported {reason}", display(name));
                 let origin = &self.objects[global.origin.0].symbols[global.origin.1];
-                symbol[4] = origin.binding << 4 | origin.kind;
+                let (value, size, section) = if origin.section == SHN_ABS {
+                    (origin.value, origin.size, SHN_ABS)
+                } else {
+                    let (address, size, section) = self
+                        .placed(global)
+                        .ok_or_else(|| error("symbol has no address"))?;
+                    // gABI §5.6: the value of a thread-local symbol is its offset in the template.
+                    let base = match image.tls_base() {
+                        Some(base) if origin.kind == STT_TLS => base,
+                        _ => 0,
+                    };
+                    (address - base, size, image.section_index(section))
+                };
+                let kind = match origin.kind {
+                    STT_GNU_IFUNC => return Err(error("indirect function is unsupported")),
+                    STT_COMMON => STT_OBJECT, // It has its place now.
+                    kind => kind,
+                };
+                symbol[4] = origin.binding << 4 | kind;
                 symbol[5] = self.visibility(global);
-                symbol[6..8].copy_from_slice(&image.section_index(section).to_le_bytes());
-                symbol[8..16].copy_from_slice(&address.to_le_bytes());
+                symbol[6..8].copy_from_slice(&section.to_le_bytes());
+                symbol[8..16].copy_from_slice(&value.to_le_bytes());
                 symbol[16..24].copy_from_slice(&size.to_le_bytes());
             } else {
                 let strong = self.globals.get(name).is_some_and(|global| global.required);
@@ -578,47 +691,17 @@ impl Link {
                 (DT_RELACOUNT, relative_count),
             ]);
         }
-        for (name, start, size) in [
-            (&b".init_array"[..], DT_INIT_ARRAY, DT_INIT_ARRAYSZ),
-            (b".fini_array", DT_FINI_ARRAY, DT_FINI_ARRAYSZ),
-        ] {
+        for (name, start, size) in ARRAYS {
             if let Some(header) = image.output(self, name) {
                 tags.extend([(start, header.address), (size, header.size)]);
             }
         }
-        // The rest of the table is DT_NULL.
+        let room = self.section(shared.sections[&b".dynamic"[..]]).header.size / 16;
+        assert_eq!(tags.len() as u64 + 1, room, "DT_NULL has the last entry");
         for (index, (tag, value)) in tags.into_iter().enumerate() {
             let at = address(b".dynamic") + index as u64 * 16;
             put(image, at, &tag.to_le_bytes());
             put(image, at + 8, &value.to_le_bytes());
-        }
-        Ok(())
-    }
-
-    /// Refuse an address that does not move with the object.
-    pub(crate) fn check_absolute(&self) -> Result<()> {
-        for &((object, section), rela) in &self.shared().addresses {
-            let (owner, symbol) = match symbol_key(
-                object,
-                rela.symbol,
-                &self.objects[object].symbols[rela.symbol as usize],
-            ) {
-                SymbolKey::Global(name) => match self.globals.get(&name) {
-                    Some(global) if global.definition != Definition::Undefined => global.origin,
-                    _ => continue,
-                },
-                SymbolKey::Local(..) => (object, rela.symbol as usize),
-            };
-            if self.objects[owner].symbols[symbol].section == SHN_ABS
-                && self.objects[owner].is_input()
-            {
-                return Err(relocation_error(
-                    &self.objects[object],
-                    self.section((object, section)),
-                    rela,
-                    "absolute symbol in a shared object",
-                ));
-            }
         }
         Ok(())
     }

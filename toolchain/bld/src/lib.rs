@@ -93,6 +93,8 @@ struct Options {
     strip_all: bool,
     strip_debug: bool,
     shared: bool,
+    hosted: bool,
+    all_defined: bool,
     soname: Option<OsString>,
     exports: Option<PathBuf>,
 }
@@ -161,8 +163,9 @@ impl Options {
                     options.allow_multiple_definition = true;
                     continue;
                 }
-                // rustc selects the GNU flavor of a multi-flavor linker.
+                // rustc selects the GNU flavor of a multi-flavor linker. It links programs with std.
                 b"-flavor" if operand()? == "gnu" => {
+                    options.hosted = true;
                     options.executable_symbols = true;
                     continue;
                 }
@@ -194,9 +197,12 @@ impl Options {
                     options.exports = Some(path.into());
                     continue;
                 }
-                // An exported name without a definition is no error, and
-                // each definition binds in its object.
-                b"--no-undefined-version" | b"-Bsymbolic" => continue,
+                b"--no-undefined-version" => {
+                    options.all_defined = true;
+                    continue;
+                }
+                // Each definition binds in its object.
+                b"-Bsymbolic" => continue,
                 // GNU ld §2.1 applies this optimization to shared output.
                 b"-O1" => continue,
                 b"-S" | b"--strip-debug" => {
@@ -289,6 +295,7 @@ impl Options {
         if !options.shared && options.exports.is_some() {
             return Err("bld: --version-script needs -shared".into());
         }
+        // rustc adds -static to a cdylib. Its C library is still the program's, or there would be two.
         if all_static && !options.shared {
             for input in options.inputs.iter_mut().flatten() {
                 input.static_only = true;
@@ -347,11 +354,24 @@ fn write_map(path: &Path, link: &Link, relocatable: bool) -> io::Result<()> {
 
 fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
     let script = match options.script {
-        // The scripts of programs do not fit an object without a fixed address.
-        _ if options.shared => shared::script()?,
         Some((path, prior_search_paths)) => {
             let path = input::find_script(path, &options.search[..prior_search_paths])?;
-            Script::parse(&path, &input::read_file(&path, source)?)?
+            let script = Script::parse(&path, &input::read_file(&path, source)?)?;
+            if options.shared {
+                // A script here gives a program its fixed address, and no place to the tables of a loader.
+                return Err(format!(
+                    "{}: -T cannot be combined with -shared",
+                    path.display()
+                ));
+            }
+            script
+        }
+        None if options.shared => Script::parse(
+            Path::new("bld (shared object)"),
+            include_bytes!("shared.ld"),
+        )?,
+        None if options.hosted => {
+            Script::parse(Path::new("bld (program)"), include_bytes!("hosted.ld"))?
         }
         None => Script::default(),
     };
@@ -381,6 +401,7 @@ fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
             "relocatable object",
         )
     } else {
+        link.check_startup_sections()?;
         let frames = options
             .eh_frame_hdr
             .then(|| eh_frame::Frames::read(&mut link))
@@ -393,12 +414,11 @@ fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
         link.allocate_common()?;
         link.assign_got_slots()?;
         if options.shared {
-            link.allocate_shared()?;
+            link.allocate_shared(options.all_defined)?;
         }
         link.allocate_got()?;
         let mut image = layout::Image::new(&mut link, index.as_ref())?;
         let entry = if options.shared {
-            link.check_absolute()?;
             0
         } else {
             link.entry_address()?
@@ -411,8 +431,8 @@ fn link(options: Options, source: &mut dyn ReadSource) -> Result<()> {
             index.write(&link, &mut image)?;
         }
         image.write_headers(&link, entry);
-        if (options.executable_symbols || options.shared) && !options.strip_all {
-            link.write_symbols(&mut image, options.strip_debug)?;
+        if options.shared || options.executable_symbols && !options.strip_all {
+            link.write_symbols(&mut image, options.strip_debug, options.strip_all)?;
         }
         (image.bytes, 0o777, "executable")
     };

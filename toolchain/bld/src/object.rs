@@ -373,9 +373,7 @@ impl ArchiveInput {
         loop {
             let before = link.objects.len();
             for (name, index) in &self.index {
-                if link.globals.get(name).is_some_and(|global| {
-                    global.required && global.definition == Definition::Undefined
-                }) {
+                if link.wanted(name) {
                     Self::include_member(
                         &self.path,
                         &self.bytes,
@@ -429,6 +427,14 @@ pub(crate) struct Global {
     pub(crate) common_align: u64,
     pub(crate) common_size: u64,
     pub(crate) common_offset: u64,
+}
+
+impl Global {
+    /// Whether a reference keeps the name in this output: what is internal, hidden, protected, or
+    /// eliminated is defined here, or nowhere (gABI §5.4).
+    pub(crate) fn stays(&self) -> bool {
+        matches!(self.reference_visibility, 1..=3 | 6)
+    }
 }
 
 pub(crate) struct Link {
@@ -515,10 +521,13 @@ impl Link {
             } else if bytes.starts_with(b"\x7fELF")
                 && bytes.get(16..18) == Some(&ET_DYN.to_le_bytes())
             {
-                if let Some(shared) = &mut self.shared {
-                    shared
-                        .libraries
-                        .push(Library::read(&path, &bytes, input.as_needed)?);
+                if self.shared.is_some() {
+                    let library = Library::read(&path, &bytes)?;
+                    // GNU ld §2.1: what comes later does not make a library needed.
+                    if !input.as_needed || library.symbols.iter().any(|name| self.wanted(name)) {
+                        let shared = self.shared.as_mut().expect("a shared link");
+                        shared.libraries.push(library);
+                    }
                 } else {
                     self.check_shared_library(&path, &bytes, input)?;
                 }
@@ -536,6 +545,21 @@ impl Link {
             }
         }
         Ok(())
+    }
+
+    /// Whether an archive or a library is to define `name`: nothing before it on the command line does.
+    fn wanted(&self, name: &[u8]) -> bool {
+        let elsewhere = || {
+            let libraries = self.shared.iter().flat_map(|shared| &shared.libraries);
+            libraries
+                .into_iter()
+                .any(|library| library.symbols.contains(name))
+        };
+        self.globals.get(name).is_some_and(|global| {
+            global.required
+                && global.definition == Definition::Undefined
+                && (global.stays() || !elsewhere())
+        })
     }
 
     fn check_shared_library(&self, path: &str, bytes: &[u8], input: &Input) -> Result<()> {
@@ -556,9 +580,7 @@ impl Link {
                     let symbol = symbols.get(n).map_err(located)?;
                     if symbol.section != SHN_UNDEF
                         && matches!(symbol.other & 7, 0 | 3)
-                        && self.globals.get(symbol.name).is_some_and(|global| {
-                            global.required && global.definition == Definition::Undefined
-                        })
+                        && self.wanted(symbol.name)
                     {
                         return Err(format!(
                             "{path}: needed shared library is unsupported in a static link"
@@ -692,9 +714,14 @@ impl Link {
         kept.then(|| (self.script.base + input.output_offset + value, size, id))
     }
 
-    /// Write what no load has: the symbol table, and debugging information unless `strip_debug`.
-    /// Breenix's debuggers and Rust's backtraces read both from the file.
-    pub(crate) fn write_symbols(&self, image: &mut Image, strip_debug: bool) -> Result<()> {
+    /// Write what no load has: the symbol table unless `strip_all`, and debugging information unless
+    /// `strip_debug`. Breenix's debuggers and Rust's backtraces read both from the file.
+    pub(crate) fn write_symbols(
+        &self,
+        image: &mut Image,
+        strip_debug: bool,
+        strip_all: bool,
+    ) -> Result<()> {
         let mut symbols = [Vec::new(), Vec::new()]; // Local symbols precede the others (gABI §5.1).
         let mut strings = vec![0];
         let tls_base = image.tls_base();
@@ -792,7 +819,7 @@ impl Link {
         }
 
         let mut tail = image.tail()?;
-        let debug = self.debug_sections(strip_debug);
+        let debug = self.debug_sections(strip_debug || strip_all);
         let mut offsets = HashMap::new();
         for (_, inputs) in &debug {
             let mut size = 0;
@@ -826,6 +853,10 @@ impl Link {
                 ..SectionHeader::default()
             };
             tail.add(name, header, &bytes)?;
+        }
+        if strip_all {
+            tail.finish(image);
+            return Ok(());
         }
         let [local, mut other] = symbols;
         let mut table = vec![0; 24]; // ELF gABI §§5.1, 5.6: STN_UNDEF.
@@ -876,6 +907,51 @@ impl Link {
             }
         }
         found
+    }
+
+    /// Refuse functions that nobody would run at the start or the end: what runs is .init_array and
+    /// .fini_array, a section that the script places, and one that the program itself marks with a symbol.
+    pub(crate) fn check_startup_sections(&self) -> Result<()> {
+        let startup = |name: &[u8]| {
+            [
+                &b".ctors"[..],
+                b".dtors",
+                b".init",
+                b".fini",
+                b".preinit_array",
+                b".init_array",
+                b".fini_array",
+            ]
+            .into_iter()
+            .any(|own| {
+                name.strip_prefix(own)
+                    .is_some_and(|rest| matches!(rest, [] | [b'.', ..]))
+            })
+        };
+        let marked = |name: &[u8]| {
+            self.objects.iter().any(|object| {
+                object.symbols.iter().any(|symbol| {
+                    !symbol.name.is_empty()
+                        && object
+                            .sections
+                            .get(usize::from(symbol.section))
+                            .is_some_and(|section| section.name.as_ref() == name)
+                })
+            })
+        };
+        for object in &self.objects {
+            for section in &object.sections {
+                if section.eligible()
+                    && section.header.size != 0
+                    && startup(&section.name)
+                    && self.script.match_section(&section.name).is_none()
+                    && !marked(&section.name)
+                {
+                    return Err(object.section_error(section, "nothing would run these functions"));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn section(&self, (object, section): SectionId) -> &Section {

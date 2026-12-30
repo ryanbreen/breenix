@@ -9,6 +9,11 @@ use bobj::elf::{
     SHT_NOBITS, SHT_PROGBITS, STB_LOCAL, STB_WEAK, STT_FUNC, STT_TLS,
 };
 
+/// GNU's extension of the gABI: the address is what the function returns.
+pub(crate) const STT_GNU_IFUNC: u8 = 10;
+/// Breenix libc's weak fallback names the header that PHDRS FILEHDR covers (gABI §7.1, GNU ld §3.8).
+pub(crate) const EHDR_START: &[u8] = b"__ehdr_start";
+
 use crate::layout::{Image, Veneers};
 use crate::object::{Definition, Link, Object, ObjectSymbol, Section, SectionId, SymbolKey};
 use crate::{display, Machine, Result};
@@ -291,8 +296,7 @@ impl Link {
                     let Ok(offset) = field_offset(target, rela, 4) else {
                         continue; // The relocation pass reports the bad field.
                     };
-                    let Ok(Some(address)) = self.symbol_address(object_id, rela.symbol, false)
-                    else {
+                    let Ok(Some(address)) = self.branch_address(object_id, rela.symbol) else {
                         continue;
                     };
                     let place = self.script.base + offset;
@@ -393,16 +397,10 @@ impl Link {
                 .filter(|global| global.definition != Definition::Undefined);
             match global {
                 None if tls => return Err(tls_definition),
-                // Breenix libc's weak fallback names the header covered by
-                // PHDRS FILEHDR (gABI §7.1 and GNU ld §3.8).
-                None if symbol.name.as_ref() == b"__ehdr_start" => {
-                    return Ok(Some(self.script.base))
-                }
-                // The loader fills in what a shared object takes from another one.
-                None if self.shared.is_some() => {
-                    return Ok(Some(self.stub_address(&symbol.name).unwrap_or(0)))
-                }
+                None if symbol.name.as_ref() == EHDR_START => return Ok(Some(self.script.base)),
                 None if symbol.binding == STB_WEAK => return Ok(None),
+                // The loader fills in what a shared object takes from another one.
+                None if self.shared.is_some() => return Ok(Some(0)),
                 None => return Err("undefined symbol"),
                 Some(global) if global.definition == Definition::Common => {
                     if tls {
@@ -423,6 +421,9 @@ impl Link {
                 }
             }
         }
+        if symbol.kind == STT_GNU_IFUNC {
+            return Err("indirect function is unsupported");
+        }
         if symbol.section == SHN_ABS && !tls {
             return Ok(Some(symbol.value));
         }
@@ -440,6 +441,19 @@ impl Link {
         Ok(Some(
             self.script.base + section.output_offset + symbol.value,
         ))
+    }
+
+    /// Where a call goes: the stub, if another object may have the function.
+    fn branch_address(
+        &self,
+        object: usize,
+        index: u32,
+    ) -> std::result::Result<Option<u64>, &'static str> {
+        let symbol = &self.objects[object].symbols[index as usize];
+        match self.stub_address(&symbol.name) {
+            Some(address) if symbol.binding != STB_LOCAL => Ok(Some(address)),
+            _ => self.symbol_address(object, index, false),
+        }
     }
 
     pub(crate) fn relocate(&self, image: &mut Image) -> Result<()> {
@@ -534,7 +548,12 @@ impl Link {
         }
         let field = field_offset(target, rela, width)?;
         let tls = matches!(rela.kind, R_TPOFF32 | R_TPOFF64);
-        let symbol_address = self.symbol_address(object, rela.symbol, tls)?.unwrap_or(0);
+        let symbol_address = if rela.kind == R_PLT32 {
+            self.branch_address(object, rela.symbol)?
+        } else {
+            self.symbol_address(object, rela.symbol, tls)?
+        }
+        .unwrap_or(0);
         let value = if gotpcrel(rela.kind) {
             self.write_got_slot(image, object, rela.symbol, symbol_address)?
                 .wrapping_sub(field)
@@ -600,10 +619,25 @@ impl Link {
             kind,
             R_AARCH64_TLSLE_ADD_TPREL_HI12 | R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
         );
-        let symbol = self.symbol_address(input.0, rela.symbol, tls)?;
-        if symbol.is_none() && kind == R_AARCH64_CALL26 {
-            // AAELF64 §5.7.7: an unresolved weak call falls through.
+        let symbol = if aarch64_long_branch(kind) {
+            self.branch_address(input.0, rela.symbol)?
+        } else {
+            self.symbol_address(input.0, rela.symbol, tls)?
+        };
+        if symbol.is_none() && aarch64_long_branch(kind) {
+            // AAELF64 §5.7.7: an unresolved weak call falls through. It leaves the jump open, and
+            // Debian's ld does the same with it.
             image.bytes[range].copy_from_slice(&0xd503_201fu32.to_le_bytes()); // NOP
+            return Ok(());
+        }
+        if symbol.is_none()
+            && kind == R_AARCH64_ADR_PREL_PG_HI21
+            && (0..4096).contains(&rela.addend)
+        {
+            // AAELF64 §5.7.6 allows a MOV of zero, so that the ADD after it gives address zero.
+            let word =
+                u32::from_le_bytes(image.bytes[range.clone()].try_into().expect("four bytes"));
+            image.bytes[range].copy_from_slice(&(0xd280_0000 | word & 31).to_le_bytes()); // MOVZ
             return Ok(());
         }
         // AAELF64 §5.6.1 defines S for unresolved weak references.

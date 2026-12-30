@@ -430,6 +430,31 @@ impl Layout {
         Ok(([text, rodata, data], tls))
     }
 
+    /// The alignment of a load is that of its strictest section (gABI §7.1), or a page.
+    fn load_alignment(&self, link: &Link, load: LoadRole) -> u64 {
+        let phases = [
+            Phase::Text,
+            Phase::Rodata,
+            Phase::Data,
+            Phase::Tdata,
+            Phase::Tbss,
+            Phase::Bss,
+        ];
+        let orphans = phases
+            .into_iter()
+            .zip(&self.orphans)
+            .filter(|(phase, _)| phase.load() == load)
+            .flat_map(|(_, orphans)| orphans)
+            .map(|&id| link.section(id).header.alignment);
+        self.outputs
+            .iter()
+            .flatten()
+            .filter(|output| output.phase.load() == load)
+            .map(|output| output.header.alignment)
+            .chain(orphans)
+            .fold(PAGE_SIZE, u64::max)
+    }
+
     fn define_script_symbols(&self, link: &mut Link) -> Result<()> {
         let script = &link.script;
         let mut assignments = BTreeMap::new();
@@ -925,8 +950,15 @@ impl Image {
         let programs = self
             .loads
             .iter()
-            .zip([PF_R | PF_X, PF_R, PF_R | PF_W])
-            .map(|(load, flags)| load.header(PT_LOAD, flags, base, PAGE_SIZE));
+            .zip([
+                (PF_R | PF_X, LoadRole::Text),
+                (PF_R, LoadRole::Rodata),
+                (PF_R | PF_W, LoadRole::Data),
+            ])
+            .map(|(load, (flags, role))| {
+                let alignment = self.layout.load_alignment(link, role);
+                load.header(PT_LOAD, flags, base, alignment)
+            });
         let tls = self.tls.as_ref().map(|tls| {
             let mut header = tls.load.header(PT_TLS, PF_R, base, tls.alignment);
             if header.file_size == 0 {
