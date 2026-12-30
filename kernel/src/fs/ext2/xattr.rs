@@ -155,7 +155,7 @@ pub(super) fn behind(raw: &[u8]) -> Result<Option<usize>, &'static str> {
 /// Say in the log that inode `ino` has damaged attributes, once for a volume:
 /// inode 0, which there is not, is held from then on.
 fn tell<B: BlockDevice + ?Sized>(device: &B, ino: u32) {
-    if super::reclaim::hold(device, true, 0) {
+    if super::reclaim::hold_surely(device, true, 0) {
         log::warn!("ext2: the extended attributes of inode {} are damaged; run e2fsck on this disk", ino);
     }
 }

@@ -114,6 +114,9 @@ impl Ext2Fs {
         superblock.decrement_free_inodes();
         image[offset..offset + 4].copy_from_slice(&ino.to_le_bytes());
         let mut contents = Vec::new();
+        if node.is_file() && superblock.makes_extents() {
+            node.begin_extents();
+        }
         let block_claim = match block {
             None => None,
             Some(fill) => {
@@ -124,8 +127,13 @@ impl Ext2Fs {
                     .map_err(|_| "No memory for new block")?;
                 contents.resize(size, 0);
                 fill(ino, &mut contents);
-                node.i_block[0] = claim.number;
-                node.i_blocks = (size / 512) as u32;
+                if superblock.makes_extents() {
+                    node.begin_extents();
+                    node.first_extent(claim.number);
+                } else {
+                    node.i_block[0] = claim.number;
+                }
+                node.count_blocks(&superblock, 1);
                 Some(claim)
             }
         };
@@ -173,8 +181,8 @@ impl Ext2Fs {
             old: replaced,
             new: node,
         });
-        // A new directory may get the first block of one that is gone.
-        self.dir_names.forget_block(node.i_block[0]);
+        // A new directory may get the first block or the number of one that is gone.
+        self.dir_names.forget(&Ext2Inode { i_osd1: ino, ..node });
         let names = self.dir_names.take(parent_inode);
         self.plan_blocks(parent_inode, *base, data, &image, offset, Role::NamesNew, &mut writes)?;
         writes

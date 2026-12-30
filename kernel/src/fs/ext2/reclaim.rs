@@ -6,7 +6,7 @@
 use super::file::TailBatch;
 use super::{Ext2Fs, Ext2Inode};
 use crate::block::{BlockDevice, BlockError};
-use alloc::{collections::BTreeMap, sync::{Arc, Weak}};
+use alloc::{sync::{Arc, Weak}, vec::Vec};
 use spin::Mutex;
 
 /// Bound one tail snapshot; the caller also budgets staging across orphans.
@@ -19,31 +19,90 @@ pub(super) const BATCH_BLOCKS: usize = 1024;
 /// write that fails can have landed, so until a next try has ended well nobody
 /// else sets a bit that this try would clear. Without a next try it is held
 /// until the volume is mounted anew.
-static QUARANTINE: Mutex<BTreeMap<(usize, bool, u32), usize>> = Mutex::new(BTreeMap::new());
+static QUARANTINE: Mutex<Quarantine> = Mutex::new(Quarantine { held: Vec::new(), all: None });
 
-/// Do not hand out inode (`inode`) or block `number`. Returns whether nobody
-/// held it before.
-pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
-    let (mut held, key) = (QUARANTINE.lock(), (device_key(device), inode, number));
-    let before = held.get(&key).copied().unwrap_or(0);
-    held.insert(key, before + 1);
-    before == 0
+/// An inode (`true`) or a block of a device.
+type Number = (usize, bool, u32);
+
+struct Quarantine {
+    /// In order, each once.
+    held: Vec<(Number, u32)>,
+    /// A device of which nothing at all is handed out: something was to be held
+    /// and there was no memory to say what.
+    all: Option<usize>,
 }
 
-/// Take one `hold` back.
-fn let_go<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) {
-    let (mut held, key) = (QUARANTINE.lock(), (device_key(device), inode, number));
-    match held.get_mut(&key) {
-        Some(count) if *count > 1 => *count -= 1,
-        _ => _ = held.remove(&key),
+impl Quarantine {
+    fn find(&self, number: Number) -> Result<usize, usize> {
+        self.held.binary_search_by_key(&number, |(held, _)| *held)
     }
+}
+
+/// Do not hand out `numbers`, inodes (`inode`) or blocks. Without the memory for
+/// that none is held.
+pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, numbers: &[u32]) -> Result<(), &'static str> {
+    let (mut quarantine, device) = (QUARANTINE.lock(), device_key(device));
+    let held = &mut quarantine.held;
+    held.try_reserve(numbers.len()).map_err(|_| "No memory for ext2 reclamation")?;
+    held.extend(numbers.iter().map(|number| ((device, inode, *number), 1)));
+    held.sort_unstable();
+    held.dedup_by(|next, first| {
+        let is_same = next.0 == first.0;
+        first.1 += if is_same { next.1 } else { 0 };
+        is_same
+    });
+    Ok(())
+}
+
+/// `hold` one that nobody is to have whatever happens. Returns whether nobody held
+/// it before.
+pub(super) fn hold_surely<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
+    let is_first = !quarantined(device, inode, number);
+    if hold(device, inode, &[number]).is_err() {
+        log::warn!("ext2: no memory to keep a block or an inode from use, so nothing is handed out until the next mount");
+        QUARANTINE.lock().all = Some(device_key(device));
+    }
+    is_first
+}
+
+/// Take one `hold` of each back.
+fn let_go<B: BlockDevice + ?Sized>(device: &B, inode: bool, numbers: &[u32]) {
+    let (mut quarantine, device) = (QUARANTINE.lock(), device_key(device));
+    for number in numbers {
+        if let Ok(at) = quarantine.find((device, inode, *number)) {
+            quarantine.held[at].1 -= 1;
+        }
+    }
+    quarantine.held.retain(|(_, count)| *count != 0);
 }
 
 /// Forget what was held of a device that is no longer mounted.
 #[cfg_attr(test, allow(dead_code))]
 pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
-    let key = device_key(device);
-    QUARANTINE.lock().retain(|(of, _, _), _| *of != key);
+    let (mut quarantine, key) = (QUARANTINE.lock(), device_key(device));
+    quarantine.held.retain(|((of, _, _), _)| *of != key);
+    quarantine.all = quarantine.all.filter(|of| *of != key);
+}
+
+pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
+    let (quarantine, device) = (QUARANTINE.lock(), device_key(device));
+    quarantine.all == Some(device) || quarantine.find((device, inode, number)).is_ok()
+}
+
+/// Set the bits of the blocks that are held in `map`, where the first bit is
+/// block `first`.
+pub(super) fn mark_quarantined<B: BlockDevice + ?Sized>(device: &B, first: u32, map: &mut [u8]) {
+    let (quarantine, device) = (QUARANTINE.lock(), device_key(device));
+    if quarantine.all == Some(device) {
+        map.fill(0xff);
+        return;
+    }
+    let from = quarantine.held.partition_point(|(number, _)| *number < (device, false, first));
+    for ((_, _, number), _) in quarantine.held[from..].iter().take_while(|((of, inode, _), _)| *of == device && !inode) {
+        let bit = (number - first) as usize;
+        let Some(byte) = map.get_mut(bit / 8) else { break };
+        *byte |= 1 << (bit % 8);
+    }
 }
 
 /// A block of extended attributes starts with this and the count of the inodes
@@ -147,8 +206,9 @@ impl Attributes {
             shared.leave(fs)?;
             return Ok(true);
         }
-        self.release = Some(super::block_group::OrphanBlockRelease::prepare(device, &[block], &fs.superblock, &fs.block_groups)?);
-        hold(device, false, block);
+        let release = super::block_group::OrphanBlockRelease::prepare(device, &[block], &fs.superblock, &fs.block_groups)?;
+        hold(device, false, &[block])?;
+        self.release = Some(release);
         Ok(false)
     }
 }
@@ -156,11 +216,15 @@ impl Attributes {
 /// What gives back no block of a file says why.
 pub(super) const NAMED_TWICE: &str = "Block map names a block twice";
 
-/// The words of an inode that point to blocks. Fast symlinks keep their target
-/// there, and device, FIFO and socket inodes own no blocks.
-fn map_of(inode: &Ext2Inode, superblock: &super::Ext2Superblock) -> [u32; 15] {
-    let mapped = inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(superblock));
-    if mapped { inode.i_block } else { [0; 15] }
+/// The inode with nothing but blocks in the words that point to blocks. Fast
+/// symlinks keep their target there, and device, FIFO and socket inodes own no
+/// blocks.
+pub(super) fn mapped(mut inode: Ext2Inode, superblock: &super::Ext2Superblock) -> Ext2Inode {
+    if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(superblock))) {
+        inode.i_block = [0; 15];
+        inode.i_flags &= !super::ext4::EXTENTS;
+    }
+    inode
 }
 
 impl Ext2Fs {
@@ -171,8 +235,12 @@ impl Ext2Fs {
     /// the block would go to another file while this one still has it. Which of
     /// them is right only a checker can tell, so nothing is given back then.
     pub(super) fn sound_map(&self, ino: u32, inode: &Ext2Inode) -> Result<usize, &'static str> {
-        let map = map_of(inode, &self.superblock);
-        super::file::tree_names(self.device.as_ref(), &self.superblock, map, inode.i_file_acl)
+        let names = super::file::tree_names(self.device.as_ref(), &self.superblock, &mapped(*inode, &self.superblock));
+        if names == Err(super::extents::DAMAGED) {
+            log::warn!("ext4: the tree of the blocks of inode {} is damaged, and keeps them; run e2fsck on this disk", ino);
+            return Err(NAMED_TWICE);
+        }
+        names
             .map_err(super::block_group::device_error("Failed to read mapped block pointer"))?
             .map_err(|block| {
                 log::warn!("ext2: inode {} names block {} twice, and keeps its blocks; run e2fsck on this disk", ino, block);
@@ -183,12 +251,6 @@ impl Ext2Fs {
 
 fn device_key<B: BlockDevice + ?Sized>(device: &B) -> usize {
     device.identity()
-}
-
-pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, number: u32) -> bool {
-    QUARANTINE
-        .lock()
-        .contains_key(&(device_key(device), inode, number))
 }
 
 pub(super) enum ReclaimError {
@@ -293,20 +355,19 @@ pub(super) struct Reclaim {
 
 impl Reclaim {
     pub fn prepare(fs: &Ext2Fs, ino: u32) -> Result<Self, ReclaimError> {
-        let mut inode = fs.read_inode(ino).map_err(unfinished)?;
+        let mut inode = mapped(fs.read_inode(ino).map_err(unfinished)?, &fs.superblock);
         if inode.i_links_count != 0 {
             return Err(ReclaimError::Abandon("inode is linked"));
         }
         let named = fs.sound_map(ino, &inode).map_err(|error| {
             if error == NAMED_TWICE { ReclaimError::Abandon(error) } else { unfinished(error) }
         })?;
-        inode.i_block = map_of(&inode, &fs.superblock);
         let attributes = Attributes::new(inode.i_file_acl);
         inode.i_file_acl = 0;
         inode.i_size = 0;
         inode.i_dir_acl = 0;
         inode.i_dtime = crate::time::current_unix_time() as u32;
-        hold(fs.device.as_ref(), true, ino);
+        hold(fs.device.as_ref(), true, &[ino]).map_err(unfinished)?;
         Ok(Self {
             inode,
             batch: None,
@@ -353,7 +414,7 @@ impl Reclaim {
             let tail = super::file::take_tail_blocks(
                 fs.device.as_ref(),
                 &fs.superblock,
-                self.inode.i_block,
+                &self.inode,
                 BATCH_BLOCKS.min(*budget).min(self.named + 1),
                 self.keep,
             )
@@ -364,11 +425,9 @@ impl Reclaim {
                 self.tree_done = true;
                 return Err(ReclaimError::Retry);
             }
+            hold(fs.device.as_ref(), false, &tail.blocks).map_err(unfinished)?;
             self.named -= tail.blocks.len();
-            *budget -= tail.blocks.len().max(1);
-            for block in &tail.blocks {
-                hold(fs.device.as_ref(), false, *block);
-            }
+            *budget = budget.saturating_sub(tail.blocks.len().max(1));
             self.batch = Some(Batch {
                 tail,
                 published: false,
@@ -395,10 +454,7 @@ impl Reclaim {
             .map_err(failed)?;
             let mut published = *inode;
             published.i_block = batch.tail.pointers;
-            let sectors = (fs.superblock.block_size() / 512) as u32;
-            published.i_blocks = published
-                .i_blocks
-                .saturating_sub(batch.tail.blocks.len() as u32 * sectors);
+            published.add_blocks(&fs.superblock, -(batch.tail.blocks.len() as i64));
             published
                 .write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups)
                 .map_err(failed)?;
@@ -456,9 +512,7 @@ impl Reclaim {
             if !batch.tail.blocks.is_empty() {
                 persist_counts(fs)?;
             }
-            for block in &batch.tail.blocks {
-                let_go(fs.device.as_ref(), false, *block);
-            }
+            let_go(fs.device.as_ref(), false, &batch.tail.blocks);
             self.tree_done = batch.tail.complete;
             self.batch = None;
             if !self.tree_done && self.free_inode { return Ok(false); }
@@ -472,11 +526,10 @@ impl Reclaim {
             let retained = super::file::count_tree_blocks(
                 fs.device.as_ref(),
                 &fs.superblock,
-                self.inode.i_block,
+                &self.inode,
             )
             .map_err(failed)?;
-            self.inode.i_blocks = (retained + u32::from(self.inode.i_file_acl != 0))
-                * (fs.superblock.block_size() / 512) as u32;
+            self.inode.count_blocks(&fs.superblock, retained + u32::from(self.inode.i_file_acl != 0));
             self.inode
                 .write_to(fs.device.as_ref(), ino, &fs.superblock, &fs.block_groups)
                 .map_err(failed)?;
@@ -509,9 +562,9 @@ impl Reclaim {
         }
         persist_counts(fs)?;
         if self.attributes.release.is_some() {
-            let_go(fs.device.as_ref(), false, self.attributes.block);
+            let_go(fs.device.as_ref(), false, &[self.attributes.block]);
         }
-        let_go(fs.device.as_ref(), true, ino);
+        let_go(fs.device.as_ref(), true, &[ino]);
         Ok(true)
     }
 }

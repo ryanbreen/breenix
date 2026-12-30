@@ -2,6 +2,7 @@
 //! nothing wrong with, and damage that no operation may stop the kernel over.
 use crate::damage::{damage, Random};
 use crate::ext2::{dir::raw_entries, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock, EXT2_ROOT_INO};
+use crate::ext2::write::Preallocation;
 use crate::indexed::{e2fsprogs, folder, Disk};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +25,7 @@ pub fn disk(bytes: Vec<u8>) -> Disk {
     disk
 }
 
-fn resize(fs: &mut Ext2Fs, ino: u32, size: u64) -> Result<(), &'static str> {
+pub fn resize(fs: &mut Ext2Fs, ino: u32, size: u64) -> Result<(), &'static str> {
     match fs.begin_resize_file_as(ino, size, false)? {
         Some(ticket) => fs.finish_host_shrink(ticket),
         None => Ok(()),
@@ -163,6 +164,32 @@ pub fn mix(folder: &Path, disk: &Disk, seed: usize, shared: bool, kind: &str) {
                             files.insert(name, data);
                         }
                         Err(_) => assert!(files.contains_key(&picked)),
+                    }
+                }
+                7 if !picked.is_empty() => {
+                    // Room beforehand, for which a full disk gives nothing.
+                    let data = files.get_mut(&picked).unwrap();
+                    let ino = fs.resolve_path(&format!("/work/{picked}")).unwrap();
+                    let (at, length) = (random.below(data.len() + 5000), 1 + random.below(60_000));
+                    let mut room = Preallocation::new(&mut fs, ino, at as u64, length as u64).unwrap();
+                    let done = loop {
+                        match room.advance(&mut fs, ino, 0, false) {
+                            Ok(false) => {}
+                            done => break done,
+                        }
+                    };
+                    match done {
+                        Ok(_) => {
+                            room.succeeded(&mut fs);
+                            data.resize(data.len().max(at + length), 0);
+                        }
+                        Err(error) => {
+                            assert_eq!(error, "No free blocks available");
+                            drop(room);
+                            if let Some(ticket) = fs.begin_give_back(ino).unwrap() {
+                                fs.finish_host_shrink(ticket).unwrap();
+                            }
+                        }
                     }
                 }
                 _ => {}

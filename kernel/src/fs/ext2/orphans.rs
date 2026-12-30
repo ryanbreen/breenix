@@ -165,9 +165,7 @@ impl Ext2Fs {
         let (mut keep, mut attributes) = (0, None);
         if is_gone {
             // The words of others are no block numbers.
-            if !(inode.is_file() || inode.is_dir() || (inode.is_symlink() && !inode.is_fast_link(&self.superblock))) {
-                inode.i_block = [0; 15];
-            }
+            inode = super::reclaim::mapped(inode, &self.superblock);
             attributes = Shared::read(self, inode.i_file_acl)?;
             if attributes.as_ref().is_some_and(|shared| shared.sharers() <= 1) {
                 self.release(&[inode.i_file_acl])?;
@@ -196,7 +194,7 @@ impl Ext2Fs {
                 .map_err(device_error(FAILED))?;
         }
         loop {
-            let tail = take_tail_blocks(self.device.as_ref(), &self.superblock, inode.i_block, BATCH_BLOCKS, keep)
+            let tail = take_tail_blocks(self.device.as_ref(), &self.superblock, &inode, BATCH_BLOCKS, keep)
                 .map_err(device_error(FAILED))?;
             self.release(&tail.blocks)?;
             self.sync()?;
@@ -205,11 +203,11 @@ impl Ext2Fs {
             if tail.complete {
                 break;
             }
-            inode.i_blocks = inode.i_blocks.saturating_sub((tail.blocks.len() * size / 512) as u32);
+            inode.add_blocks(&self.superblock, -(tail.blocks.len() as i64));
             self.write_inode_disk(ino, &inode)?;
         }
-        let left = count_tree_blocks(self.device.as_ref(), &self.superblock, inode.i_block).map_err(device_error(FAILED))?;
-        inode.i_blocks = (left + u32::from(inode.i_file_acl != 0)) * (size / 512) as u32;
+        let left = count_tree_blocks(self.device.as_ref(), &self.superblock, &inode).map_err(device_error(FAILED))?;
+        inode.count_blocks(&self.superblock, left + u32::from(inode.i_file_acl != 0));
         inode.i_dtime = if is_gone { crate::time::current_unix_time() as u32 } else { 0 };
         self.write_inode_disk(ino, &inode)?;
         if let Some(mut shared) = attributes {

@@ -124,6 +124,21 @@ impl Ext2Superblock {
         each.min(all.saturating_sub(group.saturating_mul(each))) as usize
     }
 
+    /// Where `group` has the superblock or a copy of it, the descriptors behind that
+    /// with the room for more, and those that lie in the groups that they describe:
+    /// the first block of each and how many, or 0. The descriptors of the filesystem
+    /// are `blocks`, with `in_block` in each.
+    pub(super) fn copies(&self, group: u64, in_block: usize, blocks: u32) -> [(u64, u64); 3] {
+        let first = u64::from(self.s_first_data_block) + group * u64::from(self.s_blocks_per_group);
+        let together = self.descriptors_together().min(blocks);
+        let has_superblock = u64::from(self.has_superblock(group));
+        let behind = u64::from(together) + u64::from(word(&{ self.identity }, 0xce - 104));
+        // The first two groups of those that a block describes have it, and the last.
+        let (part, place) = (group / in_block as u64, group % in_block as u64);
+        let spread = part >= u64::from(together) && [0, 1, in_block as u64 - 1].contains(&place);
+        [(first, has_superblock), (first + 1, has_superblock * behind), (first + has_superblock, u64::from(spread))]
+    }
+
     /// Mark in the bitmap `map` of the blocks of group `index` what the filesystem
     /// itself is made of there.
     fn mark_own(&self, groups: &[Ext2BlockGroupDesc], index: usize, map: &mut [u8]) {
@@ -138,16 +153,8 @@ impl Ext2Superblock {
         let size = self.block_size();
         let in_block = size / self.descriptor_size().unwrap_or(32);
         let blocks = groups.len().div_ceil(in_block) as u32;
-        // The descriptors that lie behind each superblock, the room for more, and
-        // those that lie in the groups that they describe: the first two and the last.
-        let together = self.descriptors_together().min(blocks);
-        let has_superblock = u64::from(self.has_superblock(index as u64));
-        if has_superblock != 0 {
-            mark(first, 1);
-            mark(first + 1, u64::from(together) + u64::from(word(&{ self.identity }, 0xce - 104)));
-        }
-        if index / in_block >= together as usize && [0, 1, in_block - 1].contains(&(index % in_block)) {
-            mark(first + has_superblock, 1);
+        for (block, count) in self.copies(index as u64, in_block, blocks) {
+            mark(block, count);
         }
         let table = (self.s_inodes_per_group as usize * self.inode_size()).div_ceil(size) as u64;
         for group in groups {

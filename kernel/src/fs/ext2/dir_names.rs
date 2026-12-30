@@ -32,11 +32,11 @@ pub(super) struct Records {
 
 pub(super) struct DirNames(SpinLock<Vec<Names>>);
 
-/// One directory, known by its first block, which no other can have. One that
-/// ext4 maps by extents has no such number in its inode, and is read whole. A new
-/// directory that gets the first block of one that is gone has it forgotten.
+/// One directory, known by its first block, which no other can have, or by its
+/// number if its blocks are in extents (`key`). A new directory that gets that of one
+/// that is gone has it forgotten.
 pub(super) struct Names {
-    first: u32,
+    key: Key,
     /// A hash, and a block of the directory plus 1. 0 is a free place.
     table: Vec<(u32, u32)>,
     used: usize,
@@ -50,6 +50,14 @@ struct Places {
     room: Option<usize>,
 }
 
+type Key = (bool, u32);
+
+fn key(dir: &Ext2Inode) -> Key {
+    let has_extents = dir.i_flags & super::ext4::EXTENTS != 0;
+    let first = { dir.i_block }[0];
+    (has_extents, if has_extents { dir.i_osd1 } else { first })
+}
+
 fn hash(name: &[u8]) -> u32 {
     let hash = name.iter().fold(0x811c_9dc5u32, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193));
     (hash ^ (hash >> 15)).wrapping_mul(0x2c1b_3c6d)
@@ -58,7 +66,7 @@ fn hash(name: &[u8]) -> u32 {
 impl Names {
     /// None when the records are damaged or memory is short.
     /// `lost` bytes of a block are no room once the directory is changed.
-    fn read(first: u32, data: &[u8], block_size: usize, lost: u16) -> Option<Self> {
+    fn read(key: Key, data: &[u8], block_size: usize, lost: u16) -> Option<Self> {
         let count = dir::raw_entries(data).try_fold(0usize, |count, entry| entry.ok().map(|_| count + 1))?;
         let size = (count * 2).next_power_of_two().max(256);
         if size > MOST {
@@ -69,7 +77,7 @@ impl Names {
         table.resize(size, (0, 0));
         room.try_reserve_exact(data.len() / block_size + 1).ok()?;
         room.extend(data.chunks(block_size).map(|block| dir::most_room(block).saturating_sub(lost)));
-        let mut names = Self { first, table, used: 0, room };
+        let mut names = Self { key, table, used: 0, room };
         for entry in dir::raw_entries(data) {
             let entry = entry.ok()?;
             names.insert(hash(entry.name), (entry.offset / block_size) as u32).then_some(())?;
@@ -131,23 +139,19 @@ impl DirNames {
     /// Take the directory out, for a change that puts it back or that nobody
     /// describes.
     pub(super) fn take(&self, dir: &Ext2Inode) -> Option<Names> {
-        let first = { dir.i_block }[0];
         let mut kept = self.0.lock();
-        let at = kept.iter().position(|names| names.first == first)?;
+        let at = kept.iter().position(|names| names.key == key(dir))?;
         Some(kept.remove(at))
     }
 
-    pub(super) fn forget_block(&self, first: u32) {
-        let mut kept = self.0.lock();
-        let gone = kept.iter().position(|names| names.first == first).map(|at| kept.remove(at));
-        drop(kept);
-        drop(gone);
+    pub(super) fn forget(&self, dir: &Ext2Inode) {
+        drop(self.take(dir));
     }
 
     /// The last one put here is the last one to go.
     fn put(&self, names: Names) {
         let mut kept = self.0.lock();
-        let gone = if kept.iter().any(|held| held.first == names.first) || kept.try_reserve(1).is_err() {
+        let gone = if kept.iter().any(|held| held.key == names.key) || kept.try_reserve(1).is_err() {
             Some(names)
         } else {
             let old = (kept.len() == KEPT).then(|| kept.remove(0));
@@ -192,13 +196,13 @@ impl Ext2Fs {
     fn places_of(&self, inode: &Ext2Inode, name: &[u8]) -> Option<Places> {
         let size = self.superblock.block_size();
         let blocks = usize::try_from(inode.size()).ok()? / size;
-        let first = { inode.i_block }[0];
-        if blocks < LEAST || !inode.is_dir() || first == 0 || inode.has_extents(&self.superblock) {
+        let key = key(inode);
+        if blocks < LEAST || !inode.is_dir() || key.1 == 0 {
             return None;
         }
         let look = || {
             let kept = self.dir_names.0.lock();
-            let names = kept.iter().find(|names| names.first == first)?;
+            let names = kept.iter().find(|names| names.key == key)?;
             Some((names.room.len() == blocks).then(|| names.look(name)).flatten())
         };
         if let Some(found) = look() {
@@ -213,7 +217,7 @@ impl Ext2Fs {
         // A block without the place for a checksum gets it with the change (`drop_index`).
         let is_short = inode.i_flags & super::EXT2_INDEX_FL != 0 || !super::folders::have_ends(&data, 0, size);
         let lost = if self.superblock.seed().is_some() && is_short { 12 } else { 0 };
-        self.dir_names.put(Names::read(first, &data, size, lost)?);
+        self.dir_names.put(Names::read(key, &data, size, lost)?);
         look().flatten()
     }
 

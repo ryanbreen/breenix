@@ -32,6 +32,8 @@ pub mod durability;
 pub mod errno;
 #[path = "../../../kernel/src/fs/ext2/ext4.rs"]
 mod ext4;
+#[path = "../../../kernel/src/fs/ext2/extents.rs"]
+mod extents;
 #[path = "../../../kernel/src/fs/ext2/folders.rs"]
 pub mod folders;
 #[path = "../../../kernel/src/fs/ext2/groups.rs"]

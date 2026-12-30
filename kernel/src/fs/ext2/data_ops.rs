@@ -73,7 +73,14 @@ impl Ext2Fs {
         }
     }
 
-    /// The largest size a file can have here; a longer one is EFBIG. The
+    /// The largest size a new file can have here; a longer one is EFBIG.
+    pub fn max_file_size(&self) -> u64 {
+        self.largest(self.superblock.makes_extents())
+    }
+
+    /// The largest size of a file, whose blocks are in a tree of extents or not. An
+    /// extent counts the blocks of the file in 32 bits, and with the feature
+    /// huge_file nothing else ends it. Otherwise the
     /// format sets two limits (Dave Poirier, The Second Extended File System,
     /// "Inode Table"), and the lower one holds:
     /// - the blocks the pointers reach: 12 from the inode itself, and one, two,
@@ -82,8 +89,11 @@ impl Ext2Fs {
     ///   pays for the pointer blocks too. A file of `n` blocks needs at most
     ///   `n / p` of them that point to data, `n / p²` that point to those, and
     ///   one more above, with `p` pointers in a block.
-    pub fn max_file_size(&self) -> u64 {
+    pub(super) fn largest(&self, has_extents: bool) -> u64 {
         let size = self.superblock.block_size() as u64;
+        if has_extents && self.superblock.counts_many_sectors() {
+            return u64::from(u32::MAX) * size;
+        }
         let p = size / 4;
         let reached = 12 + p + p * p + p * p * p;
         let counted = u64::from(u32::MAX) / (size / 512);
@@ -99,7 +109,7 @@ impl Ext2Fs {
     ) -> Result<Option<reclaim::Reclaim>, &'static str> {
         self.check_shrink(inode_num)?;
         let mut inode = self.read_inode(inode_num)?;
-        if !inode.is_file() || length > self.max_file_size() {
+        if !inode.is_file() || length > self.largest(inode.has_extents(&self.superblock)) {
             return Err("Invalid file size or type");
         }
         inode.check_count()?;

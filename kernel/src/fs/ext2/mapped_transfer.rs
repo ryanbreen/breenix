@@ -79,6 +79,15 @@ impl DataFile {
             if end > fs.max_file_size() { return Err("File too large"); }
             let inode = fs.read_inode(self.handle.object.key.inode)?;
             inode.check_count()?;
+            if inode.has_extents(&fs.superblock) {
+                // A run of blocks gets its place, its bytes, and its extent at once.
+                let range = if new {
+                    file::RangeData::Preallocate { len: bytes.len() as u64, extend: false }
+                } else {
+                    file::RangeData::Write(bytes)
+                };
+                return fs.store_mapped(self.handle.object.key.inode, offset, range);
+            }
             let before = super::directory_io::copy(&fs.block_groups)?;
             commit_groups = super::directory_io::copy(&fs.block_groups)?;
             let metadata = file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups);

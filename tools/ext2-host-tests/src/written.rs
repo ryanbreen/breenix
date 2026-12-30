@@ -10,7 +10,7 @@ use crate::indexed::{e2fsprogs, folder, Disk};
 use std::path::{Path, PathBuf};
 
 /// Options of mke2fs for each format that is written, and the size of the disk.
-const KINDS: [(&str, &[&str], &str); 13] = [
+const KINDS: [(&str, &[&str], &str); 17] = [
     ("inodes", &["-t", "ext2", "-b", "1024", "-I", "256", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
     ("groups", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg"], "3M"),
     // Many small groups, whose bitmaps are not all in the first.
@@ -26,6 +26,10 @@ const KINDS: [(&str, &[&str], &str); 13] = [
     ("checksums, 64 bits, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-O", "^has_journal"], "3M"),
     ("checksums, 64 bits, small groups", &["-t", "ext4", "-b", "1024", "-g", "256", "-N", "256", "-O", "^has_journal,meta_bg,^resize_inode"], "3M"),
     ("large inodes", &["-t", "ext2", "-b", "4096", "-I", "512", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
+    ("extents", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "extent,^has_journal,^64bit,^metadata_csum,uninit_bg"], "3M"),
+    ("extents, checksums", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "extent,^has_journal"], "3M"),
+    ("extents, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-O", "extent,^has_journal"], "4M"),
+    ("extents, small groups", &["-t", "ext4", "-b", "1024", "-g", "256", "-N", "256", "-O", "extent,^has_journal,meta_bg,^resize_inode"], "3M"),
 ];
 
 fn bytes(disk: &Disk) -> Vec<u8> {
@@ -69,8 +73,9 @@ fn empty(folder: &Path, options: &[&str], size: &str) -> Vec<u8> {
     std::fs::read(&image).unwrap()
 }
 
+/// Whether mke2fs makes its folders with extents, though the disk is to have none.
 fn has_extents(options: &[&str]) -> bool {
-    options.contains(&"ext4") && !options.iter().any(|option| option.contains("^extent"))
+    options.contains(&"ext4") && !options.iter().any(|option| option.contains("^extent") || option.starts_with("extent,"))
 }
 
 /// A tree on the disk and its equal on the host.
@@ -332,7 +337,7 @@ fn ten_thousand_damaged_disks_that_are_written_stop_nothing() {
     const BEHIND: usize = 64 << 10;
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("written-damaged");
-    let images = [1, 2, 4, 5, 6, 7, 9, 11].map(|kind| {
+    let images = [1, 2, 4, 5, 6, 7, 9, 11, 13, 14, 15, 16].map(|kind| {
         let (name, options, size) = KINDS[kind];
         let disk = disk(empty(&folder, options, size));
         let tree = folder.join(name);
@@ -519,9 +524,10 @@ fn groups_that_lie_on_each_other_are_not_written() {
     let word = |at: usize| u32::from_le_bytes(made[at..at + 4].try_into().unwrap());
     let blocks = word(1024 + 4);
     assert!(!open_disk(&disk(made.clone()), false).unwrap().is_read_only());
-    // The bitmaps and the inodes of the second group.
+    // The bitmaps and the inodes of the second group, which has the first copy of the
+    // superblock and of the descriptors.
     for (field, value) in [
-        (0, 1), (0, 2), (0, word(2048 + 8) + 1), (0, blocks), (0, u32::MAX), (4, word(2048 + 32)), (4, 0), (8, word(2048 + 8)), (8, word(2048 + 4)), (8, blocks - 1),
+        (0, 1), (0, 2), (0, 1025), (4, 1026), (0, word(2048 + 8) + 1), (0, blocks), (0, u32::MAX), (4, word(2048 + 32)), (4, 0), (8, word(2048 + 8)), (8, word(2048 + 4)), (8, blocks - 1),
     ] {
         let mut bytes_of = made.clone();
         bytes_of[2048 + 32 + field..][..4].copy_from_slice(&value.to_le_bytes());
@@ -572,7 +578,7 @@ fn damaged_attributes_are_not_given_back() {
 /// A file with more blocks than we can count keeps their count, and its blocks,
 /// whoever wants to write it.
 #[test]
-fn a_file_with_too_many_blocks_is_not_written() {
+fn a_count_of_48_bits_is_kept_and_an_impossible_one_not_changed() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("written-many");
     let (_, options, size) = KINDS[12];
@@ -585,11 +591,18 @@ fn a_file_with_too_many_blocks_is_not_written() {
     drop(fs);
     // The high half of the count.
     disk.bytes.lock().unwrap()[place + 116] = 1;
+    let mut fs = open_disk(&disk, false).unwrap();
+    fs.write_file_range(ino, 0, &[2; 100]).unwrap();
+    assert_eq!(fs.read_inode(ino).unwrap().sectors(), (1 << 32) + 40);
+    fs.sync().unwrap();
+    drop(fs);
+    assert_eq!(bytes(&disk)[place + 116..place + 118], [1, 0]);
+    disk.bytes.lock().unwrap()[place + 116..place + 118].fill(0xff);
+    disk.bytes.lock().unwrap()[place + 28..place + 32].fill(0xff);
     let blocks = || [bytes(&disk)[place + 28..place + 32].to_vec(), bytes(&disk)[place + 40..place + 118].to_vec()].concat();
     let before = blocks();
     let mut fs = open_disk(&disk, false).unwrap();
     let inode = fs.read_inode(ino).unwrap();
-    assert_eq!({ inode.i_blocks }, u32::MAX);
     assert_eq!(fs.write_file_range(ino, 0, &[2; 100]), Err("File too large"));
     assert!(fs.begin_resize_file_as(ino, 100, false).is_err());
     let device = std::sync::Arc::new(PinnedDevice(Box::new(disk.clone())));
