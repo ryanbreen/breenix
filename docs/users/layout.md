@@ -122,6 +122,15 @@ leaves the files of `/etc` untouched until its pair commits
 `/etc/ssh/sshd_config` is no factory file. Init adds it where it is missing, before all of this and straight to
 `/etc`, on a trial too, because without it sshd allows passwords, and root with a key.
 
+A folder of the layout below `/etc` or `/var` that is missing is made. One that is there keeps its owner and
+mode, with one exception: a folder that is there as `mkdir` leaves one for root gets those of the layout, and a
+line on the console tells of it. That is one with root's group and mode 700, 750, or 755 where the layout has a
+group of its own, and one with mode 755 where the layout has root's group and a set-group-ID or sticky bit. Each
+folder is looked at once in the life of a machine, and `/etc/.breenix-folders` names those that were. After that
+it is the administrator's, whatever its mode, so one that somebody makes private stays private. This holds for
+each kind of root. Elsewhere, on a root that is the image's, each start gives the folders of the layout their owner
+and mode again.
+
 The standalone `/sbin/etc-reconcile` command reconciles configuration by the same rules without
 clearing live `/tmp` or `/run` contents. `bdev sync-userland --commit` runs it after it has brought the defaults of a
 commit, on every kind of machine. The users suite performs the same

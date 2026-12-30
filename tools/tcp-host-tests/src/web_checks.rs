@@ -252,7 +252,8 @@ fn the_end_of_a_deferral_does_not_look_at_the_other_connections() {
     let taken = [(); 2].map(|()| accepted(&sk).unwrap());
     VISITS.set([0; 3]);
     arrive(4_000, port);
-    assert_eq!(VISITS.get()[Index::Bind as usize], 0);
+    // They look at the two counts of the port, and at no connection for each.
+    assert!(VISITS.get()[Index::Bind as usize] <= 4);
     drop((busy, taken));
 }
 

@@ -58,6 +58,14 @@ def answer(said):
     return mounts, {name: text for name, text in zip(files[::2], files[1::2]) if text.strip()}
 
 
+def of_disk(text):
+    """What READ gives, by the disk of a VM that does not run: `text` gives the text of a file, or None."""
+    names = [NEXT, RECORD, IMAGE]
+    if selected := text(SELECTED):
+        names.append(f'/opt/breenix/rust/{selected.strip()}/MANIFEST.json')
+    return ''.join(f'== {name}\n{text(name) or ""}\n' for name in names).encode()
+
+
 def old_toolchain(files, oldest, kernel, git):
     """The ID of the machine's Rust toolchain, if its C library is from before a commit."""
     text = next((text for name, text in files.items() if name.startswith('/opt/breenix/rust/')), None)
@@ -73,7 +81,7 @@ def old_toolchain(files, oldest, kernel, git):
 
 def programs(mounts, files, disk=None):
     """The Breenix commit of a machine's programs, by what it said, or None, and that of each program that a sync of a
-    few has brought since. `disk` is the commit of a VM's disk."""
+    few has brought since. `disk` is the commit of a VM's disk, which holds the record too."""
     root = next((line.split()[0] for line in mounts.splitlines() if line.split()[1:2] == ['/']), None)
     if NEXT in files:
         raise ValueError('a sync of its programs stopped partway: run bdev sync-userland again')
@@ -81,7 +89,7 @@ def programs(mounts, files, disk=None):
     image = record.get('image', {})
     whole, few = disk or json.loads(files.get(IMAGE, '{}')).get('commit'), {}
     # A record of the system that was there before a new image says nothing.
-    if image.get('root') == root and disk in (None, image.get('commit')):
+    if image.get('commit') == disk if disk else image.get('root') == root:
         whole = record.get('commit') or whole
         for sync in record.get('syncs', []):
             # The paths among the names are text and fonts.

@@ -508,11 +508,12 @@ fn root_directory(entry: &MountPoint) -> Entered {
     }
 }
 
-/// The pathname that devfs, procfs, and sysfs look their own entries up by.
-/// Empty for a kind that is only ever reached through one of them.
+/// The pathname that a virtual filesystem looks its own entries up by. That of devpts is
+/// below devfs's, which shows it as a directory of its own (`mount_ops`, a bind of it).
 pub fn virtual_name(kind: &str) -> &'static str {
     match kind {
         "devfs" => "/dev",
+        "devpts" => "/dev/pts",
         "proc" => "/proc",
         "sysfs" => "/sys",
         _ => "",

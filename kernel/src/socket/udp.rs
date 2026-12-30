@@ -3,6 +3,7 @@
 //! One socket, of either family, and one registry serve both IP versions:
 //! an address is an `Ip`, and an IPv6 socket that is not IPV6_V6ONLY holds its
 //! port for IPv4 too (ipv6(7)).
+use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +26,7 @@ use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv4::{is_multicast, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Marks};
-use crate::net::tcp_ident::ephemeral_candidates;
+use crate::net::tcp_ident::{ephemeral_candidates, PortSet};
 use crate::net::udp::payload_max;
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
@@ -211,19 +212,17 @@ impl UdpSock {
                 if let Some((_, port)) = state.local {
                     return if automatic { Ok(port) } else { Err(EINVAL) };
                 }
-                registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
                 let port = if port == 0 {
-                    registry.free_port(start).ok_or(EADDRINUSE)?
+                    // A random start keeps it hard to guess (RFC 6056 section 3.3.1).
+                    let first = ephemeral_candidates(start).next();
+                    first.and_then(|first| registry.used.first_free(first)).ok_or(EADDRINUSE)?
                 } else if registry.conflicts(&bound, port, reuse, group) {
                     return Err(EADDRINUSE);
                 } else {
                     port
                 };
-                let at = registry.range(port).end;
-                registry.last += 1;
-                let number = registry.last;
-                registry.ports.insert(at, Binding { bound, port, number, reuse, group, owner: owner.clone() });
-                registry.used[port as usize / 64] |= 1 << (port % 64);
+                let number = registry.last + 1;
+                registry.add(Binding { bound, port, number, reuse, group, owner: owner.clone() })?;
                 state.local = Some((bound, port));
                 state.number = number;
                 state.group = group;
@@ -312,50 +311,75 @@ struct Binding {
 /// that share a port, and interrupts are masked meanwhile.
 const COPIED_AT_ONCE: usize = 64;
 
+/// How many ports share one block of memory, which is there while one of them has
+/// a binding.
+const PAGE: usize = 64;
+
+/// The bindings of each port, in the order of their numbers: whoever looks for one, or
+/// binds or closes a socket, has to do only with those of its port.
 pub struct SocketRegistry {
-    // Sorted by port and number: RX visits only this destination's bindings.
-    ports: Vec<Binding>,
+    pages: [Option<Box<[Vec<Binding>; PAGE]>>; (u16::MAX as usize + 1) / PAGE],
+    /// The ports that have any.
+    used: PortSet,
     /// The last number that a binding was given.
     last: u64,
-    used: [u64; 1024],
 }
 impl SocketRegistry {
-    fn range(&self, port: u16) -> core::ops::Range<usize> {
-        self.ports.partition_point(|b| b.port < port)
-            ..self.ports.partition_point(|b| b.port <= port)
+    fn of(&self, port: u16) -> &[Binding] {
+        self.pages[usize::from(port) / PAGE].as_ref().map_or(&[], |page| &page[usize::from(port) % PAGE])
     }
-    /// Where the bindings after the one with this port and number start.
-    fn after(&self, last: (u16, u64)) -> usize {
-        self.ports.partition_point(|b| (b.port, b.number) <= last)
+
+    /// Add one whose number is higher than any other's.
+    fn add(&mut self, binding: Binding) -> Result<(), i32> {
+        let port = usize::from(binding.port);
+        let page = match &mut self.pages[port / PAGE] {
+            Some(page) => page,
+            none => none.insert(Box::try_new([const { Vec::new() }; PAGE]).map_err(|_| ENOBUFS)?),
+        };
+        let bindings = &mut page[port % PAGE];
+        // Most ports have one.
+        let room = if bindings.is_empty() { bindings.try_reserve_exact(1) } else { bindings.try_reserve(1) };
+        room.map_err(|_| ENOBUFS)?;
+        self.last = binding.number;
+        self.used.insert(binding.port);
+        bindings.push(binding);
+        Ok(())
     }
+
     fn remove(&mut self, port: u16, number: u64) {
-        if let Ok(at) = self.ports.binary_search_by_key(&(port, number), |b| (b.port, b.number)) {
-            self.ports.remove(at);
-            if self.range(port).is_empty() {
-                self.used[port as usize / 64] &= !(1 << (port % 64));
+        let Some(page) = &mut self.pages[usize::from(port) / PAGE] else { return };
+        let bindings = &mut page[usize::from(port) % PAGE];
+        let Ok(at) = bindings.binary_search_by_key(&number, |b| b.number) else { return };
+        bindings.remove(at);
+        if bindings.is_empty() {
+            *bindings = Vec::new();
+            self.used.remove(port);
+            if !self.used.has_beside(port) {
+                self.pages[usize::from(port) / PAGE] = None;
             }
         }
     }
+
+    /// The bindings of `port` after the one with the number `last`.
+    fn after(&self, port: u16, last: u64) -> &[Binding] {
+        let bindings = self.of(port);
+        &bindings[bindings.partition_point(|b| b.number <= last)..]
+    }
+
     /// Whether a binding of `port` keeps a new one at `bound` out: their
     /// addresses overlap, and neither do both have SO_REUSEADDR nor are both
     /// in one SO_REUSEPORT group (socket(7)).
     fn conflicts(&self, bound: &Bound, port: u16, reuse: bool, group: Option<Kuid>) -> bool {
-        self.ports[self.range(port)].iter().any(|b| {
+        self.of(port).iter().any(|b| {
             let shared = b.reuse && reuse || group.is_some() && b.group == group;
             b.bound.overlaps(bound) && !shared && b.owner.strong_count() != 0
         })
     }
-    /// The first port of net.ipv4.ip_local_port_range that no socket has, from
-    /// the one `start` picks: a random start keeps it hard to guess
-    /// (RFC 6056 section 3.3.1).
-    fn free_port(&self, start: u64) -> Option<u16> {
-        ephemeral_candidates(start).find(|port| self.used[*port as usize / 64] & (1 << (port % 64)) == 0)
-    }
 }
 pub static SOCKET_REGISTRY: Mutex<SocketRegistry> = Mutex::new(SocketRegistry {
-    ports: Vec::new(),
+    pages: [const { None }; (u16::MAX as usize + 1) / PAGE],
+    used: PortSet::new(),
     last: 0,
-    used: [0; 1024],
 });
 /// Registry insertions and remove operations may allocate/deallocate; memory/heap.rs
 /// masks its allocator lock. The outer IRQ mask covers the entire map hold.
@@ -411,9 +435,9 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Receiver>, Delivery> {
                 }
             };
             newest = newest.min(registry.last);
-            let at = registry.after((port, last));
-            let next = &registry.ports[at..registry.ports.len().min(at + COPIED_AT_ONCE)];
-            let next = &next[..next.partition_point(|b| b.port == port && b.number <= newest)];
+            let next = registry.after(port, last);
+            let next = &next[..next.len().min(COPIED_AT_ONCE)];
+            let next = &next[..next.partition_point(|b| b.number <= newest)];
             out.try_reserve(next.len()).map_err(|_| {
                 UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
                 Delivery::Taken
@@ -858,29 +882,24 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
 }
 
 /// Every socket bound when the first hold of the registry begins, once: one that
-/// binds again meanwhile gets a later number. A step that meets such a number goes
-/// on at the next port, so however many sockets are bound meanwhile, there is at
-/// most one step more for each port. Upgrade and drop socket references outside
+/// binds again meanwhile gets a later number, and a step that meets such a number goes
+/// on at the next port. Upgrade and drop socket references outside
 /// the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     let mut sockets = Vec::new();
-    let (mut last, mut newest) = ((0, 0), u64::MAX);
+    let (mut port, mut last, mut newest) = (0, 0, u64::MAX);
     loop {
         sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
         let more = with_registry(|registry| {
             newest = newest.min(registry.last);
-            let mut at = registry.after(last);
             for _ in 0..COPIED_AT_ONCE {
-                let Some(binding) = registry.ports.get(at) else {
-                    return false;
-                };
-                if binding.number <= newest {
-                    last = (binding.port, binding.number);
+                if let Some(binding) = registry.after(port, last).first().filter(|b| b.number <= newest) {
+                    last = binding.number;
                     sockets.push(binding.owner.clone());
-                    at += 1;
                 } else {
-                    last = (binding.port, u64::MAX);
-                    at = registry.after(last);
+                    let next = port.checked_add(1).and_then(|next| registry.used.first_from(next));
+                    let Some(next) = next else { return false };
+                    (port, last) = (next, 0);
                 }
             }
             true

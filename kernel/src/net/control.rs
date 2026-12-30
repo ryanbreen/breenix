@@ -283,7 +283,7 @@ pub fn proc_net_arp() -> Result<String, i32> {
 pub fn proc_net_snmp() -> Result<String, i32> {
     let mut out = String::new();
     let forwards = forward::get(forward::Setting::Forwards4, forward::Place::All) != 0;
-    counters::snmp(&mut out, super::ipv4::DEFAULT_TTL, forwards, &tcp::snmp_counters()?)?;
+    counters::snmp(&mut out, super::ipv4::DEFAULT_TTL, forwards, &tcp::snmp_counters())?;
     Ok(out)
 }
 

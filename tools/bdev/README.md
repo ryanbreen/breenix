@@ -196,9 +196,15 @@ record of such a box outlasts a new kernel. A box
 without the Rust toolchain takes programs for the processor that `uname -m` names.
 
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
-fonts of `fonts/`, Wonderland's text orders, the license texts of `/usr/share/doc`, and the root certificates in
-`/usr/share/ca-certificates`. Every sync also looks for `/etc/ssl/certs/ca-certificates.crt`, and makes that link to
-the certificates on a box that has nothing there.
+fonts of `fonts/`, Wonderland's text orders, the license texts of `/usr/share/doc`, the root certificates in
+`/usr/share/ca-certificates`, and the manual pages of `/usr/share/man` with their index. Every sync also looks for
+`/etc/ssl/certs/ca-certificates.crt`, and makes that link to the certificates on a box that has nothing there.
+
+`/usr/share/man` is the system's, as `/usr/bin` is: a page there that the checkout has too is written over, whoever put
+it there. Pages of one's own belong in `/usr/local/share/man`, where no sync writes. A sync retires the page of a command
+that is gone only if an earlier sync put it there and it is still the same. If somebody changed it, it stays, and the
+sync names it (`KEEP`). A page that no command has and that no sync brought, because it came with the image or from
+somebody, stays without a word.
 
 A sync that brings an sshd first adds `/etc/ssh/sshd_config` to a box that has none, because without that file sshd
 allows passwords, and root with a key. One that is there stays as it is.

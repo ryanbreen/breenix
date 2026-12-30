@@ -12,7 +12,7 @@
 //! - Each ephemeral-port search starts at its own draw from the pool.
 
 use crate::tcp_ident_checks::tuple;
-use crate::tcp_ident::{bind_ephemeral, isn, IsnKey, Pool, EPHEMERAL_FIRST, EPHEMERAL_LAST, ISN_SECRET_LEN};
+use crate::tcp_ident::{bind_ephemeral, isn, IsnKey, Pool, PortSet, EPHEMERAL_FIRST, EPHEMERAL_LAST, ISN_SECRET_LEN};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::sync::mpsc;
@@ -140,7 +140,7 @@ fn each_ephemeral_search_starts_at_its_own_draw() {
     let taken = RefCell::new(BTreeSet::new());
     let mut ports = Vec::new();
     for n in 0..64 {
-        let port = bind_ephemeral(&pool, |p| Ok(taken.borrow_mut().insert(p))).unwrap().expect("a free port");
+        let port = bind_ephemeral(&pool, |_| None, |p| Ok(taken.borrow_mut().insert(p))).unwrap().expect("a free port");
         let draws = pool.draws.borrow();
         assert_eq!(draws.len(), n + 1, "search {n} did not draw once from the pool");
         assert_eq!(port, start_of(&draws[n]), "search {n} did not start at its draw");
@@ -150,7 +150,7 @@ fn each_ephemeral_search_starts_at_its_own_draw() {
 
     // A taken port moves the search on by one, wrapping; an error ends it.
     let mut seen = Vec::new();
-    let result = bind_ephemeral(&pool, |p| {
+    let result = bind_ephemeral(&pool, |_| None, |p| {
         seen.push(p);
         if seen.len() < 3 { Ok(false) } else { Err(-98) }
     });
@@ -161,6 +161,26 @@ fn each_ephemeral_search_starts_at_its_own_draw() {
 
     // With the range taken: no port, after one pass over its 28,232 ports.
     let mut tries = 0u64;
-    assert_eq!(bind_ephemeral(&pool, |_| { tries += 1; Ok(false) }), Ok(None));
+    assert_eq!(bind_ephemeral(&pool, |_| None, |_| { tries += 1; Ok(false) }), Ok(None));
     assert_eq!(tries, span);
+}
+
+/// The set that finds a free ephemeral port finds what a walk over all of them would.
+#[test]
+fn a_port_set_finds_the_first_free_port_from_any_start() {
+    let mut set = PortSet::new();
+    let (first, last) = (EPHEMERAL_FIRST, EPHEMERAL_LAST);
+    assert_eq!((set.first_free(first), set.first_free(last), set.first_from(0)), (Some(first), Some(last), None));
+    (first..=last).for_each(|port| set.insert(port));
+    // Those outside the range do not count, though they share its last 64.
+    assert_eq!([first, 40_000, last].map(|start| set.first_free(start)), [None; 3]);
+    set.insert(7);
+    set.remove(40_000);
+    for start in [first, 39_999, 40_000, 40_001, 40_063, last] {
+        assert_eq!(set.first_free(start), Some(40_000), "from {start}");
+    }
+    set.remove(last);
+    assert_eq!([40_001, last].map(|start| set.first_free(start)), [Some(last); 2]);
+    assert_eq!([0, 7, 8, 40_000].map(|start| set.first_from(start)), [Some(7), Some(7), Some(first), Some(40_001)]);
+    assert!(set.has_beside(40_000) && !set.has_beside(64));
 }
