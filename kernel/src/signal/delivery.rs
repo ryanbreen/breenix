@@ -478,6 +478,10 @@ fn enter_handler(process: &mut Process, sig: u32, action: &SignalAction) {
     process.signals.take(sig);
     process.signals.thread.begin_handler(action);
     process.signals.thread.take_wait_mask();
+    if let Some(trace) = process.trace.as_mut() {
+        // A thread that is stepped stops at its handler's first instruction.
+        trace.step_ended(crate::process::ptrace::Ended::Handler);
+    }
     if action.flags & SA_RESETHAND != 0 {
         process.signals.set_handler(sig, SignalAction::default());
         process.signals.mark_group_reset(sig);
@@ -706,6 +710,7 @@ fn deliver_timer_signal_lockless(
     if mirror.pending() != 0
         || mirror.job_stopped()
         || mirror.traced()
+        || signals.debug.any()
         || signals.posix_retry.load(Ordering::Acquire)
     {
         return false;

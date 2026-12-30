@@ -415,10 +415,11 @@ impl Drop for Filter {
     }
 }
 
-/// Work a thread has at system call entry: its filters, and the tracer that
-/// asked for its calls.
+/// Work a thread has at system call entry: its filters, the tracer that asked
+/// for its calls, and the one that steps it.
 const FILTERED: u32 = 1;
 const TRACED: u32 = 2;
+const STEPPED: u32 = 4;
 
 /// A thread's entry hook: the word system call entry tests, and the thread's
 /// filters. No call removes one: exec keeps the hook, and a new thread
@@ -452,12 +453,15 @@ impl EntryHook {
     }
 
     /// Set by a tracer, with PROCESS_MANAGER held, while the thread is in a
-    /// stop, and taken back when it lets go.
-    pub fn set_traced(&self, traced: bool) {
-        if traced {
-            self.work.fetch_or(TRACED, Ordering::Relaxed);
-        } else {
-            self.work.fetch_and(!TRACED, Ordering::Relaxed);
+    /// stop, and taken back when it lets go: whether it sees the thread's
+    /// calls, and whether it steps the thread, which the end of a call ends.
+    pub fn set_traced(&self, calls: bool, step: bool) {
+        for (bit, on) in [(TRACED, calls), (STEPPED, step)] {
+            if on {
+                self.work.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                self.work.fetch_and(!bit, Ordering::Relaxed);
+            }
         }
     }
 

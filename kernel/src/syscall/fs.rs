@@ -2998,6 +2998,24 @@ fn open_procfs(path: &str, flags: u32, through: Option<&MountHold>, opened: &mut
         Ok(pids) => pids,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    if let Some(memory) = crate::fs::procfs::memory::open(&entry.entry_type) {
+        let entry = match memory.and_then(|memory| FileDescriptor::try_opened(FdKind::Ipc(memory), flags)) {
+            Ok(entry) => entry.on_mount(through.map(MountHold::again)),
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        opened.on(&entry);
+        let Some(tid) = crate::task::scheduler::current_thread_id() else {
+            return SyscallResult::Err(super::errno::ESRCH as u64);
+        };
+        let mut guard = crate::process::manager();
+        return match guard.as_mut().and_then(|manager| manager.find_process_by_thread_mut(tid)) {
+            Some((_, process)) => match process.fd_table.alloc_with_entry(entry) {
+                Ok(fd) => SyscallResult::Ok(fd as u64),
+                Err(errno) => SyscallResult::Err(errno as u64),
+            },
+            None => SyscallResult::Err(super::errno::ESRCH as u64),
+        };
+    }
     // Regular file open
     let file = match crate::ipc::fd::ProcfsFile::open(
         entry.entry_type,

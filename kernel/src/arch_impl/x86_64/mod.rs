@@ -22,6 +22,7 @@ pub mod constants;
 pub mod cpu;
 pub mod cpu_init;
 pub mod cpuinfo;
+pub mod debug;
 pub mod fpu;
 pub(crate) mod xstate;
 pub(crate) mod xstate_layout;

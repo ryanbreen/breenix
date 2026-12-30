@@ -6406,6 +6406,8 @@ pub(crate) enum Access {
     Read,
     Write,
     Execute,
+    /// A tracer's look at the page, whatever the mapping permits (`foreign`).
+    Any,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6437,13 +6439,14 @@ fn permits(prot: Protection, access: Access) -> bool {
         Access::Read => prot.contains(Protection::READ) || prot.contains(Protection::WRITE),
         Access::Write => prot.contains(Protection::WRITE),
         Access::Execute => prot.contains(Protection::EXEC),
+        Access::Any => true,
     }
 }
 
 fn entry_permits(flags: PageTableFlags, access: Access) -> bool {
     flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE)
         && match access {
-            Access::Read => true,
+            Access::Read | Access::Any => true,
             Access::Write => flags.contains(PageTableFlags::WRITABLE),
             Access::Execute => !flags.contains(PageTableFlags::NO_EXECUTE),
         }

@@ -53,6 +53,7 @@ pub mod report;
 pub mod oom_score_adj;
 mod pid_path;
 mod holds;
+pub(crate) mod memory;
 pub(crate) use holds::{
     authorize, fd_target, follow_dir, follow_fd, held_node, list_held, may_open_to_write, memfd_link, mounted_object, rendered, write_user_ns, HeldFd,
 };
@@ -470,6 +471,7 @@ impl ProcEntryType {
                 TaskFile::Comm => "comm",
                 TaskFile::Cmdline => "cmdline",
                 TaskFile::Children => "children",
+                TaskFile::Mem => "mem",
             },
         }
     }
@@ -611,6 +613,7 @@ impl ProcEntryType {
                 TaskFile::Comm => "/proc/<pid>/task/<tid>/comm",
                 TaskFile::Cmdline => "/proc/<pid>/task/<tid>/cmdline",
                 TaskFile::Children => "/proc/<pid>/task/<tid>/children",
+                TaskFile::Mem => "/proc/<pid>/task/<tid>/mem",
             },
         }
     }
@@ -803,7 +806,7 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 
 /// The names in a process directory, in listing order.
 pub const PID_DIR_ENTRIES: &[&str] = &[
-    "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "auxv", "comm",
+    "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "auxv", "mem", "comm",
     "limits", "statm", "io", "maps", "smaps", "mountinfo", "oom_score", "oom_score_adj", "personality", "ns",
     "mounts", "uid_map", "gid_map", "projid_map", "setgroups",
     #[cfg(target_arch = "aarch64")]
@@ -1249,7 +1252,7 @@ pub fn list_task_entries(dir: &str, pids: &PidNs) -> Option<Result<Vec<String>, 
     }
     rest.strip_prefix('/')?.parse::<u64>().ok()?;
     Some(list_names(
-        ["kernel_output", "stat", "status", "comm", "cmdline", "children"],
+        ["kernel_output", "stat", "status", "comm", "cmdline", "children", "mem"],
         copy_text,
     ))
 }
@@ -1686,7 +1689,7 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
             }
             Ok(listing.finish().into_bytes())
         }
-        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\nstat\nstatus\ncomm\ncmdline\nchildren\n")),
+        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\nstat\nstatus\ncomm\ncmdline\nchildren\nmem\n")),
         ProcEntryType::TaskFile(pid, tid, file) => {
             let row = {
                 let guard = crate::process::manager();
@@ -1713,7 +1716,7 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
                 TaskFile::Stat => generate_pid_stat(row, Some(tid), pids),
                 TaskFile::Status => generate_pid_status(row, Some(tid), pids),
                 TaskFile::Cmdline => generate_pid_cmdline(pid),
-                TaskFile::Comm | TaskFile::Children => Err(-2),
+                TaskFile::Comm | TaskFile::Children | TaskFile::Mem => Err(-2),
             }
         }
         ProcEntryType::PidTaskKernelOutput(pid, tid) => {
@@ -2898,16 +2901,17 @@ fn generate_oom_score_adj(pid: u64) -> Result<String, i32> {
 
 /// The mode and owner of `/proc/<pid>/oom_score_adj`, of the `comm` files, and of the
 /// files of the process's user namespace:
-/// 0644, owned by the process's user. No attributes for another path or a
-/// process that is gone.
+/// 0644, owned by the process's user, and 0600 for its memory. No attributes for
+/// another path or a process that is gone.
 pub fn pid_setting_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
     use pid_path::Entry::{Holds, OomScoreAdj, TaskFile as OfTask};
     let (pid, entry) = pid_path::parse(path)?;
-    match entry {
-        OomScoreAdj | Holds(Hold::Comm) | OfTask(_, TaskFile::Comm) => {}
-        Holds(held) if held.of_user_ns() => {}
+    let mode = match entry {
+        OomScoreAdj | Holds(Hold::Comm) | OfTask(_, TaskFile::Comm) => 0o100644,
+        Holds(Hold::Mem) | OfTask(_, TaskFile::Mem) => 0o100600,
+        Holds(held) if held.of_user_ns() => 0o100644,
         _ => return None,
-    }
+    };
     let pid = match pid {
         pid_path::Pid::Caller => current_pid()?,
         pid_path::Pid::Number(pid) => pid,
@@ -2916,7 +2920,7 @@ pub fn pid_setting_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
         return None;
     }
     let (uid, gid) = owner(path);
-    Some(crate::fs::attrs::InodeAttrs::of(0o100644, uid, gid))
+    Some(crate::fs::attrs::InodeAttrs::of(mode, uid, gid))
 }
 
 /// write(2) to a `comm` file: the name of task `tid` of process `pid`, or of

@@ -674,6 +674,8 @@ pub struct Process {
     /// those rows, or releases it once it is the last (#1321).
     pub address_space_release_deferred: bool,
 
+    /// The signal of the row's end was queued to its parent (`ProcessManager::signal_end`).
+    pub end_signalled: bool,
     /// What the row's parent is still owed (`ProcessManager::take_adopted`).
     pub adopted: Adopted,
 
@@ -737,9 +739,12 @@ impl Process {
     pub fn note_trace(&mut self) {
         let trace = self.trace.as_deref();
         let owes = trace.is_some_and(|trace| trace.owes_stop());
-        self.signals.thread.entry.set_traced(trace.is_some_and(|trace| trace.watches_calls()));
+        let step = trace.is_some_and(|trace| trace.step);
+        self.signals.thread.debug.set_step(step);
+        let steps = self.signals.thread.debug.stepped();
+        self.signals.thread.entry.set_traced(trace.is_some_and(|trace| trace.watches_calls()), steps);
         self.signals.set_owes(owes);
-        if trace.is_some_and(|trace| trace.leave) {
+        if trace.is_some_and(|trace| trace.leave || trace.stepped.is_some()) {
             self.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
         }
     }
@@ -791,6 +796,9 @@ impl Process {
         let former = trace.former.take().unwrap_or(own);
         let trap = !trace.seized && !trace.wants(event::EXEC);
         self.note_event(event::EXEC, former);
+        // The new program is not watched (ptrace(2) leaves this open; Linux 7.0).
+        self.signals.thread.debug.clear_slots();
+        self.note_trace();
         if trap {
             let from = Origin::From { code: SI_USER, process: self.id, user: self.cred.uid, word: 0 };
             self.signals.generate(SIGTRAP, from.read_by(self), false);
@@ -894,6 +902,7 @@ impl Process {
             vfork: None,
             exit_started: false,
             killed_by_exec: false,
+            end_signalled: false,
             exit_reclaim_room: None,
             exec_owner_pending: false,
             pending_old_page_tables: Vec::new(),
@@ -1131,8 +1140,8 @@ impl Process {
 
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
-        // After `row_ended`, which the parent looks for on each CPU.
+        self.note_ended();
+        // After `note_ended`, which the parent looks for on each CPU.
         self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
@@ -1156,6 +1165,15 @@ impl Process {
         }
     }
 
+    /// Its thread has ended: what a PIDFD_THREAD descriptor of it tells, the first
+    /// thread's by the number that is the process's too.
+    fn note_ended(&self) {
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
+        if !self.is_non_leader_thread() {
+            self.cpu.set_first_ended(true);
+        }
+    }
+
     /// This process's pid while it is a forked child that has not exec'd.
     fn forked_child_pid(&self) -> Option<u64> {
         self.forked_without_exec.then_some(self.id.as_u64())
@@ -1175,8 +1193,8 @@ impl Process {
         self.leave_record_locks();
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
-        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
-        // After `row_ended`, which the parent looks for on each CPU.
+        self.note_ended();
+        // After `note_ended`, which the parent looks for on each CPU.
         self.vfork = None;
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.

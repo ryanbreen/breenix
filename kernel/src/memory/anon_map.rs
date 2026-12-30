@@ -281,7 +281,8 @@ impl super::address_space::PageInstall for Install<'_> {
 
     fn install(&mut self, address: u64, frame: Self::Frame) -> Result<(), Self::Frame> {
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-        self.table.map_page(page, frame, self.flags).map_err(|_| frame)
+        // The process's page, though a PROT_NONE one has no user access.
+        self.table.map_page_as(page, frame, self.flags, true).map_err(|_| frame)
     }
 }
 
@@ -341,6 +342,7 @@ pub(crate) fn permitted(prot: Protection, access: Access) -> bool {
         Access::Read => prot.contains(Protection::READ) || prot.contains(Protection::WRITE),
         Access::Write => prot.contains(Protection::WRITE),
         Access::Execute => prot.contains(Protection::EXEC),
+        Access::Any => true,
     }
 }
 

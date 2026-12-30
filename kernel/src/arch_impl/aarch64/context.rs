@@ -216,6 +216,20 @@ pub fn read_sp_el0() -> u64 {
     sp
 }
 
+/// The running thread's thread pointer (TPIDR_EL0).
+pub fn read_tls() -> u64 {
+    let tls: u64;
+    // SAFETY: reads a register that is the running thread's.
+    unsafe { asm!("mrs {}, tpidr_el0", out(reg) tls, options(nomem, nostack, preserves_flags)) };
+    tls
+}
+
+/// Set the running thread's thread pointer, which the kernel does not use.
+pub fn write_tls(tls: u64) {
+    // SAFETY: the register is user mode's, and a switch stores it with the thread.
+    unsafe { asm!("msr tpidr_el0, {}", in(reg) tls, options(nomem, nostack, preserves_flags)) };
+}
+
 /// Write to SP_EL0
 ///
 /// # Safety

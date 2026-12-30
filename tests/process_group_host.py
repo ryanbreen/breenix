@@ -25,7 +25,7 @@ methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "settle_exit_children", "mark_parent_ended", "take_parent_death", "iter_processes_mut", "iter_processes",
     "credentials_after_exec", "exec_credentials_hold",
     "thread_group_of", "leader_waits_for_group", "group_has_other_live_rows",
-    "mark_adopted", "take_adopted", "report_exit", "reap_if_unwaited", "declines_zombies", "queue_end_signal", "parent_of_process",
+    "mark_adopted", "take_adopted", "report_exit", "signal_end", "reap_if_unwaited", "declines_zombies", "queue_end_signal", "parent_of_process",
     "surviving_thread", "traces", "has_tracer", "held_for_tracer",
     "first_of", "first_has_members", "is_ended_first", "end_namespace", "take_namespace_end",
 )).replace("super::credentials::", "credentials::").replace("super::ptrace::", "ptrace::").replace("super::process::", "")
@@ -91,6 +91,7 @@ pub struct Process {
     pub tombstone: bool,
     pub terminated: bool,
     pub adopted: Adopted,
+    pub end_signalled: bool,
     pub job: Job,
     pub exit_code: Option<i32>,
     pub cred: credentials::ProcessCredentials,
@@ -164,6 +165,7 @@ impl Manager {
         TOLD.with_borrow_mut(|told| told.push((to.0, child)));
         Some(to.0)
     }
+    fn signal_wake(&self, _: ProcessId, _: u32) -> Option<u64> { None }
     fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> { Some(ChildWaiters(parent.0)) }
     fn reap_row(&mut self, child: ProcessId, _: ProcessId, _: i32) -> ReapOutcome {
         if !self.processes.live_row(&child).is_some_and(Process::is_terminated) { return ReapOutcome::Refused; }
@@ -194,6 +196,7 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         tombstone: false,
         terminated: false,
         adopted: Adopted::Settled,
+        end_signalled: false,
         job: Job::default(),
         exit_code: None,
         cred: credentials::ProcessCredentials::root(),
@@ -289,7 +292,7 @@ unsafe impl std::alloc::GlobalAlloc for Memory {
 #[global_allocator]
 static MEMORY: Memory = Memory;
 pub mod signal {
-    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGKILL: u32 = 9; pub const SIGTRAP: u32 = 5; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; pub const NSIG: u32 = 64; }
+    pub mod constants { pub const SI_USER: i32 = 0; pub const SIGKILL: u32 = 9; pub const SIGTRAP: u32 = 5; pub const TRAP_BRKPT: i32 = 1; pub const TRAP_TRACE: i32 = 2; pub const TRAP_HWBKPT: i32 = 4; pub const SIGCHLD: u32 = 17; pub const SA_NOCLDWAIT: u64 = 2; pub const NSIG: u32 = 64; }
     /// Here the child's number.
     pub type SigInfo = u64;
     pub mod origin { pub type Origin = super::SigInfo; }

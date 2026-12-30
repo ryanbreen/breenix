@@ -664,6 +664,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
             .get_process_mut(pid)
             .is_some_and(|process| process.exit_notifications.claim_report(report_claimer));
         // Last, as a parent that declines zombies has the row reaped here.
+        let _ = pm.signal_tracer(pid);
         let leader = pm.thread_group_of(pid).map(ProcessId::new);
         let told = leader.and_then(|leader| pm.process_ended(leader));
         (

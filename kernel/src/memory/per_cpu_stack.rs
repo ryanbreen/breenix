@@ -1,7 +1,7 @@
 //! Per-CPU emergency and IST stacks
 //!
-//! Range: 0xffffc980_xxxx_xxxx, one 64 KiB slot per logical CPU holding three
-//! 8 KiB stacks: double fault, page fault and NMI. Each CPU's TSS points its
+//! Range: 0xffffc980_xxxx_xxxx, one 64 KiB slot per logical CPU holding four
+//! 8 KiB stacks: double fault, page fault, NMI, and #DB. Each CPU's TSS points its
 //! IST entries at its own slot (`gdt::install_ist_stacks`).
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -19,8 +19,8 @@ const PER_CPU_STACK_BASE: u64 = 0xffffc980_0000_0000;
 /// Size of each emergency stack (8 KiB)
 const EMERGENCY_STACK_SIZE: u64 = 8 * 1024;
 
-/// Total size per CPU: emergency, page fault and NMI stacks (24 KiB)
-const TOTAL_STACK_SIZE_PER_CPU: u64 = 3 * EMERGENCY_STACK_SIZE;
+/// Total size per CPU: emergency, page fault, NMI, and #DB stacks (32 KiB)
+const TOTAL_STACK_SIZE_PER_CPU: u64 = 4 * EMERGENCY_STACK_SIZE;
 
 /// Spacing between consecutive CPUs' slots.
 const PER_CPU_SLOT_SPACING: u64 = 0x10000;
@@ -60,7 +60,7 @@ pub fn init_per_cpu_stacks(num_cpus: usize) -> Result<usize, &'static str> {
         let stack_bottom = VirtAddr::new(stack_base);
         let stack_top = VirtAddr::new(stack_base + TOTAL_STACK_SIZE_PER_CPU);
 
-        // Map the slot's three stacks (24 KiB = 6 pages)
+        // Map the slot's four stacks (32 KiB = 8 pages)
         let num_pages = (TOTAL_STACK_SIZE_PER_CPU / 4096) as usize;
         for i in 0..num_pages {
             let virt_addr = stack_bottom + (i as u64 * 4096);
@@ -104,6 +104,11 @@ pub fn page_fault_stack(cpu: usize) -> VirtAddr {
 /// Top of logical CPU `cpu`'s NMI stack.
 pub fn nmi_stack(cpu: usize) -> VirtAddr {
     stack_top(cpu, 2)
+}
+
+/// Top of logical CPU `cpu`'s #DB stack.
+pub fn debug_stack(cpu: usize) -> VirtAddr {
+    stack_top(cpu, 3)
 }
 
 fn stack_top(cpu: usize, index: u64) -> VirtAddr {

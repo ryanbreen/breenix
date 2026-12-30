@@ -23,6 +23,7 @@ pub const CASES: &[Case] = &[
     ("pid-trace", Root, trace),
     ("pid-proc", Both, proc_inside),
     ("pid-proc-outside", Root, proc_outside),
+    ("pid-proc-memory", Both, proc_memory),
     ("pid-calls", Root, calls),
     ("pid-ipc", Root, ipc),
     ("pid-set-tid", Both, set_tid),
@@ -933,6 +934,64 @@ fn proc_outside() {
     let mut left = [0u8; 64];
     say!("after its end {}", ok(sc(nr::READLINKAT, &[dir as u64, c("self").as_ptr() as u64, left.as_mut_ptr() as u64, 64])));
     say!("1 {}", ok(sc(nr::OPENAT, &[dir as u64, c("1/status").as_ptr() as u64, O_RDONLY, 0])));
+}
+
+/// A process of the outer namespace, by a number that only the outer /proc has for it, in a /proc of the inner one: no
+/// file, folder, or link of it is there. Then one that is inside, whose memory is read and written.
+fn proc_memory() {
+    const O_PATH: u64 = 0o10_000_000;
+    let word = Box::into_raw(Box::new(0x1111_2222u32));
+    // One of this user's own, in the same state as the one inside, so nothing but its number stands against it.
+    let mut outer = child(|| { sleep_ms(20_000); 0 });
+    while outer < 100 {
+        // Too low a number may be one of the inner ones too.
+        kill(outer, SIGKILL);
+        wait(outer);
+        outer = child(|| { sleep_ms(20_000); 0 });
+    }
+    let read_word = |file: i64| {
+        let mut got = 0u32;
+        let result = sc(nr::PREAD, &[file as u64, &raw mut got as u64, 4, word as u64]);
+        format!("{} {got:x}", r(result))
+    };
+    say!("outside {} {}", ok(open(&format!("/proc/{outer}/mem"), O_RDWR)), read_word(open(&format!("/proc/{outer}/mem"), O_RDONLY)));
+    let pid = first(|| {
+        say!("mount {}", mount_proc());
+        let all = |base: String, names: &[&str]| {
+            let each: Vec<String> = names.iter().map(|name| format!("{name} {}", ok(open(&format!("{base}/{name}"), O_RDONLY)))).collect();
+            each.join(", ")
+        };
+        for (what, flags) in [("read", O_RDONLY), ("write", O_WRONLY), ("both", O_RDWR), ("path", O_PATH)] {
+            say!("mem to {what}: {}, by its thread {}", ok(open(&format!("/proc/{outer}/mem"), flags)),
+                ok(open(&format!("/proc/{outer}/task/{outer}/mem"), flags)));
+        }
+        const FILES: &[&str] = &["", "status", "stat", "maps", "cmdline", "environ", "auxv", "exe", "cwd", "root", "fd", "fdinfo", "fd/0", "ns/pid", "task", "comm"];
+        say!("{}", all(format!("/proc/{outer}"), FILES));
+        say!("in task {}", all(format!("/proc/{outer}/task/{outer}"), FILES));
+        say!("by way of the first one's {}", all(format!("/proc/1/task/{outer}"), &["", "mem", "status"]));
+        say!("links {} {} {}", link(&format!("/proc/{outer}/exe")), link(&format!("/proc/{outer}/cwd")), link(&format!("/proc/{outer}/ns/pid")));
+        let dir = open("/proc", O_RDONLY);
+        say!("from its folder {}", ok(sc(nr::OPENAT, &[dir as u64, c(&format!("{outer}/mem")).as_ptr() as u64, O_RDWR, 0])));
+        // One that is inside, by its number here.
+        let inside = child(|| { sleep_ms(20_000); 0 });
+        let file = open(&format!("/proc/{inside}/mem"), O_RDWR);
+        say!("inside {} {}", inside, read_word(file));
+        let value = 0x3333_4444u32;
+        say!("write {}, then {}", r(sc(nr::PWRITE, &[file as u64, &raw const value as u64, 4, word as u64])), read_word(file));
+        say!("by its thread {}", read_word(open(&format!("/proc/{inside}/task/{inside}/mem"), O_RDONLY)));
+        say!("its files {}", all(format!("/proc/{inside}"), &FILES[..12]));
+        // What a descriptor of its folder is called.
+        for path in [format!("/proc/{inside}"), format!("/proc/{inside}/task/{inside}"), format!("/proc/{inside}/fd")] {
+            let folder = open(&path, O_RDONLY);
+            say!("the folder {}", link(&format!("/proc/self/fd/{folder}")));
+        }
+        kill(inside, SIGKILL);
+        say!("{}", wait(inside));
+        0
+    });
+    done(pid);
+    kill(outer, SIGKILL);
+    wait(outer);
 }
 
 /// The other calls that take or give a number.

@@ -651,6 +651,7 @@ pub mod memory {
             Read,
             Write,
             Execute,
+            Any,
         }
         #[derive(Debug, PartialEq, Eq)]
         pub enum FaultOutcome {

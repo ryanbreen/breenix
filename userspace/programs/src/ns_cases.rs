@@ -36,6 +36,8 @@ pub mod nr {
     pub const PIPE2: u64 = 59;
     pub const READ: u64 = 63;
     pub const WRITE: u64 = 64;
+    pub const PREAD: u64 = 67;
+    pub const PWRITE: u64 = 68;
     pub const PPOLL: u64 = 73;
     pub const READLINKAT: u64 = 78;
     pub const EXIT_GROUP: u64 = 94;
@@ -112,6 +114,8 @@ pub mod nr {
     pub const RT_SIGACTION: u64 = 13;
     pub const RT_SIGPROCMASK: u64 = 14;
     pub const IOCTL: u64 = 16;
+    pub const PREAD: u64 = 17;
+    pub const PWRITE: u64 = 18;
     pub const SHMGET: u64 = 29;
     pub const SHMAT: u64 = 30;
     pub const SHMCTL: u64 = 31;

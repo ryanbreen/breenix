@@ -11,6 +11,10 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
+/// What a debugger does.
+#[path = "debug_cases.rs"]
+pub mod debug;
+
 pub type Case = (&'static str, fn() -> String);
 
 pub const CASES: &[Case] = &[
