@@ -4439,9 +4439,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if size > MAX_FILE_SIZE {
             return Err(Error::EFBIG);
         }
-        if size == inode.size {
-            return Ok(());
-        }
         // This whole-file call finishes a pending trim in one unit; the VFS
         // runs a trim in batches (DEV-97(3)).
         if let Some(recorded) = self.pending_trim(ino) {
