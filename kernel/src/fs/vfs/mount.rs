@@ -991,7 +991,8 @@ pub fn described(id: usize) -> String {
 /// A mount of the filesystem on these sectors, which can be one that ends now.
 #[cfg(not(test))]
 pub fn on_disk(extent: crate::block::claims::Extent) -> Option<usize> {
-    let there = |entry: &&MountPoint| matches!(&entry.backend, Backend::Fs(fs) if fs.extent() == Some(extent));
+    let same = |of: crate::block::claims::Extent| of == extent || extent.is_grown(&of);
+    let there = |entry: &&MountPoint| matches!(&entry.backend, Backend::Fs(fs) if fs.extent().is_some_and(same));
     mount_table().iter().find(there).map(|entry| entry.id)
 }
 

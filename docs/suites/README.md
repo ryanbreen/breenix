@@ -2485,7 +2485,7 @@ documentation address (RFC 5737) with a time to live of 1, which the gateway mus
 `/tmp` and unmounts it, so no mount outlives its case.
 
 `--case disks` selects the three `disk-` cases. They only read: they open the nodes read-only, and ask
-for a write open only where `O_EXCL` has already shown that the disk is in use.
+for a write open only where `O_EXCL` has already shown that the partition, or a disk that is mounted whole, is in use.
 
 `proc-dev/window-other-eperm` uses the window operations, which only ARM64 has; on x86-64 it
 shows a user's window operations refused (EINVAL): the x86-64 framebuffer call accepts only
@@ -2568,8 +2568,9 @@ scripts/boot-interactive.sh --mode program --program /usr/libexec/breenix/disk-w
 ```
 
 It checks writes inside and across sectors and at the end of the disk, `BLKROSET`, a partition table it
-writes and reads again with `BLKRRPART`, the exclusion between an open for writing and a mount of the same
-sectors, in both orders, a write to the partition beside a mounted one, and the counts of `/proc/diskstats`, where `readv` and
+writes and reads again with `BLKRRPART`, the exclusion between an open of a partition for writing and a mount of it,
+in both orders, writes to the partition beside a mounted one, writes through the whole disk (refused in the mounted
+partition, and done right before and behind it), and the counts of `/proc/diskstats`, where `readv` and
 `writev` are one request each. Each check prints a
 `DISK-WRITE PASS` or `DISK-WRITE FAIL` line, and the program's exit status is the verdict.
 

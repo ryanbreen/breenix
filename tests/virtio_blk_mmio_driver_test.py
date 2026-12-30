@@ -348,8 +348,10 @@ impl WaitQueue {
 
 mod block {
     #[path = "@READ_FAILURE@"] pub mod read_failure;
+    #[path = "@TOPOLOGY@"] pub mod topology;
     pub struct WriteTicket { pub slot: usize, pub token: u64, pub record: usize, pub bytes: usize }
 }
+use block::topology::Topology;
 
 /// A parked caller: a scenario's hook stands in for the rest of the system,
 /// or the thread sleeps until a wake after its registration.
@@ -511,7 +513,7 @@ fn setup_queue(device_features: u64, pooled: bool, chains: usize) {
     let chain_bytes = engine.chain_bytes();
     *QUEUES[0].engine.lock() = Some(engine);
     let device = VirtioMmioDevice::probe(MMIO_BASE as u64).expect("block device");
-    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, block_bytes: 512, device_features, slot: 0, chain_bytes, @WRITE_WINDOW@ });
+    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, block_bytes: 512, device_features, slot: 0, chain_bytes, topology: Topology::plain(512), @WRITE_WINDOW@ });
     *DEVICE.lock().unwrap() = Some(Device { base: base as usize, size: SIZE, avail: layout.avail, used: layout.used, seen: 0, taken: Vec::new(), used_idx: 0, disk: vec![0; 4096 * 512], log: Vec::new() });
 }
 
@@ -966,6 +968,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
                    .replace('@MMIO@', str(driver / 'mmio.rs'))
                    .replace('@LINE@', str(ROOT / 'kernel/src/sync/line.rs'))
                    .replace('@READ_FAILURE@', str(ROOT / 'kernel/src/block/read_failure.rs'))
+                   .replace('@TOPOLOGY@', str(ROOT / 'kernel/src/block/topology.rs'))
                    .replace('@BLK_WAIT@', wait_module)
                    .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
                    .replace('@ADMISSION_SOURCE@', str(driver.parent / 'block_wait.rs'))
