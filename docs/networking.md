@@ -281,6 +281,53 @@ was after something changed, so what came and went at once is not told of, and a
 router that only renews its route is not either. While nobody listens, nothing is
 compared.
 
+## Many connections and sockets
+
+A connection, a port, a listener, and a UDP socket are each found by a key, and what
+is due, waits to be sent, or waits for accept is taken from the front of a queue. So
+the next connection costs the same however many there are, in whatever state
+(`kernel/src/net/tcp/`: `buckets.rs`, `ports.rs`, `queues.rs`, and `time_wait.rs`).
+
+The end that closes first keeps its port and the four numbers of the connection for 60
+seconds (TIME_WAIT). Once its socket is closed, that is a record of about 170 bytes,
+and no socket.
+
+| What | Bound | Beyond it |
+| --- | --- | --- |
+| Connections in TIME_WAIT | `/proc/sys/net/ipv4/tcp_max_tw_buckets`, 32,768 as on a Linux machine with 8 GB of memory. An administrator can change it | The connection is gone at once, and `time_wait_overflows` in `/proc/net/tcp_stats` counts it |
+| Connections that wait for accept | listen(2)'s backlog and one more, and a backlog of at most 4,096 | The SYN is dropped, and comes again |
+| Handshakes under way | 256 for each listener | The same |
+| Ports that the kernel chooses | 28,232, from 32768 to 60999 | EADDRNOTAVAIL. They are for all peers together, where Linux counts them for each |
+
+A port in TIME_WAIT is used again as follows:
+
+- bind(2) with SO_REUSEADDR takes it, if the socket that had it also set that.
+- A peer may connect again from the same port with a SYN beyond all that it has sent
+  before (RFC 9293 section 3.6.1, and RFC 6191). An older SYN is a late one: it draws an
+  acknowledgment of the old connection, and nothing begins.
+- When the 60 seconds are over the port is free, also if a program kept the socket open for
+  some of them after its shutdown(2). While the socket is open, it keeps the port.
+- The peer's last FIN again has the 60 seconds begin again. No other segment does: one outside
+  the window gets an acknowledgment at most.
+- A reset with exactly the next sequence number ends the wait at once (RFC 9293 section
+  3.10.7.4). A peer that is gone can send one, in answer to an acknowledgment. So a port can be
+  free before the 60 seconds are over.
+- If the acknowledgment of the peer's FIN cannot be sent at that moment, it is not tried again.
+  The peer sends its FIN again, and gets one then.
+- Without memory for the record the connection stays whole for the 60 seconds, and does not
+  count towards the bound above.
+- This host does not connect again from the same port to the same peer until the 60 seconds
+  are over: connect(2) fails with EADDRNOTAVAIL. Linux allows that by TCP timestamps
+  (`tcp_tw_reuse`), which Breenix does not have, and refuses it without them, too.
+
+These still look at each of a number that a program chooses:
+
+- The sockets of one SO_REUSEPORT group, and the UDP sockets that share one port: a
+  connection or a datagram goes to the one of them that fits best, and each is asked.
+- A search for a port when each of the 28,232 has a holder, which may be at another address.
+- A list of all sockets, such as `/proc/net/tcp`, which lets go of the tables after every 64.
+- A table that is nearly full moves to one twice as large in one step.
+
 ## Segmentation by the network card
 
 TCP over IPv6 cuts its own segments. IPv4's code can leave that to a VirtIO card

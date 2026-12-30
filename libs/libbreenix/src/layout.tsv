@@ -28,6 +28,8 @@ dir usr/share 0755 0 0
 dir usr/share/fonts 0755 0 0
 dir usr/share/factory 0755 0 0
 dir usr/share/factory/etc 0755 0 0
+dir usr/share/factory/usr 0755 0 0
+dir usr/share/factory/usr/lib 0755 0 0
 dir usr/share/doc 0755 0 0
 dir usr/share/man 0755 0 0
 dir usr/share/demos 0755 0 0
@@ -126,6 +128,8 @@ file var/log/wtmp 0644 0 0
 # The names that Debian has for the same places.
 link etc/localtime /usr/share/zoneinfo/America/New_York
 link etc/os-release ../usr/lib/os-release
+# There the same link leads to this one.
+link usr/share/factory/usr/lib/os-release ../../../../lib/os-release
 link var/lock /run/lock
 # Until init puts a file with the network's answer in its place.
 link run/resolv.conf /proc/net/pnp

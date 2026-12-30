@@ -1,11 +1,12 @@
-//! Fallibly grown hash buckets with dense storage for TCP's table sweeps.
+//! Fallibly grown hash buckets with dense storage, for TCP's tables.
 
 use alloc::vec::Vec;
 
 use crate::random::siphash;
 use crate::syscall::errno::ENOMEM;
 
-const NONE: usize = usize::MAX;
+/// The place of no entry.
+pub(super) const NONE: usize = usize::MAX;
 const INITIAL_BUCKETS: usize = 8;
 
 struct Entry<T> {
@@ -55,18 +56,26 @@ impl<T> Buckets<T> {
     }
 
     pub fn get(&self, index: usize) -> &T {
+        #[cfg(test)]
+        super::lookup_probe::step();
         &self.entries[index].value
     }
 
     pub fn get_mut(&mut self, index: usize) -> &mut T {
+        #[cfg(test)]
+        super::lookup_probe::step();
         &mut self.entries[index].value
     }
 
-    pub fn get_with_others_mut(&mut self, index: usize) -> (&mut T, impl Iterator<Item = &mut T>) {
-        let (before, rest) = self.entries.split_at_mut(index);
-        let (entry, after) = rest.split_first_mut().unwrap();
-        let others = before.iter_mut().chain(after).map(|entry| &mut entry.value);
-        (&mut entry.value, others)
+    /// The entry at `index`, and another one if `other` says so.
+    pub fn get_with_other_mut(&mut self, index: usize, other: Option<usize>) -> (&mut T, Option<&mut T>) {
+        match other {
+            Some(other) => {
+                let [entry, other] = self.entries.get_disjoint_mut([index, other]).unwrap();
+                (&mut entry.value, Some(&mut other.value))
+            }
+            None => (self.get_mut(index), None),
+        }
     }
 
     fn bucket(&self, hash: u64) -> usize {
@@ -82,6 +91,8 @@ impl<T> Buckets<T> {
         core::iter::from_fn(move || {
             let index = next;
             let entry = self.entries.get(index)?;
+            #[cfg(test)]
+            super::lookup_probe::step();
             next = entry.next;
             Some((index, &entry.value))
         })
@@ -95,12 +106,18 @@ impl<T> Buckets<T> {
     /// Secure room without changing any membership. A resize just relinks
     /// the entries already published; after this succeeds insertion cannot allocate.
     pub fn try_reserve_one(&mut self) -> Result<(), i32> {
-        self.entries.try_reserve(1).map_err(|_| ENOMEM)?;
+        self.try_reserve(1)
+    }
+
+    /// The same for a few.
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), i32> {
+        self.entries.try_reserve(more).map_err(|_| ENOMEM)?;
         let old = self.heads.len();
-        if self.entries.len() < old {
+        let len = self.entries.len() + more;
+        if len <= old {
             return Ok(());
         }
-        let new = old.checked_mul(2).ok_or(ENOMEM)?.max(INITIAL_BUCKETS);
+        let new = len.checked_next_power_of_two().ok_or(ENOMEM)?.max(INITIAL_BUCKETS);
         self.heads
             .try_reserve_exact(new - old)
             .map_err(|_| ENOMEM)?;
@@ -196,6 +213,7 @@ impl<T> Buckets<T> {
         }
     }
 
+    /// Take an entry out. The last one gets its place, if it was another.
     pub fn remove(&mut self, index: usize) -> T {
         self.unlink(index);
         let last = self.entries.len() - 1;

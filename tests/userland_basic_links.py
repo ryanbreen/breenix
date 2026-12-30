@@ -30,6 +30,7 @@ class BasicLinks(unittest.TestCase):
                 (bins / f'{name}.elf').write_text(name)
             (bins / 'bracket.elf').write_text('bracket')
             (bins / 'psh.elf').write_text('psh')
+            (bins / 'sendmail.elf').write_text('sendmail')
             (bins / 'bash.elf').write_text('bash')
             (bins / 'mkfs-ext4.elf').write_text('mkfs-ext4')
             extra = 'gawk tput tset getconf join column hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
@@ -56,6 +57,12 @@ class BasicLinks(unittest.TestCase):
             self.assertEqual(os.readlink(root / 'sbin/mount'), '../usr/bin/mount')
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
+            for name in ('etc', 'usr/share/factory/etc'):
+                self.assertIn('ID=breenix', (root / name / 'os-release').read_text())
+            # The second names that Wonderland's names.tsv has for programs.
+            for name, program in {'mailq': 'sendmail', 'newaliases': 'sendmail', 'rbash': 'bash', 'mac2unix': 'dos2unix',
+                                  'unix2mac': 'unix2dos'}.items():
+                self.assertEqual((root / 'usr/bin' / name).read_text(), program)
             # Debian's scripts name a command in either directory of a pair, or in /usr/sbin.
             for link, target in {'usr/bin/env': '../../bin/env', 'usr/bin/[': '../../bin/[', 'bin/gawk': '../usr/bin/gawk',
                                  'usr/bin/bash': None, 'usr/bin/sh': '../../bin/sh', 'sbin/mkfs.ext4': '../usr/sbin/mkfs.ext4',

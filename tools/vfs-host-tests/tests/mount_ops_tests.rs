@@ -871,6 +871,37 @@ fn a_directory_of_a_virtual_filesystem_is_where_it_is_mounted() {
     assert_eq!(caller.walk(b"../..").map(|found| found.path), Err(ENOENT as u64));
 }
 
+// `mount --bind /dev/pts DIR`. /dev/pts is a directory of devfs, and a filesystem of its own
+// where it is bound.
+#[test]
+fn devpts_is_bound_from_its_directory() {
+    let tree = Tree::new();
+    let (_, a, _) = two_procs(&tree);
+    let (fs, node) = root_of(a);
+    let nosuid = MountFlags { nosuid: true, ..RW };
+    for name in [&b"dev"[..], b"pts"] {
+        directory(fs.as_ref(), node.ino, name);
+    }
+    let first = crate::process::pid_ns::PidNs::FIRST;
+    let place = tree.place(a, node.ino, b"dev", b"/a/dev");
+    mount_ops::new_virtual(place, "devfs", nosuid, b"dev".to_vec(), first).unwrap();
+    let caller = Caller::new();
+    let source = caller.walk(b"/a/dev/pts").unwrap();
+    assert_eq!((source.virtual_path(), source.entered), (Some("/dev/pts"), None));
+    mount_ops::bind_devpts(source.virtual_mount.unwrap(), tree.place(a, node.ino, b"pts", b"/a/pts")).unwrap();
+    let bound = caller.walk(b"/a/pts").unwrap();
+    assert_eq!(bound.virtual_path(), Some("/dev/pts"));
+    let id = bound.entered.unwrap();
+    assert_eq!((registry::virtual_kind(id), registry::flags_on(id)), (Some("devpts"), Some(nosuid)));
+    // A terminal there is looked up by the name that devpts has for it, and `..` leads up.
+    assert_eq!(caller.chdir(b"/a/pts").unwrap(), b"/a/pts");
+    assert_eq!(caller.walk(b"0").unwrap().virtual_path(), Some("/dev/pts/0"));
+    assert_eq!(caller.chdir(b"..").unwrap(), b"/a");
+    // The directory of devfs is still that, below its own mount.
+    assert_eq!(caller.chdir(b"/a/dev/pts").unwrap(), b"/a/dev/pts");
+    assert_eq!(caller.chdir(b"..").unwrap(), b"/a/dev");
+}
+
 // chroot(2): "/" and ".." do not lead out of the new root, from a directory or
 // by a link of a virtual filesystem mounted there.
 #[test]

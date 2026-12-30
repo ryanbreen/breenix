@@ -12,6 +12,8 @@ pub(crate) enum Index {
 
 std::thread_local! {
     pub(crate) static VISITS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+    /// The entries of all tables that anybody has looked at.
+    pub(crate) static STEPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static FAIL: Cell<Option<Index>> = const { Cell::new(None) };
 }
 
@@ -21,6 +23,10 @@ pub(super) fn visit(index: Index) {
         counts[index as usize] += 1;
         visits.set(counts);
     });
+}
+
+pub(super) fn step() {
+    STEPS.set(STEPS.get() + 1);
 }
 
 pub(super) fn reserve(index: Index) -> Result<(), i32> {
@@ -76,9 +82,12 @@ pub(crate) fn seed_wildcard(
     })
 }
 
-/// The connections and the bindings that the tables have memory for.
-pub(crate) fn table_sizes() -> [usize; 2] {
-    with_tcp_connections(|conns| [conns.established.capacity(), conns.binds.capacity()])
+/// The connections, the records of those in TIME_WAIT, and the holders of ports that
+/// the tables have memory for.
+pub(crate) fn table_sizes() -> [usize; 3] {
+    with_tcp_connections(|conns| {
+        [conns.established.capacity(), conns.waiting.table.capacity(), conns.ports.capacity()]
+    })
 }
 
 /// The listeners that their table has memory for.
@@ -89,10 +98,21 @@ pub(crate) fn listener_table_size() -> usize {
 /// The entries a connection's send and receive buffers hold memory for.
 pub(crate) fn stream_capacity(id: &ConnectionId) -> Option<(usize, usize)> {
     with_tcp_connections(|conns| {
-        conns
-            .get(id)
-            .map(|conn| (conn.tx_buffer.capacity(), conn.rx_buffer.capacity()))
+        let sizes = conns.get(id).map(|conn| (conn.tx_buffer.capacity(), conn.rx_buffer.capacity()));
+        // A record has none.
+        sizes.or(conns.waiting_position(id).map(|_| (0, 0)))
     })
+}
+
+/// Whether TIME_WAIT keeps only a record of a connection.
+pub(crate) fn is_record(id: &ConnectionId) -> bool {
+    with_tcp_connections(|conns| conns.waiting_position(id).is_some())
+}
+
+/// The keys of the counts that a holder of `port` at this one address is in. The
+/// first is what a bind at that address asks for.
+pub(crate) fn port_keys(addr: Ip, port: u16) -> Vec<[u8; 24]> {
+    ports::keys_at(addr, port)
 }
 
 pub(crate) fn parent(id: &ConnectionId) -> Option<ListenerId> {
@@ -100,7 +120,11 @@ pub(crate) fn parent(id: &ConnectionId) -> Option<ListenerId> {
 }
 
 pub(crate) fn remove(id: &ConnectionId) {
-    with_tcp_connections(|conns| conns.remove(id));
+    with_tcp_connections(|conns| {
+        if let Some(at) = conns.position(id) {
+            conns.remove_at(at);
+        }
+    });
 }
 
 pub(crate) fn has_listener(id: ListenerId) -> bool {

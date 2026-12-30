@@ -37,15 +37,15 @@ mod played {
             }
         }
         pub mod etc_reconcile {
-            pub struct Report { pub staged: bool }
+            pub struct Report { pub staged: bool, pub corrected: Vec<String> }
             impl Report {
                 pub fn lines(&self) -> Vec<String> { Vec::new() }
                 pub fn restored_line(&self) -> Option<String> { None }
             }
-            pub fn reconcile_selected(_: &std::path::Path) -> Result<Report, String> { Ok(Report { staged: false }) }
+            pub fn reconcile_selected(_: &std::path::Path) -> Result<Report, String> { Ok(Report { staged: false, corrected: Vec::new() }) }
             /// The accounts refuse in a tree that has a file `refuse`.
-            pub fn complete(root: &std::path::Path, _: &str) -> Result<(), String> {
-                if root.join("refuse").exists() { Err("the accounts refused".into()) } else { Ok(()) }
+            pub fn complete(root: &std::path::Path, _: &str) -> Result<Vec<String>, String> {
+                if root.join("refuse").exists() { Err("the accounts refused".into()) } else { Ok(Vec::new()) }
             }
         }
         pub mod accounts { pub mod policy { pub fn unusable(_: &std::path::Path) -> Option<String> { None } } }

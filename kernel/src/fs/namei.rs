@@ -2158,13 +2158,16 @@ fn frames_with_cache<'a>(
 /// below where `mount` shows that filesystem. Without that mount the directory
 /// is in no namespace: its entries are still found, and `..` above it is not.
 fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>>, usize), u64> {
-    let (own, below) = ["/dev", "/proc", "/sys"]
-        .into_iter()
-        .find_map(|own| Some((own, path.strip_prefix(own)?)))
-        .filter(|(_, below)| below.is_empty() || below.starts_with('/'))
-        .ok_or(ENOENT as u64)?;
-    let shows = |id: &usize| mounts::virtual_kind(*id).is_some_and(|kind| mounts::virtual_name(kind) == own);
-    let attached = mount.filter(shows).and_then(|id| Some((id, mounts::attachment(id)?)));
+    let split = |own: &'static str| {
+        let below = path.strip_prefix(own).filter(|below| below.is_empty() || below.starts_with('/'))?;
+        (!own.is_empty()).then_some((own, below))
+    };
+    let shows = |id: usize| split(mounts::virtual_name(mounts::virtual_kind(id)?));
+    let shown = mount.and_then(|id| Some((shows(id)?, (id, mounts::attachment(id)?))));
+    let ((own, below), attached) = match shown {
+        Some((names, at)) => (names, Some(at)),
+        None => (["/dev", "/proc", "/sys"].into_iter().find_map(split).ok_or(ENOENT as u64)?, None),
+    };
     let (mut frames, space, id, name) = match attached {
         Some((id, mounts::Attachment::On((on, ino), name))) => {
             let space = mounts::space_of(on).ok_or(ENOENT as u64)?;

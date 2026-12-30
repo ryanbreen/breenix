@@ -97,6 +97,12 @@ class ProgramsFirst(unittest.TestCase):
         vm = unittest.mock.Mock(run=self.root)
         vm.guest.return_value = subprocess.CompletedProcess([], 0, self.said(image=self.old))
 
+        # What bdev sent to a VM that is stopped is on its disk.
+        files = {}
+        reader = patch.object(devvm, 'disk_reader', return_value=files.get)
+        reader.start()
+        self.addCleanup(reader.stop)
+
         def give(kernel, disk, runs):
             (self.root / 'source-commit').write_text(disk + '\n')
             vm.qemu.return_value = 1 if runs else None
@@ -105,11 +111,28 @@ class ProgramsFirst(unittest.TestCase):
                 devvm.programs_reach(vm)
         give(self.kernel, self.old, False)
         self.assertFalse(vm.guest.called)
-        # The disk is new enough, and what bdev sent since may not be.
-        with self.assertRaisesRegex(ValueError, 'start the VM'):
-            give(self.old, self.programs, False)
         give(self.old, self.programs, True)
-        with self.assertRaisesRegex(ValueError, 'start the VM'):
+        give(self.old, self.programs, False)
+        self.assertEqual(vm.guest.call_count, 1)
+        with self.assertRaisesRegex(ValueError, 'the programs go first'):
+            give(self.old, self.old, False)
+        record = {'image': {'root': '/dev/disk0', 'commit': self.old}, 'commit': self.programs, 'syncs': []}
+        files[programs_first.RECORD] = json.dumps(record)
+        give(self.old, self.old, False)
+        # The disk is new enough, and what bdev sent since is not.
+        files[programs_first.RECORD] = json.dumps(record | {'image': {'commit': self.programs}, 'commit': self.old})
+        with self.assertRaisesRegex(ValueError, 'the programs go first'):
+            give(self.old, self.programs, False)
+        files[programs_first.NEXT] = '{}'
+        with self.assertRaisesRegex(ValueError, 'stopped partway'):
+            give(self.old, self.programs, False)
+        del files[programs_first.NEXT]
+        files[programs_first.RECORD] = json.dumps(record)
+        name = 'aarch64-01234567-89abcdef'
+        files[programs_first.SELECTED] = name + '\n'
+        files[f'/opt/breenix/rust/{name}/MANIFEST.json'] = json.dumps(
+            {'id': name, 'files': {'lib/libc.a': {'sha256': 'old'}}})
+        with self.assertRaisesRegex(ValueError, f'toolchain {name} builds'):
             give(self.old, self.old, False)
         with self.assertRaisesRegex(ValueError, 'the programs go first'):
             give(self.old, self.old, True)

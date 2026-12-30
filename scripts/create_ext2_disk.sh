@@ -250,15 +250,7 @@ trap remove_image_temps EXIT
 LICENSES_STAGE=$(mktemp -d "$TARGET_DIR/licenses.XXXXXX")
 python3 "$SCRIPT_DIR/licenses.py" "$LICENSES_STAGE"
 MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
-python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/userspace/commands/man"
-# Pages in mdoc, from which install.py takes no summary.
-for name in bcrypt-pbkdf yescrypt-hash; do
-    page="$PROJECT_ROOT/build/$name/$name.1"
-    install -m 0644 "$page" "$MAN_STAGE/man1/" # The checkout's own mode can be private.
-    sed -n "s/^\.Nd /$name	1	/p" "$page" >> "$MAN_STAGE/whatis"
-done
-LC_ALL=C sort -o "$MAN_STAGE/whatis" "$MAN_STAGE/whatis"
-chmod 0644 "$MAN_STAGE/whatis" # sort gives its new file to the owner alone.
+python3 "$SCRIPT_DIR/manuals.py" "$MAN_STAGE"
 ZONES_STAGE=$(mktemp -d "$TARGET_DIR/zones.XXXXXX")
 "$SCRIPT_DIR/time-zones.sh" "$ZONES_STAGE"
 LOCALES_STAGE=$(mktemp -d "$TARGET_DIR/locales.XXXXXX")

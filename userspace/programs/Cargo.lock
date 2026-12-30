@@ -51,6 +51,7 @@ name = "bu-accounts"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+ "bu-syslog",
 ]
 
 [[package]]
@@ -202,6 +203,7 @@ name = "bu-num"
 version = "0.1.0"
 dependencies = [
  "bu-fmt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -239,6 +241,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-locale",
+ "bu-sys",
 ]
 
 [[package]]
@@ -253,12 +256,17 @@ dependencies = [
  "bu-opt",
  "bu-pcre",
  "bu-proc",
+ "bu-sqlite",
  "bu-sys",
  "bu-syslog",
  "bu-table",
  "bu-time",
  "bu-utmp",
 ]
+
+[[package]]
+name = "bu-sqlite"
+version = "0.1.0"
 
 [[package]]
 name = "bu-sys"
