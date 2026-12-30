@@ -239,6 +239,17 @@ impl Image<'_> {
     }
 }
 
+/// A mount in no namespace, for a program that a test found by its inode.
+pub fn unlisted() -> &'static crate::mount_table::MountPin {
+    static PIN: std::sync::OnceLock<crate::mount_table::MountPin> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| {
+        let mut table = crate::mount_table::MountTable::new();
+        let id = table.allocate_id().unwrap();
+        table.insert(crate::mount_table::Entry::new(id, b"/".to_vec(), "fixture", MountFlags::default(), (), 1, None, None)).unwrap();
+        table.pin(id).unwrap()
+    })
+}
+
 /// Exec `node` as the kernel does (`MappedElf::load`): admit it to its cache
 /// through the transfer exec holds, then read its headers and load it with
 /// the production reader. `reads` counts the bytes the loader reads: its
@@ -255,7 +266,7 @@ fn exec<'a>(
         fs, node, MountFlags::default(), &Credentials::kernel(), || false, false,
         |size, read| {
             let mut image = Image {
-                exec: ExecImage::new(node, transfer),
+                exec: ExecImage::new(node, transfer, unlisted()),
                 entries: BTreeMap::new(),
                 owned: Vec::new(),
                 vmas: Vec::new(),

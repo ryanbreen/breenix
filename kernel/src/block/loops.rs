@@ -116,11 +116,10 @@ impl State {
     }
 }
 
-/// Held across each change of a device's file, settings, or existence. In it,
-/// the mounts that take no new device's file (`without_files`).
-fn control() -> &'static SleepLock<Vec<usize>> {
-    static CONTROL: spin::Once<SleepLock<Vec<usize>>> = spin::Once::new();
-    CONTROL.call_once(|| SleepLock::new(Vec::new()))
+/// Held across each change of a device's file, settings, or existence.
+fn control() -> &'static SleepLock<()> {
+    static CONTROL: spin::Once<SleepLock<()>> = spin::Once::new();
+    CONTROL.call_once(|| SleepLock::new(()))
 }
 
 fn slot(number: u8) -> &'static IrqSpinLock<State> {
@@ -135,6 +134,12 @@ pub fn extent(number: u8) -> Extent {
 /// The loop device whose `Extent::disk` this is.
 pub fn number_of(disk: usize) -> Option<u8> {
     disk.checked_sub(DISKS).and_then(|number| u8::try_from(number).ok())
+}
+
+/// The mount (`FileId::mount`) that the file of device `number` is on, until it is closed.
+pub fn file_mount(number: u8) -> Option<usize> {
+    let state = slot(number).lock();
+    state.attached.as_ref().or(state.closing.as_ref()).map(|attached| attached.file.mount)
 }
 
 // ------------------------------------------------------------------- devices
@@ -396,9 +401,8 @@ fn unchanged(number: u8, measured: &Arc<Attachment>) -> Result<(), i32> {
 }
 
 /// LOOP_SET_FD and LOOP_CONFIGURE: give device `number` the file. EBUSY while
-/// it has one, or the last one is still being closed, and while the file's
-/// filesystem is being unmounted. The file is ready before the device is asked,
-/// since its filesystem can take its time.
+/// it has one, or the last one is still being closed. The file is ready before
+/// the device is asked, since its filesystem can take its time.
 pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Settings) -> Result<(), i32> {
     let geometry = Geometry {
         identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
@@ -437,14 +441,11 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
 
 /// Make `attachment` its device's, if the device is free.
 fn give(attachment: &Arc<Attachment>, autoclear: bool) -> Result<(), i32> {
-    let leaving = control().lock();
-    // A forced unmount can have ended since the file was opened.
-    let mount = attachment.file.mount;
-    let going = leaving.contains(&mount) || !still_mounted(mount);
+    let _control = control().lock();
     let geometry = *attachment.geometry.lock();
     let swap = swap_elsewhere(attachment, &geometry);
     let mut state = slot(attachment.number).lock();
-    if going || swap || state.attached.is_some() || state.closing.is_some() {
+    if swap || state.attached.is_some() || state.closing.is_some() {
         return Err(EBUSY);
     }
     state.autoclear = autoclear;
@@ -626,34 +627,6 @@ pub fn sole_mount(number: u8) -> Result<(), i32> {
     if mounted_elsewhere(&attachment, &geometry) { Err(EBUSY) } else { Ok(()) }
 }
 
-/// Do `unmount`, which stops the writes of `mount` (`FileId::mount`): EBUSY
-/// while a device has a file on it or another unmount of it goes on, and no
-/// device gets one there meanwhile. The mount's own count of open files refuses
-/// the unmount too, but only after the writes were stopped, and a mount on the
-/// device does not survive a failed write. The unmount can take long, so
-/// CONTROL is not held.
-pub fn without_files<T>(mount: usize, unmount: impl FnOnce() -> T) -> Result<T, i32> {
-    let mut leaving = control().lock();
-    let used = (0..=u8::MAX).any(|number| {
-        let state = slot(number).lock();
-        state.attached.iter().chain(&state.closing).any(|attachment| attachment.file.mount == mount)
-    });
-    // Of two unmounts, one could be refused after it stopped the writes, and
-    // start them again while the other takes the mount for stopped.
-    if used || leaving.contains(&mount) {
-        return Err(EBUSY);
-    }
-    leaving.try_reserve(1).map_err(|_| ENOMEM)?;
-    leaving.push(mount);
-    drop(leaving);
-    let done = unmount();
-    let mut leaving = control().lock();
-    if let Some(at) = leaving.iter().position(|id| *id == mount) {
-        leaving.swap_remove(at);
-    }
-    Ok(done)
-}
-
 /// BLKROSET, for the opens and mounts after it. ENXIO without a file.
 pub fn mark_read_only(number: u8, read_only: bool) -> Result<(), i32> {
     current(number)?.marked_read_only.store(read_only, Ordering::Release);
@@ -793,16 +766,6 @@ pub fn scans(number: u8) -> bool {
 #[cfg(not(test))]
 pub fn thread_token() -> usize {
     crate::fs::breenfs::node_cache::thread_token()
-}
-
-#[cfg(not(test))]
-fn still_mounted(mount: usize) -> bool {
-    crate::fs::vfs::mount::shown(mount)
-}
-
-#[cfg(test)]
-fn still_mounted(mount: usize) -> bool {
-    mount != 0
 }
 
 #[cfg(not(test))]

@@ -99,7 +99,7 @@ fn read_only_root_has_writable_breenfs_tmp_and_run() {
         );
         mounted.push(id);
     }
-    assert_eq!(mount::storage_mounts().unwrap(), [root_id, mounted[0]]);
+    assert_eq!(crate::statfs_support::storages(), [root_id, mounted[0]]);
     assert_eq!(
         root_fs.create(root_ino, b"boot-check", FILE),
         Err(Errno(EROFS))
@@ -118,7 +118,7 @@ fn writable_and_legacy_boots_do_not_allocate_volatile_storage() {
         panic!("allocated a disk for a rw root")
     })
     .unwrap();
-    assert_eq!(mount::storage_mounts().unwrap(), [id]);
+    assert_eq!(crate::statfs_support::storages(), [id]);
     mount::unmount(id, true).unwrap();
 
     let (id, _) = root(true);
@@ -128,7 +128,7 @@ fn writable_and_legacy_boots_do_not_allocate_volatile_storage() {
     ] {
         let intent = intent::parse(payload.as_bytes()).unwrap();
         mount_volatile_if_needed(&intent, || panic!("legacy boot allocated a disk")).unwrap();
-        assert_eq!(mount::storage_mounts().unwrap(), [id]);
+        assert_eq!(crate::statfs_support::storages(), [id]);
     }
     mount::unmount(id, true).unwrap();
 }

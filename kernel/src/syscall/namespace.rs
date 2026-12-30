@@ -8,7 +8,7 @@ use super::held_open::PathOnly;
 use super::namespace_rules::{self as rules, Answer};
 use super::pidfd::PidFd;
 use super::SyscallResult;
-use crate::fs::namei::WorkingDir;
+use crate::fs::namei::HeldDir;
 use crate::fs::permissions::Credentials;
 use crate::fs::vfs::{mount::Pinned, mount_ops};
 use crate::ipc::fd::status_flags::{O_CLOEXEC, O_RDONLY};
@@ -211,7 +211,7 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
             process.join(namespace);
         }
         let dirs = (kinds & Kind::Mnt.flag() != 0)
-            .then(|| (process.cwd.replace(WorkingDir::Root), process.cwd.replace_root(WorkingDir::Root)));
+            .then(|| (process.cwd.replace(HeldDir::default()), process.cwd.replace_root(HeldDir::default())));
         Ok((left, dirs))
     })
     .ok_or(ESRCH as u64)??;

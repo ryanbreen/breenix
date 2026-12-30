@@ -603,7 +603,7 @@ fn open_from(
             };
             resolve(dirfd, &raw, follow, &cred)
         };
-        let resolved = match resolved {
+        let mut resolved = match resolved {
             Ok(r) => r,
             Err(e) => return SyscallResult::Err(e),
         };
@@ -637,6 +637,7 @@ fn open_from(
                 Err(errno) => SyscallResult::Err(errno),
             };
         }
+        let mut on = resolved.take_use();
         let path = resolved.virtual_path().unwrap_or("");
 
         let directory_mount = match resolved.target {
@@ -644,11 +645,12 @@ fn open_from(
             _ => None,
         };
         // A regular file opened for writing is a writer of its mount, and any
-        // open file keeps the mount busy. A directory's open pins it itself.
+        // open file keeps the mount busy, with the use that the walk had of it. A directory's
+        // open pins it itself.
         let special = matches!(resolved.target, Target::Inode { file_type, .. } if file_type != NodeKind::Regular);
         let writes = !special && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0);
-        let hold = resolved.mount().filter(|_| directory_mount.is_none())
-            .map(|mount| crate::fs::vfs::mount::hold(mount.0, writes));
+        let held = if resolved.mount().is_some() && directory_mount.is_none() { on.take() } else { None };
+        let hold = held.map(|on| crate::fs::vfs::mount::hold_on(on, writes));
         // The mount a virtual directory is entered through, which can have gone
         // from under a directory held there.
         let through = resolved.virtual_mount.and_then(|mount| crate::fs::vfs::mount::hold(mount, false).ok());
@@ -661,10 +663,6 @@ fn open_from(
         if retries.retry_topology(crate::fs::vfs::path_cache::topology() != topology) {
             continue;
         }
-        let hold = match hold.transpose() {
-            Ok(hold) => hold,
-            Err(error) => return SyscallResult::Err(error.into()),
-        };
         // mount(2), MS_RDONLY.
         let refuses_writes = hold.as_ref().is_some_and(|held| held.flags().read_only || writes && !held.writes());
 
@@ -724,6 +722,7 @@ fn open_from(
                 Ok(entry) => entry,
                 Err(errno) => return SyscallResult::Err(errno),
             };
+            let hold = on.take().map(|on| crate::fs::vfs::mount::hold_on(on, flags & 3 != O_RDONLY));
             let file = match crate::fs::ufs::file::UfsFile::open(mount, node, parent, name, flags, mode, &cred) {
                 Ok(file) => file,
                 Err(e) => return SyscallResult::Err(e),
@@ -733,7 +732,7 @@ fn open_from(
                 let own = notify::Key::user(file.mount, file.node);
                 *place = Some((notify::Place::made(own, parent.map(|parent| notify::Key::user(mount, parent)), name), false));
             }
-            let entry = prepared.finish(FdKind::Ipc(file));
+            let entry = prepared.finish(FdKind::Ipc(file)).on_mount(hold);
             return sys_open_install(Some(reserved), entry, opened);
         }
 
@@ -1015,7 +1014,7 @@ fn reopen_held(
         check_node_open_access(&**fs, node.ino, attrs.attrs, flags, cred)?;
         crate::fs::attrs::inode_flags::may_open(attrs.flags, flags).map_err(|error| error as u64)?;
         let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
-        let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
+        let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_on(held.pin().clone(), writes));
         if writes && (hold.as_ref().is_some_and(|held| !held.writes()) || fs.read_only()?) {
             return Err(30);
         }
@@ -4046,6 +4045,10 @@ pub fn sys_fchdir(fd: u64) -> SyscallResult {
 /// do once they hold it: the caller must be able to search it. Every thread
 /// that shares the working directory moves with it.
 fn enter_working_dir(dir: crate::fs::namei::WorkingDir, cred: &FileCredentials) -> SyscallResult {
+    let dir = match crate::fs::namei::HeldDir::new(dir) {
+        Ok(dir) => dir,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     if let Err(errno) = crate::fs::namei::may_search(&dir, cred) {
         return SyscallResult::Err(errno);
     }
@@ -4968,7 +4971,7 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
             return by_descriptor(super::metadata::descriptor_entry(dirfd));
         }
         return match super::metadata::cwd_inode(&cred) {
-            Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
+            Ok(((fs, node), _on)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => SyscallResult::Err(errno),
         };
     }
@@ -5181,7 +5184,7 @@ pub(super) fn free_on_device(space: usize, device: u64) -> Result<(u64, u64), u6
             filesystem_statfs(mount, mount::filesystem(mount)?.as_ref(), crate::fs::attrs::MountFlags::default())?
         }
         Entered::User(mount, node) => user_statfs(mount, node)?,
-        Entered::Virtual(..) | Entered::Object(_) => Statfs::default(),
+        Entered::Virtual(..) | Entered::Object(_) | Entered::Ending(_) => Statfs::default(),
     };
     Ok((stat.bfree, stat.ffree))
 }
@@ -5298,15 +5301,12 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
 /// always successful, so an error goes to the console, and the other mounts
 /// are synced all the same; fsync reports a file's own errors.
 pub fn sys_sync() -> SyscallResult {
-    let mounts = match crate::fs::vfs::mount::storage_mounts() {
-        Ok(mounts) => mounts,
-        Err(error) => return SyscallResult::Err(error.into()),
-    };
-    for id in mounts {
-        if let Err(error) = crate::fs::vfs::mount::filesystem(id).and_then(|fs| fs.sync()) {
-            log::error!("sync: a mounted disk was not written in full (errno {})", error.0);
+    let _ = crate::fs::vfs::mount::each_filesystem(|one| {
+        if let Err(error) = one.fs.sync() {
+            log::error!("sync: {}: not written in full (errno {})", one.name(), error.0);
         }
-    }
+        Ok::<(), crate::fs::errno::Errno>(())
+    });
     SyscallResult::Ok(0)
 }
 

@@ -568,7 +568,7 @@ fn parked_mount(id: usize) -> (Arc<Disk>, Arc<Fs>, Arc<VNode>, u64) {
 fn e1_15b_shutdown_under_refusal_keeps_the_mount_and_parked_n() {
     let (disk, fs, node, generation) = parked_mount(2_415_156_104);
     let result = fs.shutdown("e1-15b", 0);
-    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure.get().copied(), state.closed) };
     super::memory::hold(false);
     assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the refusal");
     assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
@@ -599,7 +599,7 @@ fn e1_15b_shutdown_whose_n_installs_at_its_deadline_keeps_n_plus_1() {
     let result = fs.shutdown("e1-15b", 0);
     assert_eq!(installed.borrow_mut().take(), Some((Ok(true), true, true)),
         "N did not install, clearing the memory wait, at the sync's deadline");
-    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure.get().copied(), state.closed) };
     assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the memory wait it timed out in");
     assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
     writable_with_acknowledged_bytes(&fs, &node, "after the refused shutdown");

@@ -141,7 +141,8 @@ mod mount {
     pub fn find_mount(path: &str) -> Option<usize> {
         assert_eq!(path, "/"); MOUNTED.get().map(|_| 1)
     }
-    pub fn filesystem(id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
+    pub type InUse = Arc<dyn FileSystem>;
+    pub fn filesystem(id: usize) -> Result<InUse, Errno> {
         assert_eq!(id, 1); Ok(Arc::new(Backend(MOUNTED.get().unwrap())))
     }
 }

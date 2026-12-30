@@ -67,7 +67,9 @@ pub mod mount;
 #[cfg(not(test))]
 pub mod mount_ops;
 #[cfg(not(test))]
-pub use mount::*;
+pub mod unmount;
+#[cfg(not(test))]
+pub use {mount::*, unmount::shutdown};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -684,22 +686,17 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn freeze(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// FITHAW: release a freeze; EINVAL when the filesystem is not frozen.
     fn thaw(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
-    /// For umount(2), before `shutdown`: EBUSY while a file here is mapped, as a
-    /// store after the last write-back would be lost. From then on no shared
-    /// mapping can become writable, until `hold` is false.
-    fn hold_mappings(&self, _hold: bool) -> Result<(), Errno> { Ok(()) }
     /// Write out what is dirty and stop. A frozen filesystem has nothing dirty:
     /// it stops without a write, and stays frozen.
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// Whether umount2(2) can stop it, as it can a filesystem on a disk that
     /// mount(2) made.
     fn unmountable(&self) -> bool { false }
-    /// umount2(2) with MNT_FORCE, after `shutdown` gave an error: give up what
-    /// is not on the disk, and write no more. False if it cannot.
-    fn abandon(&self) -> bool { false }
-    /// After `shutdown`: no mount shows it any more. Its device goes with this,
-    /// or with the last file that is still open.
+    /// After `shutdown`: no mount shows it any more. Its device goes with this.
     fn unmounted(&self) {}
+    /// Write out and release the staged root volume it serves beside its own
+    /// (docs/metal/paired-generations.md 3.1), whose last mount has gone.
+    fn end_staged(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// An orderly power transition must preserve every final sync error.
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.shutdown(name, deadline)
@@ -709,9 +706,13 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn report_mapping_cache(&self, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }
     /// Diagnostic counters only; must not wait for mutation exclusion.
     fn mutation_costs(&self, _name: &str, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }
-    /// First latched backend failure, read without the mount-table lock.
+    /// First latched backend failure, read without the mount-table lock. A list of mounts asks
+    /// a mounted filesystem for this, for `shows_read_only`, `sync_flags`, and `super_options`:
+    /// they wait for no disk, and for no lock that is held while one works.
     fn failure(&self) -> Option<(&'static str, i32)> { None }
     fn read_only(&self) -> Result<bool, Errno>;
+    /// `read_only` for such a list.
+    fn shows_read_only(&self) -> Result<bool, Errno> { self.read_only() }
     /// Change the filesystem's own options for mount(2)'s MS_REMOUNT, after
     /// the caller found no file open for writing if `read_only`. By default a
     /// filesystem has no options: the mount's flags make it read-only,

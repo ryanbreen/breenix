@@ -621,27 +621,16 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
 }
 
 #[cfg(not(test))]
-fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
-    let ids = super::mount::storage_mounts()?;
-    let mut mounts = Vec::new();
-    mounts.try_reserve_exact(ids.len()).map_err(super::mountinfo::out_of_memory)?;
-    for id in ids {
-        mounts.push((id, super::mount::filesystem(id)?));
-    }
-    Ok(mounts)
-}
-
-#[cfg(not(test))]
 pub(crate) fn release_path_cache() -> bool {
     super::path_cache::release(|| {
-        storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_path_pins().is_ok()))
+        registry::each_filesystem(|one| one.fs.release_path_pins()).is_ok()
     })
 }
 
 /// Each storage mount's in-memory caches (`FileSystem::release_caches`).
 #[cfg(not(test))]
 pub(crate) fn release_fs_caches() -> bool {
-    storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_caches().is_ok()))
+    registry::each_filesystem(|one| one.fs.release_caches()).is_ok()
 }
 
 #[cfg(not(test))]
@@ -649,68 +638,15 @@ pub fn init_services() -> Result<(), Errno> {
     // Boot-lifetime cache threads, before any suite's memory reading
     // (DEV-359(3)(a)).
     crate::memory::file_map::start_cache_services();
-    for (_, fs) in storage()? {
-        fs.init_service()?;
-    }
-    Ok(())
-}
-
-#[cfg(not(test))]
-pub fn shutdown() -> Result<(), Errno> {
-    // The home mount shuts down before root, as it did before the trait move.
-    let seconds_from_now = |seconds: u64| {
-        let (sec, nsec) = crate::time::get_monotonic_time_ns();
-        (sec as u64)
-            .saturating_add(seconds)
-            .saturating_mul(1_000_000_000)
-            .saturating_add(nsec as u64)
-    };
-    let mut mounts = storage()?;
-    mounts.reverse();
-    // A loop mount's last commit writes the file its device is on, so a frozen
-    // filesystem under one is thawed before either stops. One that is not
-    // frozen refuses the thaw and stays as it was.
-    for (_, fs) in &mounts {
-        let _ = fs.thaw();
-    }
-    let stop = |id: usize, fs: &Arc<dyn FileSystem>, deadline| -> Result<(), Errno> {
-        let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
-        let name = match info.0.as_str() { "/" => "root", "/home" => "home", path => path };
-        fs.requested_shutdown(name, deadline)
-    };
-    let mut result = Ok(());
-    // Loop mounts first, each with more time than a loop device's worker waits
-    // for memory (`loop_channel`). One that is not done by then has kept its
-    // changes, and the filesystem with its file must not stop before it does,
-    // so the shutdown is refused. The changes of one that has failed (EIO) are
-    // lost already, as when it is unmounted, and do not keep the machine up,
-    // nor do the mapped pages for which one has no space (ENOSPC): it has
-    // committed the rest.
-    for (id, fs) in mounts.iter().filter(|(_, fs)| fs.stacked()) {
-        match stop(*id, fs, seconds_from_now(40)) {
-            Ok(()) | Err(Errno(EIO | ENOSPC)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let deadline = seconds_from_now(10);
-    for (id, fs) in mounts.iter().filter(|(_, fs)| !fs.stacked()) {
-        // Finish the other barriers under the same deadline even on failure.
-        result = result.and(stop(*id, fs, deadline));
-    }
-    result
+    registry::each_filesystem(|one| one.fs.init_service())
 }
 
 #[cfg(not(test))]
 pub fn report(report: Report) -> Result<String, Errno> {
     let mut text = String::new();
-    for (id, fs) in storage()? {
-        let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
-        fs.report(
-            report,
-            if info.0 == "/" { "root" } else { "home" },
-            &mut text,
-        )?;
-    }
+    registry::each_filesystem(|one| {
+        one.fs.report(report, if one.name() == "root" { "root" } else { "home" }, &mut text)
+    })?;
     Ok(text)
 }
 
@@ -732,23 +668,15 @@ pub fn mutation_costs() -> Result<String, Errno> {
         writeln!(text, "path_stat cache_only={cache_only} cache_only_ns={cache_only_ns} walked={walked} walked_ns={walked_ns}")
             .map_err(|_| Errno(EIO))?;
     }
-    for (id, fs) in storage()? {
-        let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
-        let name = match info.0.as_str() {
-            "/" => "root",
-            "/home" => "home",
-            path => path,
-        };
-        fs.mutation_costs(name, &mut text)?;
-    }
+    registry::each_filesystem(|one| one.fs.mutation_costs(&one.name(), &mut text))?;
     Ok(text)
 }
 
 /// Configuration reads retain the resolved VNode and use only filesystem ops.
 #[cfg(not(test))]
 pub fn read_config(path: &str, max: usize) -> Result<Vec<u8>, Errno> {
-    let (_, _, node, _) = crate::fs::namei::resolve_file(path).map_err(|e| Errno(e as i32))?;
-    read_config_node(&node, max)
+    let file = crate::fs::namei::resolve_file(path).map_err(|e| Errno(e as i32))?;
+    read_config_node(&file.node, max)
 }
 
 #[cfg(not(test))]
@@ -780,7 +708,7 @@ pub fn read_config_node(node: &super::VNode, max: usize) -> Result<Vec<u8>, Errn
 
 /// Retain the mounted root backend without holding the table during I/O.
 #[cfg(not(test))]
-pub fn root_filesystem() -> Result<Arc<dyn FileSystem>, Errno> {
+pub fn root_filesystem() -> Result<super::mount::InUse, Errno> {
     let id = super::mount::find_mount("/").ok_or(Errno(ENODEV))?;
     super::mount::filesystem(id)
 }

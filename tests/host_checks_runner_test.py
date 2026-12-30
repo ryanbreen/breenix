@@ -201,7 +201,7 @@ class PythonKindTests(unittest.TestCase):
 
     def test_python_checks_share_their_cargo_target_lock(self):
         for crate, names in {
-            "tools/vfs-host-tests": ("breenfs_unmount_host", "persistent_namespace_host"),
+            "tools/vfs-host-tests": ("persistent_namespace_host",),
             "tools/ext2-host-tests": ("ext2_mount_data_io_test", "ext2_create_io_test"),
             "tools/gpu-host-tests": ("gpu_native_fence_test", "gt710_bar_flush_test"),
             "tools/ui-host-tests": ("ui_capture_test", "guskit_sharegone_order_test"),

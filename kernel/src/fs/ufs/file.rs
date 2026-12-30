@@ -1,7 +1,7 @@
 //! Open daemon handles. Only the short state updates hold spin locks.
 use super::{
     io_split::{pack_dirent, Place, Transfer},
-    path, FileLease, Pending, Release,
+    path, Mount, Pending, Release,
 };
 use crate::ipc::{fd::status_flags::O_APPEND, object::{Gather, IpcFile}};
 use crate::syscall::{errno::*, synced::{self, OnSignal}, userptr};
@@ -37,11 +37,11 @@ struct Handle {
     /// before the daemon is asked for one.
     release: Option<Box<Release>>,
     opened: bool,
-    lease: FileLease,
+    mount: Arc<Mount>,
 }
 
 impl Handle {
-    fn new(lease: FileLease) -> Result<Self, u64> {
+    fn new(mount: Arc<Mount>) -> Result<Self, u64> {
         let pending = Arc::try_new(Pending {
             answer: Mutex::new(None),
         })
@@ -53,7 +53,7 @@ impl Handle {
             next: None,
         })
         .map_err(|_| ENOMEM as u64)?;
-        Ok(Self { number: 0, release: Some(release), opened: false, lease })
+        Ok(Self { number: 0, release: Some(release), opened: false, mount })
     }
 
     fn opened(&mut self, node: u64, number: u64) -> Result<(), u64> {
@@ -125,11 +125,11 @@ impl UfsFile {
         cred: &crate::fs::permissions::Credentials, access_override: Option<u32>,
     ) -> Result<Arc<Self>, u64> {
         use crate::syscall::fs::{O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC};
-        let lease = super::open_file(mount)?;
+        let served = super::serving(mount)?;
         let creating = node == 0;
-        let mut handle = Handle::new(lease)?;
+        let mut handle = Handle::new(served)?;
         let entered = mount;
-        let mount = handle.lease.mount.id;
+        let mount = handle.mount.id;
         let truncates = flags & O_TRUNC != 0;
         if flags & 3 == 3 {
             return Err(EINVAL as u64);
@@ -199,7 +199,7 @@ impl UfsFile {
         if !handle.opened && !cred.may(path::attrs(attr), access) {
             return Err(EACCES as u64);
         }
-        let mutation = handle.lease.mount.mutation_gate(attr.node)?;
+        let mutation = handle.mount.mutation_gate(attr.node)?;
         // A file just made is open, and empty.
         let truncates = truncates && !handle.opened;
         if !handle.opened {
@@ -567,7 +567,7 @@ impl Drop for Handle {
         let Some(mut release) = self.release.take().filter(|_| self.opened) else {
             return;
         };
-        let mount = &self.lease.mount;
+        let mount = &self.mount;
         {
             let mut state = mount.state.lock();
             if state.dead || state.detached {

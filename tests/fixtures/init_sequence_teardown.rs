@@ -94,9 +94,10 @@ mod libbreenix {
         }
     }
     pub mod fs {
+        pub const MNT_FORCE: u32 = 1;
         pub fn umount2(path: &str, flags: u32) -> Result<(), super::error::Error> {
             assert_eq!(path, "/shares/data");
-            assert!(flags == 0 || flags == 2);
+            assert!(flags == 0 || flags == MNT_FORCE);
             if crate::WORLD.with(|w| w.borrow().orphan_holds_file) {
                 crate::event(format!("unmount flags={flags}"));
                 if flags == 0 { return Err(super::error::Error::Os(super::Errno::EBUSY)); }
@@ -503,6 +504,6 @@ fn stalled_runner_open_file_does_not_prevent_handoff() {
         let w = w.borrow();
         assert!(!w.mounted && w.children.is_empty());
         assert!(w.events.iter().any(|e| e == "unmount flags=0"));
-        assert!(w.events.iter().any(|e| e == "unmount flags=2"));
+        assert!(w.events.iter().any(|e| e == "unmount flags=1"));
     });
 }
