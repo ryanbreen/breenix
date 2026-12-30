@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::counters::{self, Mib};
+use super::firewall::Seen;
 use super::ip::Ip;
 use super::ip_options::Options;
 use super::ipv4::{self, Fields, Handled, Ipv4Packet, PROTOCOL_ICMP};
@@ -506,6 +507,11 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
 /// 792). Broadcasts, multicast, noninitial fragments, other errors, and invalid
 /// sources never draw one.
 pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
+    send_error_as(ip, l4, kind, None);
+}
+
+/// `send_error` for the firewall, which knows the connection of the error.
+pub fn send_error_as(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8), seen: Option<Seen>) {
     if l4.len() < 8
         || is_error(ip, l4)
         || ip.flags_fragment & 0x1fff != 0
@@ -520,7 +526,7 @@ pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
     // Bound error output globally to ten packets per second. Linux exempts loopback.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut allowance = None;
-    if ip.src_ip[0] != 127 {
+    if !super::is_local_addr(ip.src_ip) {
         let now = crate::time::get_ticks();
         let next = NEXT.load(Ordering::Relaxed);
         let taken = now.saturating_add(100);
@@ -533,16 +539,19 @@ pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
         }
         allowance = Some((next, taken));
     }
-    // IHL is at most 60, so this error packet has a fixed stack bound.
-    let mut packet = [0u8; ICMP_HEADER_SIZE + 60 + 8];
+    // As much of the packet as fits in a datagram of 576 bytes (RFC 1812
+    // section 4.3.2.3), as Linux returns it.
+    let mut packet = [0u8; 576 - 20];
     (packet[0], packet[1]) = kind;
-    let len = ICMP_HEADER_SIZE + ip.header.len() + 8;
-    packet[ICMP_HEADER_SIZE..ICMP_HEADER_SIZE + ip.header.len()].copy_from_slice(ip.header);
-    packet[len - 8..len].copy_from_slice(&l4[..8]);
+    let start = ICMP_HEADER_SIZE + ip.header.len();
+    let returned = &l4[..l4.len().min(packet.len() - start)];
+    let len = start + returned.len();
+    packet[ICMP_HEADER_SIZE..start].copy_from_slice(ip.header);
+    packet[start..len].copy_from_slice(returned);
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
     // With the precedence of internetwork control (RFC 1812 section 4.3.2.5).
-    let fields = Fields { tos: 0xc0, ..ipv4::DEFAULT_TTL.into() };
+    let fields = Fields { tos: 0xc0, seen, ..ipv4::DEFAULT_TTL.into() };
     if let Err(TxError::NoBufs) = send_as(ip.dst_ip, ip.src_ip, fields, &packet[..len], pmtu::DONT) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless

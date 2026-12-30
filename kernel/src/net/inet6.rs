@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
+use super::firewall::{self, Pass, Seen, Stopped};
 use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
@@ -353,7 +354,7 @@ fn carry_out(action: Action) {
             counters::count6(Mib::IpOutRequests);
             counters::icmp6_sent(message.bytes()[ipv6::HEADER_SIZE]);
             // A lost solicitation is sent again when its timer fires.
-            let sent = transmit(&to, message.bytes()).is_ok();
+            let sent = !lets_out(message.bytes()) || transmit(&to, message.bytes()).is_ok();
             if let Some(nonce) = probe {
                 let now = now_ms();
                 with_nd(|nd| nd.probe_done(nonce, sent, now));
@@ -374,7 +375,9 @@ fn carry_out(action: Action) {
         Action::Groups(message) => {
             counters::count6(Mib::IpOutRequests);
             counters::icmp6_sent(message.kind());
-            let _ = transmit(&ipv6::group_mac(&message.to), message.bytes());
+            if lets_out(message.bytes()) {
+                let _ = transmit(&ipv6::group_mac(&message.to), message.bytes());
+            }
         }
         // The send was accepted when the packets were queued. The MTU may have
         // been lowered since.
@@ -394,6 +397,16 @@ fn carry_out(action: Action) {
     }
 }
 
+/// Whether the firewall lets out a message about the link. One that it stops is
+/// lost, as on a wire.
+fn lets_out(message: &[u8]) -> bool {
+    let lets = firewall::lets_out6(message, message.len(), Link::Ethernet, None).is_ok();
+    if !lets {
+        counters::count6(Mib::IpOutDiscards);
+    }
+    lets
+}
+
 /// Tell this host that the neighbor `packet` was to go to did not answer, at
 /// the address the packet is from. The report does not go by `lo`, which may
 /// be down.
@@ -404,7 +417,7 @@ fn report_unreachable(packet: &[u8]) -> Result<(), TxError> {
     let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
     let error = icmpv6::error(&own, &own, kind, 0, packet)?;
     let report = ipv6::build(&own, &own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
-    super::enqueue_local_packet(report, Link::Ethernet)
+    super::enqueue_local_packet(report, Link::Ethernet, Pass::default().looped())
 }
 
 fn transmit(to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
@@ -480,12 +493,15 @@ pub enum Sender {
     Socket { loop_back: bool, fit: Fit },
     /// TCP.
     Tcp,
+    /// The firewall, which tells the sender of a packet of this connection that
+    /// it is rejected.
+    Firewall(Seen),
 }
 
 impl Sender {
     fn fit(self) -> Fit {
         match self {
-            Self::Host => Fit::CUT,
+            Self::Host | Self::Firewall(_) => Fit::CUT,
             Self::Socket { fit, .. } => fit,
             Self::Tcp => Fit::WHOLE,
         }
@@ -513,7 +529,11 @@ pub fn output(
     match sent {
         Ok(()) => {}
         Err(TxError::NoRoute) => counters::count6(Mib::IpOutNoRoutes),
-        Err(TxError::NoBufs | TxError::MsgSize) => counters::count6(Mib::IpOutDiscards),
+        Err(TxError::NoBufs | TxError::MsgSize | TxError::Filtered) => counters::count6(Mib::IpOutDiscards),
+    }
+    if sent == Err(TxError::Filtered) && sender == Sender::Tcp {
+        // Lost, as on a wire: the connection goes on or gives up in its own time.
+        return Ok(());
     }
     sent
 }
@@ -546,14 +566,32 @@ fn route_output(
             Ok(packets)
         }
     };
+    // The firewall sees the whole packet, not its fragments.
+    let filter = |packets: &Packets| -> Result<Pass, TxError> {
+        if !firewall::sees_output() {
+            return Ok(Pass::default());
+        }
+        let seen = if let Sender::Firewall(seen) = sender { Some(seen) } else { None };
+        let link = if to_self { Link::Loopback } else { link };
+        let built;
+        let packet = if whole {
+            &packets.first
+        } else {
+            built = ipv6::build(src, dst, next, marks, message)?;
+            &built
+        };
+        Ok(firewall::lets_out6(packet, packet.len(), link, seen)?)
+    };
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
         if !super::config().loopback_up {
             return Err(TxError::NoRoute);
         }
-        return packets()?.into_iter().try_for_each(|packet| {
+        let packets = packets()?;
+        let pass = filter(&packets)?;
+        return packets.into_iter().try_for_each(|packet| {
             let len = packet.len();
-            super::send_looped(packet, link)?;
+            super::send_looped(packet, link, pass)?;
             counters::ip6_sent(len, false);
             Ok(())
         });
@@ -564,6 +602,7 @@ fn route_output(
             return Err(TxError::NoRoute);
         }
         let packets = packets()?;
+        let pass = filter(&packets)?;
         // The interface-local scope stays on the host (RFC 4291 section 2.7),
         // and so does a packet with no hop to spend.
         let stays = ipv6::group_scope(dst) <= 1 || marks.hop_limit == 0;
@@ -573,8 +612,8 @@ fn route_output(
         if matches!(sender, Sender::Socket { loop_back: true, .. }) && member {
             let mut packets = packets.into_iter();
             let copied = packets.try_for_each(|packet| match link {
-                Link::Loopback => super::send_looped(packet, link),
-                Link::Ethernet => super::enqueue_local_packet(packet, link),
+                Link::Loopback => super::send_looped(packet, link, pass),
+                Link::Ethernet => super::enqueue_local_packet(packet, link, pass),
             });
             if stays {
                 return copied;
@@ -583,7 +622,8 @@ fn route_output(
         return Ok(());
     }
     let (packets, now) = (packets()?, now_ms());
-    let asked = sender != Sender::Host;
+    filter(&packets)?;
+    let asked = !matches!(sender, Sender::Host | Sender::Firewall(_));
     let (sent, due) = with_nd(|nd| (nd.send(src, dst, packets, asked, now), nd.next_due()));
     match sent {
         Sent::Now(mac, packets) => {
@@ -624,8 +664,18 @@ pub fn send_tcp_fragments(
     let header = head.prepend(ipv6::HEADER_SIZE).first_chunk_mut();
     let header = header.ok_or(BatchError::Unavailable)?;
     ipv6::write_header(header, src, dst, ipv6::TCP, marks, len);
+    let packet_len = ipv6::HEADER_SIZE + usize::from(len);
+    let passed = firewall::lets_out6(head.bytes(), packet_len, Link::Ethernet, None);
+    if let Err(Stopped::Scattered) = passed {
+        return Err(BatchError::Unavailable);
+    }
     counters::count6(Mib::IpOutRequests);
-    counters::ip6_sent(ipv6::HEADER_SIZE + usize::from(len), false);
+    if passed.is_err() {
+        // To TCP it is lost on its way.
+        counters::count6(Mib::IpOutDiscards);
+        return Ok(());
+    }
+    counters::ip6_sent(packet_len, false);
     super::send_gathered(&mac, ethernet::ETHERTYPE_IPV6, head, fragments, None)
 }
 
@@ -637,6 +687,7 @@ pub fn takes_tcp(mac: &[u8; 6], ip: &Ipv6Packet, available: usize) -> bool {
     ip.first() == ipv6::TCP
         && !ipv6::is_multicast(&ip.dst)
         && ipv6::HEADER_SIZE + ip.payload_len() <= available
+        && firewall::reads(ip.bytes.len(), ipv6::HEADER_SIZE + ip.payload_len())
         && admits(mac, ip, None)
 }
 
@@ -657,7 +708,7 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
     counters::ip6_received(ip.bytes.len(), ipv6::is_multicast(&ip.dst));
     if !admits(mac, &ip, kind) {
         counters::count6(Mib::IpInAddrErrors);
-    } else if handle(&ip) == Handled::Retry {
+    } else if handle(&ip, &mut Pass::default()) == Handled::Retry {
         counters::count6(Mib::IpInDiscards);
     }
 }
@@ -695,19 +746,27 @@ fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>) -> bool {
 }
 
 /// Receive a packet from the loopback queue. `Retry` is `ipv4`'s.
-pub fn handle_local(data: &[u8], link: Link) -> Handled {
+pub fn handle_local(data: &[u8], link: Link, pass: &mut Pass) -> Handled {
     let Some(ip) = Ipv6Packet::parse(data, link) else {
         return Handled::Done;
     };
-    let handled = handle(&ip);
+    let handled = handle(&ip, pass);
     if handled == Handled::Done {
         counters::ip6_received(ip.bytes.len(), ipv6::is_multicast(&ip.dst));
     }
     handled
 }
 
-fn handle(ip: &Ipv6Packet) -> Handled {
+fn handle(ip: &Ipv6Packet, pass: &mut Pass) -> Handled {
     let payload = ip.payload();
+    if let Payload::Part(fragment) = payload {
+        put_together(ip, &fragment, *pass);
+        return Handled::Done;
+    }
+    if !firewall::admits6(ip, pass) {
+        counters::count6(Mib::IpInDiscards);
+        return Handled::Done;
+    }
     let delivers = matches!(payload, Payload::Upper { .. });
     let handled = take(ip, payload);
     if delivers && handled == Handled::Done {
@@ -741,8 +800,8 @@ fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
                 complain(ip, (icmpv6::PARAMETER_PROBLEM, ipv6::UNRECOGNIZED_NEXT_HEADER), pointer);
             }
         }
-        Payload::Part(fragment) => put_together(ip, &fragment),
-        Payload::Discard => {}
+        // `handle` took the part.
+        Payload::Part(_) | Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
             counters::count6(match code {
                 ipv6::UNRECOGNIZED_NEXT_HEADER => Mib::IpInUnknownProtos,
@@ -761,7 +820,7 @@ fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
 
 /// Take `fragment`, which `ip` carries. The last one's packet is handled at
 /// once, or from the loopback queue when a registry it needs is held.
-fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
+fn put_together(ip: &Ipv6Packet, fragment: &Fragment, mut pass: Pass) {
     counters::count6(Mib::IpReasmReqds);
     if let Some((code, pointer)) = fragment.fault(ip) {
         // Whatever the packet carries: an error message is short enough never
@@ -779,9 +838,9 @@ fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
     };
     counters::count6(Mib::IpReasmOKs);
     let parsed = Ipv6Packet::parse(&whole, ip.link).map(|ip| Ipv6Packet { reassembled: true, ..ip });
-    if parsed.is_some_and(|ip| handle(&ip) == Handled::Retry) {
+    if parsed.is_some_and(|ip| handle(&ip, &mut pass) == Handled::Retry) {
         // Full, the queue loses it, as a wire can.
-        let _ = super::enqueue_local_packet(whole, ip.link);
+        let _ = super::enqueue_local_packet(whole, ip.link, pass);
     }
 }
 
@@ -960,6 +1019,17 @@ fn answer_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
 /// Send the error of type and code `kind` about `ip` to its sender, at most one
 /// per `ERROR_INTERVAL_MS` over the wire.
 fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
+    send_error_as(ip, kind, word, Sender::Host);
+}
+
+/// Tell `ip`'s sender, for the firewall, that `ip` is not let through.
+pub fn refuse(ip: &Ipv6Packet, kind: (u8, u8), sender: Sender) {
+    if ip.draws_errors() {
+        send_error_as(ip, kind, 0, sender);
+    }
+}
+
+fn send_error_as(ip: &Ipv6Packet, kind: (u8, u8), word: u32, sender: Sender) {
     let Some(src) = answers_from(ip) else { return };
     if ip.link != Link::Loopback {
         let (last, now) = (LAST_ERROR_MS.load(Ordering::Relaxed), now_ms());
@@ -969,7 +1039,7 @@ fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
         }
     }
     if let Ok(error) = icmpv6::error(&src, &ip.src, kind, word, ip.bytes) {
-        let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &error, Sender::Host);
+        let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &error, sender);
     }
 }
 

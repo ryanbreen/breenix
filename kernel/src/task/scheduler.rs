@@ -9941,6 +9941,15 @@ pub fn current_cpu() -> usize {
     Scheduler::current_cpu_id()
 }
 
+/// Run `f` with the number of the CPU the caller runs on, which stays that one:
+/// no other thread runs there meanwhile, so `f` does not block. Any context.
+pub fn on_this_cpu<R>(f: impl FnOnce(usize) -> R) -> R {
+    crate::per_cpu::preemption_hold();
+    let result = f(Scheduler::current_cpu_id());
+    crate::per_cpu::preemption_release();
+    result
+}
+
 /// How many CPUs can schedule, as placement counts them. Lock-free.
 pub fn online_cpus() -> usize {
     #[cfg(target_arch = "aarch64")]

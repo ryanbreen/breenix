@@ -532,7 +532,12 @@ pub struct LinkRequest {
 
 impl LinkRequest {
     pub fn read(request: &Request) -> Result<Self, Refusal> {
-        let (fixed, attributes) = Attributes::after(request.body(), LINK_HEADER)?;
+        // Who wants them all may send the family alone, as nft does.
+        let body = match request.body() {
+            [_, rest @ ..] if request.dumps() && rest.len() < LINK_HEADER - 1 => &[0; LINK_HEADER],
+            body => body,
+        };
+        let (fixed, attributes) = Attributes::after(body, LINK_HEADER)?;
         if matches!(request.kind, NEW_LINK | SET_LINK) {
             attributes.only(
                 &[IFLA_IFNAME, IFLA_MTU, IFLA_EXT_MASK],

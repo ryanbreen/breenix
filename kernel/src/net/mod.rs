@@ -20,6 +20,7 @@ mod dhcp6;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dns_probe;
 pub mod ethernet;
+pub(crate) mod firewall;
 pub(crate) mod flow;
 mod domain;
 mod fragment;
@@ -76,6 +77,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use counters::Mib;
+use firewall::{Pass, Stopped};
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net_legacy as gather_driver;
 #[cfg(target_arch = "aarch64")]
@@ -453,6 +455,8 @@ struct LoopbackPacket {
     link: interface::Link,
     /// What packet sockets are to see of it, until they have.
     looped: Option<crate::socket::packet::Looped>,
+    /// What the firewall has said of it.
+    pass: Pass,
     /// Monotonic timer tick at which this packet entered the queue.
     ///
     /// Delivery latency is the quantity #636 is about, so the queue carries the
@@ -788,9 +792,9 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
             let handled = match ipv4::Ipv4Packet::parse(&packet.data) {
                 Some(mut parsed_ip) => {
                     parsed_ip.link = packet.link;
-                    ipv4::handle_loopback_ipv4(&parsed_ip)
+                    ipv4::handle_loopback_ipv4(&parsed_ip, &mut packet.pass)
                 }
-                None => inet6::handle_local(&packet.data, packet.link),
+                None => inet6::handle_local(&packet.data, packet.link, &mut packet.pass),
             };
             if handled == ipv4::Handled::Retry {
                 break;
@@ -1508,7 +1512,10 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
             // A fragment goes the way of the other protocols, which joins it. So
             // does a segment that a raw socket may take whole, or has options.
-            let plain = ip.header.len() == ipv4::IPV4_HEADER_MIN_SIZE && !crate::socket::icmp::any_raw();
+            // And one that the firewall reads more of than lies in one piece.
+            let plain = ip.header.len() == ipv4::IPV4_HEADER_MIN_SIZE
+                && !crate::socket::icmp::any_raw()
+                && firewall::reads(ip.bytes.len(), ip.total_length.into());
             if ip.protocol == ipv4::PROTOCOL_TCP && plain && !ip.is_fragment() {
                 tap_received_frames(frames);
                 if !takes_frame(&frame.dst_mac) {
@@ -1528,6 +1535,10 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             tap_received_frames(frames);
             begin_frame(&frame, frames.len());
             counters::ip6_received(ipv6::HEADER_SIZE + ip.payload_len(), false);
+            if !firewall::admits6(&ip, &mut Pass::default()) {
+                counters::count6(Mib::IpInDiscards);
+                return Ok(());
+            }
             counters::count6(Mib::IpInDelivers);
             let at = ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE;
             batch.add(&ip, frames, at, ip.payload_len(), packet.replenished);
@@ -1679,6 +1690,16 @@ pub(super) fn send_tcp_fragments(
         marks.into(),
         total,
     );
+    match firewall::lets_out4(head.bytes(), total.into(), interface::Link::Ethernet, None) {
+        Ok(_) => {}
+        Err(Stopped::Scattered) => return Err(BatchError::Unavailable),
+        // To TCP it is lost on its way.
+        Err(Stopped::Filtered) => {
+            counters::count(Mib::IpOutRequests);
+            counters::count(Mib::IpOutDiscards);
+            return Ok(());
+        }
+    }
     let sent = send_gathered(&dst_mac, ethernet::ETHERTYPE_IPV4, head, fragments, mss);
     if sent != Err(BatchError::Unavailable) {
         counters::count(Mib::IpOutRequests);
@@ -1860,7 +1881,8 @@ pub fn send_ipv4(dst_ip: [u8; 4], protocol: u8, payload: &[u8]) -> Result<(), &'
 
 /// Send an IPv4 packet from `src_ip`, a local address: a connection's own, for
 /// a reply on a loopback address other than 127.0.0.1. `fields` are what the
-/// socket's options have in its header.
+/// socket's options have in its header. One that the firewall stops is lost, as on
+/// a wire, so that a connection goes on or gives up in its own time.
 /// Loopback packets are queued from both thread context and the NetRx softirq.
 pub fn send_ipv4_from<'f>(
     src_ip: [u8; 4],
@@ -1869,7 +1891,10 @@ pub fn send_ipv4_from<'f>(
     fields: impl Into<Fields<'f>>,
     payload: &[u8],
 ) -> Result<(), &'static str> {
-    ip_output(src_ip, dst_ip, protocol, fields, payload).map_err(TxError::description)
+    match ip_output(src_ip, dst_ip, protocol, fields, payload) {
+        Err(TxError::Filtered) => Ok(()),
+        sent => sent.map_err(TxError::description),
+    }
 }
 
 /// IP output failures, with Linux ABI errno values.
@@ -1878,6 +1903,8 @@ pub enum TxError {
     NoRoute,
     NoBufs,
     MsgSize,
+    /// The firewall does not let it out.
+    Filtered,
 }
 impl TxError {
     pub fn errno(self) -> i32 {
@@ -1885,6 +1912,7 @@ impl TxError {
             Self::NoRoute => crate::syscall::errno::ENETUNREACH,
             Self::NoBufs => 105, // ENOBUFS (Linux).
             Self::MsgSize => crate::syscall::errno::EMSGSIZE,
+            Self::Filtered => crate::syscall::errno::EPERM,
         }
     }
     fn description(self) -> &'static str {
@@ -1892,6 +1920,7 @@ impl TxError {
             Self::NoRoute => "No route to host",
             Self::NoBufs => "No buffer space available",
             Self::MsgSize => "Message too large",
+            Self::Filtered => "Operation not permitted",
         }
     }
 }
@@ -1912,8 +1941,8 @@ pub fn is_broadcast_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
 }
 
 /// Send a packet through `lo`, which delivers it to this host.
-fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
-    send_looped(ip_packet, interface::Link::Loopback)?;
+fn send_loopback(ip_packet: Vec<u8>, pass: Pass) -> Result<(), TxError> {
+    send_looped(ip_packet, interface::Link::Loopback, pass)?;
     counters::count(Mib::IpOutTransmits);
     Ok(())
 }
@@ -1921,10 +1950,10 @@ fn send_loopback(ip_packet: Vec<u8>) -> Result<(), TxError> {
 /// Send a packet through `lo`, to be received on `link`, the interface whose
 /// address it is to. Packet sockets see it as it is received: one that the queue
 /// refuses went nowhere.
-fn send_looped(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+fn send_looped(ip_packet: Vec<u8>, link: interface::Link, pass: Pass) -> Result<(), TxError> {
     let bytes = ethernet::ETHERNET_HEADER_SIZE + ip_packet.len();
     let looped = crate::socket::packet::Looped::of(&ip_packet);
-    count_looped(bytes, enqueue_looped(ip_packet, link, looped))
+    count_looped(bytes, enqueue_looped(ip_packet, link, looped, pass.looped()))
 }
 
 fn count_looped(bytes: usize, queued: Result<(), TxError>) -> Result<(), TxError> {
@@ -1958,12 +1987,13 @@ pub(crate) fn loop_frame(
     let mut copy = Vec::new();
     copy.try_reserve_exact(packet.len()).map_err(|_| TxError::NoBufs)?;
     copy.extend_from_slice(packet);
-    count_looped(frame.len(), enqueue_looped(copy, interface::Link::Loopback, Some(looped)))
+    let link = interface::Link::Loopback;
+    count_looped(frame.len(), enqueue_looped(copy, link, Some(looped), Pass::default()))
 }
 
 /// Queue a packet for this host, to be received on `link`.
-fn enqueue_local_packet(ip_packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
-    enqueue_looped(ip_packet, link, None)
+fn enqueue_local_packet(ip_packet: Vec<u8>, link: interface::Link, pass: Pass) -> Result<(), TxError> {
+    enqueue_looped(ip_packet, link, None, pass)
 }
 
 /// `enqueue_local_packet`, for one that packet sockets see as `looped` says.
@@ -1971,6 +2001,7 @@ fn enqueue_looped(
     ip_packet: Vec<u8>,
     link: interface::Link,
     looped: Option<crate::socket::packet::Looped>,
+    pass: Pass,
 ) -> Result<(), TxError> {
     {
         let _guard = net_lock_guard();
@@ -1987,6 +2018,7 @@ fn enqueue_looped(
             data: ip_packet,
             link,
             looped,
+            pass,
             queued_at_tick: crate::time::get_ticks(),
         });
         LOOPBACK_QUEUE_BYTES.store(bytes + charge, Ordering::Relaxed);
@@ -2009,8 +2041,15 @@ pub(super) fn try_send_syn_ack(
 ) -> Result<(), TxError> {
     counters::count(Mib::IpOutRequests);
     let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, marks, payload)?;
-    if is_local_addr(dst) {
-        return send_loopback(packet);
+    let local = is_local_addr(dst);
+    let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
+    let Ok(pass) = firewall::lets_out4(&packet, packet.len(), link, None) else {
+        // As lost on its way: the timer sends it again.
+        counters::count(Mib::IpOutDiscards);
+        return Ok(());
+    };
+    if local {
+        return send_loopback(packet, pass);
     }
     // Reply directly to the sender of the SYN without waiting for ARP.
     match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None) {
@@ -2067,8 +2106,9 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
             copy.extend_from_slice(packet);
             Ok(copy)
         };
+        let pass = firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen)?;
         packets.push(packet);
-        send_out(out, packets, |packets| whole(&packets[0]))
+        send_out(out, packets, pass, |packets| whole(&packets[0]))
     })())
 }
 
@@ -2077,7 +2117,7 @@ fn counted(sent: Result<(), TxError>) -> Result<(), TxError> {
     match sent {
         Ok(()) => {}
         Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
-        Err(TxError::NoBufs | TxError::MsgSize) => counters::count(Mib::IpOutDiscards),
+        Err(TxError::NoBufs | TxError::MsgSize | TxError::Filtered) => counters::count(Mib::IpOutDiscards),
     }
     sent
 }
@@ -2201,6 +2241,12 @@ enum Out {
     Next([u8; 4]),
 }
 
+impl Out {
+    fn link(self) -> interface::Link {
+        if self == Self::Loopback { interface::Link::Loopback } else { interface::Link::Ethernet }
+    }
+}
+
 /// The way out to `dst`, which is a source route's first address when the
 /// packet has one.
 fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
@@ -2224,15 +2270,16 @@ fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxErro
     hop.map(|hop| Out::Next(hop.next_hop(dst))).ok_or(TxError::NoRoute)
 }
 
-/// Give `packets` to the way `out`. `whole` makes the datagram they carry in one
-/// packet, for this host.
+/// Give `packets`, which the firewall lets out with `pass`, to the way `out`.
+/// `whole` makes the datagram they carry in one packet, for this host.
 fn send_out(
     out: Out,
     packets: Vec<Vec<u8>>,
+    pass: Pass,
     whole: impl FnOnce(&[Vec<u8>]) -> Result<Vec<u8>, TxError>,
 ) -> Result<(), TxError> {
     let next_hop = match out {
-        Out::Loopback => return packets.into_iter().try_for_each(send_loopback),
+        Out::Loopback => return packets.into_iter().try_for_each(|packet| send_loopback(packet, pass)),
         Out::Next(next_hop) => next_hop,
         Out::Many { mac, own, stays } => {
             // This host receives the datagram whole; the wire takes its packets.
@@ -2246,7 +2293,7 @@ fn send_out(
                 );
             }
             if let Some(whole) = whole {
-                enqueue_local_packet(whole, interface::Link::Ethernet)?;
+                enqueue_local_packet(whole, interface::Link::Ethernet, pass)?;
             }
             // Loopback already accepted this datagram. A device refusal here
             // cannot be reported as send failure without inviting a duplicate.
@@ -2303,9 +2350,14 @@ fn route_output(
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
     let out = way_out(&cfg, dst, &fields)?;
-    let whole = |_: &[Vec<u8>]| ipv4::Ipv4Packet::try_build(src, dst, protocol, fields, payload);
+    let whole = |flags| {
+        let id = ipv4::Ipv4Packet::next_id();
+        ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)
+    };
     if out == Out::Loopback {
-        return send_loopback(whole(&[])?);
+        let packet = whole(fragment::DONT_FRAGMENT)?;
+        let pass = firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen)?;
+        return send_loopback(packet, pass);
     }
     // A broadcast, or a packet to a group, goes to the link whole: no path lies
     // past it that this host knows of.
@@ -2319,7 +2371,13 @@ fn route_output(
         return Err(TxError::MsgSize);
     }
     let packets = datagram_packets(src, dst, protocol, fields, payload, send)?;
-    send_out(out, packets, whole)
+    // The firewall sees the datagram, not its fragments.
+    let pass = match &packets[..] {
+        _ if !firewall::sees_output() => Pass::default(),
+        [packet] => firewall::lets_out4(packet, packet.len(), out.link(), fields.seen)?,
+        _ => firewall::lets_out4(&whole(0)?, total, out.link(), fields.seen)?,
+    };
+    send_out(out, packets, pass, |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)

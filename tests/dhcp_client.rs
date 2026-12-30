@@ -36,7 +36,10 @@ pub mod parts {
 pub fn since_midnight() -> u32 {
     0
 }
-pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link) -> Result<(), TxError> {
+#[allow(dead_code)] // IPv4 takes the least of it.
+#[path = "../tools/test-support/no_firewall.rs"]
+pub mod firewall;
+pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link, _: firewall::Pass) -> Result<(), TxError> {
     unreachable!("no local delivery is tried again")
 }
 #[path = "../kernel/src/net/ip_options.rs"]
@@ -1057,7 +1060,7 @@ fn physical_ingress_cannot_reach_or_spoof_loopback_services() {
     )
     .unwrap();
     let ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
-    ipv4::handle_loopback_ipv4(&ip);
+    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
     assert_eq!(
         TCP_DELIVERIES.load(Ordering::Relaxed),
         1,
