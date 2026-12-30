@@ -547,9 +547,11 @@ fn run() -> Result<(), String> {
         &fl as *const Lock as u64,
     )?;
     let mut rate = if once { None } else { Some(known_rate()?) };
+    // Such a clock is not left wrong until the next hour.
+    let set_by_hand = !Path::new(STEPPED).exists();
     let mut retry = 16;
     let state = State::load();
-    let mut due = if once || state.syncs == 0 {
+    let mut due = if once || state.syncs == 0 || set_by_hand {
         0
     } else {
         state

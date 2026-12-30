@@ -49,6 +49,7 @@ fn poll(once: bool) -> Result<(), String> {
     let server: Option<String> = None;
     let port = 123;
     let mut rate = if once { None } else { Some(Rate) };
+    let set_by_hand = false;
 ''' + polling + r'''
 #[test]
 fn daemon_retries_discovery_then_uses_new_configuration() {
