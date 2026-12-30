@@ -1320,7 +1320,7 @@ fn walk_in(
                 let fs = &parent_node.filesystem;
                 let terminal = is_final && mode.uses_terminal_attrs();
                 let found = if terminal {
-                    path_cache::lookup_terminal(&parent_node, &name, follow_final)?
+                    mounts::heard(fs, path_cache::lookup_terminal(&parent_node, &name, follow_final))?
                 } else {
                     let opened = match lookup_cache {
                         path_cache::OpenCache::Fill => path_cache::lookup_open(&parent_node, &name),
@@ -1328,7 +1328,7 @@ fn walk_in(
                             path_cache::lookup_open_with(&parent_node, &name, policy)
                         }
                     };
-                    opened?.map(|(node, attrs)| (Some(node), attrs))
+                    mounts::heard(fs, opened)?.map(|(node, attrs)| (Some(node), attrs))
                 };
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 piece(crate::profile::WORK_ODW_LOOKUP);
@@ -1621,7 +1621,7 @@ fn walk_cached_prefix(
             .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
     };
     let directory = parent.ino;
-    let (target, pin, terminal_attrs) = match found {
+    let (target, pin, terminal_attrs) = match mounts::heard(&parent.filesystem, found) {
         Ok(Some((node, attrs))) => {
             if follow && attrs.kind == NodeKind::Symlink || covered(view, mount, &attrs) {
                 return None;

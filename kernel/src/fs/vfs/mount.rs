@@ -9,7 +9,7 @@ pub use super::unmount::wait_ended;
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
 use crate::process::pid_ns::PidNs;
-use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
+use crate::syscall::errno::{EINVAL, EIO, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::cell::Cell;
@@ -952,6 +952,23 @@ pub fn ends_now(number: usize) -> Option<bool> {
     let mut shown = table.iter().filter(|entry| entry.filesystem() == number).peekable();
     shown.peek()?;
     Some(shown.any(Entry::is_ending))
+}
+
+/// What a call on `fs` said, for a caller that gives it to a program. After the EIO of a
+/// filesystem that has stopped for good (`FileSystem::failure`) somebody knows of it, and its
+/// unmount need not say it again (`unmount`).
+pub fn heard<T>(fs: &Arc<dyn FileSystem>, said: Result<T, Errno>) -> Result<T, Errno> {
+    if matches!(said, Err(Errno(EIO))) && fs.failure().is_some() {
+        let table = mount_table();
+        let this = |entry: &&MountPoint| matches!(&entry.backend, Backend::Fs(other) if Arc::ptr_eq(other, fs));
+        table.iter().find(this).inspect(|entry| entry.tell());
+    }
+    said
+}
+
+/// Whether somebody `heard` that the filesystem of mount `id` has stopped for good.
+pub fn was_told(id: usize) -> bool {
+    mount_table().get(id).is_some_and(Entry::was_told)
 }
 
 fn name_of(entry: &MountPoint) -> Result<String, Errno> {

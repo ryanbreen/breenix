@@ -5083,13 +5083,15 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
     // Through the description, which reports a failed writeback of the
     // file once (docs/plans/e3-page-cache.md 11.6).
     let result = match &entry.kind {
-        FdKind::RegularFile(file) => file.open.fsync(false),
+        FdKind::RegularFile(file) => {
+            crate::fs::vfs::mount::heard(&file.open.fs, file.open.fsync(false))
+        }
         FdKind::Directory(dir) => {
             let (fs, node) = {
                 let dir = dir.lock();
                 (dir.open.fs.clone(), dir.open.node.clone())
             };
-            fs.fsync(&node, false)
+            crate::fs::vfs::mount::heard(&fs, fs.fsync(&node, false))
         }
         _ => return SyscallResult::Err(super::errno::EINVAL as u64),
     };
@@ -5356,7 +5358,7 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
             };
         }
     }
-    match held_filesystem(&entry).map_or(Ok(()), |fs| fs.sync()) {
+    match held_filesystem(&entry).map_or(Ok(()), |fs| crate::fs::vfs::mount::heard(&fs, fs.sync())) {
         Ok(()) => SyscallResult::Ok(0),
         Err(error) => SyscallResult::Err(error.into()),
     }

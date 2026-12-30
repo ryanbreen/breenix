@@ -36,8 +36,8 @@ After a write of a table, a folder, or an inode that failed, a filesystem takes 
 lacks stays in memory, and syncfs(2) and fsync(2) give EIO from then on, since not everything that was written is on
 the disk. sync(2) cannot fail, and the log has a line about it. Its files can still be read. What it could not write is
 given up by the next umount(2), by the end of its last user after `umount -l`, and by a restart or a power-off, and the
-log then says so. If the write fails in an ordinary umount(2), that one gives EIO, and the filesystem stays mounted;
-`umount -f` ends it at once.
+log then says so. That umount(2) gives EIO, and the filesystem is unmounted even so, if the write failed in it or if no
+call has given this EIO before.
 
 An error that may pass (no memory, or a filesystem that is busy) stops nothing for good: a lazy unmount and a restart
 try again. A restart stops the filesystems side by side, and gives one on a loop device 40 seconds, and each other one 10.
