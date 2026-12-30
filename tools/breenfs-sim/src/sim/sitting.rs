@@ -21,6 +21,8 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "small-files" => (sample.create.ns as f64 / sample.create.ops.max(1) as f64 / 1e3, "us/op create"),
         "sequential" => (sample.seq_write.ns as f64 / sample.seq_write.ops.max(1) as f64 * 1024.0 / 1e9, "s/GiB write"),
         "walk" => (sample.walk.ns as f64 / 1e6, "ms walk"),
+        "rewrite" => (sample.rewrite.iter().find(|(part, _)| *part == "order")
+            .map_or(f64::NAN, |(_, time)| time.ns as f64 / time.ops.max(1) as f64 / 1e3), "us per 4 KiB again"),
         "file-map" => (sample.mmap.ns as f64 / 1e3, "us/op filesystem"),
         _ => (f64::NAN, "?"),
     };
@@ -71,6 +73,11 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     }
     if case == "walk" {
         out["teardown_ms"] = json!(sample.teardown.ns as f64 / 1e6);
+    }
+    if case == "rewrite" {
+        for (part, time) in &sample.rewrite {
+            out[format!("{part}_ms")] = json!(time.ns as f64 / 1e6);
+        }
     }
     if case == "small-files" {
         out["sync_ms"] = json!(sample.sync.ns as f64 / 1e6);
@@ -131,6 +138,7 @@ pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, 
                     "fsync" => rows::fsync(&mut world, &name, scale.fsyncs, &mut sample),
                     "small-files" => rows::small_files(&mut world, &name, scale.files, &mut sample),
                     "sequential" => rows::sequential(&mut world, &name, scale.sequential_mib, &mut sample),
+                    "rewrite" => rows::rewrite(&mut world, &name, rows::REWRITE_MIB, &mut sample),
                     "walk" => rows::walk(&mut world, &name, scale.walk_files, &mut sample),
                     "file-map" => rows::file_map(&mut world, &name, scale.map_mib, &mut sample),
                     // Half a headline pair's compile-row target directories per
@@ -173,7 +181,8 @@ pub fn print(result: &Value) {
             let waits: Vec<String> = rows.iter().map(|s| format!("{:.1}", s["create_wait_ms"].as_f64().unwrap_or(0.0))).collect();
             println!("{case} create wait ms: {}", waits.join(" "));
         }
-        for (key, label) in [("teardown_ms", "teardown ms"), ("sync_ms", "sync ms")] {
+        for (key, label) in [("teardown_ms", "teardown ms"), ("sync_ms", "sync ms"), ("new_ms", "new ms"), ("order_ms", "in order ms"),
+            ("random_ms", "at random ms"), ("order2_ms", "in order after random ms"), ("fsync100_ms", "fsync each 100 ms")] {
             let values: Vec<String> = rows.iter().filter_map(|s| s[key].as_f64()).map(|v| format!("{v:.2}")).collect();
             if !values.is_empty() {
                 println!("{case} {label}: {}", values.join(" "));

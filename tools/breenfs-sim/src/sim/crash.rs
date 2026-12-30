@@ -33,6 +33,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod writers;
+
 const VOLUME: u64 = 64 << 20; // breenfs-mkfs's smallest volume, 16384 blocks
 const ENOSPC: i32 = 28;
 
@@ -412,6 +414,19 @@ const CANCEL: [&[Op]; 12] = [
     &[Op::Create("c"), Op::Chmod("c", 0o600), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
 ];
 
+/// Writes in place (over a file's own bytes), again and again: before and
+/// after a commit, over whole and partial pages, in a file far larger than
+/// what is written, and with the end of the file cut between two of them.
+const REWRITES: [&[Op]; 5] = [
+    &[Op::Overwrite("a", 0, 8192), Op::Overwrite("a", 0, 8192), Op::Fsync("a"), Op::Overwrite("a", 4096, 4096)],
+    &[Op::Overwrite("a", 4096, 4096), Op::Background, Op::Overwrite("a", 4096, 4096), Op::Fsync("a")],
+    &[Op::Append("a", 400_000), Op::Background, Op::Overwrite("a", 40_960, 4096), Op::Overwrite("a", 200_000, 5000),
+        Op::Fsync("a"), Op::Overwrite("a", 40_960, 4096)],
+    &[Op::Overwrite("a", 0, 4096), Op::Truncate("a", 4096), Op::Overwrite("a", 4096, 4096), Op::Fsync("a")],
+    &[Op::Append("a", 400_000), Op::Fsync("a"), Op::Overwrite("a", 8192, 300_000), Op::Background,
+        Op::Overwrite("b", 0, 1024), Op::Fsync("b")],
+];
+
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
 fn steps(op: Op, persist: usize) -> Vec<Op> {
     match (persist, op.target()) {
@@ -452,11 +467,12 @@ fn workloads(set: &str) -> Vec<Vec<Op>> {
 }
 
 /// The workloads, each with whether its images come from a quiet run
-/// (`record`): the cancellation workloads, last, so the others keep their
-/// indices and seeds.
+/// (`record`): the cancellation workloads and the writes in place, last, so
+/// the others keep their indices and seeds.
 fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool)> {
     let mut out: Vec<(Vec<Op>, bool)> = workloads(set).into_iter().map(|w| (w, false)).collect();
     out.extend(CANCEL.iter().map(|w| (w.to_vec(), true)));
+    out.extend(REWRITES.iter().map(|w| (w.to_vec(), true)));
     out
 }
 
@@ -749,6 +765,14 @@ pub fn run(set: &str) -> Value {
             }
             Err(error) => failures.push(format!("frozen truncate and regrow: {error}")),
         }
+    }
+    match writers::cuts(&mut checker, selftest) {
+        Ok((cut, lost)) => {
+            workloads_run += 1;
+            images += cut;
+            failures.extend(lost);
+        }
+        Err(error) => failures.push(format!("many writers: {error}")),
     }
     let (checks, check_failures) = checker.finish();
     failures.extend(check_failures);

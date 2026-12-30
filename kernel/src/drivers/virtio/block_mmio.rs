@@ -9,8 +9,8 @@
 use super::{blk_config, blk_wait};
 use super::blk_queue::{
     self, request_type, split_layout, split_queue_size, Admission, BlkQueue, ChainStorage, Desc,
-    DmaMemory, Drain, RangeTable, RequestError, RingMemory, SplitLayout, SubmitError,
-    MAX_CHAINS, MAX_SEGMENTS,
+    DmaMemory, Drain, Place, RangeTable, RequestError, RingMemory, SplitLayout, SubmitError,
+    MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
 };
 use super::mmio::{
     device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
@@ -48,24 +48,25 @@ const BLOCK_MMIO_WEDGED_ERROR: &str = "Block MMIO device wedged after an abandon
 static LAST_SLOW_REPORT_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 const NO_COMPLETED_DESC: u32 = u32::MAX;
 const NO_COMPLETED_STATUS: u32 = u32::MAX;
-/// Callers admitted to one device at once.
-const MAX_ADMITTED: usize = 32;
 
 /// Admission to a device: a caller holds its sector range from before its
 /// first chain is built until its last result is taken. Overlapping ranges
-/// wait for each other when either writes; a flush holds the whole device.
+/// wait for each other when either writes; a flush waits for earlier writes.
 struct BlockMmioRequestGate {
     wedged: AtomicBool,
     ranges: spin::Mutex<RangeTable<MAX_ADMITTED>>,
     /// Callers waiting for a range or for a chain slot.
     waiters: WaitQueue,
     write_ranges: AdmissionWait,
+    /// The writes and the flush that wait for a chain slot.
     write_chains: AdmissionWait,
 }
 
 struct BlockMmioRequestGuard<'a> {
     gate: &'a BlockMmioRequestGate,
     entry: usize,
+    /// When it came, among the requests to the disks.
+    turn: u64,
     release_on_drop: bool,
     custody: KillCustody,
     /// The admitted caller's context: it waits for its commands by
@@ -102,16 +103,13 @@ impl BlockMmioRequestGate {
         (index < MAX_BLOCK_DEVICES && offset % core::mem::size_of::<Self>() == 0).then_some(index)
     }
 
-    /// Admit the sectors `[start, end)` now if they are free, behind any
-    /// flush that holds its turn.
+    /// Admit the sectors `[start, end)` now if they are free.
     fn try_admit(&self, start: u64, end: u64, write: bool) -> Option<usize> {
         self.with_table(|table| table.try_admit(start, end, write))
     }
 
-    /// One admission attempt. A flush (`flush` is its turn) that has to wait
-    /// holds its turn; a caller that cannot sleep tries once, ahead of
-    /// waiting flushes, because it cannot wait its turn.
-    fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut bool>, can_sleep: bool) -> Option<usize> {
+    /// One admission attempt; `flush` is a flush's turn.
+    fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Option<usize> {
         // A started write's range ends when the device returns its chain,
         // whichever thread sees that first (DEV-312(3)): a waiter does
         // not wait for the writer's own thread.
@@ -119,8 +117,7 @@ impl BlockMmioRequestGate {
             release_returned_writes(device_index);
         }
         match flush {
-            _ if !can_sleep => self.with_table(|table| table.try_admit_ahead(start, end, write)),
-            Some(queued) => self.with_table(|table| table.try_admit_flush(queued)),
+            Some(turn) => self.with_table(|table| table.try_admit_flush(turn)),
             None => self.try_admit(start, end, write),
         }
     }
@@ -136,15 +133,27 @@ impl BlockMmioRequestGate {
 
     /// Admit the sectors `[start, end)`, waiting for conflicting requests.
     fn admit(&self, start: u64, end: u64, write: bool) -> Result<BlockMmioRequestGuard<'_>, &'static str> {
-        self.admit_claim(start, end, write, false)
+        self.admit_claim(start, end, write, None)
     }
 
-    /// Admit a flush for the whole device, waiting its turn.
+    /// Admit a flush, waiting for the writes that came before it.
     fn admit_flush(&self) -> Result<BlockMmioRequestGuard<'_>, &'static str> {
-        self.admit_claim(0, u64::MAX, true, true)
+        let mut turn = None;
+        let admitted = self.admit_claim(0, 0, true, Some(&mut turn));
+        if let (Err(_), Some(turn)) = (&admitted, turn) {
+            crate::arch_without_interrupts(|| self.ranges.lock().leave_flush(turn));
+            // The next flush may have waited for this one alone.
+            self.write_ranges.wake_all();
+        }
+        admitted
     }
 
-    fn admit_claim(&self, start: u64, end: u64, write: bool, flush: bool) -> Result<BlockMmioRequestGuard<'_>, &'static str> {
+    /// The turn of the admitted request at `entry`.
+    fn turn(&self, entry: usize) -> u64 {
+        crate::arch_without_interrupts(|| self.ranges.lock().turn(entry))
+    }
+
+    fn admit_claim(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Result<BlockMmioRequestGuard<'_>, &'static str> {
         if self.wedged.load(Ordering::Acquire) {
             return Err(BLOCK_MMIO_WEDGED_ERROR);
         }
@@ -154,22 +163,14 @@ impl BlockMmioRequestGate {
         // wait and keep it until request ownership has ended (E24 520(r)).
         let custody = KillCustody::try_enter()
             .ok_or("Block MMIO request gate refused a kill-claimed thread")?;
-        let mut queued = false;
-        let entry = self.wait_for_admission(&custody, start, end, write, flush.then_some(&mut queued));
-        if queued {
-            // A flush that gave up: requests waiting behind it go ahead.
-            crate::arch_without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
-            self.write_ranges.wake_all();
-            self.waiters.notify_all();
-        }
-        entry.map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, release_on_drop: true, custody, io })
+        self.wait_for_admission(&custody, start, end, write, flush).map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, turn: self.turn(entry), release_on_drop: true, custody, io })
     }
 
     /// The block I/O caller rule (design §6): a context that may park waits
     /// its turn; early boot, the only thread, tries once; any other context
     /// is refused with a receipt. Returns the entry and the caller's context,
     /// which picks how its commands are waited for.
-    fn wait_for_admission(&self, custody: &KillCustody, start: u64, end: u64, write: bool, mut flush: Option<&mut bool>) -> Result<(usize, IoContext), &'static str> {
+    fn wait_for_admission(&self, custody: &KillCustody, start: u64, end: u64, write: bool, mut flush: Option<&mut Option<u64>>) -> Result<(usize, IoContext), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let io = park::io_context().map_err(|_| NOT_SLEEPABLE_ERROR)?;
         let sleeps = io == IoContext::Sleepable;
@@ -177,7 +178,7 @@ impl BlockMmioRequestGate {
             if self.wedged.load(Ordering::Acquire) {
                 return Err(BLOCK_MMIO_WEDGED_ERROR);
             }
-            if let Some(entry) = self.attempt(start, end, write, flush.as_deref_mut(), sleeps) {
+            if let Some(entry) = self.attempt(start, end, write, flush.as_deref_mut()) {
                 return Ok((entry, io));
             }
             if !sleeps {
@@ -188,7 +189,7 @@ impl BlockMmioRequestGate {
                 if self.wedged.load(Ordering::Acquire) {
                     return true;
                 }
-                admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
+                admitted = self.attempt(start, end, write, flush.as_deref_mut());
                 admitted.is_some()
             };
             let ended = if write {
@@ -227,6 +228,13 @@ impl BlockMmioRequestGate {
         crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
         self.write_ranges.wake_all();
         self.waiters.try_notify_from_irq(u32::MAX);
+    }
+
+    /// A chain slot is free, or a request that waited for one gave up.
+    fn slot_freed(&self) {
+        // Each looks at the row, for it is the one whose turn it is that goes on.
+        self.write_chains.wake_all();
+        self.waiters.notify_all();
     }
 
     fn is_busy(&self) -> bool {
@@ -920,8 +928,14 @@ pub fn init() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-blk] Searching for block devices...");
 
     let mut found = 0usize;
+    // Each disk gets the same share for its writes, whatever its slot.
     let ram = crate::memory::frame_allocator::memory_stats().total_bytes as usize;
-    let mut pool_remaining = ram / 128;
+    let disks = (0..VIRTIO_MMIO_COUNT)
+        .filter_map(|i| VirtioMmioDevice::probe(VIRTIO_MMIO_BASE + (i as u64) * VIRTIO_MMIO_SIZE))
+        .filter(|device| device.device_id() == device_id::BLOCK)
+        .count()
+        .min(MAX_BLOCK_DEVICES);
+    let budget = (ram / 256).min(ram / 128 / disks.max(1));
 
     // Find block devices in MMIO space
     for i in 0..VIRTIO_MMIO_COUNT {
@@ -932,8 +946,7 @@ pub fn init() -> Result<(), &'static str> {
         if let Some(device) = VirtioMmioDevice::probe(base) {
             if device.device_id() == device_id::BLOCK {
                 crate::serial_println!("[virtio-blk] Found block device {} at {:#x}", found, base);
-                let budget = (ram / 256).min(pool_remaining);
-                pool_remaining -= init_device(device, found, i, budget)?;
+                init_device(device, found, i, budget)?;
                 found += 1;
                 DEVICE_COUNT.store(found, core::sync::atomic::Ordering::Release);
                 crate::drivers::device_class::storage_initialized("virtio-blk", found);
@@ -956,7 +969,7 @@ fn init_device(
     device_index: usize,
     slot: usize,
     pool_budget: usize,
-) -> Result<usize, &'static str> {
+) -> Result<(), &'static str> {
     let version = device.version();
     crate::serial_println!("[virtio-blk] Device {} version: {}", device_index, version);
 
@@ -1049,13 +1062,13 @@ fn init_device(
         .and_then(|(chains, bytes)| {
             pooled_storage(device_index, chains, bytes, &mut storage).map(|bytes| (chains, bytes))
         });
-    let (made, write_window_bytes, pool_bytes) = match pool {
-        Some((chains, bytes)) => (chains, chains * bytes, chains * bytes.div_ceil(DMA_DATA_SIZE) * DMA_DATA_SIZE),
+    let (made, write_window_bytes) = match pool {
+        Some((chains, bytes)) => (chains, chains * bytes),
         None => {
             let (chains, frames) = limits
                 .chain_plan(queue_size, CHAIN_FRAMES, FALLBACK_BYTES / DMA_DATA_SIZE)
                 .ok_or("VirtIO block queue too small for one request")?;
-            (chain_storage(device_index, chains, frames, &mut storage), 0, 0)
+            (chain_storage(device_index, chains, frames, &mut storage), 0)
         }
     };
     let ring = MmioRing { base: queue_mem, avail: layout.avail, used: layout.used };
@@ -1102,7 +1115,7 @@ fn init_device(
         "[virtio-blk] Block device {} initialized successfully",
         device_index
     );
-    Ok(pool_bytes)
+    Ok(())
 }
 
 fn block_device_state(device_index: usize) -> Result<&'static BlockDeviceState, &'static str> {
@@ -1237,6 +1250,7 @@ fn transfer(
         Data::Flush => (request_type::FLUSH, 0),
     };
     let completions = &COMPLETIONS[device_index];
+    let place = Place { turn: guard.turn, kind };
     let chunk = if kind == request_type::IN { state.chain_bytes.min(READ_CHAIN_BYTES) } else { state.chain_bytes };
     let pooled = kind == request_type::OUT && state.write_window_bytes != 0;
     // The boot thread's bounded polling keeps one request on the device.
@@ -1264,7 +1278,7 @@ fn transfer(
                     return Err(Some(SubmitError::Stopped));
                 }
                 let token = completions.next_completion_token();
-                let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
+                let slot = engine.reserve_in_turn(token, place, count == 0).ok_or(None)?;
                 completions.slots[slot].completion.reset();
                 if pooled {
                     if let Some(addr) = engine.reserved_write_buffer(slot, len) {
@@ -1315,7 +1329,7 @@ fn transfer(
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
                     // Each slot belongs to another caller: wait for one.
-                    if let Err(reason) = wait_for_slot(device_index, &guard, kind != request_type::IN, next != 0) {
+                    if let Err(reason) = wait_in_row(device_index, &guard, place, next != 0) {
                         failure = Some(TransferFailure { reason, stage: "slot-wait", slot: None, sector });
                     }
                 }
@@ -1323,8 +1337,7 @@ fn transfer(
                     failure = Some(TransferFailure { reason: BLOCK_MMIO_WEDGED_ERROR, stage: "gate-wedged", slot: None, sector });
                 }
                 Some(Err(Some(_))) => {
-                    REQUEST_GATES[device_index].write_chains.wake_one();
-                    REQUEST_GATES[device_index].waiters.notify_all();
+                    REQUEST_GATES[device_index].slot_freed();
                     failure = Some(TransferFailure { reason: "Block MMIO request does not fit its chain", stage: "submit", slot: None, sector });
                 }
             }
@@ -1365,8 +1378,7 @@ fn transfer(
                 failure.get_or_insert(TransferFailure { reason, stage, slot: Some(slot), sector });
             }
         }
-        REQUEST_GATES[device_index].write_chains.wake_one();
-        REQUEST_GATES[device_index].waiters.notify_all();
+        REQUEST_GATES[device_index].slot_freed();
     }
     drop(guard);
     match failure {
@@ -1375,19 +1387,30 @@ fn transfer(
     }
 }
 
-/// Wait until a chain slot is free, as admission waits for a range. Early
-/// boot, with one request on the device at a time, never waits.
-fn wait_for_slot(device_index: usize, request: &BlockMmioRequestGuard<'_>, write: bool, submitted: bool) -> Result<(), &'static str> {
+/// Wait until a chain slot is free for the request with this place, as
+/// admission waits for a range. One that gives up leaves its place.
+fn wait_in_row(device_index: usize, request: &BlockMmioRequestGuard<'_>, place: Place, submitted: bool) -> Result<(), &'static str> {
+    let waited = wait_for_slot(device_index, request, place, submitted);
+    if waited.is_err() {
+        with_engine(device_index, |engine| engine.leave_row(place.turn));
+        REQUEST_GATES[device_index].slot_freed();
+    }
+    waited
+}
+
+/// `wait_in_row`'s sleep. Early boot, with one request on the device at a
+/// time, never waits.
+fn wait_for_slot(device_index: usize, request: &BlockMmioRequestGuard<'_>, place: Place, submitted: bool) -> Result<(), &'static str> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     let gate = &REQUEST_GATES[device_index];
-    let free = || with_engine(device_index, |engine| engine.free_slots() > 0 || engine.is_stopped()).unwrap_or(true);
+    let free = || with_engine(device_index, |engine| engine.may_reserve(place) || engine.is_stopped()).unwrap_or(true);
     if free() {
         return Ok(());
     }
     if request.io != IoContext::Sleepable {
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
-    if write {
+    if place.kind != request_type::IN {
         if !gate.write_chains.wait(Some(&request.custody), free) {
             return Err(PUBLICATION_REFUSED_ERROR);
         }
@@ -1584,6 +1607,7 @@ pub fn start_write(
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_WRITE, buffer.len());
     let completions = &COMPLETIONS[device_index];
+    let place = Place { turn: guard.turn, kind: request_type::OUT };
     let pooled = state.write_window_bytes != 0;
     let len = buffer.len();
     let (slot, token, copied) = loop {
@@ -1592,7 +1616,7 @@ pub fn start_write(
             if engine.is_stopped() {
                 return Err(Some(SubmitError::Stopped));
             }
-            let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
+            let slot = engine.reserve_in_turn(token, place, true).ok_or(None)?;
             completions.slots[slot].completion.reset();
             let addr = if pooled { engine.reserved_write_buffer(slot, len) } else { None };
             Ok((slot, addr))
@@ -1607,7 +1631,7 @@ pub fn start_write(
             }
             Some(Err(None)) => {
                 // Each slot belongs to another caller: wait for one.
-                if let Err(reason) = wait_for_slot(device_index, &guard, true, false) {
+                if let Err(reason) = wait_in_row(device_index, &guard, place, false) {
                     drop(guard);
                     unrecord();
                     return Err(reason);
@@ -1651,8 +1675,7 @@ pub fn start_write(
         failed => {
             drop(guard);
             unrecord();
-            REQUEST_GATES[device_index].write_chains.wake_one();
-            REQUEST_GATES[device_index].waiters.notify_all();
+            REQUEST_GATES[device_index].slot_freed();
             match failed {
                 Some(Err(SubmitError::Stopped)) | None => Err(BLOCK_MMIO_WEDGED_ERROR),
                 _ => Err("Block MMIO request does not fit its chain"),
@@ -1706,16 +1729,14 @@ pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> R
     if let Some(entry) = entry {
         gate.release(entry);
     }
-    gate.write_chains.wake_one();
-    gate.waiters.notify_all();
+    gate.slot_freed();
     waited?;
     result.map_err(|error| request_error_reason(error).0)
 }
 
 /// Persist prior writes before reporting a filesystem durability barrier.
-/// Devices without FLUSH remain in writethrough mode. The flush holds the
-/// whole device, so it waits for the writes in flight and later requests wait
-/// for it, from the moment it starts waiting.
+/// Devices without FLUSH remain in writethrough mode. The flush waits for the
+/// writes that came before it; reads and later writes go on beside it.
 pub fn flush(device_index: usize) -> Result<(), &'static str> {
     let state = block_device_state(device_index)?;
     if state.device_features & features::RO != 0 || state.device_features & features::FLUSH == 0 {

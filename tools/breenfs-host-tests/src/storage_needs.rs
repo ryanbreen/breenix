@@ -69,6 +69,28 @@ fn inode_flags_survive_a_remount_and_mark_the_volume() {
     assert_ne!(fs.inner.state.lock().durable.incompat & format::INCOMPAT_INODE_FLAGS, 0);
 }
 
+/// ioctl_iflags(2): the write itself refuses what the flags forbid, for a
+/// system call no longer asks for the attributes before each one.
+#[test]
+fn a_write_refuses_what_the_flags_forbid() {
+    let disk = formatted(0x63);
+    let fs = mount(&disk, 3_618_005);
+    assert!(fs.write_checks_flags());
+    let ino = fs.create(ROOT_DIR, b"log", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let write = |at| fs.write(&node, WriteReq { at, limit: u64::MAX, clear_setid: false }, b"more").map_err(|e| e.errno());
+    // The first write of a new file has a path of its own.
+    fs.set_inode_flags(ino, 0, IMMUTABLE).unwrap();
+    assert_eq!((write(WriteAt::Offset(0)), write(WriteAt::Append)), (Err(Errno(EPERM)), Err(Errno(EPERM))));
+    fs.set_inode_flags(ino, IMMUTABLE, APPEND).unwrap();
+    assert_eq!(write(WriteAt::Offset(0)), Err(Errno(EPERM)));
+    assert_eq!(write(WriteAt::Append).unwrap().bytes, 4);
+    assert_eq!(write(WriteAt::Offset(0)), Err(Errno(EPERM)));
+    fs.set_inode_flags(ino, APPEND, 0).unwrap();
+    assert_eq!(write(WriteAt::Offset(0)).unwrap().bytes, 4);
+    assert_eq!(fs.getattr(ino).unwrap().size, 4);
+}
+
 /// mmap(2): a shared writable mapping of an append-only file is refused
 /// (EACCES), so both mapping publications report the file's APPEND flag.
 #[test]

@@ -2106,11 +2106,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Describe COW paths without changing the private transaction.
     pub fn reservation_paths(&self, ino: u64) -> Result<txn::ReservationPaths, Error> {
-        let mut paths = self.txn.reservation_paths(self.tree(ino).root, ino ^ self.tag(ino))?;
+        self.reservation_paths_with(ino, None)
+    }
+    /// `reservation_paths` with a count of the uncopied FS nodes that the
+    /// caller has already.
+    pub(super) fn reservation_paths_with(&self, ino: u64, uncopied: Option<u64>) -> Result<txn::ReservationPaths, Error> {
+        let mut paths = self.txn.reservation_paths(self.tree(ino).root, ino ^ self.tag(ino), uncopied)?;
         // FS nodes gain a second reference only from a DEAD parent or from
         // `snapshot`, which shares its source's root node.
         paths.shared |= self.may_share_nodes(self.tree_id(ino));
         Ok(paths)
+    }
+    /// Read the nodes that `reservation_paths` counts, leaves included.
+    pub fn read_paths(&self, ino: u64) -> Result<(), Error> {
+        Ok(self.txn.read_paths(self.tree(ino).root, ino ^ self.tag(ino))?)
     }
     fn tree_id(&self, ino: u64) -> u64 {
         match self.tag(ino) {
@@ -2303,7 +2312,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         if orphans {
             paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.checked_add(
-                self.txn.reservation_paths(self.tree(dir).root, ORPHAN_OBJECT)?.uncopied_fs_nodes,
+                self.txn.reservation_paths(self.tree(dir).root, ORPHAN_OBJECT, None)?.uncopied_fs_nodes,
             ).ok_or(Error::ENOSPC)?;
         }
         Ok(paths)
