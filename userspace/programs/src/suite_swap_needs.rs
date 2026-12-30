@@ -11,7 +11,7 @@
 //! failing. One the runner kills leaves its area on: a device that is swap has a
 //! user, so it does not detach by itself.
 use super::suite_loop_needs::{
-    make_volume, node, request, soon, text, write_at, Info, Loop, LOOP_CLR_FD, LOOP_SET_FD, LOOP_SET_STATUS64, NOTHING,
+    make_volume, node, request, text, write_at, Info, Loop, LOOP_CLR_FD, LOOP_SET_FD, LOOP_SET_STATUS64, NOTHING,
 };
 use super::suite_mount::{mount, umount, Mounted};
 use super::{
@@ -452,7 +452,8 @@ pub(super) fn pages_out_and_in() -> CaseResult {
 }
 
 /// MADV_PAGEOUT writes a shared mapping's dirty pages to the file, with no swap
-/// on. The file is a hole, so it has blocks once they are written.
+/// on. The file is a hole, and as on Debian 13, st_blocks counts its 32
+/// blocks from the stores on, before anything is written.
 fn file_pages_out(path: &str) -> Checked {
     let create = OpenOptions::new().read(true).write(true).create_new(true).open(path);
     let file = text("create a file to map", create)?;
@@ -460,11 +461,16 @@ fn file_pages_out(path: &str) -> Checked {
     let access = PROT_READ | PROT_WRITE;
     let at = ok("mmap the file", sc(MMAP, &[0, 4 * PAGE as u64, access, MAP_SHARED, file.as_raw_fd() as u64, 0]))?;
     let pages = Pages { at: at as u64, pages: 4 };
+    let blocks = |expected: u64, when: &str| {
+        let blocks = text("stat the file", file.metadata())?.blocks();
+        want(blocks == expected, format!("the file has {blocks} blocks {when}, not {expected}"))
+    };
+    blocks(0, "as a hole")?;
     pages.fill(0..4, 5);
-    let blocks = || text("stat the file", file.metadata()).map(|stat| stat.blocks());
-    want(blocks()? == 0, "the file had blocks before its pages were written")?;
+    blocks(32, "after the stores")?;
     pages.page_out()?;
-    soon("no page of the file was written", || Ok(blocks()? != 0))
+    blocks(32, "with its pages out")?;
+    pages.check(0..4, 5, "of the file")
 }
 
 /// Run `child` in a fork and `parent` here at the same time, and report both.
