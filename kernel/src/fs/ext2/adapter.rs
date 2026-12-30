@@ -1180,12 +1180,11 @@ impl FileSystem for Ext2Adapter {
             guard = acquire()?;
         };
         // The blocks past the end of the file go back, by this call or, if it
-        // cannot, by the service.
+        // cannot, by the service, which the end of the allocation asks.
         drop(allocation);
         if let Some(Ok(Some(ticket))) = guard.as_mut().map(|fs| fs.begin_give_back(ino)) {
             let _ = guard.finish_shrink(ticket);
         }
-        ext2::writeback::request();
         Err(failure)
     }
 

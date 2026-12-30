@@ -14,7 +14,11 @@ pub mod write {
 }
 pub mod writeback {
     pub fn pause(_: u64) { std::thread::yield_now(); }
-    pub fn request() {}
+    std::thread_local! {
+        /// The service, which a test can have look the moment that it is asked.
+        pub static SERVICE: core::cell::RefCell<Option<Box<dyn Fn()>>> = const { core::cell::RefCell::new(None) };
+    }
+    pub fn request() { SERVICE.with_borrow(|service| service.as_ref().map(|look| look())); }
 }
 use crate::block::write_behind::Stopped;
 pub use disk_write::STEP_BYTES;
@@ -363,6 +367,11 @@ impl Ext2Fs {
     pub fn begin_give_back(&mut self, ino: u32) -> Result<Option<ShrinkTicket>, &'static str> {
         self.ensure_writable()?;
         Ok(self.given_up(Some(ino))?.map(|(ino, progress)| ShrinkTicket(ino, progress)))
+    }
+
+    /// What the service's pass takes over of the preallocations that were given up.
+    pub fn host_given_up(&mut self) -> Vec<(u32, ShrinkTicket)> {
+        core::iter::from_fn(|| self.given_up(None).unwrap()).map(|(ino, progress)| (ino, ShrinkTicket(ino, progress))).collect()
     }
 
     /// One step of a shrink that its caller has left to the service: whether it

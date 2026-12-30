@@ -28,7 +28,8 @@ pub(super) struct Preallocation {
     end: u64,
     next: u64,
     size_epoch: Option<u64>,
-    owner: Arc<()>,
+    /// None once it has succeeded.
+    owner: Option<Arc<()>>,
 }
 
 /// A preallocation of file `number` that has not succeeded: under way as long
@@ -47,12 +48,12 @@ impl Preallocation {
         let owner = Arc::try_new(()).map_err(|_| NO_MEMORY)?;
         fs.reserving.try_reserve(1).map_err(|_| NO_MEMORY)?;
         fs.reserving.push(Reserving { number, owner: Arc::downgrade(&owner) });
-        Ok(Self { start: offset, end, next: offset, size_epoch: None, owner })
+        Ok(Self { start: offset, end, next: offset, size_epoch: None, owner: Some(owner) })
     }
 
     /// It has every block that it was to get, and the file ends behind them.
-    pub(super) fn succeeded(self, fs: &mut Ext2Fs) {
-        let owner = Arc::downgrade(&self.owner);
+    pub(super) fn succeeded(mut self, fs: &mut Ext2Fs) {
+        let Some(owner) = self.owner.take().map(|owner| Arc::downgrade(&owner)) else { return };
         fs.reserving.retain(|other| !other.owner.ptr_eq(&owner));
     }
 
@@ -73,6 +74,15 @@ impl Preallocation {
         fs.update_file_range_disk(ino, self.next, range, unprivileged, false)?;
         self.next = end;
         Ok(extend)
+    }
+}
+
+impl Drop for Preallocation {
+    /// It is given up, and its caller can be one that was killed and does no more
+    /// for it, so the service looks for its blocks. First its owner goes: the
+    /// service passes over one that is under way, and nobody asks it again.
+    fn drop(&mut self) {
+        if self.owner.take().is_some() { super::writeback::request(); }
     }
 }
 
@@ -239,23 +249,25 @@ impl Ext2Fs {
     /// its end back. While another preallocation of the file is under way, what
     /// it has reserved is there too: the last one to end leaves the work.
     pub(super) fn given_up(&mut self, number: Option<u32>) -> Result<Option<(u32, Reclaim)>, &'static str> {
-        let under_way = |ino: u32| self.reserving.iter().any(|one| one.number == ino && one.owner.strong_count() != 0);
-        let Some(ino) = self.reserving.iter().map(|one| one.number)
-            .find(|&ino| number.is_none_or(|number| number == ino) && !under_way(ino))
-        else {
-            return Ok(None);
-        };
-        self.check_shrink(ino)?;
-        self.check_data_io(ino)?;
-        self.link()?;
-        let inode = self.read_inode(ino)?;
-        self.reserving.retain(|one| one.number != ino);
-        // Its last name can be gone, and the file with it.
-        if !inode.is_file() || inode.i_links_count == 0 {
-            return Ok(None);
+        loop {
+            let under_way = |ino: u32| self.reserving.iter().any(|one| one.number == ino && one.owner.strong_count() != 0);
+            let Some(ino) = self.reserving.iter().map(|one| one.number)
+                .find(|&ino| number.is_none_or(|number| number == ino) && !under_way(ino))
+            else {
+                return Ok(None);
+            };
+            self.check_shrink(ino)?;
+            self.check_data_io(ino)?;
+            self.link()?;
+            let inode = self.read_inode(ino)?;
+            self.reserving.retain(|one| one.number != ino);
+            // The blocks of a file without a name go with the file, and there can be
+            // another that has something to give back.
+            if inode.is_file() && inode.i_links_count != 0 {
+                let keep = inode.size().div_ceil(self.superblock.block_size() as u64);
+                return Ok(Some((ino, Reclaim::shrink(inode, keep))));
+            }
         }
-        let keep = inode.size().div_ceil(self.superblock.block_size() as u64);
-        Ok(Some((ino, Reclaim::shrink(inode, keep))))
     }
 
     /// Finish a write that failed. Its blocks get their inode, if the device

@@ -1,11 +1,12 @@
 //! What a change that fails takes back: all that it did, and nothing that
 //! someone else did.
-use crate::ext2::{block_group, errno::errno, file::get_block_num, write::Preallocation, Ext2Fs, EXT2_ROOT_INO};
+use crate::ext2::{block_group, errno::errno, file::get_block_num, write::Preallocation, writeback, Ext2Fs, EXT2_ROOT_INO};
 use crate::fs::errno::Errno;
 use crate::images::{disk, mount, write};
 use crate::indexed::{check, e2fsprogs, folder};
 use crate::short_memory::{check_blocks, mounted};
 use crate::syscall::errno::ENOSPC;
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 const BLOCK: u64 = 4096;
 
@@ -146,6 +147,50 @@ fn a_preallocation_that_fails_gives_its_blocks_back() {
     assert_eq!((free(&fs), inode.size(), { inode.i_blocks }), (30, 4, 8));
     assert!(fs.begin_give_back(ino).unwrap().is_none());
     check_blocks(&fs, ino, 31);
+}
+
+/// A program that is killed between two batches does nothing more for its blocks.
+/// The service looks as soon as it is asked, and only then.
+#[test]
+fn the_end_of_a_preallocation_has_the_service_take_its_blocks() {
+    let (mut fs, ino, _) = mounted();
+    let before = free(&fs);
+    let mut one = Preallocation::new(&mut fs, ino, 0, 60 * BLOCK).unwrap();
+    assert!(!one.advance(&mut fs, ino, 0, false).unwrap());
+    assert!(free(&fs) < before);
+    let mut whole = Preallocation::new(&mut fs, ino, 0, 4 * BLOCK).unwrap();
+    assert!(whole.advance(&mut fs, ino, 0, false).unwrap());
+    let (fs, looks) = (Rc::new(RefCell::new(fs)), Rc::new(Cell::new(0)));
+    let look = {
+        let (fs, looks) = (fs.clone(), looks.clone());
+        move || {
+            looks.set(looks.get() + 1);
+            let mut fs = fs.borrow_mut();
+            for (_, ticket) in fs.host_given_up() { fs.finish_host_shrink(ticket).unwrap(); }
+        }
+    };
+    writeback::SERVICE.set(Some(Box::new(look)));
+    whole.succeeded(&mut fs.borrow_mut());
+    assert_eq!(looks.get(), 0, "asked for a preallocation that has its blocks");
+    drop(one);
+    writeback::SERVICE.set(None);
+    assert_eq!((looks.get(), free(&fs.borrow())), (1, before - 4), "blocks behind the end stay");
+}
+
+/// The first of two has nothing to give back, as its file has no name any more.
+#[test]
+fn a_preallocation_of_a_file_without_a_name_hides_no_other() {
+    let (mut fs, ino, _) = mounted();
+    let gone = fs.create_node(2, "gone", 0o100600, 0, 0, 0).unwrap();
+    for number in [gone, ino] {
+        let mut one = Preallocation::new(&mut fs, number, 0, 60 * BLOCK).unwrap();
+        assert!(!one.advance(&mut fs, number, 0, false).unwrap());
+    }
+    fs.unlink_in_dir(2, b"gone").unwrap();
+    let given_up = fs.host_given_up();
+    assert_eq!(given_up.iter().map(|(number, _)| *number).collect::<Vec<_>>(), [ino]);
+    for (_, ticket) in given_up { fs.finish_host_shrink(ticket).unwrap(); }
+    assert!((0..60).all(|block| !has_block(&fs, ino, block)));
 }
 
 /// Files and folders with attributes behind their inodes and with fractions of
