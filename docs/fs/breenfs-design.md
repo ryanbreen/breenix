@@ -378,14 +378,35 @@ some root's source was deleted), an operation counts those for each node it may 
 a writable clone's first edits are funded (ruling DEV-50; before it, the R240's first create in a populated clone
 latched its writer read-only with ENOSPC). A tree from SNAPSHOT_EMPTY that no root names as its source is not charged:
 only a snapshot shares FS nodes, so another root alone does not make a tree shared (#3290 review). A failed reservation returns ENOSPC with
-nothing changed. `global_reserve` (total/200, clamped to 16 MiB–1 GiB) serves only
-operations that free space (unlink, rmdir, truncation, snapshot deletion, xattr removal); `f_bavail` excludes it and
-outstanding reservations. `f_bavail` can remain positive after a write refuses because admission includes worst-case metadata.
-A refused write can succeed on retry once commits release quarantined blocks; the reserve is never granted to a write.
+nothing changed. A commit that runs out of space is a bug: the mount turns read-only and the harness fails.
 Every write reserves, so neither the nodes of a generation's dirty pages nor their stretches are counted from the start for
 each: the generation keeps both and a page changes them where it lands (`breenfs/dirty.rs`, `Stretches`).
-Overwrites need new blocks and can return ENOSPC. A commit that runs out of space is a bug:
-the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
+
+**The room kept back** is one amount, K, with three uses. New data and new names stop when K is all that is free. A
+change that gives back what it takes may go on to K/2: a write over blocks that the file alone holds, new attributes,
+a rename, and a mapped page's writeback. What makes room may use the rest: unlink, rmdir, truncation, xattr removal,
+and the deletion of a snapshot. K is `global_reserve` (total/200, clamped to 16 MiB–1 GiB), or twice R where a volume
+with one root needs more (R is below; it grows with the height of the trees). Whether the file alone holds a run
+follows from its reference count and, beside a snapshot, from the generation of the leaves that name it: a leaf newer
+than the newest snapshot is in one tree only. Blocks that a snapshot shares are new data when they are written over.
+
+**A write in place on a full volume** has to give its old blocks back, or a rewritten file would grow. A run of up to
+256 blocks has one REF, which goes with its last item. So the drain of a generation that froze with no room for new
+data splits each run that it replaces a part of: each piece that is still mapped gets a REF of its own, and the blocks
+between them go to PENDING. New runs then take the smallest free range that holds them, and the ranges that
+hold a node stay whole.
+
+**Who waits.** An operation without room waits for what is on its way back: for the generation that is being published,
+for the open one, once, because deletes in it are not PENDING yet, and then, if PENDING covers what is short, for the
+commit that makes it FREE. After that the volume is full, and the answer is ENOSPC. There are two exceptions: a cut that goes on
+in batches still gives room back, and a change in place waits on while others like it hold the room and go on
+ending. A write of several pages that does not fit as a whole takes the part that fits, and the write returns its length.
+
+**What statfs says.** `f_bfree` is FREE plus the PENDING that the next two commits free, or without PENDING while a
+reader keeps an older generation. `f_bavail` is that less K, the outstanding reservations, and the free ranges too
+small for a node. When the open generation deleted a mebibyte or more, or a cut goes on in batches, statfs publishes
+first, so a delete shows at once. Blocks that a snapshot holds are in neither. `f_bavail` can stay a little above 0
+after a write is refused, because admission includes worst-case metadata. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
 
 **A volume that is almost full** still deletes files. On a volume with one root, an operation that frees space is
 settled on a private copy when its worst-case estimate does not fit, and it is admitted when the result keeps R0

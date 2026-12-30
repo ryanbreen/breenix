@@ -2,18 +2,19 @@
 //! state row in /proc/breenix/filesystems reports. Shared by files-io's statfs
 //! cases and the host oracle (tools/vfs-host-tests/tests/journal_space.rs).
 //!
-//! Since D10-1R (DEV-250(2a)) the available count of a volume holding one
-//! ROOT is min(free - reserve - charged, (units - H) * 4 - unspent), where
-//! unspent is the charged blocks the open transaction has not yet taken from
-//! FREE. Any other volume reports free - reserve - charged. Each subtraction
-//! here is checked: a count below its reserve, hold or charge is a failure,
-//! not a clamped count.
+//! f_bfree is FREE and what two commits bring back from PENDING. The available
+//! count is that less the grants charged and the room kept back, which is the
+//! reserve, or 4 * H on a volume holding one ROOT, where the free blocks that
+//! hold no COW node do not count either (docs/fs/breenfs-design.md 2.8). Each
+//! subtraction here is checked: a count below its reserve, hold, or charge is
+//! a failure, not a clamped count.
 
 /// The state row's inputs to statfs's available count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpaceInputs {
     pub durable_generation: u64,
     pub free: u64,
+    pub pending: u64,
     pub reserve: u64,
     pub charged: u64,
     /// The cleanup service's part of `charged`, counted apart from it.
@@ -53,6 +54,7 @@ impl SpaceInputs {
         Ok(Self {
             durable_generation: field("durable_generation=")?,
             free: field("free_blocks=")?,
+            pending: field("pending_blocks=")?,
             reserve: field("reserve_blocks=")?,
             charged: field("charged_blocks=")?,
             service: field("service_blocks=")?,
@@ -76,20 +78,15 @@ impl SpaceInputs {
 
     /// The exact available count these inputs give.
     pub fn available(self) -> Result<u64, String> {
-        let blocks = self.free.checked_sub(self.reserve)
+        let (kept, pieces) = match self.single_root {
+            Some(root) => (4 * root.hold, root.live_free.checked_sub(4 * root.units)
+                .ok_or_else(|| format!("more free units than free blocks: {self:?}"))?),
+            None => (self.reserve, 0),
+        };
+        (self.free + self.pending).checked_sub(kept)
             .and_then(|left| left.checked_sub(self.charged))
-            .ok_or_else(|| format!("free blocks are below the reserve and charge: {self:?}"))?;
-        let Some(root) = self.single_root else { return Ok(blocks) };
-        // What the open transaction already took from FREE is spent; the
-        // rest of the charge is unspent against the installed stock.
-        let spent = self.free.checked_sub(root.live_free)
-            .ok_or_else(|| format!("the open transaction has more FREE than the checkpoint: {self:?}"))?;
-        let unspent = self.charged.saturating_sub(spent);
-        let guard = root.units.checked_sub(root.hold)
-            .and_then(|units| units.checked_mul(4))
-            .and_then(|blocks| blocks.checked_sub(unspent))
-            .ok_or_else(|| format!("free units are below the hold and unspent charge: {self:?}"))?;
-        Ok(blocks.min(guard))
+            .and_then(|left| left.checked_sub(pieces))
+            .ok_or_else(|| format!("free blocks are below the room kept back and charge: {self:?}"))
     }
 }
 

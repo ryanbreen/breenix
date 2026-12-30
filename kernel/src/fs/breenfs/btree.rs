@@ -946,6 +946,20 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
     Ok(Some(format::copied(&node.items[i].1)?))
 }
 
+/// The generation that wrote the leaf `key` belongs in.
+pub fn leaf_generation<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<u64, Error> {
+    let mut node = read_node(store, root, true, None, None)?;
+    let mut upper = None;
+    while node.header.level > 0 {
+        let i = node.route(key);
+        upper = node.children.get(i + 1).map(|e| e.key).or(upper);
+        let child = read_node(store, node.child(i), false, Some(node.key(i)), upper)?;
+        same_tree(&node, &child)?;
+        node = child;
+    }
+    Ok(node.header.generation)
+}
+
 /// Look `key` up without copying its value (DEV-79(3b)). `found` sees the
 /// root's tree and the item's payload, if present.
 pub fn search_in<S: NodeStore, R>(

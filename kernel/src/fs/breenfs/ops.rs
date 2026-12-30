@@ -778,6 +778,8 @@ pub struct Files<'a, S: NodeStore + 'a> {
     trim_seen: bool,
     // The incompat bits the inodes stored this generation need (Inode::incompat).
     incompat_seen: u64,
+    // Changes give back the blocks they replace one by one (`carve_run`).
+    thrift: bool,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
@@ -985,6 +987,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             written: OrderedMap::new(),
             placed: None,
+            thrift: false,
             open_inodes: Inodes::default(),
             journal_replay: false,
             orphans: OrderedMap::new(),
@@ -1075,6 +1078,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             written: OrderedMap::new(),
             placed: None,
+            thrift: false,
             open_inodes: Inodes::default(),
             journal_replay: false,
             orphans,
@@ -1800,6 +1804,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             written: OrderedMap::new(),
             placed: None,
+            thrift: false,
             open_inodes: state.open_inodes,
             journal_replay: state.journal_replay,
             orphans: state.orphans,
@@ -3444,6 +3449,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             })?;
         Ok(extents)
     }
+    /// Whether each block of `[start, end)` is `held` by its index or lies in
+    /// a data run that this file alone holds.
+    pub(super) fn owns_blocks(&self, ino: u64, start: u64, end: u64, held: impl Fn(u64) -> bool) -> Result<bool, Error> {
+        let block = BLOCK_SIZE as u64;
+        let mut at = start;
+        for (k, e) in self.extents_within(ino, start, end)? {
+            preemption_point();
+            while at < k.offset && held(at / block) { at += block; }
+            if at < k.offset || self.own_items(ino, k, e)?.is_none() { return Ok(false); }
+            at = at.max(k.offset + u64::from(e.num_blocks) * block);
+        }
+        while at < end && held(at / block) { at += block; }
+        Ok(at >= end)
+    }
     /// Whether an EXTENT item maps the block at `offset` (review M4).
     pub(super) fn backs(&self, ino: u64, offset: u64) -> Result<bool, Error> {
         let block = BLOCK_SIZE as u64;
@@ -3733,7 +3752,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let mut goal = self.data_goal(ino, off)?;
         while done < crcs.len() {
             preemption_point();
-            let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
+            let (addr, blocks) = if self.thrift { self.txn.allocate_data_fitting(&crcs[done..])? } else {
+                self.txn.allocate_data_run(&crcs[done..], goal)?
+            };
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
             // Publication's data copy: a refusal drops the preparation's
@@ -3781,7 +3802,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let size = BLOCK_SIZE as u64;
         let mut removed = 0;
-        for (k, e) in self.extents_within(ino, start, end)? {
+        let extents = self.extents_within(ino, start, end)?;
+        for &(k, e) in &extents {
             preemption_point();
             let blocks = u64::from(e.num_blocks);
             // Blocks [0, head) start before `start`; blocks [tail, blocks)
@@ -3814,7 +3836,71 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.delete(ino, k)?;
             }
         }
+        if self.thrift {
+            let mut last = None;
+            for (k, e) in extents {
+                let run = (e.phys_start, u64::from(e.phys_len));
+                if last.replace(run) != Some(run) { self.carve_run(ino, k, e)?; }
+            }
+        }
         Ok(removed)
+    }
+    /// The items that name the data run `e` names under `k`, each `(offset,
+    /// blocks)` in the run, if they are all in this file and nothing else
+    /// holds the run, as a snapshot does. A run lies in its file as it was
+    /// written, so its items begin within its own length.
+    fn own_items(&self, ino: u64, k: Key, e: Extent) -> Result<Option<Vec<(u64, u64)>>, Error> {
+        let block = BLOCK_SIZE as u64;
+        let length = u64::from(e.phys_len);
+        let Some(base) = k.offset.checked_sub(u64::from(e.extent_offset) * block) else { return Ok(None) };
+        let references = self.txn.references(e.phys_start, length)? as usize;
+        let mut items: Vec<(u64, u64)> = Vec::new();
+        items.try_reserve_exact(references.min(length as usize)).map_err(|_| Error::ENOMEM)?;
+        let mut in_place = true;
+        self.visit(ino, self.inode_key(ino, format::EXTENT, base),
+            self.inode_key(ino, format::EXTENT, base + (length - 1) * block), &mut |k, bytes| {
+                let item = Extent::decode(bytes)?;
+                if (item.phys_start, item.phys_len) == (e.phys_start, e.phys_len) {
+                    in_place &= items.len() < items.capacity() && item.flags == 0
+                        && k.offset == base + u64::from(item.extent_offset) * block;
+                    if in_place { items.push((u64::from(item.extent_offset), u64::from(item.num_blocks))); }
+                }
+                Ok(in_place)
+            })?;
+        if !in_place || items.len() != references { return Ok(None); }
+        let tree = self.tree_id(ino);
+        if self.may_share_nodes(tree) {
+            // Trees share the leaves written up to the newest snapshot. What
+            // such a leaf names has one reference, whoever holds the leaf.
+            let newest = self.roots.values().filter(|root| root.source_root != 0)
+                .map(|root| root.created_generation).max().unwrap_or(u64::MAX);
+            for &(offset, _) in &items {
+                preemption_point();
+                let key = self.inode_key(ino, format::EXTENT, base + offset * block);
+                if btree::leaf_generation(&self.txn.view(), self.tree(ino).root, key)? <= newest { return Ok(None); }
+            }
+        }
+        Ok(Some(items))
+    }
+    /// Free the blocks of a data run that no item maps any more, though other
+    /// blocks of it stay mapped: each item that names the run `e` named under
+    /// `k` gets a run of its own. A run that something else holds too stays
+    /// as it is.
+    fn carve_run(&mut self, ino: u64, k: Key, e: Extent) -> Result<(), Error> {
+        let block = BLOCK_SIZE as u64;
+        let length = u64::from(e.phys_len);
+        let base = k.offset.saturating_sub(u64::from(e.extent_offset) * block);
+        let Some(kept) = self.own_items(ino, k, e)? else { return Ok(()) };
+        let mapped: u64 = kept.iter().map(|&(_, blocks)| blocks).sum();
+        if kept.is_empty() || mapped == length { return Ok(()); }
+        self.txn.carve(e.phys_start, length, &kept)?;
+        for (offset, blocks) in kept {
+            preemption_point();
+            let piece = Extent { phys_start: e.phys_start + offset, phys_len: blocks as u32,
+                extent_offset: 0, num_blocks: blocks as u32, flags: 0 };
+            self.insert(ino, self.inode_key(ino, format::EXTENT, base + offset * block), &piece.encode())?;
+        }
+        Ok(())
     }
     pub fn write(
         &mut self,
@@ -3893,6 +3979,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn record_placed(&mut self, on: bool) {
         self.placed = on.then(Vec::new);
     }
+    /// Drain a generation of a volume with no room for new data: each run it
+    /// replaces a part of gives the replaced blocks back (`carve_run`), and
+    /// each new run takes the smallest free range that holds it.
+    pub fn set_thrift(&mut self, on: bool) { self.thrift = on; }
     /// A data run placed and not taken yet, by its address.
     pub(super) fn take_placed(&mut self) -> Option<u64> {
         self.placed.as_mut()?.pop()
