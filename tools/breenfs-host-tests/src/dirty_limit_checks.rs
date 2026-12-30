@@ -230,6 +230,43 @@ fn four_writers_never_charge_past_the_limit_with_frozen_pages() {
     }
 }
 
+/// ioctl_iflags(2) FS_APPEND_FL: an append-only file takes a whole `O_APPEND`
+/// write of more than one part. A write at an offset stays refused, whatever
+/// its length.
+#[test]
+fn an_append_only_file_takes_an_append_of_several_parts() {
+    let append_only = crate::fs::attrs::inode_flags::APPEND;
+    let (_disk, fs) = formatted(0x9b, 3_409_025, 16_384);
+    let node = create(&fs, b"log");
+    append(&fs, &node, &[1; BS]);
+    fs.set_inode_flags(node.ino, 0, append_only).unwrap();
+    let bytes: Vec<u8> = (0..2 * fs.write_part_bytes() + 100).map(|i| ((i / BS) % 251) as u8 + 1).collect();
+    append(&fs, &node, &bytes);
+    assert!(read_at(&fs, &node, BS as u64, bytes.len()) == bytes, "the appended bytes");
+    assert_eq!(fs.getattr(node.ino).unwrap().size, (BS + bytes.len()) as u64);
+    for refused in [&bytes[..BS], &bytes[..]] {
+        let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+        assert_eq!(fs.write(&node, req, refused).map_err(|error| error.errno()), Err(Errno(crate::syscall::errno::EPERM)));
+    }
+}
+
+/// fallocate(2): an append-only file refuses every change but allocation. The
+/// system call checks that, so BreenFS allocates, with and without KEEP_SIZE.
+#[test]
+fn an_append_only_file_takes_an_allocation() {
+    let append_only = crate::fs::attrs::inode_flags::APPEND;
+    let (_disk, fs) = formatted(0x9f, 3_409_026, 16_384);
+    let node = create(&fs, b"log");
+    append(&fs, &node, &[1; BS]);
+    fs.set_inode_flags(node.ino, 0, append_only).unwrap();
+    let (size, more) = (BS as u64, 2 * BS as u64);
+    assert_eq!(fs.fallocate(&node, crate::fs::vfs::falloc::KEEP_SIZE, size, more, false), Ok(()));
+    assert_eq!(fs.getattr(node.ino).unwrap().size, size);
+    assert_eq!(fs.fallocate(&node, 0, size, more, false), Ok(()));
+    assert_eq!(fs.getattr(node.ino).unwrap().size, size + more);
+    assert_eq!(read_at(&fs, &node, 0, BS), [1; BS]);
+}
+
 /// A two-part `O_APPEND` write and a second appender. A freeze requested
 /// during the first part's copy waits for the part, and freezes between the
 /// parts; the second appender waits for the whole first write. A crash image

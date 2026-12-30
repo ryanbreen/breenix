@@ -8740,6 +8740,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         Ok(state)
     }
     /// Write `bytes` under one admission. The caller admitted them.
+    /// `check_flags` asks whether the inode's flags allow a write at `req.at`:
+    /// true for a write's first part, which answers for the whole write. Its
+    /// other parts have an offset even where it appends, and fallocate(2) has
+    /// a rule of its own, which its caller checks.
     fn write_part(
         &self,
         cost: CostOp,
@@ -8748,6 +8752,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         req: WriteReq,
         bytes: WriteBytes<'_>,
         keep_size: bool,
+        check_flags: bool,
     ) -> Result<WriteResult, WriteError> {
         let split = if state.nodes.get(&node.ino).is_some_and(|n| n.splitting) {
             Split::Held
@@ -8775,8 +8780,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             || self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost),
             |state| {
                 let mut inode = state.regular(node.ino)?;
-                crate::fs::attrs::inode_flags::may_write(inode.flags, !matches!(req.at, WriteAt::Offset(_)))
-                    .map_err(Errno)?;
+                if check_flags {
+                    crate::fs::attrs::inode_flags::may_write(inode.flags, !matches!(req.at, WriteAt::Offset(_)))
+                        .map_err(Errno)?;
+                }
                 let old_size = inode.size;
                 let offset = req.at.offset(inode.size)?;
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
@@ -9028,7 +9035,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     .admit_data(node.ino, touched_bytes(end - done), Split::Held, CostOp::Write)
                     .map_err(WriteError::from),
             }
-            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, bytes.slice(done..end), false));
+            .and_then(|guard| self.write_part(CostOp::Write, guard, node, part, bytes.slice(done..end), false, start.is_none()));
             let written = match (written, start) {
                 (Ok(written), _) => written,
                 (Err(error), None) => return Err(error),
@@ -13652,7 +13659,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
                 #[cfg(any(test, feature = "profile"))]
                 drop(admit);
-                return self.write_part(CostOp::Write, state, node, req, bytes, false);
+                return self.write_part(CostOp::Write, state, node, req, bytes, false, true);
             }
             // N2, 11.5a: admit a larger call part by part so its dirty pages stay
             // inside the limit, holding the file's mark from the first part to the

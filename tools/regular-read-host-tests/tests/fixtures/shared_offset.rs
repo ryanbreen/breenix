@@ -253,6 +253,7 @@ mod fs {
             fn inode_flags(&self) -> u32 {
                 0
             }
+            fn write_checks_flags(&self) -> bool { false }
             fn sync_flags(&self) -> u32 { 0 }
             fn getattr(&self, ino: u64) -> Result<crate::Attrs, super::errno::Errno>;
             fn read(&self, node: &VNode, offset: u64, out: &mut [u8]) -> Result<usize, super::errno::Errno>;
