@@ -118,6 +118,46 @@ fn contiguous_reservation_projection_does_not_walk_the_dirty_pages() {
     }
 }
 
+// Defect caught: each write at a random place of a file with 51,200 dirty
+// pages walked all of them, so that 200 MB written again took four minutes.
+#[test]
+fn a_projection_beside_scattered_pages_visits_only_its_neighbors() {
+    const PAGE: usize = format::BLOCK_SIZE;
+    let model = |indexes: &std::collections::BTreeSet<u64>| {
+        let (mut runs, mut in_run, mut previous) = (0, 0, None);
+        for &index in indexes {
+            if previous != Some(index) || in_run == 256 { runs += 1; in_run = 0; }
+            in_run += 1;
+            previous = Some(index + 1);
+        }
+        runs
+    };
+    let mut pages = dirty::DirtyPages::default();
+    let mut indexes = std::collections::BTreeSet::new();
+    let mut seed = 1u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % below
+    };
+    for step in 0..4000 {
+        let (first, count) = (next(3000), if step % 16 == 0 { 1 + next(300) } else { 1 });
+        let total: std::collections::BTreeSet<u64> = indexes.iter().copied().chain(first..first + count).collect();
+        dirty::measurement::take_visits();
+        let projected = pages.reservation_runs(first * PAGE as u64, count as usize * PAGE);
+        let visits = dirty::measurement::take_visits();
+        assert!(visits <= 4 + count, "{visits} visits for {count} pages");
+        assert_eq!(projected, ((total.len() - indexes.len()) as u64, total.len() as u64, model(&total)), "step {step}");
+        pages.write(first * PAGE as u64, &vec![1; count as usize * PAGE], |_, _| unreachable!()).unwrap();
+        indexes = total;
+        if step % 500 == 499 {
+            let kept = next(3000);
+            pages.truncate(kept * PAGE as u64);
+            indexes.retain(|&index| index < kept);
+        }
+        assert_eq!(pages.reservation_runs(0, 0), (0, indexes.len() as u64, model(&indexes)), "after step {step}");
+    }
+}
+
 // Defect caught: a staging fill that leaves bytes unwritten exposing
 // whatever the run's memory held (#3639's review Minor).
 #[test]

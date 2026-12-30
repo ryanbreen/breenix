@@ -108,6 +108,7 @@ mod fs {
         pub trait FileSystem {
             fn refuses_unchanged(&self) -> bool { true }
             fn inode_flags(&self) -> u32;
+            fn write_checks_flags(&self) -> bool { false }
             fn getattr(&self, ino: u64) -> Result<Attrs, super::errno::Errno>;
             fn write_from(&self, node: &VNode, req: WriteReq, input: WriteBytes<'_>) -> Result<WriteResult, WriteError>;
         }

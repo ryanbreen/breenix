@@ -582,6 +582,10 @@ impl World {
             }
             let result = (|| {
                 let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+                // As the system call does (`may_write_contents`).
+                if !entry.open.fs.write_checks_flags() {
+                    entry.open.fs.getattr(entry.open.node.ino).map_err(errno)?;
+                }
                 let req = WriteReq {
                     at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
                     limit: u64::MAX,
@@ -595,6 +599,11 @@ impl World {
             world.kbuf = kernel;
             result
         })
+    }
+
+    pub fn pwrite(&mut self, fd: i32, buf: &[u8], offset: u64) -> Result<usize, u64> {
+        self.fds.get_mut(&fd).ok_or(EBADF)?.pos = offset;
+        self.write(fd, buf)
     }
 
     pub fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize, u64> {

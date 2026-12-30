@@ -803,14 +803,19 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         &self,
         root: BlockPtr,
         ino: u64,
+        uncopied: Option<u64>,
     ) -> Result<ReservationPaths, Error> {
         let view = self.view();
         let space_nodes = self.space_nodes;
         Ok(ReservationPaths {
-            uncopied_fs_nodes: if self.owns_leaf(root) {
+            uncopied_fs_nodes: if let Some(count) = uncopied {
+                count
+            } else if self.owns_leaf(root) {
                 0
             } else {
-                btree::reservation_nodes(&view, root, Some(ino), self.generation)?
+                let mut count = 0;
+                btree::object_nodes(&view, root, (ino, ino), self.generation, &mut |_| { count += 1; true })?;
+                count
             },
             private_fs_root: root.generation == self.generation
                 && self.known_count(root.addr, 4) == Some(1),
@@ -820,6 +825,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             // Files::reservation_paths knows the other roots.
             shared: self.dead_pending(),
         })
+    }
+    /// Read each node that can hold `ino`'s keys, leaves included, which
+    /// `reservation_paths` only counts.
+    pub(super) fn read_paths(&self, root: BlockPtr, ino: u64) -> Result<(), Error> {
+        btree::reservation_nodes(&self.view(), root, Some(ino), self.generation)?;
+        Ok(())
     }
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes

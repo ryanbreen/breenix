@@ -41,7 +41,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// holds the charge until the write publishes them. When the open
     /// generation passes this mount's share of `background` the caller asks
     /// for a commit. A charge that does not fit parks the caller, holding no
-    /// mount lock, on the dirty limit's progress channel in arrival order,
+    /// mount lock, in the dirty limit's queue in arrival order,
     /// after asking each mount that holds dirty pages to freeze: a writer
     /// does not commit (11.4). A part past the limit is admitted alone, once its
     /// mount holds no other charge and the global count is within the limit;
@@ -56,7 +56,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let dirty = state.dirty_charge.clone();
             let pool = dirty.pool();
             // Before the charge: a release after it wakes this caller's wait.
-            let progress = pool.progress.epoch();
+            let mut seen = pool.place(ticket.as_ref()).epoch();
             // A charge an earlier holder took and did not publish ends here.
             state.settle_dirty(false);
             let limits = pool.limits();
@@ -78,10 +78,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             // It bounds what it leaves unsynced itself.
             let stacked = crate::block::stacked::is_worker(thread_token());
             if stacked && pool.count.charged().saturating_add(pages) > limits.limit {
-                pool.ask_all();
+                pool.ask_all(pages);
             }
             let limit = if stacked { u64::MAX } else { limits.limit };
-            let may_charge = worker || stacked || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
+            let may_charge = worker || stacked || ticket.as_ref().map_or_else(|| pool.open_to(pages, limit), QueueTicket::turn);
             if may_charge && pool.try_charge(&dirty, pages, limit) {
                 state.dirty_in_flight = pages;
                 if let Some(ticket) = ticket.take() {
@@ -96,13 +96,22 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 return Err(Errno(EAGAIN));
             }
-            if ticket.is_none() {
-                ticket = QueueTicket::enter(pool);
-            }
             if !core::mem::replace(&mut parked, true) {
                 pool.note_throttle();
             }
-            pool.ask_all();
+            if may_charge {
+                pool.ask_all(pages);
+            }
+            if ticket.is_none() {
+                ticket = QueueTicket::enter(pool, pages);
+                if ticket.is_some() {
+                    // A release until now woke whoever was the head before.
+                    seen = pool.place(ticket.as_ref()).epoch();
+                    if pool.may_fit(&dirty, pages, limit) {
+                        continue;
+                    }
+                }
+            }
             // The host runs no worker thread unless a check runs one; stand
             // in for it, as sync_generation does.
             #[cfg(test)]
@@ -117,7 +126,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _wait = self.inner.costs.span(cost, CostPhase::Wait);
             #[cfg(feature = "profile")]
             let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Dirty);
-            pool.progress.wait(progress, self.stop_limit()?)?;
+            pool.place(ticket.as_ref()).wait(seen, self.stop_limit()?)?;
         }
     }
 

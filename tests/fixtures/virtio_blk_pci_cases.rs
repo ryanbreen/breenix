@@ -304,26 +304,49 @@ fn shared_publish() {
 }
 
 static HELD: AtomicUsize = AtomicUsize::new(usize::MAX);
-static OVERTAKER: AtomicUsize = AtomicUsize::new(usize::MAX);
+static LATER: AtomicUsize = AtomicUsize::new(usize::MAX);
 static PARKS: AtomicU32 = AtomicU32::new(0);
 
-/// While the flush is parked: a new request on other sectors tries to get
-/// in, then the write the flush waits for completes.
+/// While the flush is parked: a new write on other sectors gets in, then the
+/// write the flush waits for completes.
 fn flush_park() {
     let gate = &dev().request_gate;
     match PARKS.fetch_add(1, Ordering::SeqCst) {
         0 => {
-            if let Some(entry) = gate.try_admit(100, 108, true) {
-                OVERTAKER.store(entry, Ordering::SeqCst);
-            }
+            LATER.store(gate.try_admit(100, 108, true).expect("a write beside a waiting flush"), Ordering::SeqCst);
             gate.release(HELD.load(Ordering::SeqCst));
         }
-        1 => {
-            // Only reached when the newcomer got in; it completes too.
-            gate.release(OVERTAKER.load(Ordering::SeqCst));
-        }
-        _ => panic!("the flush parked a third time"),
+        _ => panic!("the flush waited for a write that came after it"),
     }
+}
+
+/// While the flush waits for a chain slot, a read that came after it asks for
+/// the one that gets free, before the flush runs again.
+fn flush_slot_park() {
+    assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "the flush did not get the free slot");
+    let gate = &dev().request_gate;
+    let entry = gate.try_admit(200, 208, false).expect("the later read");
+    let place = Place { turn: gate.turn(entry), kind: request_type::IN };
+    LATER.store(entry, Ordering::SeqCst);
+    dev().channel.with_engine(|engine| {
+        engine.unreserve(1);
+        assert_eq!(engine.reserve_in_turn(0x99, place, true), None, "a later read took the flush's slot");
+    });
+    dev().channel.slot_freed();
+}
+
+fn flush_slot() {
+    setup();
+    let device = dev();
+    device.channel.with_engine(|engine| {
+        assert_eq!((engine.reserve(0x51), engine.reserve(0x52), engine.free_slots()), (Some(0), Some(1), 0));
+    });
+    *PARK_HOOK.lock().unwrap() = Some(flush_slot_park);
+    assert_eq!(device.flush(0, 0..4096), Ok(()));
+    *PARK_HOOK.lock().unwrap() = None;
+    assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
+    device.request_gate.release(LATER.load(Ordering::SeqCst));
+    assert!(device.request_gate.ranges.lock().is_empty(), "the flush left a claim behind it");
 }
 
 fn flush_turn() {
@@ -338,55 +361,44 @@ fn flush_turn() {
     *PARK_HOOK.lock().unwrap() = Some(flush_park);
     assert_eq!(device.flush(0, 0..4096), Ok(()));
     *PARK_HOOK.lock().unwrap() = None;
-    assert_eq!(
-        OVERTAKER.load(Ordering::SeqCst),
-        usize::MAX,
-        "a request that arrived after the flush was admitted ahead of it"
-    );
     assert_eq!(PARKS.load(Ordering::SeqCst), 1);
     assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
-    // The flush left no claim behind it.
-    let entry = gate
-        .try_admit(100, 108, true)
-        .expect("a request after the flush");
-    gate.release(entry);
-    // A flush that cannot wait gives its turn back.
+    gate.release(LATER.load(Ordering::SeqCst));
+    assert!(gate.ranges.lock().is_empty(), "the flush left a claim behind it");
+    // A flush that cannot wait is refused.
     let held = gate.try_admit(0, 8, true).unwrap();
     CAN_SLEEP.store(false, Ordering::SeqCst);
     assert!(device.flush(0, 0..4096).is_err());
     CAN_SLEEP.store(true, Ordering::SeqCst);
     let entry = gate
         .try_admit(200, 208, true)
-        .expect("a refused flush kept its turn");
+        .expect("a write after a refused flush");
     gate.release(entry);
     gate.release(held);
 }
 
-/// The writer's three admission sleeps. `block_wait_host` fails a sleep that
+/// The writer's two admission sleeps. `block_wait_host` fails a sleep that
 /// returns without a wake, so each step must reach the writer through one
-/// production wake: a flush queued ahead of it gives its turn back
-/// (`cancel_flush`), the held range is released, and a chain retires.
+/// production wake: the held range is released, and a chain retires.
 fn release_write_blocker() {
     let device = dev();
     match PARKS.fetch_add(1, Ordering::SeqCst) {
-        // A flush (thread 2) queues behind the held write and is killed
-        // while it waits.
-        0 => block_wait_host::as_thread(2, || {
-            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush(0, 0..4096));
-            assert!(flush.is_err());
-        }),
-        1 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
-        // Slot 1's stand-in owner lets go outside the driver. A writer on
-        // other sectors (thread 3) takes the slot and retires its chain
-        // through the driver.
-        2 => {
+        0 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
+        // Slot 1's stand-in owner lets go outside the driver: that slot is
+        // the sleeping writer's, and no later one takes it. Slot 0's lets go
+        // too: a writer on other sectors (thread 3) takes the second slot
+        // and retires its chain through the driver.
+        1 => {
             device.channel.with_engine(|engine| {
                 assert_eq!(engine.free_slots(), 0);
                 engine.unreserve(1);
+                let later = Place { turn: u64::MAX, kind: request_type::OUT };
+                assert_eq!(engine.reserve_in_turn(0x99, later, false), None, "a later write took the slot");
+                engine.unreserve(0);
             });
             block_wait_host::as_thread(3, || assert_eq!(device.write_sectors(200, &[0x5a; 512]), Ok(())));
         }
-        _ => panic!("unexpected fourth admission wait"),
+        _ => panic!("unexpected third admission wait"),
     }
 }
 
@@ -402,7 +414,7 @@ fn write_under_refusal() {
     REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
 
     assert_eq!(device.write_sectors(0, &[0xa5; 512]), Ok(()));
-    assert_eq!(PARKS.load(Ordering::SeqCst), 3);
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
     assert_eq!(device_log(), [(request_type::OUT, 200), (request_type::OUT, 0)]);
     assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
 }
@@ -465,6 +477,7 @@ fn stop_queue() {
         device.stop(BlockRequestGuard {
             gate: &device.request_gate,
             entry: HELD.load(Ordering::SeqCst),
+            turn: 0,
             release_on_drop: true,
             io: IoContext::Sleepable,
         });
@@ -638,6 +651,7 @@ fn pci_interleaving() {
     match std::env::var("VIRTIO_PCI_CASE").unwrap().as_str() {
         "shared_publish" => shared_publish(),
         "flush_turn" => flush_turn(),
+        "flush_slot" => flush_slot(),
         "write_under_refusal" => write_under_refusal(),
         "killed_commit" => killed_commit(),
         "stop_wakes_writers" => stop_wakes_writers(false),

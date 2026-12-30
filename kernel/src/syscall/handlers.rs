@@ -4452,7 +4452,7 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64,
 /// O_APPEND), whenever the description was opened (ioctl_iflags(2)).
 pub(crate) fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
     use crate::fs::attrs::inode_flags;
-    if fs.inode_flags() & inode_flags::FIXED == 0 {
+    if fs.inode_flags() & inode_flags::FIXED == 0 || fs.write_checks_flags() {
         return Ok(());
     }
     let flags = fs.getattr(ino).map_err(u64::from)?.flags;

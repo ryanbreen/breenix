@@ -230,6 +230,43 @@ fn four_writers_never_charge_past_the_limit_with_frozen_pages() {
     }
 }
 
+/// ioctl_iflags(2) FS_APPEND_FL: an append-only file takes a whole `O_APPEND`
+/// write of more than one part. A write at an offset stays refused, whatever
+/// its length.
+#[test]
+fn an_append_only_file_takes_an_append_of_several_parts() {
+    let append_only = crate::fs::attrs::inode_flags::APPEND;
+    let (_disk, fs) = formatted(0x9b, 3_409_025, 16_384);
+    let node = create(&fs, b"log");
+    append(&fs, &node, &[1; BS]);
+    fs.set_inode_flags(node.ino, 0, append_only).unwrap();
+    let bytes: Vec<u8> = (0..2 * fs.write_part_bytes() + 100).map(|i| ((i / BS) % 251) as u8 + 1).collect();
+    append(&fs, &node, &bytes);
+    assert!(read_at(&fs, &node, BS as u64, bytes.len()) == bytes, "the appended bytes");
+    assert_eq!(fs.getattr(node.ino).unwrap().size, (BS + bytes.len()) as u64);
+    for refused in [&bytes[..BS], &bytes[..]] {
+        let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+        assert_eq!(fs.write(&node, req, refused).map_err(|error| error.errno()), Err(Errno(crate::syscall::errno::EPERM)));
+    }
+}
+
+/// fallocate(2): an append-only file refuses every change but allocation. The
+/// system call checks that, so BreenFS allocates, with and without KEEP_SIZE.
+#[test]
+fn an_append_only_file_takes_an_allocation() {
+    let append_only = crate::fs::attrs::inode_flags::APPEND;
+    let (_disk, fs) = formatted(0x9f, 3_409_026, 16_384);
+    let node = create(&fs, b"log");
+    append(&fs, &node, &[1; BS]);
+    fs.set_inode_flags(node.ino, 0, append_only).unwrap();
+    let (size, more) = (BS as u64, 2 * BS as u64);
+    assert_eq!(fs.fallocate(&node, crate::fs::vfs::falloc::KEEP_SIZE, size, more, false), Ok(()));
+    assert_eq!(fs.getattr(node.ino).unwrap().size, size);
+    assert_eq!(fs.fallocate(&node, 0, size, more, false), Ok(()));
+    assert_eq!(fs.getattr(node.ino).unwrap().size, size + more);
+    assert_eq!(read_at(&fs, &node, 0, BS), [1; BS]);
+}
+
 /// A two-part `O_APPEND` write and a second appender. A freeze requested
 /// during the first part's copy waits for the part, and freezes between the
 /// parts; the second appender waits for the whole first write. A crash image
@@ -544,7 +581,7 @@ fn a_freeze_ask_survives_a_refused_pass() {
         let pool = state.dirty_charge.pool();
         let share = pool.limits().mount_background(pool.writers());
         assert!(state.dirty_bytes.div_ceil(BS as u64) < share, "the mount is not below its background share");
-        pool.ask_all();
+        pool.ask_all(pool.limits().limit);
     }
     // The pass is refused before the freeze, as by a refused write group.
     super::memory::hold(true);
@@ -557,4 +594,45 @@ fn a_freeze_ask_survives_a_refused_pass() {
     assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(true),
         "the retry did not freeze for the throttled writer's ask");
     assert_eq!(durable(&fs), generation + 1);
+}
+
+/// A large writer queues just as the last one before it leaves and takes back
+/// what the queue wanted. No later writer may pass it, however small.
+#[test]
+fn a_writer_that_queues_as_the_last_one_leaves_is_not_passed() {
+    const LARGE: u64 = 100;
+    let pool = DirtyPool::for_mount().unwrap();
+    let last = QueueTicket::enter(&pool, 10).unwrap();
+    let large = Arc::new(HostMutex::new(None));
+    let (live, joined) = (pool.clone(), large.clone());
+    *pool.before_last_leaves.lock().unwrap() = Some(Box::new(move || {
+        let (queued, is_queued) = std::sync::mpsc::channel();
+        *joined.lock().unwrap() = Some(std::thread::spawn(move || {
+            let ticket = QueueTicket::enter(&live, LARGE);
+            let _ = queued.send(());
+            ticket
+        }));
+        // It queues here, or waits until the last one has left.
+        let _ = is_queued.recv_timeout(Duration::from_millis(200));
+    }));
+    last.depart();
+    let large = large.lock().unwrap().take().expect("the last writer did not leave").join().unwrap().expect("a place");
+    assert!(large.turn());
+    assert!(!pool.open_to(1, LARGE), "a later writer passes the one that waits");
+    large.depart();
+    assert!(pool.open_to(1, LARGE), "nobody waits any more");
+}
+
+/// Writers at the limit ask while a generation is on its way to the disk. Once
+/// its release has made the room they asked for, the few pages written since
+/// are no reason for a generation of their own, with its two flushes.
+#[test]
+fn an_ask_that_fits_by_now_freezes_nothing() {
+    let (_disk, fs) = formatted(0x99, 3_409_022, 16_384);
+    let node = create(&fs, b"asked");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs);
+    fs.inner.state.lock().dirty_charge.pool().ask_all(16);
+    assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(false));
+    assert_eq!(durable(&fs), generation);
 }
