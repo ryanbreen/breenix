@@ -2927,6 +2927,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-9, arrival order (11.5).** Throttled writers take tickets (`dirty_limit::ArrivalQueue`); the first
   64 keep arrival order and a later one waits unordered for room, and a killed writer behind the head is
   marked and skipped, because a fixed set of marks needs no allocation and lets a kill leave at once.
+- **E3-9, asks and wakes since.** An ask names the pages its writer lacks, and the mount's worker drops it
+  when they fit by the time it looks: before, each waiting writer froze a generation of its own, and twenty
+  writers of 200 MB froze about 1,400 of 3 MB. Each of the 64 places has its own wake signal and the
+  writers past them share one, so a writer that leaves wakes the next and not each of them.
 - **E3-9, the host model (section 18).** The checks fix `dirtyable` rather than RAM, at the plan's 2048
   MiB (`background` about 205 MiB rather than the settled guest's 160 MiB), because a fixed input makes
   `limit` and `background` constants of the fixture; the default fixture keeps 40 MiB, so the existing

@@ -1499,6 +1499,11 @@ The builder resolved these details against the code. Each has one sentence of re
 - **A sleeping acquisition is a park.** Taking a `SleepLock` or `SleepRwLock` while a spinning lock is held
   is flagged like `park::wait`, because §4.4's condition 4 is "a call that may park" and an uncontended
   acquisition would otherwise hide it.
+- **A release of an exclusive lock wakes one contender, and none that need not come.** With twenty writers
+  on one mount, waking each of them at each release was nine tenths of the CPU time. A contender looks at the
+  lock for 20 microseconds before it parks, two at a time, and a release wakes the one that sleeps longest only
+  when nobody looks, or when that one has waited half a millisecond (`sync/sleep_lock.rs`, `hand_on`).
+  `SleepRwLock` still wakes each, for a release of it can admit several.
 - **Receipts.** `IrqUnsafe` and `SpinAcrossPark` are recorded once per class and a cycle once per edge,
   in a ring of 64 (`sync::validator_receipts`). As with the park receipts, no kernel code reads them out
   yet. <!-- claim-lint:ok: a grep of kernel/src finds 0 callers of park::receipts or sync::validator_receipts at this PR's head. -->
