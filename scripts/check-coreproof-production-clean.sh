@@ -129,8 +129,12 @@ if [ "$MODE" = "prove" ]; then
     # one of which a link takes the place of tracked files, which git calls deleted.
     for part in . build/wonderland build/guskit; do
         mkdir -p "$PROVE_TREE/$part"
-        if ! ( cd "$REPO_ROOT/$part" && git ls-files -z --cached --others --exclude-standard |
-            tar -X <(git ls-files --deleted) --null -T - -cf - ) | ( cd "$PROVE_TREE/$part" && tar -xf - ); then
+        paths=(.)
+        while IFS= read -r gone; do
+            paths+=(":(exclude,literal)$gone")
+        done < <(cd "$REPO_ROOT/$part" && git diff --name-only --diff-filter=D)
+        if ! ( cd "$REPO_ROOT/$part" && git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
+            tar --null -T - -cf - ) | ( cd "$PROVE_TREE/$part" && tar -xf - ); then
             echo "CORE-PROOF PRODUCTION RATCHET ANTI-VACUITY: FAILED (staging of $part failed)"
             exit 1
         fi
