@@ -57,7 +57,8 @@ fn hash(name: &[u8]) -> u32 {
 
 impl Names {
     /// None when the records are damaged or memory is short.
-    fn read(first: u32, data: &[u8], block_size: usize) -> Option<Self> {
+    /// `lost` bytes of a block are no room once the directory is changed.
+    fn read(first: u32, data: &[u8], block_size: usize, lost: u16) -> Option<Self> {
         let count = dir::raw_entries(data).try_fold(0usize, |count, entry| entry.ok().map(|_| count + 1))?;
         let size = (count * 2).next_power_of_two().max(256);
         if size > MOST {
@@ -67,7 +68,7 @@ impl Names {
         table.try_reserve_exact(size).ok()?;
         table.resize(size, (0, 0));
         room.try_reserve_exact(data.len() / block_size + 1).ok()?;
-        room.extend(data.chunks(block_size).map(dir::most_room));
+        room.extend(data.chunks(block_size).map(|block| dir::most_room(block).saturating_sub(lost)));
         let mut names = Self { first, table, used: 0, room };
         for entry in dir::raw_entries(data) {
             let entry = entry.ok()?;
@@ -209,7 +210,10 @@ impl Ext2Fs {
             return None;
         }
         let data = self.read_directory(inode).ok()?;
-        self.dir_names.put(Names::read(first, &data, size)?);
+        // A block without the place for a checksum gets it with the change (`drop_index`).
+        let is_short = inode.i_flags & super::EXT2_INDEX_FL != 0 || !super::folders::have_ends(&data, 0, size);
+        let lost = if self.superblock.seed().is_some() && is_short { 12 } else { 0 };
+        self.dir_names.put(Names::read(first, &data, size, lost)?);
         look().flatten()
     }
 

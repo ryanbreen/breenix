@@ -1,5 +1,5 @@
 use super::{Ext2BlockGroupDesc, Ext2Superblock};
-use crate::block::{BlockDevice, BlockError};
+use crate::block::{write_behind::Role, BlockDevice, BlockError};
 use alloc::vec::Vec;
 
 // Stage a directory extension, including allocation bitmaps and inode sectors.
@@ -8,7 +8,9 @@ use alloc::vec::Vec;
 // an uncertain pointer write could still refer to it.
 pub(super) struct Extension<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
-    sectors: spin::Mutex<Vec<(u64, Vec<u8>, Vec<u8>)>>,
+    /// Each with whether it is one of the descriptors or the superblock, and with
+    /// its bytes before and after.
+    sectors: spin::Mutex<Vec<(u64, bool, Vec<u8>, Vec<u8>)>>,
     bitmaps: Vec<(u64, u64)>,
     sectors_per_block: u64,
 }
@@ -115,27 +117,31 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
         let mut sectors = self.sectors.lock();
         // Staged initialization writes may later be replaced by pointer writes.
         // First-seen sector order is therefore insufficient for safe publication.
-        sectors.sort_unstable_by_key(|(sector, _, _)| {
+        // What is free comes behind the allocation bits, and before what refers to
+        // these.
+        sectors.sort_unstable_by_key(|(sector, is_count, _, _)| {
             let rank = if self.bitmap(*sector) {
                 0
+            } else if *is_count {
+                1
             } else {
                 blocks
                     .iter()
                     .position(|&block| {
                         block != 0 && *sector / self.sectors_per_block == block as u64
                     })
-                    .map_or(blocks.len() + 1, |index| index + 1)
+                    .map_or(blocks.len() + 2, |index| index + 2)
             };
             (rank, *sector)
         });
         let mut attempted = 0;
         while attempted < sectors.len() {
-            let (sector, _, new) = &sectors[attempted];
+            let (sector, _, _, new) = &sectors[attempted];
             let mut image = [0u8; 4096];
             let mut count = 1;
             image[..new.len()].copy_from_slice(new);
             // One change of a block, where each is a step that the next waits for.
-            while let Some((next, _, new)) = sectors.get(attempted + count).filter(|(next, _, _)| {
+            while let Some((next, _, _, new)) = sectors.get(attempted + count).filter(|(next, ..)| {
                 self.device.holds_back() && *next == sector + count as u64 && next % self.sectors_per_block != 0
             }) {
                 image[(next - sector) as usize * new.len()..][..new.len()].copy_from_slice(new);
@@ -144,10 +150,10 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
             attempted += count;
             if self.device.write_blocks(*sector, count, &image[..count * new.len()]).is_err() {
                 let mut restored = true;
-                for (number, old, _) in sectors[..attempted]
+                for (number, _, old, _) in sectors[..attempted]
                     .iter()
                     .rev()
-                    .filter(|(n, _, _)| !self.bitmap(*n))
+                    .filter(|(n, ..)| !self.bitmap(*n))
                 {
                     if self.device.write_block(*number, old).is_err() {
                         restored = false;
@@ -156,10 +162,10 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
                 // A failed restore retains allocation bits, even if that leaks space:
                 // corruption would be worse. Successful restores reclaim all blocks.
                 if restored {
-                    for (number, old, _) in sectors[..attempted]
+                    for (number, _, old, _) in sectors[..attempted]
                         .iter()
                         .rev()
-                        .filter(|(n, _, _)| self.bitmap(*n))
+                        .filter(|(n, ..)| self.bitmap(*n))
                     {
                         if self.device.write_block(*number, old).is_err() {
                             restored = false;
@@ -189,7 +195,7 @@ impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
     }
     fn read_block(&self, sector: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         let sectors = self.sectors.lock();
-        if let Some((_, _, new)) = sectors.iter().find(|(n, _, _)| *n == sector) {
+        if let Some((.., new)) = sectors.iter().find(|(n, ..)| *n == sector) {
             bytes[..new.len()].copy_from_slice(new);
             Ok(())
         } else {
@@ -197,12 +203,21 @@ impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
         }
     }
     fn write_block(&self, sector: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        self.stage(sector, false, bytes)
+    }
+    fn write_as(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        let mut sectors = (start..).zip(bytes.chunks_exact(self.block_size())).take(count);
+        sectors.try_for_each(|(sector, bytes)| self.stage(sector, role == Role::Counts, bytes))
+    }
+}
+impl<B: BlockDevice + ?Sized> Extension<'_, B> {
+    fn stage(&self, sector: u64, is_count: bool, bytes: &[u8]) -> Result<(), BlockError> {
         let size = self.block_size();
         if bytes.len() < size {
             return Err(BlockError::IoError);
         }
         let mut sectors = self.sectors.lock();
-        if let Some((_, _, new)) = sectors.iter_mut().find(|(n, _, _)| *n == sector) {
+        if let Some((.., new)) = sectors.iter_mut().find(|(n, ..)| *n == sector) {
             new.copy_from_slice(&bytes[..size]);
             return Ok(());
         }
@@ -218,7 +233,7 @@ impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
         old.resize(size, 0);
         self.device.read_block(sector, &mut old)?;
         new.extend_from_slice(&bytes[..size]);
-        sectors.push((sector, old, new));
+        sectors.push((sector, is_count, old, new));
         Ok(())
     }
 }
