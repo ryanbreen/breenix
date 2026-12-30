@@ -111,6 +111,9 @@ fn main() {
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum FaultOutcome",
         "pub(crate) struct FaultFill",
         "impl FaultFill",
+        // What a store into a shared page waits for, and a mount that has stopped.
+        "enum Stores",
+        "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Entries",
         "struct Blank",
         "impl Drop for Blank",
         "pub(crate) trait AroundTable",
@@ -192,11 +195,12 @@ fn main() {
         .replace("self.handle", "self.node"));
     out.push('\n');
     // The refusal error that bind and mprotect report as EBUSY (DEV-44).
-    let marker = "pub(crate) const ROOT_FROZEN";
-    let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
-    let end = start + source[start..].find(";\n").unwrap();
-    out.push_str(&source[start..=end]);
-    out.push('\n');
+    for marker in ["pub(crate) const ROOT_FROZEN", "pub(crate) const STOPPED"] {
+        let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
+        let end = start + source[start..].find(";\n").unwrap();
+        out.push_str(&source[start..=end]);
+        out.push('\n');
+    }
     // The fault's page choice and its absent-page count (E3-2) are production.
     // The running-image refusal (E3-3) mmap reports as ETXTBSY is production too.
     for marker in ["static WRITING", "static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
@@ -204,7 +208,7 @@ fn main() {
         "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
         "static READAHEAD_WAITS", "static NEXT_CLAIM",
         "const PAGE_DIRTY", "const PAGE_CODE_SYNCED", "const PAGE_NEXT_WINDOW", "const PAGE_STAGED:",
-        "const PAGE_STAGED_GEN", "const PAGE_IN_GENERATION:", "static RESIDENT_PAGES", "static RECLAIM_SCANNED",
+        "const PAGE_STAGED_GEN", "const PAGE_IN_GENERATION:", "const PAGE_RESERVED", "static RESIDENT_PAGES", "static RECLAIM_SCANNED",
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const PAGES_PER_HOLD",
@@ -221,7 +225,7 @@ fn main() {
     out.push_str(&item(&source, "pub(crate) fn absent_bound("));
     out.push('\n');
     out.push_str("impl MapInner {\n");
-    for marker in ["    fn bound(", "    fn kept(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_unbound_holes(", "    fn drop_stale_view(","    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn absent(", "    fn fault_frame(", "    fn fill_hole("] {
+    for marker in ["    fn bound(", "    fn kept(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_unbound_holes(", "    fn drop_stale_view(","    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn absent(", "    fn fault_frame(", "    fn fill_hole(", "    fn stores(", "    fn note_stores(", "    fn store_unwaited("] {
         out.push_str(&item(&source, marker));
         out.push('\n');
     }
@@ -267,6 +271,9 @@ fn main() {
         "    pub(crate) fn prepare_resize(",
         "    pub(crate) fn invalidate(",
         "    pub(crate) fn transition(",
+        "    fn unreserve(",
+        "    pub(crate) fn revoke_shared_stores(",
+        "    pub(crate) fn note_reserved(",
         "    pub(crate) fn repair(",
         "    pub(crate) fn abandon_population(",
         "    pub(crate) fn writable_shared(",

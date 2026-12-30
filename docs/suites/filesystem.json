@@ -37,8 +37,8 @@
           "title": "A second file read issues no device reads"
         },
         {
-          "id": "write-through",
-          "title": "Writes reach the device before returning"
+          "id": "synced-writes-on-disk",
+          "title": "On ext2, a write through O_SYNC and one before fsync are on the disk when the call returns, and a plain write is seen at once by another program and is on the disk after sync"
         },
         {
           "id": "fsync-flush",

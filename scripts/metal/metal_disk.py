@@ -29,7 +29,7 @@ UPLOAD_PREFIX = '/suite-disk/'
 FIXTURE_ROLES = ('read', 'corrupt-node', 'corrupt-data', 'scratch')
 FIXTURE_BYTES = 64 << 20
 # A BreenFS test root carries no ext2 mount, so the filesystem suite's
-# buffer-cache/write-through case gets this empty ext2 volume after the
+# buffer-cache/synced-writes-on-disk case gets this empty ext2 volume after the
 # scratch slice; the kernel mounts it at /srv (DEV-359(3)(e)). A commit whose
 # fixture builder makes no such image keeps the four slices.
 EXT2_ROLE = 'ext2'
@@ -218,7 +218,7 @@ def stage(directory, inputs, boot_id, commit, site, build, mode='console', suite
             if use_fixtures:
                 # Slot four keeps its recorded length: the toolchain sizes its scratch.
                 scratch_bytes = built_fixtures.get('breenfs-scratch.img', {}).get('size', FIXTURE_BYTES)
-                # Only a BreenFS root lacks the ext2 mount write-through measures.
+                # Only a BreenFS root lacks the ext2 mount that synced-writes-on-disk reads.
                 ext2 = root_fs == 'breenfs' and 'filesystem' in names and EXT2_FIXTURE in built_fixtures
                 size, slices = append_fixtures(image, size, test_partition_bytes(the_layout, partition),
                                                inputs, built_fixtures, scratch_bytes=scratch_bytes, ext2=ext2)

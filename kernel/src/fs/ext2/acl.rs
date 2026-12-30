@@ -7,6 +7,7 @@
 //! Algorithms", "POSIX ACLs"); otherwise an entry is as in the value that
 //! getxattr(2) gives.
 use super::{directory_io::{copy, Write}, errno::errno, xattr, Ext2Fs, Ext2Inode};
+use crate::block::write_behind::Role;
 use crate::fs::{attrs::{posix_acl::{self, Acl}, InodeAttrs}, errno::Errno};
 use crate::syscall::errno::{EINVAL, EIO, ENOMEM};
 use alloc::vec::Vec;
@@ -240,11 +241,11 @@ impl Ext2Fs {
         new.i_file_acl = claim.number;
         let mut writes = Vec::new();
         writes.try_reserve_exact(5).map_err(|_| NO_MEMORY)?;
-        writes.push(Write::Block { block: claim.bitmap, old: &claim.old, new: &claim.new });
+        writes.push(Write::Block { role: Role::Taken, block: claim.bitmap, old: &claim.old, new: &claim.new });
         writes.push(Write::Fresh { block: claim.number, new: contents });
         writes.push(Write::Inode { ino, old, new });
         if let Some((was, now)) = left {
-            writes.push(Write::Block { block: old.i_file_acl, old: was, new: now });
+            writes.push(Write::Block { role: Role::Alone, block: old.i_file_acl, old: was, new: now });
         }
         writes.push(Write::Counts { superblock: &superblock, groups: &groups });
         self.commit_writes(&writes, "Failed to write inode")?;

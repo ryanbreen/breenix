@@ -446,7 +446,21 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn abandon(&self) -> bool {
-        ext2::volume::abandon(self.mount)
+        ext2::stopped::give_up(self.mount, true)
+    }
+
+    /// A mount that has stopped does not keep the machine up.
+    #[cfg(not(test))]
+    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        match self.shutdown(name, deadline) {
+            Err(_) if ext2::stopped::give_up(self.mount, false) => Ok(()),
+            result => result,
+        }
+    }
+
+    #[cfg(not(test))]
+    fn has_stopped(&self) -> bool {
+        ext2::slot_for(self.mount).is_ok_and(|slot| slot.no_stores.load(Ordering::Acquire))
     }
 
     #[cfg(not(test))]
@@ -492,7 +506,7 @@ impl FileSystem for Ext2Adapter {
             free_inodes: stats.free_inodes,
             max_name_len: 255,
             flags: MountFlags {
-                read_only: fs.is_read_only(),
+                read_only: fs.is_read_only() || fs.check_written().is_err(),
                 ..MountFlags::default()
             },
         })
@@ -579,7 +593,8 @@ impl FileSystem for Ext2Adapter {
 
     fn read_only(&self) -> Result<bool, Errno> {
         let guard = read_mount(self.mount).map_err(errno)?;
-        Ok(guard.as_ref().ok_or(Errno(EIO))?.is_read_only())
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        Ok(fs.is_read_only() || fs.check_written().is_err())
     }
 
     fn max_file_size(&self) -> Result<u64, Errno> {
@@ -1020,9 +1035,9 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn write_from(&self, node: &VNode, req: WriteReq, buf: WriteBytes<'_>) -> Result<WriteResult, WriteError> {
-        /// What the disk write takes at a time of bytes that no kernel buffer
-        /// holds.
-        const PIECE: usize = 256 * 1024;
+        /// What is written at a time: no more than the mount has room for when
+        /// its guard is given.
+        const PIECE: usize = ext2::STEP_BYTES;
         swap_files::may_write(self.mount.mount_id, node.ino)?;
         let ino = ext2::ino32(node.ino)?;
         let mut copied = Vec::new();
@@ -1059,18 +1074,20 @@ impl FileSystem for Ext2Adapter {
         {
             return Err(Errno(EFBIG).into());
         }
-        // One write under one guard. As write(2) reports a transfer that an
-        // error cuts short, the bytes before it count. A piece that fails may
-        // have changed some of its blocks, so it is stored again block by
-        // block, up to the one that fails: the count is of the bytes that the
-        // file has.
+        // No other write to the file comes between two pieces, which are under
+        // one guard while there is room for it and no reader waits. As write(2)
+        // reports a transfer that an error cuts short, the bytes before it
+        // count. A piece that fails may have changed some of its blocks, so it
+        // is stored again block by block, up to the one that fails: the count
+        // is of the bytes that the file has.
         let block = fs.superblock.block_size();
         let (mut done, mut by_block) = (0, false);
         let written = loop {
+            let fs = guard.as_mut().ok_or(Errno(EIO))?;
             let at = offset + done as u64;
             let rest = length - done;
             let single = (block - (at % block as u64) as usize).min(rest);
-            let count = if by_block { single } else if buf.as_slice().is_some() { rest } else { rest.min(PIECE) };
+            let count = if by_block { single } else { rest.min(PIECE) };
             let bytes = match buf.as_slice() {
                 Some(bytes) => &bytes[done..done + count],
                 None => {
@@ -1090,7 +1107,18 @@ impl FileSystem for Ext2Adapter {
             if done == length {
                 break Ok(done);
             }
+            #[cfg(not(test))]
+            if guard.is_wanted() {
+                if let Some(Ok(inode)) = guard.as_ref().map(|fs| fs.read_inode(ino)) {
+                    refresh(node, &inode)?;
+                }
+                match guard.give_way(&handle) {
+                    Ok(next) => guard = next,
+                    Err(_) => return Ok(WriteResult { offset, bytes: done, limited: false }),
+                }
+            }
         };
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
         let result = written
             .map(|bytes| WriteResult {
                 offset,
@@ -1200,7 +1228,10 @@ impl FileSystem for Ext2Adapter {
         }
         fs.check_shrink(handle.verify(fs).map_err(errno)?)
             .map_err(errno)?;
-        fs.sync().map_err(errno)
+        // The disk empties its cache while others use the mount.
+        let barrier = fs.barrier();
+        drop(guard);
+        barrier.wait().map_err(errno)
     }
 
     fn writeback_pages(
@@ -1263,6 +1294,19 @@ impl FileSystem for Ext2Adapter {
     fn request_eviction(&self) {
         #[cfg(not(test))]
         ext2::request_map_eviction();
+    }
+
+    #[cfg(not(test))]
+    fn reserves(&self) -> bool { true }
+
+    #[cfg(not(test))]
+    fn reserve(&self, node: &VNode, page: u64) -> Result<(), Errno> {
+        let io = self.mapping_io(node)?;
+        let file = io.as_any().downcast_ref::<ext2::mapped_io::DataFile>().ok_or(Errno(EIO))?;
+        file.give_blocks(page).map_err(errno)?;
+        // While this has the file, nobody changes its size.
+        node.map.note_reserved(page);
+        Ok(())
     }
 
     #[cfg(not(test))]

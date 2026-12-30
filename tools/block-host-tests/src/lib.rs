@@ -21,6 +21,7 @@ pub mod block {
         pub bytes: usize,
     }
     pub trait BlockDevice: Send + Sync {
+        fn cache_units(&self) -> usize { 1 }
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
         }

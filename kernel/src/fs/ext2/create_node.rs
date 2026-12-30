@@ -1,7 +1,8 @@
 //! Ext2 namespace creation: every new inode and its first name, and the
 //! FIFO, socket and device inodes mknod creates.
 use super::directory_io::{self, Write};
-use super::*;
+use crate::block::write_behind::Role;
+use super::{dir_names::Records, *};
 
 /// The directory-entry file type recorded for an inode.
 pub(super) fn dir_entry_type(inode: &Ext2Inode) -> u8 {
@@ -73,17 +74,14 @@ impl Ext2Fs {
         if parent_inode.i_links_count == 0 {
             return Err("Parent not found");
         }
-        let mut data = self.read_directory(&parent_inode)?;
-        if dir::find_inode_bytes(&data, name)?.is_some() {
-            return Err("File already exists");
-        }
-        self.make_directory_room(parent, &mut parent_inode, &mut data, name.len())?;
+        let mut records = self.records_for(&parent_inode, name)?.ok_or("File already exists")?;
+        self.make_directory_room(parent, &mut parent_inode, records.base, &mut records.data, name.len())?;
         let node = node_inode(mode, uid, gid, dev);
-        self.create_entry(parent, &parent_inode, &data, name, node, None, prepare)
+        self.create_entry(parent, &parent_inode, &records, name, node, None, prepare)
     }
 
     /// Create inode `node` and name it `name` in directory `parent`, whose
-    /// inode is `parent_inode` and whose records `data` already have room for
+    /// inode is `parent_inode` and some of whose records, `records`, have room for
     /// the name. With `block`, the inode gets one data block, which `block`
     /// fills given the new inode's number. `prepare` readies the caller's
     /// reference to the inode.
@@ -98,13 +96,14 @@ impl Ext2Fs {
         &mut self,
         parent: u32,
         parent_inode: &Ext2Inode,
-        data: &[u8],
+        records: &Records,
         name: &[u8],
         mut node: Ext2Inode,
         block: Option<&dyn Fn(u32, &mut [u8])>,
         prepare: impl FnOnce(&mut Self, u32) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
         let size = self.superblock.block_size();
+        let Records { base, data } = records;
         let mut image = directory_io::copy(data)?;
         let offset = dir::add_directory_entry_bytes(&mut image, u32::MAX, name, dir_entry_type(&node))?;
         let mut groups = directory_io::copy(&self.block_groups)?;
@@ -146,12 +145,14 @@ impl Ext2Fs {
             .try_reserve_exact(5)
             .map_err(|_| "No memory for directory write plan")?;
         writes.push(Write::Block {
+            role: Role::Taken,
             block: inode_claim.bitmap,
             old: &inode_claim.old,
             new: &inode_claim.new,
         });
         if let Some(claim) = &block_claim {
             writes.push(Write::Block {
+                role: Role::Taken,
                 block: claim.bitmap,
                 old: &claim.old,
                 new: &claim.new,
@@ -166,7 +167,10 @@ impl Ext2Fs {
             old: replaced,
             new: node,
         });
-        self.plan_blocks(parent_inode, data, &image, offset, &mut writes)?;
+        // A new directory may get the first block of one that is gone.
+        self.dir_names.forget_block(node.i_block[0]);
+        let names = self.dir_names.take(parent_inode);
+        self.plan_blocks(parent_inode, *base, data, &image, offset, Role::NamesNew, &mut writes)?;
         writes
             .try_reserve(2)
             .map_err(|_| "No memory for directory write plan")?;
@@ -187,6 +191,8 @@ impl Ext2Fs {
         }
         self.superblock = superblock;
         self.block_groups = groups;
+        let block = offset / size;
+        self.dir_names.put_changed(names, base / size + block, &image[block * size..][..size], Some(name));
         Ok(prepared)
     }
 }

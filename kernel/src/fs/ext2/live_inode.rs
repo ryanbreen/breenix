@@ -219,13 +219,11 @@ impl Table {
 
 pub(super) struct LiveInodes {
     table: Mutex<Table>,
-    durable_epoch: AtomicU64,
 }
 
 impl LiveInodes {
     pub fn new() -> Self {
         Self {
-            durable_epoch: AtomicU64::new(0),
             table: Mutex::new(Table {
                 objects: InodeIndex::new(),
                 prune_cursor: 0,
@@ -233,17 +231,9 @@ impl LiveInodes {
         }
     }
 
-    pub fn durable_epoch(&self) -> u64 {
-        self.durable_epoch.load(Ordering::Acquire)
-    }
-
-    /// All preceding writes are durable after a successful mount barrier.
-    pub fn record_durable(&self) {
-        self.durable_epoch.fetch_add(1, Ordering::Release);
-    }
-
     /// Caller holds the selected filesystem guard through path lookup and pin.
-    pub fn pin(&self, mount: MountPin, inode: u32, size: u64) -> Result<FileHandle, &'static str> {
+    /// `epoch` is that of the mount's writes now.
+    pub fn pin(&self, mount: MountPin, inode: u32, size: u64, epoch: u64) -> Result<FileHandle, &'static str> {
         let mut table = self.table.lock();
         // A count can only rise from zero here, under this lock, so unused
         // linked entries are safe to drop; orphans stay until reclaimed.
@@ -265,7 +255,7 @@ impl LiveInodes {
                 size,
                 crate::fs::vfs::NodeTimes::default(),
                 filesystem,
-                self.durable_epoch(),
+                epoch,
                 Arc::try_new(()).map_err(|_| "No memory for inode pin")?,
             )
             .map_err(|_| "No memory for inode mapping state")?;
@@ -467,11 +457,37 @@ impl LiveInodes {
         self.table.lock().objects.values().any(|object| !object.map.unbound())
     }
 
+    /// The first entry after `inode`.
+    pub(super) fn next(&self, inode: u32) -> Option<Arc<LiveInode>> {
+        use core::ops::Bound::{Excluded, Unbounded};
+        self.table.lock().objects.range((Excluded(inode), Unbounded)).next().map(|(_, object)| object.clone())
+    }
+
+    /// For a filesystem that writes nothing more: forget the files that have no
+    /// name and that nobody has open, with at most `budget` of their pages.
+    /// Whether more of them remain.
+    pub(super) fn drop_orphans(&self, budget: &mut usize) -> bool {
+        let mut after = 0;
+        loop {
+            let Some(orphans) = self.pending(after) else { return true };
+            let Some(last) = orphans.last() else { return false };
+            if last.key.inode <= after { return true; }
+            after = last.key.inode;
+            for object in &orphans {
+                if *budget == 0 || object.map.discard_unobserved(budget) { return true; }
+                self.remove(object);
+            }
+            // What they held goes here, without the table's lock: a directory has
+            // the one that it was in, which can be such a file too.
+        }
+    }
+
     /// For a filesystem that no mount shows any more and that writes nothing:
     /// drop the pages, at most `budget`, of the inodes that nobody has open.
     /// They cannot be written, and nobody can read them. Whether more of them
     /// remain, or an open file.
     pub(super) fn let_go(&self, budget: &mut usize) -> bool {
+        if self.drop_orphans(budget) { return true; }
         let table = self.table.lock();
         let mut held = false;
         for object in table.objects.values() {

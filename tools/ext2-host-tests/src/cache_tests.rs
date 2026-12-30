@@ -29,17 +29,17 @@ impl BlockDevice for CountingDisk {
 }
 
 fn claimed_mount(
-    inner: Box<dyn BlockDevice>, failed: Arc<core::sync::atomic::AtomicBool>, cached: bool,
+    inner: Box<dyn BlockDevice>, stopped: Arc<Stopped>, cached: bool,
 ) -> mount_device::MountDevice {
     let claim = crate::block::claims::Claim::mount(inner.extent()).unwrap();
-    mount_device::MountDevice::new(inner, claim, failed, cached)
+    mount_device::MountDevice::new(inner, claim, stopped, cached)
 }
 
 fn counted_mount(mut fs: Ext2Fs) -> (Ext2Fs, Arc<Mutex<Vec<Request>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     fs.device = HostDevice::Mount(Box::new(claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
-        Arc::new(core::sync::atomic::AtomicBool::new(false)), true)));
+        host_stopped(), true)));
     (fs, requests)
 }
 
@@ -116,7 +116,7 @@ impl BlockDevice for QueuedDisk {
 fn a_kill_ends_no_write_or_flush_of_the_mount() {
     let (mut fs, _, _) = reclaim_checks::directory_fixture();
     fs.device = HostDevice::Mount(Box::new(claimed_mount(
-        Box::new(QueuedDisk(fs.device.into_inner())), Arc::new(core::sync::atomic::AtomicBool::new(false)), true)));
+        Box::new(QueuedDisk(fs.device.into_inner())), host_stopped(), true)));
     crate::task::thread::KILLED.set(true);
     let ino = fs.create_node(2, "killed", 0o100600, 0, 0, 0);
     let written = ino.and_then(|ino| fs.write_file_range(ino, 0, b"whole"));
@@ -132,7 +132,7 @@ fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let disk = claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
-        Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
+        host_stopped(), true);
     let mut before = [0; 512];
     disk.read_block(0, &mut before).unwrap();
     disk.set_read_only(true);
@@ -259,7 +259,7 @@ fn released_file_data_is_read_from_the_device_again() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let disk = claimed_mount(
         Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
-        Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
+        host_stopped(), true);
     let reads = || requests.lock().unwrap().iter().filter(|r| **r == Request::Read).count();
     let first = file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap();
     assert!(first.chunks(4096).enumerate().all(|(i, block)| block.iter().all(|&b| b == 100 + i as u8)));

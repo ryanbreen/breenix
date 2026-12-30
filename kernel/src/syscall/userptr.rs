@@ -831,19 +831,34 @@ pub fn write_user_prefix(dst: u64, src: *const u8, len: usize) -> usize {
         crate::profile::tally(crate::profile::TALLY_UACCESS);
         crate::profile::tally_add(crate::profile::TALLY_UACCESS_BYTES, len as u64);
     }
-    // SAFETY: `src` is a kernel buffer of `len` bytes owned by the caller; the
-    // user side faults into the routine's fault exit rather than the kernel.
-    #[cfg(target_arch = "x86_64")]
-    let left = unsafe { breenix_uaccess_copy(dst as *mut u8, src, len) };
-    #[cfg(target_arch = "aarch64")]
-    let left = unsafe {
-        if use_mops(len) {
-            breenix_uaccess_write_mops(dst as *mut u8, src, len)
-        } else {
-            breenix_uaccess_write(dst as *mut u8, src, len)
+    let mut done = 0;
+    loop {
+        let (to, left) = (dst + done as u64, len - done);
+        // SAFETY: `src` is a kernel buffer of `len` bytes owned by the caller, and
+        // `done` of them are copied; the user side faults into the routine's fault
+        // exit rather than the kernel.
+        #[cfg(target_arch = "x86_64")]
+        let left = unsafe { breenix_uaccess_copy(to as *mut u8, src.add(done), left) };
+        #[cfg(target_arch = "aarch64")]
+        let left = unsafe {
+            if use_mops(left) {
+                breenix_uaccess_write_mops(to as *mut u8, src.add(done), left)
+            } else {
+                breenix_uaccess_write(to as *mut u8, src.add(done), left)
+            }
+        };
+        done = len - left;
+        if left == 0 {
+            return len;
         }
-    };
-    len - left
+        // SAFETY: the rest of the caller's buffer.
+        let rest = unsafe { core::slice::from_raw_parts(src.add(done), left) };
+        let stored = crate::memory::file_map::store_unwaited(dst + done as u64, rest);
+        done += stored;
+        if stored == 0 || done == len {
+            return done;
+        }
+    }
 }
 
 /// Atomically replace the user word at `word` with `new` if it holds
