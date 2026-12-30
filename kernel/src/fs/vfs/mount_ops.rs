@@ -180,6 +180,13 @@ pub fn bind_virtual(from: usize, place: Place, recursive: bool) -> Result<(), Er
     Ok(())
 }
 
+/// Mount devpts, the directory `pts` of the devfs that is mounted as `from`, at `place` as
+/// well, with the flags of that mount.
+pub fn bind_devpts(from: usize, place: Place) -> Result<(), Errno> {
+    let (_, flags, _, _, pids, _) = registry::virtual_source(from)?;
+    new_virtual(place, "devpts", flags, b"devpts".to_vec(), pids)
+}
+
 /// Mount the virtual filesystem `kind` at `place` as well. Its entries are the
 /// ones the boot's mount of it shows, and a `/proc` shows the processes of `pids`.
 pub fn new_virtual(
@@ -544,6 +551,10 @@ mod entry {
                         return Err(EINVAL as u64);
                     }
                     return Ok(bind_virtual(id, place(target, cred)?, below)?);
+                }
+                if let (Some("/dev/pts"), Some(devfs)) = (from.virtual_path(), from.virtual_mount) {
+                    own(devfs, cred)?;
+                    return Ok(bind_devpts(devfs, place(target, cred)?)?);
                 }
                 let Target::Inode { mount, .. } = from.target else {
                     return Err(if from.is_absent() { ENOENT } else { EINVAL } as u64);
