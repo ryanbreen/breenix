@@ -223,8 +223,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         };
     }
     if let Some(object) = shared_memory(&resolved) {
-        let result = object.change(change, &cred).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0));
-        return super::fs::tell_at(result, &resolved, event(change));
+        return super::fs::tell_at(in_memory(&object, change), &resolved, event(change));
     }
     match resolved.target {
         namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
@@ -242,6 +241,11 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
 /// The file of /dev/shm that a walk ended at.
 pub(crate) fn shared_memory(resolved: &namei::Resolved<alloc::vec::Vec<u8>>) -> Option<Arc<crate::ipc::shmem::ShmObject>> {
     crate::ipc::shmem::named(resolved.virtual_path()?).flatten()
+}
+
+fn in_memory(object: &crate::ipc::shmem::ShmObject, change: Change) -> SyscallResult {
+    Credentials::current(false).and_then(|cred| object.change(change, &cred))
+        .map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
 }
 
 type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
@@ -314,12 +318,17 @@ fn by_fd(fd: i32, change: Change) -> SyscallResult {
 /// what it holds, a symbolic link included.
 fn by_handle(fd: i32, change: Change) -> SyscallResult {
     let entry = match descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
-    // Without an inode it holds a name in /dev or /proc, which `pathname` does not change either.
+    // Without an inode it holds a name in /dev or /proc, of which `pathname` changes no more
+    // than a file of /dev/shm either.
     if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0
         && entry.namespace_node.is_none()
         && matches!(entry.kind, FdKind::Ipc(_))
     {
-        return SyscallResult::Err(EOPNOTSUPP as u64);
+        let result = match super::fs::memory_file(&entry) {
+            Some(file) => in_memory(file.object(), change),
+            None => SyscallResult::Err(EOPNOTSUPP as u64),
+        };
+        return crate::fs::notify::after(&entry, result, event(change));
     }
     crate::fs::notify::after(&entry, by_entry(&entry, change), event(change))
 }

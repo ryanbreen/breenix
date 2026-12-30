@@ -5692,7 +5692,10 @@ pub(crate) fn held_memory(
 /// The memory file that `fd` holds, also through O_PATH.
 pub(crate) fn memory_file(fd: &crate::ipc::fd::FileDescriptor) -> Option<&crate::ipc::shmem::ShmFile> {
     let FdKind::Ipc(object) = &PathOnly::held(&fd.kind).unwrap_or(fd).kind else { return None };
-    object.as_any().downcast_ref()
+    match object.as_any().downcast_ref() {
+        Some(PathFile { node: virtual_node::SyntheticNode::Shared(file), .. }) => Some(file),
+        _ => object.as_any().downcast_ref(),
+    }
 }
 
 fn ufs_status(result: Result<(), u64>) -> SyscallResult {
