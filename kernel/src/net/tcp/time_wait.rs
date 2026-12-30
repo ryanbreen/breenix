@@ -1,14 +1,15 @@
 //! Connections in TIME_WAIT that no socket has any more (RFC 9293 3.6.1): small
-//! records, found by their addresses and ports, that end in the order in which
-//! they began.
+//! records, found by their addresses and ports, of which the first to end is known,
+//! in whatever order their sockets were closed.
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::buckets::Buckets;
-use super::queues::{Link, Queue};
+use super::buckets::{Buckets, Room};
+use super::queues::Deadlines;
 use super::{
-    seq_lt, sequence_acceptable, transmit, tuple_key, Claim, ConnectionId, Segment, TcpHeader, TIME_WAIT_MS,
-    TX_PURE_ACKS, UNWANTED_ACK_MS,
+    is_fin_again, seq_lt, sequence_acceptable, transmit, tuple_key, Claim, ConnectionId, Segment, TcpHeader,
+    TIME_WAIT_MS, TX_PURE_ACKS, UNWANTED_ACK_MS,
 };
 
 /// net.ipv4.tcp_max_tw_buckets: how many records there are at most. As on Linux,
@@ -38,7 +39,8 @@ pub(super) struct Waiting {
     pub since_ms: u64,
     /// When a segment without data outside the window was last answered.
     pub answered_ms: Option<u64>,
-    pub link: Link,
+    /// Its place among the ends.
+    pub place: usize,
 }
 
 impl Waiting {
@@ -73,8 +75,9 @@ impl Waiting {
     /// Take a segment with `len` bytes of data (RFC 9293 3.10.7.4).
     fn take(&mut self, header: &TcpHeader, len: usize, now: u64) -> After {
         let flags = &header.flags;
-        let len = len as u32 + u32::from(flags.syn) + u32::from(flags.fin);
         let next = self.ack.ack;
+        let again = is_fin_again(header, len, next);
+        let len = len as u32 + u32::from(flags.syn) + u32::from(flags.fin);
         let fits = sequence_acceptable(header.seq_num, len, next, self.window, self.mss);
         if flags.rst {
             return if fits && header.seq_num == next { After::Ends } else { After::Stays };
@@ -84,7 +87,7 @@ impl Waiting {
         if !fits || flags.syn || flags.ack && len != 0 {
             self.answer(len != 0, now);
         }
-        if flags.fin && !fits { After::Again } else { After::Stays }
+        if again { After::Again } else { After::Stays }
     }
 
     /// As `TcpConnection::answer_unwanted`.
@@ -103,48 +106,62 @@ impl Waiting {
 
 pub(super) struct TimeWait {
     pub table: Buckets<Waiting>,
-    /// From the first to end to the last.
-    order: Queue,
-}
-
-fn link(waiting: &mut Waiting) -> &mut Link {
-    &mut waiting.link
+    /// Their ends, the first of them first.
+    ends: Deadlines,
 }
 
 impl TimeWait {
     pub const fn new() -> Self {
-        Self { table: Buckets::new(), order: Queue::new() }
+        Self { table: Buckets::new(), ends: Deadlines::new() }
     }
 
     pub fn position(&self, id: &ConnectionId) -> Option<usize> {
         self.table.position(tuple_key(id).bytes(), |waiting| waiting.id() == *id)
     }
 
+    pub fn try_reserve_one(&mut self) -> Result<(), i32> {
+        self.table.try_reserve_one()?;
+        self.ends.try_reserve_one()
+    }
+
+    pub fn move_into(&mut self, room: &mut Room<Waiting>, ends: &mut Vec<(u64, usize)>) {
+        self.table.move_into(room);
+        self.ends.move_into(ends);
+    }
+
     /// Add one there is room for.
     pub fn push_reserved(&mut self, waiting: Waiting) {
-        let at = self.table.len();
+        let (at, end) = (self.table.len(), waiting.end_ms());
         self.table.push_reserved(tuple_key(&waiting.id()).bytes(), waiting);
-        self.order.push(&mut self.table, at, link, false);
+        let table = &mut self.table;
+        self.ends.push_reserved(at, |entry, place| table.get_mut(entry).place = place);
+        self.set_end(at, end);
+    }
+
+    fn set_end(&mut self, at: usize, end: u64) {
+        let table = &mut self.table;
+        self.ends.set(table.get(at).place, end, |entry, place| table.get_mut(entry).place = place);
     }
 
     pub fn remove(&mut self, at: usize) -> Waiting {
-        self.order.remove(&mut self.table, at, link);
+        let table = &mut self.table;
+        self.ends.remove(table.get(at).place, |entry, place| table.get_mut(entry).place = place);
         let gone = self.table.remove(at);
         if at < self.table.len() {
-            self.order.moved(&mut self.table, at, link);
+            self.ends.moved(self.table.get(at).place, at);
         }
         gone
     }
 
-    /// The first to end.
-    pub fn first(&self) -> Option<&Waiting> {
-        self.order.first().map(|at| self.table.get(at))
+    /// When the first ends.
+    pub fn first_end(&self) -> Option<u64> {
+        self.ends.first().map(|(end, _)| end)
     }
 
     /// Take out the first if its time is up.
     pub fn take_ended(&mut self, now: u64) -> Option<Waiting> {
-        let first = self.order.first()?;
-        (self.table.get(first).end_ms() <= now).then(|| self.remove(first))
+        let (end, first) = self.ends.first()?;
+        (end <= now).then(|| self.remove(first))
     }
 
     /// Answer a segment for the record at `at`, which is returned if it ends that.
@@ -153,9 +170,10 @@ impl TimeWait {
             After::Stays => None,
             After::Ends => Some(self.remove(at)),
             After::Again => {
-                self.table.get_mut(at).since_ms = now;
-                self.order.remove(&mut self.table, at, link);
-                self.order.push(&mut self.table, at, link, false);
+                let waiting = self.table.get_mut(at);
+                waiting.since_ms = now;
+                let end = waiting.end_ms();
+                self.set_end(at, end);
                 None
             }
         }

@@ -233,6 +233,17 @@ A port in TIME_WAIT is used again as follows:
 - A peer may connect again from the same port with a SYN beyond all that it has sent
   before (RFC 9293 section 3.6.1, and RFC 6191). An older SYN is a late one: it draws an
   acknowledgment of the old connection, and nothing begins.
+- When the 60 seconds are over the port is free, also if a program kept the socket open for
+  some of them after its shutdown(2). While the socket is open, it keeps the port.
+- The peer's last FIN again has the 60 seconds begin again. No other segment does: one outside
+  the window gets an acknowledgment at most.
+- A reset with exactly the next sequence number ends the wait at once (RFC 9293 section
+  3.10.7.4). A peer that is gone can send one, in answer to an acknowledgment. So a port can be
+  free before the 60 seconds are over.
+- If the acknowledgment of the peer's FIN cannot be sent at that moment, it is not tried again.
+  The peer sends its FIN again, and gets one then.
+- Without memory for the record the connection stays whole for the 60 seconds, and does not
+  count towards the bound above.
 - This host does not connect again from the same port to the same peer until the 60 seconds
   are over: connect(2) fails with EADDRNOTAVAIL. Linux allows that by TCP timestamps
   (`tcp_tw_reuse`), which Breenix does not have, and refuses it without them, too.

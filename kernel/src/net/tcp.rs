@@ -508,8 +508,11 @@ pub(crate) fn make_room() {
             });
         }
     }
-    if let Some(Ok(mut room)) = waiting.map(Room::new) {
-        with_tcp_connections(|table| table.waiting.table.move_into(&mut room));
+    if let Some(size) = waiting {
+        let mut ends = Vec::new();
+        if let (Ok(mut room), Ok(())) = (Room::new(size), ends.try_reserve_exact(size)) {
+            with_tcp_connections(|table| table.waiting.move_into(&mut room, &mut ends));
+        }
     }
     if let Some(Ok(mut room)) = ports.map(PortRoom::new) {
         with_tcp_connections(|table| table.ports.move_into(&mut room));
@@ -557,6 +560,15 @@ fn sequence_acceptable(seq: u32, len: u32, next: u32, window: u32, mss: u16) -> 
         (_, 0) => false,
         _ => seq.wrapping_sub(next) < window || (seq_lt(seq, next) && next.wrapping_sub(seq) < len),
     }
+}
+
+/// Whether a segment with `len` bytes of data ends with the peer's FIN that this end has
+/// taken, the last number before `next`: the peer did not see its acknowledgment. Only
+/// this has TIME_WAIT begin again (RFC 9293 3.6.1 and 3.10.7.4). For another FIN outside
+/// the window nobody needs to know the numbers.
+fn is_fin_again(header: &TcpHeader, len: usize, next: u32) -> bool {
+    let flags = &header.flags;
+    flags.fin && flags.ack && !flags.syn && !flags.rst && header.seq_num.wrapping_add(len as u32 + 1) == next
 }
 
 /// `a` precedes `b` in sequence space (RFC 9293 3.4).
@@ -3688,15 +3700,14 @@ impl ConnTable {
     }
 
     /// The connection at `at`, which its socket has left, enters TIME_WAIT: keep a
-    /// record of it alone. False without memory for that: it stays, whole. One whose
-    /// socket left later than it began ends with those that began in between.
+    /// record of it alone. False without memory for that: it stays, whole.
     fn keep_record(&mut self, at: usize) -> bool {
         if self.waiting.table.len() >= time_wait::most() {
             TIME_WAIT_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
             self.remove_at(at);
             return true;
         }
-        if self.waiting.table.try_reserve_one().is_err() {
+        if self.waiting.try_reserve_one().is_err() {
             want_room();
             return false;
         }
@@ -3711,7 +3722,7 @@ impl ConnTable {
             number: conn.incarnation,
             since_ms: conn.timer_since_ms,
             answered_ms: conn.unwanted_ack_ms,
-            link: Place::OFF,
+            place: 0,
         });
         self.note_size();
         true
@@ -3744,8 +3755,7 @@ impl ConnTable {
     }
 
     fn first_deadline(&self) -> Option<u64> {
-        let waiting = self.waiting.first().map(Waiting::end_ms);
-        self.deadlines.first().map(|(deadline, _)| deadline).into_iter().chain(waiting).min()
+        self.deadlines.first().map(|(deadline, _)| deadline).into_iter().chain(self.waiting.first_end()).min()
     }
 
     /// How many other connections keep data from beyond a gap, and the one that keeps
@@ -4125,17 +4135,22 @@ pub fn tcp_bind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) -
 
 /// `tcp_bind_port`, sharing the port as far as `sharing` allows.
 fn bind_port(at: Bound, port: u16, claim: Claim, sharing: &Claim) -> Result<(), i32> {
-    with_tcp_connections(|connections| {
-        // Those whose time is up have not kept the port, though their timer has yet
-        // to run.
-        connections.end_waiting(now_ms());
-        if connections.ports.conflict(at, port, sharing) {
-            return Err(EADDRINUSE);
+    loop {
+        let bound = with_tcp_connections(|connections| {
+            // Those whose time is up have not kept the port, though their timer has yet
+            // to run. If there are more than one hold ends, the next goes on.
+            let more = connections.end_waiting(now_ms()) == AT_ONCE;
+            if connections.ports.conflict(at, port, sharing) {
+                return (!more).then_some(Err(EADDRINUSE));
+            }
+            Some(connections.ports.try_reserve(at, &claim).map(|()| {
+                connections.ports.take(at, port, &claim, Holder::Bound);
+            }))
+        });
+        if let Some(bound) = bound {
+            return bound;
         }
-        connections.ports.try_reserve(at, &claim)?;
-        connections.ports.take(at, port, &claim, Holder::Bound);
-        Ok(())
-    })
+    }
 }
 
 /// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `at` with
@@ -4842,12 +4857,12 @@ fn handle_tcp_for_connection(
             RX_OUTSIDE_WINDOW.fetch_add(1, Ordering::Relaxed);
         }
         // Outside the window: acknowledge it, unless it is a reset, and
-        // otherwise ignore it. A retransmitted FIN in TIME_WAIT means the
-        // peer did not see our ACK of it: the wait starts again.
+        // otherwise ignore it. The peer's FIN again in TIME_WAIT starts the
+        // wait again.
         if header.flags.rst {
             return;
         }
-        if header.flags.fin && conn.state == TcpState::TimeWait {
+        if conn.state == TcpState::TimeWait && is_fin_again(header, payload.len(), conn.recv_next) {
             conn.timer_since_ms = now_ms();
         }
         // The peer's last segment again, though, can be the only one that

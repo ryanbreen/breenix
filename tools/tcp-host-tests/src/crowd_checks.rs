@@ -298,6 +298,109 @@ fn now() -> u64 {
     harness::now_ms()
 }
 
+/// Defect: a connection whose descriptor was closed late stood behind those whose wait
+/// had begun after its own, and held its port until theirs were over. A bind also ended
+/// only the first few that were due.
+#[test]
+fn each_wait_ends_at_its_own_time() {
+    let _clock = harness::lock(1000);
+    for net in nets() {
+        let _fixture = Fixture::new();
+        let listener = net.listen(SERVER);
+        let [late, second] = [SERVER, 20_000].map(|port| match port {
+            SERVER => net.arrive(port, 30_000),
+            _ => net.open(port),
+        });
+        assert_eq!(tcp_accept(listener), Some(late.0));
+        // The first is only shut down, and its wait begins at 0 seconds, the second's at 50.
+        let (id, ours, theirs) = late;
+        tcp_shutdown(&id, false, true);
+        harness::take_sent(SERVER);
+        net.deliver(&id, theirs, ours.wrapping_add(1), TcpFlags::fin_ack(), &[]);
+        assert_eq!(tcp_get_state(&id), Some(TcpState::TimeWait));
+        assert!(!lookup_probe::is_record(&id));
+        harness::advance(50_000);
+        net.wait(second);
+        harness::advance(5_000);
+        tcp_close(&id).unwrap();
+        assert!(lookup_probe::is_record(&id));
+        tcp_unlisten(listener);
+        harness::advance(4_999);
+        assert_eq!(tcp_bind_port(net.here, SERVER, false), Err(EADDRINUSE));
+        harness::advance(1);
+        // The timers have not run.
+        assert_eq!(tcp_bind_port(net.here, SERVER, false), Ok(()));
+        tcp_unbind_port(net.here, SERVER, false);
+        assert_eq!(run_timers(), Some(now() + 50_000));
+        // The other has its own time.
+        assert_eq!(tcp_bind_port(net.here, 20_000, false), Err(EADDRINUSE));
+        harness::advance(49_999);
+        assert_eq!(net.connect(20_000), Err(EADDRNOTAVAIL));
+        harness::advance(1);
+        assert_eq!(tcp_bind_port(net.here, 20_000, false), Ok(()));
+        tcp_unbind_port(net.here, 20_000, false);
+
+        // More are over than one hold of the table lets go of.
+        for port in 21_000..21_200 {
+            net.wait(net.open(port));
+        }
+        harness::advance(MS_60);
+        assert_eq!(tcp_bind_port(net.here, 21_199, false), Ok(()));
+    }
+}
+
+/// Defect: a FIN with any number outside the window had the wait begin again, so that
+/// anybody who knew the addresses and ports could keep it going. Only the peer's own does,
+/// with the last of its data or without.
+#[test]
+fn only_the_peers_own_fin_has_the_wait_begin_again() {
+    let _clock = harness::lock(1000);
+    let net = nets()[0];
+    for closed in [true, false] {
+        let _fixture = Fixture::new();
+        let (id, ours, theirs) = net.open(20_000);
+        let next = ours.wrapping_add(1);
+        net.deliver(&id, theirs, ours, TcpFlags::ack_psh(), b"last");
+        let fin = theirs + 4;
+        assert_eq!(tcp_recv(&id, &mut [0; 8]), Ok(4));
+        if closed { tcp_close(&id).unwrap() } else { tcp_shutdown(&id, false, true) }
+        harness::take_sent(20_000);
+        net.deliver(&id, fin, next, TcpFlags::fin_ack(), &[]);
+        assert_eq!((tcp_get_state(&id), lookup_probe::is_record(&id)), (Some(TcpState::TimeWait), closed));
+        let began = now();
+        // How long the wait still is, as a program reads it.
+        let left = || {
+            let text = proc_net_tcp(false).unwrap();
+            let row = text.lines().find(|row| row.contains(":4E20 ")).unwrap().to_owned();
+            u64::from_str_radix(&row.split_whitespace().nth(5).unwrap()[3..], 16).unwrap() * 10
+        };
+        harness::advance(10_000);
+        for (seq, data) in [(fin - 1, &b""[..]), (fin - 100, b""), (fin + (1 << 30), b""), (fin, b"x"), (fin - 9, b"last")] {
+            // As any segment with a sequence number outside the window, it is answered.
+            assert_eq!(net.deliver(&id, seq, next, TcpFlags::fin_ack(), data).len(), 1, "{seq} {data:?}");
+        }
+        net.deliver(&id, fin, 0, TcpFlags::from_byte(1), &[]);
+        if closed {
+            assert_eq!(left(), began + MS_60 - now());
+        }
+        for (seq, data) in [(fin, &b""[..]), (theirs, b"last")] {
+            harness::advance(30_000);
+            assert_eq!(net.deliver(&id, seq, next, TcpFlags::fin_ack(), data).len(), 1);
+            if closed {
+                assert_eq!(left(), MS_60);
+            }
+        }
+        if !closed {
+            tcp_close(&id).unwrap();
+            assert_eq!(left(), MS_60);
+        }
+        harness::advance(MS_60 - 1);
+        assert_eq!(tcp_get_state(&id), Some(TcpState::TimeWait));
+        harness::advance(1);
+        assert_eq!(tcp_get_state(&id), None);
+    }
+}
+
 /// net.ipv4.tcp_max_tw_buckets, as a Linux container showed it: one more than that is
 /// gone at once, and counted.
 #[test]
