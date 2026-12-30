@@ -12,7 +12,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 #[derive(Clone, Default)]
 pub struct Disk {
     pub bytes: Arc<Mutex<Vec<u8>>>,
-    writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
+    pub writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
     flushes: Arc<Mutex<Vec<usize>>>,
     flush_fails: Arc<AtomicBool>,
     /// How many writes come before the next one that lands and says it did not.

@@ -280,11 +280,7 @@ impl Ext2Superblock {
         }
 
         // Copy superblock into the buffer
-        // Safety: We're writing the packed superblock structure as raw bytes
-        let sb_bytes = unsafe {
-            core::slice::from_raw_parts(self as *const Ext2Superblock as *const u8, superblock_size)
-        };
-        buffer[offset_in_block..offset_in_block + superblock_size].copy_from_slice(sb_bytes);
+        self.store(&mut buffer[offset_in_block..offset_in_block + superblock_size]);
 
         // Write the blocks back
         for i in 0..blocks_needed {

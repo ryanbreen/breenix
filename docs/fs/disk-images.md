@@ -6,8 +6,8 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 
 | Type | Read | Written | Driver |
 |------|------|---------|--------|
-| `ext2`, and `ext3` that was unmounted | Yes | Yes | `kernel/src/fs/ext2` |
-| `ext3` that was not unmounted, and `ext4` | Yes | No: the mount is read-only | `kernel/src/fs/ext2/ext4.rs`, `journal.rs`, and `xattr.rs` |
+| `ext2` and `ext3` | Yes | Yes | `kernel/src/fs/ext2` |
+| `ext4` | Yes | No, but for its journal: the mount is read-only | `kernel/src/fs/ext2/ext4.rs`, `journal.rs`, `replay.rs`, and `xattr.rs` |
 | `vfat`: FAT12, FAT16, and FAT32, with long names | Yes | Yes | `kernel/src/fs/fat` |
 
 `/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
@@ -57,9 +57,16 @@ What a disk still refuses then is given up, with a line in the log that names th
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
   is EIO. Blocks that were reserved and not written are zeros.
 - Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`.
-- A journal with work to do is read, not replayed: a block that the journal has a later copy of comes from there, and the
-  disk stays as it is. With `noload` the journal is left out. Fast commits are not read, so the last seconds of a disk
-  that uses them can be missing.
+- An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount writes them to their places up
+  to the last whole commit, before it reads anything else, and the log says how many blocks that were. A read-only mount
+  does it too. A loss of power on the way does no harm: the next mount begins again.
+- A journal is not replayed on a device that takes no writes, when it is damaged before its end, and when it can have fast
+  commits. Then the mount is read-only, the disk stays as it is, a block that the journal has a later copy of is read from
+  there, and the log says why. Behind the damage, and in fast commits, nothing is read, so the last changes are missing.
+  With `noload` the journal is left out.
+- Files that had no name but were in use, and files that were being cut shorter, are on a list on the disk. A mount that
+  may write ends them. On a disk of ext4 they stay there for Linux or e2fsck(8). A block of attributes that such a file
+  shared can be counted once too often after a loss of power at that moment, which e2fsck(8) corrects.
 - Not mounted (EINVAL): `encrypt`, `casefold`, compression, a journal on another disk, `bigalloc`, blocks of more than
   4096 bytes, and 2^32 blocks or more.
 - getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).

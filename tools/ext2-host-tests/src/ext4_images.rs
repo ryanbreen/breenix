@@ -3,11 +3,11 @@
 use crate::damage::{damage, Random};
 use crate::ext2::{dir::raw_entries, file::get_block_num, Access, Ext2Fs, EXT2_ROOT_INO};
 use crate::images::{disk, use_all};
-use crate::indexed::{check, e2fsprogs, folder};
+use crate::indexed::{check, e2fsprogs, folder, Disk};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
-fn run(program: &str, args: &[&str]) {
+pub fn run(program: &str, args: &[&str]) {
     let (status, said) = e2fsprogs(program, args);
     assert_eq!(status, 0, "{program} {args:?}: {said}");
 }
@@ -60,7 +60,7 @@ fn look_up(fs: &Ext2Fs) {
 }
 
 /// Whether folder `ino` has what `tree` has, and no more. Gives the entries.
-fn compare(fs: &Ext2Fs, ino: u32, tree: &Path, is_root: bool) -> usize {
+pub fn compare(fs: &Ext2Fs, ino: u32, tree: &Path, is_root: bool) -> usize {
     let records = fs.read_directory(&fs.read_inode(ino).unwrap()).unwrap();
     let mut names: Vec<(String, u32)> = raw_entries(&records)
         .map(|entry| entry.unwrap())
@@ -103,7 +103,11 @@ fn compare(fs: &Ext2Fs, ino: u32, tree: &Path, is_root: bool) -> usize {
 }
 
 fn open(bytes: Vec<u8>, noload: bool) -> Result<Ext2Fs, &'static str> {
-    Ext2Fs::host_open(Box::new(disk(bytes)), noload)
+    open_disk(&disk(bytes), noload)
+}
+
+pub fn open_disk(disk: &Disk, noload: bool) -> Result<Ext2Fs, &'static str> {
+    Ext2Fs::host_open(Box::new(disk.clone()), noload)
 }
 
 #[test]
@@ -227,7 +231,7 @@ fn attributes_are_read_from_each_place_they_can_be_in() {
 
 /// A disk whose last changes, a folder and files, only the journal has: the
 /// disk without them, with them, and with them in the journal.
-fn unfinished(folder: &Path, journal: &str, options: &[&str]) -> [Vec<u8>; 3] {
+pub fn unfinished(folder: &Path, journal: &str, options: &[&str]) -> [Vec<u8>; 3] {
     let (image, tree) = (folder.join("image"), folder.join("before"));
     let _ = std::fs::remove_dir_all(&tree);
     std::fs::create_dir_all(&tree).unwrap();

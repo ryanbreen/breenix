@@ -1,21 +1,26 @@
 //! The journal of an ext3 or ext4 filesystem that was not unmounted (Linux
 //! kernel documentation, "ext4 Data Structures and Algorithms", "Journal").
 //!
-//! It is not written back: the filesystem is mounted read-only, and a block that
-//! the journal has a later copy of is read from there. Without the journal the
-//! rest makes no whole.
-//!
-//! Fast commits are not read. The filesystem is then whole, and as old as the
-//! last full commit, some seconds.
+//! A mount writes each block that the journal has a later copy of to its place,
+//! up to the last whole commit, before it reads anything else (`replay`). Where
+//! that cannot be, such a block is read from the journal, the filesystem is
+//! mounted read-only, and the disk stays as it is: on a device that takes no
+//! writes, with a journal that is damaged before its end, and with fast commits.
+//! These are not read, so the filesystem is then whole, and as old as the last
+//! full commit, some seconds.
 
-use super::{block_group::{device_error, table_error}, ext4::sum, file::{get_block_num, read_ext2_block}, mount_device::Overlay, Access, Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
+use super::{block_group::{device_error, table_error}, ext4::sum, file::get_block_num, mount_device::Overlay, Access, Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
 use crate::block::{BlockDevice, BlockError};
 use alloc::{boxed::Box, vec::Vec};
 
 const MAGIC: u32 = 0xc03b_3998;
-/// Features of the journal: numbers of 64 bits, checksums in two forms, and an
-/// area of fast commits. Those with other bits than the first six are unknown.
+/// `s_feature_compat`: a commit has the CRC-32 of the transaction.
+const CSUM_1: u32 = 0x1;
+/// Features of the journal: numbers of 64 bits, commits that are written without
+/// a wait for the rest, checksums in two forms, and an area of fast commits.
+/// Those with other bits than the first six are unknown.
 const BIT_64: u32 = 0x2;
+const ASYNC: u32 = 0x4;
 const CSUM_2: u32 = 0x8;
 const CSUM_3: u32 = 0x10;
 const FAST: u32 = 0x20;
@@ -27,17 +32,45 @@ const SAME: u32 = 2;
 const LAST: u32 = 8;
 /// More copies or revocations than the largest journal of mke2fs has.
 const MOST: usize = 1 << 20;
+/// Blocks of the journal that one request reads.
+pub(super) const AHEAD: usize = 32;
+/// How far a commit is looked for behind the last whole one.
+const FAR: u32 = 1 << 14;
 
 const DAMAGED: &str = "ext4 journal is damaged";
 const NO_MEMORY: &str = "No memory for ext2 mount";
 
-fn long(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn long(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
+/// CRC-32 with the highest bit first, as a commit has it (`CSUM_1`). The
+/// documentation names no order of the bits; this is what Linux writes.
+fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut byte = 0;
+        while byte < 256 {
+            let mut crc = (byte as u32) << 24;
+            let mut bit = 0;
+            while bit < 8 {
+                crc = crc << 1 ^ if crc >> 31 != 0 { 0x04c1_1db7 } else { 0 };
+                bit += 1;
+            }
+            table[byte] = crc;
+            byte += 1;
+        }
+        table
+    };
+    for byte in bytes {
+        crc = crc << 8 ^ TABLE[(crc >> 24) as usize ^ *byte as usize];
+    }
+    crc
+}
+
 #[derive(Clone, Copy)]
-struct Later {
-    block: u32,
+pub(super) struct Later {
+    pub(super) block: u32,
     /// Its place among all copies: a later one counts.
     number: u32,
     /// Its transaction, counted from the first in the journal.
@@ -49,9 +82,19 @@ struct Later {
 
 /// The blocks of which the journal has a later copy, in their order.
 pub struct Replay {
-    copies: Vec<Later>,
+    pub(super) copies: Vec<Later>,
     /// Device blocks in one of the filesystem's.
-    each: u64,
+    pub(super) each: u64,
+    /// The block with the journal's superblock.
+    pub(super) header: u32,
+    /// Whether its superblock has a checksum.
+    pub(super) summed: bool,
+    /// The first transaction that is not whole, and the block of the journal
+    /// that it starts at.
+    pub(super) sequence: u32,
+    pub(super) head: u32,
+    /// Why the disk is to stay as it is.
+    kept: Option<&'static str>,
 }
 
 struct Journal<'a> {
@@ -60,14 +103,63 @@ struct Journal<'a> {
     inode: Ext2Inode,
     /// The start of its checksums, if it has some.
     seed: Option<u32>,
+    /// The first block behind it.
+    end: u32,
+    /// `count` blocks of it from `from` on, which lie at `place` and behind it.
+    window: Vec<u8>,
+    from: u32,
+    count: u32,
+    place: u32,
 }
 
 impl Journal<'_> {
-    fn read(&self, block: u32, bytes: &mut [u8]) -> Result<u32, &'static str> {
-        let error = device_error("Failed to read the ext4 journal");
-        let at = get_block_num(self.device, &self.inode, self.superblock, block).map_err(&error)?.ok_or(DAMAGED)?;
-        read_ext2_block(self.device, at, bytes.len(), bytes).map_err(&error)?;
-        Ok(at)
+    fn find(&self, block: u32) -> Result<u32, &'static str> {
+        let found = get_block_num(self.device, &self.inode, self.superblock, block);
+        found.map_err(device_error("Failed to read the ext4 journal"))?.ok_or(DAMAGED)
+    }
+
+    /// Where `block` of the journal lies.
+    fn place(&self, block: u32) -> Result<u32, &'static str> {
+        match block.checked_sub(self.from) {
+            Some(within) if within < self.count => Ok(self.place + within),
+            _ => self.find(block),
+        }
+    }
+
+    fn read(&mut self, block: u32, bytes: &mut [u8]) -> Result<u32, &'static str> {
+        if !(self.from..self.from + self.count).contains(&block) {
+            self.fill(block)?;
+        }
+        let within = block - self.from;
+        bytes.copy_from_slice(&self.window[within as usize * bytes.len()..][..bytes.len()]);
+        Ok(self.place + within)
+    }
+
+    /// Read `block` and those behind it that lie behind it on the disk too.
+    fn fill(&mut self, block: u32) -> Result<(), &'static str> {
+        self.count = 0;
+        (self.from, self.place) = (block, self.find(block)?);
+        let mut count = 1;
+        while count < AHEAD as u32
+            && self.end.saturating_sub(block) > count
+            && self.find(block + count).is_ok_and(|place| place.checked_sub(count) == Some(self.place))
+        {
+            count += 1;
+        }
+        let size = self.superblock.block_size();
+        let each = size / self.device.block_size();
+        let read = |count: u32, bytes: &mut [u8]| {
+            self.device.read_blocks(u64::from(self.place) * each as u64, count as usize * each, &mut bytes[..count as usize * size])
+        };
+        // One that cannot be read may be behind the end.
+        if count > 1 && read(count, &mut self.window).is_err() {
+            count = 1;
+        }
+        if count == 1 {
+            read(1, &mut self.window).map_err(device_error("Failed to read the ext4 journal"))?;
+        }
+        self.count = count;
+        Ok(())
     }
 
     /// Whether a block whose checksum is at `at` is as it was written.
@@ -112,8 +204,8 @@ impl BlockDevice for Replayed<'_> {
 }
 
 /// The superblock and the groups of the filesystem on `device`, if this driver
-/// can read it, and what is to be read from its journal. With `noload` it is
-/// taken as it is without the journal.
+/// can read it, after its journal was replayed, or with what is to be read from
+/// there. With `noload` it is taken as it is without the journal.
 pub fn open(
     device: &dyn BlockDevice,
     noload: bool,
@@ -126,20 +218,41 @@ pub fn open(
         log::warn!("ext4: this filesystem was not unmounted; what only its journal has is not shown");
         return Ok((superblock, groups, None));
     }
-    let found = match superblock.journal() {
-        Some(ino) => Replay::load(device, &superblock, &groups, ino),
-        None => Err("ext4 journal is on another disk"),
-    };
-    let replay = found.inspect_err(|error| {
+    let mut replay = find(device, &superblock, &groups).inspect_err(|error| {
         log::warn!("ext4: not mounted: {}; the option noload mounts it without its last changes", error);
     })?;
-    log::info!("ext4: this filesystem was not unmounted; {} blocks are read from its journal", replay.copies.len());
-    let (superblock, groups) = read(&Replayed(device, &replay))?;
-    if superblock.block_size() as u64 != replay.each * device.block_size() as u64 {
+    let whole = read(&Replayed(device, &replay))?;
+    if whole.0.block_size() as u64 != replay.each * device.block_size() as u64 {
         return Err(DAMAGED);
     }
-    let overlay: Box<dyn Overlay> = Box::try_new(replay).map_err(|_| "No memory for ext2 mount")?;
-    Ok((superblock, groups, Some(overlay)))
+    if device.is_read_only() {
+        replay.kept = Some("the device takes no writes");
+    }
+    if let Some(why) = replay.kept {
+        log::warn!("ext4: this filesystem was not unmounted, and its journal is not replayed: {}; read-only, with {} blocks from there",
+            why, replay.copies.len());
+        let overlay: Box<dyn Overlay> = Box::try_new(replay).map_err(|_| NO_MEMORY)?;
+        return Ok((whole.0, whole.1, Some(overlay)));
+    }
+    replay.write_back(device).map_err(device_error("Failed to replay the ext4 journal")).inspect_err(|error| {
+        log::warn!("ext4: not mounted: {}; the next mount begins again", error);
+    })?;
+    log::info!("ext4: this filesystem was not unmounted; {} blocks were replayed from its journal", replay.copies.len());
+    let (superblock, groups) = read(device)?;
+    Ok((superblock, groups, None))
+}
+
+/// What the journal has.
+fn find(device: &dyn BlockDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc]) -> Result<Replay, &'static str> {
+    let ino = superblock.journal().ok_or("ext4 journal is on another disk")?;
+    // The filesystem can have grown since its superblock was written.
+    let most = device.num_blocks() / (superblock.block_size() / device.block_size()) as u64;
+    let replay = Replay::load(device, superblock, groups, ino, most)?;
+    let blocks = Ext2Superblock::read_from(&Replayed(device, &replay)).map_or(0, |later| later.s_blocks_count);
+    match replay.copies.last() {
+        Some(last) if last.block >= blocks => Replay::load(device, superblock, groups, ino, superblock.s_blocks_count.into()),
+        _ => Ok(replay),
+    }
 }
 
 fn read(device: &dyn BlockDevice) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
@@ -165,22 +278,26 @@ fn read(device: &dyn BlockDevice) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupD
 
 impl Replay {
     /// Read the journal in inode `ino`, up to the first transaction that was
-    /// not completed.
+    /// not completed, or that has a block which is not below `most`.
     fn load(
         device: &dyn BlockDevice,
         superblock: &Ext2Superblock,
         groups: &[Ext2BlockGroupDesc],
         ino: u32,
+        most: u64,
     ) -> Result<Self, &'static str> {
         let size = superblock.block_size();
         let inode = Ext2Inode::read_from(device, ino, superblock, groups).map_err(device_error("Failed to read the ext4 journal"))?;
-        let mut journal = Journal { device, superblock, inode, seed: None };
+        let mut window = Vec::new();
+        window.try_reserve_exact(AHEAD * size).map_err(|_| NO_MEMORY)?;
+        window.resize(AHEAD * size, 0);
+        let mut journal = Journal { device, superblock, inode, seed: None, end: 0, window, from: 0, count: 0, place: 0 };
         let mut block = [0; 4096];
         let block = &mut block[..size];
-        journal.read(0, block)?;
-        let features = match long(block, 4) {
-            4 => long(block, 0x28),
-            _ => 0,
+        let header = journal.read(0, block)?;
+        let (features, has_sums) = match long(block, 4) {
+            4 => (long(block, 0x28), long(block, 0x24) & CSUM_1 != 0),
+            _ => (0, false),
         };
         let (length, first) = (long(block, 0x10), long(block, 0x14));
         let fast = match long(block, 0x54) {
@@ -194,6 +311,7 @@ impl Replay {
             || !matches!(long(block, 4), 3 | 4)
             || long(block, 0xc) as usize != size
             || u64::from(length) * size as u64 > journal.inode.size()
+            || length > superblock.s_blocks_count
             || first == 0
             || first >= end
             || at != 0 && !(first..end).contains(&at)
@@ -204,13 +322,20 @@ impl Replay {
             return Err("ext4 journal has features that this driver does not have");
         }
         if features & (CSUM_2 | CSUM_3) != 0 {
+            if !is_header(block) {
+                return Err(DAMAGED);
+            }
             journal.seed = Some(sum(!0, &[&block[0x30..0x40]]));
         }
+        journal.end = end;
         let mut copies = Vec::new();
         // A block, and the transaction that takes back the copies up to its own.
         let mut revoked: Vec<(u32, u32)> = Vec::new();
-        let mut whole = (0, 0);
+        // Up to the last commit, with the block behind it.
+        let mut whole = (0, 0, at.max(first));
         let mut transaction = 0;
+        // The CRC-32 of the transaction so far.
+        let mut crc = !0;
         // Every block of the ring is looked at once.
         let mut left = if at == 0 { 0 } else { end - first };
         let next = |at: u32| if at + 1 == end { first } else { at + 1 };
@@ -227,38 +352,44 @@ impl Replay {
                     if !journal.is_whole(block, size - 4) {
                         break;
                     }
+                    // With the second form of checksums a tag has two more
+                    // bytes, which the documentation does not tell.
                     let wide = match features {
                         _ if features & CSUM_3 != 0 => 16,
-                        _ if features & BIT_64 != 0 => 12,
-                        _ => 8,
+                        _ => 8 + if features & BIT_64 != 0 { 4 } else { 0 } + if features & CSUM_2 != 0 { 2 } else { 0 },
                     };
+                    if has_sums {
+                        crc = crc32(crc, block);
+                    }
                     let mut tag = 12;
                     while tag + wide <= limit {
                         let (number, flags) = (long(block, tag), long(block, tag + 4));
                         let (high, expected) = match wide {
                             16 => (long(block, tag + 8), long(block, tag + 12)),
-                            12 => (long(block, tag + 8), flags >> 16),
+                            12 | 14 => (long(block, tag + 8), flags >> 16),
                             _ => (0, flags >> 16),
                         };
                         // Without numbers of 64 bits, the high half has anything.
                         let is_far = features & BIT_64 != 0 && high != 0;
-                        if left == 0 || is_far || number >= superblock.s_blocks_count {
+                        if left == 0 || is_far || u64::from(number) >= most {
                             break 'log;
                         }
                         left -= 1;
-                        let place = match journal.seed {
-                            Some(seed) => {
-                                let mut data = [0; 4096];
-                                let place = journal.read(at, &mut data[..size])?;
+                        let place = if journal.seed.is_some() || has_sums {
+                            let mut data = [0; 4096];
+                            let place = journal.read(at, &mut data[..size])?;
+                            if has_sums {
+                                crc = crc32(crc, &data[..size]);
+                            }
+                            if let Some(seed) = journal.seed {
                                 let sum = sum(seed, &[&sequence.to_be_bytes(), &data[..size]]);
                                 if expected != if wide == 16 { sum } else { sum & 0xffff } {
                                     break 'log;
                                 }
-                                place
                             }
-                            None => get_block_num(device, &journal.inode, superblock, at)
-                                .map_err(device_error("Failed to read the ext4 journal"))?
-                                .ok_or(DAMAGED)?,
+                            place
+                        } else {
+                            journal.place(at)?
                         };
                         let later = Later {
                             block: number,
@@ -276,10 +407,13 @@ impl Replay {
                     }
                 }
                 2 => {
-                    if !journal.is_whole(block, 0x10) {
+                    // A CRC-32 is of the first kind and has four bytes.
+                    let has_sum = has_sums && journal.seed.is_none() && block[12..14] == [1, 4];
+                    if !journal.is_whole(block, 0x10) || has_sum && long(block, 0x10) != crc {
                         break;
                     }
-                    whole = (copies.len(), revoked.len());
+                    whole = (copies.len(), revoked.len(), at);
+                    crc = !0;
                     transaction += 1;
                     sequence = sequence.wrapping_add(1);
                 }
@@ -296,6 +430,21 @@ impl Replay {
                 }
                 _ => break,
             }
+        }
+        // A loss of power leaves no commit behind the last whole one, but damage does.
+        let mut is_damaged = false;
+        for _ in 0..left.min(FAR) {
+            journal.read(at, block)?;
+            let ahead = long(block, 8).wrapping_sub(sequence);
+            let is_early = features & ASYNC != 0 && ahead == 0;
+            if long(block, 0) == MAGIC && long(block, 4) == 2 && ahead < end && !is_early {
+                is_damaged = true;
+                break;
+            }
+            at = next(at);
+        }
+        if is_damaged {
+            log::warn!("ext4: the journal is damaged in transaction {}: that one and those behind it are lost", sequence);
         }
         copies.truncate(whole.0);
         revoked.truncate(whole.1);
@@ -314,8 +463,42 @@ impl Replay {
             }
         }
         copies.truncate(kept);
-        Ok(Self { copies, each: (size / device.block_size()) as u64 })
+        let kept = if is_damaged || !is_apart(&copies, header)? {
+            Some("it is damaged; check the disk with e2fsck")
+        } else if fast != 0 {
+            Some("it can have fast commits, which this kernel does not read")
+        } else {
+            None
+        };
+        Ok(Self {
+            copies,
+            each: (size / device.block_size()) as u64,
+            header,
+            summed: journal.seed.is_some(),
+            sequence,
+            head: whole.2,
+            kept,
+        })
     }
+}
+
+/// Whether the superblock of a journal is as it was written.
+pub(super) fn is_header(block: &[u8]) -> bool {
+    sum_header(block) == long(block, 0xfc)
+}
+
+pub(super) fn sum_header(block: &[u8]) -> u32 {
+    sum(!0, &[&block[..0xfc], &[0; 4], &block[0x100..1024]])
+}
+
+/// Whether no block has its place where the journal has a copy, or its
+/// superblock: a replay that is cut off begins again from these.
+fn is_apart(copies: &[Later], header: u32) -> Result<bool, &'static str> {
+    let mut places = Vec::new();
+    places.try_reserve_exact(copies.len()).map_err(|_| NO_MEMORY)?;
+    places.extend(copies.iter().map(|copy| copy.at));
+    places.sort_unstable();
+    Ok(copies.iter().all(|copy| copy.block != header && places.binary_search(&copy.block).is_err()))
 }
 
 impl Overlay for Replay {

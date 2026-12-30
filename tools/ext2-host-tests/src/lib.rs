@@ -71,6 +71,7 @@ mod indexed;
 mod damage;
 mod images;
 mod ext4_images;
+mod replayed;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]

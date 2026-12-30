@@ -99,6 +99,16 @@ impl Ext2Superblock {
         sum(!0, &[&bytes[..0x3fc]]) == long(bytes, 0x3fc)
     }
 
+    /// Its 1024 bytes on the disk, with their checksum.
+    pub(super) fn store(&self, bytes: &mut [u8]) {
+        // SAFETY: as in `is_whole`.
+        bytes.copy_from_slice(unsafe { &*(self as *const Self).cast::<[u8; 1024]>() });
+        if self.seed().is_some() {
+            let sum = sum(!0, &[&bytes[..0x3fc]]);
+            bytes[0x3fc..].copy_from_slice(&sum.to_le_bytes());
+        }
+    }
+
     /// Whether every block has a number of 32 bits.
     pub(super) fn is_reachable(&self) -> bool {
         self.s_feature_incompat & BIT_64 == 0 || self.later(0x150) == 0
@@ -106,6 +116,20 @@ impl Ext2Superblock {
 
     pub(super) fn needs_replay(&self) -> bool {
         self.s_rev_level != 0 && { self.s_feature_incompat } & RECOVER != 0
+    }
+
+    /// Say whether the journal has something that the rest does not have.
+    pub(super) fn replays(&mut self, yes: bool) {
+        self.s_feature_incompat = self.s_feature_incompat & !RECOVER | if yes { RECOVER } else { 0 };
+    }
+
+    /// The first inode that has no name, or that is longer than it was to be.
+    pub(super) fn last_orphan(&self) -> u32 {
+        if self.compatible() & JOURNAL != 0 { self.later(0xe8) } else { 0 }
+    }
+
+    pub(super) fn set_last_orphan(&mut self, ino: u32) {
+        self.identity[0xe8 - 104..][..4].copy_from_slice(&ino.to_le_bytes());
     }
 
     /// The inode with the journal, if it is on this device.

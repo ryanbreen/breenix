@@ -51,6 +51,43 @@ pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
 /// Attributes").
 const XATTR_MAGIC: u32 = 0xEA02_0000;
 
+/// A block of extended attributes as it is on the disk.
+pub(super) struct Shared {
+    block: u32,
+    bytes: [u8; 4096],
+}
+
+impl Shared {
+    /// None if there is no such block at `block`.
+    pub fn read(fs: &Ext2Fs, block: u32) -> Result<Option<Self>, &'static str> {
+        if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
+            return Ok(None);
+        }
+        let mut shared = Self { block, bytes: [0; 4096] };
+        let size = fs.superblock.block_size();
+        super::file::read_ext2_block(fs.device.as_ref(), block, size, &mut shared.bytes[..size])
+            .map_err(super::block_group::device_error("Failed to read inode"))?;
+        Ok((shared.word(0) == XATTR_MAGIC).then_some(shared))
+    }
+
+    fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes([self.bytes[at], self.bytes[at + 1], self.bytes[at + 2], self.bytes[at + 3]])
+    }
+
+    /// How many inodes have it.
+    pub fn sharers(&self) -> u32 {
+        self.word(4)
+    }
+
+    /// Write that it is one inode less.
+    pub fn leave(&mut self, fs: &Ext2Fs) -> Result<(), &'static str> {
+        let (left, size) = (self.sharers() - 1, fs.superblock.block_size());
+        self.bytes[4..8].copy_from_slice(&left.to_le_bytes());
+        super::file::write_ext2_block(fs.device.as_ref(), self.block, size, &self.bytes[..size])
+            .map_err(super::block_group::device_error("Failed to write inode"))
+    }
+}
+
 /// The block of extended attributes of an inode that is gone, across the tries
 /// to give it back.
 struct Attributes {
@@ -88,26 +125,17 @@ impl Attributes {
     /// to be released.
     fn leave(&mut self, fs: &Ext2Fs) -> Result<bool, &'static str> {
         let (block, device) = (self.block, fs.device.as_ref());
-        if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
-            return Ok(true);
-        }
-        let size = fs.superblock.block_size();
-        let mut bytes = [0u8; 4096];
-        super::file::read_ext2_block(device, block, size, &mut bytes[..size])
-            .map_err(super::block_group::device_error("Failed to read inode"))?;
-        let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-        let sharers = word(4);
+        let Some(mut shared) = Shared::read(fs, block)? else { return Ok(true) };
+        let sharers = shared.sharers();
         // A write that failed can have landed. The count never rises, so with
         // less than before it did, or another inode is gone too: then it may
         // stay one too high, which loses a block but never one in use.
-        if word(0) != XATTR_MAGIC || self.sharers.is_some_and(|before| sharers < before) {
+        if self.sharers.is_some_and(|before| sharers < before) {
             return Ok(true);
         }
         if sharers > 1 {
             self.sharers = Some(sharers);
-            bytes[4..8].copy_from_slice(&(sharers - 1).to_le_bytes());
-            super::file::write_ext2_block(device, block, size, &bytes[..size])
-                .map_err(super::block_group::device_error("Failed to write inode"))?;
+            shared.leave(fs)?;
             return Ok(true);
         }
         self.release = Some(super::block_group::OrphanBlockRelease::prepare(device, &[block], &fs.superblock, &fs.block_groups)?);
