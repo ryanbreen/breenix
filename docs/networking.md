@@ -1,4 +1,4 @@
-# Networking: IPv6, name servers, and notices
+# Networking: IPv6, name servers, the firewall, and notices
 
 What a user of Breenix can expect of IPv6 on the Ethernet interface `eth0`, and
 how to try it without a router. The kernel's part is in `kernel/src/net/`, one
@@ -110,6 +110,95 @@ kernel refuses one that could run past its end, go back, or read what it did not
 write, so a run ends after at most 4,096 steps. Other sockets take no program.
 There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
 packet is one call to recvmsg(2).
+
+## The firewall
+
+The kernel filters packets by rules that `nft` sets through nfnetlink. Debian's
+own `nft` works unchanged. `tools/firewall-suite` compares it with Linux, and
+`kernel/src/net/firewall/` has the code, whose interface comes from nft(8), the
+netlink specifications on docs.kernel.org, and recordings of what `nft` sends and
+gets on Debian.
+
+**What works.** Tables of the families `ip`, `ip6`, and `inet`. Chains of type
+`filter` on the hooks `input`, `forward`, and `output`, with a priority and a policy,
+and chains to `jump` and `goto`. Matches on interfaces, protocols, addresses, ports,
+ICMP types, TCP flags, and any other field of the IP and transport headers. `ct state`,
+`ct status`, and `ct direction`. `accept`, `drop`, `reject` with each of its kinds,
+`counter`, `limit`, `log`, comments, and verdict maps. Named sets with intervals and
+timeouts. Handles, `nft -f` as one step that is taken whole or not at all, and
+`nft monitor`.
+
+**What is refused,** with the error that Linux gives for a missing module: NAT, the
+hooks `prerouting`, `postrouting`, and `ingress`, the families `bridge`, `arp`, and
+`netdev`, marks, owners of sockets (`meta skuid`), named counters and limits, sets
+that rules add to, maps to anything but verdicts, concatenations with ranges, `queue`,
+`fib`, `ct count`, `log group`, and matches on IPv6 extension headers, IPv4 and TCP
+options, and Ethernet headers. `tools/firewall-suite/refused.txt` is the list. No rule
+is taken and then ignored.
+
+**Where packets pass.** Each IPv4 and IPv6 packet to this host passes `input` once,
+whole, after its fragments are put together, and before any socket or the kernel's
+own answers see it. Each one from this host passes `output` once, before it is cut
+into fragments: those of sockets, raw sockets included, and those that the kernel
+makes itself, such as resets, ICMP errors, neighbor discovery, and DHCPv6. The
+loopback interface is no exception. These go around the rules:
+
+- packet sockets see what comes in before the rules do, and what they send passes
+  none, as on Linux
+- the kernel's DHCP client for IPv4 hears its server and asks it by frames of its own
+- ARP is not IP
+- on x86-64, a name lookup that the kernel makes once while it starts, before any
+  rule can be set
+
+Breenix does not forward packets, so a chain on `forward` is kept and listed, and no
+packet comes to it.
+
+**Connections.** While a rule asks for `ct`, the kernel follows up to 16,384
+connections. `/proc/sys/net/netfilter/nf_conntrack_count` and `nf_conntrack_max` show
+how many there are and may be. The time that each stays is the default in Linux's
+documentation of its sysctls. A full table gives up the oldest that is not established,
+and drops the packet of a new one when all are, so a flood of SYNs does not push out
+an open connection.
+
+Packets from outside alone make no state. One whose source is this host itself, or an
+address that no host sends from, is dropped before the rules see it, and counts in
+`InAddrErrors` of `/proc/net/snmp` and `Ip6InAddrErrors` of `/proc/net/snmp6`. A
+connection has one end here and the other outside, or both here over `lo`: a packet
+that does not go the way of its end is `invalid`. An ICMP error is `related` only when
+it goes to the sender of the packet that it quotes, and the connection has one from
+there. Its other numbers may be wrong, as on Linux. `tools/firewall-suite/wire.py` asks
+Linux what it says of forged packets. Breenix is stricter where a server loses nothing
+by it:
+
+- an ICMP error about an answer that was never sent is `invalid`, not `related`
+- the one that asks for a TCP connection must acknowledge the answer to the byte. For
+  Linux an acknowledgment that is too low opens it as well, for five days
+- a conversation over UDP that another host began never counts as established when
+  the table is full, so forged questions keep no new connection away
+- dropped as well are a packet from this network's broadcast address, and over IPv6
+  one from this host's own address, from an IPv4-mapped one, and from `::` unless it is
+  ICMPv6 to a group
+
+Unlike Linux, the state does not depend on the transport checksum, a connection whose
+beginning was not seen is not checked against its window, and nothing is set by
+sysctl.
+
+**Times.** An element whose time is over does not exist, for packets, lists, the size
+of its set, and changes alike, and an interval goes as a whole. An element that is
+added again stays as long as it says now, and a set that is added again takes the new
+timeout, and the new size if it has one. All of that is as on Linux, except for three
+things there that still count an element after its time: a chain that only it goes to
+cannot be deleted, `*` cannot have another verdict in a map with intervals, and a set
+of intervals with a size stays full.
+
+**Limits.** Setting or listing rules needs CAP_NET_ADMIN over the machine: root in
+another user namespace has none of it. There may be 128 expressions in a rule, and 16
+chains one inside the other. A `log` line goes to the kernel's log without `MAC=` and
+`UID=`, and when many come at once, some are lost. `reject` answers other hosts over
+IPv4 with at most ten ICMP errors a second, which is the kernel's bound for all of
+them, and drops the rest without a word. TCP resets have no such bound.
+
+The kernel keeps no rules over a restart, and nothing loads `/etc/nftables.conf` yet.
 
 ## Notices of changes
 

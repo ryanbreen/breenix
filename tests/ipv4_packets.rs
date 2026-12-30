@@ -145,7 +145,10 @@ pub mod parts {
 pub fn since_midnight() -> u32 {
     0
 }
-pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link) -> Result<(), TxError> {
+#[allow(dead_code)] // IPv4 takes the least of it.
+#[path = "../tools/test-support/no_firewall.rs"]
+pub mod firewall;
+pub fn enqueue_local_packet(_: Vec<u8>, _: interface::Link, _: firewall::Pass) -> Result<(), TxError> {
     unreachable!("no local delivery is tried again")
 }
 #[path = "../kernel/src/net/ip_options.rs"]

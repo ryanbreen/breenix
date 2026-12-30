@@ -1,10 +1,12 @@
 //! netlink(7) sockets: AF_NETLINK, SOCK_RAW and SOCK_DGRAM alike, for the
-//! protocols NETLINK_ROUTE (rtnetlink(7)) and NETLINK_SOCK_DIAG (sock_diag(7)),
-//! whose groups have nothing to tell here.
+//! protocols NETLINK_ROUTE (rtnetlink(7)), NETLINK_SOCK_DIAG (sock_diag(7)),
+//! whose groups have nothing to tell here, and NETLINK_NETFILTER, of which
+//! nftables is here.
 //!
 //! A send carries its requests out in the sender's thread and queues the
-//! answers (`net::rtnetlink`, `net::sock_diag`), one datagram for each receive.
-//! A socket in a group is told of changes as well (`net::notices`). When a
+//! answers (`net::rtnetlink`, `net::sock_diag`, `net::firewall`), one datagram
+//! for each receive. The firewall's lists are made as they are read. A socket in
+//! a group is told of changes as well (`net::notices`, `net::firewall`). When a
 //! socket has no room for what comes, it loses that, and says so with ENOBUFS
 //! unless NETLINK_NO_ENOBUFS is set, as netlink(7) has it.
 //!
@@ -23,17 +25,21 @@ use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{NETLINK_LIST_MEMBERSHIPS, SOL_NETLINK};
 use super::wait::wait_until;
 use crate::net::netlink::{Options, GROUPS};
-use crate::net::{notices, rtnetlink, sock_diag};
+use crate::net::{firewall, notices, rtnetlink, sock_diag};
+use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EAGAIN, ECONNREFUSED, EINVAL, ENOBUFS, ENOMEM, ENOPROTOOPT, EOPNOTSUPP,
+    EAGAIN, ECONNREFUSED, EINVAL, ENOBUFS, ENOMEM, ENOPROTOOPT, EOPNOTSUPP, EPERM,
 };
 
 /// The libc crate's AF_NETLINK.
 pub const AF_NETLINK: u16 = 16;
 /// Its protocols, also the libc crate's.
-const NETLINK_ROUTE: u16 = 0;
+pub const NETLINK_ROUTE: u16 = 0;
 const NETLINK_SOCK_DIAG: u16 = 4;
+const NETLINK_NETFILTER: u16 = 12;
+/// The group that nftables tells of changes (NFNLGRP_NFTABLES).
+const NFTABLES: u32 = 7;
 // send(2) and recv(2).
 const MSG_OOB: u32 = 0x1;
 const MSG_PEEK: u32 = 0x2;
@@ -61,6 +67,8 @@ struct State {
     rx: VecDeque<(Vec<u8>, u32)>,
     /// What `rx` holds.
     bytes: usize,
+    /// A list of the firewall's that follows `rx`.
+    dump: Option<firewall::Dump>,
 }
 
 /// The open netlink sockets.
@@ -69,7 +77,7 @@ static SOCKETS: IrqSpinLock<Vec<Weak<Socket>>> = IrqSpinLock::new(Vec::new());
 impl State {
     const fn new() -> Self {
         let options = Options { cap_ack: false, ext_ack: false };
-        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0 }
+        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0, dump: None }
     }
 
     /// The socket's address, given one now if it has none.
@@ -85,7 +93,7 @@ impl State {
 
 /// Whether this host has the netlink protocol of this number.
 pub fn has_protocol(protocol: i32) -> bool {
-    matches!(u16::try_from(protocol), Ok(NETLINK_ROUTE | NETLINK_SOCK_DIAG))
+    matches!(u16::try_from(protocol), Ok(NETLINK_ROUTE | NETLINK_SOCK_DIAG | NETLINK_NETFILTER))
 }
 
 pub struct NetlinkSock {
@@ -119,14 +127,15 @@ pub fn proc_state(sk: &Socket) -> Option<(u32, u32, usize)> {
     sock.with_state(|s| (s.port != 0).then_some((s.port, s.groups as u32, s.bytes)))
 }
 
-/// The sockets that notices are for. They are told outside the list's lock,
-/// because the last reference to one may go meanwhile. Thread context.
-pub struct Listeners(Vec<Weak<Socket>>);
+/// The sockets of a protocol that notices are for. They are told outside the
+/// list's lock, because the last reference to one may go meanwhile. Thread
+/// context.
+pub struct Listeners(Vec<Weak<Socket>>, u16);
 
 impl Listeners {
     /// Those there are now, or ENOBUFS without memory for the list.
-    pub fn now() -> Result<Self, i32> {
-        sockets().map(Self)
+    pub fn of(protocol: u16) -> Result<Self, i32> {
+        sockets().map(|sockets| Self(sockets, protocol))
     }
 
     /// Send `notice` to the group with the number `group`. An error says that
@@ -135,7 +144,7 @@ impl Listeners {
         let bit = 1u64 << (group - 1);
         for sk in self.0.iter().filter_map(Weak::upgrade) {
             let SocketProto::Netlink(sock) = &sk.proto else { continue };
-            if sk.protocol != NETLINK_ROUTE || sock.with_state(|s| s.groups & bit) == 0 {
+            if sk.protocol != self.1 || sock.with_state(|s| s.groups & bit) == 0 {
                 continue;
             }
             let queued = notice.as_ref().map_err(|errno| *errno).and_then(|notice| {
@@ -146,6 +155,32 @@ impl Listeners {
             });
             sock.queued(&sk, queued);
         }
+    }
+}
+
+/// One more socket of `protocol` is in a group.
+fn listen(protocol: u16) -> Result<(), i32> {
+    if protocol != NETLINK_NETFILTER {
+        return notices::listen();
+    }
+    // The rules are nobody else's to see (netlink(7)).
+    require(Operation::NetAdmin).map_err(|_| EPERM)?;
+    firewall::listen();
+    Ok(())
+}
+
+/// One less.
+fn unlisten(protocol: u16) {
+    if protocol == NETLINK_NETFILTER { firewall::unlisten() } else { notices::unlisten() }
+}
+
+/// Tell the firewall's listeners of a change, or that it is lost.
+fn tell_nftables(told: Result<Vec<Vec<u8>>, i32>) {
+    // Without memory for the list of sockets nobody can be told even that.
+    let Ok(listeners) = Listeners::of(NETLINK_NETFILTER) else { return };
+    match told {
+        Ok(notices) => notices.into_iter().for_each(|notice| listeners.tell(NFTABLES, &Ok(notice))),
+        Err(errno) => listeners.tell(NFTABLES, &Err(errno)),
     }
 }
 
@@ -200,17 +235,52 @@ impl NetlinkSock {
         sk.common.notify_readable();
     }
 
-    /// Have `f` change the socket's groups, or leave them with an error.
-    fn regroup(&self, f: impl FnOnce(&mut State) -> Result<(), i32>) -> Result<(), i32> {
+    /// Have `f` change the groups of `sk`, or leave them with an error.
+    fn regroup(&self, sk: &Socket, f: impl FnOnce(&mut State) -> Result<(), i32>) -> Result<(), i32> {
         // Listening starts first, so that nothing is missed once the socket is
         // in its groups.
-        notices::listen()?;
+        listen(sk.protocol)?;
         let (before, result, after) = self.with_state(|s| (s.groups, f(s), s.groups));
         // One is counted for a socket in any group.
         for _ in 0..1 + usize::from(before != 0) - usize::from(after != 0) {
-            notices::unlisten();
+            unlisten(sk.protocol);
         }
         result
+    }
+
+    /// Carry out what a program sends to the firewall.
+    fn ask_firewall(&self, sk: &Socket, data: &[u8], port: u32, options: Options) -> Result<(), i32> {
+        let busy = self.with_state(|s| s.dump.is_some());
+        let reply = firewall::answer(data, &firewall::asker(port, options, busy), tell_nftables)?;
+        let bytes = reply.answers.iter().map(Vec::len).sum();
+        self.queue(reply.answers.into_iter(), bytes, 0, sk.common.rcvbuf())?;
+        if let Some(dump) = reply.dump {
+            self.with_state(|s| s.dump = Some(dump));
+        }
+        Ok(())
+    }
+
+    /// Queue the next part of a list when nothing else is there, for a reader
+    /// with this much room.
+    fn list(&self, sk: &Socket, room: usize) -> Result<(), i32> {
+        // One reader makes it, outside the lock, and wakes the others then.
+        let Some(mut dump) = self.with_state(|s| if s.rx.is_empty() { s.dump.take() } else { None }) else {
+            return Ok(());
+        };
+        let room = if room < 4096 { 8192 } else { room.min(32768) };
+        let part = dump.next(room)?;
+        let len = part.len();
+        self.with_state(|s| {
+            s.rx.try_reserve(1).map_err(|_| ENOBUFS)?;
+            s.rx.push_back((part, 0));
+            s.bytes += len;
+            if !dump.is_over() {
+                s.dump = Some(dump);
+            }
+            Ok::<(), i32>(())
+        })?;
+        sk.common.notify_readable();
+        Ok(())
     }
 }
 
@@ -222,7 +292,7 @@ impl ProtoOps for NetlinkSock {
     /// Take the port the caller names, or any for 0, and the groups. Answers go
     /// to the socket that asked, so two may have the same port. One that has a
     /// port keeps it, and a bind that asks for another changes nothing.
-    fn bind(&self, _sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
+    fn bind(&self, sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
         let &SockAddr::Netlink { port, groups } = addr else { return Err(EINVAL) };
         let take = |s: &mut State| {
             if port != 0 && s.port != 0 && s.port != port {
@@ -234,7 +304,7 @@ impl ProtoOps for NetlinkSock {
         if groups == self.with_state(|s| s.groups as u32) {
             return self.with_state(take);
         }
-        self.regroup(|s| {
+        self.regroup(sk, |s| {
             take(s)?;
             // An address has no room for the higher ones.
             s.groups = s.groups >> 32 << 32 | u64::from(groups);
@@ -256,6 +326,11 @@ impl ProtoOps for NetlinkSock {
         }
         msg.dest.as_ref().map_or(Ok(()), to_kernel)?;
         let (port, options) = self.with_state(|s| (s.port(), s.options));
+        if sk.protocol == NETLINK_NETFILTER {
+            let queued = self.ask_firewall(sk, msg.data, port, options);
+            self.queued(sk, queued);
+            return Ok(msg.data.len());
+        }
         let limit = sk.common.rcvbuf();
         let answer = if sk.protocol == NETLINK_SOCK_DIAG { sock_diag::answer } else { rtnetlink::answer };
         let queued = answer(msg.data, port, options, limit).and_then(|answers| {
@@ -278,6 +353,9 @@ impl ProtoOps for NetlinkSock {
             let pending = sk.common.take_error();
             if pending != 0 {
                 return Some(Err(pending));
+            }
+            if let Err(errno) = self.list(sk, msg.cap) {
+                return Some(Err(errno));
             }
             self.with_state(|s| {
                 let (answer, groups) = s.rx.front()?;
@@ -313,11 +391,11 @@ impl ProtoOps for NetlinkSock {
     }
 
     fn poll(&self, sk: &Socket) -> u16 {
-        let readable = self.with_state(|s| !s.rx.is_empty());
+        let readable = self.with_state(|s| !s.rx.is_empty() || s.dump.is_some());
         poll_bits(sk, readable, true, false)
     }
 
-    fn setsockopt(&self, _sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
+    fn setsockopt(&self, sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<(), i32> {
         if level != SOL_NETLINK {
             return Err(ENOPROTOOPT);
         }
@@ -333,7 +411,7 @@ impl ProtoOps for NetlinkSock {
                 let group = u32::try_from(value).ok().filter(|group| (1..=GROUPS).contains(group)).ok_or(EINVAL)?;
                 let bit = 1 << (group - 1);
                 let joins = name == NETLINK_ADD_MEMBERSHIP;
-                return self.regroup(|s| {
+                return self.regroup(sk, |s| {
                     s.groups = if joins { s.groups | bit } else { s.groups & !bit };
                     Ok(())
                 });
@@ -358,12 +436,12 @@ impl ProtoOps for NetlinkSock {
         Ok(())
     }
 
-    fn release(&self, _sk: &Socket) {
+    fn release(&self, sk: &Socket) {
         // The socket the list refers to is gone by now.
         SOCKETS.lock().retain(|sk| sk.strong_count() != 0);
         let last = self.with_state(|s| core::mem::replace(s, State::new()));
         if last.groups != 0 {
-            notices::unlisten();
+            unlisten(sk.protocol);
         }
     }
 }
