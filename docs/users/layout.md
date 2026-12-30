@@ -123,10 +123,12 @@ leaves the files of `/etc` untouched until its pair commits
 `/etc`, on a trial too, because without it sshd allows passwords, and root with a key.
 
 A folder of the layout below `/etc` or `/var` that is missing is made. One that is there keeps its owner and
-mode, with one exception: a folder that the layout gives a group of its own, or a set-group-ID or sticky bit,
-and that is there as `mkdir` leaves one for root (mode 700, 750, or 755, and root's group), gets those of the
-layout, and a line on the console tells of it. Nobody has given such a folder any rights, because a stricter
-mode set with `chmod` leaves the group as it was.
+mode, with one exception: a folder that is there as `mkdir` leaves one for root gets those of the layout, and a
+line on the console tells of it. That is one with root's group and mode 700, 750, or 755 where the layout has a
+group of its own, and one with mode 755 where the layout has root's group and a set-group-ID or sticky bit. Each
+folder is looked at once in the life of a machine, and `/etc/.breenix-folders` names those that were. After that
+it is the administrator's, whatever its mode, so one that somebody makes private stays private. This holds for a
+persistent root. On a root that is the image's, each start gives all folders the owner and mode of the layout.
 
 The standalone `/sbin/etc-reconcile` command reconciles configuration by the same rules without
 clearing live `/tmp` or `/run` contents. `bdev sync-userland --commit` runs it after it has brought the defaults of a
