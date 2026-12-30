@@ -22,7 +22,7 @@ pub fn config() -> interface::NetConfig {
     let mut table = interface::Table::new();
     let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
     let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway);
+    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway).unwrap();
     let mut config = table.config(|| 0);
     config.mtu = MTU.load(core::sync::atomic::Ordering::Relaxed);
     config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);

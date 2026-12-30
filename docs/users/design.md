@@ -281,6 +281,8 @@ administrator's change goes through bprefs-helper:
 | `/var/log/journal` | root:adm 0750 | syslogd's journal for `journalctl`, files 0640 root:adm |
 | `/var/lib`, `/var/spool`, `/var/cache` | root 0755 | Service state |
 | `/var/spool/cron/crontabs` | root 0700 | Personal tables are root-owned, mode 0600, and published by rename. |
+| `/var/spool/cron/atjobs` | root:daemon 1770 | The jobs of `at` and `batch`. Each file belongs to whose job it is. |
+| `/var/spool/mqueue-client` | root:mail 2770 | The letters that `sendmail` could not send at once. `/etc/cron.d/sendmail` tries them again every ten minutes. |
 | `/run` | root 0755 | Emptied by init before services start |
 | `/opt`, `/srv` | root 0755 | Empty |
 | `/dev`, `/proc` | virtual | As in section 2 |
@@ -389,7 +391,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `umask` | `umask-file`, `umask-dir`, `umask-fork`, `umask-threads` |
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
-| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, crontab, and bprefs-helper set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-ok`, `su-dash-env`, `su-logged` |
+| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, crontab, and bprefs-helper set-user-ID root, plus wall and write set-group-ID tty, at, atq, atrm, and batch set-group-ID daemon, and sendmail set-group-ID mail), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-ok`, `su-dash-env`, `su-logged` |
 | `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-last-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |

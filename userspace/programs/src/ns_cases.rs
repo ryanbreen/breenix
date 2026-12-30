@@ -474,6 +474,15 @@ fn run(case: fn(), user: bool) -> String {
         close(ends[0].into());
         sc(nr::DUP3, &[ends[1] as u64, 1, 0]);
         close(ends[1].into());
+        // What the runner has need not be what the cases ask for: a service or PID 1 may ignore SIGHUP, SIGINT, and
+        // SIGQUIT, and has no supplementary group, where a login of root has group 0.
+        for signal in 1..=3 {
+            let default = [0u64; 4];
+            sc(nr::RT_SIGACTION, &[signal, default.as_ptr() as u64, 0, 8]);
+        }
+        if !user {
+            sc(nr::SETGROUPS, &[1, [0u32].as_ptr() as u64]);
+        }
         if user && become_user(1000, 1000, &[10, 1000]) != 0 {
             line("cannot become user 1000".into());
             return 1;

@@ -1,4 +1,9 @@
-# kind path mode uid gid (relative to the root), or link path target
+# kind path mode uid gid (relative to the root), link path target, or group name gid
+# The groups that own something below. A machine that lacks one gets it, too.
+group daemon 1
+group adm 4
+group tty 5
+group mail 8
 dir bin 0755 0 0
 dir sbin 0755 0 0
 dir usr 0755 0 0
@@ -43,6 +48,10 @@ dir etc/nginx/sites-available 0755 0 0
 dir etc/nginx/sites-enabled 0755 0 0
 dir etc/nginx/snippets 0755 0 0
 dir etc/sudoers.d 0750 0 0
+# What the kernel mounts on before init runs. Names below a mount cannot be made by their path.
+dir dev 0755 0 0
+dir proc 0555 0 0
+dir sys 0555 0 0
 dir root 0700 0 0
 dir home 0755 0 0
 dir media 0755 0 0
@@ -63,6 +72,8 @@ dir var/mail 1777 0 8
 dir var/spool 0755 0 0
 dir var/spool/cron 0755 0 0
 dir var/spool/cron/crontabs 0700 0 0
+dir var/spool/cron/atjobs 1770 0 1
+dir var/spool/mqueue-client 2770 0 8
 dir var/cache 0755 0 0
 dir var/cache/locate 0755 0 0
 dir run 0755 0 0
@@ -75,8 +86,10 @@ file etc/login.defs 0644 0 0
 file etc/nsswitch.conf 0644 0 0
 file etc/shells 0644 0 0
 file etc/bash.bashrc 0644 0 0
+file etc/at.deny 0644 0 0
 file etc/cron.d/locate 0644 0 0
 file etc/cron.d/logrotate 0644 0 0
+file etc/cron.d/sendmail 0644 0 0
 file etc/cron.d/sysstat 0644 0 0
 file etc/fstab 0644 0 0
 file etc/hostname 0644 0 0
@@ -469,7 +482,7 @@ bin ip usr/bin 0755 0
 bin netstat usr/bin 0755 0
 bin route usr/sbin 0755 0
 bin ftp usr/bin 0755 0
-bin sendmail usr/sbin 0755 0
+bin sendmail usr/sbin 2755 8
 bin telnet usr/bin 0755 0
 bin tftp usr/bin 0755 0
 bin uudecode usr/bin 0755 0
@@ -679,6 +692,11 @@ bin sudo usr/bin 4755 0
 bin sudoedit usr/bin 4755 0
 bin sudoreplay usr/bin 0755 0
 bin crontab usr/bin 4755 0
+bin at usr/bin 2755 1
+bin atq usr/bin 2755 1
+bin atrm usr/bin 2755 1
+bin batch usr/bin 2755 1
+bin atd usr/sbin 0755 0
 bin logrotate usr/sbin 0755 0
 bin anacron usr/sbin 0755 0
 bin cron usr/sbin 0755 0
