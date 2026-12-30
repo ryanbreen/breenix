@@ -128,8 +128,9 @@ after that.
 A thread without a tracer pays nothing of its own: system call entry tests the same word as for
 [seccomp](seccomp.md), and the return the word that it tests for signals. `bbench getpid` in two guests on one ARM64
 machine, one with main's kernel and one with this, called in turn: 100 pairs of 2,000,000 calls gave a median ratio of 1.006 and
-100 more 1.018, both within the spread of the pairs (quartiles 0.991 to 1.024, and 1.005 to 1.032). x86-64 is
-not measured. While no thread at all is traced, a wait and an exit look for none (`ptrace::any`).
+100 more 1.018, both within the spread of the pairs (quartiles 0.991 to 1.024, and 1.005 to 1.032). On an
+x86-64 server, beside the kernel of the evening before, which had none of this: a turn of a pipe between two threads 7.03 to 7.06 us and 7.05 to 7.11, fork and exit 85.0 to
+85.5 us and 85.9 to 86.2, a new thread 42.4 to 42.8 us and 42.4 to 42.5, and getpid 257 ns and 255. While no thread at all is traced, a wait and an exit look for none (`ptrace::any`).
 
 ## Differences from Linux
 

@@ -70,7 +70,7 @@ end: killed KILL
 take out: 0
 stop TRAP: at after, TRAP code 1, address here
 the child ran on true
-stop CHLD: at after, CHLD code 3, address elsewhere
+stop CHLD: at after, CHLD code 2, address elsewhere
 end: killed KILL
 take out: 0
 stop TRAP fork: at after, TRAP code 261, address -

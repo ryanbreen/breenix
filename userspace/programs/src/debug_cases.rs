@@ -353,6 +353,9 @@ fn step_signals() -> String {
 /// A child that a stepped program makes is not stepped, traced or not.
 fn step_children() -> String {
     let mut log = String::new();
+    // SIGCHLD says whether a core was written, which the machine decides. One byte is enough for none.
+    const PRLIMIT64: u64 = if cfg!(target_arch = "x86_64") { 302 } else { 261 };
+    sc(PRLIMIT64, &[0, 4, [1u64, 1].as_ptr() as u64, 0]);
     for options in [0, O_FORK] {
         let pid = held(options, || { walk(); });
         run_to(&mut log, pid, debug_call as *const () as u64);

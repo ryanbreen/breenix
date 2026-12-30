@@ -22,11 +22,12 @@ and `kernel/src/arch_impl/aarch64/syscall_entry.rs` (ARM64).
 
 ## Cost on the path
 
-Entry has no new test, and a switch on ARM64 one load. The return has none either, and the check no longer saves the registers that only its loop
+Entry has no new test, and a switch one test. The return has none either, and the check no longer saves the registers that only its loop
 uses. There is no logging, lock, allocation, formatting, page-table work, or I/O on the path of a thread that nobody traces.
-[ptrace](../users/ptrace.md#cost) has the numbers for ARM64. x86-64 is not measured.
+[ptrace](../users/ptrace.md#cost) has the numbers for both architectures.
 
 ## Boot evidence
 
 An ARM64 guest ran the users suite's `ptrace` cases, `strace`'s own suite, and `enosys`'s, with `strace` used by hand. The numbers are in the
-pull request. x86-64 is built, and has not booted with this change.
+pull request. An x86-64 server ran the same `ptrace` cases, the suites
+`memory` and `threads`, and the namespace cases, and gdb with breakpoints, steps, and watched addresses.
