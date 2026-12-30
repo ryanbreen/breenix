@@ -140,8 +140,11 @@ impl Kernel {
         let mut lines = String::new();
         let now = self.now.get() * 1_000_000;
         let mut note = |log: &crate::expr::Log, packet: &Packet, _: Hook| lines += &format!("{}\n", Line { log, packet });
-        let mut around = Around { seen, clock: &|| now, cpu: 0, log: &mut note };
-        let outcome = run(&self.current(), hook, packet, &mut around);
+        let mut around = Around { seen, clock: &|| now, cpu: 0, log: &mut note, choice: None };
+        let rules = self.current();
+        let starts = rules.starts(hook, packet.v6);
+        let list = [starts.raw(), starts.before(), starts.after()].concat();
+        let outcome = run(&rules, hook, &list, packet, &mut around);
         (outcome, lines)
     }
 }

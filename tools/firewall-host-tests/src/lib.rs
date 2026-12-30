@@ -12,11 +12,14 @@ mod messages;
 mod readers;
 mod rules;
 mod support;
+mod translation;
 
 #[path = "../../../kernel/src/net/firewall/expr.rs"]
 mod expr;
 #[path = "../../../kernel/src/net/firewall/log.rs"]
 mod log;
+#[path = "../../../kernel/src/net/firewall/nat.rs"]
+mod nat;
 #[path = "../../../kernel/src/net/firewall/nfnetlink.rs"]
 mod nfnetlink;
 #[path = "../../../kernel/src/net/firewall/ruleset.rs"]

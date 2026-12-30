@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::netlink::{differences, Row};
-use super::{inet6, nd_timer, rtnetlink};
+use super::{firewall, inet6, nd_timer, rtnetlink};
 use crate::socket::netlink::{Listeners, NETLINK_ROUTE};
 use crate::sync::SleepLock;
 
@@ -55,8 +55,9 @@ pub fn unlisten() {
 }
 
 /// Something may have changed. Thread or softirq context, with no lock of `net`
-/// held.
+/// held. The firewall asks for the addresses then, listener or not.
 pub fn changed() {
+    firewall::readdressed();
     if LISTENERS.load(Ordering::Acquire) != 0 {
         nd_timer::note(Some(0));
     }
@@ -65,6 +66,8 @@ pub fn changed() {
 /// Tell the listeners what changed since the last time. `kndiscd` does it after
 /// each of its passes.
 pub fn tell() {
+    // An address whose time is over goes in such a pass.
+    firewall::readdressed();
     // Without a listener there never was one, or its list is still here.
     let mut known = known().lock();
     if LISTENERS.load(Ordering::Acquire) == 0 {

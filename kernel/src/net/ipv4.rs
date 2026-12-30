@@ -7,11 +7,11 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
-use super::firewall::{self, Pass, Seen};
+use super::firewall::{self, Goes, Journey, Pass, Seen};
 use super::interface::Link;
 use super::ip_options::Options;
 use super::ipv6::Marks;
-use super::{icmp, igmp, parts};
+use super::{forward, icmp, igmp, parts};
 use crate::socket::icmp::Watchers;
 
 /// IPv4 header minimum size (no options)
@@ -32,6 +32,15 @@ pub const DEFAULT_TTL: u8 = 64;
 /// Whether `addr` is a group's (RFC 5771).
 pub fn is_multicast(addr: [u8; 4]) -> bool {
     addr[0] & 0xf0 == 0xe0
+}
+
+/// Whether no host passes on a packet from or to `addr`, because it is of one host
+/// or one link, of a group, or of nobody: groups, and what IANA's registry of
+/// special-purpose addresses has as reserved by the protocol and not forwardable (RFC
+/// 6890). It has other kinds that are not to be forwarded, such as those for
+/// documentation, and those are left to rules, as on Linux.
+pub fn never_passes(addr: [u8; 4]) -> bool {
+    matches!(addr, [0 | 127 | 224.., ..] | [169, 254, ..] | [192, 0, 0, 170 | 171])
 }
 
 /// What the sender of a packet may choose of its header, and of the way of one
@@ -280,26 +289,44 @@ pub enum Handled {
     Retry,
 }
 
+/// How a packet came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// From the local delivery queue.
+    Loopback,
+    /// In a frame to this host.
+    Frame,
+    /// In a frame to a group, or to all.
+    Many,
+}
+
+impl By {
+    fn frame(frame: &EthernetFrame) -> Self {
+        if frame.dst_mac[0] & 1 == 0 { Self::Frame } else { Self::Many }
+    }
+}
+
 /// Handle an incoming IPv4 packet
-pub fn handle_ipv4(_eth_frame: &EthernetFrame, ip: &Ipv4Packet) {
+pub fn handle_ipv4(frame: &EthernetFrame, ip: &Ipv4Packet) {
     // A frame from the NIC is not kept for another try: one that finds its
     // receive structure held is lost, as a congested network loses it.
-    let _ = handle_ipv4_packet(ip, false, &mut Pass::default(), || super::tcp::handle_tcp(ip, ip.payload));
+    let _ = handle_ipv4_packet(ip, By::frame(frame), &mut Pass::default(), || super::tcp::handle_tcp(ip, ip.payload));
 }
 
 /// Only the kernel's local-delivery queue may supply loopback addresses.
 /// Ethernet addresses cannot establish this provenance: peers can spoof them.
 pub fn handle_loopback_ipv4(ip: &Ipv4Packet, pass: &mut Pass) -> Handled {
-    handle_ipv4_packet(ip, true, pass, || super::tcp::handle_tcp(ip, ip.payload))
+    handle_ipv4_packet(ip, By::Loopback, pass, || super::tcp::handle_tcp(ip, ip.payload))
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "breenix"))]
 pub(super) fn handle_ipv4_frames(
+    ethernet: &EthernetFrame,
     ip: &Ipv4Packet,
     frame: &crate::drivers::virtio::net_mmio::RxFrame,
     batch: &mut super::tcp::RxBatch,
 ) {
-    let _ = handle_ipv4_packet(ip, false, &mut Pass::default(), || {
+    let _ = handle_ipv4_packet(ip, By::frame(ethernet), &mut Pass::default(), || {
         batch.add(
             ip,
             &frame.frames,
@@ -310,8 +337,8 @@ pub(super) fn handle_ipv4_frames(
     });
 }
 
-fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool, pass: &mut Pass, on_tcp: impl FnOnce()) -> Handled {
-    let event = match deliver(ip, local_delivery, pass, on_tcp) {
+fn handle_ipv4_packet(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnOnce()) -> Handled {
+    let event = match deliver(ip, by, pass, on_tcp) {
         // Offered again unchanged, and counted when it is taken.
         Ok(Handled::Retry) => return Handled::Retry,
         Ok(Handled::Done) => Mib::IpInDelivers,
@@ -322,13 +349,10 @@ fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool, pass: &mut Pass, on
     Handled::Done
 }
 
-/// Give a packet to its protocol, or name the reason it is discarded.
-fn deliver(
-    ip: &Ipv4Packet,
-    local_delivery: bool,
-    pass: &mut Pass,
-    on_tcp: impl FnOnce(),
-) -> Result<Handled, Mib> {
+/// Give a packet to its protocol, or to the way to another host, or name the
+/// reason it is discarded.
+fn deliver(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
+    let local_delivery = by == By::Loopback;
     let config = super::config();
     // What no other host can have sent: to or from 127/8, or from a group or
     // everybody (RFC 1122 section 3.2.1.3), or from this host, which hears itself
@@ -353,28 +377,75 @@ fn deliver(
         return Ok(Handled::Done);
     }
 
-    let to_many = super::is_broadcast_addr_in(&config, ip.dst_ip)
+    let mut journey = Journey::default();
+    if firewall::sees_arrivals(pass) {
+        if ip.is_fragment() && firewall::joins() {
+            return join(ip, by, pass);
+        }
+        match firewall::arrives(ip.bytes, false, ip.link, pass, &mut journey) {
+            Goes::On => {}
+            Goes::Nowhere => return Err(Mib::IpInDiscards),
+            Goes::As(changed) => {
+                let link = ip.link;
+                let ip = Ipv4Packet::parse(&changed).ok_or(Mib::IpInDiscards)?;
+                if ip.dst_ip[0] == 127 {
+                    return Err(Mib::IpInAddrErrors);
+                }
+                let ip = Ipv4Packet { link, ..ip };
+                return lost(on_its_way(&config, &ip, by, pass, &mut journey, || super::tcp::handle_tcp(&ip, ip.payload)));
+            }
+        }
+    }
+    on_its_way(&config, ip, by, pass, &mut journey, on_tcp)
+}
+
+/// A packet that is not as it came cannot be offered again as it came: one whose
+/// receive structure is held is lost.
+fn lost(handled: Result<Handled, Mib>) -> Result<Handled, Mib> {
+    if handled == Ok(Handled::Retry) { Err(Mib::IpInDiscards) } else { handled }
+}
+
+/// Take a fragment, and what it completes.
+fn join(ip: &Ipv4Packet, by: By, pass: &mut Pass) -> Result<Handled, Mib> {
+    if let Some((whole, longest)) = parts::take4(ip) {
+        deliver_whole(whole, ip.link, by, pass.joined(longest));
+    }
+    Err(Mib::IpReasmReqds)
+}
+
+/// `deliver`, for a packet whose destination is settled.
+fn on_its_way(
+    config: &super::NetConfig,
+    ip: &Ipv4Packet,
+    by: By,
+    pass: &mut Pass,
+    journey: &mut Journey,
+    on_tcp: impl FnOnce(),
+) -> Result<Handled, Mib> {
+    let to_many = super::is_broadcast_addr_in(config, ip.dst_ip)
         || is_multicast(ip.dst_ip) && igmp::joined(ip.link, ip.dst_ip);
 
     // Check if this packet is for us (accept our IP or loopback addresses)
-    if !super::is_local_addr_in(&config, ip.dst_ip) && !to_many {
-        // Not for us, ignore (we don't do routing)
-        return Err(Mib::IpInAddrErrors);
+    if !super::is_local_addr_in(config, ip.dst_ip) && !to_many {
+        if by != By::Frame || !firewall::forwards(false) {
+            return Err(Mib::IpInAddrErrors);
+        }
+        if ip.is_fragment() && firewall::joins() {
+            return join(ip, by, pass);
+        }
+        return Err(forward::forward4(config, ip, pass, journey));
     }
 
     if ip.is_fragment() {
-        if let Some(whole) = parts::take4(ip) {
-            deliver_whole(whole, ip.link, local_delivery, *pass);
-        }
-        return Err(Mib::IpReasmReqds);
+        return join(ip, by, pass);
     }
     if ip.header.len() == IPV4_HEADER_MIN_SIZE {
-        return hand_over(ip, to_many, pass, on_tcp);
+        return hand_over(ip, to_many, pass, journey, on_tcp);
     }
     // A stranger's source route would have this host help it hide where it is
     // (RFC 6274 section 3.13.2.3): Linux drops those as a host too.
     let options = ip.options().ok_or(Mib::IpInHdrErrors)?;
-    if options.is_routed() && !local_delivery {
+    if options.is_routed() && by != By::Loopback {
         return Err(Mib::IpInDiscards);
     }
     let at = if to_many { config.ip_addr } else { ip.dst_ip };
@@ -390,16 +461,31 @@ fn deliver(
     header[10..12].copy_from_slice(&checksum.to_be_bytes());
     let ip = Ipv4Packet::parse(&whole).map(|noted| Ipv4Packet { link: ip.link, ..noted });
     let ip = ip.ok_or(Mib::IpInHdrErrors)?;
-    hand_over(&ip, to_many, pass, || super::tcp::handle_tcp(&ip, ip.payload))
+    hand_over(&ip, to_many, pass, journey, || super::tcp::handle_tcp(&ip, ip.payload))
 }
 
 /// Give a whole packet for this host, which the firewall lets in, to its protocol,
 /// and to the raw sockets that take the protocol. One sent `to_many` draws no
 /// answer.
-fn hand_over(ip: &Ipv4Packet, to_many: bool, pass: &mut Pass, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
-    if !firewall::admits4(ip, pass) {
-        return Err(Mib::IpInDiscards);
+fn hand_over(
+    ip: &Ipv4Packet,
+    to_many: bool,
+    pass: &mut Pass,
+    journey: &mut Journey,
+    on_tcp: impl FnOnce(),
+) -> Result<Handled, Mib> {
+    match firewall::admits4(ip, pass, journey) {
+        Goes::On => give(ip, to_many, on_tcp),
+        Goes::Nowhere => Err(Mib::IpInDiscards),
+        Goes::As(changed) => {
+            let now = Ipv4Packet::parse(&changed).ok_or(Mib::IpInDiscards)?;
+            let now = Ipv4Packet { link: ip.link, ..now };
+            lost(give(&now, to_many, || super::tcp::handle_tcp(&now, now.payload)))
+        }
     }
+}
+
+fn give(ip: &Ipv4Packet, to_many: bool, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
     // ICMP's own sockets are looked up with its message.
     let raw = if ip.protocol == PROTOCOL_ICMP { Watchers::NONE } else { Watchers::of_protocol(ip.protocol) };
     // UDP can ask for another try, so it comes first.
@@ -438,11 +524,11 @@ fn hand_over(ip: &Ipv4Packet, to_many: bool, pass: &mut Pass, on_tcp: impl FnOnc
 
 /// Deliver a packet put together from its fragments, whose last one came by
 /// `link`: at once, or from the loopback queue when a registry it needs is held.
-fn deliver_whole(whole: Vec<u8>, link: Link, local_delivery: bool, mut pass: Pass) {
+fn deliver_whole(whole: Vec<u8>, link: Link, by: By, mut pass: Pass) {
     let Some(ip) = Ipv4Packet::parse(&whole).map(|ip| Ipv4Packet { link, ..ip }) else {
         return;
     };
-    match deliver(&ip, local_delivery, &mut pass, || super::tcp::handle_tcp(&ip, ip.payload)) {
+    match deliver(&ip, by, &mut pass, || super::tcp::handle_tcp(&ip, ip.payload)) {
         // Full, the queue loses it, as a wire can.
         Ok(Handled::Retry) => drop(super::enqueue_local_packet(whole, link, pass)),
         Ok(Handled::Done) => counters::count(Mib::IpInDelivers),

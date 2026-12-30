@@ -39,6 +39,29 @@ mod net {
             pub fn set_most(_: u32) {}
         }
     }
+    /// The settings of forwarding, as they are written.
+    pub mod forward {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum Setting {
+            Forwards4,
+            Forwards6,
+            Redirects,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum Place {
+            All,
+            Default,
+            Ethernet,
+            Loopback,
+        }
+        static SETTINGS: std::sync::Mutex<[[i32; 4]; 3]> = std::sync::Mutex::new([[0; 4], [0; 4], [1; 4]]);
+        pub fn get(setting: Setting, place: Place) -> i32 {
+            SETTINGS.lock().unwrap()[setting as usize][place as usize]
+        }
+        pub fn set(setting: Setting, place: Place, value: i32) {
+            SETTINGS.lock().unwrap()[setting as usize][place as usize] = value;
+        }
+    }
     pub mod inet6 {
         pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
         pub fn set_key(key: [u8; 16]) {
@@ -330,9 +353,11 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         writable,
         [
             "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
-            "drop_caches", "flush", "hostname", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
+            "drop_caches", "flush", "forwarding", "forwarding", "forwarding", "forwarding", "forwarding", "forwarding",
+            "forwarding", "forwarding", "hostname", "ip_forward", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
             "max_queued_events", "max_user_instances", "max_user_namespaces", "max_user_watches", "max_uts_namespaces",
-            "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk", "stable_secret",
+            "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
+            "send_redirects", "send_redirects", "send_redirects", "send_redirects", "stable_secret",
             "swappiness", "tcp_max_tw_buckets", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );

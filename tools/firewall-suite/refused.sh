@@ -20,16 +20,20 @@ n 'add table arp a'
 n 'add table netdev d'
 nft add table inet filter
 n 'add chain inet filter mangle { type route hook output priority mangle; }'
-n 'add chain inet filter pre { type filter hook prerouting priority 0; }'
-n 'add chain inet filter post { type filter hook postrouting priority 0; }'
-n 'add chain inet filter nat { type nat hook postrouting priority srcnat; }'
 n 'add chain inet filter ing { type filter hook ingress device lo priority 0; }'
-for f in arp-filter bridge-filter ct_helpers inet-nat ipv4-mangle ipv4-nat ipv4-raw ipv6-mangle ipv6-nat ipv6-raw \
-	load_balancing nat netdev-ingress secmark; do
+for f in arp-filter bridge-filter ct_helpers ipv4-mangle ipv6-mangle load_balancing nat netdev-ingress secmark; do
 	n -f "/usr/share/doc/nftables/examples/$f.nft"
 done
 nft flush ruleset
 nft 'add table inet t; add chain inet t c { type filter hook input priority 0; }'
+nft 'add table inet n; add chain inet n pre { type nat hook prerouting priority dstnat; }'
+nft 'add chain inet n post { type nat hook postrouting priority srcnat; }'
+n 'add map inet n to { type inet_service : ipv4_addr; }'
+n 'add rule inet n pre dnat ip to tcp dport map { 80 : 1.1.1.1, 81 : 1.1.1.2 }'
+n 'add rule inet n pre redirect to tcp dport map { 80 : 8080, 81 : 8081 }'
+n 'add rule inet n pre dnat ip prefix to ip daddr map { 10.0.0.0/24 : 10.1.0.0/24 }'
+n 'add rule inet n post snat ip prefix to 1.2.3.0/24'
+nft delete table inet n
 n 'add counter inet t x'
 n 'add limit inet t l { rate 5/second }'
 n 'add set inet t dyn { type ipv4_addr; flags dynamic, timeout; timeout 1m; }'
@@ -41,8 +45,6 @@ n 'add set inet t cat { type ipv4_addr . inet_service; flags interval; elements 
 while IFS= read -r rule; do
 	n add rule inet t c "$rule"
 done <<'EOF'
-masquerade
-dnat ip to 1.2.3.4
 queue
 queue num 3 bypass
 notrack

@@ -45,9 +45,9 @@ pub fn forget() {
 }
 
 /// Take `ip`, a fragment for this host whose header is intact: the packet it
-/// completes. Each fragment before the last has a multiple of 8 bytes, and none
+/// completes, and how long its longest fragment was. Each fragment before the last has a multiple of 8 bytes, and none
 /// reaches past the longest packet.
-pub fn take4(ip: &Ipv4Packet) -> Option<Vec<u8>> {
+pub fn take4(ip: &Ipv4Packet) -> Option<(Vec<u8>, usize)> {
     let start = usize::from(ip.flags_fragment & 0x1fff) * 8;
     let more = ip.flags_fragment & MORE_FRAGMENTS != 0;
     let end = ip.header.len() + start + ip.payload.len();
@@ -65,7 +65,7 @@ pub fn take4(ip: &Ipv4Packet) -> Option<Vec<u8>> {
     let packet = take(key, piece, &IPV4, super::monotonic_ns() / 1_000_000)?;
     let whole = whole(&packet);
     counters::count(if whole.is_some() { Mib::IpReasmOKs } else { Mib::IpReasmFails });
-    whole
+    Some((whole?, packet.longest()))
 }
 
 /// The packet `partial` makes, with the header of its first fragment. None

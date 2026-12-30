@@ -106,6 +106,11 @@ impl Partial {
         self.pieces.iter().map(|piece| &piece.packet[..])
     }
 
+    /// How long the longest of those is.
+    pub fn longest(&self) -> usize {
+        self.packets().map(<[u8]>::len).max().unwrap_or(0)
+    }
+
     /// The first `head` bytes of the first packet, and what all of them carry
     /// behind it. Only of one that `take` found complete. None without memory
     /// for it.

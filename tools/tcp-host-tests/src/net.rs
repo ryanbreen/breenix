@@ -26,6 +26,15 @@ pub mod ip;
 #[path = "../../../kernel/src/net/ip_options.rs"]
 pub mod ip_options;
 #[allow(dead_code)] // The packets around TCP's segments.
+/// No firewall knows a connection.
+mod firewall {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Seen {}
+}
+#[allow(dead_code)] // Nothing is forwarded.
+#[path = "../../test-support/no_arp_pending.rs"]
+pub mod arp_pending;
+#[allow(dead_code)] // The packets around TCP's segments.
 #[path = "../../../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
 #[allow(dead_code)] // The packets around TCP's segments.

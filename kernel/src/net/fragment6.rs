@@ -5,6 +5,7 @@
 
 use alloc::vec::Vec;
 
+use super::arp_pending::Forwarded;
 use super::interface::Link;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload, FRAGMENT, HEADER_SIZE, PAYLOAD_MAX};
 use super::reassembly::{Key, Partial, Piece, Rules};
@@ -23,11 +24,13 @@ pub const RULES: Rules = Rules { timeout_ms: 60_000, pieces: 64 };
 pub struct Packets {
     pub first: Vec<u8>,
     rest: Vec<Vec<u8>>,
+    /// Another host's that this one sends on.
+    pub forwarded: Option<Forwarded>,
 }
 
 impl Packets {
     pub const fn one(packet: Vec<u8>) -> Self {
-        Self { first: packet, rest: Vec::new() }
+        Self { first: packet, rest: Vec::new(), forwarded: None }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Vec<u8>> {
@@ -79,6 +82,49 @@ pub fn cut(
     let mut packets = Packets::one(build(0)?);
     packets.rest.try_reserve_exact(message.len() / step).map_err(|_| TxError::NoBufs)?;
     for start in (step..message.len()).step_by(step) {
+        packets.rest.push(build(start)?);
+    }
+    Ok(packets)
+}
+
+/// `packet`, which is whole, in fragments of at most `mtu` bytes. The headers that
+/// each router reads are in each of them (section 4.5).
+pub fn split(packet: &[u8], mtu: usize, id: u32) -> Result<Packets, TxError> {
+    if packet.len() < HEADER_SIZE {
+        return Err(TxError::MsgSize);
+    }
+    // Where the header after those is named, and where it starts.
+    let (mut named_at, mut at) = (ipv6::NEXT_HEADER_AT, HEADER_SIZE);
+    let (mut name, mut here) = (named_at, at);
+    while let Some(header) = ipv6::chained(packet[name], &packet[here..]) {
+        let read = ipv6::is_for_routers(packet[name]);
+        (name, here) = (here, here + header.len());
+        if read {
+            (named_at, at) = (name, here);
+        }
+    }
+    let (head, data) = packet.split_at(at);
+    let step = mtu.saturating_sub(at + FRAGMENT_HEADER) & !7;
+    if step == 0 {
+        return Err(TxError::MsgSize);
+    }
+    let build = |start: usize| -> Result<Vec<u8>, TxError> {
+        let part = &data[start..data.len().min(start + step)];
+        let more = if start + part.len() < data.len() { MORE } else { 0 };
+        let mut packet = Vec::new();
+        packet.try_reserve_exact(at + FRAGMENT_HEADER + part.len()).map_err(|_| TxError::NoBufs)?;
+        packet.extend_from_slice(head);
+        packet[named_at] = FRAGMENT;
+        packet[4..6].copy_from_slice(&((at - HEADER_SIZE + FRAGMENT_HEADER + part.len()) as u16).to_be_bytes());
+        packet.extend_from_slice(&[head[named_at], 0]);
+        packet.extend_from_slice(&(start as u16 | more).to_be_bytes());
+        packet.extend_from_slice(&id.to_be_bytes());
+        packet.extend_from_slice(part);
+        Ok(packet)
+    };
+    let mut packets = Packets::one(build(0)?);
+    packets.rest.try_reserve_exact(data.len() / step).map_err(|_| TxError::NoBufs)?;
+    for start in (step..data.len()).step_by(step) {
         packets.rest.push(build(start)?);
     }
     Ok(packets)

@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, Name};
 use super::netdevice::{self, Change, Device};
-use super::{arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp};
+use super::{forward, arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -282,7 +282,8 @@ pub fn proc_net_arp() -> Result<String, i32> {
 /// /proc/net/snmp.
 pub fn proc_net_snmp() -> Result<String, i32> {
     let mut out = String::new();
-    counters::snmp(&mut out, super::ipv4::DEFAULT_TTL, &tcp::snmp_counters())?;
+    let forwards = forward::get(forward::Setting::Forwards4, forward::Place::All) != 0;
+    counters::snmp(&mut out, super::ipv4::DEFAULT_TTL, forwards, &tcp::snmp_counters())?;
     Ok(out)
 }
 

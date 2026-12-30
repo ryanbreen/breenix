@@ -7,14 +7,18 @@
 //!
 //! What `run.rs` relies on is settled here: a rule goes only to a chain that is
 //! there and on no hook, no way from a hook goes in a circle or deeper than
-//! `DEPTH`, and no packet can meet more than `WORK` rules at a hook.
+//! `DEPTH`, no packet can meet more than `WORK` rules at a hook, and what a rule
+//! does can be done at each hook that leads to it.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::expr::{read_list, Base, Expr, Named, Names, Scope, Verdict, Written, NAME, REGISTERS, USERDATA};
+use super::expr::{
+    read_list, Base, Expr, Named, Names, Scope, Verdict, Written, DISGUISES, MASQUERADES, NAME, REDIRECTS, REGISTERS,
+    REJECTS, USERDATA,
+};
 use super::set::{self, Element, New, Set};
 use super::wire::{copied, Attribute, Attributes, Fault};
 use crate::syscall::errno::{
@@ -46,11 +50,36 @@ const APPEND: u16 = 0x800;
 /// Where packets pass, by the numbers of the hooks of `inet`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
+    /// All that comes, before its way is chosen.
+    Prerouting = 0,
     Input = 1,
-    /// Nothing is forwarded, so nothing passes here.
+    /// From one host to another.
     Forward = 2,
     Output = 3,
+    /// All that leaves.
+    Postrouting = 4,
 }
+
+impl Hook {
+    /// What the rules of its chains, which translate with `nat`, can do.
+    fn can(self, nat: bool) -> u8 {
+        let rejects = if self == Self::Postrouting { 0 } else { REJECTS };
+        rejects
+            | match self {
+                Self::Prerouting | Self::Output if nat => REDIRECTS,
+                Self::Input if nat => DISGUISES,
+                Self::Postrouting if nat => DISGUISES | MASQUERADES,
+                _ => 0,
+            }
+    }
+}
+
+/// The priorities before which connections are not known yet, and at which
+/// destinations and sources are translated, whatever is a chain's of type nat
+/// (nft(8), "CHAINS", and by experiment).
+const TRACKING: i32 = -200;
+const DESTINATIONS: i32 = -100;
+const SOURCES: i32 = 100;
 
 /// A table that does nothing for now.
 const DORMANT: u32 = 1;
@@ -73,6 +102,8 @@ pub struct Table {
 #[derive(Clone, Copy, Debug)]
 pub struct Start {
     pub hook: Hook,
+    /// It sees the first packet of a connection alone, to translate it.
+    pub nat: bool,
     pub priority: i32,
     /// What becomes of a packet that no rule decides on.
     pub drops: bool,
@@ -96,6 +127,8 @@ pub struct Rule {
     pub exprs: Vec<Expr>,
     /// It goes to another chain, or looks into a map that may.
     leads: bool,
+    /// `Expr::needs` of all of them.
+    needs: u8,
 }
 
 #[derive(Debug, Default)]
@@ -105,15 +138,49 @@ pub struct Ruleset {
     /// By their places, which stay while they are there.
     chains: Vec<Option<Arc<Chain>>>,
     sets: Vec<Option<Arc<Set>>>,
-    /// The chains at input and output, for IPv4 and IPv6, in their order.
-    starts: [[Vec<u32>; 2]; 2],
-    /// Whether a rule asks for the connection of a packet.
+    /// The chains at each hook, for IPv4 and IPv6.
+    starts: [[Starts; 2]; 5],
+    /// Whether a rule asks for the connection of a packet, or can translate it.
     pub tracks: bool,
+    pub translates: bool,
     /// Whether one asks for what `Expr::asks` tells of.
     pub asks: bool,
     /// The most bytes that rules read from the network and the transport
     /// header's beginning.
     pub reach: [usize; 2],
+}
+
+/// The chains at a hook in their order.
+#[derive(Debug, Default)]
+pub struct Starts {
+    list: Vec<u32>,
+    /// Where those end that know no connection, and where those that translate
+    /// begin and end.
+    ends: [usize; 3],
+}
+
+impl Starts {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Those that know no connection.
+    pub fn raw(&self) -> &[u32] {
+        &self.list[..self.ends[0]]
+    }
+
+    /// Those before packets are translated, those that say how, and the others.
+    pub fn before(&self) -> &[u32] {
+        &self.list[self.ends[0]..self.ends[1]]
+    }
+
+    pub fn nat(&self) -> &[u32] {
+        &self.list[self.ends[1]..self.ends[2]]
+    }
+
+    pub fn after(&self) -> &[u32] {
+        &self.list[self.ends[2]..]
+    }
 }
 
 /// An object to change, a copy when others have it too.
@@ -189,12 +256,8 @@ impl Ruleset {
     }
 
     /// The chains that begin where a packet is.
-    pub fn starts(&self, hook: Hook, v6: bool) -> &[u32] {
-        match hook {
-            Hook::Input => &self.starts[0][usize::from(v6)],
-            Hook::Output => &self.starts[1][usize::from(v6)],
-            Hook::Forward => &[],
-        }
+    pub fn starts(&self, hook: Hook, v6: bool) -> &Starts {
+        &self.starts[hook as usize][usize::from(v6)]
     }
 
     pub fn next_generation(&self) -> u32 {
@@ -272,35 +335,41 @@ impl Ruleset {
     }
 
     /// Follow every way from the hooks of `table`. EMLINK for one that goes in
-    /// a circle, too deep, or past too many rules.
+    /// a circle, too deep, or past too many rules, and EOPNOTSUPP for one to a
+    /// rule that does what cannot be done there.
     fn follow(&self, table: &Table) -> Result<(), i32> {
         let mut known = Vec::new();
         known.try_reserve_exact(self.chains.len()).map_err(|_| ENOMEM)?;
         known.resize(self.chains.len(), Way::Unknown);
         for &at in &table.chains {
-            if self.chain(at).is_some_and(|chain| chain.start.is_some()) {
-                self.way(at, 0, &mut known)?;
+            if let Some(start) = self.chain(at).and_then(|chain| chain.start) {
+                let (_, _, needs) = self.way(at, 0, &mut known)?;
+                if needs & !start.hook.can(start.nat) != 0 {
+                    return Err(EOPNOTSUPP);
+                }
             }
         }
         Ok(())
     }
 
     /// The depth and the work of what is behind a chain, which `depth` others
-    /// lead to.
-    fn way(&self, at: u32, depth: usize, known: &mut [Way]) -> Result<(usize, u64), i32> {
+    /// lead to, and what its rules need.
+    fn way(&self, at: u32, depth: usize, known: &mut [Way]) -> Result<(usize, u64, u8), i32> {
         match known[at as usize] {
-            Way::Known(height, work) if depth + height < DEPTH => return Ok((height, work)),
+            Way::Known(height, work, needs) if depth + height < DEPTH => return Ok((height, work, needs)),
             Way::Unknown if depth < DEPTH => {}
             _ => return Err(EMLINK),
         }
         known[at as usize] = Way::Open;
         let chain = self.chain(at).ok_or(EINVAL)?;
-        let (mut height, mut work) = (0, chain.rules.len() as u64);
+        let (mut height, mut work, mut needs) = (0, chain.rules.len() as u64, 0);
         for rule in &chain.rules {
+            needs |= rule.needs;
             // A map leads to one of its chains, but the sum is a bound as well.
             self.led(rule, &mut |target| {
-                let (deeper, more) = self.way(target, depth + 1, known)?;
+                let (deeper, more, others) = self.way(target, depth + 1, known)?;
                 height = height.max(deeper + 1);
+                needs |= others;
                 work += more;
                 if work > WORK { Err(EMLINK) } else { Ok(()) }
             })?;
@@ -308,8 +377,8 @@ impl Ruleset {
         if work > WORK {
             return Err(EMLINK);
         }
-        known[at as usize] = Way::Known(height, work);
-        Ok((height, work))
+        known[at as usize] = Way::Known(height, work, needs);
+        Ok((height, work, needs))
     }
 
     /// Settle what packets need to know: which chains begin where, and what
@@ -334,25 +403,36 @@ impl Ruleset {
             for &at in &table.chains {
                 let start = self.chains[at as usize].as_ref().and_then(|chain| chain.start);
                 let Some(start) = start else { continue };
-                let hook = match start.hook {
-                    Hook::Input => 0,
-                    Hook::Output => 1,
-                    Hook::Forward => continue,
-                };
-                if table.family != IPV6 {
-                    push(&mut self.starts[hook][0], at)?;
-                }
-                if table.family != IPV4 {
-                    push(&mut self.starts[hook][1], at)?;
+                self.translates |= start.nat;
+                for (v6, other) in [(0, IPV6), (1, IPV4)] {
+                    if table.family != other {
+                        push(&mut self.starts[start.hook as usize][v6].list, at)?;
+                    }
                 }
             }
         }
+        // Every packet of a connection that is translated is.
+        self.tracks |= self.translates;
         let chains = &self.chains;
-        for list in self.starts.iter_mut().flatten() {
-            list.sort_unstable_by_key(|&at| {
-                let start = chains[at as usize].as_ref().and_then(|chain| chain.start);
-                start.map(|start| (start.priority, Reverse(start.age)))
-            });
+        let start = |at: u32| chains[at as usize].as_ref().and_then(|chain| chain.start);
+        for (hook, starts) in self.starts.iter_mut().enumerate().flat_map(|(hook, two)| two.iter_mut().map(move |one| (hook, one))) {
+            let first = [Hook::Prerouting, Hook::Output].iter().any(|first| *first as usize == hook);
+            let step = if first { DESTINATIONS } else { SOURCES };
+            let place = |at: u32| {
+                start(at).map(|start| match start.nat {
+                    true => (step, 0, start.priority, Reverse(start.age)),
+                    false => (start.priority, 1, 0, Reverse(start.age)),
+                })
+            };
+            starts.list.sort_unstable_by_key(|&at| place(at));
+            let count = |before: &dyn Fn(&Start) -> bool| {
+                starts.list.iter().filter_map(|&at| start(at)).filter(|start| before(start)).count()
+            };
+            starts.ends = [
+                count(&|start| first && !start.nat && start.priority < TRACKING),
+                count(&|start| !start.nat && start.priority < step),
+                count(&|start| start.nat || start.priority < step),
+            ];
         }
         Ok(())
     }
@@ -374,7 +454,7 @@ enum Way {
     Unknown,
     /// On the way that is being followed.
     Open,
-    Known(usize, u64),
+    Known(usize, u64, u8),
 }
 
 /// A change, for who listens.
@@ -678,9 +758,11 @@ impl Draft {
     fn hook(attribute: Attribute) -> Result<(Hook, i32), Fault> {
         let [_, number, priority] = attribute.nested().table::<3>(known(&[1, 2]))?;
         let hook = match number.ok_or(EINVAL)?.u32()? {
+            0 => Hook::Prerouting,
             1 => Hook::Input,
             2 => Hook::Forward,
             3 => Hook::Output,
+            4 => Hook::Postrouting,
             // Packets are not filtered there.
             _ => return Err(EOPNOTSUPP.into()),
         };
@@ -708,11 +790,16 @@ impl Draft {
             return self.rename(at, handle, name.ok_or(EINVAL)?, audience);
         }
         let name = name.ok_or(EINVAL)?;
-        if let Some(kind) = kind.filter(|kind| kind.text(NAME) != Ok(b"filter")) {
+        let nat = match kind.map(|kind| kind.text(NAME)).transpose()? {
+            None | Some(b"filter") => false,
+            Some(b"nat") => true,
             // Linux says so of a type whose module is missing.
-            return Err(kind.fault(ENOENT));
-        }
+            _ => return Err(kind.map_or(ENOENT.into(), |kind| kind.fault(ENOENT))),
+        };
         let hook = hook.map(Self::hook).transpose()?;
+        if nat && hook.is_some_and(|(hook, priority)| hook == Hook::Forward || priority <= TRACKING) {
+            return Err(EOPNOTSUPP.into());
+        }
         if let Some(place) = self.next.chain_in(&self.next.tables[at], name.text(NAME)?) {
             if flags & EXCLUSIVE != 0 {
                 return Err(name.fault(EEXIST));
@@ -720,6 +807,9 @@ impl Draft {
             let start = self.next.chain(place).and_then(|chain| chain.start);
             if hook.is_some() && hook != start.map(|start| (start.hook, start.priority)) {
                 return Err(if start.is_some() { EOPNOTSUPP.into() } else { name.fault(EEXIST) });
+            }
+            if kind.is_some() && start.is_some_and(|start| start.nat != nat) {
+                return Err(name.fault(EEXIST));
             }
             if let Some(drops) = drops {
                 let mut start = start.ok_or(policy.map_or(EOPNOTSUPP.into(), |policy| policy.fault(EOPNOTSUPP)))?;
@@ -738,6 +828,7 @@ impl Draft {
         }
         let start = hook.map(|(hook, priority)| Start {
             hook,
+            nat,
             priority,
             drops: drops.unwrap_or(false),
             age: AGES.fetch_add(1, Ordering::Relaxed),
@@ -844,7 +935,9 @@ impl Draft {
             Expr::Lookup { map, .. } => *map,
             _ => false,
         });
-        let rule = Arc::try_new(Rule { handle, userdata: userdata(words)?, exprs, leads }).map_err(|_| ENOMEM)?;
+        let needs = exprs.iter().fold(0, |all, expr| all | expr.needs());
+        let rule = Rule { handle, userdata: userdata(words)?, exprs, leads, needs };
+        let rule = Arc::try_new(rule).map_err(|_| ENOMEM)?;
         // A set without a name is this rule's alone from now on.
         for expr in &rule.exprs {
             let Expr::Lookup { set: used, .. } = expr else { continue };
@@ -867,7 +960,7 @@ impl Draft {
         if let Some(chain) = self.next.chain(place) {
             audience.told(false, &Change::Rule(&self.next.tables[at], chain, index), &self.next);
         }
-        self.untangled(at, leads)
+        self.untangled(at, leads || needs != 0)
     }
 
     fn flush_chain(&mut self, at: usize, place: u32, audience: &mut dyn Audience) -> Result<(), Fault> {
