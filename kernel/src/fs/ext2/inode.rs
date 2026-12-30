@@ -253,7 +253,7 @@ impl Ext2Inode {
         }
         let mut inode = Self::from_bytes(base);
         if superblock.is_ext4() {
-            if inode.is_out_of_reach(superblock) {
+            if inode.is_impossible(superblock) {
                 return Err(BlockError::IoError);
             }
             let block = start_device_block / (superblock.block_size() / device_block_size) as u64;
@@ -568,9 +568,11 @@ impl Ext2Inode {
             )?;
         }
 
-        if !change(&mut block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()]) {
+        let raw = &mut block_buf[offset_in_ext2_block..offset_in_ext2_block + superblock.inode_size()];
+        if !change(raw) {
             return Ok(());
         }
+        super::ext4::finish_inode(superblock, inode_num, raw);
 
         // Write back only the sectors containing this inode.
         for i in first_sector..sector_end {

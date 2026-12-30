@@ -83,6 +83,7 @@ impl Shared {
     pub fn leave(&mut self, fs: &Ext2Fs) -> Result<(), &'static str> {
         let (left, size) = (self.sharers() - 1, fs.superblock.block_size());
         self.bytes[4..8].copy_from_slice(&left.to_le_bytes());
+        super::xattr::finish(&fs.superblock, self.block, &mut self.bytes[..size]);
         super::file::write_ext2_block(fs.device.as_ref(), self.block, size, &self.bytes[..size])
             .map_err(super::block_group::device_error("Failed to write inode"))
     }

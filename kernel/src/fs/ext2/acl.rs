@@ -213,6 +213,7 @@ impl Ext2Fs {
         // The hash of all of them, by which another system finds a block that
         // it can share: 0 is for none.
         now[12..16].fill(0);
+        xattr::finish(&self.superblock, old.i_file_acl, &mut now[..size]);
         let sharers = u32::from_le_bytes([was[4], was[5], was[6], was[7]]);
         if sharers <= 1 {
             *begun = true;
@@ -221,7 +222,8 @@ impl Ext2Fs {
         now[4..8].copy_from_slice(&1u32.to_le_bytes());
         let mut left = was;
         left[4..8].copy_from_slice(&(sharers - 1).to_le_bytes());
-        self.attach(ino, old, old, &now[..size], Some((&was[..size], &left[..size])))
+        xattr::finish(&self.superblock, old.i_file_acl, &mut left[..size]);
+        self.attach(ino, old, old, &mut now[..size], Some((&was[..size], &left[..size])))
     }
 
     /// Make inode `ino`, which was `old`, `new` with the attributes `contents`
@@ -231,7 +233,7 @@ impl Ext2Fs {
         ino: u32,
         old: Ext2Inode,
         mut new: Ext2Inode,
-        contents: &[u8],
+        contents: &mut [u8],
         left: Option<(&[u8], &[u8])>,
     ) -> Result<(), &'static str> {
         let mut groups = copy(&self.block_groups)?;
@@ -239,13 +241,14 @@ impl Ext2Fs {
         let claim = super::block_group::claim(self.device.as_ref(), &superblock, &mut groups, false)?;
         superblock.decrement_free_blocks();
         new.i_file_acl = claim.number;
+        xattr::finish(&superblock, claim.number, contents);
         let mut writes = Vec::new();
         writes.try_reserve_exact(5).map_err(|_| NO_MEMORY)?;
-        writes.push(Write::Block { role: Role::Taken, block: claim.bitmap, old: &claim.old, new: &claim.new });
+        writes.push(Write::Block { role: Role::Taken, block: claim.bitmap, old: &claim.old, new: &claim.new, seed: None });
         writes.push(Write::Fresh { block: claim.number, new: contents });
         writes.push(Write::Inode { ino, old, new });
         if let Some((was, now)) = left {
-            writes.push(Write::Block { role: Role::Alone, block: old.i_file_acl, old: was, new: now });
+            writes.push(Write::Block { role: Role::Alone, block: old.i_file_acl, old: was, new: now, seed: None });
         }
         writes.push(Write::Counts { superblock: &superblock, groups: &groups });
         self.commit_writes(&writes, "Failed to write inode")?;

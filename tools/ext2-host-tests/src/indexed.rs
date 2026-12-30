@@ -83,6 +83,18 @@ fn sound(said: &str) -> bool {
     !["HTREE", "corrupted", "Salvage"].iter().any(|damage| said.contains(damage))
 }
 
+/// Whether every name is there after e2fsck repaired the disk. Between the end of
+/// an index and the checksums of the blocks that it had, e2fsck misses these.
+fn keeps_names(file: &Path, bytes: &[u8]) -> bool {
+    std::fs::write(file, bytes).unwrap();
+    let (status, _) = e2fsprogs("e2fsck", &["-fy", file.to_str().unwrap()]);
+    let (fs, _) = mount(&std::fs::read(file).unwrap());
+    let below = if fs.resolve_path("/b/below").is_ok() { "/b/below" } else { "/a/new" };
+    let count: usize = ["/a", "/b", below].iter().map(|dir| names(&fs, dir).len()).sum();
+    // `.` and `..` of each, `below`, `empty`, and `file-link`, of which a change takes one.
+    status <= 1 && count >= 600 + 6 + 2
+}
+
 pub fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("ext2-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -154,6 +166,10 @@ fn rename(fs: &mut Ext2Fs, from: &str, old: &str, to: &str, new: &str) {
 
 /// An image whose directories `/a`, `/b`, and `/b/below` have an index.
 fn indexed_image(folder: &Path) -> Vec<u8> {
+    indexed_image_of(folder, "ext2", "none,filetype,dir_index,sparse_super,large_file")
+}
+
+fn indexed_image_of(folder: &Path, kind: &str, features: &str) -> Vec<u8> {
     let (tree, image) = (folder.join("tree"), folder.join("image"));
     for dir in ["a", "b", "b/below"] {
         std::fs::create_dir_all(tree.join(dir)).unwrap();
@@ -161,10 +177,11 @@ fn indexed_image(folder: &Path) -> Vec<u8> {
             std::fs::write(tree.join(dir).join(format!("file-{i}")), "").unwrap();
         }
     }
-    std::fs::create_dir(tree.join("a/empty")).unwrap();
+    std::fs::create_dir_all(tree.join("a/empty")).unwrap();
+    let _ = std::fs::remove_file(tree.join("a/file-link"));
     std::fs::hard_link(tree.join("a/file-0"), tree.join("a/file-link")).unwrap();
     let (tree, path) = (tree.to_str().unwrap(), image.to_str().unwrap());
-    let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", "ext2", "-b", "1024", "-N", "1024", "-d", tree, path, "2M"]);
+    let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", kind, "-O", features, "-b", "1024", "-N", "1024", "-d", tree, path, "2M"]);
     assert_eq!(status, 0, "{said}");
     // -D gives each directory of more than a few blocks an index.
     e2fsprogs("e2fsck", &["-fyD", path]);
@@ -175,23 +192,30 @@ fn indexed_image(folder: &Path) -> Vec<u8> {
 fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("indexed");
-    let (made, image) = (indexed_image(&folder), folder.join("image"));
+    take_away(&folder, &indexed_image(&folder));
+    // With a checksum in each block, which the blocks of an index have elsewhere.
+    take_away(&folder, &indexed_image_of(&folder, "ext4", "^has_journal,^extent,^64bit"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
 
+fn take_away(folder: &Path, made: &[u8]) {
+    let (image, has_sums) = (folder.join("image"), made[1024 + 0x65] & 4 != 0);
     for (name, change, changed, kept) in CHANGES {
-        let (mut fs, disk) = mount(&made);
+        let (mut fs, disk) = mount(made);
         assert!(["/a", "/b", "/b/below"].iter().all(|dir| indexed(&fs, dir)), "{name}: no index to lose");
         change(&mut fs);
         let (status, said) = check(&image, &disk.bytes.lock().unwrap());
         // The kernel frees a removed directory later, and nothing here does.
         assert!(status == 0 || name == "rmdir" && sound(&said), "{name}: {said}");
         assert!(changed.iter().all(|dir| !indexed(&fs, dir)), "{name}: an index is left");
-        assert!(kept.iter().all(|dir| indexed(&fs, dir)), "{name}: an index is lost for nothing");
+        let moved = has_sums && name == "move a directory";
+        assert!(kept.iter().all(|dir| indexed(&fs, dir) != moved), "{name}: an index is lost for nothing");
         // Cut after each write, but never inside a block, of two sectors. A
         // check may find counts too high and space that nothing uses, but no
         // directory it cannot read.
         let (writes, flushes) = (disk.writes.lock().unwrap(), disk.flushes.lock().unwrap());
-        let mut bytes = made.clone();
-        let mut flushed = made.clone();
+        let mut bytes = made.to_vec();
+        let mut flushed = made.to_vec();
         for (done, (at, sector)) in writes.iter().enumerate().take(80) {
             if flushes.contains(&done) {
                 flushed.clone_from(&bytes);
@@ -201,7 +225,7 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
                 continue;
             }
             let (_, said) = check(&image, &bytes);
-            assert!(sound(&said), "{name}, cut after write {done}: {said}");
+            assert!(sound(&said) || has_sums && keeps_names(&image, &bytes), "{name}, cut after write {done}: {said}");
             // A disk with a write cache may keep this block alone of all since
             // the last flush. No index may be found that is not one.
             let block = at / 1024 * 1024..at / 1024 * 1024 + 1024;
@@ -214,7 +238,7 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
 
     // The blocks of an index hold names like any other afterwards, and none of
     // the old names is lost.
-    let (mut fs, disk) = mount(&made);
+    let (mut fs, disk) = mount(made);
     let before = names(&fs, "/a");
     CHANGES[1].1(&mut fs);
     let after = names(&fs, "/a");
@@ -222,7 +246,6 @@ fn a_change_to_an_indexed_directory_takes_its_index_away_first() {
     drop(fs);
     let (fs, _) = mount(&disk.bytes.lock().unwrap());
     assert_eq!(names(&fs, "/a"), after);
-    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// The next change must not take a flag that never reached the disk for gone.
@@ -256,7 +279,8 @@ fn a_disk_of_ext4_is_only_read_or_not_mounted() {
         ("ext3", "has_journal", Write),
         // Every record we write has a type.
         ("ext2", "none", Read),
-        ("ext2", "metadata_csum", Read),
+        ("ext2", "metadata_csum", Write),
+        ("ext3", "metadata_csum", Read),
         ("ext2", "dir_nlink", Write),
         ("ext2", "extra_isize,huge_file,uninit_bg,flex_bg", Write),
         // The journal of a disk is not written yet, and ext3 has none of these.

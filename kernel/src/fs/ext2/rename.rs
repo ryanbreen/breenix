@@ -147,7 +147,7 @@ impl Ext2Fs {
 
         let mut old_data = self.read_directory(&old_dir_inode).map_err(io)?;
         let source = super::dir::find_inode_bytes(&old_data, old_name).map_err(io)?.ok_or(RenameError::NotFound)?;
-        let source_inode = self.read_inode(source).map_err(io)?;
+        let mut source_inode = self.read_inode(source).map_err(io)?;
         let source_is_dir = source_inode.is_dir();
         if want_dir && !source_is_dir {
             return Err(RenameError::NotDirectory);
@@ -203,11 +203,15 @@ impl Ext2Fs {
             return Err(RenameError::TooManyLinks);
         }
 
-        self.drop_index(old_dir, &mut old_dir_inode).map_err(io)?;
-        if same_dir {
-            new_dir_inode = old_dir_inode;
-        } else {
-            self.drop_index(new_dir, &mut new_dir_inode).map_err(io)?;
+        self.drop_index(old_dir, &mut old_dir_inode, (0, &mut old_data)).map_err(io)?;
+        match &mut new_data {
+            None => new_dir_inode = old_dir_inode,
+            Some(data) => self.drop_index(new_dir, &mut new_dir_inode, (0, data)).map_err(io)?,
+        }
+        // Its `..` changes, which is in the first block of an index. The checksum of
+        // that block is not one of a block of names.
+        if source_is_dir && !same_dir && self.superblock.seed().is_some() {
+            self.drop_index(source, &mut source_inode, (0, &mut [])).map_err(io)?;
         }
 
         // A new name in a directory with no room for it: that directory gets

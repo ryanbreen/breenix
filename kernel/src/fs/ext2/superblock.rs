@@ -182,7 +182,7 @@ impl Ext2Superblock {
         };
         if needed & !(FEATURE_FILETYPE | READABLE) != 0 || !self.is_reachable() {
             Access::None
-        } else if needed & !WRITTEN_INCOMPATIBLE != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 || (self.has_journal() && self.is_ext4()) {
+        } else if needed & !WRITTEN_INCOMPATIBLE != FEATURE_FILETYPE || written & !WRITABLE_FEATURES != 0 || (self.has_more_to_keep() && self.is_ext4()) {
             // Every record this driver writes has a file type.
             Access::Read
         } else {

@@ -146,6 +146,7 @@ impl Ext2Fs {
             block: inode_claim.bitmap,
             old: &inode_claim.old,
             new: &inode_claim.new,
+            seed: None,
         });
         if let Some(claim) = &block_claim {
             writes.push(Write::Block {
@@ -153,6 +154,7 @@ impl Ext2Fs {
                 block: claim.bitmap,
                 old: &claim.old,
                 new: &claim.new,
+                seed: None,
             });
             writes.push(Write::Fresh {
                 block: claim.number,

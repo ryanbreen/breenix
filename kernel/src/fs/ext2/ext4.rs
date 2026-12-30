@@ -7,7 +7,7 @@
 //! two fields that ext4 does not use (`Ext2Inode::placed`), because its checksums
 //! and contents need them. Its write puts back what the disk has there.
 
-use super::{file::read_ext2_block, xattr, Ext2Fs, Ext2Inode, Ext2Superblock, MAX_LINKS};
+use super::{file::read_ext2_block, xattr, Access, Ext2Fs, Ext2Inode, Ext2Superblock};
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::breenfs::crc32c::Crc32c;
 use alloc::vec::Vec;
@@ -27,6 +27,7 @@ pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | FLE
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
+const EXCLUDE_BITMAP: u32 = 0x100;
 const SPARSE_2: u32 = 0x200;
 /// `s_feature_ro_compat`: copies of the superblock in some groups only, files
 /// whose blocks are counted in 48 bits, descriptors of groups with flags and a
@@ -39,19 +40,14 @@ const DIR_NLINK: u32 = 0x20;
 const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
 /// Those of them that this writes and that ext2 does not have.
-pub(super) const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE;
-pub(super) const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG;
+pub(super) const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE | METADATA_CSUM;
+pub(super) const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG | CSUM_SEED;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
 const HUGE_FILE: u32 = 0x4_0000;
 const EXTENTS: u32 = 0x8_0000;
 const INLINE: u32 = 0x1000_0000;
-
-/// The most links that a folder counts. With more its count is 1. The
-/// documentation has 64,999 here; e2fsck wants this, and with an index alone it
-/// lets a folder keep the 1 that has fewer again.
-const COUNTED: u16 = 65_000;
 
 /// The length of an extent that was reserved and not written yet is so much more.
 const RESERVED: u32 = 32_768;
@@ -89,7 +85,7 @@ impl Ext2Superblock {
     #[inline]
     pub(super) fn is_ext4(&self) -> bool {
         self.s_rev_level != 0
-            && ({ self.s_feature_incompat } & READABLE != 0 || { self.s_feature_ro_compat } & (WRITTEN | METADATA_CSUM) != 0)
+            && ({ self.s_feature_incompat } & READABLE != 0 || { self.s_feature_ro_compat } & WRITTEN != 0)
     }
 
     fn written(&self, feature: u32) -> bool {
@@ -101,14 +97,9 @@ impl Ext2Superblock {
         self.written(GDT_CSUM) && !self.written(METADATA_CSUM)
     }
 
-    /// The count of links of a folder that had `links` and that gets one more
-    /// folder, or None if it can have no more.
-    pub(super) fn one_more(&self, links: u16) -> Option<u16> {
-        match links {
-            1 | COUNTED.. if self.written(DIR_NLINK) => Some(1),
-            ..MAX_LINKS => Some(links + 1),
-            _ => self.written(DIR_NLINK).then_some(links + 1),
-        }
+    /// Whether a folder's count of links can be 1 for any number of them.
+    pub(super) fn counts_many_links(&self) -> bool {
+        self.written(DIR_NLINK)
     }
 
     /// The bytes behind the first 128 of a new inode that are fields.
@@ -175,8 +166,10 @@ impl Ext2Superblock {
         self.identity[0xe8 - 104..][..4].copy_from_slice(&ino.to_le_bytes());
     }
 
-    pub(super) fn has_journal(&self) -> bool {
-        self.compatible() & JOURNAL != 0
+    /// Whether it has a journal, or maps of what snapshots keep, which no released
+    /// system has. An ext4 with one of them is not written.
+    pub(super) fn has_more_to_keep(&self) -> bool {
+        self.compatible() & (JOURNAL | EXCLUDE_BITMAP) != 0
     }
 
     /// The inode with the journal, if it is on this device.
@@ -234,7 +227,24 @@ impl Ext2Superblock {
 
 /// Whether inode `ino`, all of whose bytes are `raw`, is as it was written.
 pub(super) fn is_inode(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> bool {
-    let Some(seed) = superblock.seed() else { return true };
+    inode_sum(superblock, ino, raw).is_none_or(|(sum, is_long)| {
+        sum & 0xffff == word(raw, 124) && (!is_long || sum >> 16 == word(raw, 130))
+    })
+}
+
+/// Put the checksum into inode `ino`, all of whose bytes are `raw`.
+pub(super) fn finish_inode(superblock: &Ext2Superblock, ino: u32, raw: &mut [u8]) {
+    if let Some((sum, is_long)) = inode_sum(superblock, ino, raw) {
+        raw[124..126].copy_from_slice(&(sum as u16).to_le_bytes());
+        if is_long {
+            raw[130..132].copy_from_slice(&((sum >> 16) as u16).to_le_bytes());
+        }
+    }
+}
+
+/// The checksum of an inode, and whether the inode has room for its high half.
+fn inode_sum(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> Option<(u32, bool)> {
+    let seed = superblock.seed()?;
     let (base, extra) = raw.split_at(128);
     let long_sum = extra.len() >= 4 && word(extra, 0) >= 4;
     let tail: [&[u8]; 3] = match extra {
@@ -243,14 +253,15 @@ pub(super) fn is_inode(superblock: &Ext2Superblock, ino: u32, raw: &[u8]) -> boo
         extra => [extra, &[], &[]],
     };
     let sum = sum(seed, &[&ino.to_le_bytes(), &base[100..104], &base[..124], &[0; 2], &base[126..], tail[0], tail[1], tail[2]]);
-    sum & 0xffff == word(base, 124) && (!long_sum || sum >> 16 == word(extra, 2))
+    Some((sum, long_sum))
 }
 
 impl Ext2Inode {
-    /// Whether its block of attributes has a number of more than 32 bits, which on
-    /// a disk that is mounted is none.
-    pub(super) fn is_out_of_reach(&self, superblock: &Ext2Superblock) -> bool {
-        superblock.s_feature_incompat & BIT_64 != 0 && word(&{ self.i_osd2 }, 2) != 0
+    /// Whether it is damaged: its block of attributes has a number of more than 32
+    /// bits, or what is written has contents in a form that the disk has not.
+    pub(super) fn is_impossible(&self, superblock: &Ext2Superblock) -> bool {
+        (superblock.s_feature_incompat & BIT_64 != 0 && word(&{ self.i_osd2 }, 2) != 0)
+            || (self.i_flags & (EXTENTS | INLINE) != 0 && superblock.access() == Access::Write)
     }
 
     /// The inode with its number, and the block that it lies in.
@@ -294,7 +305,7 @@ impl Ext2Inode {
 
     /// The start of the checksums of this inode's blocks.
     fn seed(&self, superblock: &Ext2Superblock) -> Option<u32> {
-        Some(sum(superblock.seed()?, &[&{ self.i_osd1 }.to_le_bytes(), &{ self.i_generation }.to_le_bytes()]))
+        superblock.folder_seed(self.i_osd1, self.i_generation)
     }
 }
 
@@ -312,31 +323,6 @@ impl Ext2Fs {
         })
         .map_err(super::block_group::device_error("Failed to read inode"))?;
         inode.ok_or("Failed to read inode")
-    }
-
-    /// The links of folder `dir`, counted where its count does not tell them.
-    pub(super) fn links(&self, dir: &Ext2Inode) -> Result<u32, &'static str> {
-        if dir.i_links_count != 1 || !self.superblock.written(DIR_NLINK) {
-            return Ok(dir.i_links_count.into());
-        }
-        let records = self.read_directory(dir)?;
-        // The name that leads here and `.`, and `..` of each folder in it.
-        let mut links = 2;
-        for entry in super::dir::raw_entries(&records) {
-            let entry = entry?;
-            links += u32::from(entry.name != b"." && entry.name != b".." && entry.file_type == super::EXT2_FT_DIR);
-        }
-        Ok(links)
-    }
-
-    /// The count of a folder with `links` links.
-    pub(super) fn counted(links: u32) -> u16 {
-        if links > COUNTED.into() { 1 } else { links as u16 }
-    }
-
-    /// The count of links of the folder `dir`, which loses a folder.
-    pub(super) fn one_less(&self, dir: &Ext2Inode) -> Result<u16, &'static str> {
-        Ok(Self::counted(self.links(dir)?.checked_sub(1).ok_or("Corrupt parent link count")?))
     }
 }
 

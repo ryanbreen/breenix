@@ -7,7 +7,7 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 | Type | Read | Written | Driver |
 |------|------|---------|--------|
 | `ext2` and `ext3` | Yes | Yes | `kernel/src/fs/ext2` |
-| `ext4` | Yes | No, but for its journal: the mount is read-only | `kernel/src/fs/ext2/ext4.rs`, `journal.rs`, `replay.rs`, and `xattr.rs` |
+| `ext4` | Yes | Without extents and a journal of its own. Otherwise the mount is read-only, and only the journal is replayed | `kernel/src/fs/ext2/ext4.rs`, `groups.rs`, `folders.rs`, `journal.rs`, `replay.rs`, and `xattr.rs` |
 | `vfat`: FAT12, FAT16, and FAT32, with long names | Yes | Yes | `kernel/src/fs/fat` |
 
 `/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
@@ -25,7 +25,7 @@ filesystem ends, only who names its mount waits for it, and a mount, a bind, or 
 An image is a stranger's data. Each number that is read from a disk (a size, a count, a block, a cluster, a length, or a
 depth) is checked before it is used, and a loop over what a disk links together ends after as many steps as the disk has
 blocks. A damaged filesystem gives EIO, or is not mounted. The host tests run ten thousand damaged disks of each kind
-through the drivers (`tools/ext2-host-tests/src/images.rs` and `ext4_images.rs`, and
+through the drivers (`images.rs`, `ext4_images.rs`, `replayed.rs`, and `written.rs` in `tools/ext2-host-tests/src`, and
 `tools/vfs-host-tests/tests/fat_tests.rs`).
 
 A disk that was not unmounted is mounted, and the kernel's log says to check it.
@@ -45,11 +45,18 @@ What a disk still refuses then is given up, with a line in the log that names th
 ## ext2, ext3, and ext4
 
 - Written: what e2fsprogs makes as ext2 or ext3, with `sparse_super`, `large_file`, and `filetype`, and without a journal
-  also with `huge_file`, `dir_nlink`, `extra_isize`, `flex_bg`, `uninit_bg`, `meta_bg`, and
-  `64bit` with fewer than 2^32 blocks. A folder that is
-  changed loses its hashed index, which `e2fsck -D` makes again. A new file has no attributes but its access control
-  lists. A change that fails, for example because the disk is full, is taken back whole: the link count, the times with
-  their fractions, and the blocks are what they were. write(2) returns the number of bytes that are in the file.
+  also with `huge_file`, `dir_nlink`, `extra_isize`, `flex_bg`, `uninit_bg`, `meta_bg`, `metadata_csum`,
+  `metadata_csum_seed`, and `64bit` with fewer than 2^32 blocks. So a disk that is made with
+  `mkfs.ext4 -O ^has_journal,^extent,^64bit` is written. mkfs.ext4 does not make one of 64 bits without extents, and
+  e2fsck(8) asks for extents on it.
+- A new file has no attributes but its access control lists. A change that fails, for example because the disk is full, is
+  taken back whole: the link count, the times with their fractions, and the blocks are what they were. write(2) returns
+  the number of bytes that are in the file.
+- A folder that is changed loses its hashed index, which `e2fsck -D` makes again: without the index's mark a folder is a
+  plain list of names, which every system reads. With checksums the blocks of the index get those of a list. A loss of
+  power just then can leave some without, which e2fsck(8) corrects without losing a name.
+- A map of free blocks or inodes that does not go with its checksum, as a loss of power can leave it, is not used: its
+  group gets nothing new, and gives nothing back, until e2fsck(8) has corrected it.
 - A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
   are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
 - A block or an inode that is given back is handed out again when its bit and the counts are on the disk. When a write of
@@ -58,8 +65,9 @@ What a disk still refuses then is given up, with a line in the log that names th
   `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
   is EIO. Blocks that were reserved and not written are zeros.
-- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`. mount(8)
-  says so too, names the features that stand in the way, and names mkfs.ext2 and mkfs.breenfs.
+- Asked to write a disk with a feature that is only read, or an ext4 with a journal, the mount is read-only and the log has
+  one line about it. `/proc/mounts` says `ro`. mount(8) says so too, names the features that stand in the way, and names
+  mkfs.ext2 and mkfs.breenfs.
 - An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount writes them to their places up
   to the last whole commit, before it reads anything else, and the log says how many blocks that were. A read-only mount
   does it too. A loss of power on the way does no harm: the next mount begins again.
