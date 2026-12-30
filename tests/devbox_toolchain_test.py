@@ -201,7 +201,7 @@ class ToolchainStageTest(unittest.TestCase):
         self.out = self.root / 'publish/toolchain'
         self.records = self.root / 'records'
         self.inputs = {name: self.root / name for name in (
-            'artifacts', 'sysroot', 'targets', 'fixture', 'bld', 'kd')}
+            'developer', 'sysroot', 'targets', 'fixture', 'bld', 'kd')}
         self.inputs['cargo'] = self.root / 'cargo'
         self.put(self.inputs['cargo'], b'cargo')
         compiler = {
@@ -209,8 +209,8 @@ class ToolchainStageTest(unittest.TestCase):
             'compiler_tree': 'b' * 40,
             'llvm_commit': 'c' * 40,
             'mac_rustc_sha256': '1' * 64,
-            'hosted_rustc_sha256': self.put(self.inputs['artifacts'] / 'rustc', b'rustc'),
-            'hosted_driver_sha256': self.put(self.inputs['artifacts'] / DRIVER, b'driver'),
+            'hosted_rustc_sha256': hashlib.sha256(b'K5 rustc').hexdigest(),
+            'hosted_driver_sha256': hashlib.sha256(b'K5 driver').hexdigest(),
             'hosted_link': {'driver': DRIVER},
             # The legacy capture stays in K5 for the compiler's link replay.
             'sysroot': {'files_sha256': {
@@ -238,6 +238,15 @@ class ToolchainStageTest(unittest.TestCase):
             'cargo_sha256': hashlib.sha256(b'cargo').hexdigest(),
         })
         bld_digest = self.put(self.inputs['bld'] / 'bld', b'bld')
+        # The compiler of the K5 record was built alone. That of a toolchain came with the tools.
+        library = f'lib/rustlib/{self.arch}-breenix-hosted'
+        self.developer = [f'bin/{name}' for name in ('rustc', *toolchain.TOOL_PROGRAMS)] + [
+            f'lib/{DRIVER}', f'{library}/target.json', f'{library}/bin/bld',
+            *(f'{library}/lib/{name}' for name in ('libtest.rlib', 'libc.a', 'libc.so'))]
+        self.record(self.records / f'developer/{self.arch}.json', {
+            'fork_commit': compiler['fork_commit'], 'driver': DRIVER,
+            'files_sha256': {name: self.put(self.inputs['developer'] / name, Path(name).name.encode())
+                             for name in self.developer}})
         self.record(self.inputs['bld'] / 'build.json', {'files_sha256': {'bld': bld_digest}})
         self.runtime = {name: self.put(self.inputs['kd'] / name, name.encode())
                         for name in ('ld-breenix.so', 'libc.so')}
@@ -277,7 +286,7 @@ class ToolchainStageTest(unittest.TestCase):
         )
 
     def test_digest_refusal_leaves_no_candidate(self):
-        for path in (self.inputs['artifacts'] / DRIVER, self.inputs['sysroot'] / self.tool_rlib,
+        for path in (self.inputs['developer'] / 'lib' / DRIVER, self.inputs['sysroot'] / self.tool_rlib,
                      self.inputs['cargo'], self.inputs['targets'] / f'{self.arch}-breenix.json',
                      self.inputs['fixture'] / 'lib/tools/libc.a', self.inputs['bld'] / 'bld',
                      self.inputs['kd'] / 'ld-breenix.so', self.inputs['kd'] / 'libc.so'):
@@ -315,7 +324,7 @@ class ToolchainStageTest(unittest.TestCase):
         version = self.out / toolchain_id
         manifest = json.loads((version / 'MANIFEST.json').read_text())
         expected = {
-            'bin/rustc', 'bin/cargo', 'bin/bld', f'lib/{DRIVER}',
+            *self.developer, 'bin/cargo', 'bin/bld',
             'lib/libc.a', 'lib/linker.ld', f'sysroot/{self.tool_rlib}',
             f'targets/{self.arch}-breenix.json', f'targets/{self.arch}-breenix-hosted.json',
         }
@@ -327,7 +336,7 @@ class ToolchainStageTest(unittest.TestCase):
                          expected | {'MANIFEST.json'})
         for name, facts in manifest['files'].items():
             path = version / name
-            mode = 0o755 if name.startswith('bin/') or name.endswith('.so') else 0o444
+            mode = 0o755 if '/bin/' in f'/{name}' or name.endswith('.so') else 0o444
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
             self.assertEqual(facts, {
                 'size': path.stat().st_size, 'mode': f'{mode:04o}',
@@ -420,15 +429,19 @@ class ToolchainStageTest(unittest.TestCase):
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
         e6 = json.loads((self.records / f'e6/{self.arch}.json').read_text())
         self.record(self.records / f'e6/{self.arch}.json', {**e6, 'runtime': self.runtime})
+        # A program written on Breenix that loads objects takes the same C library.
+        library = f'lib/rustlib/{self.arch}-breenix-hosted/lib/libc.so'
+        developer = json.loads((self.records / f'developer/{self.arch}.json').read_text())
+        developer['files_sha256'][library] = self.put(self.inputs['developer'] / library, b'\x7fELF libc.so')
+        self.record(self.records / f'developer/{self.arch}.json', developer)
         return self.stage()
 
     def test_replace_usr_keeps_selection_and_installs_commands(self):
         version = self.out / self.stage_elf_runtime()
-        digest = self.put(self.root / 'btest', b'\x7fELF btest')
-        (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
-        for name in ('bbench', 'sshd', 'clear', 'reset', 'yes'):
+        stamp = dev_base.inputs()
+        for name, *_ in dev_base.programs():
             digest = self.put(self.root / name, b'\x7fELF ' + name.encode())
-            (self.root / f'{name}.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
+            (self.root / f'{name}.sha256').write_text(f'{stamp} {digest}\n')
         mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
         image = self.root / 'replacement.img'
         subprocess.run([mke2fs, '-q', '-t', 'ext2', image, '8M'], check=True)
@@ -440,6 +453,9 @@ class ToolchainStageTest(unittest.TestCase):
                 prefix = '04' if kind == 'dir' else '010'
                 commands.extend([f'set_inode_field /{path} mode {prefix}{mode}',
                                  f'set_inode_field /{path} uid {uid}', f'set_inode_field /{path} gid {gid}'])
+            elif line.startswith('link '):
+                kind, path, target = line.split()
+                commands.append(f'symlink /{path} {target}')
         subprocess.run([debugfs, '-w', '-f', '-', image], input='\n'.join(commands) + '\n',
                        text=True, check=True, capture_output=True)
         with patch.object(toolchain, 'RECORDS', self.records), patch.dict(
