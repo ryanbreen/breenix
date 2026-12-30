@@ -6,6 +6,8 @@
 mod fail_alloc;
 #[path = "../../test-support/masked.rs"]
 mod masked;
+#[path = "../../test-support/progress.rs"]
+mod progress;
 extern crate alloc;
 use attributes::AttributeChange::{Mode, Owner};
 use attrs::{Kgid, Kuid};
@@ -22,6 +24,7 @@ pub mod irq_safe_mutex {
 }
 pub mod sync {
     pub use crate::masked::{IrqSpinLock as SpinLock, SleepGuard, SleepLock};
+    pub use crate::progress::{Progress, ProgressEnd};
 }
 pub mod window {
     pub mod readers {
@@ -61,6 +64,9 @@ pub mod fs {
             pub gid: Option<crate::attrs::Kgid>,
             pub atime: Option<Timestamp>,
             pub mtime: Option<Timestamp>,
+        }
+        pub struct VNode {
+            pub map: crate::memory::file_map::MapState,
         }
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Timestamp {
@@ -212,16 +218,7 @@ thread_local! {
 }
 pub mod task {
     pub mod park {
-        thread_local! {
-            /// A thread that waits for this CPU, and runs once it is given up.
-            pub static PARKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-        }
-        pub fn retry_pause() {
-            if let Some(thread) = PARKED.take() {
-                thread();
-            }
-            std::thread::yield_now();
-        }
+        pub use crate::progress::{goes_round as retry_pause, PARKED};
     }
     pub mod waitqueue {
         pub struct WaitQueue;
@@ -243,12 +240,7 @@ pub mod task {
         pub fn current_cpu() -> usize {
             0
         }
-        /// Only asks for a switch, which a system call does not get.
-        pub fn yield_current() {
-            let parked = super::park::PARKED.with_borrow(Option::is_some);
-            assert!(!parked, "a loop of yields waits for a thread that needs this CPU");
-            std::thread::yield_now();
-        }
+        pub use crate::progress::goes_round as yield_current;
     }
 }
 pub mod syscall {
@@ -326,7 +318,14 @@ pub mod syscall {
             }
             Ok(())
         }
+        thread_local! {
+            /// What happens while the next write to a program's memory faults and sleeps.
+            pub static BEFORE_WRITE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        }
         pub fn write_user_bytes(ptr: u64, bytes: *const u8, len: usize) -> Result<(), u64> {
+            if let Some(other) = BEFORE_WRITE.take() {
+                other();
+            }
             if ptr == 0 {
                 return Err(14);
             }
@@ -559,6 +558,12 @@ pub mod signal {
 }
 #[path = "../../../kernel/src/memory/fork_copy.rs"]
 pub mod host_fork_copy;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/space_walk.rs"]
+pub mod host_space_walk;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/fault_wait.rs"]
+pub mod host_fault_wait;
 #[path = "../../../kernel/src/memory/vma.rs"]
 pub mod host_vma;
 #[path = "../../../kernel/src/memory/fault_ahead.rs"]
@@ -568,7 +573,7 @@ pub mod memory {
     pub mod kmem {
         pub fn note_fault_out_of_memory() {}
     }
-    pub use crate::host_fork_copy as fork_copy;
+    pub use crate::{host_fault_wait as fault_wait, host_fork_copy as fork_copy, host_space_walk as space_walk};
     pub use crate::kernel_support::address_space;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
@@ -579,7 +584,7 @@ pub mod memory {
     };
     pub type HostPage = Page<Size4KiB>;
     pub mod process_memory {
-        pub use crate::kernel_support::ProcessPageTable;
+        pub use crate::kernel_support::{address_space::last_address_space, ProcessPageTable};
         pub fn is_cow_page(f: super::Flags) -> bool {
             f.contains(super::Flags::BIT_9)
         }
@@ -599,6 +604,12 @@ pub mod memory {
                 f.insert(super::Flags::NO_EXECUTE);
             }
             f
+        }
+        /// No mmap of this fixture installs its pages in parts.
+        pub fn reserved_page_absent(
+            _: &super::address_space::AddressSpace, _: Option<&super::vma::Vma>, _: u64,
+        ) -> bool {
+            false
         }
         /// The kernel cleans an executable frame to the point of unification on
         /// ARM64; host memory needs no instruction-cache maintenance.
@@ -701,6 +712,18 @@ pub mod memory {
         }
         #[derive(Debug)]
         pub struct Binding;
+        impl Binding {
+            /// No mapping of this fixture has a file.
+            pub fn growth_to_wait_for(&self) -> Option<(std::sync::Arc<crate::fs::vfs::VNode>, u64)> {
+                None
+            }
+        }
+        pub enum MapState {}
+        impl MapState {
+            pub fn sized(&self) -> &crate::sync::Progress {
+                match *self {}
+            }
+        }
     }
     pub use crate::host_vma as vma;
     pub fn physical_memory_offset() -> arch_stub::VirtAddr {
@@ -814,6 +837,10 @@ pub use ipc::shmem as object;
 mod shm_mmap;
 use shm_mmap::mmap_fd;
 thread_local! { static CURRENT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
+thread_local! {
+    /// The page table of each process has lost a record of what it maps.
+    static REFUSE_UNMAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 thread_local! { static REFUSE_MUNMAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
 pub mod sysv;
 static KERNEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1053,6 +1080,10 @@ fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
 /// Row `tid`'s address space.
 fn row_space(tid: u64) -> std::sync::Arc<memory::address_space::AddressSpace> {
     process::manager().as_ref().unwrap().rows[&tid].address_space.clone().unwrap()
+}
+/// The number of a space that a fork has made and not published.
+fn new_space() -> u64 {
+    memory::address_space::AddressSpace::new().id()
 }
 /// `prepare_population` as row `tid`'s thread calls it.
 fn prepare_as(tid: u64, address: u64) -> Result<(), u64> {
@@ -1347,7 +1378,8 @@ fn unpublished_fork_stays_visible_until_child_publication() {
 fn a_shrink_gives_its_cpu_up_to_the_fork_it_waits_for() {
     let _lock = kernel_fixture();
     let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
-    let mut claim = memory::fork_copy::CopyClaim::take(0x3000, 0x4000);
+    let child = new_space();
+    let mut claim = memory::fork_copy::CopyClaim::take(0x3000, child);
     task::park::PARKED.set(Some(Box::new(move || {
         claim.begin_copy();
         claim.end_copy();
@@ -1357,7 +1389,7 @@ fn a_shrink_gives_its_cpu_up_to_the_fork_it_waits_for() {
     })));
     obj.resize(4096).unwrap();
     assert!(task::park::PARKED.with_borrow(Option::is_none), "the shrink did not wait for the fork");
-    assert!(!memory::fork_copy::forming(0x4000));
+    assert!(!memory::fork_copy::forming(child));
 }
 /// Another thread touches a page while a shrink of its object waits for a fork. "Resolved"
 /// would run the access again at once, and with that keep the shrink from this CPU.
@@ -1373,7 +1405,7 @@ fn a_page_of_an_object_that_is_being_resized_is_not_resolved() {
         let mut tables = space.tables();
         object::resolve_page(tables.table.as_deref_mut().unwrap(), &mapping.vmas, base, Access::Write)
     };
-    let claim = memory::fork_copy::CopyClaim::take(0x3000, 0x4000);
+    let claim = memory::fork_copy::CopyClaim::take(0x3000, new_space());
     task::park::PARKED.set(Some(Box::new(move || {
         let outcome = touch();
         assert!(row_space(1).tables().table.as_deref().unwrap().pages.is_empty());
@@ -1381,10 +1413,197 @@ fn a_page_of_an_object_that_is_being_resized_is_not_resolved() {
         drop(claim);
     })));
     obj.resize(4096).unwrap();
+    assert!(task::park::PARKED.with_borrow(Option::is_none), "the shrink did not wait for the fork");
     // The size stands again, and the page has yet to be prepared.
     assert_ne!(touch(), FaultOutcome::Resolved, "a fault without a page runs again at once");
     obj.ensure_page(0).unwrap();
     assert_eq!(touch(), FaultOutcome::Resolved);
+}
+
+/// The page that a thread needs is of an object that another one resizes. That one is of a
+/// lower class, on the same CPU, and goes on only when the first sleeps. It is woken however
+/// the resize ends.
+#[test]
+fn a_fault_and_a_population_sleep_until_a_resize_ends() {
+    use memory::{address_space::Lookup, fault_wait, file_map::Access, vma::Protection};
+    // Numbered before the fixture's processes, so the walk comes to it before it can fail.
+    let child = new_space();
+    let _lock = kernel_fixture();
+    for (fails, faults) in [(false, false), (false, true), (true, false), (true, true)] {
+        let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+        let base = object::map_object(&obj, 0, 2 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
+        assert_eq!(populate_as(1, base + 4096), Some(Ok(true)));
+        let claim = memory::fork_copy::CopyClaim::take(0x3000, child);
+        let resize = std::thread::spawn({
+            let obj = obj.clone();
+            move || {
+                REFUSE_UNMAP.set(fails);
+                obj.resize(4096)
+            }
+        });
+        while !obj.resizing() {
+            assert!(!resize.is_finished(), "the resize did not wait for the fork");
+            std::thread::yield_now();
+        }
+        assert_eq!(populate_as(1, base), Some(Ok(false)), "the page was given out in a resize");
+        // The fork that the resize waits for goes on now, and the resize with it.
+        task::park::PARKED.set(Some(Box::new(move || drop(claim))));
+        let space = row_space(1);
+        if faults {
+            let mapping = space.read();
+            let outcome = {
+                let mut tables = space.tables();
+                object::resolve_page(tables.table.as_deref_mut().unwrap(), &mapping.vmas, base, Access::Write)
+            };
+            let Lookup::Wait(target, seen) = fault_wait::lookup_of(&space, &mapping, base, outcome) else {
+                panic!("the fault has nothing to sleep on");
+            };
+            drop(mapping);
+            target.as_ref().wait_past(seen);
+        } else {
+            fault_wait::wait_to_populate(&space, base).unwrap();
+        }
+        assert!(!obj.resizing(), "the sleep ended before the resize");
+        assert_eq!(resize.join().unwrap(), if fails { Err(12) } else { Ok(()) });
+        assert_eq!(populate_as(1, base), Some(Ok(true)));
+        row_space(1).write().vmas.clear();
+    }
+}
+
+/// Two threads read one open /dev/shm, and the first faults as it takes its entries. It can
+/// be of a lower class than the second, which has to sleep.
+#[test]
+fn a_reader_of_the_directory_sleeps_while_another_has_its_place() {
+    use std::{sync::Arc, time::{Duration, Instant}};
+    let _lock = kernel_fixture();
+    for name in ["/dev/shm/sleep_a", "/dev/shm/sleep_b"] {
+        fd_number(open_path(name, 0x42, 0o600, None));
+    }
+    let dir = ipc_file(fd_number(open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None)));
+    let read = |dir: &Arc<dyn ipc::object::IpcFile>| {
+        let mut entry = [0u8; 24];
+        (dir.getdents(entry.as_mut_ptr() as u64, entry.len()), u64::from_ne_bytes(entry[8..16].try_into().unwrap()))
+    };
+    let second = Arc::new(std::sync::Mutex::new(None));
+    syscall::userptr::BEFORE_WRITE.set(Some(Box::new({
+        let (dir, second) = (dir.clone(), second.clone());
+        move || {
+            let start = Instant::now();
+            let thread = std::thread::spawn(move || {
+                // The first reader, for which only this thread's sleep leaves the CPU.
+                task::park::PARKED.set(Some(Box::new(|| ())));
+                read(&dir)
+            });
+            while masked::sleepers() == 0 && !thread.is_finished() {
+                assert!(start.elapsed() < Duration::from_secs(10), "the second reader neither sleeps nor ends");
+                std::thread::yield_now();
+            }
+            assert!(!thread.is_finished(), "the second reader did not sleep");
+            *second.lock().unwrap() = Some(thread);
+        }
+    })));
+    let first = read(&dir);
+    let second = second.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!((first.0, second.0), (Ok(24), Ok(24)));
+    assert_ne!(first.1, second.1, "two readers got the same entry");
+}
+
+/// Other processes exec, or fork, each time that a walk comes to a space: there is always
+/// another one after it. The walk ends with those that there were when it began.
+#[test]
+fn a_walk_ends_while_new_spaces_come_without_end() {
+    use memory::{address_space, fork_copy::CopyClaim, space_walk::SpaceWalk, vma::Protection};
+    fn on_read(space: u64, left: u32, forks: bool) {
+        assert!(left != 0, "the walk goes after spaces that were made since it began");
+        address_space::BEFORE_READ.set(Some((space, Box::new(move || {
+            let new = process::Process::new(2);
+            let id = new.space().id();
+            if forks {
+                CLAIMS.with_borrow_mut(|claims| claims.push(CopyClaim::take(0x5000 + id * 0x1000, id)));
+            } else {
+                process::manager().as_mut().unwrap().rows.insert(2, new);
+            }
+            on_read(id, left - 1, forks);
+        }))));
+    }
+    thread_local! { static CLAIMS: std::cell::RefCell<Vec<CopyClaim>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    for forks in [false, true] {
+        let _lock = kernel_fixture();
+        let obj = object::ShmObject::new(2 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+        let base = object::map_object(&obj, 0, 2 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
+        assert_eq!(populate_as(1, base + 4096), Some(Ok(true)));
+        on_read(row_space(2).id(), 100, forks);
+        obj.resize(4096).unwrap();
+        assert!(row_space(1).tables().table.as_deref().unwrap().pages.is_empty());
+        assert!(address_space::BEFORE_READ.take().is_some());
+        CLAIMS.take();
+
+        // The walk of `window::mem::revoke_claim`, which waits for no fork.
+        on_read(row_space(2).id(), 100, false);
+        let mut walk = SpaceWalk::new();
+        while let Some(space) = { let manager = process::manager(); walk.next_row(manager.as_ref().unwrap()) } {
+            drop(space.read());
+            walk.walked(&space);
+        }
+        address_space::BEFORE_READ.take();
+    }
+}
+
+/// A process forks when a shrink has begun and has yet to reach it. The child has its number
+/// after the shrink's last, so nobody looks for the object's pages there.
+#[test]
+fn a_fork_in_a_shrink_copies_no_page_that_the_object_loses() {
+    use memory::{address_space, vma::Protection};
+    let _lock = kernel_fixture();
+    let obj = object::ShmObject::new(4 * 4096, 0o600, Kuid::stored(0), Kgid::stored(0)).unwrap();
+    CURRENT.set(2);
+    let base = object::map_object(&obj, 0, 4 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
+    for page in 0..4 {
+        assert_eq!(populate_as(2, base + page * 4096), Some(Ok(true)));
+    }
+    CURRENT.set(1);
+    let parent = row_space(2);
+    {
+        // munmap(2) of the second page leaves two mappings, the later one with an offset.
+        let mut mapping = parent.write();
+        let whole = mapping.vmas.pop().unwrap();
+        let at = |page: u64| base + page * 4096;
+        for (from, to) in [(0, 1), (2, 4)] {
+            let (from, to) = (memory::Addr::new(at(from)), memory::vma::RangeEnd::new(at(to)));
+            mapping.vmas.push(whole.piece(from, to));
+        }
+    }
+    let left_out = |space: &address_space::AddressSpace| {
+        space.read().vmas.iter().filter_map(object::not_for_a_fork).collect::<Vec<_>>()
+    };
+    assert_eq!(left_out(&parent), []);
+    address_space::BEFORE_READ.set(Some((parent.id(), Box::new({
+        let parent = parent.clone();
+        move || {
+            let child = process::Process::new(3);
+            let skip = left_out(&parent);
+            assert_eq!(skip, [(base + 3 * 4096, base + 4 * 4096)]);
+            {
+                let space = child.space();
+                let (from, mut to) = (parent.tables(), space.tables());
+                for (&at, &(frame, flags)) in &from.table.as_deref().unwrap().pages {
+                    if !skip.iter().any(|&(start, end)| (start..end).contains(&at)) {
+                        memory::frame_metadata::frame_incref(frame);
+                        to.table.as_deref_mut().unwrap().pages.insert(at, (frame, flags));
+                    }
+                }
+            }
+            process::manager().as_mut().unwrap().rows.insert(3, child);
+        }
+    }))));
+    obj.resize(2 * 4096 + 1).unwrap();
+    assert!(address_space::BEFORE_READ.take().is_none(), "the parent did not fork");
+    assert_eq!(left_out(&parent), []);
+    for row in [2, 3] {
+        let space = row_space(row);
+        let pages: Vec<_> = space.tables().table.as_deref().unwrap().pages.keys().copied().collect();
+        assert_eq!(pages, [0, 1, 2].map(|page| base + page * 4096), "process {row}");
+    }
 }
 
 /// Just before a shrink reaches a process, that forks. Process numbers come around, and

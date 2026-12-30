@@ -20,7 +20,7 @@ pub(super) fn step_blocks(superblock: &super::Ext2Superblock, groups: usize) -> 
     const OTHERS: usize = 16;
     let size = superblock.block_size();
     let data = STEP_BYTES / size + 1;
-    2 * data + MAP + groups.min(data + MAP) + groups.div_ceil(size / core::mem::size_of::<Ext2BlockGroupDesc>()) + OTHERS
+    2 * data + MAP + groups.min(data + MAP) + groups.div_ceil(size / superblock.descriptor_size().unwrap_or(32)) + OTHERS
 }
 
 pub(super) struct Preallocation {
@@ -135,6 +135,7 @@ impl Ext2Fs {
         if !inode.is_file() {
             return Err("Not a regular file");
         }
+        inode.check_count()?;
 
         let mode_before = inode.i_mode;
         let blocks_before = inode.i_blocks;

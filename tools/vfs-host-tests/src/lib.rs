@@ -217,7 +217,7 @@ pub mod validator;
 pub mod sleep_lock;
 pub mod sync {
     pub use crate::line;
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

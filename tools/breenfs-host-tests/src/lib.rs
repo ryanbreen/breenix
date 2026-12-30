@@ -434,7 +434,7 @@ pub mod sync {
     #[cfg(test)]
     pub use crate::line;
     #[cfg(test)]
-    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }

@@ -4346,7 +4346,7 @@ impl<W: Wait> MountState<W> {
             #[cfg(test)] measurement::materialized();
             if let Some(node) = self.nodes.get(&ino).and_then(|entry| entry.vnode(self.overlay.as_deref())) {
                 if let Ok(inode) = self.files.inode(ino) {
-                    node.size.store(inode.size, Ordering::Release);
+                    node.resized(inode.size);
                     if let Ok(attrs) = attributes(ino, inode) { *node.times.lock() = attrs.times; }
                 }
             }
@@ -4634,7 +4634,7 @@ impl<W: Wait> MountState<W> {
                         let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
                         pin.orphaned.store(true, Ordering::Release);
                     }
-                    node.size.store(inode.size, Ordering::Release);
+                    node.resized(inode.size);
                     let value = attributes(ino, inode)?;
                     *node.times.lock() = value.times;
                     // Directories have no dirty file pages to merge into
@@ -9044,6 +9044,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let open_generation = state.open_generation();
         let prepared = prepared.ok_or(Errno(EIO))?;
+        let sizing = node.sizing();
         match state.files.put_prepared_inode(node.ino, before, inode, prepared) {
             Err(error) => {
                 // The pages already hold the new bytes and no step undoes
@@ -9052,7 +9053,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // a case planning missed.
                 state.fail("write-inode", Errno(EIO));
                 let _ = state.edited::<()>(&[node.ino], Err(error));
-                node.map.transition(node.size.load(Ordering::Acquire));
+                drop(sizing);
                 node.map.invalidate(offset, length as u64);
                 return Err(Errno(EIO).into());
             }
@@ -9061,7 +9062,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // This data write changes one inode. Keep its known result
                 // instead of rereading the unrelated live VNodes (#3040).
                 state.inodes.insert(node.ino, inode);
-                node.size.store(inode.size, Ordering::Release);
+                sizing.publish(inode.size);
                 *node.times.lock() = attributes(node.ino, inode)?.times;
                 // No worker wake: admission already woke it if this write
                 // brought the generation to its `background` share, and a
@@ -9083,7 +9084,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
         // Growth clears the old EOF tail before the new bytes are copied.
-        node.map.transition(inode.size);
+        drop(sizing);
         let written = write.publish(&node.map, open_generation, |index, page| {
             let (start, stop) = ((index * block).max(offset), ((index + 1) * block).min(end));
             bytes.copy_to(
@@ -13977,6 +13978,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.files.replay_bounds = None;
         if shrinking { state.released = state.released.saturating_add(inode.nblocks); }
         let inode = changed;
+        // The frozen generation's copies below come before the cache's new size.
+        let sizing = node.sizing();
         let result = if shrinking {
             state.files.put_prepared_trim(node.ino, size, before, inode, prepared)
         } else {
@@ -13989,7 +13992,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // skips a VNode whose inode it cannot read back, and the cache
             // transition below follows the VNode's size (review M1).
             state.inodes.insert(node.ino, inode);
-            node.size.store(inode.size, Ordering::Release);
+            sizing.publish(inode.size);
             *node.times.lock() = attributes(node.ino, inode)?.times;
         }
         let open_generation = state.open_generation();
@@ -13998,7 +14001,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 write.give_copy(tail, slot);
             }
         }
-        node.map.transition(node.size.load(Ordering::Acquire));
+        drop(sizing);
         match tail_write {
             Some(write) if result.is_ok() => {
                 let written = write.publish(&node.map, open_generation, |_, page| page[within..].fill(0));

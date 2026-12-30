@@ -23,7 +23,7 @@ use crate::fs::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
     vfs::{
-        mount_request::FatOptions, swap_files, DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind,
+        mount_request::FatOptions, swap_files, DirEnt, DirName, FileSize, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind,
         NodeTimes, Remove, RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError,
         WriteReq, WriteResult,
     },
@@ -108,7 +108,7 @@ struct Node {
     dir: Option<Dir>,
     /// How many of the nodes in memory are in it.
     children: u32,
-    size: Arc<AtomicU64>,
+    size: Arc<FileSize>,
     live: Arc<Live>,
     map: Option<MapState>,
     /// `State::clock` at the last use.
@@ -252,7 +252,7 @@ impl State {
             fixed,
             dir: None,
             children: 0,
-            size: Arc::try_new(AtomicU64::new(size)).map_err(no_memory)?,
+            size: Arc::try_new(FileSize::new(size)).map_err(no_memory)?,
             live: Arc::try_new(live).map_err(no_memory)?,
             map: None,
             used: self.clock,
@@ -664,8 +664,7 @@ impl State {
             self.settle(ino)?;
             return made;
         }
-        self.node_mut(ino)?.size.store(size, Ordering::Release);
-        node.map.transition(size);
+        node.resized(size);
         Ok(())
     }
 }
@@ -1492,8 +1491,7 @@ impl FileSystem for Fat {
         };
         let end = offset + done;
         if end > size {
-            state.node_mut(node.ino)?.size.store(end, Ordering::Release);
-            node.map.transition(end);
+            node.resized(end);
         }
         node.map.commit_write(offset, bytes.slice(0..done as usize));
         self.checked(&mut state, |state| {
@@ -1537,8 +1535,7 @@ impl FileSystem for Fat {
             } else if size < before {
                 node.map.prepare_resize(before, size).map_err(no_memory)?;
                 state.file(node.ino)?;
-                state.node_mut(node.ino)?.size.store(size, Ordering::Release);
-                node.map.transition(size);
+                node.resized(size);
                 state.settle(node.ino)?;
             }
             state.changed(node.ino)?;

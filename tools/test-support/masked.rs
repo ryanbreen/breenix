@@ -111,6 +111,13 @@ pub struct SleepLock<T>(Mutex<T>);
 #[allow(dead_code)]
 pub type SleepGuard<'a, T> = MutexGuard<'a, T>;
 
+/// The threads that wait for a `SleepLock` now.
+static SLEEPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[allow(dead_code)]
+pub fn sleepers() -> usize {
+    SLEEPERS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[allow(dead_code)]
 impl<T> SleepLock<T> {
     pub fn new(value: T) -> Self {
@@ -118,7 +125,13 @@ impl<T> SleepLock<T> {
     }
 
     pub fn lock(&self) -> SleepGuard<'_, T> {
-        self.0.lock()
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.try_lock().unwrap_or_else(|| {
+            SLEEPERS.fetch_add(1, SeqCst);
+            let guard = self.0.lock();
+            SLEEPERS.fetch_sub(1, SeqCst);
+            guard
+        })
     }
 }
 

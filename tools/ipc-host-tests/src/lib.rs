@@ -1295,6 +1295,7 @@ mod at_path;
 #[path = "../../../kernel/src/fs/ext2/inode_index.rs"]
 mod inode_index;
 
+use ext2::folders;
 #[path = "../../../kernel/src/fs/ext2/dir.rs"]
 pub mod dir_entries;
 

@@ -22,6 +22,7 @@ use crate::block::{
 use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Blocks that are read from elsewhere, as those that a journal has a later
 /// copy of are.
@@ -44,7 +45,9 @@ pub struct MountDevice {
     /// The writes that the disk does not have yet, on a mount that says of each
     /// what it is (`BlockDevice::write_as`).
     behind: Option<WriteBehind>,
-    /// Only on a read-only mount.
+    /// Whether nothing is ever to be written through this mount (`seal`).
+    sealed: AtomicBool,
+    /// Only on a sealed mount.
     pub(crate) overlay: Option<Box<dyn Overlay>>,
     /// Keeps device-node writers off the disk while the mount has it.
     _claim: Claim,
@@ -60,6 +63,7 @@ impl MountDevice {
             stopped,
             cache,
             behind: None,
+            sealed: AtomicBool::new(false),
             overlay: None,
             _claim: claim,
         }
@@ -189,7 +193,15 @@ impl MountDevice {
     }
 
     pub(crate) fn set_read_only(&self, read_only: bool) {
-        self.stopped.set_read_only(read_only || self.inner.is_read_only());
+        let is_sealed = self.sealed.load(Ordering::Acquire);
+        self.stopped.set_read_only(read_only || is_sealed || self.inner.is_read_only());
+    }
+
+    /// Take no writes from now on, for as long as the disk is mounted: a remount
+    /// changes nothing about it.
+    pub(crate) fn seal(&self) {
+        self.sealed.store(true, Ordering::Release);
+        self.set_read_only(true);
     }
 
     fn writable(&self) -> Result<(), BlockError> {

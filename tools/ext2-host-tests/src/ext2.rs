@@ -32,8 +32,16 @@ pub mod durability;
 pub mod errno;
 #[path = "../../../kernel/src/fs/ext2/ext4.rs"]
 mod ext4;
+#[path = "../../../kernel/src/fs/ext2/folders.rs"]
+pub mod folders;
+#[path = "../../../kernel/src/fs/ext2/groups.rs"]
+pub mod groups;
 #[path = "../../../kernel/src/fs/ext2/journal.rs"]
 pub mod journal;
+#[path = "../../../kernel/src/fs/ext2/orphans.rs"]
+mod orphans;
+#[path = "../../../kernel/src/fs/ext2/replay.rs"]
+mod replay;
 #[path = "../../../kernel/src/fs/ext2/xattr.rs"]
 mod xattr;
 #[path = "../../../kernel/src/fs/ext2/acl.rs"]
@@ -116,6 +124,8 @@ pub struct LiveInode {
 impl LiveInode {
     pub fn unused(&self) -> bool { true }
 
+    pub fn sizing(&self) -> impl Sized {}
+
     // Namespace tests inspect the detached inode on disk; the kernel's
     // asynchronous orphan finalizer is outside this harness.
     pub fn defer(&self) {}
@@ -180,6 +190,19 @@ impl HostDevice {
     /// The device as the kernel's `fs.device.as_ref()` gives it.
     pub fn as_ref(&self) -> &dyn crate::block::BlockDevice {
         &**self
+    }
+
+    pub fn seal(&self) {
+        if let Self::Mount(mount) = self {
+            mount.seal();
+        }
+    }
+
+    /// As a remount asks for it.
+    pub fn set_read_only(&self, read_only: bool) {
+        if let Self::Mount(mount) = self {
+            mount.set_read_only(read_only);
+        }
     }
 
     /// Give the disk what the mount holds back.
@@ -447,6 +470,9 @@ impl Ext2Fs {
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
         let stopped = host_stopped();
         let device = mount_device::MountDevice::new(device, claim, stopped.clone(), true);
+        Self::host_of(device, stopped, superblock, block_groups)
+    }
+    fn host_of(device: mount_device::MountDevice, stopped: alloc::sync::Arc<Stopped>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
         Self { device: HostDevice::Mount(Box::new(device)), stopped, superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), reserving: Vec::new(), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, dir_names: dir_names::DirNames::new(), namespace: generation::Namespace::RAW }
     }
     /// Hold back up to `room` bytes of writes, as every mount of the kernel does.
@@ -464,14 +490,17 @@ impl Ext2Fs {
     }
     /// A mount as the kernel makes it, or why there is none.
     pub fn host_open(device: Box<dyn crate::block::BlockDevice>, noload: bool) -> Result<Self, &'static str> {
-        let (superblock, block_groups, overlay) = journal::open(device.as_ref(), noload)?;
-        let mut fs = Self::host_new(device, superblock, block_groups);
-        if let HostDevice::Mount(device) = &mut fs.device {
-            device.overlay = overlay;
-            if fs.superblock.access() == Access::Read {
-                device.set_read_only(true);
-            }
+        reclaim::forget(device.as_ref());
+        let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
+        let stopped = host_stopped();
+        let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), true);
+        let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
+        device.overlay = overlay;
+        if superblock.access() == Access::Read {
+            device.set_read_only(true);
         }
+        let mut fs = Self::host_of(device, stopped, superblock, block_groups);
+        fs.end_orphans()?;
         Ok(fs)
     }
     /// Lay down a fixture directory's records, block by block.

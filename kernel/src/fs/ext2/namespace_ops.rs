@@ -1,6 +1,6 @@
 //! Directory lookup, enumeration and namespace mutations shared with the host harness.
 use super::{
-    create_node::dir_entry_type, directory_io, file::read_file, add_directory_entry,
+    create_node::dir_entry_type, directory_io, folders, file::read_file, add_directory_entry,
     is_directory_empty, remove_entry, Ext2Fs, Ext2Inode, EXT2_FT_DIR, MAX_LINKS, EXT2_ROOT_INO,
 };
 use crate::block::write_behind::Role;
@@ -52,7 +52,7 @@ impl Ext2Fs {
         }
 
         // Find the entry to verify it exists and get its inode
-        let (target_inode_num, records) = self.find_records(&parent_inode, filename)?.ok_or("File not found")?;
+        let (target_inode_num, mut records) = self.find_records(&parent_inode, filename)?.ok_or("File not found")?;
 
         // Check that we're not unlinking a directory (use rmdir for that)
         let target_inode = self.read_inode(target_inode_num)?;
@@ -67,7 +67,7 @@ impl Ext2Fs {
         // keeps its allocation and incarnation until its last observer leaves.
         let handle = self.pin_loaded_inode(target_inode_num, target_inode.size())?;
 
-        self.drop_index(parent_inode_num, &mut parent_inode)?;
+        self.drop_index(parent_inode_num, &mut parent_inode, (records.base, &mut records.data))?;
         // The parent's records with the name removed, and its mtime and ctime.
         let size = self.superblock.block_size();
         let mut image = directory_io::copy(&records.data)?;
@@ -142,7 +142,7 @@ impl Ext2Fs {
             return Err("Parent is not a directory");
         }
         // The new directory's `..` is another link to the parent.
-        if parent_inode.i_links_count >= MAX_LINKS {
+        if self.superblock.one_more(parent_inode.i_links_count).is_none() {
             return Err("Too many links");
         }
 
@@ -154,6 +154,7 @@ impl Ext2Fs {
         let mut new_inode = Ext2Inode::new_directory(mode);
         new_inode.set_owner(uid, gid);
         new_inode.i_size = block_size as u32;
+        let superblock = self.superblock;
         let entries = |new_inode_num: u32, dir_data: &mut [u8]| {
             // "." points to the directory itself:
             // inode (4) + rec_len (2) + name_len (1) + file_type (1) + name (1) = 9, aligned to 12
@@ -166,14 +167,13 @@ impl Ext2Fs {
 
             // ".." points to the parent and takes up the rest of the block
             let dotdot_offset = 12usize;
-            let dotdot_rec_len = (block_size - 12) as u16;
             dir_data[dotdot_offset..dotdot_offset + 4].copy_from_slice(&parent_inode_num.to_le_bytes()); // inode
-            dir_data[dotdot_offset + 4..dotdot_offset + 6]
-                .copy_from_slice(&dotdot_rec_len.to_le_bytes()); // rec_len
             dir_data[dotdot_offset + 6] = 2; // name_len
             dir_data[dotdot_offset + 7] = EXT2_FT_DIR; // file_type
             dir_data[dotdot_offset + 8] = b'.'; // name[0]
             dir_data[dotdot_offset + 9] = b'.'; // name[1]
+            // A new inode has the generation 0.
+            folders::close(superblock.folder_seed(new_inode_num, 0), dir_data, dotdot_offset); // rec_len
         };
         // The parent gains the link the new ".." gives it, and the group
         // counts the new directory.
@@ -206,7 +206,7 @@ impl Ext2Fs {
         if !parent_inode.is_dir() {
             return Err("Parent is not a directory");
         }
-        let (target_inode_num, records) = self.find_records(&parent_inode, dir_name)?.ok_or("Directory not found")?;
+        let (target_inode_num, mut records) = self.find_records(&parent_inode, dir_name)?.ok_or("Directory not found")?;
         if target_inode_num == EXT2_ROOT_INO || self.namespace.is_mount(target_inode_num)
             || self.namespace.mount_entry(parent_inode_num, dir_name) {
             return Err("Cannot remove root directory");
@@ -225,6 +225,7 @@ impl Ext2Fs {
         }
         self.sound_map(target_inode_num, &target_inode)?;
 
+        self.drop_index(parent_inode_num, &mut parent_inode, (records.base, &mut records.data))?;
         // The parent's entries with the name removed
         let size = self.superblock.block_size();
         let mut parent_image = Vec::new();
@@ -234,15 +235,11 @@ impl Ext2Fs {
         parent_image.extend_from_slice(&records.data);
         remove_entry(&mut parent_image, dir_name, size)?;
 
-        self.drop_index(parent_inode_num, &mut parent_inode)?;
         // The parent loses the link the directory's ".." gave it, and its
         // mtime and ctime change.
         let mut parent_after = parent_inode;
         parent_after.update_timestamps(false, true, true);
-        parent_after.i_links_count = parent_inode
-            .i_links_count
-            .checked_sub(1)
-            .ok_or("Corrupt parent link count")?;
+        parent_after.i_links_count = self.one_less(&parent_inode)?;
 
         // The directory loses its name and its own ".": no link remains.
         let mut target_after = target_inode;
@@ -439,7 +436,7 @@ impl Ext2Fs {
         let mut records = self.records_for(&parent_inode, link_name)?.ok_or("File already exists")?;
         self.make_directory_room(parent_inode_num, &mut parent_inode, records.base, &mut records.data, link_name.len())?;
 
-        // A target of more than 60 bytes is stored in a data block; a shorter
+        // A target of 60 bytes or more is stored in a data block; a shorter
         // one in the inode itself (a fast symlink).
         let mut new_inode = Ext2Inode::new_symlink(target);
         new_inode.i_mode = super::EXT2_S_IFLNK | (mode & 0o7777);
@@ -448,7 +445,7 @@ impl Ext2Fs {
             block[..target.len()].copy_from_slice(target);
         };
         let block: Option<&dyn Fn(u32, &mut [u8])> =
-            if target.len() > 60 { Some(&target_block) } else { None };
+            if target.len() >= 60 { Some(&target_block) } else { None };
         let ino = self.create_entry(
             parent_inode_num,
             &parent_inode,

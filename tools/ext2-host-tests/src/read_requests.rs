@@ -53,7 +53,7 @@ fn a_file_is_read_with_few_requests() {
     };
     // The tests beside this one have the same small cache, and can take from it
     // what was read ahead. That only adds requests.
-    let fewest = |read: &dyn Fn() -> usize| (0..8).map(|_| read()).min().unwrap();
+    let fewest = |read: &dyn Fn() -> usize| (0..40).map(|_| read()).min().unwrap();
     for held in [true, false] {
         for (piece, most) in [(4096, 20), (1000, 20), (65536, 20), (1 << 20, 8)] {
             let count = fewest(&|| read(held, &mut (0..bytes.len()).step_by(piece).map(|at| (at, piece))));

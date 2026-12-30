@@ -102,7 +102,8 @@ impl LiveInode {
     }
 
     pub(super) fn publish_size(&self, size: u64) {
-        if self.size.swap(size, Ordering::AcqRel) != size {
+        if self.size.load(Ordering::Acquire) != size {
+            self.resized(size);
             self.size_epoch.fetch_add(1, Ordering::Release);
         }
     }
@@ -241,7 +242,6 @@ impl LiveInodes {
         let object = if let Some(object) = table.objects.get(&inode) {
             // An entry kept while unused may predate a size change the caller
             // has just read under the guard.
-            object.publish_size(size);
             object.map.resync_unbound(size);
             object.clone()
         } else {
@@ -280,7 +280,12 @@ impl LiveInodes {
             table.objects.insert(inode, object.clone())?;
             object
         };
-        Ok(FileHandle::acquire(object))
+        let handle = FileHandle::acquire(object);
+        drop(table);
+        // The inode can have a size that a write which failed did not publish, and
+        // its file can be mapped, so this may sleep.
+        handle.object.publish_size(size);
+        Ok(handle)
     }
 
     pub(super) fn next_times(&self, after: Option<u32>) -> Option<Arc<LiveInode>> {
@@ -341,7 +346,7 @@ impl LiveInodes {
     }
 
     pub fn publish_size(&self, inode: u32, size: u64) {
-        if let Some(object) = self.table.lock().objects.get(&inode) {
+        if let Some(object) = self.get(inode) {
             object.publish_size(size);
         }
     }

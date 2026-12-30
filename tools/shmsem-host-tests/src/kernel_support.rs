@@ -153,10 +153,13 @@ pub mod address_space {
     pub type MappingRead<'a> = RwLockReadGuard<'a, Mapping>;
     pub type MappingWrite<'a> = RwLockWriteGuard<'a, Mapping>;
     pub type TablesGuard<'a> = MutexGuard<'a, Tables>;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    pub fn last_address_space() -> u64 {
+        NEXT.load(std::sync::atomic::Ordering::Relaxed) - 1
+    }
     impl AddressSpace {
         /// Numbered as the kernel's are: upward, and none used twice.
         pub fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             Self {
                 id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 mapping: RwLock::new(Mapping {

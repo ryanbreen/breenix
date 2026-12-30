@@ -599,7 +599,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     let mut made = Made { parent: None, blocks: [0; 3], count: 0 };
     if table == 0 {
         table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
-        inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
+        inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
         inode.i_block[root] = table;
         made.add(None, root as u32, table);
     }
@@ -618,7 +618,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
                 }
                 Err(error) => return Err(error),
             };
-            inode.i_blocks = { inode.i_blocks }.wrapping_add((block_size / 512) as u32);
+            inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
             if let Err(error) = write_pointer(device, table, block_size, entry, next) {
                 // Another failed write may have landed all the same.
                 if error != BlockError::OutOfMemory {
@@ -746,10 +746,13 @@ pub fn write_file<B: BlockDevice + ?Sized>(
 /// them itself, and gets each the same way.
 pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
-    sectors: spin::Mutex<Vec<(u64, [u8; 512])>>,
+    /// Each with whether it is one of the descriptors or the superblock.
+    sectors: spin::Mutex<Vec<(u64, bool, [u8; 512])>>,
     /// Each group's bitmap: its first sector, the one after its last, and the
     /// group's free blocks when the batch began.
     bitmaps: Vec<(u64, u64, u16)>,
+    /// The groups as they were, where their descriptors have more than counts.
+    groups: Vec<super::Ext2BlockGroupDesc>,
     /// The sectors it can hold: `LIMIT`, or 0 without memory.
     limit: usize,
     /// The device has some of the metadata.
@@ -762,10 +765,13 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
     const LIMIT: usize = 128;
 
     pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Self {
-        let (mut bitmaps, mut sectors) = (Vec::new(), Vec::new());
+        let (mut bitmaps, mut sectors, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        let keep = if superblock.has_group_flags() { groups } else { &[] };
         let room = !device.holds_back()
-            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
+            && bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT))
+                .and_then(|()| kept.try_reserve_exact(keep.len())).is_ok();
         if room {
+            kept.extend_from_slice(keep);
             let sectors_per_block = superblock.block_size() as u64 / 512;
             for group in groups {
                 let start = group.bg_block_bitmap as u64 * sectors_per_block;
@@ -776,6 +782,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             device,
             sectors: spin::Mutex::new(sectors),
             bitmaps,
+            groups: kept,
             limit: if room { Self::LIMIT } else { 0 },
             landed: core::sync::atomic::AtomicBool::new(false),
             ended: spin::Mutex::new(None),
@@ -812,25 +819,28 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
         for (group, (_, _, free)) in groups.iter_mut().zip(&self.bitmaps) {
             group.bg_free_blocks_count = *free;
         }
+        groups[..self.groups.len()].copy_from_slice(&self.groups);
     }
 
     pub(super) fn publish(&self) -> Result<(), BlockError> {
         self.check()?;
         // Do not hold even this private lock over device completion waits.
         let mut sectors = core::mem::take(&mut *self.sectors.lock());
-        // Submit staged allocation bits before staged references in this batch.
+        // Submit staged allocation bits, and then what is free, before staged
+        // references in this batch.
         // Device-cache durability and ordering still require the enclosing barrier.
-        sectors.sort_unstable_by_key(|(sector, _)| (!self.bitmap(*sector), *sector));
+        let rank = |(sector, is_count, _): &(u64, bool, [u8; 512])| if self.bitmap(*sector) { 0 } else if *is_count { 1 } else { 2 };
+        sectors.sort_unstable_by_key(|sector| (rank(sector), sector.0));
         let mut bytes = [0u8; 4096];
         let mut at = 0;
         while at < sectors.len() {
             let start = at;
             at += 1;
             while at < sectors.len() && at - start < 8 && sectors[at].0 == sectors[at - 1].0 + 1
-                && self.bitmap(sectors[at].0) == self.bitmap(sectors[start].0) {
+                && rank(&sectors[at]) == rank(&sectors[start]) {
                 at += 1;
             }
-            for (slot, (_, data)) in sectors[start..at].iter().enumerate() {
+            for (slot, (_, _, data)) in sectors[start..at].iter().enumerate() {
                 bytes[slot * 512..(slot + 1) * 512].copy_from_slice(data);
             }
             self.write_through(Role::Alone, sectors[start].0, at - start, &bytes[..(at - start) * 512])
@@ -865,12 +875,12 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
         if self.block_size() != 512 { return self.device.read_blocks(start, count, bytes); }
         let cached = {
             let sectors = self.sectors.lock();
-            (0..count).all(|i| sectors.iter().any(|(sector, _)| *sector == start + i as u64))
+            (0..count).all(|i| sectors.iter().any(|(sector, ..)| *sector == start + i as u64))
         };
         if !cached { self.device.read_blocks(start, count, &mut bytes[..len])?; }
         let sectors = self.sectors.lock();
         for i in 0..count {
-            if let Some((_, data)) = sectors.iter().find(|(sector, _)| *sector == start + i as u64) {
+            if let Some((_, _, data)) = sectors.iter().find(|(sector, ..)| *sector == start + i as u64) {
                 bytes[i * 512..(i + 1) * 512].copy_from_slice(data);
             }
         }
@@ -900,19 +910,19 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
         self.check()?;
         let needed = {
             let sectors = self.sectors.lock();
-            sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, _)| *number == start + *i as u64)).count()
+            sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, ..)| *number == start + *i as u64)).count()
         };
         if needed > self.limit { self.publish()?; }
         let mut sectors = self.sectors.lock();
         for i in 0..count {
             let sector = start + i as u64;
             let input = &bytes[i * 512..(i + 1) * 512];
-            if let Some((_, data)) = sectors.iter_mut().find(|(number, _)| *number == sector) {
+            if let Some((_, _, data)) = sectors.iter_mut().find(|(number, ..)| *number == sector) {
                 data.copy_from_slice(input);
             } else {
                 let mut data = [0u8; 512];
                 data.copy_from_slice(input);
-                sectors.push((sector, data));
+                sectors.push((sector, role == Role::Counts, data));
             }
         }
         Ok(())
@@ -1124,7 +1134,7 @@ pub(super) fn link_block<B: BlockDevice + ?Sized>(
         });
     }
     // i_blocks counts 512-byte sectors.
-    inode.i_blocks = { inode.i_blocks }.wrapping_add((superblock.block_size() / 512) as u32);
+    inode.i_blocks = { inode.i_blocks }.saturating_add((superblock.block_size() / 512) as u32);
     Ok(())
 }
 
