@@ -116,7 +116,7 @@ EDK2 = Path("/opt/homebrew/share/qemu/edk2-aarch64-code.fd")
 FORK_BASE = {"channel": "nightly-2025-06-24",
              "commit": "706f244db581212cabf2e619e0113d70999b2bbe"}
 LINUX_HOME = "/home/bench"
-# The Breenix guest's sshtest home: the test key's directory (scripts/create_ext2_disk.sh).
+# The Breenix guest's sshtest home: the test key's directory (scripts/test_image.py).
 BREENIX_HOME = "/etc/breenix/test-ssh/home"
 LINUX_TOOLCHAIN = (f"{LINUX_HOME}/.rustup/toolchains/{FORK_BASE['channel']}"
                    "-aarch64-unknown-linux-gnu/bin")
@@ -1521,6 +1521,8 @@ def stage_image(env):
     for path in (staged, partial):
         path.unlink(missing_ok=True)
     shutil.copyfile(STANDARD_IMAGE, staged)
+    # The rig signs in as the tests' account, which the standard image does not have.
+    run_command([sys.executable, ROOT / "scripts/test_image.py", "--add", staged, "--arch", "aarch64"], cwd=ROOT, env=env)
     run_command([sys.executable, ROOT / "scripts/rust_host_stage.py", "--arch", "aarch64",
                  "--image", staged, "--suite", "rustc,cargo"], cwd=ROOT, env=env)
     if staged.stat().st_size > DISK_BYTES:

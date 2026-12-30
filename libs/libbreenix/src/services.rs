@@ -994,7 +994,7 @@ mod tests {
             let (services, problems) = parse(text);
             assert!(problems.is_empty(), "{}: {:?}", arch, problems);
             let shares = services.iter().find(|s| s.name == "shares").expect(arch);
-            assert_eq!(shares.command, ["/sbin/mount", "-a"]);
+            assert_eq!(shares.command, ["/sbin/init", "network-disks"]);
             assert_eq!(shares.restart, Restart::Never);
             assert_eq!(shares.needs, [Need::NetworkUp]);
         }

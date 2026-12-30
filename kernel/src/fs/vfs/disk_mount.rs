@@ -81,7 +81,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         // opened read-only."
         return Err(EACCES as u64);
     }
-    let mut publish = |fs, root, read_only| registry::register(entry(fs, root, read_only)?);
+    let mut publish = |fs, root, read_only| registry::register_disk(entry(fs, root, read_only)?);
     match words {
         Words::Ext(words) => {
             let mount = FORMATS.iter().find_map(|format| format.mount_disk).ok_or(ENODEV as u64)?;

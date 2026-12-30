@@ -392,7 +392,7 @@ mkdir -p "$OUTPUT_DIR"
 
 if [ "$ARCH" = "aarch64" ]; then
     PRIMARY_LOG="$OUTPUT_DIR/serial.txt"
-    cp "$EXT2_ROOT_DISK" "$OUTPUT_DIR/ext2-root-writable.img"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$OUTPUT_DIR/ext2-root-writable.img"
     cp "$EXT2_HOME_DISK" "$OUTPUT_DIR/ext2-home-writable.img"
     qemu_host_lock_acquire
     timeout "${AARCH64_BOOT_TIMEOUT:-90}" python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \
@@ -429,7 +429,7 @@ else
         -device virtio-blk-pci,drive=hd,bootindex=0,disable-modern=on,disable-legacy=off \
         -drive "if=none,id=testdisk,format=raw,readonly=on,file=$BREENIX_ROOT/target/test_binaries.img" \
         -device virtio-blk-pci,drive=testdisk,disable-modern=on,disable-legacy=off \
-        -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$BREENIX_ROOT/target/ext2.img" \
+        -drive "if=none,id=ext2disk,format=raw,readonly=on,file=$(python3 "$BREENIX_ROOT/scripts/test_image.py" x86_64)" \
         -device virtio-blk-pci,drive=ext2disk,disable-modern=on,disable-legacy=off \
         -drive "if=none,id=homedisk,format=raw,readonly=on,file=$EXT2_HOME_DISK" \
         -device virtio-blk-pci,drive=homedisk,disable-modern=on,disable-legacy=off \

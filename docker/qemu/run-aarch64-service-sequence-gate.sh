@@ -1160,7 +1160,7 @@ run_profile() {
         serial_file="$profile_dir/serial-$boot.txt"
         writable_disk="$profile_dir/ext2-writable-$boot.img"
         : > "$serial_file"
-        cp "$EXT2_DISK" "$writable_disk"
+        cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$writable_disk"
         CURRENT_DISK="$writable_disk"
 
         drive_opts="if=none,id=ext2,format=raw,file=$writable_disk"

@@ -138,7 +138,7 @@ if [ ! -f "$EXT2_DISK" ]; then
     exit 1
 fi
 WRITABLE="$OUT_DIR/ext2-writable.img"
-cp "$EXT2_DISK" "$WRITABLE"
+cp "$(python3 "$REPO_ROOT/scripts/test_image.py" aarch64)" "$WRITABLE"
 
 GDB_PORT="${BREENIX_LOCKUP_GDB_PORT:-1244}"
 QEMU_PID=""

@@ -113,7 +113,7 @@ fi
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 EXT2_WRITABLE="$OUTPUT_DIR/ext2-writable.img"
-cp "$EXT2_DISK" "$EXT2_WRITABLE"
+cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_WRITABLE"
 
 qemu_host_lock_acquire
 timeout 200 python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \

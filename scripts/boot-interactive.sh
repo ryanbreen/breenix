@@ -484,6 +484,9 @@ if [ "$BUILD" -eq 1 ]; then
 fi
 [ -f "$KERNEL" ] || { echo "No kernel at $KERNEL" >&2; exit 1; }
 [ -f "$DISK" ] || { echo "No disk at $DISK" >&2; exit 1; }
+case "$MODE" in
+    tests|suite|program) DISK=$(python3 "$ROOT/scripts/test_image.py" aarch64) ;;
+esac
 if [ "$BUILD_ONLY" -eq 1 ]; then
     exit 0
 fi

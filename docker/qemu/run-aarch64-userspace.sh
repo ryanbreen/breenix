@@ -99,7 +99,7 @@ echo "Starting QEMU ARM64 with VirtIO devices..."
 
 # Create writable copy of ext2 disk to allow filesystem write tests
 EXT2_WRITABLE="$OUTPUT_DIR/ext2-writable.img"
-cp "$EXT2_DISK" "$EXT2_WRITABLE"
+cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_WRITABLE"
 
 # Run QEMU with ARM64 virt machine and VirtIO devices
 # QEMU virt machine provides 32 VirtIO MMIO slots at:

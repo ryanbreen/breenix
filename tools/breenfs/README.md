@@ -2,6 +2,9 @@
 
 Build with `cargo build --manifest-path tools/breenfs/Cargo.toml --bins`.
 
+Breenix's own `mkfs.breenfs` and `fsck.breenfs` (`userspace/breenfs`) are built of this crate too:
+`src/volume.rs` makes and checks a volume for both.
+
 `breenfs-mkfs --size BYTES [--populate DIR] IMAGE` formats an image through the
 shared transaction writer. `--uuid HEX`, `--hash-key HEX` and `--time SECS` fix
 the identity, hash key and timestamps for reproducible images. Population accepts

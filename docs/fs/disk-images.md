@@ -56,7 +56,8 @@ What a disk still refuses then is given up, with a line in the log that names th
   `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
   the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
   is EIO. Blocks that were reserved and not written are zeros.
-- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`.
+- Asked to write one of these, the mount is read-only and the log has one line about it. `/proc/mounts` says `ro`. mount(8)
+  says so too, names the features that stand in the way, and names mkfs.ext2 and mkfs.breenfs.
 - An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount writes them to their places up
   to the last whole commit, before it reads anything else, and the log says how many blocks that were. A read-only mount
   does it too. A loss of power on the way does no harm: the next mount begins again.

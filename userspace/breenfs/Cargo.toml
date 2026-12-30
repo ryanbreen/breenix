@@ -1,0 +1,26 @@
+# The programs that make and check a BreenFS, from the sources that the Mac's tools have
+# (tools/breenfs). Those are the kernel's, so they are apart from userspace/commands, which the
+# development toolchain builds from its own copy of the tree.
+[workspace]
+resolver = "2"
+members = ["fsck-breenfs", "mkfs-breenfs"]
+
+[workspace.package]
+edition = "2021"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# As in userspace/commands. A checksum is made of every block, so what makes them is built for speed.
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = "thin"
+overflow-checks = true
+incremental = false
+strip = "symbols"
+
+[profile.release.package.breenfs]
+opt-level = 3
+strip = "symbols"

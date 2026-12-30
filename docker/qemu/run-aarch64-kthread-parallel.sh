@@ -90,7 +90,7 @@ for i in $(seq 1 $COUNT); do
 
     # Create writable copy of ext2 disk for each instance
     EXT2_WRITABLE="$OUTPUT_DIR/ext2-writable.img"
-    cp "$EXT2_DISK" "$EXT2_WRITABLE"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_WRITABLE"
 
     # Run QEMU natively (ARM64 runs natively on macOS ARM64)
     # No Docker needed - much faster than x86-64 emulation

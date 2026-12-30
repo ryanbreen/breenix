@@ -6,8 +6,10 @@
 //! partition of the persistent install. So the whole disk is refused as long as
 //! one partition of it is mounted, and a partition beside the mounted ones
 //! opens. Until it closes, a mount of those sectors is refused
-//! (`block::claims`); a loop device refuses one from its first write on. Root
-//! may open for reading at any time.
+//! (`block::claims`); a loop device refuses one from its first write on. With
+//! O_EXCL the open is refused while anybody else writes to the sectors, too, and
+//! nobody else writes to them until it closes. Root may open for reading at any
+//! time.
 //!
 //! On a physical x86 boot the write fence lets writes reach the partition for
 //! as long as it is open for writing (`block::write_policy`).
@@ -143,7 +145,8 @@ fn refusal(refused: Refused) -> u64 {
 
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
-    /// only for a block device: EBUSY when the system is using it.
+    /// only for a block device: EBUSY when the system is using it. An open for
+    /// writing with it keeps every other use away (`Claim::sole`).
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
         let mut open = None;
@@ -155,15 +158,17 @@ impl DiskFile {
                 if writes {
                     open = Some(Claim::open(device.extent()).map_err(refusal)?);
                 }
-                (device, None)
+                let sole = writes && exclusive;
+                let claim = sole.then(|| Claim::sole(device.extent()).map_err(refusal)).transpose()?;
+                (device, claim)
             }
             (_, true) => {
-                let (device, claim) = disks::claimed_to_write(node)?;
+                let (device, claim) = disks::claimed_to_write(node, exclusive)?;
                 (device, Some(claim))
             }
             (_, false) => (disks::device(node).ok_or(ENXIO as u64)?, None),
         };
-        if (writes || exclusive) && in_use(device.extent())? {
+        if (writes || exclusive) && in_use(device.extent())? || exclusive && !writes && claims::sole(device.extent()) {
             return Err(EBUSY as u64);
         }
         if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {

@@ -93,8 +93,9 @@ class BreengelImageTests(unittest.TestCase):
                     subprocess.run(["/bin/sh", str(ROOT / "scripts/install-layout.sh"),
                                     str(root), str(binaries), str(ROOT / "libs/libbreenix/src/layout.tsv")],
                                    env=env, capture_output=True, text=True, check=True)
-                    for program, path in (("suite-breengel", "sbin/suite-breengel"),
-                                          ("kiosk_test", "usr/libexec/breenix/kiosk_test"),
+                    # Only the tests' disk has the suite (scripts/test_image.py).
+                    self.assertFalse((root / "sbin/suite-breengel").exists())
+                    for program, path in (("kiosk_test", "usr/libexec/breenix/kiosk_test"),
                                           ("raw-window_test", "usr/libexec/breenix/raw-window_test")):
                         self.assertEqual((root / path).read_bytes(), program.encode())
                         self.assertEqual((root / path).stat().st_mode & 0o777, 0o755)

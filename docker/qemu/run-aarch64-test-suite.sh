@@ -46,7 +46,7 @@ mkdir -p "$RESULTS_DIR"
 # This prevents corruption of the master image while allowing write tests to pass
 EXT2_DISK_WRITABLE="$RESULTS_DIR/ext2-writable.img"
 echo "Creating writable copy of ext2 disk..."
-cp "$EXT2_DISK" "$EXT2_DISK_WRITABLE"
+cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_DISK_WRITABLE"
 
 # Get list of tests
 if [ "$1" = "--all" ]; then
@@ -102,7 +102,7 @@ run_test() {
     cp "$KERNEL_SRC.bak" "$KERNEL_SRC"
 
     # Reset writable ext2 disk to clean state for each test
-    cp "$EXT2_DISK" "$EXT2_DISK_WRITABLE"
+    cp "$(python3 "$BREENIX_ROOT/scripts/test_image.py" aarch64)" "$EXT2_DISK_WRITABLE"
     
     # Modify kernel to load this test using Python for reliable replacement
     python3 - "$KERNEL_SRC" "$test_name" << 'PYTHON'
