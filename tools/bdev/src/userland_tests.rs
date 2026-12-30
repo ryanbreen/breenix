@@ -783,6 +783,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let program = |version: &str| Program {
             wonderland: "wonder".into(),
             guskit: None,
+            breenix: None,
             version: version.into(),
         };
         let record = live
@@ -855,6 +856,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
         wonderland: None,
         guskit: None,
         factory: None,
+        outstanding: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -882,10 +884,17 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     let synced = Program {
         wonderland: wonderland_commit,
         guskit: None,
+        breenix: None,
         version,
     };
     record.programs.insert("cat".into(), synced);
     assert_eq!(names(&record, &shared), ["init"]);
+    // From a Breenix commit that does not have all of the box's.
+    record.programs.get_mut("cat").unwrap().breenix = Some("older".into());
+    let written = libjson::to_string(&record.programs["cat"]);
+    assert_eq!(libjson::from_str::<Program>(&written).unwrap(), record.programs["cat"]);
+    assert_eq!(names(&record, &shared), ["cat", "init"]);
+    record.programs.get_mut("cat").unwrap().breenix = None;
     // A setting of the workspace can reach every program.
     let text = members("\"cat\", \"tac\"") + "[profile.release]\nlto = true\n";
     let settings = commit(&wonderland, &[("userland/Cargo.toml", &text)]);
@@ -911,6 +920,7 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
         wonderland: None,
         guskit: None,
         factory: None,
+        outstanding: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
@@ -922,12 +932,15 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
     let synced = Program {
         wonderland: "wonder".into(),
         guskit: Some(new.clone()),
+        breenix: None,
         version: "0.1.0".into(),
     };
     let written = libjson::to_string(&synced);
     assert_eq!(libjson::from_str::<Program>(&written).unwrap(), synced);
     record.programs.insert("guskit".into(), synced);
     assert!(!differs(&record, &new));
+    record.programs.get_mut("guskit").unwrap().breenix = Some("older".into());
+    assert!(differs(&record, &new));
 }
 
 #[test]
@@ -2476,7 +2489,12 @@ fn a_whole_sync_brings_the_defaults_into_etc_and_reads_what_stays() {
             symlink("/zone/a", fixture.path("box/usr/share/factory/etc").join(name)).unwrap();
             symlink(there, fixture.path("box/etc").join(name)).unwrap();
         }
-        let own = ["cron.d/removed", "localtime", "motd"].map(str::to_owned).to_vec();
+        // Files whose defaults are gone: one is there, and one is not.
+        fixture.installed("etc/gone", "kept");
+        let row = |name: &str| format!("{}\t{name}\n", "0".repeat(64));
+        let rows = ["cron.d/gone", "gone", "issue"].map(row).concat();
+        fixture.installed("etc/.breenix-factory", &format!("BREENIX-ETC 1\ngeneration\n{rows}"));
+        let own = ["cron.d/removed", "gone", "localtime", "motd"].map(str::to_owned).to_vec();
         assert_eq!(live.reconcile_etc(), Some(own));
         let trial = "[etc-reconcile] trial: /etc changes staged in /run/breenix/etc until the pair commits";
         fixture.installed("sbin/etc-reconcile", &format!("#!/bin/sh\necho '{trial}'\n"));
@@ -2490,6 +2508,76 @@ fn a_whole_sync_brings_the_defaults_into_etc_and_reads_what_stays() {
         fs::write(place.join("x86_64-1-2/MANIFEST.json"), manifest).unwrap();
         assert_eq!(live.toolchain().unwrap(), Some(("x86_64-1-2".into(), "abc".into())));
     });
+}
+
+#[test]
+fn etc_is_of_a_commit_only_after_its_reconciliation_which_the_next_sync_runs() {
+    let fixture = Fixture::new();
+    for directory in ["etc", "usr/share/factory/etc"] {
+        fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
+    }
+    let built = fixture.path("built");
+    let line = |record: &Record| {
+        let own = record.outstanding.is_none().then_some(&[][..]);
+        parts(Path::new("."), "new", record, own, false, "new", None)[1].clone()
+    };
+    fixture.with(|live| {
+        let (record, _) = live.record(&image("base")).unwrap();
+        let mut record = live.install(record, sync("old", "base", &[], Vec::new()), &built, BTreeMap::new()).unwrap();
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\n");
+        assert_eq!(live.settle_etc(&mut record, false, Some("old")).unwrap(), Some(Vec::new()));
+        assert_eq!(fixture.record()["factory"], "old");
+
+        // The connection ends right after the programs, so this is all that the box and its record have.
+        live.install(record, sync("new", "old", &[], Vec::new()), &built, BTreeMap::new()).unwrap();
+        let (mut record, stopped) = live.record(&image("base")).unwrap();
+        assert!(!stopped);
+        assert_eq!([record.commit.as_deref(), record.factory.as_deref()], [Some("new"), Some("old")]);
+        assert!(line(&record).contains("those of Breenix new are on this machine, but not in /etc"), "{}", line(&record));
+
+        // A sync by name runs it. While it fails, it stays outstanding.
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\necho full >&2\nexit 1\n");
+        record = live.install(record, sync("new", "new", &["cat"], Vec::new()), &built, BTreeMap::new()).unwrap();
+        assert_eq!(live.settle_etc(&mut record, false, None).unwrap(), None);
+        assert_eq!([&fixture.record()["factory"], &fixture.record()["outstanding"]], ["old", "new"]);
+        fixture.installed("sbin/etc-reconcile", "#!/bin/sh\necho ran >> \"${0%/*}/../etc/runs\"\n");
+        for _ in 0..2 {
+            live.settle_etc(&mut record, false, None).unwrap();
+        }
+        assert_eq!(fs::read_to_string(fixture.path("box/etc/runs")).unwrap(), "ran\n");
+        let (record, _) = live.record(&image("base")).unwrap();
+        assert_eq!([record.factory.as_deref(), record.outstanding.as_deref()], [Some("new"), None]);
+        assert_eq!(line(&record), "files of /etc: Breenix new");
+    });
+}
+
+#[test]
+fn programs_of_an_older_commit_are_named_until_a_sync_brings_them_forward() {
+    let program = |breenix: Option<&str>| Program {
+        wonderland: "w".into(),
+        guskit: None,
+        breenix: breenix.map(str::to_owned),
+        version: "1".into(),
+    };
+    let mut record = Record {
+        image: image("base"),
+        commit: Some("newer".into()),
+        wonderland: Some("w".into()),
+        guskit: None,
+        factory: None,
+        outstanding: None,
+        programs: BTreeMap::from([("cat".into(), program(None)), ("getconf".into(), program(Some("older")))]),
+        syncs: Vec::new(),
+    };
+    let forward = "the next sync without names brings forward what the record lists";
+    let first = "not from this box's Breenix newer or a later one: getconf from older";
+    assert_eq!(older(&record, "newer", &[]).unwrap(), format!("{first}; {forward}"));
+    let only = ["getconf", "/lib/libc.so", "bdm"].map(str::to_owned);
+    let first = first.replace("getconf", "getconf, /lib/libc.so, bdm");
+    let whole = "a sync with --commit and no names brings forward /lib/libc.so, bdm";
+    assert_eq!(older(&record, "older", &only).unwrap(), format!("{first}; {forward}, and {whole}"));
+    record.programs.insert("getconf".into(), program(None));
+    assert_eq!(older(&record, "newer", &[]), None);
 }
 
 #[test]
@@ -2527,13 +2615,14 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
         wonderland: Some("w1".into()),
         guskit: Some("g1".into()),
         factory: Some(new.clone()),
+        outstanding: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
     };
     let toolchain = ("x86_64-1-2".to_owned(), "libc1".to_owned());
     let own = ["hostname".to_owned(), "motd".to_owned()];
     let compiler = format!("toolchain: x86_64-1-2, from Breenix {}", short(&old));
-    let lines = parts(repo, &new, &record, &Etc::Now(Some(&own)), &old, Some(&toolchain));
+    let lines = parts(repo, &new, &record, Some(&own), false, &old, Some(&toolchain));
     assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1", short(&new)));
     let stay = "but these stay as this machine has them: hostname, motd";
     assert_eq!(lines[1], format!("files of /etc: Breenix {}, {stay}", short(&new)));
@@ -2541,17 +2630,17 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
     assert!(lines[3].starts_with(&format!("{compiler}, older than this sync's")), "{}", lines[3]);
 
     // A sync of one program leaves the rest where it was.
-    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, version: "1".into() };
+    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, breenix: None, version: "1".into() };
     record.commit = Some(old.clone());
     record.factory = None;
     record.programs = BTreeMap::from([("cat".into(), program("w2")), ("ls".into(), program("w1"))]);
-    let lines = parts(repo, &programs, &record, &Etc::Left { cloud: false }, &old, Some(&toolchain));
+    let lines = parts(repo, &programs, &record, None, false, &old, Some(&toolchain));
     let older = format!("Breenix {}, older than this sync's", short(&old));
     assert_eq!(lines[0], format!("programs: {older}, Wonderland w1, Gus Kit g1; since then by name: cat"));
     assert_eq!(lines[1], format!("files of /etc: {older}"));
     assert_eq!(lines[2], format!("kernel: Breenix {}, the same as this sync's", short(&old)));
     assert_eq!(lines[3], compiler);
     // The syncs of a cloud machine left the defaults out, before they said so.
-    let lines = parts(repo, &programs, &record, &Etc::Left { cloud: true }, &old, None);
+    let lines = parts(repo, &programs, &record, None, true, &old, None);
     assert_eq!([&lines[1], &lines[3]], ["files of /etc: of its image", "toolchain: none"]);
 }

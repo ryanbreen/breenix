@@ -72,8 +72,10 @@ that directory. Before services start, init applies the standard directory
 metadata, creates the log files, clears `/tmp` and `/run`, and reconciles
 factory files. `/etc/.breenix-factory` records the selected identity and
 SHA-256 hashes. A generation change replaces unchanged defaults, installs
-missing defaults, preserves local edits with `.factory` siblings, and removes
-retired defaults whose bytes remain unchanged. Account files, SSH keys,
+missing defaults, and preserves local edits with `.factory` siblings. It removes
+nothing: a file whose default the image no longer has stays, and so does its row
+in the record. A file that somebody saves while this runs stays too, because each
+replacement exchanges the two files in one step and looks at what came out. Account files, SSH keys,
 `sudoers`, `sudoers.d`, and `login.defs` are machine-owned. Missing system account lines
 are added while existing lines are kept. Reconciliation applies in either
 direction between v2 generations. A v1 rollback uses its own configuration;

@@ -102,6 +102,30 @@ class DevBaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'libs/libc'):
                 dev_base.require_pinned_std()
 
+    def test_a_receipt_ends_with_each_source_that_the_check_for_a_stale_library_has(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)), \
+                patch.object(dev_base, 'WORKSPACES', ()):
+            root = Path(tmp)
+            real = dev_base.sha256
+            changed = []
+
+            # Every other input is there with no text.
+            def digest(path):
+                path = Path(path)
+                return 'changed' if path in changed else real(path) if path.is_file() else ''
+
+            (root / 'libs/libc/src/unix').mkdir(parents=True)
+            for name in ('src/lib.rs', 'src/unix/mod.rs', 'Cargo.toml', 'build.rs', 'README.md'):
+                (root / 'libs/libc' / name).touch()
+            with patch.object(dev_base, 'sha256', digest):
+                before = dev_base.inputs()
+                for name in ('rust-fork.toml', dev_base.RECORD, dev_base.OVERLAY, 'x86_64-breenix.json',
+                             'libs/libc/Cargo.toml', 'libs/libc/build.rs', 'libs/libc/src/unix/mod.rs'):
+                    changed[:] = [root / name]
+                    self.assertNotEqual(dev_base.inputs(), before, name)
+                changed[:] = [root / 'libs/libc/README.md']
+                self.assertEqual(dev_base.inputs(), before)
+
     def test_a_source_restored_with_its_old_time_is_compiled_again(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)):
             root, out = Path(tmp), Path(tmp) / 'target/dev-base'

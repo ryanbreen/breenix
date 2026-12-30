@@ -6,7 +6,8 @@ etc-reconcile \- bring the defaults of an image into /etc
 .SH DESCRIPTION
 After an update, install the new defaults of files in /etc that nobody has changed, and keep those
 that somebody has, with a line for each. The new default of such a file goes beside it, with .factory
-after its name. Missing directories of /etc are made. init does the same at each boot.
+after its name. Missing directories of /etc are made. Nothing is removed: a file stays when the image no
+longer has a default for it. init does the same at each boot.
 .SH FILES
 /usr/share/factory/etc, the defaults of this image
 .SH SEE ALSO

@@ -3,7 +3,8 @@
 
 google-image leaves them out of the image. `bdev sync-userland` leaves them out for a host whose configuration has
 "cloud": true: it gives paths on stdin, one in each line, and reads back those to leave out. With --services it gives
-the service table, and reads back the machine's.
+the service table, and reads back the machine's. The table is left out too, unless --takes-services says that the
+caller does that: an older bdev would install the server's.
 """
 import re
 import sys
@@ -16,6 +17,7 @@ TEST_FOLDERS = ('/usr/libexec/breenix/test', '/usr/libexec/breenix/deep')
 # server's, as any machine has them.
 FACTORY = '/usr/share/factory/etc/'
 OWN_ETC = ('passwd', 'group', 'shadow', 'hostname', 'hosts', 'resolv.conf', 'breenix/sntp-servers')
+TABLE = FACTORY + 'breenix/services'
 # A machine without a screen starts neither the login screen nor the logins on its other terminals. The rest is for
 # test images, and for the shares of a home network.
 SERVICES = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in range(2, 7))}
@@ -45,4 +47,5 @@ def services(table):
 if __name__ == '__main__' and sys.argv[1:] == ['--services']:
     sys.stdout.write(services(sys.stdin.read()))
 elif __name__ == '__main__':
-    sys.stdout.writelines(line for line in sys.stdin if left_out(line.rstrip('\n')))
+    without = () if sys.argv[1:] == ['--takes-services'] else (TABLE,)
+    sys.stdout.writelines(line for line in sys.stdin if left_out(path := line.rstrip('\n')) or path in without)

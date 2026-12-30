@@ -22,7 +22,10 @@ from build_plan import WORKSPACES, metadata, package_calls
 # The durable home of the pinned Mac twins: pinned-inputs holds files named by their
 # SHA-256, and toolchain/ holds the compiler closure extracted from its stored archive.
 STORE = Path.home() / '.local/share/breenix'
+RECORD = 'toolchain/rust-host/e6/x86_64.json'
 OVERLAY = 'toolchain/targets/e6/std-thread-stack-min.patch'
+# What the Rust library is compiled from besides the fork, its overlay, and the target. Nothing else in the crate counts.
+LIBC_CRATE = ('libs/libc/Cargo.toml', 'libs/libc/build.rs', 'libs/libc/src')
 
 
 def members(group):
@@ -59,6 +62,9 @@ def inputs():
     packages += [ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
     packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'libbreenix-libc', 'input-abi', 'gpu-abi', 'breengel-abi'))
     files.append('userspace/programs/linker.ld')
+    # All that require_pinned_std compares, so that commands from before a change of it are not taken for this commit's.
+    files += [OVERLAY, 'x86_64-breenix.json', *LIBC_CRATE[:2]]
+    files.extend(str(p.relative_to(ROOT)) for p in (ROOT / LIBC_CRATE[2]).rglob('*') if p.is_file())
     for package in packages:
         files.append(str((package / 'Cargo.toml').relative_to(ROOT)))
         files.extend(str(p.relative_to(ROOT)) for p in (package / 'src').rglob('*') if p.is_file())
@@ -142,11 +148,6 @@ def mac_twins():
                 (Path(draft) / 'tree').replace(tree)
         rustc = tree / 'bin/rustc'
     return Path(rustc).resolve(), Path(cargo).resolve()
-
-
-RECORD = 'toolchain/rust-host/e6/x86_64.json'
-# What the Rust library is compiled from besides the fork, its overlay, and the target. Nothing else in the crate counts.
-LIBC_CRATE = ('libs/libc/Cargo.toml', 'libs/libc/build.rs', 'libs/libc/src')
 
 
 def require_pinned_std():

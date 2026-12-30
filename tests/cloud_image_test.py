@@ -118,6 +118,16 @@ class Disk(unittest.TestCase):
                    '/usr/share/factory/etc/breenix/sntp-servers']
         self.assertEqual([path for path in kept + dropped if image.left_out.left_out(path)], dropped)
 
+    def test_only_a_caller_that_says_so_gets_the_service_table(self):
+        # A bdev from before --services installs what it gets as it is, with the services of the home network.
+        table = '/usr/share/factory/etc/breenix/services\n'
+
+        def said(*options):
+            return subprocess.run([sys.executable, ROOT / 'scripts/cloud/left_out.py', *options], input='/bin/ls\n' + table,
+                                  capture_output=True, text=True, check=True).stdout
+        self.assertEqual(said(), table)
+        self.assertEqual(said('--takes-services'), '')
+
     def test_the_old_names_of_the_web_server_and_the_certificate_tool_are_links(self):
         pages = [('/usr/share/man/man5', 'teapot.conf.5'), ('/usr/share/man/man8', 'teapot.8'),
                  ('/usr/share/man/man1', 'waxseal.1'), ('/usr/share/man/man1', 'ls.1')]
