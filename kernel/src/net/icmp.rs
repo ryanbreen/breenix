@@ -32,6 +32,8 @@ pub(crate) fn gateway_echo_received() -> bool {
 
 /// ICMP type: Destination Unreachable
 pub const ICMP_DEST_UNREACHABLE: u8 = 3;
+/// Its code for a host that does not answer.
+pub const HOST_UNREACHABLE: u8 = 1;
 
 /// ICMP type: Echo Request
 pub const ICMP_ECHO_REQUEST: u8 = 8;
@@ -507,11 +509,14 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
 /// 792). Broadcasts, multicast, noninitial fragments, other errors, and invalid
 /// sources never draw one.
 pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
-    send_error_as(ip, l4, kind, None);
+    tell(&Ipv4Packet { payload: l4, ..*ip }, ip.dst_ip, kind, 0, None);
 }
 
-/// `send_error` for the firewall, which knows the connection of the error.
-pub fn send_error_as(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8), seen: Option<Seen>) {
+/// `send_error` from this host's address `from`, for a packet that is not to it.
+/// `word` is what the kind has behind the checksum, and `seen` the connection of
+/// the error, when the firewall knows it.
+pub fn tell(ip: &Ipv4Packet, from: [u8; 4], kind: (u8, u8), word: u32, seen: Option<Seen>) {
+    let l4 = ip.payload;
     if l4.len() < 8
         || is_error(ip, l4)
         || ip.flags_fragment & 0x1fff != 0
@@ -543,6 +548,7 @@ pub fn send_error_as(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8), seen: Option<Se
     // section 4.3.2.3), as Linux returns it.
     let mut packet = [0u8; 576 - 20];
     (packet[0], packet[1]) = kind;
+    packet[4..8].copy_from_slice(&word.to_be_bytes());
     let start = ICMP_HEADER_SIZE + ip.header.len();
     let returned = &l4[..l4.len().min(packet.len() - start)];
     let len = start + returned.len();
@@ -552,7 +558,7 @@ pub fn send_error_as(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8), seen: Option<Se
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
     // With the precedence of internetwork control (RFC 1812 section 4.3.2.5).
     let fields = Fields { tos: 0xc0, seen, ..ipv4::DEFAULT_TTL.into() };
-    if let Err(TxError::NoBufs) = send_as(ip.dst_ip, ip.src_ip, fields, &packet[..len], pmtu::DONT) {
+    if let Err(TxError::NoBufs) = send_as(from, ip.src_ip, fields, &packet[..len], pmtu::DONT) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless
         // another error has taken a later one meanwhile.

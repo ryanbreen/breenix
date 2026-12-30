@@ -928,10 +928,14 @@ write refused by the fence: ...`). The fence names one disk and at most two rang
 chosen, and is sealed once they are mounted: `[block] write fence: <disk> LBA <first>-<last>[, <first>-<last>]`.
 On that disk, a partition whose node root opens for writing joins them until the node is closed. The open is refused
 (EBUSY) if any of its sectors are mounted, are in a swap area, or belong to a partition of the persistent install,
-mounted or not, so this reaches the EFI system partition and the test root, and not the installed system, its home, or
-the whole disk (`kernel/src/fs/devfs/disk_file.rs`). To `mount` and `swapon` these partitions stay read-only, and so do
+mounted or not, so this reaches the EFI system partition and the test root, and not the installed system or its home
+(`kernel/src/fs/devfs/disk_file.rs`). To `mount` and `swapon` these partitions stay read-only, and so do
 other hardware disks to everything.
-Whole-disk writes (the partition table, the load option) exist only in the stub's install
+Root can open the whole disk for writing, too, to change its table. The open adds nothing to the fence. Each write
+adds the sectors that it touches while it lasts, and is refused (EBUSY) before that if one of them is in a partition that is
+mounted, is swap, is open with `O_EXCL`, or belonged to the persistent install at the open
+([a disk and its partitions](../devices/partitions.md)).
+Otherwise, whole-disk writes (the partition table, the load option) exist only in the stub's install
 mode, before any kernel runs. The kernel's own recovery install (`--disk install`) copies its RAM disk into the test
 root partition, not onto the whole disk.
 

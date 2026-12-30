@@ -12,8 +12,10 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 
 `/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
 one's filesystem, also when both are asked for at the same time. EBUSY says that it is mounted in the other mode (`ro` or
-`rw`, in either order, as on Linux), that a program has the disk open for writing, or that another filesystem or a swap
-area has some of the same sectors, as a partition and its whole disk do.
+`rw`, in either order, as on Linux), that a program has the disk or this partition open for writing, or that another
+filesystem or a swap area has some of the same sectors, as a partition and its whole disk do. A program that has only the
+whole disk open for writing is not in the way of a mount of a partition ([a disk and its
+partitions](../devices/partitions.md)).
 umount(2) writes everything and answers EBUSY while anything uses this mount: an open file, a mapping, a working or root
 directory, a running program, a system call on one of its files, or a mount on top of it. A user of the disk's other
 mount does not count. Of two unmounts at once one does the work, and the other waits and then gets EINVAL. `umount -l`

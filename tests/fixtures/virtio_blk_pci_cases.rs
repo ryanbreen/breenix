@@ -217,6 +217,8 @@ fn setup_disk(scsi: Option<scsi_command::Disk>, block_bytes: usize) {
         writes_pending: AtomicBool::new(true),
         ops_completed: AtomicU64::new(0),
         cache: None,
+        topology: Topology::plain(block_bytes as u32),
+        names: None,
     }));
     *DEV.lock().unwrap() = Some(device);
     *DEVICE.lock().unwrap() = Some(Device {

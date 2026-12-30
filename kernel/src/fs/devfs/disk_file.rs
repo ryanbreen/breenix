@@ -1,18 +1,26 @@
 //! An open disk, partition, or loop device node. Each open has a position of its own, shared
 //! by the descriptors that share its open description.
 //!
-//! An open for writing is refused with EBUSY, for root too, while a filesystem
-//! is mounted from any of the same sectors, or while any of them are a
-//! partition of the persistent install. So the whole disk is refused as long as
-//! one partition of it is mounted, and a partition beside the mounted ones
-//! opens. Until it closes, a mount of those sectors is refused
-//! (`block::claims`); a loop device refuses one from its first write on. With
-//! O_EXCL the open is refused while anybody else writes to the sectors, too, and
-//! nobody else writes to them until it closes. Root may open for reading at any
-//! time.
+//! An open of a partition for writing is refused with EBUSY, for root too, while
+//! a filesystem is mounted from any of its sectors, or while any of them are a
+//! partition of the persistent install. A partition beside those opens. Until it
+//! closes, a mount of its sectors is refused (`block::claims`).
+//!
+//! The whole disk opens for writing while partitions of it are in use, so that
+//! its table can be changed. Each write is then refused with EBUSY, before it
+//! changes a byte, where it touches a partition that is mounted, swap, or open
+//! with O_EXCL, or one that was the install's when the disk was opened
+//! (`block::whole`). A filesystem on the disk itself refuses the open. The same
+//! goes for a loop device, whose first write also keeps a filesystem on the
+//! device itself from being mounted.
+//!
+//! With O_EXCL the open is refused while anybody else has a filesystem or swap on
+//! any of the sectors or writes to them, and nobody else does until it closes.
+//! Root may open for reading at any time.
 //!
 //! On a physical x86 boot the write fence lets writes reach the partition for
-//! as long as it is open for writing (`block::write_policy`).
+//! as long as it is open for writing, and a whole disk only where a write goes
+//! while that lasts (`block::write_policy`).
 //!
 //! An open loop device is of its number: it can have no file yet, and it reads
 //! and writes whatever file it has at the time (`block::loops`).
@@ -22,7 +30,7 @@ use super::DeviceType;
 use crate::block::claims::{self, Claim, Extent, Refused};
 #[cfg(target_arch = "x86_64")]
 use crate::block::Opening;
-use crate::block::{bytes, loops, BlockDevice};
+use crate::block::{bytes, loops, whole, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -30,6 +38,7 @@ use crate::syscall::errno::*;
 use crate::syscall::{synced, userptr};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 /// ioctl_list(2) and blockdev(8). The last is encoded as ioctl(2) describes: a
 /// read of 8 bytes, type 0x12, number 114.
@@ -43,6 +52,16 @@ const BLKGETSIZE64: u64 = 0x8008_1272;
 /// and --getbsz. The second is a read of a `size_t`, type 0x12, number 112.
 const BLKRAGET: u64 = 0x1263;
 const BLKBSZGET: u64 = 0x8008_1270;
+/// blockdev(8) --flushbufs and --getmaxsect, and ioctl_list(2): the second gives an
+/// `unsigned short` of units of 512 bytes.
+const BLKFLSBUF: u64 = 0x1261;
+const BLKSECTGET: u64 = 0x1267;
+/// blockdev(8) --getiomin, --getioopt, --getalignoff, and --getpbsz, as `_IO(0x12, 120)` to
+/// `_IO(0x12, 123)`. Each gives an `int`.
+const BLKIOMIN: u64 = 0x1278;
+const BLKIOOPT: u64 = 0x1279;
+const BLKALIGNOFF: u64 = 0x127a;
+const BLKPBSZGET: u64 = 0x127b;
 /// ioctl_list(2): `BLKPG`, with a `struct blkpg_ioctl_arg *`.
 const BLKPG: u64 = 0x1269;
 /// blkdiscard(8)'s request: `_IO(0x12, 119)` as ioctl(2) encodes it, with a
@@ -86,6 +105,12 @@ pub struct DiskFile {
     #[cfg(target_arch = "x86_64")]
     _opening: Option<Opening>,
     writes: bool,
+    /// Nobody else has any of the sectors: it writes, with O_EXCL.
+    alone: bool,
+    /// Of a whole disk that others can have parts of, the partitions that the
+    /// persistent install had at the open. So it cannot be written here after
+    /// its place in the table was.
+    install: Vec<Extent>,
     /// Held while a loop device is open for writing: it is not made swap, and
     /// its blocks stay where they are.
     open: Option<Claim>,
@@ -150,6 +175,7 @@ impl DiskFile {
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
         let mut open = None;
+        let alone = writes && exclusive;
         // Claimed before the install is looked for, so no mount comes between.
         let (device, claim) = match (node, writes) {
             (Node::Loop(number), _) => {
@@ -158,8 +184,7 @@ impl DiskFile {
                 if writes {
                     open = Some(Claim::open(device.extent()).map_err(refusal)?);
                 }
-                let sole = writes && exclusive;
-                let claim = sole.then(|| Claim::sole(device.extent()).map_err(refusal)).transpose()?;
+                let claim = alone.then(|| Claim::sole(device.extent()).map_err(refusal)).transpose()?;
                 (device, claim)
             }
             (_, true) => {
@@ -168,7 +193,15 @@ impl DiskFile {
             }
             (_, false) => (disks::device(node).ok_or(ENXIO as u64)?, None),
         };
-        if (writes || exclusive) && in_use(device.extent())? || exclusive && !writes && claims::sole(device.extent()) {
+        let extent = device.extent();
+        let parted = writes && !exclusive && node.part().is_none();
+        let install = if parted { disks::install(extent).map_err(disks::table_errno)? } else { Vec::new() };
+        let busy = if parted {
+            claims::filled(extent) || install.iter().any(|part| !part.is_part_of(&extent))
+        } else {
+            (writes || exclusive) && in_use(extent)? || exclusive && !writes && claims::sole(extent)
+        };
+        if busy {
             return Err(EBUSY as u64);
         }
         if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {
@@ -176,8 +209,8 @@ impl DiskFile {
         }
         #[cfg(target_arch = "x86_64")]
         let _opening = match device.hardware_disk() {
-            Some(disk) if writes => {
-                let Extent { first, sectors, .. } = device.extent();
+            Some(disk) if writes && !parted => {
+                let Extent { first, sectors, .. } = extent;
                 Some(Opening::of(disk, first, sectors).ok_or(ENOMEM as u64)?)
             }
             _ => None,
@@ -189,6 +222,8 @@ impl DiskFile {
             #[cfg(target_arch = "x86_64")]
             _opening,
             writes,
+            alone,
+            install,
             open,
             claim: IrqSafeMutex::new(claim),
         })
@@ -199,17 +234,27 @@ impl DiskFile {
         self.node.device_type()
     }
 
-    /// Keep mounts away from now on, or EBUSY if there is one. The extent of a
+    /// Keep mounts of it away from now on, or EBUSY if there is one. The extent of a
     /// loop device does not change with its file, so it needs no second look
     /// (`find_claimed`).
     fn claim(&self) -> Result<(), u64> {
         if self.claim.lock().is_some() {
             return Ok(());
         }
-        let claim = Claim::writer(self.device.extent()).map_err(refusal)?;
+        let claim = Claim::disk(self.device.extent()).map_err(refusal)?;
         // Another writer of this description can have been first.
         let _second = self.claim.lock().replace(claim);
         Ok(())
+    }
+
+    /// Let a write of `length` bytes at `offset` go to `device`, for as long as
+    /// the result is there. A partition, and what is open here alone, has no other
+    /// user since it was opened.
+    fn admit(&self, device: &dyn BlockDevice, offset: u64, length: u64) -> Result<Option<whole::Admitted>, u64> {
+        if self.alone || self.node.part().is_some() {
+            return Ok(None);
+        }
+        whole::admit(device, &self.install, offset, length).map_err(disks::table_errno)
     }
 
     fn current(&self) -> Current<'_> {
@@ -233,6 +278,23 @@ impl DiskFile {
             BLKRAGET => userptr::copy_to_user(arg as *mut i64, &((disks::READ_AHEAD / 512) as i64))?,
             // The node has no cache of its own, so its blocks are its sectors.
             BLKBSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
+            BLKPBSZGET => userptr::copy_to_user(arg as *mut u32, &self.current().topology().physical)?,
+            BLKIOMIN => userptr::copy_to_user(arg as *mut u32, &self.current().topology().least)?,
+            BLKIOOPT => userptr::copy_to_user(arg as *mut u32, &self.current().topology().best)?,
+            BLKALIGNOFF => {
+                let device = self.current();
+                let start = device.extent().first.saturating_mul(device.block_size() as u64);
+                userptr::copy_to_user(arg as *mut i32, &(device.topology().misalignment(start) as i32))?
+            }
+            BLKSECTGET => {
+                let most = self.current().max_single_write_bytes() / 512;
+                userptr::copy_to_user(arg as *mut u16, &u16::try_from(most).unwrap_or(u16::MAX))?
+            }
+            // The node has no cache to empty, so this is all that is left to do.
+            BLKFLSBUF => {
+                require_root()?;
+                self.sync()?;
+            }
             // As an open would find the node now, not as this one found it.
             BLKROGET => {
                 let device = disks::device_to_write(self.node).ok_or(ENXIO as u64)?;
@@ -264,9 +326,11 @@ impl DiskFile {
                     return Err(EBADF as u64);
                 }
                 self.claim()?;
-                let (first, count) = bytes::sectors(self.device.as_ref(), offset, length).ok_or(EINVAL as u64)?;
-                let _writing = WRITING.enter()?;
-                self.device.discard(first, count).map_err(|error| match error {
+                let device = self.current();
+                let (first, count) = bytes::sectors(&*device, offset, length).ok_or(EINVAL as u64)?;
+                let _writing = device.writing().enter()?;
+                let _admitted = self.admit(&*device, offset, length)?;
+                device.discard(first, count).map_err(|error| match error {
                     crate::block::BlockError::Unsupported => EOPNOTSUPP as u64,
                     crate::block::BlockError::OutOfBounds => EINVAL as u64,
                     _ => EIO as u64,
@@ -347,6 +411,7 @@ impl DiskFile {
         let device = self.current();
         let _writing = device.writing().enter()?;
         let offset = at(bytes::size(&*device));
+        let _admitted = self.admit(&*device, offset, data.len().min(bytes::MOST) as u64)?;
         bytes::write(&*device, offset, data).map(|count| count as u64).map_err(errno)
     }
 }
@@ -354,7 +419,7 @@ impl DiskFile {
 
 /// Whether any of these sectors are mounted, swap, or a partition of the
 /// persistent install. A disk whose table cannot be read might have it there,
-/// so it is refused with EIO.
+/// so it is refused with EIO, as it is in `open`.
 fn in_use(extent: Extent) -> Result<bool, u64> {
     Ok(claims::mounted(extent)
         || claims::swap_on(extent)

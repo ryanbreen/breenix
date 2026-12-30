@@ -6,8 +6,10 @@
 //! sealed once the mounts are done; a recovery install sets it to the test root partition for its copy and clears
 //! it afterwards.
 //!
-//! On the fenced disk, a node that root has open for writing adds its own range until it closes (`Opening`). Its open
-//! has been refused already if any of the range is mounted or the installed system's (`devfs::disk_file`).
+//! On the fenced disk, a partition that root has open for writing adds its own range until it closes (`Opening`). Its
+//! open has been refused already if any of the range is mounted or the installed system's (`devfs::disk_file`). A write
+//! through the whole disk adds only the sectors it touches, once each is known to be in no partition in use
+//! (`whole::admit`), and takes them back when it is done.
 
 // Fail closed until early boot identifies the platform, before any driver starts.
 #[cfg(target_arch = "x86_64")]
@@ -118,7 +120,7 @@ impl Opening {
         Some(Self(fence))
     }
 
-    fn allows(disk: HardwareDisk, lba: u64, count: usize) -> bool {
+    pub(super) fn allows(disk: HardwareDisk, lba: u64, count: usize) -> bool {
         OPENINGS.lock().iter().any(|opening| opening.allows(disk, lba, count))
     }
 }

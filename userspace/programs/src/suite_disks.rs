@@ -196,7 +196,7 @@ fn root_nodes(lines: &[Line]) -> Result<Vec<&Line>, String> {
 }
 
 /// O_EXCL without O_CREAT finds a disk in use without opening one for writing
-/// (open(2)), so only a disk that must refuse is asked to.
+/// (open(2)), so only a disk or partition that must refuse is asked to.
 pub(super) fn busy() -> CaseResult {
     let lines = partitions()?;
     let root = root_nodes(&lines)?;
@@ -209,7 +209,11 @@ pub(super) fn busy() -> CaseResult {
             0 if !is_root => continue,
             refusal => refused(&format!("{path} (root: {is_root}): open with O_EXCL"), refusal, EBUSY)?,
         }
-        refuses_writers(&path)?;
+        // The disk of a root partition opens for writing, and refuses each write to that. Nothing is
+        // written here.
+        if line.is_partition() || !root.iter().any(|root| root.is_partition()) {
+            refuses_writers(&path)?;
+        }
         if !line.is_partition() {
             refused(&format!("{path}: BLKRRPART"), node.ioctl(BLKRRPART, 0), EBUSY)?;
         }

@@ -370,7 +370,7 @@
         },
         {
           "id": "disk-busy",
-          "title": "The disk and partition the root is mounted from refuse even root's open for writing and BLKRRPART (EBUSY), and open for reading"
+          "title": "The partition or the disk the root is mounted from refuses even root's open for writing, and its disk O_EXCL and BLKRRPART (EBUSY); both open for reading"
         },
         {
           "id": "spawn-arguments",

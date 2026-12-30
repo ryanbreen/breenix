@@ -22,8 +22,9 @@ name now, or `NAME (deleted)`), `offset`, `sizelimit`, `autoclear`, `partscan`, 
 `LO_FLAGS_PARTSCAN` (losetup `--partscan`) reads the partition table, GPT or MBR, when a file is attached or the flag is
 set, and with `BLKRRPART` after that. Each partition is a disk of its own, `/dev/loop<N>p<M>`, in `/proc/partitions` and
 `/sys/block/loop<N>` too. `BLKPG` (addpart(8), delpart(8), resizepart(8), and partx(8)) adds, removes, and resizes one
-without a look at the table. A partition that is mounted, is swap, or is open is not taken away (EBUSY), and neither is
-the file below it. The partitions go with the file.
+without a look at the table. A partition that is mounted, is swap, or is open for writing is not taken away (EBUSY), and
+neither is the file below it. The partitions go with the file. [A disk and its partitions](partitions.md) has the rules for
+the table and for writes while a partition is in use, which are those of any disk.
 
 ## Sources
 
@@ -63,9 +64,9 @@ as an empty disk, and a mount of it is ENXIO.
 
 Two answers differ from losetup(8). It says that detaching a device in use, a mounted one included, succeeds and
 takes effect later; here a mounted one is EBUSY (the wave 2 plan's choice), so a script learns that the file is still
-in use. And a program that has written to the loop device keeps a mount away until it closes it, as an open for writing
-does for any other Breenix disk. An open alone does not, because mount(8) holds the device while it mounts it; a write
-after that is EBUSY. It does keep swapon(2) away.
+in use. And a program that has written to the loop device keeps a mount of it away until it closes it, as an open for
+writing does for any other Breenix disk. An open alone does not, because mount(8) holds the device while it mounts it; a
+write after that is EBUSY. It does keep swapon(2) away. A mount of one of its partitions is not kept away.
 
 ## One writer
 

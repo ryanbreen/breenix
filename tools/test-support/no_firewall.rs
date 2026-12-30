@@ -8,9 +8,19 @@ use super::interface::Link;
 pub enum Seen {}
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Pass;
+pub struct Pass {
+    pub joined: Option<u16>,
+}
 
 impl Pass {
+    pub fn joined(self, longest: usize) -> Self {
+        Self { joined: Some(longest as u16) }
+    }
+
+    pub fn answer(&self) -> Option<Seen> {
+        None
+    }
+
     pub fn looped(self) -> Self {
         self
     }
@@ -20,28 +30,67 @@ impl Pass {
 pub enum Stopped {
     Filtered,
     Scattered,
+    Changes,
 }
 
+/// Nothing is translated.
+#[derive(Default)]
+pub struct Journey;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Goes {
+    On,
+    As(Vec<u8>),
+    Nowhere,
+}
 
 pub fn sees_output() -> bool {
     false
 }
 
+pub fn sees_arrivals(_: &Pass) -> bool {
+    false
+}
+
+pub fn joins() -> bool {
+    false
+}
+
+pub fn forwards(_v6: bool) -> bool {
+    false
+}
+
+pub fn set_forwards(_v6: bool, _on: bool) {}
+
+pub fn readdressed() {}
+
+pub fn arrives(_: &[u8], _v6: bool, _: Link, _: &mut Pass, _: &mut Journey) -> Goes {
+    Goes::On
+}
+
+pub fn departs(_: &[u8], _v6: bool, _: Link, _: &mut Pass, _: &mut Journey) -> Goes {
+    Goes::On
+}
+
+pub fn leaves(_: &[u8], _: &[u8], _v6: bool, _: Link, _: &mut Pass, _: &mut Journey) -> Goes {
+    Goes::On
+}
+
 #[cfg(target_arch = "aarch64")]
-pub fn reads(_there: usize, _len: usize) -> bool {
+pub fn reads(_there: usize, _len: usize, _own: impl FnOnce() -> bool) -> bool {
     true
 }
 
-pub fn admits4<T>(_: &T, _: &mut Pass) -> bool {
-    true
+pub fn admits4<T>(_: &T, _: &mut Pass, _: &mut Journey) -> Goes {
+    Goes::On
 }
 
-pub fn admits6<T>(_: &T, _: &mut Pass) -> bool {
-    true
+pub fn admits6<T>(_: &T, _: &mut Pass, _: &mut Journey) -> Goes {
+    Goes::On
 }
 
 pub fn lets_out6(_: &[u8], _: usize, _: Link, _: Option<Seen>) -> Result<Pass, Stopped> {
-    Ok(Pass)
+    Ok(Pass::default())
 }
 
 // What netlink's sockets ask of it.

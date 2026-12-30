@@ -102,7 +102,22 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::MqueueMsgDefault => line!(crate::ipc::mqueue::store::DFLT_MAXMSG),
         Sys::MqueueSizeDefault => line!(crate::ipc::mqueue::store::DFLT_MSGSIZE),
         // ip(7).
-        Sys::IpForward => line!(0),
+        Sys::IpForward
+        | Sys::Forwards4All
+        | Sys::Forwards4Default
+        | Sys::Forwards4Ethernet
+        | Sys::Forwards4Loopback
+        | Sys::Forwards6All
+        | Sys::Forwards6Default
+        | Sys::Forwards6Ethernet
+        | Sys::Forwards6Loopback
+        | Sys::RedirectsAll
+        | Sys::RedirectsDefault
+        | Sys::RedirectsEthernet
+        | Sys::RedirectsLoopback => {
+            let (setting, place) = node.forwards().ok_or(crate::syscall::errno::EIO)?;
+            line!(crate::net::forward::get(setting, place))
+        }
         Sys::DefaultTtl => line!(crate::net::ipv4::DEFAULT_TTL),
         Sys::LocalPortRange => {
             use crate::net::tcp_ident::{EPHEMERAL_FIRST, EPHEMERAL_LAST};
@@ -167,12 +182,18 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::Net
         | Sys::Core
         | Sys::Ipv4
+        | Sys::Ipv4Conf
+        | Sys::Ipv4All
+        | Sys::Ipv4Default
+        | Sys::Ipv4Ethernet
+        | Sys::Ipv4Loopback
         | Sys::Route
         | Sys::Ipv6
         | Sys::Ipv6Conf
         | Sys::Ipv6Default
         | Sys::Ipv6All
         | Sys::Ipv6Ethernet
+        | Sys::Ipv6Loopback
         | Sys::Netfilter
         | Sys::User
         | Sys::Vm => return super::listing(Sys::children(node.path()).map(Sys::name)),

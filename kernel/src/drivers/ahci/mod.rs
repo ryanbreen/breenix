@@ -3785,6 +3785,15 @@ impl BlockDevice for AhciBlockDevice {
         DMA_BUFFER_BYTES
     }
 
+    fn topology(&self) -> crate::block::topology::Topology {
+        let geometry::Identify { logical_bytes, physical_bytes, alignment_offset, .. } = self.geometry;
+        crate::block::topology::Topology::ata(logical_bytes as u32, physical_bytes, alignment_offset.unwrap_or(0))
+    }
+
+    fn names(&self) -> Option<crate::block::topology::Names> {
+        Some(crate::block::topology::Names::ata(&self.geometry.model))
+    }
+
     fn block_size(&self) -> usize {
         self.geometry.logical_bytes
     }

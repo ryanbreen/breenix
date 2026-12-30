@@ -170,7 +170,7 @@ fn a_bad_expression_is_refused_as_linux_refuses_it() {
     let cases: [Case; 22] = [
         ("a module that is not there", ENOENT, &|out| expr(out, "quota", |out| out.u64(1, 5))),
         ("a name that is none", ENOENT, &|out| expr(out, "nonsense", |_| ())),
-        ("nat", ENOENT, &|out| expr(out, "masq", |_| ())),
+        ("a translation where none is", EOPNOTSUPP, &|out| expr(out, "masq", |_| ())),
         ("a register that nothing set", ENODATA, &|out| cmp(out, 1, 0, &[1])),
         ("a register that is none", ERANGE, &|out| meta(out, 16, 99)),
         ("the verdict's register", EINVAL, &|out| meta(out, 16, 0)),
