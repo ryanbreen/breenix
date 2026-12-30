@@ -106,11 +106,16 @@ impl Script {
     }
 
     pub(crate) fn defines(&self, name: &[u8]) -> bool {
+        self.value(name).is_some()
+    }
+
+    pub(crate) fn value(&self, name: &[u8]) -> Option<&Value> {
         let inside = self.rules.iter().flat_map(|rule| &rule.assignments);
         self.assignments
             .iter()
             .chain(inside.map(|(_, assignment)| assignment))
-            .any(|assignment| assignment.name == name)
+            .find(|assignment| assignment.name == name)
+            .map(|assignment| &assignment.value)
     }
 
     pub(crate) fn unwind_output(&mut self, name: &[u8]) -> Result<(usize, usize)> {

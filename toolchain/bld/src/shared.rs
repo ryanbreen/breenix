@@ -18,7 +18,7 @@ use crate::object::{add_string, Definition, Global, Link, SectionId, SymbolKey};
 use crate::relocate::{
     aarch64_got, gotpcrel, relocation_error, EHDR_START, R_AARCH64_PREL64, STT_GNU_IFUNC,
 };
-use crate::script::LoadRole;
+use crate::script::{LoadRole, Value};
 use crate::{display, Machine, Result};
 
 pub(crate) const SHT_HASH: u32 = 5;
@@ -254,6 +254,7 @@ impl Link {
             }
             Definition::Common => Ok(Meaning::Inside),
             // The script defines its symbols once the layout is known.
+            Definition::Undefined if self.script_number(name) => Ok(Meaning::Fixed),
             Definition::Undefined if name == EHDR_START || self.script.defines(name) => {
                 Ok(Meaning::Inside)
             }
@@ -267,12 +268,64 @@ impl Link {
 
     fn defined(&self, object: usize, index: usize) -> Meaning {
         let object = &self.objects[object];
-        // The symbols of the script are addresses too.
-        if object.symbols[index].section == SHN_ABS && object.is_input() {
+        let symbol = &object.symbols[index];
+        // Most symbols of the script are addresses too.
+        if symbol.section == SHN_ABS && (object.is_input() || self.script_number(&symbol.name)) {
             Meaning::Fixed
         } else {
             Meaning::Inside
         }
+    }
+
+    /// Whether the script gives `name` a plain number: `.got` has an address only if there is one.
+    /// `allocate_shared` asks once each slot of the GOT is known.
+    fn script_number(&self, name: &[u8]) -> bool {
+        match self.script.value(name) {
+            Some(Value::Number(_)) => true,
+            Some(Value::SizedAddress { sized, .. }) => {
+                let slots = sized == b".got" && !self.got_slots.is_empty();
+                !slots
+                    && !self
+                        .objects
+                        .iter()
+                        .flat_map(|object| &object.sections)
+                        .any(|section| {
+                            section.live
+                                && section.header.size != 0
+                                && section
+                                    .output
+                                    .is_some_and(|(rule, _)| self.script.rules[rule].name == *sized)
+                        })
+            }
+            Some(Value::Dot | Value::Symbol(_)) | None => false,
+        }
+    }
+
+    /// The functions that are called through a stub: those of other objects, and on x86-64 the
+    /// missing ones, whose stub jumps to zero.
+    fn called(&self) -> BTreeSet<Box<[u8]>> {
+        let machine = self.machine();
+        let mut names = BTreeSet::new();
+        for (object_id, object) in self.objects.iter().enumerate() {
+            for target in object.sections.iter().filter(|section| section.live) {
+                for &table in &target.relocation_tables {
+                    for rela in &object.relocations[table].entries {
+                        if !matches!(need(machine, rela.kind), Ok(Need::Branch)) {
+                            continue;
+                        }
+                        let stub = match self.meaning(object_id, rela.symbol) {
+                            Ok(Meaning::Import) => true,
+                            Ok(Meaning::Missing) => machine == Machine::Amd64,
+                            _ => false,
+                        };
+                        if stub {
+                            names.insert(object.symbols[rela.symbol as usize].name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        names
     }
 
     fn slot_meaning(&self, key: &SymbolKey) -> std::result::Result<Meaning, &'static str> {
@@ -313,7 +366,14 @@ impl Link {
     /// Find what the loader has to supply, and make room for it before the layout.
     pub(crate) fn allocate_shared(&mut self, all_defined: bool) -> Result<()> {
         let machine = self.machine();
-        let (mut imports, mut stubs) = (BTreeSet::new(), BTreeSet::new());
+        let stubs = self.called();
+        for name in &stubs {
+            let next = self.got_slots.len();
+            self.got_slots
+                .entry(SymbolKey::Global(name.clone()))
+                .or_insert(next);
+        }
+        let mut imports = BTreeSet::new();
         let mut addresses = Vec::new();
         for (object_id, object) in self.objects.iter().enumerate() {
             for (index, target) in object.sections.iter().enumerate().filter(|(_, s)| s.live) {
@@ -344,7 +404,7 @@ impl Link {
                                 addresses.push(((object_id, index), rela));
                             }
                             // Each call goes to the start of the stub, and x86-64 counts from the
-                            // end of the field. A stub of a missing function jumps to zero.
+                            // end of the field.
                             Need::Branch if import || meaning == Meaning::Missing => {
                                 let start = match machine {
                                     Machine::Amd64 => -4,
@@ -355,9 +415,6 @@ impl Link {
                                     return Err(error(
                                         "call into the middle of a function of another object",
                                     ));
-                                }
-                                if import || machine == Machine::Amd64 {
-                                    stubs.insert(symbol.name.clone());
                                 }
                             }
                             Need::Distance if import => {
@@ -378,12 +435,6 @@ impl Link {
                     }
                 }
             }
-        }
-        for name in &stubs {
-            let next = self.got_slots.len();
-            self.got_slots
-                .entry(SymbolKey::Global(name.clone()))
-                .or_insert(next);
         }
         let mut relocations = addresses.len() as u64;
         for key in self.got_slots.keys() {

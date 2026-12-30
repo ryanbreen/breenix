@@ -523,8 +523,10 @@ impl Link {
             {
                 if self.shared.is_some() {
                     let library = Library::read(&path, &bytes)?;
-                    // GNU ld §2.1: what comes later does not make a library needed.
-                    if !input.as_needed || library.symbols.iter().any(|name| self.wanted(name)) {
+                    // GNU ld §2.1: what comes later does not make a library needed. Nor does a name
+                    // that must be defined in this object.
+                    let gives = |name: &[u8]| self.wanted(name) && !self.globals[name].stays();
+                    if !input.as_needed || library.symbols.iter().any(|name| gives(name)) {
                         let shared = self.shared.as_mut().expect("a shared link");
                         shared.libraries.push(library);
                     }
@@ -911,6 +913,7 @@ impl Link {
 
     /// Refuse functions that nobody would run at the start or the end: what runs is .init_array and
     /// .fini_array, a section that the script places, and one that the program itself marks with a symbol.
+    /// Nobody walks the old lists of a shared object, whatever has a name in them.
     pub(crate) fn check_startup_sections(&self) -> Result<()> {
         let startup = |name: &[u8]| {
             [
@@ -939,13 +942,16 @@ impl Link {
                 })
             })
         };
+        let old = |name: &[u8]| {
+            self.shared.is_some() && (name.starts_with(b".ctors") || name.starts_with(b".dtors"))
+        };
         for object in &self.objects {
             for section in &object.sections {
                 if section.eligible()
                     && section.header.size != 0
                     && startup(&section.name)
                     && self.script.match_section(&section.name).is_none()
-                    && !marked(&section.name)
+                    && (old(&section.name) || !marked(&section.name))
                 {
                     return Err(object.section_error(section, "nothing would run these functions"));
                 }

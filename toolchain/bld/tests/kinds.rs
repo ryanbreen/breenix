@@ -723,6 +723,60 @@ fn the_order_of_archives_and_libraries_decides() {
         scratch.put("use.o", &plain(machine, &[(b"wanted", hidden)], &[]));
         scratch.linked(&["-shared", "use.o", "lib.so", "lib.a"]);
         scratch.refused(&["-shared", "use.o", "lib.so"], "wanted: undefined symbol");
+        // Nor is it needed for that, and what comes later finds the archive first.
+        let both: [(&[u8], Made); 2] = [(b"wanted", (1, 2, 0, 1, 0)), (b"later", (1, 2, 0, 1, 0))];
+        scratch.put("both.o", &plain(machine, &both, &[]));
+        let library = scratch.linked(&["-shared", "both.o"]);
+        scratch.put("lib.so", &library);
+        scratch.put("later.o", &plain(machine, &[(b"later", undefined)], &[]));
+        let later = plain(machine, &[(b"later", (1, 2, 0, 1, 0))], &[]);
+        scratch.put("later.a", &archive(&later, "later"));
+        let bytes = scratch.linked(&[
+            "-shared",
+            "use.o",
+            "--as-needed",
+            "lib.so",
+            "later.o",
+            "lib.a",
+            "later.a",
+        ]);
+        let loaded = Loaded::new(&bytes, 0);
+        assert!(needed(&loaded).is_empty(), "{machine}");
+        assert!(loaded.symbol(b".dynsym", b"later").unwrap().section != 0);
+    }
+}
+
+/// `__breenix_got_start` is zero, wherever the object is loaded, if there is no GOT. A call into
+/// another object makes one.
+#[test]
+fn the_start_of_a_got_that_is_not_there_stays_zero() {
+    let scratch = Scratch::new("got");
+    let undefined = (1, 0, 0, 0, 0);
+    for (machine, address, call, addend) in [(X86_64, 1, 4, -4), (AARCH64, 257, 283, 0)] {
+        for calls in [false, true] {
+            let data = [rela(0, address, 0, 0)];
+            let text = [rela(0, call, 1, addend)];
+            let symbols = [
+                symbol(b"__breenix_got_start", undefined),
+                symbol(b"elsewhere", undefined),
+            ];
+            let count = 1 + usize::from(calls);
+            let sections = [
+                section(b".text", EXEC, &[0; 64], &text[..count - 1]),
+                section(b".data", WRITE, &[0; 8], &data),
+            ];
+            scratch.put(
+                "one.o",
+                &write_rel(machine, &sections, &symbols[..count]).unwrap(),
+            );
+            let bytes = scratch.linked(&["-shared", "one.o"]);
+            let mut loaded = Loaded::new(&bytes, BIAS);
+            let got = loaded.section(b".got").map(|(_, header)| header.address);
+            assert_eq!(got.is_some(), calls, "{machine}");
+            let place = BIAS + loaded.section(b".data").unwrap().1.address;
+            let found = loaded.read(place, 8) as u64;
+            assert_eq!(found, got.map_or(0, |got| BIAS + got), "{machine} {calls}");
+        }
     }
 }
 
@@ -831,10 +885,14 @@ fn a_function_for_the_start_or_the_end_is_run_or_refused() {
             ] {
                 scratch.refused(&[options, &["one.o"]].concat(), &shown);
             }
-            // The program walks the list itself.
+            // The program walks the list itself. A shared object does not, whatever the name is for.
             let marked = [(&b"_start"[..], START), (b"list", (1, 1, 0, 2, 0))];
             scratch.put("one.o", &plain(machine, &marked, &extra));
             scratch.linked(&["one.o"]);
+            if name.starts_with(b".ctors") || name.starts_with(b".dtors") {
+                scratch.refused(&["-shared", "one.o"], &shown);
+                scratch.refused(&["-shared", "--gc-sections", "one.o"], &shown);
+            }
         }
     }
 }
