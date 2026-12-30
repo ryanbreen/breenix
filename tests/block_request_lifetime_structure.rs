@@ -741,7 +741,7 @@ fn validate_gate_poison_source(label: &str, source: &str) -> Result<(), String> 
         // Multi-request virtio uses range admission instead of lock(). Both
         // the initial admission and the wait loop refuse a wedged device.
         let admission = if matches!(gate_type.as_str(), "BlockRequestGate" | "BlockMmioRequestGate") {
-            &["admit_claim", "wait_for_admission"][..]
+            &["admit", "wait_for_admission"][..]
         } else {
             &["lock"][..]
         };
