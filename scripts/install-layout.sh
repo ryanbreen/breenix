@@ -90,9 +90,20 @@ fi
 if [ -f "$binaries/make.elf" ]; then
     ln -s make "$root/usr/bin/gmake"
 fi
+for pair in mac2unix:dos2unix unix2mac:unix2dos; do
+    if [ -f "$binaries/${pair#*:}.elf" ]; then
+        ln -s "${pair#*:}" "$root/usr/bin/${pair%:*}"
+    fi
+done
+if [ -f "$binaries/sendmail.elf" ]; then
+    for name in mailq newaliases; do
+        ln -s ../sbin/sendmail "$root/usr/bin/$name"
+    done
+fi
 # Scripts name bash by this path.
 if [ -f "$binaries/bash.elf" ]; then
     ln -s ../usr/bin/bash "$root/bin/bash"
+    ln -s bash "$root/usr/bin/rbash"
 fi
 # setarch takes the architecture from the name it is run as. Link the names it
 # accepts: i386 and x86_64 only on x86-64, which is machine 62 in the ELF header.
