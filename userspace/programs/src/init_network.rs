@@ -10,7 +10,7 @@
 //!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::Ipv6Addr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -27,25 +27,45 @@ const IFUP: &str = "/usr/sbin/ifup";
 const IPV6_SECRET_FILE: &str = "/var/lib/ipv6/stable_secret";
 const IPV6_SECRET: &str = "/proc/sys/net/ipv6/conf/default/stable_secret";
 
-/// Give the kernel the key in `file`, making one the first time. A key that
-/// /etc/sysctl.conf set stays.
+/// Give the kernel the key in `file`, making one the first time, or when the
+/// file holds none: a machine that lost its power soon after an older init
+/// made the file has zeros there, or nothing. A key that /etc/sysctl.conf set stays.
 fn keep_ipv6_secret(file: &Path) -> io::Result<()> {
     if fs::read(IPV6_SECRET).is_ok() || !Path::new(IPV6_SECRET).exists() {
         return Ok(());
     }
-    let key = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let key = format!("{}\n", Ipv6Addr::from(drawn()?));
-            if let Some(dir) = file.parent() {
-                DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
-            }
-            OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(key.as_bytes())?;
-            key
-        }
+    let kept = match fs::read(file) {
+        Ok(text) => std::str::from_utf8(&text).ok().and_then(|text| text.trim().parse().ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    fs::write(IPV6_SECRET, key)
+    let key = match kept {
+        Some(key) => key,
+        None => {
+            let key = Ipv6Addr::from(drawn()?);
+            save(file, format!("{key}\n").as_bytes())?;
+            key
+        }
+    };
+    fs::write(IPV6_SECRET, format!("{key}\n"))
+}
+
+/// Put `bytes` in `file`, which has its name only once they are on the disk. The
+/// name is on the disk too when this returns.
+fn save(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+    let new = file.with_extension("new");
+    if let Err(error) = fs::remove_file(&new) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    out.write_all(bytes)?;
+    out.sync_all()?;
+    fs::rename(&new, file)?;
+    File::open(dir)?.sync_all()
 }
 
 /// 16 bytes of the kernel's random pool. EAGAIN before it is ready: the boot

@@ -414,23 +414,31 @@ fn takes_frame(mac: &[u8; 6]) -> bool {
 }
 
 fn configure_static(config: &StaticConfig) {
-    let _guard = net_lock_guard();
-    let mut table = INTERFACES.lock();
-    table.set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    let guard = net_lock_guard();
+    let set = INTERFACES.lock().set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    drop(guard);
+    if let Err(error) = set {
+        log::warn!("[net] eth0 did not take its fixed address: errno {error}");
+    }
     let server = u32::from_be_bytes(config.nameserver);
     STATIC_NAMESERVER.store(server, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Configure `eth0` from the DHCP client's lease, or take the lease's address
-/// and routes away. False when `lease` is refused because the client was
-/// stopped meanwhile: the administrator released it or set an address.
+/// and routes away. False when `lease` is refused, because the client was
+/// stopped meanwhile (the administrator released it or set an address) or the
+/// table has no room.
 /// `link_returned` brings back the lease's routes, those deleted by hand too.
 pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
     let guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     match lease {
         Some(_) if dhcp::held() => return false,
-        Some(lease) => table.set_lease(lease.configuration(), link_returned),
+        Some(lease) => {
+            if table.set_lease(lease.configuration(), link_returned).is_err() {
+                return false;
+            }
+        }
         None => table.clear_lease(),
     }
     drop(table);
@@ -2095,7 +2103,8 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
     counted((|| {
         let cfg = config();
         let out = way_out(&cfg, dst, fields)?;
-        if out != Out::Loopback && packet.len() > usize::from(cfg.mtu) {
+        let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+        if packet.len() > usize::from(mtu) {
             return Err(TxError::MsgSize);
         }
         let mut packets = Vec::new();
@@ -2171,7 +2180,7 @@ pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
         || !is_broadcast_addr_in(&cfg, dst)
             && cfg.route(dst).is_some_and(|hop| hop.link == Some(interface::Link::Loopback));
     if local {
-        return interface::LOOPBACK_MTU;
+        return cfg.looped_mtu().into();
     }
     let link = u32::from(cfg.mtu);
     if matches!(mode, pmtu::WANT | pmtu::DO) {
@@ -2258,7 +2267,7 @@ fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxErro
     let group = ipv4::is_multicast(dst);
     let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
     if own || link == Some(interface::Link::Loopback) {
-        return if cfg.loopback_up { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
+        return if cfg.loops() { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
     }
     if !cfg.up {
         return Err(TxError::NoRoute);
@@ -2354,7 +2363,8 @@ fn route_output(
         let id = ipv4::Ipv4Packet::next_id();
         ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)
     };
-    if out == Out::Loopback {
+    let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+    if out == Out::Loopback && total <= usize::from(mtu) {
         let packet = whole(fragment::DONT_FRAGMENT)?;
         let pass = firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen)?;
         return send_loopback(packet, pass);
@@ -2365,7 +2375,7 @@ fn route_output(
         (pmtu::WANT | pmtu::DO, Out::Next(_)) => learned_path_mtu(dst).unwrap_or(u16::MAX),
         _ => u16::MAX,
     };
-    let send = pmtu::plan(mode, total, cfg.mtu, path);
+    let send = pmtu::plan(mode, total, mtu, path);
     if let pmtu::Send::TooBig(_) = send {
         counters::count(Mib::IpFragFails);
         return Err(TxError::MsgSize);

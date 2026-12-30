@@ -7,6 +7,7 @@ use breenix_suite::suite::{check, fail, CaseError, CaseResult};
 use libbreenix::error::Error;
 use libbreenix::netdev::{self, ArpRequest, InetAddress, InterfaceRequest, RouteEntry};
 use libbreenix::types::Fd;
+use libbreenix::syscall::nr;
 use libbreenix::{process, Errno};
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -234,6 +235,75 @@ pub(super) fn alias() -> CaseResult {
     refused("the removed alias", control.ip(netdev::SIOCGIFADDR, ALIAS), Errno::EADDRNOTAVAIL)?;
     let after = (control.list()?, routes()?);
     check(after == before, &format!("the configuration was {before:?} and is {after:?}"))
+}
+
+/// `lo` under an MTU of 1500, as Linux 7.0 answered: a datagram over it is cut
+/// or refused, and TCP's segments fit, also those of an open connection. The MTU
+/// stays above IPv6's least, so `lo` keeps its addresses.
+pub(super) fn loopback_mtu() -> CaseResult {
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+    let control = Control::open()?;
+    let mtu = |mtu: i32| control.set(netdev::SIOCSIFMTU, InterfaceRequest::with_int("lo", mtu));
+    refused("an MTU of -1", mtu(-1), Errno::EINVAL)?;
+    let before = control.get(netdev::SIOCGIFMTU, "lo")?.int();
+    let word = |socket: i32, level: u64, option: u64| -> Result<i32, CaseError> {
+        let (mut value, mut len) = (0i32, 4u32);
+        let at = [&raw mut value as u64, &raw mut len as u64];
+        super::ok("getsockopt", super::sc(nr::GETSOCKOPT, &[socket as u64, level, option, at[0], at[1]]))?;
+        Ok(value)
+    };
+    let pair = |host: IpAddr| -> std::io::Result<(TcpStream, TcpStream)> {
+        let listener = TcpListener::bind((host, 0))?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        Ok((client, listener.accept()?.0))
+    };
+    let carry = |(from, to): &mut (TcpStream, TcpStream)| -> std::io::Result<bool> {
+        let sent: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let (mut writer, data) = (from.try_clone()?, sent.clone());
+        let write = std::thread::spawn(move || writer.write_all(&data));
+        let mut got = vec![0; sent.len()];
+        to.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+        to.read_exact(&mut got)?;
+        Ok(write.join().is_ok_and(|wrote| wrote.is_ok()) && got == sent)
+    };
+    let within = || -> CaseResult {
+        // The options for the least path MTU, its discovery, and the header's length.
+        for (host, level, [path, discover], header) in
+            [(IpAddr::from(Ipv4Addr::LOCALHOST), 0, [14, 10], 28), (Ipv6Addr::LOCALHOST.into(), 41, [24, 23], 48)]
+        {
+            let failed = |e| io_error("a socket", e);
+            let mut open = pair(host).map_err(failed)?;
+            mtu(1500)?;
+            let (server, client) = (UdpSocket::bind((host, 0)).map_err(failed)?, UdpSocket::bind((host, 0)).map_err(failed)?);
+            client.connect(server.local_addr().map_err(failed)?).map_err(failed)?;
+            server.set_read_timeout(Some(std::time::Duration::from_secs(2))).map_err(failed)?;
+            check(word(client.as_raw_fd(), level, path)? == 1500, &format!("the path MTU to {host} is not 1500"))?;
+            let mut buffer = vec![0; 10_000];
+            for (mode, len, goes) in [(1i32, 9000, true), (2, 1500 - header, true), (2, 1501 - header, false), (3, 9000, false)] {
+                let about = [client.as_raw_fd() as u64, level, discover, &raw const mode as u64, 4];
+                super::ok("setsockopt", super::sc(nr::SETSOCKOPT, &about))?;
+                let sent = client.send(&vec![7; len]);
+                let right = match sent {
+                    Ok(_) => goes && server.recv(&mut buffer).is_ok_and(|got| got == len),
+                    Err(error) => !goes && error.raw_os_error() == Some(Errno::EMSGSIZE as i32),
+                };
+                check(right, &format!("{len} bytes to {host} in mode {mode}"))?;
+            }
+            let mut new = pair(host).map_err(failed)?;
+            for (what, pair) in [("an open", &mut open), ("a new", &mut new)] {
+                let packets = traffic("lo")?[1];
+                check(carry(pair).map_err(failed)?, &format!("{what} connection to {host} lost data"))?;
+                let packets = traffic("lo")?[1] - packets;
+                check(packets > 300_000 / 1460, &format!("{what} connection to {host} took {packets} packets"))?;
+            }
+            mtu(before)?;
+        }
+        Ok(())
+    };
+    let result = within();
+    mtu(before)?;
+    result
 }
 
 /// The counters of `name`'s row of /proc/net/dev.

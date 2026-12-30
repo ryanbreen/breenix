@@ -40,7 +40,7 @@ pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
 pub fn config() -> NetConfig {
     let mut table = interface::Table::new();
-    table.set_static(LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.set_static(LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.config(|| 0)
 }
 

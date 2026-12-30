@@ -127,6 +127,8 @@ pub enum Change {
     Multicast(bool),
     /// `eth0`'s MTU is now this.
     Mtu(u16),
+    /// `lo`'s is.
+    LoopbackMtu(u32),
 }
 
 /// True for the requests that change something, which only root may make.
@@ -307,9 +309,10 @@ pub fn interface_request(
         SIOCSIFMTU => {
             let mtu = u32::try_from(word(data, 0)).map_err(|_| EINVAL)?;
             table.set_mtu(name, mtu)?;
-            if link == Link::Ethernet {
-                return Ok(Change::Mtu(mtu as u16));
-            }
+            return Ok(match link {
+                Link::Loopback => Change::LoopbackMtu(mtu),
+                Link::Ethernet => Change::Mtu(mtu as u16),
+            });
         }
         _ => return Err(EOPNOTSUPP),
     }

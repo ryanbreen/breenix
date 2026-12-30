@@ -111,10 +111,18 @@ pub fn local_of(dst: Ip) -> Ip {
 /// not change (RFC 8201 section 5.4).
 pub fn local_mss(remote: Ip) -> u16 {
     if is_local(remote) {
-        LOOPBACK_MSS
+        loopback_mss(net::config().loopback_mtu, remote)
     } else {
         ethernet_mss(net::config().mtu, remote)
     }
+}
+
+/// The TCP data one packet to `remote`, this host, carries while `lo`'s MTU is
+/// `mtu`.
+fn loopback_mss(mtu: u32, remote: Ip) -> u16 {
+    let header = if remote.is_v4() { IPV4_HEADER_MIN_SIZE } else { ipv6::HEADER_SIZE };
+    let room = mtu.saturating_sub((header + TCP_HEADER_MIN_SIZE) as u32).max(1);
+    LOOPBACK_MSS.min(u16::try_from(room).unwrap_or(u16::MAX))
 }
 
 /// The TCP data one packet to `remote` carries over `eth0` while its MTU is
@@ -132,6 +140,11 @@ fn ethernet_mss(mtu: u16, remote: Ip) -> u16 {
 /// when it does not go there.
 pub fn mss_limit(mtu: u16, remote: Ip) -> Option<u16> {
     (!is_local(remote)).then(|| ethernet_mss(mtu, remote))
+}
+
+/// The same for `lo`'s MTU.
+pub fn loopback_mss_limit(mtu: u32, remote: Ip) -> Option<u16> {
+    is_local(remote).then(|| loopback_mss(mtu, remote))
 }
 
 /// The address to connect to `remote` from: `from`, or while that is

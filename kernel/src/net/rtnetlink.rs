@@ -150,7 +150,8 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
     let device = control::device();
     let (names, up, mtu) = with_table(|table| {
-        (*table.names(), Link::ALL.map(|link| netdevice::flags(table, link, &device)), table.mtu(Link::Ethernet))
+        let up = Link::ALL.map(|link| netdevice::flags(table, link, &device));
+        (*table.names(), up, Link::ALL.map(|link| table.mtu(link)))
     });
     for link in Link::ALL.into_iter().filter(|link| netdevice::present(*link, &device).is_ok()) {
         let flags = u32::from(up[link.index() as usize - 1]);
@@ -162,9 +163,10 @@ fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
             name: *names.get(link),
             loopback,
             flags: flags | if is_up && carrier { IFF_LOWER_UP } else { 0 },
-            mtu: if loopback { interface::LOOPBACK_MTU } else { mtu },
+            mtu: mtu[link.index() as usize - 1],
             mtu_range: match link {
-                Link::Loopback => (interface::LOOPBACK_MTU, interface::LOOPBACK_MTU),
+                // No bounds of its own, as Linux tells of `lo`.
+                Link::Loopback => (0, 0),
                 Link::Ethernet => (interface::MIN_MTU, interface::MAX_MTU),
             },
             mac: device.mac.filter(|_| !loopback).unwrap_or([0; 6]),
@@ -281,7 +283,7 @@ fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(Address
         preferred,
         valid,
     };
-    if wanted(AF_INET6, Link::Loopback) && super::config().loopback_up {
+    if wanted(AF_INET6, Link::Loopback) && super::config().loops6() {
         each(six(ipv6::LOOPBACK, Link::Loopback, 128, IFA_F_PERMANENT, FOREVER, FOREVER));
     }
     if !wanted(AF_INET6, Link::Ethernet) {
@@ -402,7 +404,7 @@ fn list_routes(family: u8, now: u64, each: &mut dyn FnMut(RouteRow)) -> Result<(
         routes4(each);
     }
     if family != AF_INET {
-        for listed in inet6::list_routes(super::config().loopback_up)? {
+        for listed in inet6::list_routes(super::config().loops6())? {
             each(row6(&listed, now));
         }
     }

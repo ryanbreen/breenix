@@ -72,7 +72,7 @@ pub static MTU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::n
 
 pub fn config() -> interface::NetConfig {
     let mut table = interface::Table::new();
-    table.set_static(HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.set_static(HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.set_address(&interface::name("eth0:1"), ALIAS_IP).unwrap();
     table.set_mtu(&interface::name("eth0"), MTU.load(core::sync::atomic::Ordering::Relaxed)).unwrap();
     table.config(|| 0)

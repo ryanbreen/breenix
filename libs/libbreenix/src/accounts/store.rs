@@ -1071,6 +1071,31 @@ pub fn log(root: &Path, record: &super::session::Record<'_>) -> Result<()> {
     io(kmsg.write_all(line.as_bytes()))
 }
 
+/// Add each of `groups`, a name and a number, that the machine lacks. One whose name or number it has
+/// otherwise is left out. A machine that lacks none has its accounts neither checked nor locked.
+pub fn system_groups(root: &Path, groups: &[(&str, u32)]) -> Result<()> {
+    let lacks = |group: &str, (name, gid): &(&str, u32)| {
+        let number = gid.to_string();
+        !group.lines().any(|line| {
+            let mut fields = line.split(':');
+            fields.next() == Some(name) || fields.nth(1) == Some(number.as_str())
+        })
+    };
+    let there = read_bytes(root, "group", 0o644)?;
+    let there = String::from_utf8_lossy(&there);
+    if !groups.iter().any(|group| lacks(&there, group)) {
+        return Ok(());
+    }
+    transaction(root, |db| {
+        for group in groups {
+            if lacks(&db.group, group) {
+                append_line(&mut db.group, &format!("{}:x:{}:", group.0, group.1));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Add required factory system entries through the same lock and publication
 /// protocol as the tools. Existing lines, including disabled ones, win.
 /// Returns the rows added back, as `FILE NAME` in publication order.

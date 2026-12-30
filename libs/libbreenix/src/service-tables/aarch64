@@ -28,6 +28,10 @@ command = /usr/sbin/blogd
 [cron]
 command = /usr/sbin/cron -f
 
+# The jobs of at(1) and batch(1).
+[atd]
+command = /usr/sbin/atd -f
+
 # SNTP stays supervised, polls hourly and slews after its first synchronization.
 [ntp]
 command = /usr/sbin/ntp_client

@@ -241,7 +241,7 @@ pub fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool
     let mut table = INTERFACES.lock().unwrap();
     match lease {
         Some(_) if dhcp::held() => return false,
-        Some(lease) => table.set_lease(lease.configuration(), link_returned),
+        Some(lease) => table.set_lease(lease.configuration(), link_returned).unwrap(),
         None => table.clear_lease(),
     }
     true
