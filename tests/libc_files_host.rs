@@ -122,6 +122,10 @@ unsafe extern "C" fn __errno_location() -> *mut i32 {
     }
     __error()
 }
+#[cfg(not(target_os = "macos"))]
+extern "C" {
+    fn __errno_location() -> *mut i32;
+}
 #[test]
 fn long_program_name_keeps_diagnostic() {
     let _shared = crate::shared_state();

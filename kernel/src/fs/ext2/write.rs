@@ -16,7 +16,7 @@ pub const STEP_BYTES: usize = 128 * 1024;
 /// attributes. A step for more, such as the end of many files, looks between two
 /// of its parts whether there is room for another.
 pub(super) fn step_blocks(superblock: &super::Ext2Superblock, groups: usize) -> usize {
-    const MAP: usize = 8;
+    const MAP: usize = 16;
     const OTHERS: usize = 16;
     let size = superblock.block_size();
     let data = STEP_BYTES / size + 1;
@@ -70,12 +70,17 @@ impl Preallocation {
             self.size_epoch = Some(size_epoch);
         }
         let block = fs.superblock.block_size() as u64;
-        let end = self.end.min((self.next / block + PREALLOCATE_BLOCKS_PER_BATCH) * block);
-        let extend = end == self.end;
-        let range = file::RangeData::Preallocate { len: end - self.next, extend };
-        fs.update_file_range_disk(ino, self.next, range, unprivileged, false)?;
-        self.next = end;
-        Ok(extend)
+        // Extents are reserved without a write of zeros, and it says how far it came.
+        let mut batch = if fs.superblock.makes_extents() { 1 << 15 } else { PREALLOCATE_BLOCKS_PER_BATCH };
+        // What was freed just now is not to be had before a commit.
+        let freed = fs.device.freed();
+        if freed != 0 {
+            batch = batch.min(u64::from(fs.free_now(freed) / 2).max(1));
+        }
+        let end = self.end.min((self.next / block + batch) * block);
+        let range = file::RangeData::Preallocate { len: end - self.next, extend: end == self.end };
+        self.next += fs.update_file_range_disk(ino, self.next, range, unprivileged, false)? as u64;
+        Ok(self.next == self.end)
     }
 }
 
@@ -119,17 +124,39 @@ impl Ext2Fs {
         mapped: bool,
     ) -> Result<usize, &'static str> {
         self.check_shrink(inode_num)?;
+        self.update_range(inode_num, offset, range, unprivileged, mapped)
+    }
+
+    /// The pages of a file with extents go to the disk, or its holes under them get
+    /// their blocks (`DataFile`). Its size stays, so a shrink that still gives blocks
+    /// behind the end back is none of its business.
+    pub(super) fn store_mapped(&mut self, inode_num: u32, offset: u64, range: file::RangeData<'_>) -> Result<(), &'static str> {
+        let (mut range, mut at, end) = (range, offset, offset + range.len());
+        while at < end {
+            at += self.update_range(inode_num, at, range, true, true)? as u64;
+            range = file::RangeData::Preallocate { len: end - at, extend: false };
+        }
+        Ok(())
+    }
+
+    fn update_range(
+        &mut self,
+        inode_num: u32,
+        offset: u64,
+        range: file::RangeData<'_>,
+        unprivileged: bool,
+        mapped: bool,
+    ) -> Result<usize, &'static str> {
         if range.len() == 0 {
             return Ok(0);
         }
 
         let end = offset.checked_add(range.len()).ok_or("File too large")?;
-        if end > self.max_file_size() {
-            return Err("File too large");
-        }
-
         // Read the inode
         let mut inode = self.read_inode(inode_num)?;
+        if end > self.largest(inode.has_extents(&self.superblock)) {
+            return Err("File too large");
+        }
 
         // Verify it's a regular file
         if !inode.is_file() {
@@ -138,7 +165,7 @@ impl Ext2Fs {
         inode.check_count()?;
 
         let mode_before = inode.i_mode;
-        let blocks_before = inode.i_blocks;
+        let blocks_before = inode.sectors();
         let size_before = inode.size();
         let times_before = (inode.i_mtime, inode.i_ctime);
         if unprivileged && (matches!(range, file::RangeData::Write(_))
@@ -184,8 +211,11 @@ impl Ext2Fs {
             .map(|group| group.bg_free_blocks_count as u32)
             .sum();
         let mut persisted = Ok(());
-        let counts_changed =
-            free_before != free_after || self.superblock.s_free_blocks_count != free_after;
+        // A block that was taken and given back leaves the count as it was, but not
+        // what a descriptor says of its bitmap.
+        let is_whole = matches!(written, Ok(stored) if stored.bytes == range.len());
+        let counts_changed = free_before != free_after || self.superblock.s_free_blocks_count != free_after
+            || (!is_whole && self.superblock.has_group_flags());
         if counts_changed {
             let on_disk = self.superblock.s_free_blocks_count;
             self.superblock.s_free_blocks_count = free_after;
@@ -207,6 +237,15 @@ impl Ext2Fs {
             }
         }
 
+        // With a journal, blocks past the end of a file are to go if the power does.
+        let is_past = matches!(range, file::RangeData::Preallocate { .. }) && self.device.is_journaled()
+            && !inode.has_extents(&self.superblock);
+        if is_past && end > inode.size() {
+            self.join_list(inode_num, &mut inode)?;
+        } else if is_past && range.extends_file() && inode.i_links_count != 0 {
+            self.leave_list(inode_num, &mut inode)?;
+        }
+
         // The bitmaps record the blocks allocated by this write, and the
         // inode links them even when the write failed part way (its size and
         // times change only on success). Persist those links on either
@@ -220,10 +259,13 @@ impl Ext2Fs {
                 &self.block_groups,
             )
             .map_err(super::block_group::device_error("Failed to write inode"));
+        if is_past && end > inode.size() {
+            self.note_listed(inode_num)?;
+        }
         // Without room for a block, none got bytes that the file does not have.
         let failed = persisted.is_err() || linked.is_err()
             || !matches!(written, Ok(_) | Err(BlockError::NoSpace));
-        if (linked.is_err() && inode.i_blocks != blocks_before) || (failed && end > size_before) {
+        if (linked.is_err() && inode.sectors() != blocks_before) || (failed && end > size_before) {
             *self.unlinked.lock() = Some(Unfinished { number: inode_num, inode, start: offset, end });
         }
         let stored = written.map_err(|error| match error {
@@ -290,6 +332,7 @@ impl Ext2Fs {
         inode.i_mode = linked.i_mode;
         inode.i_block = linked.i_block;
         inode.i_blocks = linked.i_blocks;
+        inode.i_osd2 = linked.i_osd2;
         match file::zero_range(device, device, &inode, &self.superblock, start.max(inode.size()), end) {
             Ok(()) => {}
             Err(error @ (BlockError::OutOfMemory | BlockError::KillClaimed)) => {

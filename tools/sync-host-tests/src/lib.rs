@@ -17,6 +17,13 @@ pub mod validator;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
 
+/// The names `first_use` has its lock by.
+pub mod sync {
+    pub use crate::sleep_lock::SleepLock;
+}
+#[path = "../../../kernel/src/task/first_use.rs"]
+pub mod first_use;
+
 pub mod model;
 
 #[cfg(test)]

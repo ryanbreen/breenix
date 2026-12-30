@@ -73,6 +73,10 @@ impl Ext2Fs {
             self.block_groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum();
         Ext2BlockGroupDesc::write_table(self.device.as_ref(), &self.superblock, &self.block_groups)
             .map_err(device_error("Failed to persist allocation groups"))?;
+        if self.device.is_journaled() {
+            self.superblock.s_state = state;
+            return self.end_log();
+        }
         self.sync()?;
         let marked = self.write_state(state).and_then(|()| {
             let on_disk = Ext2Superblock::read_from(self.device.uncached())
@@ -87,9 +91,70 @@ impl Ext2Fs {
 
     fn write_state(&mut self, state: u16) -> Result<(), &'static str> {
         self.superblock.s_state = state;
+        self.keep_superblock()
+    }
+
+    fn keep_superblock(&mut self) -> Result<(), &'static str> {
         self.superblock.write_to(self.device.as_ref())
             .map_err(device_error("Failed to mark filesystem clean"))?;
         self.sync()
+    }
+
+    /// The disk says that the mount can write: with a journal that something is to be
+    /// replayed, and else that it is not clean.
+    pub(super) fn mark_dirty(&mut self) -> Result<(), &'static str> {
+        if self.is_read_only() {
+            return Ok(());
+        }
+        if self.device.has_log() {
+            return self.begin_log();
+        }
+        self.superblock.s_state &= !1;
+        self.superblock.write_to(self.device.as_ref()).map_err(device_error("Failed to mark mount dirty"))?;
+        self.sync()
+    }
+
+    /// From now on every change goes through the journal.
+    pub(super) fn begin_log(&mut self) -> Result<(), &'static str> {
+        self.superblock.replays(true);
+        let begun = self.keep_superblock()
+            .and_then(|()| self.device.start_log().map_err(device_error("Failed to mark mount dirty")));
+        if begun.is_err() {
+            self.superblock.replays(false);
+        }
+        begun
+    }
+
+    /// Everything is at its place, and the journal is empty. As with a replay
+    /// (`Replay::write_back`), the last write changes one mark alone.
+    pub(super) fn end_log(&mut self) -> Result<(), &'static str> {
+        self.keep_superblock()?;
+        self.device.stop_log().map_err(device_error("Failed to mark filesystem clean"))?;
+        self.superblock.replays(false);
+        let marked = self.keep_superblock().and_then(|()| {
+            let on_disk = Ext2Superblock::read_from(self.device.uncached())
+                .map_err(device_error("Failed to read clean state"))?;
+            if on_disk.needs_replay() { Err("Clean state did not reach disk") } else { Ok(()) }
+        });
+        if marked.is_err() && self.begin_log().is_err() {
+            self.fail_writes();
+        }
+        marked
+    }
+
+    /// What was freed can be used only after a commit (`MountDevice::keep_freed`): a
+    /// disk that has little else has one before the next step.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn ask_for_freed(&self) {
+        let freed = self.device.freed();
+        if freed != 0 && self.free_now(freed) < 4 * super::STEP_BYTES as u32 / self.superblock.block_size() as u32 {
+            self.device.want_commit();
+        }
+    }
+
+    /// How many blocks can be used at once, when `freed` cannot.
+    pub(super) fn free_now(&self, freed: u32) -> u32 {
+        self.block_groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum::<u32>().saturating_sub(freed)
     }
 }
 
@@ -117,6 +182,7 @@ impl Barrier {
 impl Ext2Fs {
     /// Begin a barrier, under the mount's guard.
     pub(crate) fn barrier(&self) -> Barrier {
+        self.device.close();
         Barrier { device: self.device.clone(), epochs: self.epochs.clone(), epoch: self.epochs.begin() }
     }
 }

@@ -11,6 +11,8 @@ use crate::memory::oom;
 use crate::memory::zone::ZONES;
 use crate::sync::Progress;
 use crate::syscall::errno::ENOMEM;
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::service;
 use crate::task::park::{self, WaitMode};
 use crate::task::waitqueue::WaitQueue;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -24,7 +26,7 @@ static WANTED_IN: AtomicUsize = AtomicUsize::new(0);
 pub(crate) const ANY_ZONE: usize = (1 << ZONES) - 1;
 static WAKE: WaitQueue = WaitQueue::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
-static PASSES: spin::Once<Progress> = spin::Once::new();
+static PASSES: FirstUse<Progress> = FirstUse::new();
 
 /// The longest that a page the device had no memory for waits before it is tried
 /// again. Memory that comes free ends the wait before.
@@ -39,15 +41,9 @@ const SPARED: usize = 16 * 1024;
 /// where this one was.
 const MOST_LOOKS: usize = 1 << 20;
 
-/// Start `swapd`, at the first swapon(2). The caller is the only one
-/// (`Changing`). A failed start is tried again by the next swapon.
+/// Start `swapd`, at the first swapon(2).
 pub(super) fn start() -> Result<(), u64> {
-    if PASSES.is_completed() {
-        return Ok(());
-    }
-    crate::task::kthread::kthread_run(swapd, "swapd").map_err(|_| ENOMEM as u64)?;
-    PASSES.call_once(Progress::new);
-    Ok(())
+    PASSES.start(|| service(swapd, "swapd").map(|_| Progress::new())).map(|_| ()).map_err(|_| ENOMEM as u64)
 }
 
 /// Ask for `frames` frames of `zones`, and return the progress to wait on for
@@ -67,6 +63,11 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
     Some((passes, seen))
 }
 
+/// The last area was given up: `swapd` needs its spare tables no longer.
+pub(super) fn rest() {
+    WAKE.notify_all();
+}
+
 fn swapd() {
     let _paging = park::Paging::new();
     let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
@@ -74,7 +75,7 @@ fn swapd() {
     // once a second device is short.
     let (mut batch, mut late) = (Batch::new(), Batch::new());
     loop {
-        let asked = || WANTED.load(Ordering::SeqCst) != 0;
+        let asked = || WANTED.load(Ordering::SeqCst) != 0 || !super::on() && !batch.spare.is_empty();
         let retry = late.waiting().then(|| super::now() + RETRY_NS);
         let _ = park::wait(&WAKE, asked, retry, WaitMode::Uninterruptible);
         // Read before the pass, so what comes free during it counts.
@@ -83,6 +84,9 @@ fn swapd() {
         let mut freed = late.write() + batch.write();
         set_short(&mut batch, &mut late);
         if want == 0 {
+            if !super::on() {
+                batch.spare = Default::default();
+            }
             continue;
         }
         // An earlier pass can have taken this request's zones with its own.

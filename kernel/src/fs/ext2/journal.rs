@@ -16,7 +16,7 @@
 
 use super::{block_group::{device_error, table_error}, ext4::sum, file::get_block_num, mount_device::{MountDevice, Overlay}, Access, Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
 use super::errno::errno;
-use crate::block::{BlockDevice, BlockError};
+use crate::block::{write_behind::Place, BlockDevice, BlockError};
 use crate::syscall::errno::ENOMEM;
 use alloc::{boxed::Box, vec::Vec};
 
@@ -306,6 +306,91 @@ pub fn open(
     Ok((superblock, groups, overlay))
 }
 
+/// Let `device` know which blocks are the filesystem's own, those of its journal and of
+/// its file for orphans among them, which no other file gets then
+/// (`BlockDevice::check_place`).
+fn keep_own(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc], journal: Option<&Ext2Inode>) -> Result<(), &'static str> {
+    let failed = device_error("its journal or its file for orphans cannot be read");
+    let orphans = superblock.file_for_orphans().filter(|ino| *ino != 0);
+    let orphans = orphans.map(|ino| Ext2Inode::read_from(device, ino, superblock, groups)).transpose().map_err(&failed)?;
+    let mut parts = superblock.own_blocks(groups)?;
+    for inode in journal.into_iter().chain(&orphans) {
+        let (mut left, mut is_short) = (superblock.s_blocks_count, false);
+        super::file::walk_blocks(&*device, superblock, inode, &mut |first, count| {
+            let (first, end) = (u64::from(first), u64::from(first) + u64::from(count));
+            if let Some(last) = parts.last_mut().filter(|last| last.1 == first) {
+                last.1 = end;
+            } else if parts.try_reserve(1).is_ok() {
+                parts.push((first, end));
+            } else {
+                is_short = true;
+            }
+            left = left.saturating_sub(count);
+            left != 0 && !is_short
+        }).map_err(&failed)?;
+        if is_short {
+            return Err(NO_MEMORY);
+        }
+    }
+    parts.sort_unstable();
+    if parts.windows(2).any(|two| two[0].1 > two[1].0) {
+        return Err("its journal or its file for orphans is damaged");
+    }
+    // Most of them touch the next.
+    let runs = || parts.chunk_by(|one, next| one.1 == next.0).map(|run| (run[0].0, run[run.len() - 1].1));
+    let each = (superblock.block_size() / device.block_size()) as u64;
+    let mut own = Vec::new();
+    own.try_reserve_exact(runs().count()).map_err(|_| NO_MEMORY)?;
+    own.extend(runs().map(|(from, end)| (from * each, end * each)));
+    device.keep_own(own);
+    Ok(())
+}
+
+/// What this mount writes goes through the filesystem's journal, if it has one
+/// (`block::journaled`), and never over the filesystem's own blocks for a file. Where
+/// that cannot be, the disk stays as it is.
+pub fn prepare(device: &mut MountDevice, superblock: &Ext2Superblock, groups: &[Ext2BlockGroupDesc]) -> Result<(), &'static str> {
+    if device.is_read_only() {
+        return Ok(());
+    }
+    let prepared = (|| {
+        let failed = device_error("its journal cannot be read");
+        let journal = superblock.journal().map(|ino| Ext2Inode::read_from(device, ino, superblock, groups)).transpose().map_err(&failed)?;
+        keep_own(device, superblock, groups, journal.as_ref())?;
+        let Some(inode) = journal.filter(|_| superblock.has_journal()) else { return Ok(()) };
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let mut blocks = 0;
+        let mut is_short = false;
+        super::file::for_each_data_run(device, &inode, superblock, 0, 0, |first, count| {
+            blocks += u64::from(count);
+            if let Some((_, length)) = runs.last_mut().filter(|(start, length)| start + length == first) {
+                *length += count;
+            } else if runs.try_reserve(1).is_ok() {
+                runs.push((first, count));
+            } else {
+                is_short = true;
+            }
+        }).map_err(failed)?;
+        if is_short {
+            return Err(NO_MEMORY);
+        }
+        // A hole would shift all that is behind it.
+        if blocks * (superblock.block_size() as u64) < inode.size() || superblock.s_blocks_per_group == 0 {
+            return Err("its journal is damaged");
+        }
+        device.prepare_log(Place { runs, has_sums: superblock.seed().is_some(), is_wide: superblock.has_wide_numbers() })
+    })();
+    match prepared {
+        Err(error) if errno(error).0 == ENOMEM => Err(error),
+        Err(why) => {
+            log::warn!("ext4: {}; read-only; check the disk with e2fsck", why);
+            device.seal();
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 fn broken() -> &'static str {
     log::warn!("ext4: not mounted: the superblock is damaged; check the disk with e2fsck");
     "ext4 superblock is damaged"
@@ -485,7 +570,13 @@ impl Replay {
                 2 => {
                     // A CRC-32 is of the first kind and has four bytes.
                     let is_same = !has_sums || journal.seed.is_some() || block[12..14] == [1, 4] && long(block, 0x10) == crc;
-                    if !journal.is_whole(block, 0x10) || !is_same {
+                    if !journal.is_whole(block, 0x10) {
+                        // Behind its first sector a commit has zeros. Where it has
+                        // what was there before it, only that sector was written.
+                        block[512..].fill(0);
+                        break !journal.is_whole(block, 0x10);
+                    }
+                    if !is_same {
                         break true;
                     }
                     whole = (copies.len(), revoked.len(), at);

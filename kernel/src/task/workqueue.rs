@@ -12,15 +12,17 @@
 //! # Example
 //!
 //! ```rust,ignore
-//! use kernel::task::workqueue::{schedule_work_fn, Work};
+//! use kernel::task::workqueue::{schedule_work, Work};
 //!
 //! // Schedule work on the system workqueue
-//! let work = schedule_work_fn(|| {
+//! let work = Work::try_new(|| {
 //!     log::info!("Deferred work executing!");
-//! }, "example_work");
+//! }, "example_work")?;
 //!
 //! // Optionally wait for completion
-//! work.wait();
+//! if schedule_work(work.clone()) {
+//!     work.wait();
+//! }
 //! ```
 
 use alloc::boxed::Box;
@@ -31,9 +33,10 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use spin::Mutex;
 
+use super::first_use::FirstUse;
 use super::kthread::{
-    kthread_join, kthread_park_if, kthread_run, kthread_should_stop, kthread_stop, kthread_unpark,
-    KthreadHandle,
+    kthread_join, kthread_park_if, kthread_should_stop, kthread_stop, kthread_unpark, service,
+    KthreadError, KthreadHandle,
 };
 
 // Architecture-generic HAL wrappers for interrupt control and halt.
@@ -187,8 +190,8 @@ pub struct WorkqueueFlags {
 pub struct Workqueue {
     /// Queue of pending work items
     queue: Mutex<VecDeque<Arc<Work>>>,
-    /// Worker thread handle (created on first queue)
-    worker: Mutex<Option<KthreadHandle>>,
+    /// The worker thread, started by the first work.
+    worker: FirstUse<KthreadHandle>,
     /// Shutdown flag - signals worker to exit
     shutdown: AtomicBool,
     /// Debug name for this workqueue
@@ -204,14 +207,15 @@ impl Workqueue {
     pub fn new(name: &'static str, _flags: WorkqueueFlags) -> Arc<Workqueue> {
         Arc::try_new(Workqueue {
             queue: Mutex::new(VecDeque::new()),
-            worker: Mutex::new(None),
+            worker: FirstUse::new(),
             shutdown: AtomicBool::new(false),
             name,
         })
         .expect("boot: workqueue")
     }
 
-    /// Queue work for execution. Returns false if work is already pending.
+    /// Queue work for execution. Returns false if work is already pending, and
+    /// without a worker: the caller can then try again.
     ///
     /// The work item must be in the Idle state to be queued.
     #[allow(dead_code)] // Part of public workqueue API surface
@@ -226,8 +230,13 @@ impl Workqueue {
             return false;
         }
 
-        // Add to queue. A refused entry leaves the work idle and unqueued,
-        // and the caller sees it was not queued (E1-13).
+        // Refused, the work is left idle and unqueued, and the caller sees it was
+        // not queued (E1-13). It may have interrupts masked, so it does not wait
+        // for another that starts the worker.
+        let Some(worker) = self.ensure_worker() else {
+            work.state.store(WORK_IDLE, Ordering::Release);
+            return false;
+        };
         {
             let mut queue = self.queue.lock();
             if queue.try_reserve(1).is_err() {
@@ -237,9 +246,7 @@ impl Workqueue {
             crate::memory::kmem::push_back_reserved(&mut queue, work);
         }
 
-        // Ensure worker thread exists and wake it
-        self.ensure_worker();
-
+        kthread_unpark(worker);
         true
     }
 
@@ -247,9 +254,9 @@ impl Workqueue {
     pub fn flush(&self) {
         // Only flush if we have a worker to process the sentinel
         // (avoid blocking forever if worker is already stopped)
-        if self.worker.lock().is_none() {
+        let Some(worker) = self.worker.get().filter(|_| !self.shutdown.load(Ordering::Acquire)) else {
             return;
-        }
+        };
 
         // Create a sentinel work item. Only the self-tests flush: a refusal
         // stops the kernel.
@@ -261,7 +268,7 @@ impl Workqueue {
             queue.try_reserve(1).expect("test: flush sentinel queue room");
             crate::memory::kmem::push_back_reserved(&mut queue, Arc::clone(&sentinel));
             drop(queue);
-            self.wake_worker();
+            kthread_unpark(worker);
             sentinel.wait();
         }
     }
@@ -270,61 +277,41 @@ impl Workqueue {
     ///
     /// All pending work will be completed before destruction.
     pub fn destroy(&self) {
-        // First, flush all pending work to ensure completion
-        // (flush needs the worker to still be in self.worker for wake_worker to work)
         self.flush();
 
-        // Now take the worker - this makes the operation idempotent
-        // since subsequent calls will get None
-        let worker = self.worker.lock().take();
-
-        if let Some(handle) = worker {
-            // Signal shutdown
-            self.shutdown.store(true, Ordering::Release);
-
+        // Only the first call finds the queue open.
+        if self.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(worker) = self.worker.get() {
             // Wake worker so it sees shutdown flag and exits
-            kthread_unpark(&handle);
+            kthread_unpark(worker);
             // Signal stop
-            let _ = kthread_stop(&handle);
+            let _ = kthread_stop(worker);
             // Wait for worker thread to actually exit
-            let _ = kthread_join(&handle);
+            let _ = kthread_join(worker);
         }
-        // If worker was already taken (second destroy call), nothing to do
     }
 
-    /// Ensure worker thread exists, creating it if needed.
+    /// The worker thread, which the first work starts. None when it cannot be made,
+    /// while another caller starts it, and once the queue is destroyed.
     #[allow(dead_code)] // Called by Workqueue::queue() which is part of the workqueue API
-    fn ensure_worker(self: &Arc<Self>) {
-        let mut worker_guard = self.worker.lock();
-        if worker_guard.is_none() {
-            let wq = Arc::clone(self);
-            let thread_name = self.name;
-            match kthread_run(
-                move || {
-                    worker_thread_fn(wq);
-                },
-                thread_name,
-            ) {
-                Ok(handle) => {
-                    log::info!("KWORKER_SPAWN: {} started", thread_name);
-                    *worker_guard = Some(handle);
-                }
-                Err(e) => {
-                    log::error!("workqueue({}): failed to create worker: {:?}", self.name, e);
-                }
-            }
-        } else {
-            // Worker exists, just wake it
-            if let Some(ref handle) = *worker_guard {
-                kthread_unpark(handle);
-            }
+    fn ensure_worker(self: &Arc<Self>) -> Option<&KthreadHandle> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return None;
         }
-    }
-
-    /// Wake the worker thread (if it exists).
-    fn wake_worker(&self) {
-        if let Some(ref handle) = *self.worker.lock() {
-            kthread_unpark(handle);
+        let started = self.worker.try_start(|| {
+            let wq = Arc::clone(self);
+            let started = service(move || worker_thread_fn(wq), self.name)?;
+            log::info!("KWORKER_SPAWN: {} started", self.name);
+            Ok::<_, KthreadError>(started)
+        });
+        match started? {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                log::error!("workqueue({}): failed to create worker: {:?}", self.name, e);
+                None
+            }
         }
     }
 }
@@ -392,7 +379,7 @@ pub fn init_workqueue() {
 
 /// Schedule work on the system workqueue.
 ///
-/// Returns true if work was queued, false if already pending.
+/// Returns true if work was queued, and false if it was not (`Workqueue::queue`).
 #[allow(dead_code)] // Part of public workqueue API surface
 pub fn schedule_work(work: Arc<Work>) -> bool {
     if let Some(ref wq) = *SYSTEM_WQ.lock() {
@@ -401,22 +388,6 @@ pub fn schedule_work(work: Arc<Work>) -> bool {
         log::error!("schedule_work: system workqueue not initialized");
         false
     }
-}
-
-/// Create and schedule a work item on the system workqueue.
-///
-/// Convenience function that creates a Work item and queues it in one step.
-/// Returns the Work handle for waiting on completion.
-#[allow(dead_code)] // Part of public workqueue API surface
-pub fn schedule_work_fn<F>(func: F, name: &'static str) -> Arc<Work>
-where
-    F: FnOnce() + Send + 'static,
-{
-    let work = Work::new(func, name);
-    if !schedule_work(Arc::clone(&work)) {
-        log::warn!("schedule_work_fn: failed to queue work '{}'", name);
-    }
-    work
 }
 
 /// Flush the system workqueue, waiting for all pending work to complete.

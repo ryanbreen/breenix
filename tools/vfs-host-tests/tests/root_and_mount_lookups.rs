@@ -256,7 +256,7 @@ fn the_link_to_the_own_root_leads_no_further() {
     let a = tree.fs.lookup(root, b"a").unwrap();
     registry::register(registry::MountPoint::new(
         id, b"/a".to_vec(), "breenfs", RW, registry::Backend::Fs(jail.clone()), top, Some((tree.root, a)), Some((tree.root, root)),
-    )).unwrap();
+    ).unwrap()).unwrap();
     let leaf = furnish(jail.as_ref(), top);
     directory(jail.as_ref(), top, b"proc");
     let place = tree.place(id, top, b"proc", b"/a/proc");

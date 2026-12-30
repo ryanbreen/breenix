@@ -31,7 +31,7 @@ mod task {pub mod scheduler {
 }}
 mod interrupts {pub mod timer {pub fn timer_interrupt_handler(_:u8,ipi:u8){crate::TICKS.fetch_add(u32::from(ipi==0),std::sync::atomic::Ordering::Relaxed);if ipi==0{crate::NEED.store(true,std::sync::atomic::Ordering::Relaxed);}}}}
 mod arch_impl {pub mod x86_64 {
- pub mod msi {pub fn reserve(_:fn())->Result<u8,&'static str>{Ok(0x50)}}
+ pub mod msi {pub fn reserve(_:fn(),_:&'static str)->Result<u8,&'static str>{Ok(0x50)}}
  pub mod apic {
   use super::super::super::*;
   pub static TIMER_COUNT:AtomicU32=AtomicU32::new(5000);

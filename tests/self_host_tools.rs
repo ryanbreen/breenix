@@ -77,35 +77,47 @@ fn executes_only_the_digest_bound_rebuilt_path() {
     assert!(table.verify_all().unwrap_err().contains("SHA-256 changed"));
 }
 
-#[cfg(target_arch = "aarch64")]
+/// An ELF64 relocatable file whose sections are `sections`, with their names in the last one.
+fn relocatable(sections: &[(&str, &[u8])]) -> Vec<u8> {
+    let machine: u16 = if cfg!(target_arch = "aarch64") { 183 } else { 62 };
+    let mut object = vec![0u8; 64];
+    object[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    let mut names = vec![0u8];
+    let mut headers = vec![0u8; 64];
+    let mut section = |object: &mut Vec<u8>, name: usize, kind: u32, contents: &[u8]| {
+        let mut header = [0u8; 64];
+        header[..4].copy_from_slice(&(name as u32).to_le_bytes());
+        header[4..8].copy_from_slice(&kind.to_le_bytes());
+        header[24..32].copy_from_slice(&(object.len() as u64).to_le_bytes());
+        header[32..40].copy_from_slice(&(contents.len() as u64).to_le_bytes());
+        headers.extend(header);
+        object.extend(contents);
+    };
+    for (name, contents) in sections {
+        section(&mut object, names.len(), 1, contents);
+        names.extend(name.bytes().chain([0]));
+    }
+    let start = names.len();
+    names.extend(b".shstrtab\0");
+    section(&mut object, start, 3, &names);
+    let headers_at = object.len() as u64;
+    object.extend(headers);
+    let count = sections.len() as u16 + 2;
+    object[16..18].copy_from_slice(&1u16.to_le_bytes());
+    object[18..20].copy_from_slice(&machine.to_le_bytes());
+    object[40..48].copy_from_slice(&headers_at.to_le_bytes());
+    object[58..60].copy_from_slice(&64u16.to_le_bytes());
+    object[60..62].copy_from_slice(&count.to_le_bytes());
+    object[62..64].copy_from_slice(&(count - 1).to_le_bytes());
+    object
+}
+
+// toolchain/tests/bas/run.py holds the assembler's own output against its encodings.
 #[test]
-fn aarch64_text_bytes_match_arm_encoding_fixture() {
-    let root = std::env::temp_dir().join(format!("breenix-arm-encodings-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let fixture = Fixture(root);
-    let object = fixture.0.join("encodings.o");
-    let corpus = PathBuf::from("toolchain/corpus/assembler-aarch64");
-    let status = Command::new("cargo")
-        .args(["run", "-Zunstable-options", "--lockfile-path=toolchain/target/Cargo.lock"])
-        .args(["--manifest-path", "toolchain/Cargo.toml", "-p", "bas", "--"])
-        .args(["--target", "aarch64", "-o"])
-        .arg(&object)
-        .arg(corpus.join("encodings.s"))
-        .status()
-        .expect("build and run the in-tree ARM assembler");
-    assert!(status.success());
-    let expected: Vec<u8> = fs::read_to_string(corpus.join("encodings.hex"))
-        .unwrap()
-        .lines()
-        .flat_map(|line| {
-            u32::from_str_radix(line.split_ascii_whitespace().next().unwrap(), 16)
-                .unwrap()
-                .to_le_bytes()
-        })
-        .collect();
-    assert!(!expected.is_empty());
-    assert_eq!(
-        self_host_behave::text_bytes(&fs::read(object).unwrap()),
-        Some(expected.as_slice())
-    );
+fn text_bytes_are_those_of_the_one_text_section() {
+    let object = relocatable(&[(".text.cold", b"cold"), (".text", b"the code"), (".data", b"data")]);
+    assert_eq!(self_host_behave::text_bytes(&object), Some(&b"the code"[..]));
+    assert_eq!(self_host_behave::text_bytes(&relocatable(&[(".data", b"data")])), None);
+    assert_eq!(self_host_behave::text_bytes(&relocatable(&[(".text", b"one"), (".text", b"two")])), None);
+    assert_eq!(self_host_behave::text_bytes(&object[..object.len() - 1]), None);
 }

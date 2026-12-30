@@ -42,6 +42,9 @@ impl Handle {
 /// the transfer reaches its `flush` through the `BlockDevice` trait.
 pub struct PinnedDevice(pub Box<dyn BlockDevice>);
 impl PinnedDevice {
+    /// None of these has a journal.
+    pub fn close(&self) {}
+
     pub fn write_unlocked(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         self.0.write_blocks(start, count, bytes)
     }

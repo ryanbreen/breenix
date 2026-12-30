@@ -14,7 +14,7 @@ fn a_listing_through_a_read_only_mount_is_no_access() {
     for (id, path, read_only) in [(1, "/", false), (2, "/view", true)] {
         let flags = MountFlags { read_only, ..MountFlags::default() };
         let cover = (id == 2).then_some((1, 5));
-        table.insert(Entry::new(id, path.into(), "breenfs", flags, (), 2, cover, cover)).unwrap();
+        table.insert(Entry::new(id, path.into(), "breenfs", flags, (), 2, cover, cover).unwrap()).unwrap();
     }
     let open = |mount, status| {
         let directory = DirectoryFile {

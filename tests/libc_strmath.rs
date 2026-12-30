@@ -433,13 +433,42 @@ fn interchange_formats_round_even_and_order_ieee() {
     assert_eq!(fminimum(nan, one, &F128) >> 111, nan >> 111);
 }
 
+/// The most stack below its caller that `work` uses, by the bytes that it leaves changed. The
+/// host's own thread needs more than PTHREAD_STACK_MIN before it reaches any of ours.
+fn stack_used(work: impl Fn() -> bool) -> usize {
+    const BELOW: usize = 128 << 10;
+    // The calls to `work` and to `below` start here, and have frames of their own.
+    const GAP: usize = 512;
+    #[inline(never)]
+    fn below(end: usize, fill: bool) -> usize {
+        let at = |byte: usize| std::ptr::with_exposed_provenance_mut::<u8>(byte);
+        let start = end - BELOW;
+        let limit = end - GAP;
+        if fill {
+            (start..limit).for_each(|byte| unsafe { at(byte).write_volatile(0xa5) });
+            return 0;
+        }
+        (start..limit).position(|byte| unsafe { at(byte).read_volatile() } != 0xa5).map_or(0, |first| BELOW - first)
+    }
+    let here = 0u8;
+    let end = (&raw const here).expose_provenance();
+    below(end, true);
+    assert!(std::hint::black_box(&work)());
+    below(end, false)
+}
+
 #[test]
 fn number_scanning_fits_a_minimum_thread_stack() {
-    // PTHREAD_STACK_MIN in include/limits.h. The host adds the pages below it that catch
-    // an overflow, so this ends the test process when a conversion needs more.
-    let worker = std::thread::Builder::new().stack_size(16384).spawn(|| {
-        let mut chars = unsafe { CStrChars::new(b"2.2250738585072011e-308\0".as_ptr()) };
-        scan_f64(&mut chars, usize::MAX).map(|r| r.value.to_bits())
+    // PTHREAD_STACK_MIN in include/limits.h. A build without optimization, as Cargo's tests
+    // are, uses twice as much as libc's own (21,535 bytes and 10,924 on aarch64).
+    const MINIMUM: usize = if cfg!(debug_assertions) { 2 * 16384 } else { 16384 };
+    let worker = std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        stack_used(|| {
+            let mut chars = unsafe { CStrChars::new(b"2.2250738585072011e-308\0".as_ptr()) };
+            scan_f64(&mut chars, usize::MAX).map(|r| r.value.to_bits()) == Some(0x000f_ffff_ffff_ffff)
+        })
     });
-    assert_eq!(worker.unwrap().join().unwrap(), Some(0x000f_ffff_ffff_ffff));
+    let used = worker.unwrap().join().unwrap();
+    println!("the conversion used {used} bytes of stack");
+    assert!((1..MINIMUM).contains(&used), "{used} bytes");
 }

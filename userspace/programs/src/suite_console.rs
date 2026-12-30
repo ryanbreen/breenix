@@ -824,9 +824,15 @@ fn emulation_utf8_replacement() -> CaseResult {
 fn emulation_box_drawing() -> CaseResult {
     measured(|| {
         let t = Terminal::open()?;
-        let repertoire: String = (0x2500..=0x257f).map(|c| char::from_u32(c).unwrap()).collect();
-        t.write(repertoire.as_bytes())?;
-        t.rows(&[&repertoire])?;
+        // Lines, blocks, shades, and the marks of programs that fill the screen.
+        for part in [0x2500..=0x257f, 0x2580..=0x259f, 0x2801..=0x2840] {
+            let repertoire: String = part.map(|c| char::from_u32(c).unwrap()).collect();
+            t.write(format!("\x1b[H\x1b[2J{repertoire}").as_bytes())?;
+            t.rows(&[&repertoire])?;
+        }
+        let marks: String = console_font::MARKS.iter().collect();
+        t.write(format!("\x1b[H\x1b[2J{marks}").as_bytes())?;
+        t.rows(&[&marks])?;
         t.write("\x1b[H\x1b[?25l┌─┐\r\n│ │\r\n└─┘".as_bytes())?;
         t.check()?;
         // Taking ownership quiesces drawing and preserves the completed frame.

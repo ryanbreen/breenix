@@ -16,8 +16,8 @@ class PressureGoal(unittest.TestCase):
 use std::sync::{Mutex,atomic::{AtomicUsize,Ordering}};
 const RECLAIM_BUDGET:usize=128;
 static HELD:AtomicUsize=AtomicUsize::new(0);
-struct State{free:u64,inodes:u64,starts:Vec<usize>,snapshots:usize,id:u64,change:bool,retry:bool,more:bool,barrier:bool,refuse:bool,barriers:usize,requested:bool,homes:Vec<bool>}
-impl State{const fn new()->Self{Self{free:999,inodes:32,starts:Vec::new(),snapshots:0,id:1,change:false,retry:false,more:false,barrier:false,refuse:false,barriers:0,requested:false,homes:Vec::new()}}}
+struct State{free:u64,inodes:u64,starts:Vec<usize>,snapshots:usize,id:u64,change:bool,retry:bool,more:bool,barrier:bool,refuse:bool,barriers:usize,requested:bool,homes:Vec<bool>,full:bool,hidden:bool}
+impl State{const fn new()->Self{Self{free:999,inodes:32,starts:Vec::new(),snapshots:0,id:1,change:false,retry:false,more:false,barrier:false,refuse:false,barriers:0,requested:false,homes:Vec::new(),full:false,hidden:false}}}
 static STATE:Mutex<State>=Mutex::new(State::new());
 struct Stats{free_blocks:u64,blocks:u64,free_inodes:u64}
 #[derive(Clone,Copy)]struct Pin(u64);
@@ -37,6 +37,7 @@ impl Ext2Fs{
   let mut s=STATE.lock().unwrap();s.starts.push(objects[0]);
   if s.retry{return Finalize::Retry;}
   if std::mem::take(&mut s.barrier){return Finalize::Barrier;}
+  s.hidden=true;if s.full{return Finalize::Idle;}
   s.free+=128;s.inodes+=32;
   if std::mem::take(&mut s.more){Finalize::More}else{Finalize::Idle}
  }
@@ -51,7 +52,7 @@ type MountSlot=bool;
 static ROOT:MountSlot=false;
 static HOME:MountSlot=true;
 fn fs_write_raw(slot:&'static MountSlot)->Result<Ext2WriteGuard,&'static str>{
- let mut s=STATE.lock().unwrap();s.homes.push(*slot);HELD.fetch_add(1,Ordering::Relaxed);
+ let mut s=STATE.lock().unwrap();s.homes.push(*slot);s.hidden=false;HELD.fetch_add(1,Ordering::Relaxed);
  Ok(Ext2WriteGuard(Some(Ext2Fs{mount_pin:Pin(s.id),live_inodes:LiveInodes})))
 }
 mod writeback{
@@ -78,6 +79,9 @@ fn main(){
  assert!(STATE.lock().unwrap().starts.is_empty());
  reset();{let mut s=STATE.lock().unwrap();s.free=1001;}drop(reclaim_fs_write(&ROOT,true).unwrap());
  assert_eq!(STATE.lock().unwrap().starts,[0],"inode pressure was ignored");
+ // A journal hides what was freed until a commit, for which `write_guard` waits.
+ reset();STATE.lock().unwrap().full=true;drop(reclaim_fs_write(&ROOT,true).unwrap());
+ {let s=STATE.lock().unwrap();assert_eq!(s.starts,[0,32,64]);assert!(!s.hidden,"what the last step freed cannot be used");}
 }
 '''.replace('METHODS', methods))
         self.assertEqual(result.returncode, 0, result.stderr)

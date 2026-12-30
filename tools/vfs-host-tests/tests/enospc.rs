@@ -392,6 +392,19 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
 #[path = "../../../userspace/programs/src/filesystem_enospc_fill.rs"]
 mod guest_fill;
 
+// Defect: any short write passed for one that the design allows.
+#[test]
+fn the_guest_takes_a_short_write_only_where_a_node_could_begin() {
+    const MIB: usize = 1024 * 1024;
+    for (at, chunk, n, taken) in [
+        (0, 4096, 4096, true), (0, 4096, 2048, false), (12288, 4096, 0, false),
+        (0, MIB, MIB, true), (MIB, MIB, 16384, true), (4096, MIB, 12288, true),
+        (MIB, MIB, 4096, false), (MIB, MIB, 16383, false), (MIB, MIB, 0, false),
+    ] {
+        assert_eq!(guest_fill::may_take(at, chunk, n), taken, "{n} of {chunk} at {at}");
+    }
+}
+
 #[test]
 fn guest_enospc_observes_the_full_file_once_at_refusal() {
     use std::{cell::RefCell, io, rc::Rc};

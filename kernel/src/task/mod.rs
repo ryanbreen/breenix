@@ -23,10 +23,20 @@ pub fn report_dispatch_strand_census_heartbeat() {
 pub fn start_dispatch_strand_census_kthread() {
     dispatch_strand_census::start_census_kthread();
 }
+/// Op 6 (RELEASE_CACHES): give back the room that a peak of threads and processes left in their
+/// tables, so a suite's memory readings count those there are, not the most a case made at
+/// once. Each table keeps what it owes to admissions and exits that reserved it. False when
+/// a smaller allocation is refused: the release is incomplete, and op 6 answers EAGAIN.
+pub fn release_spare() -> bool {
+    scheduler::release_thread_spare()
+        && process_task::release_reclaim_spare()
+        && crate::process::with_process_manager(|manager| manager.release_spare()).unwrap_or(true)
+}
 pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
 pub mod fallible;
+pub mod first_use;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod idle_tick;
 pub mod nice_quantum;
@@ -120,8 +130,7 @@ pub use kthread::{
 // Re-export workqueue public API for kernel-wide use
 #[allow(unused_imports)]
 pub use workqueue::{
-    flush_system_workqueue, init_workqueue, schedule_work, schedule_work_fn, Work, Workqueue,
-    WorkqueueFlags,
+    flush_system_workqueue, init_workqueue, schedule_work, Work, Workqueue, WorkqueueFlags,
 };
 
 // Re-export deferred_work public API for kernel-wide use

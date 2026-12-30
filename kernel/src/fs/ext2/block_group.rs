@@ -48,22 +48,54 @@ pub fn table_error(error: BlockError) -> &'static str {
     if error == BlockError::OutOfMemory { "No memory for ext2 mount" } else { "Failed to read block group descriptors" }
 }
 
+/// Read the bitmaps of all groups that `blocks` lie in.
+pub(super) fn read_maps<B: BlockDevice + ?Sized>(
+    device: &B, blocks: &[u32], sb: &Ext2Superblock, groups: &[Ext2BlockGroupDesc],
+) -> Result<(), &'static str> {
+    let mut bitmap = [0; 4096];
+    for near in blocks.chunk_by(|one, next| orphan_group(*one, sb, groups) == orphan_group(*next, sb, groups)) {
+        if let Some(index) = orphan_group(near[0], sb, groups) {
+            read_map(device, sb, groups, index, false, &mut bitmap[..sb.block_size()]).map_err(device_error("Failed to read orphan bitmap"))?;
+        }
+    }
+    Ok(())
+}
+
+/// `BlockDevice::check_place` for `count` blocks that are to be given out or back.
+fn check_place<B: BlockDevice + ?Sized>(device: &B, sb: &Ext2Superblock, block: u32, count: u32) -> Result<(), &'static str> {
+    super::file::check_place(device, block, count, sb.block_size()).map_err(|_| "Block belongs to the filesystem itself")
+}
+
 impl Ext2Superblock {
     /// Whether both bitmaps and all inodes of each group lie inside of the
-    /// filesystem, and not on each other, on the superblock, or on the descriptors.
+    /// filesystem, and not on each other, or on the superblock, the descriptors, the
+    /// room for more of them, or a copy of any of these.
     pub(super) fn has_its_groups(&self, groups: &[Ext2BlockGroupDesc]) -> Result<bool, &'static str> {
+        let parts = self.own_blocks(groups)?;
+        Ok(parts.windows(2).all(|two| two[0].1 <= two[1].0)
+            && parts.last().is_none_or(|(_, end)| *end <= u64::from(self.s_blocks_count)))
+    }
+
+    /// What the filesystem is made of at places that its superblock and `groups` say,
+    /// in order: the first block of each part, and the first behind it.
+    pub(super) fn own_blocks(&self, groups: &[Ext2BlockGroupDesc]) -> Result<Vec<(u64, u64)>, &'static str> {
         const NO_MEMORY: &str = "No memory for ext2 mount";
         let size = self.block_size();
         let in_block = size / self.descriptor_size().map_err(|_| "Failed to read block group descriptors")?;
         let table = (self.s_inodes_per_group as usize * self.inode_size()).div_ceil(size) as u64;
         let descriptors = groups.len().div_ceil(in_block);
-        // The first block of each, and the first behind it.
         let mut parts: Vec<(u64, u64)> = Vec::new();
-        parts.try_reserve_exact(1 + descriptors + 3 * groups.len()).map_err(|_| NO_MEMORY)?;
-        let mut add = |from: u64, count: u64| parts.push((from, from + count));
-        add(0, u64::from(self.s_first_data_block) + 1);
-        for index in 0..descriptors {
-            add(self.descriptor_block(index as u32, in_block as u32), 1);
+        parts.try_reserve_exact(1 + 6 * groups.len()).map_err(|_| NO_MEMORY)?;
+        let mut add = |from: u64, count: u64| {
+            if count != 0 {
+                parts.push((from, from + count));
+            }
+        };
+        add(0, self.s_first_data_block.into());
+        for index in 0..groups.len() {
+            for (from, count) in self.copies(index as u64, in_block, descriptors as u32) {
+                add(from, count);
+            }
         }
         for group in groups {
             add(group.bg_block_bitmap.into(), 1);
@@ -71,8 +103,7 @@ impl Ext2Superblock {
             add(group.bg_inode_table.into(), table);
         }
         parts.sort_unstable();
-        Ok(parts.windows(2).all(|two| two[0].1 <= two[1].0)
-            && parts.last().is_none_or(|(_, end)| *end <= u64::from(self.s_blocks_count)))
+        Ok(parts)
     }
 }
 
@@ -242,6 +273,19 @@ pub(super) fn allocate_data_block<B: BlockDevice + ?Sized>(
     allocate_block_inner(device, superblock, block_groups, false)
 }
 
+/// `allocate_data_block`, or one near the block `goal`.
+pub(super) fn allocate_near<B: BlockDevice + ?Sized>(
+    device: &B,
+    superblock: &Ext2Superblock,
+    groups: &mut [Ext2BlockGroupDesc],
+    goal: Option<u32>,
+) -> Result<u32, &'static str> {
+    match goal {
+        Some(goal) => allocate_run(device, superblock, groups, goal, 1, false).map(|(block, _)| block),
+        None => allocate_data_block(device, superblock, groups),
+    }
+}
+
 fn allocate_block_inner<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
@@ -273,9 +317,10 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
         let first = superblock.s_first_data_block + bg_index as u32 * blocks_per_group;
         let bits = blocks_per_group.min(superblock.s_blocks_count.saturating_sub(first));
         if let Some(local_block) =
-            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0)
+            first_free_bit(device, false, &bitmap_buf[..block_size], bits, first, 0, bitmap_block)
         {
             let global_block = first + local_block;
+            check_place(device, superblock, global_block, 1)?;
             let byte_index = (local_block / 8) as usize;
             let bit_index = (local_block % 8) as u8;
             // Found a free block - mark it as used
@@ -313,8 +358,122 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
     Err("No free blocks available")
 }
 
-/// The first clear bit of `bitmap`, below `bits`, whose inode or block
-/// (`first` plus the bit) is at least `lowest` and not quarantined.
+/// The first run of `want` clear bits of `map` from bit `from` on, below `bits`: its
+/// first bit, and `want`. Where there is none, the longest run and its length.
+fn clear_run(map: &[u8], from: u32, bits: u32, want: u32) -> (u32, u32) {
+    let (mut best, mut start, mut bit) = ((0, 0), from, from);
+    while bit < bits {
+        let byte = map[bit as usize / 8];
+        if byte == 0xff && bit % 8 == 0 {
+            bit += 8;
+            start = bit;
+            continue;
+        }
+        let is_clear = byte & (1 << (bit % 8)) == 0;
+        bit += if byte == 0 && bit % 8 == 0 { 8.min(bits - bit) } else { 1 };
+        if !is_clear {
+            start = bit;
+        } else if bit - start > best.1 {
+            best = (start, (bit - start).min(want));
+            if best.1 == want {
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Take up to `want` free blocks that lie together, and say which: those from
+/// `goal` on if that one is free, or else the first place from there on that has
+/// so many. When some groups have none, the longest of them has to do. A file that
+/// `grows` goes on in a part of a group that nobody has yet, if it can: of two that
+/// grow at once, neither then ends where the other goes on. The caller gives the
+/// blocks their contents before anything leads to them.
+pub(super) fn allocate_run<B: BlockDevice + ?Sized>(
+    device: &B,
+    superblock: &Ext2Superblock,
+    groups: &mut [Ext2BlockGroupDesc],
+    goal: u32,
+    want: u32,
+    grows: bool,
+) -> Result<(u32, u32), &'static str> {
+    const LOOKED_AT: usize = 8;
+    let (size, each) = (superblock.block_size(), superblock.s_blocks_per_group);
+    let goal = goal.clamp(superblock.s_first_data_block, superblock.s_blocks_count - 1) - superblock.s_first_data_block;
+    let first = |index: usize| superblock.s_first_data_block + index as u32 * each;
+    // The parts, in bytes of a bitmap.
+    let part = (each as usize / 32).clamp(1, 256);
+    let mut map = [0; 4096];
+    let map = &mut map[..size];
+    // The group, the first bit, and how many of them.
+    let mut best = (0, 0, 0);
+    let mut looked = 0;
+    // The group of `goal` comes again at the end, for what is before that.
+    for step in 0..=groups.len() {
+        let index = ((goal / each) as usize + step) % groups.len();
+        if u32::from(groups[index].bg_free_blocks_count) <= best.2 {
+            continue;
+        }
+        if !read_map(device, superblock, groups, index, false, map).map_err(device_error("Failed to read block bitmap"))? {
+            continue;
+        }
+        super::reclaim::mark_quarantined(device, first(index), map);
+        keep_freed(device, groups[index].bg_block_bitmap, map);
+        let from = if step == 0 { goal % each } else { 0 };
+        let bits = each.min(superblock.s_blocks_count.saturating_sub(first(index)));
+        let is_clear = |bit: &u32| map[*bit as usize / 8] & (1 << (bit % 8)) == 0;
+        if step == 0 && is_clear(&from) {
+            best = (index, from, (from..(from + want).min(bits)).take_while(is_clear).count() as u32);
+            break;
+        }
+        if grows {
+            let parts = map[..bits as usize / 8].chunks_exact(part).enumerate().skip((from as usize / 8).div_ceil(part));
+            if let Some((number, _)) = parts.into_iter().find(|(_, part)| part.iter().all(|byte| *byte == 0)) {
+                best = (index, (number * part * 8) as u32, want.min(part as u32 * 8));
+                break;
+            }
+        }
+        let (bit, count) = clear_run(map, from, bits, want);
+        if count > best.2 {
+            best = (index, bit, count);
+        }
+        looked += 1;
+        if (best.2 == want && !grows) || (looked >= LOOKED_AT && best.2 != 0) {
+            break;
+        }
+    }
+    let (index, bit, count) = best;
+    if count == 0 {
+        return Err("No free blocks available");
+    }
+    let start = first(index) + bit;
+    check_place(device, superblock, start, count)?;
+    // Without the marks of what is held.
+    let _ = read_map(device, superblock, groups, index, false, map).map_err(device_error("Failed to read block bitmap"))?;
+    for bit in bit..bit + count {
+        map[bit as usize / 8] |= 1 << (bit % 8);
+    }
+    write_ext2_block_as(device, Role::Taken, groups[index].bg_block_bitmap, size, map)
+        .map_err(device_error("Failed to write block bitmap"))?;
+    groups[index].bg_free_blocks_count = groups[index].bg_free_blocks_count.saturating_sub(count as u16);
+    note_map(superblock, &mut groups[index], false, map);
+    if let Err(error) = groups::write_group(device, superblock, groups, index) {
+        for block in start..start + count {
+            let _ = free_block(device, block, superblock, groups);
+        }
+        return Err(device_error("Failed to write block group descriptors")(error));
+    }
+    Ok((start, count))
+}
+
+/// `BlockDevice::keep_freed` for the bitmap in block `block`.
+fn keep_freed<B: BlockDevice + ?Sized>(device: &B, block: u32, map: &mut [u8]) {
+    device.keep_freed(u64::from(block) * (map.len() / device.block_size()) as u64, map);
+}
+
+/// The first clear bit of `bitmap`, which lies in block `place`, below `bits`, whose
+/// inode or block (`first` plus the bit) is at least `lowest` and not quarantined,
+/// nor a block that a loss of power could give back to its file.
 pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     device: &B,
     inode: bool,
@@ -322,7 +481,17 @@ pub(super) fn first_free_bit<B: BlockDevice + ?Sized>(
     bits: u32,
     first: u32,
     lowest: u32,
+    place: u32,
 ) -> Option<u32> {
+    let mut kept = [0; 4096];
+    let bitmap = if inode {
+        bitmap
+    } else {
+        let kept = &mut kept[..bitmap.len()];
+        kept.copy_from_slice(bitmap);
+        keep_freed(device, place, kept);
+        &*kept
+    };
     // The full bytes before it say nothing, and are most of a full group.
     let start = bitmap.iter().position(|byte| *byte != 0xff)? as u32 * 8;
     (start..bits)
@@ -393,9 +562,12 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
         if !is_good {
             continue;
         }
-        let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest) else {
+        let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest, bitmap) else {
             continue;
         };
+        if !inode {
+            check_place(device, superblock, first + bit, 1)?;
+        }
         let mut new = Vec::new();
         new.try_reserve_exact(size)
             .map_err(|_| "No memory for allocation plan")?;
@@ -455,6 +627,7 @@ impl OrphanBlockRelease {
         let mut release = Self { group, passed_over: false, remaining: 0, allocated: 0 };
         for (offset, &block) in blocks.iter().take(64).enumerate() {
             if orphan_group(block, sb, groups) != group { break; }
+            check_place(device, sb, block, 1)?;
             let local = (block - sb.s_first_data_block) % sb.s_blocks_per_group;
             let byte = &mut bitmap[local as usize / 8];
             let bit = 1 << (local % 8);
@@ -555,6 +728,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
     if bg_index >= block_groups.len() {
         return Err("Block number out of range");
     }
+    check_place(device, superblock, block_num, 1)?;
 
     // Read the block bitmap block
     // Use stack-based buffer to avoid heap allocation (bump allocator doesn't reclaim)
@@ -576,7 +750,7 @@ pub fn free_block<B: BlockDevice + ?Sized>(
 
     // Write the updated bitmap back
     write_ext2_block_as(device, Role::Freed, bitmap_block, block_size, &bitmap_buf[..block_size]).map_err(|error| {
-        super::reclaim::hold(device, false, block_num);
+        super::reclaim::hold_surely(device, false, block_num);
         device_error("Failed to write block bitmap")(error)
     })?;
 

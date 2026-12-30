@@ -2,6 +2,10 @@ use super::*;
 use crate::block::{BlockDevice, BlockError};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+#[path = "../../test-support/own_process.rs"]
+mod own_process;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request { Read, Write, Flush }
 
@@ -45,6 +49,10 @@ fn counted_mount(mut fs: Ext2Fs) -> (Ext2Fs, Arc<Mutex<Vec<Request>>>) {
 
 #[test]
 fn ext2_reread_of_a_directory_issues_no_device_reads() {
+    own_process::in_own_process(module_path!(), "ext2_reread_of_a_directory_issues_no_device_reads", reread_a_directory);
+}
+
+fn reread_a_directory() {
     let (mut fs, data, _) = reclaim_checks::directory_fixture();
     // A 1 MiB directory fits the shared cache's minimum memory budget.
     let mut inode = fs.read_inode(2).unwrap();

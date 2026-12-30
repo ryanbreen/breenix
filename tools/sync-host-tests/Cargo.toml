@@ -11,5 +11,8 @@ license = "GPL-2.0-only"
 
 [workspace]
 
+[dependencies]
+spin = "0.9"
+
 [lib]
 doctest = false

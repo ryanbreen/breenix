@@ -1,4 +1,4 @@
-use super::{Ext2BlockGroupDesc, Ext2Superblock};
+use super::{Ext2BlockGroupDesc, Ext2Inode, Ext2Superblock};
 use crate::block::{write_behind::Role, BlockDevice, BlockError};
 use alloc::vec::Vec;
 
@@ -52,13 +52,29 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
     }
     /// Resolve this append's addressing chain from staged bytes, in child-first order.
     /// i_block has twelve direct pointers followed by single/double/triple roots.
+    ///
+    /// In a tree of extents the way to `data` has every node that is new. When one
+    /// was split, the block of the inode comes behind these, and then the old node
+    /// that lost entries, which is not on the way (`extents`).
     pub(super) fn block_order(
         &self,
-        addresses: [u32; 15],
+        inode: &Ext2Inode,
+        superblock: &Ext2Superblock,
         logical: u32,
         data: u32,
-    ) -> Result<[u32; 4], BlockError> {
-        let mut order = [data, 0, 0, 0];
+    ) -> Result<[u32; 7], BlockError> {
+        let addresses = inode.i_block;
+        let mut order = [0; 7];
+        order[0] = data;
+        if inode.has_extents(superblock) {
+            if super::extents::run(self, inode, superblock, logical)?.0 != Some(data) {
+                return Err(BlockError::IoError);
+            }
+            let way = super::extents::way(self, inode, superblock, logical)?;
+            let nodes = way.into_iter().rev().chain([inode.i_faddr]).filter(|block| *block != 0);
+            order[1..].iter_mut().zip(nodes).for_each(|(place, block)| *place = block);
+            return Ok(order);
+        }
         if logical < 12 {
             return if addresses[logical as usize] == data {
                 Ok(order)
@@ -180,6 +196,10 @@ impl<'a, B: BlockDevice + ?Sized> Extension<'a, B> {
 }
 impl<B: BlockDevice + ?Sized> BlockDevice for Extension<'_, B> {
     fn is_read_only(&self) -> bool { self.device.is_read_only() }
+
+    fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
+
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> { self.device.check_place(start, count) }
 
     fn identity(&self) -> usize {
         self.device.identity()

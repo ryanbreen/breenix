@@ -139,6 +139,7 @@ impl Ext2Fs {
                     }
                 })?
                 .ok_or("No space for directory data")?;
+            file::check_place(self.device.as_ref(), block, 1, block_size).map_err(|_| "Block belongs to the filesystem itself")?;
             writes
                 .try_reserve(1)
                 .map_err(|_| "No memory for directory write plan")?;
@@ -248,14 +249,19 @@ impl Ext2Fs {
         groups.try_reserve_exact(self.block_groups.len()).map_err(|_| "No memory for directory transaction")?;
         groups.extend_from_slice(&self.block_groups);
         let transaction = Extension::new(self.device.as_ref(), &self.superblock, &groups)?;
-        let block = block_group::allocate_data_block(&transaction, &self.superblock, &mut groups)
+        let near = if inode.has_extents(&self.superblock) {
+            Some(super::extents::goal(&transaction, inode, &self.superblock, logical).map_err(block_group::device_error("Failed to read directory data"))?)
+        } else {
+            None
+        };
+        let block = block_group::allocate_near(&transaction, &self.superblock, &mut groups, near)
             .map_err(|e| if e == "No free blocks available" { "No space for another directory block" } else { e })?;
         let mut grown = *inode;
         file::write_ext2_block(&transaction, block, size, &record[..size])
             .map_err(block_group::device_error("Failed to write directory block"))?;
         file::set_block_num(&transaction, &mut grown, &self.superblock, &mut groups, logical, block)
             .map_err(|e| if e == BlockError::NoSpace { "No space for directory addressing" } else { block_group::device_error("Failed to link directory block")(e) })?;
-        grown.i_blocks = { grown.i_blocks }.saturating_add((size / 512) as u32);
+        grown.add_blocks(&self.superblock, 1);
         grown.i_size = new_size;
         grown.write_to(&transaction, dir_ino, &self.superblock, &groups)
             .map_err(block_group::device_error("Failed to write inode"))?;
@@ -264,13 +270,13 @@ impl Ext2Fs {
         sb.write_to(&transaction).map_err(block_group::device_error("Failed to write superblock"))?;
         Ext2BlockGroupDesc::write_table(&transaction, &sb, &groups)
             .map_err(block_group::device_error("Failed to write block group descriptors"))?;
-        let order = transaction.block_order(grown.i_block, logical, block)
+        let order = transaction.block_order(&grown, &self.superblock, logical, block)
             .map_err(block_group::device_error("Failed to verify directory addressing"))?;
         if let Err(restored) = transaction.publish(&order) {
             if !restored {
                 // Their bits can be clear all the same.
                 for block in order.into_iter().filter(|block| *block != 0) {
-                    super::reclaim::hold(self.device.as_ref(), false, block);
+                    super::reclaim::hold_surely(self.device.as_ref(), false, block);
                 }
                 self.block_groups = groups;
                 self.superblock = sb;

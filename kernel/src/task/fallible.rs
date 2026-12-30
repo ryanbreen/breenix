@@ -8,7 +8,7 @@
 //! the host sweep (`tools/kmem-host-tests/tests/lifecycle_sweep.rs`) runs them
 //! under an allocator that refuses each allocation in turn.
 
-use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::fmt;
 
 /// An allocation was refused.
@@ -64,6 +64,37 @@ pub fn try_format(args: fmt::Arguments<'_>) -> Result<String, NoMemory> {
 pub fn push_reserved<T>(buffer: &mut Vec<T>, value: T) {
     assert!(buffer.len() < buffer.capacity(), "push past the room reserved for it");
     buffer.push(value);
+}
+
+/// Give back the room of `items` past `keep` items, or past those it holds if they are more. False
+/// when the smaller allocation is refused: `items` then keeps its own.
+pub fn keep_room<T>(items: &mut Vec<T>, keep: usize) -> bool {
+    let keep = keep.max(items.len());
+    if items.capacity() <= keep {
+        return true;
+    }
+    let mut exact = Vec::new();
+    let reserved = exact.try_reserve_exact(keep).is_ok();
+    if reserved {
+        exact.append(items);
+        *items = exact;
+    }
+    reserved
+}
+
+/// `keep_room` of a queue.
+pub fn keep_queue_room<T>(items: &mut VecDeque<T>, keep: usize) -> bool {
+    let keep = keep.max(items.len());
+    if items.capacity() <= keep {
+        return true;
+    }
+    let mut exact = VecDeque::new();
+    let reserved = exact.try_reserve_exact(keep).is_ok();
+    if reserved {
+        exact.append(items);
+        *items = exact;
+    }
+    reserved
 }
 
 /// `collect` into room reserved for `len` items first; items past `len` are

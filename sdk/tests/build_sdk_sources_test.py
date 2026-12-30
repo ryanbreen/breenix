@@ -18,7 +18,7 @@ class BuildSdkSourcesTest(unittest.TestCase):
         reference = re.compile(r'\$(?:SDK_ROOT|\{SDK_ROOT\})/(scripts/[\w./-]+)')
         referenced = set()
         for path in (ROOT / 'sdk/builder').rglob('*'):
-            if path.is_file():
+            if path.is_file() and path.suffix != '.pyc':
                 referenced.update(reference.findall(path.read_text()))
 
         self.assertTrue(referenced, 'no SDK builder script references found')

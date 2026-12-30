@@ -10,6 +10,7 @@
 //! leaves at most one entry per thread and so room for the new one.
 
 use alloc::collections::{BinaryHeap, TryReserveError};
+use alloc::vec::Vec;
 use core::cmp::Reverse;
 
 /// A heap entry: `Reverse((wake_time_ns, thread_id))`.
@@ -70,9 +71,25 @@ impl DeadlineHeap {
     }
 
     /// Make room for `total` entries, so that pushes up to that many do not
-    /// allocate. The heap's capacity does not shrink.
+    /// allocate. Only `keep_total` takes room back.
     pub(crate) fn reserve_total(&mut self, total: usize) -> Result<(), TryReserveError> {
         self.heap.try_reserve(total.saturating_sub(self.heap.len()))
+    }
+
+    /// Give back the room past `total` entries, or past those held if they are more. False when
+    /// the smaller allocation is refused.
+    pub(crate) fn keep_total(&mut self, total: usize) -> bool {
+        let total = total.max(self.heap.len());
+        if self.heap.capacity() <= total {
+            return true;
+        }
+        let mut exact = Vec::new();
+        let reserved = exact.try_reserve_exact(total).is_ok();
+        if reserved {
+            exact.append(&mut core::mem::take(&mut self.heap).into_vec());
+            self.heap = BinaryHeap::from(exact);
+        }
+        reserved
     }
 
     /// Push `entry` into reserved room. `live(wake_time_ns, thread_id)` tells

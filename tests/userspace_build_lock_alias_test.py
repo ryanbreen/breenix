@@ -26,6 +26,10 @@ class InheritedLockThroughAlias(unittest.TestCase):
         repo = Path(temp.name) / 'repo'
         (repo / 'scripts').mkdir(parents=True)
         (repo / 'userspace/programs').mkdir(parents=True)
+        # The commands and Gus Kit are there, so build.sh fetches neither.
+        for manifest in ('userland/Cargo.toml', 'guskit/app/Cargo.toml'):
+            (repo / manifest).parent.mkdir(parents=True)
+            (repo / manifest).touch()
         shutil.copy2(ROOT / 'scripts/build-lock.py', repo / 'scripts')
         shutil.copy2(ROOT / 'userspace/programs/build.sh', repo / 'userspace/programs')
         lock = repo / 'target/userspace-build.lock'

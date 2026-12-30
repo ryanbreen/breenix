@@ -46,7 +46,7 @@ impl Mount {
             root,
             cover,
             parent,
-        ))
+        ).unwrap())
         .unwrap();
         Self { id, fs, root, disk }
     }
@@ -68,7 +68,7 @@ impl Mount {
         let mut entry = mount::MountPoint::new(
             id, path.to_vec(), "breenfs", flags, mount::Backend::Fs(self.fs.clone()),
             ino, Some((self.id, cover)), Some((self.id, parent)),
-        );
+        ).unwrap();
         entry.bind = Some((self.id, ino));
         entry.custody = Some(self.fs.open(ino).unwrap());
         mount::register(entry).unwrap();
@@ -1621,7 +1621,7 @@ fn cached_stat_gives_up_at_each_crossing() {
     {
         let (id, fs, fs_root, replacement) = unregistered_with_leaf();
         mount::register(mount::MountPoint::new(id, b"/a/b".to_vec(), "breenfs", MountFlags::default(),
-            mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root)))).unwrap();
+            mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root))).unwrap()).unwrap();
         let _over = Registered(id);
         assert_eq!(cached_stat(b"/a/b/leaf", &cred), None, "a cover on the path");
         assert_eq!(caller_attrs(b"/a/b/leaf", true, None, &cred), Ok(replacement));
@@ -1820,7 +1820,7 @@ fn cached_stat_answers_from_one_table_across_a_racing_mount() {
 
     let (id, fs, fs_root, replacement) = unregistered_with_leaf();
     let entry = mount::MountPoint::new(id, b"/a/b".to_vec(), "breenfs", MountFlags::default(),
-        mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root)));
+        mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root))).unwrap();
     let cached = during_walk(Box::new(move || mount::register(entry).unwrap()));
     let _over = Registered(id);
     assert_eq!(cached, None, "a mount over /a/b during the walk");
@@ -1939,7 +1939,7 @@ fn a_walk_answers_from_one_table_across_a_racing_mount() {
     };
     let entry = |id, fs: Arc<BreenFs<NoWait>>, fs_root| {
         mount::MountPoint::new(id, b"/m".to_vec(), "breenfs", MountFlags::default(),
-            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root)))
+            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root))).unwrap()
     };
     let under = Ok((root.id, below));
 
@@ -1989,7 +1989,7 @@ fn a_mount_after_the_view_moves_the_create_and_the_unlink() {
     let cred = Credentials::kernel();
     let entry = |id, fs: Arc<BreenFs<NoWait>>, fs_root| {
         mount::MountPoint::new(id, b"/m".to_vec(), "breenfs", MountFlags::default(),
-            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root)))
+            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root))).unwrap()
     };
     let publish = |id, fs: Arc<BreenFs<NoWait>>, fs_root| {
         let mut entry = Some(entry(id, fs, fs_root));
@@ -2044,7 +2044,7 @@ fn a_walk_out_of_restarts_finishes_on_the_live_table() {
     let cred = Credentials::kernel();
     let entry = move |id, fs: Arc<BreenFs<NoWait>>, fs_root| {
         mount::MountPoint::new(id, b"/m".to_vec(), "breenfs", MountFlags::default(),
-            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root)))
+            mount::Backend::Fs(fs), fs_root, Some((root.id, m)), Some((root.id, root.root))).unwrap()
     };
 
     // Each copy is followed by an unmount of the /m it copied and a new
@@ -2337,7 +2337,7 @@ fn held_directory_parent_ends_in_a_loop_of_parents() {
     mount::register(mount::MountPoint::new(
         id, b"/part".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(fs.clone()),
         part, Some((root.id, cover)), Some((root.id, root.root)),
-    )).unwrap();
+    ).unwrap()).unwrap();
     let start = WorkingDir::Fs { mount: MountId(id), dir: fs.open(held).unwrap() };
     let user = Credentials::user(2000, 0);
     let answers = || (
@@ -2560,8 +2560,13 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
 // The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names
 // share a set and bucket both stay cached while the set has a free way, and
 // unlinking the one in the bucket's second way retires that binding.
+// Other tests fill the same set of the one cache (crate::in_own_process).
 #[test]
 fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
+    crate::in_own_process(module_path!(), "a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way", a_fill_keeps_a_colliding_name);
+}
+
+fn a_fill_keeps_a_colliding_name() {
     use crate::vfs::path_cache::cost_test;
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
@@ -2599,6 +2604,10 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
 /// each stat of such a file asked its mount.
 #[test]
 fn a_file_name_stays_cached_beside_a_colliding_directory_name() {
+    crate::in_own_process(module_path!(), "a_file_name_stays_cached_beside_a_colliding_directory_name", a_name_stays_beside_a_directory);
+}
+
+fn a_name_stays_beside_a_directory() {
     use crate::vfs::path_cache::cost_test;
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
@@ -2704,7 +2713,7 @@ fn a_mount_target_removed_after_its_walk_is_enoent() {
     mount::register(mount::MountPoint::new(
         id, b"/tmp".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(tmpfs.clone()),
         tmpfs.root().unwrap(), Some((root.id, cover)), Some((root.id, root.root)),
-    )).unwrap();
+    ).unwrap()).unwrap();
     let cred = Credentials::kernel();
     let on: [(usize, Arc<dyn FileSystem>, &[u8]); 2] = [(root.id, root.fs.clone(), b"/point"), (id, tmpfs, b"/tmp/point")];
     let results = on.map(|(mount, fs, path)| {

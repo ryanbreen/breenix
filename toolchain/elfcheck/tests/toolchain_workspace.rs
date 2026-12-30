@@ -17,9 +17,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// bar's GNU ar front end (bu-ar) and its path dependencies.
-const SHARED: [&str; 9] = [
+const SHARED: [&str; 10] = [
     "userland/crates/bu-ar",
     "userland/crates/bu-bytes",
+    "userland/crates/bu-json",
     "userland/crates/bu-locale",
     "userland/crates/bu-quote",
     "userland/crates/bu-sys",

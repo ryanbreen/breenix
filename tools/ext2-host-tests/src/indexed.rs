@@ -19,6 +19,8 @@ pub struct Disk {
     pub write_fails: Arc<Mutex<Option<usize>>>,
     /// That one does not land.
     pub write_is_lost: bool,
+    /// How many writes come before those that are refused, and whether that is one.
+    pub refuses: Arc<Mutex<Option<(usize, bool)>>>,
 }
 
 impl BlockDevice for Disk {
@@ -31,6 +33,15 @@ impl BlockDevice for Disk {
         let at = block as usize * 512;
         if self.write_is_lost && self.write_fails.lock().unwrap().take_if(|left| *left == 0).is_some() {
             return Err(BlockError::IoError);
+        }
+        let refuses = &mut *self.refuses.lock().unwrap();
+        match refuses {
+            Some((0, is_one)) => {
+                if *is_one { *refuses = None; }
+                return Err(BlockError::IoError);
+            }
+            Some((left, _)) => *left -= 1,
+            None => {}
         }
         self.bytes.lock().unwrap().get_mut(at..at + 512).ok_or(BlockError::OutOfBounds)?.copy_from_slice(&buf[..512]);
         self.writes.lock().unwrap().push((at, buf[..512].to_vec()));
@@ -322,7 +333,7 @@ fn an_index_stays_until_its_end_is_flushed() {
 }
 
 #[test]
-fn a_disk_of_ext4_is_only_read_or_not_mounted() {
+fn a_disk_is_written_only_read_or_not_mounted() {
     use Access::{None, Read, Write};
     let folder = folder("features");
     let image = folder.join("image");
@@ -332,17 +343,20 @@ fn a_disk_of_ext4_is_only_read_or_not_mounted() {
         // Every record we write has a type.
         ("ext2", "none", Read),
         ("ext2", "metadata_csum", Write),
-        ("ext3", "metadata_csum", Read),
+        ("ext3", "metadata_csum", Write),
         ("ext2", "dir_nlink", Write),
         ("ext2", "extra_isize,huge_file,uninit_bg,flex_bg", Write),
-        // The journal of a disk is not written yet, and ext3 has none of these.
-        ("ext3", "dir_nlink", Read),
-        ("ext3", "flex_bg", Read),
+        ("ext3", "dir_nlink", Write),
+        ("ext3", "flex_bg", Write),
         ("ext2", "large_dir", Read),
         ("ext2", "encrypt", None),
         ("ext2", "casefold", None),
         ("ext2", "meta_bg,^resize_inode", Write),
-        ("ext4", "extent", Read),
+        ("ext4", "extent", Write),
+        ("ext4", "fast_commit", Read),
+        ("ext4", "inline_data", Read),
+        ("ext4", "mmp", Read),
+        ("ext4", "ea_inode", Read),
     ] {
         let (status, said) = e2fsprogs("mke2fs", &["-q", "-F", "-t", kind, "-O", features, image.to_str().unwrap(), "8M"]);
         assert_eq!(status, 0, "{features}: {said}");

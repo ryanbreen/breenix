@@ -32,6 +32,11 @@ impl<K: Copy + Ord, V> Rows<K, V> {
         Box::try_new_uninit().map(RowRoom).map_err(|_| NoMemory)
     }
 
+    /// Give back the room past the rows. False when the smaller allocation is refused.
+    pub fn release_spare(&mut self) -> bool {
+        crate::task::fallible::keep_room(&mut self.rows, 0)
+    }
+
     pub fn insert(&mut self, room: RowRoom<V>, key: K, row: V) {
         self.put(key, Box::write(room.0, row));
     }

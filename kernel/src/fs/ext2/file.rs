@@ -4,6 +4,7 @@
 //! in the inode (direct, single/double/triple indirect blocks).
 
 use crate::block::{write_behind::Role, BlockDevice, BlockError};
+use super::extents::{self, Place};
 use super::ext4;
 use crate::fs::ext2::{Ext2Inode, Ext2Superblock};
 use alloc::vec::Vec;
@@ -90,6 +91,12 @@ pub(super) fn write_ext2_block_as<B: BlockDevice + ?Sized>(
     device.write_as(role, start_device_block as u64, device_blocks_per_ext2_block, &buf[..ext2_block_size])
 }
 
+/// `BlockDevice::check_place` for `count` blocks of the filesystem from `block` on.
+pub(super) fn check_place<B: BlockDevice + ?Sized>(device: &B, block: u32, count: u32, size: usize) -> Result<(), BlockError> {
+    let sectors = size / device.block_size();
+    device.check_place(u64::from(block) * sectors as u64, count as usize * sectors)
+}
+
 /// Number of direct block pointers in the inode
 const DIRECT_BLOCKS: u32 = 12;
 
@@ -124,7 +131,7 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
     logical_block: u32,
 ) -> Result<Option<u32>, BlockError> {
     if inode.has_extents(superblock) {
-        return Ok(ext4::extent(device, inode, superblock, logical_block)?.0);
+        return Ok(extents::run(device, inode, superblock, logical_block)?.0);
     }
     let block_size = superblock.block_size();
     let ptrs_per_block = (block_size / 4) as u32; // 4 bytes per u32 block pointer
@@ -283,7 +290,7 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
         // name the same ones for ever.
         let mut left = superblock.s_blocks_count;
         while logical < last {
-            let (first, count) = ext4::extent(device, inode, superblock, logical as u32)?;
+            let (first, count) = extents::run(device, inode, superblock, logical as u32)?;
             let count = u64::from(count).min(last - logical) as u32;
             if let Some(first) = first {
                 left = left.checked_sub(count).ok_or(BlockError::IoError)?;
@@ -477,7 +484,7 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
         let logical = start_block + done as u32;
         // How many blocks from `logical` on lie together.
         let (first, mut run) = match extents {
-            true => ext4::extent(device, inode, superblock, logical).map(|(first, run)| (first, run as usize))?,
+            true => extents::run(device, inode, superblock, logical).map(|(first, run)| (first, run as usize))?,
             false => (physical_for(logical)?, 1),
         };
         run = run.min(blocks - done);
@@ -570,6 +577,10 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     logical_block: u32,
     physical_block: u32,
 ) -> Result<(), BlockError> {
+    if inode.has_extents(superblock) {
+        let extent = extents::Extent { logical: logical_block, start: physical_block, count: 1, written: true };
+        return extents::insert(device, inode, superblock, block_groups, extent);
+    }
     let block_size = superblock.block_size();
     let ptrs_per_block = (block_size / 4) as u32;
 
@@ -599,7 +610,7 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
     let mut made = Made { parent: None, blocks: [0; 3], count: 0 };
     if table == 0 {
         table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
-        inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
+        inode.add_blocks(superblock, 1);
         inode.i_block[root] = table;
         made.add(None, root as u32, table);
     }
@@ -618,13 +629,13 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
                 }
                 Err(error) => return Err(error),
             };
-            inode.i_blocks = { inode.i_blocks }.saturating_add((block_size / 512) as u32);
+            inode.add_blocks(superblock, 1);
             if let Err(error) = write_pointer(device, table, block_size, entry, next) {
                 // Another failed write may have landed all the same.
                 if error != BlockError::OutOfMemory {
                     return Err(error);
                 }
-                inode.i_blocks = { inode.i_blocks }.wrapping_sub((block_size / 512) as u32);
+                inode.add_blocks(superblock, -1);
                 return Err(take_back(device, next, superblock, block_groups, error));
             }
             made.add(Some(table), entry, next);
@@ -668,7 +679,7 @@ impl Made {
             },
         }
         self.blocks[..self.count].iter().fold(BlockError::NoSpace, |error, block| {
-            inode.i_blocks = { inode.i_blocks }.wrapping_sub((block_size / 512) as u32);
+            inode.add_blocks(superblock, -1);
             take_back(device, *block, superblock, block_groups, error)
         })
     }
@@ -704,7 +715,7 @@ fn write_pointer<B: BlockDevice + ?Sized>(
 }
 
 /// Why a block could not be allocated, as a device's error.
-fn allocation_error(error: &'static str) -> BlockError {
+pub(super) fn allocation_error(error: &'static str) -> BlockError {
     use crate::syscall::errno::{ENOMEM, ENOSPC};
     match super::errno::errno(error).0 {
         ENOSPC => BlockError::NoSpace,
@@ -897,9 +908,15 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
 
     fn holds_back(&self) -> bool { self.device.holds_back() }
 
+    fn keep_freed(&self, start: u64, map: &mut [u8]) { self.device.keep_freed(start, map) }
+
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> { self.device.check_place(start, count) }
+
     fn write_as(&self, role: Role, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let len = self.validate(start, count, bytes.len())?;
         if self.block_size() != 512 { return self.device.write_as(role, start, count, &bytes[..len]); }
+        // The device gets it without its role.
+        if matches!(role, Role::Data | Role::Pointers) { self.device.check_place(start, count)?; }
         if count > self.limit {
             self.publish()?;
             // A device without memory for the request has not begun it, and
@@ -1133,8 +1150,7 @@ pub(super) fn link_block<B: BlockDevice + ?Sized>(
             _ => error,
         });
     }
-    // i_blocks counts 512-byte sectors.
-    inode.i_blocks = { inode.i_blocks }.saturating_add((superblock.block_size() / 512) as u32);
+    inode.add_blocks(superblock, 1);
     Ok(())
 }
 
@@ -1149,8 +1165,16 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     mapped_writeback: bool,
 ) -> Result<Stored, BlockError> {
     let mut end_offset = offset + range.len();
+    let asked = end_offset;
     let mut run = None;
-    let stored = store_blocks(device, data_device, inode, superblock, block_groups, offset, range, mapped_writeback, &mut run);
+    let stored = if inode.has_extents(superblock) {
+        store_in_extents(device, data_device, inode, superblock, block_groups, offset, range, mapped_writeback).map(|(changed, end)| {
+            end_offset = end;
+            changed
+        })
+    } else {
+        store_blocks(device, data_device, inode, superblock, block_groups, offset, range, mapped_writeback, &mut run)
+    };
     // The blocks that wait for their request come before the one that failed.
     let data = if let RangeData::Write(data) = range { data } else { &[] };
     let last = put_run(device, data_device, inode, superblock, block_groups, run, data);
@@ -1171,7 +1195,7 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
 
     // Update inode size if we extended the file
     let current_size = inode.size();
-    let extended = range.extends_file() && end_offset > current_size;
+    let extended = range.extends_file() && end_offset > current_size && (end_offset == asked || matches!(range, RangeData::Write(_)));
     if extended {
         if matches!(range, RangeData::Preallocate { .. }) {
             zero_file_tail(device, data_device, inode, superblock, current_size)?;
@@ -1323,6 +1347,143 @@ fn store_blocks<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     Ok(changed)
 }
 
+/// `store_blocks` for a file with extents, run by run: whether something changed,
+/// and where it ended. A reservation ends early when the disk has only small places.
+fn store_in_extents<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
+    device: &B,
+    data_device: &D,
+    inode: &mut Ext2Inode,
+    superblock: &Ext2Superblock,
+    block_groups: &mut [super::Ext2BlockGroupDesc],
+    offset: u64,
+    range: RangeData<'_>,
+    mapped_writeback: bool,
+) -> Result<(bool, u64), Stopped> {
+    /// The most runs that one step reserves.
+    const RUNS: usize = 16;
+    let size = superblock.block_size();
+    let end = offset + range.len();
+    let last = end.div_ceil(size as u64);
+    let (mut at, mut changed, mut runs) = (offset, false, 0);
+    let mut buffer = [0u8; 4096];
+    let buffer = &mut buffer[..size];
+    while at < end {
+        let logical = (at / size as u64) as u32;
+        let stop = |error| (logical, error);
+        let (place, run) = extents::find(device, inode, superblock, logical).map_err(stop)?;
+        let run = u64::from(run).min(last - u64::from(logical)) as u32;
+        let RangeData::Write(data) = range else {
+            let mut count = run;
+            if place == Place::Hole {
+                if runs == RUNS {
+                    break;
+                }
+                runs += 1;
+                count = put_extent(device, data_device, inode, superblock, block_groups, place, logical, run, None).map_err(stop)?;
+                changed = true;
+            }
+            at = ((u64::from(logical) + u64::from(count)) * size as u64).min(end);
+            continue;
+        };
+        let rest = &data[(at - offset) as usize..];
+        let from = (at % size as u64) as usize;
+        // What stays as it is: bytes that the disk has, and zeros where it reads as
+        // these. A write gives a hole its blocks all the same, but a page does not. A
+        // device that holds writes back takes a block again for less than a read.
+        let compare = mapped_writeback || !data_device.holds_back();
+        if from != 0 || rest.len() < size {
+            let input = &rest[..rest.len().min(size - from)];
+            if let Place::Written(block) = place {
+                read_ext2_block(data_device, block, size, buffer).map_err(stop)?;
+            } else {
+                buffer.fill(0);
+            }
+            if buffer[from..from + input.len()] != *input || (place == Place::Hole && !mapped_writeback) {
+                buffer[from..from + input.len()].copy_from_slice(input);
+                put_extent(device, data_device, inode, superblock, block_groups, place, logical, 1, Some(buffer)).map_err(stop)?;
+                changed = true;
+            }
+            at += input.len() as u64;
+            continue;
+        }
+        let count = (run as usize).min(rest.len() / size).min(Run::LIMIT / size);
+        let mut stays = |index: usize| {
+            let input = &rest[index * size..][..size];
+            match place {
+                Place::Written(block) if compare => {
+                    read_ext2_block(data_device, block + index as u32, size, buffer).map(|()| *buffer == *input)
+                }
+                Place::Hole if mapped_writeback => Ok(input.iter().all(|byte| *byte == 0)),
+                Place::Reserved(_) => Ok(input.iter().all(|byte| *byte == 0)),
+                _ => Ok(false),
+            }
+        };
+        let mut done = 0;
+        while done < count && stays(done).map_err(stop)? {
+            done += 1;
+        }
+        if done == 0 {
+            done = 1;
+            while done < count && !stays(done).map_err(stop)? {
+                done += 1;
+            }
+            let bytes = &rest[..done * size];
+            done = put_extent(device, data_device, inode, superblock, block_groups, place, logical, done as u32, Some(bytes)).map_err(stop)? as usize;
+            changed = true;
+        }
+        at += (done * size) as u64;
+    }
+    Ok((changed, at))
+}
+
+/// Give up to `count` blocks from `logical` on, which are at `place`, the bytes of
+/// `data`, or without these reserve them. Says how many: a hole gets as many as there
+/// are together. A new block has its bytes before anything leads to it, and one that
+/// cannot be written or linked is given back.
+fn put_extent<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
+    device: &B,
+    data_device: &D,
+    inode: &mut Ext2Inode,
+    superblock: &Ext2Superblock,
+    block_groups: &mut [super::Ext2BlockGroupDesc],
+    place: Place,
+    logical: u32,
+    count: u32,
+    data: Option<&[u8]>,
+) -> Result<u32, BlockError> {
+    /// The longest that a reserved one can be.
+    const MOST: u32 = 32_767;
+    let (start, count) = match place {
+        Place::Hole => {
+            let goal = extents::goal(device, inode, superblock, logical)?;
+            super::block_group::allocate_run(device, superblock, block_groups, goal, count.min(MOST), logical != 0).map_err(allocation_error)?
+        }
+        Place::Reserved(start) | Place::Written(start) => (start, count),
+    };
+    let stored = data.map_or(Ok(()), |data| {
+        let sectors = superblock.block_size() / data_device.block_size();
+        let bytes = &data[..count as usize * superblock.block_size()];
+        data_device.write_as(Role::Data, u64::from(start) * sectors as u64, count as usize * sectors, bytes)
+    });
+    let linked = stored.and_then(|()| match place {
+        Place::Hole => {
+            let extent = extents::Extent { logical, start, count, written: data.is_some() };
+            extents::insert(device, inode, superblock, block_groups, extent)?;
+            inode.add_blocks(superblock, count.into());
+            Ok(())
+        }
+        Place::Reserved(_) => extents::mark_written(device, inode, superblock, block_groups, logical, count),
+        Place::Written(_) => Ok(()),
+    });
+    linked.map(|()| count).map_err(|error| {
+        // A write of the tree that failed may have landed all the same.
+        if place != Place::Hole || !matches!(extents::find(device, inode, superblock, logical), Ok((Place::Hole, _))) {
+            return error;
+        }
+        (start..start + count).fold(error, |error, block| take_back(device, block, superblock, block_groups, error))
+    })
+}
+
 /// Helper to write block pointers to an indirect block
 ///
 /// Writes an array of u32 block pointers (little-endian) to a block.
@@ -1361,41 +1522,69 @@ fn write_indirect_block<B: BlockDevice + ?Sized>(
 pub(super) fn count_tree_blocks<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
-    pointers: [u32; 15],
+    inode: &Ext2Inode,
 ) -> Result<u32, BlockError> {
-    fn count<B: BlockDevice + ?Sized>(
-        device: &B,
-        sb: &Ext2Superblock,
-        pointer: u32,
-        depth: u32,
-        total: &mut u32,
-    ) -> Result<(), BlockError> {
-        if pointer == 0 || pointer < sb.s_first_data_block || pointer >= sb.s_blocks_count || *total >= sb.s_blocks_count {
-            return Ok(());
-        }
-        *total += 1;
-        if depth != 0 {
-            for child in read_indirect_block(device, pointer, sb.block_size())? {
-                count(device, sb, child, depth - 1, total)?;
-            }
-        }
-        Ok(())
+    if inode.has_extents(superblock) {
+        return extents::count(device, inode, superblock);
     }
     let mut total = 0;
-    for (index, pointer) in pointers.into_iter().enumerate() {
-        count(device, superblock, pointer, (index as u32).saturating_sub(11), &mut total)?;
-    }
+    walk_pointers(device, superblock, inode, &mut |_| {
+        total += 1;
+        total < superblock.s_blocks_count
+    })?;
     Ok(total)
+}
+
+/// Visit each block that the pointers of a file without extents lead to, those with
+/// pointers among them, until `visit` says that it is enough.
+fn walk_pointers<B: BlockDevice + ?Sized>(
+    device: &B, superblock: &Ext2Superblock, inode: &Ext2Inode, visit: &mut dyn FnMut(u32) -> bool,
+) -> Result<(), BlockError> {
+    fn go<B: BlockDevice + ?Sized>(
+        device: &B, sb: &Ext2Superblock, pointer: u32, depth: u32, visit: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<bool, BlockError> {
+        if !has_block(sb, pointer) {
+            return Ok(true);
+        }
+        if !visit(pointer) {
+            return Ok(false);
+        }
+        if depth != 0 {
+            for child in read_indirect_block(device, pointer, sb.block_size())? {
+                if !go(device, sb, child, depth - 1, visit)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    for (index, pointer) in { inode.i_block }.into_iter().enumerate() {
+        if !go(device, superblock, pointer, (index as u32).saturating_sub(11), visit)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Visit all blocks of a file, those that lead to others among them: the first of some,
+/// and how many, until `visit` says that it is enough.
+pub(super) fn walk_blocks<B: BlockDevice + ?Sized>(
+    device: &B, superblock: &Ext2Superblock, inode: &Ext2Inode, visit: &mut dyn FnMut(u32, u32) -> bool,
+) -> Result<(), BlockError> {
+    if inode.has_extents(superblock) {
+        return extents::walk(device, inode, superblock, &mut |first, count| Ok(visit(first, count)));
+    }
+    walk_pointers(device, superblock, inode, &mut |block| visit(block, 1))
 }
 
 /// The blocks that a walk of a map has come to: a page of bits for each 32768
 /// blocks of the disk of which it has seen one.
-struct Seen(Vec<Vec<u64>>);
+pub(super) struct Seen(Vec<Vec<u64>>);
 
 impl Seen {
     const WORDS: usize = 512;
 
-    fn new(superblock: &Ext2Superblock) -> Result<Self, BlockError> {
+    pub(super) fn new(superblock: &Ext2Superblock) -> Result<Self, BlockError> {
         let count = (superblock.s_blocks_count as usize).div_ceil(Self::WORDS * 64);
         let mut pages = Vec::new();
         pages.try_reserve_exact(count).map_err(|_| BlockError::OutOfMemory)?;
@@ -1404,7 +1593,7 @@ impl Seen {
     }
 
     /// Whether the walk comes to `block`, which the disk has, for the first time.
-    fn first(&mut self, block: u32) -> Result<bool, BlockError> {
+    pub(super) fn first(&mut self, block: u32) -> Result<bool, BlockError> {
         let (word, bit) = (block as usize / 64, 1u64 << (block % 64));
         let page = &mut self.0[word / Self::WORDS];
         if page.is_empty() {
@@ -1418,16 +1607,19 @@ impl Seen {
     }
 }
 
-/// How many blocks the map of `pointers` names, or, inside, one that it names
-/// twice, or that is the inode's block of `attributes` too. The walk ends there,
+/// How many blocks the map of the inode names, or, inside, one that it names
+/// twice, or that is the inode's block of attributes too. The walk ends there,
 /// so it is never longer than the disk, whatever a damaged map says. Pointers to
 /// no block of this filesystem are passed over.
 pub(super) fn tree_names<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
-    pointers: [u32; 15],
-    attributes: u32,
+    inode: &Ext2Inode,
 ) -> Result<Result<usize, u32>, BlockError> {
+    if inode.has_extents(superblock) {
+        return extents::names(device, inode, superblock);
+    }
+    let (pointers, attributes) = (inode.i_block, inode.i_file_acl);
     fn visit<B: BlockDevice + ?Sized>(
         device: &B, sb: &Ext2Superblock, pointer: u32, depth: u32, seen: &mut Seen, names: &mut usize,
     ) -> Result<Result<(), u32>, BlockError> {
@@ -1498,10 +1690,11 @@ std::thread_local! {
 pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     device: &B,
     superblock: &Ext2Superblock,
-    pointers: [u32; 15],
+    inode: &Ext2Inode,
     limit: usize,
     keep: u64,
 ) -> Result<TailBatch, BlockError> {
+    let pointers = inode.i_block;
     let mut batch = TailBatch {
         blocks: Vec::new(),
         edits: Vec::new(),
@@ -1514,6 +1707,10 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     #[cfg(test)]
     if REFUSE_TAIL_BATCH.with(|refuse| refuse.replace(false)) {
         return Err(BlockError::OutOfMemory);
+    }
+    if inode.has_extents(superblock) {
+        extents::take_tail(device, inode, superblock, limit, keep, &mut batch)?;
+        return Ok(batch);
     }
     batch.blocks.try_reserve_exact(limit).map_err(|_| BlockError::OutOfMemory)?;
     batch.edits.try_reserve_exact(3).map_err(|_| BlockError::OutOfMemory)?;
@@ -1644,6 +1841,7 @@ pub(super) fn zero_range<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
             let mut buf = [0u8; 4096];
             read_ext2_block(data_device, block, block_size, &mut buf[..block_size])?;
             buf[from..from + (next - at) as usize].fill(0);
+            check_place(data_device, block, 1, block_size)?;
             write_ext2_block(data_device, block, block_size, &buf[..block_size])?;
         }
         at = next;
@@ -1981,7 +2179,7 @@ mod tests {
                 loop {
                     let before = dev.bytes.lock().clone();
                     let writes = dev.io.lock().1;
-                    let batch = take_tail_blocks(&dev, &sb, pointers, 64, keep).unwrap();
+                    let batch = take_tail_blocks(&dev, &sb, &Ext2Inode { i_block: pointers, ..Ext2Inode::new_regular_file(0, 0, 0) }, 64, keep).unwrap();
                     assert_eq!(*dev.bytes.lock(), before);
                     assert_eq!(dev.io.lock().1, writes);
                     assert!(batch.blocks.len() <= 64);
@@ -2003,7 +2201,7 @@ mod tests {
                 assert_eq!(get_block_num(&dev, &inode, &sb, (first + 1) as u32).unwrap(), Some(102));
                 assert_eq!(get_block_num(&dev, &inode, &sb, (first + 2) as u32).unwrap(), None);
                 // Unlink still removes the retained data and its pointer blocks.
-                let rest = take_tail_blocks(&dev, &sb, pointers, 64, 0).unwrap();
+                let rest = take_tail_blocks(&dev, &sb, &Ext2Inode { i_block: pointers, ..Ext2Inode::new_regular_file(0, 0, 0) }, 64, 0).unwrap();
                 assert_eq!(rest.blocks.len(), 3 + depth as usize);
                 assert_eq!(rest.pointers, [0; 15]);
             }

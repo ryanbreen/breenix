@@ -16,7 +16,7 @@ import tomllib
 
 root = Path(sys.argv[1])
 RELEASE_BRANCH = 'breenix-target'
-# The library's license texts, which the SDK has (scripts/build-sdk.sh).
+# The library's license texts, which the SDK has too.
 TEXTS = ('COPYRIGHT', 'LICENSE-APACHE', 'LICENSE-MIT')
 # E6 builds std with the repository's overlay on the pinned library (toolchain/targets/e6).
 OVERLAY = root / 'toolchain/targets/e6/std-thread-stack-min.patch'

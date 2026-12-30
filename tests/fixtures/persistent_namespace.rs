@@ -29,7 +29,7 @@ pub mod vfs {
                 return Err(Errno(2));
             }
             let (ino, parent, name) = REMOVED;
-            Ok((node.ino == ino).then(|| (Arc::new(VNode { ino: parent }), name.to_vec())))
+            Ok((node.ino == ino).then(|| (crate::node(parent), name.to_vec())))
         }
 
         pub(crate) fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), u64> {
@@ -37,13 +37,54 @@ pub mod vfs {
                 .iter()
                 .find_map(|&(ino, parent, name)| (ino == node.ino).then_some((parent, name)))
                 .ok_or(2u64)?;
-            Ok((Arc::new(VNode { ino: parent }), name.to_vec()))
+            Ok((crate::node(parent), name.to_vec()))
         }
+    }
+}
+
+mod sync {
+    /// The lock of the renames, which no test holds twice.
+    pub struct SleepRwLock<T>(std::sync::RwLock<T>);
+    impl<T> SleepRwLock<T> {
+        pub fn new(value: T) -> Self {
+            Self(std::sync::RwLock::new(value))
+        }
+        pub fn read(&self) -> std::sync::RwLockReadGuard<'_, T> {
+            self.0.read().unwrap()
+        }
+        pub fn write(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+            self.0.write().unwrap()
+        }
+    }
+}
+mod spin {
+    pub struct Once<T>(std::sync::OnceLock<T>);
+    impl<T> Once<T> {
+        pub const fn new() -> Self {
+            Self(std::sync::OnceLock::new())
+        }
+        pub fn call_once(&self, make: impl FnOnce() -> T) -> &T {
+            self.0.get_or_init(make)
+        }
+    }
+}
+/// No mount changes here.
+mod path_cache {
+    pub fn topology() -> u64 {
+        0
     }
 }
 
 mod fs {
     pub use crate::{attrs, errno, vfs};
+    /// No user-mode filesystem is mounted here.
+    pub mod ufs {
+        pub mod path {
+            pub fn parent(_: u32, _: u64) -> Result<(u64, ()), u64> {
+                Err(2)
+            }
+        }
+    }
     pub mod procfs {
         use crate::process::ProcessId;
 
@@ -82,7 +123,7 @@ mod process {
     }
 }
 
-use syscall_errno::{ENAMETOOLONG, ENOENT};
+use syscall_errno::{ENAMETOOLONG, ENOENT, EXDEV};
 const PATH_MAX: usize = 4096;
 const ROOT: usize = 0;
 const GENERATION: u64 = 100;
@@ -99,6 +140,10 @@ const REMOVED: (u64, u64, &[u8]) = (202, 200, b"old");
 const GONE_WITH_PARENT: u64 = 203;
 pub struct VNode {
     ino: u64,
+    filesystem: mounts::Fs,
+}
+fn node(ino: u64) -> Arc<VNode> {
+    Arc::new(VNode { ino, filesystem: mounts::Fs })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +158,17 @@ impl Mount {
 enum Node {
     Virtual(Option<(usize, &'static str)>),
     Fs(Mount, u64),
+    User(u32, u64),
+    Object(()),
+}
+/// What a walk found, and its use of the mount.
+struct Resolved<T> {
+    on: Option<MountPin>,
+    _place: T,
+}
+use mounts::MountPin;
+fn entered_node((mount, ino): (usize, u64)) -> Node {
+    Node::Fs(Mount(mount), ino)
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -129,7 +185,40 @@ type Frame<'a> = path_bytes::Frame<'a, Node, Option<Arc<VNode>>>;
 
 mod mounts {
     use super::*;
+    use errno::Errno;
     use mount_table::{Entry, MountTable};
+
+    /// No unmount comes by here.
+    pub struct MountPin(usize);
+    impl MountPin {
+        pub fn id(&self) -> usize {
+            self.0
+        }
+    }
+    pub struct NamespaceView;
+    impl NamespaceView {
+        pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
+            pin(id)
+        }
+        pub fn stale(&self) -> bool {
+            false
+        }
+    }
+    pub enum Entered {
+        Ending(usize),
+    }
+    pub fn wait_ended(_: usize) -> Result<(), Errno> {
+        Ok(())
+    }
+    pub fn pin(id: usize) -> Result<MountPin, Errno> {
+        table().get(id).map(|_| MountPin(id)).ok_or(Errno(ENOENT))
+    }
+    pub fn pin_root(id: usize) -> Result<(MountPin, u64), Errno> {
+        Ok((pin(id)?, table().get(id).ok_or(Errno(ENOENT))?.root))
+    }
+    pub fn covered_parent(id: usize) -> Option<(usize, u64)> {
+        table().get(id)?.parent
+    }
 
     /// The initial namespace.
     pub struct Here<'v>(pub &'v ());
@@ -154,7 +243,7 @@ mod mounts {
                     GENERATION,
                     None,
                     None,
-                ))
+                ).unwrap())
                 .unwrap();
             table
                 .insert(Entry::new(
@@ -166,7 +255,7 @@ mod mounts {
                     2,
                     Some((ROOT, 22)),
                     Some((ROOT, GENERATION)),
-                ))
+                ).unwrap())
                 .unwrap();
             for (id, path, root) in [
                 (2, "/etc", 10),
@@ -185,7 +274,7 @@ mod mounts {
                         root,
                         Some((ROOT, root)),
                         Some((ROOT, GENERATION)),
-                    ))
+                    ).unwrap())
                     .unwrap();
                 table.set_bind(id, (ROOT, root)).unwrap();
             }
@@ -209,13 +298,16 @@ mod mounts {
     pub fn path_is_mount(path: &[u8]) -> bool {
         path == b"/proc" || path == b"/dev"
     }
-    pub fn filesystem(id: usize) -> Result<Fs, u64> {
-        table().get(id).map(|_| Fs).ok_or(2)
+    pub fn filesystem(id: usize) -> Result<Fs, Errno> {
+        table().get(id).map(|_| Fs).ok_or(Errno(ENOENT))
     }
     pub struct Fs;
     impl Fs {
-        pub fn open(&self, ino: u64) -> Result<Arc<VNode>, u64> {
-            Ok(Arc::new(VNode { ino }))
+        pub fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
+            Ok(node(ino))
+        }
+        pub fn parent(&self, ino: u64) -> Result<u64, Errno> {
+            Ok(PARENTS.iter().find(|entry| entry.0 == ino).map_or(ino, |entry| entry.1))
         }
     }
 }
@@ -230,7 +322,7 @@ mod namespace_walk;
 use namespace_walk::{ancestry, is_mount_point, own_name, show_names, top, virtual_mount, virtual_text, GONE};
 
 fn assert_path(mount: usize, ino: u64, path: &[u8]) {
-    let (frames, space) = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
+    let (frames, space) = ancestry(Mount(mount), node(ino)).unwrap();
     assert_eq!(space, mount_table::INITIAL);
     assert_eq!(join(&frames).unwrap(), path);
     assert!(frames.iter().all(|frame| frame.pin.is_some()));
@@ -301,7 +393,7 @@ fn directory_storage_identity_recovers_bind_ancestry() {
 #[test]
 fn a_removed_directory_is_still_below_the_one_it_was_in() {
     assert_path(ROOT, REMOVED.0, b"/bin/old");
-    let (frames, _) = ancestry(Mount(ROOT), Arc::new(VNode { ino: GONE_WITH_PARENT })).unwrap();
+    let (frames, _) = ancestry(Mount(ROOT), node(GONE_WITH_PARENT)).unwrap();
     let nodes: Vec<_> = frames.iter().map(|frame| frame.node).collect();
     assert_eq!(nodes, [Node::Fs(Mount(ROOT), GONE), Node::Fs(Mount(ROOT), GONE_WITH_PARENT)]);
 }

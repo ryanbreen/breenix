@@ -26,6 +26,8 @@ impl<T> Mutex<T> {
 
 #[path = "../kernel/src/syscall/errno.rs"]
 pub mod errno;
+#[path = "fixtures/first_use.rs"]
+pub mod first_use;
 pub mod syscall {
     pub use super::errno;
 }
@@ -38,6 +40,25 @@ pub mod process {
     pub mod process {
         pub type ProcessId = u64;
     }
+    pub mod user_ns {
+        pub struct UserNs;
+        impl UserNs {
+            pub fn uid(&self, user: crate::fs::attrs::Kuid) -> u32 {
+                user.number()
+            }
+        }
+    }
+    pub mod namespaces {
+        pub fn user_ns() -> super::user_ns::UserNs {
+            super::user_ns::UserNs
+        }
+    }
+}
+#[allow(dead_code)] // The tables read users alone.
+#[path = "../kernel/src/fs/ids.rs"]
+pub mod ids;
+pub mod fs {
+    pub use crate::ids as attrs;
 }
 pub mod per_cpu {
     pub fn preemption_hold() {}
@@ -84,16 +105,17 @@ pub mod task {
             Some(f(&mut Scheduler))
         }
     }
+    pub use crate::first_use;
     pub mod kthread {
-        pub struct Handle;
-        impl Handle {
+        pub struct KthreadHandle;
+        impl KthreadHandle {
             pub fn tid(&self) -> u64 {
                 1
             }
         }
-        pub fn kthread_run(entry: fn(), _: &str) -> Result<Handle, ()> {
+        pub fn service(entry: fn(), _: &str) -> Result<KthreadHandle, ()> {
             assert!(crate::TIMER_ENTRY.set(entry).is_ok());
-            Ok(Handle)
+            Ok(KthreadHandle)
         }
     }
 }
@@ -124,7 +146,7 @@ pub mod socket {
             pub family: u16,
         }
         pub struct Common {
-            pub uid: u32,
+            pub uid: crate::fs::attrs::Kuid,
         }
         impl Common {
             pub fn ino(&self) -> u64 {
@@ -169,6 +191,10 @@ pub mod reassembly;
 #[allow(dead_code)] // No fragment reaches TCP.
 #[path = "../kernel/src/net/fragment6.rs"]
 pub mod fragment6;
+#[path = "../tools/test-support/no_arp_pending.rs"]
+pub mod arp_pending;
+#[path = "../tools/test-support/no_firewall.rs"]
+pub mod firewall;
 pub mod icmpv6 {
     pub fn draws_errors(_: u8) -> bool {
         unreachable!("no ICMPv6 runs here")
@@ -268,9 +294,10 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 pub struct Config {
     pub ip_addr: [u8; 4],
     pub mtu: u16,
+    pub loopback_mtu: u32,
 }
 pub fn config() -> Config {
-    Config { ip_addr: LOCAL, mtu: 1500 }
+    Config { ip_addr: LOCAL, mtu: 1500, loopback_mtu: 65536 }
 }
 impl Config {
     pub fn mtu_by(&self, _: interface::Link) -> u16 {

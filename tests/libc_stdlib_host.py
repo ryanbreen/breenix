@@ -26,6 +26,9 @@ include!("__MALLOC_HOST__");
 mod pthread {
     pub(crate) use crate::set_errno;
     pub unsafe fn run_current_cxa_destructors() {}
+    pub(crate) use crate::malloc_thread_id;
+    pub fn tid() -> u32 { malloc_thread_id() }
+    pub unsafe fn wait(_: &std::sync::atomic::AtomicU32, _: u32) { panic!("no other thread ends the process") }
 }
 mod crt {
     pub fn fini_array() -> &'static [crate::lifecycle::ArrayEntry] { &[] }

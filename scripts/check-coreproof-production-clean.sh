@@ -125,11 +125,20 @@ if [ "$MODE" = "prove" ]; then
     # dependency embeds just these two ELFs; this scan never boots them. Small
     # no_std fixtures avoid the forked std dependency and never touch a gate's
     # userspace binaries, disk inputs or Cargo targets.
-    if ! ( cd "$REPO_ROOT" && git ls-files -z --cached --others --exclude-standard |
-        tar --null -T - -cf - ) | ( cd "$PROVE_TREE" && tar -xf - ); then
-        echo "CORE-PROOF PRODUCTION RATCHET ANTI-VACUITY: FAILED (staging failed)"
-        exit 1
-    fi
+    # The links userland and guskit lead to checkouts of their own below build, in
+    # one of which a link takes the place of tracked files, which git calls deleted.
+    for part in . build/wonderland build/guskit; do
+        mkdir -p "$PROVE_TREE/$part"
+        paths=(.)
+        while IFS= read -r gone; do
+            paths+=(":(exclude,literal)$gone")
+        done < <(cd "$REPO_ROOT/$part" && git diff --name-only --diff-filter=D)
+        if ! ( cd "$REPO_ROOT/$part" && git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
+            tar --null -T - -cf - ) | ( cd "$PROVE_TREE/$part" && tar -xf - ); then
+            echo "CORE-PROOF PRODUCTION RATCHET ANTI-VACUITY: FAILED (staging of $part failed)"
+            exit 1
+        fi
+    done
     BUILD_ROOT="$PROVE_TREE"
     DIRTY_DIR="$PROVE_TREE/target"
     FIXTURE_DIR="$PROVE_TREE/target/fixtures"

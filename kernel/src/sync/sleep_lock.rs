@@ -439,7 +439,7 @@ unsafe impl<T: Send> Sync for SleepLock<T> {}
 
 impl<T> SleepLock<T> {
     #[track_caller]
-    pub fn new(value: T) -> Self {
+    pub const fn new(value: T) -> Self {
         Self {
             held: AtomicBool::new(false),
             parker: Parker::new(),

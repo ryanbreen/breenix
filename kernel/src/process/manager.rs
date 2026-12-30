@@ -2948,6 +2948,12 @@ impl ProcessManager {
         self.processes.reserve().map_err(|_| "process allocation failed")
     }
 
+    /// Give back the room a peak of processes left in the table. A place reserved in it is used
+    /// in the same hold of PROCESS_MANAGER, so none is outstanding.
+    pub(crate) fn release_spare(&mut self) -> bool {
+        self.processes.release_spare()
+    }
+
     /// Insert a fully-constructed process into the manager
     pub(crate) fn insert_process(&mut self, room: RowRoom<Process>, pid: ProcessId, process: Process) {
         crate::task::exit_tally::record_start();
@@ -2994,6 +3000,7 @@ impl ProcessManager {
         // A tombstone is no member of its process group: an orphan mark the
         // row carried is handed on below.
         let left_group = row.job.orphan_hangup.take();
+        row.cred.leave();
         let pids = row.pid_ns.clone();
         // The reaped child's CPU time, and that of the children it reaped, is
         // now the reaper's children's time. A thread's row shares its group's

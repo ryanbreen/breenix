@@ -114,12 +114,12 @@ class Process:
             17: "getcwd", 25: "fcntl", 29: "ioctl", 34: "mkdirat", 35: "unlinkat", 38: "renameat", 56: "openat", 57: "close",
             62: "seek", 63: "read", 64: "write", 66: "writev", 67: "pread",
             73: "poll", 78: "readlinkat", 79: "statat", 80: "fstat", 93: "exit", 94: "exit",
-            96: "tid", 134: "sigaction", 135: "mask", 172: "tid", 178: "tid", 215: "unmap",
+            96: "tid", 134: "sigaction", 135: "mask", 172: "tid", 178: "tid", 215: "unmap", 216: "remap",
             222: "map", 226: "protect", 261: "limit", 278: "random",
         } if self.arm else {
             0: "read", 1: "write", 2: "open", 3: "close", 5: "fstat",
             7: "poll", 8: "seek", 9: "map", 10: "protect", 11: "unmap", 13: "sigaction", 14: "mask",
-            16: "ioctl", 17: "pread", 20: "writev", 39: "tid", 60: "exit",
+            16: "ioctl", 17: "pread", 20: "writev", 25: "remap", 39: "tid", 60: "exit",
             72: "fcntl", 79: "getcwd", 82: "rename", 83: "mkdir", 84: "rmdir", 89: "readlink", 158: "arch_prctl",
             186: "tid", 218: "tid", 231: "exit", 257: "openat", 258: "mkdirat", 262: "statat", 263: "unlinkat", 264: "renameat",
             267: "readlinkat", 302: "limit", 318: "random",
@@ -238,6 +238,14 @@ class Process:
             length = (b + PAGE - 1) & -PAGE
             self.cpu.mem_unmap(a, length)
             self.pages.difference_update(range(a, a + length, PAGE))
+        elif op == "remap":
+            assert d == 1, "only MREMAP_MAYMOVE"
+            length = (c + PAGE - 1) & -PAGE
+            base, self.next_map = self.next_map, self.next_map + length
+            self.map(base, length)
+            write(base, bytes(self.cpu.mem_read(a, min(b, c))))
+            self.handle("unmap", (a, b, 0, 0, 0, 0))
+            return base
         elif op in ("ioctl", "fcntl"):
             return -25
         return 0

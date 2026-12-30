@@ -180,6 +180,13 @@ impl ProcessCredentials {
         self.capabilities = Capabilities::ROOT;
     }
 
+    /// Let go of the user namespace, for a process that was reaped, so that a namespace ends with the
+    /// last process in it and not when that one's memory is gone. No right is left.
+    pub fn leave(&mut self) {
+        (self.user_ns, self.image_ns) = (UserNs::FIRST, UserNs::FIRST);
+        self.capabilities = Capabilities::NONE;
+    }
+
     /// Set the three user IDs, with what that does to inspection and to the
     /// capabilities.
     fn set_user_ids(&mut self, ids: [Kuid; 3]) {

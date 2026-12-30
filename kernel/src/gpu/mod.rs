@@ -123,6 +123,7 @@ use gpu_abi::{self as abi, readback_reason, capability, fence_status, format, ki
 
 use crate::syscall::SyscallResult;
 use crate::tracing::providers::gpu::{gauge, GpuPath, GPU_CONTEXTS, GPU_RESOURCES};
+use crate::task::first_use::FirstUse;
 use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use dma::{Pages, WordBuf, PAGE};
 use dev::{Device, Done, Reap, Request, Tag};
@@ -189,7 +190,6 @@ static IRQ_PENDING: AtomicBool = AtomicBool::new(false);
 static INTID: AtomicU32 = AtomicU32::new(0);
 static CONFIG_INTID: AtomicU32 = AtomicU32::new(0);
 static REAPER: AtomicU64 = AtomicU64::new(0);
-static REAPER_STARTING: AtomicBool = AtomicBool::new(false);
 
 fn now_ns() -> u64 {
     crate::signal::monotonic_nanos()
@@ -2859,27 +2859,16 @@ fn acknowledge_interrupt() {
 
 /// Start `kgpu` if it is not running; false when it cannot be started.
 fn ensure_reaper() -> bool {
-    loop {
-        if REAPER.load(Ordering::Acquire) != 0 {
-            return true;
+    static THREAD: FirstUse<()> = FirstUse::new();
+    THREAD.start(|| {
+        let handle = crate::task::kthread::service(reaper, "kgpu")?;
+        REAPER.store(handle.tid(), Ordering::Release);
+        #[cfg(target_arch = "aarch64")]
+        for id in [irq(), config_irq()].into_iter().flatten() {
+            arch::enable_irq(id);
         }
-        if REAPER_STARTING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            let started = match crate::task::kthread::kthread_run(reaper, "kgpu") {
-                Ok(handle) => {
-                    REAPER.store(handle.tid(), Ordering::Release);
-                    #[cfg(target_arch = "aarch64")]
-                    for id in [irq(), config_irq()].into_iter().flatten() {
-                        arch::enable_irq(id);
-                    }
-                    true
-                }
-                Err(_) => false,
-            };
-            REAPER_STARTING.store(false, Ordering::Release);
-            return started;
-        }
-        crate::task::scheduler::yield_current();
-    }
+        Ok::<_, crate::task::kthread::KthreadError>(())
+    }).is_ok()
 }
 
 /// Block `kgpu` until `wake` (or indefinitely) or until a GPU event after `seen` or a send

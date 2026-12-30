@@ -13,7 +13,7 @@ pub mod path;
 pub mod table;
 
 use crate::fs::attrs::MountFlags;
-use crate::fs::vfs::{disk_mount, mount_ops, mount_request};
+use crate::fs::vfs::{disk_mount, mount_ops, mount_request, mount_table::copy_bytes};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::process::privilege::{require, Operation};
@@ -504,7 +504,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         .downcast_ref::<Endpoint>()
         .ok_or(EINVAL as u64)?;
     let source = if source == 0 {
-        Vec::from(&b"none"[..])
+        copy_bytes(b"none")?
     } else {
         userptr::copy_path_bytes_from_user(source)?
     };
@@ -519,9 +519,9 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     mounts.try_reserve(1).map_err(|_| ENOMEM as u64)?;
     let id = crate::fs::vfs::mount::allocate_id().map_err(|e| e.0 as u64)? as u64;
     let mut table_entry = crate::fs::vfs::mount::MountPoint::new(
-        id as usize, point.path.clone(), "ufs", flags,
+        id as usize, copy_bytes(&point.path)?, "ufs", flags,
         crate::fs::vfs::mount::Backend::User(id), ufs_abi::payload::ROOT,
-        Some(cover), Some(parent));
+        Some(cover), Some(parent)).map_err(|e| e.0 as u64)?;
     table_entry.space = cred.space;
     table_entry.source = source;
     table_entry.custody = Some(Arc::try_new(point).map_err(|_| ENOMEM as u64)?);
