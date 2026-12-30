@@ -323,6 +323,44 @@ fn contenders_of_a_sleep_lock_hand_it_on() {
     assert!(lock.parks() > 0, "nobody had to wait");
 }
 
+/// One that a release woke finds the lock taken again, once. After that the lock
+/// is its own at the next release: whoever tries then, tries in vain.
+#[test]
+fn a_woken_contender_is_passed_over_once() {
+    let lock = SleepLock::new(0u64);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut guard = lock.lock();
+        scope.spawn(|| {
+            let mut mine = lock.lock();
+            *mine = 1;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        });
+        let mut passed = 0;
+        loop {
+            // It sleeps, for the first time or after it came in vain.
+            while lock.parks() <= passed || lock.asleep() != 1 {
+                std::thread::yield_now();
+            }
+            drop(guard);
+            match lock.try_lock() {
+                Some(again) => guard = again,
+                None => break,
+            }
+            passed += 1;
+            if passed > 1 {
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(guard);
+                panic!("a woken contender was passed over twice");
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(*lock.lock(), 1);
+}
+
 // --------------------------------------------------------------- SleepRwLock
 
 #[test]

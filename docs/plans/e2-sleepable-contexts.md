@@ -1504,6 +1504,9 @@ The builder resolved these details against the code. Each has one sentence of re
   lock for 20 microseconds before it parks, two at a time, and a release wakes the one that sleeps longest only
   when nobody looks, or when that one has waited half a millisecond (`sync/sleep_lock.rs`, `hand_on`).
   `SleepRwLock` still wakes each, for a release of it can admit several.
+- **A woken contender is passed over once.** A new contender or a `try_lock` may take the lock before the one
+  that the release woke gets to it. That one then waits in a row of its own, and the next release gives the lock
+  to that row without freeing it, so nobody can take it in between (`SleepLock::wait_to_be_given`).
 - **Receipts.** `IrqUnsafe` and `SpinAcrossPark` are recorded once per class and a cycle once per edge,
   in a ring of 64 (`sync::validator_receipts`). As with the park receipts, no kernel code reads them out
   yet. <!-- claim-lint:ok: a grep of kernel/src finds 0 callers of park::receipts or sync::validator_receipts at this PR's head. -->

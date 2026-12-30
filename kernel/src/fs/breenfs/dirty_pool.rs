@@ -42,9 +42,17 @@ pub(super) struct DirtyPool {
     /// Where the writers that found the queue full sleep: each departure
     /// wakes them.
     outside: WakeSignal,
-    /// The most frames a queued writer wants. One that is not queued leaves
-    /// them free.
+    /// The most frames a queued writer wants, and 0 while none is queued. One
+    /// that is not queued leaves them free, and reads only this: a writer that
+    /// queues and what it wants show at once.
     wanted: AtomicU64,
+    /// Held while a writer joins or leaves the queue and `wanted` follows, so
+    /// that one that leaves never takes back the word of one that joins.
+    row: Mutex<()>,
+    /// Host checks: runs in a departure that found the queue empty, before
+    /// `wanted` follows.
+    #[cfg(test)]
+    pub(super) before_last_leaves: std::sync::Mutex<Option<std::boxed::Box<dyn FnOnce() + Send>>>,
     /// Each mount's charge, so a throttled writer can ask each mount that
     /// holds dirty pages to freeze, and a mount can learn its share of
     /// `background`.
@@ -91,6 +99,9 @@ impl DirtyPool {
             places: [const { WakeSignal::new() }; QUEUE_SLOTS as usize],
             outside: WakeSignal::new(),
             wanted: AtomicU64::new(0),
+            row: Mutex::new(()),
+            #[cfg(test)]
+            before_last_leaves: std::sync::Mutex::new(None),
             mounts: Mutex::new(Vec::new()),
             throttle_waits: AtomicU64::new(0),
             #[cfg(test)]
@@ -221,8 +232,8 @@ impl DirtyPool {
     /// Whether a writer that is not queued may charge `pages`: nobody is
     /// queued, or they fit beside what the queued writers want.
     pub(super) fn open_to(&self, pages: u64, limit: u64) -> bool {
-        self.queue.idle()
-            || self.count.charged().saturating_add(pages).saturating_add(self.wanted.load(Ordering::Relaxed)) <= limit
+        let wanted = self.wanted.load(Ordering::SeqCst);
+        wanted == 0 || self.count.charged().saturating_add(pages).saturating_add(wanted) <= limit
     }
 
     /// Where a writer sleeps until it may try again. It reads the epoch before
@@ -246,10 +257,17 @@ impl DirtyPool {
         }
     }
 
-    fn left_queue(&self) {
+    fn leave_queue(&self, leave: impl FnOnce(&ArrivalQueue)) {
+        let row = self.row.lock();
+        leave(&self.queue);
         if self.queue.idle() {
-            self.wanted.store(0, Ordering::Relaxed);
+            #[cfg(test)]
+            if let Some(check) = self.before_last_leaves.lock().unwrap().take() {
+                check();
+            }
+            self.wanted.store(0, Ordering::SeqCst);
         }
+        drop(row);
         self.wake_head();
         self.outside.wake();
     }
@@ -267,8 +285,10 @@ impl QueueTicket {
     /// Queue behind the writers already waiting, for `pages`; no ticket while
     /// the queue is full.
     pub(super) fn enter(pool: &DirtyPoolRef, pages: u64) -> Option<QueueTicket> {
+        let row = pool.row.lock();
         let ticket = pool.queue.enter()?;
-        pool.wanted.fetch_max(pages, Ordering::Relaxed);
+        pool.wanted.fetch_max(pages.max(1), Ordering::SeqCst);
+        drop(row);
         fence(Ordering::SeqCst);
         #[cfg(not(test))]
         let pool = *pool;
@@ -285,16 +305,14 @@ impl QueueTicket {
     /// The head's charge fit: the next writer becomes the head.
     pub(super) fn depart(mut self) {
         let pool = self.pool.take().expect("live ticket");
-        pool.queue.depart(self.ticket);
-        pool.left_queue();
+        pool.leave_queue(|queue| queue.depart(self.ticket));
     }
 }
 
 impl Drop for QueueTicket {
     fn drop(&mut self) {
         if let Some(pool) = &self.pool {
-            pool.queue.leave(self.ticket);
-            pool.left_queue();
+            pool.leave_queue(|queue| queue.leave(self.ticket));
         }
     }
 }

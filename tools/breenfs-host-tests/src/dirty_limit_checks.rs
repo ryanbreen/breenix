@@ -596,6 +596,33 @@ fn a_freeze_ask_survives_a_refused_pass() {
     assert_eq!(durable(&fs), generation + 1);
 }
 
+/// A large writer queues just as the last one before it leaves and takes back
+/// what the queue wanted. No later writer may pass it, however small.
+#[test]
+fn a_writer_that_queues_as_the_last_one_leaves_is_not_passed() {
+    const LARGE: u64 = 100;
+    let pool = DirtyPool::for_mount().unwrap();
+    let last = QueueTicket::enter(&pool, 10).unwrap();
+    let large = Arc::new(HostMutex::new(None));
+    let (live, joined) = (pool.clone(), large.clone());
+    *pool.before_last_leaves.lock().unwrap() = Some(Box::new(move || {
+        let (queued, is_queued) = std::sync::mpsc::channel();
+        *joined.lock().unwrap() = Some(std::thread::spawn(move || {
+            let ticket = QueueTicket::enter(&live, LARGE);
+            let _ = queued.send(());
+            ticket
+        }));
+        // It queues here, or waits until the last one has left.
+        let _ = is_queued.recv_timeout(Duration::from_millis(200));
+    }));
+    last.depart();
+    let large = large.lock().unwrap().take().expect("the last writer did not leave").join().unwrap().expect("a place");
+    assert!(large.turn());
+    assert!(!pool.open_to(1, LARGE), "a later writer passes the one that waits");
+    large.depart();
+    assert!(pool.open_to(1, LARGE), "nobody waits any more");
+}
+
 /// Writers at the limit ask while a generation is on its way to the disk. Once
 /// its release has made the room they asked for, the few pages written since
 /// are no reason for a generation of their own, with its two flushes.

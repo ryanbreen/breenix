@@ -26,8 +26,8 @@
 
 use super::{blk_config, blk_wait};
 use super::blk_queue::{
-    self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable,
-    RequestError, RingMemory, SubmitError, MAX_CHAINS, MAX_SEGMENTS,
+    self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, Place, RangeTable,
+    RequestError, RingMemory, SubmitError, MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
 };
 use super::pci_x86::{Interrupt, Transport};
 use super::queue::{avail_entry, used_entry, VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
@@ -56,8 +56,6 @@ const BLOCK_BOOTSTRAP_WAIT_LIMIT_NS: u64 = 30_000_000_000;
 /// When a slow request was last reported, so reports stay rate-limited.
 static LAST_SLOW_REPORT_NS: AtomicU64 = AtomicU64::new(0);
 const WEDGED_ERROR: &str = "Block device wedged after an abandoned request";
-/// Callers admitted to one device at once.
-const MAX_ADMITTED: usize = 32;
 /// Data frames each chain slot owns: 64 KiB, the block cache's RUN_BYTES.
 const CHAIN_FRAMES: usize = MAX_SEGMENTS;
 /// Data frames one device may hold for its chains.
@@ -88,6 +86,8 @@ struct BlockRequestGate {
 struct BlockRequestGuard<'a> {
     gate: &'a BlockRequestGate,
     entry: usize,
+    /// When it came, among the requests to the disks.
+    turn: u64,
     release_on_drop: bool,
     /// The admitted caller's context: it waits for its commands by
     /// sleeping, or polls them in early boot.
@@ -136,14 +136,26 @@ impl BlockRequestGate {
 
     /// Admit a flush, waiting for the writes that came before it.
     fn admit_flush(&self) -> Result<BlockRequestGuard<'_>, &'static str> {
-        self.admit_claim(0, 0, true, Some(&mut None))
+        let mut turn = None;
+        let admitted = self.admit_claim(0, 0, true, Some(&mut turn));
+        if let (Err(_), Some(turn)) = (&admitted, turn) {
+            x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().leave_flush(turn));
+            // The next flush may have waited for this one alone.
+            self.write_ranges.wake_all();
+        }
+        admitted
+    }
+
+    /// The turn of the admitted request at `entry`.
+    fn turn(&self, entry: usize) -> u64 {
+        x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().turn(entry))
     }
 
     fn admit_claim(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Result<BlockRequestGuard<'_>, &'static str> {
         if self.wedged.load(Ordering::Acquire) {
             return Err(WEDGED_ERROR);
         }
-        self.wait_for_admission(start, end, write, flush).map(|(entry, io)| BlockRequestGuard { gate: self, entry, release_on_drop: true, io })
+        self.wait_for_admission(start, end, write, flush).map(|(entry, io)| BlockRequestGuard { gate: self, entry, turn: self.turn(entry), release_on_drop: true, io })
     }
 
     /// The block I/O caller rule (design §6): a context that may park waits
@@ -470,6 +482,9 @@ pub struct Channel {
     /// Callers waiting for a chain slot.
     waiters: crate::task::waitqueue::WaitQueue,
     write_chains: AdmissionWait,
+    /// The flushes, one of each disk, that wait for a chain slot: the next ones
+    /// are for them.
+    flush_chains: AdmissionWait,
 }
 
 impl Channel {
@@ -551,6 +566,7 @@ impl Channel {
             chain_bytes,
             waiters: crate::task::waitqueue::WaitQueue::new(),
             write_chains: AdmissionWait::new(),
+            flush_chains: AdmissionWait::new(),
         })
         .map_err(|_| "no memory for a VirtIO block queue")
     }
@@ -646,6 +662,7 @@ impl Channel {
             self.completions[slot].completion.complete(tag);
         }
         self.write_chains.wake_all();
+        self.flush_chains.wake_all();
         self.waiters.notify_all();
     }
 
@@ -656,25 +673,38 @@ impl Channel {
         }
     }
 
-    /// A chain slot is free again.
+    /// A chain slot is free, or a request that waited for one gave up.
     fn slot_freed(&self) {
+        self.flush_chains.wake_all();
         self.write_chains.wake_one();
         self.waiters.notify_all();
     }
 
-    /// Wait until a chain slot is free, as admission waits for a range.
-    /// Early boot, with one request on the device at a time, never waits.
-    fn wait_for_slot(&self, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
+    /// Wait until a chain slot is free for the request with this place, as
+    /// admission waits for a range. One that gives up leaves its place.
+    fn wait_in_row(&self, io: IoContext, place: Place, submitted: bool) -> Result<(), &'static str> {
+        let waited = self.wait_for_slot(io, place, submitted);
+        if waited.is_err() {
+            self.with_engine(|engine| engine.leave_row(place.turn));
+            self.slot_freed();
+        }
+        waited
+    }
+
+    /// `wait_in_row`'s sleep. Early boot, with one request on the device at a
+    /// time, never waits.
+    fn wait_for_slot(&self, io: IoContext, place: Place, submitted: bool) -> Result<(), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
-        let free = || self.with_engine(|engine| engine.free_slots() > 0 || engine.is_stopped());
+        let free = || self.with_engine(|engine| engine.may_reserve(place) || engine.is_stopped());
         if free() {
             return Ok(());
         }
         if io != IoContext::Sleepable {
             return Err("Block request already in progress during early boot");
         }
-        if write {
-            if !self.write_chains.wait(None, free) {
+        if place.kind != request_type::IN {
+            let chains = if place.kind == request_type::FLUSH { &self.flush_chains } else { &self.write_chains };
+            if !chains.wait(None, free) {
                 return Err(KILLED_ERROR);
             }
             return Ok(());
@@ -722,6 +752,7 @@ impl Channel {
         }
         if outcome == Drain::Broken {
             self.write_chains.wake_all_from_irq();
+            self.flush_chains.wake_all_from_irq();
             self.waiters.notify_all();
         }
         matches!(outcome, Drain::Broken | Drain::Stopped)
@@ -929,6 +960,7 @@ impl VirtioBlockDevice {
             Data::Flush => (request_type::FLUSH, 0),
         };
         let channel = &*self.channel;
+        let place = Place { turn: guard.turn, kind };
         let chunk = self.chain_bytes;
         // The boot thread's bounded polling keeps one request on the device.
         let window = if guard.io == IoContext::Sleepable { MAX_CHAINS } else { 1 };
@@ -957,7 +989,7 @@ impl VirtioBlockDevice {
                     if engine.is_stopped() {
                         return Err(Some(SubmitError::Stopped));
                     }
-                    let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
+                    let slot = engine.reserve_in_turn(token, place, count == 0).ok_or(None)?;
                     channel.completions[slot].completion.reset();
                     let write = match &data {
                         Data::Write(buffer) => Some(&buffer[offset..offset + len]),
@@ -992,7 +1024,7 @@ impl VirtioBlockDevice {
                     }
                     Err(None) if count > 0 => break,
                     Err(None) => {
-                        if let Err(reason) = channel.wait_for_slot(guard.io, kind != request_type::IN, next != 0) {
+                        if let Err(reason) = channel.wait_in_row(guard.io, place, next != 0) {
                             failure = Some(reason);
                         }
                     }

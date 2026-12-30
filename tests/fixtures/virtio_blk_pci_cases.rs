@@ -204,6 +204,7 @@ fn setup_disk(scsi: Option<scsi_command::Disk>, block_bytes: usize) {
         chain_bytes,
         waiters: crate::WaitQueue::new(),
         write_chains: AdmissionWait::new(),
+        flush_chains: AdmissionWait::new(),
     });
     let device = Box::leak(Box::new(VirtioBlockDevice {
         channel,
@@ -318,6 +319,35 @@ fn flush_park() {
         }
         _ => panic!("the flush waited for a write that came after it"),
     }
+}
+
+/// While the flush waits for a chain slot, a read that came after it asks for
+/// the one that gets free, before the flush runs again.
+fn flush_slot_park() {
+    assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "the flush did not get the free slot");
+    let gate = &dev().request_gate;
+    let entry = gate.try_admit(200, 208, false).expect("the later read");
+    let place = Place { turn: gate.turn(entry), kind: request_type::IN };
+    LATER.store(entry, Ordering::SeqCst);
+    dev().channel.with_engine(|engine| {
+        engine.unreserve(1);
+        assert_eq!(engine.reserve_in_turn(0x99, place, true), None, "a later read took the flush's slot");
+    });
+    dev().channel.slot_freed();
+}
+
+fn flush_slot() {
+    setup();
+    let device = dev();
+    device.channel.with_engine(|engine| {
+        assert_eq!((engine.reserve(0x51), engine.reserve(0x52), engine.free_slots()), (Some(0), Some(1), 0));
+    });
+    *PARK_HOOK.lock().unwrap() = Some(flush_slot_park);
+    assert_eq!(device.flush(0, 0..4096), Ok(()));
+    *PARK_HOOK.lock().unwrap() = None;
+    assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
+    device.request_gate.release(LATER.load(Ordering::SeqCst));
+    assert!(device.request_gate.ranges.lock().is_empty(), "the flush left a claim behind it");
 }
 
 fn flush_turn() {
@@ -444,6 +474,7 @@ fn stop_queue() {
         device.stop(BlockRequestGuard {
             gate: &device.request_gate,
             entry: HELD.load(Ordering::SeqCst),
+            turn: 0,
             release_on_drop: true,
             io: IoContext::Sleepable,
         });
@@ -617,6 +648,7 @@ fn pci_interleaving() {
     match std::env::var("VIRTIO_PCI_CASE").unwrap().as_str() {
         "shared_publish" => shared_publish(),
         "flush_turn" => flush_turn(),
+        "flush_slot" => flush_slot(),
         "write_under_refusal" => write_under_refusal(),
         "killed_commit" => killed_commit(),
         "stop_wakes_writers" => stop_wakes_writers(false),

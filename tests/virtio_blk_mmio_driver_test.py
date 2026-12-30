@@ -10,6 +10,8 @@ memory, then drives three interleavings in a fixed order:
   engine lock; the completion must still reach its waiter.
 - flush_turn: a flush waits for the write in flight before it, and not for a
   later one, which goes on beside it.
+- flush_slot: each chain slot is taken and a flush waits for one; the next
+  slot is the flush's, not a later read's.
 - late_clear: owner P takes its result on slot 0; owner X reserves slot 0
   before P's code has finished; P then finishes. X's chain completion must
   still wake X.
@@ -81,7 +83,7 @@ ITEMS = [
     'impl RingMemory for MmioRing',
     'struct DirectMap;', 'impl DmaMemory for DirectMap', 'struct DeviceQueue', 'impl DeviceQueue',
     'fn with_engine<R>(', 'fn drain_device(', 'fn stop_device(', 'struct TransferFailure',
-    'fn request_error_reason(', "enum Data<'a>", 'fn transfer(', 'fn wait_for_slot(',
+    'fn request_error_reason(', "enum Data<'a>", 'fn transfer(', 'fn wait_in_row(', 'fn wait_for_slot(',
     'pub fn write_sectors(', 'pub fn flush(', 'fn block_mmio_virt_base(',
     'fn report_queue_state(', 'pub fn handle_interrupt(',
 ]
@@ -584,6 +586,35 @@ fn flush_turn() {
     gate.release(held);
 }
 
+/// While the flush waits for a chain slot, a read that came after it asks for
+/// the one that gets free, before the flush runs again.
+fn flush_slot_park() {
+    assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "the flush did not get the free slot");
+    let gate = &REQUEST_GATES[0];
+    let entry = gate.try_admit(200, 208, false).expect("the later read");
+    let place = Place { turn: gate.turn(entry), kind: request_type::IN };
+    LATER.store(entry, Ordering::SeqCst);
+    with_engine(0, |engine| {
+        engine.unreserve(1);
+        assert_eq!(engine.reserve_in_turn(0x99, place, true), None, "a later read took the flush's slot");
+    }).unwrap();
+    gate.slot_freed();
+}
+
+fn flush_slot() {
+    setup(features::FLUSH);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    with_engine(0, |engine| {
+        assert_eq!((engine.reserve(0x51), engine.reserve(0x52), engine.free_slots()), (Some(0), Some(1), 0));
+    }).unwrap();
+    *PARK_HOOK.lock().unwrap() = Some(flush_slot_park);
+    assert_eq!(flush(0), Ok(()));
+    *PARK_HOOK.lock().unwrap() = None;
+    assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
+    REQUEST_GATES[0].release(LATER.load(Ordering::SeqCst));
+    assert!(!REQUEST_GATES[0].is_busy(), "the flush left a claim behind it");
+}
+
 /// The writer's two admission sleeps. block_wait_host fails a sleep that
 /// returns without a wake, so each step must reach the writer through one
 /// production wake: the held range is released, and a chain retires.
@@ -660,6 +691,7 @@ fn stop_queue() {
         stop_device(0, BlockMmioRequestGuard {
             gate: &REQUEST_GATES[0],
             entry: HELD.load(Ordering::SeqCst),
+            turn: 0,
             release_on_drop: true,
             custody: KillCustody::try_enter().unwrap(),
             io: IoContext::Sleepable,
@@ -869,6 +901,7 @@ fn main() {
         Some("started_write_drain_left") => read_behind_started_write(started_write_drain_left),
         Some("report") => report(),
         Some("flush_turn") => flush_turn(),
+        Some("flush_slot") => flush_slot(),
         Some("late_clear") => late_clear(),
         Some("write_under_refusal") => write_under_refusal(),
         Some("killed_commit") => killed_commit(),
@@ -937,6 +970,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_a_flush_waits_for_the_earlier_write_only(self):
         self.run_case('flush_turn')
+
+    def test_the_next_free_chain_slot_is_the_waiting_flushs(self):
+        self.run_case('flush_slot')
 
     def test_a_late_owner_does_not_clear_the_next_owner(self):
         self.run_case('late_clear')
