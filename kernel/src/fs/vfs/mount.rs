@@ -1,6 +1,6 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, Look, MountHold, MountPin, MountTable, Propagation},
+    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
     mountinfo::{out_of_memory, Text},
     FileSystem,
 };
@@ -12,6 +12,7 @@ use crate::process::pid_ns::PidNs;
 use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
@@ -35,7 +36,8 @@ pub trait Pinned: Send + Sync {
     fn as_any(&self) -> &dyn core::any::Any;
 }
 pub type MountPoint = Entry<Backend>;
-static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::telling(super::unmount::last_user_gone));
+static MOUNT_TABLE: Mutex<MountTable<Backend>> =
+    Mutex::new(MountTable::telling(super::unmount::last_user_gone, super::unmount::unused));
 
 /// The mount table, locked. The profiling instrument counts each acquisition
 /// (`profile::TALLY_MOUNT_LOCK`).
@@ -430,30 +432,13 @@ fn attach_virtual_parents(table: &mut MountTable<Backend>) {
     }
 }
 
-/// A filesystem and a counted use of it. While there is one the filesystem does not end, so
-/// each caller that gets a filesystem from the table has one, until its last access.
+/// A filesystem and the kernel's counted use of it. While there is one the filesystem does not
+/// end, so each caller that gets a filesystem from the table has one, until its last access.
 #[derive(Clone)]
 pub struct InUse {
     // Dropped first: who waits for the use finds the filesystem free.
     fs: Arc<dyn FileSystem>,
-    _held: Use,
-}
-
-#[derive(Clone)]
-enum Use {
-    Kernel(#[allow(dead_code)] HeldLook),
-    /// It has a user, whose unmount is EBUSY.
-    Mount(#[allow(dead_code)] MountPin),
-}
-
-#[derive(Clone)]
-struct HeldLook(Option<Look>);
-
-impl Drop for HeldLook {
-    fn drop(&mut self) {
-        drop(self.0.take());
-        super::unmount::look_ended();
-    }
+    _held: MountPin,
 }
 
 impl core::ops::Deref for InUse {
@@ -464,12 +449,9 @@ impl core::ops::Deref for InUse {
 }
 
 /// Take a use of the filesystem that `entry` shows, with the table locked.
-fn in_use(table: &MountTable<Backend>, entry: &MountPoint) -> Result<InUse, Errno> {
+fn in_use(entry: &MountPoint) -> Result<InUse, Errno> {
     match &entry.backend {
-        Backend::Fs(fs) => {
-            let look = table.look(entry)?;
-            Ok(InUse { fs: fs.clone(), _held: Use::Kernel(HeldLook(Some(look))) })
-        }
+        Backend::Fs(fs) => Ok(InUse { fs: fs.clone(), _held: entry.pin_filesystem()? }),
         _ => Err(Errno(crate::syscall::errno::EOPNOTSUPP)),
     }
 }
@@ -477,8 +459,7 @@ fn in_use(table: &MountTable<Backend>, entry: &MountPoint) -> Result<InUse, Errn
 /// The filesystem of mount `id`, in use, for backend calls with the table unlocked. ENOENT
 /// once an unmount has taken it.
 pub fn filesystem(id: usize) -> Result<InUse, Errno> {
-    let table = mount_table();
-    in_use(&table, table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?)
+    in_use(mount_table().get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?)
 }
 
 pub fn root_inode(id: usize) -> Option<u64> {
@@ -583,6 +564,9 @@ const VIEW_NAME: usize = 16;
 ///
 /// A question the view does not hold (another mount's filesystem, a daemon
 /// mount's parent, anything an incomplete view is asked) reads the live table.
+/// The view of a full walk comes with a use of the namespace root's mount, for the walk to
+/// have while it is there (`pin`). The cache-only stat needs none: it asks the pathname cache
+/// and no filesystem.
 /// The view is `stale` once the topology has moved since the copy:
 /// a change of the table's entries or flags ends in `changed`, which advances
 /// it holding the table. A walk that finds its view not stale answered from the table as it still is, including any live read
@@ -601,8 +585,8 @@ pub struct NamespaceView {
     /// The path cache's topology generation, read under the same acquisition.
     topology: u64,
     fs: Result<Arc<dyn FileSystem>, Errno>,
-    /// The view's use of the namespace root's mount.
-    pin: Option<MountPin>,
+    /// A use of the namespace root's mount, for the first `pin`.
+    pin: Cell<Option<MountPin>>,
     covers: [(InodeKey, Entered); VIEW_COVERS],
     cover_count: usize,
     virtuals: [(InodeKey, u8, [u8; VIEW_NAME], Entered); VIEW_VIRTUALS],
@@ -611,6 +595,23 @@ pub struct NamespaceView {
     files: bool,
     complete: bool,
     live: bool,
+}
+
+/// A filesystem for a walk that stands on its mount.
+pub enum Walked<'v> {
+    /// The namespace root's.
+    Copied(&'v Arc<dyn FileSystem>),
+    Asked(InUse),
+}
+
+impl core::ops::Deref for Walked<'_> {
+    type Target = Arc<dyn FileSystem>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Walked::Copied(fs) => fs,
+            Walked::Asked(fs) => fs,
+        }
+    }
 }
 
 const NO_COVER: (InodeKey, Entered) = ((0, 0), Entered::Fs(0, 0));
@@ -627,7 +628,7 @@ impl NamespaceView {
             root: 0,
             topology: 0,
             fs: Err(Errno(crate::syscall::errno::ENOENT)),
-            pin: None,
+            pin: Cell::new(None),
             covers: [NO_COVER; VIEW_COVERS],
             cover_count: 0,
             virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
@@ -666,17 +667,19 @@ impl NamespaceView {
         path_cache::filesystem_view(self.fs.as_deref().ok()?, self.root)
     }
 
-    /// As `filesystem(id)`; only a copied view's namespace root is held.
-    pub fn filesystem(&self, id: usize) -> Result<InUse, Errno> {
-        if let Some(pin) = self.pin.as_ref().filter(|_| id == self.mount) {
-            return Ok(InUse { fs: self.fs.clone()?, _held: Use::Mount(pin.clone()) });
+    /// As `filesystem(id)`, for a caller that asks the pathname cache alone, or has a use of
+    /// the mount. A copied view lends the namespace root's.
+    pub fn filesystem(&self, id: usize) -> Result<Walked<'_>, Errno> {
+        if !self.live && id == self.mount {
+            return self.fs.as_ref().map(Walked::Copied).map_err(|error| *error);
         }
-        filesystem(id)
+        filesystem(id).map(Walked::Asked)
     }
 
-    /// As `pin(id)`, for the mount that a walk ended in.
+    /// As `pin(id)`, for a walk that steps onto the mount.
     pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
-        self.pin.as_ref().filter(|_| id == self.mount).map_or_else(|| pin(id), |pin| Ok(pin.clone()))
+        let own = if id == self.mount { self.pin.take() } else { None };
+        own.map_or_else(|| pin(id), Ok)
     }
 
     /// As `enter(key)` on the copied table.
@@ -781,9 +784,9 @@ impl<'v> Here<'v> {
     }
 }
 
-/// Copy the root of namespace `space`, its filesystem, and the namespace's
-/// crossings under one acquisition.
-pub fn namespace_view(space: usize) -> NamespaceView {
+/// Copy the root of namespace `space`, its filesystem, with `walks` a use of its mount, and
+/// the namespace's crossings under one acquisition.
+pub fn namespace_view(space: usize, walks: bool) -> NamespaceView {
     use crate::syscall::errno::{ENOENT, EOPNOTSUPP};
     let table = mount_table();
     let entry = table.root(space);
@@ -797,7 +800,7 @@ pub fn namespace_view(space: usize) -> NamespaceView {
             Some(_) => Err(Errno(EOPNOTSUPP)),
             None => Err(Errno(ENOENT)),
         },
-        pin: entry.and_then(|entry| table.pin(entry.id).ok()),
+        pin: Cell::new(entry.filter(|_| walks).and_then(|entry| entry.pin().ok())),
         covers: [NO_COVER; VIEW_COVERS],
         cover_count: 0,
         virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
@@ -875,33 +878,60 @@ pub fn path_is_mount(path: &[u8]) -> bool {
 pub struct Mounted {
     /// The mount that it was made as, which can have gone while another shows it.
     pub storage: usize,
-    /// `root`, `home`, or where it is mounted, and for one that has lost its name its device.
-    pub name: String,
     pub fs: InUse,
 }
 
-/// Each filesystem once, in use, whichever of its mounts come and go meanwhile. One that is
-/// ending is not among them (`an_ending`), nor is the volume behind a read-only view of it at
-/// `/`, which speaks for it (`boot::mount_cutover`): it was made as a bind.
-pub fn filesystems() -> Result<Vec<Mounted>, Errno> {
+impl Mounted {
+    /// `root`, `home`, or where it is mounted, and for one that has lost its name its device.
+    pub fn name(&self) -> String {
+        described(self.storage)
+    }
+}
+
+/// The filesystem made next after the one that was made as `after`, or the first. One that is
+/// ending is passed over.
+pub fn next_filesystem(after: Option<usize>) -> Option<Mounted> {
     let table = mount_table();
+    let entry = table.next_filesystem(after, |entry| matches!(entry.backend, Backend::Fs(_)) && !entry.is_ending())?;
+    Some(Mounted { storage: entry.storage(), fs: in_use(entry).ok()? })
+}
+
+/// `f` for each filesystem, one after another until one fails. Only the one that `f` has is in
+/// use, so that what one of them waits for keeps no other from ending.
+pub fn each_filesystem<E>(mut f: impl FnMut(&Mounted) -> Result<(), E>) -> Result<(), E> {
+    let mut after = None;
+    while let Some(one) = next_filesystem(after) {
+        after = Some(one.storage);
+        f(&one)?;
+    }
+    Ok(())
+}
+
+/// The machine stops (`MountTable::stop`): every filesystem, one that is ending too, for the
+/// one caller that ends them from here on. ENOMEM leaves the table as it was.
+pub fn stop() -> Result<Vec<Mounted>, Errno> {
+    let mut table = mount_table();
     let mut all: Vec<Mounted> = Vec::new();
     all.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
-    // The mount that it was made as comes before the others.
-    for made_as in [true, false] {
-        for entry in table.iter().filter(|entry| entry.bind.is_none() == made_as) {
-            let storage = entry.storage();
-            let stands_for = made_as || table.get(storage).is_none();
-            if !stands_for || all.iter().any(|one| one.storage == storage) {
-                continue;
-            }
-            if let Ok(fs) = in_use(&table, entry) {
-                all.push(Mounted { storage, name: name_of(entry)?, fs });
-            }
-        }
+    while let Some(entry) = table.next_filesystem(all.last().map(|one| one.storage), |entry| matches!(entry.backend, Backend::Fs(_))) {
+        let Backend::Fs(fs) = &entry.backend else { break };
+        all.push(Mounted { storage: entry.storage(), fs: InUse { fs: fs.clone(), _held: entry.pin_ending() } });
     }
-    all.sort_unstable_by_key(|one| one.storage);
+    table.stop(true);
     Ok(all)
+}
+
+/// The machine does not stop after all.
+pub fn go_on() {
+    mount_table().stop(false);
+}
+
+/// Whether the filesystem that was made as `storage` ends now, or None if it has ended.
+pub fn ends_now(storage: usize) -> Option<bool> {
+    let table = mount_table();
+    let mut shown = table.iter().filter(|entry| entry.storage() == storage).peekable();
+    shown.peek()?;
+    Some(shown.any(Entry::is_ending))
 }
 
 fn name_of(entry: &MountPoint) -> Result<String, Errno> {
@@ -915,14 +945,11 @@ fn name_of(entry: &MountPoint) -> Result<String, Errno> {
     Ok(name.unwrap_or_else(|other| String::from_utf8_lossy(other.as_bytes()).into_owned()))
 }
 
-/// `Mounted::name` of the filesystem of mount `id`, for the kernel's log.
+/// `Mounted::name` of the filesystem of mount `id`, or made as it, for the kernel's log.
 pub fn described(id: usize) -> String {
-    mount_table().get(id).and_then(|entry| name_of(entry).ok()).unwrap_or_default()
-}
-
-/// A mount whose filesystem ends now.
-pub fn an_ending() -> Option<usize> {
-    mount_table().iter().find(|entry| entry.is_ending()).map(|entry| entry.id)
+    let table = mount_table();
+    let entry = table.get(id).or_else(|| table.iter().find(|entry| entry.storage() == id));
+    entry.and_then(|entry| name_of(entry).ok()).unwrap_or_default()
 }
 
 /// A mount of the filesystem on these sectors, which can be one that ends now.
@@ -986,6 +1013,8 @@ pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
 }
 
 pub(crate) struct HeldDirectoryMount {
+    /// The use of the mount, for the look at the name.
+    _on: MountPin,
     /// The first `count` hold a covered directory each.
     covers: [u64; VIEW_COVERS],
     count: usize,
@@ -1014,11 +1043,12 @@ pub(crate) fn held_directory_mount(
     if !matches!(held.backend, Backend::Fs(_)) {
         return None;
     }
-    let mut view = HeldDirectoryMount { covers: [0; VIEW_COVERS], count: 0, complete: true };
+    let covered = |entry: &MountPoint| at_name(entry) && entry.parent == Some(parent) && entry.name() == name;
+    if table.iter().any(covered) {
+        return None;
+    }
+    let mut view = HeldDirectoryMount { _on: held.pin().ok()?, covers: [0; VIEW_COVERS], count: 0, complete: true };
     for entry in table.iter() {
-        if at_name(entry) && entry.parent == Some(parent) && entry.name() == name {
-            return None;
-        }
         if let Some((mount, ino)) = entry.cover {
             if mount == parent.0 {
                 if let Some(slot) = view.covers.get_mut(view.count) {
@@ -1095,9 +1125,16 @@ pub fn hold(id: usize, writes: bool) -> Result<MountHold, Errno> {
     mount_table().hold(id, writes)
 }
 
-/// `hold` for another open of the file that `held` was opened for.
-pub fn hold_again(held: &MountHold, writes: bool) -> MountHold {
-    mount_table().hold_again(held, writes)
+/// `hold` for who has a use of the mount already.
+pub fn hold_on(on: MountPin, writes: bool) -> MountHold {
+    if writes { mount_table().hold_on(on, writes) } else { MountHold::reading(on) }
+}
+
+/// A use of mount `id`, and the inode of its root directory.
+pub fn pin_root(id: usize) -> Result<(MountPin, u64), Errno> {
+    let table = mount_table();
+    let entry = table.get(id).ok_or(Errno(ENOENT))?;
+    Ok((entry.pin()?, entry.root))
 }
 
 /// How many entries are read-only. The mutation paths take the table's lock
@@ -1239,7 +1276,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
     source.extend_from_slice(&entry.source);
     Ok(BindSource {
         storage: entry.storage(),
-        fs: in_use(&table, entry)?,
+        fs: in_use(entry)?,
         kind: entry.kind,
         flags: entry.flags(),
         kept: entry.kept,
@@ -1285,7 +1322,7 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
             generation: copy_bytes(&entry.generation)?,
             root: entry.root,
             device_id: entry.device_id,
-            fs: in_use(&table, entry).ok(),
+            fs: in_use(entry).ok(),
             user: matches!(entry.backend, Backend::User(_)),
             propagation: entry.propagation,
             label: match &entry.backend {
@@ -1339,7 +1376,7 @@ pub fn would_end(id: usize) -> Result<Option<InUse>, Errno> {
     if !table.would_end(id, ends)? {
         return Ok(None);
     }
-    Ok(table.get(id).filter(|entry| !entry.staged).and_then(|entry| in_use(&table, entry).ok()))
+    Ok(table.get(id).filter(|entry| !entry.staged).and_then(|entry| in_use(entry).ok()))
 }
 
 /// Take mount `id` away unless somebody uses it (`MountTable::take`). EINVAL for a mount that
@@ -1422,11 +1459,6 @@ pub fn is_ending(id: usize) -> bool {
 /// `MountTable::is_held_up`.
 pub fn is_held_up(id: usize) -> bool {
     mount_table().is_held_up(id)
-}
-
-/// `MountTable::looked_idle`.
-pub fn looked_idle() -> bool {
-    mount_table().looked_idle()
 }
 
 /// `MountTable::detach`.

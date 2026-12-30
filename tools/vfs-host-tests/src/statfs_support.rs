@@ -11,7 +11,9 @@ pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
 
 /// The mount that each filesystem was made as.
 pub fn storages() -> Vec<usize> {
-    mount::filesystems().unwrap().iter().map(|one| one.storage).collect()
+    let mut all = Vec::new();
+    mount::each_filesystem(|one| Ok::<(), ()>(all.push(one.storage))).unwrap();
+    all
 }
 
 /// The one mount table that the tests of this process share.
@@ -32,6 +34,8 @@ impl TestMounts {
 
 impl Drop for HeldMounts {
     fn drop(&mut self) {
+        // After a test of a shutdown.
+        mount::go_on();
         let mut ids: Vec<_> = mount::list_mounts().into_iter().map(|(id, ..)| id).collect();
         // Children first.
         while !ids.is_empty() {

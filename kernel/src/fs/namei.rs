@@ -10,8 +10,11 @@
 //! A walk pins each inode through the filesystem interface before releasing
 //! lookup exclusion. Frames retain those pins while the walk uses them. A
 //! terminal attribute lookup can copy a validated snapshot without a pin.
-//! The answer is a counted use of the mount it is on (`Resolved::on`, which
-//! `walk_with_unlink` takes), so no unmount takes that away while a call acts on it.
+//! A walk takes a counted use of a mount when it steps onto it, before it asks that
+//! filesystem anything, and has that one until it steps onto another mount
+//! (`namespace_walk::Standing`). It gives the last one to the answer (`Resolved::on`), so no
+//! unmount takes the mount away while a call acts on it. An answer from the pathname
+//! cache alone (`cached_stat_from`) asks no filesystem, and has no use.
 //! Namespace edits retain the entry's parent for the calling operation.
 //!
 //! The working directory is a directory, not a string: a filesystem directory is
@@ -67,7 +70,8 @@ mod namespace_walk;
 mod path_prefix;
 pub(crate) use namespace_walk::{renaming, renaming_served};
 use namespace_walk::{
-    ancestry, crossing, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
+    ancestry, crossing, GONE, namespace_root, own_name, places, show_names, Standing, stay_below, top, virtual_mount,
+    virtual_text,
 };
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
@@ -559,7 +563,7 @@ fn held_parent(
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
-    let top = mounts::root_inode(mount.0)?;
+    let (_on, top) = mounts::pin_root(mount.0).ok()?;
     if cred.chrooted || top == dir.ino {
         return None;
     }
@@ -669,7 +673,7 @@ pub(crate) fn cached_stat_from(
     // One mount-table read: the root, its filesystem, the topology and the
     // table's crossings. A table change after it fails the closing topology
     // comparison, so the components are checked against one table.
-    let view = mounts::namespace_view(cred.space);
+    let view = mounts::namespace_view(cred.space, false);
     let (root_mount, root_ino) = view.root();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_VIEW);
@@ -874,46 +878,32 @@ fn walk_with_unlink(
     for _ in 0..=MAX_VIEW_RESTARTS {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
-        let view = mounts::namespace_view(cred.space);
+        let view = mounts::namespace_view(cred.space, true);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         if unlink.is_some() { lap.lap(crate::profile::WORK_UW_VIEW); }
-        let mut edited = false;
-        let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
-        // An unlink callback that answered checked the view just before it.
-        if edited {
+        let mut standing = Standing::default();
+        let mut result = walk_in(&view, &mut standing, path, mode, start.as_ref(), cred, unlink);
+        // An unlink callback that answered checked the view just before it. Each use was
+        // counted before this reads: an unmount came before it, or finds it.
+        if standing.edited || !view.stale() {
+            standing.give(&mut result);
             return result;
-        }
-        let mut result = result;
-        let gone = use_mount(&view, &mut result);
-        // Read after the use is counted: an unmount came before it, or finds it.
-        if !view.stale() {
-            return if gone.is_none() { result } else { Err(ENOENT as u64) };
         }
     }
     let view = mounts::NamespaceView::live(cred.space);
     let mut before = None;
     loop {
-        let mut result = walk_in(&view, &mut false, path, mode, start.as_ref(), cred, unlink);
-        let Some(gone) = use_mount(&view, &mut result) else { return result };
+        let mut standing = Standing::default();
+        let mut result = walk_in(&view, &mut standing, path, mode, start.as_ref(), cred, unlink);
+        let Some(gone) = standing.gone.filter(|_| result.is_err()) else {
+            standing.give(&mut result);
+            return result;
+        };
         // An unmount came between. What is there now is there for the next walk.
         if !mounts::wait_ended(gone)? && before.replace(gone) == Some(gone) {
             return Err(ENOENT as u64);
         }
     }
-}
-
-/// Count the use of the mount that `result` leads to (`Resolved::on`), or give the mount
-/// that an unmount has taken.
-fn use_mount(view: &mounts::NamespaceView, result: &mut Result<Option<Resolved<Vec<u8>>>, u64>) -> Option<usize> {
-    let Ok(Some(found)) = result else { return None };
-    let mount = match found.target {
-        _ if found.held.is_some() => return None,
-        Target::Inode { mount, .. } | Target::Absent { mount, .. } => mount.0,
-        Target::User { mount, .. } => mount as usize,
-        Target::Virtual => return None,
-    };
-    found.on = view.pin(mount).ok();
-    found.on.is_none().then_some(mount)
 }
 
 /// Whether `path` starts at the root directory, and not at a directory that the caller
@@ -955,11 +945,10 @@ fn mount_of(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Option<usize> {
     stack.iter().rev().find_map(|frame| id(&frame.node)).or_else(|| id(&namespace_root(here)))
 }
 
-/// One walk on one view; `edited` records that the unlink callback answered,
-/// after which the walk may not start again.
+/// One walk on one view, with the use of the mount that it stands on.
 fn walk_in(
     view: &mounts::NamespaceView,
-    edited: &mut bool,
+    standing: &mut Standing,
     path: &[u8],
     mode: Mode,
     start: Option<&WorkingDir>,
@@ -994,20 +983,20 @@ fn walk_in(
     if absolute && unlink.is_none() && cred.resolve == 0
         && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
     {
-        if let Some(resolved) = walk_cached_prefix(view, &root, path, mode, cred) {
+        if let Some(resolved) = walk_cached_prefix(view, standing, &root, path, mode, cred) {
             return resolved.map(Some);
         }
     }
     if absolute && mode == Mode::Entry {
-        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, &root, path, cred, unlink)) {
-            *edited = true;
+        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, standing, &root, path, cred, unlink)) {
+            standing.edited = true;
             return edit.map(|()| None);
         }
     }
     if let (Some(unlink), Some(WorkingDir::Fs { mount, dir })) = (unlink, start) {
         if mode == Mode::Entry {
-            if let Some(edit) = unlink_held_name(view, (*mount, dir), path, cred, unlink) {
-                *edited = true;
+            if let Some(edit) = unlink_held_name(view, standing, (*mount, dir), path, cred, unlink) {
+                standing.edited = true;
                 return edit.map(|()| None);
             }
         }
@@ -1092,6 +1081,7 @@ fn walk_in(
         // directory's search permissions below.
         let here = mounts::Here::new(view, Some(space));
         let current = top(&stack, &here);
+        standing.step(view, current)?;
         let virtual_cover = match current {
             Node::Fs(mount, dir) => crossing(view, || here.virtual_cover((mount.0, dir), &name))?,
             _ => None,
@@ -1308,17 +1298,16 @@ fn walk_in(
                     // Edit only on the table as it still is: a stale view
                     // returns here and walk_with_unlink starts again, on a
                     // new view or on the live one, whose `stale` is false.
-                    let on = view.pin(mount.0);
                     if view.stale() {
                         return Err(crate::syscall::errno::EAGAIN as u64);
                     }
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_LENGTH, crate::profile::WORK_UW_LENGTH);
-                    let answered = (on.is_ok() && may_unlink(mount)).then(|| unlink(&parent_node, &name)).flatten();
+                    let answered = may_unlink(mount).then(|| unlink(&parent_node, &name)).flatten();
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_BACKEND, crate::profile::WORK_UW_BACKEND);
                     if let Some(result) = answered {
-                        *edited = true;
+                        standing.edited = true;
                         drop(parent_node);
                         drop(stack);
                         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1451,7 +1440,9 @@ fn walk_in(
     }
     let here = mounts::Here::new(view, Some(space));
     let (mut held, mut entered, mut through, mut parent) = (None, None, None, 0);
-    let (target, pin, entry_dir) = match top(&stack, &here) {
+    let last = top(&stack, &here);
+    standing.step(view, last)?;
+    let (target, pin, entry_dir) = match last {
         Node::Fs(mount, ino) => {
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
@@ -1538,13 +1529,14 @@ fn walk_in(
 /// hold, or an edit the backend declines, returns to the full walk.
 fn unlink_cached_prefix(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     root: &WorkingDir,
     path: &[u8],
     cred: &super::permissions::Credentials,
     unlink: &TerminalUnlink<'_>,
 ) -> Option<Result<(), u64>> {
     let (mount, parent, name) = path_prefix::parent(view, cached_start(root)?, path, cred)?;
-    let _on = view.pin(mount).ok()?;
+    standing.step(view, Node::Fs(Mount(mount), parent.ino)).ok()?;
     if !search_cached_parent(view, mount, &parent, name, cred) || view.covers_files() || view.stale()
         || !may_unlink(Mount(mount))
     {
@@ -1565,6 +1557,7 @@ fn unlink_cached_prefix(
 /// returns to the full walk.
 fn unlink_held_name(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     (mount, dir): (Mount, &Arc<VNode>),
     name: &[u8],
     cred: &super::permissions::Credentials,
@@ -1575,6 +1568,7 @@ fn unlink_held_name(
     {
         return None;
     }
+    standing.step(view, Node::Fs(mount, dir.ino)).ok()?;
     let searched = path_cache::OpenCache::FillNames
         .attrs(dir.filesystem.as_ref(), dir.ino)
         .map_err(u64::from)
@@ -1590,7 +1584,6 @@ fn unlink_held_name(
         return Some(Err(error));
     }
     // Edit only on the table as it still is, as the full walk does.
-    let _on = view.pin(mount.0).ok()?;
     if view.stale() || !may_unlink(mount) {
         return None;
     }
@@ -1599,6 +1592,7 @@ fn unlink_held_name(
 
 fn walk_cached_prefix(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     root: &WorkingDir,
     path: &[u8],
     mode: Mode,
@@ -1608,6 +1602,7 @@ fn walk_cached_prefix(
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }
+    standing.step(view, Node::Fs(Mount(mount), parent.ino)).ok()?;
     let follow = matches!(
         mode,
         Mode::Lookup { follow: true, .. } | Mode::OpenDirectory { follow: true } | Mode::Attributes { follow: true }
@@ -1969,8 +1964,7 @@ pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
 /// Make `dir` the calling process's root directory, as chroot does once it
 /// holds the directory and has checked the caller may enter it. The threads
 /// that share the working directory share the new root.
-pub fn set_root(dir: WorkingDir) -> Result<(), u64> {
-    let dir = HeldDir::new(dir)?;
+pub fn set_root(dir: HeldDir) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
     let previous = {
         let guard = crate::process::manager();
@@ -2033,10 +2027,10 @@ pub fn working_dir<P: AsRef<[u8]>>(resolved: &Resolved<P>) -> Result<WorkingDir,
 /// EACCES unless `cred` may search `dir`, as entering it as the working
 /// directory requires. A removed directory is checked by its inode.
 pub(crate) fn may_search(
-    dir: &WorkingDir,
+    held: &HeldDir,
     cred: &super::permissions::Credentials,
 ) -> Result<(), u64> {
-    let (mount, handle) = match dir {
+    let (mount, handle) = match &held.dir {
         WorkingDir::Virtual { .. } => return Ok(()),
         WorkingDir::User { mount, node, .. } => {
             let attr = super::ufs::path::getattr(*mount, *node)?;
@@ -2201,6 +2195,7 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
 /// Reconstruct daemon ancestry by node id, then attach its covered mount point. A detached
 /// mount covers nothing: it is the root of a namespace of its own, as for `ancestry`.
 fn user_frames<'a>(mount: u64, mut node: u64) -> Result<(Vec<Frame<'a>>, usize), u64> {
+    let _on = mounts::pin(mount as usize)?;
     let mut children = Vec::new();
     let mut length = 0;
     while node != ufs_abi::payload::ROOT {

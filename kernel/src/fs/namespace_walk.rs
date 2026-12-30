@@ -8,6 +8,45 @@ use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 /// The inode number of a directory that is no more. No filesystem has it.
 pub(super) const GONE: u64 = u64::MAX;
 
+/// Where a walk stands: it uses one mount at a time.
+#[derive(Default)]
+pub(super) struct Standing {
+    /// The use of the mount. None on a virtual filesystem.
+    on: Option<MountPin>,
+    /// The mount that it could not step onto, since an unmount had taken it.
+    pub gone: Option<usize>,
+    /// The unlink callback answered, after which the walk may not start again.
+    pub edited: bool,
+}
+
+impl Standing {
+    /// Step onto the mount of `node`, before its filesystem is asked anything.
+    pub fn step(&mut self, view: &mounts::NamespaceView, node: Node) -> Result<(), u64> {
+        let id = match node {
+            Node::Fs(mount, _) => mount.0,
+            Node::User(mount, _) => mount as usize,
+            Node::Virtual(_) | Node::Object(_) => {
+                self.on = None;
+                return Ok(());
+            }
+        };
+        if self.on.as_ref().is_some_and(|on| on.id() == id) {
+            return Ok(());
+        }
+        let on = view.pin(id);
+        self.gone = on.is_err().then_some(id);
+        self.on = Some(on?);
+        Ok(())
+    }
+
+    /// Leave the use to what the walk found.
+    pub fn give(self, result: &mut Result<Option<Resolved<Vec<u8>>>, u64>) {
+        if let Ok(Some(found)) = result {
+            found.on = self.on;
+        }
+    }
+}
+
 /// The root of the namespace a walk is in, from the walk's copy of the mount
 /// table, or the live table for the live view and for another namespace.
 pub(super) fn namespace_root(here: &mounts::Here<'_>) -> Node {
@@ -127,7 +166,7 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
 /// lead on to the root of the mount namespace, returned with the frames.
 pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Frame<'a>>, usize), u64> {
     let mut frames = Vec::<Frame<'a>>::new();
-    let root = mount.root_inode();
+    let (_on, root) = mounts::pin_root(mount.0)?;
     let mut length = 0usize;
     while node.ino != root {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -263,6 +302,7 @@ fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
         let above = match node {
             Node::User(mount, ufs_abi::payload::ROOT) => mounts::covered_parent(mount as usize),
             Node::User(mount, directory) => {
+                let _on = mounts::pin(mount as usize)?;
                 let (parent, _) = crate::fs::ufs::path::parent(mount, directory).map_err(|errno| Errno(errno as i32))?;
                 node = Node::User(mount, parent);
                 continue;

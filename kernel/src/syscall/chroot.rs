@@ -22,7 +22,7 @@ fn chroot(path: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
     let dir = {
         let resolved = crate::fs::namei::resolve_bytes(&path, true)?;
-        crate::fs::namei::working_dir(&resolved)?
+        crate::fs::namei::HeldDir::new(crate::fs::namei::working_dir(&resolved)?)?
     };
     crate::fs::namei::may_search(&dir, &cred)?;
     crate::process::privilege::require(crate::process::privilege::Operation::Chroot)?;

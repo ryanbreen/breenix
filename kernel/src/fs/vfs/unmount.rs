@@ -1,12 +1,13 @@
 //! umount2(2), once it is known which mount it takes, and the end of a mount
 //! namespace.
 //!
-//! Whoever touches a mount holds a counted use of it, from the moment in which its path was
-//! looked up to the last access: an open file, a mapping, a working or root directory, a
-//! running program, a system call that is under way (`mount_table::MountPin`), and a mount on
-//! top of it. An ordinary unmount takes the mount away only when nobody but the table holds
-//! one, asked and done under the table's lock (`MountTable::take`). The kernel's own look at a
-//! filesystem (`mount::InUse`) is no user: an unmount waits until it is over.
+//! Whoever touches a mount holds a counted use of it (`mount_table::MountPin`), from the step
+//! of the path walk that enters it to the last access: an open file, a mapping, a working or
+//! root directory, a running program, and a system call that is under way. A mount on top of
+//! it counts too. An ordinary unmount takes the mount away only when nobody but the table holds
+//! one, asked and done under the table's lock (`MountTable::take`). The kernel's own use of a
+//! filesystem (`mount::InUse`) refuses no unmount: that waits until the use is over, and the
+//! drop of the last one wakes it.
 //! MNT_DETACH takes the names away at once and nothing else: each mount ends when its last
 //! user goes. A filesystem ends with its last mount, whichever that was, with everything
 //! written first. While it ends the mount keeps its place and takes nothing new, and only who
@@ -16,12 +17,15 @@
 //! mount's filesystem is asked again until it can. One that has stopped for good
 //! (`FileSystem::failure`) can write nothing more: it ends all the same with MNT_FORCE, with
 //! the last user of a detached mount, and as the machine stops (`shutdown`), and the
-//! kernel's log says so.
+//! kernel's log says so. One that has stopped for good and has nothing unwritten loses nothing,
+//! so an ordinary unmount takes it away like any other.
 //!
 //! Also builds in tools/vfs-host-tests.
 use super::{mount as registry, FileSystem};
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EAGAIN, EBUSY, EINTR, EIO, ENOMEM, EOPNOTSUPP, ETIMEDOUT};
+use alloc::{string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicI32, Ordering};
 use registry::Taken;
 
 pub const MNT_FORCE: u64 = 1;
@@ -50,7 +54,7 @@ pub fn unmount(id: usize, flags: u64) -> Result<(), Errno> {
 }
 
 /// What `ask` says of mount `id`: again while a program that has ended still gives up what it
-/// used, and once another unmount of it, or a look of the kernel's, is over. After an unmount
+/// used, and once another unmount of it, or a use of the kernel's, is over. After an unmount
 /// that took it the answer is EINVAL.
 fn settled<T>(id: usize, ask: impl Fn(usize) -> Result<T, Errno>) -> Result<T, Errno> {
     loop {
@@ -159,22 +163,17 @@ fn stop(id: usize, fs: &dyn FileSystem, gives_up: bool) -> Result<(), Errno> {
 /// asked again (`MountTable::put_back`). The caller takes no lock of a filesystem and waits
 /// for no disk: what ends a filesystem has a thread of its own.
 pub fn end_idle() -> Option<u64> {
-    loop {
-        let mut after = 0;
-        while let Some(id) = registry::idle(after, kernel::now()) {
-            after = id;
-            // Another caller can have taken it since.
-            match registry::take_idle(id) {
-                Ok(taken @ Taken::Ending { .. }) => kernel::apart(id, taken),
-                Ok(taken) => end_detached(id, taken),
-                Err(_) => {}
-            }
-        }
-        // One that the kernel looks at is asked when that is over, unless it was just now.
-        if !registry::looked_idle() || kernel::await_looks(registry::looked_idle) {
-            return registry::next_idle();
+    let mut after = 0;
+    while let Some(id) = registry::idle(after, kernel::now()) {
+        after = id;
+        // Another caller can have taken it since.
+        match registry::take_idle(id) {
+            Ok(taken @ Taken::Ending { .. }) => kernel::apart(id, taken),
+            Ok(taken) => end_detached(id, taken),
+            Err(_) => {}
         }
     }
+    registry::next_idle()
 }
 
 fn end_detached(id: usize, taken: Taken) {
@@ -184,45 +183,132 @@ fn end_detached(id: usize, taken: Taken) {
     }
 }
 
+/// A filesystem as the machine stops.
+struct Stopping {
+    one: registry::Mounted,
+    /// `Mounted::name`, for when no mount shows it any more.
+    name: String,
+    /// The one of the others that the file of its disk is on, if that is known.
+    on: Option<usize>,
+    /// The end of its time, once it has been asked to stop.
+    until: Option<u64>,
+    /// The error of its answer, and 0 for none.
+    said: Arc<AtomicI32>,
+    over: bool,
+}
+
+/// `Stopping::said` before the answer.
+const RUNS: i32 = -1;
+
+impl Stopping {
+    /// Whether its last data goes into a file that is, or may be, on `below`. What is on
+    /// another filesystem was mounted after it.
+    fn writes_to(&self, below: &Stopping) -> bool {
+        self.one.fs.stacked() && self.one.storage > below.one.storage
+            && self.on.is_none_or(|on| on == below.one.storage)
+    }
+
+    /// Ask it to stop, in a thread of its own: neither a disk that is slow nor one that never
+    /// answers keeps the others from being written.
+    fn ask(&mut self) {
+        /// More than a loop device's worker waits for memory (`loop_channel`).
+        const LOOP_SECONDS: u64 = 40;
+        let until = kernel::later(if self.one.fs.stacked() { LOOP_SECONDS } else { 10 });
+        self.until = Some(until);
+        let answer = move |one: &registry::Mounted, name: &str| stop_for_good(one, name, until).map_or_else(|error| error.0, |()| 0);
+        let asked = {
+            let (one, name, said) = (self.one.clone(), self.name.clone(), self.said.clone());
+            move || {
+                let answer = answer(&one, &name);
+                drop(one);
+                said.store(answer, Ordering::Release);
+                kernel::ended();
+            }
+        };
+        if !kernel::in_a_thread(asked) {
+            self.said.store(answer(&self.one, &self.name), Ordering::Release);
+        }
+    }
+
+    /// What it said, or that its time is over: how that went, or None while it has some left.
+    fn answer(&self) -> Option<Result<(), i32>> {
+        match self.said.load(Ordering::Acquire) {
+            RUNS if self.gives_up().is_none_or(|end| !kernel::past(end)) => None,
+            RUNS => Some(Err(ETIMEDOUT)),
+            0 => Some(Ok(())),
+            error => Some(Err(error)),
+        }
+    }
+
+    /// When nobody waits for its answer any more: a BreenFS on a loop device takes up to ten
+    /// seconds more than its time to end its last pass.
+    fn gives_up(&self) -> Option<u64> {
+        self.until.map(|until| until.saturating_add(15_000_000_000))
+    }
+}
+
 /// Stop every filesystem, for a restart or a power-off: by filesystem and not by mount, each
-/// held here, so that what becomes of its mounts meanwhile changes nothing. First those on loop
-/// devices, the last one mounted first, since its file can be on another of them, and then
-/// those that their files are on. What a disk still refuses at the end of its time is given up,
-/// with a line in the log, and the machine goes on. An error comes from a machine without the
-/// memory to begin.
+/// held here, so that what becomes of its mounts meanwhile changes nothing. From the moment in
+/// which they are listed nobody else ends one (`MountTable::stop`), and one that was ending
+/// already is waited for like the others. Each has a time of its own, and they stop side by
+/// side, but for one whose data another writes to: it is asked when that one is over. What a
+/// disk still refuses at the end of its time is given up, with a line in the log, and the
+/// machine goes on. An error comes from a machine without the memory to begin, which goes on as
+/// it was.
 pub fn shutdown() -> Result<(), Errno> {
-    /// More than a loop device's worker waits for memory (`loop_channel`).
-    const LOOP_SECONDS: u64 = 40;
+    let mut all = list_stopping().inspect_err(|_| {
+        registry::go_on();
+        last_user_gone();
+    })?;
     // The last commit of a filesystem on a loop device writes the file that its device is on,
     // so a frozen one is thawed before any stops. One that is not frozen refuses that.
-    for one in registry::filesystems()? {
-        let _ = one.fs.thaw();
+    for this in &all {
+        let _ = this.one.fs.thaw();
     }
-    // One that is being unmounted writes its own data.
-    kernel::wait_none_ends(kernel::later(LOOP_SECONDS));
-    if let Some(id) = registry::an_ending() {
-        kernel::lost(&registry::described(id), EBUSY);
-    }
-    let mut all = registry::filesystems()?;
-    all.sort_unstable_by_key(|one| (one.fs.stacked(), one.storage));
-    // The others share their time.
-    let mut others = None;
-    while let Some(one) = all.pop() {
-        let until = match one.fs.stacked() {
-            true => kernel::later(LOOP_SECONDS),
-            false => *others.get_or_insert_with(|| kernel::later(10)),
-        };
-        if let Err(Errno(error)) = kernel::in_time(&one, until) {
-            kernel::lost(&one.name, error);
+    while all.iter().any(|this| !this.over) {
+        for at in 0..all.len() {
+            let waits = |above: &Stopping| !above.over && above.writes_to(&all[at]);
+            if all[at].until.is_none() && !all.iter().any(waits) {
+                all[at].ask();
+            }
+        }
+        let runs = |this: &&Stopping| !this.over && this.until.is_some();
+        let first = all.iter().filter(runs).filter_map(Stopping::gives_up).min();
+        kernel::wait_while(|| all.iter().filter(runs).all(|this| this.answer().is_none()), first);
+        for this in all.iter_mut().filter(|this| !this.over) {
+            let Some(answer) = this.answer() else { continue };
+            this.over = true;
+            if let Err(error) = answer {
+                kernel::lost(&this.name, error);
+            }
         }
     }
     Ok(())
 }
 
+fn list_stopping() -> Result<Vec<Stopping>, Errno> {
+    let listed = registry::stop()?;
+    let mut all = Vec::new();
+    all.try_reserve_exact(listed.len()).map_err(|_| Errno(ENOMEM))?;
+    for one in &listed {
+        let on = kernel::file_on(one).filter(|on| listed.iter().any(|other| other.storage == *on));
+        let said = Arc::try_new(AtomicI32::new(RUNS)).map_err(|_| Errno(ENOMEM))?;
+        all.push(Stopping { one: one.clone(), name: one.name(), on, until: None, said, over: false });
+    }
+    Ok(all)
+}
+
 /// Ask a filesystem to stop, and again until the time `until` after an error that may pass.
-fn stop_for_good(one: &registry::Mounted, until: u64) -> Result<(), Errno> {
+fn stop_for_good(one: &registry::Mounted, name: &str, until: u64) -> Result<(), Errno> {
+    // An unmount that was under way writes the data itself, and can leave it after an error.
+    kernel::wait_while(|| registry::ends_now(one.storage) == Some(true), Some(until));
+    match registry::ends_now(one.storage) {
+        None => return Ok(()),
+        Some(true) => return Err(Errno(EBUSY)),
+        Some(false) => {}
+    }
     loop {
-        match one.fs.requested_shutdown(&one.name, until) {
+        match one.fs.requested_shutdown(name, until) {
             Err(Errno(EAGAIN | EBUSY | ENOMEM)) if kernel::pause(until) => {}
             stopped => return stopped,
         }
@@ -231,31 +317,31 @@ fn stop_for_good(one: &registry::Mounted, until: u64) -> Result<(), Errno> {
 
 pub use kernel::wait_ended;
 #[cfg(not(test))]
-pub use kernel::{ends, last_user_gone, look_ended, wait_left};
+pub use kernel::{ends, last_user_gone, unused, wait_left};
 #[cfg(test)]
 pub fn last_user_gone() {}
 #[cfg(test)]
-pub fn look_ended() {}
+pub fn unused() {
+    kernel::UNUSED.fetch_add(1, Ordering::AcqRel);
+}
 
 /// What the end of a mount needs of the rest of the kernel.
 #[cfg(not(test))]
 mod kernel {
-    use super::{end_detached, refuse, registry, stop_for_good, Errno, Taken};
+    use super::{end_detached, refuse, registry, Errno, Taken};
     use crate::block::{claims::Extent, loops};
     use crate::process::namespaces;
-    use crate::syscall::errno::{EBUSY, EINTR, ENOMEM, ETIMEDOUT};
+    use crate::syscall::errno::{EBUSY, EINTR, ENOMEM};
     use crate::memory::process_memory::mappings_leave;
     use crate::sync::SpinLock;
     use crate::task::{kthread::kthread_run, park::{self, WaitMode}, waitqueue::WaitQueue};
-    use alloc::{sync::Arc, vec::Vec};
-    use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicU64, Ordering};
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU64, Ordering};
 
     /// Woken when a filesystem has ended, or goes on.
     static ENDS: WaitQueue = WaitQueue::new();
     /// How often that was. Who waits reads it before the table, and then waits for a change.
     static ENDED: AtomicU64 = AtomicU64::new(0);
-    /// Somebody waits for the end of a look (`mount::InUse`).
-    static LOOKS_AWAITED: AtomicBool = AtomicBool::new(false);
     /// The sectors of filesystems that no mount shows any more and that still have their
     /// device.
     static LEAVING: SpinLock<Vec<Extent>> = SpinLock::new(Vec::new());
@@ -284,9 +370,13 @@ mod kernel {
         later(10)
     }
 
+    pub fn past(time: u64) -> bool {
+        now() >= time
+    }
+
     /// Let others run for a moment, unless it is `until` already.
     pub fn pause(until: u64) -> bool {
-        let goes_on = now() < until;
+        let goes_on = !past(until);
         if goes_on {
             park::retry_pause();
         }
@@ -315,68 +405,43 @@ mod kernel {
         ENDS.notify_all();
     }
 
-    /// The kernel has given a use of a filesystem back, wherever that was, as
-    /// `last_user_gone`. Each path walk comes here, so it costs one load when nobody waits.
-    pub fn look_ended() {
-        // The count went down before this reads, and `await_looks` stores before it counts.
-        fence(Ordering::SeqCst);
-        if LOOKS_AWAITED.load(Ordering::Relaxed) && LOOKS_AWAITED.swap(false, Ordering::AcqRel) {
-            ended();
-            namespaces::mount_idle();
-        }
+    /// The kernel has given back its last use of a filesystem that somebody was told of,
+    /// wherever that was, as `last_user_gone`.
+    pub fn unused() {
+        ended();
+        namespaces::mount_idle();
     }
 
-    /// Have the end of the next look wake who waits, and say whether there still is one that
-    /// `looked` sees.
-    pub fn await_looks(looked: impl Fn() -> bool) -> bool {
-        LOOKS_AWAITED.store(true, Ordering::Relaxed);
-        fence(Ordering::SeqCst);
-        looked()
-    }
-
-    /// Wait while another unmount of mount `id`, or a look at its filesystem, is under way.
-    /// EINTR for a caller that is killed.
+    /// Wait while another unmount of mount `id`, or a use of its filesystem by the kernel, is
+    /// under way. EINTR for a caller that is killed.
     pub fn wait_held_up(id: usize) -> Result<(), Errno> {
-        wait_while(|| await_looks(|| registry::is_held_up(id)), None, WaitMode::Killable).map(|_| ())
+        wait(|| registry::is_held_up(id), None, WaitMode::Killable).map(|_| ())
     }
 
-    /// Wait until no filesystem ends, or until the time `until`.
-    pub fn wait_none_ends(until: u64) {
-        let _ = wait_while(|| registry::an_ending().is_some(), Some(until), WaitMode::Uninterruptible);
+    /// Wait while `goes_on`, until the time `until`, also in a caller that is killed.
+    pub fn wait_while(goes_on: impl Fn() -> bool, until: Option<u64>) {
+        let _ = wait(goes_on, until, WaitMode::Uninterruptible);
     }
 
-    /// `stop_for_good` in a thread of its own, since a disk that never answers must not keep the
-    /// machine up: ETIMEDOUT for one.
-    pub fn in_time(one: &registry::Mounted, until: u64) -> Result<(), Errno> {
-        const RUNS: i32 = -1;
-        let Ok(said) = Arc::try_new(AtomicI32::new(RUNS)) else { return stop_for_good(one, until) };
-        let stop = {
-            let (one, said) = (one.clone(), said.clone());
-            move || {
-                // SAFETY: a kernel thread starts with interrupts masked, and holds no lock here.
-                unsafe { crate::arch_enable_interrupts() };
-                let stopped = stop_for_good(&one, until);
-                drop(one);
-                said.store(stopped.map_or_else(|error| error.0, |()| 0), Ordering::Release);
-                ended();
-            }
+    /// The filesystem that the file of `one`'s disk is on, by the mount it was made as, for a
+    /// loop device.
+    pub fn file_on(one: &registry::Mounted) -> Option<usize> {
+        one.fs.extent().and_then(|extent| loops::number_of(extent.disk)).and_then(loops::file_mount)
+    }
+
+    /// Run `work` in a kernel thread. False without the memory for one.
+    pub fn in_a_thread(work: impl FnOnce() + Send + 'static) -> bool {
+        let run = move || {
+            // SAFETY: a kernel thread starts with interrupts masked, and holds no lock here.
+            unsafe { crate::arch_enable_interrupts() };
+            work();
         };
-        if kthread_run(stop, "unmount").is_err() {
-            return stop_for_good(one, until);
-        }
-        // A BreenFS on a loop device takes up to ten seconds more to end its last pass.
-        let until = until.saturating_add(15_000_000_000);
-        let _ = wait_while(|| said.load(Ordering::Acquire) == RUNS, Some(until), WaitMode::Uninterruptible);
-        match said.load(Ordering::Acquire) {
-            0 => Ok(()),
-            RUNS => Err(Errno(ETIMEDOUT)),
-            error => Err(Errno(error)),
-        }
+        kthread_run(run, "unmount").is_ok()
     }
 
     /// Wait while `ends`, until the time `until`. Whether it waited at all. EINTR for a caller
     /// that is killed.
-    fn wait_while(ends: impl Fn() -> bool, until: Option<u64>, mode: WaitMode) -> Result<bool, Errno> {
+    fn wait(ends: impl Fn() -> bool, until: Option<u64>, mode: WaitMode) -> Result<bool, Errno> {
         let mut waited = false;
         loop {
             // Read first: an end after this one is a change, whenever it comes.
@@ -396,7 +461,7 @@ mod kernel {
     /// Wait while the filesystem of mount `id` ends: false if it does not. EINTR for a caller
     /// that is killed.
     pub fn wait_ended(id: usize) -> Result<bool, Errno> {
-        wait_while(|| registry::is_ending(id), None, WaitMode::Killable)
+        wait(|| registry::is_ending(id), None, WaitMode::Killable)
     }
 
     /// The filesystem on `extent` gives its device back next.
@@ -427,7 +492,7 @@ mod kernel {
     /// device back. Whether one has since `ends` was `seen`, so that who was refused asks again.
     pub fn wait_left(extent: Extent, shown: Option<usize>, seen: u64) -> Result<bool, Errno> {
         let leaving = || LEAVING.lock().iter().any(|held| held.overlaps(&extent));
-        Ok(wait_while(|| shown.is_some_and(registry::is_ending) || leaving(), None, WaitMode::Killable)? || ends() != seen)
+        Ok(wait(|| shown.is_some_and(registry::is_ending) || leaving(), None, WaitMode::Killable)? || ends() != seen)
     }
 
     /// Have what `registry::detach(id)` left without a user end, and give it a second: mostly
@@ -436,17 +501,12 @@ mod kernel {
     pub fn clear(id: usize) {
         namespaces::mount_idle();
         namespaces::kick();
-        let _ = wait_while(|| registry::is_clearing(id), Some(later(1)), WaitMode::Killable);
+        let _ = wait(|| registry::is_clearing(id), Some(later(1)), WaitMode::Killable);
     }
 
     /// `end_detached` in a thread of its own.
     pub fn apart(id: usize, taken: Taken) {
-        let end = move || {
-            // SAFETY: a kernel thread starts with interrupts masked, and holds no lock here.
-            unsafe { crate::arch_enable_interrupts() };
-            end_detached(id, taken);
-        };
-        if kthread_run(end, "unmount").is_err() {
+        if !in_a_thread(move || end_detached(id, taken)) {
             refuse(id, ENOMEM);
         }
     }
@@ -481,6 +541,16 @@ mod kernel {
 pub mod kernel {
     use super::Errno;
     use crate::block::claims::Extent;
+    use std::sync::{atomic::{AtomicU32, AtomicU64, Ordering::SeqCst}, Mutex};
+
+    /// The time of a shutdown, which only a test moves on.
+    pub static CLOCK: AtomicU64 = AtomicU64::new(1 << 62);
+    /// How often a filesystem is still asked again as the machine stops.
+    pub static PAUSES: AtomicU32 = AtomicU32::new(0);
+    /// How often the end of the kernel's last use of a filesystem was told.
+    pub static UNUSED: AtomicU32 = AtomicU32::new(0);
+    /// Filesystems on a loop device, each with the one that the device's file is on.
+    pub static FILES_ON: Mutex<std::vec::Vec<(usize, usize)>> = Mutex::new(std::vec::Vec::new());
 
     std::thread_local! {
         /// The daemons whose filesystem this test ended.
@@ -489,8 +559,6 @@ pub mod kernel {
         pub static LOST: core::cell::RefCell<std::vec::Vec<(std::string::String, i32)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
         /// The mounts whose filesystem got a thread of its own to end in.
         pub static APART: core::cell::RefCell<std::vec::Vec<usize>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
-        /// How often a filesystem is still asked again as the machine stops.
-        pub static PAUSES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     }
 
     pub fn ready() -> Result<(), Errno> {
@@ -520,9 +588,6 @@ pub mod kernel {
         }
         Ok(())
     }
-    pub fn await_looks(_: impl Fn() -> bool) -> bool {
-        true
-    }
     pub fn clear(_: usize) {
         super::end_idle();
     }
@@ -544,18 +609,25 @@ pub mod kernel {
     pub fn lost(name: &str, error: i32) {
         LOST.with_borrow_mut(|lost| lost.push((name.into(), error)));
     }
-    pub fn later(_: u64) -> u64 {
-        u64::MAX
+    pub fn later(seconds: u64) -> u64 {
+        CLOCK.load(SeqCst) + seconds * 1_000_000_000
+    }
+    pub fn past(time: u64) -> bool {
+        CLOCK.load(SeqCst) >= time
     }
     pub fn pause(_: u64) -> bool {
-        PAUSES.replace(PAUSES.get().saturating_sub(1)) != 0
+        PAUSES.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok()
     }
-    pub fn wait_none_ends(_: u64) {
-        while super::registry::an_ending().is_some() {
+    pub fn wait_while(goes_on: impl Fn() -> bool, until: Option<u64>) {
+        while goes_on() && !until.is_some_and(past) {
             std::thread::yield_now();
         }
     }
-    pub fn in_time(one: &super::registry::Mounted, until: u64) -> Result<(), Errno> {
-        super::stop_for_good(one, until)
+    pub fn file_on(one: &super::registry::Mounted) -> Option<usize> {
+        FILES_ON.lock().unwrap().iter().find(|(above, _)| *above == one.storage).map(|(_, below)| *below)
+    }
+    pub fn in_a_thread(work: impl FnOnce() + Send + 'static) -> bool {
+        std::thread::spawn(work);
+        true
     }
 }

@@ -136,6 +136,12 @@ pub fn number_of(disk: usize) -> Option<u8> {
     disk.checked_sub(DISKS).and_then(|number| u8::try_from(number).ok())
 }
 
+/// The mount (`FileId::mount`) that the file of device `number` is on, until it is closed.
+pub fn file_mount(number: u8) -> Option<usize> {
+    let state = slot(number).lock();
+    state.attached.as_ref().or(state.closing.as_ref()).map(|attached| attached.file.mount)
+}
+
 // ------------------------------------------------------------------- devices
 
 /// A user of device `number`.

@@ -172,7 +172,7 @@ fn a_directory_is_entered_or_its_mount_goes() {
     // The unmount comes first.
     let (cwd, root) = (looked_up(), looked_up());
     assert_eq!(unmount(id, 0), Ok(()));
-    assert_eq!((caller.enter(cwd), native_namei::set_root(root)), (Err(ENOENT as u64), Err(ENOENT as u64)));
+    assert_eq!((caller.enter(cwd), HeldDir::new(root).map(|_| ())), (Err(ENOENT as u64), Err(ENOENT as u64)));
     assert_eq!(caller.chdir(b"."), Ok("/".into()));
     // The process does.
     let id = tree.tmpfs(b"a", RW, b"");
@@ -706,7 +706,7 @@ impl Caller {
     }
 
     fn chroot(&self, path: &[u8]) {
-        native_namei::set_root(native_namei::working_dir(&self.walk(path).unwrap()).unwrap()).unwrap();
+        native_namei::set_root(HeldDir::new(native_namei::working_dir(&self.walk(path).unwrap()).unwrap()).unwrap()).unwrap();
     }
 
     /// chdir(2), and the pathname getcwd(2) then gives.
@@ -788,7 +788,7 @@ fn dots_of_a_removed_directory(tree: Tree) {
     }
     assert_eq!(native_namei::working_dir_path_bytes(&here()), Err(ENOENT as u64));
     assert_eq!(native_namei::shown_dir(&here()).unwrap(), b"/a/d (deleted)");
-    assert!(native_namei::may_search(&here(), &Credentials::kernel()).is_ok());
+    assert!(native_namei::may_search(&HeldDir::new(here()).unwrap(), &Credentials::kernel()).is_ok());
     assert_eq!(caller.chdir(b"."), Err(ENOENT as u64), "getcwd(3) after a chdir(2) that did its work");
     // The name is free, and its next directory is another one.
     let next = directory(tree.fs.as_ref(), a, b"d");

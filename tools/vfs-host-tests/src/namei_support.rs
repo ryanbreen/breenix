@@ -153,12 +153,23 @@ pub mod ufs {
             pub node: u64,
         }
 
+        std::thread_local! {
+            /// What happens while the daemon has a question of this thread, before it answers.
+            pub static ASKED: std::cell::RefCell<Option<Box<dyn Fn(&str)>>> = const { std::cell::RefCell::new(None) };
+        }
+
+        fn asked(question: &str) {
+            ASKED.with_borrow(|asked| if let Some(asked) = asked { asked(question) });
+        }
+
         /// The daemon's root, a directory with the directory `child`, which is node 2.
         pub fn getattr(_: u64, node: u64) -> Result<Attr, u64> {
+            asked("getattr");
             Ok(Attr { node })
         }
 
         pub fn lookup(_: u64, directory: u64, name: &[u8]) -> Result<Attr, u64> {
+            asked("lookup");
             if (directory, name) == (1, b"child") { Ok(Attr { node: 2 }) } else { Err(ENOENT as u64) }
         }
 

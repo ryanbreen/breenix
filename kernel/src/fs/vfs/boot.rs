@@ -623,14 +623,14 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
 #[cfg(not(test))]
 pub(crate) fn release_path_cache() -> bool {
     super::path_cache::release(|| {
-        registry::filesystems().is_ok_and(|all| all.iter().all(|one| one.fs.release_path_pins().is_ok()))
+        registry::each_filesystem(|one| one.fs.release_path_pins()).is_ok()
     })
 }
 
 /// Each storage mount's in-memory caches (`FileSystem::release_caches`).
 #[cfg(not(test))]
 pub(crate) fn release_fs_caches() -> bool {
-    registry::filesystems().is_ok_and(|all| all.iter().all(|one| one.fs.release_caches().is_ok()))
+    registry::each_filesystem(|one| one.fs.release_caches()).is_ok()
 }
 
 #[cfg(not(test))]
@@ -638,18 +638,15 @@ pub fn init_services() -> Result<(), Errno> {
     // Boot-lifetime cache threads, before any suite's memory reading
     // (DEV-359(3)(a)).
     crate::memory::file_map::start_cache_services();
-    for one in registry::filesystems()? {
-        one.fs.init_service()?;
-    }
-    Ok(())
+    registry::each_filesystem(|one| one.fs.init_service())
 }
 
 #[cfg(not(test))]
 pub fn report(report: Report) -> Result<String, Errno> {
     let mut text = String::new();
-    for one in registry::filesystems()? {
-        one.fs.report(report, if one.name == "root" { "root" } else { "home" }, &mut text)?;
-    }
+    registry::each_filesystem(|one| {
+        one.fs.report(report, if one.name() == "root" { "root" } else { "home" }, &mut text)
+    })?;
     Ok(text)
 }
 
@@ -671,9 +668,7 @@ pub fn mutation_costs() -> Result<String, Errno> {
         writeln!(text, "path_stat cache_only={cache_only} cache_only_ns={cache_only_ns} walked={walked} walked_ns={walked_ns}")
             .map_err(|_| Errno(EIO))?;
     }
-    for one in registry::filesystems()? {
-        one.fs.mutation_costs(&one.name, &mut text)?;
-    }
+    registry::each_filesystem(|one| one.fs.mutation_costs(&one.name(), &mut text))?;
     Ok(text)
 }
 

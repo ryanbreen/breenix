@@ -24,16 +24,95 @@ pub struct MountState {
     last: fn(),
 }
 
-/// A user's counted reference to a mount: an open file, a mapping, a working or root
-/// directory, a running program, and a system call that looked a pathname up each have
-/// one. An ordinary unmount is refused while there is one (`MountTable::take`), and a
-/// detached mount lives until the last goes.
-pub type MountPin = Arc<MountState>;
+/// A counted use. There is no other kind, and it ends when this is dropped and in no other
+/// way. The drop that leaves none wakes whoever waits for that.
+#[derive(Debug)]
+pub struct MountPin(Used);
 
-/// The kernel's own counted use of a filesystem, which all of its mounts share: a sync, a
-/// remount, the walk of a shutdown. The end of the filesystem waits for it, and the unmount
-/// of one of several mounts does not.
-pub type Look = Arc<()>;
+#[derive(Debug)]
+enum Used {
+    /// A user's of a mount: an open file, a mapping, a working or root directory, a running
+    /// program, and a system call from where its walk steps onto the mount each have one. An
+    /// ordinary unmount is refused while there is one (`MountTable::take`), and a detached
+    /// mount lives until the last goes.
+    Mount(Arc<MountState>),
+    /// The kernel's own, of a filesystem and so of all its mounts: a sync, a remount, a
+    /// shutdown. The end of the filesystem waits for it, and the unmount of one of several
+    /// mounts does not.
+    Filesystem(Arc<Filesystem>),
+}
+
+/// What the mounts of one filesystem share.
+#[derive(Debug)]
+struct Filesystem {
+    /// The kernel's uses, and `AWAITED`.
+    uses: AtomicUsize,
+    /// Called when the last of them has ended and somebody was told of it before.
+    unused: fn(),
+}
+
+/// Somebody was told that a filesystem is in use, and is woken when it is not.
+const AWAITED: usize = 1 << (usize::BITS - 1);
+
+impl Filesystem {
+    /// Whether the kernel uses it. Who hears that it does is woken by the end of the last use.
+    fn in_use(&self) -> bool {
+        if self.uses.load(Ordering::Acquire) & !AWAITED == 0 {
+            return false;
+        }
+        // The last use can have ended since. One that ends from here on sees the mark.
+        self.uses.fetch_or(AWAITED, Ordering::AcqRel) & !AWAITED != 0
+    }
+
+    fn end_use(&self) {
+        if self.uses.fetch_sub(1, Ordering::AcqRel) == AWAITED | 1 {
+            // Who is told of a new use from here on is woken too, and asks again.
+            self.uses.fetch_and(!AWAITED, Ordering::AcqRel);
+            (self.unused)();
+        }
+    }
+}
+
+impl MountPin {
+    fn of(filesystem: &Arc<Filesystem>) -> Self {
+        filesystem.uses.fetch_add(1, Ordering::AcqRel);
+        MountPin(Used::Filesystem(filesystem.clone()))
+    }
+
+    fn mount(&self) -> Option<&MountState> {
+        match &self.0 {
+            Used::Mount(state) => Some(state),
+            Used::Filesystem(_) => None,
+        }
+    }
+
+    /// The number of the mount in use, and for a filesystem's use one that no mount has.
+    pub fn id(&self) -> usize {
+        self.mount().map_or(usize::MAX, |state| state.id)
+    }
+
+    pub fn flags(&self) -> MountFlags {
+        self.mount().map_or(MountFlags::default(), MountState::flags)
+    }
+}
+
+impl Clone for MountPin {
+    fn clone(&self) -> Self {
+        match &self.0 {
+            Used::Mount(state) => MountPin(Used::Mount(state.clone())),
+            Used::Filesystem(filesystem) => Self::of(filesystem),
+        }
+    }
+}
+
+impl Drop for MountPin {
+    fn drop(&mut self) {
+        // The last use of a detached mount is told by its state (`MountState::drop`).
+        if let Used::Filesystem(filesystem) = &self.0 {
+            filesystem.end_use();
+        }
+    }
+}
 
 impl Drop for MountState {
     fn drop(&mut self) {
@@ -54,15 +133,11 @@ impl MountState {
         }
     }
 
-    pub fn id(&self) -> usize {
-        self.id
-    }
-
     fn pack(flags: MountFlags) -> u8 {
         flags.statvfs_bits() as u8
     }
 
-    pub fn flags(&self) -> MountFlags {
+    fn flags(&self) -> MountFlags {
         let bits = self.flags.load(Ordering::Acquire);
         MountFlags {
             read_only: bits & 1 != 0,
@@ -77,23 +152,28 @@ impl MountState {
 /// refuses a read-only remount until it is dropped (mount(2), EBUSY).
 #[derive(Debug)]
 pub struct MountHold {
-    state: MountPin,
+    on: MountPin,
     writer: bool,
 }
 
 impl MountHold {
+    /// The hold of a file that is not opened for writing.
+    pub fn reading(on: MountPin) -> Self {
+        MountHold { on, writer: false }
+    }
+
     /// The mount held, which may have left the table.
     pub fn id(&self) -> usize {
-        self.state.id
+        self.on.id()
     }
 
     pub fn flags(&self) -> MountFlags {
-        self.state.flags()
+        self.on.flags()
     }
 
-    /// The reference, for a user that outlives the open file.
+    /// The use, for a user that outlives the open file.
     pub fn pin(&self) -> &MountPin {
-        &self.state
+        &self.on
     }
 
     /// Whether this counts as a writer: the open asked to write, and the
@@ -104,14 +184,14 @@ impl MountHold {
 
     /// Another hold on the same mount, not counted as a writer.
     pub fn again(&self) -> Self {
-        MountHold { state: self.state.clone(), writer: false }
+        Self::reading(self.on.clone())
     }
 }
 
 impl Drop for MountHold {
     fn drop(&mut self) {
-        if self.writer {
-            self.state.writers.fetch_sub(1, Ordering::AcqRel);
+        if let Some(state) = self.on.mount().filter(|_| self.writer) {
+            state.writers.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -136,7 +216,7 @@ pub enum Propagation {
 /// The table's hold on a mount.
 enum Held {
     /// The mount has a name, which counts as one user.
-    Named(MountPin),
+    Named(Arc<MountState>),
     /// A detached mount belongs to its users alone.
     Detached(Weak<MountState>),
 }
@@ -176,7 +256,7 @@ pub struct Entry<B> {
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
     state: Held,
-    look: Look,
+    filesystem: Arc<Filesystem>,
     /// The filesystem ends now, with this mount (`MountTable::take`). A copy that was made
     /// meanwhile has the same number here, and goes or stays with it.
     ending: Option<usize>,
@@ -219,7 +299,7 @@ impl<B> Entry<B> {
             propagation: Propagation::Private,
             custody: None,
             state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            look: Arc::new(()),
+            filesystem: Arc::new(Filesystem { uses: AtomicUsize::new(0), unused: || {} }),
             ending: None,
             refusals: 0,
             ask_at: 0,
@@ -228,7 +308,7 @@ impl<B> Entry<B> {
     }
 
     /// The mount's state, which a detached mount without users has no more.
-    fn state(&self) -> Option<MountPin> {
+    fn state(&self) -> Option<Arc<MountState>> {
         match &self.state {
             Held::Named(state) => Some(state.clone()),
             Held::Detached(state) => state.upgrade(),
@@ -261,6 +341,22 @@ impl<B> Entry<B> {
     /// Whether the mount's filesystem ends now.
     pub fn is_ending(&self) -> bool {
         self.ending.is_some()
+    }
+
+    /// A use of the mount for a user. ENOENT once an unmount has taken it.
+    pub fn pin(&self) -> Result<MountPin, Errno> {
+        let state = if self.is_ending() { None } else { self.state() };
+        state.map(|state| MountPin(Used::Mount(state))).ok_or(Errno(ENOENT))
+    }
+
+    /// The kernel's use of the filesystem. ENOENT once an unmount has taken it.
+    pub fn pin_filesystem(&self) -> Result<MountPin, Errno> {
+        if self.is_ending() { Err(Errno(ENOENT)) } else { Ok(self.pin_ending()) }
+    }
+
+    /// `pin_filesystem` for the shutdown, which waits for one that ends.
+    pub fn pin_ending(&self) -> MountPin {
+        MountPin::of(&self.filesystem)
     }
 
     /// Whether something can be mounted on it.
@@ -319,7 +415,7 @@ impl<B> Entry<B> {
             propagation: self.propagation,
             custody: self.custody.clone(),
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
-            look: self.look.clone(),
+            filesystem: self.filesystem.clone(),
             ending: self.ending,
             refusals: 0,
             ask_at: 0,
@@ -368,23 +464,37 @@ pub struct MountTable<B> {
     next_id: usize,
     /// The peer group made last.
     groups: u32,
+    /// The machine stops (`stop`).
+    stopping: bool,
     last: fn(),
+    unused: fn(),
 }
 
 impl<B> MountTable<B> {
     pub const fn new() -> Self {
-        Self::telling(|| {})
+        Self::telling(|| {}, || {})
     }
 
-    /// A table that calls `last` when the last user of a detached mount goes.
-    pub const fn telling(last: fn()) -> Self {
+    /// A table that calls `last` when the last user of a detached mount goes, and `unused`
+    /// when the kernel's last use of a filesystem ends that somebody waits for.
+    pub const fn telling(last: fn(), unused: fn()) -> Self {
         Self {
             entries: Vec::new(),
             claims: Vec::new(),
             next_id: 1,
             groups: 0,
+            stopping: false,
             last,
+            unused,
         }
+    }
+
+    /// The machine stops: from here on every filesystem belongs to the shutdown, which ends
+    /// them itself. No unmount takes one (`would_end`), nor the thread that ends the detached
+    /// ones (`idle_mounts`), and none is added. One that is ending already goes on with that.
+    /// `false` is for the tests, which go on afterwards.
+    pub fn stop(&mut self, stopping: bool) {
+        self.stopping = stopping;
     }
 
     pub fn allocate_id(&mut self) -> Result<usize, Errno> {
@@ -396,10 +506,16 @@ impl<B> MountTable<B> {
     /// Add a mount, in the namespace of the directory it covers. ENOENT when
     /// that directory's mount was unmounted meanwhile, or is being unmounted.
     pub fn insert(&mut self, mut entry: Entry<B>) -> Result<(), Errno> {
+        if self.stopping && entry.bind.is_none() {
+            return Err(Errno(EBUSY));
+        }
         if let Held::Named(state) = &mut entry.state {
             if let Some(state) = Arc::get_mut(state) {
                 state.last = self.last;
             }
+        }
+        if let Some(filesystem) = Arc::get_mut(&mut entry.filesystem) {
+            filesystem.unused = self.unused;
         }
         if let Some((on, _)) = entry.cover {
             entry.space = match self.get(on) {
@@ -421,17 +537,12 @@ impl<B> MountTable<B> {
             entry.propagation = Propagation::Shared(0);
         }
         entry.propagation = self.grouped(entry.propagation);
-        self.share_look(&mut entry);
+        let storage = entry.storage();
+        if let Some(other) = self.entries.iter().find(|m| m.storage() == storage) {
+            entry.filesystem = other.filesystem.clone();
+        }
         self.entries.push(entry);
         Ok(())
-    }
-
-    /// Give `entry` the look that the mounts of its filesystem share.
-    fn share_look(&self, entry: &mut Entry<B>) {
-        let storage = entry.storage();
-        if let Some(other) = self.entries.iter().find(|m| m.id != entry.id && m.storage() == storage) {
-            entry.look = other.look.clone();
-        }
     }
 
     /// The mount on whose root directory `entry` is stacked.
@@ -762,7 +873,7 @@ impl<B> MountTable<B> {
 
     /// The covered directory of a detached mount and the table's reference to it, for release
     /// with the table unlocked. None once they are all released.
-    pub fn let_go(&mut self) -> Option<(Option<MountPin>, Option<Arc<dyn Send + Sync>>)> {
+    pub fn let_go(&mut self) -> Option<(Option<Arc<MountState>>, Option<Arc<dyn Send + Sync>>)> {
         let held = |m: &&mut Entry<B>| m.is_detached() && (m.custody.is_some() || matches!(m.state, Held::Named(_)));
         let entry = self.entries.iter_mut().find(held)?;
         let own = match &entry.state {
@@ -779,14 +890,11 @@ impl<B> MountTable<B> {
     }
 
     /// The detached mounts that nobody uses any more and whose filesystem does not end
-    /// already.
+    /// already. One that the kernel uses is not among them, and the end of that use calls
+    /// `unused`. As the machine stops they are the shutdown's.
     fn idle_mounts(&self) -> impl Iterator<Item = &Entry<B>> {
-        self.entries.iter().filter(|m| m.is_detached() && !m.is_ending() && m.unused() && !self.is_looked(m))
-    }
-
-    /// Whether a detached mount without a user waits for the end of a look alone.
-    pub fn looked_idle(&self) -> bool {
-        self.entries.iter().any(|m| m.is_detached() && !m.is_ending() && m.unused() && self.is_looked(m))
+        let idle = |m: &&Entry<B>| m.is_detached() && !m.is_ending() && m.unused() && !self.kernel_uses(m);
+        self.entries.iter().filter(move |m| !self.stopping && idle(m))
     }
 
     /// The first of them after `after`, by number, that is to be asked at the time `now`.
@@ -836,41 +944,48 @@ impl<B> MountTable<B> {
         self.entries.iter_mut().find(|m| m.id == id)
     }
 
-    /// A reference to mount `id` for a user. ENOENT once an unmount has taken it.
+    /// A use of mount `id` for a user (`Entry::pin`).
     pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
-        let entry = self.get(id).filter(|entry| !entry.is_ending());
-        entry.and_then(Entry::state).ok_or(Errno(ENOENT))
+        self.get(id).ok_or(Errno(ENOENT))?.pin()
     }
 
-    /// Whether the kernel looks at the filesystem that ends with `entry`.
-    fn is_looked(&self, entry: &Entry<B>) -> bool {
-        let own = self.entries.iter().filter(|m| Arc::ptr_eq(&m.look, &entry.look)).count();
-        !entry.staged && !self.is_shared(entry) && Arc::strong_count(&entry.look) > own
+    /// Whether the kernel uses the filesystem that ends with `entry`: then `unused` is called
+    /// when it does no more.
+    fn kernel_uses(&self, entry: &Entry<B>) -> bool {
+        !entry.staged && !self.is_shared(entry) && entry.filesystem.in_use()
     }
 
-    /// Whether an unmount of mount `id` waits for another one's end, or for a look.
+    /// Whether an unmount of mount `id` waits for another one's end, or for the kernel's use.
     pub fn is_held_up(&self, id: usize) -> bool {
-        self.get(id).is_some_and(|entry| entry.is_ending() || self.is_looked(entry))
+        self.get(id).is_some_and(|entry| entry.is_ending() || self.kernel_uses(entry))
+    }
+
+    /// The filesystem made next after the one made as `after`, or the first, of the mounts
+    /// that are `wanted`: by the mount that it was made as, or by one of those that are left.
+    /// The volume behind a read-only view of it at `/` was made as a bind
+    /// (`boot::mount_cutover`), and the view speaks for it.
+    pub fn next_filesystem(&self, after: Option<usize>, wanted: impl Fn(&Entry<B>) -> bool) -> Option<&Entry<B>> {
+        let stands = |m: &Entry<B>| m.bind.is_none() || self.get(m.storage()).is_none();
+        let later = |m: &&Entry<B>| after.is_none_or(|after| m.storage() > after) && stands(m) && wanted(m);
+        self.entries.iter().filter(later).min_by_key(|m| m.storage())
     }
 
     /// Hold mount `id` for an open file. One opened for writing counts as a
     /// writer unless the mount is read-only, when its caller refuses the open.
     pub fn hold(&self, id: usize, writes: bool) -> Result<MountHold, Errno> {
-        Ok(Self::held(self.pin(id)?, writes))
+        Ok(self.hold_on(self.pin(id)?, writes))
     }
 
-    /// Hold the mount `held` holds, which may have left the table, for
-    /// another open of its file.
-    pub fn hold_again(&self, held: &MountHold, writes: bool) -> MountHold {
-        Self::held(held.state.clone(), writes)
-    }
-
-    fn held(state: MountPin, writes: bool) -> MountHold {
-        let writer = writes && !state.flags().read_only;
-        if writer {
-            state.writers.fetch_add(1, Ordering::AcqRel);
-        }
-        MountHold { state, writer }
+    /// `hold` for who has a use of the mount, which may have left the table.
+    pub fn hold_on(&self, on: MountPin, writes: bool) -> MountHold {
+        let writer = match on.mount() {
+            Some(state) if writes && !state.flags().read_only => {
+                state.writers.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+            _ => false,
+        };
+        MountHold { on, writer }
     }
 
     /// Replace the mount's flags (mount(2), MS_REMOUNT). "source cannot be
@@ -967,9 +1082,9 @@ impl<B> MountTable<B> {
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.bind = Some(target);
         entry.root = target.1;
-        let look = self.get(target.0).map(|of| of.look.clone());
-        if let (Some(entry), Some(look)) = (self.get_mut(id), look) {
-            entry.look = look;
+        let shared = self.get(target.0).map(|of| of.filesystem.clone());
+        if let (Some(entry), Some(shared)) = (self.get_mut(id), shared) {
+            entry.filesystem = shared;
         }
         Ok(())
     }
@@ -1025,7 +1140,8 @@ impl<B> MountTable<B> {
     }
 
     /// Whether a filesystem would end with mount `id` if it were unmounted now: EBUSY while
-    /// anybody uses it, and EAGAIN while another unmount of it is under way (`is_held_up`).
+    /// anybody uses it or the machine stops, and EAGAIN while another unmount of it is under
+    /// way (`is_held_up`).
     /// `ends` says whether something of its backend must end with its last mount, or why that
     /// cannot be unmounted.
     pub fn would_end(&self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>) -> Result<bool, Errno> {
@@ -1034,14 +1150,14 @@ impl<B> MountTable<B> {
             return Err(Errno(EAGAIN));
         }
         let last = !self.is_shared(entry) && ends(entry)?;
-        if self.is_covered(entry) || !entry.unused() {
+        if self.stopping || self.is_covered(entry) || !entry.unused() {
             return Err(Errno(EBUSY));
         }
         Ok(last)
     }
 
     /// An ordinary unmount of mount `id`, or the end of a detached mount, as `would_end` says.
-    /// EAGAIN too while the kernel looks at what would end.
+    /// EAGAIN too while the kernel uses what would end.
     pub fn take(&mut self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>) -> Result<Taken<B>, Errno> {
         if !self.would_end(id, ends)? {
             return self.remove(id, false).map(Taken::Gone);
@@ -1079,12 +1195,6 @@ impl<B> MountTable<B> {
             }
         }
         refusals
-    }
-
-    /// The kernel's use of the filesystem that `entry` shows. ENOENT once an unmount has taken
-    /// it.
-    pub fn look(&self, entry: &Entry<B>) -> Result<Look, Errno> {
-        if entry.is_ending() { Err(Errno(ENOENT)) } else { Ok(entry.look.clone()) }
     }
 
     /// Whether the filesystem of mount `id` ends now.
