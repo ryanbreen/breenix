@@ -1071,6 +1071,24 @@ pub fn log(root: &Path, record: &super::session::Record<'_>) -> Result<()> {
     io(kmsg.write_all(line.as_bytes()))
 }
 
+/// Add each of `groups`, a name and a number, that the machine lacks. One whose name or number it has
+/// otherwise is left out.
+pub fn system_groups(root: &Path, groups: &[(&str, u32)]) -> Result<()> {
+    transaction(root, |db| {
+        for (name, gid) in groups {
+            let number = gid.to_string();
+            let taken = |line: &str| {
+                let mut fields = line.split(':');
+                fields.next() == Some(name) || fields.nth(1) == Some(number.as_str())
+            };
+            if !db.group.lines().any(taken) {
+                append_line(&mut db.group, &format!("{name}:x:{gid}:"));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Add required factory system entries through the same lock and publication
 /// protocol as the tools. Existing lines, including disabled ones, win.
 /// Returns the rows added back, as `FILE NAME` in publication order.

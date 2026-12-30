@@ -176,7 +176,8 @@ text beside it as `.factory`. A running service reads its settings when you rest
 when you run `svc reload`. No file is removed from `/etc`, also not one whose default is gone. The record says that
 `/etc` is of a commit only after the reconciliation has ended well. If it fails, or the connection ends before it, each
 sync says at its end that it is outstanding, and the next one, of some programs or of all, runs it. A root that outlives its images, as the R240's, keeps its own accounts, so a sync does not
-bring it the defaults of `passwd`, `group`, and `shadow`.
+bring it the defaults of `passwd`, `group`, and `shadow`. The groups that own files of the system, such as `daemon` and
+`mail`, are added where they are missing.
 
 At its end a sync says in four lines which Breenix commit each part of the box is from, and which part is still from an
 older one: the programs, the files of `/etc`, the kernel, and the toolchain. A sync brings neither of the last two.

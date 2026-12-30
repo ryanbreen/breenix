@@ -6,7 +6,7 @@ fn run(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let report = libbreenix::etc_reconcile::reconcile_selected(root)?;
     if !report.staged {
-        libbreenix::etc_reconcile::folders(root, breenix_suite::layout::TABLE)?;
+        libbreenix::etc_reconcile::complete(root, breenix_suite::layout::TABLE)?;
     }
     for line in report.lines() {
         println!("{line}");

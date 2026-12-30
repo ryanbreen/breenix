@@ -386,8 +386,9 @@ fn admin_setuid_set() -> CaseResult {
                  "/usr/libexec/breenix/bprefs-helper"] {
         attrs(Path::new(path), 0o4755, 0, 0, false)?;
     }
-    for path in ["/usr/bin/wall", "/usr/bin/write"] {
-        attrs(Path::new(path), 0o2755, 0, 5, false)?;
+    for (path, group) in [("/usr/bin/wall", 5), ("/usr/bin/write", 5), ("/usr/bin/at", 1), ("/usr/bin/atq", 1),
+                          ("/usr/bin/atrm", 1), ("/usr/bin/batch", 1), ("/usr/sbin/sendmail", 8)] {
+        attrs(Path::new(path), 0o2755, 0, group, false)?;
     }
     Ok(())
 }
