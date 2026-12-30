@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
 # The commands that start the selected Rust toolchain.
-RUST = [PROGRAMS / 'share/rust' / name for name in ('cargo', 'rustc')]
+RUST = sorted((PROGRAMS / 'share/rust').iterdir())
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import WORKSPACES, metadata, programs
 

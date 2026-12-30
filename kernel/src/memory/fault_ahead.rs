@@ -188,8 +188,10 @@ pub struct Region<'a> {
 /// The outcome of a zero-fill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
-    /// The access runs again.
+    /// The page is there: the access runs again.
     Resolved,
+    /// The mmap that made the VMA has yet to install the page.
+    Reserved,
     /// The page is present, or the space has no table: not this fault's.
     NotFile,
     /// The VMA's protection forbids the access.
@@ -208,7 +210,7 @@ pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted
     let page = address & !(PAGE - 1);
     let checked = space.with_table(|table| {
         if region.reserved && !table.mapped(page) {
-            return Some(Fill::Resolved);
+            return Some(Fill::Reserved);
         }
         if !permitted {
             return Some(Fill::Denied);

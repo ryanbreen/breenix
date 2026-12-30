@@ -7,7 +7,9 @@
 //! (`ForkCopy::copy`). It gives the claim up when the copy and its flush are
 //! done, before it takes PROCESS_MANAGER again to publish the child.
 //!
-//! Two states, each per CPU:
+//! Two states. A claim has a place of its own, since its fork may park while it
+//! waits for the mapping lock, and another process may fork on that CPU
+//! meanwhile. A copy has its CPU's place: it does not park.
 //!
 //! - **claimed**, from the claim to the end of the copy. Claims are taken
 //!   under PROCESS_MANAGER, so a holder of that lock does not see one appear
@@ -31,12 +33,20 @@
 //!
 //! The copy runs with preemption disabled, as a syscall body does, and
 //! the copying CPU ends its claim without taking a lock, so a wait for a
-//! claim with no lock held ends with the copy.
+//! claim with no lock held ends with the copy. The waiter may be on the CPU
+//! that the parked fork needs, so it gives the CPU up if the wait is not short.
 //!
-//! The child's table stays unpublished until the fork takes the lock again.
-//! A file revocation that finds no row for a binding of that table waits,
-//! with its locks released, until the fork publishes or abandons the child
-//! (`forming`), so it never passes over a child that is about to appear.
+//! The child's table stays unpublished until the fork takes the lock again,
+//! and stops forming only there, under the lock that publishes it. So one hold
+//! of the lock finds a child either forming or as a row, or it was abandoned;
+//! two holds can miss it between them. A file revocation that finds a
+//! binding's child forming (`file_map::live_space`), and a shared-memory one
+//! that finds one next in its order (`forming_between`), waits with its locks
+//! released (`wait_for_child`) and looks again.
+//!
+//! These waits are the only ones for a fork. A loop around
+//! `scheduler::yield_current` is none: in a system call that only asks for a
+//! switch, and the parked fork may need this CPU.
 //!
 //! A CLONE_VM thread can fork the table it shares with another row. Fork
 //! checks its PROCESS_MANAGER guard with `after_fork_copy` to serialize
@@ -46,24 +56,27 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::task::scheduler::MAX_CPUS;
 
-/// The root of the address space each CPU has claimed for a fork, or 0.
-static CLAIMS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// How many forks may be between their claim and their child's publication. Another waits (`must_wait`).
+const PLACES: usize = 64;
+
+/// The root of the address space each fork has claimed, or 0.
+static CLAIMS: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 
 /// The root of the address space each CPU is copying, under its mapping
-/// lock exclusive and its page-table lock, or 0. Set only on a CPU whose
-/// `CLAIMS` entry holds the same root.
+/// lock exclusive and its page-table lock, or 0. Set only while an entry of
+/// `CLAIMS` holds the same root.
 static COPYING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// The address space (`ProcessPageTable::address_space`) of the child each
-/// CPU's fork is building, from the claim to the child's publication or
-/// abandonment, or 0.
-static FORMING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// fork is building, from the claim to the child's publication or
+/// abandonment, or 0 for a free place.
+static FORMING: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 
 /// How many entries of `CLAIMS` are set, so a check with no fork anywhere
 /// reads one word.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-fn any_holds(table: &[AtomicU64; MAX_CPUS], root: u64) -> bool {
+fn any_holds(table: &[AtomicU64], root: u64) -> bool {
     ACTIVE.load(Ordering::Acquire) != 0
         && root != 0
         && table.iter().any(|entry| entry.load(Ordering::Acquire) == root)
@@ -78,21 +91,41 @@ pub(crate) fn claimed(root: u64) -> bool {
     any_holds(&CLAIMS, root)
 }
 
-/// Wait, holding no lock, until no fork has claimed the address space rooted
-/// at `root`. The CPU making that copy cannot switch away and gives the claim
-/// up without taking any lock, so the wait ends when the copy does; that CPU
-/// may not wait for its own claim.
+fn free_place() -> Option<usize> {
+    FORMING.iter().position(|place| place.load(Ordering::Acquire) == 0)
+}
+
+/// Whether a fork of the address space rooted at `root` waits for another
+/// (`wait_for_claim`): for one of the same space, or for a place. If not, a
+/// caller that keeps PROCESS_MANAGER may claim it.
+pub(crate) fn must_wait(root: u64) -> bool {
+    claimed(root) || free_place().is_none()
+}
+
+/// Wait, holding no lock, until a fork may claim the address space rooted at
+/// `root`. The caller has no claim of its own.
 pub(crate) fn wait_for_claim(root: u64) {
-    if !claimed(root) {
-        return;
-    }
-    let cpu = crate::task::scheduler::current_cpu();
-    assert!(
-        cpu >= MAX_CPUS || CLAIMS[cpu].load(Ordering::Relaxed) != root,
-        "a fork waited for its own claim"
-    );
-    while claimed(root) {
-        core::hint::spin_loop();
+    wait_while(|| must_wait(root));
+}
+
+/// Wait, holding no lock, until the fork that builds the child table `space`
+/// has published or abandoned it.
+pub(crate) fn wait_for_child(space: u64) {
+    wait_while(|| forming(space));
+}
+
+/// A copy is short, but its fork may be parked on the mapping lock first, and
+/// on this CPU.
+fn wait_while(holds: impl Fn() -> bool) {
+    const SPINS: u32 = 4096;
+    let mut spins = 0;
+    while holds() {
+        spins += 1;
+        if spins < SPINS {
+            core::hint::spin_loop();
+        } else {
+            crate::task::park::retry_pause();
+        }
     }
 }
 
@@ -160,19 +193,25 @@ pub(crate) fn forming(space: u64) -> bool {
             .any(|forming| forming.load(Ordering::Acquire) == space)
 }
 
-/// Under PM, no unpublished fork table can escape a global shm revocation.
-/// The caller releases PM and retries while this is true, allowing a child
-/// whose pages were copied outside PM to publish before the revocation scans.
-pub(crate) fn any_forming() -> bool {
+/// The child table with the lowest number above `after` and below `before`
+/// that a fork is building, under PROCESS_MANAGER. A revocation that takes the
+/// address spaces in the order of their numbers finds it so when the next row's
+/// space is `before`, and waits for it (`wait_for_child`): its pages may have
+/// been copied before its parent lost them.
+pub(crate) fn forming_between(after: u64, before: u64) -> Option<u64> {
     FORMING
         .iter()
-        .any(|space| space.load(Ordering::Acquire) != 0)
+        .map(|space| space.load(Ordering::Acquire))
+        .filter(|&space| after < space && space < before)
+        .min()
 }
 
 /// A fork's claim on its parent's address space, from its taking under
 /// PROCESS_MANAGER to the end of the copy, and on its child's table until the
 /// child is published or abandoned under the lock again.
 pub(crate) struct CopyClaim {
+    place: usize,
+    /// The copying CPU, once `begin_copy` has been called.
     cpu: usize,
     root: u64,
     claimed: bool,
@@ -180,29 +219,24 @@ pub(crate) struct CopyClaim {
 }
 
 impl CopyClaim {
-    /// Claim the address space rooted at `root` for a copy made on this CPU
-    /// into the child table whose address space is `child`. PROCESS_MANAGER
-    /// held; the caller copies with preemption disabled and ends the copy
-    /// before it can switch away.
+    /// Claim the address space rooted at `root` for a copy into the child
+    /// table whose address space is `child`. PROCESS_MANAGER held, under which
+    /// `must_wait` said that the caller need not.
     pub(crate) fn take(root: u64, child: u64) -> Self {
-        let cpu = crate::task::scheduler::current_cpu();
-        assert!(
-            cpu < MAX_CPUS,
-            "fork copy on CPU {} past the claim table",
-            cpu
-        );
-        let previous = CLAIMS[cpu].swap(root, Ordering::AcqRel);
-        assert_eq!(previous, 0, "a CPU makes one fork copy at a time");
-        FORMING[cpu].store(child, Ordering::Release);
+        let place = free_place().expect("a fork claims without a free place");
+        FORMING[place].store(child, Ordering::Release);
+        CLAIMS[place].store(root, Ordering::Release);
         ACTIVE.fetch_add(1, Ordering::AcqRel);
-        Self { cpu, root, claimed: true, copying: false }
+        Self { place, cpu: 0, root, claimed: true, copying: false }
     }
 
     /// The copy now holds the parent's mapping lock exclusive and its
     /// page-table lock: mark it copying until `finish_copy`, which comes
-    /// before either lock is released.
+    /// before either lock is released. Preemption is disabled meanwhile.
     pub(crate) fn begin_copy(&mut self) {
         assert!(self.claimed, "a fork copied after it gave its claim up");
+        self.cpu = crate::task::scheduler::current_cpu();
+        assert!(self.cpu < MAX_CPUS, "fork copy on CPU {} past the table", self.cpu);
         self.copying = true;
         COPYING[self.cpu].store(self.root, Ordering::Release);
     }
@@ -221,7 +255,7 @@ impl CopyClaim {
     pub(crate) fn end_copy(&mut self) {
         self.finish_copy();
         if core::mem::replace(&mut self.claimed, false) {
-            CLAIMS[self.cpu].store(0, Ordering::Release);
+            CLAIMS[self.place].store(0, Ordering::Release);
             ACTIVE.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -233,6 +267,6 @@ impl Drop for CopyClaim {
     /// or abandons the child.
     fn drop(&mut self) {
         self.end_copy();
-        FORMING[self.cpu].store(0, Ordering::Release);
+        FORMING[self.place].store(0, Ordering::Release);
     }
 }

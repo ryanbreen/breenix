@@ -5,9 +5,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+
+
+# The programs of Rust's own tools: rustdoc, clippy-driver, and rustfmt use the driver, the others do not.
+TOOL = re.compile(r'(cargo_fmt|cargo_clippy|clippy_driver|git_rustfmt|rustdoc|rustfmt|rustfmt_format_diff)'
+                  r'(?:_tool_binary)?-[0-9a-f]+')
 
 
 def prepare_bunwind(inputs, lld, *, archive=None, rlib=None):
@@ -38,7 +44,22 @@ def prepare_bunwind(inputs, lld, *, archive=None, rlib=None):
     return output
 
 
-def prepare_stage_two_bunwind(inputs, lld):
+def add_private_core(archive, core, lld):
+    """Put core in bunwind's object, and leave only the names of the C interface global.
+
+    Link-time optimization takes core into a program that has std of its own, without what only
+    bunwind uses, and then the library beside it would define the rest twice."""
+    nm, objcopy = (Path(lld).parent.parent / name for name in ('llvm-nm', 'llvm-objcopy'))
+    whole = archive.with_name('bunwind-hosted.o')
+    subprocess.run([lld, '-r', '--whole-archive', archive, '--no-whole-archive', core, '-o', whole], check=True)
+    symbols = subprocess.check_output([nm, '--extern-only', '--defined-only', '--format=posix', archive], text=True)
+    names = {line.split()[0] for line in symbols.splitlines() if ' T ' in line}
+    subprocess.run([objcopy, *(f'--keep-global-symbol={name}' for name in sorted(names)
+                               if not name.startswith(('_ZN', '_R'))), whole], check=True)
+    return whole
+
+
+def prepare_stage_two_bunwind(inputs, lld, *, own_core=False):
     # An old staticlib's core refers to the panic symbols of its own sysroot.
     # Use the current hosted compiler's core, as in the K7 Cargo link.
     root = Path(__file__).resolve().parents[2]
@@ -55,7 +76,11 @@ def prepare_stage_two_bunwind(inputs, lld):
             f'--remap-path-prefix={root}=/breenix',
             '--out-dir', scratch, source,
         ], check=True, env=env)
-        return prepare_bunwind(inputs, lld, rlib=Path(scratch) / 'libbunwind-hosted.rlib')
+        rlib = Path(scratch) / 'libbunwind-hosted.rlib'
+        if own_core:
+            core, = Path(os.environ['RUSTC_SYSROOT']).glob(f'lib/rustlib/{target.stem}/lib/libcore-*.rlib')
+            return shutil.copyfile(add_private_core(rlib, core, lld), inputs / 'bunwind-hosted.o')
+        return prepare_bunwind(inputs, lld, rlib=rlib)
 
 
 def arm_stage_two(arch):
@@ -63,7 +88,7 @@ def arm_stage_two(arch):
             and os.environ.get('BREENIX_RELEASE_MODE') != 'stage1')
 
 
-def prepare_getrandom(link, inputs, *, arch='x86_64'):
+def prepare_getrandom(link, inputs, *, arch='x86_64', required=True):
     # Ruling 105's custom getrandom provider needs the exact rlib rustc chose.
     def is_getrandom(path):
         if not path.name.startswith('libgetrandom-'):
@@ -85,9 +110,13 @@ def prepare_getrandom(link, inputs, *, arch='x86_64'):
             if (is_getrandom(candidate) and record.is_file()
                     and json.loads(record.read_text())['rustflags'] == flags):
                 matches.append(candidate)
+        if not matches and not required:
+            return None
         if len(matches) != 1:
             raise ValueError(f'expected one getrandom 0.3.3 rlib for the hosted stage-2 flags, found {len(matches)}')
         provider, = matches
+    if provider is None and not required:
+        return None
     if provider is None:
         raise ValueError('the hosted link has no getrandom 0.3.3 rlib')
     rustc = os.environ['X2_RUSTC']
@@ -177,7 +206,8 @@ def main(args):
         re.fullmatch(r'librustc_driver-[0-9a-f]+\.so', Path(arg).name) for arg in link
     )
     cargo = not shared and re.fullmatch(r'cargo(?:-[0-9a-f]+)?', output.name)
-    if not (driver or executable or cargo):
+    tool = not shared and TOOL.fullmatch(output.name)
+    if not (driver or executable or cargo or tool):
         os.execv(fallback, [fallback, *fallback_args])
 
     inputs = Path(os.environ['BREENIX_KD_BUILD_DIR'])
@@ -196,7 +226,7 @@ def main(args):
         link = list(without_runpath(link))
         runpath = '$ORIGIN/../lib'
     if arch == 'aarch64':
-        if not cargo:
+        if not cargo and not tool:
             require_bunwind_only(link, lld, 'ARM hosted rustc')
         link.extend(('--fatal-warnings', '-z', 'max-page-size=4096'))
     link.extend(('--no-dependent-libraries', f'--hash-style={hash_style}', '-z', 'now',
@@ -234,12 +264,27 @@ def main(args):
                                      rlib=Path(os.environ['BREENIX_K7_BUNWIND']))))
         map_name = 'cargo'
     else:
+        if tool:
+            # A tool has crates of its own, which unwind and may take random numbers. Several tools
+            # link at the same time.
+            require_bunwind_only(link, lld, tool[1])
+            private = inputs / tool[1]
+            private.mkdir(exist_ok=True)
+            link.extend(('-T', Path(__file__).with_name('kd-bases.ld'), '--fatal-warnings'))
+            random = prepare_getrandom(link, private, arch=arch, required=False)
+            if random:
+                link.append(random)
+            if arm_stage_two(arch):
+                alone = not any(Path(arg).name.startswith('librustc_driver-') for arg in link)
+                link.append(prepare_stage_two_bunwind(private, lld, own_core=alone))
+            else:
+                link.append(prepare_bunwind(private, lld, archive=Path(os.environ['BREENIX_X2_BUNWIND'])))
         if arch == 'aarch64':
             link.append('--no-pie')
         link.extend((inputs / 'breenix-crt.o', '--allow-shlib-undefined',
                      '--image-base=0x40000000',
                      '--dynamic-linker=/lib/ld-breenix.so'))
-        map_name = 'rustc'
+        map_name = tool[1] if tool else 'rustc'
     link.extend(('--push-state', '--no-as-needed', inputs / 'libc.so', '--pop-state',
                  f'-Map={maps / (map_name + ".map")}'))
     os.execv(lld, [lld, *map(str, link)])

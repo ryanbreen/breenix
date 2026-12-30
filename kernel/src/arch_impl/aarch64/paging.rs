@@ -49,7 +49,7 @@ const DESC_ATTR_DEVICE: u64 = 0 << 2;
 const DESC_ATTR_NORMAL: u64 = 1 << 2;
 
 // Software-available bits for kernel use
-const DESC_SW_COW: u64 = 1 << 55;
+pub(super) const DESC_SW_COW: u64 = 1 << 55;
 
 /// Our internal flag representation (matches arch_stub.rs for consistency)
 const FLAG_PRESENT: u64 = 1 << 0;

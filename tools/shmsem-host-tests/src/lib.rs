@@ -184,6 +184,11 @@ thread_local! {
     static ACTIVITY_THREAD:std::cell::RefCell<task::thread::Thread>=const{std::cell::RefCell::new(task::thread::Thread{cpu_account:Some(task::thread::CpuAccount{process_id:77})})};
 }
 pub mod task {
+    pub mod park {
+        pub fn retry_pause() {
+            std::thread::yield_now();
+        }
+    }
     pub mod waitqueue {
         pub enum WaitQueue {}
     }
@@ -599,6 +604,8 @@ pub mod memory {
             Resolved,
             Signal(u32),
             OutOfMemory,
+            Again,
+            Moving,
         }
         impl FaultOutcome {
             pub fn delivered(self) -> Self {
@@ -1779,7 +1786,6 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     assert!(memory::fork_copy::claimed(0x1000));
     assert!(!memory::fork_copy::copying(0x1000));
     assert!(memory::fork_copy::forming(0x2000));
-    assert!(memory::fork_copy::any_forming());
     // A claim alone refuses no mutator; the copy, inside it, does.
     ParentTable.assert_not_copying();
     claim.begin_copy();
@@ -1791,9 +1797,9 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     claim.end_copy();
     memory::fork_copy::wait_for_claim(0x1000);
     assert!(!memory::fork_copy::claimed(0x1000));
-    assert!(memory::fork_copy::any_forming());
+    assert!(memory::fork_copy::forming(0x2000));
     drop(claim);
-    assert!(!memory::fork_copy::any_forming());
+    assert!(!memory::fork_copy::forming(0x2000));
 }
 #[test]
 fn shrink_crosses_the_invalidation_chunk_boundary() {

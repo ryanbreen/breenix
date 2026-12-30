@@ -146,6 +146,7 @@ pub mod address_space {
         pub memory_locks: crate::process::MemoryLocks,
     }
     pub struct AddressSpace {
+        id: u64,
         mapping: RwLock<Mapping>,
         tables: Mutex<Tables>,
     }
@@ -153,8 +154,11 @@ pub mod address_space {
     pub type MappingWrite<'a> = RwLockWriteGuard<'a, Mapping>;
     pub type TablesGuard<'a> = MutexGuard<'a, Tables>;
     impl AddressSpace {
+        /// Numbered as the kernel's are: upward, and none used twice.
         pub fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             Self {
+                id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 mapping: RwLock::new(Mapping {
                     vmas: Vec::new(),
                     mmap_hint: crate::memory::layout::MMAP_REGION_END,
@@ -165,6 +169,9 @@ pub mod address_space {
                     memory_locks: crate::process::MemoryLocks::default(),
                 }),
             }
+        }
+        pub fn id(&self) -> u64 {
+            self.id
         }
         pub fn read(&self) -> MappingRead<'_> {
             self.mapping.read().unwrap()

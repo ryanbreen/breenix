@@ -2,9 +2,10 @@
 
 Run the stager on the Mac with Python 3.11 or later and the Rust host toolchain's
 `llvm-tools` component. It consumes retained E25 artifacts. The K5, K6, K7 and
-hosted libc pins are under `toolchain/rust-host/`, and `e6/<arch>.json` there
-pins the tool target, linker and runtime. The same directory holds the
-`devbox-x86_64.json` pins for the linker and loader from the E25 self-host
+hosted libc pins are under `toolchain/rust-host/`, `e6/<arch>.json` there
+pins the tool target, linker and runtime, and `developer/<arch>.json` pins the
+compiler, its tools, and the libraries for programs written on Breenix. The same
+directory holds the `devbox-x86_64.json` pins for the linker and loader from the E25 self-host
 companion. The stager refuses a file that differs from its repository pin.
 
 ```sh
@@ -18,18 +19,38 @@ scripts/devbox/toolchain.py stage --arch x86_64 --out "$out"
 `userspace/programs/build.sh --arch aarch64` and `--rust-link`, `--kd-libc` and
 `--kd-loader` in turn.
 
-The command prints the version directory name. Use `--artifacts`, `--sysroot`,
+The command prints the version directory name. Use `--developer`, `--sysroot`,
 `--fixture`, `--cargo`, `--bld` and `--kd` to point at retained artifacts when
 they are outside the default build directories. The `--bld` directory contains
 `bld`, and the `--kd` directory contains `ld-breenix.so` and `libc.so`.
 
 The version contains `bin/`, `lib/`, both target specs and the tool target's
-sysroot. Its `MANIFEST.json` records the fork commit and each payload's size,
+sysroot. It is also an ordinary Rust toolchain of the host
+`<arch>-breenix-hosted`, whose library is in `lib/rustlib`. Its
+`MANIFEST.json` records the fork commit and each payload's size,
 mode and SHA-256. The version's manifest hash covers that JSON before adding
 the `id` field. Each version keeps a separate runtime copy in
 `"${out%/*}/runtime/$id"`. For an existing installation staged with the old
 architecture-named runtime directory, stage its pinned artifacts under a fresh
 output parent to create the versioned copy without modifying the box.
+
+## Build the developer tools
+
+rustc, rustdoc, clippy, and rustfmt share one `librustc_driver`, so they come from one
+build, `scripts/rust-host/rebuild_hosted_rustc.py k5 ARCH --tools`, whose inputs the
+[K5 record](../../toolchain/rust-host/k5/README.md#rebuild-a-historical-hosted-link-set)
+describes: a stage-1 build for x86-64, and `--mode pgo` for ARM64.
+`scripts/rust-host/developer_sysroot.py build` makes the host's library: std with
+backtraces, `proc_macro`, and `test`. Its `capture` then puts both and `bld` in one
+folder, and writes the pins. A library that lacks a crate is refused, there and by
+the stager:
+
+```sh
+scripts/rust-host/developer_sysroot.py build --arch "$arch" --twin "$mac_rustc" \
+    --libc "$capture/lib/tools/libc.a" --libc-so "$runtime/libc.so" --out "$library"
+scripts/rust-host/developer_sysroot.py capture --arch "$arch" --tools "$rebuilt/stage" \
+    --library "$library" --bld "$bld" --out "$developer"
+```
 
 ## Move the x86-64 Rust library
 
@@ -47,10 +68,10 @@ makes the new toolchain, in about two minutes, with no box and no boot:
 scripts/devbox/toolchain.py renew  # --version DIR, or BREENIX_E6_DEVBOX
 ```
 
-The compiler, Cargo, linker, and runtime stay the same, so they come from the
+The compiler, its tools, Cargo, linker, and runtime stay the same, so they come from the
 version it replaces, which stays beside the new one. It writes
-`toolchain/rust-host/e6/x86_64.json` and the pins in `bcargo`: run it in your
-own worktree, and commit both. Then replay the x86-64 self-host and D1 Mac
+`toolchain/rust-host/e6/x86_64.json`, `toolchain/rust-host/developer/x86_64.json`, and the pins in
+`bcargo`: run it in your own worktree, and commit all three. Then replay the x86-64 self-host and D1 Mac
 receipts under `toolchain/rust-host/`, and set `BREENIX_E6_DEVBOX` to the new
 version.
 
@@ -158,11 +179,18 @@ and runtime together on rollback.
 
 ## Use the selected toolchain
 
-`/usr/bin/rustc` and `/usr/bin/cargo` run the tools of the version that
-`/opt/breenix/rust/CURRENT` names, and say so where there is none. rustc builds for
-the machine it runs on, with the version's own library and linker, unless
-`--target` names another target. So `cargo run` works as elsewhere. The scripts are
-in [userspace/programs/share/rust](../../userspace/programs/share/rust). A build that
+`/usr/bin/rustc`, `cargo`, `rustdoc`, `rustfmt`, `cargo-fmt`, `clippy-driver`, and
+`cargo-clippy` run the tools of the version that
+`/opt/breenix/rust/CURRENT` names, and say so where there is none. They build for
+the machine they run on, with the version's own library and linker. So `cargo run`,
+`cargo test`, `cargo fmt`, `cargo clippy`, and `cargo doc` work as elsewhere, and
+`RUST_BACKTRACE=1` has names and lines. With `--target <arch>-breenix`, rustc takes the
+library that the commands of Breenix are built with. That one has no `test` and no
+backtraces, and rustdoc and clippy do not take it. Without a library for the host in
+`lib/rustlib`, as in a version from before December 29, 2026, rustc compiles for the
+target of the commands alone, so the scripts and the toolchain can come in either order.
+The scripts are in
+[userspace/programs/share/rust](../../userspace/programs/share/rust). A build that
 wants to choose the flags itself, as `bdev build` does, invokes
 `/opt/breenix/rust/<id>/bin/rustc` and `/opt/breenix/rust/<id>/bin/cargo`, and sets
 `RUST_TARGET_PATH` to `/opt/breenix/rust/<id>/targets`.
