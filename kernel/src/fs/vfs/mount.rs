@@ -954,14 +954,13 @@ pub fn ends_now(number: usize) -> Option<bool> {
     Some(shown.any(Entry::is_ending))
 }
 
-/// What a call on `fs` said, for a caller that gives it to a program. After the EIO of a
-/// filesystem that has stopped for good (`FileSystem::failure`) somebody knows of it, and its
-/// unmount need not say it again (`unmount`).
-pub fn heard<T>(fs: &Arc<dyn FileSystem>, said: Result<T, Errno>) -> Result<T, Errno> {
+/// What a call on `fs`, whose files have the `VNode::mount` `storage`, said, for a caller that
+/// gives it to a program. After the EIO of a filesystem that has stopped for good
+/// (`FileSystem::failure`) somebody knows of it, and its unmount need not say it again
+/// (`unmount`).
+pub fn heard<T>(storage: usize, fs: &dyn FileSystem, said: Result<T, Errno>) -> Result<T, Errno> {
     if matches!(said, Err(Errno(EIO))) && fs.failure().is_some() {
-        let table = mount_table();
-        let this = |entry: &&MountPoint| matches!(&entry.backend, Backend::Fs(other) if Arc::ptr_eq(other, fs));
-        table.iter().find(this).inspect(|entry| entry.tell());
+        mount_table().iter().find(|entry| entry.storage() == storage).inspect(|entry| entry.tell());
     }
     said
 }

@@ -5084,14 +5084,14 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
     // file once (docs/plans/e3-page-cache.md 11.6).
     let result = match &entry.kind {
         FdKind::RegularFile(file) => {
-            crate::fs::vfs::mount::heard(&file.open.fs, file.open.fsync(false))
+            crate::fs::vfs::mount::heard(file.open.node.mount, &*file.open.fs, file.open.fsync(false))
         }
         FdKind::Directory(dir) => {
             let (fs, node) = {
                 let dir = dir.lock();
                 (dir.open.fs.clone(), dir.open.node.clone())
             };
-            crate::fs::vfs::mount::heard(&fs, fs.fsync(&node, false))
+            crate::fs::vfs::mount::heard(node.mount, &*fs, fs.fsync(&node, false))
         }
         _ => return SyscallResult::Err(super::errno::EINVAL as u64),
     };
@@ -5358,7 +5358,10 @@ pub fn sys_syncfs(fd: i32) -> SyscallResult {
             };
         }
     }
-    match held_filesystem(&entry).map_or(Ok(()), |fs| crate::fs::vfs::mount::heard(&fs, fs.sync())) {
+    let sync = |(storage, fs): (usize, alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>)| {
+        crate::fs::vfs::mount::heard(storage, &*fs, fs.sync())
+    };
+    match held_filesystem(&entry).map_or(Ok(()), sync) {
         Ok(()) => SyscallResult::Ok(0),
         Err(error) => SyscallResult::Err(error.into()),
     }
@@ -5405,16 +5408,22 @@ pub fn sys_sync_file_range(fd: i32, offset: i64, count: i64, flags: u32) -> Sysc
     }
 }
 
-/// The filesystem that holds the open file: a FIFO's and a device's by its name on
-/// a volume too. A socket, a pipe, and what is in /proc or /dev have none.
-pub(super) fn held_filesystem(entry: &crate::ipc::fd::FileDescriptor) -> Option<alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>> {
+/// The filesystem that holds the open file, and the `VNode::mount` of its files: a
+/// FIFO's and a device's by its name on a volume too. A socket, a pipe, and what is in /proc or /dev have none.
+pub(super) fn held_filesystem(
+    entry: &crate::ipc::fd::FileDescriptor,
+) -> Option<(usize, alloc::sync::Arc<dyn crate::fs::vfs::FileSystem>)> {
+    let of = |node: &crate::fs::vfs::VNode| (node.mount, node.filesystem.clone());
     match &entry.kind {
-        FdKind::RegularFile(file) => Some(file.open.fs.clone()),
-        FdKind::Directory(dir) => Some(dir.lock().open.fs.clone()),
-        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
-            crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| node.filesystem.clone())
+        FdKind::RegularFile(file) => Some((file.open.node.mount, file.open.fs.clone())),
+        FdKind::Directory(dir) => {
+            let dir = dir.lock();
+            Some((dir.open.node.mount, dir.open.fs.clone()))
         }
-        _ => entry.namespace_node.as_ref().map(|node| node.filesystem.clone()),
+        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
+            crate::arch_without_interrupts(|| fifo.lock().handle.clone()).map(|node| of(&node))
+        }
+        _ => entry.namespace_node.as_ref().map(|node| of(node)),
     }
 }
 

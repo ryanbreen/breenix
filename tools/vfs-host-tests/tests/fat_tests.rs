@@ -1491,8 +1491,7 @@ fn a_failed_filesystem_is_given_up_by_an_unmount_and_with_its_last_user() {
             assert_eq!(fs.service(), Err(Errno(EIO)));
         }
         if told {
-            let fs: Arc<dyn FileSystem> = fs.clone();
-            assert_eq!(registry::heard(&fs, fs.sync()), Err(Errno(EIO)));
+            assert_eq!(registry::heard(4_715, &*fs, fs.sync()), Err(Errno(EIO)));
         }
         let lost = || unmount::kernel::LOST.take().len();
         let user = registry::pin(4_715).unwrap();
