@@ -229,7 +229,7 @@ impl Channel {
         // After the last close there is no one to tell of an error: a user who
         // wanted to know has flushed.
         // One that was not written is not synced, as a sync can wait for a thaw.
-        let synced = if writes.any() { writes.sync(&file, true) } else { Ok(()) };
+        let synced = if writes.bytes != 0 { patiently(|| file.sync()) } else { Ok(()) };
         drop(file);
         drop(worker);
         if stopping {
@@ -242,16 +242,12 @@ impl Channel {
 #[derive(Default)]
 struct Unsynced {
     bytes: u64,
-    /// The next sync reports it too: a caller that kept a failed write's
+    /// The next flush reports it too: a caller that kept a failed write's
     /// error to itself still learns that some of its data is missing.
     failed: Option<BlockError>,
 }
 
 impl Unsynced {
-    fn any(&self) -> bool {
-        self.bytes != 0 || self.failed.is_some()
-    }
-
     fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
         let call = |once: &dyn Fn() -> Result<(), BlockError>| if patient { patiently(once) } else { once() };
         // A caller that is not patient makes a write that found no memory again,

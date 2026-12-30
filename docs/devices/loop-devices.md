@@ -45,7 +45,7 @@ the file below it. The partitions go with the file.
 | `LOOP_CTL_REMOVE` | The number, whose node is gone. EBUSY while the device is open, has a file, or is still closing one, ENODEV if it does not exist |
 | `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file or is still closing the last one, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file or its filesystem is frozen |
 | `LOOP_CONFIGURE` | The same with the block size, offset, limit, name, `LO_FLAGS_READ_ONLY`, `LO_FLAGS_AUTOCLEAR`, and `LO_FLAGS_PARTSCAN` in one step |
-| `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. EIO if that sync, or an earlier write that no flush reported, failed; the file is detached even so. It waits as long as that sync does, for the thaw of a frozen filesystem too, and other devices do not wait with it |
+| `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. If that sync fails, the request gives its error, EIO or ENOSPC, and the file is detached even so. A write that failed earlier, as when the file's filesystem was full (ENOSPC), has told its writer, and does not fail the detach. It waits as long as that sync does, for the thaw of a frozen filesystem too, and other devices do not wait with it |
 | `LOOP_GET_STATUS64`, `LOOP_SET_STATUS64` | The offset, limit, name, and flags. Setting changes the autoclear and partition scan flags and no other. A new offset or limit is EBUSY while the device is in use (below) |
 | `LOOP_SET_CAPACITY` | Read the file's length again. A mounted device can grow, unless into bytes that are mounted through another device (EBUSY), and shrinking one that is in use is EBUSY |
 | `LOOP_SET_BLOCK_SIZE` | 512, 1024, 2048, or 4096, else EINVAL. A change is EBUSY while the device is in use |
@@ -163,7 +163,8 @@ caller's memory. Init does not shut the machine down while such a process is lef
 
 A flush of the device is an fsync of the file, and it returns after the file's data and length are durable. The inner
 filesystem orders its commits by those flushes, as on a disk. A write the outer filesystem refuses (no space, or an
-I/O error) reaches the inner one as an I/O error, and the next flush reports it as well. The device keeps its own
+I/O error) reaches the inner one as an I/O error, and the next flush reports it as well. A write(2) or fsync(2) of
+the device's node says ENOSPC when it was the room. The device keeps its own
 count of the errors it has seen, so an fsync(2) through the caller's descriptor does not take one from it, and each
 flush after the outer filesystem has failed is an error. BreenFS then fails the
 inner mount rather than publish a commit it could not write. A full outer volume is the usual way to meet this, and

@@ -20,7 +20,11 @@ pub enum Error {
 
 impl From<BlockError> for Error {
     fn from(error: BlockError) -> Self {
-        if error == BlockError::OutOfMemory { Self::NoMemory } else { Self::Device }
+        match error {
+            BlockError::OutOfMemory => Self::NoMemory,
+            BlockError::BackingFull => Self::NoSpace,
+            _ => Self::Device,
+        }
     }
 }
 

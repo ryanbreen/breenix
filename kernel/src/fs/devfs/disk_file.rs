@@ -469,7 +469,7 @@ impl IpcFile for DiskFile {
     }
 
     fn sync(&self) -> Result<(), u64> {
-        self.device.flush().map_err(|_| EIO as u64)
+        self.device.flush().map_err(|error| errno(error.into()))
     }
 }
 
