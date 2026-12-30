@@ -1927,6 +1927,8 @@ impl Supervisor {
         if self.listener.is_none() || !self.has_name() {
             let (listener, socket) = open_control(&mut self.notices)?;
             (self.listener, self.socket) = (Some(listener), socket);
+            // It was in the folder too, and without it a kernel with a power token refuses each shutdown.
+            self.shutdown_nonce_ready = false;
         }
         let statuses: Vec<Status> = self
             .entries

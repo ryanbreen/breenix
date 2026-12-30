@@ -69,6 +69,7 @@ struct Supervisor {
     scope: Scope, publish: bool, entries: Vec<Entry>, facts: services::Supervisor, listener: Option<UnixListener>,
     connections: Vec<Connection>, answers: Vec<(UnixStream, String)>, changed: bool, unrecorded: Option<(u64, String)>,
     notices: Notices, level: u8, shutdown: Option<(u64, u8, u64)>, boot_id: String, absent: String, socket: (u64, u64),
+    shutdown_nonce_ready: bool,
 }
 impl Supervisor {
     fn begin_shutdown(&mut self, command: u64, _: bool, _: bool) { self.shutdown = Some((command, 0, 0)); }
@@ -124,7 +125,7 @@ fn system_of(name: &str, disabled: &str, table: &str) -> Supervisor {
         facts: services::Supervisor { pid: 1, began_ms: 0, entropy_ms: 1, network_ms: 0 },
         listener: None, connections: vec![], answers: vec![], changed: true, unrecorded: None,
         notices: Notices { console_owned: false, lines: vec![] }, level: b'3', shutdown: None, boot_id: String::new(),
-        absent: String::new(), socket: (0, 0),
+        absent: String::new(), socket: (0, 0), shutdown_nonce_ready: false,
     };
     init.write_state().unwrap();
     init
@@ -373,8 +374,10 @@ fn the_folder_and_the_socket_are_made_anew_when_they_are_gone() {
         assert!(std::fs::exists(state()).unwrap());
     };
     init.pass();
+    init.shutdown_nonce_ready = true;
     std::fs::remove_dir_all(&run).unwrap();
     init.pass();
+    assert!(!init.shutdown_nonce_ready, "the kernel would refuse a shutdown");
     answers(&mut init);
     // Somebody else's socket is not init's, and neither is a file in the place of the folder, which stays as it is.
     std::fs::remove_file(here(services::SOCKET)).unwrap();

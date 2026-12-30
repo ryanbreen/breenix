@@ -41,7 +41,7 @@ system.
 People sign in at getty, sshd, or bdm. While none of them runs or is about to, whether it is disabled,
 missing here, waits for half a minute, or ends at once each time, init has a login of its own on the
 console, console_login, and says there and in /var/log/init.log why. That one ends when another one has run for ten seconds, or
-waits for the console, and nobody is signed in there.
+waits for the console, and nobody is signed in there. svc shows it, and cannot stop it.
 .PP
 What a service prints goes to /var/log/NAME.log. Init starts a new one at 256 KiB, and
 keeps four older ones, so no file of
