@@ -2457,7 +2457,7 @@ filesystem's directory otherwise; the kernel gives `/home` its `nosuid,nodev` op
 cases, and `proc-dev/home-nodev-device-eacces` makes its device node there.
 `proc-dev/net-alias` and `proc-dev/net-arp` work on the alias `eth0:kg` in a documentation network
 (RFC 5737) and remove it, so the address a target is reached through stays. `proc-dev/net-dhcp` only
-reads the lease. `--case net-config` selects `net-interfaces`, `net-alias`, `net-proc`, `net-arp`,
+reads the lease. `--case net-config` selects `net-interfaces`, `net-alias`, `net-loopback-mtu`, `net-proc`, `net-arp`,
 `net-dhcp`, and `proc-dev/spawn-arguments`.
 `--case net-raw` selects the three `icmp-` cases, `proc-dev/socket-options`, and `proc-dev/tcp-urgent`;
 `--case net-raw-errors` selects `icmp-errors` and `tcp-urgent` alone.

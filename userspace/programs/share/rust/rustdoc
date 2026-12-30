@@ -1,0 +1,9 @@
+#!/bin/sh
+# rustdoc of the selected toolchain: scripts/devbox/README.md.
+all=/opt/breenix/rust
+version=$(cat "$all/CURRENT" 2> /dev/null)
+if [ -z "$version" ] || [ ! -x "$all/$version/bin/rustdoc" ]; then
+    echo "rustdoc: there is no Rust toolchain with rustdoc in $all" >&2
+    exit 127
+fi
+exec "$all/$version/bin/rustdoc" "$@"

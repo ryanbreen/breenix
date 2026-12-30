@@ -16,7 +16,7 @@ use super::counters::{self, Mib};
 use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
-use super::interface::{Link, LOOPBACK_MTU};
+use super::interface::Link;
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary, Trust};
@@ -111,7 +111,8 @@ impl Fit {
 /// The most a packet to `dst` may have, sent as `fit` says.
 pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
     let path = if *dst == ipv6::LOOPBACK || is_own(dst) {
-        LOOPBACK_MTU
+        // This host's other addresses stay when `lo` has no room for IPv6.
+        super::config().loopback_mtu.max(ipv6::MIN_MTU as u32)
     } else {
         let learned = if fit.mode == pmtu::PROBE { None } else { super::learned_path_mtu(*dst) };
         learned.unwrap_or(u16::MAX).min(link_mtu()).into()
@@ -548,7 +549,8 @@ fn route_output(
     };
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
-        if !super::config().loopback_up {
+        let config = super::config();
+        if !(if link == Link::Loopback { config.loops6() } else { config.loopback_up }) {
             return Err(TxError::NoRoute);
         }
         return packets()?.into_iter().try_for_each(|packet| {

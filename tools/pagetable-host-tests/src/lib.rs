@@ -44,6 +44,11 @@ pub mod memory {
 
 /// The CPU a check's thread stands for, as `fork_copy` reads it.
 pub mod task {
+    pub mod park {
+        pub fn retry_pause() {
+            std::thread::yield_now();
+        }
+    }
     pub mod scheduler {
         use std::cell::Cell;
 

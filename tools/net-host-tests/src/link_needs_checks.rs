@@ -43,7 +43,7 @@ fn index_of(table: &mut Table, label: &str) -> Result<i32, i32> {
 #[test]
 fn a_downed_interface_takes_a_new_name_every_request_then_uses() {
     let mut table = Table::new();
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.set_address(&name("eth0:1"), [198, 51, 100, 7]).unwrap();
     // netdevice(7): only while the interface is down.
     assert_eq!(rename(&mut table, "eth0", "net0"), Err(EBUSY));

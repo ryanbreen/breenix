@@ -39,7 +39,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     }
     if suite == "users" && only == Some("net-config") {
         return Some(&[
-            "proc-dev/net-interfaces", "proc-dev/net-alias", "proc-dev/net-proc",
+            "proc-dev/net-interfaces", "proc-dev/net-alias", "proc-dev/net-loopback-mtu", "proc-dev/net-proc",
             "proc-dev/net-arp", "proc-dev/net-dhcp", "proc-dev/spawn-arguments",
         ]);
     }

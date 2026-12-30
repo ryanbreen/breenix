@@ -229,7 +229,7 @@ struct FaultPath {
 const FAULT_PATHS: &[FaultPath] = &[
     FaultPath {
         file: "kernel/src/interrupts.rs",
-        roots: &["handle_cow_fault", "file_mapping_fault", "handle_stack_growth"],
+        roots: &["handle_cow_fault", "file_mapping_fault", "handle_stack_growth", "copy_fault_raced_mapping"],
         takes_mapping_lock: true,
     },
     FaultPath {
@@ -238,7 +238,7 @@ const FAULT_PATHS: &[FaultPath] = &[
             "file_mapping_fault",
             "handle_stack_growth_arm64",
             "handle_cow_fault_arm64",
-            "el0_fault_raced_mapping",
+            "fault_raced_mapping",
         ],
         takes_mapping_lock: true,
     },

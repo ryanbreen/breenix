@@ -367,6 +367,8 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         if name == "localtime" && read_kind(&etc.join(ZONE))?.is_some_and(|zone| files.get(ZONE) != Some(&zone)) { continue; }
         let target = |writer: &mut Writer| writer.parents(out, name, true);
         if !exists(&path)? {
+            // Who removes this list keeps everybody but root from at(1). Its return would let them in again.
+            if name == "at.deny" && previous.1.contains_key(name) { continue; }
             let target = target(&mut writer)?;
             // One that somebody makes meanwhile is a local file as any other.
             if writer.create(&target, bytes, *mode)? { continue; }
@@ -519,14 +521,22 @@ pub fn sshd_settings(root: &Path) -> Result<()> {
 
 /// Make each directory, log, and link of the layout table that the machine lacks: what is in /run,
 /// which starts empty, and what an older image did not have. What is there stays as it is. The
-/// reconciliation brings the files and links of /etc, and [`folders`] its directories.
+/// reconciliation brings the files and links of /etc, and [`complete`] its directories.
 fn add_missing(root: &Path, layout: &str) -> Result<()> {
     add(root, layout.lines().filter(|line| !of_etc(line)))
 }
 
-/// Make each directory of /etc in the layout table that the machine lacks. Not for a trial.
-pub fn folders(root: &Path, layout: &str) -> Result<()> {
-    add(root, layout.lines().filter(|line| of_etc(line) && line.starts_with("dir ")))
+/// Give the machine the groups of the layout table that it lacks, and the directories of /etc and /var:
+/// a program that a sync brings needs them before the next start. Not for a trial.
+pub fn complete(root: &Path, layout: &str) -> Result<()> {
+    add(root, layout.lines().filter(|line| line.starts_with("dir etc/") || line.starts_with("dir var/")))?;
+    let mut groups = Vec::new();
+    for line in layout.lines().filter_map(|line| line.strip_prefix("group ")) {
+        let (name, gid) = line.split_once(' ').ok_or("invalid layout group")?;
+        groups.push((name, gid.parse().map_err(|_| "invalid layout group")?));
+    }
+    if groups.is_empty() { return Ok(()); }
+    crate::accounts::system_groups(root, &groups)
 }
 
 fn of_etc(line: &str) -> bool {
@@ -580,17 +590,18 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         let report = selected(root, false)?;
         // A trial leaves /etc alone.
         if !report.staged {
-            folders(root, layout)?;
             name_servers(root)?;
         }
         link_home_commands(root, layout)?;
+        if !report.staged { complete(root, layout)?; }
         return Ok(report);
     }
     // Existing generations may predate new standard directories and log modes.
     // Account contents remain governed by the machine-owned reconciliation rule.
     for line in layout.lines() {
         let row: Vec<_> = line.split_whitespace().collect();
-        if row.len() != 5 || !matches!(row[0], "dir" | "file") { continue; }
+        // The kernel's own mounts are on dev, proc, and sys by now.
+        if row.len() != 5 || !matches!(row[0], "dir" | "file") || matches!(row[1], "dev" | "proc" | "sys") { continue; }
         let path = root.join(row[1]);
         let mode = u32::from_str_radix(row[2], 8).map_err(|_| "invalid layout mode")?;
         let id = |column: usize| row[column].parse::<u32>().map(Some).map_err(|_| "invalid layout owner");
@@ -598,8 +609,9 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
         if row[0] == "dir" {
             if !exists(&path)? { io(fs::create_dir(&path), &path)?; }
             if !io(fs::symlink_metadata(&path), &path)?.is_dir() { return Err("layout directory is not a directory".into()); }
-            io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
+            // The mode comes last, because a change of the owner can clear a set-group-ID bit.
             io(std::os::unix::fs::chown(&path, uid, gid), &path)?;
+            io(fs::set_permissions(&path, fs::Permissions::from_mode(mode)), &path)?;
         } else if row[1].starts_with("var/") {
             if !exists(&path)? { io(OpenOptions::new().write(true).create_new(true).mode(mode).open(&path), &path)?; }
             if !io(fs::symlink_metadata(&path), &path)?.is_file() { return Err("layout log is not a regular file".into()); }
@@ -612,6 +624,7 @@ pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     let report = reconcile_selected(root)?;
     name_servers(root)?;
     link_home_commands(root, layout)?;
+    complete(root, layout)?;
     Ok(report)
 }
 
@@ -1286,9 +1299,41 @@ if (!env(\"PATH\")) { env(\"PATH\", \"/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/b
         let table = format!("dir etc 0755 {uid} {gid}\ndir etc/sudoers.d 0750 {uid} {gid}\nfile etc/fstab 0644 {uid} {gid}\n");
         add_missing(&tree.0, &table).unwrap();
         assert!(!tree.0.join("etc/sudoers.d").exists());
-        for _ in 0..2 { folders(&tree.0, &table).unwrap(); }
+        for _ in 0..2 { complete(&tree.0, &table).unwrap(); }
         assert_eq!(mode("etc/sudoers.d"), 0o750);
         assert!(!tree.0.join("etc/fstab").exists());
+    }
+
+    #[test]
+    fn a_machine_gets_the_groups_and_folders_of_new_programs() {
+        let tree = Tree::new();
+        let (uid, gid) = fs::metadata(&tree.0).map(|meta| (meta.uid(), meta.gid())).unwrap();
+        for (name, text) in [("passwd", "root:x:0:0::/root:/bin/sh\n"), ("shadow", "root:*:::::::\n"), ("group", "root:x:0:\nmine:x:4:me\nmail:x:12:")] {
+            tree.put(&format!("etc/{name}"), text.as_bytes());
+        }
+        fs::set_permissions(tree.0.join("etc/shadow"), fs::Permissions::from_mode(0o600)).unwrap();
+        let table = format!("group daemon 1\ngroup adm 4\ngroup mail 8\ndir var 0755 {uid} {gid}\ndir var/spool 0755 {uid} {gid}\ndir var/spool/jobs 2770 {uid} {gid}\n");
+        fs::create_dir(tree.0.join("var")).unwrap();
+        for _ in 0..2 { complete(&tree.0, &table).unwrap(); }
+        assert_eq!(fs::metadata(tree.0.join("var/spool/jobs")).unwrap().mode() & 0o7777, 0o2770);
+        assert_eq!(tree.read("etc/group"), b"root:x:0:\nmine:x:4:me\nmail:x:12:\ndaemon:x:1:\n");
+        // A name for display need not be UTF-8, which only a change of the accounts asks for.
+        tree.put("etc/passwd", b"root:x:0:0:Ren\xe9:/root:/bin/sh\n");
+        complete(&tree.0, &table).unwrap();
+        assert!(complete(&tree.0, &format!("{table}group tty 5\n")).is_err());
+    }
+
+    #[test]
+    fn a_removed_at_deny_does_not_come_back() {
+        let tree = Tree::new();
+        tree.factory("at.deny", b"");
+        tree.apply("old");
+        assert_eq!(tree.read("etc/at.deny"), b"");
+        fs::remove_file(tree.0.join("etc/at.deny")).unwrap();
+        for generation in ["new", "newer"] {
+            tree.apply(generation);
+            assert!(!tree.0.join("etc/at.deny").exists());
+        }
     }
 
     #[test]

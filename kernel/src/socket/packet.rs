@@ -521,10 +521,11 @@ impl ProtoOps for PacketSock {
         // index alike.
         match ifindex {
             LOOPBACK_INDEX => {
-                if !crate::net::config().loopback_up {
+                let config = crate::net::config();
+                if !config.loopback_up {
                     return Err(ENETDOWN);
                 }
-                let mtu = crate::net::interface::LOOPBACK_MTU as usize;
+                let mtu = config.loopback_mtu as usize;
                 let frame = self.frame(msg.data, to.as_ref(), protocol, Some([0; 6]), mtu)?;
                 crate::net::loop_frame(&frame, sk).map_err(|_| ENOBUFS)?;
             }

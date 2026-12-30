@@ -4278,9 +4278,17 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
 
 /// Cut what connections send to fit an interface whose MTU is now `mtu`.
 pub(crate) fn limit_mss(mtu: u16) {
+    limit_connections(|remote| wire::mss_limit(mtu, remote));
+}
+
+/// The same for the connections within this host, once `lo`'s MTU is `mtu`.
+pub(crate) fn limit_loopback_mss(mtu: u32) {
+    limit_connections(|remote| wire::loopback_mss_limit(mtu, remote));
+}
+
+fn limit_connections(limit: impl Fn(Ip) -> Option<u16>) {
     each_connection(|conn| {
-        let limit = wire::mss_limit(mtu, conn.id.remote_ip);
-        let Some(mss) = limit.filter(|limit| conn.mss > *limit) else {
+        let Some(mss) = limit(conn.id.remote_ip).filter(|limit| conn.mss > *limit) else {
             return;
         };
         let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;

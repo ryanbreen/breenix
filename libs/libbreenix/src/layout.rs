@@ -14,6 +14,10 @@ pub fn check_setid(root: &std::path::Path, virtual_mounts: bool) -> Result<(), S
         if meta.mode() & 0o6000 != 0 {
             let allowed = TABLE.lines().any(|line| {
                 let row: Vec<_> = line.split_whitespace().collect();
+                if let ["dir", name, mode, uid, gid] = row[..] {
+                    return relative == Path::new(name) && meta.is_dir() && uid.parse() == Ok(meta.uid())
+                        && gid.parse() == Ok(meta.gid()) && u32::from_str_radix(mode, 8) == Ok(meta.mode() & 0o7777);
+                }
                 row.len() == 5 && row[0] == "bin" && !row[1].contains('*')
                     && relative == Path::new(row[2]).join(row[1])
                     && meta.is_file() && meta.uid() == 0 && row[4].parse() == Ok(meta.gid())

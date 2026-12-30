@@ -887,17 +887,20 @@ fn resolve_stale_write_translation(cr3: u64, addr: VirtAddr) -> bool {
         cr3,
         addr,
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
+        false,
     )
 }
 
 /// Whether every level of `cr3`'s tables maps the user page at `addr` with
 /// `needed`; if so, drop this CPU's entry for it and report the fault resolved.
+/// With `copies`, a page marked for copy-on-write counts as writable.
 fn resolve_stale_translation(
     cr3: u64,
     addr: VirtAddr,
     needed: x86_64::structures::paging::PageTableFlags,
+    copies: bool,
 ) -> bool {
-    use crate::memory::process_memory::{descriptor_entry, descriptors};
+    use crate::memory::process_memory::{descriptor_entry, descriptors, is_cow_page, make_private_flags};
     use x86_64::structures::paging::PageTableFlags;
 
     let mut table_phys = cr3 & !0xfff;
@@ -910,7 +913,10 @@ fn resolve_stale_translation(
         // (`memory::fork_copy`).
         let table = unsafe { descriptors(x86_64::PhysAddr::new(table_phys)) };
         let entry = descriptor_entry(table[index].load(core::sync::atomic::Ordering::Relaxed));
-        let flags = entry.flags();
+        let mut flags = entry.flags();
+        if copies && level == 0 && is_cow_page(flags) {
+            flags = make_private_flags(flags);
+        }
         if !flags.contains(needed) || (level > 0 && flags.contains(PageTableFlags::HUGE_PAGE)) {
             return false;
         }
@@ -918,6 +924,39 @@ fn resolve_stale_translation(
     }
     x86_64::instructions::tlb::flush(addr);
     true
+}
+
+/// Whether the user-copy routine's access may run again after a fault that no
+/// step resolved, because the page is mapped for it by now, or marked for
+/// copy-on-write: another thread broke the page's copy meanwhile, and a fork may
+/// have marked it since. Without this look the system call would fail with
+/// EFAULT for a buffer that is there. A fault that got no memory for its copy is
+/// not looked at again (`Regime::step`). A user-mode fault has the same look
+/// where its signal is raised (`page_fault_handler`).
+fn copy_fault_raced_mapping(
+    addr: VirtAddr,
+    error_code: PageFaultErrorCode,
+    cr3: u64,
+    regime: &crate::memory::fault::Regime,
+) -> bool {
+    use crate::memory::address_space::Lookup;
+    use x86_64::structures::paging::PageTableFlags;
+
+    let mut needed = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    if error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
+        needed |= PageTableFlags::WRITABLE;
+    }
+    let Some(space) = fault_space(cr3) else {
+        return false;
+    };
+    crate::memory::fault::retried(false, crate::memory::fault::resolve(regime, space, false, |_mapping| {
+        let _tables = space.tables();
+        if resolve_stale_translation(cr3, addr, needed, true) {
+            Lookup::Resolved
+        } else {
+            Lookup::Unhandled
+        }
+    }))
 }
 
 /// Break copy-on-write for the page at `faulting_addr` in `page_table`, the
@@ -1096,7 +1135,7 @@ extern "x86-interrupt" fn page_fault_handler(
     if (stack_frame.code_segment.0 & 3) == 0 {
         let rip = stack_frame.instruction_pointer.as_u64();
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
-            let regime = crate::memory::fault::Regime::enter(false, may_retry, true);
+            let regime = crate::memory::fault::Regime::enter(false, true, may_retry, true);
             let addr = x86_64::VirtAddr::new(cr2);
             // A page of a shared file mapping that takes no stores yet
             // (`file_map::Stores`) is a write protection fault too.
@@ -1104,7 +1143,8 @@ extern "x86-interrupt" fn page_fault_handler(
                 || (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                     && handle_stack_growth(addr, cr3, false, &regime))
                 || file_mapping_fault(cr2, error_code, cr3, false, &regime)
-                    == crate::memory::file_map::FaultOutcome::Resolved;
+                    == crate::memory::file_map::FaultOutcome::Resolved
+                || copy_fault_raced_mapping(addr, error_code, cr3, &regime);
             drop(regime);
             if !resolved {
                 // SAFETY: redirects this kernel-mode frame to a label in the
@@ -1129,7 +1169,7 @@ extern "x86-interrupt" fn page_fault_handler(
         let from_user = (stack_frame.code_segment.0 & 3) == 3;
         // A user-mode fault may sleep and restart (E2.9); a raw kernel
         // access resolves without waiting, as before.
-        let regime = crate::memory::fault::Regime::enter(from_user, from_user && may_retry, true);
+        let regime = crate::memory::fault::Regime::enter(from_user, false, may_retry, true);
         let outcome = file_mapping_fault(cr2, error_code, cr3, from_user, &regime);
         drop(regime);
         match outcome.delivered() {
@@ -1187,7 +1227,7 @@ extern "x86-interrupt" fn page_fault_handler(
     let is_user_address = accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END;
     let mut signal = crate::signal::constants::SIGSEGV;
     if is_user_address {
-        let regime = crate::memory::fault::Regime::enter(from_userspace, from_userspace && may_retry, true);
+        let regime = crate::memory::fault::Regime::enter(from_userspace, false, may_retry, true);
         let handled = handle_cow_fault(accessed_addr, error_code, cr3, from_userspace, &regime)
             || (from_userspace
                 && !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
@@ -1233,7 +1273,9 @@ extern "x86-interrupt" fn page_fault_handler(
     // the process touching the page in between faults on a not-present entry.
     // When the tables now allow the access the fault was spurious, and the
     // access is retried, as Linux does when the entry is valid by the time it
-    // looks.
+    // looks. So it is when a fork has marked the page again since another thread
+    // broke its copy: the retried write faults on the mark and copies. Without
+    // memory for the copy the fault ends here.
     //
     // Otherwise the fault raises SIGSEGV for the thread, or SIGKILL when it got no
     // memory. When a handler will run, the reschedule vector's return path delivers
@@ -1253,7 +1295,7 @@ extern "x86-interrupt" fn page_fault_handler(
             && accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END
             && fault_space(cr3).is_some_and(|space| {
                 let _tables = space.tables();
-                resolve_stale_translation(cr3, accessed_addr, needed)
+                resolve_stale_translation(cr3, accessed_addr, needed, signal == crate::signal::constants::SIGSEGV)
             });
         let caught = !raced
             && guard.as_mut().is_some_and(|manager| {

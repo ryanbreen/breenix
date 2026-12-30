@@ -36,7 +36,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             // Under the table's lock, so that a lease arriving now finds the
             // address taken (`configure_lease`).
             Change::OwnAddress => dhcp::hold_static(),
-            Change::None | Change::Mtu(_) | Change::Multicast(_) => {}
+            Change::None | Change::Mtu(_) | Change::LoopbackMtu(_) | Change::Multicast(_) => {}
         }
         change
     };
@@ -52,6 +52,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             tcp::limit_mss(mtu);
             inet6::refresh();
         }
+        Change::LoopbackMtu(mtu) => tcp::limit_loopback_mss(mtu),
         Change::Multicast(_) => super::apply_multicast_filter(),
         Change::Up => {
             super::wake_dhcp_worker();
@@ -335,15 +336,13 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
 /// /proc/net/if_inet6: the interfaces' IPv6 addresses (proc_pid_net(5)).
 pub fn proc_net_if_inet6() -> Result<String, i32> {
     let names = names();
-    let loopback_up = super::config().loopback_up;
-    inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+    inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), super::config().loops6())
 }
 
 /// /proc/net/ipv6_route: IPv6's routes.
 pub fn proc_net_ipv6_route() -> Result<String, i32> {
     let names = names();
-    let loopback_up = super::config().loopback_up;
-    inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+    inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), super::config().loops6())
 }
 
 /// /proc/net/igmp6: the groups that `eth0` receives for IPv6.
