@@ -139,7 +139,7 @@ static SUITE: Suite = suite(
             case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
             case("disk-nodes", "Disk and partition nodes are root's alone (EACCES), and their names, numbers, sizes, sector sizes, and ends agree with /proc/partitions", suite_disks::nodes),
             case("disk-stats", "/proc/diskstats gives each disk and partition the 17 iostats fields, and a read of one adds to its own", suite_disks::stats),
-            case("disk-busy", "The disk and partition the root is mounted from refuse even root's open for writing and BLKRRPART (EBUSY), and open for reading", suite_disks::busy),
+            case("disk-busy", "The partition or the disk the root is mounted from refuses even root's open for writing, and its disk O_EXCL and BLKRRPART (EBUSY); both open for reading", suite_disks::busy),
             case("spawn-arguments", "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)", suite_net_config::spawn_arguments),
             case("pipe-size", "F_SETPIPE_SZ sets a power-of-two number of pages that binds writes, refuses a shrink below the queued bytes (EBUSY), and keeps a user within pipe-max-size and, over all their pipes, pipe-user-pages-soft (EPERM) and pipe-user-pages-hard (ENFILE)", suite_proc_needs::pipe_size),
             case("rights-in-flight", "A user has as many descriptors in flight over Unix sockets as RLIMIT_NOFILE and one message past it (ETOOMANYREFS), until they are received or closed", suite_proc_needs::rights_in_flight),

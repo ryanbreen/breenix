@@ -21,6 +21,8 @@ pub trait BlockDevice: Send + Sync {
     fn is_read_only(&self) -> bool { false }
     fn stacked(&self) -> bool { false }
     fn hardware_disk(&self) -> Option<HardwareDisk> { None }
+    fn topology(&self) -> topology::Topology { topology::Topology::plain(self.block_size() as u32) }
+    fn names(&self) -> Option<topology::Names> { None }
 
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
     fn identity(&self) -> usize { self as *const Self as *const () as usize }
@@ -248,13 +250,17 @@ pub mod partition;
 pub mod table;
 #[path = "../../../kernel/src/block/bytes.rs"]
 pub mod bytes;
+#[path = "../../../kernel/src/block/topology.rs"]
+pub mod topology;
+#[path = "../../../kernel/src/block/whole.rs"]
+pub mod whole;
 
 #[path = "../../../kernel/src/block/install.rs"]
 pub mod install;
 
 #[path = "../../../kernel/src/block/write_policy.rs"]
 pub mod write_policy;
-pub use write_policy::HardwareDisk;
+pub use write_policy::{HardwareDisk, Opening};
 
 pub use crate::fs::ext2::cache;
 #[path = "cache_host.rs"]

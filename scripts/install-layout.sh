@@ -83,9 +83,12 @@ if [ -f "$binaries/psh.elf" ]; then
         ln -s ../usr/bin/psh "$root/bin/$name"
     done
 fi
-# The second names of two programs.
+# The second names of programs.
 if [ -f "$binaries/mail.elf" ]; then
     ln -s mail "$root/usr/bin/mailx"
+fi
+if [ -f "$binaries/make.elf" ]; then
+    ln -s make "$root/usr/bin/gmake"
 fi
 # Scripts name bash by this path.
 if [ -f "$binaries/bash.elf" ]; then

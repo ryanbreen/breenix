@@ -528,6 +528,7 @@ bin fsck-ext2 usr/sbin 0755 0
 bin fsck-ext3 usr/sbin 0755 0
 bin fsck-ext4 usr/sbin 0755 0
 bin lsblk usr/bin 0755 0
+bin parted usr/sbin 0755 0
 bin partprobe usr/sbin 0755 0
 bin dosfsck usr/sbin 0755 0
 bin dosfslabel usr/sbin 0755 0

@@ -1,7 +1,13 @@
 //! The partitions a disk's own table describes: a GUID partition table (UEFI
 //! 2.10 section 5.3), or the four primary records of a legacy master boot
-//! record (section 5.2.1). The logical partitions inside an extended one are
-//! not read.
+//! record (section 5.2.1) and the logical partitions inside an extended one.
+//!
+//! An extended partition begins with a sector like a master boot record, whose
+//! records are a logical partition, by its distance from that sector, and a link
+//! to the next such sector, by its distance from the start of the extended
+//! partition. The chain, the numbers from 5 on in its order, and the first 1024
+//! bytes that the extended partition itself has as a node were measured on Linux
+//! with tables that sfdisk(8) wrote.
 
 use super::{claims, gpt, BlockDevice, BlockError};
 use crate::sync::SpinLock;
@@ -13,6 +19,11 @@ use core::cell::Cell;
 /// that stands for a GPT (UEFI 2.10 section 5.2.3).
 const RECORDS: core::ops::Range<usize> = 446..510;
 const PROTECTIVE: u8 = 0xee;
+/// The types of an extended partition: DOS's, the one for large disks, and Linux's.
+const EXTENDED: [u8; 3] = [0x05, 0x0f, 0x85];
+/// The most sectors with records in one extended partition, so that a damaged
+/// chain has an end.
+const MOST_LINKS: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -20,6 +31,12 @@ pub struct Entry {
     pub number: u8,
     pub first: u64,
     pub sectors: u64,
+}
+
+impl Entry {
+    fn overlaps(&self, other: &Self) -> bool {
+        self.first < other.first + other.sectors && other.first < self.first + self.sectors
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +84,15 @@ pub fn read(disk: &dyn BlockDevice) -> Result<Vec<Entry>, Error> {
         }
     } else {
         disk.read_block(0, &mut sector).map_err(unreadable)?;
-        for (number, first, sectors) in legacy(&sector, disk.num_blocks()).into_iter().flatten() {
+        let records = legacy(&sector, disk.num_blocks());
+        for (entry, _) in records.iter().flatten() {
             entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
-            entries.push(Entry { number, first, sectors });
+            entries.push(*entry);
+        }
+        if !overlap(&entries) {
+            for (outer, _) in records.iter().flatten().filter(|(_, kind)| EXTENDED.contains(kind)) {
+                logical(disk, &mut sector, outer, &mut entries)?;
+            }
         }
     }
     // UEFI 2.10 sections 5.2.1 and 5.3 allow no overlap, so this one is damaged.
@@ -80,9 +103,7 @@ pub fn read(disk: &dyn BlockDevice) -> Result<Vec<Entry>, Error> {
 }
 
 fn overlap(entries: &[Entry]) -> bool {
-    entries.iter().enumerate().any(|(at, one)| {
-        entries[..at].iter().any(|two| one.first < two.first + two.sectors && two.first < one.first + one.sectors)
-    })
+    entries.iter().enumerate().any(|(at, one)| entries[..at].iter().any(|two| one.overlaps(two)))
 }
 
 /// A buffer for one of the disk's sectors, if the disk can have a table.
@@ -124,16 +145,21 @@ fn unreadable(error: BlockError) -> Error {
     if error == BlockError::OutOfMemory { Error::NoMemory } else { Error::Unreadable }
 }
 
-/// The used records of a master boot record. A boot sector's code can sit where
+/// The type, the first sector, and the sectors of one record.
+fn fields(record: &[u8]) -> (u8, u64, u64) {
+    let word = |at: usize| u64::from(u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]));
+    (record[4], word(8), word(12))
+}
+
+/// The used records of a master boot record with their types. A boot sector's code can sit where
 /// the records would, so one record that is not valid refuses the four.
-fn legacy(sector: &[u8], blocks: u64) -> [Option<(u8, u64, u64)>; 4] {
+fn legacy(sector: &[u8], blocks: u64) -> [Option<(Entry, u8)>; 4] {
     let mut found = [None; 4];
     if sector[510..512] != [0x55, 0xaa] {
         return found;
     }
     for (index, record) in sector[RECORDS].chunks_exact(16).enumerate() {
-        let word = |at: usize| u64::from(u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]));
-        let (kind, first, sectors) = (record[4], word(8), word(12));
+        let (kind, first, sectors) = fields(record);
         if kind == 0 || sectors == 0 {
             if record.iter().any(|&byte| byte != 0) { return [None; 4]; }
             continue;
@@ -142,9 +168,61 @@ fn legacy(sector: &[u8], blocks: u64) -> [Option<(u8, u64, u64)>; 4] {
         if !matches!(record[0], 0 | 0x80) || kind == PROTECTIVE || first == 0 || first + sectors > blocks {
             return [None; 4];
         }
-        found[index] = Some((index as u8 + 1, first, sectors));
+        found[index] = Some((Entry { number: index as u8 + 1, first, sectors }, kind));
     }
     found
+}
+
+/// Add the logical partitions of the extended one `outer`, which `entries` has,
+/// as far as they are sound: the chain ends at a sector without the signature, at
+/// a partition that leaves the extended one or overlaps another, and at a link
+/// that leads out of it or back. `outer` itself is left with the records at its
+/// start, as a filesystem on it would destroy the others.
+fn logical(disk: &dyn BlockDevice, sector: &mut [u8], outer: &Entry, entries: &mut Vec<Entry>) -> Result<(), Error> {
+    let end = outer.first + outer.sectors;
+    let Some(place) = entries.iter().position(|entry| entry == outer) else { return Ok(()) };
+    entries[place].sectors = outer.sectors.min(1024_u64.div_ceil(sector.len() as u64));
+    let mut seen: Vec<u64> = Vec::new();
+    let mut at = outer.first;
+    while seen.len() < MOST_LINKS && !seen.contains(&at) {
+        seen.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        seen.push(at);
+        disk.read_block(at, sector).map_err(unreadable)?;
+        if sector[510..512] != [0x55, 0xaa] {
+            break;
+        }
+        let mut next = None;
+        for record in sector[RECORDS].chunks_exact(16) {
+            let (kind, first, sectors) = fields(record);
+            if kind == 0 || sectors == 0 {
+                continue;
+            }
+            if EXTENDED.contains(&kind) {
+                next = next.or(Some(outer.first + first));
+                continue;
+            }
+            // Device numbers hold partitions 1 to 255.
+            let last = entries.iter().map(|entry| entry.number).max().unwrap_or(0).max(4);
+            let Some(number) = last.checked_add(1) else { return Ok(()) };
+            let entry = Entry { number, first: at + first, sectors };
+            if first == 0 || entry.first + sectors > end {
+                return Ok(());
+            }
+            if entries[place].overlaps(&entry) && entry.first > outer.first {
+                entries[place].sectors = entry.first - outer.first;
+            }
+            if entries.iter().any(|other| other.overlaps(&entry)) {
+                return Ok(());
+            }
+            entries.try_reserve(1).map_err(|_| Error::NoMemory)?;
+            entries.push(entry);
+        }
+        match next {
+            Some(next) if next > outer.first && next < end => at = next,
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 type Table = Arc<Vec<Entry>>;
@@ -199,10 +277,12 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
 }
 
 /// BLKPG: change the partitions the nodes name. A partition that is mounted
-/// or open for writing is neither deleted nor resized (a writer of the whole
-/// disk is the caller, and does not count); one claimed while this runs finds
-/// the changed table (`claims::find_claimed`), as for `read_again`. An open
-/// for reading keeps the sectors it has, as after BLKRRPART.
+/// or open for writing is not deleted, and keeps all the sectors its user has
+/// (a writer of the whole disk is the caller, and does not count). So it can be
+/// made longer, and as short again as it was. One claimed while this runs finds
+/// the changed table (`claims::find_claimed`), as for `read_again`. Whoever has
+/// the partition keeps the sectors it found there, as after BLKRRPART, and a
+/// new open has the new ones.
 pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
     known(disk)?;
     let mut tables = TABLES.lock();
@@ -217,9 +297,7 @@ pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
         Change::Delete(number) => number,
     };
     let at = entries.iter().position(|entry| entry.number == number);
-    let in_use = |entry: &Entry| {
-        claims::in_use(claims::Extent { disk: whole.disk, first: entry.first, sectors: entry.sectors }, whole)
-    };
+    let extent = |entry: &Entry| claims::Extent { disk: whole.disk, first: entry.first, sectors: entry.sectors };
     match (change, at) {
         (Change::Add(entry), None) => {
             fits(disk, &entry)?;
@@ -228,7 +306,7 @@ pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
         (Change::Add(_), Some(_)) => return Err(Error::Busy),
         (Change::Delete(_) | Change::Resize(_), None) => return Err(Error::Missing),
         (Change::Delete(_), Some(at)) => {
-            if in_use(&entries[at]) {
+            if claims::in_use(extent(&entries[at]), whole) {
                 return Err(Error::Busy);
             }
             entries.remove(at);
@@ -238,7 +316,7 @@ pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
                 return Err(Error::Invalid);
             }
             fits(disk, &entry)?;
-            if in_use(&entries[at]) {
+            if !claims::holds(extent(&entry), extent(&entries[at]), whole) {
                 return Err(Error::Busy);
             }
             entries[at] = entry;
@@ -264,28 +342,38 @@ fn fits(disk: &dyn BlockDevice, entry: &Entry) -> Result<(), Error> {
 }
 
 /// Whether any of these sectors of the disk (`claims::Extent`) are the
-/// persistent install's: in a partition of one of its types, as the table reads
+/// persistent install's (`install`).
+pub fn holds_install(disk: &dyn BlockDevice, extent: claims::Extent) -> Result<bool, Error> {
+    Ok(install(disk)?.iter().any(|part| claims::Extent { disk: extent.disk, ..*part }.overlaps(&extent)))
+}
+
+/// The sectors of the disk that are the persistent install's: the partitions of
+/// one of its types, as the table reads
 /// now. An entry whose range cannot be right counts as everywhere. It
 /// reads past the slots that are given nodes, to the table's end. A primary table
 /// that is damaged or gone leaves the backup, whose header is in the last sector
 /// (UEFI 2.10 section 5.3.2). A sector that cannot be read is an error, and so
 /// is a disk with the signs of a GPT and no good copy of it, so a caller that
 /// must not write to the install can refuse.
-pub fn holds_install(disk: &dyn BlockDevice, extent: claims::Extent) -> Result<bool, Error> {
-    let Some(mut sector) = sector(disk)? else { return Ok(false) };
+pub fn install(disk: &dyn BlockDevice) -> Result<Vec<claims::Extent>, Error> {
+    let Some(mut sector) = sector(disk)? else { return Ok(Vec::new()) };
+    let whole = claims::Extent { first: 0, sectors: u64::MAX, ..disk.extent() };
     let mut damaged = false;
     for lba in [1, disk.num_blocks() - 1] {
         disk.read_block(lba, &mut sector).map_err(unreadable)?;
         if let Ok(header) = gpt::header_at(&sector, lba, disk.num_blocks()) {
-            let mut install = false;
-            let whole = walk(disk, &header, |_, found| {
-                install |= gpt::PERSISTENT_TYPES.contains(&found.type_guid) && match found.last.checked_sub(found.first) {
-                    Some(span) => claims::Extent { first: found.first, sectors: span.saturating_add(1), ..extent }.overlaps(&extent),
-                    None => true,
-                };
+            let mut install = Vec::new();
+            let complete = walk(disk, &header, |_, found| {
+                if gpt::PERSISTENT_TYPES.contains(&found.type_guid) {
+                    install.try_reserve(1).map_err(|_| Error::NoMemory)?;
+                    install.push(match found.last.checked_sub(found.first) {
+                        Some(span) => claims::Extent { first: found.first, sectors: span.saturating_add(1), ..whole },
+                        None => whole,
+                    });
+                }
                 Ok(())
             })?;
-            if whole {
+            if complete {
                 return Ok(install);
             }
         }
@@ -293,7 +381,7 @@ pub fn holds_install(disk: &dyn BlockDevice, extent: claims::Extent) -> Result<b
     }
     disk.read_block(0, &mut sector).map_err(unreadable)?;
     damaged |= sector[510..512] == [0x55, 0xaa] && sector[RECORDS].chunks_exact(16).any(|record| record[4] == PROTECTIVE);
-    if damaged { Err(Error::Unreadable) } else { Ok(false) }
+    if damaged { Err(Error::Unreadable) } else { Ok(Vec::new()) }
 }
 
 #[cfg(test)]
@@ -530,6 +618,73 @@ mod tests {
         }
     }
 
+    /// Records at sector `at`: a type, the first sector, and the sectors.
+    fn records(bytes: &mut [u8], at: usize, records: &[(u8, u32, u32)]) {
+        for (index, &(kind, first, sectors)) in records.iter().enumerate() {
+            record(&mut bytes[at * 512..][..512], index, 0, kind, first, sectors);
+        }
+    }
+
+    #[test]
+    fn an_extended_partition_gives_its_logical_ones_in_the_order_of_the_chain() {
+        let entry = |number, first, sectors| Entry { number, first, sectors };
+        for kind in EXTENDED {
+            // As sfdisk(8) writes them: a partition is counted from its own records, and a link
+            // from the start of the extended partition.
+            let mut bytes = vec![0; 1000 * 512];
+            records(&mut bytes, 0, &[(0x83, 10, 40), (kind, 100, 800)]);
+            records(&mut bytes, 100, &[(0x83, 100, 50), (5, 200, 200)]);
+            records(&mut bytes, 300, &[(0x82, 50, 100), (5, 600, 50)]);
+            records(&mut bytes, 700, &[(0x83, 20, 180)]);
+            assert_eq!(read(&disk(bytes.clone())), Ok(vec![
+                entry(1, 10, 40), entry(2, 100, 2), entry(5, 200, 50), entry(6, 350, 100), entry(7, 720, 180),
+            ]));
+            // What is damaged ends the chain, and what came before it stays.
+            let good = [entry(1, 10, 40), entry(2, 100, 2), entry(5, 200, 50)];
+            for damage in [(0x83, 50, 551), (0x83, 0, 10), (0x83, 900, 1)] {
+                let mut bytes = bytes.clone();
+                records(&mut bytes, 300, &[damage, (5, 600, 50)]);
+                assert_eq!(read(&disk(bytes)).unwrap(), good, "{damage:?}");
+            }
+            bytes[300 * 512 + 510] = 0;
+            assert_eq!(read(&disk(bytes.clone())).unwrap(), good);
+            for link in [800, u32::MAX] {
+                records(&mut bytes, 100, &[(0x83, 100, 50), (5, link, 1)]);
+                assert_eq!(read(&disk(bytes.clone())).unwrap(), good, "{link}");
+            }
+            let failing = Disk { unreadable: Some(100), ..disk(bytes) };
+            assert_eq!(read(&failing), Err(Error::Unreadable));
+        }
+    }
+
+    #[test]
+    fn a_chain_of_logical_partitions_has_an_end() {
+        let numbers = |bytes: Vec<u8>| read(&disk(bytes)).unwrap().iter().map(|entry| entry.number).collect::<Vec<_>>();
+        // One that leads back, to an empty link and to one with a partition.
+        let mut bytes = vec![0; 1000 * 512];
+        records(&mut bytes, 0, &[(5, 100, 800)]);
+        records(&mut bytes, 100, &[(0, 0, 0), (5, 200, 10)]);
+        records(&mut bytes, 300, &[(0x83, 10, 10), (5, 200, 10)]);
+        assert_eq!(numbers(bytes.clone()), [1, 5]);
+        // The next records can be before these.
+        records(&mut bytes, 300, &[(0x83, 10, 10), (5, 50, 10)]);
+        records(&mut bytes, 150, &[(0x83, 1, 10), (5, 200, 10)]);
+        assert_eq!(numbers(bytes), [1, 5, 6]);
+        // One partition right behind the first records.
+        let mut bytes = vec![0; 1000 * 512];
+        records(&mut bytes, 0, &[(5, 100, 800)]);
+        records(&mut bytes, 100, &[(0x83, 1, 10)]);
+        assert_eq!(read(&disk(bytes)).unwrap()[0].sectors, 1);
+        // More than there are numbers for.
+        let mut bytes = vec![0; 2000 * 512];
+        records(&mut bytes, 0, &[(5, 10, 1900)]);
+        for at in 0..300 {
+            records(&mut bytes, 10 + at * 4, &[(0x83, 1, 2), (5, at as u32 * 4 + 4, 4)]);
+        }
+        let numbers = numbers(bytes);
+        assert_eq!((numbers.len(), numbers.last()), (252, Some(&255)));
+    }
+
     #[test]
     fn blkpg_changes_only_the_kernels_copy_of_the_table() {
         let changing = disk(gpt::tests::disk(400, &[part(PLAIN, 1, 100, 199)]));
@@ -549,14 +704,24 @@ mod tests {
         assert_eq!(change(&changing, Change::Resize(entry(3, 300, 10))), Err(Error::Missing));
         change(&changing, Change::Resize(entry(7, 300, 50))).unwrap();
         assert_eq!(known(&changing).unwrap()[1], entry(7, 300, 50));
-        // A partition in use is neither deleted nor resized.
-        let claim = Claim::writer(Extent { disk: changing.identity(), first: 300, sectors: 50 }).unwrap();
-        assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Busy));
-        assert_eq!(change(&changing, Change::Resize(entry(7, 300, 60))), Err(Error::Busy));
-        drop(claim);
+        // A partition in use is not deleted, and never made shorter than it was for its user. It
+        // can be made longer, up to the next one.
+        change(&changing, Change::Add(entry(8, 380, 10))).unwrap();
+        for take in [Claim::writer, Claim::mount, Claim::volume, Claim::swap, Claim::sole] {
+            let claim = take(Extent { disk: changing.identity(), first: 300, sectors: 50 }).unwrap();
+            assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Busy));
+            assert_eq!(change(&changing, Change::Resize(entry(7, 300, 49))), Err(Error::Busy));
+            assert_eq!(change(&changing, Change::Resize(entry(7, 299, 60))), Err(Error::Invalid));
+            assert_eq!(change(&changing, Change::Resize(entry(7, 300, 81))), Err(Error::Busy));
+            change(&changing, Change::Resize(entry(7, 300, 80))).unwrap();
+            assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Busy));
+            change(&changing, Change::Resize(entry(7, 300, 50))).unwrap();
+            drop(claim);
+        }
+        change(&changing, Change::Delete(8)).unwrap();
         // The caller's own whole-disk writer (an O_RDWR open of the disk
         // node) is the one changing the table, as for BLKRRPART.
-        let whole = Claim::writer(changing.extent()).unwrap();
+        let whole = Claim::disk(changing.extent()).unwrap();
         change(&changing, Change::Resize(entry(7, 300, 40))).unwrap();
         change(&changing, Change::Delete(7)).unwrap();
         change(&changing, Change::Add(entry(7, 300, 50))).unwrap();

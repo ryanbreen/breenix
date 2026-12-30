@@ -11,8 +11,10 @@
 //! directory of an attached loop device has the values of losetup(8)'s list,
 //! which any user can read there, while the ioctls are root's.
 //!
-//! A disk says only what its driver knows: there is no `rotational` and no
-//! `queue/physical_block_size` file.
+//! A disk says only what its driver is told (`block::topology`): there is no
+//! `rotational` file, and `device` is there for a disk that gives its names.
+//! `alignment_offset` counts to the next physical block, as on Linux 7.0 for
+//! partitions of a disk with larger ones.
 use super::{number, render, Facts, EISDIR, ENOENT, ENOMEM, ENOTDIR};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
@@ -45,6 +47,16 @@ pub struct Device<'a> {
     /// The bytes in one of its sectors.
     pub sector: u64,
     pub read_ahead_kb: u64,
+    /// The bytes of a physical block, the least and the best request, and what is
+    /// missing from the device's start to the next physical block.
+    pub physical: u32,
+    pub least: u32,
+    pub best: u32,
+    pub misalignment: u32,
+    /// The most bytes of one request.
+    pub most: u64,
+    /// The vendor, and the model of a disk that gives its own. Each can be empty.
+    pub names: Option<(&'a str, &'a str)>,
     /// Its counts, when it is one that has them.
     pub stat: Option<[u64; 17]>,
     pub attached: Option<Attached<'a>>,
@@ -68,21 +80,23 @@ pub enum File {
     Stat,
     Start,
     Partition,
+    AlignmentOffset,
 }
 
-const FILES: [(&str, File); 6] = [
+const FILES: [(&str, File); 7] = [
     ("dev", File::Dev),
     ("size", File::Size),
     ("ro", File::Ro),
     ("stat", File::Stat),
     ("start", File::Start),
     ("partition", File::Partition),
+    ("alignment_offset", File::AlignmentOffset),
 ];
 
 impl File {
     fn of(self, device: &Device<'_>) -> bool {
         match self {
-            Self::Dev | Self::Size | Self::Ro => true,
+            Self::Dev | Self::Size | Self::Ro | Self::AlignmentOffset => true,
             Self::Stat => device.stat.is_some(),
             Self::Start | Self::Partition => device.partition.is_some(),
         }
@@ -93,10 +107,40 @@ impl File {
 pub enum QueueFile {
     LogicalBlockSize,
     ReadAheadKb,
+    PhysicalBlockSize,
+    MinimumIoSize,
+    OptimalIoSize,
+    MaxSectorsKb,
+    /// The same: nothing makes the requests smaller than the driver's.
+    MaxHwSectorsKb,
 }
 
-const QUEUE_FILES: [(&str, QueueFile); 2] =
-    [("logical_block_size", QueueFile::LogicalBlockSize), ("read_ahead_kb", QueueFile::ReadAheadKb)];
+const QUEUE_FILES: [(&str, QueueFile); 7] = [
+    ("logical_block_size", QueueFile::LogicalBlockSize),
+    ("read_ahead_kb", QueueFile::ReadAheadKb),
+    ("physical_block_size", QueueFile::PhysicalBlockSize),
+    ("minimum_io_size", QueueFile::MinimumIoSize),
+    ("optimal_io_size", QueueFile::OptimalIoSize),
+    ("max_sectors_kb", QueueFile::MaxSectorsKb),
+    ("max_hw_sectors_kb", QueueFile::MaxHwSectorsKb),
+];
+
+/// What a disk calls itself, in its `device` directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameFile {
+    Model,
+    Vendor,
+}
+
+const NAME_FILES: [(&str, NameFile); 2] = [("model", NameFile::Model), ("vendor", NameFile::Vendor)];
+
+impl NameFile {
+    /// The name, unless the disk does not give it.
+    fn of<'a>(self, device: &Device<'a>) -> Option<&'a str> {
+        let (vendor, model) = device.names?;
+        Some(if self == Self::Model { model } else { vendor }).filter(|name| !name.is_empty())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoopFile {
@@ -142,6 +186,8 @@ pub enum Storage {
     Subsystem(Number),
     Queue(Number),
     QueueFile(Number, QueueFile),
+    Names(Number),
+    NameFile(Number, NameFile),
     Loop(Number),
     LoopFile(Number, LoopFile),
 }
@@ -162,6 +208,11 @@ impl Attached<'_> {
         };
         written.map_err(|_| ENOMEM)
     }
+}
+
+/// Whether a device is a disk that gives a name.
+fn has_names(device: &Device<'_>) -> bool {
+    device.partition.is_none() && NAME_FILES.iter().any(|(_, file)| file.of(device).is_some())
 }
 
 /// What `take` makes of the first device that `pick` accepts.
@@ -195,7 +246,7 @@ impl Index {
 
 impl Storage {
     pub fn directory(self) -> bool {
-        matches!(self, Self::Home | Self::Dev | Self::Index(_) | Self::Device(_) | Self::Queue(_) | Self::Loop(_))
+        matches!(self, Self::Home | Self::Dev | Self::Index(_) | Self::Device(_) | Self::Queue(_) | Self::Names(_) | Self::Loop(_))
     }
 
     pub fn link(self) -> bool {
@@ -214,12 +265,14 @@ impl Storage {
             Self::Index(index) => 0x502 + index as u64,
             Self::Device(number) => of(number, 0),
             Self::File(number, file) => of(number, 1 + file as u64),
-            Self::LoopFile(number, file) => of(number, 7 + file as u64),
+            Self::LoopFile(number, file) => of(number, 8 + file as u64),
             Self::Loop(number) => of(number, 15),
             Self::Queue(number) => of(number, 16),
             Self::QueueFile(number, file) => of(number, 17 + file as u64),
             Self::Subsystem(number) => of(number, 24),
             Self::Link(index, number) => of(number, 25 + index as u64),
+            Self::Names(number) => of(number, 28),
+            Self::NameFile(number, file) => of(number, 29 + file as u64),
         }
     }
 
@@ -247,6 +300,9 @@ impl Storage {
                 if name == "queue" {
                     return numbered(&|d| d.number == this && d.partition.is_none()).map(Self::Queue);
                 }
+                if name == "device" {
+                    return numbered(&|d| d.number == this && has_names(d)).map(Self::Names);
+                }
                 if name == "loop" {
                     return numbered(&|d| d.number == this && d.attached.is_some()).map(Self::Loop);
                 }
@@ -254,6 +310,10 @@ impl Storage {
             }
             Self::Queue(this) => {
                 QUEUE_FILES.iter().find(|(n, _)| *n == name).map(|&(_, file)| Self::QueueFile(this, file))
+            }
+            Self::Names(this) => {
+                let &(_, file) = NAME_FILES.iter().find(|(n, _)| *n == name)?;
+                numbered(&|d| d.number == this && file.of(d).is_some()).map(|this| Self::NameFile(this, file))
             }
             Self::Loop(this) => {
                 LOOP_FILES.iter().find(|(n, _)| *n == name).map(|&(_, file)| Self::LoopFile(this, file))
@@ -296,6 +356,9 @@ impl Storage {
                         if d.partition.is_none() {
                             add(format_args!("queue"));
                         }
+                        if has_names(d) {
+                            add(format_args!("device"));
+                        }
                         if d.attached.is_some() {
                             add(format_args!("loop"));
                         }
@@ -306,6 +369,13 @@ impl Storage {
                 add(format_args!("subsystem"));
             }
             Self::Queue(_) => QUEUE_FILES.iter().for_each(|(name, _)| add(format_args!("{name}"))),
+            Self::Names(this) => facts.block_devices(&mut |d| {
+                for (name, file) in NAME_FILES {
+                    if d.number == this && file.of(d).is_some() {
+                        add(format_args!("{name}"));
+                    }
+                }
+            })?,
             Self::Loop(_) => LOOP_FILES.iter().for_each(|(name, _)| add(format_args!("{name}"))),
             _ => return Err(ENOTDIR),
         }
@@ -350,6 +420,7 @@ impl Storage {
                 File::Ro => writeln!(out, "{}", u8::from(d.read_only)),
                 File::Start => writeln!(out, "{}", d.start),
                 File::Partition => writeln!(out, "{}", d.partition.unwrap_or(0)),
+                File::AlignmentOffset => writeln!(out, "{}", d.misalignment),
                 File::Stat => {
                     for count in d.stat.iter().flatten() {
                         write!(out, "{count:>8} ")?;
@@ -360,7 +431,12 @@ impl Storage {
             Self::QueueFile(this, file) => (this, &move |d, out| match file {
                 QueueFile::LogicalBlockSize => writeln!(out, "{}", d.sector),
                 QueueFile::ReadAheadKb => writeln!(out, "{}", d.read_ahead_kb),
+                QueueFile::PhysicalBlockSize => writeln!(out, "{}", d.physical),
+                QueueFile::MinimumIoSize => writeln!(out, "{}", d.least),
+                QueueFile::OptimalIoSize => writeln!(out, "{}", d.best),
+                QueueFile::MaxSectorsKb | QueueFile::MaxHwSectorsKb => writeln!(out, "{}", d.most / 1024),
             }),
+            Self::NameFile(this, file) => (this, &move |d, out| writeln!(out, "{}", file.of(d).unwrap_or(""))),
             _ => return Err(EISDIR),
         };
         let mut written = Err(ENOENT);

@@ -26,7 +26,7 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `memoryN/removable` | `0`: the guide says a kernel reports 1 only when it can take memory offline |
 | `memoryN/valid_zones` | `DMA32` or `Normal`, or `none` when the block's RAM is in both zones <!-- claim-lint:ok: tools/sysfs-host-tests/src/lib.rs k69_a_block_in_two_zones_reports_none --> |
 | `kernel/mm/hugepages/hugepages-2048kB/` | See K70 |
-| `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, and `subsystem`; a disk also has `queue/logical_block_size` and `queue/read_ahead_kb`, and a partition `partition` and `start` |
+| `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, `alignment_offset`, and `subsystem`; a partition also has `partition` and `start`, and a disk `queue/` with `logical_block_size`, `physical_block_size`, `minimum_io_size`, `optimal_io_size`, `max_sectors_kb`, `max_hw_sectors_kb`, and `read_ahead_kb`, and `device/model` and `device/vendor` if it has names ([a disk and its partitions](../devices/partitions.md)) |
 | `devices/block/loopN/loop/` | While loop device N has a file: `backing_file`, `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio` ([loop devices](../devices/loop-devices.md)) |
 | `class/block/`, `block/`, `dev/block/MAJOR:MINOR` | Links to those directories |
 | `class/watchdog/watchdog0/`, `class/rtc/rtc0/` | See `docs/devices/watchdog-and-rtc.md` |

@@ -1,11 +1,17 @@
 //! What a person does with a new disk, by the programs that they have for it. A loop device is the disk.
+use super::storage_needs::{blkpg, ioctl, size_of_node, BLKPG_ADD_PARTITION, BLKPG_DEL_PARTITION, BLKPG_RESIZE_PARTITION};
 use breenix_suite::suite::{check, CaseResult};
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::Command;
 
 const O_EXCL: i32 = 0o200;
+/// blockdev(8) --rereadpt.
+const BLKRRPART: u64 = 0x125f;
+const EBUSY: i32 = 16;
+const MIB: u64 = 1 << 20;
 
 struct Disk {
     folder: PathBuf,
@@ -90,4 +96,98 @@ pub fn ext4_told_read_only() -> CaseResult {
         &format!("mount said {said:?}"))?;
     let refused = fs::write(format!("{mount}/letter"), "").map_err(|e| e.raw_os_error());
     check(refused == Err(Some(30)), &format!("a write gave {refused:?}"))
+}
+
+/// Records of a partition table at `at`: a type, a start from there, and a size, in MiB.
+fn write_records(disk: &fs::File, at: u64, records: &[(u8, u64, u64)]) -> Result<(), String> {
+    let mut sector = [0u8; 512];
+    for (record, &(kind, first, size)) in sector[446..510].chunks_exact_mut(16).zip(records) {
+        record[4] = kind;
+        record[8..12].copy_from_slice(&((first * MIB / 512) as u32).to_le_bytes());
+        record[12..].copy_from_slice(&((size * MIB / 512) as u32).to_le_bytes());
+    }
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    disk.write_all_at(&sector, at * MIB).map_err(|e| format!("write the table at {at} MiB: {e}"))
+}
+
+/// A person makes room on the disk of a mounted partition, and uses it without a restart.
+pub fn partition_beside_a_mounted_one() -> CaseResult {
+    let disk = Disk::new("disk-in-use")?;
+    let (device, mount) = (&disk.device, disk.path("mount"));
+    let error = |what: &str| { let what = what.to_owned(); move |e: std::io::Error| format!("{what}: {e}") };
+    let open = |flags| fs::OpenOptions::new().read(true).write(true).custom_flags(flags).open(device);
+    let whole = open(0).map_err(error("open the disk"))?;
+    // Partition 1 from 1 to 17 MiB, and an extended one from 64 MiB with one logical in it.
+    write_records(&whole, 0, &[(0x83, 1, 16), (5, 64, 32)])?;
+    write_records(&whole, 64, &[(0x83, 1, 8)])?;
+    drop(whole);
+    works(&format!("losetup -d {device}"))?;
+    works(&format!("losetup --partscan {device} {}", disk.path("disk")))?;
+    let first = format!("{device}p1");
+    check(size_of_node(&format!("{device}p5"))? == 8 * MIB, "the logical partition's size")?;
+    works(&format!("mkfs.ext2 -q {first}"))?;
+    works(&format!("mount {first} {mount}"))?;
+    fs::write(format!("{mount}/letter"), "kept").map_err(error("write a file"))?;
+
+    let whole = open(0).map_err(error("open the disk of a mounted partition"))?;
+    check(open(O_EXCL).is_err_and(|e| e.raw_os_error() == Some(EBUSY)), "the disk opened with O_EXCL")?;
+    let busy = |at: u64, len: usize| -> CaseResult {
+        let mut before = vec![0; len];
+        whole.read_exact_at(&mut before, at).map_err(error("read the disk"))?;
+        let other: Vec<u8> = before.iter().map(|byte| !byte).collect();
+        let refused = whole.write_at(&other, at).map_err(|e| e.raw_os_error());
+        check(refused == Err(Some(EBUSY)), &format!("{len} bytes at {at}: {refused:?}"))?;
+        let mut after = vec![0; len];
+        whole.read_exact_at(&mut after, at).map_err(error("read the disk"))?;
+        check(before == after, &format!("the refused {len} bytes at {at} changed the disk"))
+    };
+    // The first and the last byte of the mounted one, and writes that begin before it.
+    for (at, len) in [(MIB, 1), (17 * MIB - 1, 1), (MIB - 512, 1024), (MIB - 1, 2), (17 * MIB - 1, 4096)] {
+        busy(at, len)?;
+    }
+    let raw = whole.as_raw_fd();
+    let is_busy = |what: &str, got: i64| check(got == -i64::from(EBUSY), &format!("{what} gave {got}"));
+    is_busy("BLKRRPART", ioctl(raw, BLKRRPART, 0))?;
+    is_busy("a delete of the mounted one", blkpg(raw, BLKPG_DEL_PARTITION, 1, 0, 0))?;
+    is_busy("a shorter mounted one", blkpg(raw, BLKPG_RESIZE_PARTITION, 1, MIB, 15 * MIB))?;
+
+    // The mounted one is made longer, and another comes behind it.
+    write_records(&whole, 0, &[(0x83, 1, 24), (5, 64, 32), (0x83, 32, 16)])?;
+    check(blkpg(raw, BLKPG_RESIZE_PARTITION, 1, MIB, 24 * MIB) == 0, "the mounted one does not grow")?;
+    check(size_of_node(&first)? == 24 * MIB, "the grown partition's size")?;
+    busy(24 * MIB, 512)?;
+    let third = format!("{device}p3");
+    check(blkpg(raw, BLKPG_ADD_PARTITION, 3, 32 * MIB, 16 * MIB) == 0, "no partition beside the mounted one")?;
+
+    // What is written through the disk is in the partition, and the other way around.
+    let part = fs::OpenOptions::new().read(true).write(true).open(&third).map_err(error("open the new partition"))?;
+    let mut found = [0; 9];
+    whole.write_all_at(b"by a disk", 32 * MIB + 700).map_err(error("write to a free partition"))?;
+    part.read_exact_at(&mut found, 700).map_err(error("read the new partition"))?;
+    check(&found == b"by a disk", "the partition does not show the disk's write")?;
+    part.write_all_at(b"by itself", 700).map_err(error("write to the new partition"))?;
+    whole.read_exact_at(&mut found, 32 * MIB + 700).map_err(error("read the disk"))?;
+    check(&found == b"by itself", "the disk does not show the partition's write")?;
+    drop(part);
+
+    works(&format!("mkfs.ext2 -q {third}"))?;
+    let second = disk.path("second");
+    fs::create_dir(&second).map_err(error("mkdir"))?;
+    works(&format!("mount {third} {second}"))?;
+    let written = fs::write(format!("{second}/letter"), "new").map_err(error("write to the new file system"));
+    let refused = busy(40 * MIB, 512);
+    works(&format!("umount {second}"))?;
+    written?;
+    refused?;
+    let kept = fs::read_to_string(format!("{mount}/letter")).map_err(error("read the file"))?;
+    check(kept == "kept", &format!("the file has {kept:?}"))?;
+
+    works(&format!("umount {mount}"))?;
+    drop(whole);
+    works(&format!("e2fsck -fn {first}"))?;
+    // It is longer for the file system too once that is made so.
+    works(&format!("resize2fs {first}"))?;
+    works(&format!("mount {first} {mount}"))?;
+    let kept = fs::read_to_string(format!("{mount}/letter")).map_err(error("read the file"))?;
+    check(kept == "kept", &format!("after it was made longer, the file has {kept:?}"))
 }

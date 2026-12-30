@@ -88,7 +88,9 @@ The programs and the kernel are the ones of the disk of the x86-64 server. The r
 
 - The disk has an EFI partition of 512 MiB, a BreenFS system, and a BreenFS file system for `/home`. The kernel starts
   from `/EFI/BOOT/BOOTX64.EFI`, so the firmware needs no variable. The sizes are fixed when the image is made
-  (`--size-gb`, `--home-gb`): a larger disk leaves space at its end that nothing uses.
+  (`--size-gb`, `--home-gb`): a larger disk leaves space at its end. Root can put another partition there with
+  parted(8) and make a file system on it at once, but [the write fence](../metal/README.md#the-write-fence) lets it be mounted
+  only to read. The BreenFS partitions of the system and of `/home` do not grow.
 - The site file gives the account's name, its public SSH key, and the name of the machine. The image has no other
   account that can sign in. No image has the accounts, the keys, and the suites of our tests, and this one has none
   of the test programs either.
@@ -159,7 +161,7 @@ EFI partition where the table does, and that the machine's programs are not olde
 the kernel. Then it makes a new EFI volume, writes the used part of it to the EFI partition,
 reads it back, compares it, restarts the machine, and waits until a new kernel answers. It fails when that kernel is of
 another commit than the one it sent. The EFI partition is not mounted, so root may write to it while the system runs.
-The partitions of the system and of `/home` are mounted, and nothing opens them, or the whole disk, for writing. A
+The partitions of the system and of `/home` are mounted, and nothing writes to them, also not through the whole disk. A
 machine keeps no spare kernel. One that does not start again needs a new image.
 
 The kernel first had this rule on December 27, 2026. An older one refuses the write, and changes nothing.

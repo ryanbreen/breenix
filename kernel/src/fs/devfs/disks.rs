@@ -143,6 +143,7 @@ pub(crate) fn part_with(extent: (u64, u64), disk: (u64, u64), table: impl Iterat
 #[cfg(not(test))]
 mod hardware {
     use super::{part_with, Node, DISK_INODES, LOOP_INODES, LOOP_PARTITION_INODES, PARTITION_INODES};
+    use crate::block::topology::{Names, Topology};
     use crate::block::{claims::{self, Claim, Extent, Refused}, loops, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
@@ -243,7 +244,12 @@ mod hardware {
 
     /// The disk or partition a node names, claimed for an open for writing.
     pub fn claimed_to_write(node: Node, exclusive: bool) -> Result<(Box<dyn BlockDevice>, Claim), u64> {
-        claimed_from(|| device_to_write(node), if exclusive { Claim::sole } else { Claim::writer })
+        let take = match node.part() {
+            _ if exclusive => Claim::sole,
+            Some(_) => Claim::writer,
+            None => Claim::disk,
+        };
+        claimed_from(|| device_to_write(node), take)
     }
 
     fn claimed_from(
@@ -295,14 +301,19 @@ mod hardware {
     }
 
     /// Whether any of `extent` is a partition of the persistent install, mounted
-    /// or not. The whole disk is, and so its table is held too.
+    /// or not.
     pub fn holds_install(extent: Extent) -> Result<bool, table::Error> {
+        Ok(install(extent)?.iter().any(|part| part.overlaps(&extent)))
+    }
+
+    /// The partitions of the persistent install on the disk that `extent` is of.
+    pub fn install(extent: Extent) -> Result<Vec<Extent>, table::Error> {
         // A file is not where the install is.
         if loops::number_of(extent.disk).is_some() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         match devices().iter().find(|disk| disk.identity() == extent.disk) {
-            Some(disk) => table::holds_install(disk.as_ref(), extent),
+            Some(disk) => table::install(disk.as_ref()),
             None => Err(table::Error::Unreadable),
         }
     }
@@ -332,6 +343,10 @@ mod hardware {
         pub bytes: u64,
         pub read_only: bool,
         pub stats: Option<&'static stats::Stats>,
+        /// What its disk says of itself, and the most bytes of one request.
+        pub topology: Topology,
+        pub names: Option<Names>,
+        pub most: usize,
     }
 
     /// The disks and the loop devices that have a file, each followed by its
@@ -349,6 +364,7 @@ mod hardware {
             let block = disk.block_size() as u64;
             listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
             let protected = disk.is_read_only();
+            let (topology, names, most) = (disk.topology(), disk.names(), disk.max_single_write_bytes());
             let mut add = |part, first, sectors: u64| listed.push(Listed {
                 node: node(Node::Disk { disk: index as u8, part }),
                 first: if part == 0 { 0 } else { first },
@@ -356,6 +372,9 @@ mod hardware {
                 bytes: sectors * block,
                 read_only: protected || set_read_only(Extent { disk: identity, first, sectors }),
                 stats: stats::of(identity, first),
+                topology,
+                names,
+                most,
             });
             add(0, first, disk.num_blocks());
             for entry in table.iter() {
@@ -368,14 +387,22 @@ mod hardware {
             let table = loop_partitions(number)?;
             if let Some((bytes, sector, read_only, stats)) = loops::listing(number) {
                 listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
-                listed.push(Listed { node: node(Node::Loop(number)), first: 0, sector, bytes, read_only, stats });
-                listed.extend(table.iter().map(|entry| Listed {
-                    node: node(Node::LoopPart { number, part: entry.number }),
-                    first: entry.first,
+                let most = loops::view(number).max_single_write_bytes();
+                let device = |part, first, bytes, stats| Listed {
+                    node: node(part),
+                    first,
                     sector,
-                    bytes: entry.sectors * sector,
+                    bytes,
                     read_only,
-                    stats: stats::of(loops::extent(number).disk, entry.first),
+                    stats,
+                    topology: Topology::plain(sector as u32),
+                    names: None,
+                    most,
+                };
+                listed.push(device(Node::Loop(number), 0, bytes, stats));
+                listed.extend(table.iter().map(|entry| {
+                    let stats = stats::of(loops::extent(number).disk, entry.first);
+                    device(Node::LoopPart { number, part: entry.number }, entry.first, entry.sectors * sector, stats)
                 }));
             }
         }
@@ -473,6 +500,6 @@ mod hardware {
 
 #[cfg(not(test))]
 pub use hardware::{
-    at_path, change_table, claimed, claimed_to_write, device, device_to_write, holding, holds_install, is_whole, list, lookup,
+    at_path, change_table, claimed, claimed_to_write, device, device_to_write, holding, holds_install, install, is_whole, list, lookup,
     lookup_by_inode, mark_read_only, nodes, read_table_again, set_read_only, table_errno,
 };
