@@ -41,22 +41,58 @@ impl Quarantine {
     fn find(&self, number: Number) -> Result<usize, usize> {
         self.held.binary_search_by_key(&number, |(held, _)| *held)
     }
+
+    /// One `hold` more of each. Much is held while many files go, so this moves only
+    /// what comes behind the new ones.
+    fn join(&mut self, device: usize, inode: bool, numbers: &[u32]) -> Result<(), &'static str> {
+        let (held, count) = (&mut self.held, numbers.len());
+        held.try_reserve(2 * count).map_err(|_| "No memory for ext2 reclamation")?;
+        let all = held.len() + count;
+        held.resize(all, ((0, false, 0), 0));
+        held.extend(numbers.iter().map(|number| ((device, inode, *number), 1)));
+        held[all..].sort_unstable();
+        // From the end: the greater of the last old one and the last new one, until
+        // each that is new has its place.
+        let (mut old, mut new, mut is_again) = (all - count, count, false);
+        while new > 0 {
+            let place = old + new - 1;
+            let from = if old > 0 && held[old - 1].0 > held[all + new - 1].0 {
+                old -= 1;
+                old
+            } else {
+                new -= 1;
+                all + new
+            };
+            held[place] = held[from];
+            is_again |= place + 1 < all && held[place].0 == held[place + 1].0;
+        }
+        is_again |= old > 0 && old < all && held[old - 1].0 == held[old].0;
+        held.truncate(all);
+        if is_again {
+            held.dedup_by(|next, first| {
+                let is_same = next.0 == first.0;
+                first.1 += if is_same { next.1 } else { 0 };
+                is_same
+            });
+        }
+        Ok(())
+    }
+
+    /// Take one `hold` of each back.
+    fn leave(&mut self, device: usize, inode: bool, numbers: &[u32]) {
+        for number in numbers {
+            if let Ok(at) = self.find((device, inode, *number)) {
+                self.held[at].1 -= 1;
+            }
+        }
+        self.held.retain(|(_, count)| *count != 0);
+    }
 }
 
 /// Do not hand out `numbers`, inodes (`inode`) or blocks. Without the memory for
 /// that none is held.
 pub(super) fn hold<B: BlockDevice + ?Sized>(device: &B, inode: bool, numbers: &[u32]) -> Result<(), &'static str> {
-    let (mut quarantine, device) = (QUARANTINE.lock(), device_key(device));
-    let held = &mut quarantine.held;
-    held.try_reserve(numbers.len()).map_err(|_| "No memory for ext2 reclamation")?;
-    held.extend(numbers.iter().map(|number| ((device, inode, *number), 1)));
-    held.sort_unstable();
-    held.dedup_by(|next, first| {
-        let is_same = next.0 == first.0;
-        first.1 += if is_same { next.1 } else { 0 };
-        is_same
-    });
-    Ok(())
+    QUARANTINE.lock().join(device_key(device), inode, numbers)
 }
 
 /// `hold` one that nobody is to have whatever happens. Returns whether nobody held
@@ -72,13 +108,7 @@ pub(super) fn hold_surely<B: BlockDevice + ?Sized>(device: &B, inode: bool, numb
 
 /// Take one `hold` of each back.
 fn let_go<B: BlockDevice + ?Sized>(device: &B, inode: bool, numbers: &[u32]) {
-    let (mut quarantine, device) = (QUARANTINE.lock(), device_key(device));
-    for number in numbers {
-        if let Ok(at) = quarantine.find((device, inode, *number)) {
-            quarantine.held[at].1 -= 1;
-        }
-    }
-    quarantine.held.retain(|(_, count)| *count != 0);
+    QUARANTINE.lock().leave(device_key(device), inode, numbers);
 }
 
 /// Forget what was held of a device that is no longer mounted.
@@ -615,4 +645,37 @@ fn persist_counts(fs: &Ext2Fs) -> Result<(), ReclaimError> {
         .map_err(failed)?;
     super::Ext2BlockGroupDesc::write_table(fs.device.as_ref(), &fs.superblock, &fs.block_groups)
         .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Beside a map that is slower and plain, with numbers that are held twice.
+    #[test]
+    fn what_is_held_is_in_order_with_its_counts() {
+        let mut quarantine = Quarantine { held: Vec::new(), all: None };
+        let mut plain = std::collections::BTreeMap::<Number, u32>::new();
+        let (mut held, mut random) = (Vec::<(bool, Vec<u32>)>::new(), 1u32);
+        let mut next = |below: u32| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 8) % below
+        };
+        for _ in 0..4000 {
+            if next(100) < 53 {
+                let (inode, first) = (next(4) == 0, next(3000));
+                let numbers: Vec<u32> = (0..next(40)).map(|at| if first % 2 == 0 { first + at } else { next(3000) }).collect();
+                quarantine.join(7, inode, &numbers).unwrap();
+                numbers.iter().for_each(|number| *plain.entry((7, inode, *number)).or_default() += 1);
+                held.push((inode, numbers));
+            } else if !held.is_empty() {
+                let (inode, numbers) = held.swap_remove(next(held.len() as u32) as usize);
+                quarantine.leave(7, inode, &numbers);
+                numbers.iter().for_each(|number| *plain.get_mut(&(7, inode, *number)).unwrap() -= 1);
+                plain.retain(|_, count| *count != 0);
+            }
+            assert!(quarantine.held.iter().copied().eq(plain.iter().map(|(number, count)| (*number, *count))));
+        }
+        assert!(held.len() > 50);
+    }
 }
