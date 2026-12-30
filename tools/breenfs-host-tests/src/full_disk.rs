@@ -21,7 +21,7 @@ struct Volume {
     fs: Arc<Fs>,
     disk: Arc<Disk>,
     stop: Arc<HostFlag>,
-    /// The worker holds the next generation that it freezes, until this is cleared.
+    /// The worker does not write a generation with a delete, until this is cleared.
     hold: Arc<HostFlag>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -46,14 +46,13 @@ impl Volume {
         let worker = {
             let (fs, stop, hold) = (fs.clone(), stop.clone(), hold.clone());
             std::thread::spawn(move || {
-                let mut frozen = false;
-                context::observer(Some(alloc::boxed::Box::new(move |event| match event {
-                    Event::Phase { op: "commit", phase: "drain-dirty", begin: true } => frozen = true,
-                    Event::Point if frozen => {
-                        frozen = false;
+                // This phase begins with the generation frozen and no lock held.
+                let frozen = fs.clone();
+                context::observer(Some(alloc::boxed::Box::new(move |event| {
+                    if matches!(event, Event::Phase { op: "commit", phase: "drain-dirty", begin: true })
+                        && frozen.inner.state.lock().releasing != 0 {
                         while hold.load(Ordering::Acquire) { std::thread::yield_now(); }
                     }
-                    _ => {}
                 })));
                 while !stop.load(Ordering::Acquire) {
                     let seen = fs.inner.signal.worker.epoch();
@@ -212,11 +211,12 @@ fn df_counts_a_delete_whose_commit_is_under_way() {
     let whole = v.fill(&node, 0);
     drop(node);
     v.sync().unwrap();
+    measurement::sync_waits_for_worker(&v.fs, true);
     v.hold.store(true, Ordering::Release);
     v.unlink(b"x").unwrap();
     let (_, available) = std::thread::scope(|scope| {
         scope.spawn(|| v.sync().unwrap());
-        while v.fs.inner.state.lock().pending.is_none() { std::thread::yield_now(); }
+        while v.fs.inner.state.lock().releasing == 0 { std::thread::yield_now(); }
         v.fs.inner.signal.requested.store(false, Ordering::Release);
         let df = scope.spawn(|| v.df());
         while !df.is_finished() && !v.fs.inner.signal.requested.load(Ordering::Acquire) { std::thread::yield_now(); }
@@ -224,6 +224,23 @@ fn df_counts_a_delete_whose_commit_is_under_way() {
         df.join().unwrap()
     });
     assert!(available * BS as u64 >= whole - MIB as u64, "df offers {available} blocks of {}", whole / BS as u64);
+    v.finish();
+}
+
+/// Defect: the room of a file that was deleted while it was open, and closed since,
+/// came into df with some later commit.
+#[test]
+fn df_counts_a_file_deleted_while_it_was_open() {
+    let v = Volume::new(0x4f);
+    for _ in 0..10 {
+        let node = v.create(b"x").unwrap();
+        let whole = v.fill(&node, 0);
+        v.unlink(b"x").unwrap();
+        assert!(v.df().1 < 1024, "an open file keeps its blocks");
+        drop(node);
+        let (_, available) = v.df();
+        assert!(available * BS as u64 >= whole - MIB as u64, "df offers {available} blocks of {}", whole / BS as u64);
+    }
     v.finish();
 }
 
@@ -266,9 +283,12 @@ fn twenty_writers_fill_a_volume_and_write_on_in_place() {
     drop(nodes);
     for i in 0..20u8 { v.unlink(&[b'a' + i]).unwrap(); }
     let after = v.df();
-    // What is kept back has grown with the trees.
     assert!(after.0 + 256 >= empty.0, "df counts {} blocks of {}", after.0, empty.0);
-    assert!(after.1 + 2048 >= empty.1, "df offers {} blocks of {}", after.1, empty.1);
+    // What is kept back has grown with the trees, and pieces smaller than a node are not
+    // offered, until the two commits that give back what lay between them.
+    for _ in 0..2 { v.sync().unwrap(); }
+    let after = v.df();
+    assert!(after.1 + 256 >= empty.1, "df offers {} blocks of {}", after.1, empty.1);
     v.finish();
 }
 

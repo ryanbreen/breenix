@@ -6517,19 +6517,25 @@ impl<W: Wait + 'static> BreenFs<W> {
     ///
     /// The room of a file just deleted counts too, from RELEASED blocks on:
     /// its delete is published first, whether its generation is open or the
-    /// worker has just taken it, with the steps that a cut in batches still
-    /// owes, up to PUBLISHED_STEPS of them.
+    /// worker has just taken it, and whether it was closed before or since,
+    /// with the steps that a cut in batches still owes, up to PUBLISHED_STEPS
+    /// of them. A closed file that no publication could take yet (DEV-266(2))
+    /// is asked for once.
     fn publish_entries(&self) -> Result<(), Errno> {
         const RELEASED: u64 = 256;
         const PUBLISHED_STEPS: usize = 64;
         let hold = self.inner.freeze.enter_unless_frozen()?;
-        for _ in 0..PUBLISHED_STEPS {
+        for step in 0..PUBLISHED_STEPS {
             let (entries, released) = {
-                let state = self.inner.state.lock();
+                let mut state = self.inner.state.lock();
                 let live = !state.failed && !state.closed;
+                // A close is known to the open set only once it is taken from
+                // its queue. One that no page was left for is the worker's.
+                if live && state.committer.is_some() { let _ = state.retain_open(); }
                 (live && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries),
                     live && state.committer.is_some()
-                        && (state.released.saturating_add(state.releasing) >= RELEASED || state.files.has_service_work() || state.files.reclaims_orphans()))
+                        && (state.released.saturating_add(state.releasing) >= RELEASED || state.files.has_service_work()
+                            || state.files.reclaims_orphans() || step == 0 && state.files.prices_deferred_orphans()))
             };
             match (&hold, entries, released) {
                 (_, false, false) => break,
