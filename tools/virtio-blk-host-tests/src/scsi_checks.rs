@@ -101,6 +101,7 @@ impl Unlucky {
         assert_eq!(self.give(request_type::OUT, sector, &answer(0, 0, 0, &[])), Verdict::Good);
     }
     fn flush(&self) {
+        self.0.given(request_type::FLUSH, 0, 0);
         assert_eq!(self.0.settle(request_type::FLUSH, 0, 0, &answer(0, 0, 0, &[])), Verdict::Good);
     }
     /// The host's own reset, which it reports in its response to a read.
@@ -135,10 +136,32 @@ fn a_loss_is_news_to_each_holder_of_the_sectors() {
     assert!(!lost(third));
     // A flush that the medium refused, for all that hold the sectors.
     disk.write(0);
+    disk.0.given(request_type::FLUSH, 0, 0);
     let refused = answer(2, 0, 0, &sense(false, 3, 0x0c, 0)[0]);
     assert!(matches!(disk.0.settle(request_type::FLUSH, 0, 0, &refused), Verdict::Failed(_)));
     disk.flush();
     assert!(lost(third) && lost(first));
+}
+
+/// Writes go on beside a flush. It covers those that ended before it began;
+/// one that ended beside it is still in the cache afterwards.
+#[test]
+fn a_flush_makes_only_the_writes_before_it_safe() {
+    let disk = Unlucky::new(true);
+    let (before, beside) = (0..50, 50..100);
+    let (at_before, at_beside) = (disk.0.hold(before.clone()), disk.0.hold(beside.clone()));
+    disk.write(10);
+    disk.0.given(request_type::FLUSH, 0, 0);
+    disk.write(60);
+    assert_eq!(disk.0.settle(request_type::FLUSH, 0, 0, &answer(0, 0, 0, &[])), Verdict::Good);
+    disk.reset();
+    assert!(!disk.0.lost_since(at_before, before.clone()) && disk.0.lost_since(at_beside, beside));
+    // A loss during the flush takes what the flush had not finished.
+    let at_before = disk.0.hold(before.clone());
+    disk.write(10);
+    disk.0.given(request_type::FLUSH, 0, 0);
+    disk.reset();
+    assert!(disk.0.lost_since(at_before, before));
 }
 
 #[test]

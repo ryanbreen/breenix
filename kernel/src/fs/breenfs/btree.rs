@@ -982,7 +982,9 @@ pub fn search_in<S: NodeStore, R>(
     Ok(found(tree, item))
 }
 
-/// Count nodes on an inode's paths, or a whole tree for the space bound.
+/// Read and count nodes on an inode's paths, or a whole tree for the space
+/// bound. A caller that only needs an inode's count takes `object_nodes`,
+/// which reads no leaf.
 /// Private nodes need no further COW copy in the open generation.
 pub(super) fn reservation_nodes<S: NodeStore>(
     store: &S,

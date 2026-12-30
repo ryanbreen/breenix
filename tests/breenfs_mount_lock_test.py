@@ -255,7 +255,7 @@ class MountLockMechanism(unittest.TestCase):
         self.assertRegex(park, r'park::wait\(\s*&self\.queue\s*,\s*free\s*,\s*None\s*,',
                          'the park ends with a release, not a timer')
         self.assertRegex(function(self.sleep, 'lock'),
-                         r'self\.parker\.park\(\s*\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,',
+                         r'self\.parker\.park_for_turn\(\s*\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,',
                          'the enqueue must recheck the lock under the queue lock')
         for source in (self.lock, self.sleep):
             self.assertNotRegex(source, r'\.begin_wait\(', 'untimed begin_wait')
@@ -270,13 +270,14 @@ class MountLockMechanism(unittest.TestCase):
     def test_release_clears_the_lock_before_waking(self):
         release = function(self.sleep, 'release')
         store = release.index('self.held.store(false, Ordering::SeqCst)')
-        self.assertLess(store, release.index('self.parker.released()'))
+        self.assertLess(store, release.index('self.parker.hand_on()'))
         # The contenders are read after the store, and the kernel's read has
         # the waker's barrier (design §3.4).
-        released = function(self.sleep, 'released')
-        self.assertLess(released.index('self.waiters.load(Ordering::SeqCst)'), released.index('self.wake()'))
-        self.assertLess(released.index('crate::task::park::should_wake(&self.waiters)'),
-                        released.index('self.wake()'))
+        # tools/sync-host-tests drives the handing on itself.
+        hand_on = function(self.sleep, 'hand_on')
+        self.assertLess(hand_on.index('self.waiters.load(Ordering::SeqCst)'), hand_on.index('self.wake_one()'))
+        self.assertLess(hand_on.index('crate::task::park::should_wake(&self.waiters)'),
+                        hand_on.index('self.wake_one()'))
         drop = function(self.sleep[self.sleep.index('impl<T> Drop for SleepGuard'):], 'drop')
         self.assertIn('self.lock.release()', drop)
         # A MountGuard releases through the SleepGuard it holds.

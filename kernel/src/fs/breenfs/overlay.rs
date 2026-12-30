@@ -1165,6 +1165,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             matches!(entry.action, Action::Create) && entry.ino == node.ino
                 && entry.child.created_generation == node.incarnation
                 && entry.child.mode & 0o170000 == 0o100000 && entry.birth_with_data.is_none()
+                && entry.child.flags & crate::fs::attrs::inode_flags::FIXED == 0
         }) else { return Ok(None) };
         let Ok(credits) = Deferred::fund_for_nodes(Deferred::NODES + 120) else {
             return Ok(None);
@@ -1219,7 +1220,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             Ok(())
         })?;
         let open = state.dirty.get_mut(&node.ino).expect("reserved dirty entry");
-        open.pages.reserve_shares(write.len())?;
+        open.pages.reserve_shares(0, write.len())?;
         open.cache = Some(node.map.downgrade());
         state.dirty_nodes.insert_reserved(node.ino);
         let generation = birth.child.created_generation;

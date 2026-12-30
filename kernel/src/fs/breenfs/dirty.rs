@@ -34,6 +34,87 @@ pub mod measurement {
     }
 }
 
+/// The pages of one run at most: the data REF limit (design section 2.4).
+const RUN_PAGES: u64 = 256;
+
+/// The stretches of consecutive pages in a dirty map, and the runs they
+/// drain as, kept with each page so that a write into a file with many dirty
+/// pages does not walk them to price its reservation.
+#[derive(Default)]
+struct Stretches {
+    /// The stretch that changed last, as its first page and its length: a
+    /// writer goes on from where it was, whatever else is dirty.
+    current: Option<(u64, u64)>,
+    /// The others: first page to length.
+    others: OrderedMap<u64, u64>,
+    runs: u64,
+}
+impl Stretches {
+    /// Room for the pages of a range that starts at `first`, added in order:
+    /// they put away the current stretch at most once.
+    fn reserve(&mut self, first: u64) -> Result<(), Errno> {
+        if self.current.is_some_and(|(start, length)| start + length != first) {
+            self.others.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
+        }
+        Ok(())
+    }
+    /// `page` is new in the map, in the room `reserve` made.
+    fn add(&mut self, page: u64) {
+        let (start, length) = match self.current {
+            Some((start, length)) if start + length == page => (start, length),
+            _ => {
+                if let Some((start, length)) = self.current.take() {
+                    self.others.insert_reserved(start, length);
+                }
+                let before = self.before(page);
+                if let Some((start, _)) = before { self.others.remove(&start); }
+                before.unwrap_or((page, 0))
+            }
+        };
+        let after = self.others.remove(&(page + 1)).unwrap_or(0);
+        let joined = length + 1 + after;
+        self.runs = self.runs - length.div_ceil(RUN_PAGES) - after.div_ceil(RUN_PAGES) + joined.div_ceil(RUN_PAGES);
+        self.current = Some((start, joined));
+    }
+    /// The stretch among `others` that ends right before `page`.
+    fn before(&self, page: u64) -> Option<(u64, u64)> {
+        self.others.range(..page).next_back().map(|(&start, &length)| (start, length))
+            .filter(|(start, length)| start + length == page)
+    }
+    /// The pages of `[first, last)` that are dirty, and the runs once all are.
+    fn with(&self, first: u64, last: u64) -> (u64, u64) {
+        if first == last { return (0, self.runs); }
+        let (mut dirty, mut runs, mut from, mut to) = (0, self.runs, first, last);
+        let near = self.others.range(..first).next_back().into_iter().chain(self.others.range(first..=last));
+        for (start, length) in near.map(|(&start, &length)| (start, length)).chain(self.current) {
+            #[cfg(test)]
+            measurement::visited();
+            let end = start + length;
+            if start > last || end < first { continue; }
+            dirty += end.min(last).saturating_sub(start.max(first));
+            runs -= length.div_ceil(RUN_PAGES);
+            (from, to) = (from.min(start), to.max(end));
+        }
+        (dirty, runs + (to - from).div_ceil(RUN_PAGES))
+    }
+    /// The pages from `kept` on are gone.
+    fn truncate(&mut self, kept: u64) {
+        let cut = |(start, length): (u64, u64)| (start < kept).then(|| (start, length.min(kept - start)));
+        self.current = self.current.and_then(cut);
+        self.others.retain(|&start, _| start < kept);
+        if let Some((start, length)) = self.others.last_key_value().and_then(|(&start, &length)| cut((start, length))) {
+            if let Some(last) = self.others.get_mut(&start) { *last = length; }
+        }
+        self.runs = self.others.values().chain(self.current.iter().map(|(_, length)| length))
+            .map(|length| length.div_ceil(RUN_PAGES)).sum();
+    }
+    fn clear(&mut self) {
+        self.current = None;
+        self.others.clear();
+        self.runs = 0;
+    }
+}
+
 // A frozen generation's frames do not change while its preparation drains
 // them (E24 coordinator 597/601(2)): a write in a later generation gives the
 // frozen one a copy before it changes a frame they share (11.2).
@@ -42,6 +123,7 @@ pub struct DirtyPages {
     pages: OrderedMap<u64, GenFrame>,
     // BreenFS v2 (design 3.2): pages changed since the last journal entry.
     unlogged: OrderedSet<u64>,
+    stretches: Stretches,
 }
 impl DirtyPages {
     /// The pages changed since the last journal entry, in page order.
@@ -69,8 +151,10 @@ impl DirtyPages {
     pub fn frames(&self) -> impl Iterator<Item = (u64, &GenFrame)> + '_ {
         self.pages.iter().map(|(&index, frame)| (index, frame))
     }
-    /// Room for `count` more pages, so `insert_shared` cannot fail.
-    pub fn reserve_shares(&mut self, count: usize) -> Result<(), Errno> {
+    /// Room for the `count` pages from `first` on, inserted in order, so
+    /// `insert_shared` cannot fail.
+    pub fn reserve_shares(&mut self, first: u64, count: usize) -> Result<(), Errno> {
+        self.stretches.reserve(first)?;
         self.pages.reserve_inserts(count).map_err(|_| Errno(ENOMEM))?;
         self.unlogged.reserve_inserts(count).map_err(|_| Errno(ENOMEM))
     }
@@ -78,7 +162,9 @@ impl DirtyPages {
     /// Returns whether the page is new to the map.
     pub fn insert_shared(&mut self, index: u64, frame: GenFrame) -> bool {
         self.unlogged.insert_reserved(index);
-        self.pages.insert_reserved(index, frame).is_none()
+        let new = self.pages.insert_reserved(index, frame).is_none();
+        if new { self.stretches.add(index); }
+        new
     }
     pub fn indexes(&self) -> impl Iterator<Item = u64> + '_ {
         #[cfg(test)]
@@ -93,58 +179,14 @@ impl DirtyPages {
         let last = if length == 0 { first } else {
             (offset + length as u64).div_ceil(BLOCK_SIZE as u64)
         };
-        let old_pages = self.pages.len() as u64;
-        let incoming_pages = last - first;
-        let Some((&old_first, _)) = self.pages.first_key_value() else {
-            return (incoming_pages, incoming_pages, incoming_pages.div_ceil(256));
-        };
-        let old_end = self.pages.last_key_value().unwrap().0 + 1;
-        // Equal span and entry count identify a contiguous dirty range.
-        // Project this union from its endpoints, rather than walking the growing
-        // map for each small sequential write (#3040).
-        if old_end - old_first == old_pages {
-            if incoming_pages == 0 {
-                return (0, old_pages, old_pages.div_ceil(256));
-            }
-            let overlap = old_end.min(last).saturating_sub(old_first.max(first));
-            let added = incoming_pages - overlap;
-            let pages = old_pages + added;
-            let runs = if last < old_first || first > old_end {
-                old_pages.div_ceil(256) + incoming_pages.div_ceil(256)
-            } else {
-                pages.div_ceil(256)
-            };
-            return (added, pages, runs);
-        }
-        let mut old = self.indexes().peekable();
-        let mut incoming = (first..last).peekable();
-        let mut pages = 0;
-        let mut runs = 0;
-        let mut previous = None;
-        let mut run_pages = 0;
-        loop {
-            let index = match (old.peek(), incoming.peek()) {
-                (Some(&a), Some(&b)) => a.min(b),
-                (Some(&a), None) | (None, Some(&a)) => a,
-                (None, None) => break,
-            };
-            #[cfg(test)]
-            measurement::visited();
-            if old.peek() == Some(&index) { old.next(); }
-            if incoming.peek() == Some(&index) { incoming.next(); }
-            if previous != Some(index) || run_pages == 256 {
-                runs += 1;
-                run_pages = 0;
-            }
-            pages += 1;
-            run_pages += 1;
-            previous = Some(index + 1);
-        }
-        (pages - self.pages.len() as u64, pages, runs)
+        let (dirty, runs) = self.stretches.with(first, last);
+        let new = last - first - dirty;
+        (new, self.pages.len() as u64 + new, runs)
     }
     pub fn clear(&mut self) {
         self.pages.clear();
         self.unlogged.clear();
+        self.stretches.clear();
     }
     // Prepare the touched pages, and the map's room for them, before
     // publishing any of them. Read and allocation failures leave the previous
@@ -180,11 +222,9 @@ impl DirtyPages {
         }
         // Bulk append rebuilds the existing index even for a one-page write
         // (#3040). Insert the prepared pages into the retained index instead.
-        self.pages.reserve_inserts(prepared.len()).map_err(|_| Errno(ENOMEM))?;
-        self.unlogged.reserve_inserts(prepared.len()).map_err(|_| Errno(ENOMEM))?;
+        self.reserve_shares(first, prepared.len())?;
         for (index, page) in prepared {
-            self.unlogged.insert_reserved(index);
-            self.pages.insert_reserved(index, page);
+            self.insert_shared(index, page);
         }
         Ok(())
     }
@@ -195,6 +235,7 @@ impl DirtyPages {
         let kept = size.div_ceil(BLOCK_SIZE as u64);
         self.pages.retain(|&page, _| page < kept);
         self.unlogged.retain(|&page| page < kept);
+        self.stretches.truncate(kept);
     }
     // Move source pages into the transaction's private extents, then drop
     // them, so the dirty map and the transaction do not both hold the
@@ -209,7 +250,7 @@ impl DirtyPages {
         result
     }
     // Write the pages as runs, leaving them in place. Runs stop at a hole,
-    // EOF or 256 blocks (the data REF limit in design section 2.4). Pages past
+    // EOF or `RUN_PAGES`. Pages past
     // EOF are not written. A frozen generation's preparation drains its pages
     // this way: readers keep them until install, and a refused preparation
     // drains the same pages again (DEV-88(3)). Each run is copied out of its
@@ -247,7 +288,7 @@ impl DirtyPages {
                 break;
             }
             let remaining = size - offset;
-            let limit = remaining.div_ceil(BLOCK_SIZE as u64).min(256) as usize;
+            let limit = remaining.div_ceil(BLOCK_SIZE as u64).min(RUN_PAGES) as usize;
             let following = self.pages.range(first + 1..).map(|(&index, _)| index)
                 .zip(first + 1..)
                 .take(limit - 1)

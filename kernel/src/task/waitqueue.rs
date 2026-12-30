@@ -154,9 +154,10 @@ impl WaitQueue {
         self.queue.wake_all_deferred(&KernelHooks);
     }
 
-    /// Wake the oldest registered thread. The context of `notify_all`.
-    pub fn notify_one(&self) {
-        self.queue.wake_n(&KernelHooks, 1);
+    /// Wake the oldest registered thread. Returns how many there were to wake.
+    /// The context of `notify_all`.
+    pub fn notify_one(&self) -> u32 {
+        self.queue.wake_n(&KernelHooks, 1)
     }
 
     /// Wake up to `max` registered threads from a hard interrupt, without

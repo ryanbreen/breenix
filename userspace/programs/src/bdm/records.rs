@@ -33,7 +33,7 @@ pub fn started(name: &str, uid: u32, leader: u64) {
     if let Err(why) = store.started(&origin(), u32::try_from(leader).unwrap_or(0), name.as_bytes()) {
         eprintln!("[bdm] utmp and wtmp: {why}");
     }
-    if let Err(why) = store.last_login(&origin(), uid) {
+    if let Err(why) = store.last_login(&origin(), uid, name.as_bytes()) {
         eprintln!("[bdm] lastlog: {why}");
     }
 }

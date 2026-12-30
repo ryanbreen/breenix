@@ -382,6 +382,8 @@ nothing changed. `global_reserve` (total/200, clamped to 16 MiB–1 GiB) serves 
 operations that free space (unlink, rmdir, truncation, snapshot deletion, xattr removal); `f_bavail` excludes it and
 outstanding reservations. `f_bavail` can remain positive after a write refuses because admission includes worst-case metadata.
 A refused write can succeed on retry once commits release quarantined blocks; the reserve is never granted to a write.
+Every write reserves, so neither the nodes of a generation's dirty pages nor their stretches are counted from the start for
+each: the generation keeps both and a page changes them where it lands (`breenfs/dirty.rs`, `Stretches`).
 Overwrites need new blocks and can return ENOSPC. A commit that runs out of space is a bug:
 the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
 

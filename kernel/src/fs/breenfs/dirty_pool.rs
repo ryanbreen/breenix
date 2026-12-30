@@ -2,19 +2,20 @@
 //!
 //! One count of the frames dirty data holds, against `limit` and `background`
 //! from `memory::dirty_limit`, the queue throttled writers wait in, and the
-//! channel a release of a charge wakes. Each mount's charge ([`DirtyMount`])
+//! places they sleep at. A release of a charge wakes the head of the queue,
+//! which wakes the next one as it leaves. Each mount's charge ([`DirtyMount`])
 //! is moved only under that mount's exclusion: an admission charges a part's
 //! pages before they become dirty, and each change of the mount's dirty,
 //! frozen or installed pages settles the charge to the frames they hold.
 use super::super::commit_signal::{CommitSignal, WakeSignal};
 use crate::fs::errno::Errno;
-use crate::memory::dirty_limit::{ArrivalQueue, DirtyCount, Limits, MountCharge};
+use crate::memory::dirty_limit::{ArrivalQueue, DirtyCount, Limits, MountCharge, QUEUE_SLOTS};
 use crate::syscall::errno::ENOMEM;
 use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicU64, Ordering};
 // The registry's sections are a few pointer reads, not taken in hard IRQ.
 #[cfg(not(test))]
 use crate::sync::SpinLock as Mutex;
@@ -35,9 +36,23 @@ impl<T> Mutex<T> {
 pub(super) struct DirtyPool {
     pub(super) count: DirtyCount,
     pub(super) queue: ArrivalQueue,
-    /// Woken by each release of a charge and each departure from the
-    /// queue: what a throttled writer waits on.
-    pub(super) progress: WakeSignal,
+    /// Where each queued writer sleeps, by its ticket: woken when it is the
+    /// head and a charge was released, and when it becomes the head.
+    places: [WakeSignal; QUEUE_SLOTS as usize],
+    /// Where the writers that found the queue full sleep: each departure
+    /// wakes them.
+    outside: WakeSignal,
+    /// The most frames a queued writer wants, and 0 while none is queued. One
+    /// that is not queued leaves them free, and reads only this: a writer that
+    /// queues and what it wants show at once.
+    wanted: AtomicU64,
+    /// Held while a writer joins or leaves the queue and `wanted` follows, so
+    /// that one that leaves never takes back the word of one that joins.
+    row: Mutex<()>,
+    /// Host checks: runs in a departure that found the queue empty, before
+    /// `wanted` follows.
+    #[cfg(test)]
+    pub(super) before_last_leaves: std::sync::Mutex<Option<std::boxed::Box<dyn FnOnce() + Send>>>,
     /// Each mount's charge, so a throttled writer can ask each mount that
     /// holds dirty pages to freeze, and a mount can learn its share of
     /// `background`.
@@ -81,7 +96,12 @@ impl DirtyPool {
         DirtyPool {
             count: DirtyCount::new(),
             queue: ArrivalQueue::new(),
-            progress: WakeSignal::new(),
+            places: [const { WakeSignal::new() }; QUEUE_SLOTS as usize],
+            outside: WakeSignal::new(),
+            wanted: AtomicU64::new(0),
+            row: Mutex::new(()),
+            #[cfg(test)]
+            before_last_leaves: std::sync::Mutex::new(None),
             mounts: Mutex::new(Vec::new()),
             throttle_waits: AtomicU64::new(0),
             #[cfg(test)]
@@ -195,17 +215,61 @@ impl DirtyPool {
         writers.max(1)
     }
 
-    /// A throttled writer asks each mount that holds dirty pages to freeze
-    /// (the page daemon's request of 11.4): its worker freezes the open
-    /// generation if it holds any.
-    pub(super) fn ask_all(&self) {
+    /// A writer whose charge of `pages` did not fit asks each mount that holds
+    /// dirty pages to freeze (the page daemon's request of 11.4): its worker
+    /// freezes the open generation if it holds any and the charge still does
+    /// not fit.
+    pub(super) fn ask_all(&self, pages: u64) {
         let mounts = self.mounts.lock();
         for mount in mounts.iter().filter_map(Weak::upgrade) {
             if mount.charge.charged() != 0 {
-                mount.asked.store(true, Ordering::Release);
+                mount.ask(pages);
                 mount.signal.worker.wake();
             }
         }
+    }
+
+    /// Whether a writer that is not queued may charge `pages`: nobody is
+    /// queued, or they fit beside what the queued writers want.
+    pub(super) fn open_to(&self, pages: u64, limit: u64) -> bool {
+        let wanted = self.wanted.load(Ordering::SeqCst);
+        wanted == 0 || self.count.charged().saturating_add(pages).saturating_add(wanted) <= limit
+    }
+
+    /// Where a writer sleeps until it may try again. It reads the epoch before
+    /// it tries.
+    pub(super) fn place(&self, ticket: Option<&QueueTicket>) -> &WakeSignal {
+        ticket.map_or(&self.outside, |ticket| &self.places[(ticket.ticket % QUEUE_SLOTS) as usize])
+    }
+
+    /// Whether a charge of `pages` that did not fit might by now.
+    pub(super) fn may_fit(&self, mount: &DirtyMount, pages: u64, limit: u64) -> bool {
+        self.count.charged().saturating_add(pages) <= limit || mount.charge.charged() == 0
+    }
+
+    /// Wake the head of the queue, whoever it is: a charge was released, or
+    /// the head left. The fence pairs with `QueueTicket::enter`'s: either this
+    /// reads the writer's ticket, or the writer reads what was released.
+    fn wake_head(&self) {
+        fence(Ordering::SeqCst);
+        if let Some(head) = self.queue.head() {
+            self.places[(head % QUEUE_SLOTS) as usize].wake();
+        }
+    }
+
+    fn leave_queue(&self, leave: impl FnOnce(&ArrivalQueue)) {
+        let row = self.row.lock();
+        leave(&self.queue);
+        if self.queue.idle() {
+            #[cfg(test)]
+            if let Some(check) = self.before_last_leaves.lock().unwrap().take() {
+                check();
+            }
+            self.wanted.store(0, Ordering::SeqCst);
+        }
+        drop(row);
+        self.wake_head();
+        self.outside.wake();
     }
 }
 
@@ -218,9 +282,14 @@ pub(super) struct QueueTicket {
 }
 
 impl QueueTicket {
-    /// Queue behind the writers already waiting; no ticket while the queue is full.
-    pub(super) fn enter(pool: &DirtyPoolRef) -> Option<QueueTicket> {
+    /// Queue behind the writers already waiting, for `pages`; no ticket while
+    /// the queue is full.
+    pub(super) fn enter(pool: &DirtyPoolRef, pages: u64) -> Option<QueueTicket> {
+        let row = pool.row.lock();
         let ticket = pool.queue.enter()?;
+        pool.wanted.fetch_max(pages.max(1), Ordering::SeqCst);
+        drop(row);
+        fence(Ordering::SeqCst);
         #[cfg(not(test))]
         let pool = *pool;
         #[cfg(test)]
@@ -236,16 +305,14 @@ impl QueueTicket {
     /// The head's charge fit: the next writer becomes the head.
     pub(super) fn depart(mut self) {
         let pool = self.pool.take().expect("live ticket");
-        pool.queue.depart(self.ticket);
-        pool.progress.wake();
+        pool.leave_queue(|queue| queue.depart(self.ticket));
     }
 }
 
 impl Drop for QueueTicket {
     fn drop(&mut self) {
         if let Some(pool) = &self.pool {
-            pool.queue.leave(self.ticket);
-            pool.progress.wake();
+            pool.leave_queue(|queue| queue.leave(self.ticket));
         }
     }
 }
@@ -255,8 +322,9 @@ pub(super) struct DirtyMount {
     pub(super) charge: MountCharge,
     pool: DirtyPoolRef,
     signal: Arc<CommitSignal>,
-    /// A throttled writer asked this mount to freeze; its worker takes it.
-    asked: AtomicBool,
+    /// The most frames for which a throttled writer asked this mount to
+    /// freeze, or 0; its worker takes it.
+    asked: AtomicU64,
 }
 
 impl DirtyMount {
@@ -265,7 +333,7 @@ impl DirtyMount {
             charge: MountCharge::new(),
             pool,
             signal,
-            asked: AtomicBool::new(false),
+            asked: AtomicU64::new(0),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let mut mounts = mount.pool.mounts.lock();
@@ -281,23 +349,30 @@ impl DirtyMount {
     }
 
     /// Move this mount's charge to `held` frames. The caller holds the
-    /// mount's exclusion. A release wakes the throttled writers.
+    /// mount's exclusion. A release wakes the throttled writer that is next.
     pub(super) fn settle(&self, held: u64) {
         if self.pool.count.settle(&self.charge, held) {
-            self.pool.progress.wake();
+            self.pool.wake_head();
         }
         #[cfg(test)]
         self.pool.peak.fetch_max(self.pool.count.charged(), Ordering::AcqRel);
     }
 
-    /// Whether a throttled writer asked this mount to freeze; clears it.
-    pub(super) fn take_ask(&self) -> bool {
-        self.asked.swap(false, Ordering::AcqRel)
+    /// Take a throttled writer's ask: the frames it wants, or 0 when none
+    /// asked or they fit by now. The release that made the room woke the
+    /// writer, and a freeze for it would put a few pages on the disk with the
+    /// flushes of a whole generation.
+    pub(super) fn take_ask(&self) -> u64 {
+        match self.asked.swap(0, Ordering::AcqRel) {
+            pages if self.pool.count.charged().saturating_add(pages) > self.pool.limits().limit => pages,
+            _ => 0,
+        }
     }
 
-    /// Keep an ask a refused pass took, for the pass that retries it.
-    pub(super) fn ask(&self) {
-        self.asked.store(true, Ordering::Release);
+    /// Ask this mount to freeze for `pages`: a throttled writer, or a pass
+    /// that was refused, for the one that retries it.
+    pub(super) fn ask(&self, pages: u64) {
+        self.asked.fetch_max(pages, Ordering::AcqRel);
     }
 }
 

@@ -35,6 +35,9 @@ class VirtioBlkPciDriver(unittest.TestCase):
     def test_a_waiting_flush_is_not_overtaken(self):
         self.run_case("flush_turn")
 
+    def test_the_next_free_chain_slot_is_the_waiting_flushs(self):
+        self.run_case("flush_slot")
+
     def test_contended_write_survives_refused_waiter_allocation(self):
         self.run_case("write_under_refusal")
 
