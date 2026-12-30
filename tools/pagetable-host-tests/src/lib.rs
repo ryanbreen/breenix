@@ -9,6 +9,8 @@ mod table_prepare;
 
 // The kernel's lock types and the address-space core, compiled unchanged and
 // re-exported at their kernel paths (`crate::sync::*`, `crate::memory::*`).
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]

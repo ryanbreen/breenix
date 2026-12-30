@@ -5,9 +5,9 @@
 //! mapped for writing, and a store through an older mapping is SIGBUS, but for one
 //! between the second refusal and the service's next step, which stays in memory
 //! alone. What is in memory is read as it was written, and the rest from the disk.
-//! fsync(2) and an ordinary unmount are EIO. What only waits for the disk is
-//! dropped here. When the rest is given up is the same for every filesystem that
-//! has stopped for good, and `vfs::unmount` decides it (`FileSystem::failure`).
+//! fsync(2) is EIO, and an unmount gives up the rest, as with every filesystem that
+//! has stopped for good (`vfs::unmount`). What only waits for the disk is dropped
+//! here.
 use super::{slot_for, Ext2Fs, Finalize};
 
 impl Ext2Fs {

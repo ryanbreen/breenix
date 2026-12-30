@@ -706,6 +706,9 @@ pub trait BlockDevice: Send + Sync {
 pub enum BlockError {
     /// The filesystem has no free block for data or addressing.
     NoSpace,
+    /// The file behind a loop device got no block for the write. A filesystem on
+    /// the device has free blocks all the same, so to it this is a failed write.
+    BackingFull,
     /// A fallible filesystem buffer allocation failed.
     OutOfMemory,
     /// I/O error occurred during operation
@@ -733,6 +736,7 @@ impl fmt::Display for BlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BlockError::NoSpace => write!(f, "no space left"),
+            BlockError::BackingFull => write!(f, "no space left for the device's file"),
             BlockError::OutOfMemory => write!(f, "out of memory"),
             BlockError::IoError => write!(f, "I/O error"),
             BlockError::KillClaimed => write!(f, "request ended by a kill of its thread"),

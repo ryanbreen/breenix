@@ -466,6 +466,14 @@ fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
     assert_eq!(stored_pages(&fs, "data", MIB, MIB), 256, "stores that needed the space of a commit were not written");
 }
 
+/// Give `spare` more pages back from the end of what filled the volume. The
+/// room for new data is there after the commits of this cut.
+fn cut_filler(fs: &Arc<Fs>, spare: u64) {
+    let filler = fs.open(fs.lookup(ROOT_DIR, b"filler").unwrap()).unwrap();
+    let size = fs.getattr(filler.ino).unwrap().size;
+    fs.resize(&filler, size - spare * 4096, false, &|_| Ok(())).unwrap();
+}
+
 /// The time for the staging of the next stop ends in its first wait for space.
 fn end_staging_after_a_commit(fs: &Arc<Fs>) {
     let fs = fs.clone();
@@ -488,10 +496,11 @@ fn a_loop_mount_that_makes_no_progress_does_not_refuse_a_shutdown() {
 
 /// A volume that has room for each store, after the commits in between, is not
 /// full. When the time ends before those, the shutdown is refused and the stores
-/// are kept.
+/// are kept. Stores over a file's own blocks wait for nothing, so these are new.
 #[test]
 fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
-    let (device, cache, fs, nodes) = nearly_full(0xb3, 3_640_023, 48, &[("data", MIB, 0)]);
+    let (device, cache, fs, nodes) = nearly_full(0xb3, 3_640_023, 48, &[("data", MIB, MIB)]);
+    cut_filler(&fs, 400);
     end_staging_after_a_commit(&fs);
     let first = fs.requested_shutdown("stacked", u64::MAX);
     assert_eq!((first, fs.inner.state.lock().closed), (Err(Errno(EBUSY)), false));
@@ -505,8 +514,9 @@ fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
 /// the volume had no space for the next are progress too.
 #[test]
 fn a_run_of_pages_that_fits_in_part_is_progress() {
-    let (_, _, fs, nodes) = nearly_full(0xb6, 3_640_027, 4, &[("data", MIB / 4, 0)]);
+    let (_, _, fs, nodes) = nearly_full(0xb6, 3_640_027, 40, &[("data", MIB / 4, MIB / 4)]);
     nodes[0].map.clean_odd_pages();
+    cut_filler(&fs, 200);
     end_staging_after_a_commit(&fs);
     assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(EBUSY)));
     assert!(!fs.inner.state.lock().closed && fs.failure().is_none());

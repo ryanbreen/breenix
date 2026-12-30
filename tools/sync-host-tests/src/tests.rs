@@ -3,10 +3,12 @@
 //! They guard mechanisms this PR adds, so they cannot be red on the tree
 //! before it: there the types and the validator do not exist.
 
+use crate::line::{Line, Place};
 use crate::lock_core::Class;
 use crate::model::{self, Cpu, Event, IrqSpinLock, SpinLock};
 use crate::sleep_lock::{SleepLock, SleepRwLock};
 use crate::validator::{Acquisition, Kind, Violation};
+use std::pin::pin;
 
 fn fresh() {
     model::reset(Cpu::default());
@@ -359,6 +361,41 @@ fn a_woken_contender_is_passed_over_once() {
         done.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     assert_eq!(*lock.lock(), 1);
+}
+
+// ----------------------------------------------------------------------- Line
+
+/// The line keeps the order of the tickets, whoever joins or leaves it when,
+/// and each knows what those before it ask for.
+#[test]
+fn a_line_keeps_the_order_in_which_its_places_came() {
+    let [first, second, third, late] = [1u32, 2, 3, 4].map(Place::new);
+    let (first, second, third, late) = (pin!(first), pin!(second), pin!(third), pin!(late));
+    let mut line = Line::new();
+    for place in [&third, &first, &second] {
+        assert!(line.join(place.as_ref()));
+        assert!(!line.join(place.as_ref()), "it joined twice");
+    }
+    let older = |line: &Line<u32>, place| line.older(place).copied().collect::<Vec<_>>();
+    assert_eq!(line.iter().copied().collect::<Vec<_>>(), [1, 2, 3]);
+    // One that is in no line sees those that wait.
+    assert_eq!((older(&line, &late), older(&line, &second)), (vec![1, 2, 3], vec![1]));
+    assert!(line.leave(&second) && !line.leave(&second));
+    assert_eq!(older(&line, &late), [1, 3]);
+    assert_eq!(line.serve(), Some(1));
+    assert!(!first.waits() && third.waits());
+    assert!(!line.leave(&first), "one that was served waits no longer");
+    assert_eq!((line.serve(), line.serve()), (Some(3), None));
+    assert!(line.join(late.as_ref()) && line.join(second.as_ref()));
+    assert_eq!((line.serve(), line.serve()), (Some(2), Some(4)));
+}
+
+#[test]
+#[should_panic(expected = "a place was dropped in its line")]
+fn a_place_is_not_dropped_in_its_line() {
+    let mut line = Line::new();
+    let place = pin!(Place::new(()));
+    line.join(place.as_ref());
 }
 
 // --------------------------------------------------------------- SleepRwLock

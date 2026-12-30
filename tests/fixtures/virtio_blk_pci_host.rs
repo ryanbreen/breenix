@@ -92,7 +92,10 @@ mod time {
         (0, crate::CLOCK.fetch_add(1, crate::Ordering::SeqCst))
     }
 }
+#[path = "../../kernel/src/sync/line.rs"]
+mod line;
 mod sync {
+    pub(crate) use super::line;
     pub struct IrqSpinLock<T>(super::Mutex<T>);
     impl<T> IrqSpinLock<T> {
         pub const fn new(value: T) -> Self {

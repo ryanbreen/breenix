@@ -52,6 +52,8 @@ struct Filesystem {
     uses: AtomicUsize,
     /// Called when the last of them has ended and somebody was told of it before.
     unused: fn(),
+    /// A caller got the error of a filesystem that has stopped for good.
+    told: AtomicBool,
 }
 
 /// Somebody was told that a filesystem is in use, and is woken when it is not.
@@ -302,7 +304,7 @@ impl<B> Entry<B> {
             propagation: Propagation::Private,
             custody: None,
             state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            filesystem: Arc::new(Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {} }),
+            filesystem: Arc::new(Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) }),
             ending: None,
             refusals: 0,
             ask_at: 0,
@@ -355,6 +357,15 @@ impl<B> Entry<B> {
     /// The kernel's use of the filesystem. ENOENT once an unmount has taken it.
     pub fn pin_filesystem(&self) -> Result<MountPin, Errno> {
         if self.is_ending() { Err(Errno(ENOENT)) } else { Ok(self.pin_ending()) }
+    }
+
+    /// A caller gets the error of the filesystem, which has stopped for good.
+    pub fn tell(&self) {
+        self.filesystem.told.store(true, Ordering::Release);
+    }
+
+    pub fn was_told(&self) -> bool {
+        self.filesystem.told.load(Ordering::Acquire)
     }
 
     /// `pin_filesystem` for the shutdown, which waits for one that ends.

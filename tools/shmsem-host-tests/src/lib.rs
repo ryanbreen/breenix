@@ -65,7 +65,11 @@ pub mod fs {
             pub atime: Option<Timestamp>,
             pub mtime: Option<Timestamp>,
         }
-        pub struct Timestamp;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Timestamp {
+            pub sec: i64,
+            pub nsec: u32,
+        }
         /// fallocate(2)'s modes.
         pub mod falloc {
             pub const KEEP_SIZE: u32 = 1;
@@ -157,6 +161,9 @@ pub mod fs {
 }
 pub use masked::without_interrupts as arch_without_interrupts;
 pub mod time {
+    pub fn get_real_time_ns() -> (i64, i64) {
+        (current_unix_time_coarse(), 0)
+    }
     pub fn current_unix_time_coarse() -> i64 {
         crate::ACTIVITY_TIME.with(|t| t.get())
     }
@@ -311,13 +318,20 @@ pub mod syscall {
             pub st_size: i64,
             pub st_blksize: i64,
             pub st_blocks: i64,
+            pub st_atime: i64,
+            pub st_atime_nsec: i64,
+            pub st_mtime: i64,
+            pub st_mtime_nsec: i64,
+            pub st_ctime: i64,
+            pub st_ctime_nsec: i64,
         }
         impl Stat {
             pub fn zeroed() -> Self {
                 use crate::attrs::{Kgid, Kuid};
                 Self {
                     st_dev: 0, st_ino: 0, st_mode: 0, st_nlink: 0, st_uid: Kuid::ROOT, st_gid: Kgid::ROOT,
-                    st_size: 0, st_blksize: 0, st_blocks: 0,
+                    st_size: 0, st_blksize: 0, st_blocks: 0, st_atime: 0, st_atime_nsec: 0, st_mtime: 0,
+                    st_mtime_nsec: 0, st_ctime: 0, st_ctime_nsec: 0,
                 }
             }
         }

@@ -418,6 +418,9 @@ mod mount_lock;
 /// The kernel's lock types (E2.6a), compiled unchanged: `MountLock` is a
 /// `sync::SleepLock`.
 #[cfg(test)]
+#[path = "../../../kernel/src/sync/line.rs"]
+pub mod line;
+#[cfg(test)]
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[cfg(test)]
@@ -428,6 +431,8 @@ pub mod validator;
 pub mod sleep_lock;
 /// journal_apply's overlay takes `SpinLock` in test and non-test builds of this crate.
 pub mod sync {
+    #[cfg(test)]
+    pub use crate::line;
     #[cfg(test)]
     pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;

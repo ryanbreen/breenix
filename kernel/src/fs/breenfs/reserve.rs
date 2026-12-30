@@ -62,10 +62,17 @@ impl Estimate {
     }
 }
 
-/// Only operations that free space may consume the global reserve.
+/// What an operation does to the free space, and so how far down it may go
+/// (design 2.8). New data and new names stop at the room kept back, K. A
+/// change that takes no more than it gives back may use half of it. What
+/// makes room may use the rest, down to the floor recovery needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Allocate,
+    /// A change that gives back, once it is durable, the blocks it takes: a
+    /// write over blocks the file already holds alone, new attributes, or a
+    /// rename.
+    InPlace,
     /// Snapshot, writable clone or empty ROOT creation: main's ordinary
     /// gate, plus the hold on a volume holding one ROOT (DEV-250(4)).
     CreateRoot,
@@ -75,10 +82,6 @@ pub enum Operation {
     Truncate,
     RemoveXattr,
     DeleteSnapshot,
-    /// A rename that replaces an existing name: main's ordinary block gate,
-    /// and on a volume holding one ROOT a release's floor R in place of the
-    /// hold (DEV-250(2b)).
-    Rename,
 }
 
 /// Gross FREE blocks and allocatable four-block node units.
@@ -97,10 +100,10 @@ impl Stock {
 /// The D10-1R recovery space contract of a volume holding exactly one ROOT
 /// (DEV-240(2)). Its floor is recovery's own need; there is no deletion route.
 ///
-/// Three thresholds, each with one owner (DEV-257(1)): ordinary allocation
-/// stops at the hold H (`Ledger::single_root_hold`), releases at R
-/// (`single_root_floor`), and the cleanup service at R0
-/// (`single_root_service_floor`), with R0 <= R <= H.
+/// Four thresholds, each with one owner (DEV-257(1)): ordinary allocation
+/// stops at the hold H (`Ledger::single_root_hold`), a change in place at
+/// H/2, releases at R (`single_root_floor`), and the cleanup service at R0
+/// (`single_root_service_floor`), with R0 <= R <= H/2.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SingleRoot {
     /// FREE of the open transaction, after its own private allocations.
@@ -282,6 +285,8 @@ pub struct Ledger {
     // (DEV-363(3b)).
     service: u64,
     service_retired: u64,
+    // Grants of others than the cleanup service that were settled or released.
+    ended: u64,
     settled_candidate: bool,
     deletion_route: Option<u64>,
 }
@@ -295,6 +300,7 @@ impl Ledger {
             retired: 0,
             service: 0,
             service_retired: 0,
+            ended: 0,
             settled_candidate: false,
             deletion_route: None,
         }
@@ -321,6 +327,12 @@ impl Ledger {
         self.service - self.service_retired
     }
 
+    /// Moves on whenever an operation's grant gives something back, so that
+    /// one who waits for room can tell others at work from a grant that stays.
+    pub fn ended(&self) -> u64 {
+        self.ended
+    }
+
     /// Mark a grant this ledger issued as the cleanup service's.
     pub fn to_service(&mut self, mut grant: Grant) -> Grant {
         if !grant.service {
@@ -334,9 +346,22 @@ impl Ledger {
 
     /// Unprivileged availability for f_bavail, in filesystem blocks.
     pub fn available(&self, free_blocks: u64) -> u64 {
-        free_blocks
-            .saturating_sub(self.global_reserve)
-            .saturating_sub(self.charged())
+        self.limit(free_blocks, Operation::Allocate)
+    }
+
+    /// The largest grant an operation can have: what is free, less the grants
+    /// that already count on it and the room kept back from this operation.
+    pub fn limit(&self, free_blocks: u64, operation: Operation) -> u64 {
+        let kept = match operation {
+            Operation::Allocate | Operation::CreateRoot => self.global_reserve,
+            Operation::InPlace => self.global_reserve / 2,
+            Operation::Unlink
+            | Operation::Rmdir
+            | Operation::Truncate
+            | Operation::RemoveXattr
+            | Operation::DeleteSnapshot => 0,
+        };
+        free_blocks.saturating_sub(kept).saturating_sub(self.charged())
     }
 
     /// The installed free count already excludes what `blocks` of
@@ -373,14 +398,7 @@ impl Ledger {
     ) -> Result<Grant, Error> {
         #[cfg(test)]
         super::btree::measurement::mutation(0, 1);
-        let available = match operation {
-            Operation::Allocate | Operation::CreateRoot | Operation::Rename => self.available(free_blocks),
-            Operation::Unlink
-            | Operation::Rmdir
-            | Operation::Truncate
-            | Operation::RemoveXattr
-            | Operation::DeleteSnapshot => free_blocks.saturating_sub(self.charged()),
-        };
+        let available = self.limit(free_blocks, operation);
         if blocks > available {
             #[cfg(test)]
             observation::record([
@@ -439,9 +457,10 @@ impl Ledger {
         self.charged().saturating_sub(spent)
     }
 
-    /// The ordinary hold H = max(G/4, R) in COW units (DEV-250(2)).
+    /// The room kept back, K = max(G, 2R), as the hold H = K/4 in COW units
+    /// (DEV-250(2)): a change in place may use half, which leaves R.
     pub fn single_root_hold(&self, contract: SingleRoot) -> u64 {
-        (self.global_reserve / 4).max(contract.floor.units)
+        (self.global_reserve / 4).max(contract.floor.units.saturating_mul(2))
     }
 
     /// Ordinary availability on a volume holding one ROOT, and f_bavail:
@@ -449,10 +468,25 @@ impl Ledger {
     /// to a unit, so an ordinary grant leaves `U - units >= H` (DEV-250(2a)).
     /// Far above H this is main's figure less at most H's blocks.
     pub fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
-        let hold = self.single_root_hold(contract);
+        self.limit_single_root(free_blocks, contract, Operation::Allocate)
+    }
+
+    /// `limit` on a volume holding one ROOT: ordinary allocation, root
+    /// creation included, stops at the hold, a change in place at half of it,
+    /// and a release at the recovery floor.
+    pub fn limit_single_root(&self, free_blocks: u64, contract: SingleRoot, operation: Operation) -> u64 {
+        let hold = match operation {
+            Operation::Allocate | Operation::CreateRoot => self.single_root_hold(contract),
+            Operation::InPlace => self.single_root_hold(contract) / 2,
+            Operation::Unlink
+            | Operation::Rmdir
+            | Operation::Truncate
+            | Operation::RemoveXattr
+            | Operation::DeleteSnapshot => return self.release_single_root(free_blocks, contract),
+        };
         let guard = contract.live.units.saturating_sub(hold).saturating_mul(4)
             .saturating_sub(self.unspent_blocks(free_blocks, contract));
-        self.available(free_blocks).min(guard)
+        self.limit(free_blocks, operation).min(guard)
     }
 
     /// The largest release or cleanup-service grant on a volume holding one
@@ -467,9 +501,8 @@ impl Ledger {
         blocks.min(units.saturating_sub(self.unspent_blocks(free_blocks, contract)))
     }
 
-    /// Admission on a volume holding one ROOT: ordinary allocation, root
-    /// creation included, stops at the hold and a release at the recovery
-    /// floor. A refusal records the operation's own limit last.
+    /// Admission on a volume holding one ROOT (`limit_single_root`). A
+    /// refusal records the operation's own limit last.
     pub fn reserve_single_root(
         &mut self,
         free_blocks: u64,
@@ -477,15 +510,7 @@ impl Ledger {
         blocks: u64,
         operation: Operation,
     ) -> Result<Grant, Error> {
-        let limit = match operation {
-            Operation::Allocate | Operation::CreateRoot => self.available_single_root(free_blocks, contract),
-            Operation::Rename => self.available(free_blocks).min(self.release_single_root(free_blocks, contract)),
-            Operation::Unlink
-            | Operation::Rmdir
-            | Operation::Truncate
-            | Operation::RemoveXattr
-            | Operation::DeleteSnapshot => self.release_single_root(free_blocks, contract),
-        };
+        let limit = self.limit_single_root(free_blocks, contract, operation);
         if blocks > limit {
             // A refused attempt counts as `reserve` counts its own.
             #[cfg(test)]
@@ -535,6 +560,8 @@ impl Ledger {
         if grant.service {
             self.service = self.service.checked_sub(unused)
                 .expect("service reservation settled on the wrong ledger");
+        } else {
+            self.ended += 1;
         }
         #[cfg(test)]
         {
@@ -560,6 +587,8 @@ impl Ledger {
         if grant.service {
             self.service = self.service.checked_sub(grant.blocks)
                 .expect("service reservation released to the wrong ledger");
+        } else {
+            self.ended += 1;
         }
     }
 }

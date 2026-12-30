@@ -25,7 +25,7 @@ use crate::block::cache::{bound_for_memory, BufferCache};
 use crate::breenfs::vfs::measurement;
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{mount, FileSystem, NewNode, NodeKind, Remove, RenameMode, SetAttr, WriteAt, WriteReq};
+use crate::fs::vfs::{falloc, mount, FileSystem, NewNode, NodeKind, Remove, RenameMode, SetAttr, WriteAt, WriteReq};
 use libjson::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -78,6 +78,11 @@ pub enum Op {
     Unlink(&'static str),
     Truncate(&'static str, u64),
     Chmod(&'static str, u16),
+    /// fallocate(2) with a hole punched, or blocks allocated within the size.
+    Punch(&'static str, u64, u64),
+    Allocate(&'static str, u64, u64),
+    /// Append until the volume has no room for another page.
+    Fill(&'static str),
     /// A timestamp touch (a FIFO-style write's mtime) at a clock the
     /// operation's sequence number sets, applied by the getattr after it.
     Touch(&'static str),
@@ -90,7 +95,7 @@ impl Op {
     fn target(self) -> Option<&'static str> {
         match self {
             Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) | Op::Chmod(p, _)
-                | Op::Touch(p) => Some(p),
+                | Op::Touch(p) | Op::Punch(p, ..) | Op::Allocate(p, ..) | Op::Fill(p) => Some(p),
             Op::Rename(_, to) | Op::Link(_, to) => Some(to),
             _ => None,
         }
@@ -159,6 +164,23 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
         Op::Chmod(path, mode) => {
             let ino = walk(dynfs, path)?;
             dynfs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() })
+        }
+        Op::Punch(path, offset, len) | Op::Allocate(path, offset, len) => {
+            let node = dynfs.open(walk(dynfs, path)?)?;
+            let hole = if matches!(op, Op::Punch(..)) { falloc::PUNCH_HOLE } else { 0 };
+            dynfs.fallocate(&node, falloc::KEEP_SIZE | hole, offset, len, false)
+        }
+        Op::Fill(path) => {
+            for len in [1 << 20, 4096] {
+                loop {
+                    match write_at(dynfs, path, None, &pattern(seq, len)) {
+                        Ok(()) => {}
+                        Err(Errno(ENOSPC)) => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            Ok(())
         }
         Op::Touch(path) => {
             let ino = walk(dynfs, path)?;
@@ -267,6 +289,7 @@ fn allowed_per_file(
         same_names(recovered, &states[p])
             && recovered.values().filter(|e| e.kind == NodeKind::Regular as u8).all(|entry| {
                 let Some(data) = bytes.get(&entry.ino) else { return false };
+                if contents[p].get(&entry.ino) == Some(data) { return true; }
                 let from = floor.get(&entry.ino).copied().unwrap_or(0).min(p);
                 data.iter().enumerate().all(|(offset, &byte)| {
                     (from..=p).any(|k| {
@@ -335,7 +358,9 @@ impl Checker {
 }
 
 /// The populated starting volume: `/a` (8 KiB), `/b` (1 KiB), `/d/x` (2 KiB), committed.
-fn base_volume() -> Result<SimDisk, String> {
+/// `full`: with `/log` (2 MiB) and `/old` (1 MiB) as well, and `/big`, which
+/// takes the rest.
+fn base_volume(full: bool) -> Result<SimDisk, String> {
     let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount base: errno {}", e.0))?;
     let setup = [
@@ -348,9 +373,28 @@ fn base_volume() -> Result<SimDisk, String> {
         Op::Append("d/x", 2048),
         Op::Fsync("a"),
     ];
-    for (seq, op) in setup.into_iter().enumerate() {
+    let fill = [
+        Op::Create("log"),
+        Op::Append("log", 2 << 20),
+        Op::Create("old"),
+        Op::Append("old", 1 << 20),
+        Op::Create("big"),
+        Op::Fill("big"),
+    ];
+    for (seq, op) in setup.into_iter().chain(fill.into_iter().filter(|_| full)).enumerate() {
         apply(&fs, op, 1000 + seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
     }
+    // Commits give back what the filling replaced, which is filled as well. What
+    // is left then is less than the nodes that one more page may need.
+    let mut left = u64::MAX;
+    for _ in 0..if full { 20 } else { 0 } {
+        for op in [Op::Background, Op::Background, Op::Background, Op::Fill("big"), Op::Fsync("big")] {
+            apply(&fs, op, 2000).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+        }
+        left = fs.statfs().map_err(|e| format!("statfs: errno {}", e.0))?.available_blocks;
+        if left < 256 { break; }
+    }
+    if full && left >= 256 { return Err(format!("{left} blocks are left on the full volume")); }
     // A used ring holds stale bytes past its head (earlier laps' entries)
     // rather than 0x00. Fill the region from the head on with a pattern, so a
     // run-area block that did not persist reads back as wrong bytes rather
@@ -427,6 +471,22 @@ const REWRITES: [&[Op]; 5] = [
         Op::Overwrite("b", 0, 1024), Op::Fsync("b")],
 ];
 
+/// On a volume that is full to its end: a delete and the write that takes its
+/// room, writes in place here and there, a file cut to nothing and to a part
+/// and grown again, a hole, a write that has no room, and names.
+const FULL: [&[Op]; 9] = [
+    &[Op::Unlink("old"), Op::Append("a", 900_000), Op::Fsync("a")],
+    &[Op::Unlink("old"), Op::Create("c"), Op::Append("c", 900_000), Op::Background, Op::Unlink("c"), Op::Append("b", 900_000)],
+    &[Op::Overwrite("log", 40_960, 4096), Op::Overwrite("log", 1_200_128, 4096), Op::Overwrite("log", 700_416, 9000),
+        Op::Fsync("log"), Op::Overwrite("log", 1_200_128, 4096), Op::Background, Op::Overwrite("log", 0, 4096), Op::Background],
+    &[Op::Truncate("log", 0), Op::Append("log", 1_500_000), Op::Fsync("log")],
+    &[Op::Truncate("log", 1_000_000), Op::Append("log", 600_000), Op::Background, Op::Overwrite("log", 500_000, 4096), Op::Fsync("log")],
+    &[Op::Punch("log", 0, 1 << 20), Op::Append("a", 800_000), Op::Fsync("a"), Op::Allocate("log", 0, 4096)],
+    &[Op::Append("log", 70_000), Op::Fsync("log"), Op::Append("a", 4096), Op::Fsync("a"), Op::Background],
+    &[Op::Rename("a", "old"), Op::Chmod("b", 0o600), Op::Create("c"), Op::Fsync("b"), Op::Truncate("b", 20_000), Op::Fsync("b")],
+    &[Op::Unlink("big"), Op::Background, Op::Append("a", 2_000_000), Op::Fsync("a")],
+];
+
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
 fn steps(op: Op, persist: usize) -> Vec<Op> {
     match (persist, op.target()) {
@@ -467,12 +527,16 @@ fn workloads(set: &str) -> Vec<Vec<Op>> {
 }
 
 /// The workloads, each with whether its images come from a quiet run
-/// (`record`): the cancellation workloads and the writes in place, last, so
-/// the others keep their indices and seeds.
-fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool)> {
-    let mut out: Vec<(Vec<Op>, bool)> = workloads(set).into_iter().map(|w| (w, false)).collect();
-    out.extend(CANCEL.iter().map(|w| (w.to_vec(), true)));
-    out.extend(REWRITES.iter().map(|w| (w.to_vec(), true)));
+/// (`record`), and whether it starts on the full volume: the cancellation
+/// workloads, the writes in place, and those on the full volume, last, so
+/// the others keep their indices and seeds. `disk-full` is those alone.
+fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool, bool)> {
+    let mut out: Vec<(Vec<Op>, bool, bool)> = Vec::new();
+    if set != "disk-full" {
+        out.extend(workloads(set).into_iter().map(|w| (w, false, false)));
+        out.extend(CANCEL.iter().chain(&REWRITES).map(|w| (w.to_vec(), true, false)));
+    }
+    out.extend(FULL.iter().map(|w| (w.to_vec(), false, true)));
     out
 }
 
@@ -489,6 +553,8 @@ struct Recorded {
     need: Vec<usize>,
     /// Each state's file bytes, for the per-file rule.
     contents: Vec<Contents>,
+    /// The operations that failed.
+    refused: Vec<Op>,
 }
 
 /// The first state holding the last change to `path`'s entry made before op `k`.
@@ -553,7 +619,8 @@ fn record(base: &SimDisk, ops: &[Op], quiet: bool) -> Result<Recorded, String> {
             _ => 0,
         })
         .collect();
-    Ok(Recorded { track, states, starts, ends, acked, need, contents })
+    let refused = ops.iter().zip(&oks).filter(|(_, &ok)| !ok).map(|(&op, _)| op).collect();
+    Ok(Recorded { track, states, starts, ends, acked, need, contents, refused })
 }
 
 /// The bounded family of crash images at one flush boundary: (label, kept writes).
@@ -649,20 +716,22 @@ pub fn run(set: &str) -> Value {
     let front_before = crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed);
     let renames_before = crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed);
     let inode_edits_before = crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed);
-    let base = match base_volume() {
-        Ok(base) => base,
+    let (base, full_base) = match base_volume(false).and_then(|base| Ok((base, base_volume(true)?))) {
+        Ok(bases) => bases,
         Err(error) => return json!({"set": set, "run": 0, "failed": 1, "failures": [error]}),
     };
     let mut checker = Checker::new();
     let (mut images, mut workloads_run, mut renames) = (0usize, 0usize, 0usize);
     let mut failures: Vec<String> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
     let selftest = std::env::var_os("BREENFS_SIM_CRASH_SELFTEST").is_some();
     // Recovered states past the initial one, and images whose allowed range
     // the fsync bound narrowed.
     let (mut advanced, mut bounded, mut per_file_only) = (0usize, 0usize, 0usize);
-    for (index, (ops, quiet)) in all_workloads(set).iter().enumerate() {
+    for (index, (ops, quiet, full)) in all_workloads(set).iter().enumerate() {
         let name = format!("w{index} {ops:?}");
-        let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&base, ops, *quiet))) {
+        let base = if *full { &full_base } else { &base };
+        let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(base, ops, *quiet))) {
             Ok(Ok(recorded)) => recorded,
             Ok(Err(error)) => {
                 failures.push(format!("{name}: {error}"));
@@ -674,6 +743,7 @@ pub fn run(set: &str) -> Value {
             }
         };
         workloads_run += 1;
+        if *full { refused.extend(recorded.refused.iter().map(|op| format!("w{index} {op:?}"))); }
         let has_rename = ops.iter().any(|op| matches!(op, Op::Rename(..)));
         let track = &recorded.track;
         for boundary in 0..=track.flushes.len() {
@@ -735,7 +805,14 @@ pub fn run(set: &str) -> Value {
                         let matched = recorded.states.iter().position(|s| *s == state);
                         return Err(format!("recovered state matches op {matched:?}, allowed {lo}..={hi}: {state:?}"));
                     }
-                    // The recovered volume takes writes and commits them.
+                    // The recovered volume takes writes and commits them. A
+                    // full one takes those in place, and gives room back.
+                    if *full {
+                        let rewrite = Op::Overwrite("d/x", 0, 2048);
+                        for op in [rewrite, Op::Fsync("d/x"), Op::Unlink("log"), Op::Background] {
+                            apply(&fs, op, 8999).map_err(|e| format!("post-recovery {op:?}: errno {}", e.0))?;
+                        }
+                    }
                     apply(&fs, Op::Create("post"), 9000).map_err(|e| format!("post-recovery create: errno {}", e.0))?;
                     apply(&fs, Op::Fsync("post"), 9001).map_err(|e| format!("post-recovery fsync: errno {}", e.0))?;
                     Ok(())
@@ -790,6 +867,7 @@ pub fn run(set: &str) -> Value {
         "set": set,
         "failure_kinds": kinds,
         "workloads": workloads_run,
+        "refused_when_full": refused,
         "front_cancelled": crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) - cancelled_before,
         "front_creates": crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed) - front_before,
         "front_renames": crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed) - renames_before,
@@ -1164,7 +1242,7 @@ fn rewrite_shrink() -> Result<Value, String> {
 /// show the acknowledged contents, replayed in memory, with 0 device writes;
 /// a writable mount afterwards replays the same entries onto the media.
 fn read_only_replay() -> Result<Value, String> {
-    let disk = Arc::new(base_volume()?.fork());
+    let disk = Arc::new(base_volume(false)?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     for (seq, op) in [Op::Background, Op::Create("ro"), Op::Append("ro", 12288), Op::Fsync("ro")].into_iter().enumerate() {
         apply(&fs, op, 400 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
@@ -1582,7 +1660,7 @@ fn journal_scan_fault() -> Result<Value, String> {
     use crate::block::BlockDevice;
     use crate::breenfs::format::BLOCK_SIZE;
     use crate::breenfs::journal::Header;
-    let disk = Arc::new(base_volume()?.fork());
+    let disk = Arc::new(base_volume(false)?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     for (seq, op) in [Op::Background, Op::Append("a", 16384)].into_iter().enumerate() {
         apply(&fs, op, 300 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
@@ -1636,7 +1714,7 @@ fn fault_body(site: &str) -> Result<Value, String> {
     if site == "journal-scan" {
         return if journal { journal_scan_fault() } else { Ok(json!({"skipped": "the journal feature is off"})) };
     }
-    let base = base_volume()?;
+    let base = base_volume(false)?;
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     // The operation to fault, after any preparation, and the fault itself.

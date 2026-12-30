@@ -349,6 +349,9 @@ impl ShmFile {
     /// Write `bytes`, for which there is `room`, at `start` with the I/O guard held:
     /// how many went.
     fn put_locked(&self, start: u64, bytes: &[u8]) -> Result<u64, u64> {
+        if !bytes.is_empty() {
+            self.object.was_modified();
+        }
         let mut done = 0;
         while done < bytes.len() {
             let offset = start + done as u64;
@@ -383,6 +386,10 @@ impl IpcFile for ShmFile {
         st.st_size = self.object.size() as i64;
         st.st_blksize = 4096;
         st.st_blocks = (self.object.allocated_pages() * 8) as i64;
+        let times = self.object.times();
+        (st.st_atime, st.st_atime_nsec) = (times.accessed.sec, times.accessed.nsec.into());
+        (st.st_mtime, st.st_mtime_nsec) = (times.modified.sec, times.modified.nsec.into());
+        (st.st_ctime, st.st_ctime_nsec) = (times.changed.sec, times.changed.nsec.into());
     }
     fn change(
         &self,

@@ -42,9 +42,10 @@ fn a_create_in_an_independent_staging_root_reserves_no_shared_copies() {
         let mut state = fs.inner.state.lock();
         let free = state.durable.free_blocks;
         let spare = state.reservations.available(free) - 500;
-        state.reservations.reserve(free, spare, Operation::Allocate).unwrap()
+        let held = state.reservations.reserve(free, spare, Operation::Allocate).unwrap();
+        assert_eq!(state.room_for_data(), 500);
+        held
     };
-    assert_eq!(fs.statfs().unwrap().available_blocks, 500);
     let attrs = InodeAttrs::new(0o700, 0, 0);
     let incoming = fs.create(stage, b".breenix-incoming", NewNode::Directory { attrs });
     writable(&fs, "the first directory create in the empty root");

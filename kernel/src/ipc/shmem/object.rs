@@ -1,6 +1,7 @@
 //! Sparse shared storage. Allocations and page zeroing run outside object/PM locks.
 use crate::fs::attrs::{Kgid, Kuid};
-use crate::fs::vfs::attributes::{change_metadata, AttributeChange};
+use crate::fs::vfs::attributes::{change_metadata, timestamp_change, AttributeChange, TimesAccess};
+use crate::fs::vfs::Timestamp;
 use crate::irq_safe_mutex::IrqSafeMutex;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{PhysFrame, Size4KiB};
@@ -185,9 +186,28 @@ struct ShmInner {
     /// The opens that write it (`Writer`), or as a negative number the
     /// processes that run it (`Running`): there are never both (ETXTBSY).
     users: i32,
+    times: Times,
+}
+
+/// What stat(2) shows. Reads do not move the first, and neither do accesses
+/// through a mapping the second.
+#[derive(Clone, Copy)]
+pub(crate) struct Times {
+    pub(crate) accessed: Timestamp,
+    pub(crate) modified: Timestamp,
+    pub(crate) changed: Timestamp,
+}
+
+fn now() -> Timestamp {
+    let (sec, nsec) = crate::time::get_real_time_ns();
+    Timestamp { sec, nsec: nsec as u32 }
 }
 
 impl ShmInner {
+    fn was_modified(&mut self) {
+        self.times.modified = now();
+        self.times.changed = self.times.modified;
+    }
     /// The bytes from `offset` to `end` of the pages that are there become 0.
     fn zero(&self, offset: u64, end: u64) {
         let Some(frame) = find(&self.pages, offset / PAGE_SIZE) else {
@@ -353,6 +373,7 @@ pub(crate) fn release_frame(frame: PhysFrame<Size4KiB>) {
 impl ShmObject {
     pub fn new(size: u64, mode: u32, uid: Kuid, gid: Kgid) -> Result<Arc<ShmObject>, u64> {
         page_count(size)?;
+        let now = now();
         Arc::try_new(Self {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: IrqSafeMutex::new(ShmInner {
@@ -366,6 +387,7 @@ impl ShmObject {
                 generation: 0,
                 seals: seal::SEAL,
                 users: 0,
+                times: Times { accessed: now, modified: now, changed: now },
             }),
             io: SleepLock::new(()),
             resized: Progress::new(),
@@ -504,6 +526,7 @@ impl ShmObject {
             }
             at = stop;
         }
+        self.was_modified();
         Ok(())
     }
     pub fn ino(&self) -> u64 {
@@ -556,6 +579,7 @@ impl ShmObject {
     pub fn unlink(&self) {
         let mut inner = self.inner.lock();
         inner.links = inner.links.saturating_sub(1);
+        inner.times.changed = now();
     }
     pub fn links(&self) -> u32 {
         self.inner.lock().links
@@ -566,6 +590,7 @@ impl ShmObject {
             .links
             .checked_add(1)
             .ok_or(crate::syscall::errno::EMLINK as u64)?;
+        inner.times.changed = now();
         Ok(())
     }
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
@@ -581,7 +606,28 @@ impl ShmObject {
             return Err(EPERM as u64);
         }
         (i.uid, i.gid, i.mode) = metadata;
+        i.times.changed = now();
         Ok(())
+    }
+    pub(crate) fn times(&self) -> Times {
+        self.inner.lock().times
+    }
+    /// utimensat(2). None leaves a time as it is.
+    pub(crate) fn set_times(
+        &self, atime: Option<Timestamp>, mtime: Option<Timestamp>, cred: &crate::fs::permissions::Credentials,
+        access: TimesAccess,
+    ) -> Result<(), u64> {
+        let mut i = self.inner.lock();
+        let attrs = crate::fs::attrs::InodeAttrs::of(0o100000 | i.mode, i.uid, i.gid);
+        timestamp_change(attrs, atime, mtime, cred, access)?;
+        i.times.accessed = atime.unwrap_or(i.times.accessed);
+        i.times.modified = mtime.unwrap_or(i.times.modified);
+        i.times.changed = now();
+        Ok(())
+    }
+    /// The bytes of the file have changed.
+    pub(crate) fn was_modified(&self) {
+        self.inner.lock().was_modified();
     }
     pub(crate) fn io_guard(&self) -> SleepGuard<'_, ()> {
         self.io.lock()
@@ -603,6 +649,7 @@ impl ShmObject {
             let (keep, remove) = split(inner.pages.take(), len.div_ceil(PAGE_SIZE));
             inner.pages = keep;
             inner.size = len;
+            inner.was_modified();
             remove
         };
         drop(resize);

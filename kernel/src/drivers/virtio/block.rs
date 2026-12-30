@@ -26,7 +26,7 @@
 
 use super::{blk_config, blk_wait};
 use super::blk_queue::{
-    self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, Place, RangeTable,
+    self, request_type, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable, Request,
     RequestError, RingMemory, SubmitError, MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
 };
 use super::pci_x86::{Interrupt, Transport};
@@ -86,15 +86,17 @@ struct BlockRequestGate {
 struct BlockRequestGuard<'a> {
     gate: &'a BlockRequestGate,
     entry: usize,
-    /// When it came, among the requests to the disks.
-    turn: u64,
+    /// Its place among the requests to the disks.
+    place: Pin<&'a Place<Request>>,
     release_on_drop: bool,
     /// The admitted caller's context: it waits for its commands by
     /// sleeping, or polls them in early boot.
     io: IoContext,
 }
 
+use crate::sync::line::Place;
 use crate::task::park::IoContext;
+use core::pin::{pin, Pin};
 
 /// A request from a context that may neither park nor poll (design §6).
 const NOT_SLEEPABLE_ERROR: &str = "Block request from a context that may not sleep";
@@ -109,60 +111,29 @@ impl BlockRequestGate {
         }
     }
 
-    /// Admit the sectors `[start, end)` now if they are free.
-    fn try_admit(&self, start: u64, end: u64, write: bool) -> Option<usize> {
-        self.with_table(|table| table.try_admit(start, end, write))
+    fn with_table<R>(&self, f: impl FnOnce(&mut RangeTable<MAX_ADMITTED>) -> R) -> R {
+        x86_64::instructions::interrupts::without_interrupts(|| f(&mut self.ranges.lock()))
     }
 
-    /// One admission attempt; `flush` is a flush's turn.
-    fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Option<usize> {
-        match flush {
-            Some(turn) => self.with_table(|table| table.try_admit_flush(turn)),
-            None => self.try_admit(start, end, write),
-        }
-    }
-
-    fn with_table(&self, f: impl FnOnce(&mut RangeTable<MAX_ADMITTED>) -> Admission) -> Option<usize> {
-        x86_64::instructions::interrupts::without_interrupts(|| match f(&mut self.ranges.lock()) {
-            Admission::Admitted(entry) => Some(entry),
-            Admission::Wait => None,
-        })
-    }
-
-    /// Admit the sectors `[start, end)`, waiting for conflicting requests.
-    fn admit(&self, start: u64, end: u64, write: bool) -> Result<BlockRequestGuard<'_>, &'static str> {
-        self.admit_claim(start, end, write, None)
-    }
-
-    /// Admit a flush, waiting for the writes that came before it.
-    fn admit_flush(&self) -> Result<BlockRequestGuard<'_>, &'static str> {
-        let mut turn = None;
-        let admitted = self.admit_claim(0, 0, true, Some(&mut turn));
-        if let (Err(_), Some(turn)) = (&admitted, turn) {
-            x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().leave_flush(turn));
-            // The next flush may have waited for this one alone.
-            self.write_ranges.wake_all();
-        }
-        admitted
-    }
-
-    /// The turn of the admitted request at `entry`.
-    fn turn(&self, entry: usize) -> u64 {
-        x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().turn(entry))
-    }
-
-    fn admit_claim(&self, start: u64, end: u64, write: bool, flush: Option<&mut Option<u64>>) -> Result<BlockRequestGuard<'_>, &'static str> {
+    /// Admit the request with this place, waiting for those it conflicts with.
+    fn admit<'a>(&'a self, place: Pin<&'a Place<Request>>) -> Result<BlockRequestGuard<'a>, &'static str> {
         if self.wedged.load(Ordering::Acquire) {
             return Err(WEDGED_ERROR);
         }
-        self.wait_for_admission(start, end, write, flush).map(|(entry, io)| BlockRequestGuard { gate: self, entry, turn: self.turn(entry), release_on_drop: true, io })
+        let admitted = self.wait_for_admission(place);
+        if admitted.is_err() && place.waits() {
+            self.with_table(|table| table.leave_line(&place));
+            // The next may have waited for this one alone.
+            self.wake();
+        }
+        admitted.map(|(entry, io)| BlockRequestGuard { gate: self, entry, place, release_on_drop: true, io })
     }
 
     /// The block I/O caller rule (design §6): a context that may park waits
     /// its turn; early boot, the only thread, tries once; any other context
     /// is refused with a receipt. Returns the entry and the caller's context,
     /// which picks how its commands are waited for.
-    fn wait_for_admission(&self, start: u64, end: u64, write: bool, mut flush: Option<&mut Option<u64>>) -> Result<(usize, IoContext), &'static str> {
+    fn wait_for_admission(&self, place: Pin<&Place<Request>>) -> Result<(usize, IoContext), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let io = park::io_context().map_err(|_| NOT_SLEEPABLE_ERROR)?;
         let sleeps = io == IoContext::Sleepable;
@@ -170,7 +141,7 @@ impl BlockRequestGate {
             if self.wedged.load(Ordering::Acquire) {
                 return Err(WEDGED_ERROR);
             }
-            if let Some(entry) = self.attempt(start, end, write, flush.as_deref_mut()) {
+            if let Some(entry) = self.with_table(|table| table.try_admit(place)) {
                 return Ok((entry, io));
             }
             if !sleeps {
@@ -181,10 +152,10 @@ impl BlockRequestGate {
                 if self.wedged.load(Ordering::Acquire) {
                     return true;
                 }
-                admitted = self.attempt(start, end, write, flush.as_deref_mut());
+                admitted = self.with_table(|table| table.try_admit(place));
                 admitted.is_some()
             };
-            let ended = if write {
+            let ended = if place.asks.kind != request_type::IN {
                 if !self.write_ranges.wait(None, ready) {
                     return Err(KILLED_ERROR);
                 }
@@ -205,8 +176,12 @@ impl BlockRequestGate {
     }
 
     fn release(&self, entry: usize) {
-        x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().release(entry));
-        // One range can unblock several disjoint requests or a flush.
+        self.with_table(|table| table.release(entry));
+        self.wake();
+    }
+
+    /// One range can unblock several disjoint requests or a flush.
+    fn wake(&self) {
         self.write_ranges.wake_all();
         self.waiters.notify_all();
     }
@@ -218,8 +193,7 @@ impl BlockRequestGuard<'_> {
     fn wedge(mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
-        self.gate.write_ranges.wake_all();
-        self.gate.waiters.notify_all();
+        self.gate.wake();
     }
 }
 
@@ -671,25 +645,25 @@ impl Channel {
 
     /// A chain slot is free, or a request that waited for one gave up.
     fn slot_freed(&self) {
-        // Each looks at the row, for it is the one whose turn it is that goes on.
+        // Each looks at the line, for it is the one whose turn it is that goes on.
         self.write_chains.wake_all();
         self.waiters.notify_all();
     }
 
     /// Wait until a chain slot is free for the request with this place, as
     /// admission waits for a range. One that gives up leaves its place.
-    fn wait_in_row(&self, io: IoContext, place: Place, submitted: bool) -> Result<(), &'static str> {
+    fn wait_in_line(&self, io: IoContext, place: &Place<Request>, submitted: bool) -> Result<(), &'static str> {
         let waited = self.wait_for_slot(io, place, submitted);
         if waited.is_err() {
-            self.with_engine(|engine| engine.leave_row(place.turn));
+            self.with_engine(|engine| engine.leave_line(place));
             self.slot_freed();
         }
         waited
     }
 
-    /// `wait_in_row`'s sleep. Early boot, with one request on the device at a
+    /// `wait_in_line`'s sleep. Early boot, with one request on the device at a
     /// time, never waits.
-    fn wait_for_slot(&self, io: IoContext, place: Place, submitted: bool) -> Result<(), &'static str> {
+    fn wait_for_slot(&self, io: IoContext, place: &Place<Request>, submitted: bool) -> Result<(), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let free = || self.with_engine(|engine| engine.may_reserve(place) || engine.is_stopped());
         if free() {
@@ -698,7 +672,7 @@ impl Channel {
         if io != IoContext::Sleepable {
             return Err("Block request already in progress during early boot");
         }
-        if place.kind != request_type::IN {
+        if place.asks.kind != request_type::IN {
             if !self.write_chains.wait(None, free) {
                 return Err(KILLED_ERROR);
             }
@@ -912,7 +886,8 @@ impl VirtioBlockDevice {
         if self.cache.as_ref().is_some_and(|cache| cache.lookup(start_sector, buffer)) {
             return Ok(());
         }
-        let guard = self.request_gate.admit(start_sector, end, false)?;
+        let place = pin!(Place::new(Request { start: start_sector, end, kind: request_type::IN }));
+        let guard = self.request_gate.admit(place.as_ref())?;
         self.channel.completion_ready(guard.io)?;
         self.transfer(guard, start_sector, Data::Read(buffer))
     }
@@ -930,7 +905,8 @@ impl VirtioBlockDevice {
         if self.read_only || !crate::block::hardware_write_allowed(disk, block, buffer.len() / self.block_bytes) {
             return Err("Read-only filesystem");
         }
-        let guard = self.request_gate.admit(start_sector, end, true)?;
+        let place = pin!(Place::new(Request { start: start_sector, end, kind: request_type::OUT }));
+        let guard = self.request_gate.admit(place.as_ref())?;
         self.channel.completion_ready(guard.io)?;
         self.transfer(guard, start_sector, Data::Write(buffer))
     }
@@ -954,7 +930,6 @@ impl VirtioBlockDevice {
             Data::Flush => (request_type::FLUSH, 0),
         };
         let channel = &*self.channel;
-        let place = Place { turn: guard.turn, kind };
         let chunk = self.chain_bytes;
         // The boot thread's bounded polling keeps one request on the device.
         let window = if guard.io == IoContext::Sleepable { MAX_CHAINS } else { 1 };
@@ -983,7 +958,7 @@ impl VirtioBlockDevice {
                     if engine.is_stopped() {
                         return Err(Some(SubmitError::Stopped));
                     }
-                    let slot = engine.reserve_in_turn(token, place, count == 0).ok_or(None)?;
+                    let slot = engine.reserve_in_turn(token, guard.place, count == 0).ok_or(None)?;
                     channel.completions[slot].completion.reset();
                     let write = match &data {
                         Data::Write(buffer) => Some(&buffer[offset..offset + len]),
@@ -1018,7 +993,7 @@ impl VirtioBlockDevice {
                     }
                     Err(None) if count > 0 => break,
                     Err(None) => {
-                        if let Err(reason) = channel.wait_in_row(guard.io, place, next != 0) {
+                        if let Err(reason) = channel.wait_in_line(guard.io, &guard.place, next != 0) {
                             failure = Some(reason);
                         }
                     }
@@ -1201,7 +1176,8 @@ impl VirtioBlockDevice {
         if !self.flush_supported {
             return Ok(());
         }
-        let guard = self.request_gate.admit_flush()?;
+        let place = pin!(Place::new(Request::FLUSH));
+        let guard = self.request_gate.admit(place.as_ref())?;
         self.channel.completion_ready(guard.io)?;
         // The writes before this flush set the flag as they ended. One that
         // ends from here on sets it again, for the next flush.

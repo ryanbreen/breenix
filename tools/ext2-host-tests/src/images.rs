@@ -78,7 +78,10 @@ fn image(folder: &Path, block: &str, inode: &str, size: &str) -> Vec<u8> {
     link("small", "link");
     link(&"long/".repeat(30), "long-link");
     let (tree, path) = (tree.to_str().unwrap(), image.to_str().unwrap());
-    let args = ["-q", "-F", "-t", "ext2", "-b", block, "-I", inode, "-N", "128", "-d", tree, path, size];
+    // The same disk each time, so that a case of the damage below is one too.
+    let same = "7d1f8a52-3c64-4b0e-9a17-5e2c90b4d6f3";
+    let seed = format!("hash_seed={same}");
+    let args = ["-q", "-F", "-t", "ext2", "-U", same, "-E", &seed, "-b", block, "-I", inode, "-N", "128", "-d", tree, path, size];
     let (status, said) = e2fsprogs("mke2fs", &args);
     assert_eq!(status, 0, "{said}");
     e2fsprogs("e2fsck", &["-fyD", path]);
@@ -235,6 +238,10 @@ fn ten_thousand_damaged_disks_stop_nothing() {
             use_all(&mut fs);
         }
         assert_eq!(disk.bytes.lock().unwrap().len(), length);
+        // Case 9413 has a map that names more blocks than the disk has. Its
+        // removal once ran for minutes, and wrote gigabytes.
+        let written = disk.writes.lock().unwrap().len();
+        assert!(written < 20 * length / 512, "case {case} wrote {written} sectors");
     }
     assert!(mounted > 5000, "only {mounted} of the damaged disks were mounted");
     std::fs::remove_dir_all(folder).unwrap();

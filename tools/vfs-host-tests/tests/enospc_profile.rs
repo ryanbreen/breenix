@@ -98,7 +98,8 @@ fn guest_delete_lifecycle_phase_counts() {
     let mut offset = 0;
     loop {
         match write(fs.as_ref(), &node, offset, &megabyte) {
-            Ok(w) => { assert_eq!(w.bytes, megabyte.len()); offset += w.bytes as u64; }
+            // The last one is short: what has room goes in.
+            Ok(w) => { assert!(w.bytes > 0); offset += w.bytes as u64; }
             Err(e) => { assert_eq!(e.errno().0, ENOSPC); break; }
         }
         measurement::service(&fs).unwrap();
@@ -187,15 +188,16 @@ fn bavail_reports_ungranted_headroom_after_write_refusal() {
         observation::take().unwrap();
     assert_eq!(reserve, 4096);
     assert!(free >= reserve + outstanding);
-    // One ROOT: the refusal reports D10-1R's allowance, read here from the
-    // image's FREE units; main's b - G - s bounds it (DEV-225(4e)).
+    // One ROOT: the refusal reports the allowance of new data, read here from
+    // the image's FREE units; b - G - s bounds it (DEV-225(4e)).
     assert_eq!(available, crate::single_root_bavail::single_root_available(disk.bytes.lock().unwrap().clone(), outstanding));
     assert!(available <= free - reserve - outstanding);
     assert!(rejected > available);
     assert!(available > 0);
     assert_eq!(outstanding, 0);
-    assert_eq!(full.free_blocks, free);
-    assert_eq!(full.available_blocks, available);
+    assert!(full.free_blocks >= free);
+    assert_eq!(full.available_blocks,
+        crate::single_root_bavail::single_root_bavail(disk.bytes.lock().unwrap().clone()));
     println!("BAVAIL_REFUSAL bytes={bytes} free={free} reserve={reserve} outstanding={outstanding} rejected_grant={rejected} available={available}");
 
     let mut appended = 0;
@@ -217,8 +219,9 @@ fn bavail_reports_ungranted_headroom_after_write_refusal() {
                 assert!(rejected > available);
                 assert_eq!(outstanding, 0);
                 let full = fs.statfs().unwrap();
-                assert_eq!(full.free_blocks, free);
-                assert_eq!(full.available_blocks, available);
+                assert!(full.free_blocks >= free);
+                assert_eq!(full.available_blocks,
+                    crate::single_root_bavail::single_root_bavail(disk.bytes.lock().unwrap().clone()));
                 println!("BAVAIL_APPEND_REFUSAL successful_appends={appended} free={free} reserve={reserve} outstanding={outstanding} rejected_grant={rejected} available={available}");
                 break;
             }

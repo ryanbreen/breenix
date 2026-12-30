@@ -3,9 +3,9 @@ use breenix_suite::suite::{case_ms_left, check, value, CaseResult};
 use libbreenix::{fs as sysfs, syscall::{nr, raw}, types::Fd};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -413,6 +413,28 @@ pub fn delete_returns_space() -> CaseResult {
     })
 }
 
+/// The bytes of the scratch disk now, as a stop of the machine would leave them.
+fn disk_bytes(scratch: &Scratch) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(64 * 1024 * 1024);
+    io(io(File::open(&scratch.source))?.read_to_end(&mut bytes))?;
+    Ok(bytes)
+}
+
+/// Undo on the disk what was written since `disk_bytes`.
+fn put_back(scratch: &Scratch, bytes: &[u8]) -> Result<(), String> {
+    const PART: usize = 1024 * 1024;
+    let disk = io(OpenOptions::new().read(true).write(true).open(&scratch.source))?;
+    let mut now = vec![0; PART];
+    for (index, part) in bytes.chunks(PART).enumerate() {
+        let (now, at) = (&mut now[..part.len()], (index * PART) as u64);
+        io(disk.read_exact_at(now, at))?;
+        if now != part {
+            io(disk.write_all_at(part, at))?;
+        }
+    }
+    io(disk.sync_all())
+}
+
 pub fn delete_resumes_after_remount() -> CaseResult {
     on_scratch(|scratch| {
         let files = scratch.work().join("files");
@@ -439,6 +461,8 @@ pub fn delete_resumes_after_remount() -> CaseResult {
         io(io(File::open(scratch.work()))?.sync_all())?;
         let before = stats(&scratch.work())?.f_bfree;
         scratch.delete()?;
+        // An unmount can finish the work, a stop in the middle of it cannot.
+        let stopped = disk_bytes(scratch)?;
         let started = Instant::now();
         scratch.detach_live()?;
         let elapsed = started.elapsed();
@@ -452,6 +476,8 @@ pub fn delete_resumes_after_remount() -> CaseResult {
             elapsed <= Duration::from_secs(1),
             "setup error: umount after delete exceeded 1 s",
         )?;
+        put_back(scratch, &stopped)?;
+        drop(stopped);
         scratch.attach_live(0)?;
         let remaining = dead_remaining(&scratch.work())?;
         value("dead-after-remount", remaining as i64, "", None);
