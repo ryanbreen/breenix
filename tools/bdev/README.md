@@ -166,13 +166,15 @@ userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
 Such a whole sync brings the defaults of `/etc` too, in `/usr/share/factory/etc`, and then runs `/sbin/etc-reconcile`
 on the box, which does what the box's next start would do ([layout](../../docs/users/layout.md)): a new file goes to
-`/etc`, a file that nobody changed takes its new text, and one that somebody changed stays, is named, and gets the new
+`/etc`, a file that nobody changed takes its new text, and one that somebody changed stays, and gets the new
 text beside it as `.factory`. A running service reads its settings when you restart it, or, for the service table,
 when you run `svc reload`. A root that outlives its images, as the R240's, keeps its own accounts, so a sync does not
 bring it the defaults of `passwd`, `group`, and `shadow`.
 
 At its end a sync says in four lines which Breenix commit each part of the box is from, and which part is still from an
 older one: the programs, the files of `/etc`, the kernel, and the toolchain. A sync brings neither of the last two.
+The line of `/etc` names each file that is not the default there, because somebody changed or removed it, or because
+the rules leave it to the machine, as `hostname`.
 
 For a box whose configuration has `"cloud": true`, a sync leaves out what the image does: the test programs, the
 defaults of `/etc` that are the machine's own, and some services. `scripts/cloud/left_out.py` has the one list. The

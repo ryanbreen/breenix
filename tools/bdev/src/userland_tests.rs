@@ -2462,11 +2462,25 @@ fn a_whole_sync_brings_the_defaults_into_etc_and_reads_what_stays() {
     fixture.with(|live| {
         // An image from before the program leaves it to the next start.
         assert_eq!(live.reconcile_etc(), None);
+        for directory in ["etc/cron.d", "usr/share/factory/etc/cron.d"] {
+            fs::create_dir_all(fixture.path("box").join(directory)).unwrap();
+        }
         fixture.installed("sbin/etc-reconcile", "#!/bin/sh\n");
         assert_eq!(live.reconcile_etc(), Some(Vec::new()));
-        let kept = "[etc-reconcile] kept local /etc/motd; wrote .factory sibling";
-        fixture.installed("sbin/etc-reconcile", &format!("#!/bin/sh\necho '{kept}'\n"));
-        assert_eq!(live.reconcile_etc(), Some(vec![kept.to_owned()]));
+        for (name, default, there) in [("motd", "new", "mine"), ("issue", "same", "same"), ("passwd", "a", "a b")] {
+            fixture.installed(&format!("usr/share/factory/etc/{name}"), default);
+            fixture.installed(&format!("etc/{name}"), there);
+        }
+        fixture.installed("usr/share/factory/etc/cron.d/removed", "job");
+        for (name, there) in [("localtime", "/zone/b"), ("os-release", "/zone/a")] {
+            symlink("/zone/a", fixture.path("box/usr/share/factory/etc").join(name)).unwrap();
+            symlink(there, fixture.path("box/etc").join(name)).unwrap();
+        }
+        let own = ["cron.d/removed", "localtime", "motd"].map(str::to_owned).to_vec();
+        assert_eq!(live.reconcile_etc(), Some(own));
+        let trial = "[etc-reconcile] trial: /etc changes staged in /run/breenix/etc until the pair commits";
+        fixture.installed("sbin/etc-reconcile", &format!("#!/bin/sh\necho '{trial}'\n"));
+        assert_eq!(live.reconcile_etc(), None);
 
         assert_eq!(live.toolchain().unwrap(), None);
         let place = fixture.path("box").join(&TOOLCHAIN[1..]);
@@ -2517,12 +2531,12 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
         syncs: Vec::new(),
     };
     let toolchain = ("x86_64-1-2".to_owned(), "libc1".to_owned());
-    let said = ["[etc-reconcile] kept local /etc/motd; wrote .factory sibling".to_owned()];
+    let own = ["hostname".to_owned(), "motd".to_owned()];
     let compiler = format!("toolchain: x86_64-1-2, from Breenix {}", short(&old));
-    let lines = parts(repo, &new, &record, &Etc::Now(Some(&said)), &old, Some(&toolchain));
+    let lines = parts(repo, &new, &record, &Etc::Now(Some(&own)), &old, Some(&toolchain));
     assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1", short(&new)));
-    assert!(lines[1].starts_with(&format!("files of /etc: Breenix {}; changed on this machine", short(&new))));
-    assert!(lines[1].ends_with(": /etc/motd"), "{}", lines[1]);
+    let stay = "but these stay as this machine has them: hostname, motd";
+    assert_eq!(lines[1], format!("files of /etc: Breenix {}, {stay}", short(&new)));
     assert_eq!(lines[2], format!("kernel: Breenix {}, older than this sync's: a sync brings no kernel", short(&old)));
     assert!(lines[3].starts_with(&format!("{compiler}, older than this sync's")), "{}", lines[3]);
 

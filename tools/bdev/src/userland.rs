@@ -967,15 +967,33 @@ impl Live<'_> {
         Ok((files.lines().filter_map(digest).collect(), current.to_owned()))
     }
 
-    /// Bring the new defaults into /etc now, by the rules of the box's next start, and return what
-    /// that says: which files a person changed, so that they stay. None leaves it to the next start.
+    /// Bring the new defaults into /etc now, by the rules of the box's next start, and name the files
+    /// there that are not the defaults: the ones that somebody changed or removed, and those that the
+    /// rules call the machine's own. Accounts are always both. None leaves /etc to the next start, and so
+    /// does a trial of a kernel.
     pub fn reconcile_etc(&self) -> Option<Vec<String>> {
-        let command = quote(&self.at(ETC_RECONCILE));
         let said = self.script(&format!(
-            "said=$({command} 2>&1) || fail \"$said\"\nprintf '%s\\n' \"$said\"\n"
+            "said=$({} 2>&1) || fail \"$said\"\nprintf '%s\\n' \"$said\"\n\
+             cd {}\nfind . ! -type d | sort | while IFS= read -r name; do\nname=${{name#./}}\n\
+             if [ -L \"$name\" ]; then [ \"$(readlink \"$name\")\" = \"$(readlink {etc}/\"$name\")\" ]\n\
+             else cmp -s \"$name\" {etc}/\"$name\"; fi || printf 'own\\t%s\\n' \"$name\"\ndone\n",
+            quote(&self.at(ETC_RECONCILE)),
+            quote(&self.at(FACTORY)),
+            etc = quote(&self.at("/etc"))
         ));
         match said {
-            Ok(said) => Some(lines(&said).filter(|line| !line.is_empty()).collect()),
+            Ok(said) => {
+                let (mut own, mut staged) = (Vec::new(), false);
+                for line in lines(&said).filter(|line| !line.is_empty()) {
+                    if let Some(name) = line.strip_prefix("own\t") {
+                        own.extend((!ACCOUNTS.contains(&name)).then(|| name.to_owned()));
+                    } else {
+                        staged |= line.contains(" trial: ");
+                        eprintln!("{line}");
+                    }
+                }
+                (!staged).then_some(own)
+            }
             Err(error) => {
                 eprintln!("bdev: warning: the new files of /etc wait for the next start: {error}");
                 None
@@ -2546,7 +2564,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     if arch == "x86_64" && whole && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
-    // What the box has when the sync ends. `etc` is what the reconciliation of /etc said.
+    // What the box has when the sync ends. `etc` is what the reconciliation of /etc left.
     let now = |record: &Record, etc: Option<&[String]>| {
         let etc = if whole { Etc::Now(etc) } else { Etc::Left { cloud } };
         for line in parts(repo, &commit, record, &etc, &kernel, toolchain.as_ref()) {
@@ -2738,7 +2756,7 @@ pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str) -> Option<
 
 /// What a sync did about /etc.
 pub(super) enum Etc<'a> {
-    /// A whole sync brought the defaults. What the reconciliation then said, or None if it waits for the next start.
+    /// A whole sync brought the defaults. The files that are not, or None if the defaults wait for the next start.
     Now(Option<&'a [String]>),
     /// A sync of some programs left them as they were. Before a record says of which commit they are, a cloud
     /// machine has its image's, because its syncs left them out.
@@ -2793,24 +2811,8 @@ pub(super) fn parts(
 
     let files = match etc {
         Etc::Now(None) => format!("{} from the next start on", of(commit)),
-        Etc::Now(Some(said)) if said.iter().any(|line| line.contains("staged in")) => {
-            format!("{} once this trial of a kernel commits", of(commit))
-        }
-        Etc::Now(Some(said)) => {
-            let kept = |line: &String| {
-                let (name, _) = line.strip_prefix("[etc-reconcile] kept local ")?.split_once(';')?;
-                Some(name.to_owned())
-            };
-            let kept: Vec<_> = said.iter().filter_map(kept).collect();
-            let mut files = of(commit);
-            if !kept.is_empty() {
-                files.push_str(&format!(
-                    "; changed on this machine, so it stays, with the new default beside it as .factory: {}",
-                    kept.join(", ")
-                ));
-            }
-            files
-        }
+        Etc::Now(Some([])) => of(commit),
+        Etc::Now(Some(own)) => format!("{}, but these stay as this machine has them: {}", of(commit), own.join(", ")),
         Etc::Left { cloud } => {
             let known = record.factory.as_ref().or(record.commit.as_ref().filter(|_| !cloud));
             known.map_or("of its image".into(), |commit| of(commit))
