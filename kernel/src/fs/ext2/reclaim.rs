@@ -58,7 +58,8 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    /// None if there is no such block at `block`.
+    /// None if there is no such block at `block`, or its checksum does not hold:
+    /// then it is as good as lost, and stays for e2fsck.
     pub fn read(fs: &Ext2Fs, block: u32) -> Result<Option<Self>, &'static str> {
         if !(fs.superblock.s_first_data_block + 1..fs.superblock.s_blocks_count).contains(&block) {
             return Ok(None);
@@ -67,7 +68,14 @@ impl Shared {
         let size = fs.superblock.block_size();
         super::file::read_ext2_block(fs.device.as_ref(), block, size, &mut shared.bytes[..size])
             .map_err(super::block_group::device_error("Failed to read inode"))?;
-        Ok((shared.word(0) == XATTR_MAGIC).then_some(shared))
+        if shared.word(0) != XATTR_MAGIC {
+            return Ok(None);
+        }
+        if !super::xattr::is_whole(&fs.superblock, block, &shared.bytes[..size]) {
+            log::warn!("ext4: the extended attributes in block {} are damaged, so it is not given back; check the disk with e2fsck", block);
+            return Ok(None);
+        }
+        Ok(Some(shared))
     }
 
     fn word(&self, at: usize) -> u32 {

@@ -7,7 +7,8 @@
 //! record without a name. A block of the index has another checksum in another
 //! place, and is one empty record up to its end, or, the first block, the records
 //! of `.` and `..`. So without the index these are blocks of names without the
-//! checksum of one, and get it.
+//! checksum of one, and get it, at the latest before a name goes into them: a loss
+//! of power can come after the index is gone and before that.
 
 use super::block_group::device_error;
 use super::ext4::{long, sum, word};
@@ -35,6 +36,23 @@ pub fn is_tail(record: &[u8]) -> bool {
     record.starts_with(TAIL)
 }
 
+/// Whether `block`, the `first` of its folder or another one, is a block of names
+/// with the place for a checksum. Linux makes the first block the root of the index
+/// with the end that it had as a block of names, so this one is known by the record
+/// of `..`, which goes over that end, and by what is behind it: the length of the
+/// index's own fields, 8.
+pub(super) fn has_end(block: &[u8], first: bool) -> bool {
+    let size = block.len();
+    let is_node = long(block, 0) == 0 && word(block, 4) as usize == size;
+    let is_root = first && word(block, 4) == 12 && word(block, 16) as usize == size - 12 && long(block, 24) == 0 && block[29] == 8;
+    !is_node && !is_root && is_tail(&block[size - TAIL_SIZE..])
+}
+
+/// `has_end` for all blocks of `records`, a folder's from byte `base` on.
+pub(super) fn have_ends(records: &[u8], base: usize, size: usize) -> bool {
+    records.chunks_exact(size).enumerate().all(|(index, block)| has_end(block, base + index == 0))
+}
+
 /// Put the checksum into a block of names, if it has the place for one.
 pub(super) fn finish(seed: u32, block: &mut [u8]) {
     let (records, tail) = block.split_at_mut(block.len() - TAIL_SIZE);
@@ -54,7 +72,26 @@ pub(super) fn close(seed: Option<u32>, block: &mut [u8], at: usize) {
     }
 }
 
-/// The blocks of an index, which become blocks of names.
+/// Lay down the names of `block` in `new`, behind one another and with the place
+/// for a checksum behind them. False if they leave no room for that: then no room
+/// for one more name is there either, whose record takes as much at least.
+fn give_end(seed: u32, block: &[u8], new: &mut [u8]) -> Result<bool, &'static str> {
+    new.fill(0);
+    let (mut at, mut last) = (0, 0);
+    for entry in super::dir::raw_entries(block) {
+        let entry = entry?;
+        let length = super::dir::required_entry_size(entry.name.len());
+        if at + length > block.len() - TAIL_SIZE {
+            return Ok(false);
+        }
+        super::dir::write_dir_entry(new, at, entry.inode, length as u16, entry.name, entry.file_type);
+        (last, at) = (at, at + length);
+    }
+    close(Some(seed), new, last);
+    Ok(true)
+}
+
+/// Blocks of a folder without the place for a checksum, with it.
 struct Nodes {
     /// Where each is in the folder, and on the disk.
     places: Vec<(usize, u32)>,
@@ -107,21 +144,23 @@ impl Ext2Fs {
     /// keep a later write and lose this one, so it is flushed. If that fails, the
     /// flag goes back, for the next change to try again. `inode` is the caller's
     /// copy, and `data` its records from a byte of the directory on.
+    ///
+    /// Then the blocks that the index had get the place for a checksum, and so do
+    /// those in `data` that have none.
     pub(super) fn drop_index(&mut self, ino: u32, inode: &mut Ext2Inode, data: (usize, &mut [u8])) -> Result<(), &'static str> {
-        if inode.i_flags & EXT2_INDEX_FL == 0 {
-            return Ok(());
-        }
-        let nodes = self.nodes(ino, inode)?;
-        let mut plain = *inode;
-        plain.i_flags &= !EXT2_INDEX_FL;
-        plain.i_links_count = counted(self.links(inode)?);
-        if let Err(error) = self.write_inode(ino, &plain).and_then(|()| self.sync()) {
-            if self.write_inode(ino, inode).is_err() {
-                self.fail_writes();
+        let nodes = self.nodes(ino, inode, (data.0, &*data.1))?;
+        if inode.i_flags & EXT2_INDEX_FL != 0 {
+            let mut plain = *inode;
+            plain.i_flags &= !EXT2_INDEX_FL;
+            plain.i_links_count = counted(self.links(inode)?);
+            if let Err(error) = self.write_inode(ino, &plain).and_then(|()| self.sync()) {
+                if self.write_inode(ino, inode).is_err() {
+                    self.fail_writes();
+                }
+                return Err(error);
             }
-            return Err(error);
+            *inode = plain;
         }
-        *inode = plain;
         if nodes.places.is_empty() {
             return Ok(());
         }
@@ -143,32 +182,38 @@ impl Ext2Fs {
         Ok(())
     }
 
-    /// The blocks of the index of directory `ino`, as they are without it: none
-    /// where blocks have no checksums.
-    fn nodes(&self, ino: u32, inode: &Ext2Inode) -> Result<Nodes, &'static str> {
+    /// The blocks of directory `ino` that are to get the place for a checksum: of
+    /// all of them if it has an index, and else of those in `data`, its records from
+    /// a byte of it on. None where blocks have no checksums.
+    fn nodes(&self, ino: u32, inode: &Ext2Inode, data: (usize, &[u8])) -> Result<Nodes, &'static str> {
         let mut nodes = Nodes { places: Vec::new(), blocks: Vec::new() };
-        let seed = self.superblock.folder_seed(ino, inode.i_generation);
-        let (Some(_), size) = (seed, self.superblock.block_size()) else { return Ok(nodes) };
+        let (Some(seed), size) = (self.superblock.folder_seed(ino, inode.i_generation), self.superblock.block_size()) else { return Ok(nodes) };
+        let indexed = inode.i_flags & EXT2_INDEX_FL != 0;
+        let blocks = if indexed { 0..inode.size().div_ceil(size as u64) as usize } else { data.0 / size..(data.0 + data.1.len()) / size };
         let failed = |error| if error == BlockError::OutOfMemory { NO_MEMORY } else { NOT_READ };
-        let mut block = [0; 4096];
-        let block = &mut block[..size];
-        for index in 0..inode.size().div_ceil(size as u64) as usize {
-            let at = get_block_num(self.device.as_ref(), inode, &self.superblock, index as u32).map_err(failed)?.ok_or(NOT_READ)?;
-            read_ext2_block(self.device.as_ref(), at, size, block).map_err(failed)?;
-            // `..` is behind the 12 bytes of `.`.
-            let record = if index == 0 { TAIL_SIZE } else { 0 };
-            if index == 0 {
-                if word(block, 4) as usize != TAIL_SIZE || !block[TAIL_SIZE + 6..].starts_with(&[2, EXT2_FT_DIR, b'.', b'.']) {
-                    return Err("Corrupt directory entry");
-                }
-            } else if long(block, 0) != 0 || word(block, 4) as usize != size {
+        let (mut block, mut new) = ([0; 4096], [0; 4096]);
+        let (block, new) = (&mut block[..size], &mut new[..size]);
+        for index in blocks {
+            let place = || get_block_num(self.device.as_ref(), inode, &self.superblock, index as u32).map_err(failed)?.ok_or(NOT_READ);
+            let is_root = indexed && index == 0;
+            if indexed {
+                read_ext2_block(self.device.as_ref(), place()?, size, block).map_err(failed)?;
+            } else {
+                block.copy_from_slice(&data.1[index * size - data.0..][..size]);
+            }
+            if !is_root && has_end(block, index == 0) {
                 continue;
             }
-            block[record + if index == 0 { TAIL_SIZE } else { 8 }..].fill(0);
-            close(seed, block, record);
+            // `..` is behind the 12 bytes of `.`.
+            if is_root && (word(block, 4) as usize != TAIL_SIZE || !block[TAIL_SIZE + 6..].starts_with(&[2, EXT2_FT_DIR, b'.', b'.'])) {
+                return Err("Corrupt directory entry");
+            }
+            if !give_end(seed, block, new)? {
+                continue;
+            }
             nodes.places.try_reserve(1).and_then(|()| nodes.blocks.try_reserve(size)).map_err(|_| NO_MEMORY)?;
-            nodes.places.push((index, at));
-            nodes.blocks.extend_from_slice(block);
+            nodes.places.push((index, place()?));
+            nodes.blocks.extend_from_slice(new);
         }
         Ok(nodes)
     }

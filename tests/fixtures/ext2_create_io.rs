@@ -93,15 +93,15 @@ fn create_writes_only_changed_counts_and_restores_after_error() {
             let s=state.lock().unwrap();
             println!("groups={groups} past={past} reads={} read_sectors={} write_sectors={}",s.reads,s.read_sectors,s.writes.len());
             let table=4+((groups-1)/32) as u64*2;
-            // Order is bitmap, new inode, name, parent, changed counts, superblock.
+            // Order is bitmap, changed counts, superblock, new inode, name, parent:
+            // a name is never in a group whose descriptor says it is not in use.
             let bitmap=((groups-1)*8192+101) as u64*2;
             assert_eq!(s.writes[0..2],[bitmap,bitmap+1]);
-            assert_eq!(s.writes[3..5],[1400,1401]);
-            assert_eq!(&s.writes[s.writes.len()-2..],&[2,3]);
+            assert_eq!(s.writes[2..6],[table,table+1,2,3]);
+            assert_eq!(s.writes[7..9],[1400,1401]);
             assert_eq!(s.reads,8,"create unexpectedly reread group bitmaps");
             assert_eq!(s.read_sectors,10);
             assert_eq!(s.writes.len(),10,"create writes grow with unrelated groups");
-            assert_eq!(s.writes[6..8],[table,table+1]);
         }
         // Counts publication can fail after writing either the changed table
         // block or the superblock. Undo must restore the entire namespace image.

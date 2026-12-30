@@ -54,9 +54,15 @@ What a disk still refuses then is given up, with a line in the log that names th
   the number of bytes that are in the file.
 - A folder that is changed loses its hashed index, which `e2fsck -D` makes again: without the index's mark a folder is a
   plain list of names, which every system reads. With checksums the blocks of the index get those of a list. A loss of
-  power just then can leave some without, which e2fsck(8) corrects without losing a name.
+  power just then can leave some without: they are read, and one gets its checksum before a name goes into it.
 - A map of free blocks or inodes that does not go with its checksum, as a loss of power can leave it, is not used: its
-  group gets nothing new, and gives nothing back, until e2fsck(8) has corrected it.
+  group gets nothing new, and gives nothing back, until e2fsck(8) has corrected it. The same loss can leave only some
+  sectors of a block of a folder or of attributes, or of the superblock. With checksums reading the block is then EIO, and
+  the volume is not mounted, until e2fsck(8) has corrected it. A journal would keep them from that.
+- A volume whose groups have their maps or inodes outside of the filesystem, on each other, or on the superblock is
+  mounted read-only, and the log names e2fsck(8).
+- A file with more blocks than the count in memory can tell, 2 TiB, is read, and not written (EFBIG). A block of
+  attributes whose checksum differs is neither counted down nor given back when a file that has it goes.
 - A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
   are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
 - A block or an inode that is given back is handed out again when its bit and the counts are on the disk. When a write of
@@ -68,16 +74,22 @@ What a disk still refuses then is given up, with a line in the log that names th
 - Asked to write a disk with a feature that is only read, or an ext4 with a journal, the mount is read-only and the log has
   one line about it. `/proc/mounts` says `ro`. mount(8) says so too, names the features that stand in the way, and names
   mkfs.ext2 and mkfs.breenfs.
-- An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount writes them to their places up
-  to the last whole commit, before it reads anything else, and the log says how many blocks that were. A read-only mount
-  does it too. A loss of power on the way does no harm: the next mount begins again.
-- A journal is not replayed on a device that takes no writes, when it is damaged before its end, and when it can have fast
-  commits. Then the mount is read-only, the disk stays as it is, a block that the journal has a later copy of is read from
-  there, and the log says why. Behind the damage, and in fast commits, nothing is read, so the last changes are missing.
-  With `noload` the journal is left out.
+- An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount reads the whole journal first.
+  Then it writes them to their places up to the last whole commit, before it reads anything else, and the log says how many
+  blocks that were. A read-only mount does it too. A loss of power on the way does no harm: the next mount begins again.
+- A journal may end in the middle of a transaction, which is what a loss of power leaves. Anything else is damage: a
+  commit whose checksum differs, a block that cannot be read, and a commit or a later transaction behind the place where
+  the journal ends. Without checksums in the journal, a changed byte in a copy of a block cannot be told.
+- A journal is not replayed when it is damaged, when it can have fast commits, on a device that takes no writes, and on a
+  disk with `mmp`, which another host can have mounted. Then nothing is written to the disk, and the mount is read-only
+  as long as it lasts: `mount -o remount,rw` is EROFS. A block that the journal has a later copy of is read from there,
+  and the log says why, and names e2fsck(8) for a damaged one. Behind the damage, and in fast commits, nothing is read, so
+  the last changes are missing.
+- With `noload` the journal is left out, nothing is written, and the mount is read-only as long as it lasts.
 - Files that had no name but were in use, and files that were being cut shorter, are on a list on the disk. A mount that
-  may write ends them. On a disk of ext4 they stay there for Linux or e2fsck(8). A block of attributes that such a file
-  shared can be counted once too often after a loss of power at that moment, which e2fsck(8) corrects.
+  may write ends them. When the list or one of them is damaged, the list stays, and the mount is read-only. On a disk of
+  ext4 they stay there for Linux or e2fsck(8). A block of attributes that such a file shared can be counted once too often
+  after a loss of power at that moment, which e2fsck(8) corrects.
 - Not mounted (EINVAL): `encrypt`, `casefold`, compression, a journal on another disk, `bigalloc`, blocks of more than
   4096 bytes, and 2^32 blocks or more.
 - getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).

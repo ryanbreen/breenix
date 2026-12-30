@@ -48,6 +48,34 @@ pub fn table_error(error: BlockError) -> &'static str {
     if error == BlockError::OutOfMemory { "No memory for ext2 mount" } else { "Failed to read block group descriptors" }
 }
 
+impl Ext2Superblock {
+    /// Whether both bitmaps and all inodes of each group lie inside of the
+    /// filesystem, and not on each other, on the superblock, or on the descriptors.
+    pub(super) fn has_its_groups(&self, groups: &[Ext2BlockGroupDesc]) -> Result<bool, &'static str> {
+        const NO_MEMORY: &str = "No memory for ext2 mount";
+        let size = self.block_size();
+        let in_block = size / self.descriptor_size().map_err(|_| "Failed to read block group descriptors")?;
+        let table = (self.s_inodes_per_group as usize * self.inode_size()).div_ceil(size) as u64;
+        let descriptors = groups.len().div_ceil(in_block);
+        // The first block of each, and the first behind it.
+        let mut parts: Vec<(u64, u64)> = Vec::new();
+        parts.try_reserve_exact(1 + descriptors + 3 * groups.len()).map_err(|_| NO_MEMORY)?;
+        let mut add = |from: u64, count: u64| parts.push((from, from + count));
+        add(0, u64::from(self.s_first_data_block) + 1);
+        for index in 0..descriptors {
+            add(self.descriptor_block(index as u32, in_block as u32), 1);
+        }
+        for group in groups {
+            add(group.bg_block_bitmap.into(), 1);
+            add(group.bg_inode_bitmap.into(), 1);
+            add(group.bg_inode_table.into(), table);
+        }
+        parts.sort_unstable();
+        Ok(parts.windows(2).all(|two| two[0].1 <= two[1].0)
+            && parts.last().is_none_or(|(_, end)| *end <= u64::from(self.s_blocks_count)))
+    }
+}
+
 impl Ext2BlockGroupDesc {
     /// Read all block group descriptors from device
     ///
@@ -261,6 +289,10 @@ fn allocate_block_inner<B: BlockDevice + ?Sized>(
             let bg = &mut block_groups[bg_index];
             bg.bg_free_blocks_count = free_blocks - 1;
             note_map(superblock, bg, false, &bitmap_buf[..block_size]);
+            if let Err(error) = groups::write_group(device, superblock, block_groups, bg_index) {
+                let _ = free_block(device, global_block, superblock, block_groups);
+                return Err(device_error("Failed to write block group descriptors")(error));
+            }
 
             if zero {
                 // Zero out the newly allocated block. Nothing references it

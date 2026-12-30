@@ -190,6 +190,19 @@ impl HostDevice {
         &**self
     }
 
+    pub fn seal(&self) {
+        if let Self::Mount(mount) = self {
+            mount.seal();
+        }
+    }
+
+    /// As a remount asks for it.
+    pub fn set_read_only(&self, read_only: bool) {
+        if let Self::Mount(mount) = self {
+            mount.set_read_only(read_only);
+        }
+    }
+
     /// Give the disk what the mount holds back.
     pub fn write_back(&self) -> Result<(), crate::block::BlockError> {
         match self {

@@ -1918,6 +1918,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2BlockGroupDesc::read_table",
+    "Ext2Superblock::has_its_groups",
     "claim"
    ],
    "status": "converted"
@@ -1939,7 +1940,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Extension::new",
-    "Extension::write_block"
+    "Extension::stage"
    ],
    "status": "converted"
   },
@@ -2088,8 +2089,7 @@
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
     "push",
-    "Replay::load",
-    "is_apart"
+    "Replay::load"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."

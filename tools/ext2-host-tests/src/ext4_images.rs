@@ -234,6 +234,8 @@ fn attributes_are_read_from_each_place_they_can_be_in() {
 pub fn unfinished(folder: &Path, journal: &str, options: &[&str]) -> [Vec<u8>; 3] {
     let (image, tree) = (folder.join("image"), folder.join("before"));
     let _ = std::fs::remove_dir_all(&tree);
+    // Nothing of the disk before it.
+    let _ = std::fs::remove_file(&image);
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("old"), vec![1; 9000]).unwrap();
     let path = image.to_str().unwrap();
@@ -249,8 +251,10 @@ pub fn unfinished(folder: &Path, journal: &str, options: &[&str]) -> [Vec<u8>; 3
         run("debugfs", &["-w", "-R", command, path]);
     }
     let after = std::fs::read(&image).unwrap();
-    let changed: Vec<usize> = (0..before.len() / 1024).filter(|block| before[block * 1024..][..1024] != after[block * 1024..][..1024]).collect();
+    let mut changed: Vec<usize> = (0..before.len() / 1024).filter(|block| before[block * 1024..][..1024] != after[block * 1024..][..1024]).collect();
     assert!(changed.len() > 8);
+    // Without the last transaction there is junk in no superblock.
+    changed.rotate_right(1);
     let list = |blocks: &[usize]| blocks.iter().map(|block| block.to_string()).collect::<Vec<_>>().join(",");
     let content = |blocks: &[usize], file: &str| {
         let bytes: Vec<u8> = blocks.iter().flat_map(|block| after[block * 1024..][..1024].to_vec()).collect();

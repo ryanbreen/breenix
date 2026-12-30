@@ -78,6 +78,7 @@ impl DataFile {
             fs.ensure_writable()?;
             if end > fs.max_file_size() { return Err("File too large"); }
             let inode = fs.read_inode(self.handle.object.key.inode)?;
+            inode.check_count()?;
             let before = super::directory_io::copy(&fs.block_groups)?;
             commit_groups = super::directory_io::copy(&fs.block_groups)?;
             let metadata = file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups);

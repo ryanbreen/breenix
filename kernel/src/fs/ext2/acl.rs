@@ -150,7 +150,7 @@ impl Ext2Fs {
         let block = &mut block[..self.superblock.block_size()];
         let lists = [(ACCESS, access.as_deref()), (DEFAULT, default.as_deref())];
         xattr::fill(block, lists.into_iter().filter_map(|(index, list)| Some((index, list?)))).map_err(errno)?;
-        new.i_blocks = { new.i_blocks }.wrapping_add((block.len() / 512) as u32);
+        new.i_blocks = { new.i_blocks }.saturating_add((block.len() / 512) as u32);
         self.attach(ino, old, new, block, None).map_err(errno)
     }
 
@@ -245,12 +245,12 @@ impl Ext2Fs {
         let mut writes = Vec::new();
         writes.try_reserve_exact(5).map_err(|_| NO_MEMORY)?;
         writes.push(Write::Block { role: Role::Taken, block: claim.bitmap, old: &claim.old, new: &claim.new, seed: None });
+        writes.push(Write::Counts { superblock: &superblock, groups: &groups });
         writes.push(Write::Fresh { block: claim.number, new: contents });
         writes.push(Write::Inode { ino, old, new });
         if let Some((was, now)) = left {
             writes.push(Write::Block { role: Role::Alone, block: old.i_file_acl, old: was, new: now, seed: None });
         }
-        writes.push(Write::Counts { superblock: &superblock, groups: &groups });
         self.commit_writes(&writes, "Failed to write inode")?;
         self.superblock = superblock;
         self.block_groups = groups;

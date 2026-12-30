@@ -173,7 +173,7 @@ pub(super) fn finish(superblock: &Ext2Superblock, number: u32, block: &mut [u8])
 }
 
 /// Whether `block` with number `number` has attributes, as they were written.
-fn is_whole(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> bool {
+pub(super) fn is_whole(superblock: &Ext2Superblock, number: u32, block: &[u8]) -> bool {
     long(block, 0) == MAGIC
         && block_sum(superblock, number, block).is_none_or(|sum| {
             sum == long(block, 16)

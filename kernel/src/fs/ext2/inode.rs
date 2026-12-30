@@ -574,17 +574,13 @@ impl Ext2Inode {
         }
         super::ext4::finish_inode(superblock, inode_num, raw);
 
-        // Write back only the sectors containing this inode.
-        for i in first_sector..sector_end {
-            device.write_as(
-                Role::Inode,
-                start_device_block + i as u64,
-                1,
-                &block_buf[i * device_block_size..(i + 1) * device_block_size],
-            )?;
-        }
-
-        Ok(())
+        // Only the sectors with this inode, all of them at once.
+        device.write_as(
+            Role::Inode,
+            start_device_block + first_sector as u64,
+            sector_end - first_sector,
+            &block_buf[first_sector * device_block_size..sector_end * device_block_size],
+        )
     }
 
     /// `extra` is what an inode of more than 128 bytes has behind them: its

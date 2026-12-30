@@ -87,9 +87,10 @@ impl Ext2Fs {
     /// reference to the inode.
     ///
     /// Everything is allocated, `prepare` included, and every write planned
-    /// before the disk changes. The writes go bitmaps first, then the new
-    /// block and inode, then the name and the parent, and the free counts
-    /// last, so a crash leaves at worst an allocation no name reaches. A
+    /// before the disk changes. The writes go bitmaps first, then the free
+    /// counts, then the new block and inode, and then the name and the parent.
+    /// So a crash leaves at worst an allocation no name reaches, and nothing
+    /// that is named is in a group whose descriptor says it was never used. A
     /// failed write is undone with the writes before it; when that fails too,
     /// the mount writes nothing more.
     pub(super) fn create_entry<R>(
@@ -156,6 +157,12 @@ impl Ext2Fs {
                 new: &claim.new,
                 seed: None,
             });
+        }
+        writes.push(Write::Counts {
+            superblock: &superblock,
+            groups: &groups,
+        });
+        if let Some(claim) = &block_claim {
             writes.push(Write::Fresh {
                 block: claim.number,
                 new: &contents,
@@ -171,16 +178,12 @@ impl Ext2Fs {
         let names = self.dir_names.take(parent_inode);
         self.plan_blocks(parent_inode, *base, data, &image, offset, Role::NamesNew, &mut writes)?;
         writes
-            .try_reserve(2)
+            .try_reserve(1)
             .map_err(|_| "No memory for directory write plan")?;
         writes.push(Write::Inode {
             ino: parent,
             old: *parent_inode,
             new: parent_after,
-        });
-        writes.push(Write::Counts {
-            superblock: &superblock,
-            groups: &groups,
         });
 
         let prepared = prepare(self, ino)?;

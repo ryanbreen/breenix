@@ -7,7 +7,8 @@
 //! Such a bitmap is told from what the group itself is made of. The first change
 //! writes it, and the flag goes.
 //!
-//! A bitmap and the checksum of it are two writes. After a loss of power between
+//! Before anything names a block or an inode, its bitmap and the descriptor of its
+//! group are written, in this order. These are two writes. After a loss of power between
 //! them the group is as good as a damaged one: nothing is handed out from it and
 //! nothing is given back to it until e2fsck was there.
 
@@ -245,6 +246,26 @@ pub(super) fn note_inode(superblock: &Ext2Superblock, group: &mut Ext2BlockGroup
         let unused = word(group.bytes(), UNUSED).min(left) as u16;
         group.bytes_mut()[UNUSED..][..2].copy_from_slice(&unused.to_le_bytes());
     }
+}
+
+/// Write the descriptor of group `index`, whose bitmap was just written: the
+/// checksum of that is in it, and the flag that there was none.
+pub(super) fn write_group<B: BlockDevice + ?Sized>(
+    device: &B,
+    superblock: &Ext2Superblock,
+    groups: &[Ext2BlockGroupDesc],
+    index: usize,
+) -> Result<(), BlockError> {
+    if !superblock.has_group_flags() {
+        return Ok(());
+    }
+    let (size, each) = (superblock.block_size(), superblock.descriptor_size()?);
+    let mut block = [0; 4096];
+    let block = &mut block[..size];
+    let at = superblock.descriptor_block((index / (size / each)) as u32, (size / each) as u32) as u32;
+    read_ext2_block(device, at, size, block)?;
+    groups[index].to_disk(superblock, index as u32, &mut block[index % (size / each) * each..][..each]);
+    super::file::write_ext2_block_as(device, Role::Counts, at, size, block)
 }
 
 /// Write the descriptors that are not on the disk like this. With `previous`, all

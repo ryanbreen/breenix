@@ -210,8 +210,9 @@ impl Ext2Fs {
             return None;
         }
         let data = self.read_directory(inode).ok()?;
-        // A block of an index gets a checksum at its end with the change (`drop_index`).
-        let lost = if inode.i_flags & super::EXT2_INDEX_FL != 0 && self.superblock.seed().is_some() { 12 } else { 0 };
+        // A block without the place for a checksum gets it with the change (`drop_index`).
+        let is_short = inode.i_flags & super::EXT2_INDEX_FL != 0 || !super::folders::have_ends(&data, 0, size);
+        let lost = if self.superblock.seed().is_some() && is_short { 12 } else { 0 };
         self.dir_names.put(Names::read(first, &data, size, lost)?);
         look().flatten()
     }

@@ -8,7 +8,12 @@
 //! first, and so leaves the list: a mount after a loss of power finds the others.
 //! What is given back is marked free before the inode lets go of it, and nothing
 //! is handed out before all of this is over. So nothing is lost by a cut, and to
-//! end an inode twice does no harm.
+//! end an inode twice does no harm. What is free is counted again after a cut, so
+//! the mark for that (`ENDING`) is on the disk before the first change.
+//!
+//! A list that cannot be read, or an inode that cannot be ended, keeps the list,
+//! and nothing is written from then on: blocks that are marked free could still
+//! have a pointer, so nothing may be handed out.
 //!
 //! On a filesystem that is mounted read-only the list stays for one who can write
 //! it.
@@ -18,7 +23,8 @@ use super::groups::read_map;
 use super::file::{count_tree_blocks, take_tail_blocks, write_pointer_blocks, zero_range};
 use super::inode::{note_directory_freed, release_orphan_inode};
 use super::reclaim::{Shared, BATCH_BLOCKS};
-use super::{Ext2BlockGroupDesc, Ext2Fs, EXT2_ERROR_FS};
+use super::{errno::errno, Ext2BlockGroupDesc, Ext2Fs};
+use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 
 /// More than this are no list but damage.
@@ -41,17 +47,30 @@ impl Ext2Fs {
         if first == 0 || self.is_read_only() {
             return Ok(());
         }
-        let list = self.orphans(first)?;
-        if list.is_none() {
-            log::warn!("ext4: the list of files without a name is damaged; check the disk with e2fsck");
-            self.superblock.s_state |= EXT2_ERROR_FS;
+        let Some(list) = self.orphans(first)? else {
+            log::warn!("ext4: the list of files without a name is damaged; read-only; check the disk with e2fsck");
+            self.device.seal();
+            return Ok(());
+        };
+        match self.end_list(&list) {
+            Err(error) if errno(error).0 != ENOMEM => {
+                log::warn!("ext4: the files without a name are not put in order: {}; read-only; check the disk with e2fsck", error);
+                // What is done is whole, as far as the disk takes it.
+                let _ = self.sync();
+                self.device.seal();
+                Ok(())
+            }
+            ended => ended,
         }
-        let list = list.unwrap_or_default();
+    }
+
+    fn end_list(&mut self, list: &[u32]) -> Result<(), &'static str> {
         if self.superblock.s_state & ENDING != 0 {
-            self.recount(&list)?;
+            self.recount(list)?;
         }
         self.superblock.s_state |= ENDING;
         self.superblock.write_to(self.device.as_ref()).map_err(device_error(UNWRITTEN))?;
+        self.sync()?;
         for &ino in list.iter().rev() {
             self.end_orphan(ino)?;
         }
@@ -76,7 +95,7 @@ impl Ext2Fs {
         while ino != 0 {
             let inode = match self.read_inode(ino) {
                 Ok(inode) => inode,
-                Err(error) if super::errno::errno(error).0 == crate::syscall::errno::ENOMEM => return Err(error),
+                Err(error) if errno(error).0 == ENOMEM => return Err(error),
                 Err(_) => return Ok(None),
             };
             if ino == mark || ino < self.superblock.s_first_ino || inode.i_mode == 0 || list.len() == MOST {
@@ -130,17 +149,13 @@ impl Ext2Fs {
             }
             self.block_groups[index] = group;
         }
-        self.superblock.s_free_blocks_count = self.block_groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum();
-        self.superblock.s_free_inodes_count = self.block_groups.iter().map(|group| u32::from(group.bg_free_inodes_count)).sum();
+        self.superblock.count_free(&self.block_groups);
         Ok(())
     }
 
     fn end_orphan(&mut self, ino: u32) -> Result<(), &'static str> {
         let mut inode = self.read_inode(ino)?;
         let (is_gone, size) = (inode.i_links_count == 0, self.superblock.block_size());
-        if !is_gone && !inode.is_file() {
-            return Ok(());
-        }
         let (mut keep, mut attributes) = (0, None);
         if is_gone {
             // The words of others are no block numbers.
@@ -164,6 +179,10 @@ impl Ext2Fs {
                 Ext2BlockGroupDesc::write_table(self.device.as_ref(), &self.superblock, &self.block_groups)
                     .map_err(device_error(FAILED))?;
             }
+        } else if !inode.is_file() {
+            // Nothing else is made shorter: it only leaves the list.
+            inode.i_dtime = 0;
+            return self.write_inode_disk(ino, &inode);
         } else {
             keep = inode.size().div_ceil(size as u64);
             // What a later write past the end would show.
@@ -177,9 +196,7 @@ impl Ext2Fs {
             most = most.saturating_sub(tail.blocks.len());
             if most == 0 {
                 // One block is there again and again.
-                log::warn!("ext4: inode {} has more blocks than the filesystem; check it with e2fsck", ino);
-                self.superblock.s_state |= EXT2_ERROR_FS;
-                return Ok(());
+                return Err("an inode has more blocks than the filesystem");
             }
             self.release(&tail.blocks)?;
             self.sync()?;

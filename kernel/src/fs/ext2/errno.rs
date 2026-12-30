@@ -129,6 +129,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Symlink has no data block"
         | "Unfinished ext2 shrink after I/O failure"
         | "Unknown ext2 mount"
+        | "an inode has more blocks than the filesystem"
         | "disk failure"
         | "ext2 content mutation requires inode transfer wait"
         | "ext2 identity space exhausted"

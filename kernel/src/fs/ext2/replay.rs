@@ -3,12 +3,19 @@
 //! written to their places, and then the journal is empty (Linux kernel
 //! documentation, "ext4 Data Structures and Algorithms", "Journal").
 //!
-//! The order is what makes a loss of power harmless. The journal stays as it is
-//! until every block has reached its place, and the superblock says that there is
-//! something to replay until the journal says that it is empty. So the next mount
-//! begins again, and writes the same.
+//! The order is what makes a loss of power harmless, with a flush between any two
+//! steps: every block but the superblock, the superblock as the journal has it,
+//! the mark in the journal that it is empty, and the mark in the superblock that
+//! nothing is to be replayed. Until the last step the superblock says that there
+//! is something, and until the last but one the journal still has it. So the next
+//! mount begins again, and writes the same.
+//!
+//! The superblock is two sectors of a disk, of which a loss of power can leave one
+//! as it was, and its checksum then does not hold. In the last step the marks are
+//! all that is changed, so a mount knows such a superblock
+//! (`Ext2Superblock::mend`), and before that the journal has the whole one.
 
-use super::{journal::{sum_header, Replay, AHEAD}, mount_device::Overlay, Ext2BlockGroupDesc, Ext2Superblock, EXT2_ERROR_FS};
+use super::{journal::{sum_header, Replay, AHEAD}, mount_device::Overlay, Ext2Superblock, EXT2_ERROR_FS};
 use crate::block::{BlockDevice, BlockError};
 use alloc::vec::Vec;
 
@@ -19,24 +26,34 @@ impl Replay {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(AHEAD * size).map_err(|_| BlockError::OutOfMemory)?;
         bytes.resize(AHEAD * size, 0);
-        let mut left = &self.copies[..];
-        while let Some(first) = left.first() {
-            // Those that lie behind one another go in one request.
-            let run = left.iter().zip(first.block..).take(AHEAD).take_while(|(copy, block)| copy.block == *block).count();
-            let (start, bytes) = (u64::from(first.block) * self.each, &mut bytes[..run * size]);
-            self.read(start, run * each, bytes, &mut |start, count, bytes| device.read_blocks(start, count, bytes))?;
-            // The superblock is at byte 1024. A copy of it can be one that does
-            // not say that there is something to replay.
-            let place = 1024usize.checked_sub(first.block as usize * size).and_then(|at| bytes.get_mut(at..at + 1024));
-            if let Some(place) = place {
-                let mut superblock = Ext2Superblock::from_bytes(place).ok_or(BlockError::IoError)?;
-                superblock.replays(true);
-                superblock.store(place);
+        // The superblock is at byte 1024.
+        let (home, within) = ((1024 / size) as u32, 1024 % size);
+        let at = self.copies.partition_point(|copy| copy.block < home);
+        let (before, rest) = self.copies.split_at(at);
+        let has_superblock = rest.first().is_some_and(|copy| copy.block == home);
+        for mut left in [before, &rest[usize::from(has_superblock)..]] {
+            while let Some(first) = left.first() {
+                // Those that lie behind one another go in one request.
+                let run = left.iter().zip(first.block..).take(AHEAD).take_while(|(copy, block)| copy.block == *block).count();
+                let (start, bytes) = (u64::from(first.block) * self.each, &mut bytes[..run * size]);
+                self.read(start, run * each, bytes, &mut |start, count, bytes| device.read_blocks(start, count, bytes))?;
+                device.write_blocks(start, run * each, bytes)?;
+                left = &left[run..];
             }
-            device.write_blocks(start, run * each, bytes)?;
-            left = &left[run..];
         }
         device.flush()?;
+
+        if has_superblock {
+            let (start, bytes) = (u64::from(home) * self.each, &mut bytes[..size]);
+            self.read(start, each, bytes, &mut |start, count, bytes| device.read_blocks(start, count, bytes))?;
+            // The copy can be one that does not say that there is something to replay.
+            let place = &mut bytes[within..within + 1024];
+            let mut superblock = Ext2Superblock::from_bytes(place).ok_or(BlockError::IoError)?;
+            superblock.replays(true);
+            superblock.store(place);
+            device.write_blocks(start, each, bytes)?;
+            device.flush()?;
+        }
 
         // Nothing is to be replayed, and what comes next has no number of a
         // transaction whose beginning the journal still has.
@@ -61,10 +78,6 @@ impl Replay {
 
         let mut superblock = Ext2Superblock::read_from(device)?;
         superblock.replays(false);
-        // Linux counts what is free in the groups, and here only at an unmount.
-        let groups = Ext2BlockGroupDesc::read_table(device, &superblock)?;
-        superblock.s_free_blocks_count = groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum();
-        superblock.s_free_inodes_count = groups.iter().map(|group| u32::from(group.bg_free_inodes_count)).sum();
         if had_error {
             superblock.s_state |= EXT2_ERROR_FS;
         }

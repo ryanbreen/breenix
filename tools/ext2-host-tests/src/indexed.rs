@@ -13,7 +13,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 pub struct Disk {
     pub bytes: Arc<Mutex<Vec<u8>>>,
     pub writes: Arc<Mutex<Vec<(usize, Vec<u8>)>>>,
-    flushes: Arc<Mutex<Vec<usize>>>,
+    pub flushes: Arc<Mutex<Vec<usize>>>,
     flush_fails: Arc<AtomicBool>,
     /// How many writes come before the next one that lands and says it did not.
     pub write_fails: Arc<Mutex<Option<usize>>>,
@@ -246,6 +246,58 @@ fn take_away(folder: &Path, made: &[u8]) {
     drop(fs);
     let (fs, _) = mount(&disk.bytes.lock().unwrap());
     assert_eq!(names(&fs, "/a"), after);
+}
+
+/// Power can be lost when the index is gone and its blocks have no place for a
+/// checksum yet. They are read then, and get it before a name goes in.
+#[test]
+fn a_block_of_an_index_gets_a_checksum_before_a_name() {
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("indexed-cut");
+    let mut made = indexed_image_of(&folder, "ext4", "^has_journal,^extent,^64bit");
+    let (mut fs, disk) = mount(&made);
+    let dir = fs.resolve_path("/a").unwrap();
+    // Where Linux made the index, its root ends as a block of names does.
+    let root = (fs.read_inode(dir).unwrap().i_block[0] as usize + 1) * 1024;
+    made[root - 12..root - 4].copy_from_slice(b"\0\0\0\0\x0c\0\0\xde");
+    disk.bytes.lock().unwrap().copy_from_slice(&made);
+    drop(fs);
+    (fs, _) = mount(&made);
+    let before = names(&fs, "/a");
+    let (mut fs, disk) = mount(&made);
+    fs.create_node(dir, "new", 0o100644, 0, 0, 0).unwrap();
+    fs.sync().unwrap();
+    let writes = disk.writes.lock().unwrap().clone();
+    let (mut cut, mut open) = (made.clone(), 0);
+    for (done, (at, sector)) in writes.iter().enumerate() {
+        cut[*at..at + 512].copy_from_slice(sector);
+        if at % 1024 == 0 && writes.get(done + 1).is_some_and(|(next, _)| *next == at + 512) {
+            continue;
+        }
+        let (mut fs, _) = mount(&cut);
+        assert!(before.iter().all(|name| names(&fs, "/a").contains(name)), "cut after {done}");
+        open += usize::from(!indexed(&fs, "/a") && !ends(&fs, "/a"));
+        let file = fs.resolve_path("/a/file-0").unwrap();
+        for number in 0..40 {
+            fs.link_in_dir(file, dir, format!("later {number}")).unwrap();
+        }
+        assert!(ends(&fs, "/a"), "cut after {done}");
+        assert_eq!(names(&fs, "/a").len(), 40 + before.len() + usize::from(names(&fs, "/a").contains(&b"new".to_vec())));
+    }
+    assert!(open > 0, "no cut left a block without its end");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Whether the last record of each block of folder `path` is the place of a checksum.
+fn ends(fs: &Ext2Fs, path: &str) -> bool {
+    let data = fs.read_directory(&fs.read_inode(fs.resolve_path(path).unwrap()).unwrap()).unwrap();
+    data.chunks(1024).all(|block| {
+        let mut at = 0;
+        while at < 1024 - 12 {
+            at += u16::from_le_bytes([block[at + 4], block[at + 5]]) as usize;
+        }
+        at == 1024 - 12 && block[at..].starts_with(b"\0\0\0\0\x0c\0\0\xde")
+    })
 }
 
 /// The next change must not take a flag that never reached the disk for gone.

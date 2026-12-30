@@ -7,7 +7,7 @@
 //! two fields that ext4 does not use (`Ext2Inode::placed`), because its checksums
 //! and contents need them. Its write puts back what the disk has there.
 
-use super::{file::read_ext2_block, xattr, Access, Ext2Fs, Ext2Inode, Ext2Superblock};
+use super::{file::read_ext2_block, xattr, Access, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode, Ext2Superblock, EXT2_ERROR_FS};
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::breenfs::crc32c::Crc32c;
 use alloc::vec::Vec;
@@ -20,10 +20,14 @@ const META_BG: u32 = 0x10;
 const BIT_64: u32 = 0x80;
 const EA_INODE: u32 = 0x400;
 const CSUM_SEED: u32 = 0x2000;
-/// All of them that this reads: a journal to replay, META_BG, extents, 64BIT,
-/// multiple-mount protection, FLEX_BG, large attributes, a checksum seed, large
-/// directories, and inline data.
-pub(super) const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | 0x100 | FLEX_BG | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
+/// "Multiple mount protection": another host can have it mounted, and only a
+/// protocol that this driver does not have tells.
+const GUARDED: u32 = 0x100;
+/// Records of folders with the type of the file.
+const FILETYPE: u32 = 0x2;
+/// All of them that this reads: besides these extents, large directories, and
+/// inline data.
+const READABLE: u32 = RECOVER | META_BG | 0x40 | BIT_64 | GUARDED | FLEX_BG | EA_INODE | CSUM_SEED | 0x4000 | 0x8000;
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
@@ -34,14 +38,15 @@ const SPARSE_2: u32 = 0x200;
 /// checksum, folders with more folders in them than their count of links can tell,
 /// and room behind each inode for later fields.
 const SPARSE: u32 = 0x1;
+const LARGE_FILES: u32 = 0x2;
 const HUGE_FILES: u32 = 0x8;
 const GDT_CSUM: u32 = 0x10;
 const DIR_NLINK: u32 = 0x20;
 const EXTRA_ISIZE: u32 = 0x40;
 const METADATA_CSUM: u32 = 0x400;
 /// Those of them that this writes and that ext2 does not have.
-pub(super) const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE | METADATA_CSUM;
-pub(super) const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG | CSUM_SEED;
+const WRITTEN: u32 = HUGE_FILES | GDT_CSUM | DIR_NLINK | EXTRA_ISIZE | METADATA_CSUM;
+const WRITTEN_INCOMPATIBLE: u32 = META_BG | BIT_64 | FLEX_BG | CSUM_SEED;
 
 /// `i_flags`: `i_blocks` counts blocks of the filesystem, the blocks are in a
 /// tree of extents, and the contents are in the inode.
@@ -79,6 +84,32 @@ impl Ext2Superblock {
 
     fn compatible(&self) -> u32 {
         long(&{ self.ignorable }, 2)
+    }
+
+    /// What the features of the filesystem let this driver do. The documentation
+    /// says of a bit that one does not know: in `s_feature_incompat`, "it should
+    /// not mount"; in `s_feature_ro_compat`, "it can still mount read-only"; and in
+    /// `s_feature_compat`, "it can still read/write". Two of the last are more than
+    /// that for an ext4 here (`has_more_to_keep`).
+    ///
+    /// The first format has no such words. Compressed, encrypted, or case-folded
+    /// files, and a device that is another's journal, are not for us at all.
+    pub fn access(&self) -> Access {
+        let (needed, written) = match self.s_rev_level {
+            0 => (0, 0),
+            _ => (self.s_feature_incompat, self.s_feature_ro_compat),
+        };
+        if needed & !(FILETYPE | READABLE) != 0 || !self.is_reachable() {
+            Access::None
+        } else if needed & !WRITTEN_INCOMPATIBLE != FILETYPE
+            || written & !(SPARSE | LARGE_FILES | WRITTEN) != 0
+            || (self.has_more_to_keep() && self.is_ext4())
+        {
+            // Every record this driver writes has a file type.
+            Access::Read
+        } else {
+            Access::Write
+        }
     }
 
     /// Whether structures on the disk are ext4's.
@@ -133,6 +164,22 @@ impl Ext2Superblock {
         sum(!0, &[&bytes[..0x3fc]]) == long(bytes, 0x3fc)
     }
 
+    /// Take a superblock that is not whole for one of which a loss of power left one
+    /// sector as it was when the last step of a replay changed its marks. Its
+    /// checksum holds with other marks then, and that step is to be made again.
+    pub(super) fn mend(&mut self) -> bool {
+        for (replays, state) in [(true, 0), (false, 0), (true, EXT2_ERROR_FS), (false, EXT2_ERROR_FS)] {
+            let mut other = *self;
+            other.replays(replays);
+            other.s_state ^= state;
+            if other.is_whole() {
+                self.replays(true);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Its 1024 bytes on the disk, with their checksum.
     pub(super) fn store(&self, bytes: &mut [u8]) {
         // SAFETY: as in `is_whole`.
@@ -155,6 +202,17 @@ impl Ext2Superblock {
     /// Say whether the journal has something that the rest does not have.
     pub(super) fn replays(&mut self, yes: bool) {
         self.s_feature_incompat = self.s_feature_incompat & !RECOVER | if yes { RECOVER } else { 0 };
+    }
+
+    /// Whether another host can have it mounted.
+    pub(super) fn is_guarded(&self) -> bool {
+        self.s_rev_level != 0 && { self.s_feature_incompat } & GUARDED != 0
+    }
+
+    /// Count what is free from the groups.
+    pub(super) fn count_free(&mut self, groups: &[Ext2BlockGroupDesc]) {
+        self.s_free_blocks_count = groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum();
+        self.s_free_inodes_count = groups.iter().map(|group| u32::from(group.bg_free_inodes_count)).sum();
     }
 
     /// The first inode that has no name, or that is longer than it was to be.
@@ -272,6 +330,12 @@ impl Ext2Inode {
         let blocks = u64::from(self.i_blocks) | u64::from(word(&{ self.i_osd2 }, 0)) << 32;
         self.i_blocks = blocks.saturating_mul(each).try_into().unwrap_or(u32::MAX);
         self
+    }
+
+    /// Refuse a change of the blocks of an inode whose count of them is not told
+    /// exactly (`placed`): it could not be written.
+    pub(super) fn check_count(&self) -> Result<(), &'static str> {
+        if self.i_blocks == u32::MAX { Err("File too large") } else { Ok(()) }
     }
 
     /// The inode as the disk is to have it, where it has `was`: the reverse of
@@ -448,19 +512,17 @@ pub(super) fn inline<B: BlockDevice + ?Sized>(
 }
 
 /// Check the blocks of a directory that end in a checksum: all but those of its
-/// index, whose checksum is of another kind. Linux makes the first block the
-/// root of the index with the end that it had as a block of names, so these are
-/// known by where they are and by their one empty record.
+/// index, whose checksum is of another kind.
 pub(super) fn check_directory(inode: &Ext2Inode, superblock: &Ext2Superblock, records: &[u8]) -> Result<(), BlockError> {
     let Some(seed) = inode.seed(superblock) else { return Ok(()) };
     let indexed = inode.i_flags & super::EXT2_INDEX_FL != 0;
     let size = superblock.block_size();
     for (number, block) in records.chunks_exact(size).enumerate() {
-        if indexed && (number == 0 || (long(block, 0) == 0 && word(block, 4) as usize == size)) {
+        if indexed && number == 0 || !super::folders::has_end(block, number == 0) {
             continue;
         }
         let (records, tail) = block.split_at(size - 12);
-        if tail[..8] == *b"\0\0\0\0\x0c\0\0\xde" && sum(seed, &[records]) != long(tail, 8) {
+        if sum(seed, &[records]) != long(tail, 8) {
             return Err(BlockError::IoError);
         }
     }

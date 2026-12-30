@@ -182,7 +182,7 @@ fn find_room(dir_data: &[u8], name_len: usize) -> Result<Option<Room>, &'static 
 }
 
 /// Write a directory entry at the given offset
-fn write_dir_entry(
+pub(super) fn write_dir_entry(
     dir_data: &mut [u8],
     offset: usize,
     inode: u32,

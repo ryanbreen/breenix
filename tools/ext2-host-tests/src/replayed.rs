@@ -22,25 +22,36 @@ fn bytes(disk: &Disk) -> Vec<u8> {
     disk.bytes.lock().unwrap().clone()
 }
 
-/// Cut the disk off after each block of the replay, or each `step`th of them, and
-/// mount it again: it is always the same in the end.
+/// Cut the disk off after each sector of the replay, or each `step`th of them, and
+/// mount it again: it is always the same in the end. A disk can also have any of
+/// the sectors since the last flush, and not the others.
 fn cut_off(dirty: &[u8], step: usize) {
     let (_, whole) = mount(dirty.to_vec());
-    let (done, writes) = (bytes(&whole), whole.writes.lock().unwrap());
+    let (done, writes, flushes) = (bytes(&whole), whole.writes.lock().unwrap(), whole.flushes.lock().unwrap());
     assert!(writes.len() > 20, "nothing was replayed");
+    let is_same = |cut: Vec<u8>, what: &str| {
+        let again = bytes(&mount(cut).1);
+        let other: Vec<_> = (0..done.len()).filter(|at| again[*at] != done[*at]).collect();
+        assert!(other.is_empty(), "cut off after {what} of {} sectors: {:x?} is {:x?}", writes.len(), &other[..other.len().min(9)],
+            other.iter().take(9).map(|at| (again[*at], done[*at])).collect::<Vec<_>>());
+    };
+    let write = |disk: &mut [u8], (to, sector): &(usize, Vec<u8>)| disk[*to..to + sector.len()].copy_from_slice(sector);
     let mut cut = dirty.to_vec();
-    let mut number = 0;
-    for (index, (to, sector)) in writes.iter().enumerate() {
-        // A superblock is written whole, or not at all.
-        let is_half = to % 1024 == 512 && index > 0 && writes[index - 1].0 + 512 == *to;
-        number += usize::from(!is_half);
-        if !is_half && number % step == 0 {
-            let again = bytes(&mount(cut.clone()).1);
-            let other: Vec<_> = (0..done.len()).filter(|at| again[*at] != done[*at]).collect();
-            assert!(other.is_empty(), "cut off after {index} of {} sectors: {:x?} is {:x?}", writes.len(), &other[..other.len().min(9)],
-                other.iter().take(9).map(|at| (again[*at], done[*at])).collect::<Vec<_>>());
+    for (index, sector) in writes.iter().enumerate() {
+        if index % step == 0 {
+            is_same(cut.clone(), &format!("{index}"));
         }
-        cut[*to..to + sector.len()].copy_from_slice(sector);
+        write(&mut cut, sector);
+    }
+    let (mut flushed, mut from, mut random) = (dirty.to_vec(), 0, Random::new(writes.len() as u64));
+    for end in flushes.iter().copied().chain([writes.len()]) {
+        for part in 0..(12 / step).max(2) * usize::from(end > from) {
+            let mut cut = flushed.clone();
+            writes[from..end].iter().filter(|_| random.below(2) == 0).for_each(|sector| write(&mut cut, sector));
+            is_same(cut, &format!("part {part} of {from} to {end}"));
+        }
+        writes[from..end].iter().for_each(|sector| write(&mut flushed, sector));
+        from = end;
     }
 }
 
@@ -74,9 +85,8 @@ fn a_replay_leaves_what_e2fsck_does() {
         assert_eq!(fs.superblock.access(), Access::Read);
         drop(fs);
         // Past the superblock, which e2fsck gives its times, and the journal.
-        let journal_from = e2fsprogs("debugfs", &["-R", "bmap <8> 0", image.to_str().unwrap()]).1;
-        let journal_from: usize = journal_from.lines().find_map(|line| line.parse().ok()).unwrap();
-        for block in (2..ours.len() / 1024).filter(|block| !(journal_from..journal_from + 1024 + 8).contains(block)) {
+        let own = journal_of(&image);
+        for block in (2..ours.len() / 1024).filter(|block| !own.contains(block)) {
             assert!(ours[block * 1024..][..1024] == theirs[block * 1024..][..1024], "block {block}, {journal} {options:?}");
         }
         let (status, said) = check(&image, &ours);
@@ -86,26 +96,120 @@ fn a_replay_leaves_what_e2fsck_does() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-/// A disk that takes no writes is read as it is with its journal, and one whose
-/// journal is damaged before its end up to there: neither is changed.
+/// The blocks of the journal of `image`, a disk of `unfinished`.
+fn journal_of(image: &Path) -> std::ops::Range<usize> {
+    let said = e2fsprogs("debugfs", &["-R", "bmap <8> 0", image.to_str().unwrap()]).1;
+    let first: usize = said.lines().find_map(|line| line.parse().ok()).unwrap();
+    first..first + 1024 + 8
+}
+
+/// Where the block of kind `kind` of transaction `number` of the journal is.
+fn block_of(bytes: &[u8], kind: u32, number: u32) -> usize {
+    let start = [0xc03b_3998u32, kind, number].map(u32::to_be_bytes).concat();
+    1024 * bytes.chunks(1024).position(|block| block.starts_with(&start)).expect("a block of the journal is missing")
+}
+
+/// It is read as it is with its journal and is as it was, whoever asks for what.
+fn stays(damaged: Vec<u8>, what: &str) -> Ext2Fs {
+    let (mut fs, disk) = mount(damaged.clone());
+    fs.device.set_read_only(false);
+    assert!(fs.is_read_only(), "{what}");
+    use_all(&mut fs);
+    let _ = fs.sync();
+    assert!(bytes(&disk) == damaged, "{what}");
+    fs
+}
+
+/// What ext3 has, so that this driver writes it.
+const EXT3: &[&str] = &["-O", "^metadata_csum,^64bit,^extent,^flex_bg,^huge_file,^uninit_bg,^dir_nlink,^extra_isize"];
+
+/// A journal is damaged where something that belongs there does not hold, or
+/// where something newer lies behind its end. A replay of the part before that
+/// would leave a disk that never was.
 #[test]
 fn a_damaged_journal_stays_as_it_is() {
     let folder = folder("journal-damage");
-    for (journal, options) in [FORMS[1], FORMS[4], FORMS[5]] {
-        let [before, _, dirty] = unfinished(&folder, journal, options);
+    for (journal, options) in [FORMS[1], ("", EXT3), FORMS[4], FORMS[5]] {
+        let [.., dirty] = unfinished(&folder, journal, options);
+        let what = |what: &str| format!("{what}, {journal} {options:?}");
         // The first transaction, whose commit is there. Without checksums only
         // a tag that leads out of the disk tells.
-        let start = [0xc03b_3998u32, 1, 1].map(u32::to_be_bytes).concat();
-        let first = 1024 * dirty.chunks(1024).position(|block| block.starts_with(&start)).unwrap();
         let mut damaged = dirty.clone();
-        damaged[first + 12] ^= 0x40;
-        let (fs, disk) = mount(damaged.clone());
-        assert!(fs.is_read_only() && fs.resolve_path("/old").is_ok());
-        assert!(fs.resolve_path("/made/new").is_err());
-        drop(fs);
-        assert!(bytes(&disk) == damaged, "{journal} {options:?}");
-        assert!(before != damaged);
+        damaged[block_of(&dirty, 1, 1) + 12] ^= 0x40;
+        let fs = stays(damaged, &what("a tag"));
+        assert!(fs.resolve_path("/old").is_ok() && fs.resolve_path("/made/new").is_err());
+        // Its commit is no commit any more, and what comes next is.
+        let mut damaged = dirty.clone();
+        damaged[block_of(&dirty, 2, 1)] = 0;
+        assert!(stays(damaged, &what("a commit")).resolve_path("/old").is_ok());
+        // The same as far away as it can be, and in a disk that has it alone.
+        let second = block_of(&dirty, 2, 2);
+        let mut damaged = dirty.clone();
+        damaged.copy_within(second..second + 1024, block_of(&dirty, 1, 1) + 1000 * 1024);
+        for at in [block_of(&dirty, 2, 1), block_of(&dirty, 1, 2), second] {
+            damaged[at] = 0;
+        }
+        stays(damaged, &what("a commit far away"));
+        // The last one is none: this is what a loss of power leaves.
+        let mut cut = dirty.clone();
+        cut[block_of(&dirty, 2, 3)..][..1024].fill(0);
+        if journal.is_empty() {
+            // Behind it is the beginning of one more.
+            stays(cut.clone(), &what("a commit before another transaction"));
+            cut[block_of(&dirty, 1, 4)] = 0;
+        }
+        let (_, disk) = mount(cut);
+        assert!(!needs_replay(&bytes(&disk)), "{}", what("no last commit"));
+        if journal.is_empty() {
+            // What it takes back is no number of a block, or no whole number.
+            for (at, byte) in [(16, 0x40), (15, 1), (14, 0x40)] {
+                let mut damaged = dirty.clone();
+                damaged[block_of(&dirty, 5, 3) + at] ^= byte;
+                stays(damaged, &what("a revocation"));
+            }
+        } else {
+            let mut damaged = dirty.clone();
+            damaged[block_of(&dirty, 2, 3) + 0x33] ^= 1;
+            stays(damaged, &what("the last commit"));
+        }
+        // Whoever else can have it mounted may be the one who writes it.
+        if !options.is_empty() && options[1].starts_with("^metadata_csum") {
+            let mut guarded = dirty.clone();
+            guarded[1024 + 0x61] |= 1;
+            let fs = stays(guarded, &what("a guard"));
+            assert!(fs.resolve_path("/old").is_err() && fs.resolve_path("/made/new").is_ok());
+        }
+        // Without its journal nothing is written either.
+        let disk = crate::images::disk(dirty.clone());
+        let fs = open_disk(&disk, true).unwrap();
+        fs.device.set_read_only(false);
+        assert!(fs.is_read_only() && bytes(&disk) == dirty);
     }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A commit far behind the damage: more blocks than any part of the journal that
+/// one could look at instead of all of it.
+#[test]
+fn a_large_journal_is_read_to_its_end() {
+    let folder = folder("journal-large");
+    let (image, junk) = (folder.join("image"), folder.join("junk"));
+    let path = image.to_str().unwrap();
+    run("mke2fs", &["-q", "-F", "-t", "ext3", "-b", "1024", "-J", "size=24", path, "64M"]);
+    std::fs::write(&junk, vec![0xaa; 1024]).unwrap();
+    let write = format!("jw -b 40000 {}", junk.display());
+    std::fs::write(folder.join("commands"), ["jo", &write, &write, "jc"].join("\n") + "\n").unwrap();
+    run("debugfs", &["-w", "-f", folder.join("commands").to_str().unwrap(), path]);
+    let dirty = std::fs::read(&image).unwrap();
+    let mut damaged = dirty.clone();
+    let second = block_of(&dirty, 2, 2);
+    damaged.copy_within(second..second + 1024, second + 20_000 * 1024);
+    for at in [block_of(&dirty, 2, 1), block_of(&dirty, 1, 2), second] {
+        damaged[at] = 0;
+    }
+    stays(damaged.clone(), "a commit 20,000 blocks away");
+    damaged[second + 20_000 * 1024] = 0;
+    assert!(!needs_replay(&bytes(&mount(damaged).1)));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -153,15 +257,22 @@ fn a_mount_ends_the_files_of_the_list() {
     assert_eq!(status, 0, "{said}");
     cut_off(&made, 1);
 
-    // A list that comes back to itself is none.
-    std::fs::write(&image, &made).unwrap();
-    run("debugfs", &["-w", "-R", &format!("sif <{}> dtime {}", list[4], list[1]), image.to_str().unwrap()]);
-    let (fs, disk) = mount(std::fs::read(&image).unwrap());
-    assert_eq!({ fs.superblock.s_state } & 2, 2);
-    drop(fs);
-    assert_eq!(bytes(&disk)[1024 + 0xe8..][..4], [0; 4]);
-    std::fs::write(&image, bytes(&disk)).unwrap();
-    assert_eq!(e2fsprogs("e2fsck", &["-fy", image.to_str().unwrap()]).0, 1);
+    // A list that comes back to itself is none, and so is one whose third inode
+    // cannot be. It stays for e2fsck.
+    for damage in [format!("sif <{}> dtime {}", list[4], list[1]), format!("sif <{}> mode 0", list[2])] {
+        std::fs::write(&image, &made).unwrap();
+        run("debugfs", &["-w", "-R", &damage, image.to_str().unwrap()]);
+        let damaged = std::fs::read(&image).unwrap();
+        let (fs, disk) = mount(damaged.clone());
+        fs.device.set_read_only(false);
+        assert!(fs.is_read_only(), "{damage}");
+        assert!(bytes(&disk) == damaged, "{damage}");
+        assert_eq!(e2fsprogs("e2fsck", &["-fy", image.to_str().unwrap()]).0, 1, "{damage}");
+        assert_eq!(e2fsprogs("e2fsck", &["-fn", image.to_str().unwrap()]).0, 0, "{damage}");
+    }
+    // Without the journal there is no list either.
+    let disk = crate::images::disk(made.clone());
+    assert!(open_disk(&disk, true).unwrap().is_read_only() && bytes(&disk) == made);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -172,7 +283,25 @@ const BEHIND: usize = 64 << 10;
 fn ten_thousand_damaged_journals_stop_nothing() {
     let folder = folder("damaged-journals");
     // With and without checksums, and the list of orphans.
-    let mut images: Vec<_> = [FORMS[0], FORMS[1], FORMS[2], FORMS[6]].into_iter().map(|(journal, options)| unfinished(&folder, journal, options)[2].clone()).collect();
+    let forms = [FORMS[0], FORMS[1], FORMS[2], FORMS[3], FORMS[4], FORMS[5], FORMS[6]];
+    let mut journals = Vec::new();
+    let mut images: Vec<_> = forms.into_iter().map(|(journal, options)| {
+        let [.., dirty] = unfinished(&folder, journal, options);
+        journals.push(journal_of(&folder.join("image")));
+        dirty
+    }).collect();
+    // With checksums, what is left behind a replay is that of all of it, or of all
+    // but the last transaction, whose commit can be gone.
+    let outside = |bytes: &[u8], own: &std::ops::Range<usize>| [&bytes[2048..own.start * 1024], &bytes[own.end * 1024..]].concat();
+    let whole: Vec<Vec<Vec<u8>>> = images.iter().zip(forms).zip(&journals).map(|((image, (journal, _)), own)| {
+        if journal.is_empty() {
+            return Vec::new();
+        }
+        assert!(own.contains(&(block_of(image, 1, 1) / 1024)));
+        let mut cut = image.clone();
+        cut[block_of(image, 2, 3)] = 0;
+        [image.clone(), cut].map(|bytes_of| outside(&bytes(&mount(bytes_of).1), own)).to_vec()
+    }).collect();
     let ends: Vec<_> = images.iter().map(|bytes| bytes.len()).collect();
     images.push(with_orphans(&folder).0);
     let places: Vec<Vec<_>> = images.iter().enumerate().map(|(index, bytes)| {
@@ -191,6 +320,7 @@ fn ten_thousand_damaged_journals_stop_nothing() {
         let mut bytes = images[index].clone();
         damage(&mut bytes, &places[index], &mut random);
         let end = bytes.len();
+        let damaged = bytes.clone();
         bytes.resize(end + BEHIND, 0xee);
         crate::time::UNIX_TIME.set(1_798_000_000);
         let disk = disk(bytes);
@@ -204,13 +334,23 @@ fn ten_thousand_damaged_journals_stop_nothing() {
         // orphans each table and bitmap once for so many blocks.
         assert!(writes <= 2 * end / 512, "case {case}: {writes} sectors");
         assert!(disk.bytes.lock().unwrap()[end..].iter().all(|byte| *byte == 0xee), "case {case}");
+        // One that says that it has no checksums is another one.
+        let features = |bytes: &[u8]| bytes[journals[index].start * 1024 + 0x28..][..4].to_vec();
+        let has_sums = index < journals.len() && !whole[index].is_empty() && features(&images[index]) == features(&damaged);
+        if let (Some(whole), true) = (whole.get(index).filter(|_| has_sums), writes > 0) {
+            let now = outside(&disk.bytes.lock().unwrap()[..end], &journals[index]);
+            // Some damage is outside of the journal.
+            let [was, hit] = [&images[index], &damaged].map(|bytes| outside(bytes, &journals[index]));
+            let is_one = |whole: &Vec<u8>| (0..now.len()).all(|at| now[at] == whole[at] || now[at] == hit[at] && hit[at] != was[at]);
+            assert!(whole.iter().any(is_one), "case {case} is no state that the disk was in");
+        }
         if let (Ok(mut fs), true) = (fs, index < ends.len()) {
             use_all(&mut fs);
         }
     }
     println!("{mounted} mounted, {written} written, and at most {most} bytes of memory asked for");
     assert!(most < 4 << 20);
-    assert!(mounted > 5000 && written > 3000, "only {mounted} of the damaged disks were mounted, and {written} replayed");
+    assert!(mounted > 5000 && written > 2000, "only {mounted} of the damaged disks were mounted, and {written} replayed");
     std::fs::remove_dir_all(folder).unwrap();
 }
 

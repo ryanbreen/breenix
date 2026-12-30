@@ -135,10 +135,7 @@ impl Ext2Fs {
         if !inode.is_file() {
             return Err("Not a regular file");
         }
-        // The count of its blocks is not known exactly (`Ext2Inode::placed`).
-        if inode.i_blocks == u32::MAX {
-            return Err("File too large");
-        }
+        inode.check_count()?;
 
         let mode_before = inode.i_mode;
         let blocks_before = inode.i_blocks;
