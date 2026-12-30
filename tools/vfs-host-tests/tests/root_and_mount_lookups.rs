@@ -22,7 +22,7 @@ fn own() -> Credentials {
 
 /// The inode that the cache alone finds for stat(2), if it can.
 fn cached(path: &[u8], cred: &Credentials) -> Option<u64> {
-    native_namei::cached_stat_from(path, true, None, cred).map(|(_, attrs)| attrs.ino)
+    native_namei::cached_stat_from(path, true, None, cred, &mut core::mem::MaybeUninit::uninit()).map(|(_, attrs)| attrs.ino)
 }
 
 /// The mount and the inode that open(2) finds, or its error.

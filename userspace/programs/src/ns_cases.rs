@@ -36,6 +36,7 @@ pub mod nr {
     pub const PIPE2: u64 = 59;
     pub const READ: u64 = 63;
     pub const WRITE: u64 = 64;
+    pub const PPOLL: u64 = 73;
     pub const READLINKAT: u64 = 78;
     pub const EXIT_GROUP: u64 = 94;
     pub const WAITID: u64 = 95;
@@ -183,6 +184,7 @@ pub mod nr {
     pub const MKNODAT: u64 = 259;
     pub const FCHOWNAT: u64 = 260;
     pub const READLINKAT: u64 = 267;
+    pub const PPOLL: u64 = 271;
     pub const FCHMODAT: u64 = 268;
     pub const UNSHARE: u64 = 272;
     pub const DUP3: u64 = 292;

@@ -124,6 +124,19 @@ setns to it 0, fork ENOMEM
 exited 8
 a program: pid 1, tid 1, ppid 0
 exited 0
+== pid-end-kept
+a child from outside: (0, 0)
+exited 3, exited 7
+exited 0
+PTRACE_SEIZE 0
+a tracee: (0, 0)
+killed by 9, exited 7
+== pid-end-zombies
+a second thread, and an ended child: ["exited 8"]
+a namespace inside, and running children: ["exited 8"]
+a second thread that runs a program: ["exited 0"]
+a signal from above: ["killed by 9"]
+ended processes left without a parent: 0
 == pid-wait
 waitid(P_PID) 0: si_pid 0
 wait4(1) ECHILD, wait4(40) ECHILD
