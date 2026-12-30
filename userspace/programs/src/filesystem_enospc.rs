@@ -17,11 +17,11 @@ fn stats(file: &File) -> Result<sysfs::Statfs, String> {
     sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64)).map_err(|e| e.to_string())
 }
 
-// A single write must either consume the whole chunk or report ENOSPC.
+// A write takes the whole chunk or the part that fits, and one for which nothing fits is ENOSPC.
 fn fill(file: &mut File, chunk: &[u8]) -> CaseResult {
     loop {
         match file.write(chunk) {
-            Ok(n) if n == chunk.len() => (),
+            Ok(n) if n > 0 => (),
             Err(error) if error.raw_os_error() == Some(28) => return Ok(()),
             result => return Err(format!("fill write returned {result:?}").into()),
         }

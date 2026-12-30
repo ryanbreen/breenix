@@ -9,7 +9,8 @@ pub fn fill_and_observe(
     let mut accepted = 0;
     loop {
         match file.write(chunk) {
-            Ok(n) if n == chunk.len() => accepted += n,
+            // The last write takes the part that fits (docs/fs/breenfs-design.md, 2.8).
+            Ok(n) if n > 0 => accepted += n,
             Err(error) if error.raw_os_error() == Some(28) => {
                 observe(accepted)?;
                 return Ok(accepted);
