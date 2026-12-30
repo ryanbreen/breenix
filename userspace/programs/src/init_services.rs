@@ -21,21 +21,33 @@
 //! session again until it is empty, also when it cannot be read or a process does not end.
 //!
 //! `svc` asks for changes on `/run/breenix/svc.sock`, one line per
-//! connection (`start NAME`, `stop NAME`, `restart NAME`, `reload`), and gets
-//! one line back (`ok ...` or `error ...`). The caller is identified by
-//! SO_PEERCRED: root may do anything; another account may start, stop and
-//! restart the services that run as that account.
+//! connection (`start NAME`, `stop NAME`, `restart NAME`, `reload NAME`, `enable NAME`,
+//! `disable NAME`, `reload`), and gets one line back (`ok ...` or `error ...`), after which
+//! others can have notes. The caller is identified by SO_PEERCRED: root may do anything; another account may start, stop,
+//! restart, and reload the services that run as that account.
+//!
+//! What a service should be, and what runs, are two things. The first is the definition in the last
+//! table that was read whole, and each start and the checks before it use that. The second is the
+//! definition that the running process was started with: how it reloads and stops.
+//!
+//! What cannot be read or written ends nothing that runs. A table that cannot be read whole is an
+//! error of the request that needed it. The control socket and the published state are tried again
+//! until they are there, and the answers say so. Every request gets one answer, as soon as it is
+//! known that it waits for more than time, and only a few can wait for theirs.
+//!
+//! There is always a way to sign in. While no getty, sshd, or bdm runs or is about to, whatever the
+//! reason, init has a login of its own on the console (`keep_a_login`).
 
 use std::ffi::CString;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
 use libbreenix::process::{self, ForkResult};
 use libbreenix::types::{Fd, OwnedFd, Pid};
-use libbreenix::services::{self, AfterExit, Need, Service, Status};
+use libbreenix::services::{self, AfterExit, Need, Service, Status, OVERTAKEN};
 use libbreenix::signal;
 
 use super::init_wake::Wake;
@@ -72,6 +84,15 @@ const TICK_MS: u64 = 50;
 const PORTION: usize = 64;
 /// A control connection that sends no whole request line in this time is closed.
 const REQUEST_MS: u64 = 2_000;
+/// So many requests of users can wait at once, for their line or for their answer, and as many of root.
+/// The next one is told that init is busy.
+const REQUESTS: usize = 48;
+/// So many descriptors stay free for init's own files and pipes when it takes a request.
+const SPARE_DESCRIPTORS: usize = 16;
+/// How long until init tries again to make its socket or to publish a state that it could not write.
+const STATE_RETRY_MS: u64 = 1_000;
+/// The note after the first line of an answer, when the published state is not the true one.
+const UNRECORDED: &str = "done, but not recorded: ";
 /// What SIGKILL has not ended in this time is taken to be stuck in the kernel.
 const KILL_WAIT_MS: u64 = 10_000;
 /// The longest pause between two looks at the session of a service that does not end.
@@ -138,7 +159,52 @@ fn network_up() -> bool {
 
 /// For a getty service, the terminal it serves; an inner value without a name is the console.
 fn login_terminal(service: &Service) -> Option<Option<&str>> {
-    service.command[0].ends_with("/getty").then(|| service.command.get(1).map(String::as_str))
+    let line = || service.command[1..].iter().map(String::as_str).find(|word| !word.starts_with('-'));
+    service.command[0].ends_with("/getty").then(|| line().filter(|&line| line != "tty1"))
+}
+
+/// init's own login. It leaves on the screen what init has said about it.
+fn own_login() -> Service {
+    Service { name: OWN_LOGIN.into(), command: vec!["/bin/getty".into(), "--noclear".into()], ..console_login() }
+}
+
+/// Whether somebody is signed in, or is typing a password, at the getty that began as process `pid`: it has become
+/// login(1) then. What cannot be told counts as somebody.
+fn signed_in(pid: i32) -> bool {
+    !std::fs::read(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim_ascii() == b"getty")
+}
+
+/// The services of a table at which people sign in, but not in this mode.
+fn elsewhere(scope: Scope, table: &[Service]) -> String {
+    let names: Vec<&str> = table.iter().filter(|s| services::signs_in(s) && !in_scope(scope, s)).map(|s| s.name.as_str()).collect();
+    if names.is_empty() { String::new() } else { format!("not in this mode: {}", names.join(", ")) }
+}
+
+/// The login on the console when no table tells of one.
+fn console_login() -> Service {
+    Service {
+        name: "getty-console".into(),
+        command: vec!["/bin/getty".into()],
+        user: "root".into(),
+        restart: services::Restart::Always,
+        needs: Vec::new(),
+        stop_timeout_ms: services::DEFAULT_STOP_TIMEOUT_MS,
+        give_up: None,
+        reload: None,
+        enabled: true,
+    }
+}
+
+/// The one login of rescue mode: the table's own for the console, but whatever it waits for is not there.
+fn rescue_login(table: Vec<Service>) -> Service {
+    let login = table.into_iter().find(|service| login_terminal(service) == Some(None)).unwrap_or_else(console_login);
+    Service { needs: Vec::new(), restart: services::Restart::Always, give_up: None, ..login }
+}
+
+/// Descriptors that nothing else gets while they are held.
+fn spare_descriptors() -> std::io::Result<Vec<std::fs::File>> {
+    let first = std::fs::File::open("/dev/null")?;
+    (0..SPARE_DESCRIPTORS).map(|_| first.try_clone()).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,6 +237,11 @@ impl State {
 /// Services whose other processes stay when the main one ends, as Debian's units for them have it
 /// (`KillMode=process`): somebody's SSH session goes on while sshd restarts, and so does a cron job.
 const PROCESSES_STAY: [&str; 2] = ["sshd", "cron"];
+
+/// init's own login on the console. No table can have a service of this name, `services::valid_name`.
+const OWN_LOGIN: &str = "console_login";
+/// So long a login service may take to start until init helps out with its own.
+const LOGIN_WAIT_MS: u64 = 30_000;
 
 /// Whether init ends what is left in the service's session when its main process has ended. getty(8) has a
 /// session of its own, whose end the terminal tells of.
@@ -246,12 +317,14 @@ enum AfterStop {
 struct Pending {
     stream: UnixStream,
     started: bool,
+    root: bool,
 }
 
 struct Entry {
+    /// What the service should be. Each start takes it as it is then.
     def: Service,
-    /// A definition from `svc reload`, taken at the next start.
-    replacement: Option<Service>,
+    /// What the last run was started with.
+    ran: Service,
     state: State,
     pid: i32,
     /// The session whose processes end with the main one, or 0.
@@ -267,6 +340,9 @@ struct Entry {
     crash_loop_reported: bool,
     failures: services::FailureHistory,
     last_exit: String,
+    /// The main process of the last run, and when that run ended.
+    main_pid: i32,
+    ended_ms: u64,
     /// SIGKILL is sent at this time; after it, when a stop stops waiting.
     stop_deadline_ms: u64,
     killed: bool,
@@ -280,10 +356,11 @@ struct Entry {
 
 impl Entry {
     fn new(def: Service, now: u64) -> Self {
+        let state = if def.enabled { State::Waiting } else { State::Stopped };
         Entry {
+            ran: def.clone(),
             def,
-            replacement: None,
-            state: State::Waiting,
+            state,
             pid: 0,
             session: 0,
             ended: None,
@@ -296,6 +373,8 @@ impl Entry {
             crash_loop_reported: false,
             failures: services::FailureHistory::default(),
             last_exit: String::new(),
+            main_pid: 0,
+            ended_ms: 0,
             stop_deadline_ms: 0,
             killed: false,
             left_behind: false,
@@ -304,6 +383,17 @@ impl Entry {
             log: None,
             outputs: Vec::new(),
         }
+    }
+
+    /// What runs, or else what would.
+    fn current(&self) -> &Service {
+        if self.state.is_live() { &self.ran } else { &self.def }
+    }
+
+    /// Whether people can sign in at this service, or will in a moment. One that ends at once each time lets nobody in.
+    fn lets_in(&self, now: u64) -> bool {
+        let soon = matches!(self.state, State::Waiting | State::Backoff | State::Stopping) && now < self.since_ms + LOGIN_WAIT_MS;
+        services::signs_in(self.current()) && self.quick_failures < services::CRASH_LOOP_FAILURES && (self.state == State::Running || soon)
     }
 
     /// Still there although SIGKILL has had its time.
@@ -322,26 +412,21 @@ impl Entry {
         self.since_ms = now;
     }
 
-    fn answer(&mut self, started: bool, text: &str) {
-        let mut kept = Vec::new();
-        for mut pending in self.pending.drain(..) {
-            if pending.started == started {
-                let _ = pending.stream.write_all(format!("{}\n", text).as_bytes());
-            } else {
-                kept.push(pending);
-            }
-        }
+    /// Tell those who wait for a start or an end, once the new state is published.
+    fn answer(&mut self, started: bool, text: &str, answers: &mut Vec<(UnixStream, String)>) {
+        let (told, kept): (Vec<_>, _) = self.pending.drain(..).partition(|pending| pending.started == started);
         self.pending = kept;
+        answers.extend(told.into_iter().map(|pending| (pending.stream, text.to_string())));
     }
 }
 
-/// Where init's routine supervisor notices go (#2282): the console until the
-/// console's getty starts, then init's own log, `/var/log/init.log`, each
-/// record headed with the supervisor's monotonic clock in milliseconds. From
-/// then on the console carries only what a person there must see: its own
-/// session's start and end, a crash loop, and the boot receipts serial gates
-/// read. Without a log (an init that does not publish), notices stay on the
-/// console.
+/// Where init's routine supervisor notices go (#2282): init's own log,
+/// `/var/log/init.log`, each record headed with the supervisor's monotonic
+/// clock in milliseconds, and also the console until the console's getty
+/// starts. From then on the console carries only what a person there must see:
+/// its own session's start and end, a crash loop, and the boot receipts serial
+/// gates read. Without a log (an init that does not publish), notices stay on
+/// the console.
 /// A receipt the boot harnesses read from serial goes to the console's serial
 /// line and not its screen (ruling DEV-235): a person at a held console sees
 /// only the login prompt and their session. Before /dev/console-serial can be
@@ -364,20 +449,18 @@ struct Notices {
 impl Notices {
     /// A routine notice: a service started, exited, restarted or stopped.
     fn say(&mut self, text: &str) {
-        match &mut self.log {
-            Some(log) if self.console_owned => log.record(format!("{} {}\n", now_ms(), text).as_bytes()),
-            _ => print!("{}\n", text),
-        }
+        if !self.console_owned || self.log.is_none() { print!("{}\n", text); }
+        self.keep(text);
+    }
+
+    fn keep(&mut self, text: &str) {
+        if let Some(log) = &mut self.log { log.record(format!("{} {}\n", now_ms(), text).as_bytes()); }
     }
 
     /// A notice a person at the console must see; also kept in the log.
     fn alert(&mut self, text: &str) {
         print!("{}\n", text);
-        if let Some(log) = &mut self.log {
-            if self.console_owned {
-                log.record(format!("{} {}\n", now_ms(), text).as_bytes());
-            }
-        }
+        self.keep(text);
     }
 }
 
@@ -395,10 +478,18 @@ pub struct Supervisor {
     publish: bool,
     entries: Vec<Entry>,
     facts: services::Supervisor,
+    /// What the table has to do with it when nobody can sign in.
+    absent: String,
     listener: Option<UnixListener>,
+    /// The file that is the listener's name, by device and number.
+    socket: (u64, u64),
     connections: Vec<Connection>,
+    /// What goes to those who asked, after the next state.
+    answers: Vec<(UnixStream, String)>,
     network_checked_ms: u64,
     changed: bool,
+    /// The published state is not the true one: when to write it again, and why it could not be written.
+    unrecorded: Option<(u64, String)>,
     /// The last pass changed something, on which another service may wait.
     moved: bool,
     /// When the last pass looked at the clock.
@@ -557,23 +648,33 @@ impl Supervisor {
     /// Read the table and, for the system's init, open `/run/breenix` and the control socket.
     pub fn load(scope: Scope, publish: bool) -> Self {
         let now = now_ms();
-        let (definitions, problems) = services::load(Path::new("/"));
+        let table = services::load(Path::new("/"));
+        let absent = table.as_ref().map_or_else(|why| format!("no table: {why}"), |(table, _)| elsewhere(scope, table));
+        let (mut definitions, problems) = table.unwrap_or_else(|why| (Vec::new(), vec![why]));
         for problem in &problems {
             print!("[init] service table: {}\n", problem);
         }
+        // Who runs a desktop inside another system wants it now, whatever starts with the system.
+        if !publish { definitions.iter_mut().for_each(|service| service.enabled = true); }
+        // Without its display manager, the desktop's screen would stay empty.
+        let desktop_fallback = scope == Scope::Desktop && definitions.iter().any(|s| s.name == DESKTOP && !s.enabled);
         let entries: Vec<Entry> =
             definitions.into_iter().filter(|s| in_scope(scope, s)).map(|s| Entry::new(s, now)).collect();
         print!("[init] supervising {} services from {}\n", entries.len(), services::TABLE);
         let mut supervisor = Supervisor {
             scope,
-            desktop_fallback: false,
+            desktop_fallback,
             publish,
             entries,
             facts: services::Supervisor { pid: std::process::id(), began_ms: now, entropy_ms: 0, network_ms: 0 },
+            absent,
             listener: None,
+            socket: (0, 0),
             connections: Vec::new(),
+            answers: Vec::new(),
             network_checked_ms: 0,
             changed: true,
+            unrecorded: None,
             moved: true,
             looked_ms: 0,
             boot_id: String::new(),
@@ -591,22 +692,14 @@ impl Supervisor {
             if let Err(error) = bu_initctl::records().level(0, supervisor.level) {
                 eprintln!("[init] run level accounting: {error}");
             }
-            supervisor.listener = match open_control() {
-                Ok(listener) => Some(listener),
-                Err(why) => {
-                    print!("[init] svc control unavailable: {}\n", why);
-                    None
-                }
-            };
-        }
-        if publish {
-            supervisor.boot_id = std::fs::read_to_string("/run/breenix/boot-id")
-                .expect("init log boot ID").trim().to_string();
+            supervisor.boot_id = crate::log_boot_id().to_string();
             supervisor.notices.log = Some(Log::new(Path::new("/var/log"), "init", &supervisor.boot_id)
                 .unwrap_or_else(|e| {
                     print!("[init] init: log unavailable; its notices are counted as lost until it is: {}\n", e);
                     Log::deferred(Path::new("/var/log"), "init", &supervisor.boot_id)
                 }));
+            for problem in &problems { supervisor.notices.keep(&format!("[init] service table: {problem}")); }
+            supervisor.publish_state(now);
         }
         supervisor
     }
@@ -681,7 +774,7 @@ impl Supervisor {
         for entry in &self.entries {
             if let Some(ended) = &entry.ended { by(ended.look_ms); }
             match entry.state {
-                State::Stopping if !entry.killed => by(entry.stop_deadline_ms),
+                State::Stopping if entry.stop_deadline_ms > self.looked_ms => by(entry.stop_deadline_ms),
                 State::Running if entry.quick_failures > 0 => by(entry.started_ms + services::STABLE_MS),
                 State::Waiting | State::Backoff | State::CrashLoop => {
                     for need in &entry.def.needs {
@@ -697,7 +790,18 @@ impl Supervisor {
                 _ => {}
             }
         }
+        // When a login service has taken too long, or has run for long enough to take over from init's own.
+        let own = self.entries.iter().any(|e| e.def.name == OWN_LOGIN);
+        for entry in self.entries.iter().filter(|e| self.publish && services::signs_in(e.current())) {
+            let at = match entry.state {
+                State::Running if own => entry.started_ms + services::STABLE_MS,
+                State::Waiting | State::Backoff | State::Stopping if !own => entry.since_ms + LOGIN_WAIT_MS,
+                _ => continue,
+            };
+            if at > self.looked_ms { by(at); }
+        }
         for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
+        if let Some((again_ms, _)) = &self.unrecorded { by(*again_ms); }
         if let Some(names) = &self.names { by(names.next_ms()); }
         next
     }
@@ -725,12 +829,12 @@ impl Supervisor {
             self.conditions(now);
             self.start_due(now);
             self.mark_stable(now);
+            self.keep_a_login(now);
         }
         self.moved = self.changed;
-        if self.changed {
-            self.changed = false;
-            self.write_state();
-        }
+        self.publish_state(now);
+        self.answer_waiting();
+        self.send_answers();
         status
     }
 
@@ -763,11 +867,6 @@ impl Supervisor {
                 self.changed = true;
                 continue;
             } else {
-                let live: Vec<_> = self.entries.iter().filter(|e| e.state.is_live())
-                    .map(|e| format!("{} process {}", e.def.name, e.pid)).collect();
-                if !live.is_empty() {
-                    return Err(format!("service dependency cycle: {}", live.join(", ")));
-                }
                 break;
             }
             libbreenix::time::sleep_ms(TICK_MS).map_err(|e| format!("service stop wait: {e}"))?;
@@ -797,7 +896,8 @@ impl Supervisor {
                 .map(|e| e.def.name.clone()).collect();
             if empty && outputs.is_empty() {
                 for entry in &mut self.entries { entry.set(State::Stopped, now); }
-                self.write_state();
+                self.changed = true;
+                self.publish_state(now);
                 return Ok(());
             }
             if now >= deadline {
@@ -818,10 +918,8 @@ impl Supervisor {
         self.enforce_stops(now);
         self.end_sessions(now);
         self.drain_logs();
-        if self.changed {
-            self.changed = false;
-            self.write_state();
-        }
+        self.publish_state(now);
+        self.send_answers();
         Ok((now, empty))
     }
 
@@ -871,7 +969,11 @@ impl Supervisor {
         crate::console_text_mode();
         crate::detach_console();
         self.scope = if self.publish { Scope::All } else { Scope::Logins };
-        let (definitions, problems) = services::load(Path::new("/"));
+        // Without a table, `keep_a_login` sees to it that people can sign in.
+        let (definitions, problems) = match services::load(Path::new("/")) {
+            Ok(table) => { self.absent.clear(); table }
+            Err(why) => (Vec::new(), vec![why]),
+        };
         for problem in problems {
             self.notices.alert(&format!("[init] service table: {}", problem));
         }
@@ -903,20 +1005,28 @@ impl Supervisor {
 
     /// Stop leaves of the service dependency graph, one at a time. Keep the
     /// kernel logger until the other services have ended; do not restart any.
-    fn next_shutdown_service(&self) -> Option<usize> {
-        self.entries.iter().enumerate().rev().find(|(_, entry)| {
+    /// Each definition was right when its service started, but those of two tables
+    /// can make a circle. Then any of them is the next one: nothing holds up a shutdown.
+    fn next_shutdown_service(&mut self) -> Option<usize> {
+        let leaf = self.entries.iter().enumerate().rev().find(|(_, entry)| {
             entry.state == State::Running
                 && (entry.def.name != "blogd" || !self.entries.iter().any(|e| e.state == State::Running && e.def.name != "blogd"))
                 && !self.entries.iter().any(|dependent| dependent.state == State::Running
-                    && dependent.def.needs.iter().any(|n| matches!(n, Need::Service(name) if name == &entry.def.name)))
-        }).map(|(index, _)| index)
+                    && dependent.ran.needs.iter().any(|n| matches!(n, Need::Service(name) if name == &entry.def.name)))
+        }).map(|(index, _)| index);
+        leaf.or_else(|| {
+            let next = self.entries.iter().rposition(|e| e.state == State::Running && e.def.name != "blogd")
+                .or_else(|| self.entries.iter().rposition(|e| e.state == State::Running))?;
+            self.notices.say(&format!("[shutdown] the needs of the running services go in a circle; {} stops first", self.entries[next].def.name));
+            Some(next)
+        })
     }
 
     /// Each wait here ends: a process that SIGKILL does not end is stuck in the
     /// kernel, so it is named and left, and the filesystems still stop. A frozen
     /// filesystem refuses init's writes, so its logs keep the lines until `thaw_logs`.
     fn shutdown_tick(&mut self, now: u64) {
-        let (command, phase, deadline) = self.shutdown.unwrap();
+        let Some((command, phase, deadline)) = self.shutdown else { return };
         if phase == 0 {
             for entry in self.entries.iter_mut().filter(|e| e.survived_kill(now) && !e.left_behind) {
                 entry.left_behind = true;
@@ -929,11 +1039,6 @@ impl Supervisor {
                 self.notices.alert(&format!("[shutdown] stopping {}", self.entries[index].def.name));
                 Self::stop(&mut self.entries[index], AfterStop::Stay, now);
                 self.changed = true;
-                return;
-            }
-            if self.entries.iter().any(|e| e.state == State::Running) {
-                self.notices.alert("[shutdown] dependency cycle prevents shutdown");
-                self.resume_after_refusal(now);
                 return;
             }
             // SSH sessions and jobs can outlive their service's leader.
@@ -956,7 +1061,8 @@ impl Supervisor {
             // A process that is left keeps its end of the output open.
             let undrained = self.entries.iter().any(|e| !e.outputs.is_empty());
             if (undrained || self.sweep_pending) && now < deadline { return; }
-            self.write_state();
+            self.changed = true;
+            self.publish_state(now);
             self.notices.alert(&if !reaped {
                 format!("[shutdown] did not exit after SIGKILL and left behind: {}", remaining_processes())
             } else if undrained {
@@ -1072,15 +1178,81 @@ impl Supervisor {
         }
     }
 
-    fn needs_hold(&self, index: usize) -> bool {
-        self.entries[index].def.needs.iter().all(|need| match need {
-            Need::Entropy => self.facts.entropy_ms != 0,
-            Need::NetworkUp => self.facts.network_ms != 0,
-            Need::Service(name) => self
-                .entries
-                .iter()
-                .any(|e| &e.def.name == name && matches!(e.state, State::Running | State::Done)),
-        })
+    /// What a service needs before its next start and does not have, if there is anything.
+    fn unmet(&self, index: usize) -> Option<String> {
+        let runs = |name: &str| {
+            self.entries.iter().any(|e| e.def.name == name && matches!(e.state, State::Running | State::Done))
+        };
+        let needs = self.entries[index].def.needs.iter().filter(|need| match need {
+            Need::Entropy => self.facts.entropy_ms == 0,
+            Need::NetworkUp => self.facts.network_ms == 0,
+            Need::Service(name) => !runs(name),
+        });
+        let needs: Vec<&str> = needs.map(Need::name).chain(self.console_holder(index)).collect();
+        (!needs.is_empty()).then(|| needs.join(", "))
+    }
+
+    /// There is always a way to sign in: while no login service runs or is about to, init has a login of its own on the
+    /// console. It looks at what is, and not at why. Its own login ends when another one has run for a while, or
+    /// waits for the console, and not while somebody is signed in there.
+    fn keep_a_login(&mut self, now: u64) {
+        if !self.publish { return; }
+        let Some(own) = self.entries.iter().position(|e| e.def.name == OWN_LOGIN) else {
+            if self.entries.iter().any(|e| e.lets_in(now)) { return; }
+            let why = self.no_login();
+            self.notices.alert(&format!("[init] nobody could sign in ({why}), so init starts a login on the console"));
+            self.entries.push(Entry::new(own_login(), now));
+            self.changed = true;
+            return;
+        };
+        let other = (0..self.entries.len()).find(|&index| {
+            let entry = &self.entries[index];
+            let runs = entry.state == State::Running && now >= entry.started_ms + services::STABLE_MS;
+            index != own && entry.lets_in(now) && runs || self.waits_for_console(index, now)
+        });
+        let Some(other) = other.map(|index| self.entries[index].def.name.clone()) else { return };
+        let entry = &mut self.entries[own];
+        match entry.state {
+            State::Stopping => return,
+            State::Running if signed_in(entry.pid) => return,
+            State::Running => Self::stop(entry, AfterStop::Remove, now),
+            _ => { self.entries.remove(own); }
+        }
+        self.notices.alert(&format!("[init] init's login on the console ends: {other} takes over"));
+        self.changed = true;
+    }
+
+    /// Whether a login of the table's would start on the console now, if init's own were not there.
+    fn waits_for_console(&self, index: usize, now: u64) -> bool {
+        let entry = &self.entries[index];
+        matches!(entry.state, State::Waiting | State::Backoff) && now >= entry.next_ms
+            && entry.quick_failures < services::CRASH_LOOP_FAILURES && self.unmet(index).as_deref() == Some(OWN_LOGIN)
+    }
+
+    /// init's own login and the table's have the console one after the other: the one that has it when this service waits for it.
+    fn console_holder(&self, index: usize) -> Option<&str> {
+        let own = |e: &Entry| e.def.name == OWN_LOGIN;
+        let entry = &self.entries[index];
+        let holder = self.entries.iter().find(|e| own(e) != own(entry) && e.state.is_live() && login_terminal(&e.ran) == Some(None))?;
+        (login_terminal(&entry.def) == Some(None)).then_some(&holder.def.name)
+    }
+
+    /// Why nobody can sign in, for the console and the log.
+    fn no_login(&self) -> String {
+        let mut why: Vec<String> = self.entries.iter().filter(|e| services::signs_in(&e.def)).map(|e| {
+            let what = match e.state {
+                State::Stopped if !e.def.enabled => "is disabled",
+                State::Stopped => "was stopped",
+                State::Done => "is done",
+                State::Failed => "has failed",
+                _ if e.quick_failures > 0 => "keeps failing",
+                State::Stopping => "does not end",
+                _ => "does not start",
+            };
+            format!("{} {what}", e.def.name)
+        }).collect();
+        if !self.absent.is_empty() { why.push(self.absent.clone()); }
+        if why.is_empty() { "the table has no getty, sshd, or bdm".into() } else { why.join("; ") }
     }
 
     fn start_due(&mut self, now: u64) {
@@ -1089,13 +1261,13 @@ impl Supervisor {
             if !matches!(entry.state, State::Waiting | State::Backoff | State::CrashLoop) || now < entry.next_ms {
                 continue;
             }
-            if !self.needs_hold(index) {
+            if self.unmet(index).is_some() {
                 continue;
             }
-            if self.level == b'S' && login_terminal(&entry.def) == Some(None) {
+            if (self.level == b'S' || entry.def.name == OWN_LOGIN) && login_terminal(&entry.def) == Some(None) {
                 // Reload stops the compositor asynchronously. Give tty1 to
                 // the console login only after the compositor has exited.
-                if self.entries.iter().any(|e| e.def.name == DESKTOP && e.state.is_live()) {
+                if self.entries.iter().any(|e| e.def.name == DESKTOP && e.state.is_live() && !e.survived_kill(now)) {
                     continue;
                 }
                 crate::console_text_mode();
@@ -1107,10 +1279,7 @@ impl Supervisor {
 
     fn start(&mut self, index: usize, now: u64) {
         let entry = &mut self.entries[index];
-        if let Some(def) = entry.replacement.take() {
-            entry.def = def;
-            entry.failures.clear();
-        }
+        entry.ran = entry.def.clone();
         if self.publish && entry.log.is_none() {
             entry.log = Some(Log::new(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 .unwrap_or_else(|e| {
@@ -1118,6 +1287,7 @@ impl Supervisor {
                     Log::deferred(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 }));
         }
+        if let Some(log) = &mut entry.log { log.begin(); }
         let notices = &mut self.notices;
         let result = account::read_account(Path::new("/"), &entry.def.user)
             .map_err(|why| why.to_string())
@@ -1139,6 +1309,8 @@ impl Supervisor {
             Ok((pid, outputs)) => {
                 entry.outputs.extend(outputs);
                 entry.pid = pid;
+                entry.main_pid = pid;
+                entry.ended_ms = 0;
                 entry.session = if whole_session(&entry.def) { pid } else { 0 };
                 entry.starts += 1;
                 entry.started_ms = now;
@@ -1151,13 +1323,15 @@ impl Supervisor {
                 if login_terminal(&entry.def).is_none() {
                     self.notices.say(&format!("[init] {} started (PID {})", entry.def.name, pid));
                 }
-                entry.answer(true, &format!("ok started {} pid {}", entry.def.name, pid));
+                entry.answer(true, &format!("ok started {} pid {}", entry.def.name, pid), &mut self.answers);
             }
             Err(why) => {
                 self.notices.say(&format!("[init] {}: cannot start: {}", entry.def.name, why));
                 entry.last_exit = "start-failed".into();
+                entry.main_pid = 0;
+                (entry.started_ms, entry.ended_ms) = (now, now);
                 let decision = services::after_exit(entry.def.restart, 0, true, entry.quick_failures);
-                entry.answer(true, &format!("error {} did not start: {}", entry.def.name, why));
+                entry.answer(true, &format!("error {} did not start: {}", entry.def.name, why), &mut self.answers);
                 Self::schedule(entry, decision, now, &mut self.notices);
             }
         }
@@ -1256,6 +1430,7 @@ impl Supervisor {
                 let entry = &mut self.entries[index];
                 entry.pid = 0;
                 entry.last_exit = exit_text(status);
+                entry.ended_ms = now;
                 entry.ended = Some(Ended { status, at_ms: now, told: Vec::new(), look_ms: now, pause_ms: 0, said: false });
                 // One that is done has done its work, and what it started may be that work: `mount -a` leaves servers.
                 let again = entry.state == State::Stopping
@@ -1265,7 +1440,7 @@ impl Supervisor {
                     continue;
                 }
                 if entry.state != State::Stopping {
-                    entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
+                    entry.stop_deadline_ms = now + entry.ran.stop_timeout_ms;
                     entry.killed = false;
                     entry.after_stop = AfterStop::Policy;
                     entry.set(State::Stopping, now);
@@ -1312,7 +1487,7 @@ impl Supervisor {
             self.notices.say(&format!("[init] {trouble}; trying again until none is left"));
         }
         // Whoever waits for the service in `svc` hears it too.
-        for started in [false, true] { entry.answer(started, &format!("error {trouble}; init goes on trying")); }
+        for started in [false, true] { entry.answer(started, &format!("error {trouble}; init goes on trying"), &mut self.answers); }
     }
 
     /// No process of the service is left: do what was asked for, or what its policy says.
@@ -1321,7 +1496,7 @@ impl Supervisor {
         let Some(Ended { status, at_ms: ended_ms, .. }) = entry.ended.take() else { return };
         let failed = entry.last_exit != "code:0";
         let run_ms = ended_ms.saturating_sub(entry.started_ms);
-        let terminal = login_terminal(&entry.def);
+        let terminal = login_terminal(&entry.ran);
         if entry.state == State::Stopping && entry.after_stop != AfterStop::Policy {
             let text = format!("ok stopped {} ({})", entry.def.name, entry.last_exit.replace(':', " "));
             self.notices.say(&format!("[init] {} stopped ({})", entry.def.name, entry.last_exit.replace(':', " ")));
@@ -1329,7 +1504,7 @@ impl Supervisor {
             entry.crash_loop_reported = false;
             entry.failures.clear();
             entry.set(State::Stopped, now);
-            entry.answer(false, &text);
+            entry.answer(false, &text, &mut self.answers);
             match entry.after_stop {
                 AfterStop::Stay | AfterStop::Policy => {}
                 AfterStop::Start => {
@@ -1367,7 +1542,7 @@ impl Supervisor {
                 self.notices.say(&format!(
                     "[init] {} did not stop within {} s of SIGTERM; sending SIGKILL",
                     entry.def.name,
-                    entry.def.stop_timeout_ms / 1000
+                    entry.ran.stop_timeout_ms / 1000
                 ));
                 if let Some(ended) = &mut entry.ended {
                     // `end_session` does the rest.
@@ -1399,7 +1574,7 @@ impl Supervisor {
     /// Begin stopping a running service: SIGTERM now, SIGKILL at its stop timeout.
     fn stop(entry: &mut Entry, after: AfterStop, now: u64) {
         entry.after_stop = after;
-        entry.stop_deadline_ms = now + entry.def.stop_timeout_ms;
+        entry.stop_deadline_ms = now + entry.ran.stop_timeout_ms;
         entry.killed = false;
         entry.left_behind = false;
         entry.set(State::Stopping, now);
@@ -1409,22 +1584,27 @@ impl Supervisor {
     fn serve(&mut self) {
         let Some(listener) = &self.listener else { return };
         let now = now_ms();
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let uid = peer_uid(&stream);
-                    if stream.set_nonblocking(true).is_err() {
+        // Those of users, and those of root.
+        let mut waiting = [0; 2];
+        let asked = self.connections.iter().map(|connection| connection.uid == 0);
+        asked.chain(self.entries.iter().flat_map(|entry| &entry.pending).map(|pending| pending.root))
+            .for_each(|root| waiting[usize::from(root)] += 1);
+        // Without spare descriptors, those who ask wait in the socket's queue.
+        if let Ok(_spare) = spare_descriptors() {
+            for _ in 0..PORTION {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                if stream.set_nonblocking(true).is_err() { continue; }
+                let refusal: &[u8] = match peer_uid(&stream) {
+                    None => b"error the caller's credentials are unavailable\n",
+                    Some(uid) if waiting[usize::from(uid == 0)] >= REQUESTS =>
+                        b"error init is busy with other requests; ask again in a moment\n",
+                    Some(uid) => {
+                        self.connections.push(Connection { stream, uid, opened_ms: now, line: Vec::new() });
+                        waiting[usize::from(uid == 0)] += 1;
                         continue;
                     }
-                    match uid {
-                        Some(uid) => self.connections.push(Connection { stream, uid, opened_ms: now, line: Vec::new() }),
-                        None => {
-                            let mut stream = stream;
-                            let _ = stream.write_all(b"error the caller's credentials are unavailable\n");
-                        }
-                    }
-                }
-                Err(_) => break,
+                };
+                let _ = stream.write_all(refusal);
             }
         }
         let mut index = 0;
@@ -1468,17 +1648,16 @@ impl Supervisor {
             _ if self.shutdown.is_some() => Err("shutdown is in progress".to_string()),
             ["runlevel", target @ ("S" | "2" | "3" | "4" | "5")] if self.publish => {
                 let level = target.as_bytes()[0];
-                if level != self.level {
-                    let previous = self.level;
-                    self.level = level;
-                    if previous == b'S' || level == b'S' {
-                        self.reload(now);
-                    }
+                let previous = std::mem::replace(&mut self.level, level);
+                let entered = if level != previous && (previous == b'S' || level == b'S') { self.reload(now) } else { Ok(String::new()) };
+                // Without the table there is nothing to go back to, and the login of rescue mode stays.
+                if entered.is_err() { self.level = previous; }
+                if self.level != previous {
                     if let Err(error) = bu_initctl::records().level(previous, level) {
                         self.notices.alert(&format!("[init] run level accounting: {error}"));
                     }
                 }
-                Ok(Some(format!("runlevel {target} accepted")))
+                entered.map(|_| Some(format!("runlevel {target} accepted")))
             }
             ["shutdown", action @ ("halt" | "reboot" | "poweroff"), flags @ ..]
                 if self.publish && matches!(flags, [] | ["force"] | ["no-wtmp"] | ["force", "no-wtmp"]) => {
@@ -1500,56 +1679,68 @@ impl Supervisor {
                 }
             }
             ["reload"] if uid != 0 => Err("permission denied: reload needs root".to_string()),
-            ["reload"] => Ok(Some(self.reload(now))),
-            [verb @ ("start" | "stop" | "restart"), name] => self.control(&mut stream, uid, verb, name, now),
+            // Nothing of the table runs in rescue mode, so this only says what it is like.
+            ["reload"] if self.level == b'S' => self.read_table().map(|(table, problems)|
+                Some(format!("checked {} services: {} problems; they start when rescue mode ends", table.len(), problems))),
+            ["reload"] => self.reload(now).map(Some),
+            [verb @ ("enable" | "disable"), _] if uid != 0 => Err(format!("permission denied: {verb} needs root")),
+            [verb @ ("enable" | "disable"), name] => self.enable(name, *verb == "enable").map(Some),
+            [verb @ ("start" | "stop" | "restart" | "reload"), name] => self.control(&mut stream, uid, verb, name, now),
             _ => Err(format!("unknown request '{}'", line)),
         };
         self.changed = true;
         match reply {
-            Ok(Some(text)) => {
-                let _ = stream.write_all(format!("ok {}\n", text).as_bytes());
-            }
+            Ok(Some(text)) => self.answers.push((stream, format!("ok {text}"))),
             Ok(None) => {}
-            Err(text) => {
-                let _ = stream.write_all(format!("error {}\n", text).as_bytes());
-            }
+            Err(text) => self.answers.push((stream, format!("error {text}"))),
         }
+        // Who asked for a shutdown ends with the other processes.
+        if self.shutdown.is_some() { self.send_answers(); }
     }
 
-    /// Start, stop or restart one service. An `Ok` without text means the answer
+    /// Say whether a service starts on its own from now on. What it does at the moment stays.
+    fn enable(&mut self, name: &str, enabled: bool) -> Result<String, String> {
+        // The table also has services that this start of the system does not run, as the login terminals.
+        if !self.entries.iter().any(|e| e.def.name == name) && !services::load(Path::new("/"))?.0.iter().any(|s| s.name == name) {
+            return Err(format!("no service '{name}'"));
+        }
+        services::set_enabled(Path::new("/"), name, enabled).map_err(|e| format!("{}: {e}", services::DISABLED))?;
+        for entry in self.entries.iter_mut().filter(|e| e.def.name == name) {
+            entry.def.enabled = enabled;
+        }
+        let text = format!("{} {name}", if enabled { "enabled" } else { "disabled" });
+        self.notices.say(&format!("[init] {text}"));
+        Ok(text)
+    }
+
+    /// Start, stop, restart or reload one service. An `Ok` without text means the answer
     /// waits for the service, and `stream` has been kept for it.
     fn control(&mut self, stream: &mut UnixStream, uid: u32, verb: &str, name: &str, now: u64) -> Result<Option<String>, String> {
         let index = self.entries.iter().position(|e| e.def.name == name).ok_or_else(|| format!("no service '{}'", name))?;
-        if uid != 0 {
-            let owner = account::read_account(Path::new("/"), &self.entries[index].def.user).map(|a| a.uid);
-            if owner != Ok(uid) {
-                return Err(format!("permission denied: {} runs as {}", name, self.entries[index].def.user));
+        // The next start can be as another account than the one that runs now, and a request can touch both.
+        for user in [&self.entries[index].current().user, &self.entries[index].def.user] {
+            if uid != 0 && account::read_account(Path::new("/"), user).map(|a| a.uid) != Ok(uid) {
+                return Err(format!("permission denied: {name} runs as {user}"));
             }
         }
         let keep = |entry: &mut Entry, started: bool, stream: &mut UnixStream| -> Result<Option<String>, String> {
             let kept = stream.try_clone().map_err(|e| format!("cannot keep the request: {}", e))?;
-            entry.pending.push(Pending { stream: kept, started });
+            entry.pending.push(Pending { stream: kept, started, root: uid == 0 });
             Ok(None)
-        };
-        let blocked = |supervisor: &Self| -> Option<String> {
-            let unmet: Vec<&str> = supervisor.entries[index]
-                .def
-                .needs
-                .iter()
-                .filter(|need| match need {
-                    Need::Entropy => supervisor.facts.entropy_ms == 0,
-                    Need::NetworkUp => supervisor.facts.network_ms == 0,
-                    Need::Service(other) => !supervisor
-                        .entries
-                        .iter()
-                        .any(|e| &e.def.name == other && matches!(e.state, State::Running | State::Done)),
-                })
-                .map(Need::name)
-                .collect();
-            (!unmet.is_empty()).then(|| unmet.join(", "))
         };
         let state = self.entries[index].state;
         match verb {
+            "stop" if (self.level == b'S' || name == OWN_LOGIN) && login_terminal(&self.entries[index].def) == Some(None) =>
+                Err(format!("{name} is the one way into the system{}", if self.level == b'S' { " in rescue mode" } else { "" })),
+            "reload" => {
+                let entry = &self.entries[index];
+                let (pid, signal) = (entry.pid, entry.current().reload);
+                let signal = signal.ok_or_else(|| format!("{name} has no reload; restart it"))?;
+                if state != State::Running { return Err(format!("{name} is not running ({})", state.name())); }
+                signal::kill(pid, signal).map_err(|e| format!("{name}: {e}"))?;
+                self.notices.say(&format!("[init] {name} reloads"));
+                Ok(Some(format!("reloaded {name}")))
+            }
             "stop" => match state {
                 State::Running => {
                     Self::stop(&mut self.entries[index], AfterStop::Stay, now);
@@ -1567,7 +1758,6 @@ impl Supervisor {
                     entry.failures.clear();
                     entry.set(State::Stopped, now);
                     self.notices.say(&format!("[init] {} stopped before its next start", name));
-                    entry.answer(true, &format!("error {} was stopped before it started", name));
                     Ok(Some(format!("stopped {} (not running)", name)))
                 }
                 State::Stopped | State::Done | State::Failed => Ok(Some(format!("{} is not running ({})", name, state.name()))),
@@ -1589,31 +1779,53 @@ impl Supervisor {
                     entry.crash_loop_reported = false;
                     entry.failures.clear();
                     entry.set(State::Waiting, now);
-                    match blocked(self) {
-                        Some(unmet) => Ok(Some(format!("{} waits for {}", name, unmet))),
-                        None => keep(&mut self.entries[index], true, stream),
-                    }
+                    keep(entry, true, stream)
                 }
             },
             _ => Err(format!("unknown request '{}'", verb)),
         }
     }
 
-    /// Read the tables again: add new services, take changed definitions at
-    /// their next start, and stop and drop services that are gone.
-    fn reload(&mut self, now: u64) -> String {
-        let (definitions, problems) = services::load(Path::new("/"));
+    /// The services of the tables as they are now, and how many problems these have, which the log names.
+    fn read_table(&mut self) -> Result<(Vec<Service>, usize), String> {
+        let (table, problems) = services::load(Path::new("/")).map_err(|why| {
+            self.notices.say(&format!("[init] service table: {why}; the services stay as they are"));
+            format!("{why}; the services stay as they are")
+        })?;
         for problem in &problems {
             self.notices.say(&format!("[init] service table: {}", problem));
         }
-        let definitions: Vec<Service> = definitions.into_iter().filter(|s| {
-            if self.level == b'S' { login_terminal(s) == Some(None) } else { in_scope(self.scope, s) }
-        }).collect();
-        let (mut added, mut changed, mut removed) = (0, 0, 0);
+        Ok((table, problems.len()))
+    }
+
+    /// Read the tables again: add new services, have changed ones as they are now
+    /// from their next start on, and stop and drop services that are gone. A table that
+    /// cannot be read changes nothing, and nothing goes on the word of one with
+    /// a stanza that is wrong: it can be the stanza of what runs. Rescue mode
+    /// needs no table: all it has is a login on the console, as the last table had it, or init's own
+    /// if that is there, at which somebody can be signed in.
+    fn reload(&mut self, now: u64) -> Result<String, String> {
+        let rescue = self.level == b'S';
+        let (table, problems) = match self.read_table() {
+            Err(_) if rescue => (self.entries.iter().map(|e| e.def.clone()).collect(), 1),
+            table => table?,
+        };
+        let known: Vec<String> = table.iter().map(|service| service.name.clone()).collect();
+        if !rescue { self.absent = elsewhere(self.scope, &table); }
+        let own = self.entries.iter().find(|e| e.def.name == OWN_LOGIN).map(|e| e.def.clone());
+        let definitions: Vec<Service> = if rescue { vec![own.unwrap_or_else(|| rescue_login(table))] }
+            else { table.into_iter().filter(|s| in_scope(self.scope, s)).chain(own).collect() };
+        let (mut added, mut changed, mut removed, mut kept) = (0, 0, 0, 0);
         let mut index = 0;
         while index < self.entries.len() {
             let name = self.entries[index].def.name.clone();
             if definitions.iter().any(|d| d.name == name) {
+                index += 1;
+                continue;
+            }
+            if !rescue && problems > 0 && !known.contains(&name) {
+                self.notices.say(&format!("[init] {name} stays as it is until the table has no wrong stanza"));
+                kept += 1;
                 index += 1;
                 continue;
             }
@@ -1623,7 +1835,7 @@ impl Supervisor {
                 State::Running => Self::stop(entry, AfterStop::Remove, now),
                 State::Stopping => entry.after_stop = AfterStop::Remove,
                 _ => {
-                    entry.answer(true, &format!("error {} was removed from the table", name));
+                    entry.answer(true, &format!("error {} was removed from the table", name), &mut self.answers);
                     self.entries.remove(index);
                     continue;
                 }
@@ -1631,40 +1843,99 @@ impl Supervisor {
             index += 1;
         }
         for def in definitions {
-            match self.entries.iter_mut().find(|e| e.def.name == def.name) {
-                Some(entry) if entry.state == State::Stopping && matches!(entry.after_stop, AfterStop::Remove) => {
-                    entry.replacement = Some(def);
-                    entry.after_stop = AfterStop::Start;
-                }
-                Some(entry) if entry.def != def => {
-                    changed += 1;
-                    if entry.state.is_live() {
-                        entry.replacement = Some(def);
-                    } else {
-                        entry.def = def;
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    added += 1;
-                    self.entries.push(Entry::new(def, now));
+            let Some(entry) = self.entries.iter_mut().find(|e| e.def.name == def.name) else {
+                added += 1;
+                self.entries.push(Entry::new(def, now));
+                continue;
+            };
+            if entry.state == State::Stopping && entry.after_stop == AfterStop::Remove { entry.after_stop = AfterStop::Start; }
+            if entry.def != (Service { enabled: entry.def.enabled, ..def.clone() }) {
+                changed += 1;
+                entry.failures.clear();
+            }
+            entry.def = def;
+        }
+        // The one way into the system then, whether it is disabled, was stopped, or failed too often.
+        for entry in self.entries.iter_mut().filter(|e| rescue && login_terminal(&e.def) == Some(None)) {
+            match entry.state {
+                State::Running | State::Waiting => {}
+                State::Stopping => entry.after_stop = AfterStop::Start,
+                _ => {
+                    entry.next_ms = 0;
+                    entry.set(State::Waiting, now);
                 }
             }
         }
-        self.notices.say(&format!("[init] service table reloaded: {} added, {} changed, {} removed", added, changed, removed));
-        format!(
-            "reloaded {} services: {} added, {} changed, {} removed, {} problems",
-            self.entries.len(),
-            added,
-            changed,
-            removed,
-            problems.len()
-        )
+        let text = format!("{added} added, {changed} changed, {removed} removed");
+        self.notices.say(&format!("[init] service table reloaded: {text}"));
+        let kept = if kept == 0 { String::new() } else { format!("; {kept} that it lacks stay until it has no problem") };
+        Ok(format!("reloaded {} services: {text}, {problems} problems{kept}", self.entries.len()))
     }
 
-    fn write_state(&mut self) {
+    /// Tell those who wait for a start that does not come, because something else was asked for since, and those
+    /// whose start waits for something other than time.
+    fn answer_waiting(&mut self) {
+        for index in 0..self.entries.len() {
+            let waits = matches!(self.entries[index].state, State::Waiting | State::Backoff | State::CrashLoop);
+            let unmet = if waits { self.unmet(index) } else { None };
+            let entry = &mut self.entries[index];
+            let comes = self.shutdown.is_none() && match entry.state {
+                State::Stopping => entry.after_stop == AfterStop::Start,
+                state => !matches!(state, State::Stopped | State::Done | State::Failed),
+            };
+            if !comes { entry.answer(true, &format!("error {} does not start: {OVERTAKEN}", entry.def.name), &mut self.answers); }
+            if let Some(unmet) = unmet { entry.answer(true, &format!("ok {} waits for {unmet}", entry.def.name), &mut self.answers); }
+        }
+    }
+
+    /// Who asked for a change finds it in the published state when the answer comes. If not, a line after the answer
+    /// says so: clients know the first line by its words.
+    fn send_answers(&mut self) {
+        let unrecorded = match &self.unrecorded {
+            Some((_, why)) => format!("{UNRECORDED}{why}\n"),
+            None => String::new(),
+        };
+        for (mut stream, text) in self.answers.drain(..) {
+            let note = if text.starts_with("ok ") { unrecorded.as_str() } else { "" };
+            let _ = stream.write_all(format!("{text}\n{note}").as_bytes());
+        }
+    }
+
+    /// Publish the state if it has changed, or if it is time to try again what could not be written.
+    fn publish_state(&mut self, now: u64) {
+        let due = match &self.unrecorded {
+            Some((again_ms, _)) => now >= *again_ms,
+            None => self.publish && self.listener.is_some() && !self.has_name(),
+        };
+        if due && self.unrecorded.is_none() { self.notices.say(&format!("[init] {} is gone; making it anew", services::SOCKET)); }
+        if !self.changed && !due { return; }
+        self.changed = false;
+        let failed = self.unrecorded.take().is_some();
+        match self.write_state() {
+            Ok(()) if failed => self.notices.say("[init] the service state is published again"),
+            Ok(()) => {}
+            Err(why) => {
+                if !failed { self.notices.say(&format!("[init] cannot publish service state: {why}; trying again until it is written")); }
+                self.unrecorded = Some((now + STATE_RETRY_MS, why));
+            }
+        }
+    }
+
+    /// Whether the name of the control socket leads to init's own, so that somebody who asks reaches init.
+    fn has_name(&self) -> bool {
+        std::fs::symlink_metadata(services::SOCKET).is_ok_and(|file| (file.dev(), file.ino()) == self.socket)
+    }
+
+    /// Have the control socket, and write the state.
+    fn write_state(&mut self) -> Result<(), String> {
         if !self.publish {
-            return;
+            return Ok(());
+        }
+        if self.listener.is_none() || !self.has_name() {
+            let (listener, socket) = open_control(&mut self.notices)?;
+            (self.listener, self.socket) = (Some(listener), socket);
+            // It was in the folder too, and without it a kernel with a power token refuses each shutdown.
+            self.shutdown_nonce_ready = false;
         }
         let statuses: Vec<Status> = self
             .entries
@@ -1672,7 +1943,7 @@ impl Supervisor {
             .map(|e| Status {
                 name: e.def.name.clone(),
                 state: e.state.name().into(),
-                user: e.def.user.clone(),
+                user: e.current().user.clone(),
                 restart: e.def.restart.name().into(),
                 needs: e.def.needs.iter().map(|n| n.name().to_string()).collect(),
                 pid: e.pid.max(0) as u32,
@@ -1683,16 +1954,19 @@ impl Supervisor {
                 quick_failures: e.quick_failures,
                 last_exit: e.last_exit.clone(),
                 output_open: !e.outputs.is_empty(),
+                enabled: e.def.enabled,
+                reload: e.current().reload.is_some(),
+                main_pid: e.main_pid.max(0) as u32,
+                started_ms: e.started_ms,
+                ended_ms: e.ended_ms,
             })
             .collect();
         let text = services::render(&self.facts, &statuses);
         let staged = format!("{}.new", services::STATE);
-        let written = std::fs::write(&staged, text.as_bytes())
-            .and_then(|_| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)))
-            .and_then(|_| std::fs::rename(&staged, services::STATE));
-        if let Err(e) = written {
-            self.notices.say(&format!("[init] cannot publish service state: {}", e));
-        }
+        std::fs::write(&staged, text.as_bytes())
+            .and_then(|()| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)))
+            .and_then(|()| std::fs::rename(&staged, services::STATE))
+            .map_err(|e| format!("{}: {e}", services::STATE))
     }
 }
 
@@ -1703,8 +1977,17 @@ impl State {
     }
 }
 
-fn open_control() -> Result<UnixListener, String> {
+/// The control socket and its file, in init's folder, which is made if it is not there.
+fn open_control(notices: &mut Notices) -> Result<(UnixListener, (u64, u64)), String> {
+    // The state of the last start names processes that are gone. It must not stand while this one cannot be written.
+    let _ = std::fs::remove_file(services::STATE);
     for (directory, mode) in [(services::RUN_DIR, 0o755), (services::RUNTIME_TABLES, 0o755)] {
+        // A file in the place of the folder goes to the first name that is free.
+        if std::fs::symlink_metadata(directory).is_ok() && !Path::new(directory).is_dir() {
+            let aside = (1..).map(|n| format!("{directory}.{n}")).find(|name| std::fs::symlink_metadata(name).is_err()).unwrap_or_default();
+            std::fs::rename(directory, &aside).map_err(|e| format!("{directory}: {e}"))?;
+            notices.say(&format!("[init] {directory} was no folder; what was there is {aside} now"));
+        }
         match std::fs::create_dir(directory) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -1722,7 +2005,8 @@ fn open_control() -> Result<UnixListener, String> {
     std::fs::set_permissions(services::SOCKET, std::fs::Permissions::from_mode(0o666))
         .map_err(|e| format!("{}: {}", services::SOCKET, e))?;
     listener.set_nonblocking(true).map_err(|e| format!("{}: {}", services::SOCKET, e))?;
-    Ok(listener)
+    let file = std::fs::symlink_metadata(services::SOCKET).map_err(|e| format!("{}: {}", services::SOCKET, e))?;
+    Ok((listener, (file.dev(), file.ino())))
 }
 
 /// The connecting process's uid, from SO_PEERCRED (pid, uid, gid).

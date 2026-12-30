@@ -221,6 +221,47 @@ NSpid 1, NStgid 1, PPid is this one true
 its proc from here: self ENOENT, 1 ok
 after its end ENOENT
 1 ENOENT
+== pid-proc-memory
+-- root
+outside ok 4 11112222
+mount 0
+mem to read: ENOENT, by its thread ENOENT
+mem to write: ENOENT, by its thread ENOENT
+mem to both: ENOENT, by its thread ENOENT
+mem to path: ENOENT, by its thread ENOENT
+ ENOENT, status ENOENT, stat ENOENT, maps ENOENT, cmdline ENOENT, environ ENOENT, auxv ENOENT, exe ENOENT, cwd ENOENT, root ENOENT, fd ENOENT, fdinfo ENOENT, fd/0 ENOENT, ns/pid ENOENT, task ENOENT, comm ENOENT
+in task  ENOENT, status ENOENT, stat ENOENT, maps ENOENT, cmdline ENOENT, environ ENOENT, auxv ENOENT, exe ENOENT, cwd ENOENT, root ENOENT, fd ENOENT, fdinfo ENOENT, fd/0 ENOENT, ns/pid ENOENT, task ENOENT, comm ENOENT
+by way of the first one's  ENOENT, mem ENOENT, status ENOENT
+links ENOENT ENOENT ENOENT
+from its folder ENOENT
+inside 2 4 11112222
+write 4, then 4 33334444
+by its thread 4 33334444
+its files  ok, status ok, stat ok, maps ok, cmdline ok, environ ok, auxv ok, exe ok, cwd ok, root ok, fd ok, fdinfo ok
+the folder /proc/2
+the folder /proc/2/task/2
+the folder /proc/2/fd
+killed by 9
+-- user
+outside ok 4 11112222
+mount 0
+mem to read: ENOENT, by its thread ENOENT
+mem to write: ENOENT, by its thread ENOENT
+mem to both: ENOENT, by its thread ENOENT
+mem to path: ENOENT, by its thread ENOENT
+ ENOENT, status ENOENT, stat ENOENT, maps ENOENT, cmdline ENOENT, environ ENOENT, auxv ENOENT, exe ENOENT, cwd ENOENT, root ENOENT, fd ENOENT, fdinfo ENOENT, fd/0 ENOENT, ns/pid ENOENT, task ENOENT, comm ENOENT
+in task  ENOENT, status ENOENT, stat ENOENT, maps ENOENT, cmdline ENOENT, environ ENOENT, auxv ENOENT, exe ENOENT, cwd ENOENT, root ENOENT, fd ENOENT, fdinfo ENOENT, fd/0 ENOENT, ns/pid ENOENT, task ENOENT, comm ENOENT
+by way of the first one's  ENOENT, mem ENOENT, status ENOENT
+links ENOENT ENOENT ENOENT
+from its folder ENOENT
+inside 2 4 11112222
+write 4, then 4 33334444
+by its thread 4 33334444
+its files  ok, status ok, stat ok, maps ok, cmdline ok, environ ok, auxv ok, exe ok, cwd ok, root ok, fd ok, fdinfo ok
+the folder /proc/2
+the folder /proc/2/task/2
+the folder /proc/2/fd
+killed by 9
 == pid-calls
 prlimit 0, of the outer ESRCH
 getpriority 20, setpriority 0, then 17

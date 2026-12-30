@@ -52,8 +52,11 @@ impl Fixture {
         Self(path)
     }
     fn follower(&self) -> KmsgFollower { KmsgFollower::restore(&self.0, &self.0.join("cursor"), "boot").unwrap() }
-    fn content(&self) -> String { fs::read_to_string(self.0.join("kernel.log")).unwrap() }
+    fn whole(&self) -> String { fs::read_to_string(self.0.join("kernel.log")).unwrap() }
+    fn content(&self) -> String { untimed(&self.whole()) }
 }
+/// A log without its times.
+fn untimed(log: &str) -> String { log.split_inclusive('\n').filter(|line| !line.starts_with("[time] ")).collect() }
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -125,7 +128,7 @@ fn failed_cursor_publish_rolls_back_real_rotation_and_restores_partial_input() {
     // Fail the real cursor open after the real append, without a timing race.
     fs::create_dir(f.0.join("cursor.new")).unwrap();
     assert!(follower.apply(&snapshot(0, all.as_bytes())).is_err());
-    assert_eq!(fs::read_to_string(f.0.join("kernel.log.1")).unwrap(), committed);
+    assert_eq!(untimed(&fs::read_to_string(f.0.join("kernel.log.1")).unwrap()), committed);
     drop(follower);
     fs::remove_dir(f.0.join("cursor.new")).unwrap();
     let mut follower = f.follower();
@@ -182,6 +185,36 @@ fn a_system_log_over_its_limit_moves_on_and_four_older_ones_stay() {
     for name in ["syslog", "syslog.1"] {
         assert_eq!(fs::metadata(f.0.join(name)).unwrap().permissions().mode() & 0o777, 0o640);
     }
+}
+
+#[test]
+fn each_file_of_a_log_says_when_its_lines_came() {
+    use libbreenix::service_logs::utc;
+    for (second, text) in [(0, "1970-01-01T00:00:00Z"), (951_782_399, "2000-02-28T23:59:59Z"), (951_782_400, "2000-02-29T00:00:00Z"),
+                           (1_798_675_199, "2026-12-30T23:59:59Z"), (4_107_542_400, "2100-03-01T00:00:00Z")] {
+        assert_eq!(utc(second), text);
+    }
+    let f = Fixture::new();
+    let mut log = Log::new(&f.0, "kernel", "boot").unwrap();
+    assert!(!f.whole().contains("[time]"));
+    // The second ends in between at most a few times, and each time makes one more line.
+    let began = std::time::Instant::now();
+    for _ in 0..600 { log.record(format!("{}\n", "a".repeat(599)).as_bytes()); }
+    let seconds = began.elapsed().as_secs() as usize + 2;
+    for name in ["kernel.log", "kernel.log.1"] {
+        let text = fs::read_to_string(f.0.join(name)).unwrap();
+        assert!(text.len() <= LIMIT as usize);
+        // The time of day, and the time since the start with its microseconds.
+        let time = text.lines().nth(1).unwrap().strip_prefix("[time] 20").unwrap();
+        assert!(time.split_once("Z ").unwrap().1.split_once('.').is_some_and(|(_, micros)| micros.len() == 6), "{time}");
+        assert!(text.matches("[time] ").count() <= seconds + 1);
+    }
+    // The next run's lines are not told by the time of the last run's words, also within one second.
+    let times = || f.whole().matches("[time] ").count();
+    let before = times();
+    log.begin();
+    log.record(b"up again\n");
+    assert_eq!(times(), before + 1);
 }
 
 #[test]

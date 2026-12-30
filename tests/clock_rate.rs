@@ -230,6 +230,30 @@ fn a_counter_that_is_more_wrong_than_the_kernel_can_correct_still_synchronizes()
 }
 
 #[test]
+fn only_somebody_else_moves_the_clock_further_than_a_correction() {
+    // The most that the kernel corrects: a rate of 500 ppm, and a slew of nearly a step.
+    let mut machine = Machine::boot(500.0, Some(500.0));
+    machine.ask(20 * SECOND, 0);
+    machine.ask(HOUR, i64::from(STEP as i32 - 1_000_000));
+    let look = |machine: &Machine| {
+        let raw = machine.raw();
+        Seen { ahead: machine.clock.base_ns + i128::from(machine.clock.correction(raw)), raw }
+    };
+    let mut last = look(&machine);
+    for wait in [10, 10, 600, 3600, 86_400] {
+        machine.now += wait * SECOND;
+        let now = look(&machine);
+        assert!(!last.was_set(&now) && !last.was_set(&last), "{wait} s");
+        for jump in [-7200, -1, 1, 4000] {
+            let set = Seen { ahead: now.ahead + jump * i128::from(SECOND), ..now };
+            // After a longer time a small jump could be a correction. What an hour has is less than 4 s.
+            assert!(wait > 600 && jump.abs() < 60 || last.was_set(&set), "{jump} s after {wait} s");
+        }
+        last = now;
+    }
+}
+
+#[test]
 fn a_broken_file_gives_no_rate() {
     for text in ["", "fast\n", "nan\n", "501\n", "-1e9 2250\n"] {
         assert_eq!(from_file(text, Some(2250.0)), None, "{text:?}");

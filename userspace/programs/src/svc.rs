@@ -2,6 +2,8 @@
 //!
 //!   svc [status [NAME...]]       each service's state, from /run/breenix/services
 //!   svc start|stop|restart NAME  ask init; root, or the account the service runs as
+//!   svc reload NAME              the service reads its configuration again; the same accounts
+//!   svc enable|disable NAME      whether it starts on its own from the next boot on (root)
 //!   svc reload                   init reads /etc/breenix/services again (root)
 //!
 //! `status` exits 0 when each named service is running (or ran to completion),
@@ -9,13 +11,13 @@
 //! init answers `ok` and 1 otherwise; `stop` and `restart` return once the
 //! service has stopped or started again.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
 use libbreenix::services::{self, Status};
 
 fn usage() -> ! {
-    eprintln!("usage: svc [status [NAME...]] | svc start|stop|restart NAME | svc reload");
+    eprintln!("usage: svc [status [NAME...]] | svc start|stop|restart|reload NAME | svc enable|disable NAME | svc reload");
     std::process::exit(2);
 }
 
@@ -37,7 +39,7 @@ fn seconds(ms: u64) -> String {
 /// What a service is doing now, in words.
 fn note(status: &Status, supervisor: &services::Supervisor, all: &[Status], now: u64) -> String {
     let since = seconds(now.saturating_sub(status.since_ms));
-    match status.state.as_str() {
+    let text = match status.state.as_str() {
         "running" => format!("up {}", since),
         "backoff" | "crash-loop" => format!("restart in {}", seconds(status.next_ms.saturating_sub(now))),
         "waiting" => {
@@ -54,7 +56,8 @@ fn note(status: &Status, supervisor: &services::Supervisor, all: &[Status], now:
             if unmet.is_empty() { "starting".into() } else { format!("needs {}", unmet.join(", ")) }
         }
         _ => format!("for {}", since),
-    }
+    };
+    if status.enabled { text } else { format!("{text}, disabled") }
 }
 
 fn status(names: &[String]) -> i32 {
@@ -106,19 +109,24 @@ fn request(line: &str) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = stream.write_all(format!("{}\n", line).as_bytes()) {
+    // One that is busy says so before it reads the request, and closes.
+    if let Err(e) = stream.write_all(format!("{}\n", line).as_bytes()).or_else(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
+    }) {
         eprintln!("svc: {}: {}", services::SOCKET, e);
         return 1;
     }
     let mut reply = String::new();
-    if let Err(e) = BufReader::new(stream).read_line(&mut reply) {
+    if let Err(e) = stream.read_to_string(&mut reply) {
         eprintln!("svc: {}: {}", services::SOCKET, e);
         return 1;
     }
     let reply = reply.trim_end();
     match reply.strip_prefix("ok ") {
         Some(text) => {
-            println!("svc: {}", text);
+            // The lines after the first one are notes, as that init could not record what it did.
+            for line in text.lines() { println!("svc: {line}"); }
             0
         }
         None => {
@@ -133,7 +141,7 @@ fn main() {
     let code = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => status(&[]),
         ["status", ..] => status(&args[1..]),
-        [verb @ ("start" | "stop" | "restart"), name] if services::valid_name(name) => request(&format!("{} {}", verb, name)),
+        [verb @ ("start" | "stop" | "restart" | "reload" | "enable" | "disable"), name] if services::valid_name(name) => request(&format!("{} {}", verb, name)),
         ["reload"] => request("reload"),
         _ => usage(),
     };

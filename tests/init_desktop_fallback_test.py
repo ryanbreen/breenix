@@ -28,6 +28,7 @@ enum Scope { Desktop, All, Logins }
 enum State { Waiting, Running, Stopping, Stopped, Failed }
 impl State { fn is_live(&self) -> bool { matches!(self, Self::Running | Self::Stopping) } }
 struct Service { name: String }
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct Entry { def: Service, state: State }
 impl Entry {
     fn new(def: Service, _: u64) -> Self { Self { def, state: State::Waiting } }
@@ -35,9 +36,10 @@ impl Entry {
 }
 fn login_terminal(service: &Service) -> Option<()> { service.name.starts_with("getty-").then_some(()) }
 mod services {
-    pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) {
-        (["bdm", "blogd", "getty-console", "getty-tty2"].iter()
-            .map(|name| crate::Service { name: name.to_string() }).collect(), vec![])
+    pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> {
+        if crate::UNREADABLE.load(crate::Ordering::Relaxed) { return Err("out of memory".into()); }
+        Ok((["bdm", "blogd", "getty-console", "getty-tty2"].iter()
+            .map(|name| crate::Service { name: name.to_string() }).collect(), vec![]))
     }
 }
 struct Notices;
@@ -45,7 +47,7 @@ impl Notices { fn alert(&mut self, _: &str) {} }
 enum AfterStop { Stay }
 struct Supervisor {
     scope: Scope, desktop_fallback: bool, entries: Vec<Entry>, publish: bool,
-    notices: Notices, changed: bool,
+    notices: Notices, changed: bool, absent: String,
 }
 impl Supervisor {
     fn stop(entry: &mut Entry, _: AfterStop, _: u64) { entry.state = State::Stopping; }
@@ -57,7 +59,7 @@ fn supervisor(state: State) -> Supervisor {
         scope: Scope::Desktop, desktop_fallback: false, publish: true,
         entries: vec![Entry { def: Service { name: "bdm".into() }, state },
             Entry { def: Service { name: "blogd".into() }, state: State::Running }],
-        notices: Notices, changed: false,
+        notices: Notices, changed: false, absent: String::new(),
     }
 }
 #[test]
@@ -90,6 +92,13 @@ fn failed_compositor_opens_login_scope() {
     assert!(s.entries[0].state == State::Failed);
     assert!(s.changed);
     assert_eq!(s.entries.iter().filter(|e| login_terminal(&e.def).is_some()).count(), 2);
+    // Without a table the others go on, and `keep_a_login` sees to a login: tests/fixtures/init_requests.rs.
+    UNREADABLE.store(true, Ordering::Relaxed);
+    let mut s = supervisor(State::Failed);
+    s.recover_desktop(0);
+    assert!(s.scope == Scope::All && s.changed && s.entries[1].state == State::Running);
+    assert_eq!(s.entries.iter().filter(|e| login_terminal(&e.def).is_some()).count(), 0);
+    UNREADABLE.store(false, Ordering::Relaxed);
 }
 '''.replace('// REQUEST', request).replace('// RECOVERY', recovery)
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,8 +117,8 @@ fn failed_compositor_opens_login_scope() {
                 'impl Notices { fn alert(&mut self, _: &str) {} }',
                 'impl Notices { fn alert(&mut self, message: &str) { println!("{message}"); } }'
             ).replace(
-                'pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) {',
-                'pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) { println!("LOAD-LOGINS");'
+                'pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> {',
+                'pub fn load(_: &std::path::Path) -> Result<(Vec<crate::Service>, Vec<String>), String> { println!("LOAD-LOGINS");'
             ) + r'''
 fn main() {
     let mut s = supervisor(State::Stopping);

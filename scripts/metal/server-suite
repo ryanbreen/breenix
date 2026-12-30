@@ -1752,7 +1752,7 @@ class Logs:
 
         self.root_check('expected=$(i=0; while test "$i" -lt 600; do '
                         'printf "[stdout] row-%04d %0590d\\n" "$i" 0; i=$((i+1)); done | sha256sum); '
-                        'actual=$( { tail -n +2 /var/log/logs-rotate.log.1; tail -n +2 /var/log/logs-rotate.log; } | sha256sum); '
+                        'actual=$( { tail -n +2 /var/log/logs-rotate.log.1; tail -n +2 /var/log/logs-rotate.log; } | grep -v "^\[time\] " | sha256sum); '
                         'test "$actual" = "$expected"')
 
     def case_loss(self):

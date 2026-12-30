@@ -1687,7 +1687,8 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
         }
 
         // Debug exceptions taken from EL0: a hardware breakpoint, a software
-        // step or a watchpoint. SIGTRAP, reporting the instruction, or for a
+        // step or a watchpoint, each for the thread's tracer, which hears of a
+        // step's end, or of a SIGTRAP that reports the instruction, or for a
         // watchpoint the data address.
         exception_class::BREAKPOINT_LOWER
         | exception_class::SOFTWARE_STEP_LOWER
@@ -1696,15 +1697,31 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             // These classes are taken only from a lower exception level.
             let from_el0 = (frame.spsr & 0xF) == 0;
             if from_el0 {
-                let (code, addr) = match ec {
-                    exception_class::SOFTWARE_STEP_LOWER => (crate::signal::constants::TRAP_TRACE, frame.elr),
-                    exception_class::WATCHPOINT_LOWER => (crate::signal::constants::TRAP_HWBKPT, far),
-                    _ => (crate::signal::constants::TRAP_HWBKPT, frame.elr),
+                use crate::process::ptrace::Ended;
+                let thread = crate::task::thread::current_thread_signals();
+                let step = ec == exception_class::SOFTWARE_STEP_LOWER;
+                let Some(own) = thread.filter(|thread| {
+                    if step { thread.debug.stepped() } else { thread.debug.slots().is_some() }
+                }) else {
+                    // The instruction has not run, and does now.
+                    super::debug::stray(thread);
+                    return;
                 };
+                if step {
+                    own.step_ended(Ended::Instruction as u32);
+                    if crate::signal::user_work::continue_to_user_arm64(frame)
+                        == crate::signal::user_work::WorkEnd::Abandon
+                    {
+                        abandon_el0_return(frame);
+                    }
+                    return;
+                }
+                let address = if ec == exception_class::WATCHPOINT_LOWER { far } else { frame.elr };
                 take_el0_fault_signal(
                     frame,
                     crate::signal::constants::SIGTRAP,
-                    crate::signal::types::SigInfo::fault(code, addr).from_trap(0, esr),
+                    crate::signal::types::SigInfo::fault(crate::signal::constants::TRAP_HWBKPT, address)
+                        .from_trap(0, esr),
                 );
             }
         }

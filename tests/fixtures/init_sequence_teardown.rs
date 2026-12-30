@@ -206,6 +206,7 @@ mod smbfs {
     }
 }
 mod services {
+    #[derive(Clone)]
     pub enum Need { Service(String), Entropy }
     pub struct AfterExit { pub restart: bool, pub crash_loop: bool, pub delay_ms: u64 }
     pub fn after_exit(_: (), _: u64, _: bool, _: u32) -> AfterExit {
@@ -223,8 +224,8 @@ impl State {
 enum AfterStop { Policy, Stay, Start, Remove }
 struct Definition { name: String, needs: Vec<Need>, stop_timeout_ms: u64, restart: () }
 struct Entry {
-    def: Definition, state: State, pid: i32, session: i32, ended: Option<Ended>, after_stop: AfterStop,
-    stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64,
+    def: Definition, ran: Definition, state: State, pid: i32, session: i32, ended: Option<Ended>, after_stop: AfterStop,
+    stop_deadline_ms: u64, killed: bool, left_behind: bool, last_exit: String, started_ms: u64, ended_ms: u64,
     quick_failures: u32, crash_loop_reported: bool, failures: Failures,
     next_ms: u64, log: Option<Log>, outputs: Vec<Output>,
 }
@@ -232,7 +233,7 @@ struct Failures;
 impl Failures { fn clear(&mut self) {} }
 impl Entry {
     fn set(&mut self, state: State, _: u64) { self.state = state; }
-    fn answer(&mut self, _: bool, _: &str) {}
+    fn answer(&mut self, _: bool, _: &str, _: &mut Vec<()>) {}
     // SURVIVED
 }
 struct Notices;
@@ -276,9 +277,10 @@ impl Wake {
         })
     }
 }
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool }
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool, answers: Vec<()> }
 impl Supervisor {
-    fn write_state(&mut self) { event("publish".into()); }
+    fn send_answers(&mut self) { self.answers.clear(); }
+    fn publish_state(&mut self, _: u64) { if ::std::mem::take(&mut self.changed) { event("publish".into()); } }
     fn schedule(entry: &mut Entry, decision: services::AfterExit, _: u64, _: &mut Notices) {
         assert!(decision.restart); entry.state = State::Backoff;
     }
@@ -293,14 +295,15 @@ fn supervisor() -> Supervisor {
         // Deliberately put blogd last and the leaf first: table reversal alone is wrong.
         entries: [("leaf", 30, vec![Need::Service("base".into())]),
                   ("base", 20, vec![Need::Entropy]), ("blogd", 10, vec![])].into_iter().map(|(name, pid, needs)| Entry {
-            def: Definition { name: name.into(), needs, stop_timeout_ms: 150, restart: () },
+            def: Definition { name: name.into(), needs: needs.clone(), stop_timeout_ms: 150, restart: () },
+            ran: Definition { name: name.into(), needs, stop_timeout_ms: 150, restart: () },
             state: State::Running, pid, session: pid, ended: None, after_stop: AfterStop::Start, stop_deadline_ms: 0,
-            killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, quick_failures: 0,
+            killed: false, left_behind: false, last_exit: String::new(), started_ms: 0, ended_ms: 0, quick_failures: 0,
             crash_loop_reported: false, failures: Failures, next_ms: 0,
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false,
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false, answers: vec![],
     }
 }
 #[test]

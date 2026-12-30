@@ -4,6 +4,11 @@
 //! `/etc/breenix/services` (`init_services.rs`): sshd, the gettys on x86 and the rest.
 //! On x86-64 the boot script is `/etc/init.js`, which `/bin/bsh` runs like any other script.
 
+// PID 1 goes on when the console takes no more text, where the macros of `std` panic.
+macro_rules! print { ($($text:tt)*) => {{ use std::io::Write as _; let _ = write!(std::io::stdout(), $($text)*); }} }
+macro_rules! println { ($($text:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stdout(), $($text)*); }} }
+macro_rules! eprintln { ($($text:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stderr(), $($text)*); }} }
+
 mod init_services;
 mod init_resolv;
 mod init_slept;
@@ -229,16 +234,31 @@ fn main() {
     supervisor.run()
 }
 
+/// The identity of this start, which init's logs have also when nobody else can read it.
+static LOG_BOOT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn log_boot_id() -> &'static str {
+    LOG_BOOT_ID.get_or_init(libbreenix::service_logs::boot_id)
+}
+
 fn publish_log_boot_id(fresh: bool) {
+    const PATH: &str = "/run/breenix/boot-id";
     // A sequence may have started in a suite binary, without init's log identity.
     // Preserve an existing identity; create missing service state after RESET.
-    if !fresh && std::fs::read_to_string("/run/breenix/boot-id").is_ok() { return; }
-    std::fs::create_dir_all("/run/breenix").expect("log state directory");
-    let stamp = libbreenix::time::now_realtime().expect("log boot clock");
-    let uptime = libbreenix::time::now_monotonic().expect("log boot uptime");
-    let boot_id = format!("{:x}-{:x}-{:x}", stamp.tv_sec, stamp.tv_nsec, uptime.tv_nsec);
-    std::fs::write("/run/breenix/boot-id", format!("{}\n", boot_id)).expect("publish log boot ID");
-    print!("[init] log boot-id={}\n", boot_id);
+    if !fresh {
+        if let Some(id) = std::fs::read_to_string(PATH).ok().filter(|id| !id.trim().is_empty()) {
+            let _ = LOG_BOOT_ID.set(id.trim().to_string());
+            return;
+        }
+    }
+    let id = log_boot_id();
+    let written = std::fs::create_dir_all("/run/breenix").and_then(|_| std::fs::write(PATH, format!("{id}\n")));
+    if let Err(why) = written {
+        // Better none than that of an earlier start: who finds none asks the kernel.
+        let _ = std::fs::remove_file(PATH);
+        print!("[init] {PATH}: {why}; going on without it\n");
+    }
+    print!("[init] log boot-id={}\n", id);
 }
 
 /// Boot checks shared by the default and PID-1 desktop paths.
@@ -374,13 +394,15 @@ fn detach_console() {
     use libbreenix::signal::{self, Sigaction};
     extern "C" { fn ioctl(fd: i32, request: u64, arg: u64) -> i32; }
     let ignored = Sigaction { handler: signal::SIG_IGN, ..Sigaction::default() };
+    // The services start all the same. The next login can fail to take the console, and says so.
     if let Err(e) = signal::sigaction(signal::SIGHUP, Some(&ignored), None) {
-        print!("[init] console detach failed: {}\n", e);
-        reap_forever();
+        print!("[init] SIGHUP is not ignored, so init keeps the console: {}\n", e);
+        return;
     }
-    if unsafe { ioctl(0, 0x5422, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() != Some(25) {
-        print!("[init] console detach failed\n");
-        reap_forever();
+    if unsafe { ioctl(0, 0x5422, 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+        // ENOTTY: init has no terminal, or has let go of it before.
+        if error.raw_os_error() != Some(25) { print!("[init] console detach failed: {}\n", error); }
     }
 }
 

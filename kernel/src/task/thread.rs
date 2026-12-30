@@ -557,6 +557,9 @@ pub struct CpuAccount {
     /// it (`syscall::pidfd`).
     exited: core::sync::atomic::AtomicBool,
     reaped: core::sync::atomic::AtomicBool,
+    /// Odd once its first thread has ended, whatever the others do. An exec by
+    /// another thread gives the process a first thread again, and the next number.
+    first_turns: core::sync::atomic::AtomicU32,
 }
 
 /// `CpuAccount::counted_space` of a process on its creator's memory.
@@ -640,6 +643,22 @@ impl CpuAccount {
 
     pub fn exited(&self) -> bool {
         self.exited.load(Ordering::Acquire)
+    }
+
+    /// Its first thread has ended, or there is one again. PROCESS_MANAGER held.
+    pub fn set_first_ended(&self, ended: bool) {
+        let turns = self.first_turns.load(Ordering::Relaxed);
+        if (turns % 2 != 0) != ended {
+            self.first_turns.store(turns.wrapping_add(1), Ordering::Release);
+        }
+    }
+
+    pub fn first_ended(&self) -> bool {
+        self.first_turns() % 2 != 0
+    }
+
+    pub fn first_turns(&self) -> u32 {
+        self.first_turns.load(Ordering::Acquire)
     }
 
     /// The thread group's leader has been reaped by a waiter.

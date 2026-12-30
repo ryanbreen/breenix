@@ -33,6 +33,30 @@ const BAD: f64 = 1000.0;
 /// each server was asked again, even if some do not answer.
 const RECENT: f64 = 180e9;
 
+/// Where the clock was at a moment. Whoever sets it, however that is done, moves it further than
+/// any correction does, and that shows at the next look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    /// How far the clock was ahead of CLOCK_MONOTONIC_RAW, and what that was, in nanoseconds.
+    pub ahead: i128,
+    pub raw: u64,
+}
+
+impl Seen {
+    /// What two readings can differ by.
+    const APART: i128 = 100_000_000;
+    /// The most that a time without corrections explains. Further away, a new beginning is right
+    /// whoever moved it.
+    const FAR: i128 = 60_000_000_000;
+
+    /// Whether somebody set the clock between this look and a later one. The kernel's own
+    /// corrections are a rate and a slew of 500 ppm each at most.
+    pub fn was_set(&self, later: &Self) -> bool {
+        let corrected = i128::from(later.raw.saturating_sub(self.raw)) / 1000;
+        (later.ahead - self.ahead).abs() > corrected.min(Self::FAR) + Self::APART
+    }
+}
+
 /// One server's answer to one question.
 #[derive(Clone, Copy)]
 pub struct Answer {

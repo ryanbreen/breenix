@@ -2439,6 +2439,22 @@ impl ProcessPageTable {
     /// handler that reacquires it. The ordinary data-abort path shares this
     /// implementation, including break-before-make and leaf retirement.
     pub(crate) fn resolve_cow_write(&mut self, far: u64, pid: u64) -> bool {
+        self.own_copy(far, pid, true)
+    }
+
+    /// Give the process a frame of its own for the page at `address`, whose
+    /// protection stays: for a tracer, which writes where the process may not
+    /// (`memory::foreign`). False when there is no memory for the copy, or the
+    /// page is of a device.
+    pub(crate) fn own_page(&mut self, address: u64, pid: u64) -> bool {
+        self.owns_image_page(address) && self.own_copy(address, pid, false)
+    }
+
+    /// The copy of a page in common with others that a write needs. `store` is
+    /// the process's own, to a page with the copy-on-write mark, which the
+    /// process can write afterwards.
+    #[inline]
+    fn own_copy(&mut self, far: u64, pid: u64, store: bool) -> bool {
         self.assert_not_copying();
         use crate::memory::cow_stats;
         use crate::memory::cow_stats::work;
@@ -2459,7 +2475,7 @@ impl ProcessPageTable {
         };
 
         // Check if this is a CoW page
-        if !is_cow_page(old_flags) {
+        if store && !is_cow_page(old_flags) {
             return false;
         }
 
@@ -2473,6 +2489,9 @@ impl ProcessPageTable {
 
         // If we're the sole owner, just make it writable
         if !shared {
+            if !store {
+                return true;
+            }
             let new_flags = make_private_flags(old_flags);
             if self.update_page_flags(page, new_flags).is_err() {
                 return false;
@@ -2515,7 +2534,7 @@ impl ProcessPageTable {
         let src = (hhdm_base + old_frame.start_address().as_u64()) as *const u8;
         let dst = (hhdm_base + new_frame.start_address().as_u64()) as *mut u8;
 
-        let new_flags = make_private_flags(old_flags);
+        let new_flags = if store { make_private_flags(old_flags) } else { old_flags };
         unsafe {
             core::ptr::copy_nonoverlapping(src, dst, 4096);
             #[cfg(target_arch = "aarch64")]

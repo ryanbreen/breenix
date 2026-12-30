@@ -31,6 +31,7 @@ pub fn init_cpu(cpu: usize) -> Result<(), &'static str> {
         crate::per_cpu::set_tss(crate::gdt::tss_ptr(cpu));
 
         crate::syscall::init();
+        super::debug::init_cpu(cpu);
 
         let xsave = super::xstate::init(cpu)?;
 

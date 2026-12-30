@@ -35,10 +35,6 @@ const PROC_NET_DEV: &str = "/proc/net/dev";
 const PROC_DHCP: &str = "/proc/breenix/dhcp";
 /// The time client's service in init's table.
 const NTP_SERVICE: &[u8] = b"ntp";
-/// The time client writes this before its first step and slews after it; a
-/// manual time removes it, so the next synchronization steps to the server's
-/// time instead of slewing from the time set by hand.
-const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
 /// The desktop's zone on a system without /etc/localtime, as a `TZ` value
 /// (`breengel::local_time`).
 const DESKTOP_ZONE: &str = "/etc/desktop-zone";
@@ -303,7 +299,8 @@ fn put_back(path: &str, saved: &Option<Vec<u8>>) -> Result<(), String> {
 /// Turn network time on with `servers` (written to the servers file first),
 /// or off, then restart or stop the time client through init. svc's answer
 /// is the operation's; when it fails, the files get back what they held, so
-/// the next boot does what this one does.
+/// the next boot does what this one does. When a later request came instead,
+/// the files are that one's, and nothing goes back.
 fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
     let flag = snapshot(network_time::FLAG)?;
     let listed = snapshot(timeconf::SNTP_SERVERS)?;
@@ -313,7 +310,10 @@ fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
     }
     let changed = publish(network_time::FLAG, timechange::flag_file(on))
         .and_then(|()| run(SVC, &[if on { b"restart" } else { b"stop" }, NTP_SERVICE]));
-    let Err(why) = changed else { return Ok(()) };
+    let why = match changed {
+        Err(why) if !why.contains(libbreenix::services::OVERTAKEN) => why,
+        _ => return Ok(()),
+    };
     let back: Vec<String> = [put_back(network_time::FLAG, &flag), if on { put_back(timeconf::SNTP_SERVERS, &listed) } else { Ok(()) }]
         .into_iter()
         .filter_map(Result::err)
@@ -322,14 +322,9 @@ fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
 }
 
 /// Set the clock to `local`, a local date and time date reads in the zone the
-/// desktop shows, then let the time client's next synchronization step.
+/// desktop shows. The time client notices by itself that somebody set the clock.
 fn set_time(local: &str) -> Result<(), String> {
-    run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])?;
-    match std::fs::remove_file(NTP_STEPPED) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{NTP_STEPPED}: {e}")),
-    }
+    run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])
 }
 
 /// Write the desktop's times with 24 hours, or with 12.

@@ -1576,8 +1576,10 @@ pub fn sys_pause_with_frame(_frame: &super::handler::SyscallFrame) -> SyscallRes
     SyscallResult::Err(super::interrupted(Again::NoHandler, None))
 }
 
+/// The flags of arithmetic, DF, and RF: a program that a debugger stopped at an
+/// instruction, or a handler there, goes on with it.
 #[cfg(target_arch = "x86_64")]
-const USER_RFLAGS_MASK: u64 = 0x0000_0CD5;
+const USER_RFLAGS_MASK: u64 = 0x0001_0CD5;
 
 /// RFLAGS bits that must always be set (IF = interrupts enabled) (x86_64)
 #[cfg(target_arch = "x86_64")]

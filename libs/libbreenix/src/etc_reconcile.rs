@@ -1045,7 +1045,7 @@ mod tests {
         tree
     }
     fn service(tree: &Tree, name: &str) -> Option<crate::services::Service> {
-        let (services, problems) = crate::services::load(&tree.0);
+        let (services, problems) = crate::services::load(&tree.0).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         services.into_iter().find(|s| s.name == name)
     }

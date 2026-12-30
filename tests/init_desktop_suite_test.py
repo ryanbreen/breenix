@@ -110,6 +110,8 @@ static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static BOOT_ID: AtomicBool = AtomicBool::new(false);
+static LOG_BOOT_ID: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
+fn log_boot_id() -> &'static str { LOG_BOOT_ID.get_or_init(|| "fresh".into()) }
 static STALLED: AtomicBool = AtomicBool::new(false);
 static STOP_FAIL: AtomicBool = AtomicBool::new(false);
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -158,6 +160,7 @@ pub mod std {
    }
   }
   pub fn create_dir_all(_: &str) -> Result<(), String> { Ok(()) }
+  pub fn remove_file(_: &str) -> Result<(), String> { panic!("the identity was written") }
   pub fn write(path: &str, _: String) -> Result<(), String> {
    assert_eq!(path, "/run/breenix/boot-id"); crate::event("boot-id"); crate::BOOT_ID.store(true, crate::Ordering::Relaxed); Ok(())
   }
