@@ -35,8 +35,8 @@ The signal that makes the program read its configuration again: HUP, USR1, or US
 NAME" sends it. sshd, syslogd, inetd, teapot, and nginx have HUP without this line.
 .PP
 A service with a wrong line does not start, and init says why in /var/log/init.log. The others are not
-affected, and one that ran before goes on. A start of the system without a table that can be read
-has a login on the console and no other service. What a service prints goes to /var/log/NAME.log. Init starts a new one at 256 KiB, and
+affected, and one that ran before goes on. A start of the system without a table that can be read,
+or with one that has no getty, sshd, or bdm, has a login on the console and no other service. What a service prints goes to /var/log/NAME.log. Init starts a new one at 256 KiB, and
 keeps four older ones, so no file of
 .BR logrotate (8)
 names it. A line [time] in it says when the lines after it came, and

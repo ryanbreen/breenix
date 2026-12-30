@@ -251,7 +251,7 @@ administrator's change goes through bprefs-helper:
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
-  get back what they held. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
+  get back what they held, but not when a later request came instead: that one decides. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
   synchronizing, so the service stays down across boots.
 - `time YYYY-MM-DD HH:MM:SS`, or the time with AM or PM after it, runs `date -s` with the local time in the zone shown, between 2000 and 2099.
   ntp_client notices by itself that somebody set the clock, by its distance from the time since the start of the system, and

@@ -112,8 +112,9 @@ fn steps() -> u64 {
     }
 }
 
-/// Where the clock is, against the time since the start of the system.
-struct Clock(Seen);
+/// Where the clock is, against the time since the start of the system. That is unknown for as long as the marker
+/// of a clock that is no more cannot be removed.
+struct Clock(Option<Seen>);
 impl Clock {
     fn here() -> Seen {
         let (wall, raw) = both();
@@ -125,33 +126,32 @@ impl Clock {
         let mut words = text.split_whitespace().skip(1);
         let ahead = words.next().and_then(|word| word.parse().ok());
         let raw = words.next().and_then(|word| word.parse().ok());
-        let known = ahead.zip(raw).map(|(ahead, raw)| Seen { ahead, raw });
-        let mut clock = Self(known.unwrap_or_else(Self::here));
-        if known.is_none() { clock.begin_anew(); }
+        let mut clock = Self(ahead.zip(raw).map(|(ahead, raw)| Seen { ahead, raw }));
         clock.is_set();
         clock
     }
-    /// The next synchronization steps the clock, however far off it is.
-    fn begin_anew(&mut self) {
-        match fs::remove_file(STEPPED) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("[ntp] {STEPPED}: {e}"),
-            _ => {}
-        }
-    }
-    /// Whether somebody set the clock since the last look. Then the client begins anew.
+    /// Whether the client begins anew, as somebody set the clock since the last look. Without the marker the next
+    /// synchronization steps the clock, however far off it is. If it cannot be removed, each look tries again.
     fn is_set(&mut self) -> bool {
-        let last = std::mem::replace(&mut self.0, Self::here());
-        let set = last.was_set(&self.0);
-        if set {
-            println!("[ntp] somebody set the clock by {} ns; beginning anew", self.0.ahead - last.ahead);
-            self.begin_anew();
+        let here = Self::here();
+        let same = self.0.take().is_some_and(|last| {
+            let set = last.was_set(&here);
+            if set { println!("[ntp] somebody set the clock by {} ns; beginning anew", here.ahead - last.ahead); }
+            !set
+        });
+        if !same {
+            if let Err(e) = fs::remove_file(STEPPED).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+                eprintln!("[ntp] {STEPPED}: {e}");
+                return false;
+            }
         }
-        set
+        self.0 = Some(here);
+        !same
     }
     /// Keep the place for the next look, by this client or a later one.
-    fn save(&self, steps: u64) -> Result<(), String> {
+    fn save(seen: &Seen, steps: u64) -> Result<(), String> {
         let new = format!("{STEPPED}.new");
-        fs::write(&new, format!("{steps} {} {}\n", self.0.ahead, self.0.raw)).map_err(|e| e.to_string())?;
+        fs::write(&new, format!("{steps} {} {}\n", seen.ahead, seen.raw)).map_err(|e| e.to_string())?;
         fs::rename(new, STEPPED).map_err(|e| e.to_string())
     }
 }
@@ -455,6 +455,7 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
         // The offset is that of a clock that is no more.
         return Ok(Outcome::Unconfirmed);
     }
+    let Some(seen) = &mut clock.0 else { return Err(format!("{STEPPED} is that of another clock, and cannot be removed")) };
     let offset = sample.answer.offset;
     // A marker published before the first step keeps a restarted client from taking its
     // own first answer for the boot's, including after a partial synchronization.
@@ -486,10 +487,10 @@ fn synchronize(server: &str, port: u16, source: &str, mut rate: Option<&mut Rate
         };
         time::clock_settime(time::CLOCK_REALTIME, &ts).map_err(|e| format!("clock step: {e:?}"))?;
         // Not a new look: that would hide somebody who set the clock just now.
-        clock.0.ahead += i128::from(offset);
-        clock.save(steps + 1)?;
+        seen.ahead += i128::from(offset);
+        Clock::save(seen, steps + 1)?;
     } else {
-        clock.save(steps)?;
+        Clock::save(seen, steps)?;
         let mut tx = [0i64; 26];
         tx[0] = 0x8001;
         tx[1] = offset / 1000;

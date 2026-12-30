@@ -299,7 +299,8 @@ fn put_back(path: &str, saved: &Option<Vec<u8>>) -> Result<(), String> {
 /// Turn network time on with `servers` (written to the servers file first),
 /// or off, then restart or stop the time client through init. svc's answer
 /// is the operation's; when it fails, the files get back what they held, so
-/// the next boot does what this one does.
+/// the next boot does what this one does. When a later request came instead,
+/// the files are that one's, and nothing goes back.
 fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
     let flag = snapshot(network_time::FLAG)?;
     let listed = snapshot(timeconf::SNTP_SERVERS)?;
@@ -309,7 +310,10 @@ fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
     }
     let changed = publish(network_time::FLAG, timechange::flag_file(on))
         .and_then(|()| run(SVC, &[if on { b"restart" } else { b"stop" }, NTP_SERVICE]));
-    let Err(why) = changed else { return Ok(()) };
+    let why = match changed {
+        Err(why) if !why.contains(libbreenix::services::OVERTAKEN) => why,
+        _ => return Ok(()),
+    };
     let back: Vec<String> = [put_back(network_time::FLAG, &flag), if on { put_back(timeconf::SNTP_SERVERS, &listed) } else { Ok(()) }]
         .into_iter()
         .filter_map(Result::err)

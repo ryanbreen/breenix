@@ -64,6 +64,10 @@ pub const STATE: &str = "/run/breenix/services";
 /// The control socket `svc` sends requests to.
 pub const SOCKET: &str = "/run/breenix/svc.sock";
 
+/// The end of init's answer to a request in whose place a later one came. That one decides what is so
+/// now, and whoever gets this answer changes nothing back.
+pub const OVERTAKEN: &str = "a later request overtook this one";
+
 /// The first restart delay, and the delay after any run that did not fail quickly.
 pub const BASE_DELAY_MS: u64 = 1_000;
 /// The longest restart delay, used once a service is crash-looping.
@@ -473,7 +477,9 @@ fn depends_on(services: &[Service], start: usize, target: &str) -> bool {
 /// Read the system table and the runtime definitions under `root` (`/` at
 /// run time): the table first, then the runtime files in name order. Also
 /// says which stanzas are wrong. What cannot be read whole is an error, and
-/// never a shorter table: whoever asked keeps the services that it has.
+/// never a shorter table: whoever asked keeps the services that it has. So is
+/// a table without a way to sign in, such as one that was emptied to be
+/// written anew.
 pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), String> {
     let mut services = Vec::new();
     let mut problems = Vec::new();
@@ -499,15 +505,25 @@ pub fn load(root: &std::path::Path) -> Result<(Vec<Service>, Vec<String>), Strin
         let shown = format!("{RUNTIME_TABLES}/{}", name.to_string_lossy());
         match read(&shown) {
             Ok(text) => parse_into(&text, &shown, &mut services, &mut problems),
-            // Removed since the folder was read.
-            Err(e) if absent(&e) => {}
+            // Removed since the folder was read. A link that leads nowhere is still there.
+            Err(e) if absent(&e) && std::fs::symlink_metadata(root.join(shown.trim_start_matches('/'))).is_err() => {}
             Err(e) => return Err(format!("{shown}: {e}")),
         }
     }
     check_needs(&mut services, &mut problems);
+    if !services.iter().any(signs_in) {
+        let found = if problems.is_empty() { String::new() } else { format!(" ({})", problems.join("; ")) };
+        return Err(format!("{shown} has no getty, sshd, or bdm, so nobody could sign in{found}"));
+    }
     let names = disabled(root).map_err(|e| format!("{DISABLED}: {e}"))?;
     for service in &mut services { service.enabled = !names.contains(&service.name); }
     Ok((services, problems))
+}
+
+/// Whether people sign in at this service: on a terminal, from another computer, or on the desktop.
+fn signs_in(service: &Service) -> bool {
+    let program = service.command[0].rsplit('/').next();
+    program.is_some_and(|name| ["getty", "sshd", "bdm"].contains(&name))
 }
 
 fn disabled(root: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
@@ -874,6 +890,18 @@ mod tests {
             assert!(load(&root).unwrap_err().starts_with(&format!("/{path}")), "{path}");
             std::fs::remove_dir(&bad).unwrap();
         }
+        // A link that leads nowhere is a file that the folder lists.
+        let link = root.join(&RUNTIME_TABLES[1..]).join("web");
+        std::os::unix::fs::symlink("/gone/web", &link).unwrap();
+        assert!(load(&root).unwrap_err().starts_with("/run/breenix/services.d/web: "));
+        std::fs::remove_file(&link).unwrap();
+        // Emptied to be written anew, or cut off before the first service that lets people in.
+        for text in ["", "[blogd]\ncommand = /sbin/blogd\n[sshd]\ncomm"] {
+            std::fs::write(root.join("etc/breenix/services"), text).unwrap();
+            assert!(load(&root).unwrap_err().contains("nobody could sign in"), "{text:?}");
+        }
+        std::fs::write(root.join("etc/breenix/services"), "[login]\ncommand = /bin/getty\n").unwrap();
+        assert_eq!(load(&root).unwrap().0.len(), 1);
         std::fs::remove_dir(root.join(&RUNTIME_TABLES[1..])).unwrap();
         std::fs::write(root.join(&RUNTIME_TABLES[1..]), "").unwrap();
         assert!(load(&root).unwrap_err().starts_with(RUNTIME_TABLES));

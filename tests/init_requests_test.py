@@ -15,10 +15,11 @@ TABLES = 'libs/libbreenix/src/services.rs'
 
 ITEMS = ('struct Pending ', 'struct Connection ', 'struct Ended ', 'enum AfterStop ', 'enum State ', 'impl State {\n    fn name(',
          'impl State {\n    /// A process', 'struct Entry ', 'impl Entry ', 'pub enum Scope ', 'fn login_terminal(', 'fn in_scope(',
-         'fn console_login(', 'fn rescue_login(', 'fn spare_descriptors(')
-METHODS = ('fn serve(', 'fn request(', 'fn enable(', 'fn control(', 'fn reload(', 'fn stop(', 'fn answer_overtaken(',
-           'fn send_answers(', 'fn publish_state(', 'fn write_state(')
-CONSTANTS = ('PORTION', 'REQUEST_MS', 'REQUESTS', 'REQUESTS_OF_USERS', 'SPARE_DESCRIPTORS', 'STATE_RETRY_MS',
+         'fn console_login(', 'fn rescue_login(', 'fn spare_descriptors(', 'fn open_control(', 'fn whole_session(')
+METHODS = ('fn serve(', 'fn request(', 'fn enable(', 'fn control(', 'fn reload(', 'fn stop(', 'fn answer_waiting(',
+           'fn send_answers(', 'fn publish_state(', 'fn write_state(', 'fn needs_hold(', 'fn unmet(', 'fn start_due(',
+           'fn start(', 'fn finish(', 'fn schedule(')
+CONSTANTS = ('PORTION', 'REQUEST_MS', 'REQUESTS', 'REQUESTS_OF_USERS', 'SPARE_DESCRIPTORS', 'STATE_RETRY_MS', 'PROCESSES_STAY',
              'OVERTAKEN', 'UNRECORDED', 'DESKTOP', 'EBUSY')
 
 
@@ -29,7 +30,8 @@ class Requests(unittest.TestCase):
         def text(path):
             return subprocess.check_output(['git', 'show', f'{old}:{path}'], text=True) if old else (ROOT / path).read_text()
 
-        source = text(SOURCE)
+        # The commit before the rule about what a service should be had this name for it.
+        source = text(SOURCE).replace('answer_overtaken(', 'answer_waiting(')
         derive = '#[derive(Clone, Copy, PartialEq, Eq, Debug)]\n'
         parts = {name: '\n'.join((derive if 'enum ' in marker else '') + item(source, marker)
                                  for marker in markers if marker in source)
@@ -40,8 +42,11 @@ class Requests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='init-requests-') as tmp:
             tables = Path(tmp) / 'services.rs'
             tables.write_text(text(TABLES).split('#[cfg(test)]')[0])
+            if 'pub const OVERTAKEN' in tables.read_text(): parts['CONSTANTS'] += '\nuse services::OVERTAKEN;'
             for name, part in parts.items():
                 part = part.replace('Path::new("/")', '&root()').replace('services::STATE', 'state()')
+                for place in ('SOCKET', 'RUN_DIR', 'RUNTIME_TABLES'):
+                    part = part.replace(f'services::{place}', f'&*here(services::{place})')
                 harness = harness.replace(f'// {name}\n', part + '\n')
             path, binary = Path(tmp) / 'requests.rs', Path(tmp) / 'requests'
             path.write_text(harness)

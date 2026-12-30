@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 mod services;
-use services::{Need, Service, Status};
+use services::{AfterExit, Need, Service, Status};
 mod etc_reconcile { pub const STAGE: &str = "/etc/staged"; }
 mod signal {
     pub const SIGHUP: i32 = 1; pub const SIGUSR1: i32 = 10; pub const SIGUSR2: i32 = 12; pub const SIGTERM: i32 = 15;
@@ -31,12 +31,33 @@ static UID: AtomicU32 = AtomicU32::new(0);
 fn peer_uid(_: &UnixStream) -> Option<u32> { Some(UID.load(Ordering::Relaxed)) }
 thread_local! { static ROOT: std::cell::RefCell<PathBuf> = Default::default(); }
 fn root() -> PathBuf { ROOT.with(|root| root.borrow().clone()) }
-fn state() -> String { root().join("run/breenix/services").to_string_lossy().into_owned() }
+fn here(path: &str) -> String { root().join(&path[1..]).to_string_lossy().into_owned() }
+fn state() -> String { here(services::STATE) }
+mod process {
+    pub fn wifsignaled(_: i32) -> bool { false }
+    pub fn wtermsig(_: i32) -> i32 { 0 }
+    pub fn wexitstatus(status: i32) -> i32 { status }
+}
+fn console_text_mode() {}
+fn detach_console() {}
+fn to_serial(_: &str) {}
+thread_local! { static STARTED: std::cell::RefCell<Vec<String>> = Default::default(); }
+/// The commands that init started since the last call.
+fn started() -> Vec<String> { STARTED.with(|all| all.take()) }
+fn launch(def: &Service, _: &account::Account, _: bool) -> Result<(i32, Vec<Output>), String> {
+    STARTED.with(|all| all.borrow_mut().push(def.command.join(" ")));
+    Ok((200, vec![]))
+}
 
 // CONSTANTS
 struct Log;
+impl Log {
+    fn new(_: &Path, _: &str, _: &str) -> std::io::Result<Self> { Ok(Log) }
+    fn deferred(_: &Path, _: &str, _: &str) -> Self { Log }
+    fn begin(&mut self) {}
+}
 struct Output;
-struct Notices;
+struct Notices { console_owned: bool }
 impl Notices {
     fn say(&mut self, _: &str) {}
     fn alert(&mut self, _: &str) {}
@@ -45,7 +66,7 @@ impl Notices {
 struct Supervisor {
     scope: Scope, publish: bool, entries: Vec<Entry>, facts: services::Supervisor, listener: Option<UnixListener>,
     connections: Vec<Connection>, answers: Vec<(UnixStream, String)>, changed: bool, unrecorded: Option<(u64, String)>,
-    notices: Notices, level: u8, shutdown: Option<(u64, u8, u64)>,
+    notices: Notices, level: u8, shutdown: Option<(u64, u8, u64)>, boot_id: String,
 }
 impl Supervisor {
     fn begin_shutdown(&mut self, command: u64, _: bool, _: bool) { self.shutdown = Some((command, 0, 0)); }
@@ -53,9 +74,20 @@ impl Supervisor {
     /// A pass without the parts that look at processes.
     fn pass(&mut self) {
         self.serve();
+        if self.shutdown.is_none() { self.start_due(now_ms()); }
         self.publish_state(now_ms());
-        self.answer_overtaken();
+        self.answer_waiting();
         self.send_answers();
+    }
+    /// The processes of a service end, by themselves or because init said so.
+    fn end(&mut self, name: &str) {
+        let index = self.entries.iter().position(|e| e.def.name == name).unwrap();
+        let entry = &mut self.entries[index];
+        if entry.state != State::Stopping { (entry.state, entry.after_stop) = (State::Stopping, AfterStop::Policy); }
+        entry.last_exit = "code:0".into();
+        entry.ended = Some(Ended { status: 0, at_ms: now_ms(), told: vec![], look_ms: 0, pause_ms: 0, said: false });
+        self.finish(index, now_ms());
+        self.changed = true;
     }
     fn state(&self, name: &str) -> Option<State> { self.entries.iter().find(|e| e.def.name == name).map(|e| e.state) }
 }
@@ -63,13 +95,16 @@ impl Supervisor {
 const TABLE: &str = "[sshd]\ncommand = /usr/sbin/sshd\n[web]\ncommand = /srv/web\n[getty-console]\ncommand = /bin/getty\nneeds = network-up\n";
 
 /// A system whose services run, and which `disabled` names do not start on their own.
-fn system(name: &str, disabled: &str) -> Supervisor {
+fn system(name: &str, disabled: &str) -> Supervisor { system_of(name, disabled, TABLE) }
+
+fn system_of(name: &str, disabled: &str, table: &str) -> Supervisor {
     let folder = std::env::temp_dir().join(format!("init-requests-{}-{name}", std::process::id()));
     for part in ["etc/breenix", "run/breenix/services.d"] { std::fs::create_dir_all(folder.join(part)).unwrap(); }
-    std::fs::write(folder.join("etc/breenix/services"), TABLE).unwrap();
+    std::fs::write(folder.join("etc/breenix/services"), table).unwrap();
     std::fs::write(folder.join("etc/breenix/disabled"), disabled).unwrap();
     ROOT.with(|root| *root.borrow_mut() = folder.clone());
     UID.store(0, Ordering::Relaxed);
+    started();
     let listener = UnixListener::bind(folder.join("s")).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut entries: Vec<Entry> = services::load(&folder).unwrap().0.into_iter().map(|def| Entry::new(def, 0)).collect();
@@ -78,7 +113,7 @@ fn system(name: &str, disabled: &str) -> Supervisor {
         scope: Scope::All, publish: true, entries,
         facts: services::Supervisor { pid: 1, began_ms: 0, entropy_ms: 1, network_ms: 0 },
         listener: Some(listener), connections: vec![], answers: vec![], changed: true, unrecorded: None,
-        notices: Notices, level: b'3', shutdown: None,
+        notices: Notices { console_owned: false }, level: b'3', shutdown: None, boot_id: String::new(),
     }
 }
 fn ask(line: &str) -> UnixStream {
@@ -86,11 +121,19 @@ fn ask(line: &str) -> UnixStream {
     stream.write_all(format!("{line}\n").as_bytes()).unwrap();
     stream
 }
-/// The answer that has come, if there is one.
-fn answer(stream: &UnixStream) -> Option<String> {
+/// The answer that has come, if there is one, with its notes.
+fn lines(stream: &UnixStream) -> Option<Vec<String>> {
     stream.set_nonblocking(true).unwrap();
     let mut text = String::new();
-    BufReader::new(stream).read_line(&mut text).ok().map(|_| text.trim_end().to_string())
+    BufReader::new(stream).read_to_string(&mut text).ok().map(|_| text.lines().map(str::to_string).collect())
+}
+fn answer(stream: &UnixStream) -> Option<String> { lines(stream).map(|lines| lines.first().cloned().unwrap_or_default()) }
+/// Write the table anew, and have init read it.
+fn reload(init: &mut Supervisor, table: &str) -> String {
+    std::fs::write(root().join("etc/breenix/services"), table).unwrap();
+    let reload = ask("reload");
+    init.pass();
+    answer(&reload).unwrap()
 }
 fn done() { std::fs::remove_dir_all(root()).unwrap(); }
 
@@ -100,10 +143,10 @@ fn many_requests_at_once_end_no_service_and_each_has_an_answer() {
     init.pass();
     // Clients that say nothing hold every place that a user's request can have.
     UID.store(1000, Ordering::Relaxed);
-    let silent: Vec<_> = (0..REQUESTS).map(|_| UnixStream::connect(root().join("s")).unwrap()).collect();
+    let silent: Vec<_> = (0..64).map(|_| UnixStream::connect(root().join("s")).unwrap()).collect();
     init.pass();
     let busy = |streams: &[UnixStream]| streams.iter().filter(|s| answer(s).is_some_and(|a| a.starts_with("error init is busy"))).count();
-    assert_eq!((init.connections.len(), busy(&silent)), (REQUESTS_OF_USERS, REQUESTS - REQUESTS_OF_USERS));
+    assert_eq!((init.connections.len(), busy(&silent)), (48, 16));
     // Root's reload has a place, and finds the table with descriptors to spare.
     UID.store(0, Ordering::Relaxed);
     let reload = ask("reload");
@@ -113,6 +156,93 @@ fn many_requests_at_once_end_no_service_and_each_has_an_answer() {
     NOW.fetch_add(REQUEST_MS, Ordering::Relaxed);
     init.pass();
     assert!(init.connections.is_empty());
+    // What root waits for takes no place from users.
+    let restarts: Vec<_> = (0..16).map(|_| ask("restart web")).collect();
+    init.pass();
+    UID.store(1000, Ordering::Relaxed);
+    let silent: Vec<_> = (0..48).map(|_| UnixStream::connect(root().join("s")).unwrap()).collect();
+    init.pass();
+    assert_eq!((init.connections.len(), busy(&silent)), (48, 0));
+    assert!(restarts.iter().all(|restart| answer(restart).is_none()));
+    done();
+}
+
+#[test]
+fn what_init_could_not_make_is_tried_again_the_socket_too() {
+    let mut init = system("socket", "");
+    init.listener = None;
+    // As on a full /run.
+    let run = root().join("run");
+    std::fs::remove_dir_all(&run).unwrap();
+    std::fs::write(&run, "").unwrap();
+    init.pass();
+    assert!(init.listener.is_none() && init.unrecorded.is_some());
+    std::fs::remove_file(&run).unwrap();
+    std::fs::create_dir(&run).unwrap();
+    NOW.fetch_add(STATE_RETRY_MS, Ordering::Relaxed);
+    init.pass();
+    assert!(init.unrecorded.is_none() && std::fs::exists(state()).unwrap());
+    let mut off = UnixStream::connect(here(services::SOCKET)).unwrap();
+    off.write_all(b"shutdown poweroff\n").unwrap();
+    init.pass();
+    assert_eq!(lines(&off).unwrap(), ["ok shutdown poweroff accepted"]);
+    done();
+}
+
+#[test]
+fn a_start_takes_what_the_last_table_says() {
+    let mut init = system("wanted", "");
+    init.pass();
+    let other = TABLE.replace("/srv/web", "/srv/other\nstop-timeout = 9");
+    let restart = |init: &mut Supervisor| {
+        let restart = ask("restart web");
+        init.pass();
+        let entry = init.entries.iter().find(|e| e.def.name == "web").unwrap();
+        let patience = entry.stop_deadline_ms - now_ms();
+        init.end("web");
+        init.pass();
+        assert_eq!(answer(&restart).unwrap(), "ok started web pid 200");
+        (started(), patience)
+    };
+    // There and back: nothing of the change is left.
+    assert!(reload(&mut init, &other).contains("0 added, 1 changed, 0 removed"));
+    assert!(reload(&mut init, TABLE).contains("0 added, 1 changed, 0 removed"));
+    assert_eq!(restart(&mut init), (vec!["/srv/web".to_string()], 5_000));
+    // What runs stops as it was started, and the next one is what the table says now.
+    reload(&mut init, &other);
+    assert_eq!(restart(&mut init), (vec!["/srv/other".to_string()], 5_000));
+    assert_eq!(restart(&mut init), (vec!["/srv/other".to_string()], 9_000));
+    done();
+}
+
+#[test]
+fn a_start_that_waits_for_another_service_is_told_so() {
+    let table = "[sshd]\ncommand = /usr/sbin/sshd\n[database]\ncommand = /srv/database\n[web]\ncommand = /srv/web\nneeds = database\n";
+    let mut init = system_of("needs", "", table);
+    let restart = ask("restart web");
+    init.pass();
+    let _stop = ask("stop database");
+    init.pass();
+    init.end("database");
+    init.pass();
+    assert_eq!(answer(&restart), None, "the end of web is a matter of time");
+    init.end("web");
+    init.pass();
+    assert_eq!(answer(&restart).unwrap(), "ok web waits for database");
+    let start = ask("start web");
+    init.pass();
+    assert_eq!(answer(&start).unwrap(), "ok web waits for database");
+    assert!(started().is_empty());
+    done();
+}
+
+#[test]
+fn a_table_without_a_way_to_sign_in_is_refused() {
+    let mut init = system("empty", "");
+    init.pass();
+    let text = reload(&mut init, "");
+    assert!(text.starts_with("error ") && text.ends_with("; the services stay as they are"), "{text}");
+    assert_eq!(init.entries.iter().filter(|e| e.state == State::Running).count(), 3);
     done();
 }
 
@@ -150,8 +280,9 @@ fn a_state_that_cannot_be_written_is_tried_again_and_the_answer_says_so() {
     std::fs::create_dir(&blocker).unwrap();
     let stop = ask("disable web");
     init.pass();
-    let text = answer(&stop).unwrap();
-    assert!(text.starts_with("ok disabled web; done, but not recorded: "), "{text}");
+    // The first line is what clients know, and the note comes after it.
+    let text = lines(&stop).unwrap();
+    assert!(text[0] == "ok disabled web" && text[1].starts_with("done, but not recorded: ") && text.len() == 2, "{text:?}");
     let published = || services::parse_state(&std::fs::read_to_string(state()).unwrap()).unwrap().1.iter().any(|s| s.name == "web" && s.enabled);
     std::fs::remove_dir(&blocker).unwrap();
     init.pass();
@@ -183,17 +314,23 @@ fn a_request_that_another_one_overtakes_is_told_so() {
 
 #[test]
 fn rescue_mode_has_a_login_whatever_is_disabled_or_cannot_be_read() {
-    for unreadable in [false, true] {
-        let mut init = system("rescue", "getty-console\n");
-        assert_eq!(init.state("getty-console"), Some(State::Stopped));
+    let table = TABLE.replace("/bin/getty\nneeds = network-up", "/bin/getty\nneeds = cron\n[cron]\ncommand = /usr/sbin/cron");
+    for (unreadable, disabled) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut init = system_of("rescue", if disabled { "getty-console\n" } else { "" }, &table);
+        let runs = if disabled { State::Stopped } else { State::Running };
+        assert_eq!(init.state("getty-console"), Some(runs));
         if unreadable { std::fs::remove_file(root().join("etc/breenix/services")).unwrap(); }
         let rescue = ask("runlevel S");
         init.pass();
         assert_eq!(answer(&rescue).unwrap(), "ok runlevel S accepted");
-        assert_eq!((init.state("getty-console"), init.state("sshd")), (Some(State::Waiting), Some(State::Stopping)));
-        let login = init.entries.iter_mut().find(|e| e.def.name == "getty-console").unwrap();
-        assert!(login.replacement.as_ref().unwrap_or(&login.def).needs.is_empty(), "the network does not come in rescue mode");
-        login.state = State::Running;
+        assert_eq!((init.state("getty-console"), init.state("sshd")), (Some(State::Running), Some(State::Stopping)));
+        // Whoever logs out gets a login again, and what it needs otherwise is gone.
+        init.end("cron");
+        started();
+        init.end("getty-console");
+        NOW.fetch_add(services::MAX_DELAY_MS, Ordering::Relaxed);
+        init.pass();
+        assert_eq!((init.state("getty-console"), started()), (Some(State::Running), vec!["/bin/getty".to_string()]));
         let stop = ask("stop getty-console");
         init.pass();
         assert!(answer(&stop).unwrap().starts_with("error getty-console is the one way in"));

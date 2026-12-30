@@ -11,7 +11,7 @@
 //! init answers `ok` and 1 otherwise; `stop` and `restart` return once the
 //! service has stopped or started again.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
 use libbreenix::services::{self, Status};
@@ -118,14 +118,15 @@ fn request(line: &str) -> i32 {
         return 1;
     }
     let mut reply = String::new();
-    if let Err(e) = BufReader::new(stream).read_line(&mut reply) {
+    if let Err(e) = stream.read_to_string(&mut reply) {
         eprintln!("svc: {}: {}", services::SOCKET, e);
         return 1;
     }
     let reply = reply.trim_end();
     match reply.strip_prefix("ok ") {
         Some(text) => {
-            println!("svc: {}", text);
+            // The lines after the first one are notes, as that init could not record what it did.
+            for line in text.lines() { println!("svc: {line}"); }
             0
         }
         None => {

@@ -28,11 +28,15 @@ root may.
 Start it with the system again. Only root may.
 .TP
 .B reload
-Make init read the service table again. Only root may. When it cannot be read, all services stay as
-they are, and when a line in it is wrong, those that it lacks stay too.
+Make init read the service table again. Only root may. When it cannot be read whole, or would leave no
+way to sign in (a getty, sshd, or bdm), all services stay as they are, and when a line in it is
+wrong, those that it lacks stay too. A service that runs goes on as it is, and its next start is
+what the table says then.
 .PP
-An answer says "done, but not recorded" when init could not write the states, on a full /run for
-example. It tries again each second. Up to 64 requests can wait, and the next one hears that init is busy.
+A line after the answer says "done, but not recorded" when init could not write the states, on a
+full /run for example. It tries again each second. A start that needs something else first, such as
+another service, says what it waits for. Up to 48 requests of users can wait, and as many of root.
+The next one hears that init is busy.
 .SH EXIT STATUS
 status exits 0 when each named service runs or ran to completion, 3 when one does not, and 4 for an unknown name. The others exit 0 when init agrees, and 1 otherwise, also when a later request overtook this one.
 .SH FILES

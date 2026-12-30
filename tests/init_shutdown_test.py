@@ -41,9 +41,9 @@ fn sweep_logins() -> bool {
 }
 #[derive(Clone, Copy, PartialEq)] enum State { Running, Stopping, Stopped }
 #[derive(Clone, Copy)] enum AfterStop { Stay }
-enum Need { Service(String) }
-struct Service { name: String, needs: Vec<Need>, stop_timeout_ms: u64 }
-struct Entry { def: Service, state: State, pid: i32, session: i32, ended: Option<Ended>, stop_deadline_ms: u64, killed: bool, left_behind: bool,
+#[derive(Clone)] enum Need { Service(String) }
+#[derive(Clone)] struct Service { name: String, needs: Vec<Need>, stop_timeout_ms: u64 }
+struct Entry { def: Service, ran: Service, state: State, pid: i32, session: i32, ended: Option<Ended>, stop_deadline_ms: u64, killed: bool, left_behind: bool,
  after_stop: AfterStop, outputs: Vec<()> }
 impl Entry { fn set(&mut self, state: State, _: u64) { self.state = state; }
  SURVIVED }
@@ -65,7 +65,8 @@ impl Supervisor {
  FUNCTIONS
 }
 fn service(name: &str, pid: i32) -> Entry {
- Entry { def: Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 }, state: State::Running, pid, session: 0, ended: None,
+ let def = Service { name: name.into(), needs: vec![], stop_timeout_ms: 5_000 };
+ Entry { ran: def.clone(), def, state: State::Running, pid, session: 0, ended: None,
   stop_deadline_ms: 0, killed: false, left_behind: false, after_stop: AfterStop::Stay, outputs: vec![] }
 }
 /// Tick until the shutdown is over. With `stuck`, no signal ends process 7. With

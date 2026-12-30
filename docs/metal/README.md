@@ -1283,11 +1283,16 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   state to any account; `svc start|stop|restart NAME` is allowed to root and to the account the
   service runs as (checked with SO_PEERCRED), and `svc reload`, which reads the table and
   `/run/breenix/services.d/*` again, to root. Definitions under `/run` last until the next boot.
-- **What fails ends nothing.** A table that cannot be read whole refuses the reload, and a reload
-  with a wrong stanza removes nothing. At a boot without a readable table, init starts a console login
-  alone. A state that cannot be written is tried again each second, and answers say `done, but not
-  recorded` until then. At most 64 requests wait, 48 of them from users. Rescue mode (run level S)
-  always has the console's getty, also a disabled one. claim-lint:ok: `tests/init_requests_test.py`.
+- **What fails ends nothing.** A table that cannot be read whole, or that has no getty, sshd, or bdm,
+  refuses the reload, and a reload with a wrong stanza removes nothing. At a boot without such a table,
+  init starts a console login alone. The control socket and the state are tried again each second, and
+  a line after the answer says `done, but not recorded` until then. At most 48 requests of users wait,
+  and 48 of root. Rescue mode (run level S) always has the console's getty, also a disabled one.
+  claim-lint:ok: `tests/init_requests_test.py`.
+- **What should run, and what does.** Each start, and the check of its needs, takes the definition in
+  the last table that was read whole. The one that the process was started with only says how it
+  reloads and stops. claim-lint:ok: `a_start_takes_what_the_last_table_says` in
+  `tests/fixtures/init_requests.rs`.
 - **Notices.** Until the console's getty starts, init prints its supervisor notices on the console,
   so the boot's ordered markers stay there. From then on the routine ones (a service started,
   exited, killed, restarting, stopped or recovered, a terminal session on a virtual terminal, the
