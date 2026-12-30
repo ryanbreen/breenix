@@ -401,6 +401,8 @@ for the open one, once, because deletes in it are not PENDING yet, and then, if 
 commit that makes it FREE. After that the volume is full, and the answer is ENOSPC. There are two exceptions: a cut that goes on
 in batches still gives room back, and a change in place waits on while others like it hold the room and go on
 ending. A write of several pages that does not fit as a whole takes the part that fits, and the write returns its length.
+The part ends where a node could begin, because room is counted in ranges that hold a node. A file written into the room
+of another of its size, on a volume that is full, can fall short by a few of those: the trees grow and shrink by nodes.
 
 **What statfs says.** `f_bfree` is FREE plus the PENDING that the next two commits free, or without PENDING while a
 reader keeps an older generation. `f_bavail` is that less K, the outstanding reservations, and the free ranges too
