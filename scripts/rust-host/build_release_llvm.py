@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the pinned K4 archives for the hosted ARM64 release compiler."""
+"""Build the pinned K4 archives for a hosted release compiler."""
 import argparse
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from llvm_port import SUPPORT_PATCH, compile_targets
-from cxx_runtime import ROOT, digest
+from cxx_runtime import ARCHES, ROOT, digest
 
 
 def configure(args):
@@ -46,7 +46,7 @@ def configure(args):
         'LLVM_TABLEGEN': args.llvm_bin / 'llvm-tblgen',
         'LLVM_NATIVE_TOOL_DIR': args.llvm_bin,
     }
-    k4 = json.loads((ROOT / 'toolchain/rust-host/k4/aarch64.json').read_text())
+    k4 = json.loads((ROOT / f'toolchain/rust-host/k4/{args.arch}.json').read_text())
     for arg in k4['configure']['command']:
         if arg.startswith('-D'):
             key, value = arg[2:].split('=', 1)
@@ -58,6 +58,7 @@ def configure(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('control', 'instrumented', 'pgo'))
+    parser.add_argument('--arch', choices=ARCHES, default='aarch64')
     for name in ('k4-source', 'cxx-headers', 'llvm-bin', 'lld', 'out'):
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--profile', type=Path)
