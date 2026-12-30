@@ -68,6 +68,12 @@ pub fn is_v4_mapped(addr: &Addr) -> bool {
     addr[..10] == [0; 10] && addr[10..12] == [0xff; 2]
 }
 
+/// Whether no host passes on a packet from or to `addr`, by the same measure as
+/// `ipv4::never_passes`.
+pub fn never_passes(addr: &Addr) -> bool {
+    [UNSPECIFIED, LOOPBACK].contains(addr) || is_v4_mapped(addr) || is_link_local(addr) || is_multicast(addr)
+}
+
 /// A group's scope (RFC 4291 section 2.7): 1 is the interface, 2 the link.
 pub fn group_scope(addr: &Addr) -> u8 {
     addr[1] & 0xf
@@ -326,6 +332,17 @@ impl<'a> Ipv6Packet<'a> {
         }
         next != ICMPV6 || self.bytes.get(at).is_some_and(|&kind| icmpv6::draws_errors(kind))
     }
+}
+
+/// The extension header `next` at the start of `rest`, if it is one that others
+/// follow and is whole.
+pub fn chained(next: u8, rest: &[u8]) -> Option<&[u8]> {
+    matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING).then(|| extension(next, rest)).flatten()
+}
+
+/// Whether hosts on the way read the extension header `next`.
+pub fn is_for_routers(next: u8) -> bool {
+    matches!(next, HOP_BY_HOP | ROUTING)
 }
 
 /// Whether `rest`, whose first header is `next`, reaches past the extension

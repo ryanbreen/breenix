@@ -12,6 +12,10 @@ impl From<firewall::Stopped> for TxError {
 }
 #[path = "../../test-support/no_firewall.rs"]
 pub mod firewall;
+#[path = "../../test-support/no_forward.rs"]
+pub mod forward;
+#[path = "../../test-support/no_arp_pending.rs"]
+pub mod arp_pending;
 impl TxError {
     pub fn errno(self) -> i32 {
         match self {
@@ -23,6 +27,7 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
+use interface::NetConfig;
 /// Set while the interface has no default route.
 pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -345,7 +350,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, _: &ipv4::Fields) -> Result<()
     }
     let mut ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
     ip.link = interface::Link::Loopback;
-    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
+    ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass::default());
     Ok(())
 }
 /// The kernel's, at a time that the checks know.
@@ -422,7 +427,7 @@ pub fn ip_output_as<'f>(
         if is_local_addr(dst) || link == Some(interface::Link::Loopback) {
             ip.link = interface::Link::Loopback;
         }
-        ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass);
+        ipv4::handle_loopback_ipv4(&ip, &mut firewall::Pass::default());
     }
     Ok(())
 }

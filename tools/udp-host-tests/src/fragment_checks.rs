@@ -126,7 +126,8 @@ fn the_first_fragment_s_header_and_congestion_marks_survive() {
     let take = |packet: &[u8]| net::parts::take4(&Ipv4Packet::parse(packet).unwrap());
     let _serial = serial();
     assert_eq!(take(&header(0xb9, MORE, &[1, 1, 1, 0], &[1; 16])), None);
-    let whole = take(&header(3, 0, &[], &[2; 5])).unwrap();
+    let (whole, longest) = take(&header(3, 0, &[], &[2; 5])).unwrap();
+    assert_eq!(longest, 40);
     let ip = Ipv4Packet::parse(&whole).unwrap();
     assert_eq!((ip.ihl, ip.tos, ip.flags_fragment, whole.len()), (6, 0xbb, 0, 45));
     assert_eq!(internet_checksum(ip.header), 0);

@@ -529,6 +529,100 @@ wait "$listener" 2>/dev/null
 same <"$dir/heard"
 n flush ruleset
 
+echo '## chains that translate, and what goes where'
+n 'add table ip n; add table inet i; add table ip6 s'
+for hook in prerouting input forward output postrouting; do
+	n "add chain ip n $hook { type filter hook $hook priority 0; }"
+	n "add chain ip n n$hook { type nat hook $hook priority 0; }"
+done
+n 'add chain ip n early { type nat hook prerouting priority -200; }'
+n 'add chain ip n soon { type nat hook prerouting priority -199; policy drop; }'
+n 'add chain ip n nprerouting { type filter hook prerouting priority 0; }'
+n 'add chain ip n nprerouting { type filter hook prerouting priority 5; }'
+n add chain ip n plain
+for chain in prerouting input forward output postrouting nprerouting ninput noutput npostrouting plain; do
+	for rule in masquerade 'snat to 1.2.3.4' 'dnat to 1.2.3.4' redirect 'tcp dport 5 redirect to :5' reject 'iifname lo accept' 'oif lo accept'; do
+		n add rule ip n $chain $rule
+	done
+done
+for rule in masquerade 'snat to 1.2.3.4' 'dnat to 1.2.3.4' reject; do
+	n flush chain ip n plain
+	n add rule ip n plain $rule
+	for chain in prerouting postrouting nprerouting ninput npostrouting; do
+		n add rule ip n $chain jump plain
+	done
+	for chain in prerouting postrouting nprerouting ninput npostrouting; do
+		n flush chain ip n $chain
+	done
+done
+n add rule ip n npostrouting jump plain
+n add rule ip n plain dnat to 1.2.3.4
+n 'add chain inet i pre { type nat hook prerouting priority dstnat; }; add chain inet i post { type nat hook postrouting priority srcnat; }'
+while IFS= read -r rule; do
+	n add rule inet i $rule
+done <<'EOF'
+pre dnat to 1.2.3.4
+pre dnat ip to 1.2.3.4
+pre dnat ip6 to 2001:db8::1
+pre dnat ip to 1.2.3.4:80
+pre tcp dport 1 dnat ip to 1.2.3.4:80
+pre tcp dport 1 dnat ip to 1.2.3.4:80-90
+pre tcp dport 1 dnat ip to 1.2.3.4:80-70
+pre tcp dport 1 dnat ip to 1.2.3.4-1.2.3.9:80-90 random,persistent
+pre tcp dport 1 dnat ip6 to [2001:db8::1]-[2001:db8::9]:80
+pre tcp dport 1 dnat to :80
+pre ip saddr 1.1.1.1 tcp dport 1 dnat to 1.2.3.4
+pre icmp type echo-request redirect to :5
+pre meta l4proto icmp redirect
+pre udp dport { 1, 2 } redirect to :5-9 fully-random
+pre tcp dport vmap { 80 : accept, 81 : drop }
+post masquerade random,fully-random,persistent
+post tcp sport 1 masquerade to :5 random
+post tcp sport 1 masquerade to :5-6
+post snat ip to 1.2.3.4 fully-random
+post snat ip6 to 2001:db8::1-2001:db8::9
+post ct status dnat masquerade
+post ct status snat,dnat accept
+post oifname "eth*" iifname lo counter masquerade comment "all of it"
+EOF
+again
+n -a list chain ip n nprerouting
+n -j list chain inet i post
+n flush ruleset
+for example in inet-nat ipv4-nat ipv4-raw ipv6-nat ipv6-raw; do
+	n -f "/usr/share/doc/nftables/examples/$example.nft"
+done
+again
+n flush ruleset
+f 'a home router' <<'EOF'
+define inside = { 192.168.1.0/24, 192.168.2.0/24 }
+table inet home {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lan0" accept
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state vmap { established : accept, related : accept, invalid : drop }
+		iifname "lan0" oifname "wan0" accept
+		ct status dnat accept
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "wan0" tcp dport { 80, 443 } dnat ip to 192.168.1.10
+		iifname "wan0" udp dport 51820 dnat ip to 192.168.1.11:51820
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr $inside oifname "wan0" masquerade
+	}
+}
+EOF
+again
+n flush ruleset
+
 echo '## who may'
 n add table inet t
 may() {

@@ -648,7 +648,7 @@ fn describe(out: &mut Writer, to: Header, gone: bool, change: &Change, names: &R
                 out.u32(2, start.priority as u32);
                 out.end(hook);
                 out.u32(5, (!start.drops).into());
-                out.text(7, b"filter");
+                out.text(7, if start.nat { b"nat" } else { b"filter" });
                 out.u32(10, 1);
             }
             words(out, 12, &chain.userdata);
