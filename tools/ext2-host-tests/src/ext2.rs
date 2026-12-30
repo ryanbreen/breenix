@@ -22,6 +22,11 @@ pub mod writeback {
 }
 use crate::block::write_behind::Stopped;
 pub use disk_write::STEP_BYTES;
+#[path = "../../../kernel/src/fs/ext2/cached_write.rs"]
+mod cached_write;
+#[path = "file_map.rs"]
+pub mod file_map;
+pub use file_map::FileMap;
 #[path = "../../../kernel/src/fs/ext2/data_ops.rs"]
 mod data_ops;
 #[path = "../../../kernel/src/fs/ext2/ending.rs"]
@@ -108,10 +113,13 @@ impl HostBarrier {
 }
 pub struct LiveInodes;
 impl LiveInodes {
-    pub fn publish_size(&self, _inode: u32, _size: u64) {}
+    pub fn publish_size(&self, inode: u32, size: u64) {
+        if let Some(object) = self.get(inode) { object.map.transition(size); }
+    }
 
-    pub fn get(&self, _inode: u32) -> Option<&LiveInode> {
-        None
+    /// The file with pages in memory that a test has (`file_map::OPEN`).
+    pub fn get(&self, inode: u32) -> Option<alloc::sync::Arc<LiveInode>> {
+        file_map::OPEN.with_borrow(|open| open.clone().filter(|object| object.key.incarnation == inode.into()))
     }
 }
 pub struct FileKey {
@@ -144,20 +152,8 @@ pub mod recorded {
     pub(super) fn held(ino: u32) -> bool { HELD.get() == Some(ino.into()) }
     pub(super) fn set<T: 'static>(place: T) { PLACE.replace(Some(Box::new(place))); }
 }
-pub struct FileMap;
 fn content_privilege(mode: u16) -> u16 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }
-}
-impl FileMap {
-    pub fn restore_disk_epoch(&self, _epoch: u64) {}
-
-    pub fn set_removed<T: 'static>(&self, from: T) { recorded::set(from) }
-
-    pub fn has_dirty(&self) -> bool { false }
-
-    pub fn note_disk_write(&self, _epoch: u64) -> u64 {
-        0
-    }
 }
 pub struct FsStats {
     pub block_size: u64,
@@ -356,7 +352,7 @@ impl Ext2Fs {
     pub(crate) fn pin_loaded_inode(&self, ino: u32, _size: u64) -> Result<live_inode::FileHandle, &'static str> {
         Ok(live_inode::FileHandle {
             ino,
-            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap, orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
+            object: LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap::default(), orphan: core::sync::atomic::AtomicBool::new(false), size_epoch: core::sync::atomic::AtomicU64::new(0) },
         })
     }
     // The host fixture completes reclaim synchronously; no shrink is pending.
@@ -370,10 +366,6 @@ impl Ext2Fs {
     }
     pub fn write_file_range(&mut self, ino: u32, offset: u64, bytes: &[u8]) -> Result<usize, &'static str> {
         self.write_file_range_as(ino, offset, bytes, false)
-    }
-    pub fn write_file_range_as(&mut self, ino: u32, offset: u64, bytes: &[u8], unprivileged: bool) -> Result<usize, &'static str> {
-        self.ensure_writable()?;
-        self.write_file_range_disk(ino, offset, bytes, unprivileged, false)
     }
     // Disk-only counterpart of Ext2Fs::update_atime; the relatime predicate is
     // the production Ext2Inode::needs_atime_update shared by this harness.

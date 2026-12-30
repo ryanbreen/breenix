@@ -1194,7 +1194,10 @@ impl FileSystem for Ext2Adapter {
                     let inode = fs.read_inode(ino).map_err(errno)?;
                     return refresh(node, &inode);
                 }
-                Err(error) => break errno(error),
+                Err(error) => {
+                    fs.read_again(ino, before, 0);
+                    break errno(error);
+                }
             }
             drop(guard);
             // Give other mount users a turn at the same boundary at which

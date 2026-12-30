@@ -162,3 +162,46 @@ fn a_write_that_the_disk_refuses_gives_its_blocks_back() {
     assert_clean(&folder, &disk, "a refused write");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// The disk takes the bytes of a write and the inode, and not the counts of what is
+/// free. The pages of the file in memory have what the disk has then, and each of
+/// them can be used.
+#[test]
+fn pages_after_a_write_that_failed_are_those_of_the_disk() {
+    use crate::ext2::{file_map::OPEN, FileKey, FileMap, LiveInode};
+    crate::time::UNIX_TIME.set(1_798_000_000);
+    let folder = folder("trees-pages");
+    for (before, options) in [(100, "^has_journal"), (4096, "^has_journal"), (100, "^has_journal,^extent,^64bit"), (4096, "^has_journal,^extent,^64bit")] {
+        let disk = made(&folder, options, "16M");
+        let fs = open_disk(&disk, false).unwrap();
+        let (superblock, groups) = (fs.superblock, crate::ext2::Ext2BlockGroupDesc::read_table(&disk, &fs.superblock).unwrap());
+        drop(fs);
+        let refused = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+        let mut fs = Ext2Fs::host_new(Box::new(Refuses(disk.clone(), refused.clone())), superblock, groups);
+        let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
+        fs.write_file_range(ino, 0, &vec![1; before]).unwrap();
+        let object = LiveInode { key: FileKey { incarnation: ino.into() }, map: FileMap::default(), orphan: false.into(), size_epoch: 0.into() };
+        object.map.transition(before as u64);
+        object.map.invalidate(0, before as u64);
+        object.map.repair(&fs, ino.into());
+        let object = std::sync::Arc::new(object);
+        OPEN.set(Some(object.clone()));
+        // The superblock has the count.
+        refused.store(2, std::sync::atomic::Ordering::Relaxed);
+        assert!(fs.write_file_range(ino, before as u64, &[2; 4096]).is_err());
+        refused.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+        OPEN.set(None);
+        let inode = fs.read_inode(ino).unwrap();
+        assert_eq!(inode.size(), before as u64 + 4096, "the inode is on the disk");
+        let pages = object.map.0.lock().unwrap();
+        assert!(pages.size == inode.size() && pages.poisoned.is_empty(), "{options}: {:?}", pages.poisoned);
+        let bytes = fs.read_file_range(&inode, 0, usize::MAX).unwrap();
+        assert_eq!(bytes[before..], [2; 4096]);
+        for (page, had) in &pages.pages {
+            let bytes = bytes.chunks(4096).nth(*page as usize).unwrap();
+            assert!(had[..bytes.len()] == *bytes, "{options}, page {page} of a file of {before}");
+        }
+        assert_eq!(pages.pages.len(), 2);
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}

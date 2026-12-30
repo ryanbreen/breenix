@@ -24,6 +24,7 @@ mod ext4;
 mod extents;
 mod folders;
 mod groups;
+mod cached_write;
 mod dir_names;
 mod directory_io;
 mod data_ops;
@@ -802,34 +803,6 @@ impl Ext2Fs {
         self.write_file_range_as(inode_num, offset, data, false)
     }
 
-    /// User content changes clear execution privilege bits for unprivileged writers.
-    pub fn write_file_range_as(
-        &mut self,
-        inode_num: u32,
-        offset: u64,
-        data: &[u8],
-        unprivileged: bool,
-    ) -> Result<usize, &'static str> {
-        self.ensure_writable()?;
-        self.check_data_io(inode_num)?;
-        // Private mappings: give bound holes cache frames and reserve poison
-        // room before the disk changes; afterwards only apply what ext2
-        // published, which allocates nothing.
-        let mapped = self.live_inodes.get(inode_num);
-        if let Some(object) = &mapped {
-            object.map.prepare_write(offset, data.len())?;
-        }
-        let result = self.write_file_range_disk(inode_num, offset, data, unprivileged, false);
-        if let Some(object) = mapped {
-            match result {
-                Ok(written) => object.map.commit_write(offset, data[..written].into()),
-                Err(_) => object.map.invalidate(offset, data.len() as u64),
-            }
-            object.map.repair(self, inode_num.into());
-        }
-        result
-    }
-
     /// Write a modified inode back to disk
     ///
     /// # Arguments
@@ -964,13 +937,14 @@ impl Ext2Fs {
         let result = self.resize_file_disk(inode_num, length, unprivileged).map(|progress| {
             progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
-        if let (Some(object), Some(before)) = (mapped, before) {
-            let boundary = before.min(length);
-            if result.is_err() && boundary % 4096 != 0 {
-                // The tail zeroing of the boundary block may not have landed.
-                object.map.invalidate(boundary, 1);
+        match (mapped, before) {
+            // The tail zeroing of the boundary block may not have landed.
+            (Some(_), Some(before)) if result.is_err() => {
+                let boundary = before.min(length);
+                self.read_again(inode_num, boundary, u64::from(boundary % 4096 != 0));
             }
-            object.map.repair(self, inode_num.into());
+            (Some(object), _) => object.map.repair(self, inode_num.into()),
+            _ => {}
         }
         result
     }
