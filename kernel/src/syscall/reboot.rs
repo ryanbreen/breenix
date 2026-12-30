@@ -217,7 +217,8 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
 fn power_token() -> Result<Option<[u8; 64]>, u64> {
     use power_token_validation::{validate, File, Invalid, Kind};
     let read = |path: &str, kind: Kind| -> Result<alloc::vec::Vec<u8>, u64> {
-        let (_, _, node, _) = crate::fs::namei::resolve_file(path)?;
+        let found = crate::fs::namei::resolve_file(path)?;
+        let node = &found.node;
         let inode = node.filesystem.getattr(node.ino).map_err(|e| e.0 as u64)?;
         // Reject untrusted metadata before reading its contents.
         let metadata = File { regular: inode.kind == crate::fs::vfs::NodeKind::Regular,
@@ -225,7 +226,7 @@ fn power_token() -> Result<Option<[u8; 64]>, u64> {
         if validate(kind_ref(&kind), Some(metadata)) == Err(Invalid::Metadata) {
             return Err(super::errno::EACCES as u64);
         }
-        let bytes = crate::fs::vfs::read_config_node(&node, 65).map_err(|e| e.0 as u64)?;
+        let bytes = crate::fs::vfs::read_config_node(node, 65).map_err(|e| e.0 as u64)?;
         let file = File { regular: inode.kind == crate::fs::vfs::NodeKind::Regular,
             uid: inode.attrs.uid.number(), mode: inode.attrs.mode as u16, size: inode.size, data: &bytes };
         validate(kind, Some(file)).map_err(|_| {

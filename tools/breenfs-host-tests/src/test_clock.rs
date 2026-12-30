@@ -10,6 +10,15 @@ pub fn current_unix_time_coarse() -> i64 {
     current_unix_time() as i64
 }
 
+std::thread_local! {
+    /// Seconds since the boot, for what has a deadline.
+    pub static SINCE_BOOT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+}
+
+pub fn get_monotonic_time_ns() -> (u64, u64) {
+    (SINCE_BOOT.with(core::cell::Cell::get), 0)
+}
+
 pub fn get_real_time_ns() -> (i64, i64) {
     let (seconds, nanos) = UNIX_TIME.with(core::cell::Cell::get);
     (seconds as i64, i64::from(nanos))

@@ -161,37 +161,24 @@ fn readonly_clone_refreshes_space_after_writer_publications() {
 
 #[test]
 fn native_unmount_refuses_custody_and_keeps_the_mount_available() {
-    use crate::statfs_support::{
-        mount as registry, namei::{Mount, Target}, TEST_MOUNTS,
-    };
+    use crate::statfs_support::{mount as registry, unmount::unmount, TEST_MOUNTS};
 
     let _serial = TEST_MOUNTS.lock();
     let (disk, _, _) = fixture();
     let id = 151;
     let fs = named(disk, Some(b"root=work"), true, id).unwrap();
-    let target = |id, ino| Target::Inode { mount: Mount(id), ino };
-    let target_root = target(id, 2);
     registry::register(registry::MountPoint::new(
         id, b"/native-unmount-fixture".to_vec(), "breenfs", Default::default(),
         registry::Backend::Fs(fs.clone()), 2, Some((0, 151)), Some((0, 2)),
     )).unwrap();
 
-    for other in [
-        Target::User { mount: id as u64, node: 2 }, Target::Virtual,
-        Target::Absent { mount: Mount(id) }, target(id, 16), target(999, 2),
-    ] {
-        assert!(crate::breenfs::mount::unmount(&other, 0).is_none());
-    }
     let held = registry::pin(id).unwrap();
-    assert!(matches!(
-        crate::breenfs::mount::unmount(&target_root, 0),
-        Some(Err(error)) if error == EBUSY as u64
-    ));
+    assert_eq!(unmount(id, 0), Err(Errno(EBUSY)));
     assert_eq!(registry::root_inode(id), Some(2));
     fs.create(2, b"after-refusal", NewNode::Regular {
         attrs: InodeAttrs::new(0o600, 0, 0),
     }).unwrap();
     drop(held);
-    assert!(matches!(crate::breenfs::mount::unmount(&target_root, 0), Some(Ok(None))));
+    assert_eq!(unmount(id, 0), Ok(()));
     assert!(registry::get_mount_info(id).is_none());
 }

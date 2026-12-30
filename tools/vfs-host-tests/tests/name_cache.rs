@@ -1744,7 +1744,7 @@ fn a_warm_prefix_crosses_into_a_mount() {
     let before = (root.passes(), home.passes());
     let (found, acquisitions) = mount::acquisition_test::count(|| walk(path, &user).unwrap().target);
     assert!(matches!(found, Target::Inode { mount, ino, .. } if (mount.0, ino) == (home.id, leaf)));
-    assert_eq!(acquisitions, 1, "an open below a mount asked the mount table again");
+    assert_eq!(acquisitions, 2, "an open below a mount asks the table once, and counts its use of the mount");
     assert_eq!(root.passes(), before.0, "an open below a mount entered the root filesystem");
 
     // Search permission above the mount point, at the mount's root, and below.

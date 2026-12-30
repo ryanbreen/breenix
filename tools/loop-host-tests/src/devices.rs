@@ -319,7 +319,7 @@ fn a_device_that_was_given_up_has_closed_its_file() {
     // The worker takes its time.
     shared.frozen.store(true, Ordering::SeqCst);
     drop(node);
-    assert_eq!(loops::without_files(FILE.mount, || ()), Err(EBUSY));
+    assert!(!shared.closed.load(Ordering::SeqCst));
     let asked = AtomicUsize::new(0);
     loops::wait_closed(64, || asked.fetch_add(1, Ordering::SeqCst) == 3);
     assert_eq!(asked.load(Ordering::SeqCst), 4, "a kill did not end the wait");
@@ -743,34 +743,6 @@ fn k40_read_only_devices_share_a_file() {
     let _: [(); 3] = [37, 38, 39].map(|number| loops::detach(number).unwrap());
 }
 
-/// The filesystem that holds an attached file is not to be stopped, and gets
-/// no new one while an unmount of it goes on.
-#[test]
-fn k40_an_unmount_of_the_files_filesystem_is_refused() {
-    let (_node, shared) = (opened(27), image(512));
-    let file = FileId { mount: 0x55, ..FILE };
-    loops::attach(27, File(shared.clone()), file, Settings::NEW).unwrap();
-    assert_eq!(loops::without_files(0x55, || panic!("the unmount went on")), Err(EBUSY));
-    assert_eq!(loops::without_files(0x56, || 5), Ok(5));
-    loops::detach(27).unwrap();
-
-    // The unmount can take long, and files elsewhere do not wait for it.
-    let attach = |mount| loops::attach(27, File(shared.clone()), FileId { mount, ..FILE }, Settings::NEW);
-    loops::without_files(0x55, || {
-        assert_eq!(attach(0x55), Err(EBUSY));
-        assert_eq!(attach(0x56), Ok(()));
-        loops::detach(27).unwrap();
-        // Another unmount of it could find it stopped, and take it away after
-        // this one was refused and started it again.
-        assert_eq!(loops::without_files(0x55, || panic!("two unmounts at once")), Err(EBUSY));
-    })
-    .unwrap();
-    // Mount 0 is one that a forced unmount took away since the file was opened.
-    assert_eq!(attach(0), Err(EBUSY));
-    attach(0x55).unwrap();
-    loops::detach(27).unwrap();
-}
-
 /// BLKROSET is about the file the device has.
 #[test]
 fn k40_a_read_only_mark_goes_with_the_file() {
@@ -788,24 +760,24 @@ fn k40_a_read_only_mark_goes_with_the_file() {
 }
 
 /// The file's filesystem can be frozen as a detach syncs it. The other devices
-/// go on meanwhile, and the file's filesystem is still in use.
+/// go on meanwhile, and the file is still open.
 #[test]
 fn k40_a_detach_that_waits_holds_up_no_other_device() {
     let (node, shared) = (opened(40), image(512));
     let _other = opened(41);
-    let file = FileId { mount: 0x57, ..FILE };
-    loops::attach(40, File(shared.clone()), file, Settings::NEW).unwrap();
+    attach(40, &shared, Settings::NEW).unwrap();
     node.write_block(0, &[1; 512]).unwrap();
     shared.frozen.store(true, Ordering::SeqCst);
     let detached = std::thread::spawn(|| loops::detach(40));
     wait_for("the detach did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
+    let closed = shared.clone();
 
-    let elsewhere = std::thread::spawn(|| {
+    let elsewhere = std::thread::spawn(move || {
         let shared = image(512);
         attach(41, &shared, Settings::NEW).unwrap();
         loops::status(41).unwrap();
         loops::detach(41).unwrap();
-        (loops::status(40).unwrap_err(), attach(40, &shared, Settings::NEW), loops::without_files(0x57, || ()))
+        (loops::status(40).unwrap_err(), attach(40, &shared, Settings::NEW), closed.closed.load(Ordering::SeqCst))
     });
     let start = std::time::Instant::now();
     while !elsewhere.is_finished() && start.elapsed().as_secs() < 5 {
@@ -816,8 +788,7 @@ fn k40_a_detach_that_waits_holds_up_no_other_device() {
     detached.join().unwrap().unwrap();
     let answers = elsewhere.join().unwrap();
     assert!(!waited, "another device waited for the detach");
-    assert_eq!(answers, (ENXIO, Err(EBUSY), Err(EBUSY)));
-    loops::without_files(0x57, || ()).unwrap();
+    assert_eq!(answers, (ENXIO, Err(EBUSY), false));
     attach(40, &shared, Settings::NEW).unwrap();
     loops::detach(40).unwrap();
 }

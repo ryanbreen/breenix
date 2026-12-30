@@ -10,6 +10,11 @@
 //! A walk pins each inode through the filesystem interface before releasing
 //! lookup exclusion. Frames retain those pins while the walk uses them. A
 //! terminal attribute lookup can copy a validated snapshot without a pin.
+//! A walk takes a counted use of a mount when it steps onto it, before it asks that
+//! filesystem anything, and has that one until it steps onto another mount
+//! (`namespace_walk::Standing`). It gives the last one to the answer (`Resolved::on`), so no
+//! unmount takes the mount away while a call acts on it. An answer from the pathname
+//! cache alone (`cached_stat_from`) asks no filesystem, and has no use.
 //! Namespace edits retain the entry's parent for the calling operation.
 //!
 //! The working directory is a directory, not a string: a filesystem directory is
@@ -48,7 +53,7 @@
 //! links those filesystems hold, such as `/dev/fd`, start at the caller's root
 //! as any symlink's target does.
 
-use crate::fs::vfs::mount as mounts;
+use crate::fs::vfs::{mount as mounts, mount_table::MountPin};
 use crate::fs::vfs::{path_cache, FileSystem, NodeAttrs, NodeKind, VNode};
 use super::permissions::resolve;
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR, EXDEV};
@@ -66,7 +71,8 @@ mod namespace_walk;
 mod path_prefix;
 pub(crate) use namespace_walk::{renaming, renaming_served};
 use namespace_walk::{
-    ancestry, GONE, namespace_root, own_name, places, show_names, stay_below, top, virtual_mount, virtual_text,
+    ancestry, crossing, GONE, namespace_root, own_name, places, show_names, Standing, stay_below, top, virtual_mount,
+    virtual_text,
 };
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
@@ -160,6 +166,9 @@ pub struct Resolved<P = String> {
     /// For a native target, or an absent name, the inode of the directory that has
     /// the name; 0 for the root of a mount.
     pub(crate) parent: u64,
+    /// The use of the mount of `target`. None for a virtual filesystem, and for a followed
+    /// descriptor, which has its own (`held`).
+    on: Option<MountPin>,
 }
 
 impl Resolved {
@@ -255,6 +264,11 @@ impl<P> Resolved<P> {
         self.entry_dir.as_ref()
     }
 
+    /// The use of the mount, for who keeps less than this, or keeps this for longer: a mount
+    /// is what keeps the one below it, and not the name it was mounted by (`mount_ops`).
+    pub(crate) fn take_use(&mut self) -> Option<MountPin> {
+        self.on.take()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,7 +289,8 @@ fn entered_node(entered: mounts::Entered) -> Node {
         mounts::Entered::Fs(id, ino) => Node::Fs(Mount(id), ino),
         mounts::Entered::User(id, ino) => Node::User(id, ino),
         mounts::Entered::Virtual(id, name) => Node::Virtual(Some((id, name))),
-        mounts::Entered::Object(id) => Node::Object(id),
+        // `crossing` waits for one that ends. No walk is in it: it would hold the mount.
+        mounts::Entered::Object(id) | mounts::Entered::Ending(id) => Node::Object(id),
     }
 }
 
@@ -475,6 +490,7 @@ pub(crate) fn resolve_descriptor(
         virtual_mount: None,
         namespace_root,
         parent: 0,
+        on: None,
     };
     if let Some((mount, node)) = crate::fs::procfs::held_node(&held) {
         let attrs = node.filesystem.getattr(node.ino)?;
@@ -548,7 +564,7 @@ fn held_parent(
     cred: &super::permissions::Credentials,
 ) -> Option<(Arc<VNode>, Mount, NodeAttrs)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
-    let top = mounts::root_inode(mount.0)?;
+    let (_on, top) = mounts::pin_root(mount.0).ok()?;
     if cred.chrooted || top == dir.ino {
         return None;
     }
@@ -658,7 +674,7 @@ pub(crate) fn cached_stat_from<'a>(
     // One mount-table read: the root, its filesystem, the topology and the
     // table's crossings. A table change after it fails the closing topology
     // comparison, so the components are checked against one table.
-    let view = mounts::namespace_view(cred.space);
+    let view = mounts::namespace_view(cred.space, false);
     let (root_mount, root_ino) = view.root();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_STAT_R_VIEW);
@@ -798,7 +814,7 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
         terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held,
         entered: raw.entered, virtual_mount: raw.virtual_mount, namespace_root: raw.namespace_root,
-        parent: raw.parent })
+        parent: raw.parent, on: raw.on })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -863,17 +879,32 @@ fn walk_with_unlink(
     for _ in 0..=MAX_VIEW_RESTARTS {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
-        let view = mounts::namespace_view(cred.space);
+        let view = mounts::namespace_view(cred.space, true);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         if unlink.is_some() { lap.lap(crate::profile::WORK_UW_VIEW); }
-        let mut edited = false;
-        let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
-        // An unlink callback that answered checked the view just before it.
-        if edited || !view.stale() {
+        let mut standing = Standing::default();
+        let mut result = walk_in(&view, &mut standing, path, mode, start.as_ref(), cred, unlink);
+        // An unlink callback that answered checked the view just before it. Each use was
+        // counted before this reads: an unmount came before it, or finds it.
+        if standing.edited || !view.stale() {
+            standing.give(&mut result);
             return result;
         }
     }
-    walk_in(&mounts::NamespaceView::live(cred.space), &mut false, path, mode, start.as_ref(), cred, unlink)
+    let view = mounts::NamespaceView::live(cred.space);
+    let mut before = None;
+    loop {
+        let mut standing = Standing::default();
+        let mut result = walk_in(&view, &mut standing, path, mode, start.as_ref(), cred, unlink);
+        let Some(gone) = standing.gone.filter(|_| result.is_err()) else {
+            standing.give(&mut result);
+            return result;
+        };
+        // An unmount came between. What is there now is there for the next walk.
+        if !mounts::wait_ended(gone)? && before.replace(gone) == Some(gone) {
+            return Err(ENOENT as u64);
+        }
+    }
 }
 
 /// Whether `path` starts at the root directory, and not at a directory that the caller
@@ -915,11 +946,10 @@ fn mount_of(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Option<usize> {
     stack.iter().rev().find_map(|frame| id(&frame.node)).or_else(|| id(&namespace_root(here)))
 }
 
-/// One walk on one view; `edited` records that the unlink callback answered,
-/// after which the walk may not start again.
+/// One walk on one view, with the use of the mount that it stands on.
 fn walk_in(
     view: &mounts::NamespaceView,
-    edited: &mut bool,
+    standing: &mut Standing,
     path: &[u8],
     mode: Mode,
     start: Option<&WorkingDir>,
@@ -954,20 +984,20 @@ fn walk_in(
     if absolute && unlink.is_none() && cred.resolve == 0
         && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
     {
-        if let Some(resolved) = walk_cached_prefix(view, &root, path, mode, cred) {
+        if let Some(resolved) = walk_cached_prefix(view, standing, &root, path, mode, cred) {
             return resolved.map(Some);
         }
     }
     if absolute && mode == Mode::Entry {
-        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, &root, path, cred, unlink)) {
-            *edited = true;
+        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, standing, &root, path, cred, unlink)) {
+            standing.edited = true;
             return edit.map(|()| None);
         }
     }
     if let (Some(unlink), Some(WorkingDir::Fs { mount, dir })) = (unlink, start) {
         if mode == Mode::Entry {
-            if let Some(edit) = unlink_held_name(view, (*mount, dir), path, cred, unlink) {
-                *edited = true;
+            if let Some(edit) = unlink_held_name(view, standing, (*mount, dir), path, cred, unlink) {
+                standing.edited = true;
                 return edit.map(|()| None);
             }
         }
@@ -1052,8 +1082,9 @@ fn walk_in(
         // directory's search permissions below.
         let here = mounts::Here::new(view, Some(space));
         let current = top(&stack, &here);
+        standing.step(view, current)?;
         let virtual_cover = match current {
-            Node::Fs(mount, dir) => here.virtual_cover((mount.0, dir), &name),
+            Node::Fs(mount, dir) => crossing(view, || here.virtual_cover((mount.0, dir), &name))?,
             _ => None,
         };
         let entering_virtual_mount = virtual_cover.is_some();
@@ -1095,7 +1126,8 @@ fn walk_in(
                     }
                 } else {
                     let parent = match current {
-                        Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
+                        // The root of a detached mount has no directory above it.
+                        Node::User(mount, ufs_abi::payload::ROOT) if !stack.is_empty() => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
                         _ => None,
                     };
                     stack.pop();
@@ -1126,7 +1158,7 @@ fn walk_in(
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             final_part, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root(), parent: 0 }));
+                            pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root(), parent: 0, on: None }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -1209,6 +1241,7 @@ fn walk_in(
                                 virtual_mount: None,
                                 namespace_root: view.root(),
                                 parent: 0,
+                                on: None,
                             }));
                         }
                         crate::fs::devfs::links::target(path)
@@ -1275,7 +1308,7 @@ fn walk_in(
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                     entry_piece(crate::profile::WORK_UW_BACKEND, crate::profile::WORK_UW_BACKEND);
                     if let Some(result) = answered {
-                        *edited = true;
+                        standing.edited = true;
                         drop(parent_node);
                         drop(stack);
                         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1334,11 +1367,12 @@ fn walk_in(
                         virtual_mount: None,
                         namespace_root: view.root(),
                         parent: dir,
+                        on: None,
                     }));
                 };
                 let ino = inode.ino;
                 if inode.kind == NodeKind::Directory || here.covers_files() {
-                    if let Some(entered) = here.enter((mount.0, ino)) {
+                    if let Some(entered) = crossing(view, || here.enter((mount.0, ino)))? {
                         top_is_dir = !matches!(entered, mounts::Entered::Object(_));
                         stack.try_reserve(1).map_err(|_| 12u64)?;
                         stack.push(Frame { name, node: entered_node(entered), pin: None });
@@ -1407,7 +1441,9 @@ fn walk_in(
     }
     let here = mounts::Here::new(view, Some(space));
     let (mut held, mut entered, mut through, mut parent) = (None, None, None, 0);
-    let (target, pin, entry_dir) = match top(&stack, &here) {
+    let last = top(&stack, &here);
+    standing.step(view, last)?;
+    let (target, pin, entry_dir) = match last {
         Node::Fs(mount, ino) => {
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
@@ -1445,7 +1481,8 @@ fn walk_in(
             (target, pin, entry_dir)
         }
         Node::User(mount, node) => {
-            let parent = stack.len().checked_sub(2).and_then(|i| match stack[i].node {
+            let below = |at: usize| at.checked_sub(1).map_or_else(|| namespace_root(&here), |at| stack[at].node);
+            let parent = stack.len().checked_sub(1).and_then(|at| match below(at) {
                 Node::User(parent_mount, parent) if parent_mount == mount => Some(parent),
                 _ => None,
             });
@@ -1482,6 +1519,7 @@ fn walk_in(
         virtual_mount: through,
         namespace_root: view.root(),
         parent,
+        on: None,
     }))
 }
 
@@ -1492,12 +1530,14 @@ fn walk_in(
 /// hold, or an edit the backend declines, returns to the full walk.
 fn unlink_cached_prefix(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     root: &WorkingDir,
     path: &[u8],
     cred: &super::permissions::Credentials,
     unlink: &TerminalUnlink<'_>,
 ) -> Option<Result<(), u64>> {
     let (mount, parent, name) = path_prefix::parent(view, cached_start(root)?, path, cred)?;
+    standing.step(view, Node::Fs(Mount(mount), parent.ino)).ok()?;
     if !search_cached_parent(view, mount, &parent, name, cred) || view.covers_files() || view.stale()
         || !may_unlink(Mount(mount))
     {
@@ -1518,6 +1558,7 @@ fn unlink_cached_prefix(
 /// returns to the full walk.
 fn unlink_held_name(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     (mount, dir): (Mount, &Arc<VNode>),
     name: &[u8],
     cred: &super::permissions::Credentials,
@@ -1528,6 +1569,7 @@ fn unlink_held_name(
     {
         return None;
     }
+    standing.step(view, Node::Fs(mount, dir.ino)).ok()?;
     let searched = path_cache::OpenCache::FillNames
         .attrs(dir.filesystem.as_ref(), dir.ino)
         .map_err(u64::from)
@@ -1551,6 +1593,7 @@ fn unlink_held_name(
 
 fn walk_cached_prefix(
     view: &mounts::NamespaceView,
+    standing: &mut Standing,
     root: &WorkingDir,
     path: &[u8],
     mode: Mode,
@@ -1560,6 +1603,7 @@ fn walk_cached_prefix(
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }
+    standing.step(view, Node::Fs(Mount(mount), parent.ino)).ok()?;
     let follow = matches!(
         mode,
         Mode::Lookup { follow: true, .. } | Mode::OpenDirectory { follow: true } | Mode::Attributes { follow: true }
@@ -1614,6 +1658,7 @@ fn walk_cached_prefix(
         virtual_mount: None,
         namespace_root: view.root(),
         parent: directory,
+        on: None,
     }))
 }
 
@@ -1628,21 +1673,22 @@ fn below(root: Result<Vec<u8>, u64>, path: &[u8]) -> Result<Vec<u8>, u64> {
     Ok(whole)
 }
 
-/// Resolve `path`, following symlinks, to an existing filesystem inode, as a
-/// program loader needs. The handle holds the inode while it is read; the
-/// pathname is the inode's physical absolute pathname.
-pub fn resolve_file(path: &str) -> Result<(Mount, u64, Arc<VNode>, Vec<u8>), u64> {
-    resolve_file_bytes(path.as_bytes())
+/// An existing filesystem inode, and the use of its mount.
+pub struct FoundFile {
+    pub mount: Mount,
+    /// Holds the inode while it is read.
+    pub node: Arc<VNode>,
+    /// The inode's physical absolute pathname.
+    pub path: Vec<u8>,
+    _on: Option<MountPin>,
 }
 
-/// `resolve_file` for a POSIX byte pathname, which may hold any byte but NUL.
-pub(crate) fn resolve_file_bytes(path: &[u8]) -> Result<(Mount, u64, Arc<VNode>, Vec<u8>), u64> {
-    let resolved = resolve_bytes(path, true)?;
-    match resolved.target {
-        Target::Inode { mount, ino, .. } => resolved
-            .pin
-            .map(|pin| (mount, ino, pin, resolved.path))
-            .ok_or(EIO as u64),
+/// Resolve `path`, following symlinks, to an existing filesystem inode, as a
+/// program loader needs.
+pub fn resolve_file(path: &str) -> Result<FoundFile, u64> {
+    let Resolved { target, pin, path, on, .. } = resolve_bytes(path.as_bytes(), true)?;
+    match target {
+        Target::Inode { mount, .. } => Ok(FoundFile { mount, node: pin.ok_or(EIO as u64)?, path, _on: on }),
         Target::Absent { .. } => Err(ENOENT as u64),
         Target::Virtual | Target::User { .. } => Err(crate::syscall::errno::EACCES as u64),
     }
@@ -1676,6 +1722,17 @@ impl Default for WorkingDir {
 }
 
 impl WorkingDir {
+    /// The mount it is on. None for `/`, whose mount stays while the namespace has a
+    /// process, and for a virtual filesystem's that is not known.
+    fn mount(&self) -> Option<usize> {
+        match self {
+            Self::Root => None,
+            Self::Fs { mount, .. } => Some(mount.0),
+            Self::Virtual { mount, .. } => *mount,
+            Self::User { mount, .. } => Some(*mount as usize),
+        }
+    }
+
     /// `clone`, refusing instead of stopping the kernel when a virtual
     /// directory's name cannot be copied.
     fn try_clone(&self) -> Result<Self, core::alloc::AllocError> {
@@ -1693,11 +1750,30 @@ impl WorkingDir {
     }
 }
 
+/// A working or root directory, and its mount, which the process uses.
+#[derive(Clone, Debug, Default)]
+pub struct HeldDir {
+    dir: WorkingDir,
+    mount: Option<MountPin>,
+}
+
+impl HeldDir {
+    /// ENOENT if an unmount has taken the directory's mount since the walk that found it.
+    pub fn new(dir: WorkingDir) -> Result<Self, u64> {
+        let mount = dir.mount().map(mounts::pin).transpose()?;
+        Ok(Self { dir, mount })
+    }
+
+    fn try_clone(&self) -> Result<Self, core::alloc::AllocError> {
+        Ok(Self { dir: self.dir.try_clone()?, mount: self.mount.clone() })
+    }
+}
+
 /// A process's working directory and its root directory.
 #[derive(Debug)]
 struct Dirs {
-    cwd: WorkingDir,
-    root: WorkingDir,
+    cwd: HeldDir,
+    root: HeldDir,
     /// The file creation mask, which travels with the directories: `CLONE_FS`
     /// threads share it, so a umask in one applies to the others.
     umask: u32,
@@ -1708,7 +1784,7 @@ pub const DEFAULT_UMASK: u32 = 0o022;
 
 impl Default for Dirs {
     fn default() -> Self {
-        Self { cwd: WorkingDir::default(), root: WorkingDir::default(), umask: DEFAULT_UMASK }
+        Self { cwd: HeldDir::default(), root: HeldDir::default(), umask: DEFAULT_UMASK }
     }
 }
 
@@ -1777,7 +1853,7 @@ impl SharedWorkingDir {
     pub fn umask_and_chrooted(&self) -> (u32, bool) {
         self.0.as_ref().map_or((DEFAULT_UMASK, false), |dirs| {
             let dirs = dirs.lock();
-            (dirs.umask, !matches!(dirs.root, WorkingDir::Root))
+            (dirs.umask, !matches!(dirs.root.dir, WorkingDir::Root))
         })
     }
 
@@ -1792,17 +1868,17 @@ impl SharedWorkingDir {
     pub fn root_dir(&self) -> WorkingDir {
         self.0
             .as_ref()
-            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.clone())
+            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.dir.clone())
     }
 
     pub fn get(&self) -> WorkingDir {
-        self.0.as_ref().map_or(WorkingDir::Root, |dirs| dirs.lock().cwd.clone())
+        self.0.as_ref().map_or(WorkingDir::Root, |dirs| dirs.lock().cwd.dir.clone())
     }
 
     /// Make `dir` the working directory. The one it replaces is returned so
     /// the caller can release it after the process manager; a row that has
     /// released its working directory gets `dir` back.
-    pub fn replace(&self, dir: WorkingDir) -> WorkingDir {
+    pub fn replace(&self, dir: HeldDir) -> HeldDir {
         match &self.0 {
             Some(shared) => core::mem::replace(&mut shared.lock().cwd, dir),
             None => dir,
@@ -1811,7 +1887,7 @@ impl SharedWorkingDir {
 
     /// Make `dir` the root directory, returning the one it replaces as
     /// `replace` does.
-    pub fn replace_root(&self, dir: WorkingDir) -> WorkingDir {
+    pub fn replace_root(&self, dir: HeldDir) -> HeldDir {
         match &self.0 {
             Some(shared) => core::mem::replace(&mut shared.lock().root, dir),
             None => dir,
@@ -1820,32 +1896,22 @@ impl SharedWorkingDir {
 
     /// Move the directories to a copy of their mount namespace: `ids` pairs
     /// each mount with its copy. A directory of another namespace stays.
-    pub fn remap(&self, ids: &[(usize, usize)]) {
-        let copy = |id: usize| ids.iter().find(|(old, _)| *old == id).map_or(id, |(_, new)| *new);
+    pub fn remap(&self, ids: &[(usize, MountPin)]) {
         let Some(shared) = &self.0 else { return };
         let mut dirs = shared.lock();
         let Dirs { cwd, root, .. } = &mut *dirs;
-        for dir in [cwd, root] {
-            match dir {
-                WorkingDir::Fs { mount, .. } => mount.0 = copy(mount.0),
-                WorkingDir::User { mount, .. } => *mount = copy(*mount as usize) as u64,
-                WorkingDir::Virtual { mount, .. } => *mount = mount.map(copy),
+        for held in [cwd, root] {
+            let Some((_, copy)) = held.dir.mount().and_then(|id| ids.iter().find(|(old, _)| *old == id)) else {
+                continue;
+            };
+            match &mut held.dir {
+                WorkingDir::Fs { mount, .. } => mount.0 = copy.id(),
+                WorkingDir::User { mount, .. } => *mount = copy.id() as u64,
+                WorkingDir::Virtual { mount, .. } => *mount = Some(copy.id()),
                 WorkingDir::Root => {}
             }
+            held.mount = Some(copy.clone());
         }
-    }
-
-    /// Whether the working or the root directory is on mount `id`.
-    pub fn on_mount(&self, id: usize) -> bool {
-        let on = |dir: &WorkingDir| match dir {
-            WorkingDir::Fs { mount, .. } => mount.0 == id,
-            WorkingDir::Virtual { mount, .. } => *mount == Some(id),
-            WorkingDir::Root | WorkingDir::User { .. } => false,
-        };
-        self.0.as_ref().is_some_and(|dirs| {
-            let dirs = dirs.lock();
-            on(&dirs.cwd) || on(&dirs.root)
-        })
     }
 
     /// Give up this row's share of its working directory, for an exiting
@@ -1884,7 +1950,7 @@ fn try_current_dirs() -> Result<(WorkingDir, WorkingDir), u64> {
         return Ok((WorkingDir::Root, WorkingDir::Root));
     };
     let dirs = shared.lock();
-    Ok((copy_dir(&dirs.cwd)?, copy_dir(&dirs.root)?))
+    Ok((copy_dir(&dirs.cwd.dir)?, copy_dir(&dirs.root.dir)?))
 }
 
 /// Whether the calling process's root directory is its mount namespace's own.
@@ -1899,7 +1965,7 @@ pub(crate) fn try_current_working_dir() -> Result<WorkingDir, u64> {
 /// Make `dir` the calling process's root directory, as chroot does once it
 /// holds the directory and has checked the caller may enter it. The threads
 /// that share the working directory share the new root.
-pub fn set_root(dir: WorkingDir) -> Result<(), u64> {
+pub fn set_root(dir: HeldDir) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
     let previous = {
         let guard = crate::process::manager();
@@ -1962,10 +2028,10 @@ pub fn working_dir<P: AsRef<[u8]>>(resolved: &Resolved<P>) -> Result<WorkingDir,
 /// EACCES unless `cred` may search `dir`, as entering it as the working
 /// directory requires. A removed directory is checked by its inode.
 pub(crate) fn may_search(
-    dir: &WorkingDir,
+    held: &HeldDir,
     cred: &super::permissions::Credentials,
 ) -> Result<(), u64> {
-    let (mount, handle) = match dir {
+    let (mount, handle) = match &held.dir {
         WorkingDir::Virtual { .. } => return Ok(()),
         WorkingDir::User { mount, node, .. } => {
             let attr = super::ufs::path::getattr(*mount, *node)?;
@@ -2127,8 +2193,10 @@ fn virtual_frames<'a>(mount: Option<usize>, path: &str) -> Result<(Vec<Frame<'a>
     Ok((frames, space))
 }
 
-/// Reconstruct daemon ancestry by node id, then attach its covered mount point.
+/// Reconstruct daemon ancestry by node id, then attach its covered mount point. A detached
+/// mount covers nothing: it is the root of a namespace of its own, as for `ancestry`.
 fn user_frames<'a>(mount: u64, mut node: u64) -> Result<(Vec<Frame<'a>>, usize), u64> {
+    let _on = mounts::pin(mount as usize)?;
     let mut children = Vec::new();
     let mut length = 0;
     while node != ufs_abi::payload::ROOT {
@@ -2139,7 +2207,10 @@ fn user_frames<'a>(mount: u64, mut node: u64) -> Result<(Vec<Frame<'a>>, usize),
         children.push(Frame { name: Cow::Owned(name), node: Node::User(mount, node), pin: None });
         node = parent;
     }
-    let (id, ino) = mounts::covered_directory(mount as usize).ok_or(ENOENT as u64)?;
+    let Some((id, ino)) = mounts::covered_directory(mount as usize) else {
+        children.reverse();
+        return Ok((children, mounts::space_of(mount as usize).ok_or(ENOENT as u64)?));
+    };
     let native = Mount(id);
     let (mut stack, space) = ancestry(native, mounts::filesystem(native.0)?.open(ino)?)?;
     let point = stack.last_mut().ok_or(EIO as u64)?;

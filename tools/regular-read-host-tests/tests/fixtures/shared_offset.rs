@@ -167,6 +167,12 @@ mod fs {
             Ok(crate::SERVER.with_borrow(|server| server.as_ref().unwrap().mount.clone()))
         }
         // UFS_CALL
+        /// The kernel's own `path::request`, which chooses what a signal ends.
+        pub mod asks {
+            use super::{call, ENOENT, OnSignal};
+            use ufs_abi::{Op, Request};
+            // UFS_REQUEST
+        }
         pub fn mount(id: u64) -> Arc<Mount> {
             let state = State { dead: false, detached: false, releases: None, requests: RequestTable::new() };
             Arc::new(Mount { id, state: Mutex::new(state), callers: WaitQueue::new() })
@@ -176,13 +182,10 @@ mod fs {
             fn wake(&self) {}
             fn mutation_gate(&self, _: u64) -> Result<Arc<file::Gate>, u64> { Ok(Arc::new(SleepMutex::new(()))) }
         }
-        pub struct FileLease { mount: Arc<Mount> }
         pub(crate) struct Pending { pub answer: Mutex<Option<Answer>> }
         #[allow(dead_code)]
         pub(crate) struct Release { bytes: Vec<u8>, pending: Arc<Pending>, next: Option<Box<Release>> }
-        pub fn open_file(id: u64) -> Result<FileLease, u64> {
-            Ok(FileLease { mount: mount(id) })
-        }
+        pub fn serving(id: u64) -> Result<Arc<Mount>, u64> { Ok(mount(id)) }
         pub fn may_write(_: u64) -> Result<(), u64> { Ok(()) }
     }
     pub mod errno {
@@ -399,13 +402,15 @@ mod ipc {
         }
 
         pub struct OpenFileDescription {
-            flags: u32,
+            flags: std::sync::atomic::AtomicU32,
             /// The position of a /dev/kmsg reader and of a generated directory.
             pub stream_cursor: std::sync::atomic::AtomicU64,
             pub listing: crate::ipc::sleep_mutex::SleepMutex<()>,
         }
         impl OpenFileDescription {
-            pub fn status_flags(&self) -> u32 { self.flags }
+            pub fn status_flags(&self) -> u32 { self.flags.load(std::sync::atomic::Ordering::Relaxed) }
+            /// F_SETFL.
+            pub fn set_status(&self, flags: u32) { self.flags.store(flags, std::sync::atomic::Ordering::Relaxed) }
         }
 
         #[derive(Clone)]
@@ -416,7 +421,7 @@ mod ipc {
         impl FileDescriptor {
             pub fn new(kind: FdKind, flags: u32) -> Self {
                 let description = OpenFileDescription {
-                    flags, stream_cursor: Default::default(), listing: crate::ipc::sleep_mutex::SleepMutex::new(()),
+                    flags: flags.into(), stream_cursor: Default::default(), listing: crate::ipc::sleep_mutex::SleepMutex::new(()),
                 };
                 Self { kind, description: Arc::new(description) }
             }
@@ -901,6 +906,8 @@ thread_local! {
     static MEDIA: RefCell<Media> = const { RefCell::new(Media { cached: 0..0, bad: None, flushes: 0 }) };
     static DAEMON: RefCell<Daemon> = const { RefCell::new(Daemon { bytes: Vec::new(), syncs: false, room: usize::MAX }) };
     static SERVER: RefCell<Option<Server>> = const { RefCell::new(None) };
+    /// What another thread sets the flags of `DESCRIPTOR` to while a write runs.
+    static SETS_FLAGS: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// `DAEMON` as a process of its own, which goes on by one step while a caller
@@ -915,12 +922,14 @@ struct Server {
     signaled: bool,
     /// The bytes of all writes that it was asked for.
     put: usize,
+    /// How many requests it answered.
+    served: usize,
 }
 
 impl Server {
     fn start(signal_at: usize) {
         let mount = fs::ufs::mount(1);
-        SERVER.set(Some(Self { mount, has: None, signal_at, steps: 0, signaled: false, put: 0 }));
+        SERVER.set(Some(Self { mount, has: None, signal_at, steps: 0, signaled: false, put: 0, served: 0 }));
     }
     fn signaled() -> bool { SERVER.with_borrow(|server| server.as_ref().unwrap().signaled) }
     fn step() {
@@ -938,6 +947,7 @@ impl Server {
                 return;
             };
             let request = ufs_abi::Request::decode(&bytes).unwrap();
+            server.served += 1;
             if request.op == ufs_abi::Op::Write {
                 server.put += request.payload.len() - 16;
             }
@@ -955,6 +965,9 @@ struct Media { cached: std::ops::Range<usize>, bad: Option<usize>, flushes: u32 
 
 impl Media {
     fn wrote(at: usize, len: usize) {
+        if let Some(flags) = SETS_FLAGS.take() {
+            DESCRIPTOR.with_borrow(|entry| entry.as_ref().unwrap().description.set_status(flags));
+        }
         MEDIA.with_borrow_mut(|media| {
             let start = if media.cached.is_empty() { at } else { media.cached.start.min(at) };
             media.cached = start..media.cached.end.max(at + len);
@@ -996,7 +1009,8 @@ impl Daemon {
                 }
                 Ok((bytes.len() as u32).to_le_bytes().to_vec())
             }
-            _ => unreachable!(),
+            // The names that a test changes are only counted (`Server::served`).
+            _ => Ok(Vec::new()),
         }
     }
 }
@@ -1665,7 +1679,55 @@ fn a_signal_never_has_the_bytes_of_a_served_file_written_twice() {
     }
 }
 
+/// Defect: a signal ended the wait for the answer to a mkdir that the server had, and
+/// with SA_RESTART the call was made again: it found its own directory, and said EEXIST.
+/// So with every request that changes something. One that only asks may be made again.
+#[test]
+fn a_change_that_the_server_has_is_not_asked_for_again_after_a_signal() {
+    use ufs_abi::Op::*;
+    let changes = [Setattr, Open, Create, Mkdir, Unlink, Rmdir, Rename, RenameNew];
+    for (op, changes) in changes.map(|op| (op, true)).into_iter().chain([(Getattr, false), (Lookup, false)]) {
+        let (mut again, mut most) = (0, 0);
+        for signal_at in 1.. {
+            Server::start(signal_at);
+            while fs::ufs::asks::request(1, op, 1, b"a").is_err_and(|error| error == syscall::errno::RESTART_CALL as u64) {
+                // The handler has run.
+                SERVER.with_borrow_mut(|server| server.as_mut().unwrap().signaled = false);
+                again += 1;
+            }
+            let server = SERVER.take().unwrap();
+            most = most.max(server.served);
+            if server.steps < signal_at {
+                break;
+            }
+        }
+        assert!(again > 0, "{op:?}: a signal before the server has it ends the wait");
+        assert_eq!(most, if changes { 1 } else { 2 }, "{op:?}");
+    }
+}
+
 const O_DIRECT: u32 = ipc::fd::status_flags::O_DIRECT;
+
+/// Defect: a write read the description's flags again at its end, so that one that began
+/// with O_DIRECT gave a count without the disk when another thread took the flag away.
+#[test]
+fn a_write_is_direct_to_its_end_whatever_the_flags_become() {
+    let data = pattern()[..8192].to_vec();
+    let vectors = sixteen(&data);
+    for call in ["sendfile", "writev", "pwritev"] {
+        DESCRIPTOR.set(Some(stored_file(vec![7; 4096], O_DIRECT).0));
+        SOURCE.set(Some(stored_file(data.clone(), 0).0));
+        MEDIA.set(Media { cached: 0..0, bad: None, flushes: 0 });
+        SETS_FLAGS.set(Some(0));
+        let written = match call {
+            "sendfile" => syscall::sendfile::sys_sendfile(3, INPUT, 0, 8192),
+            "pwritev" => syscall::iovec::sys_pwritev(3, vectors.as_ptr() as u64, vectors.len() as i32, 0),
+            _ => syscall::iovec::sys_writev(3, vectors.as_ptr() as u64, vectors.len() as u64),
+        };
+        assert_eq!(written, SyscallResult::Ok(8192), "{call}");
+        assert!(MEDIA.with_borrow(|media| media.cached.is_empty()), "{call}: a count without the disk");
+    }
+}
 
 /// Defect: with O_DIRECT each piece of sendfile was written back by itself, and
 /// an error there after the first piece gave the count before it. What was

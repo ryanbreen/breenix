@@ -305,9 +305,6 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn init_service(&self) -> Result<(), Errno> {
         self.inner.init_service()
     }
-    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
-        self.inner.hold_mappings(hold)
-    }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.inner.shutdown(name, deadline)
     }
@@ -327,6 +324,9 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     }
     fn read_only(&self) -> Result<bool, Errno> {
         self.inner.read_only()
+    }
+    fn shows_read_only(&self) -> Result<bool, Errno> {
+        self.inner.shows_read_only()
     }
     fn max_file_size(&self) -> Result<u64, Errno> {
         self.inner.max_file_size()

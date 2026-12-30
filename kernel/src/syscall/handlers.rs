@@ -897,18 +897,21 @@ fn write_from(
     bytes: crate::fs::vfs::WriteBytes<'_>,
     signal_limit: bool,
 ) -> Result<u64, u64> {
+    // Read once: F_SETFL meanwhile changes nothing for this call.
+    let status = description.status_flags();
     super::synced::whole(
         position,
-        |position| write_entered_file(file, description, position, unprivileged, size_limit, bytes, signal_limit),
-        |at, bytes| super::synced::file(description.status_flags(), file.open.fs.as_ref(), &file.open.node, at, bytes),
+        |position| write_entered_file(file, status, position, unprivileged, size_limit, bytes, signal_limit),
+        |at, bytes| super::synced::file(status, file.open.fs.as_ref(), &file.open.node, at, bytes),
     )
 }
 
 /// One piece of `write_regular_file`, for a caller that has entered the file's
-/// `position`, and that ends all its pieces as `synced` says.
+/// `position`, that ends all its pieces as `synced` says, and that read the
+/// description's `status` flags once for all of them.
 pub(crate) fn write_entered_file(
     file: &crate::ipc::fd::RegularFile,
-    description: &crate::ipc::fd::OpenFileDescription,
+    status: u32,
     position: &mut u64,
     unprivileged: bool,
     size_limit: u64,
@@ -917,7 +920,6 @@ pub(crate) fn write_entered_file(
 ) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
 
-    let status = description.status_flags();
     let append = status & crate::ipc::fd::status_flags::O_APPEND != 0;
     // Where an append begins is known only under the filesystem's lock.
     let direct = super::direct_io::asked(status, if append { 0 } else { *position }, bytes.len() as u64)?;
@@ -4422,7 +4424,8 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64,
         Err(errno) => return SyscallResult::Err(errno),
     };
 
-    if let Err(errno) = super::direct_io::asked(entry.status_flags(), offset as u64, count) {
+    let status = entry.status_flags();
+    if let Err(errno) = super::direct_io::asked(status, offset as u64, count) {
         return SyscallResult::Err(errno);
     }
     match write_positional_file(
@@ -4437,7 +4440,7 @@ fn do_pwrite64(entry: &crate::ipc::fd::FileDescriptor, buf_ptr: u64, count: u64,
             super::user_bytes::take(&file.open.node, &vector, length, false)
         },
     ).and_then(|bytes| {
-        super::synced::file(entry.status_flags(), file.open.fs.as_ref(), &file.open.node, offset as u64, bytes)
+        super::synced::file(status, file.open.fs.as_ref(), &file.open.node, offset as u64, bytes)
     }) {
         Ok(bytes) => SyscallResult::Ok(bytes),
         Err(errno) => SyscallResult::Err(errno),

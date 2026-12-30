@@ -3,8 +3,8 @@ use crate::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
     host_mounts::Fixture,
-    mount_table::{Claimed, Entry, MountTable, Propagation, PutOld, INITIAL},
-    syscall_errno::{EBUSY, EINVAL, ELOOP, ENOENT},
+    mount_table::{Claimed, Entry, MountTable, Propagation, PutOld, Taken, INITIAL},
+    syscall_errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT},
     vfs::{FileSystem, NewNode, RenameMode},
 };
 
@@ -135,7 +135,7 @@ fn bind_enters_target_directory() {
     assert_eq!(ino, target);
     assert_eq!(table.get(bind).unwrap().bind, Some((native, target)));
     assert_eq!(fs.lookup(ino, b"visible"), Ok(child));
-    assert!(matches!(table.remove(native, false), Err(Errno(EBUSY))));
+    assert!(matches!(table.remove(native, false), Err(Errno(EBUSY))), "the bind is on it");
     table.remove(bind, false).unwrap();
     assert_eq!(table.enter((native, cover)), None);
 }
@@ -398,11 +398,11 @@ fn a_copied_namespace_has_the_same_tree_and_changes_alone() {
     table.remove(copy(inner), false).unwrap();
     assert_eq!(table.enter((outer, 5)), Some((inner, 1)));
     // A copy holds the filesystem and not the mount, so either goes first.
-    assert!(table.shared(inner, false) == false && table.shared(outer, false));
+    assert!(!table.shared(inner) && table.shared(outer));
     table.remove(inner, false).unwrap();
     table.remove(bind, false).unwrap();
     table.remove(outer, false).unwrap();
-    assert!(table.shared(copy(outer), false), "the copied bind shows it still");
+    assert!(table.shared(copy(outer)), "the copied bind shows it still");
     // A directory that a mount covers in any namespace cannot be removed.
     assert_eq!(table.claim((root, 10), Claimed::Removal), Err(Errno(EBUSY)));
 }
@@ -457,9 +457,9 @@ fn a_mount_keeps_its_propagation_type_and_what_that_refuses() {
         let old = PutOld { path: b"/o".to_vec(), cover: (copy(outer), 50), parent: (copy(outer), 1), custody: None };
         table.set_propagation(copy(root), false, Some(Propagation::Shared(0))).unwrap();
         assert_eq!(table.pivot(copy(outer), old).err(), Some(Errno(EINVAL)));
-        while let Some(id) = table.leaf(space) {
-            table.remove(id, true).unwrap();
-        }
+        table.detach_space(space);
+        ended(&mut table);
+        assert!(table.iter().all(|entry| entry.space == INITIAL));
     }
     table.set_propagation(outer, true, None).unwrap();
     assert_eq!([outer, inner, new].map(|id| of(&table, id)), [Private, Unbindable, Private]);
@@ -497,32 +497,98 @@ fn a_pivot_changes_the_root_of_one_namespace() {
     assert_eq!(table.topmost((new, 1)), was);
 }
 
-// umount2(2), MNT_DETACH, and the end of a namespace: every mount goes, after
-// those on it.
+/// While a filesystem ends, which can take long and is done with no lock held, its last mount
+/// keeps its place, so that nobody uses what it covers, and gets no new user. If the
+/// filesystem goes on, so does the mount, unless it was detached meanwhile.
 #[test]
-fn a_namespace_ends_from_its_leaves_down() {
+fn a_mount_keeps_its_place_while_its_filesystem_ends() {
+    let mut table = MountTable::new();
+    let root = add(&mut table, b"/", MountFlags::default(), 2, None, None);
+    let id = add(&mut table, b"/a", MountFlags::default(), 1, Some((root, 10)), Some((root, 2)));
+    let take = |table: &mut MountTable<()>| table.take(id, |_| Ok(true)).map(|taken| matches!(taken, Taken::Ending));
+    let mount_there = |table: &mut MountTable<()>| {
+        let new = table.allocate_id().unwrap();
+        let entry = Entry::new(new, b"/a".to_vec(), "fixture", MountFlags::default(), (), 1, Some((root, 10)), Some((root, 2)));
+        table.insert(entry)
+    };
+    let user = table.pin(id).unwrap();
+    assert_eq!(take(&mut table), Err(Errno(EBUSY)));
+    drop(user);
+    assert_eq!(take(&mut table), Ok(true));
+    assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), Some(Errno(ENOENT))));
+    assert!(table.is_ending(id));
+    assert_eq!((take(&mut table), mount_there(&mut table)), (Err(Errno(EAGAIN)), Err(Errno(EBUSY))));
+    assert_eq!(table.relocate(id, b"/b".to_vec(), (root, 11), (root, 2), None).err(), Some(Errno(EBUSY)));
+    assert_eq!(table.put_back(id, 0), None);
+    assert!(!table.is_ending(id));
+    assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), None));
+    // Detached while it ends, it is not put back where it was, and is asked again.
+    assert_eq!(take(&mut table), Ok(true));
+    table.detach(id).unwrap();
+    assert_eq!(mount_there(&mut table), Ok(()));
+    while table.let_go().is_some() {}
+    assert_eq!((table.idle(0, u64::MAX), table.next_idle()), (None, None), "it ends already");
+    assert!(table.is_clearing(id) && !table.is_clearing(root));
+    // A second later, then two, and in the end every minute.
+    const SECOND: u64 = 1_000_000_000;
+    let mut now = 0;
+    for (at, wait) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        assert_eq!(table.put_back(id, now), Some(at as u32 + 1));
+        assert!(!table.is_clearing(id), "nobody waits for it any more");
+        assert_ne!(table.enter((root, 10)), Some((id, 1)));
+        assert_eq!((table.next_idle(), table.idle(0, now + wait * SECOND - 1)), (Some(now + wait * SECOND), None));
+        now += wait * SECOND;
+        assert_eq!((table.idle(0, now), take(&mut table)), (Some(id), Ok(true)));
+    }
+    table.put_back(id, now);
+    assert_eq!(ended(&mut table), [id]);
+}
+
+/// End the detached mounts that nobody uses, as `vfs::unmount` does: their numbers, in turn.
+fn ended(table: &mut MountTable<()>) -> Vec<usize> {
+    while table.let_go().is_some() {}
+    let mut ids = Vec::new();
+    while let Some(id) = table.idle(0, u64::MAX) {
+        if let Taken::Ending = table.take(id, |_| Ok(true)).unwrap() {
+            while table.finish(id).unwrap().is_some() {}
+        }
+        ids.push(id);
+    }
+    ids
+}
+
+// umount2(2), MNT_DETACH, and the end of a namespace: the names go at once, of every mount
+// below too, and each mount goes by itself with its last user.
+#[test]
+fn a_detached_mount_ends_with_its_last_user() {
     let mut table = MountTable::new();
     let [root, ..] = small_tree(&mut table);
     let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
-    let copied_outer = copies[1].1;
-    let detached = table.split(copied_outer).unwrap();
+    let [first, outer, inner, bind] = [0, 1, 2, 3].map(|at| copies[at].1);
+    let user = table.pin(inner).unwrap();
+    table.detach(outer).unwrap();
     let paths = |table: &MountTable<()>, space| {
         table.iter().filter(|m| m.space == space).map(|m| m.path.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(paths(&table, detached), [b"/a".to_vec(), b"/a/in".to_vec()]);
     assert_eq!(paths(&table, space), [b"/".to_vec(), b"/b".to_vec()]);
-    for space in [detached, space] {
-        while let Some(id) = table.leaf(space) {
-            table.remove(id, true).unwrap();
-        }
-        assert_eq!(paths(&table, space), Vec::<Vec<u8>>::new());
-    }
+    // Nothing is on it, and it is on nothing.
+    assert_eq!((table.enter((first, 10)), table.enter((outer, 5))), (None, None));
+    assert_eq!(ended(&mut table), [outer]);
+    // The user of the mount below has that one, and can use it again.
+    let again = table.pin(inner).unwrap();
+    drop(user);
+    assert_eq!(ended(&mut table), []);
+    drop(again);
+    assert_eq!(ended(&mut table), [inner]);
+    table.detach_space(space);
+    assert_eq!(paths(&table, space), Vec::<Vec<u8>>::new());
+    assert_eq!(ended(&mut table), [first, bind]);
     assert_eq!(table.iter().count(), 4);
     assert_eq!(table.root(INITIAL).unwrap().id, root);
     // A mount whose directory's namespace ended meanwhile has nowhere to go.
     let id = table.allocate_id().unwrap();
     let mut late = Entry::new(id, b"/x".to_vec(), "fixture", MountFlags::default(), (), 1,
-        Some((copied_outer, 9)), Some((copied_outer, 1)));
-    late.space = detached;
+        Some((outer, 9)), Some((outer, 1)));
+    late.space = space;
     assert_eq!(table.insert(late), Err(Errno(ENOENT)));
 }

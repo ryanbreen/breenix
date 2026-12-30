@@ -25,6 +25,7 @@ mod directory_io;
 mod data_ops;
 mod directory_extension;
 mod durability;
+mod ending;
 mod fifo_times;
 pub mod file;
 pub mod generation;
@@ -130,13 +131,15 @@ impl Drop for ShrinkTicket {
 }
 
 pub(crate) const EXT2_READ_ONLY: &str = "Read-only filesystem";
+const HAS_ERRORS: &str = "Filesystem has errors; refusing clean shutdown";
 
 /// Bitmap transitions suffix/orphan reclamation performs per write-guard hold.
 const RECLAIM_BUDGET: usize = 1024;
 
 use write::{step_blocks, STEP_BYTES};
 
-/// How often a caller asks again for memory that a step was refused.
+/// How often a caller asks again for memory that a step was refused, before the service has
+/// the rest.
 const MEMORY_TRIES: u32 = 10;
 
 /// What a finalizer pass left behind.
@@ -312,7 +315,7 @@ impl Ext2Fs {
     /// EIO from fsync(2) and umount(2) of a mount that has stopped: the disk
     /// does not have all that was written.
     pub(crate) fn check_written(&self) -> Result<(), &'static str> {
-        if self.stopped.is_set() { Err("Filesystem has errors; refusing clean shutdown") } else { Ok(()) }
+        if self.stopped.is_set() { Err(HAS_ERRORS) } else { Ok(()) }
     }
 
     /// The filesystem's size and what is free in it (statfs(2)). The free
@@ -2055,8 +2058,6 @@ struct MountSlot {
     id: AtomicUsize,
     /// `BlockDevice::stacked` of its device, for a caller that may not wait.
     stacked: AtomicBool,
-    /// An unmount that has not ended yet stopped the writes.
-    stopped: AtomicBool,
     /// Its filesystem has stopped, and `settle_stopped` has seen that: no
     /// mapping stores into a file. For a caller that may not wait.
     no_stores: AtomicBool,
@@ -2077,7 +2078,6 @@ impl MountSlot {
             readers: AtomicUsize::new(0),
             id: AtomicUsize::new(usize::MAX),
             stacked: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
             no_stores: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             next: AtomicPtr::new(core::ptr::null_mut()),
@@ -2239,7 +2239,7 @@ fn mount_root_with_flags(
     // The backend and the registration, which can be refused, come before
     // activation writes s_state (E1-15 review M2). Lookups through the new
     // entries wait on this slot's guard until the install below.
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| "No memory for ext2 mount")?;
     crate::fs::vfs::mount::register_with(|table| {
         backend.register_root(&fs, flags, table,
@@ -2540,7 +2540,7 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let mut fs = fs;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| "No memory for ext2 mount")?;
     let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
     let flags = adapter::Ext2Adapter::mount_flags(&fs, crate::fs::vfs::mount::HOME_FLAGS);
@@ -2578,7 +2578,7 @@ fn mount_explicit_device(
     let mut fs = Ext2Fs::new(device, point.id).map_err(errno::errno)?;
     // The backend and the mount path are allocated before activation writes
     // s_state (E1-15).
-    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::of(&fs))
         .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
     let path = adapter::owned(point.path.as_bytes())?;
     let root = fs.namespace.root.into();
@@ -2654,73 +2654,58 @@ pub(crate) fn request_map_eviction() {
 
 /// PID 1 calls after reaping user processes: write back mappings, finish
 /// deferred inode work, flush, persist clean superblocks and fence new writes.
-/// The mount guard serializes the transition with the writeback kthread.
+/// The mount guard serializes the transition with the writeback kthread. It is tried until
+/// `deadline` (`ending::take_turns`), unless the mount stops for good, or the caller is killed.
 fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Result<(), &'static str> {
+    use ending::Turn;
     let slot = slot_for(pin)?;
-    let mut buffer = crate::memory::file_map::writeback_buffer()?;
-    {
-        let handles = {
-            let guard = read_slot(slot)?;
-            match guard.as_ref() {
-                Some(fs) if fs.volume.is_some() => {
-                    fs.check_written()?;
-                    if fs.is_read_only() { return Ok(()); }
-                    fs.dirty_handles()?
-                }
-                Some(fs) if !fs.is_read_only() => {
-                    fs.check_written()?;
-                    fs.dirty_handles()?
-                }
-                _ => return Ok(()),
+    let stopped = {
+        let guard = read_slot(slot)?;
+        let Some(fs) = guard.as_ref() else { return Ok(()) };
+        // One that was read-only when the machine started says nothing.
+        if fs.volume.is_some() || !fs.is_read_only() { fs.check_written()?; }
+        fs.stopped.clone()
+    };
+    let is_last = |error| stopped.is_set() || error == HAS_ERRORS || error == EXT2_ACQUIRE_KILLED;
+    let mut mapped = false;
+    ending::take_turns(deadline, ext2_now_ns, writeback::pause, is_last, || {
+        if !mapped {
+            let mut buffer = crate::memory::file_map::writeback_buffer()?;
+            let handles = match read_slot(slot)?.as_ref() {
+                Some(fs) if !fs.is_read_only() => fs.dirty_handles()?,
+                _ => return Ok(Turn::Done),
+            };
+            for handle in &handles {
+                crate::memory::file_map::sync_range_with_buffer(handle, 0, u64::MAX, &mut buffer)?;
             }
-        };
-        for handle in &handles {
-            crate::memory::file_map::sync_range_with_buffer(handle, 0, u64::MAX, &mut buffer)?;
+            mapped = true;
         }
-        let mut tries = MEMORY_TRIES;
-        loop {
-            if ext2_now_ns() >= deadline { return Err("Filesystem shutdown deadline expired"); }
-            let mut guard = fs_sync_guard(slot)?;
-            while let Some(ino) = guard.as_ref().and_then(|fs| fs.live_inodes.active_data_inode()) {
-                guard = guard.wait_for_inode(ino)?;
-            }
-            let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
-            fs.check_written()?;
-            let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
-            match progress {
-                Finalize::Barrier => {
-                    if matches!(after_barrier(guard, progress), Finalize::Retry) {
-                        return Err("Filesystem finalization failed");
-                    }
-                    continue;
-                }
-                // It can be memory that is short for a moment.
-                Finalize::Retry if tries != 0 && fs.check_written().is_ok() => {
-                    tries -= 1;
-                    drop(guard);
-                    writeback::pause(10_000_000);
-                    continue;
-                }
-                Finalize::Retry => return Err("Filesystem finalization failed"),
-                Finalize::More => { drop(guard); writeback::pause(1_000_000); continue; }
-                Finalize::Idle => {}
-            }
-            if fs.volume.is_some() {
-                fs.leave_volume()?;
-                slot.stopped.store(true, Ordering::Release);
-                break;
-            }
-            if fs.superblock.s_state & EXT2_ERROR_FS != 0 {
-                return Err("Filesystem has errors; refusing clean shutdown");
-            }
-            fs.mark_clean()?;
-            fs.device.set_read_only(true);
-            crate::fs::vfs::mount::remount_read_only(fs.mount_id)?;
-            crate::serial_println!("[shutdown] {} clean read-only", name);
-            break;
+        let mut guard = fs_sync_guard(slot)?;
+        while let Some(ino) = guard.as_ref().and_then(|fs| fs.live_inodes.active_data_inode()) {
+            guard = guard.wait_for_inode(ino)?;
         }
-    }
-    Ok(())
+        let fs = guard.as_mut().ok_or("Filesystem disappeared during shutdown")?;
+        fs.check_written()?;
+        if fs.is_read_only() { return Ok(Turn::Done); }
+        let progress = fs.finalize_metadata().merge(fs.finalize_pending_orphans());
+        match progress {
+            Finalize::Idle => {}
+            progress => return Ok(match after_barrier(guard, progress) {
+                Finalize::Retry => Turn::Refused,
+                _ => Turn::More,
+            }),
+        }
+        if fs.volume.is_some() {
+            fs.leave_volume()?;
+            return Ok(Turn::Done);
+        }
+        if fs.superblock.s_state & EXT2_ERROR_FS != 0 { return Err(HAS_ERRORS); }
+        fs.mark_clean()?;
+        fs.device.set_read_only(true);
+        crate::fs::vfs::mount::remount_read_only(fs.mount_id)?;
+        crate::serial_println!("[shutdown] {} clean read-only", name);
+        Ok(Turn::Done)
+    })
 }
 
 /// Settle accounting before sampling, and read persisted values past the cache.

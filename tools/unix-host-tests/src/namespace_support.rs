@@ -226,6 +226,12 @@ impl HostFs {
         Ok(())
     }
 }
+impl AsRef<HostFs> for HostFs {
+    fn as_ref(&self) -> &HostFs {
+        self
+    }
+}
+
 impl HostFs {
     /// The stand-in directory has no default ACL: inheritance is a no-op.
     pub fn inherit_acls(&self, _dir: u64, _ino: u64, _bits: u32) -> Result<(), Errno> {

@@ -1,5 +1,6 @@
 //! A mount whose disk refused a block twice (`kernel/src/fs/ext2/stopped.rs`):
-//! what goes without the disk, and that its end does not wait for that. The
+//! what goes without the disk, and that its end does not wait for that. When it
+//! ends is every filesystem's rule (`ending_mounts` and `mount_ops_tests`). The
 //! table of open files, their pages, and the release of a mount are the kernel's;
 //! the disk and the mount's slot are stand-ins.
 use super::live_inode::{LiveInodes, MountPin};
@@ -16,14 +17,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub enum Finalize { Idle, More }
 
 /// The disk of a mount, with the claim that ends with it.
-pub struct Disk { held: usize, read_only: AtomicBool }
+pub struct Disk;
 static CLAIMED: AtomicUsize = AtomicUsize::new(0);
 impl Drop for Disk {
     fn drop(&mut self) { CLAIMED.fetch_sub(1, Ordering::SeqCst); }
-}
-impl Disk {
-    pub fn held(&self) -> usize { self.held }
-    pub fn set_read_only(&self, read_only: bool) { self.read_only.store(read_only, Ordering::SeqCst); }
 }
 pub struct Stopped(AtomicBool);
 impl Stopped {
@@ -53,13 +50,12 @@ pub struct MountSlot {
     pub id: AtomicUsize,
     pub retired: AtomicBool,
     pub stacked: AtomicBool,
-    pub stopped: AtomicBool,
     pub no_stores: AtomicBool,
     fs: Mutex<Option<Ext2Fs>>,
 }
 static SLOT: MountSlot = MountSlot {
     id: AtomicUsize::new(usize::MAX), retired: AtomicBool::new(false), stacked: AtomicBool::new(false),
-    stopped: AtomicBool::new(false), no_stores: AtomicBool::new(false), fs: Mutex::new(None),
+    no_stores: AtomicBool::new(false), fs: Mutex::new(None),
 };
 pub fn slot_for(_: MountPin) -> Result<&'static MountSlot, &'static str> { Ok(&SLOT) }
 pub fn fs_write_raw(slot: &'static MountSlot) -> Result<MutexGuard<'static, Option<Ext2Fs>>, &'static str> {
@@ -95,7 +91,7 @@ fn mount() -> MutexGuard<'static, ()> {
     *fs_write_raw(&SLOT).unwrap() = Some(Ext2Fs {
         mount_id: 1, mount_pin: MOUNT, live_inodes: LiveInodes::new(), shrink_reclaims: BTreeMap::new(),
         orphan_reclaims: BTreeMap::new(), revoked: false, stopped: Stopped(AtomicBool::new(false)),
-        device: Arc::new(Disk { held: 3, read_only: AtomicBool::new(false) }),
+        device: Arc::new(Disk),
     });
     turn
 }
@@ -297,34 +293,27 @@ fn what_nobody_can_see_goes_without_the_disk() {
         assert_eq!(fs.shrink_reclaims.keys().copied().collect::<Vec<_>>(), [20]);
         assert!(fs.orphan_reclaims.is_empty());
     });
-    assert!(super::stopped::give_up(MOUNT, false));
     assert!(volume::retire(&SLOT), "a removed directory keeps the mount");
     assert_eq!(CLAIMED.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn a_mount_that_is_given_up_leaves_with_its_claim() {
-    // Not one that is well, unless it is forced.
-    for (stopped, forced, gives) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
-        let _turn = mount();
-        let files = files(4_714_014);
-        let (handle, node) = file(&files);
-        let mapping = map(&node, true).unwrap();
-        mapping.store(0, 7).unwrap();
-        if stopped { with(|fs| fs.fail_writes()); }
-        assert_eq!(super::stopped::give_up(MOUNT, forced), gives);
-        if !gives { continue; }
-        with(|fs| assert!(fs.stopped.is_set() && fs.device.read_only.load(Ordering::SeqCst)));
-        // A lazy unmount: the mapping has the file until its program ends.
-        assert!(!volume::retire(&SLOT));
-        settle();
-        assert_eq!((mapping.store(0, 8), mapping.load(0)), (Err(HostFault::Sigbus), Ok(7)));
-        assert_eq!(CLAIMED.load(Ordering::SeqCst), 1);
-        let pages = handle.map.clone();
-        drop((mapping, node, handle));
-        assert!(volume::release_retired(), "the last user did not end the mount");
-        assert!(!pages.nonempty() && fs_write_raw(&SLOT).unwrap().is_none());
-        assert_eq!(CLAIMED.load(Ordering::SeqCst), 0, "the disk cannot be mounted again");
-        assert_eq!((SLOT.id.load(Ordering::SeqCst), SLOT.no_stores.load(Ordering::SeqCst)), (usize::MAX, false));
-    }
+    let _turn = mount();
+    let files = files(4_714_014);
+    let (handle, node) = file(&files);
+    let mapping = map(&node, true).unwrap();
+    mapping.store(0, 7).unwrap();
+    with(|fs| fs.fail_writes());
+    // The mapping still has the file: its program has not quite ended.
+    assert!(!volume::retire(&SLOT));
+    settle();
+    assert_eq!((mapping.store(0, 8), mapping.load(0)), (Err(HostFault::Sigbus), Ok(7)));
+    assert_eq!(CLAIMED.load(Ordering::SeqCst), 1);
+    let pages = handle.map.clone();
+    drop((mapping, node, handle));
+    assert!(volume::release_retired(), "the last user did not end the mount");
+    assert!(!pages.nonempty() && fs_write_raw(&SLOT).unwrap().is_none());
+    assert_eq!(CLAIMED.load(Ordering::SeqCst), 0, "the disk cannot be mounted again");
+    assert_eq!((SLOT.id.load(Ordering::SeqCst), SLOT.no_stores.load(Ordering::SeqCst)), (usize::MAX, false));
 }

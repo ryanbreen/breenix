@@ -1,16 +1,18 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
+    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, Propagation},
     mountinfo::{out_of_memory, Text},
     FileSystem,
 };
 pub use super::mount_table::{PutOld, INITIAL};
+pub use super::unmount::wait_ended;
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
 use crate::process::pid_ns::PidNs;
-use crate::syscall::errno::ENOMEM;
+use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
@@ -34,7 +36,8 @@ pub trait Pinned: Send + Sync {
     fn as_any(&self) -> &dyn core::any::Any;
 }
 pub type MountPoint = Entry<Backend>;
-static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::new());
+static MOUNT_TABLE: Mutex<MountTable<Backend>> =
+    Mutex::new(MountTable::telling(super::unmount::last_user_gone, super::unmount::unused));
 
 /// The mount table, locked. The profiling instrument counts each acquisition
 /// (`profile::TALLY_MOUNT_LOCK`).
@@ -174,7 +177,8 @@ pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(
     Ok(())
 }
 
-/// Publish a generation and its default-root binds as one namespace change.
+/// Publish a generation and its default-root binds as one namespace change. They are one
+/// filesystem, which the first entry speaks for: `writer` keeps its `st_dev` and its caches.
 pub(crate) fn register_cutover(mut entries: Vec<MountPoint>, writer: usize) -> Result<(), Errno> {
     let mut inserted = Vec::with_capacity(entries.len());
     let mut removed = Vec::with_capacity(entries.len());
@@ -182,6 +186,9 @@ pub(crate) fn register_cutover(mut entries: Vec<MountPoint>, writer: usize) -> R
         for mut entry in entries.drain(..) {
             let id = entry.id;
             entry.device_id = writer as u64;
+            if let Some(view) = inserted.first().and_then(|id| table.get(*id)) {
+                entry.join(view);
+            }
             if let Err(error) = table.insert(entry) {
                 for id in inserted.into_iter().rev() {
                     removed.push(table.remove(id, true).expect("unpublished cutover mount"));
@@ -271,33 +278,20 @@ pub fn space_of(id: usize) -> Option<usize> {
     Some(mount_table().get(id)?.space)
 }
 
+/// Whether a process of namespace `space` can mount on mount `id`: ENOENT for one that an
+/// unmount took its name, and EINVAL for one of another namespace.
+pub fn takes_mounts(id: usize, space: usize) -> Result<(), Errno> {
+    match mount_table().get(id) {
+        Some(entry) if !entry.is_detached() && entry.space != space => Err(Errno(EINVAL)),
+        Some(entry) if entry.takes_mounts() => Ok(()),
+        _ => Err(Errno(ENOENT)),
+    }
+}
+
 /// The mount umount2(2) takes at directory `ino` of mount `id`: the last one
 /// stacked there.
 pub fn topmost(id: usize, ino: u64) -> usize {
     mount_table().topmost((id, ino))
-}
-
-/// The mount whose filesystem mount `id` shows (`Entry::storage`).
-pub fn storage_of(id: usize) -> Option<usize> {
-    mount_table().get(id).map(Entry::storage)
-}
-
-/// Whether a mount shows the filesystem that was mounted as `storage`.
-pub fn shown(storage: usize) -> bool {
-    mount_table().iter().any(|entry| entry.storage() == storage)
-}
-
-/// The mount a daemon's directory held open is walked from: `entered`, which it
-/// was opened through, or once that has gone the mount of namespace `space`, the
-/// caller's, that shows the same filesystem, which was mounted as `storage`.
-pub fn reached(entered: usize, storage: usize, space: usize) -> usize {
-    let table = mount_table();
-    if table.get(entered).is_some() {
-        return entered;
-    }
-    let shows = |entry: &&MountPoint| entry.space == space && entry.storage() == storage;
-    let own = table.iter().find(shows).map(|entry| entry.id);
-    own.unwrap_or(entered)
 }
 
 /// The bridge behind a daemon's mount `id`, or behind a copy of it.
@@ -317,14 +311,18 @@ pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
 }
 
 /// Copy mount namespace `from` for a process that leaves it: the new
-/// namespace, and each mount with its copy. A bind of a mount namespace's file
-/// stays behind, so no namespace can hold itself. With `less` the copy is less
-/// privileged than `from` (`Entry::kept`).
-pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, usize)>), Errno> {
+/// namespace, and each mount with its copy, held for the process's directories. A
+/// bind of a mount namespace's file stays behind, so no namespace can hold itself.
+/// With `less` the copy is less privileged than `from` (`Entry::kept`).
+pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
+    let mut held = Vec::new();
     let mut table = mount_table();
-    let copy = table.copy_space(from, less, share)?;
+    held.try_reserve_exact(table.iter().filter(|entry| entry.space == from).count()).map_err(out_of_memory)?;
+    let (space, copies) = table.copy_space(from, less, share)?;
     changed(&table);
-    Ok(copy)
+    // One on a mount that was left out has no copy.
+    held.extend(copies.into_iter().filter_map(|(id, copy)| Some((id, table.pin(copy).ok()?))));
+    Ok((space, held))
 }
 
 /// What a copy of `entry` shows. A mount namespace's file is left out, as it could hold
@@ -396,21 +394,6 @@ pub fn set_propagation(id: usize, below: bool, to: Option<Propagation>) -> Resul
     mount_table().set_propagation(id, below, to)
 }
 
-/// Take mount `id` and those below it out of their namespace
-/// (`MountTable::split`).
-pub fn split(id: usize) -> Result<usize, Errno> {
-    let mut table = mount_table();
-    let space = table.split(id)?;
-    changed(&table);
-    Ok(space)
-}
-
-/// A mount of `space` that no other is on, and its root's inode.
-pub fn leaf(space: usize) -> Option<(usize, u64)> {
-    let table = mount_table();
-    table.leaf(space).and_then(|id| table.get(id)).map(|entry| (entry.id, entry.root))
-}
-
 /// Virtual filesystems retain their boot registration order and ids.
 pub fn mount(path: &str, kind: &'static str) -> usize {
     let mut table = mount_table();
@@ -453,13 +436,34 @@ fn attach_virtual_parents(table: &mut MountTable<Backend>) {
     }
 }
 
-/// Retain a filesystem after releasing the table lock, before backend calls.
-pub fn filesystem(id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
-    let table = mount_table();
-    match &table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?.backend {
-        Backend::Fs(fs) => Ok(fs.clone()),
+/// A filesystem and the kernel's counted use of it. While there is one the filesystem does not
+/// end, so each caller that gets a filesystem from the table has one, until its last access.
+#[derive(Clone)]
+pub struct InUse {
+    // Dropped first: who waits for the use finds the filesystem free.
+    fs: Arc<dyn FileSystem>,
+    _held: MountPin,
+}
+
+impl core::ops::Deref for InUse {
+    type Target = Arc<dyn FileSystem>;
+    fn deref(&self) -> &Self::Target {
+        &self.fs
+    }
+}
+
+/// Take a use of the filesystem that `entry` shows, with the table locked.
+fn in_use(entry: &MountPoint) -> Result<InUse, Errno> {
+    match &entry.backend {
+        Backend::Fs(fs) => Ok(InUse { fs: fs.clone(), _held: entry.pin_filesystem()? }),
         _ => Err(Errno(crate::syscall::errno::EOPNOTSUPP)),
     }
+}
+
+/// The filesystem of mount `id`, in use, for backend calls with the table unlocked. ENOENT
+/// once an unmount has taken it.
+pub fn filesystem(id: usize) -> Result<InUse, Errno> {
+    in_use(mount_table().get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?)
 }
 
 pub fn root_inode(id: usize) -> Option<u64> {
@@ -475,8 +479,16 @@ pub enum Entered {
     Virtual(usize, &'static str),
     /// A namespace file's mount.
     Object(usize),
+    /// A mount whose filesystem ends now. Whether it goes or stays is not known yet, so what
+    /// it covers is not to be used: `wait_ended`, and ask again.
+    Ending(usize),
 }
 fn entered(entry: &MountPoint) -> Entered {
+    if entry.is_ending() { Entered::Ending(entry.id) } else { root_directory(entry) }
+}
+
+/// The root directory of the mount.
+fn root_directory(entry: &MountPoint) -> Entered {
     match entry.backend {
         Backend::Fs(_) => Entered::Fs(entry.id, entry.root),
         Backend::User(_) => Entered::User(entry.id as u64, entry.root),
@@ -517,7 +529,7 @@ fn on_top(mut on: Entered, enter: impl Fn(InodeKey) -> Option<Entered>) -> Enter
         let root = match on {
             Entered::Fs(id, ino) => (id, ino),
             Entered::Virtual(id, _) => (id, 0),
-            Entered::User(..) | Entered::Object(_) => return on,
+            Entered::User(..) | Entered::Object(_) | Entered::Ending(_) => return on,
         };
         let Some(next) = enter(root) else { return on };
         on = next;
@@ -556,6 +568,9 @@ const VIEW_NAME: usize = 16;
 ///
 /// A question the view does not hold (another mount's filesystem, a daemon
 /// mount's parent, anything an incomplete view is asked) reads the live table.
+/// The view of a full walk comes with a use of the namespace root's mount, for the walk to
+/// have while it is there (`pin`). The cache-only stat needs none: it asks the pathname cache
+/// and no filesystem.
 /// The view is `stale` once the topology has moved since the copy:
 /// a change of the table's entries or flags ends in `changed`, which advances
 /// it holding the table. A walk that finds its view not stale answered from the table as it still is, including any live read
@@ -574,6 +589,8 @@ pub struct NamespaceView {
     /// The path cache's topology generation, read under the same acquisition.
     topology: u64,
     fs: Result<Arc<dyn FileSystem>, Errno>,
+    /// A use of the namespace root's mount, for the first `pin`.
+    pin: Cell<Option<MountPin>>,
     covers: [(InodeKey, Entered); VIEW_COVERS],
     cover_count: usize,
     virtuals: [(InodeKey, u8, [u8; VIEW_NAME], Entered); VIEW_VIRTUALS],
@@ -582,6 +599,23 @@ pub struct NamespaceView {
     files: bool,
     complete: bool,
     live: bool,
+}
+
+/// A filesystem for a walk that stands on its mount.
+pub enum Walked<'v> {
+    /// The namespace root's.
+    Copied(&'v Arc<dyn FileSystem>),
+    Asked(InUse),
+}
+
+impl core::ops::Deref for Walked<'_> {
+    type Target = Arc<dyn FileSystem>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Walked::Copied(fs) => fs,
+            Walked::Asked(fs) => fs,
+        }
+    }
 }
 
 const NO_COVER: (InodeKey, Entered) = ((0, 0), Entered::Fs(0, 0));
@@ -598,6 +632,7 @@ impl NamespaceView {
             root: 0,
             topology: 0,
             fs: Err(Errno(crate::syscall::errno::ENOENT)),
+            pin: Cell::new(None),
             covers: [NO_COVER; VIEW_COVERS],
             cover_count: 0,
             virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
@@ -636,12 +671,19 @@ impl NamespaceView {
         path_cache::filesystem_view(self.fs.as_deref().ok()?, self.root)
     }
 
-    /// As `filesystem(id)`; only a copied view's namespace root is held.
-    pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
-        if id == self.mount && !self.live {
-            return self.fs.clone();
+    /// As `filesystem(id)`, for a caller that asks the pathname cache alone, or has a use of
+    /// the mount. A copied view lends the namespace root's.
+    pub fn filesystem(&self, id: usize) -> Result<Walked<'_>, Errno> {
+        if !self.live && id == self.mount {
+            return self.fs.as_ref().map(Walked::Copied).map_err(|error| *error);
         }
-        filesystem(id)
+        filesystem(id).map(Walked::Asked)
+    }
+
+    /// As `pin(id)`, for a walk that steps onto the mount.
+    pub fn pin(&self, id: usize) -> Result<MountPin, Errno> {
+        let own = if id == self.mount { self.pin.take() } else { None };
+        own.map_or_else(|| pin(id), Ok)
     }
 
     /// As `enter(key)` on the copied table.
@@ -720,16 +762,17 @@ impl<'v> Here<'v> {
         Here { view, elsewhere: space.filter(|space| *space != view.space) }
     }
 
-    /// The root of the namespace, which `..` does not leave.
-    pub fn root(&self) -> (usize, u64) {
-        match self.elsewhere {
-            Some(space) => root_of(space).unwrap_or((usize::MAX, 0)),
-            None => self.view.root(),
-        }
-    }
-
-    pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
-        self.view.filesystem(id)
+    /// The root of the namespace, which `..` does not leave. A detached mount is the root of
+    /// a namespace of its own, and that can be a daemon's.
+    pub fn root(&self) -> Entered {
+        let found = match self.elsewhere {
+            Some(space) => mount_table().root(space).map(root_directory),
+            None => {
+                let (mount, root) = self.view.root();
+                Some(Entered::Fs(mount, root))
+            }
+        };
+        found.unwrap_or(Entered::Fs(usize::MAX, 0))
     }
 
     pub fn enter(&self, key: InodeKey) -> Option<Entered> {
@@ -745,9 +788,9 @@ impl<'v> Here<'v> {
     }
 }
 
-/// Copy the root of namespace `space`, its filesystem, and the namespace's
-/// crossings under one acquisition.
-pub fn namespace_view(space: usize) -> NamespaceView {
+/// Copy the root of namespace `space`, its filesystem, with `walks` a use of its mount, and
+/// the namespace's crossings under one acquisition.
+pub fn namespace_view(space: usize, walks: bool) -> NamespaceView {
     use crate::syscall::errno::{ENOENT, EOPNOTSUPP};
     let table = mount_table();
     let entry = table.root(space);
@@ -761,6 +804,7 @@ pub fn namespace_view(space: usize) -> NamespaceView {
             Some(_) => Err(Errno(EOPNOTSUPP)),
             None => Err(Errno(ENOENT)),
         },
+        pin: Cell::new(entry.filter(|_| walks).and_then(|entry| entry.pin().ok())),
         covers: [NO_COVER; VIEW_COVERS],
         cover_count: 0,
         virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
@@ -785,11 +829,22 @@ pub fn is_mount_root(id: usize, ino: u64) -> bool {
 pub struct Claim {
     key: InodeKey,
     claimed: Claimed,
+    /// For a mount, the one that the directory is on: it is not unmounted before the new one
+    /// is there.
+    _on: Option<MountPin>,
 }
 
 impl Claim {
     fn new(key: InodeKey, claimed: Claimed) -> Result<Self, Errno> {
-        Ok(Claim { key: mount_table().claim(key, claimed)?, claimed })
+        let mut table = mount_table();
+        let on = match claimed {
+            Claimed::Mount => Some(table.pin(key.0)?),
+            Claimed::Removal => None,
+        };
+        let claim = table.claim(key, claimed);
+        // The last reference to a mount is not dropped with the table locked.
+        drop(table);
+        Ok(Claim { key: claim?, claimed, _on: on })
     }
 }
 
@@ -809,7 +864,7 @@ pub fn removing(id: usize, ino: u64, remove: impl FnOnce() -> Result<(), Errno>)
 
 /// Claim directory `ino` of mount `id` for a mount on it, or for a bind of it.
 /// The caller holds the claim until the mount is registered. EBUSY while
-/// rmdir(2) is removing the directory, and ENOENT once it has.
+/// rmdir(2) is removing the directory, and ENOENT once it has, or once mount `id` is gone.
 pub fn mounting(id: usize, ino: u64) -> Result<Claim, Errno> {
     let claim = Claim::new((id, ino), Claimed::Mount)?;
     if filesystem(id)?.getattr(ino)?.nlink == 0 {
@@ -822,23 +877,95 @@ pub fn path_is_mount(path: &[u8]) -> bool {
     mount_table().iter().any(|m| m.path == path)
 }
 
-/// One mount of each filesystem: the one it was made as, or once that is
-/// unmounted a copy of it in another namespace.
-pub fn storage_mounts() -> Result<Vec<usize>, Errno> {
+/// A filesystem that is mounted.
+#[derive(Clone)]
+pub struct Mounted {
+    /// `Entry::filesystem`: the mount that it was made as, which can have gone.
+    pub number: usize,
+    pub fs: InUse,
+}
+
+impl Mounted {
+    /// `root`, `home`, or where it is mounted, and for one that has lost its name its device.
+    pub fn name(&self) -> String {
+        described(self.number)
+    }
+}
+
+/// The filesystem made next after the one that was made as `after`, or the first. One that is
+/// ending is passed over.
+pub fn next_filesystem(after: Option<usize>) -> Option<Mounted> {
     let table = mount_table();
-    let stands_for = |m: &&MountPoint| {
-        matches!(m.backend, Backend::Fs(_)) && match m.bind {
-            None => true,
-            Some((storage, _)) => {
-                table.get(storage).is_none()
-                    && table.iter().find(|other| other.storage() == storage).is_some_and(|first| first.id == m.id)
-            }
-        }
+    let entry = table.next_filesystem(after, |entry| matches!(entry.backend, Backend::Fs(_)) && !entry.is_ending())?;
+    Some(Mounted { number: entry.filesystem(), fs: in_use(entry).ok()? })
+}
+
+/// `f` for each filesystem, one after another until one fails. Only the one that `f` has is in
+/// use, so that what one of them waits for keeps no other from ending.
+pub fn each_filesystem<E>(mut f: impl FnMut(&Mounted) -> Result<(), E>) -> Result<(), E> {
+    let mut after = None;
+    while let Some(one) = next_filesystem(after) {
+        after = Some(one.number);
+        f(&one)?;
+    }
+    Ok(())
+}
+
+/// The machine stops (`MountTable::stop`): every filesystem, one that is ending too, for the
+/// one caller that ends them from here on. ENOMEM leaves the table as it was.
+pub fn stop() -> Result<Vec<Mounted>, Errno> {
+    let mut table = mount_table();
+    let mut all: Vec<Mounted> = Vec::new();
+    all.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
+    while let Some(entry) = table.next_filesystem(all.last().map(|one| one.number), |entry| matches!(entry.backend, Backend::Fs(_))) {
+        let Backend::Fs(fs) = &entry.backend else { break };
+        all.push(Mounted { number: entry.filesystem(), fs: InUse { fs: fs.clone(), _held: entry.pin_ending() } });
+    }
+    table.stop(true);
+    Ok(all)
+}
+
+/// The machine does not stop after all.
+pub fn go_on() {
+    mount_table().stop(false);
+}
+
+/// `Entry::filesystem` of the files whose `VNode::mount` is `storage`.
+pub fn filesystem_of(storage: usize) -> Option<usize> {
+    mount_table().iter().find(|entry| entry.storage() == storage).map(Entry::filesystem)
+}
+
+/// Whether the filesystem that was made as `number` ends now, or None if it has ended.
+pub fn ends_now(number: usize) -> Option<bool> {
+    let table = mount_table();
+    let mut shown = table.iter().filter(|entry| entry.filesystem() == number).peekable();
+    shown.peek()?;
+    Some(shown.any(Entry::is_ending))
+}
+
+fn name_of(entry: &MountPoint) -> Result<String, Errno> {
+    let name: &[u8] = match entry.path.as_slice() {
+        _ if entry.is_detached() => &entry.source,
+        b"/" => b"root",
+        b"/home" => b"home",
+        path => path,
     };
-    let mut ids = Vec::new();
-    ids.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
-    ids.extend(table.iter().filter(stands_for).map(|m| m.id));
-    Ok(ids)
+    let name = String::from_utf8(copy_bytes(name)?);
+    Ok(name.unwrap_or_else(|other| String::from_utf8_lossy(other.as_bytes()).into_owned()))
+}
+
+/// `Mounted::name` of the filesystem of mount `id`, or made as it, for the kernel's log.
+pub fn described(id: usize) -> String {
+    let table = mount_table();
+    let entry = table.get(id).or_else(|| table.iter().find(|entry| entry.filesystem() == id));
+    entry.and_then(|entry| name_of(entry).ok()).unwrap_or_default()
+}
+
+/// A mount of the filesystem on these sectors, which can be one that ends now.
+#[cfg(not(test))]
+pub fn on_disk(extent: crate::block::claims::Extent) -> Option<usize> {
+    let there = |entry: &&MountPoint| matches!(&entry.backend, Backend::Fs(fs) if fs.extent() == Some(extent));
+    mount_table().iter().find(there).map(|entry| entry.id)
 }
 
 pub fn bind_home_if_unmounted() {
@@ -895,6 +1022,8 @@ pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
 }
 
 pub(crate) struct HeldDirectoryMount {
+    /// The use of the mount, for the look at the name.
+    _on: MountPin,
     /// The first `count` hold a covered directory each.
     covers: [u64; VIEW_COVERS],
     count: usize,
@@ -923,11 +1052,12 @@ pub(crate) fn held_directory_mount(
     if !matches!(held.backend, Backend::Fs(_)) {
         return None;
     }
-    let mut view = HeldDirectoryMount { covers: [0; VIEW_COVERS], count: 0, complete: true };
+    let covered = |entry: &MountPoint| at_name(entry) && entry.parent == Some(parent) && entry.name() == name;
+    if table.iter().any(covered) {
+        return None;
+    }
+    let mut view = HeldDirectoryMount { _on: held.pin().ok()?, covers: [0; VIEW_COVERS], count: 0, complete: true };
     for entry in table.iter() {
-        if at_name(entry) && entry.parent == Some(parent) && entry.name() == name {
-            return None;
-        }
         if let Some((mount, ino)) = entry.cover {
             if mount == parent.0 {
                 if let Some(slot) = view.covers.get_mut(view.count) {
@@ -955,7 +1085,7 @@ pub fn fsid(id: usize) -> Option<[i32; 2]> {
 /// `st_dev` (ustat(2)).
 #[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) fn of_device(space: usize, device: u64) -> Option<Entered> {
-    mount_table().iter().find(|entry| entry.space == space && has_device(entry, device)).map(entered)
+    mount_table().iter().find(|entry| entry.space == space && !entry.is_ending() && has_device(entry, device)).map(entered)
 }
 
 /// Whether stat(2) gives `device` as the `st_dev` of files on this mount.
@@ -1004,9 +1134,16 @@ pub fn hold(id: usize, writes: bool) -> Result<MountHold, Errno> {
     mount_table().hold(id, writes)
 }
 
-/// `hold` for another open of the file that `held` was opened for.
-pub fn hold_again(held: &MountHold, writes: bool) -> MountHold {
-    mount_table().hold_again(held, writes)
+/// `hold` for who has a use of the mount already.
+pub fn hold_on(on: MountPin, writes: bool) -> MountHold {
+    if writes { mount_table().hold_on(on, writes) } else { MountHold::reading(on) }
+}
+
+/// A use of mount `id`, and the inode of its root directory.
+pub fn pin_root(id: usize) -> Result<(MountPin, u64), Errno> {
+    let table = mount_table();
+    let entry = table.get(id).ok_or(Errno(ENOENT))?;
+    Ok((entry.pin()?, entry.root))
 }
 
 /// How many entries are read-only. The mutation paths take the table's lock
@@ -1124,20 +1261,22 @@ pub fn relocate(
 /// filesystem, kind, flags, and source.
 pub struct BindSource {
     pub storage: usize,
-    pub fs: Arc<dyn FileSystem>,
+    pub fs: InUse,
     pub kind: &'static str,
     pub flags: MountFlags,
     pub kept: Option<MountFlags>,
     pub propagation: Propagation,
     pub source: Vec<u8>,
     pub device_id: u64,
+    pub staged: bool,
 }
 
 pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
-    use crate::syscall::errno::{EINVAL, ENOENT, ENOMEM};
     let table = mount_table();
     let entry = table.get(id).ok_or(Errno(ENOENT))?;
-    let Backend::Fs(fs) = &entry.backend else { return Err(Errno(EINVAL)) };
+    if !matches!(entry.backend, Backend::Fs(_)) {
+        return Err(Errno(EINVAL));
+    }
     if entry.propagation == Propagation::Unbindable {
         return Err(Errno(EINVAL));
     }
@@ -1146,17 +1285,19 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
     source.extend_from_slice(&entry.source);
     Ok(BindSource {
         storage: entry.storage(),
-        fs: fs.clone(),
+        fs: in_use(entry)?,
         kind: entry.kind,
         flags: entry.flags(),
         kept: entry.kept,
         propagation: entry.propagation,
         source,
         device_id: entry.device_id,
+        staged: entry.staged,
     })
 }
 
 /// One mount as `/proc/<pid>/mountinfo` needs it, copied out of the table.
+/// It has no use of the filesystem: `each_mount` has one at a time.
 pub struct InfoRow {
     pub id: usize,
     pub parent: usize,
@@ -1167,19 +1308,44 @@ pub struct InfoRow {
     pub source: Vec<u8>,
     pub generation: Vec<u8>,
     pub root: u64,
+    /// `Entry::storage`, by which its files have their `st_dev`.
+    pub storage: usize,
+    /// `root` is the filesystem's own root directory.
+    pub whole: bool,
     pub device_id: u64,
-    pub fs: Option<Arc<dyn FileSystem>>,
+    /// It shows a filesystem of the kernel's.
+    native: bool,
     pub user: bool,
     pub propagation: Propagation,
     /// What a namespace file's mount shows as its root.
     pub label: Vec<u8>,
 }
 
-pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
+/// `f` for each mount of namespace `space`, one after another until one fails, with what
+/// `mount_point` says of it and its filesystem. A mount that is being unmounted, or that goes
+/// meanwhile, is passed over. As with `each_filesystem`, only the filesystem that `f` has is in
+/// use, and none while a name is looked up: what one of them waits for keeps no other from
+/// ending.
+pub fn each_mount(
+    space: usize,
+    mut f: impl FnMut(InfoRow, Result<Option<Vec<u8>>, Errno>, Option<&InUse>) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    for row in info_rows(space)? {
+        let point = mount_point(row.id);
+        let fs = if row.native { filesystem(row.id).ok() } else { None };
+        if row.native && fs.is_none() {
+            continue;
+        }
+        f(row, point, fs.as_ref())?;
+    }
+    Ok(())
+}
+
+fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
     let table = mount_table();
     let mut rows = Vec::new();
     rows.try_reserve_exact(table.iter().count()).map_err(out_of_memory)?;
-    for entry in table.iter().filter(|entry| entry.space == space) {
+    for entry in table.iter().filter(|entry| entry.space == space && !entry.is_ending()) {
         rows.push(InfoRow {
             id: entry.id,
             parent: entry.parent.map_or(entry.id, |(parent, _)| parent),
@@ -1189,11 +1355,12 @@ pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
             source: copy_bytes(&entry.source)?,
             generation: copy_bytes(&entry.generation)?,
             root: entry.root,
+            storage: entry.storage(),
+            whole: entry.bind.is_none_or(|(on, root)| {
+                table.get(on).is_some_and(|made_as| made_as.bind.is_none() && made_as.root == root)
+            }),
             device_id: entry.device_id,
-            fs: match &entry.backend {
-                Backend::Fs(fs) => Some(fs.clone()),
-                Backend::User(_) | Backend::Virtual(_) | Backend::Object(_) => None,
-            },
+            native: matches!(entry.backend, Backend::Fs(_)),
             user: matches!(entry.backend, Backend::User(_)),
             propagation: entry.propagation,
             label: match &entry.backend {
@@ -1217,43 +1384,164 @@ pub fn set_source(fs: &Arc<dyn FileSystem>, source: Vec<u8>) {
     }
 }
 
-/// Whether `ino` is the root directory of mount `id`, and its unmount needs
-/// only the table's entry removed: a tmpfs, whose contents go with it, or a
-/// bind or a copy while another mount shows what it does.
-pub fn unmounts_alone(id: usize, ino: u64) -> bool {
-    alone(&mount_table(), id, ino)
+/// What is left to do for a mount that `take` took.
+pub enum Taken {
+    Nothing,
+    /// The daemon's filesystem with this number has no mount any more.
+    Served(u64),
+    /// This filesystem, or with `staged` its staged root volume, is to end
+    /// (`mount_table::Taken::Ending`).
+    Ending { fs: Arc<dyn FileSystem>, staged: bool },
 }
 
-fn alone(table: &MountTable<Backend>, id: usize, ino: u64) -> bool {
-    table.get(id).is_some_and(|entry| {
-        entry.root == ino && (entry.cover.is_some() || entry.space != INITIAL)
-            && (entry.kind == "tmpfs"
-                || entry.subtree && table.shared(id, false)
-                || entry.space != INITIAL && table.shared(id, true))
-    })
+/// Whether something must end with the last mount of what an entry shows: what
+/// `MountTable::take` asks, with the table locked. `FileSystem::unmountable` takes no lock.
+fn ends(entry: &MountPoint) -> Result<bool, Errno> {
+    match &entry.backend {
+        Backend::Fs(_) if entry.kind == "tmpfs" => Ok(false),
+        Backend::Fs(fs) if entry.kind == "breenfs" || fs.unmountable() || entry.is_detached() => Ok(true),
+        Backend::Fs(_) => Err(Errno(crate::syscall::errno::EINVAL)),
+        _ => Ok(false),
+    }
 }
 
-/// Unmount what `unmounts_alone`, asked and done as one step. None for
-/// another mount.
-pub fn unmount_alone(id: usize, ino: u64, force: bool) -> Option<Result<(), Errno>> {
+/// The filesystem that would end with mount `id` if it were unmounted now, in use, or the
+/// errors of `take`. None too for a staged root volume, which its filesystem writes with its
+/// own.
+pub fn would_end(id: usize) -> Result<Option<InUse>, Errno> {
     let table = mount_table();
-    alone(&table, id, ino).then_some(())?;
-    Some(remove(table, id, force))
+    leaves(&table, id)?;
+    if !table.would_end(id, ends)? {
+        return Ok(None);
+    }
+    Ok(table.get(id).filter(|entry| !entry.staged).and_then(|entry| in_use(entry).ok()))
 }
 
-/// Whether no other mount shows the filesystem of mount `id`.
-pub fn is_last(id: usize) -> bool {
-    !mount_table().shared(id, false)
+/// Take mount `id` away unless somebody uses it (`MountTable::take`). EINVAL for a mount that
+/// the boot made and that stays, and for one that is not mounted any more.
+pub fn take(id: usize) -> Result<Taken, Errno> {
+    let table = mount_table();
+    leaves(&table, id)?;
+    taken(table, id)
 }
 
-/// Whether mount `id` is the root of the initial namespace, which stays.
-pub fn stays(id: usize) -> bool {
-    mount_table().get(id).is_none_or(MountPoint::is_boots_own)
+/// `take` of mount `id`, which is detached and has no user.
+pub fn take_idle(id: usize) -> Result<Taken, Errno> {
+    taken(mount_table(), id)
 }
 
-/// Whether another mount is on mount `id`.
-pub fn covered(id: usize) -> bool {
-    mount_table().covered(id)
+fn taken(mut table: spin::MutexGuard<'static, MountTable<Backend>>, id: usize) -> Result<Taken, Errno> {
+    let taken = table.take(id, ends)?;
+    match taken {
+        mount_table::Taken::Gone(entry) => Ok(gone(table, entry)),
+        mount_table::Taken::Ending => {
+            changed(&table);
+            match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
+                Some((Backend::Fs(fs), staged)) => Ok(Taken::Ending { fs: fs.clone(), staged }),
+                _ => Ok(Taken::Nothing),
+            }
+        }
+    }
+}
+
+/// Take daemon's mount `id` away whoever uses it (umount2(2), MNT_FORCE), unless another mount
+/// shows its filesystem: None then.
+pub fn force(id: usize) -> Result<Option<Taken>, Errno> {
+    let mut table = mount_table();
+    if table.shared(id) {
+        return Ok(None);
+    }
+    let entry = table.remove(id, true)?;
+    Ok(Some(gone(table, entry)))
+}
+
+/// What is left to do for `entry`, which has just left the table.
+fn gone(table: spin::MutexGuard<'static, MountTable<Backend>>, entry: MountPoint) -> Taken {
+    let bridge = match entry.backend {
+        Backend::User(bridge) => Some(bridge),
+        _ => None,
+    };
+    let last = removed(table, entry);
+    bridge.filter(|_| last).map_or(Taken::Nothing, Taken::Served)
+}
+
+/// EINVAL for what umount2(2) has nothing to take away from: a mount that has gone, or has
+/// lost its name, and one of the boot's own.
+fn leaves(table: &MountTable<Backend>, id: usize) -> Result<(), Errno> {
+    let stays = table.get(id).is_none_or(|entry| entry.is_boots_own() || entry.is_detached());
+    if stays { Err(Errno(crate::syscall::errno::EINVAL)) } else { Ok(()) }
+}
+
+/// The filesystem that ended with mount `id` is gone (`MountTable::finish`).
+pub fn finish(id: usize) -> Result<(), Errno> {
+    loop {
+        let mut table = mount_table();
+        let Some(entry) = table.finish(id)? else { return Ok(()) };
+        removed(table, entry);
+    }
+}
+
+/// `MountTable::put_back`.
+pub fn put_back(id: usize, now: u64) -> Option<u32> {
+    let mut table = mount_table();
+    let refusals = table.put_back(id, now);
+    changed(&table);
+    refusals
+}
+
+/// `MountTable::is_ending`.
+pub fn is_ending(id: usize) -> bool {
+    mount_table().is_ending(id)
+}
+
+/// `MountTable::is_held_up`.
+pub fn is_held_up(id: usize) -> bool {
+    mount_table().is_held_up(id)
+}
+
+/// `MountTable::detach`.
+pub fn detach(id: usize) -> Result<(), Errno> {
+    let mut table = mount_table();
+    leaves(&table, id)?;
+    table.detach(id)?;
+    let_go(table);
+    Ok(())
+}
+
+/// `MountTable::detach_space`.
+pub fn detach_space(space: usize) {
+    let mut table = mount_table();
+    table.detach_space(space);
+    let_go(table);
+}
+
+fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
+    changed(&table);
+    drop(table);
+    loop {
+        let held = mount_table().let_go();
+        if held.is_none() {
+            break;
+        }
+        // Released here, with the table unlocked.
+        drop(held);
+    }
+}
+
+/// `MountTable::idle`.
+pub fn idle(after: usize, now: u64) -> Option<usize> {
+    mount_table().idle(after, now)
+}
+
+/// `MountTable::next_idle`.
+pub fn next_idle() -> Option<u64> {
+    mount_table().next_idle()
+}
+
+/// `MountTable::is_clearing`.
+#[cfg(not(test))]
+pub fn is_clearing(id: usize) -> bool {
+    mount_table().is_clearing(id)
 }
 
 /// What a bind of the virtual filesystem mounted as `id` copies: its kind, its flags,
@@ -1304,42 +1592,17 @@ pub fn is_user(id: usize) -> bool {
     matches!(mount_table().get(id).map(|entry| &entry.backend), Some(Backend::User(_)))
 }
 
+/// Take mount `id` out of the table, and leave what it shows as it is (`MountTable::remove`).
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
-    let table = mount_table();
-    remove(table, id, force)
+    let mut table = mount_table();
+    let entry = table.remove(id, force)?;
+    removed(table, entry);
+    Ok(())
 }
 
-/// `unmount` for a mount whose filesystem another one shows too, asked and
-/// done as one step. None for the only one: its filesystem is stopped first,
-/// and then `unmount_last` removes it. `tree` as in `MountTable::shared`.
-pub fn unmount_shared(id: usize, tree: bool, force: bool) -> Option<Result<(), Errno>> {
-    let table = mount_table();
-    table.shared(id, tree).then_some(())?;
-    Some(remove(table, id, force))
-}
-
-/// `unmount` for a mount whose filesystem the caller has stopped. EBUSY if a
-/// new namespace has copied the mount since: the caller starts it again.
-pub fn unmount_last(id: usize, force: bool) -> Result<(), Errno> {
-    let table = mount_table();
-    if table.shared(id, false) {
-        return Err(Errno(crate::syscall::errno::EBUSY));
-    }
-    remove(table, id, force)
-}
-
-/// The refusal that an unmount of mount `id` would end with now, for a caller
-/// that has not stopped its filesystem yet.
-pub fn removable(id: usize, force: bool) -> Result<(), Errno> {
-    mount_table().removable(id, force)
-}
-
-fn remove(
-    mut table: spin::MutexGuard<'static, MountTable<Backend>>,
-    id: usize,
-    force: bool,
-) -> Result<(), Errno> {
-    let removed = table.remove(id, force)?;
+/// Release what `removed`, which has just left the table, held. Whether it was the last
+/// mount of its filesystem.
+fn removed(table: spin::MutexGuard<'static, MountTable<Backend>>, removed: MountPoint) -> bool {
     changed(&table);
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
@@ -1356,7 +1619,7 @@ fn remove(
     }
     // The covered directory's custody goes outside the table lock.
     drop(removed);
-    Ok(())
+    !shown
 }
 pub fn covered_directory(id: usize) -> Option<InodeKey> {
     mount_table().get(id)?.cover
@@ -1377,42 +1640,43 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
 /// A program may read them when memory is short, so a refused allocation is ENOMEM.
 pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
     use core::fmt::Write;
-    let rows = info_rows(space)?;
     let mut out = Text::default();
-    for user in [false, true] {
-        for row in rows.iter().filter(|row| row.user == user) {
-            // A mount point that cannot be named now keeps the name it was given.
-            let named = match mount_point(row.id) {
-                Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
-                named => named.ok().flatten(),
-            };
-            let given = named.as_deref().unwrap_or(&row.path);
-            let Some(path) = super::mount_table::below(given, within) else { continue };
-            if user {
-                ufs::mounts_line::push_mount_line(&mut out.0, &row.source, path, row.flags.options()).map_err(out_of_memory)?;
-                continue;
-            }
-            let failure = row.fs.as_ref().and_then(|fs| fs.failure());
-            let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
-            let source = if row.generation.is_empty() { &row.source } else { &row.generation };
-            super::mountinfo::push_source(&mut out.0, source, row.kind)?;
-            out.write_str(" ").map_err(out_of_memory)?;
-            super::mountinfo::escaped(&mut out.0, path)?;
-            // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
-            let sync = row.fs.as_ref().map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
-            let (access, others) = flags.options().split_at(2);
-            write!(out, " {} {access}{sync}{others}", row.kind)
-                .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
-                .and_then(|()| out.write_str(" 0 0\n"))
-                .map_err(out_of_memory)?;
+    // They stand after all others.
+    let mut daemons = Vec::new();
+    each_mount(space, |row, point, fs| {
+        // A mount point that cannot be named now keeps the name it was given.
+        let named = match point {
+            Err(Errno(ENOMEM)) => return Err(Errno(ENOMEM)),
+            named => named.ok().flatten(),
+        };
+        let given = named.as_deref().unwrap_or(&row.path);
+        let Some(path) = super::mount_table::below(given, within) else { return Ok(()) };
+        if row.user {
+            return ufs::mounts_line::push_mount_line(&mut daemons, &row.source, path, row.flags.options()).map_err(out_of_memory);
         }
-    }
+        let failure = fs.and_then(|fs| fs.failure());
+        let flags = MountFlags { read_only: row.flags.read_only || failure.is_some(), ..row.flags };
+        let source = if row.generation.is_empty() { &row.source } else { &row.generation };
+        super::mountinfo::push_source(&mut out.0, source, row.kind)?;
+        out.write_str(" ").map_err(out_of_memory)?;
+        super::mountinfo::escaped(&mut out.0, path)?;
+        // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
+        let sync = fs.map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
+        let (access, others) = flags.options().split_at(2);
+        write!(out, " {} {access}{sync}{others}", row.kind)
+            .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
+            .and_then(|()| out.write_str(" 0 0\n"))
+            .map_err(out_of_memory)
+    })?;
+    out.0.try_reserve_exact(daemons.len()).map_err(out_of_memory)?;
+    out.0.extend_from_slice(&daemons);
     Ok(out.0)
 }
 
-pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
+/// `MountTable::force_read_only`.
+pub fn remount_read_only(storage: usize) -> Result<(), &'static str> {
     let mut table = mount_table();
-    if table.force_read_only(id).ok_or("Mount disappeared")? {
+    if table.force_read_only(storage).ok_or("Mount disappeared")? {
         changed(&table);
     }
     Ok(())
