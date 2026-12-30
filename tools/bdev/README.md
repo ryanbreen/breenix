@@ -196,8 +196,9 @@ record of such a box outlasts a new kernel. A box
 without the Rust toolchain takes programs for the processor that `uname -m` names.
 
 Every sync also brings the files that no build makes, where the box lacks one or has another: the
-fonts of `fonts/`, Wonderland's text orders, the license texts of `/usr/share/doc`, and the root certificates in
-`/usr/share/ca-certificates`. Every sync also looks for `/etc/ssl/certs/ca-certificates.crt`, and makes that link to
+fonts of `fonts/`, Wonderland's text orders, the license texts of `/usr/share/doc`, the root certificates in
+`/usr/share/ca-certificates`, and the manual pages of `/usr/share/man` with their index. It retires each page that the
+box's index names and that no command has now. A page that somebody put there without the index stays. Every sync also looks for `/etc/ssl/certs/ca-certificates.crt`, and makes that link to
 the certificates on a box that has nothing there.
 
 A sync that brings an sshd first adds `/etc/ssh/sshd_config` to a box that has none, because without that file sshd

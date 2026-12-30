@@ -35,7 +35,8 @@ class ResolverImageTests(unittest.TestCase):
             repo = Path(temporary)
             for directory in ['scripts', 'userspace/programs/aarch64', 'fonts', 'target', 'stubs', 'docs/suites/frames', 'testdata']:
                 (repo / directory).mkdir(parents=True, exist_ok=True)
-            shutil.copy2(SCRIPT, repo / 'scripts/create_ext2_disk.sh')
+            for script in [SCRIPT, SCRIPT.with_name('manuals.py')]:
+                shutil.copy2(script, repo / 'scripts')
             shutil.copy2(ROOT / 'docs/suites/frames/PROVENANCE.json', repo / 'docs/suites/frames')
             # The Docker fixture only records argv, so its output has no filesystem to inspect.
             (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')

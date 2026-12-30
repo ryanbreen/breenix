@@ -83,6 +83,11 @@ pub(super) const CERTIFICATES: &str = "/usr/share/ca-certificates/ca-certificate
 const CERTIFICATES_SOURCE: &str = "scripts/ca-certificates.py";
 const CERTIFICATES_LINK: &str = "/etc/ssl/certs/ca-certificates.crt";
 
+/// The manual pages with their index, and the script that lays them out. The index names each page
+/// that an image or a sync brought, and /usr/local/share/man is for the machine's own.
+pub(super) const MANUALS: &str = "/usr/share/man";
+const MANUALS_SOURCE: &str = "scripts/manuals.py";
+
 /// The shared C library and the loader that maps it. Programs of the box's own compiler use
 /// them. A sync of the whole userland builds both, and one of these names builds them alone.
 pub(super) const LIBRARIES: [&str; 2] = ["/lib/libc.so", "/lib/ld-breenix.so"];
@@ -610,7 +615,8 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 /// The differences to install. `only` holds commands, and paths of files that are none.
 /// Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
-/// A whole sync also retires `left`, the names that the survey found to be left over.
+/// What is in `left` goes too: the names that the survey of a whole sync found to be left over,
+/// and the manual pages of commands that are gone.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
@@ -672,14 +678,12 @@ pub(super) fn select(
                 .is_some_and(|entry| placed.get(path) == Some(entry))
         })
         .collect();
-    if only.is_empty() {
-        // Directories stay.
-        removed.extend(
-            left.iter()
-                .filter(|path| !wanted.contains_key(*path))
-                .cloned(),
-        );
-    }
+    // Directories stay.
+    removed.extend(
+        left.iter()
+            .filter(|path| !wanted.contains_key(*path))
+            .cloned(),
+    );
     let moved = removed.into_iter().map(|path| (path, None));
     let installed = wanted
         .iter()
@@ -688,7 +692,7 @@ pub(super) fn select(
         let old = live.get(&path);
         let nodes = (old.map(|entry| &entry.node), new.map(|entry| &entry.node));
         let same = nodes.0 == nodes.1 && !split.contains(&path);
-        if same || !only.is_empty() && !chosen.contains(&path) {
+        if same || !only.is_empty() && !chosen.contains(&path) && !left.contains(&path) {
             continue;
         }
         match nodes {
@@ -956,26 +960,34 @@ impl Live<'_> {
         checked(output, &format!("upload {path}")).map(drop)
     }
 
-    /// The SHA-256 of each file that no build makes, by its path, and what names the box's toolchain,
-    /// or its processor when it has none.
-    pub fn data(&self) -> Result<(BTreeMap<String, String>, String)> {
+    /// The SHA-256 of each file that no build makes, by its path, the manual pages that the index
+    /// names, and what names the box's toolchain, or its processor when it has none.
+    pub fn data(&self) -> Result<(BTreeMap<String, String>, BTreeSet<String>, String)> {
         let said = String::from_utf8(self.script(&format!(
             "set +f\nfor file in {} {} {}/*.ttf; do\n\
              if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
-             done\nset -f\nif [ -d {licenses} ]; then find {licenses} -type f -exec sha256sum {{}} +; fi\n\
+             done\nset -f\nfor folder in {licenses} {manuals}; do\n\
+             if [ -d \"$folder\" ]; then find \"$folder\" -type f -exec sha256sum {{}} +; fi\ndone\n\
+             if [ -f {manuals}/whatis ]; then\n\
+             while IFS='\t' read -r name section rest; do\n\
+             printf 'listed  %s\\n' {manuals}/\"man$section/$name.$section\"\ndone < {manuals}/whatis\nfi\n\
              echo\nif [ -e {current} ]; then cat {current}; else uname -m; fi\n",
             quote(&self.at(ORDERS)),
             quote(&self.at(CERTIFICATES)),
             quote(&self.at(FONTS)),
             current = quote(&self.at(&format!("{TOOLCHAIN}/CURRENT"))),
-            licenses = quote(&self.at(LICENSES))
+            licenses = quote(&self.at(LICENSES)),
+            manuals = quote(&self.at(MANUALS))
         ))?)?;
         let (files, current) = said.split_once("\n\n").unwrap_or(("", said.trim_start()));
         let digest = |line: &str| {
             let (digest, path) = line.split_once("  ")?;
             Some((path.strip_prefix(self.root)?.to_owned(), digest.to_owned()))
         };
-        Ok((files.lines().filter_map(digest).collect(), current.to_owned()))
+        let (listed, files): (Vec<_>, Vec<_>) =
+            files.lines().filter_map(digest).partition(|(_, digest)| digest == "listed");
+        let listed = listed.into_iter().map(|(path, _)| path).collect();
+        Ok((files.into_iter().collect(), listed, current.to_owned()))
     }
 
     /// Bring the defaults that wait on the box into /etc, and record the commit that they are of only when that has
@@ -1893,7 +1905,7 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
 
 /// The files that no program's build makes: the path on a box of each and its place in the checkout. An older
 /// commit can lack them.
-fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub(super) fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
     let orders = source.join(ORDERS_SOURCE);
     if orders.is_file() {
@@ -1927,8 +1939,41 @@ fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
         checked(command.output()?, CERTIFICATES_SOURCE)?;
         found.push((CERTIFICATES.to_owned(), directory.join("ca-certificates.crt")));
     }
+    // After the licenses, whose script puts two of the repositories there.
+    if source.join(MANUALS_SOURCE).is_file() {
+        let directory = source.join("target/manuals");
+        if directory.exists() {
+            fs::remove_dir_all(&directory)?;
+        }
+        fs::create_dir_all(&directory)?;
+        let mut command = Command::new("python3");
+        command.current_dir(source).arg(MANUALS_SOURCE).arg(&directory);
+        checked(command.output()?, MANUALS_SOURCE)?;
+        let mut folders = vec![directory.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(&directory)?.to_str().ok_or("a page's name is not UTF-8")?;
+                    found.push((format!("{MANUALS}/{name}"), path));
+                }
+            }
+        }
+    }
     found.sort();
     Ok(found)
+}
+
+/// The manual pages that the box's index names, `listed`, and that a checkout with `files` has not:
+/// those of commands that are gone. A checkout from before the syncs brought pages says nothing.
+pub(super) fn pages_gone(listed: &BTreeSet<String>, files: &[(String, PathBuf)]) -> Vec<String> {
+    let pages: BTreeSet<_> = files.iter().map(|(path, _)| path).filter(|path| path.starts_with(MANUALS)).collect();
+    if pages.is_empty() {
+        return Vec::new();
+    }
+    listed.iter().filter(|path| !pages.contains(path)).cloned().collect()
 }
 
 /// The paths of a build that no box takes, because only our tests need them, and for a machine on the
@@ -1969,7 +2014,7 @@ pub(super) fn cloud_services(repo: &Path, files: &Path, wanted: &mut Tree) -> Re
 
 /// Whether a path that a sync is limited to is one that `data` gives.
 fn is_data(name: &str) -> bool {
-    [ORDERS, CERTIFICATES].contains(&name) || name.starts_with(FONTS) || name.starts_with(LICENSES)
+    [ORDERS, CERTIFICATES].contains(&name) || [FONTS, LICENSES, MANUALS].iter().any(|folder| name.starts_with(folder))
 }
 
 /// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With
@@ -2376,7 +2421,12 @@ pub(super) fn build(
         libraries(source, &path, arch, &Path::new(&programs).join("lib"))?;
     }
     let whole = only.is_empty().then_some(arch);
-    let tree = lay_out(source, &root, &programs, &owners, whole)?;
+    let mut tree = lay_out(source, &root, &programs, &owners, whole)?;
+    if whole.is_none() {
+        // The box need not say again what it has of the others.
+        let other = |path: &String| is_data(path) && !only.contains(path);
+        tree.retain(|path, entry| matches!(entry.node, Node::Dir { .. }) || !other(path));
+    }
     // Cargo rewrites a stale lock file, so a clean tree also shows that the locks held.
     if !git_state(source)?.same_checkout(&state) {
         return Err("the build changed its sources".into());
@@ -2568,7 +2618,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             .filter(|name| is_commit(name));
         let kernel = kernel.unwrap_or(image.commit);
         // One request asks for both, so the second costs a sync no round trip.
-        let (has, current) = live.data()?;
+        let (has, listed, current) = live.data()?;
         // A box can have had the file before syncs made the link.
         if has.contains_key(CERTIFICATES) {
             live.certificates_link()?;
@@ -2577,10 +2627,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             arch @ ("x86_64" | "aarch64") => arch.to_owned(),
             _ => toolchain_arch(toolchain_id(&current)?).to_owned(),
         };
-        found = Some((record, kernel, arch, has, image.root, live.toolchain()?));
+        found = Some((record, kernel, arch, (has, listed), image.root, live.toolchain()?));
         Ok(())
     })?;
-    let (record, kernel, arch, has, root, toolchain) = found.ok_or("the box said nothing")?;
+    let (record, kernel, arch, (has, listed), root, toolchain) = found.ok_or("the box said nothing")?;
     if let Some(commit) = &named {
         if let Some(warning) = kernel_warning(repo, &kernel, commit) {
             eprintln!("bdev: warning: {warning}");
@@ -2646,9 +2696,11 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     if guskit.is_some() && (whole || only.iter().any(|name| name == "guskit")) {
         guskit_fits()?;
     }
+    let files = data(&source)?;
+    let gone = pages_gone(&listed, &files);
     // A sync of some programs brings the text orders and the fonts too, where the box's differ.
     let with_data = |mut only: Vec<String>| -> Result<Vec<String>> {
-        for (path, file) in data(&source)? {
+        for (path, file) in files {
             let digest = format!("{:x}", Sha256::digest(fs::read(file)?));
             if has.get(&path) != Some(&digest) && !only.contains(&path) {
                 only.push(path);
@@ -2747,7 +2799,9 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             live.reached(&mut record)?;
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
-        let (found, left) = live.survey(&wanted, &only, &record)?;
+        let (mut found, mut left) = live.survey(&wanted, &only, &record)?;
+        found.extend(live.inventory(&gone)?);
+        left.extend(gone.iter().cloned());
         let mut changes = select(&wanted, &found, &left, &only, &placed(&record, &found))?;
         let stays = live.keep(&mut changes)?;
         for (path, why) in &stays {
