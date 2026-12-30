@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the libraries that the toolchain's rustc gives to programs written on Breenix.
 
-The host target of the toolchain is <arch>-breenix-hosted: panics unwind. Its folder is that of any Rust toolchain, where rustc, rustdoc, and clippy-driver look for it:
+The host target of the toolchain is <arch>-breenix-hosted: panics unwind, and a backtrace has names and
+lines. Its folder is that of any Rust toolchain, where rustc, rustdoc, and clippy-driver look for it:
 
   lib/rustlib/<arch>-breenix-hosted/target.json   the target, with bld as its linker
   lib/rustlib/<arch>-breenix-hosted/lib           core, alloc, std, proc_macro, test, and what they need,
@@ -12,7 +13,7 @@ The host target of the toolchain is <arch>-breenix-hosted: panics unwind. Its fo
   developer_sysroot.py capture --arch ARCH --tools STAGE --library DIR --bld bld --out DIR
 
 The compiler is the K5 Mac twin, as for the tool target (e6_toolchain.py). std is the hosted pin with the
-E6 overlay.
+E6 overlay and toolchain/targets/developer/std-backtrace.patch, which gives gimli to Breenix.
 
 capture puts those libraries, bld, and what `rebuild_hosted_rustc.py k5 ARCH --tools` built (rustc, its
 driver, rustdoc, clippy, and rustfmt, in its stage folder) in one folder, laid out as in the toolchain, and
@@ -34,8 +35,9 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/rust-host')]
 from e6_toolchain import RECORDS, sha256  # noqa: E402
 from kd_link import prepare_bunwind  # noqa: E402
 
+PATCH = ROOT / 'toolchain/targets/developer/std-backtrace.patch'
 TOOL_PROGRAMS = ('rustdoc', 'clippy-driver', 'cargo-clippy', 'rustfmt', 'cargo-fmt')
-CRATES = ('alloc', 'compiler_builtins', 'core', 'getopts', 'panic_abort', 'panic_unwind', 'proc_macro',
+CRATES = ('alloc', 'compiler_builtins', 'core', 'getopts', 'gimli', 'panic_abort', 'panic_unwind', 'proc_macro',
           'std', 'test', 'unwind')
 
 
@@ -81,6 +83,7 @@ def build(arch, twin, libc, libc_so, out):
         (work / 'libs').symlink_to(ROOT / 'libs', target_is_directory=True)
         fork = work / 'rust-fork'
         shutil.copytree(library.parent.with_name(library.parent.name + '-hosted'), fork)
+        subprocess.run(['git', 'apply', '--no-index', PATCH], cwd=fork / 'library', check=True)
         result = work / 'result'
         rustlib = result / 'lib/rustlib' / name
         lib = rustlib / 'lib'
@@ -101,7 +104,7 @@ def build(arch, twin, libc, libc_so, out):
         env = stage.clean_environment(work)
         cargo = subprocess.check_output(['rustup', 'which', 'cargo'], env=env, text=True).strip()
         flags = ['-Dwarnings', '-Cembed-bitcode=yes', '-Cdebuginfo=1',
-                 f'-Cmetadata=breenix_developer_{sha256(rustlib / "target.json")}_{commit}',
+                 f'-Cmetadata=breenix_developer_{sha256(rustlib / "target.json")}_{commit}_{sha256(PATCH)}',
                  # The last that matches wins. The names are those of Rust's own distribution.
                  f'--remap-path-prefix={ROOT}=/breenix', f'--remap-path-prefix={work}=/breenix',
                  f'--remap-path-prefix={fork}=/rustc/{commit}',
@@ -110,7 +113,7 @@ def build(arch, twin, libc, libc_so, out):
                    CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags))
         subprocess.run([cargo, 'build', '--release', '--target', name, '--target-dir', work / 'target',
                         '-Zbuild-std=std,panic_abort,panic_unwind,proc_macro,test',
-                        '-Zbuild-std-features=compiler-builtins-mem,panic-unwind'],
+                        '-Zbuild-std-features=backtrace,compiler-builtins-mem,panic-unwind'],
                        cwd=crate, env=dict(env, CARGO_PROFILE_RELEASE_PANIC='unwind'), check=True)
         for rlib in sorted((work / 'target' / name / 'release/deps').glob('lib*.rlib')):
             if not rlib.name.startswith('libdeveloper_sysroot-'):
@@ -154,7 +157,7 @@ def capture(arch, tools, library, bld, out):
     record.parent.mkdir(exist_ok=True)
     record.write_text(json.dumps({
         'arch': arch, 'fork_commit': k5['fork_commit'], 'driver': driver.name,
-        'files_sha256': {name: sha256(out / name) for name in files},
+        'patch_sha256': sha256(PATCH), 'files_sha256': {name: sha256(out / name) for name in files},
     }, indent=2, sort_keys=True) + '\n')
     return record
 
