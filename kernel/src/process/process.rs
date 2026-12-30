@@ -674,6 +674,8 @@ pub struct Process {
     /// those rows, or releases it once it is the last (#1321).
     pub address_space_release_deferred: bool,
 
+    /// The signal of the row's end was queued to its parent (`ProcessManager::signal_end`).
+    pub end_signalled: bool,
     /// What the row's parent is still owed (`ProcessManager::take_adopted`).
     pub adopted: Adopted,
 
@@ -737,9 +739,12 @@ impl Process {
     pub fn note_trace(&mut self) {
         let trace = self.trace.as_deref();
         let owes = trace.is_some_and(|trace| trace.owes_stop());
-        self.signals.thread.entry.set_traced(trace.is_some_and(|trace| trace.watches_calls()));
+        let step = trace.is_some_and(|trace| trace.step);
+        self.signals.thread.debug.set_step(step);
+        let steps = self.signals.thread.debug.stepped();
+        self.signals.thread.entry.set_traced(trace.is_some_and(|trace| trace.watches_calls()), steps);
         self.signals.set_owes(owes);
-        if trace.is_some_and(|trace| trace.leave) {
+        if trace.is_some_and(|trace| trace.leave || trace.stepped.is_some()) {
             self.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
         }
     }
@@ -791,6 +796,9 @@ impl Process {
         let former = trace.former.take().unwrap_or(own);
         let trap = !trace.seized && !trace.wants(event::EXEC);
         self.note_event(event::EXEC, former);
+        // The new program is not watched (ptrace(2) leaves this open; Linux 7.0).
+        self.signals.thread.debug.clear_slots();
+        self.note_trace();
         if trap {
             let from = Origin::From { code: SI_USER, process: self.id, user: self.cred.uid, word: 0 };
             self.signals.generate(SIGTRAP, from.read_by(self), false);
@@ -894,6 +902,7 @@ impl Process {
             vfork: None,
             exit_started: false,
             killed_by_exec: false,
+            end_signalled: false,
             exit_reclaim_room: None,
             exec_owner_pending: false,
             pending_old_page_tables: Vec::new(),

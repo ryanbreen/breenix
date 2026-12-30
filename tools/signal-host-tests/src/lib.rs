@@ -30,8 +30,12 @@ pub mod capability;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/process/seccomp.rs"]
 pub mod seccomp;
+// It carries the addresses that a debugger watches too, whose tests are there as well.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/ptrace.rs"]
+pub mod ptrace;
 pub mod process {
-    pub use crate::{capability, seccomp};
+    pub use crate::{capability, ptrace, seccomp};
     #[cfg(test)]
     pub use crate::restartable_wait::manager;
 }

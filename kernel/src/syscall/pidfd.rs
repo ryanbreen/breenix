@@ -43,6 +43,9 @@ struct Named {
     /// PROCESS_MANAGER is busy.
     row: Arc<ThreadSignals>,
     group: Arc<CpuAccount>,
+    /// It is the first thread of its process, whose number goes on with the process
+    /// when another thread executes a program.
+    first: bool,
 }
 
 /// Who polls a pidfd, whatever it names: each exit and each
@@ -84,7 +87,18 @@ impl PidFd {
 
     /// From now on it names `row`. PROCESS_MANAGER held.
     pub(crate) fn name(&self, row: &Process) {
-        self.named.call_once(|| Named { pid: row.id, row: row.signals.thread.clone(), group: row.cpu.clone() });
+        self.named.call_once(|| Named {
+            pid: row.id,
+            row: row.signals.thread.clone(),
+            group: row.cpu.clone(),
+            first: !row.is_non_leader_thread(),
+        });
+    }
+
+    /// Whether it tells of one thread's end. With PIDFD_THREAD too, the first thread's
+    /// is its process's, as Linux 7.0 answered: not when that thread alone has ended.
+    fn of_thread(&self) -> bool {
+        self.thread && self.named.get().is_some_and(|named| !named.first)
     }
 
     /// The row it names, or 0, the kernel's, which has none.
@@ -106,12 +120,13 @@ impl PidFd {
         let Some(named) = self.named.get() else {
             return Life::Running;
         };
-        let reaped = if self.thread {
+        let thread = self.of_thread();
+        let reaped = if thread {
             named.row.row_reaped.load(Ordering::Acquire)
         } else {
             named.group.reaped()
         };
-        published_life(self.thread, named.group.exited(), named.row.row_ended.load(Ordering::Acquire), reaped)
+        published_life(thread, named.group.exited(), named.row.row_ended.load(Ordering::Acquire), reaped)
     }
 }
 
@@ -169,7 +184,7 @@ impl IpcFile for PidFd {
     fn poll_events(&self) -> i16 {
         let exact = self.named.get().and_then(|named| {
             crate::process::try_manager()
-                .and_then(|guard| guard.as_ref().map(|manager| life(manager, named.pid, self.thread)))
+                .and_then(|guard| guard.as_ref().map(|manager| life(manager, named.pid, self.of_thread())))
         });
         readiness(exact, self.published())
     }

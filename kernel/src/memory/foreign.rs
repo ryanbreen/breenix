@@ -3,8 +3,14 @@
 //! bytes go through the kernel's direct map, a page at a time, with the
 //! permissions the process's own accesses have: a page it may not read is not
 //! read, and one it may not write is not written.
+//!
+//! A tracer, and a writer of /proc/PID/mem, are not held to these: `read_any`
+//! and `write_any` go where the process has a page at all. What they write into
+//! a private page that the process may not write, as into its code, is in a copy
+//! of the page for that process alone (`ProcessPageTable::own_page`). A shared
+//! page is written only through a mapping that can be written.
 
-use super::address_space::{AddressSpace, Lookup};
+use super::address_space::{AddressSpace, Lookup, Resolution};
 #[cfg(target_arch = "aarch64")]
 use super::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
 use super::fault::{self, Regime};
@@ -27,6 +33,70 @@ pub(crate) fn read(space: &AddressSpace, address: u64, buffer: &mut [u8]) -> boo
         // frame that cannot be freed meanwhile, and `buffer` is the kernel's.
         unsafe { core::ptr::copy_nonoverlapping(bytes, buffer.as_mut_ptr(), length) }
     })
+}
+
+/// `read`, whatever the protection of the page.
+pub(crate) fn read_any(space: &AddressSpace, address: u64, buffer: &mut [u8]) -> bool {
+    let length = buffer.len();
+    access(space, address, length, Access::Any, |bytes, _| {
+        // SAFETY: as in `read`.
+        unsafe { core::ptr::copy_nonoverlapping(bytes, buffer.as_mut_ptr(), length) }
+    })
+}
+
+/// `write`, and into a private page that the process may not write.
+pub(crate) fn write_any(space: &AddressSpace, address: u64, bytes: &[u8]) -> bool {
+    if write(space, address, bytes) {
+        return true;
+    }
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+    let offset = address as usize % PAGE;
+    if offset + bytes.len() > PAGE || !super::layout::is_valid_user_range(address, bytes.len()) {
+        return false;
+    }
+    let regime = Regime::foreign();
+    // Each round finds the page or brings it in, and reclaim can take it again.
+    for _ in 0..16 {
+        let end = fault::resolve(&regime, space, false, |mapping| {
+            let private = mapping.vma_at(address).map(|vma| !vma.flags.contains(super::vma::MmapFlags::SHARED));
+            let mut tables = space.tables();
+            let Some(table) = tables.table.as_deref_mut().filter(|_| private == Some(true)) else {
+                return Lookup::Signal(crate::signal::constants::SIGSEGV);
+            };
+            if table.leaf_under_mapping_lock(page).is_none() {
+                return Lookup::Unhandled;
+            }
+            if !table.owns_image_page(address) {
+                return Lookup::Signal(crate::signal::constants::SIGSEGV);
+            }
+            if !table.own_page(address, super::address_space::current_pid()) {
+                return Lookup::NoMemory;
+            }
+            let Some((frame, flags)) = table.leaf_under_mapping_lock(page) else {
+                return Lookup::Unhandled;
+            };
+            let to = super::physical_memory_offset().as_u64() + frame.start_address().as_u64() + offset as u64;
+            // SAFETY: the frame is this process's alone, as `own_page` left it,
+            // and stays mapped while the page-table lock is held.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), to as *mut u8, bytes.len()) };
+            if !flags.contains(PageTableFlags::NO_EXECUTE) {
+                super::anon_map::sync_for_execution([frame]);
+            }
+            Lookup::Resolved
+        });
+        match end {
+            Resolution::Resolved => return true,
+            Resolution::Unhandled => {
+                let brought = fault::mapping_fault(&regime, space, address, Access::Any, true, false);
+                if !fault::retried(false, brought) {
+                    return false;
+                }
+            }
+            Resolution::Busy => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Write `bytes` at `address`; they end in the same page. The caller may wait.
@@ -94,10 +164,10 @@ fn access(
             };
             let leaf = table.get_page_info(page);
             if let Some((frame, flags)) = leaf {
-                if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+                if if kind == Access::Any { !table.has_leaf_record(address) } else { !flags.contains(PageTableFlags::USER_ACCESSIBLE) } {
                     return false;
                 }
-                if kind == Access::Read || flags.contains(PageTableFlags::WRITABLE) && !is_cow_page(flags) {
+                if matches!(kind, Access::Read | Access::Any) || flags.contains(PageTableFlags::WRITABLE) && !is_cow_page(flags) {
                     let base = super::physical_memory_offset().as_u64() + frame.start_address().as_u64();
                     let runs = !flags.contains(PageTableFlags::NO_EXECUTE);
                     copy((base + offset as u64) as *mut u8, runs.then_some(frame));

@@ -8,20 +8,23 @@ mod signal {
 #[path = "../kernel/src/arch_impl/x86_64/breakpoint.rs"]
 mod breakpoint;
 
-use breakpoint::{from_userspace, PendingBreakpoint};
+use breakpoint::{from_userspace, PendingTrap};
 
+/// The siginfo is what Linux gave (`userspace/programs/src/debug_cases.x86_64.txt`, "breakpoint").
 #[test]
-fn breakpoint_handoff_uses_cpl3_and_reports_the_int3_address() {
+fn a_trap_of_a_program_is_handed_on_once() {
     assert!(!from_userspace(0x08));
     assert!(!from_userspace(0x09));
     assert!(!from_userspace(0x0a));
     assert!(from_userspace(0x23));
 
-    let pending = PendingBreakpoint::default();
+    let pending = PendingTrap::default();
     assert!(!pending.is_pending());
-    pending.record(0x401001);
+    pending.breakpoint();
     assert!(pending.is_pending());
-    assert_eq!(pending.take(), Some((5, 1, 0x401000)));
+    assert_eq!(pending.take(), Some((5, 128, 0)));
     assert!(!pending.is_pending());
     assert_eq!(pending.take(), None);
+    pending.trace(0x401001);
+    assert_eq!(pending.take(), Some((5, 2, 0x401001)));
 }

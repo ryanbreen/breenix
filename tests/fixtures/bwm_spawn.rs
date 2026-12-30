@@ -38,6 +38,13 @@ impl<T> Mutex<T> {
     pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
     pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> { self.0.try_lock().ok() }
 }
+/// `spin::Once`, for the addresses that a debugger watches: nobody has one here.
+pub struct Once<T>(std::sync::OnceLock<T>);
+impl<T> Default for Once<T> { fn default() -> Self { Self(std::sync::OnceLock::new()) } }
+impl<T> Once<T> {
+    pub fn call_once(&self, make: impl FnOnce() -> T) -> &T { self.0.get_or_init(make) }
+    pub fn get(&self) -> Option<&T> { self.0.get() }
+}
 mod ipc { pub mod fd { pub struct FdTableRef; } }
 mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) }

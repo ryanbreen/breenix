@@ -17,14 +17,18 @@ use crate::memory::address_space::AddressSpace;
 use crate::memory::foreign;
 use crate::process::process::Process;
 use crate::process::ptrace::{
-    self, event, option, request, Access, Call, Kind, Refused, Registers, Trace, What, Work, WORDS,
+    self, event, option, request, Access, Call, Ended as StepEnded, How, Kind, Own, Refused, Registers, Trace, What, Work,
+    FLOAT_WORDS, WORDS,
 };
 use crate::process::manager::{TraceEnd, TraceEnded};
 use crate::process::{with_process_manager, ProcessId, ProcessManager};
-use crate::signal::constants::{sig_mask, CLD_TRAPPED, NSIG, SA_NOCLDSTOP, SIGCHLD, SIGKILL, SIGSTOP};
+use crate::signal::constants::{sig_mask, CLD_TRAPPED, NSIG, SA_NOCLDSTOP, SIGCHLD, SIGKILL, SIGSTOP, SIGTRAP};
 use crate::signal::origin::Origin;
 use crate::signal::{SigInfo, ThreadSignals};
 use crate::task::thread::current_pid_ns;
+#[cfg(target_arch = "aarch64")]
+use crate::arch_impl::aarch64::debug;
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -37,6 +41,8 @@ pub trait UserContext {
     fn registers(&self) -> Registers;
     /// Only what user mode may set takes effect.
     fn set_registers(&mut self, registers: &Registers);
+    /// Whether the thread stops after one instruction.
+    fn set_step(&mut self, step: bool);
 }
 
 /// Where a register set keeps the program counter, the stack pointer, and a
@@ -83,7 +89,9 @@ macro_rules! general {
 impl UserContext for crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame {
     fn registers(&self) -> Registers {
         macro_rules! read {
-            ($($x:ident)*) => { [$(self.$x,)* crate::arch_impl::aarch64::context::read_sp_el0(), self.elr, self.spsr] };
+            ($($x:ident)*) => {
+                [$(self.$x,)* crate::arch_impl::aarch64::context::read_sp_el0(), self.elr, self.spsr & !debug::SPSR_STEP]
+            };
         }
         general!(read)
     }
@@ -99,6 +107,10 @@ impl UserContext for crate::arch_impl::aarch64::exception_frame::Aarch64Exceptio
         unsafe { crate::arch_impl::aarch64::context::write_sp_el0(registers[place::SP]) };
         self.elr = registers[place::PC];
         self.spsr = registers[33] & super::signal::USER_PSTATE_MASK;
+    }
+
+    fn set_step(&mut self, step: bool) {
+        self.spsr = self.spsr & !debug::SPSR_STEP | if step { debug::SPSR_STEP } else { 0 };
     }
 }
 
@@ -146,6 +158,11 @@ macro_rules! x86_context {
                     let _ = $crate::tls::set_user_fs_base(r[21]);
                 }
             }
+
+            fn set_step(&mut self, step: bool) {
+                const TRAP: u64 = x86_64::registers::rflags::RFlags::TRAP_FLAG.bits();
+                self.rflags = self.rflags & !TRAP | if step { TRAP } else { 0 };
+            }
         }
     };
 }
@@ -153,6 +170,40 @@ macro_rules! x86_context {
 pub(crate) use x86_context;
 #[cfg(target_arch = "x86_64")]
 x86_context!(super::handler::SyscallFrame,);
+
+/// The running thread's registers that are not in its frame.
+#[cfg(target_arch = "aarch64")]
+fn own_registers(_: u64) -> Own {
+    let state = crate::arch_impl::aarch64::fpsimd::capture();
+    let mut own = Own { tls: crate::arch_impl::aarch64::context::read_tls(), ..Own::default() };
+    for (words, register) in own.float.chunks_exact_mut(2).zip(state.vregs) {
+        (words[0], words[1]) = (register as u64, (register >> 64) as u64);
+    }
+    own.float[64] = u64::from(state.fpsr) | u64::from(state.fpcr) << 32;
+    own
+}
+
+#[cfg(target_arch = "aarch64")]
+fn set_own_registers(_: u64, own: &Own) {
+    let mut state = crate::signal::types::FpsimdContext::initial();
+    for (register, words) in state.vregs.iter_mut().zip(own.float.chunks_exact(2)) {
+        *register = u128::from(words[0]) | u128::from(words[1]) << 64;
+    }
+    (state.fpsr, state.fpcr) = (own.float[64] as u32, (own.float[64] >> 32) as u32);
+    crate::arch_impl::aarch64::fpsimd::restore(&state);
+    crate::arch_impl::aarch64::context::write_tls(own.tls);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn own_registers(tid: u64) -> Own {
+    let float = crate::arch_impl::x86_64::fpu::legacy_of(tid).unwrap_or([0; FLOAT_WORDS]);
+    Own { float, ..Own::default() }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn set_own_registers(tid: u64, own: &Own) {
+    crate::arch_impl::x86_64::fpu::set_legacy(tid, &own.float);
+}
 
 /// Whether a thread may be sent to user mode with these: on x86-64 a return
 /// to an address outside user space faults in the kernel (Intel SDM vol. 2,
@@ -184,6 +235,8 @@ struct Ended {
     kind: Kind,
     /// The registers that the tracer has set.
     registers: Option<Registers>,
+    /// The others, if it has set them.
+    own: Option<Own>,
     call: Call,
 }
 
@@ -244,6 +297,7 @@ fn stop(registers: Registers, choose: impl FnOnce(&mut Process) -> Option<Chosen
         GoOn(Option<Ended>),
     }
     let thread_id = crate::task::scheduler::current_thread_id()?;
+    let own = own_registers(thread_id);
     let mut choose = Some(choose);
     let mut given = None;
     let mut dropped = None;
@@ -272,7 +326,7 @@ fn stop(registers: Registers, choose: impl FnOnce(&mut Process) -> Option<Chosen
             let Some(chosen) = choose(row) else {
                 return Some(Next::GoOn(None));
             };
-            let own = (row.pid_ns.number(row.id) as u32, row.cred.user_ns.uid(row.cred.uid));
+            let sender = (row.pid_ns.number(row.id) as u32, row.cred.user_ns.uid(row.cred.uid));
             let stopped = row.job.stopped;
             let Some(trace) = row.trace.as_mut() else {
                 return Some(Next::GoOn(None));
@@ -284,7 +338,8 @@ fn stop(registers: Registers, choose: impl FnOnce(&mut Process) -> Option<Chosen
             {
                 shown[place::NUMBER] = chosen.call.number;
             }
-            trace.enter(chosen.kind, chosen.what, stopped, own, shown, chosen.call);
+            trace.enter(chosen.kind, chosen.what, stopped, sender, shown, chosen.call);
+            trace.own = own;
             row.note_trace();
             if chosen.kind == Kind::Group {
                 crate::signal::delivery::note_thread_held(manager, pid);
@@ -311,6 +366,9 @@ fn stop(registers: Registers, choose: impl FnOnce(&mut Process) -> Option<Chosen
     if !unblock_self() {
         crate::signal::delivery::abandon_syscall_return();
     }
+    if let Some(own) = ended.as_ref().and_then(|ended| ended.own.as_ref()) {
+        set_own_registers(thread_id, own);
+    }
     ended
 }
 
@@ -321,15 +379,16 @@ type RowTrace = alloc::boxed::Box<Trace<ProcessId>>;
 fn end_stop(row: &mut Process, given: Option<SigInfo>) -> Option<(Ended, Option<RowTrace>)> {
     let killed = killed(row);
     let Some(trace) = row.trace.as_mut() else {
-        return Some((Ended { kind: Kind::Event, registers: None, call: Call::default() }, None));
+        return Some((Ended { kind: Kind::Event, registers: None, own: None, call: Call::default() }, None));
     };
     if !killed && !trace.may_leave_stop() {
         return None;
     }
     let stop = trace.leave_stop()?;
     let gone = trace.gone;
+    let own = trace.own.changed.then_some(trace.own);
     let answer = stop.answer.unwrap_or(0);
-    if stop.kind == Kind::Signal && answer != 0 && !killed {
+    if matches!(stop.kind, Kind::Signal | Kind::Step) && answer != 0 && !killed {
         // The signal the tracer saw, as it left it, or another in its place,
         // which then comes from the tracer (ptrace(2), PTRACE_CONT).
         let info = match (stop.info, given) {
@@ -347,7 +406,7 @@ fn end_stop(row: &mut Process, given: Option<SigInfo>) -> Option<(Ended, Option<
     let trace = if gone { row.trace.take() } else { None };
     row.note_trace();
     let registers = stop.changed.then_some(stop.registers);
-    Some((Ended { kind: stop.kind, registers, call: stop.call }, trace))
+    Some((Ended { kind: stop.kind, registers, own, call: stop.call }, trace))
 }
 
 /// Tell the tracer of `pid`'s row that its thread has stopped: SIGCHLD,
@@ -376,6 +435,11 @@ fn traced() -> bool {
 /// tracer of everything it is owed, one stop after another, up to a signal
 /// that the tracer lets through, which the caller then delivers.
 pub fn report(frame: &mut impl UserContext) {
+    if let Some(thread) = crate::task::thread::current_thread_signals() {
+        take_step_back(thread, frame);
+        #[cfg(target_arch = "x86_64")]
+        look(thread, frame);
+    }
     while traced() {
         let registers = frame.registers();
         let mut shown = registers;
@@ -388,7 +452,7 @@ pub fn report(frame: &mut impl UserContext) {
         let ended = stop(registers, |row| choose_report(row, &shown));
         let Some(ended) = ended else { return };
         let Some(mut now) = ended.registers else { continue };
-        if ended.kind == Kind::Leave && interrupted.is_some() {
+        if matches!(ended.kind, Kind::Leave | Kind::Step) && interrupted.is_some() {
             // The call is made once more, unless the tracer had it end.
             if [place::PC, place::RESULT].iter().all(|&at| now[at] == shown[at]) {
                 now[place::PC] = registers[place::PC];
@@ -401,18 +465,66 @@ pub fn report(frame: &mut impl UserContext) {
     }
 }
 
+/// The trap flag of a step is not the program's: its registers are without it
+/// for its tracer, a handler, and a child.
+fn take_step_back(thread: &ThreadSignals, frame: &mut impl UserContext) {
+    if thread.debug.flagged() {
+        frame.set_step(false);
+        thread.debug.set_flagged(false);
+    }
+}
+
+/// A thread that is watched has run one instruction, or a call: it stops if that
+/// changed something its tracer watches (`ptrace::watch`).
+#[cfg(target_arch = "x86_64")]
+fn look(thread: &ThreadSignals, frame: &impl UserContext) {
+    let Some(watch) = thread.debug.slots().filter(|_| thread.debug.has_ended()) else { return };
+    let read = |at: u64, bytes: &mut [u8]| read_user_bytes(bytes.as_mut_ptr(), at, bytes.len()).is_ok();
+    if watch.look(frame.registers()[place::PC], read) {
+        thread.step_ended(StepEnded::Watch as u32);
+    }
+}
+
+/// The last thing before user mode, once nothing more is to be told: a thread
+/// that its tracer steps gets the processor's trap after one instruction. A
+/// program that has set the trap flag itself keeps it.
+fn arm_step(frame: &mut impl UserContext) {
+    let Some(thread) = crate::task::thread::current_thread_signals().filter(|thread| thread.debug.any()) else {
+        return;
+    };
+    #[cfg(target_arch = "aarch64")]
+    debug::load(thread);
+    if thread.debug.stepped() {
+        frame.set_step(true);
+        thread.debug.set_flagged(true);
+    }
+}
+
 /// The next stop of `row`'s thread on its return to user mode. `shown` is what
 /// its registers are at the end of its call.
 fn choose_report(row: &mut Process, shown: &Registers) -> Option<Chosen> {
     crate::signal::delivery::check_and_fire_alarm(row);
     crate::signal::delivery::collect_itimer_signals(row);
     let signal = row.signals.next_traced_signal();
-    let trace = row.trace.as_ref()?;
+    let step = StepEnded::from_word(row.signals.thread.take_step_end());
+    // One SIGTRAP tells of a call's end: the one of an exec is there already.
+    let trap = row.signals.pending() & sig_mask(SIGTRAP) != 0;
+    let trace = row.trace.as_mut()?;
+    if let Some(step) = step {
+        trace.step_ended(step);
+    }
+    if trap && trace.stepped == Some(StepEnded::Call) {
+        trace.stepped = None;
+    }
+    let trace = &*trace;
     let inside = |kind, what| Chosen { kind, what, call: trace.call, registers: None, info: None };
     let outside = |kind, what| Chosen { call: Call { number: NO_CALL, ..Call::default() }, ..inside(kind, what) };
     Some(match trace.work(signal.is_some())? {
         Work::Event(event, message) => inside(Kind::Event, What::Event(event, message)),
         Work::Leave => Chosen { registers: Some(*shown), ..inside(Kind::Leave, What::Call) },
+        Work::Step(ended) => {
+            Chosen { registers: Some(*shown), ..outside(Kind::Step, What::Step(ended, shown[place::PC])) }
+        }
         Work::Group => outside(Kind::Group, What::Group),
         Work::Signal => {
             let signal = signal?;
@@ -423,9 +535,9 @@ fn choose_report(row: &mut Process, shown: &Registers) -> Option<Chosen> {
 }
 
 /// Whether `report` has more to tell once the caller has delivered what the
-/// tracer let through.
-pub fn owes_more() -> bool {
-    traced()
+/// tracer let through. If not, `frame` is made ready for user mode.
+pub fn owes_more(frame: &mut impl UserContext) -> bool {
+    let owes = traced()
         && crate::task::scheduler::current_thread_id().is_some_and(|tid| {
             with_process_manager(|manager| {
                 let (_, row) = manager.find_process_by_thread(tid)?;
@@ -434,7 +546,11 @@ pub fn owes_more() -> bool {
             })
             .flatten()
             .unwrap_or(false)
-        })
+        });
+    if !owes {
+        arm_step(frame);
+    }
+    owes
 }
 
 /// What becomes of a system call whose thread has filters or a tracer.
@@ -464,6 +580,10 @@ pub fn before_call(thread: &ThreadSignals, frame: &mut impl UserContext, number:
 
 fn admit(thread: &ThreadSignals, frame: &mut impl UserContext, number: u64) -> Entry {
     let mut number = number;
+    if thread.debug.stepped() {
+        take_step_back(thread, frame);
+        thread.step_ended(StepEnded::Call as u32);
+    }
     if thread.entry.traced() {
         // A wait with a deadline is made again as restart_syscall(2), which
         // has no arguments of its own here: the call itself goes on.
@@ -699,8 +819,9 @@ fn perform(request: u64, pid: ProcessId, addr: u64, data: u64) -> Result<u64, u6
         request::SEIZE => attach(pid, Some(data as u32)),
         request::INTERRUPT => ask_for_trap(pid),
         request::KILL => kill(pid),
-        request::CONT => resume(pid, false, data),
-        request::SYSCALL => resume(pid, true, data),
+        request::CONT => resume(pid, How::On, data),
+        request::SYSCALL => resume(pid, How::Calls, data),
+        request::SINGLESTEP => resume(pid, How::Step, data),
         request::DETACH => detach(pid, data),
         request::LISTEN => locked(|manager| {
             let row = tracee(manager, pid)?;
@@ -768,21 +889,39 @@ fn perform(request: u64, pid: ProcessId, addr: u64, data: u64) -> Result<u64, u6
             let registers = copy_from_user(data as *const Registers)?;
             at_stop(pid, |stop| set_registers(stop, registers))
         }),
+        #[cfg(target_arch = "x86_64")]
+        GETFPREGS => own_of(pid, |own| own.float).and_then(|float| put(data, &float)),
+        #[cfg(target_arch = "x86_64")]
+        SETFPREGS => at_stop(pid, |_| Ok(())).and_then(|()| {
+            let words = copy_from_user(data as *const [u64; FLOAT_WORDS])?;
+            change_set(pid, NT_PRFPREG, &words, 8 * FLOAT_WORDS)
+        }),
+        #[cfg(target_arch = "x86_64")]
+        PEEKUSER => user_word(pid, addr, None).and_then(|word| put(data, &word)),
+        #[cfg(target_arch = "x86_64")]
+        POKEUSER => user_word(pid, addr, Some(data)),
         request::PEEKTEXT | request::PEEKDATA => peek(pid, addr).and_then(|word| put(data, &word)),
         request::POKETEXT | request::POKEDATA => {
             let space = memory_of(pid)?;
             word_spans(addr)
                 .into_iter()
                 .flatten()
-                .all(|(at, from, length)| foreign::write(&space, at, &data.to_ne_bytes()[from..from + length]))
+                .all(|(at, from, length)| foreign::write_any(&space, at, &data.to_ne_bytes()[from..from + length]))
                 .then_some(0)
                 .ok_or(errno(EIO))
         }
-        // Single steps, breakpoints, and the rest of what a debugger needs.
         _ => at_stop(pid, |_| Err(errno(EIO))),
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+const PEEKUSER: u64 = 3;
+#[cfg(target_arch = "x86_64")]
+const POKEUSER: u64 = 6;
+#[cfg(target_arch = "x86_64")]
+const GETFPREGS: u64 = 14;
+#[cfg(target_arch = "x86_64")]
+const SETFPREGS: u64 = 15;
 #[cfg(target_arch = "x86_64")]
 const GETREGS: u64 = 12;
 #[cfg(target_arch = "x86_64")]
@@ -882,13 +1021,15 @@ fn signal_or_none(signal: u64) -> Result<u32, u64> {
     if signal <= u64::from(NSIG) { Ok(signal as u32) } else { Err(errno(EIO)) }
 }
 
-/// PTRACE_CONT, and PTRACE_SYSCALL with `calls`.
-fn resume(pid: ProcessId, calls: bool, signal: u64) -> Result<u64, u64> {
+/// PTRACE_CONT, PTRACE_SYSCALL, and PTRACE_SINGLESTEP.
+fn resume(pid: ProcessId, how: How, signal: u64) -> Result<u64, u64> {
+    #[cfg(target_arch = "x86_64")]
+    remember(pid)?;
     locked(|manager| {
         let from = sender(manager, pid)?;
         let row = stopped_row(manager, pid)?;
         let signal = signal_or_none(signal)?;
-        row.trace.as_mut().ok_or(errno(ESRCH))?.resume(calls, signal, from).map_err(refused)?;
+        row.trace.as_mut().ok_or(errno(ESRCH))?.resume(how, signal, from).map_err(refused)?;
         row.note_trace();
         Ok(row.main_thread.as_ref().map(|thread| thread.id))
     })
@@ -898,6 +1039,9 @@ fn resume(pid: ProcessId, calls: bool, signal: u64) -> Result<u64, u64> {
 impl TraceEnded {
     pub(crate) fn settle(self) {
         drop(self.trace);
+        if let Some(thread) = self.signal_wake {
+            crate::task::scheduler::wake_for_signal(thread, true);
+        }
         if let Some(told) = self.told {
             crate::task::process_task::wake_group_parent(told, self.pid);
         }
@@ -982,7 +1126,7 @@ fn syscall_info(pid: ProcessId, room: u64, at: u64) -> Result<u64, u64> {
                 bytes[32] = u8::from((-4095..0).contains(&(value as i64)));
                 (2, 33)
             }
-            Kind::Event | Kind::Signal | Kind::Group => (0, 24),
+            Kind::Event | Kind::Signal | Kind::Step | Kind::Group => (0, 24),
         };
         bytes[0] = op;
         bytes[4..8].copy_from_slice(&place::AUDIT_ARCH.to_ne_bytes());
@@ -994,6 +1138,12 @@ fn syscall_info(pid: ProcessId, room: u64, at: u64) -> Result<u64, u64> {
 }
 
 const NT_PRSTATUS: u64 = 1;
+const NT_PRFPREG: u64 = 2;
+const NT_ARM_TLS: u64 = 0x401;
+#[cfg(target_arch = "aarch64")]
+const NT_ARM_HW_BREAK: u64 = 0x402;
+#[cfg(target_arch = "aarch64")]
+const NT_ARM_HW_WATCH: u64 = 0x403;
 #[cfg(target_arch = "aarch64")]
 const NT_ARM_SYSTEM_CALL: u64 = 0x404;
 
@@ -1025,41 +1175,210 @@ fn set_registers(stop: &mut ptrace::Stop, registers: Registers) -> Result<u64, u
 fn register_set(pid: ProcessId, kind: u64, at: u64, set: bool) -> Result<u64, u64> {
     at_stop(pid, |_| Ok(()))?;
     let mut vector: IoVec = copy_from_user(at as *const IoVec)?;
-    let unit = match kind {
-        NT_PRSTATUS => 8,
+    let (unit, size) = match kind {
+        NT_PRSTATUS => (8, WORDS * 8),
+        NT_PRFPREG => (if cfg!(target_arch = "x86_64") { 8 } else { 4 }, FLOAT_WORDS * 8),
         #[cfg(target_arch = "aarch64")]
-        NT_ARM_SYSTEM_CALL => 4,
+        NT_ARM_TLS => (8, 8),
+        #[cfg(target_arch = "aarch64")]
+        NT_ARM_SYSTEM_CALL => (4, 4),
+        #[cfg(target_arch = "aarch64")]
+        NT_ARM_HW_BREAK | NT_ARM_HW_WATCH => (4, hardware::BYTES),
         _ => return Err(errno(EINVAL)),
     };
     if vector.iov_len % unit != 0 {
         return Err(errno(EINVAL));
     }
-    let mut words = at_stop(pid, |stop| {
-        Ok(match kind {
-            NT_PRSTATUS => stop.registers,
-            _ => {
-                let mut words = [0; WORDS];
-                words[0] = u64::from(stop.call.number as u32);
-                words
-            }
-        })
-    })?;
-    let size = if kind == NT_PRSTATUS { WORDS * 8 } else { 4 };
+    let mut words = get_set(pid, kind)?;
     let length = size.min(vector.iov_len as usize);
     if set {
         read_user_bytes(words.as_mut_ptr().cast(), vector.iov_base, length)?;
-        at_stop(pid, |stop| {
-            if kind == NT_PRSTATUS {
-                return set_registers(stop, words);
-            }
-            stop.call.number = words[0] as u32 as i32 as i64 as u64;
-            Ok(0)
-        })?;
+        change_set(pid, kind, &words, length)?;
     } else {
         write_user_bytes(vector.iov_base, words.as_ptr().cast(), length)?;
     }
     vector.iov_len = length as u64;
     put(at, &vector)
+}
+
+/// Room for any register set.
+type AnySet = [u64; FLOAT_WORDS];
+
+/// The register set `kind` of `pid`, which is in a stop.
+fn get_set(pid: ProcessId, kind: u64) -> Result<AnySet, u64> {
+    let mut words = [0; FLOAT_WORDS];
+    #[cfg(target_arch = "aarch64")]
+    if let Some(kind) = hardware::kind(kind) {
+        return locked(|manager| {
+            hardware::read(kind, stopped_row(manager, pid)?.signals.thread.debug.all_slots(), &mut words);
+            Ok(words)
+        });
+    }
+    if matches!(kind, NT_PRFPREG | NT_ARM_TLS) {
+        return own_of(pid, |own| if kind == NT_PRFPREG { own.float } else { words[0] = own.tls; words });
+    }
+    at_stop(pid, |stop| {
+        if kind == NT_PRSTATUS {
+            words[..WORDS].copy_from_slice(&stop.registers);
+        } else {
+            words[0] = u64::from(stop.call.number as u32);
+        }
+        Ok(words)
+    })
+}
+
+/// Set it, from `words`, of which the first `length` bytes are the tracer's.
+fn change_set(pid: ProcessId, kind: u64, words: &AnySet, _length: usize) -> Result<u64, u64> {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(kind) = hardware::kind(kind) {
+        let slots = hardware::asked(kind, words, _length)?;
+        let room = Box::try_new(crate::signal::types::Slots::default()).map_err(|_| errno(ENOMEM))?;
+        return locked(|manager| {
+            stopped_row(manager, pid)?.signals.thread.debug.change_slots(room, |all| {
+                slots.iter().enumerate().for_each(|(n, slot)| slot.iter().for_each(|&slot| all.set(kind, n, slot)));
+            });
+            Ok(0)
+        });
+    }
+    if matches!(kind, NT_PRFPREG | NT_ARM_TLS) {
+        return own_of(pid, |own| {
+            if kind == NT_PRFPREG {
+                own.float = *words;
+            } else {
+                own.tls = words[0];
+            }
+            own.changed = true;
+            0
+        });
+    }
+    at_stop(pid, |stop| {
+        if kind == NT_PRSTATUS {
+            let mut registers = [0; WORDS];
+            registers.copy_from_slice(&words[..WORDS]);
+            return set_registers(stop, registers);
+        }
+        stop.call.number = words[0] as u32 as i32 as i64 as u64;
+        Ok(0)
+    })
+}
+
+/// Run `f` with the registers of `pid`, in a stop, that are not in its frame.
+fn own_of<T>(pid: ProcessId, f: impl FnOnce(&mut Own) -> T) -> Result<T, u64> {
+    locked(|manager| {
+        let trace = tracee(manager, pid)?.trace.as_mut().ok_or(errno(ESRCH))?;
+        trace.stopped().map_err(refused)?;
+        Ok(f(&mut trace.own))
+    })
+}
+
+/// NT_ARM_HW_BREAK and NT_ARM_HW_WATCH: `struct user_hwdebug_state`, a word
+/// with how many addresses the processor has and which version of them, a word
+/// of nothing, and an address and a control word for each.
+#[cfg(target_arch = "aarch64")]
+mod hardware {
+    use super::{debug, errno, AnySet, EINVAL, FLOAT_WORDS};
+    use crate::process::ptrace::slots::{checked, Kind, Slots, ROOM};
+    use alloc::vec::Vec;
+
+    pub const BYTES: usize = 8 + 16 * ROOM;
+    const _: () = assert!(BYTES <= 8 * FLOAT_WORDS);
+
+    pub fn kind(set: u64) -> Option<Kind> {
+        match set {
+            super::NT_ARM_HW_BREAK => Some(Kind::Break),
+            super::NT_ARM_HW_WATCH => Some(Kind::Watch),
+            _ => None,
+        }
+    }
+
+    pub fn read(kind: Kind, slots: Option<&Slots>, words: &mut AnySet) {
+        words[0] = debug::slots_of(kind) as u64 | u64::from(debug::version()) << 8;
+        for (n, words) in words[1..].chunks_exact_mut(2).take(ROOM).enumerate() {
+            words.copy_from_slice(&slots.map_or([0; 2], |slots| slots.get(kind, n)));
+        }
+    }
+
+    /// What the tracer asks for in the first `length` bytes: EINVAL for more
+    /// than there is, or an address that no program is stopped at.
+    pub fn asked(kind: Kind, words: &AnySet, length: usize) -> Result<Vec<Option<[u64; 2]>>, u64> {
+        let mut slots = crate::ipc::sysv::state::try_vec(ROOM, None).map_err(errno)?;
+        for (n, pair) in words[1..].chunks_exact(2).take(ROOM).enumerate() {
+            if 8 + 16 * n + 12 > length {
+                break;
+            }
+            let slot = checked(kind, pair[0], pair[1] as u32, crate::memory::layout::USER_STACK_REGION_END);
+            let slot = slot.filter(|slot| n < debug::slots_of(kind) || slot[1] == 0).ok_or(errno(EINVAL))?;
+            slots[n] = (n < debug::slots_of(kind)).then_some(slot);
+        }
+        Ok(slots)
+    }
+}
+
+/// PTRACE_PEEKUSER and PTRACE_POKEUSER of x86-64: a word of `struct user`, of
+/// which there are the general registers and the debug registers.
+#[cfg(target_arch = "x86_64")]
+fn user_word(pid: ProcessId, at: u64, to: Option<u64>) -> Result<u64, u64> {
+    use crate::process::ptrace::watch;
+    /// offsetof(struct user, u_debugreg), and the size of the whole, as the libc
+    /// crate's ABI bindings have them.
+    const DEBUG: usize = 848;
+    const SIZE: usize = 912;
+    let at = at as usize;
+    if at % 8 != 0 || at >= SIZE {
+        return Err(errno(EIO));
+    }
+    if at < WORDS * 8 {
+        return at_stop(pid, |stop| {
+            let Some(value) = to else { return Ok(stop.registers[at / 8]) };
+            let mut registers = stop.registers;
+            registers[at / 8] = value;
+            set_registers(stop, registers)
+        });
+    }
+    let Some(n) = at.checked_sub(DEBUG).map(|at| at / 8) else {
+        return at_stop(pid, |_| if to.is_some() { Err(errno(EIO)) } else { Ok(0) });
+    };
+    let Some(value) = to else {
+        return locked(|manager| {
+            let row = stopped_row(manager, pid)?;
+            Ok(match row.signals.thread.debug.all_slots() {
+                Some(watch) => watch.get(n).unwrap_or(0),
+                None => watch::Watch::default().get(n).unwrap_or(0),
+            })
+        });
+    };
+    let room = Box::try_new(watch::Watch::default()).map_err(|_| errno(ENOMEM))?;
+    locked(|manager| {
+        let row = stopped_row(manager, pid)?;
+        let set = |all: &watch::Watch| all.set(n, value, crate::memory::layout::USER_STACK_REGION_END);
+        row.signals.thread.debug.change_slots(room, set).map_err(|refused| match refused {
+            watch::Refused::Missing => errno(EIO),
+            watch::Refused::Wrong => errno(EINVAL),
+        })?;
+        row.note_trace();
+        Ok(0)
+    })
+}
+
+/// `pid` is about to go on: what is now at the addresses that its tracer watches
+/// is what the program had there.
+#[cfg(target_arch = "x86_64")]
+fn remember(pid: ProcessId) -> Result<(), u64> {
+    let thread = locked(|manager| {
+        let thread = &stopped_row(manager, pid)?.signals.thread;
+        Ok(thread.debug.slots().is_some().then(|| thread.clone()))
+    })?;
+    if let Some(thread) = thread {
+        let space = memory_of(pid)?;
+        if let Some(watch) = thread.debug.slots() {
+            watch.remember(|at, bytes| {
+                let first = (foreign::PAGE - at as usize % foreign::PAGE).min(bytes.len());
+                let (head, tail) = bytes.split_at_mut(first);
+                foreign::read_any(&space, at, head) && (tail.is_empty() || foreign::read_any(&space, at + first as u64, tail))
+            });
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1090,7 +1409,7 @@ fn peek(pid: ProcessId, addr: u64) -> Result<u64, u64> {
     let space = memory_of(pid)?;
     let mut word = [0u8; 8];
     for (at, from, length) in word_spans(addr).into_iter().flatten() {
-        if !foreign::read(&space, at, &mut word[from..from + length]) {
+        if !foreign::read_any(&space, at, &mut word[from..from + length]) {
             return Err(errno(EIO));
         }
     }

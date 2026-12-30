@@ -95,5 +95,6 @@ fn permitted(prot: Protection, access: Access) -> bool {
         Access::Read => prot.contains(Protection::READ) || prot.contains(Protection::WRITE),
         Access::Write => prot.contains(Protection::WRITE),
         Access::Execute => prot.contains(Protection::EXEC),
+        Access::Any => prot != Protection::NONE,
     }
 }

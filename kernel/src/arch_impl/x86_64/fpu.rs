@@ -166,14 +166,16 @@ impl FpuState {
             .as_mut()
             .expect("user thread xstate scratch")
             .bytes_mut()[..length];
-        if crate::syscall::userptr::read_user_bytes(standard.as_mut_ptr(), addr, length).is_err()
-            || !layout.import(
-                self.replacement.bytes_mut(),
-                standard,
-                extended,
-                xstate::mxcsr_mask(),
-            )
-        {
+        crate::syscall::userptr::read_user_bytes(standard.as_mut_ptr(), addr, length).is_ok()
+            && self.import_standard(length, live)
+    }
+
+    /// Take the first `length` bytes of the `standard` image, all of it or its
+    /// legacy area, for the thread's state.
+    fn import_standard(&mut self, length: usize, live: bool) -> bool {
+        let standard = &mut self.standard.as_mut().expect("user thread xstate scratch").bytes_mut()[..length];
+        let extended = length > LEGACY_SIZE;
+        if !xstate::layout().import(self.replacement.bytes_mut(), standard, extended, xstate::mxcsr_mask()) {
             return false;
         }
         if !live {
@@ -381,6 +383,40 @@ pub fn import_signal(tid: u64, addr: u64, extended: bool) -> bool {
         };
         current.fpu_mut().import(addr, extended, is_live(tid))
     })
+}
+
+/// The x87 and SSE state of thread `tid`, the current one, as FXSAVE has it: a
+/// `struct user_fpregs_struct`.
+pub fn legacy_of(tid: u64) -> Option<[u64; LEGACY_SIZE / 8]> {
+    export_signal(tid, |image| {
+        let mut words = [0; LEGACY_SIZE / 8];
+        for (word, bytes) in words.iter_mut().zip(image.chunks_exact(8)) {
+            *word = u64::from_ne_bytes(bytes.try_into().unwrap_or_default());
+        }
+        words
+    })
+}
+
+/// Set it, and leave the rest of the extended state as it is.
+pub fn set_legacy(tid: u64, words: &[u64; LEGACY_SIZE / 8]) {
+    /// Where the bytes that the processor does not define begin.
+    const DEFINED: usize = 416;
+    crate::arch_without_interrupts(|| {
+        let Some(current) = crate::per_cpu::current_thread().filter(|thread| thread.id == tid) else { return };
+        let live = is_live(tid);
+        let state = current.fpu_mut();
+        let length = state.export(live).len();
+        if let Some(standard) = state.standard.as_mut() {
+            let bytes = standard.bytes_mut();
+            for (to, word) in bytes[..DEFINED].chunks_exact_mut(8).zip(words) {
+                to.copy_from_slice(&word.to_ne_bytes());
+            }
+            if length > LEGACY_SIZE {
+                bytes[LEGACY_SIZE] |= xstate_layout::BASELINE as u8;
+            }
+        }
+        state.import_standard(length, live);
+    });
 }
 
 pub fn reset_current() {

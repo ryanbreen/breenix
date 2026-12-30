@@ -228,7 +228,7 @@ extern "C" fn x86_user_work_continue() -> ! {
         crate::syscall::ptrace::report(&mut user);
         if deliver_x86(&mut user) {
             crate::signal::delivery::hold_stopped_thread_on_syscall_return();
-        } else if !crate::syscall::ptrace::owes_more() {
+        } else if !crate::syscall::ptrace::owes_more(&mut user) {
             break;
         }
     }

@@ -9,9 +9,18 @@ and `kernel/src/arch_impl/aarch64/syscall_entry.rs` (ARM64).
 | Return | The check of what a thread owes before user mode returns at once, as before, when there is nothing. The loop behind it, now a cold function (`work_before_ring3`, `work_before_el0`), also reports the thread's stops. | The end of a call, an event inside it, and a signal are reported when the call is over and before user mode runs. The thread's "look again" word, which signals set already, says so. |
 | exit and exit_group | A thread that is traced reports its exit first. | The tracer reads its registers and memory while it still has them. |
 
+## Breakpoints and steps
+
+| Place | What changed | Why there |
+|---|---|---|
+| Entry | The same word has a third bit, set while a tracer steps the thread. | The processor does not trap at the end of a system call, so the kernel ends the step there. |
+| Return | The loop behind the check gets the frame when nothing more is owed, and sets the trap after one instruction in it. | A step begins with the registers that the thread goes on with. |
+| A switch on ARM64 | `fpsimd::load_incoming` tests one word of the incoming thread, and loads its debug registers when that is set. | Each CPU has them for whichever thread it runs. |
+| `#DB` and `#BP` on x86-64 (`interrupts.rs`) | They note the end of a step, or the SIGTRAP that is due, and ask for the return path that signals take. They log nothing now. | They run in the thread's own context, and neither may take the process manager's lock. |
+
 ## Cost on the path
 
-Entry has no new test. The return has none either, and the check no longer saves the registers that only its loop
+Entry has no new test, and a switch on ARM64 one load. The return has none either, and the check no longer saves the registers that only its loop
 uses. There is no logging, lock, allocation, formatting, page-table work, or I/O on the path of a thread that nobody traces.
 [ptrace](../users/ptrace.md#cost) has the numbers for ARM64. x86-64 is not measured.
 

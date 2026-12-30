@@ -135,6 +135,8 @@ pub(crate) struct TraceEnded {
     pub(crate) thread: Option<u64>,
     /// The threads of the tracer's process, and of the parent's.
     pub(crate) waiters: [Option<ChildWaiters>; 2],
+    /// A thread of the tracer that takes the signal of the tracee's end.
+    pub(crate) signal_wake: Option<u64>,
     /// The parent hears of an end that its tracer was to hear of first.
     pub(crate) told: Option<GroupExited>,
 }
@@ -670,6 +672,8 @@ impl ProcessManager {
             row.children.append(&mut leader_row.children);
         }
         row.exec_owner_pending = true;
+        // Nobody has the number that the row had (`syscall::pidfd`).
+        row.signals.thread.row_reaped.store(true, core::sync::atomic::Ordering::Release);
         row.id = leader;
         row.thread_group_id = None;
         if let Some(thread) = row.main_thread.as_mut() {
@@ -1115,6 +1119,7 @@ impl ProcessManager {
         if let Some(row) = self.processes.live_row(&leader) {
             row.cpu.mark_exited();
         }
+        let _ = self.signal_tracer(leader);
         crate::syscall::pidfd::ended_or_reaped();
         true
     }
@@ -1133,11 +1138,48 @@ impl ProcessManager {
         for pids in core::iter::successors(Some(pids), |pids| pids.parent()).take_while(|pids| !pids.is_first()) {
             let Some(first) = pids.init().filter(|&first| self.publish_end(first)) else { continue };
             if !self.held_for_tracer(first) {
+                let _ = self.signal_end(first);
                 if let Some(row) = self.processes.live_row_mut(&first) {
                     row.adopted = row.adopted.max(Adopted::Untold);
                 }
             }
         }
+    }
+
+    /// Queue the signal of `child`'s end to its parent, once, and name the thread to wake
+    /// for it. The hold of PROCESS_MANAGER that shows an end to a wait and a pidfd queues
+    /// its signals, the parent's here and a tracer's in `signal_tracer`. The wake may
+    /// come later: whoever makes it asks here again.
+    fn signal_end(&mut self, child: ProcessId) -> Option<u64> {
+        let row = self.processes.live_row_mut(&child)?;
+        let parent = row.parent?;
+        if core::mem::replace(&mut row.end_signalled, true) {
+            let signal = u32::from(row.exit_signal);
+            return self.signal_wake(parent, signal);
+        }
+        let info = crate::signal::delivery::child_exit_info(row);
+        self.queue_end_signal(parent, child, info)
+    }
+
+    /// The same for the tracer of `pid`'s row, if it has ended and the tracer has not been
+    /// woken for that yet: SIGCHLD to the thread that traces. A tracer that is the parent
+    /// gets the parent's.
+    pub(crate) fn signal_tracer(&mut self, pid: ProcessId) -> Option<u64> {
+        if !super::ptrace::any() || !self.held_for_tracer(pid) || self.leader_waits_for_group(pid) {
+            return None;
+        }
+        let row = self.processes.live_row_mut(&pid).filter(|row| row.is_terminated())?;
+        let info = crate::signal::delivery::child_exit_info(row);
+        let trace = row.trace.as_mut().filter(|trace| !trace.end_told)?;
+        let tracer = trace.tracer.thread;
+        let queued = core::mem::replace(&mut trace.end_signalled, true);
+        if !self.get_process(tracer).is_some_and(|tracer| !tracer.is_terminated()) {
+            return None;
+        }
+        if queued {
+            return self.signal_wake(tracer, crate::signal::constants::SIGCHLD);
+        }
+        self.queue_process_signal(tracer, crate::signal::constants::SIGCHLD, info)
     }
 
     /// Nobody waits for `child`, a process that has ended, if its parent declines zombies
@@ -1279,6 +1321,7 @@ impl ProcessManager {
     /// tracee in a stop keeps the ended trace (`Trace::gone`) until it has taken
     /// its answer.
     pub(crate) fn end_trace(&mut self, pid: ProcessId, end: TraceEnd) -> Option<TraceEnded> {
+        let signal_wake = if matches!(end, TraceEnd::LetGo(..)) { self.signal_tracer(pid) } else { None };
         let row = self.processes.live_row_mut(&pid)?;
         let ended = row.is_terminated();
         let trace = row.trace.as_deref_mut().filter(|trace| !trace.gone)?;
@@ -1291,6 +1334,7 @@ impl ProcessManager {
                     taken = row.trace.take();
                 }
                 row.signals.set_traced(false);
+                row.signals.thread.debug.clear_slots();
                 // Stopped with its process again, as its other threads are.
                 row.signals.thread.mirror.set_job_stopped(row.job.stopped.is_some());
                 row.note_trace();
@@ -1304,7 +1348,7 @@ impl ProcessManager {
         let parent = self.parent_of_process(pid);
         let waiters = [Some(tracer), parent].map(|of| of.and_then(|of| self.child_waiters(of)));
         let told = if late { self.end_told_late(pid, tracer) } else { None };
-        Some(TraceEnded { pid, trace: taken, thread, waiters, told })
+        Some(TraceEnded { pid, trace: taken, thread, waiters, signal_wake, told })
     }
 
     /// Whether the end of `pid`'s row is for its tracer to hear first: nobody
@@ -1334,16 +1378,11 @@ impl ProcessManager {
             let untold = row.trace.as_ref().is_some_and(|trace| !trace.gone && !trace.end_told);
             (untold && !row.is_tombstone() && row.is_terminated() && !self.leader_waits_for_group(pid)).then_some(pid)
         })?;
-        let held = self.held_for_tracer(pid);
-        let info = self.get_process(pid).map(crate::signal::delivery::child_exit_info);
+        let signal_wake = self.signal_tracer(pid);
         let trace = self.get_process_mut(pid)?.trace.as_mut()?;
         trace.end_told = true;
-        let tracer = trace.tracer;
-        // A tracer that is the parent got its SIGCHLD as the parent.
-        let signal_wake = info
-            .filter(|_| held)
-            .and_then(|info| self.queue_process_signal(tracer.thread, crate::signal::constants::SIGCHLD, info));
-        let waiters = self.child_waiters(tracer.process);
+        let tracer = trace.tracer.process;
+        let waiters = self.child_waiters(tracer);
         Some((pid, GroupExited { signal_wake, waiters, reaped: None }))
     }
 
@@ -1432,9 +1471,10 @@ impl ProcessManager {
         for child in children.iter() {
             let Some(row) = self.processes.live_row_mut(child) else { continue };
             // To another process than the one it was made for its end is
-            // that of any child.
+            // that of any child, and has a signal of its own.
             if !same_process && !row.is_non_leader_thread() {
                 row.exit_signal = crate::signal::constants::SIGCHLD as u8;
+                row.end_signalled = false;
             }
             let Some(row) = self.processes.live_row(child) else { continue };
             let owed = if row.is_non_leader_thread() {
@@ -3605,10 +3645,23 @@ impl ProcessManager {
     pub fn queue_process_signal(&mut self, pid: ProcessId, sig: u32, origin: crate::signal::origin::Origin) -> Option<u64> {
         let recipient = self.signal_recipient(pid, sig);
         self.gather_process_signal(recipient, sig);
-        let told = self.signal_told(pid, sig);
         let row = self.get_process_mut(recipient)?;
         let info = origin.read_by(row);
         row.signals.generate(sig, info, true);
+        self.wake_of(pid, recipient, sig)
+    }
+
+    /// The thread to wake for `sig`, which was queued to `pid`'s process before, if it
+    /// is still pending: what `queue_process_signal` returned then.
+    fn signal_wake(&self, pid: ProcessId, sig: u32) -> Option<u64> {
+        let recipient = self.signal_recipient(pid, sig);
+        let row = self.get_process(recipient)?;
+        (row.signals.pending() & crate::signal::constants::sig_mask(sig) != 0).then(|| self.wake_of(pid, recipient, sig))?
+    }
+
+    fn wake_of(&self, pid: ProcessId, recipient: ProcessId, sig: u32) -> Option<u64> {
+        let told = self.signal_told(pid, sig);
+        let row = self.get_process(recipient)?;
         if row.held_by_stop() {
             return None;
         }
@@ -3871,16 +3924,7 @@ impl ProcessManager {
             return GroupExited { signal_wake: None, waiters: None, reaped: None };
         }
         let parent = self.processes.live_row(&child).and_then(|row| row.parent);
-        let info = self
-            .processes
-            .live_row(&child)
-            .map(crate::signal::delivery::child_exit_info);
-        let signal_wake = match (parent, info) {
-            (Some(parent), Some(info)) => {
-                self.queue_end_signal(parent, child, info)
-            }
-            _ => None,
-        };
+        let signal_wake = self.signal_end(child);
         let waiters = parent.and_then(|parent| self.child_waiters(parent));
         let reaped = self.reap_if_unwaited(child);
         if let Some(row) = self.processes.live_row_mut(&child) {

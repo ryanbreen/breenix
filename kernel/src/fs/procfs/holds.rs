@@ -424,6 +424,8 @@ pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
             data.truncate(16 * pairs);
             Ok(data)
         }),
+        // An open of it is `super::memory`'s.
+        Hold::Mem => Err(5),
         // proc_pid_io(5). No delayed-write cancellation accounting.
         Hold::Io => with_manager(pid, |manager, p| {
             let [r, w, sr, sw, rb, wb] = crate::task::usage::group(manager, &p.cpu).io;

@@ -757,6 +757,66 @@
         {
           "id": "ptrace-set-user-id",
           "title": "A set-user-ID program that a traced process starts runs without its rights, unless root traces it, and one that runs already cannot be traced by a user"
+        },
+        {
+          "id": "debug-steps",
+          "title": "PTRACE_SINGLESTEP runs one instruction, over a system call, a breakpoint, and a fault too, with the siginfo of each stop"
+        },
+        {
+          "id": "debug-step-calls",
+          "title": "A step over a system call, with PTRACE_SYSCALL before or after it, over a call that waits, and over an exec"
+        },
+        {
+          "id": "debug-step-signals",
+          "title": "A step into a signal handler stops at its first instruction, a handler is stepped to its end, and the trap flag of a step is in no handler's frame"
+        },
+        {
+          "id": "debug-step-children",
+          "title": "A child of a program that is stepped runs on by itself, and one that is traced starts without the step"
+        },
+        {
+          "id": "debug-step-threads",
+          "title": "One of two threads is stepped, and the other runs on without a stop"
+        },
+        {
+          "id": "debug-step-ends",
+          "title": "A program runs on after a detach, and after the end of its tracer, in the middle of its steps"
+        },
+        {
+          "id": "debug-breakpoint",
+          "title": "A breakpoint instruction gives SIGTRAP with its code, address, and program counter, to a handler, to a tracer that has it run on, and by default as an end"
+        },
+        {
+          "id": "debug-private-copy",
+          "title": "A tracer's write into code and pages that cannot be written changes that process alone: no other process that runs the program, no child, and not the file"
+        },
+        {
+          "id": "debug-shared-pages",
+          "title": "A tracer's write into a shared page that the program cannot write fails with EIO, and the file stays as it was"
+        },
+        {
+          "id": "debug-memory-file",
+          "title": "/proc/<pid>/mem reads and writes another process at an offset, across pages, up to an end, and into its code"
+        },
+        {
+          "id": "debug-memory-file-ends",
+          "title": "A /proc/<pid>/mem that was open reads nothing of the program that an exec started, and nothing after the end"
+        },
+        {
+          "id": "debug-memory-file-who",
+          "title": "/proc/<pid>/mem opens for whoever may trace the process, and one that is open stays so"
+        },
+        {
+          "id": "debug-float-registers",
+          "title": "The registers for floating point are read, written in part or whole, and refused at an odd size"
+        },
+        {
+          "id": "debug-watch",
+          "title": "An address that is watched, for data or for code, stops a program, a wrong one is refused, and a child and a program that was let go have none"
+        },
+        {
+          "id": "debug-thread-pidfds",
+          "title": "A PIDFD_THREAD descriptor of a thread that executes a program is hung up from then on, and one of the first thread is the process's, however often each is polled"
         }
       ]
     },

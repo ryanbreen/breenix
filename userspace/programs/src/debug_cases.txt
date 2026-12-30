@@ -1,0 +1,237 @@
+== steps
+take out: 0
+stop TRAP: at second, TRAP code 2, address here
+stop TRAP: at number, TRAP code 2, address here
+stop TRAP: at call, TRAP code 2, address here
+stop TRAP: at after, TRAP code 0, address -
+stop TRAP: at trap, TRAP code 2, address here
+stop TRAP: at trap, TRAP code 1, address here
+stop TRAP: at trap, TRAP code 1, address here
+stop TRAP: at trap, TRAP code 1, address here
+stop TRAP: at trap, TRAP code 1, address here
+stop TRAP: at trap, TRAP code 1, address here
+stop TRAP: at trap, TRAP code 1, address here
+take out: 0
+stop SEGV: at store, SEGV code 1, address elsewhere
+stop SEGV: at store, SEGV code 1, address elsewhere
+stop TRAP: at elsewhere, TRAP code 5, address elsewhere
+take out: 0
+stop TRAP: at elsewhere, TRAP code 2, address here
+exited 0
+no such signal: EIO
+one that is not traced: ESRCH
+end: killed KILL
+end: killed KILL
+== step-calls
+take out: 0
+stop TRAP|80: at after, TRAP code 133, address -
+enter getpid (80)
+stop TRAP: at after, TRAP code 0, address -
+info none (24)
+stop TRAP: at trap, TRAP code 2, address here
+end: killed KILL
+take out: 0
+stop TRAP|80: at after, TRAP code 133, address -
+stop TRAP|80: at after, TRAP code 133, address -
+stop TRAP: at trap, TRAP code 2, address here
+end: killed KILL
+take out: 0
+stop TRAP: at after, TRAP code 0, address -
+it waited true
+end: killed KILL
+take out: 0
+stop TRAP: at elsewhere, TRAP code 0, address -
+stop TRAP: at elsewhere, TRAP code 2, address here
+it moved true
+exited 70
+take out: 0
+stop TRAP exec: at elsewhere, TRAP code 1029, address -
+stop TRAP: at elsewhere, TRAP code 0, address -
+it moved false
+exited 70
+take out: 0
+exited 9
+== step-signals
+take out: 0
+stop TRAP: at handler, TRAP code 5, address elsewhere
+at return, TRAP code 2, address here
+it took steps true
+at first, TRAP code 0, address -
+stop TRAP: at second, TRAP code 2, address here
+stop USR2: at second, USR2 code 0, address -
+stop TRAP: at call, TRAP code 1, address here
+flags in the frame false
+end: killed KILL
+take out: 0
+stepped into it: stop TRAP
+stop TRAP: at trap, TRAP code 1, address here
+flags in the frame false
+end: killed KILL
+== step-children
+take out: 0
+stop TRAP: at after, TRAP code 0, address -
+the child ran on true
+stop TRAP: at trap, TRAP code 2, address here
+end: killed KILL
+take out: 0
+stop TRAP fork: at after, TRAP code 261, address -
+stop TRAP: at after, TRAP code 0, address -
+the child: stop STOP siginfo STOP code 0x0
+stop TRAP: at trap, TRAP code 1, address here
+end: killed KILL
+stop TRAP: at trap, TRAP code 2, address here
+end: killed KILL
+== step-threads
+stop TRAP clone: at elsewhere, TRAP code 773, address -
+the thread: stop STOP
+take out: 0
+let the other go 0
+stop TRAP: at second, TRAP code 2, address here
+stop TRAP: at number, TRAP code 2, address here
+stop TRAP: at call, TRAP code 2, address here
+stop TRAP: at after, TRAP code 0, address -
+right steps 500
+the other never stopped true
+end: killed KILL killed KILL
+== step-ends
+take out: 0
+stop TRAP: at second, TRAP code 2, address here
+let it go: 0
+exited 0
+the tracer: exited 3
+the program: killed TRAP
+== breakpoint
+untraced: killed TRAP
+its own handler: exited 3
+stop TRAP: at trap, TRAP code 1, address here
+killed TRAP
+stop TRAP: at add, TRAP code 1, address here
+stop TRAP: at add, TRAP code 1, address here
+exited 5
+== private-copy
+mine still adds 4
+another's: exited 5
+stop TRAP: at add, TRAP code 1, address here
+end: killed KILL
+peek at a page with no access: 0
+a file's page: 0
+one not seen yet: 0
+its own: 0
+a new one: 0
+no access: 0
+mine: ['f', 'f', 'p', '\0']
+the file: true
+stop CHLD: at elsewhere, CHLD code 1, address elsewhere
+stop SEGV: at store, SEGV code 2, address elsewhere
+end: killed KILL
+== shared-pages
+of a file open to read: EIO
+  through the file EIO
+of a file open to write: EIO
+  through the file EIO
+of no file: EIO
+  through the file EIO
+that can be written: 0
+  through the file 1
+mine: [(90, 121), (0, 0)]
+the file: Z y
+end: killed KILL
+== memory-file
+read: 4
+  its first byte: 3
+seek: 1
+read there: 4
+  its first byte: 5
+it moved: 9
+seek back: 5
+seek from the end: EINVAL
+write there: 2
+it moved: 7
+read what it wrote: 2
+  its first byte: 97
+read nothing: 0
+read nowhere: EIO
+write nowhere: EIO
+read across an end: 4
+read past an end: EIO
+write across an end: 4
+into no buffer: EFAULT
+from no buffer: EFAULT
+above the program: EINVAL
+many pages: 100000
+write its code: 4
+write its code, traced: 4
+the program's own: 4
+write to one open to read: EBADF
+a thread's: 4
+mine is as it was true
+mode 100600 size 0
+end: killed KILL
+== memory-file-ends
+before: 4
+the new program: 5
+after an exec: 0
+written after an exec: 0
+opened again: 4
+after the end: 0
+written after the end: 0
+open one that has ended: ESRCH
+== memory-file-who
+its own: read 1 read 1
+its own that lets nobody look: EACCES EACCES
+another user's: EACCES EACCES
+root's: EACCES EACCES
+open before: read 1
+== float-registers
+stop TRAP: at elsewhere, TRAP code 1, address here
+all ("0", 528)
+a part ("0", 32)
+an odd size "EINVAL"
+threads' ("0", 8)
+v8 0x1111 0x2222
+set 0
+a step: 0
+exited 49
+== watch
+there are some 0 true, of 264 bytes, all clear true
+there are some 0 true, of 264 bytes, all clear true
+watch a store: 0
+it reads back true true
+stop TRAP: at store, TRAP code 4, address elsewhere
+  about the word true
+  it holds 5
+stop TRAP: at stored, TRAP code 2, address here
+  it holds 6
+watch a load: 0
+stop TRAP: at stored, TRAP code 4, address elsewhere
+  about the word true
+break at code: 0
+stop TRAP: at add, TRAP code 4, address here
+stop TRAP: at add, TRAP code 4, address here
+stop TRAP: at elsewhere, TRAP code 2, address here
+exited 3
+an address of the kernel's: EINVAL
+no bytes: EINVAL
+bytes that are not together: EINVAL
+an odd address: 0
+for the kernel: 0
+watch a store: 0
+stop TRAP fork: at elsewhere, TRAP code 261, address -
+the child's are clear true
+exited 0
+stop CHLD: at elsewhere, CHLD code 1, address elsewhere
+stop TRAP: at store, TRAP code 4, address elsewhere
+  about the word true
+let it go: 0
+let go, it killed TRAP
+== thread-pidfds
+the first thread ends before: false
+at the start [0, 0, 0]
+while the program runs [11, 0, 0], 2000 times more
+at its end [11, 1, 1]
+once waited for [11, 11, 11]
+the first thread ends before: true
+at the start [0, 0, 0]
+while the program runs [11, 0, 0], 2000 times more
+at its end [11, 1, 1]
+once waited for [11, 11, 11]

@@ -39,6 +39,8 @@ fn main() {
         "pub fn signal_recipient(",
         "pub fn signal_told(",
         "pub fn queue_process_signal(",
+        "fn signal_wake(",
+        "fn wake_of(",
     ];
     let manager = items("process/manager.rs", &takers);
     fs::write(out.join("manager.rs"), format!("impl ProcessManager {{\n{manager}\n}}\n")).unwrap();

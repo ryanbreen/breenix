@@ -1625,6 +1625,7 @@ impl ProcessScheduler {
                     {
                         gpu_owner = crate::gpu::exited_locked(manager, pid);
                     }
+                    let _ = manager.signal_tracer(pid);
                     // A thread's row is nobody's child, and is reaped now; it is
                     // dropped after PM is released.
                     let thread_reaped = if leader != pid { manager.reap_if_unwaited(pid) } else { None };

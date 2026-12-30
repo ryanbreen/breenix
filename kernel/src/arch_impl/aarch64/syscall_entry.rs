@@ -399,7 +399,7 @@ fn work_before_el0(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_wor
         crate::syscall::ptrace::report(frame);
         if deliver_signals_aarch64(frame, &mut abandon) {
             crate::signal::delivery::hold_stopped_thread_on_syscall_return();
-        } else if abandon || !crate::syscall::ptrace::owes_more() {
+        } else if abandon || !crate::syscall::ptrace::owes_more(frame) {
             break;
         }
     }

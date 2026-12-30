@@ -388,6 +388,102 @@ impl ThreadUsage {
     }
 }
 
+/// What the processor does for a thread that a debugger steps or watches, where a
+/// dispatch, a trap, and a return to user mode find it without a lock. The row's
+/// trace says what is asked for (`Trace::step`), and `Process::note_trace`
+/// brings it here with PROCESS_MANAGER held.
+#[derive(Default)]
+pub struct Debugged {
+    /// STEP, FLAGGED, and SLOTS, or 0: all that a thread without a debugger ever reads.
+    on: AtomicU32,
+    /// How a step ended (`process::ptrace::Ended`), until the thread itself
+    /// looks at its row.
+    ended: AtomicU32,
+    /// Where the processor stops the thread, once a tracer has asked for that.
+    slots: spin::Once<alloc::boxed::Box<Slots>>,
+}
+
+/// The addresses that stop a thread.
+#[cfg(target_arch = "aarch64")]
+pub use crate::process::ptrace::slots::Slots;
+#[cfg(target_arch = "x86_64")]
+pub use crate::process::ptrace::watch::Watch as Slots;
+
+impl Debugged {
+    const STEP: u32 = 1;
+    const FLAGGED: u32 = 2;
+    const SLOTS: u32 = 4;
+    /// What has the thread trap after one instruction. On x86-64 the addresses
+    /// do too (`ptrace::watch`).
+    const TRAPS: u32 = if cfg!(target_arch = "x86_64") { Self::STEP | Self::SLOTS } else { Self::STEP };
+
+    /// Whether there is anything to do for the thread.
+    #[inline(always)]
+    pub fn any(&self) -> bool {
+        self.on.load(Ordering::Relaxed) != 0
+    }
+
+    /// Whether the thread is to stop after one instruction.
+    pub fn stepped(&self) -> bool {
+        self.on.load(Ordering::Relaxed) & Self::TRAPS != 0
+    }
+
+    pub fn set_step(&self, step: bool) {
+        self.set(Self::STEP, step);
+    }
+
+    /// Whether a step has ended that the thread has not looked at.
+    #[cfg(target_arch = "x86_64")]
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed) != 0
+    }
+
+    /// Whether the trap flag in the thread's registers is there for the step,
+    /// and not the program's own. Only the thread itself uses this.
+    pub fn flagged(&self) -> bool {
+        self.on.load(Ordering::Relaxed) & Self::FLAGGED != 0
+    }
+
+    pub fn set_flagged(&self, flagged: bool) {
+        self.set(Self::FLAGGED, flagged);
+    }
+
+    /// The addresses that stop the thread, when there are any.
+    pub fn slots(&self) -> Option<&Slots> {
+        self.slots.get().filter(|_| self.on.load(Ordering::Relaxed) & Self::SLOTS != 0).map(|slots| &**slots)
+    }
+
+    /// The addresses as its tracer last left them.
+    pub fn all_slots(&self) -> Option<&Slots> {
+        self.slots.get().map(|slots| &**slots)
+    }
+
+    /// Change them, with PROCESS_MANAGER held, while the thread is in a stop.
+    /// `room` is for the first change.
+    pub fn change_slots<T>(&self, room: alloc::boxed::Box<Slots>, change: impl FnOnce(&Slots) -> T) -> T {
+        let slots = self.slots.call_once(|| room);
+        let result = change(slots);
+        self.set(Self::SLOTS, slots.any());
+        result
+    }
+
+    /// Nobody watches the thread any more.
+    pub fn clear_slots(&self) {
+        self.set(Self::SLOTS, false);
+        if let Some(slots) = self.slots.get() {
+            slots.clear();
+        }
+    }
+
+    fn set(&self, bit: u32, on: bool) {
+        // The word is written only on a change, so that a row's other changes
+        // cost a load.
+        if (self.on.load(Ordering::Relaxed) & bit != 0) != on {
+            self.on.fetch_xor(bit, Ordering::Relaxed);
+        }
+    }
+}
+
 /// State owned by one thread, shared by its scheduler and process-table copies.
 /// Dispositions remain under the process manager; these words never take its lock.
 #[derive(Default)]
@@ -399,7 +495,7 @@ pub struct ThreadSignals {
     /// Generation sets it before releasing PM; only a quiet return check clears it.
     pub return_work: AtomicBool,
     #[cfg(target_arch = "x86_64")]
-    pub(crate) breakpoint: crate::arch_impl::x86_64::breakpoint::PendingBreakpoint,
+    pub(crate) breakpoint: crate::arch_impl::x86_64::breakpoint::PendingTrap,
     pub blocked: AtomicU64,
     /// The process's READ_IMPLIES_EXEC (`Process::set_persona`), which a new
     /// mapping reads without PROCESS_MANAGER.
@@ -455,6 +551,7 @@ pub struct ThreadSignals {
     /// its scan. Zero when there is none.
     pub quiet_wait_query: AtomicU64,
     pub quiet_wait_mutations: AtomicU64,
+    pub debug: Debugged,
     /// The PROCESS_MANAGER-owned signal state of this thread's row, copied
     /// where a wait loop or an interrupt return can read it without that lock.
     pub mirror: SignalMirror,
@@ -1032,6 +1129,18 @@ impl ThreadSignals {
     pub fn place(&self) -> (u32, u32) {
         let depth = self.handlers.load(Ordering::Relaxed);
         (depth, self.ended_calls_at(depth).load(Ordering::Relaxed))
+    }
+
+    /// The thread's step has ended as `how` says (`process::ptrace::Ended`). It
+    /// tells its tracer before it returns to user mode.
+    pub fn step_ended(&self, how: u32) {
+        self.debug.ended.store(how, Ordering::Relaxed);
+        self.return_work.store(true, Ordering::Release);
+    }
+
+    /// How the thread's step ended, once.
+    pub fn take_step_end(&self) -> u32 {
+        self.debug.ended.swap(0, Ordering::Relaxed)
     }
 
     pub fn needs_return_check(&self) -> bool {

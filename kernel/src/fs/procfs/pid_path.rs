@@ -40,6 +40,8 @@ pub enum Hold {
     Environ,
     /// proc_pid_auxv(5): as private as `Environ`.
     Auxv,
+    /// proc_pid_mem(5): opened by `super::memory`.
+    Mem,
     Comm,
     Limits,
     Statm,
@@ -67,11 +69,11 @@ pub enum Hold {
 }
 impl Hold {
     /// The inode slot of `oom_score`, after the last `NsLink`'s.
-    pub const OOM_SCORE: usize = 31;
-    pub const NAMES: [&'static str; 21] = [
+    pub const OOM_SCORE: usize = 32;
+    pub const NAMES: [&'static str; 22] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
         "personality", "ns", "mounts", "syscall", "uid_map", "gid_map", "projid_map", "setgroups",
-        "auxv",
+        "auxv", "mem",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -82,6 +84,7 @@ impl Hold {
             "root" => Root,
             "environ" => Environ,
             "auxv" => Auxv,
+            "mem" => Mem,
             "comm" => Comm,
             "limits" => Limits,
             "statm" => Statm,
@@ -112,8 +115,9 @@ impl Hold {
             }
         })
     }
+    /// Whether the open and the look at it ask who may. `super::memory` asks for `mem`.
     pub fn private(self) -> bool {
-        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo | Self::Mounts) && !self.of_user_ns()
+        !matches!(self, Self::Mem | Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo | Self::Mounts) && !self.of_user_ns()
     }
     /// Whether it is of the process's user namespace, and can be written.
     pub fn of_user_ns(self) -> bool {
@@ -146,7 +150,8 @@ impl Hold {
             ProjidMap => 18,
             Setgroups => 19,
             Auxv => 20,
-            NsLink(link) => 21 + link.slot(),
+            Mem => 21,
+            NsLink(link) => 22 + link.slot(),
             Link(n) => Self::OOM_SCORE + 1 + 2 * n as usize,
             Info(n) => Self::OOM_SCORE + 2 + 2 * n as usize,
         }
@@ -160,7 +165,7 @@ fn descriptor_and_process_visibility() {
     for (i, name) in Hold::NAMES.into_iter().enumerate() {
         let h = Hold::parse(name).unwrap();
         assert_eq!(h.slot(), i);
-        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo" | "mounts"
+        assert_eq!(h.private(), !matches!(name, "mem" | "comm" | "limits" | "statm" | "mountinfo" | "mounts"
             | "uid_map" | "gid_map" | "projid_map" | "setgroups"));
         assert_eq!(h.link(), matches!(name, "cwd" | "root"));
     }
@@ -190,6 +195,8 @@ pub enum TaskFile {
     Cmdline,
     /// proc_pid_task_children: the children, by their numbers.
     Children,
+    /// The process's memory, as `Hold::Mem`.
+    Mem,
 }
 impl TaskFile {
     pub fn parse(name: &str) -> Option<Self> {
@@ -199,6 +206,7 @@ impl TaskFile {
             "comm" => Some(Self::Comm),
             "cmdline" => Some(Self::Cmdline),
             "children" => Some(Self::Children),
+            "mem" => Some(Self::Mem),
             _ => None,
         }
     }

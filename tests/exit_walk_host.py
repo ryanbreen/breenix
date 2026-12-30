@@ -192,6 +192,9 @@ impl Action { pub fn is_ignore(&self) -> bool { false } }
 pub mod signal {
     pub mod constants {
         pub const SIGTRAP: u32 = 5;
+        pub const TRAP_BRKPT: i32 = 1;
+        pub const TRAP_TRACE: i32 = 2;
+        pub const TRAP_HWBKPT: i32 = 4;
         pub const SIGCHLD: u32 = 17;
         pub const SA_NOCLDWAIT: u64 = 2;
     }
@@ -213,6 +216,7 @@ pub struct Row {
     pub killed_by_exec: bool,
     pub group_end_status: Option<i32>,
     pub adopted: Adopted,
+    pub end_signalled: bool,
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
@@ -289,6 +293,9 @@ pub mod ptrace {
 pub struct Manager { processes: BTreeMap<ProcessId, Row>, designated_init: Option<ProcessId> }
 impl Manager {
 @@METHODS@@
+    // Who is sent the signal of an end is in tests/child_wait_host.py.
+    fn signal_end(&mut self, _: ProcessId) -> Option<u64> { None }
+    fn signal_tracer(&mut self, _: ProcessId) -> Option<u64> { None }
 }
 
 pub mod tracing { pub mod providers { pub mod teardown {
@@ -345,7 +352,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
         thread_group_id: Some(group), exit_signal: signal::constants::SIGCHLD as u8, pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
-        killed_by_exec: false, group_end_status: None, adopted: Adopted::Settled, exit_code: None,
+        killed_by_exec: false, group_end_status: None, adopted: Adopted::Settled, end_signalled: false, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(), lock_owner: Count(Cell::new(1)), trace: None,
         cred: Cred::default(), pid_ns: PidNs::FIRST, members: Members::Free,
     }
