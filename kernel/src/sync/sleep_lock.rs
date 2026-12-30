@@ -667,6 +667,12 @@ pub struct Progress {
     parker: Parker,
 }
 
+impl AsRef<Progress> for Progress {
+    fn as_ref(&self) -> &Progress {
+        self
+    }
+}
+
 impl Progress {
     pub const fn new() -> Self {
         Self { seq: core::sync::atomic::AtomicU64::new(0), parker: Parker::new() }
@@ -675,6 +681,22 @@ impl Progress {
     /// The current sequence number.
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::SeqCst)
+    }
+
+    /// While `look` says to wait, what to give `wait_past`. The number is read first, so
+    /// all that the look reads is as new as it, and a change after the look ends the
+    /// wait at once. What was read before this call says nothing here.
+    pub fn while_seen(&self, look: impl FnOnce() -> bool) -> Option<u64> {
+        let seen = self.seq();
+        look().then_some(seen)
+    }
+
+    /// Sleep while `look` says to wait (`wait_moved`).
+    #[track_caller]
+    pub fn wait_while(&self, mut look: impl FnMut() -> bool) {
+        while let Some(seen) = self.while_seen(&mut look) {
+            self.wait_moved(seen);
+        }
     }
 
     /// The object changed: move the sequence, then wake announced waiters.

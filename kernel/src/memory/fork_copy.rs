@@ -111,25 +111,13 @@ pub(crate) fn must_wait(root: u64) -> bool {
 /// Wait, holding no lock, until a fork may claim the address space rooted at
 /// `root`. The caller has no claim of its own.
 pub(crate) fn wait_for_claim(root: u64) {
-    wait_while(|| must_wait(root));
+    ENDS.wait_while(|| must_wait(root));
 }
 
 /// Wait, holding no lock, until the fork that builds the child table `space`
 /// has published or abandoned it.
 pub(crate) fn wait_for_child(space: u64) {
-    wait_while(|| forming(space));
-}
-
-/// Sleep while `holds`. The number is read first, so an end that comes after
-/// the look ends the sleep at once.
-fn wait_while(holds: impl Fn() -> bool) {
-    loop {
-        let seen = ENDS.seq();
-        if !holds() {
-            return;
-        }
-        ENDS.wait_moved(seen);
-    }
+    ENDS.wait_while(|| forming(space));
 }
 
 /// Whether a fork is copying the address space rooted at `root`, holding its

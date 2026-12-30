@@ -400,8 +400,10 @@ pub enum Resolution {
 
 /// What `resolve_fault` needs from the CPU and the scheduler.
 pub trait FaultEnv {
-    /// Park until `progress` moves past `seen` (Killable, no deadline).
-    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd;
+    /// Park until `target`'s progress moves past `seen` (Killable, no deadline), and
+    /// give the target up. A kill ends the wait and leaves nothing of it behind: neither
+    /// a reference that the target holds, nor the wait's place in the queue.
+    fn park<W: AsRef<Progress>>(&self, target: W, seen: u64) -> ProgressEnd;
     /// Reclaim's progress to wait on for an allocation that failed, with the
     /// sequence to wait past, or no target when reclaim reports it cannot make
     /// progress for this request.
@@ -424,7 +426,8 @@ pub trait FaultEnv {
     /// its last lookup, as one that ended since can be enough, and how often it has
     /// insisted since that. None when nobody can end one.
     fn end_a_process(&self, insist: Option<(u64, u32)>) -> Option<(&Progress, u64)>;
-    /// Give others the CPU for a moment, without memory for a wait.
+    /// Give others the CPU for a moment, without memory for a wait. A kill that comes
+    /// meanwhile is pending after it.
     fn pause(&self);
     /// Whether the system ends with the faulting process, as it does with the
     /// first one.
@@ -521,6 +524,9 @@ impl FaultWaits {
         self.looks = self.looks.wrapping_add(1);
         if self.looks % FAULT_LOOKS == 0 {
             env.pause();
+            if env.kill_pending() {
+                return Some(Resolution::Killed);
+            }
         } else {
             core::hint::spin_loop();
         }
@@ -546,7 +552,7 @@ impl FaultWaits {
             // for the wait's queue entry. It may need this CPU for that.
             ProgressEnd::NoMemory => {
                 env.pause();
-                Some(Resolution::Busy)
+                Some(if env.kill_pending() { Resolution::Killed } else { Resolution::Busy })
             }
             ProgressEnd::NotSleepable | ProgressEnd::Interrupted(_) => Some(Resolution::Busy),
         }
@@ -733,7 +739,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                     Lookup::Wait(target, seen) => {
                         // The target's reference outlives the lock.
                         drop(mapping);
-                        env.park(target.as_ref(), seen)
+                        env.park(target, seen)
                     }
                     Lookup::WaitMapping => {
                         // Under the lock shared, no writer holds it: the next

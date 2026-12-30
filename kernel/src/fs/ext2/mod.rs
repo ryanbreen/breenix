@@ -814,7 +814,6 @@ impl Ext2Fs {
         }
         let result = self.write_file_range_disk(inode_num, offset, data, unprivileged, false);
         if let Some(object) = mapped {
-            object.map.transition(object.size.load(Ordering::Acquire));
             match result {
                 Ok(written) => object.map.commit_write(offset, data[..written].into()),
                 Err(_) => object.map.invalidate(offset, data.len() as u64),
@@ -959,9 +958,6 @@ impl Ext2Fs {
             progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
         if let (Some(object), Some(before)) = (mapped, before) {
-            // A shrink publishes its EOF before it can fail, so the published
-            // size is followed on failure too.
-            object.map.transition(object.size.load(Ordering::Acquire));
             let boundary = before.min(length);
             if result.is_err() && boundary % 4096 != 0 {
                 // The tail zeroing of the boundary block may not have landed.

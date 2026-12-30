@@ -191,7 +191,8 @@ impl<'a> Script<'a> {
 }
 
 impl FaultEnv for Script<'_> {
-    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+    fn park<W: AsRef<Progress>>(&self, target: W, seen: u64) -> ProgressEnd {
+        let progress = target.as_ref();
         if std::ptr::eq(progress, &self.turns) {
             return if progress.seq() == seen { ProgressEnd::NoMemory } else { ProgressEnd::Advanced };
         }
@@ -1146,7 +1147,8 @@ struct Parking {
 }
 
 impl FaultEnv for Parking {
-    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+    fn park<W: AsRef<Progress>>(&self, target: W, seen: u64) -> ProgressEnd {
+        let progress = target.as_ref();
         self.parks.fetch_add(1, Ordering::SeqCst);
         progress.wait_past(seen)
     }

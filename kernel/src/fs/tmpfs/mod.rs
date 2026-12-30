@@ -19,8 +19,9 @@ use crate::fs::{
     vfs::{
         falloc,
         mount_request::{tmpfs_options, TmpfsOptions},
-        DirEnt, DirName, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove,
-        RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError, WriteReq, WriteResult,
+        DirEnt, DirName, FileSize, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes,
+        Remove, RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError, WriteReq,
+        WriteResult,
     },
 };
 use crate::memory::file_map::{MapState, RemovedFrom, EVICT_BUDGET};
@@ -113,7 +114,7 @@ struct Node {
     rdev: u64,
     times: NodeTimes,
     body: Body,
-    size: Arc<AtomicU64>,
+    size: Arc<FileSize>,
     live: Arc<Live>,
     /// The mapped pages of this incarnation, from its first open on.
     map: Option<MapState>,
@@ -322,7 +323,7 @@ impl State {
             rdev,
             times: NodeTimes { atime: now, mtime: now, ctime: now, btime: Some(now) },
             body,
-            size: Arc::try_new(AtomicU64::new(size)).map_err(no_memory)?,
+            size: Arc::try_new(FileSize::new(size)).map_err(no_memory)?,
             live: Arc::try_new(Live {
                 opens: AtomicUsize::new(0),
                 below: AtomicUsize::new(0),
@@ -1005,8 +1006,7 @@ impl FileSystem for Tmpfs {
         let end = offset + fits;
         let held = state.node_mut(node.ino)?;
         if end > size {
-            held.size.store(end, Ordering::Release);
-            node.map.transition(end);
+            node.resized(end);
         }
         node.map.commit_write(offset, bytes);
         held.changed(true);
@@ -1060,8 +1060,7 @@ impl FileSystem for Tmpfs {
         }
         if grown > size {
             node.map.prepare_resize(size, grown).map_err(no_memory)?;
-            state.node_mut(node.ino)?.size.store(grown, Ordering::Release);
-            node.map.transition(grown);
+            node.resized(grown);
         }
         let held = state.node_mut(node.ino)?;
         held.changed(true);
@@ -1094,8 +1093,7 @@ impl FileSystem for Tmpfs {
             state.with_pages(node.ino, |pages| pages.truncate(size))?;
         }
         let held = state.node_mut(node.ino)?;
-        held.size.store(size, Ordering::Release);
-        node.map.transition(size);
+        node.resized(size);
         held.changed(true);
         held.drop_privilege(clear_setid);
         *node.times.lock() = held.times;

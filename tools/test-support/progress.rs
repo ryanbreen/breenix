@@ -42,6 +42,22 @@ impl Progress {
         self.0.load(Ordering::SeqCst)
     }
 
+    /// While `look` says to wait, what to give `wait_past`. The number is read first, so
+    /// all that the look reads is as new as it, and a change after the look ends the
+    /// wait at once. What was read before this call says nothing here.
+    pub fn while_seen(&self, look: impl FnOnce() -> bool) -> Option<u64> {
+        let seen = self.seq();
+        look().then_some(seen)
+    }
+
+    /// Sleep while `look` says to wait (`wait_moved`).
+    #[track_caller]
+    pub fn wait_while(&self, mut look: impl FnMut() -> bool) {
+        while let Some(seen) = self.while_seen(&mut look) {
+            self.wait_moved(seen);
+        }
+    }
+
     pub fn advance(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }

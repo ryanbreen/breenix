@@ -12,7 +12,8 @@ use crate::ipc::shmem::ShmObject;
 use crate::sync::{Progress, ProgressEnd};
 use alloc::sync::Arc;
 
-/// Whose size changes. It is held, so the wait can outlive the mapping.
+/// Whose size changes. It is held, so the wait can outlive the mapping. A fault gives it
+/// up inside the wait's section, so a kill leaves none behind (`FaultEnv::park`).
 pub(crate) enum Mover {
     /// A shared object, until its resize ends.
     Object(Arc<ShmObject>),
@@ -62,6 +63,7 @@ pub(crate) fn lookup_of(space: &AddressSpace, mapping: &Mapping, address: u64, o
 /// install: sleep until the thread that changes what is behind it is done, with no
 /// lock held. EINTR when a kill ends the sleep.
 pub(crate) fn wait_to_populate(space: &AddressSpace, address: u64) -> Result<(), u64> {
+    let changes = space.mapping_progress().seq();
     let mapping = space.read();
     let end = match mover(space, &mapping, address) {
         Lookup::Wait(target, seen) => {
@@ -69,11 +71,8 @@ pub(crate) fn wait_to_populate(space: &AddressSpace, address: u64) -> Result<(),
             target.as_ref().wait_past(seen)
         }
         Lookup::WaitMapping => {
-            // Under the lock shared, no writer holds it: the next exclusive
-            // release moves the sequence past this.
-            let seen = space.mapping_progress().seq();
             drop(mapping);
-            space.mapping_progress().wait_past(seen)
+            space.mapping_progress().wait_past(changes)
         }
         _ => {
             drop(mapping);

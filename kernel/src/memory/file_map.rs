@@ -2107,7 +2107,7 @@ impl Binding {
     /// The file, while its cache has yet to come to a larger size, and what to sleep
     /// with until then (`MapState::growth_to_wait_for`).
     pub(crate) fn growth_to_wait_for(&self) -> Option<(Arc<VNode>, u64)> {
-        let seen = self.handle.map.growth_to_wait_for(self.handle.size.load(Ordering::Acquire))?;
+        let seen = self.handle.map.growth_to_wait_for(|| self.handle.size.load(Ordering::Acquire))?;
         Some((self.handle.clone(), seen))
     }
 
@@ -3711,10 +3711,10 @@ impl MapState {
     }
 
     /// Bring the cache to `size`, the EOF the filesystem published, on success or
-    /// failure of the mutation. Growth moves the EOF and records the bound
-    /// pages it makes valid as Holes, in the room `prepare_write` or
-    /// `prepare_resize` reserved, so a fault gives each a zero frame. A shrink
-    /// drops the cache, Holes, poison and parked copies past the new EOF, in
+    /// failure of the mutation. Its caller is the end of a change of the size
+    /// (`fs::vfs::Sizing`). Growth moves the EOF and records the bound pages it
+    /// makes valid as Holes, in the room `prepare_write` or `prepare_resize`
+    /// reserved, so a fault gives each a zero frame. A shrink drops the cache, Holes, poison and parked copies past the new EOF, in
     /// place, and removes every entry there. Allocates nothing when prepared.
     /// claim-lint:ok: kernel/src/memory/file_map.rs transition retains the reserved-capacity PageVec and revocation algorithm.
     pub(crate) fn transition(&self, size: u64) {
@@ -3761,13 +3761,15 @@ impl MapState {
         }
     }
 
-    /// While the cache has yet to come to `published`, a larger size of the file,
-    /// what to give `sized().wait_past` to sleep until it has. It is read before the
-    /// look, so a transition after that is not missed. None too while another CPU has the
-    /// map lock, which a fault only tries.
-    fn growth_to_wait_for(&self, published: u64) -> Option<u64> {
-        let seen = self.state.sized.seq();
-        (pages(self.state.inner.try_lock()?.mapped_size) < pages(published)).then_some(seen)
+    /// While the cache has yet to come to the size `published`, a larger one, what to
+    /// give `sized().wait_past` to sleep until it has. Both sizes are read by the look: the
+    /// one that told the fault to wait can be gone by now. None too while another CPU has
+    /// the map lock, which a fault only tries.
+    pub(crate) fn growth_to_wait_for(&self, published: impl FnOnce() -> u64) -> Option<u64> {
+        self.state.sized.while_seen(|| {
+            let published = published();
+            self.state.inner.try_lock().is_some_and(|inner| pages(inner.mapped_size) < pages(published))
+        })
     }
 
     pub(crate) fn sized(&self) -> &Progress {

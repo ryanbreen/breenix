@@ -736,10 +736,9 @@ impl ShmObject {
         self.inner.lock().resizing.is_some()
     }
     /// While a resize goes on, what to give `resized().wait_past` to sleep until
-    /// it ends. It is read before the look, so an end after that is not missed.
+    /// it ends.
     pub(crate) fn resize_to_wait_for(&self) -> Option<u64> {
-        let seen = self.resized.seq();
-        self.resizing().then_some(seen)
+        self.resized.while_seen(|| self.resizing())
     }
     pub(crate) fn resized(&self) -> &Progress {
         &self.resized
