@@ -471,6 +471,15 @@ fn a_timeout_in_vain_is_undone_and_a_real_loss_is_not() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
         flow.sent();
     }
+    // The handshake alone says how near this peer is: it holds the first acknowledgement.
+    let (flow, _) = Flow::connect_over(42_653, 0, false);
+    flow.sent();
+    exchange(&flow, (0, false), 40, 0);
+    let before = flow.info();
+    assert_eq!(exchange(&flow, (0, false), 0, 1).0, 1);
+    assert!(flow.info().cwnd < before.cwnd, "{before:?} {:?}", flow.info());
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    flow.sent();
 }
 
 /// All connections together may grow by two megabytes, and what one gave back

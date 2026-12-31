@@ -1287,8 +1287,8 @@ pub struct TcpConnection {
     /// The segment being timed: the sequence number its ACK reaches, and when it
     /// was sent. Retransmitted segments are never timed (Karn's rule).
     rtt_probe: Option<(u32, u64)>,
-    /// The smallest round trip measured, the handshake's included. 0 is none.
-    min_rtt_ms: u64,
+    /// The smallest round trip measured, the handshake's included.
+    min_rtt_ms: Option<u64>,
     /// A segment that went twice.
     again: Option<Again>,
     /// When the retransmission timer fires, 0 when it is not running.
@@ -1730,7 +1730,7 @@ impl TcpConnection {
             srtt_ms: 0,
             rttvar_ms: 0,
             rtt_probe: None,
-            min_rtt_ms: 0,
+            min_rtt_ms: None,
             again: None,
             rtx_deadline_ms: 0,
             retries: 0,
@@ -2644,7 +2644,7 @@ impl TcpConnection {
         } else {
             // Nothing has left since the SYN.
             self.handshake_ms = now_ms().saturating_sub(self.last_send_ms);
-            self.min_rtt_ms = self.handshake_ms;
+            self.min_rtt_ms = Some(self.handshake_ms);
         }
         self.retries = 0;
     }
@@ -2732,7 +2732,7 @@ impl TcpConnection {
 
     /// Fold a round-trip sample into the timeout (RFC 6298 2.2-2.4).
     fn sample_rtt(&mut self, rtt: u64) {
-        self.min_rtt_ms = if self.srtt_ms == 0 && self.min_rtt_ms == 0 { rtt } else { self.min_rtt_ms.min(rtt) };
+        self.min_rtt_ms = Some(self.min_rtt_ms.map_or(rtt, |min| min.min(rtt)));
         if self.srtt_ms == 0 {
             self.srtt_ms = rtt.max(1);
             self.rttvar_ms = rtt / 2;
@@ -2953,7 +2953,8 @@ impl TcpConnection {
     fn was_in_vain(&mut self, ack: u32, sack: &sack::Blocks) -> bool {
         let Some(Again { at_ms, timed, before }) = self.again.take() else { return false };
         let now = now_ms();
-        if now.saturating_sub(at_ms) >= self.min_rtt_ms && !sack.repeats(ack) {
+        let too_soon = self.min_rtt_ms.is_some_and(|min| now.saturating_sub(at_ms) < min);
+        if !too_soon && !sack.repeats(ack) {
             return false;
         }
         if let Some(before) = before {
