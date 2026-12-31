@@ -91,6 +91,7 @@ mod init_network {
         let interfaces: Vec<_> = interfaces.iter().map(|(name, printed)| (name.to_string(), printed.to_string())).collect();
         fixed_ports(&interfaces, dhcp).into_iter().map(String::from).collect()
     }
+    pub fn read(ask: impl Fn(&[&str]) -> io::Result<String>) -> Vec<(String, String)> { interfaces(ask).unwrap() }
     pub fn bond_of(printed: &str) -> Option<String> {
         bond(printed).map(|bond| format!("{}: {}; {:?}", bond.ports.join(" "), bond.options.join(" "), bond.primary))
     }
@@ -154,6 +155,16 @@ fn a_port_with_a_saved_address_has_its_dhcp_client_ended() {
     for (client, state) in [("no", "static"), ("yes", "static")] {
         assert!(init_network::fixed(&asked, &port("eth0", client, state)).is_empty());
     }
+}
+
+#[test]
+fn a_name_that_nothing_describes_takes_no_other_along() {
+    let read = init_network::read(|args| match args {
+        ["--list"] => Ok("lo\neth1\nbond0\n".into()),
+        ["bond0"] => Ok("bond-slaves: eth0 eth1\n".into()),
+        _ => Err(std::io::Error::other("unknown interface")),
+    });
+    assert_eq!(read, [("bond0".to_string(), "bond-slaves: eth0 eth1\n".to_string())]);
 }
 
 #[test]

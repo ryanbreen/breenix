@@ -1229,8 +1229,11 @@ impl Port {
             // confirm each other; how long a drop is to last there is its `downdelay`.
             let monitor = crate::net::bond::monitor(interface);
             ports::set_linked(interface, running && (monitor.is_none() || sample != Ok(carrier::Sample::Down)));
-            // An administrator can have stopped the client before the cable came.
-            dhcp::maintain(interface, mac, running);
+            // The bond's client asks for its ports. An administrator can have stopped this
+            // one before the cable came.
+            if !ports::is_bonded(interface) {
+                dhcp::maintain(interface, mac, running);
+            }
             let lease = dhcp::lease(interface);
             if !core::mem::replace(&mut asked, true) && lease.is_none() && !dhcp::held(interface) {
                 log::warn!("[dhcp] no lease acquired; interface remains unconfigured");

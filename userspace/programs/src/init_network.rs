@@ -118,12 +118,16 @@ fn asked(args: &[&str]) -> io::Result<String> {
     Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
 }
 
-/// The interfaces that are configured at boot, each with its options as ifquery(8)
-/// prints them.
-fn interfaces() -> io::Result<Vec<(String, String)>> {
+/// The interfaces that are configured at boot, each with its options as `ask`, ifquery(8),
+/// prints them. One that it cannot tell of, such as a name after `auto` that nothing
+/// describes, is passed over and takes no other along.
+fn interfaces(ask: impl Fn(&[&str]) -> io::Result<String>) -> io::Result<Vec<(String, String)>> {
     let mut all = Vec::new();
-    for name in asked(&["--list"])?.lines().filter(|name| *name != "lo") {
-        all.push((name.to_owned(), asked(&[name])?));
+    for name in ask(&["--list"])?.lines().filter(|name| *name != "lo") {
+        match ask(&[name]) {
+            Ok(printed) => all.push((name.to_owned(), printed)),
+            Err(error) => println!("[init] network settings: {INTERFACES_FILE}: {name} is passed over: {error}"),
+        }
     }
     Ok(all)
 }
@@ -224,7 +228,7 @@ pub fn apply_saved_settings() -> bool {
         ok = false;
         println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");
     }
-    let interfaces = if Path::new(INTERFACES_FILE).exists() { interfaces() } else { Ok(Vec::new()) };
+    let interfaces = if Path::new(INTERFACES_FILE).exists() { interfaces(asked) } else { Ok(Vec::new()) };
     let interfaces = interfaces.unwrap_or_else(|error| {
         ok = false;
         println!("[init] network settings: {INTERFACES_FILE}: {error}");

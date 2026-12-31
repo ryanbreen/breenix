@@ -33,6 +33,14 @@ impl Table {
         Ok(Link::Ethernet(slot))
     }
 
+    /// Take it down, ahead of `remove_bond`.
+    pub fn down_bond(&mut self) {
+        if let Some(port) = self.bond().and_then(|bond| self.port_mut(bond)) {
+            port.up = false;
+        }
+        self.refresh();
+    }
+
     /// Take it away, with its addresses and routes. Its ports are released before that.
     pub fn remove_bond(&mut self) {
         let Some(bond) = self.bond() else { return };

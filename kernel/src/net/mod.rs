@@ -347,10 +347,10 @@ static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new())
 /// IPv4 group there, IPv6 is on, or a packet socket asks for them, and to no
 /// group otherwise; `takes_frame` then picks. It receives frames for other
 /// hosts while a packet socket asks for those (packet(7) PACKET_MR_PROMISC). The
-/// BCM5720 and e1000 filter in hardware; the virtio device filters only with
-/// VIRTIO_NET_F_CTRL_RX, which this driver does not negotiate, and then on a
-/// best-effort basis (virtio 1.2 section 5.1.6.5.1), so it and the RTL8139
-/// pass what they pass. Each caller applies the state
+/// BCM5720, e1000, and RTL8139 filter in hardware; the virtio device filters only
+/// with VIRTIO_NET_F_CTRL_RX, which this driver does not negotiate, and then on a
+/// best-effort basis (virtio 1.2 section 5.1.6.5.1), so it passes what it
+/// passes. Each caller applies the state
 /// it read and reads again, so concurrent changes end at the list's state.
 pub(crate) fn apply_multicast_filter() {
     ports::links().for_each(apply_multicast_filter_on);

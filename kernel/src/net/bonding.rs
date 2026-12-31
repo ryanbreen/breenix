@@ -386,6 +386,8 @@ pub struct Bond {
     active: Option<u8>,
     /// The group that carries in 802.3ad.
     group: Option<Group>,
+    /// The port that carries alone there while no group does.
+    lone: Option<u8>,
 }
 
 impl Bond {
@@ -397,6 +399,7 @@ impl Bond {
             members: [const { None }; CARDS],
             active: None,
             group: None,
+            lone: None,
         }
     }
 
@@ -569,15 +572,19 @@ impl Bond {
         }
         match self.settings.mode {
             Mode::ActiveBackup => self.active = self.choose_active(),
-            Mode::Lacp => self.group = self.choose_group(),
+            Mode::Lacp => {
+                self.group = self.choose_group();
+                self.lone = if self.group.is_none() { self.choose_lone() } else { None };
+            }
             _ => {}
         }
-        let (mode, active, group) = (self.settings.mode, self.active, self.group);
+        let (mode, active, group, lone) = (self.settings.mode, self.active, self.group, self.lone);
         for member in self.members() {
             let (sends, takes) = match mode {
                 Mode::ActiveBackup => (active == Some(member.port), active == Some(member.port)),
+                Mode::Lacp if group.is_none() => (lone == Some(member.port), lone == Some(member.port)),
                 Mode::Lacp => {
-                    let carries = group.is_some() && member.lacp.group() == group;
+                    let carries = member.lacp.group() == group;
                     (carries && member.lacp.distributes(), carries && member.lacp.collects())
                 }
                 _ => (member.works(), member.works()),
@@ -626,12 +633,20 @@ impl Bond {
         best.map(|(_, group)| group)
     }
 
+    /// The port that carries though no partner agreed, so that a bond with a link is never
+    /// cut off for longer than a silent partner takes to be known as one. It is one port
+    /// alone, so nothing comes twice. It stays the same one while it can.
+    fn choose_lone(&self) -> Option<u8> {
+        let waited = |port: &u8| self.member(*port).is_some_and(|member| member.lacp.waited());
+        self.lone.filter(waited).or_else(|| self.members().map(|member| member.port).find(waited))
+    }
+
     /// Whether the switch has to hear at once that another port carries: it takes each port
     /// for a link of its own.
     pub fn moves(&self) -> bool {
         match self.settings.mode {
             Mode::ActiveBackup => true,
-            Mode::Lacp => self.group.is_some_and(|group| group.port != 0),
+            Mode::Lacp => self.group.is_none_or(|group| group.port != 0),
             _ => false,
         }
     }
@@ -710,7 +725,10 @@ impl Bond {
                     writeln!(out, "\tActor Key: {}\n\tPartner Key: {}", group.key, group.partner_key)?;
                     writeln!(out, "\tPartner Mac Address: {}", Hardware(group.partner))?;
                 }
-                None => writeln!(out, "The bond has no active aggregator")?,
+                None => match self.lone.filter(|_| linked) {
+                    Some(port) => writeln!(out, "No partner agrees, so {} carries alone", name(port))?,
+                    None => writeln!(out, "The bond has no active aggregator")?,
+                },
             }
         }
         for member in self.members() {

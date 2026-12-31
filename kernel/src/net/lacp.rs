@@ -10,6 +10,10 @@
 //! A port whose partner says nothing for three seconds is on its own: it has the
 //! default partner, which aggregates with nobody, and carries alone. That is how a bond
 //! works with a switch that does not speak the protocol.
+//!
+//! The protocol has nothing for a partner that speaks and never agrees, but for telling
+//! an administrator. Here such a port waits no longer than for a silent one: from then on
+//! it may carry by itself (`waited`), which a bond falls back on while no group carries.
 
 use super::ethernet::ETHERNET_HEADER_SIZE;
 
@@ -22,12 +26,15 @@ pub const SLOW_GROUP: Mac = [0x01, 0x80, 0xc2, 0x00, 0x00, 0x02];
 /// A whole frame with a message, without its check sequence.
 pub const FRAME: usize = ETHERNET_HEADER_SIZE + MESSAGE;
 const MESSAGE: usize = 110;
+/// Behind both sides, what the collector says of itself.
+const COLLECTOR: usize = 16;
 
 const SUBTYPE_LACP: u8 = 1;
 const SUBTYPE_MARKER: u8 = 2;
 /// The Marker protocol's two kinds (section 5.3.3).
 const MARKER: u8 = 1;
 const MARKER_RESPONSE: u8 = 2;
+const MARKER_INFORMATION: u8 = 16;
 
 // A port's state as the messages carry it (section 5.4.2.2).
 pub const ACTIVE: u8 = 0x01;
@@ -149,6 +156,8 @@ pub struct Port {
     sent: [Option<u64>; BURST],
     /// A marker to answer.
     marker: Option<[u8; MESSAGE]>,
+    /// Until when its partner has time to agree, since its link came.
+    patience: Option<u64>,
 }
 
 /// The partner of a port that hears none: one that aggregates with nobody and takes all.
@@ -182,6 +191,7 @@ impl Port {
             periodic: 0,
             sent: [None; BURST],
             marker: None,
+            patience: None,
         }
     }
 
@@ -194,6 +204,7 @@ impl Port {
         self.partner = Side::default();
         self.actor.state &= !(DEFAULTED | EXPIRED);
         self.marker = None;
+        self.patience = on.then_some(now + SHORT_TIMEOUT_TIME);
         if on {
             self.expire(now);
             (self.need, self.periodic) = (true, now + FAST_PERIOD);
@@ -235,20 +246,32 @@ impl Port {
         self.actor.state = state;
     }
 
-    /// Take `frame`, of `ETHERTYPE_SLOW`.
+    /// Take `frame`, of `ETHERTYPE_SLOW`. One that was not sent to the protocols' group
+    /// can come from beyond the link, and changes nothing. Nor does one whose parts do not
+    /// have the lengths they should. The version, the parts' types, and what is reserved are
+    /// not looked at, as the standard demands (section 6.4.12 in draft 4.54 of its revision):
+    /// a later version has other ones.
+    ///
+    /// One from this bond itself comes through a switch that passes such frames on, or by
+    /// a cable from port to port. It is no partner's word.
     pub fn received(&mut self, frame: &[u8], now: u64) {
         let Some(message) = frame.get(ETHERNET_HEADER_SIZE..FRAME) else { return };
-        if self.receive == Receive::Disabled {
+        if self.receive == Receive::Disabled || !frame.starts_with(&SLOW_GROUP) {
             return;
         }
         match message[0] {
             SUBTYPE_LACP => {
+                let lengths = [3, 3 + SIDE, 3 + 2 * SIDE].map(|at| usize::from(message[at]));
                 let (actor, partner) = (Side::read(&message[2..]), Side::read(&message[2 + SIDE..]));
-                if let (Some(actor), Some(partner)) = (actor, partner) {
-                    self.heard(actor, partner, now);
+                if let (Some(actor), Some(partner), [SIDE, SIDE, COLLECTOR]) = (actor, partner, lengths) {
+                    if actor.system != self.actor.system {
+                        self.heard(actor, partner, now);
+                    }
                 }
             }
-            SUBTYPE_MARKER if message[2] == MARKER => self.marker = message.try_into().ok(),
+            SUBTYPE_MARKER if message[2..4] == [MARKER, MARKER_INFORMATION] => {
+                self.marker = message.try_into().ok();
+            }
             _ => {}
         }
     }
@@ -279,11 +302,9 @@ impl Port {
         if self.partner.has(SHORT_TIMEOUT) { FAST_PERIOD } else { SLOW_PERIOD }
     }
 
-    /// The group that it is in, once it is known whether there is a partner. None for a
-    /// link that leads back to this bond, which cannot carry.
+    /// The group that it is in, once it is known whether there is a partner.
     pub fn group(&self) -> Option<Group> {
-        if !matches!(self.receive, Receive::Current(_) | Receive::Defaulted) || self.partner.system == self.actor.system
-        {
+        if !matches!(self.receive, Receive::Current(_) | Receive::Defaulted) {
             return None;
         }
         let alone = !self.partner.has(AGGREGATES);
@@ -305,8 +326,15 @@ impl Port {
         self.mux == Mux::Distributing
     }
 
+    /// Whether its partner had its time to agree, or to be silent: it may carry by itself
+    /// if nothing else does.
+    pub fn waited(&self) -> bool {
+        self.receive != Receive::Disabled && self.patience.is_none()
+    }
+
     /// Let the time pass to `now`.
     fn pass(&mut self, now: u64) {
+        self.patience = self.patience.filter(|until| now < *until);
         match self.receive {
             Receive::Current(until) if until <= now => self.expire(now),
             Receive::Expired(until) if until <= now => {
@@ -383,7 +411,7 @@ impl Port {
             message[2..2 + SIDE].copy_from_slice(&self.actor.write(1));
             message[2 + SIDE..2 + 2 * SIDE].copy_from_slice(&self.partner.write(2));
             // The collector's information: it adds no delay.
-            message[2 + 2 * SIDE..4 + 2 * SIDE].copy_from_slice(&[3, 16]);
+            message[2 + 2 * SIDE..4 + 2 * SIDE].copy_from_slice(&[3, COLLECTOR as u8]);
             self.periodic = now + self.period();
         } else if let Some(marker) = self.marker.take() {
             message.copy_from_slice(&marker);
@@ -404,6 +432,6 @@ impl Port {
         let mux = if let Mux::Waiting(until) = self.mux { until } else { u64::MAX };
         let told = if self.need || self.marker.is_some() { 0 } else { self.periodic };
         let told = self.room(told).err().unwrap_or(told);
-        Some(receive.min(mux).min(told))
+        Some(receive.min(mux).min(told).min(self.patience.unwrap_or(u64::MAX)))
     }
 }

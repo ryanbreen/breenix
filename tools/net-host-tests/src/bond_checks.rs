@@ -147,9 +147,12 @@ fn a_partner_that_falls_silent_is_one_no_more() {
 /// What a partner says by `port`: that it is `them`, and that the bond's port is `us`.
 fn says(them: lacp::Side, us: lacp::Side) -> [u8; FRAME] {
     let mut frame = [0; FRAME];
+    frame[..6].copy_from_slice(&lacp::SLOW_GROUP);
     frame[12..14].copy_from_slice(&lacp::ETHERTYPE_SLOW.to_be_bytes());
-    frame[14] = 1;
-    for (at, side) in [(16, them), (36, us)] {
+    frame[14..16].copy_from_slice(&[1, 1]);
+    frame[56..58].copy_from_slice(&[3, 16]);
+    for (at, kind, side) in [(16, 1, them), (36, 2, us)] {
+        frame[at..at + 2].copy_from_slice(&[kind, 20]);
         frame[at + 2..at + 4].copy_from_slice(&side.system_priority.to_be_bytes());
         frame[at + 4..at + 10].copy_from_slice(&side.system);
         frame[at + 10..at + 12].copy_from_slice(&side.key.to_be_bytes());
@@ -168,7 +171,7 @@ fn partner(port: u16, key: u16) -> lacp::Side {
 }
 
 #[test]
-fn a_partner_that_lies_gets_nothing() {
+fn a_partner_that_does_not_agree_has_one_port() {
     let mut now = 0;
     let mut turn = |end: &mut Bond, them: &dyn Fn(u16) -> lacp::Side, us: &dyn Fn(lacp::Side) -> lacp::Side, ms: u64| {
         let mut sent = 0;
@@ -187,23 +190,36 @@ fn a_partner_that_lies_gets_nothing() {
     // It is in sync, it says, with somebody else.
     let mut end = bond(MACS[0], LACP, &[]);
     let stranger = |own| lacp::Side { system: [6; 6], ..own };
-    let sent = turn(&mut end, &|port| partner(port, 7), &stranger, 10_000);
+    let sent = turn(&mut end, &|port| partner(port, 7), &stranger, 2_900);
     assert!(end.plan().ports().is_empty());
+    let sent = sent + turn(&mut end, &|port| partner(port, 7), &stranger, 7_100);
+    // It had as long as one that is silent. Then one port carries, and only one.
+    let plan = end.plan();
+    assert_eq!((plan.ports(), plan.takes(0), plan.takes(1), end.moves()), (&[0][..], true, false, true));
+    assert_eq!(end.carrying(), None);
     // To correct it takes three messages a second for each port, and no more.
     assert!((40..=66).contains(&sent), "{sent} messages");
+    // Without that port's link it is the other one, at once, and it stays that one.
+    end.link(0, false, 10_000);
+    assert_eq!(end.plan().ports(), [1]);
+    end.link(0, true, 10_000);
+    turn(&mut end, &|port| partner(port, 7), &stranger, 5_000);
+    assert_eq!(end.plan().ports(), [1]);
+    // Once it agrees, both carry.
+    turn(&mut end, &|port| partner(port, 7), &|own| own, 2_500);
+    assert_eq!(end.plan().ports(), [0, 1]);
 
-    // It is this bond itself: a cable from one port to the other.
+    // It says that its port aggregates with nobody, and never comes into step.
     let mut end = bond(MACS[0], LACP, &[]);
-    let mirror = |port| lacp::Side { system_priority: 0xffff, system: MACS[0][0], ..partner(port, 1) };
-    turn(&mut end, &mirror, &|own| own, 10_000);
-    assert!(end.plan().ports().is_empty());
+    let single = |port| lacp::Side { state: lacp::ACTIVE, ..partner(port, 7) };
+    turn(&mut end, &single, &|own| own, 3_100);
+    assert_eq!(end.plan().ports(), [0]);
 
     // It does not take what comes yet.
     let mut end = bond(MACS[0], LACP, &[]);
     let deaf = |port| lacp::Side { state: ALL & !(lacp::COLLECTS | lacp::DISTRIBUTES), ..partner(port, 7) };
     turn(&mut end, &deaf, &|own| own, 5_000);
-    let plan = end.plan();
-    assert!(plan.ports().is_empty());
+    assert_eq!(end.plan().ports(), [0]);
     turn(&mut end, &|port| partner(port, 7), &|own| own, 20);
     assert_eq!(end.plan().ports(), [0, 1]);
     assert!(end.plan().takes(0) && end.plan().takes(1));
@@ -211,13 +227,161 @@ fn a_partner_that_lies_gets_nothing() {
     // The second port has another key now: a group of its own, and the first goes on.
     turn(&mut end, &|port| partner(port, 7 + port), &|own| own, 5_000);
     assert_eq!((end.plan().ports(), end.plan().takes(1)), (&[0][..], false));
-    // Both have the other key. For a moment none carries.
-    turn(&mut end, &|port| partner(port, 8), &|own| own, 2_500);
+    // Both have the other key. One carries until both agree on it.
+    for _ in 0..250 {
+        turn(&mut end, &|port| partner(port, 8), &|own| own, 10);
+        assert!(!end.plan().ports().is_empty());
+    }
     assert_eq!(end.plan().ports(), [0, 1]);
-    // A message that is cut, and one of another kind, change nothing.
-    end.received(0, &says(partner(0, 9), partner(0, 9))[..60], 0);
-    end.received(0, &[0xff; FRAME], 0);
+}
+
+/// Neither what a message says nor when it comes matters for these: they change nothing.
+#[test]
+fn what_is_no_message_of_a_partner_changes_nothing() {
+    let zero = says(lacp::Side::default(), lacp::Side::default());
+    let bad = |change: &dyn Fn(&mut [u8; FRAME])| {
+        let mut frame = zero;
+        change(&mut frame);
+        frame.to_vec()
+    };
+    let own = bond(MACS[0], LACP, &[]).member(1).unwrap().lacp.actor;
+    let frames = [
+        zero[..60].to_vec(),
+        zero[..FRAME - 1].to_vec(),
+        vec![0xff; FRAME],
+        // To the bond itself, and to all: neither stays on the link.
+        bad(&|frame| frame[..6].copy_from_slice(&MACS[0][0])),
+        bad(&|frame| frame[..6].fill(0xff)),
+        bad(&|frame| frame[14] = 3),
+        // The lengths of the three parts.
+        bad(&|frame| frame[17] = 0),
+        bad(&|frame| frame[37] = 21),
+        bad(&|frame| frame[57] = 0),
+        // From this bond's other port.
+        says(lacp::Side { state: ALL, ..own }, partner(0, 7)).to_vec(),
+    ];
+    for frame in &frames {
+        // One port carries when nobody speaks, and both when somebody does.
+        let mut end = bond(MACS[0], LACP, &[]);
+        let mut cables = Cables::new(&[]);
+        cables.pass(2_500, |_, _| {});
+        for now in (0..10_000).step_by(10) {
+            (0..2).for_each(|port| end.received(port, frame, now));
+            while end.poll(now).is_some() {}
+            assert_eq!(end.plan().ports(), if now < 3_000 { &[][..] } else { &[0] }, "{now}: {frame:x?}");
+            let at = cables.now;
+            (0..2).for_each(|port| cables.ends[0].received(port, frame, at));
+            cables.pass(10, |ends, _| assert_eq!(ends[0].plan().ports(), [0, 1], "{frame:x?}"));
+        }
+    }
+    // A later version has its own parts behind the ones of the first.
+    let mut end = bond(MACS[0], LACP, &[]);
+    for now in (0..2_500).step_by(10) {
+        for port in 0..2 {
+            let mut frame = says(partner(port.into(), 7), end.member(port).unwrap().lacp.actor);
+            (frame[15], frame[58], frame[70]) = (2, 9, 4);
+            end.received(port, &frame, now);
+        }
+        while end.poll(now).is_some() {}
+    }
     assert_eq!(end.plan().ports(), [0, 1]);
+}
+
+/// Both cables are in a switch that knows nothing of the protocol and passes its messages on
+/// to all, so that each port hears the other.
+#[test]
+fn a_bond_that_hears_itself_has_one_port() {
+    for fast in [0, 1] {
+        let mut end = bond(MACS[0], LACP, &[Change::Fast(fast)]);
+        for now in (0..200_000).step_by(10) {
+            while let Some((port, frame)) = end.poll(now) {
+                end.received(1 - port, &frame, now);
+            }
+            assert_eq!(end.plan().ports(), if now < 3_000 { &[][..] } else { &[0] });
+        }
+    }
+}
+
+/// Whatever a partner says and whenever, and however the links come and go: once a port has
+/// had a link for three seconds, some port with a link carries. As in the kernel, the bond is
+/// asked again only when something comes, or at the time that it names.
+#[test]
+fn a_bond_with_a_link_always_carries() {
+    let (mut both, mut one, mut alone) = (0, 0, 0);
+    for seed in 1..=400u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut random = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % n
+        };
+        let options = [Change::Fast(random(2) as u32), Change::Select(random(3) as u32)];
+        let mut end = bond(MACS[0], LACP, &options);
+        let mut since = [Some(0), Some(0)];
+        // How a partner is for a while: how often it speaks, and how much of it is true.
+        let (mut often, mut honest) = (100, 0);
+        let mut plan = end.plan();
+        let mut due = Some(0);
+        for now in (0..60_000).step_by(10) {
+            let mut news = due.is_some_and(|due| due <= now);
+            if random(300) == 0 {
+                (often, honest) = ([1, 5, 100, 3_000][random(4) as usize], random(4) * 33);
+            }
+            for port in 0..2u8 {
+                let at = usize::from(port);
+                if random(1_500) == 0 {
+                    since[at] = if since[at].is_some() { None } else { Some(now) };
+                    end.link(port, since[at].is_some(), now);
+                    news = true;
+                }
+                if since[at].is_none() || random(often) != 0 {
+                    continue;
+                }
+                let own = end.member(port).unwrap().lacp.actor;
+                let mut frame = says(partner(port.into(), 7), own);
+                if random(100) >= honest {
+                    let systems = [[4; 6], [6; 6], [0; 6], MACS[0][0]];
+                    let them = lacp::Side {
+                        system: systems[random(4) as usize],
+                        state: random(256) as u8,
+                        ..partner(random(3) as u16, 7 + random(2) as u16)
+                    };
+                    let us = lacp::Side { port: random(3) as u16, state: random(256) as u8, ..own };
+                    frame = says(them, us);
+                    if random(4) == 0 {
+                        frame[random(FRAME as u64) as usize] = random(256) as u8;
+                    }
+                }
+                end.received(port, &frame, now);
+                news = true;
+            }
+            if news {
+                let mut sent = 0;
+                while end.poll(now).is_some() {
+                    sent += 1;
+                    assert!(sent < 10, "it never ends");
+                }
+                (plan, due) = (end.plan(), end.due());
+            }
+            let ports = plan.ports();
+            let waited = since.iter().flatten().any(|since| now - since > 3_000);
+            assert!(!waited || !ports.is_empty(), "seed {seed} at {now}: {since:?} {end:?}");
+            for port in 0..2 {
+                let carries = ports.contains(&port);
+                assert!(since[usize::from(port)].is_some() || !carries && !plan.takes(port), "seed {seed} at {now}");
+                assert!(!carries || plan.takes(port), "seed {seed} at {now}");
+            }
+            match (ports.len(), end.carrying()) {
+                (2, _) => both += 1,
+                (1, Some(_)) => one += 1,
+                (1, None) => alone += 1,
+                _ => {}
+            }
+        }
+    }
+    // Each kind of carrying was there.
+    assert!(both > 10_000 && one > 10_000 && alone > 10_000, "{both} {one} {alone}");
 }
 
 #[test]

@@ -543,13 +543,9 @@ impl Port {
             self.take_turn(mac, carrier, 0);
             return;
         }
-        let held = if request == Request::Release as u8 {
-            HELD_RELEASED
-        } else if carrier {
-            0
-        } else {
-            control & HELD
-        };
+        // One to renew that comes while there is no link starts the client all the same, and it
+        // asks when the link comes.
+        let held = if request == Request::Release as u8 { HELD_RELEASED } else { 0 };
         let change = |from, to| {
             self.control.compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed).is_ok()
         };

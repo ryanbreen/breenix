@@ -690,6 +690,20 @@ fn carry_out(link: Link, action: Action) {
     }
 }
 
+/// Another port carries for the bond `link`: advertise its addresses by that, and have
+/// `kndiscd` report its groups again. Returns whether there was an address to tell of.
+pub fn announce(link: Link) -> bool {
+    let mut told = false;
+    for nth in 0..ADDRESSES {
+        if let Some(action) = with_link(link, |nd| nd.moved(nth, now_ms())).flatten() {
+            carry_out(link, action);
+            told = true;
+        }
+    }
+    nd_timer::note(Some(0));
+    told
+}
+
 /// Whether the firewall lets out a message about `link`. One that it stops is
 /// lost, as on a wire.
 fn lets_out(link: Link, message: &[u8]) -> bool {

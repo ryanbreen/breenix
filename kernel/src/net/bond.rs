@@ -16,7 +16,7 @@ use super::ethernet::ETHERNET_HEADER_SIZE;
 use super::interface::{Link, Name, Table};
 use super::lacp::{Mac, ETHERTYPE_SLOW};
 use super::packet::Fragments;
-use super::{arp, control, dhcp, inet6, nd_timer, ports, rx_poll};
+use super::{arp, control, dhcp, igmp, inet6, nd_timer, ports, rx_poll};
 use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 use crate::sync::{IrqSpinLock, SleepLock};
 use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP};
@@ -108,14 +108,22 @@ fn publish(bond: &mut Bond) -> bool {
     plan.ports().is_empty() != old.ports().is_empty()
 }
 
-/// Ask by the port that carries now for each of the bond's own IPv4 addresses, so that the
-/// switch learns where they are (RFC 5227 section 3's announcement).
+/// Tell the switches by the port that carries now where the bond is: by an ARP request for
+/// each of its own IPv4 addresses (RFC 5227 section 3's announcement), and an advertisement
+/// of each IPv6 one (RFC 4861 section 7.2.6). Without either, any frame to all teaches
+/// them the hardware address: a probe for no address, which no host answers or keeps (RFC
+/// 5227 section 2.1.1). Those that pass groups on by port also hear of each one again.
 fn announce() {
     let Some(bond) = link() else { return };
     let addresses = with_table(|table| table.address_list());
+    let mut told = inet6::announce(bond);
     for address in addresses.as_slice().iter().filter(|address| address.link == bond) {
-        let _ = arp::request(bond, &address.ip);
+        told |= arp::request(bond, &address.ip).is_ok();
     }
+    if !told {
+        let _ = arp::probe_none(bond);
+    }
+    igmp::restate(bond);
 }
 
 /// How often a driver without word of its link's changes looks at that of `port`, in
@@ -257,12 +265,13 @@ pub(super) fn remove(link: Link) -> Result<(), Refused> {
     for port in ports::links().filter(|port| ports::is_bonded(*port)) {
         release(port);
     }
+    // Down in the table too, which is what ends its IPv6, while it is still among the ports.
+    with_table(Table::down_bond);
     ports::set_up(link, false);
     dhcp::hold_static(link);
     dhcp::forget_lease(link);
     arp::flush(link);
     inet6::forget_set(link);
-    // While it is still among the ports, so that its IPv6 ends.
     inet6::refresh();
     *BOND.lock() = None;
     ADDRESS.store(0, Ordering::Release);

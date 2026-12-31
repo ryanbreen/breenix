@@ -326,6 +326,8 @@ pub(super) fn set_receive_filter(link: Link, all: bool, promiscuous: bool) {
         #[cfg(target_arch = "x86_64")]
         Some(Card::Bcm5720(slot)) => bcm5720::set_receive_filter(slot.into(), all, promiscuous),
         Some(Card::E1000(unit)) => e1000::set_receive_filter(unit.into(), all, promiscuous),
+        #[cfg(target_arch = "x86_64")]
+        Some(Card::Rtl8139(unit)) => rtl8139::set_receive_filter(unit.into(), all, promiscuous),
         _ => {}
     }
 }
