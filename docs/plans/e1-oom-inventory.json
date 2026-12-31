@@ -6706,10 +6706,11 @@
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
+    "EventQueue::lock_with_room",
     "EventQueue::register"
    ],
    "status": "converted",
-   "reason": "register reserves before its push and reports a refusal."
+   "reason": "lock_with_room makes a larger list with the lock free, and register reports a list without room."
   },
   {
    "file": "kernel/src/task/executor.rs",
