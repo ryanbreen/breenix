@@ -3,16 +3,16 @@
 //! Implements RFC 826 for IPv4-to-Ethernet address resolution, on the ports of
 //! network cards and on the tunnel devices that carry Ethernet frames.
 //!
-//! An entry is confirmed as IPv6's neighbors are (RFC 4861 section 7.3, `ndisc.rs`), of
-//! the ways that RFC 1122 section 2.3.2.1 lists: one in use that nobody confirmed for a
-//! while is asked by unicast, and so is one that TCP gets no answer through (`doubt`).
-//! Without an answer it goes, and the next packet asks everybody.
+//! The entries are IPv6's neighbors with IPv4's addresses (`neighbors.rs`): asked for, and
+//! confirmed, in the same way, of those that RFC 1122 section 2.3.2.1 lists.
 
 use spin::Mutex;
 
-use super::interface::{Link, MAX_PORTS};
+use super::arp_pending::{self, Waiting};
+use super::interface::{Link, MAX_PORTS, MAX_TUNNELS};
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::nd_timer;
+use super::neighbors::{Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
 use super::netdevice::{ATF_COM, ATF_PERM};
 use crate::syscall::errno::ENOBUFS;
 
@@ -31,68 +31,38 @@ pub const ARP_OP_REPLY: u16 = 2;
 /// ARP packet header size for Ethernet/IPv4
 pub const ARP_PACKET_SIZE: usize = 28;
 
-/// The entries that each port has room for.
-const PORT_ENTRIES: usize = 16;
+/// The entries that each interface has room for.
+pub const ENTRIES: usize = 32;
 
-/// Maximum ARP cache entries
-const ARP_CACHE_SIZE: usize = PORT_ENTRIES * MAX_PORTS;
+/// The most of them that are set to stay.
+const MAX_PERMANENT: usize = 8;
 
-/// The most of an interface's entries that are set to stay. The other half is left
-/// to learn in.
-const MAX_PERMANENT: usize = PORT_ENTRIES / 2;
-
-// RFC 4861 section 10's times, in milliseconds.
-const REACHABLE_MS: u64 = 30_000;
-const DELAY_MS: u64 = 5_000;
-const ASK_MS: u64 = 1_000;
-const ASKS: u8 = 3;
-
-/// How well a neighbor's hardware address is known, by RFC 4861 section 7.3.2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    /// It answered. `Stale` after `until`.
-    Reachable { until: u64 },
-    /// Used as it is. The next packet to it begins the check.
-    Stale,
-    /// In use, and asked for at `due`.
-    Delay { due: u64 },
-    /// Asked for by unicast `sent` times.
-    Probe { sent: u8, due: u64 },
-    /// Set by arp(7)'s ATF_PERM: neither relearned, asked for, nor evicted.
-    Permanent,
-}
-
-/// ARP cache entry
+/// An entry as others see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub link: Link,
     pub ip: [u8; 4],
-    pub mac: [u8; 6],
-    state: State,
+    /// None while it is asked for.
+    pub mac: Option<[u8; 6]>,
+    pub state: State,
 }
 
 impl Entry {
-    /// arp(7)'s flags word. Only resolved neighbors are kept, so each entry
-    /// is complete.
+    /// arp(7)'s flags word: 0 while there is no hardware address.
     pub fn flags(&self) -> i32 {
-        ATF_COM | if self.stays() { ATF_PERM } else { 0 }
-    }
-
-    fn stays(&self) -> bool {
-        self.state == State::Permanent
-    }
-
-    /// Its state now.
-    pub fn state(&self) -> State {
         match self.state {
-            State::Reachable { until } if now_ms() >= until => State::Stale,
-            state => state,
+            State::Incomplete { .. } => 0,
+            State::Permanent => ATF_COM | ATF_PERM,
+            _ => ATF_COM,
         }
     }
+}
 
-    fn is_of(&self, link: Link, ip: &[u8; 4]) -> bool {
-        self.link == link && self.ip == *ip
-    }
+/// The neighbors of one interface.
+struct OnLink {
+    /// None while this is no interface's.
+    link: Option<Link>,
+    neighbors: Neighbors<[u8; 4], Waiting, ENTRIES>,
 }
 
 /// By the clock of `nd_timer`'s thread.
@@ -101,13 +71,34 @@ fn now_ms() -> u64 {
 }
 
 /// ARP cache
-static ARP_CACHE: Mutex<[Option<Entry>; ARP_CACHE_SIZE]> = Mutex::new([None; ARP_CACHE_SIZE]);
+static ARP_CACHE: Mutex<[OnLink; MAX_PORTS + MAX_TUNNELS]> =
+    Mutex::new([const { OnLink { link: None, neighbors: Neighbors::new() } }; MAX_PORTS + MAX_TUNNELS]);
+
+/// Do `f` with the neighbors of `link`. None for an interface that has none yet.
+/// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64, because the network
+/// softirq comes here too.
+fn known_on<R>(link: Link, f: impl FnOnce(&mut Neighbors<[u8; 4], Waiting, ENTRIES>) -> R) -> Option<R> {
+    let _guard = super::net_lock_guard();
+    let mut cache = ARP_CACHE.lock();
+    cache.iter_mut().find(|on| on.link == Some(link)).map(|on| f(&mut on.neighbors))
+}
+
+/// `known_on`, for one that is to have neighbors. There is a place for each interface that
+/// can be, so None is for one that is not on any link.
+fn on<R>(link: Link, f: impl FnOnce(&mut Neighbors<[u8; 4], Waiting, ENTRIES>) -> R) -> Option<R> {
+    let _guard = super::net_lock_guard();
+    let mut cache = ARP_CACHE.lock();
+    let at = cache.iter().position(|on| on.link == Some(link));
+    let at = at.or_else(|| cache.iter().position(|on| on.link.is_none()))?;
+    cache[at].link = Some(link);
+    Some(f(&mut cache[at].neighbors))
+}
 
 /// Initialize ARP subsystem
 pub fn init() {
     // Cache is already initialized with default values
     #[cfg(target_arch = "x86_64")]
-    log::debug!("ARP: Cache initialized ({} entries)", ARP_CACHE_SIZE);
+    log::debug!("ARP: Cache initialized ({} entries for each interface)", ENTRIES);
 }
 
 /// Parsed ARP packet
@@ -276,152 +267,120 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
 /// Take in what a neighbor said of itself. It `answers` when it replied to this host: a
 /// request, or a reply that nobody asked for, does not show that it hears this one (RFC
 /// 4861 sections 7.2.3 and 7.2.5). Returns whether that is news.
-/// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64 because the
-/// network softirq also calls this through process_rx → handle_arp.
 fn update_cache(link: Link, ip: &[u8; 4], mac: &[u8; 6], answers: bool) -> bool {
-    let _guard = super::net_lock_guard();
-    let mut cache = ARP_CACHE.lock();
-
-    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
-    let before = known.and_then(|at| cache[at]);
-    let news = before.is_none_or(|entry| entry.mac != *mac);
-    let state = match before {
-        Some(entry) if entry.stays() => return false,
-        _ if answers => State::Reachable { until: now_ms() + REACHABLE_MS },
-        Some(entry) if !news => entry.state,
-        _ => State::Stale,
-    };
-    store(&mut cache, known, Entry { link, ip: *ip, mac: *mac, state });
-    news
-}
-
-/// Put `entry` in slot `at`, else in an empty slot, else in place of the first
-/// entry that is not permanent. An interface with `PORT_ENTRIES` gives up one of its
-/// own, so that the neighbors of one port do not drive out another's.
-fn store(cache: &mut [Option<Entry>; ARP_CACHE_SIZE], at: Option<usize>, entry: Entry) {
-    let learned = |slot: &Option<Entry>, own: bool| {
-        slot.is_some_and(|old| !old.stays() && (!own || old.link == entry.link))
-    };
-    let full = cache.iter().flatten().filter(|old| old.link == entry.link).count() >= PORT_ENTRIES;
-    let slot = at
-        .or_else(|| cache.iter().position(|slot| full && learned(slot, true)))
-        .or_else(|| cache.iter().position(Option::is_none))
-        .or_else(|| cache.iter().position(|slot| learned(slot, false)));
-    // The bounds on the permanent ones leave slots that are not.
-    if let Some(slot) = slot {
-        cache[slot] = Some(entry);
-    }
+    let news = on(link, |neighbors| {
+        let news = neighbors.learn(ip, *mac);
+        if let Some(entry) = neighbors.find(ip).filter(|entry| answers && entry.state != State::Permanent) {
+            let now = now_ms();
+            entry.confirm(now, now + REACHABLE_MS);
+        }
+        news
+    });
+    news == Some(true)
 }
 
 /// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent.
 pub fn set(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
-    let _guard = super::net_lock_guard();
-    let mut cache = ARP_CACHE.lock();
-    let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
-    let others = || cache.iter().flatten().filter(|entry| entry.stays() && !entry.is_of(link, ip));
-    let own = others().filter(|entry| entry.link == link).count();
-    if permanent && (own >= MAX_PERMANENT || others().count() >= MAX_PERMANENT * MAX_PORTS) {
-        return Err(ENOBUFS);
-    }
-    let state = if permanent { State::Permanent } else { State::Reachable { until: now_ms() + REACHABLE_MS } };
-    store(&mut cache, known, Entry { link, ip: *ip, mac: *mac, state });
-    Ok(())
+    let set = on(link, |neighbors| {
+        if permanent && neighbors.permanent_beside(ip) >= MAX_PERMANENT {
+            return Err(ENOBUFS);
+        }
+        let entry = neighbors.entry(ip, *mac);
+        entry.move_to(*mac);
+        entry.state = if permanent { State::Permanent } else { State::Reachable { until: now_ms() + REACHABLE_MS } };
+        Ok(())
+    });
+    set.unwrap_or(Err(ENOBUFS))
 }
 
 /// Delete an entry (SIOCDARP); false when `ip` has no entry.
 pub fn remove(link: Link, ip: &[u8; 4]) -> bool {
-    let _guard = super::net_lock_guard();
-    let mut cache = ARP_CACHE.lock();
-    let known = cache.iter_mut().find(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
-    known.is_some_and(|slot| slot.take().is_some())
+    known_on(link, |neighbors| neighbors.remove(ip)) == Some(true)
 }
 
 /// The entry for `ip` on `link`.
 pub fn entry(link: Link, ip: &[u8; 4]) -> Option<Entry> {
-    entries().into_iter().flatten().find(|entry| entry.is_of(link, ip))
+    entries(link).into_iter().flatten().find(|entry| entry.ip == *ip)
 }
 
-/// The cache's entries, in order.
-pub fn entries() -> [Option<Entry>; ARP_CACHE_SIZE] {
-    let _guard = super::net_lock_guard();
-    let entries = *ARP_CACHE.lock();
-    entries
+/// The entries of `link`, in no order.
+pub fn entries(link: Link) -> [Option<Entry>; ENTRIES] {
+    let mut list = [None; ENTRIES];
+    let now = now_ms();
+    known_on(link, |neighbors| {
+        for (slot, neighbor) in list.iter_mut().zip(neighbors.iter()) {
+            let mac = (!neighbor.is_incomplete()).then_some(neighbor.mac);
+            *slot = Some(Entry { link, ip: neighbor.addr, mac, state: neighbor.state_at(now) });
+        }
+    });
+    list
 }
 
-/// Run `change` on the entry of `ip`, and have `run_due` come at the time that it gives.
-/// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64 to prevent
-/// same-CPU re-entry from the network softirq.
-fn change(link: Link, ip: &[u8; 4], change: impl FnOnce(&mut Entry) -> Option<u64>) -> Option<[u8; 6]> {
-    let (due, mac) = {
-        let _guard = super::net_lock_guard();
-        let mut cache = ARP_CACHE.lock();
-        let entry = cache.iter_mut().flatten().find(|entry| entry.is_of(link, ip))?;
-        (change(entry), entry.mac)
-    };
+/// The hardware address for a packet to `ip`. One that nobody confirmed for a while is to
+/// be confirmed.
+pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
+    let (mac, due) = known_on(link, |neighbors| {
+        let mac = neighbors.lookup(ip, now_ms())?;
+        Some((mac, neighbors.get(ip).and_then(|entry| entry.due())))
+    })??;
     if due.is_some() {
         nd_timer::note(due);
     }
     Some(mac)
 }
 
-/// The hardware address for a packet to `ip`. One that nobody confirmed for a while is to
-/// be confirmed, unless a packet from there does it first.
-pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
-    change(link, ip, |entry| {
-        if entry.state() != State::Stale {
-            return None;
-        }
-        let due = now_ms() + DELAY_MS;
-        entry.state = State::Delay { due };
-        Some(due)
-    })
-}
-
-/// Packets to `ip` seem to get lost: ask it now whether it is still there.
+/// Packets to `ip` seem to get lost: ask it whether it is still there.
 pub fn doubt(link: Link, ip: &[u8; 4]) {
-    change(link, ip, |entry| {
-        if matches!(entry.state, State::Probe { .. } | State::Permanent) {
-            return None;
-        }
-        let due = now_ms();
-        entry.state = State::Probe { sent: 0, due };
-        Some(due)
+    let due = known_on(link, |neighbors| {
+        neighbors.doubt(ip, now_ms());
+        neighbors.next_due()
     });
+    nd_timer::note(due.flatten());
 }
 
-/// Ask the neighbors that are due, and drop those that did not answer. Returns when there
+/// Send `waiting` to `ip` on `link`, for this host (`own`) or another, once its hardware
+/// address is known, which is asked for.
+pub(super) fn send(link: Link, ip: &[u8; 4], waiting: Waiting, own: bool) -> Sent<Waiting> {
+    let now = now_ms();
+    let sent = on(link, |neighbors| match neighbors.send(ip, waiting, own, now) {
+        Sent::Held(older) => (Sent::Held(older), neighbors.first_question(ip, now), neighbors.next_due()),
+        sent => (sent, false, neighbors.next_due()),
+    });
+    // The closure took the packet, and without a place for the interface it is lost.
+    let Some((sent, ask, due)) = sent else { return Sent::Held(None) };
+    if ask {
+        let _ = request(link, ip);
+        super::notices::changed();
+    }
+    nd_timer::note(due);
+    sent
+}
+
+/// The next of the packets that wait for `ip`.
+pub(super) fn take_waiting(link: Link, ip: &[u8; 4]) -> Option<Waiting> {
+    known_on(link, |neighbors| neighbors.take_pending(ip))?
+}
+
+/// Ask the neighbors that are due, and give up those that did not answer. Returns when there
 /// is something to do next. In the thread of `nd_timer`.
 pub fn run_due() -> Option<u64> {
     loop {
         let now = now_ms();
-        let mut found = None;
-        let mut next = None;
-        {
+        let (found, next) = {
             let _guard = super::net_lock_guard();
-            for slot in ARP_CACHE.lock().iter_mut() {
-                let Some(entry) = slot else { continue };
-                let (sent, due) = match entry.state {
-                    State::Delay { due } => (0, due),
-                    State::Probe { sent, due } => (sent, due),
-                    State::Reachable { .. } | State::Stale | State::Permanent => continue,
-                };
-                if found.is_some() || now < due {
-                    next = next.into_iter().chain([due]).min();
-                    continue;
-                }
-                found = Some((*entry, sent < ASKS));
-                if sent < ASKS {
-                    entry.state = State::Probe { sent: sent + 1, due: now + ASK_MS };
-                    next = next.into_iter().chain([now + ASK_MS]).min();
-                } else {
-                    *slot = None;
-                }
+            let mut cache = ARP_CACHE.lock();
+            let found = cache.iter_mut().find_map(|on| Some((on.link?, on.neighbors.poll(now, ASK_MS)?)));
+            (found, cache.iter().filter_map(|on| on.neighbors.next_due()).min())
+        };
+        let Some((link, (ip, step))) = found else { return next };
+        match step {
+            Step::Give(mac, waiting) => arp_pending::give(link, &mac, waiting),
+            Step::AskAll => _ = request(link, &ip),
+            Step::Ask(mac) => _ = ask(link, &ip, &mac),
+            Step::Gone(waiting) => {
+                super::notices::changed();
+                waiting.into_iter().flatten().for_each(arp_pending::unreachable);
             }
-        }
-        match found {
-            Some((entry, true)) => _ = ask(entry.link, &entry.ip, &entry.mac),
-            Some(_) => super::notices::changed(),
-            None => return next,
         }
     }
 }
@@ -459,20 +418,13 @@ pub fn probe_none(link: Link) -> Result<(), &'static str> {
 
 /// Drop the neighbors learned on `link` when DHCP invalidates its configuration.
 pub fn clear(link: Link) {
-    let _guard = super::net_lock_guard();
-    for slot in ARP_CACHE.lock().iter_mut() {
-        if slot.is_some_and(|entry| entry.link == link && !entry.stays()) {
-            *slot = None;
-        }
-    }
+    known_on(link, Neighbors::forget_learned);
 }
 
 /// Drop the entries of `link`, permanent ones included, when it goes down.
 pub fn flush(link: Link) {
     let _guard = super::net_lock_guard();
-    for slot in ARP_CACHE.lock().iter_mut() {
-        if slot.is_some_and(|entry| entry.link == link) {
-            *slot = None;
-        }
+    for on in ARP_CACHE.lock().iter_mut().filter(|on| on.link == Some(link)) {
+        *on = OnLink { link: None, neighbors: Neighbors::new() };
     }
 }

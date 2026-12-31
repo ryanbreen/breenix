@@ -28,7 +28,9 @@ pub(super) fn initial_window(smss: u32) -> u32 {
     (10 * smss).min((2 * smss).max(14_600))
 }
 
-/// A connection's congestion policy and its window.
+/// A connection's congestion policy and its window. A copy goes back to it after a loss
+/// that was none.
+#[derive(Clone)]
 pub(super) struct Controller {
     cwnd: u32,
     ssthresh: u32,
@@ -40,6 +42,7 @@ pub(super) struct Controller {
     epoch: Option<Epoch>,
 }
 
+#[derive(Clone)]
 struct Epoch {
     start_ms: u64,
     /// How long the curve takes to reach `w_max` (K).

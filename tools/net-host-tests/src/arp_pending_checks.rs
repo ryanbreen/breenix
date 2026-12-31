@@ -1,44 +1,74 @@
-//! The pending-ARP queue holds IPv4 packets a send accepted while their next
-//! hop was unresolved. Each one either reaches the device when the reply
-//! arrives, expires, or is dropped and counted; and replaying the queue
-//! leaves the loopback queue's byte charge alone.
-use super::arp_checks::serial;
+//! IPv4 packets a send accepted while their next hop was unresolved. Each one either
+//! reaches the device when the reply arrives, or is dropped and counted, or its sender hears
+//! that nobody answers; and the hop is asked for once a second, whatever is sent to it.
+use super::arp::{self, ARP_OP_REPLY};
+use super::arp_checks::{receive, serial};
+use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets, Forwarded};
+use super::ethernet::{BROADCAST_MAC, ETHERTYPE_ARP};
 use super::interface::Link;
-use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets, run_due, Forwarded};
-use super::{icmp, DURING_SEND, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
+use super::{icmp, HOST_IP, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
 use core::sync::atomic::Ordering;
 
+const LINK: Link = Link::Ethernet(0);
 const HOP: [u8; 4] = [10, 0, 2, 30];
 const HOP_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 30];
-const OTHER_HOP: [u8; 4] = [10, 0, 2, 31];
-const FILLER_HOP: [u8; 4] = [10, 0, 2, 32];
-/// MAX_ARP_PENDING_QUEUE_SIZE in the kernel.
-const QUEUE_SLOTS: usize = 16;
+const UNREACHABLE: (u8, u8) = (3, 1);
 
 fn sent() -> usize {
     TRANSMITTED.lock().0
 }
 
-fn queue(hop: [u8; 4]) {
-    enqueue_arp_pending(Link::Ethernet(0), hop, vec![vec![0x45; 20]], false, None).unwrap();
+/// What `f` sent: ARP requests to everybody, and other frames.
+fn count(f: impl FnOnce()) -> (usize, usize) {
+    let before = sent();
+    TRANSMITTED.lock().1 = [0; 64];
+    f();
+    let (after, last) = *TRANSMITTED.lock();
+    let asked = last[..6] == BROADCAST_MAC && last[12..14] == ETHERTYPE_ARP.to_be_bytes();
+    assert!(after - before <= 1 || !asked, "more than one question at once");
+    (usize::from(asked), after - before - usize::from(asked))
 }
 
-/// Start each check at its own time with an empty queue, and leave it empty:
-/// a packet still queued expires at the next flush, a million ms on.
+/// An IPv4 packet of `len` bytes from `src`.
+fn packet(src: [u8; 4], len: usize) -> Vec<u8> {
+    let mut packet = vec![0x45; len];
+    packet[12..16].copy_from_slice(&src);
+    packet
+}
+
+/// One of this host's sockets sends to `hop`.
+fn queue(hop: [u8; 4]) {
+    enqueue_arp_pending(LINK, hop, vec![packet(HOST_IP, 20)], false, None).unwrap();
+}
+
+/// A packet of the host 10.9.0.`last` is forwarded to `hop`.
+fn forward(hop: [u8; 4], last: u8) -> bool {
+    let quote = packet([10, 9, 0, last], 20);
+    enqueue_arp_pending(LINK, hop, vec![quote.clone()], true, Some(Forwarded { quote, seen: None })).is_ok()
+}
+
+fn pass(ms: u64) {
+    crate::time::NOW_MS.fetch_add(ms, Ordering::Relaxed);
+}
+
+fn told() -> Vec<([u8; 4], (u8, u8))> {
+    core::mem::take(&mut *icmp::TOLD.lock())
+}
+
+/// Each check starts without neighbors, and leaves none.
 struct Fresh;
 
 impl Fresh {
     fn start() -> Self {
-        crate::time::NOW_MS.fetch_add(1_000_000, Ordering::Relaxed);
-        flush_arp_pending_packets(Link::Ethernet(0), &[0; 4], &[0; 6]);
+        arp::flush(LINK);
+        told();
         Fresh
     }
 }
 
 impl Drop for Fresh {
     fn drop(&mut self) {
-        crate::time::NOW_MS.fetch_add(1_000_000, Ordering::Relaxed);
-        flush_arp_pending_packets(Link::Ethernet(0), &[0; 4], &[0; 6]);
+        arp::flush(LINK);
     }
 }
 
@@ -49,7 +79,7 @@ fn e1_16_replay_leaves_the_loopback_charge_alone() {
     LOOPBACK_QUEUE_BYTES.store(4096, Ordering::Relaxed);
     queue(HOP);
     let before = sent();
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
+    flush_arp_pending_packets(LINK, &HOP, &HOP_MAC);
     assert_eq!(sent(), before + 1, "the resolved packet was not sent");
     assert_eq!(
         LOOPBACK_QUEUE_BYTES.load(Ordering::Relaxed),
@@ -67,12 +97,11 @@ fn e1_16_refused_replay_frame_is_counted_not_left_queued() {
     let _fresh = Fresh::start();
     queue(HOP);
     let (before, drops) = (sent(), counted_drops());
-    let ((), refused) =
-        crate::fail_alloc::fail_nth(0, || flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC));
+    let ((), refused) = crate::fail_alloc::fail_nth(0, || flush_arp_pending_packets(LINK, &HOP, &HOP_MAC));
     assert!(refused, "the replay's frame was not refused");
     assert_eq!(sent(), before);
     assert_eq!(counted_drops(), drops + 1, "the refused packet was not counted");
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
+    flush_arp_pending_packets(LINK, &HOP, &HOP_MAC);
     assert_eq!(sent(), before, "the refused packet stayed queued");
 }
 
@@ -83,89 +112,117 @@ fn a_replay_keeps_to_an_mtu_lowered_meanwhile() {
     let _serial = serial();
     let _fresh = Fresh::start();
     for len in [1028, 576] {
-        enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; len]], false, None).unwrap();
+        enqueue_arp_pending(LINK, HOP, vec![packet(HOST_IP, len)], false, None).unwrap();
     }
     let (before, drops) = (sent(), counted_drops());
     MTU.store(576, Ordering::Relaxed);
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
+    flush_arp_pending_packets(LINK, &HOP, &HOP_MAC);
     MTU.store(1500, Ordering::Relaxed);
     assert_eq!((sent(), counted_drops()), (before + 1, drops + 1));
 }
 
-/// The fragments of a datagram wait together, more of them than the queue has
-/// places, or none does.
+/// Three datagrams wait for one address, each with all of its fragments. The newest takes
+/// the place of the oldest, whose packets are counted.
 #[test]
-fn a_datagram_waits_whole_or_not_at_all() {
+fn the_newest_datagram_takes_the_place_of_the_oldest() {
     let _serial = serial();
     let _fresh = Fresh::start();
-    let fragments = |count: usize| vec![vec![0x45; 1500]; count];
-    let before = sent();
-    enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(23), false, None).unwrap();
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
-    assert_eq!(sent(), before + 23);
-    // Three of the longest datagrams have room. Nothing of a fourth is kept.
-    for _ in 0..3 {
-        enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(45), false, None).unwrap();
+    let drops = counted_drops();
+    for fragments in [45, 1, 23, 2] {
+        enqueue_arp_pending(LINK, HOP, vec![packet(HOST_IP, 1500); fragments], false, None).unwrap();
     }
-    assert!(enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(45), false, None).is_err());
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
-    assert_eq!(sent(), before + 23 + 3 * 45);
+    assert_eq!(counted_drops(), drops + 45);
+    let before = sent();
+    flush_arp_pending_packets(LINK, &HOP, &HOP_MAC);
+    assert_eq!(sent(), before + 1 + 23 + 2);
 }
 
-/// The next hop of a packet that is forwarded is asked for three times, and then
-/// its sender is told. Such packets leave half of the places to this host's own.
+/// Defect: each packet of 20 connections, and each one forwarded, to a neighbor that was gone
+/// asked everybody for it at once, thousands of times in a second.
 #[test]
-fn a_forwarded_packet_s_sender_is_told_when_nobody_answers() {
+fn a_neighbor_that_is_gone_is_asked_for_once_a_second() {
     let _serial = serial();
     let _fresh = Fresh::start();
-    let quote = |last: u8| {
-        let mut quote = vec![0x45; 20];
-        quote[12..16].copy_from_slice(&[10, 9, 0, last]);
-        Some(Forwarded { quote, seen: None })
-    };
-    for last in 0..8 {
-        enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; 20]], true, quote(last)).unwrap();
+    receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP);
+    // It was there, and TCP hears no more of it: three questions to itself, and it is gone.
+    pass(5_000);
+    for ask in 0..4 {
+        for _ in 0..20 {
+            arp::doubt(LINK, &HOP);
+        }
+        assert_eq!(count(|| _ = arp::run_due()), (0, usize::from(ask < 3)));
+        pass(1_000);
     }
-    assert!(enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; 20]], true, quote(8)).is_err());
-    queue(OTHER_HOP);
-    let wait = |ms: u64| {
-        crate::time::NOW_MS.fetch_add(ms, Ordering::Relaxed);
-        let before = sent();
-        let next = run_due();
-        (sent() - before, next.map(|next| next - crate::time::NOW_MS.load(Ordering::Relaxed)))
-    };
-    icmp::TOLD.lock().clear();
-    assert_eq!(wait(999), (0, Some(1)));
-    assert_eq!(wait(1), (8, Some(1000)));
-    assert_eq!(wait(1000), (8, Some(1000)));
-    assert_eq!(wait(999), (0, Some(1)));
-    assert_eq!(*icmp::TOLD.lock(), []);
-    assert_eq!(wait(1), (0, None));
-    let told: Vec<_> = (0..8).map(|last| ([10, 9, 0, last], (3, 1))).collect();
-    assert_eq!(*icmp::TOLD.lock(), told);
-    // This host's own still waits.
-    let before = sent();
-    flush_arp_pending_packets(Link::Ethernet(0), &OTHER_HOP, &HOP_MAC);
-    assert_eq!(sent(), before + 1);
-}
+    assert_eq!(arp::entry(LINK, &HOP), None);
 
-/// Another context fills the queue while a reply replays it; what cannot go
-/// back is counted.
-#[test]
-fn e1_16_requeue_into_a_refilled_queue_counts_the_rest() {
-    let _serial = serial();
-    let _fresh = Fresh::start();
-    queue(HOP);
-    queue(OTHER_HOP);
-    DURING_SEND.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(|| {
-            for _ in 0..QUEUE_SLOTS {
-                queue(FILLER_HOP);
+    let mut asked = Vec::new();
+    let mut heard = [0; 2];
+    for ms in 0..60_000 {
+        let (broadcasts, others) = count(|| _ = arp::run_due());
+        assert_eq!(others, 0);
+        let mut now = broadcasts;
+        // Twenty connections, each with a timer of 200 ms, a stream of UDP, and one of packets
+        // that are forwarded.
+        for flow in 0..20 {
+            if ms % 200 == flow * 10 {
+                now += count(|| arp::doubt(LINK, &HOP)).0;
+                now += count(|| queue(HOP)).0;
             }
-        }))
-    });
-    let (before, drops) = (sent(), counted_drops());
-    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
-    assert_eq!(sent(), before + 1);
-    assert_eq!(counted_drops(), drops + 1, "the packet that could not go back was not counted");
+        }
+        now += count(|| queue(HOP)).0;
+        now += count(|| _ = forward(HOP, 1)).0;
+        asked.extend((0..now).map(|_| ms));
+        for (ip, kind) in told() {
+            assert_eq!(kind, UNREACHABLE);
+            heard[usize::from(ip == HOST_IP)] += 1;
+        }
+        pass(1);
+    }
+    assert_eq!(asked.len(), 60, "{asked:?}");
+    assert!(asked.windows(2).all(|two| two[1] - two[0] >= 1_000), "{asked:?}");
+    assert!(heard[0] > 0 && heard[1] > 0, "a sender heard nothing: {heard:?}");
+
+    // It comes back, and what waited last goes to it.
+    assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP)), (0, 3));
+    assert_eq!(arp::lookup(LINK, &HOP), Some(HOP_MAC));
+}
+
+/// After three questions without an answer the senders of what waited are told: those
+/// of forwarded packets, and this host's own sockets.
+#[test]
+fn a_waiting_packet_s_sender_is_told_when_nobody_answers() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    assert_eq!(count(|| _ = forward(HOP, 7)), (1, 0));
+    queue(HOP);
+    // One in the name of a host that is not this one, as a raw socket sends it.
+    enqueue_arp_pending(LINK, HOP, vec![packet([10, 9, 0, 9], 20)], true, None).unwrap();
+    for _ in 0..2 {
+        pass(999);
+        assert_eq!(count(|| _ = arp::run_due()), (0, 0));
+        pass(1);
+        assert_eq!(count(|| _ = arp::run_due()), (1, 0));
+    }
+    pass(999);
+    let next = arp::run_due().unwrap();
+    assert_eq!((next - crate::time::NOW_MS.load(Ordering::Relaxed), told()), (1, vec![]));
+    pass(1);
+    assert_eq!(count(|| assert_eq!(arp::run_due(), None)), (0, 0));
+    assert_eq!(told(), [([10, 9, 0, 7], UNREACHABLE), (HOST_IP, UNREACHABLE)]);
+}
+
+/// Strangers whose packets are forwarded to many addresses that nobody has leave places
+/// for this host's sockets, and those for the neighbors that are there.
+#[test]
+fn a_flood_of_unknown_addresses_leaves_room() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP);
+    arp::lookup(LINK, &HOP);
+    let refused = (100..200).filter(|&host| !forward([10, 0, 2, host], 1)).count();
+    assert_eq!(refused, 100 - arp::ENTRIES / 4);
+    let own = |host| enqueue_arp_pending(LINK, [10, 0, 2, host], vec![packet(HOST_IP, 20)], false, None);
+    assert_eq!((200..250).filter(|&host| own(host).is_ok()).count(), arp::ENTRIES / 4);
+    assert_eq!(arp::lookup(LINK, &HOP), Some(HOP_MAC));
+    assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, [10, 0, 2, 200]), HOST_IP)), (0, 1));
 }

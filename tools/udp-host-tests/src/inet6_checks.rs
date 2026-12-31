@@ -448,7 +448,9 @@ fn a_neighbor_that_tcp_gets_no_answer_through_is_asked_at_once() {
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
     resolve_peer();
     frames();
-    for ask in [1, 0] {
+    // Its answer is believed for five seconds, and it is asked once in a second.
+    for (ms, ask) in [(4_999, 0), (1, 1), (0, 0)] {
+        after(ms);
         inet6::doubt(&OWN, &PEER, None.into());
         after(0);
         let sent = frames();

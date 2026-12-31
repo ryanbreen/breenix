@@ -756,20 +756,16 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 
 /// The neighbors of `family`, 0 for each.
 fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
-    let four = arp::entries().into_iter().flatten().map(|entry| NeighborRow {
-        index: entry.link.index(),
-        ip: entry.ip.into(),
-        mac: Some(entry.mac),
-        state: match entry.state() {
-            arp::State::Reachable { .. } => ndisc::NUD_REACHABLE,
-            arp::State::Stale => ndisc::NUD_STALE,
-            arp::State::Delay { .. } => ndisc::NUD_DELAY,
-            arp::State::Probe { .. } => ndisc::NUD_PROBE,
-            arp::State::Permanent => ndisc::NUD_PERMANENT,
-        },
-        router: false,
-    });
-    four.filter(|_| family != AF_INET6).for_each(&mut *each);
+    for link in control::names().links().filter(|_| family != AF_INET6) {
+        let four = arp::entries(link).into_iter().flatten().map(|entry| NeighborRow {
+            index: link.index(),
+            ip: entry.ip.into(),
+            mac: entry.mac,
+            state: ndisc::nud(entry.state),
+            router: false,
+        });
+        four.for_each(&mut *each);
+    }
     for link in control::names().links().filter(|link| family != AF_INET && *link != Link::Loopback) {
         let six = inet6::neighbors(link).into_iter().flatten().map(|entry| NeighborRow {
             index: link.index(),

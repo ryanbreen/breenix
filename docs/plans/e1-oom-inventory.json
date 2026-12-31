@@ -5541,17 +5541,6 @@
    "reason": "The loopback queue reserves one slot before each push and returns ENOBUFS without queueing. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch. enqueue_looped has the queue's push. loop_frame reserves its copy of the packet exactly before the extend."
   },
   {
-   "file": "kernel/src/net/arp_pending.rs",
-   "owner": "E1-16",
-   "error": "ENOBUFS on send and counted receive requeue drops",
-   "rollback": "Reserve the queue slot before publishing the packet",
-   "functions": [
-    "push"
-   ],
-   "status": "converted",
-   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A replay send_ethernet refuses, and a requeue with no free or reservable slot, count each packet dropped in ARP_PENDING_DROPS. Both go through push, which has the only site."
-  },
-  {
    "file": "kernel/src/net/packet.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send or counted receive drop",

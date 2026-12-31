@@ -19,7 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::{arp, inet6, NetConfig, Toward, TxError, Way};
+use super::{inet6, NetConfig, Toward, TxError, Way};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -231,7 +231,6 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     // As much as an error returns.
     let quote = quote(came, 576 - 28, pass);
     let queued = quote.is_some() && arp_pending::enqueue_arp_pending(link, next_hop, packets, true, quote).is_ok();
-    let _ = arp::request(link, &next_hop);
     if queued { Mib::IpForwDatagrams } else { Mib::IpOutDiscards }
 }
 

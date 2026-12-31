@@ -341,8 +341,8 @@ is taken when no segments are left, and otherwise its sender is told that this h
 not know the header.
 
 Groups are not forwarded, and there are no routing tables but the one, no reverse path
-filter (`rp_filter`), and no answers for others (`proxy_arp`). At most eight packets wait
-for neighbors that have not answered yet.
+filter (`rp_filter`), and no answers for others (`proxy_arp`). Forwarded packets wait for
+at most a quarter as many unknown neighbors as an interface has places for, and three for each.
 
 ## The firewall
 
@@ -470,10 +470,17 @@ compared.
 ## Neighbors, and when TCP sends again
 
 `ip neigh` lists the hardware addresses of both versions with the states of RFC 4861 section
-7.3. One that nobody confirmed for 30 seconds is stale, and five seconds after the next packet
+7.3, which the same code keeps for both (`neighbors.rs`). An address that is not known is
+incomplete. Everybody is asked for it up to three times, and once a second at the most, however many
+packets, connections, and timeouts want it. Up to three datagrams wait meanwhile, and a newer
+one takes the place of the oldest. When nobody has answered a second after the last question,
+their senders hear that the host is unreachable, and the next packet begins again. TCP sends
+again by its own timer and not because an address is missing.
+
+One that nobody confirmed for 30 seconds is stale, and five seconds after the next packet
 to it, it is asked by unicast, up to three times, a second apart. Without an answer the entry
-goes, and the next packet asks everybody. When TCP's timeout is over without an answer, the
-neighbor on the way is asked at once, so a connection goes on some seconds after its
+goes. When TCP's timeout is over without an answer, the neighbor on the way is asked at once,
+unless it answered in the last five seconds, so a connection goes on some seconds after its
 neighbor got another network card, or its address moved to another machine.
 One that is set by hand (`ip neigh add ... nud permanent`) stays as it is.
 
@@ -486,6 +493,15 @@ round trip is measured, is still a second.
 
 A tail loss probe (RFC 8985 section 7) goes after two round trips, and never later than the
 timeout, which begins again after it.
+
+A peer may keep an acknowledgment for longer than that. One that covers a segment that went
+twice, and comes sooner after the second time than any round trip on the connection took, is of the
+first: nothing was lost. So is one that says that the segment came twice (RFC 2883). The
+window goes back to what it was, and the time since the first sending counts as a round trip,
+so after a few of these the timeout is long enough. Against a peer without SACK that keeps
+an acknowledgment for half a second, but answers what comes twice at once, neither shows. There the
+window shrinks for the first two or three segments, and the timeout, which doubles each time,
+then is long enough.
 
 ## A full network card
 

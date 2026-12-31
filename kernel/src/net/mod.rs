@@ -47,6 +47,7 @@ pub(crate) mod loopback_pump;
 #[cfg(any(feature = "boot_tests", feature = "btrt"))]
 pub mod loopback_pump_window;
 mod nd_timer;
+pub mod neighbors;
 mod ndisc;
 pub mod netdevice;
 pub mod netlink;
@@ -102,7 +103,7 @@ use crate::task::deferred_work::{set_deferred_handler, DeferredKind};
 /// Per-context exclusion for the network tables.
 ///
 /// This guard protects `TCP_CONNECTIONS`, `TCP_LISTENERS`, `ARP_CACHE`,
-/// `INTERFACES`, `LOOPBACK_QUEUE`, `ARP_PENDING_QUEUE`, and
+/// `INTERFACES`, `LOOPBACK_QUEUE`, and
 /// `CURRENT_PACKET_SRC_MAC` from same-CPU re-entry. On
 /// x86_64 it disables bottom halves rather than clearing IF: the hardirq handlers
 /// do not touch these tables, while e1000 hardirq handling only raises NetRx and
@@ -517,8 +518,6 @@ impl Drop for LoopbackPacket {
 }
 
 static LOOPBACK_QUEUE: Mutex<Vec<LoopbackPacket>> = Mutex::new(Vec::new());
-/// IPv4 datagrams waiting for ARP resolution, managed by `arp_pending`.
-static ARP_PENDING_QUEUE: Mutex<Vec<arp_pending::PendingArpDatagram>> = Mutex::new(Vec::new());
 /// Taken loopback packets whose delivery has to be offered again, oldest first.
 ///
 /// A packet comes back here when a receive structure it needs was held on
@@ -2470,12 +2469,12 @@ fn send_out(
         if link_mac(link).is_none() {
             return Err(TxError::NoRoute);
         }
-        let queued = arp_pending::enqueue_arp_pending(link, next_hop, packets, foreign, None);
-        // The queued packets are accepted even if this initial request
-        // encounters device backpressure. A later ARP response flushes them. It is
-        // asked for without room for these too, and what comes after them goes out.
-        let _ = arp::request(link, &next_hop);
-        return queued;
+        // One that is not held is lost, as on a wire (send(2)): no room in the device would
+        // help it, so TCP leaves it to its timer.
+        if arp_pending::enqueue_arp_pending(link, next_hop, packets, foreign, None).is_err() {
+            counters::count(Mib::IpOutDiscards);
+        }
+        return Ok(());
     };
     packets.iter().try_for_each(|packet| send_ipv4_to(link, &mac, packet, foreign))
 }

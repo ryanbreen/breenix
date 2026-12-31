@@ -2,9 +2,10 @@
 //! Ethernet/IPv4 packet in a minimum-size Ethernet II frame), so ARP output
 //! needs no heap and a refused allocation can neither drop a reply to a
 //! received request nor the request an unresolved send relies on.
-use super::arp::{self, ArpPacket, State, ARP_OP_REPLY, ARP_OP_REQUEST};
+use super::arp::{self, ArpPacket, ARP_OP_REPLY, ARP_OP_REQUEST};
 use super::interface::Link;
 use super::ethernet::{EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
+use super::neighbors::State;
 use super::{ALIAS_IP, HOST_IP, HOST_MAC, TRANSMITTED};
 
 const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 7];
@@ -16,7 +17,7 @@ pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn receive(operation: u16, sender: ([u8; 6], [u8; 4]), target: [u8; 4]) {
+pub(super) fn receive(operation: u16, sender: ([u8; 6], [u8; 4]), target: [u8; 4]) {
     let packet = ArpPacket::build(operation, &sender.0, &sender.1, &[0; 6], &target);
     let frame = EthernetFrame {
         dst_mac: BROADCAST_MAC,
@@ -56,9 +57,9 @@ fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
     assert!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
     assert_eq!(arp::entry(Link::Ethernet(0), &fixed).unwrap().flags(), 6);
     arp::clear(Link::FIRST);
-    assert_eq!(arp::entries().iter().flatten().count(), 1);
+    assert_eq!(arp::entries(Link::FIRST).iter().flatten().count(), 1);
 
-    // Half the cache may be permanent, so the other half is left to learn in.
+    // Only a quarter of the entries may be permanent, so the rest is left to learn in.
     let set = |host: u8| arp::set(Link::Ethernet(0), &[10, 0, 2, host], &PEER_MAC, true);
     assert_eq!((1..=8).map(set).filter(|result| result.is_err()).count(), 1);
     assert!(arp::remove(Link::Ethernet(0), &fixed) && !arp::remove(Link::Ethernet(0), &fixed));
@@ -82,7 +83,7 @@ fn a_neighbor_that_does_not_answer_is_asked_for_anew() {
     };
     arp::flush(link);
     receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
-    let state = || arp::entry(link, &PEER_IP).map(|entry| entry.state());
+    let state = || arp::entry(link, &PEER_IP).map(|entry| entry.state);
     let reachable = |state| matches!(state, Some(State::Reachable { .. }));
 
     // One that is used is asked by itself 5 s after its 30 s are over, and answers.
@@ -95,7 +96,12 @@ fn a_neighbor_that_does_not_answer_is_asked_for_anew() {
     receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
     assert!(reachable(state()) && pass(5_000).is_none());
 
-    // It is asked at once when TCP gets no answer, and goes after three times.
+    // It is asked at once when TCP gets no answer, and goes after three times. An answer of
+    // the last seconds is believed.
+    receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
+    assert!(pass(4_999).is_none());
+    arp::doubt(link, &PEER_IP);
+    assert!(pass(1).is_none());
     for ask in 0..3 {
         arp::doubt(link, &PEER_IP);
         assert!(pass(if ask == 0 { 0 } else { 1_000 }).is_some(), "ask {ask}");

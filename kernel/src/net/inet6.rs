@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
 use super::arp;
-use super::arp_pending::{self, Forwarded};
+use super::arp_pending::Forwarded;
 use super::firewall::{self, Goes, Journey, Pass, Seen, Stopped};
 use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
@@ -617,7 +617,7 @@ pub fn run_due() -> Option<u64> {
                 first.iter().for_each(|first| report_late(first));
             }
             None => {
-                let others = igmp::run_due().into_iter().chain(arp_pending::run_due()).chain(arp::run_due());
+                let others = igmp::run_due().into_iter().chain(arp::run_due());
                 let others = others.chain(bond::run_due());
                 return next.into_iter().chain(late).chain(others).min();
             }

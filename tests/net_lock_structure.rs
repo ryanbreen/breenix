@@ -838,7 +838,6 @@ fn every_cross_context_net_static_is_guarded_or_declared_thread_only() {
         "ARP_CACHE",
         "INTERFACES",
         "LOOPBACK_QUEUE",
-        "ARP_PENDING_QUEUE",
         "CURRENT_PACKET_SRC_MAC",
     ];
     for expected in DISCOVERY_FLOOR {

@@ -367,6 +367,112 @@ fn a_probe_goes_no_later_than_the_timeout_and_in_its_place() {
     flow.sent();
 }
 
+/// Write one short segment to a peer `rtt_ms` away that holds its acknowledgement for
+/// `hold_ms`, and answers one that comes again at once, with SACK as a repetition (RFC 2883).
+/// The first `lost` sendings do not arrive. Returns how often it went again, and when first.
+fn exchange(flow: &Flow, (rtt_ms, sack): (u64, bool), hold_ms: u64, lost: usize) -> (usize, u64) {
+    let begin = flow.info().send_max;
+    let end = begin.wrapping_add(100);
+    flow.write(100);
+    let start = harness::now_ms();
+    let mut sendings = Vec::new();
+    let mut arrivals: VecDeque<u64> = VecDeque::new();
+    let mut acks: Vec<(u64, bool)> = Vec::new();
+    let (mut has, mut answered) = (false, false);
+    while !answered {
+        let now = harness::now_ms();
+        assert!(now - start < 5_000, "nothing arrives");
+        // Of an acknowledgement and a timer in one millisecond, the timer comes first.
+        tcp::run_timers();
+        for sent in flow.sent().into_iter().filter(|sent| sent.len != 0) {
+            assert_eq!(sent.seq, begin);
+            sendings.push(now - start);
+            if sendings.len() > lost {
+                arrivals.push_back(now + rtt_ms / 2);
+            }
+        }
+        while arrivals.front().is_some_and(|&at| at <= now) {
+            arrivals.pop_front();
+            let back = now + rtt_ms - rtt_ms / 2;
+            acks.push(if has { (back, true) } else { (back + hold_ms, false) });
+            has = true;
+        }
+        if let Some(&(_, repeated)) = acks.iter().find(|ack| ack.0 <= now) {
+            let blocks = [(begin, end)];
+            flow.ack_sacked(end, if sack && repeated { &blocks } else { &[] });
+            answered = true;
+        }
+        harness::advance(1);
+    }
+    // What the peer still says has nothing new.
+    harness::advance(hold_ms + 2 * rtt_ms);
+    tcp::run_timers();
+    assert!(flow.sent().iter().all(|sent| sent.len == 0));
+    (sendings.len() - 1, sendings.get(1).copied().unwrap_or(0))
+}
+
+/// Defect: against a peer that holds its acknowledgements for longer than the timeout
+/// allows, each short segment went twice for ever, and each time the window shrank.
+#[test]
+fn a_held_acknowledgement_is_no_loss_for_long() {
+    let _serial = harness::lock(17_000_000);
+    let mut port = 42_600;
+    for sack in [true, false] {
+        for rtt_ms in [1, 20, 80] {
+            for hold_ms in [40, 200, 500] {
+                let line = (rtt_ms, sack);
+                let case = format!("round trip {rtt_ms}, held {hold_ms}, SACK {sack}");
+                port += 1;
+                let (flow, _) = Flow::connect_over(port, rtt_ms, sack);
+                flow.sent();
+                (0..20).for_each(|_| assert_eq!(exchange(&flow, line, 0, 0).0, 0, "{case}"));
+                let before = flow.info();
+                let again: Vec<usize> = (0..20).map(|_| exchange(&flow, line, hold_ms, 0).0).collect();
+                let after = flow.info();
+                assert!(again[6..].iter().all(|&again| again == 0), "{case}: {again:?}");
+                if hold_ms == 40 {
+                    assert_eq!(again, [0; 20], "{case}");
+                }
+                // Without SACK, the answer to a repetition looks like the one to a repair.
+                if sack || hold_ms != 500 {
+                    // After a pause it begins again from the initial window, of ten segments.
+                    assert!(after.cwnd >= 10 * harness::SMSS, "{case}: {before:?} {after:?}");
+                    assert_eq!(after.ssthresh, before.ssthresh, "{case}");
+                }
+                tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+                flow.sent();
+            }
+        }
+    }
+}
+
+/// The acknowledgement comes just after a timeout, sooner than any round trip: it is of the
+/// first sending, so the window comes back and the timeout learns how long it took. A segment
+/// that is lost goes again as soon as before, and then the window answers.
+#[test]
+fn a_timeout_in_vain_is_undone_and_a_real_loss_is_not() {
+    let _serial = harness::lock(18_000_000);
+    for (port, sack) in [(42_651, true), (42_652, false)] {
+        let line = (20, sack);
+        let (flow, _) = Flow::connect_over(port, 20, sack);
+        flow.sent();
+        (0..20).for_each(|_| _ = exchange(&flow, line, 0, 0));
+        let before = flow.info();
+        assert_eq!(exchange(&flow, line, 205, 0), (1, before.rto_ms));
+        let after = flow.info();
+        assert!((after.cwnd, after.ssthresh) >= (before.cwnd, before.ssthresh), "{before:?} {after:?}");
+        assert!((226..2 * before.rto_ms).contains(&after.rto_ms), "{before:?} {after:?}");
+        assert_eq!(exchange(&flow, line, 205, 0).0, 0, "SACK {sack}");
+
+        let before = flow.info();
+        let (again, at) = exchange(&flow, line, 0, 1);
+        assert!(again == 1 && at <= before.rto_ms, "{at} {before:?}");
+        assert!(flow.info().cwnd < before.cwnd, "SACK {sack}: {before:?} {:?}", flow.info());
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+        flow.sent();
+    }
+}
+
 /// All connections together may grow by two megabytes, and what one gave back
 /// another gets.
 #[test]

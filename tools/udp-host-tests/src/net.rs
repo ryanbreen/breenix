@@ -307,6 +307,9 @@ pub mod ipv6;
 pub mod mld;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
+#[allow(dead_code)] // ARP uses the rest.
+#[path = "../../../kernel/src/net/neighbors.rs"]
+pub mod neighbors;
 #[allow(dead_code)] // The hardware types; no packet socket is here.
 #[path = "../../../kernel/src/net/link_layer.rs"]
 pub mod link_layer;
