@@ -392,6 +392,11 @@ impl Loader {
         self.found.default.as_deref().unwrap_or(self.usual)
     }
 
+    /// Whether default.target is a link to one of init's own targets.
+    pub fn is_default_own(&self) -> bool {
+        self.found.default.is_some()
+    }
+
     /// A path of the system as init sees it.
     pub fn below(&self, path: &Path) -> PathBuf {
         below(&self.root, path)

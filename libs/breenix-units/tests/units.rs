@@ -330,6 +330,9 @@ fn links_of_unit_files_by_requests() {
     assert!(world.ask("start b.service", 0).starts_with("refused b.service masked"));
     assert!(world.ask("set-default graphical.target", 0).starts_with("made /etc/systemd/system/default.target"));
     assert!(world.ask("show", 0).contains("DefaultUnit=graphical.target\n"));
+    let files = world.ask("list-unit-files", 0);
+    assert!(files.contains("default.target alias") && files.contains("graphical.target static"), "{files}");
+    assert!(world.ask("show graphical.target", 0).contains("UnitFileState=static\n"));
     assert!(world.ask("disable a.service", 0).contains("removed"));
     assert_eq!(world.state("a.service"), "active/running success");
     assert!(world.ask("fly a.service", 0).starts_with("error no such request"));
