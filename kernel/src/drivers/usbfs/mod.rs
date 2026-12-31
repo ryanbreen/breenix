@@ -60,8 +60,9 @@ const CONNECTINFO: u64 = 0x4008_5511;
 const CLEAR_HALT: u64 = 0x8004_5515;
 const GET_CAPABILITIES: u64 = 0x8004_551a;
 
-/// The capabilities ZERO_PACKET and REAP_AFTER_DISCONNECT.
-const CAPABILITIES: u32 = 0x01 | 0x10;
+/// The capability ZERO_PACKET. REAP_AFTER_DISCONNECT is not there: an URB of a device that is
+/// gone gives nothing any more.
+const CAPABILITIES: u32 = 0x01;
 /// The room for a name in GETDRIVER's structure, behind the interface.
 const NAME: usize = 256;
 
@@ -175,9 +176,11 @@ impl Request {
         }
     }
 
+    /// Whether bytes come. A control transfer without a data stage has no direction, whatever
+    /// its first byte says (USB 2.0, 9.3.1).
     pub fn is_in(&self) -> bool {
         match self.work {
-            Work::Control(setup) => setup[0] & 0x80 != 0,
+            Work::Control(setup) => setup[0] & 0x80 != 0 && self.length != 0,
             _ => self.endpoint() & 0x80 != 0,
         }
     }
@@ -188,19 +191,23 @@ impl Request {
         core::mem::take(&mut self.state.lock().data)
     }
 
-    /// Say how it ended. `data` has the bytes that came.
-    pub fn finish(self: Arc<Self>, data: Vec<u8>, end: End) {
-        let _none = {
-            let mut state = self.state.lock();
-            state.end = Some(End { actual: end.actual.min(self.length), ..end });
-            core::mem::replace(&mut state.data, data)
-        };
-        self.waits.notify_all();
-        let Some(session) = self.urb.as_ref().and_then(|urb| urb.session.upgrade()) else { return };
-        // Room for all that may be owed was made at the open.
-        session.finished.lock().push_back(self);
-        session.arrivals.fetch_add(1, Ordering::Release);
-        session.waits.notify_all();
+    /// Say how it ended. `data` has the bytes that came, if there were any. Its end and its
+    /// place among the finished ones are seen in one step, so that one who saw the end, or
+    /// who does not find it at the desk any more, can reap it. The desk is locked, and the
+    /// rest is `Ended::tell`'s.
+    fn finish(self: Arc<Self>, data: Option<Vec<u8>>, end: End) -> Ended {
+        let session = self.urb.as_ref().and_then(|urb| urb.session.upgrade());
+        let mut finished = session.as_ref().map(|session| session.finished.lock());
+        let mut state = self.state.lock();
+        state.end = Some(End { actual: end.actual.min(self.length), ..end });
+        let old = data.map(|data| core::mem::replace(&mut state.data, data));
+        drop(state);
+        if let Some(finished) = finished.as_mut().filter(|finished| !finished.over) {
+            // Room for all that may be owed was made at the open.
+            finished.list.push_back(self.clone());
+        }
+        drop(finished);
+        Ended { request: self, session, _old: old }
     }
 
     fn end(&self) -> Option<End> {
@@ -208,13 +215,52 @@ impl Request {
     }
 }
 
+/// A request that has ended, for the time after the locks.
+struct Ended {
+    request: Arc<Request>,
+    session: Option<Arc<Session>>,
+    _old: Option<Vec<u8>>,
+}
+
+impl Ended {
+    fn tell(self) {
+        self.request.waits.notify_all();
+        if let Some(session) = &self.session {
+            session.tell();
+        }
+    }
+}
+
 /// An open file's own part, which outlives the file while the worker uses it.
 struct Session {
     admission: Admission,
-    /// The URBs that ended, for REAPURB.
-    finished: IrqSpinLock<VecDeque<Arc<Request>>>,
+    finished: IrqSpinLock<Finished>,
     arrivals: AtomicU64,
     waits: Arc<WaitQueue>,
+}
+
+/// The URBs that ended, for REAPURB.
+struct Finished {
+    list: VecDeque<Arc<Request>>,
+    /// The device is gone, or the seat is another's, and nothing comes here any more.
+    over: bool,
+}
+
+impl Session {
+    fn tell(&self) {
+        self.arrivals.fetch_add(1, Ordering::Release);
+        self.waits.notify_all();
+    }
+
+    /// The file is of no use any more. What it has not reaped yet goes, with the data.
+    fn end(&self) {
+        let _all = {
+            let mut finished = self.finished.lock();
+            finished.over = true;
+            core::mem::take(&mut finished.list)
+        };
+        self.tell();
+    }
 }
 
 pub struct Device {
@@ -267,7 +313,7 @@ pub fn seat_revoked() {
         device.each_session(|number, session| {
             if !session.admission.holds() {
                 device.desk.lock().close(number);
-                session.waits.notify_all();
+                session.end();
             }
         });
         device.settled.notify_all();
@@ -286,9 +332,26 @@ impl Device {
         self.desk.lock().next(|request| ep0 || matches!(request.work, Work::Pipe { .. })).cloned()
     }
 
-    /// The request that ran at `endpoint`, for `finish`.
-    pub fn ended(&self, endpoint: u8) -> Option<Arc<Request>> {
-        self.desk.lock().ended(endpoint)
+    /// End the request that `take` takes from the desk. False without one.
+    fn end(
+        &self, take: impl FnOnce(&mut Desk<Arc<Request>>) -> Option<(Arc<Request>, End)>, mut data: Option<Vec<u8>>,
+    ) -> bool {
+        let ended = {
+            let mut desk = self.desk.lock();
+            take(&mut desk).map(|(request, end)| request.finish(data.take(), end))
+        };
+        ended.map(Ended::tell).is_some()
+    }
+
+    /// The request that ran at `endpoint` has ended, and `data` came.
+    pub fn ended(&self, endpoint: u8, data: Vec<u8>, end: End) {
+        self.end(|desk| desk.ended(endpoint).map(|request| (request, end)), Some(data));
+    }
+
+    /// End all that waits for `endpoint`, which cannot be used.
+    pub fn end_waiting(&self, endpoint: u8, errno: i32) {
+        let end = End { errno, actual: 0 };
+        while self.end(|desk| desk.take_waiting(endpoint).map(|request| (request, end)), None) {}
     }
 
     /// The endpoint of a request that is to run no longer, and why.
@@ -298,12 +361,8 @@ impl Device {
 
     /// End what waits no longer.
     pub fn cut_waiting(&self, now: u64) {
-        loop {
-            let next = self.desk.lock().cut_waiting(now);
-            let Some((request, cut)) = next else { return };
-            let data = request.take_data();
-            request.finish(data, End { errno: cut_errno(cut), actual: 0 });
-        }
+        let how = |cut| End { errno: cut_errno(cut), actual: 0 };
+        while self.end(|desk| desk.cut_waiting(now).map(|(request, cut)| (request, how(cut))), None) {}
     }
 
     pub fn due(&self) -> Option<u64> {
@@ -325,14 +384,10 @@ impl Device {
             if place.as_ref().is_some_and(|there| Arc::ptr_eq(there, self)) { place.take() } else { None }
         };
         self.desk.lock().pull_out();
-        loop {
-            let next = self.desk.lock().take_any();
-            let Some(request) = next else { break };
-            let data = request.take_data();
-            request.finish(data, End { errno: ENODEV, actual: 0 });
-        }
+        self.each_session(|_, session| session.end());
+        let gone = End { errno: ENODEV, actual: 0 };
+        while self.end(|desk| desk.take_any().map(|request| (request, gone)), None) {}
         self.settled.notify_all();
-        self.each_session(|_, session| session.waits.notify_all());
     }
 
     /// Do `f` once for each open file.
@@ -431,7 +486,7 @@ impl File {
         finished.try_reserve_exact(MOST).map_err(|_| ENOMEM)?;
         let session = Session {
             admission,
-            finished: IrqSpinLock::new(finished),
+            finished: IrqSpinLock::new(Finished { list: finished, over: false }),
             arrivals: AtomicU64::new(0),
             waits: Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?,
         };
@@ -460,10 +515,7 @@ impl File {
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, i32> {
-        // What ended can be reaped after the device went.
-        if !matches!(request, REAPURB | REAPURBNDELAY) {
-            self.there()?;
-        }
+        self.there()?;
         match request {
             GETDRIVER => self.get_driver(arg).map(|()| 0),
             CONNECTINFO => {
@@ -587,6 +639,8 @@ impl File {
             settle_down(request);
         }
         let end = request.end().ok_or(ENODEV)?;
+        // The device is gone, or the seat went to another meanwhile, and the file with it.
+        self.there()?;
         match signal {
             Some(errno) if end.errno == ENOENT => {
                 // Whether the device did what a control transfer asked is not known, so it
@@ -594,8 +648,6 @@ impl File {
                 let control = matches!(request.work, Work::Control(_));
                 if end.actual != 0 { Ok(End { errno: 0, ..end }) } else { Err(if control { EINTR } else { errno }) }
             }
-            // The seat went to another meanwhile, and the file with it.
-            None if end.errno == ENOENT => self.there().map(|()| end),
             _ => Ok(end),
         }
     }
@@ -736,12 +788,11 @@ impl File {
 
     /// Give the program the next URB that ended, with what came and where it is.
     fn reap(&self, arg: u64, nonblocking: bool) -> Result<(), i32> {
-        let next = || self.session.finished.lock().pop_front();
+        let next = || self.session.finished.lock().list.pop_front();
         let request = loop {
             if let Some(request) = next() {
                 break request;
             }
-            self.there()?;
             if nonblocking {
                 return Err(EAGAIN);
             }
@@ -750,9 +801,10 @@ impl File {
                 Ok(WaitEnd::Interrupted(errno)) => return Err(errno),
                 Ok(WaitEnd::NoMemory) => return Err(ENOMEM),
                 Ok(WaitEnd::Killed) | Err(_) => return Err(EINTR),
-                Ok(_) => {}
+                Ok(_) => self.there()?,
             }
         };
+        self.there()?;
         let (Some(urb), Some(mut end)) = (&request.urb, request.end()) else { return Err(EINVAL) };
         if request.is_in() {
             let data = request.take_data();
@@ -815,7 +867,7 @@ impl IpcFile for File {
 
     /// An URB waits to be reaped.
     fn poll_events(&self) -> i16 {
-        let out = if self.session.finished.lock().is_empty() { 0 } else { POLLOUT };
+        let out = if self.session.finished.lock().list.is_empty() { 0 } else { POLLOUT };
         if self.there().is_err() { out | POLLERR | POLLHUP } else { out }
     }
 

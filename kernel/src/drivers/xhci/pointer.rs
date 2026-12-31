@@ -661,6 +661,13 @@ impl Pipe {
         pointer.or(self.raw.as_ref().map(|raw| (raw.about.interface, "hidraw")))
     }
 
+    /// Whether the event is a report that `dispatch_pointer` takes without an error.
+    pub(super) fn takes(&self, dci: u8, event: &Trb) -> bool {
+        self.dci == dci
+            && self.posted.slot(event.parameter & !15).is_some()
+            && (event.status & 0xff_ffff) <= self.request
+    }
+
     pub(super) fn out_dci(&self) -> Option<u8> {
         self.out.as_ref().map(|out| out.dci)
     }

@@ -10,8 +10,8 @@
 //! device (4.10.2.1.2). `hub` has the devices behind hubs.
 use super::recovery::{self, Attach, DEVICE_RESETS};
 use super::{
-    delay, now, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, LEDS,
-    PORT_CHANGES, PROGRAMS, REPLUG, REPORTS, SECOND, STATE, STATE_READY,
+    delay, now, ports, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, HUBS_READY,
+    LEDS, PATIENCE, PORT_CHANGES, PROGRAMS, REPLUG, REPORTS, SECOND, STATE, STATE_READY,
 };
 use crate::drivers::hid_boot::{interface, report};
 use alloc::{collections::VecDeque, vec::Vec};
@@ -53,18 +53,13 @@ impl Controller {
             if let Some(index) = self.devices.iter().position(|d| d.port == port) {
                 // The census's resets count against this attach's budget.
                 let used = self.devices[index].census_resets;
-                let first = self.attach_keyboard(index, used);
-                recovery::reset_while_refused(
-                    &mut Reattach {
-                        controller: self,
-                        port,
-                    },
-                    first,
-                    used,
-                );
-                if let Some(index) = self.devices.iter().position(|d| d.port == port) {
-                    self.attach_others(index);
-                }
+                self.within(ports::BUDGET, |controller| {
+                    let first = controller.attach_keyboard(index, used);
+                    recovery::reset_while_refused(&mut Reattach { controller, port }, first, used);
+                    if let Some(index) = controller.devices.iter().position(|d| d.port == port) {
+                        controller.attach_others(index);
+                    }
+                });
             }
         }
         for index in 0..self.devices.len() {
@@ -72,8 +67,8 @@ impl Controller {
                 log::error!("[usb] port {}: {error}", self.devices[index].port);
             }
         }
-        while self.serve_hubs() {}
-        STATE.store(STATE_READY, Ordering::Release);
+        // The devices behind hubs come one after the other, and those here work meanwhile.
+        self.ready_by = Some(now().saturating_add(HUBS_READY));
         loop {
             let deadline = self.next_deadline();
             if self.wait_work(deadline, true)? {
@@ -81,6 +76,10 @@ impl Controller {
             }
             self.dispatch();
             self.serve_hubs();
+            if self.ready_by.is_some_and(|by| now() >= by || self.hubs_settled()) {
+                self.ready_by = None;
+                STATE.store(STATE_READY, Ordering::Release);
+            }
             self.tick_keyboards();
             if CONSOLE_START.swap(false, Ordering::SeqCst) {
                 // A fault-test kernel's recovery exercise replaces the replug exercise.
@@ -133,17 +132,16 @@ impl Controller {
         }
     }
 
-    /// Now, when events are already waiting; otherwise the next repeat.
+    /// Now, when events are already waiting; otherwise the next repeat, or a hub's port.
     fn next_deadline(&self) -> Option<u64> {
-        let hub = |device: &Device| device.hub.as_ref().is_some_and(super::hub::Hub::waits);
-        if !self.completions.is_empty() || !self.port_events.is_empty() || self.devices.iter().any(hub) {
+        if !self.completions.is_empty() || !self.port_events.is_empty() {
             return Some(now());
         }
         let repeat = self
             .devices
             .iter()
             .filter_map(|d| d.keyboard.as_ref()?.state.repeat_due());
-        repeat.chain(self.reports_due()).chain(self.programs_due()).min()
+        repeat.chain(self.reports_due()).chain(self.programs_due()).chain(self.hubs_due()).chain(self.ready_by).min()
     }
 
     /// Replay one boot report on the first attached boot keyboard, through the
@@ -221,15 +219,49 @@ impl Controller {
             if self.dispatch_pointer(event) || self.report_sent(event) || self.program_event(event) || self.hub_event(event) {
                 continue;
             }
+            self.dispatch_key(event);
+        }
+    }
+
+    fn dispatch_key(&mut self, event: Trb) {
+        let dci = ((event.control >> 16) & 31) as u8;
+        let pointer = event.parameter & !15;
+        if let Some(index) = self.devices.iter().position(|d| {
+            d.slot == event.slot()
+                && d.keyboard
+                    .as_ref()
+                    .is_some_and(|p| p.dci == dci && p.posted.slot(pointer).is_some())
+        }) {
+            self.keyboard_event(index, event);
+        }
+    }
+
+    /// Deliver what keyboards, pointers, and the endpoints of programs have sent, while the
+    /// worker waits for another device. Only what came without an error, which asks nothing
+    /// of a device or of the controller, and leaves the list of devices as it is. The rest
+    /// is for `dispatch`.
+    pub(super) fn deliver_reports(&mut self) {
+        let is_report = |event: &Trb, devices: &[Device]| {
             let dci = ((event.control >> 16) & 31) as u8;
-            let pointer = event.parameter & !15;
-            if let Some(index) = self.devices.iter().position(|d| {
-                d.slot == event.slot()
-                    && d.keyboard
-                        .as_ref()
-                        .is_some_and(|p| p.dci == dci && p.posted.slot(pointer).is_some())
-            }) {
-                self.keyboard_event(index, event);
+            let trb = event.parameter & !15;
+            let is_its = |d: &Device| {
+                d.keyboard.as_ref().is_some_and(|p| p.dci == dci && p.posted.slot(trb).is_some())
+                    || d.pointers.iter().any(|p| p.takes(dci, event))
+                    || d.programs.has(dci, trb)
+            };
+            event.kind() == 32
+                && matches!(event.code(), 1 | 13)
+                && devices.iter().any(|d| d.slot == event.slot() && is_its(d))
+        };
+        let mut at = 0;
+        while let Some(event) = self.completions.get(at).copied() {
+            if is_report(&event, &self.devices) {
+                self.completions.remove(at);
+                if !self.dispatch_pointer(event) && !self.program_event(event) {
+                    self.dispatch_key(event);
+                }
+            } else {
+                at += 1;
             }
         }
     }
@@ -434,8 +466,9 @@ impl Controller {
         out: &[u8],
     ) -> Result<u8, &'static str> {
         self.settle_report(index);
+        let began = now();
         // The device leaves the list for the transfer so the controller can
-        // wait for it. The list is read by `dispatch`, between transfers.
+        // wait for it.
         let mut device = self.devices.remove(index);
         let result = self.ep0_transfer(&mut device, setup, &|device: &mut Device| {
             let mut pointers = Vec::new();
@@ -451,6 +484,7 @@ impl Controller {
             Ok(pointers)
         });
         self.devices.insert(index, device);
+        self.others(began);
         Ok(result?.code())
     }
 
@@ -460,7 +494,7 @@ impl Controller {
     fn reset_pipe(&mut self, index: usize, dci: u8, endpoint: u8) -> Result<(), &'static str> {
         let slot = self.devices[index].slot;
         self.reset_endpoint(slot, dci)?;
-        if self.control(index, spec::clear_endpoint_halt(endpoint), &[])? != 1 {
+        if self.within(PATIENCE, |own| own.control(index, spec::clear_endpoint_halt(endpoint), &[]))? != 1 {
             return Err("CLEAR_FEATURE(ENDPOINT_HALT) refused");
         }
         let pipe = self.devices[index]
@@ -484,7 +518,9 @@ impl Controller {
             interface::set_led_report(pipe.interface),
             self.keyboard_leds,
         );
-        match self.control(index, setup, &[leds]) {
+        // Its keys wait behind this.
+        let limit = self.bound(now().saturating_add(PATIENCE));
+        match self.by(limit, |own| own.control(index, setup, &[leds])) {
             Ok(1) => "accepted",
             Ok(_) => "refused",
             Err(_) => "failed",
@@ -566,13 +602,15 @@ impl Controller {
                         }
                     }
                 }
-                // Rearm before synchronous SET_REPORT: the console can ask
-                // the host for another key as soon as this report is delivered.
-                // Keep interrupt-IN available while the LED transfer waits.
+                // Rearm at once: the console can ask the host for another key as
+                // soon as this report is delivered. The worker's loop sends the
+                // LEDs, for this can be in the middle of another transfer.
                 if let Err(error) = self.queue_report(index) {
                     log::error!("[usb] port {port}: cannot post the next report: {error}");
                 }
-                self.sync_leds();
+                if self.console.leds() != self.keyboard_leds {
+                    LEDS.store(true, Ordering::SeqCst);
+                }
             }
             // Stopped by a teardown in progress.
             26..=28 => {}
@@ -643,25 +681,20 @@ impl Controller {
     /// Enumerate and configure the device on `port`, resetting it while
     /// it is refused and resets are left.
     pub(super) fn attach(&mut self, port: u8) {
-        let first = self.attach_once(port, 0);
-        recovery::reset_while_refused(
-            &mut Reattach {
-                controller: self,
-                port,
-            },
-            first,
-            0,
-        );
-        if let Some(index) = self.devices.iter().position(|d| d.port == port) {
-            self.attach_others(index);
-            if let Err(error) = self.publish_device(index) {
-                log::error!("[usb] port {port}: {error}");
+        self.within(ports::BUDGET, |controller| {
+            let first = controller.attach_once(port, 0);
+            recovery::reset_while_refused(&mut Reattach { controller, port }, first, 0);
+            if let Some(index) = controller.devices.iter().position(|d| d.port == port) {
+                controller.attach_others(index);
+                if let Err(error) = controller.publish_device(index) {
+                    log::error!("[usb] port {port}: {error}");
+                }
             }
-        }
+        });
     }
 
     /// Configure what a device has besides a boot keyboard.
-    fn attach_others(&mut self, index: usize) {
+    pub(super) fn attach_others(&mut self, index: usize) {
         let port = self.devices[index].port;
         if let Err(error) = self.attach_pointers(index) {
             log::error!("[usb] port {port}: pointer attach FAILED: {error}");
@@ -671,7 +704,7 @@ impl Controller {
         }
     }
 
-    fn attach_once(&mut self, port: u8, resets: u32) -> Attach {
+    pub(super) fn attach_once(&mut self, port: u8, resets: u32) -> Attach {
         match self.enumerate(port) {
             Ok(()) => {
                 let index = self.devices.len() - 1;
@@ -710,6 +743,7 @@ impl Controller {
         }
         let (port, slot, keyboard) = (device.port, device.slot, device.keyboard.is_some());
         let reclaimed = self.reclaim(device);
+        self.gave_up(port);
         match (keyboard, reclaimed) {
             (true, Some(pages)) => log::info!(
                 "[usb] boot keyboard detached: port={port} slot={slot} {why}; endpoints stopped, \
@@ -727,9 +761,11 @@ impl Controller {
     /// Stop each endpoint, take its events, disable the slot, clear its DCBAA
     /// entry and return the device's memory (4.6.4, 4.6.9). Returns the pages
     /// freed; an empty result when the controller did not give the slot back,
-    /// in which case the memory stays pinned for it.
+    /// in which case the memory stays pinned for it. One that is still plugged
+    /// in behind a hub is cut off before its address can be another's.
     pub(super) fn reclaim(&mut self, device: Device) -> Option<usize> {
         let slot = device.slot;
+        self.silence(device.port);
         let dcis = core::iter::once(1)
             .chain(device.keyboard.as_ref().map(|p| p.dci))
             .chain(device.pointers.iter().map(|p| p.dci))
@@ -911,7 +947,7 @@ struct Reattach<'a> {
 }
 impl recovery::Port for Reattach<'_> {
     fn connected(&self) -> bool {
-        self.controller.is_connected(self.port)
+        self.controller.portsc(self.port) & CCS != 0 && !self.controller.is_late()
     }
     fn reset(&mut self, reset: u32) -> Attach {
         log::warn!(

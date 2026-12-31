@@ -40,15 +40,19 @@ bytes as `descriptors`.
 | USBDEVFS_SUBMITURB, USBDEVFS_REAPURB, USBDEVFS_REAPURBNDELAY, USBDEVFS_DISCARDURB | The same without waiting: control, bulk, and interrupt. poll(2) gives POLLOUT when one has ended |
 | USBDEVFS_CLEAR_HALT, USBDEVFS_RESETEP | Clear an endpoint's halt, in the device and in the controller |
 | USBDEVFS_CONNECTINFO | The device's number, and whether it is slow |
-| USBDEVFS_GET_CAPABILITIES | A packet of no bytes at the end (USBDEVFS_URB_ZERO_PACKET), and reaping after the device is gone |
+| USBDEVFS_GET_CAPABILITIES | A packet of no bytes at the end (USBDEVFS_URB_ZERO_PACKET) |
 
 USBDEVFS_SETCONFIGURATION fails with EPERM, and the others with ENOTTY. A file that was opened for reading alone can read,
 and it can ask for the driver, the connection, and the capabilities.
 
-**What a control transfer may ask.** One to an interface or an endpoint needs that interface. One that changes the device
-as a whole needs a device of which the kernel drives nothing. Setting the address, the configuration, an interface's
-other setting, a descriptor, or a test mode is refused with EPERM, because the kernel counts on what it has set. Clearing an
-endpoint's halt does the same as USBDEVFS_CLEAR_HALT.
+**What a control transfer may ask.** One to an interface or an endpoint needs that interface. Anyone who has the device open
+may read its status, its descriptors, its configuration, and an interface's setting. Everything else to the device, also a
+request to read that only its maker knows, needs a device of which the kernel drives nothing. A request counts as reading
+only if it has a length, because without one its direction says nothing.
+
+Setting the address, the configuration, an interface's other setting, a descriptor, or a test mode is refused with EPERM,
+because the kernel counts on what it has set. That holds whatever the request says of its direction, its recipient, and its
+length. A request of the reserved type fails with EINVAL. Clearing an endpoint's halt does the same as USBDEVFS_CLEAR_HALT.
 
 **How a transfer ends.** A packet that is shorter than the endpoint's longest one ends a transfer, and is no error. A halt
 of the endpoint is EPIPE, until it is cleared. A device that sends too much is EOVERFLOW, one that does not answer as USB
@@ -60,13 +64,14 @@ ten seconds at the latest, because the kernel's own requests to the device wait 
 the last one runs any more.
 
 **Pulling the device out** ends what waits and what runs with ENODEV, and so does each later call. poll(2) gives POLLERR and
-POLLHUP. The URBs that have ended can still be reaped. An old file is never one for the next device.
+POLLHUP. The URBs that nobody has reaped yet are dropped, and none of their data reaches the program. An old file is never
+one for the next device.
 
 **Who may open one.** The nodes are root's, mode 0600. The owner of the seat, who is the user at the desktop
 ([the users design](../users/design.md)), may open one too if it has an interface for smart cards (class 0x0b) that the
 kernel does not drive, and may claim only such interfaces. So a user at the machine can use a card, and one who is logged in
 over SSH cannot, as with [raw HID devices](hidraw.md). When the seat goes to another, the files that its last owner opened
-fail with ENODEV, and what they had is given back.
+end as if the device had been pulled out, and what they had is given back.
 
 ## Limits
 
@@ -76,10 +81,29 @@ fail with ENODEV, and what they had is given back.
 - Each endpoint has one transfer at a time. The next one begins when it has ended.
 - No isochronous transfers, no signal when an URB ends, and no streams.
 - A device cannot be reset by a program, and an interface has its first setting.
-- Of a device with several configurations the kernel sets one, the first that it can use itself, or else the first.
-
+- Of a device with several configurations the kernel sets one, the first that it can use itself, or else the first. It
+  reads eight of them at most, and `descriptors` has no more.
 - Hubs are used as USB 2.0 has them: up to five in a row, and 15 ports of each. A device that speaks only SuperSpeed is not
-  seen behind one. If a hub's reports fail four times in a row, it is not used until it is plugged in again.
+  seen behind one.
+
+## Hubs, and devices that fail
+
+Each port of a hub is in one of six states: without power, empty, settling, in a reset, in use, or given up. The table at the
+top of `kernel/src/drivers/xhci/ports.rs` has every step between them.
+
+- **A device that cannot be used** is tried three times, with a longer pause each time, and gets five seconds in all. Then
+  its port is off until the device is plugged in again. A port that turns itself off gets the same three tries, and a device
+  that has worked for ten seconds has them all again.
+- **Too much current** takes the power from a port, or from all of them if they share a switch. The port gets it back when
+  the hub says that this is over, after a pause that doubles each time, up to eight seconds.
+- **A hub that fails** three requests in a row, or four reports, is not used until it is plugged in again, and the devices
+  behind it go with it.
+- **The other devices go on.** At a start, the devices at the controller's own ports come first, before any port of a hub is
+  looked at. While the kernel numbers a device or waits for one that does not answer, it still delivers every key, every
+  move of a pointer, and what programs have already asked for. **A key waits one second at most**, and only for a request to
+  its own keyboard, such as the one that sets the lights. A program's next transfer waits until the device that is being
+  numbered has answered or its time for that request is up. A signature with a card takes several transfers, and took up to
+  five seconds beside a device that never answered.
 
 ## How it works
 
@@ -89,9 +113,12 @@ who holds which interface and what was asked. `kernel/src/drivers/usbfs/mod.rs` 
 program's bytes before a lock is taken and after it is open again. `kernel/src/drivers/xhci/programs.rs` does the transfers,
 in the one thread that serves the controller. That thread starts a transfer and does not wait for it, so a slow device holds
 up no other. The data goes through a buffer of the kernel's, so a device never writes to a program's memory.
+`kernel/src/drivers/xhci/ports.rs` says what is done at a hub's port and when, and `kernel/src/drivers/xhci/hub.rs` does it.
 
 ## Tests
 
 `tests/usb_programs.rs` has descriptors that lie, interfaces with one owner, transfers that are cut, a file closed in the
-middle, and which control requests are refused. `tools/sysfs-host-tests/src/usb.rs` has the files in sysfs. The suite case
-`bus-files` compares the node, sysfs, and `/proc/bus/usb/devices`.
+middle, what is left after the device or the seat goes, and the answer to every type and number of a control request, with
+and without a length. `tests/usb_hub.rs` takes a made-up hub through each line of the table of its ports.
+`tools/sysfs-host-tests/src/usb.rs` has the files in sysfs. The suite case `bus-files` compares the node, sysfs, and
+`/proc/bus/usb/devices`.

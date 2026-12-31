@@ -184,6 +184,12 @@ impl<R> Desk<R> {
         Some(self.running.swap_remove(at).request)
     }
 
+    /// The first request that waits for `endpoint`.
+    pub fn take_waiting(&mut self, endpoint: u8) -> Option<R> {
+        let at = self.waiting.iter().position(|item| item.endpoint == endpoint)?;
+        self.waiting.remove(at).map(|item| item.request)
+    }
+
     /// Take back what `is` says of the file, the endpoint, and the request. Returns
     /// whether there was any.
     pub fn discard(&mut self, mut is: impl FnMut(u64, u8, &R) -> bool) -> bool {
@@ -273,38 +279,48 @@ pub type Setup = [u8; 8];
 
 /// Look at a control request of a program. What changes the address, the configuration, or
 /// an interface's setting is refused, because the kernel's own state would no longer be
-/// the device's, and so is a test mode, which ends only when the device is unplugged.
+/// the device's, and so is a test mode, which ends only when the device is unplugged. A
+/// device can do these whatever direction, length, or recipient the packet names, so none of
+/// them saves a request from the list. Everybody may read what is known to change nothing,
+/// and the direction says that something is read only with a length (9.3.1).
 pub fn screen(setup: Setup) -> Result<Needs, i32> {
-    let [kind, request, feature, _, index, _, _, _] = setup;
-    let (reads, standard, to) = (kind & 0x80 != 0, kind & 0x60 == 0, kind & 0x1f);
-    if usize::from(u16::from_le_bytes([setup[6], setup[7]])) > LONGEST_CONTROL {
+    const GET_STATUS: u8 = 0;
+    const CLEAR_FEATURE: u8 = 1;
+    const SET_FEATURE: u8 = 3;
+    const SET_ADDRESS: u8 = 5;
+    const GET_DESCRIPTOR: u8 = 6;
+    const SET_DESCRIPTOR: u8 = 7;
+    const GET_CONFIGURATION: u8 = 8;
+    const SET_CONFIGURATION: u8 = 9;
+    const GET_INTERFACE: u8 = 10;
+    const SET_INTERFACE: u8 = 11;
+    const SYNCH_FRAME: u8 = 12;
+    const ENDPOINT_HALT: u8 = 0;
+    const TEST_MODE: u8 = 2;
+    let [kind, request, feature, _, index, _, low, high] = setup;
+    let length = u16::from_le_bytes([low, high]);
+    let (class, to) = (kind >> 5 & 3, kind & 0x1f);
+    if usize::from(length) > LONGEST_CONTROL || class == 3 || to > 3 {
         return Err(EINVAL);
     }
-    if standard && !reads {
-        const CLEAR_FEATURE: u8 = 1;
-        const SET_FEATURE: u8 = 3;
-        const SET_ADDRESS: u8 = 5;
-        const SET_DESCRIPTOR: u8 = 7;
-        const SET_CONFIGURATION: u8 = 9;
-        const SET_INTERFACE: u8 = 11;
-        const ENDPOINT_HALT: u8 = 0;
-        const TEST_MODE: u8 = 2;
-        match (request, to) {
-            (SET_ADDRESS | SET_DESCRIPTOR | SET_CONFIGURATION | SET_INTERFACE, _) => return Err(EPERM),
-            (SET_FEATURE, 0) if feature == TEST_MODE => return Err(EPERM),
-            (CLEAR_FEATURE, 2) if feature == ENDPOINT_HALT && index & 15 != 0 => {
-                return Ok(Needs::ClearHalt(index & 0x8f));
-            }
-            _ => {}
+    let known = match (class, request) {
+        (0, SET_ADDRESS | SET_DESCRIPTOR | SET_CONFIGURATION | SET_INTERFACE) => return Err(EPERM),
+        (0, SET_FEATURE) if feature == TEST_MODE => return Err(EPERM),
+        (0, CLEAR_FEATURE) if to == 2 && feature == ENDPOINT_HALT && index & 15 != 0 => {
+            return Ok(Needs::ClearHalt(index & 0x8f));
         }
-    }
+        // A hub has these two as requests of its class.
+        (0 | 1, GET_STATUS | GET_DESCRIPTOR) => true,
+        (0, GET_CONFIGURATION | GET_INTERFACE | SYNCH_FRAME) => true,
+        _ => false,
+    };
+    let reads = known && kind & 0x80 != 0 && length != 0;
     match to {
         1 => Ok(Needs::Interface(index)),
         2 if index & 15 != 0 => Ok(Needs::Endpoint(index & 0x8f)),
         // EP0 is the device's own, and "other" is a hub's port.
-        0 | 2 | 3 if reads => Ok(Needs::Nothing),
-        0 | 2 | 3 => Ok(Needs::WholeDevice),
-        _ => Err(EINVAL),
+        _ if reads => Ok(Needs::Nothing),
+        _ => Ok(Needs::WholeDevice),
     }
 }
 

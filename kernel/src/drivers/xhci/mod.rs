@@ -23,6 +23,7 @@ mod firmware;
 pub use firmware::set_rsdp as set_firmware_rsdp;
 mod platform;
 mod pointer;
+mod ports;
 mod programs;
 mod raw;
 #[cfg(target_arch = "aarch64")]
@@ -56,6 +57,15 @@ use core::{
 use spec::{Consumer, Contexts, Producer, Trb, Work, EVENT_TRBS, PORT_CHANGES, TRBS};
 
 const SECOND: u64 = 1_000_000_000;
+/// How long the worker waits for one request to a device that is in use, and for a device to
+/// take its address.
+const PATIENCE: u64 = SECOND;
+/// After a request that took so long the other devices have their turn.
+const SLOW: u64 = SECOND / 20;
+/// The configurations that are read of a device.
+const CONFIGURATIONS: u8 = 8;
+/// How long the devices behind hubs may take at boot before the driver says that it is ready.
+const HUBS_READY: u64 = 10 * SECOND;
 /// The error for a STALL, with which a device refuses a request.
 const REFUSED: &str = "the device refuses the descriptor";
 const USBCMD: usize = 0;
@@ -461,6 +471,12 @@ struct Controller {
     console: crate::drivers::hid_boot::Console,
     /// The LED state last sent to the keyboards: the console's lock state.
     keyboard_leds: u8,
+    /// When what is done now has used up its time (`by`).
+    limit: Option<u64>,
+    /// The other devices have their turn (`others`).
+    looking: bool,
+    /// `STATE_READY` waits for the devices behind hubs, and until then at the latest.
+    ready_by: Option<u64>,
     /// The replay request whose Transfer Event is queued, and its TD
     /// (`pointer::replay_pointer`).
     #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
@@ -530,7 +546,7 @@ struct Census<'a> {
 }
 impl recovery::Port for Census<'_> {
     fn connected(&self) -> bool {
-        self.controller.portsc(self.port) & 1 != 0
+        self.controller.portsc(self.port) & 1 != 0 && !self.controller.is_late()
     }
     fn reset(&mut self, reset: u32) -> recovery::Attach {
         log::warn!(
@@ -557,8 +573,10 @@ impl recovery::Ports for Controller {
     /// Resets a device whose enumeration failed as an attach does
     /// (`recovery::reset_while_refused`).
     fn attach(&mut self, port: u8) -> bool {
-        let first = self.census_enumerate(port, 0);
-        let resets = recovery::reset_while_refused(&mut Census { controller: self, port }, first, 0);
+        let resets = self.within(ports::BUDGET, |controller| {
+            let first = controller.census_enumerate(port, 0);
+            recovery::reset_while_refused(&mut Census { controller, port }, first, 0)
+        });
         let enumerated = self.devices.iter().any(|d| d.port == port);
         if !enumerated {
             log::error!(
@@ -745,6 +763,9 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
         branches: Vec::new(),
         console: crate::drivers::hid_boot::Console::new(),
         keyboard_leds: 0,
+        limit: None,
+        looking: false,
+        ready_by: None,
         #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
         replay_at: None,
         #[cfg(feature = "xhci_fault_inject")]
@@ -1011,6 +1032,8 @@ impl Controller {
             };
             crate::tracing::providers::xhci::count_msi_event();
             match event.kind() {
+                // Command Ring Stopped has the address of the next command, which is not done.
+                33 if event.code() == 24 => {}
                 32 | 33 => self.completions.push_back(event),
                 // PORTSC changes stay latched until `port_changed` acknowledges them.
                 34 => recovery::queue_port(&mut self.port_events, (event.parameter >> 24) as u8),
@@ -1110,10 +1133,60 @@ impl Controller {
             }
         }
     }
-    /// The completion for one of `pointers`, whatever its completion code.
+    /// Do something that is over at `limit`: what still waits for a device then waits no
+    /// longer, and nothing more is asked of one.
+    fn by<T>(&mut self, limit: u64, act: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.limit.replace(limit);
+        let done = act(self);
+        self.limit = outer;
+        done
+    }
+    fn within<T>(&mut self, time: u64, act: impl FnOnce(&mut Self) -> T) -> T {
+        self.by(now().saturating_add(time), act)
+    }
+    /// `end`, or the limit if that comes first.
+    fn bound(&self, end: u64) -> u64 {
+        self.limit.map_or(end, |limit| limit.min(end))
+    }
+    fn is_late(&self) -> bool {
+        self.limit.is_some_and(|limit| now() >= limit)
+    }
+    /// Let time pass. What keyboards and others send goes on.
+    fn pause(&mut self, ns: u64) -> Result<(), &'static str> {
+        let end = now().saturating_add(ns);
+        while self.wait_work(Some(end), false)? {
+            self.service()?;
+            self.deliver_reports();
+        }
+        Ok(())
+    }
+    /// A request to a device that began at `began` has ended. If that took long, what programs
+    /// want of the other devices comes before the next one. Every device is in the list, and
+    /// stays there.
+    fn others(&mut self, began: u64) {
+        if self.looking || now().saturating_sub(began) < SLOW {
+            return;
+        }
+        self.looking = true;
+        let limit = self.limit.take();
+        self.end_programs();
+        self.serve_programs();
+        self.limit = limit;
+        self.looking = false;
+    }
+    /// The completion for one of `pointers`, whatever its completion code. While a device is
+    /// waited for, what others send is delivered. A command is short, and its callers read
+    /// what an endpoint has sent themselves.
     fn event_any(&mut self, pointers: &[u64], kind: u32) -> Result<Trb, &'static str> {
-        let began_irq = INTERRUPTS.load(Ordering::Acquire);
         let deadline = now().saturating_add(3 * SECOND);
+        if kind == 32 {
+            self.event_by(pointers, kind, self.bound(deadline), true)
+        } else {
+            self.event_by(pointers, kind, deadline, false)
+        }
+    }
+    fn event_by(&mut self, pointers: &[u64], kind: u32, deadline: u64, deliver: bool) -> Result<Trb, &'static str> {
+        let began_irq = INTERRUPTS.load(Ordering::Acquire);
         let wanted = pointers.first().copied().unwrap_or(0);
         let command = wanted.checked_sub(self.command.memory.phys)
             .filter(|at| kind == 33 && *at < self.command.memory.bytes as u64 && at % 16 == 0)
@@ -1130,6 +1203,9 @@ impl Controller {
                 let event = self.completions.remove(i).ok_or("completion queue changed")?;
                 wait_evidence::end(event.code());
                 return Ok(event);
+            }
+            if deliver {
+                self.deliver_reports();
             }
             if !self.wait_work(Some(deadline), false)? {
                 wait_evidence::end(255);
@@ -1191,6 +1267,46 @@ impl Controller {
         self.ring_doorbell(0, 0);
         Ok(self.event_any(&[pointer], 33)?.code())
     }
+    /// Address Device (4.6.5), the one command that waits for a device: the controller sends
+    /// SET_ADDRESS. A device that does not take its address has the command aborted, so that
+    /// the next ones are done.
+    fn address(&mut self, input: u64, slot: u8) -> Result<(), &'static str> {
+        let pointer = self.command.push(Trb::new(11, input, 0, u32::from(slot) << 24));
+        self.ring_doorbell(0, 0);
+        let end = self.bound(now().saturating_add(PATIENCE));
+        let Ok(event) = self.event_by(&[pointer], 33, end, true) else {
+            self.abort_command()?;
+            return Err("the device does not take its address");
+        };
+        if event.code() != 1 {
+            log::error!("[xhci] slot {slot}: Address Device code={}", event.code());
+            return Err("command/transfer completion failed");
+        }
+        Ok(())
+    }
+    /// Abort the command that the controller is at, and have its ring begin again behind it
+    /// (4.6.1.2 and 5.4.5).
+    fn abort_command(&mut self) -> Result<(), &'static str> {
+        const CRCR: usize = 0x18;
+        const ABORT: u64 = 1 << 2;
+        const RUNNING: u32 = 1 << 3;
+        wr64(self.op, CRCR, ABORT);
+        let end = now().saturating_add(5 * SECOND);
+        while rd(self.op, CRCR) & RUNNING != 0 {
+            if now() >= end {
+                return Err("the command ring does not stop");
+            }
+            self.pause(SECOND / 1000)?;
+        }
+        // It can begin at each fourth TRB. Those before that are not done.
+        while self.command.enqueue().0 & 63 != 0 {
+            self.command.push(Trb::new(23, 0, 0, 0));
+        }
+        let (next, cycle) = self.command.enqueue();
+        fence(Ordering::Release);
+        wr64(self.op, CRCR, next | u64::from(cycle));
+        Ok(())
+    }
     fn portsc(&self, port: u8) -> u32 {
         rd(self.op, 0x400 + (port as usize - 1) * 16)
     }
@@ -1204,7 +1320,7 @@ impl Controller {
     fn reset_port(&mut self, port: u8) -> Result<(u8, u64), &'static str> {
         // USB 2.0 9.1.2 and xHCI 4.3.1: 100 ms stable connection, bounded
         // debounce, reset-complete+PED, then 10 ms recovery before traffic.
-        let end = now() + 2 * SECOND;
+        let end = self.bound(now() + 2 * SECOND);
         let mut stable = now();
         loop {
             let sc = self.portsc(port);
@@ -1221,13 +1337,13 @@ impl Controller {
             if now() >= end {
                 return Err("port debounce did not stabilize");
             }
-            scheduler::yield_current();
+            self.pause(SECOND / 500)?;
         }
         let protocol = self.protocols[port as usize];
         if protocol.major == 2 {
             self.port_action(port, PORT_CHANGES);
             self.port_action(port, 1 << 4);
-            let end = now() + SECOND;
+            let end = self.bound(now() + SECOND);
             loop {
                 let sc = self.portsc(port);
                 if sc & 1 == 0 {
@@ -1243,19 +1359,19 @@ impl Controller {
                 if now() >= end {
                     return Err("port reset timed out");
                 }
-                scheduler::yield_current();
+                self.pause(SECOND / 500)?;
             }
         } else {
             // SuperSpeed link training performs the attach reset (4.3).
-            until(
-                self.op,
-                0x400 + (port as usize - 1) * 16,
-                3 | (15 << 5),
-                3,
-                SECOND,
-            )?;
+            let end = self.bound(now() + SECOND);
+            while self.portsc(port) & (3 | (15 << 5)) != 3 {
+                if now() >= end {
+                    return Err("register transition timed out");
+                }
+                self.pause(SECOND / 500)?;
+            }
         }
-        delay(10_000_000);
+        self.pause(SECOND / 100)?;
         let sc = self.portsc(port);
         if sc & 3 != 3 {
             return Err("port lost enable during reset recovery");
@@ -1272,7 +1388,7 @@ impl Controller {
     /// descriptors. A device that fails after Enable Slot is reclaimed.
     fn enumerate(&mut self, port: u8) -> Result<(), recovery::EnumerationError> {
         use recovery::EnumerationError::{Retry, Unreclaimed};
-        let (speed_id, speed) = self.reset_any_port(port).map_err(Retry)?;
+        let (speed_id, speed) = self.reach(port).map_err(Retry)?;
         let hub::Place { path, parent, tt } = self.place(port, speed).map_err(Unreclaimed)?;
         let protocol = self.protocols[path.ports()[0] as usize];
         let slot = self
@@ -1403,9 +1519,9 @@ impl Controller {
         if self.address_fault.fail(port) {
             return self.fail_address_on_wire(device, port, protocol);
         }
-        self.command(Trb::new(11, device.input.phys, 0, (slot as u32) << 24))?;
+        self.address(device.input.phys, slot)?;
         // The SetAddress() recovery interval is software's to time (4.6.5).
-        delay(spec::SET_ADDRESS_RECOVERY_NS);
+        self.pause(spec::SET_ADDRESS_RECOVERY_NS)?;
         // Read the first eight bytes; FS needs Evaluate Context before
         // the full descriptor if firmware/device chose a different packet size.
         let first = self.descriptor(device, 1, 0, 8)?;
@@ -1442,7 +1558,7 @@ impl Controller {
         device.address = address;
         let mut info = UsbDevice::new(address, device.path, device.parent, speed);
         info.raw = desc;
-        for index in 0..info.raw[17] {
+        for index in 0..info.raw[17].min(CONFIGURATIONS) {
             let header = self.descriptor(device, 2, index, 9)?;
             if header.len() != 9 || header[0] != 9 || header[1] != 2 {
                 return Err("invalid configuration header");
@@ -1483,11 +1599,16 @@ impl Controller {
     fn string_bytes(&mut self, device: &mut Device, index: u8, lang: u16) -> Option<Vec<u8>> {
         // GET_DESCRIPTOR, device-to-host standard request, STRING type 3.
         let setup = |len| spec::setup(0x80, 6, 0x0300 | u16::from(index), lang, len);
-        let header = self.read_descriptor(device, &setup, 2, 2).ok()?;
+        let began = now();
+        let header = self.read_descriptor(device, &setup, 2, 2);
+        self.others(began);
+        let header = header.ok()?;
         let len = u16::from(header[0]);
         if header[1] != 3 || len < 4 || len % 2 != 0 { return None; }
-        let bytes = self.read_descriptor(device, &setup, len, len).ok()?;
-        (bytes[..2] == header).then_some(bytes)
+        let began = now();
+        let bytes = self.read_descriptor(device, &setup, len, len);
+        self.others(began);
+        bytes.ok().filter(|bytes| bytes[..2] == header)
     }
 
     fn publish_device(&mut self, index: usize) -> Result<(), &'static str> {
@@ -1516,12 +1637,15 @@ impl Controller {
         let first = if self.fault.short_descriptor(device.port, kind, len) { len + 1 } else { len };
         #[cfg(not(feature = "xhci_fault_inject"))]
         let first = len;
-        self.read_descriptor(
+        let began = now();
+        let read = self.read_descriptor(
             device,
             &|len| spec::get_descriptor(kind, index, len).parameter,
             len,
             first,
-        )
+        );
+        self.others(began);
+        read
     }
     /// A control IN transfer of `len` bytes, which fails with `REFUSED` when the device
     /// answers with a STALL; the first attempt asks for
@@ -1595,6 +1719,9 @@ impl Controller {
         request: u64,
         queue: &dyn Fn(&mut Device) -> Result<Vec<u64>, &'static str>,
     ) -> Result<Trb, &'static str> {
+        if self.is_late() {
+            return Err("its time is up");
+        }
         recovery::transfer(&mut Ep0 { controller: self, device, request, queue })
     }
     /// 4.6.8: Reset Endpoint, then a Set TR Dequeue Pointer onto the next
@@ -1691,6 +1818,7 @@ impl recovery::Control for Ep0<'_> {
             "[usb] slot {}: EP0 request {:#018x} completed with code={} on attempt {attempt}; sending it again",
             self.device.slot, self.request, event.code()
         );
-        delay(after_ns);
+        // An error of the controller comes again with the next wait.
+        let _ = self.controller.pause(after_ns);
     }
 }

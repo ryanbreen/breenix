@@ -11,7 +11,7 @@
 //! like another. Each endpoint has one at a time. The data goes through a buffer of the
 //! driver's, so a device that is late, or that the controller has not given up yet, never
 //! writes to memory that a program has.
-use super::{now, spec, Controller, Dma, Ring, Trb, PROGRAMS};
+use super::{now, spec, Controller, Dma, Ring, Trb, PATIENCE, PROGRAMS, SLOW};
 use crate::drivers::usb_config::{Endpoint, Kind};
 use crate::drivers::usbfs::{self, cut_errno, Cut, End, Request, Work, LONGEST};
 use crate::syscall::errno::{EIO, ENOMEM, ENOSPC, EOVERFLOW, EPIPE, EPROTO};
@@ -79,6 +79,11 @@ impl Programs {
         self.pipes.iter().map(|pipe| pipe.endpoint.dci())
     }
 
+    /// Whether the TRB is one of a transfer's, by another endpoint than EP0.
+    pub(super) fn has(&self, dci: u8, trb: u64) -> bool {
+        self.pipes.iter().any(|pipe| pipe.endpoint.dci() == dci && pipe.has(trb))
+    }
+
     /// Whether EP0 has a program's transfer.
     pub(super) fn has_ep0(&self) -> bool {
         self.asked.is_some()
@@ -91,9 +96,12 @@ impl Programs {
         }
     }
 
-    /// Have the memory of a pipe that the controller did not give back.
+    /// Have the memory of a pipe that the controller did not give back. Without room for
+    /// it here it stays with the controller for good.
     pub(super) fn keep(&mut self, pipe: Pipe) {
-        self.pipes.push(Pipe { lost: true, ..pipe });
+        if self.pipes.try_reserve(1).is_ok() {
+            self.pipes.push(Pipe { lost: true, ..pipe });
+        }
     }
 
     /// Return the memory, once the controller has given the slot back.
@@ -202,8 +210,30 @@ fn errno_of(code: u8) -> i32 {
 }
 
 impl Controller {
+    /// End the programs' transfers that are done, before `dispatch` does.
+    pub(super) fn end_programs(&mut self) {
+        let mut at = 0;
+        while let Some(event) = self.completions.remove(at) {
+            if self.program_event(event) {
+                // What it asked of the controller can have changed the list.
+                at = 0;
+            } else {
+                self.completions.insert(at, event);
+                at += 1;
+            }
+        }
+    }
+
     /// Take back what programs do not wait for any more, and begin what waits.
     pub(super) fn serve_programs(&mut self) {
+        // A request of this one's own does not begin it again.
+        let nested = core::mem::replace(&mut self.looking, true);
+        self.serve_all_programs(nested);
+        self.looking = nested;
+    }
+
+    /// One device's turn is over after a request that took long, and `once` with it all.
+    fn serve_all_programs(&mut self, once: bool) {
         for index in 0..self.devices.len() {
             let Some(desk) = self.devices[index].programs.desk.clone() else { continue };
             desk.cut_waiting(now());
@@ -215,12 +245,21 @@ impl Controller {
                 let device = &self.devices[index];
                 let ep0 = !device.programs.has_ep0() && device.line.due().is_none();
                 let Some(request) = desk.next(ep0) else { break };
+                let began = now();
                 if let Err(errno) = self.begin_program(index, &desk, &request) {
                     end(&desk, request.endpoint(), Vec::new(), End { errno, actual: 0 });
+                    if matches!(request.work, Work::Pipe { .. }) {
+                        // The endpoint cannot be used, so nothing waits for it one by one.
+                        desk.end_waiting(request.endpoint(), errno);
+                    }
                 }
+                let was_slow = now().saturating_sub(began) >= SLOW;
                 begun += 1;
-                if begun == MOST {
+                if begun == MOST || was_slow {
                     PROGRAMS.store(true, Ordering::SeqCst);
+                    if was_slow && once {
+                        return;
+                    }
                     break;
                 }
             }
@@ -268,7 +307,7 @@ impl Controller {
                     let device = &self.devices[index];
                     self.clear_translator(device.tt, device.address, endpoint.dci());
                 }
-                match self.control(index, spec::clear_endpoint_halt(endpoint.address), &[]) {
+                match self.within(PATIENCE, |own| own.control(index, spec::clear_endpoint_halt(endpoint.address), &[])) {
                     Ok(1) => self.unhalt(index, endpoint.address),
                     _ => Err(EPROTO),
                 }
@@ -594,7 +633,5 @@ pub(super) fn sent(td: &Td, event: &Trb) -> usize {
 
 /// The request that ran at `endpoint` is over.
 fn end(desk: &usbfs::Device, endpoint: u8, data: Vec<u8>, how: End) {
-    if let Some(request) = desk.ended(endpoint) {
-        request.finish(data, how);
-    }
+    desk.ended(endpoint, data, how);
 }

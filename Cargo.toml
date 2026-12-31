@@ -1043,6 +1043,9 @@ name = "hidraw_shape"
 name = "bus_files"
 
 [[test]]
+name = "usb_hub"
+
+[[test]]
 name = "usb_programs"
 
 [[test]]

@@ -244,4 +244,64 @@ fn a_control_request_does_not_change_what_the_kernel_set() {
     assert_eq!(setup(0x82, 0, 0, 0, 2), Ok(Needs::Nothing));
     assert_eq!(setup(0xc0, 1, 0, 0, LONGEST_CONTROL as u16 + 1), Err(EINVAL));
     assert_eq!(setup(0x84, 1, 0, 0, 0), Err(EINVAL));
+    // The direction says nothing without a length, and does not hide what a request does.
+    assert_eq!(setup(0x80, 9, 2, 0, 0), Err(EPERM));
+    assert_eq!(setup(0x80, 5, 9, 0, 0), Err(EPERM));
+    assert_eq!(setup(0x81, 11, 1, 0, 0), Err(EPERM));
+    assert_eq!(setup(0x80, 3, 2, 0x100, 0), Err(EPERM));
+    assert_eq!(setup(0x82, 1, 0, 0x81, 0), Ok(Needs::ClearHalt(0x81)));
+    assert_eq!(setup(0xa3, 1, 1, 2, 0), Ok(Needs::WholeDevice));
+    assert_eq!(setup(0xa3, 0, 0, 2, 4), Ok(Needs::Nothing));
+    // What a maker's own request does is not known, whatever its direction.
+    assert_eq!(setup(0xc0, 6, 0, 0, 16), Ok(Needs::WholeDevice));
+}
+
+/// Each type, request, and length of 0 or 1, by what USB 2.0 has them do (tables 9-2 to 9-4,
+/// and 11-15 and 11-16 for a hub).
+#[test]
+fn no_way_to_write_a_request_gets_it_past_the_list() {
+    for (kind, request, length) in
+        (0..=255u8).flat_map(|kind| (0..=255u8).flat_map(move |request| [0, 1].map(|length| (kind, request, length))))
+    {
+        // Feature 2 is a test mode, and endpoint 1, or interface 1, is whom it goes to.
+        for feature in [0, 1, 2] {
+            let answer = screen([kind, request, feature, 0, 1, 0, length, 0]);
+            let (class, to) = (kind & 0x60, kind & 0x1f);
+            let what = format!("{kind:#04x} {request} {feature} {length}: {answer:?}");
+            if class == 0x60 || to > 3 {
+                assert_eq!(answer, Err(EINVAL), "{what}");
+                continue;
+            }
+            let changes = class == 0 && (matches!(request, 5 | 7 | 9 | 11) || request == 3 && feature == 2);
+            assert_eq!(answer == Err(EPERM), changes, "{what}");
+            if changes {
+                continue;
+            }
+            let clears = class == 0 && request == 1 && feature == 0 && to == 2;
+            let harmless = matches!((class, request), (0, 0 | 6 | 8 | 10 | 12) | (0x20, 0 | 6));
+            let expected = match to {
+                1 => Needs::Interface(1),
+                2 if clears => Needs::ClearHalt(1),
+                2 => Needs::Endpoint(1),
+                _ if harmless && kind >= 0x80 && length == 1 => Needs::Nothing,
+                _ => Needs::WholeDevice,
+            };
+            assert_eq!(answer, Ok(expected), "{what}");
+        }
+    }
+}
+
+#[test]
+fn an_endpoint_that_cannot_be_used_ends_what_waits_for_it() {
+    let mut desk = Desk::new(1).unwrap();
+    let file = desk.open().unwrap();
+    desk.claim(file, 0).unwrap();
+    for (end, request) in [(0x81, 1), (0x81, 2), (2, 3), (0x81, 4)] {
+        desk.submit(file, Some(0), end, None, request).unwrap();
+    }
+    assert_eq!(desk.next(|_| true), Some(&1));
+    assert_eq!(desk.ended(0x81), Some(1));
+    let ended: Vec<_> = core::iter::from_fn(|| desk.take_waiting(0x81)).collect();
+    assert_eq!(ended, [2, 4]);
+    assert_eq!(desk.next(|_| true), Some(&3));
 }
