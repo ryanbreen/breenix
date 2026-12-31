@@ -1,0 +1,3 @@
+# What each session gets: the limits, and a line in the log.
+session    required    pam_limits.so
+session    required    pam_unix.so

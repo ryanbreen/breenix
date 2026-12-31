@@ -23,7 +23,7 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
    with a message when it is unavailable), and the shell as a login shell (`argv[0]` is `-` and its name).
 
 `/etc/login.defs` is read strictly: a malformed value keeps the secure default. `ROOT_LOGIN` governs remote
-logins only (ruling S14): root logs in with its own password (S9) on the local console and the virtual terminals
+logins only (ruling S14), and only where [/etc/pam.d](#the-rules-in-etcpamd) is missing: root logs in with its own password (S9) on the local console and the virtual terminals
 whatever it says, and on any other line (a pseudo-terminal) login accepts uid 0 only under `ROOT_LOGIN yes`. The
 shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd goes by `PermitRootLogin` in
 `/etc/ssh/sshd_config`, and the shipped file says `no` (D4). `FAIL_DELAY` (default 2 seconds) is a
@@ -41,7 +41,7 @@ at mode 0600.
 | Program | Behaviour |
 |---|---|
 | `agetty LINE [BAUD] [TERM]`, `getty [LINE]` | Serves the console, a virtual terminal or a pseudo-terminal line. Before the prompt it returns a line that the previous session left owned by an account to root (0620, group tty) and records the logout, so that account cannot open the line again; then it revokes the line from the descriptors still open on it (`vhangup`) and opens it again, so a process left from the previous session cannot read the next login's input or write to its screen. |
-| `/bin/login [-p] [-h HOST] [[-f] NAME]` | Root only. Reads the password with echo off, validates the account, refuses root on a pseudo-terminal line under `ROOT_LOGIN no`, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
+| `/bin/login [-p] [-h HOST] [[-f] NAME]` | Root only. Reads the password with echo off, validates the account, refuses root on a line that `/etc/securetty` does not name, such as a pseudo-terminal, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
 | `/bin/su [-] [-c command] [name]` | 4755 root. A command from `-c` runs in a new session, so it cannot push input into the caller's terminal. The target is root unless named. A caller other than root types the target's password on `/dev/tty`, whatever groups the caller is in. `-` gives the target's login environment, umask and home; without it the caller's environment and directory stay, with HOME, SHELL, USER, and LOGNAME set to the target's and PATH reset for root. |
 | `/sbin/runuser [-u user] [command]` | 0755. Root only, and asks for no password. It shares su's code, and it is not set-user-ID. When the target is root, USER and LOGNAME stay the caller's, as runuser(1) specifies. `-u` sets HOME, USER, and LOGNAME by that rule, and keeps the caller's SHELL and PATH. |
 | `/sbin/sulogin [-e] [tty]` | 0755. Root only. Asks for root's password before a maintenance shell. A locked or unreadable root account gets a shell with `-e` only. |
@@ -61,6 +61,38 @@ malformed file refuses every caller, root included, and the message names the fi
 Root repairs the policy with `visudo` from a root login, or through `su`. With a valid policy, a request without a
 matching rule is refused even after password authentication. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_unsafe_policies_refuse_everyone and test_who_may_not -->
 
+## The rules in /etc/pam.d
+
+login, su, runuser, sudo, passwd, chsh, chfn, cron, and atd go by the files in `/etc/pam.d`, one for each, as pam.d(5)
+of Wonderland describes them. The image has a file for each of them, and what the files have in common is in
+`common-auth`, `common-account`, `common-password`, `common-session`, and `common-login`. `other` refuses whatever has no
+file of its own. Limits of a session are in `/etc/security/limits.conf`, and its variables in `/etc/environment` and
+`/etc/security/pam_env.conf`. Root logs in on the terminals that `/etc/securetty` names, and `ROOT_LOGIN` in
+`/etc/login.defs` counts only without these rules: who had set it to yes, for root over telnet, adds `pts/0` and so on
+to `/etc/securetty`. A machine without `/etc/securetty` lets root in on every terminal, as pam_securetty(8) describes it, so an
+update writes that file before the rules.
+
+- **sshd stays with keys.** The shipped `sshd_config` has no `UsePAM`, so a login with a key does not meet these files.
+- **The desktop** checks the password itself, and does not read them either.
+- **An update** brings the whole folder at once to a machine that has none, and brings nothing of it while a file of the
+  image's own set in `/usr/share/factory/etc/pam.d` is missing, empty, or unreadable: the console and `etc-reconcile` say so. It replaces the files that nobody has
+  changed, and leaves the others alone with the new one beside them as `NAME.factory`. A machine with `/etc/pam.conf`
+  and no `/etc/pam.d` keeps to its own file.
+- **A mistake** refuses. A service whose file is missing goes by `other`, one whose file cannot be read lets nobody in, and an empty
+  `/etc/pam.d` refuses login, su, and sudo for everybody. The ways in are then ssh with a key, the desktop, and root's
+  password on tty6 or in rescue mode, where sulogin(8) asks for it and reads no rules.
+- **tty6** has the login prompt of the other terminals while root is locked or its password is empty, and login refuses an
+  empty password with "Login incorrect". Each start of the prompt looks again. In rescue mode Enter is enough for an empty one.
+
+To put the shipped files back, as root:
+
+```sh
+cp /usr/share/factory/etc/pam.d/* /etc/pam.d/
+```
+
+Root needs a password for tty6 and rescue mode: `sudo passwd root` sets the first one, and `sudo svc restart getty-tty6` has
+tty6 ask for it at once.
+
 ## The authentication log
 
 Each login, logout, su, sudo, sshd session and account or password change appends one line to
@@ -69,9 +101,11 @@ and the serial capture:
 
 ```text
 2026-10-21T19:04:11Z sudo[214] user=uw target=root tty=pts/0 result=ok cmd=/usr/bin/id -u
-2026-10-21T19:04:15Z login[230] user=ua target=ua tty=tty2 result=refused:password cmd=
+2026-10-21T19:04:15Z login[230] user=ua target=ua tty=tty2 result=refused:auth_err cmd=
 ```
 
+The reason of a refusal is the answer of the rules in `/etc/pam.d` (pam.d(5) of Wonderland names them all), or `password`,
+`account-expired`, and the like where there are no rules.
 Each field keeps printable ASCII without `=`, so a record stays one line. No password or hash is written.
 
 ## Login records
@@ -159,7 +193,7 @@ session runs. Assigning the seat takes back the five rights its previous owner h
 end of file), the sound stream, and the Mac's clipboard ([shared-clipboard.md](../gui/shared-clipboard.md)).
 For a session, bdm
 checks the account as login does (a strict passwd entry, a shadow line, not expired, and a listed shell), refuses
-root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid>` the account's (0700), and forks
+root, and gives the seat to the account. It makes `/run/bwm` the account's (0700), takes the account's runtime folder as login and sshd do, and forks
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
 account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
 `session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
@@ -186,8 +220,14 @@ faster than one look at the table cannot outlast it; bdm names anything left, wh
 A bdm that starts after an earlier one crashed sends SIGTERM and then SIGKILL to the tag, which finds the old
 session's processes although they are no longer its children. One bdm runs at a time: it holds an exclusive
 `flock` on `/run/bdm.lock`, and a second bdm exits before it takes the seat or signals by the tag. bdm also
-clears any tag it inherited, so a bdm started from inside a session does not end itself. It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
-account has another session. A directory an account owned is first renamed aside in `/run`, which only root may
+clears any tag it inherited, so a bdm started from inside a session does not end itself. It then closes the utmp and wtmp records, and clears `/run/bwm`.
+
+The runtime folder `/run/user/<uid>` is a tmpfs of its own, and `bu_login::runtime` counts who uses it: each session of login, sshd, and
+bdm holds a shared lock on `/run/user-sessions/<uid>`. The one that ends last unmounts the folder, so an ssh session
+keeps it when the desktop ends, and the other way around. When bdm cannot have the folder, the session starts with
+`/run/bwm` in its place.
+
+A directory an account owned is first renamed aside in `/run`, which only root may
 change, and then emptied by a child running as that account for at most 2 seconds.
 
 A bwm that does not run as root composes, lists, and focuses only root's windows and its own account's. It uses an

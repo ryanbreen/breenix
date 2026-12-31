@@ -13,6 +13,12 @@ const FOLDERS: &str = "etc/.breenix-folders";
 const SERVICES: &str = "breenix/services";
 /// The zone of a machine without /etc/localtime (breengel::local_time).
 const ZONE: &str = "desktop-zone";
+/// The rules of pam.d(5). login(1), su(1), sudo(8), and cron(8) go by them once the folder is there, and then a file that
+/// is missing in it keeps everybody out. The other file has the rules of a system without the folder.
+/// The `rule` rows of layout.tsv name the files that an image has there.
+const RULES: &str = "pam.d";
+const LAYOUT: &str = include_str!("layout.tsv");
+const RULES_FILE: &str = "pam.conf";
 /// The settings of sshd, under the root, and what an image has there.
 const SSHD: &str = "etc/ssh/sshd_config";
 const SSHD_DEFAULT: &[u8] = include_bytes!("ssh/sshd_config");
@@ -38,6 +44,8 @@ pub struct Report {
     pub missing: Vec<String>,
     /// The system's folders that got the owner and mode of the layout table again ([`complete`]).
     pub corrected: Vec<String>,
+    /// What the image's rules of logins lack, so that none of them were used ([`rules`]).
+    pub rules: Option<String>,
     /// This boot is an uncommitted trial: the changes went to [`STAGE`].
     pub staged: bool,
 }
@@ -51,6 +59,7 @@ impl Report {
         }
         let sibling = if self.staged { "staged its .factory sibling" } else { "wrote .factory sibling" };
         lines.extend(self.conflicts.iter().map(|name| format!("[etc-reconcile] kept local /etc/{name}; {sibling}")));
+        lines.extend(self.rules.iter().map(|why| format!("[etc-reconcile] /usr/share/factory/etc/{RULES} is not whole ({why}); /etc/{RULES} stays as it is")));
         let outcome = if self.staged { "; this trial will not commit" } else { "" };
         lines.extend(self.corrected.iter().map(|folder| format!("[etc-reconcile] {folder}")));
         lines.extend(self.missing.iter().map(|line| format!("[etc-reconcile] {line}: this image has no such program{outcome}")));
@@ -169,13 +178,49 @@ fn walk(path: &Path, prefix: &str, files: &mut BTreeMap<String, (Vec<u8>, u32)>)
         let relative = if prefix.is_empty() { name } else { format!("{}/{}", prefix, name) };
         let child = entry.path();
         let meta = io(fs::symlink_metadata(&child), &child)?;
-        if meta.is_dir() { walk(&child, &relative, files)?; }
+        if meta.is_dir() {
+            let read = walk(&child, &relative, files);
+            // Rules that cannot be read are missing ones ([`rules`]), and hold up nothing else.
+            if relative == RULES && read.is_err() { files.retain(|name, _| !is_rule(name)); } else { read?; }
+        }
         else {
             let default = read_kind(&child)?.ok_or_else(|| format!("{}: expected a bounded factory file or link", child.display()))?;
             files.insert(relative, default);
         }
     }
     Ok(())
+}
+
+fn is_rule(name: &str) -> bool { Path::new(name).starts_with(RULES) }
+
+/// The files of pam.d(5) that one of them includes.
+fn included(rules: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(rules).lines().filter_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+        ["@include", name, ..] | [_, "include" | "substack", name, ..] => Some(name.to_string()),
+        _ => None,
+    }).collect()
+}
+
+/// The names of the default rules, each one after those that it includes, so that a machine that stops between two of
+/// them has no file that includes a missing one. An update that stopped half-way leaves defaults that are not whole,
+/// and rules made from those would keep everybody out. The error says what they lack.
+fn rules(files: &BTreeMap<String, (Vec<u8>, u32)>) -> Result<Vec<String>> {
+    let mut left: BTreeMap<_, _> = files.iter().filter(|(name, _)| is_rule(name))
+        .map(|(name, (bytes, _))| (name.clone(), included(bytes))).collect();
+    let row = |name: &str| format!("{RULES}/{name}");
+    let shipped = LAYOUT.lines().filter_map(|line| line.strip_prefix("rule ")).map(str::to_string);
+    for name in shipped.chain(left.values().flatten().cloned()) {
+        if !files.get(&row(&name)).is_some_and(|(bytes, mode)| !bytes.is_empty() && *mode != LINK) { return Err(format!("no {name}")); }
+    }
+    let mut order = Vec::new();
+    while !left.is_empty() {
+        let ready: Vec<_> = left.iter().filter(|(_, names)| names.iter().all(|name| order.contains(&row(name))))
+            .map(|(name, _)| name.clone()).collect();
+        if ready.is_empty() { return Err("files that include each other".into()); }
+        left.retain(|name, _| !ready.contains(name));
+        order.extend(ready);
+    }
+    Ok(order)
 }
 
 /// Operation boundaries are exposed to the installer host fault tests. The
@@ -237,6 +282,23 @@ impl Writer<'_> {
             return filled.map(|_| scratch);
         }
         Err(format!("{}: no free scratch name", path.display()))
+    }
+    /// Make the folder `name` of /etc with all of its defaults in one step, unless it is there.
+    fn folder(&mut self, etc: &Path, name: &str, files: &BTreeMap<String, (Vec<u8>, u32)>) -> Result<()> {
+        let path = etc.join(name);
+        let defaults: Vec<_> = files.iter().filter_map(|(file, default)| Some((file.strip_prefix(name)?.strip_prefix('/')?, default))).collect();
+        if defaults.is_empty() || exists(&path)? { return Ok(()); }
+        // A run that was interrupted leaves this name, which is this code's alone.
+        let scratch = etc.join(format!(".{name}.reconcile-new"));
+        if exists(&scratch)? { self.change(|| io(fs::remove_dir_all(&scratch), &scratch))?; }
+        self.change(|| io(fs::create_dir(&scratch), &scratch))?;
+        self.change(|| io(fs::set_permissions(&scratch, fs::Permissions::from_mode(0o755)), &scratch))?;
+        for (file, (bytes, mode)) in defaults {
+            let file = self.parents(&scratch, file, true)?;
+            self.write(&file, bytes, *mode)?;
+        }
+        self.change(|| io(fs::rename(&scratch, &path), &path))?;
+        self.change(|| sync(etc))
     }
     /// Put `bytes` at `path`, replacing what is there.
     fn write(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
@@ -353,12 +415,26 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         else { Default::default() };
     let mut files = BTreeMap::new();
     walk(&factory, "", &mut files)?;
+    let (order, lacking) = match rules(&files) {
+        Ok(order) => (order, None),
+        Err(why) => (Vec::new(), exists(&factory.join(RULES))?.then_some(why)),
+    };
+    // As if this image had none. What the record says of them stays too, for the next run.
+    if order.is_empty() { files.retain(|name, _| !is_rule(name)); }
     let restored = if accounts { crate::accounts::reconcile_system(root, checkpoint)? } else { Vec::new() };
     // Before the factory default could take the place of a local policy.
     migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
-    for (name, (bytes, mode)) in &files {
+    // Who has all rules in the one file would lose them to the folder.
+    let has_rules_file = !exists(&etc.join(RULES))? && exists(&etc.join(RULES_FILE))?;
+    // The rules come last, because they go by other files: without securetty(5) they let root in on every terminal.
+    for name in files.keys().filter(|name| !is_rule(name)).chain(&order) {
+        let (bytes, mode) = &files[name];
+        if is_rule(name) {
+            if has_rules_file { continue; }
+            if stage.is_none() { writer.folder(&etc, RULES, &files)?; }
+        }
         // This image's default was already decided on. A program update can
         // bring a new default into the same generation; that one was not.
         if previous.0 == generation && !machine_owned(name)
@@ -401,7 +477,7 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
         conflicts.push(name.clone());
     }
     let missing = if conflicts.iter().any(|name| name == SERVICES) { missing_programs(root, &path_text(&etc.join(SERVICES))) } else { Vec::new() };
-    if stage.is_some() { return Ok(Report { conflicts, restored, missing, corrected: Vec::new(), staged: true }); }
+    if stage.is_some() { return Ok(Report { conflicts, restored, missing, corrected: Vec::new(), rules: lacking, staged: true }); }
     let mut rows = previous.1;
     rows.retain(|name, _| !files.contains_key(name) && fs::symlink_metadata(etc.join(name)).is_ok());
     rows.extend(files.iter().map(|(name, (bytes, mode))| (name.clone(), fingerprint(bytes, *mode))));
@@ -410,7 +486,7 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     if previous.0 != generation || !exists(&record)? || regular(&record).ok().as_deref() != Some(text.as_bytes()) {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
-    Ok(Report { conflicts, restored, missing, corrected: Vec::new(), staged: false })
+    Ok(Report { conflicts, restored, missing, corrected: Vec::new(), rules: lacking, staged: false })
 }
 
 fn path_text(path: &Path) -> String { fs::read_to_string(path).unwrap_or_default() }
@@ -748,6 +824,126 @@ mod tests {
         fn apply(&self, id: &str) { reconcile(&self.0, id, &mut || Ok(())).unwrap(); }
     }
     impl Drop for Tree { fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); } }
+
+    /// The rules that an image ships.
+    fn shipped_rules() -> BTreeMap<String, Vec<u8>> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs/share/etc/pam.d");
+        fs::read_dir(folder).unwrap().map(|file| file.unwrap())
+            .map(|file| (file.file_name().into_string().unwrap(), fs::read(file.path()).unwrap())).collect()
+    }
+    fn rules_tree(rules: &BTreeMap<String, Vec<u8>>) -> Tree {
+        let tree = Tree::new();
+        fs::create_dir(tree.0.join("usr/share/factory/etc/pam.d")).unwrap();
+        for (name, text) in rules { tree.factory(&format!("pam.d/{name}"), text); }
+        tree.factory("securetty", b"tty1\n");
+        tree
+    }
+    /// People can log in: there are no rules, or those of each program are there with all that they include.
+    fn assert_sound(tree: &Tree, when: &str) {
+        let folder = tree.0.join("etc/pam.d");
+        if !folder.exists() { return; }
+        assert_eq!(tree.read("etc/securetty"), b"tty1\n", "{when}");
+        let mut names: Vec<String> = ["sudo", "su", "login", "sshd", "other"].map(String::from).to_vec();
+        while let Some(name) = names.pop() {
+            let text = fs::read(folder.join(&name)).unwrap_or_else(|_| panic!("{when}: no {name}"));
+            assert!(!text.is_empty(), "{when}: {name} is empty");
+            names.extend(included(&text));
+        }
+    }
+    /// The run, but nothing after its first `steps` steps. Whether it came to its end.
+    fn cut(tree: &Tree, mut steps: i32) -> bool {
+        reconcile(&tree.0, "g", &mut || { steps -= 1; if steps < 0 { Err("cut".into()) } else { Ok(()) } }).is_ok()
+    }
+    /// The rules of the next image: a file that the first and the last of them include, and that sorts between them.
+    fn next_rules() -> BTreeMap<String, Vec<u8>> {
+        let mut rules = shipped_rules();
+        rules.insert("common-new".into(), b"session    required    pam_limits.so\n".to_vec());
+        for name in ["atd", "login", "sudo"] { rules.get_mut(name).unwrap().extend(b"@include common-new\n"); }
+        rules
+    }
+
+    #[test]
+    fn the_layout_table_names_the_rules_that_an_image_ships() {
+        let rows: Vec<_> = LAYOUT.lines().filter_map(|line| line.strip_prefix("rule ")).collect();
+        assert_eq!(rows, shipped_rules().keys().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_rules_of_logins_come_all_at_once_or_not_at_all() {
+        let all = shipped_rules();
+        // A power cut, at another step of each file.
+        for step in (0..).step_by(7) {
+            let tree = rules_tree(&all);
+            let done = cut(&tree, step);
+            assert_sound(&tree, &format!("step {step}"));
+            tree.apply("g");
+            for (name, text) in &all { assert_eq!(&tree.read(&format!("etc/pam.d/{name}")), text); }
+            assert!(!tree.0.join("etc/.pam.d.reconcile-new").exists());
+            if done { break; }
+        }
+        // What the administrator changed stays, and one file of the administrator's gets the others beside it.
+        let own = rules_tree(&all);
+        fs::create_dir(own.0.join("etc/pam.d")).unwrap();
+        own.put("etc/pam.d/login", b"mine");
+        own.apply("new");
+        assert_eq!((own.read("etc/pam.d/login"), own.read("etc/pam.d/login.factory")), (b"mine".to_vec(), all["login"].clone()));
+        assert_eq!(own.read("etc/pam.d/other"), all["other"]);
+        // The one file with all rules is not overruled.
+        let file = rules_tree(&all);
+        file.put("etc/pam.conf", b"mine");
+        file.apply("new");
+        assert!(!file.0.join("etc/pam.d").exists());
+    }
+
+    /// bdev puts the defaults on a machine one by one, and a restart can come after any of them.
+    #[test]
+    fn half_of_the_default_rules_changes_nothing() {
+        let (none, old, new) = (BTreeMap::new(), shipped_rules(), next_rules());
+        for (before, after) in [(&none, &old), (&old, &new)] {
+            let tree = rules_tree(before);
+            tree.apply("g");
+            let folder = tree.0.join("etc/pam.d");
+            assert_eq!(folder.exists(), !before.is_empty());
+            for (name, text) in after {
+                tree.factory(&format!("pam.d/{name}"), text);
+                let report = reconcile(&tree.0, "g", &mut || Ok(())).unwrap();
+                assert_sound(&tree, name);
+                assert_eq!(report.lines().iter().any(|line| line.contains("pam.d is not whole (no ")), report.rules.is_some());
+                if before.is_empty() { assert_eq!(folder.exists(), report.rules.is_none(), "{name}"); }
+            }
+            for (name, text) in after { assert_eq!(&tree.read(&format!("etc/pam.d/{name}")), text); }
+        }
+        // One that is missing, is empty, is another kind of file, or cannot be read. The other files come all the same.
+        let bad: [fn(&Path); 4] = [|_| {}, |path| fs::write(path, b"").unwrap(), |path| std::os::unix::fs::symlink("other", path).unwrap(),
+            |path| fs::write(path, vec![b'#'; MAX_DEFAULT as usize + 1]).unwrap()];
+        for put in bad {
+            let tree = rules_tree(&old);
+            let path = tree.0.join("usr/share/factory/etc/pam.d/common-auth");
+            fs::remove_file(&path).unwrap();
+            put(&path);
+            let report = reconcile(&tree.0, "g", &mut || Ok(())).unwrap();
+            assert!(report.rules.is_some() && !tree.0.join("etc/pam.d").exists() && tree.read("etc/securetty") == b"tty1\n");
+        }
+    }
+
+    #[test]
+    fn an_update_of_the_rules_can_stop_at_each_step() {
+        let (old, new) = (shipped_rules(), next_rules());
+        let before = rules_tree(&old);
+        before.apply("g");
+        for step in 0.. {
+            let tree = rules_tree(&new);
+            fs::create_dir(tree.0.join("etc/pam.d")).unwrap();
+            for name in old.keys().map(|name| format!("pam.d/{name}")).chain([RECORD, "securetty"].map(String::from)) {
+                fs::copy(before.0.join("etc").join(&name), tree.0.join("etc").join(&name)).unwrap();
+            }
+            let done = cut(&tree, step);
+            assert_sound(&tree, &format!("step {step}"));
+            tree.apply("g");
+            for (name, text) in &new { assert_eq!(&tree.read(&format!("etc/pam.d/{name}")), text); }
+            if done { break; }
+        }
+    }
 
     fn upgrade_tree() -> Tree {
         let tree = Tree::new();

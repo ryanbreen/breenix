@@ -1300,6 +1300,11 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   and 48 of root. Rescue mode (run level S) always has the console's getty, also a disabled one, and
   `svc reload` only checks the table there. Services whose needs go in a circle stop in any order at a
   shutdown. claim-lint:ok: `tests/init_requests_test.py`, `tests/init_shutdown_test.py`.
+- **Rescue mode and tty6 ask for root's password.** Their gettys run sulogin(8) and not login(1), so root gets in
+  there whatever `/etc/pam.d` says. sulogin lets nobody in while root is locked, as in an image as it ships, so both have
+  login(1) then. For an empty password sulogin takes Enter, so only rescue mode has it then, and tty6 has login(1), which
+  refuses. init looks at each start of the getty. claim-lint:ok: `rescue_login` and `as_it_starts` in
+  `userspace/programs/src/init_services.rs`, `tests/init_requests_test.py`.
 - **There is always a way to sign in.** While no getty, sshd, or bdm runs or is about to in the
   present mode, for whatever reason, init has a login of its own on the console (`console_login`), and
   says why there and in its log. It ends when another one has run for 10 s, or waits for the console,

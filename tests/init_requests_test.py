@@ -16,13 +16,14 @@ TABLES = 'libs/libbreenix/src/services.rs'
 ITEMS = ('struct Pending ', 'struct Connection ', 'struct Ended ', 'enum AfterStop ', 'enum State ', 'impl State {\n    fn name(',
          'impl State {\n    /// A process', 'struct Entry ', 'impl Entry ', 'pub enum Scope ', 'fn login_terminal(', 'fn in_scope(',
          'fn console_login(', 'fn own_login(', 'fn elsewhere(', 'fn rescue_login(', 'fn spare_descriptors(', 'fn open_control(',
-         'fn whole_session(')
+         'fn whole_session(', 'fn asks_root(',
+         'fn root_can_sign_in(', 'fn as_it_starts(')
 METHODS = ('fn serve(', 'fn request(', 'fn enable(', 'fn control(', 'fn reload(', 'fn stop(', 'fn answer_waiting(',
            'fn send_answers(', 'fn publish_state(', 'fn write_state(', 'fn needs_hold(', 'fn unmet(', 'fn start_due(',
            'fn start(', 'fn finish(', 'fn schedule(', 'fn read_table(', 'fn has_name(', 'fn keep_a_login(', 'fn waits_for_console(',
            'fn console_holder(', 'fn no_login(', 'fn mark_stable(')
 CONSTANTS = ('PORTION', 'REQUEST_MS', 'REQUESTS', 'REQUESTS_OF_USERS', 'SPARE_DESCRIPTORS', 'STATE_RETRY_MS', 'PROCESSES_STAY',
-             'OVERTAKEN', 'UNRECORDED', 'DESKTOP', 'EBUSY', 'OWN_LOGIN', 'LOGIN_WAIT_MS')
+             'OVERTAKEN', 'UNRECORDED', 'DESKTOP', 'EBUSY', 'OWN_LOGIN', 'SULOGIN', 'LOGIN_WAIT_MS')
 
 
 class Requests(unittest.TestCase):

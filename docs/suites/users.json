@@ -1064,7 +1064,7 @@
         },
         {
           "id": "login-root-refused",
-          "title": "On a pseudo-terminal line login refuses root under the shipped ROOT_LOGIN no, and the same password logs in there under ROOT_LOGIN yes"
+          "title": "On a pseudo-terminal line login refuses root as shipped, and the same password logs in there once /etc/securetty names the line"
         },
         {
           "id": "login-locked-refused",

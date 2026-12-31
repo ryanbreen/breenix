@@ -317,7 +317,7 @@ static SUITE: Suite = suite(
     category("login", "Console login as any account, tty ownership and umask", &[
         case("login-user", "A fixture account logs in through getty and login with its IDs, groups, environment, home and login shell", login_user),
         case("login-bad-password-refused", "A wrong password is refused with Login incorrect and the right one then logs in", login_bad_password),
-        case("login-root-refused", "On a pseudo-terminal line login refuses root under the shipped ROOT_LOGIN no, and the same password logs in there under ROOT_LOGIN yes", login_root_refused),
+        case("login-root-refused", "On a pseudo-terminal line login refuses root as shipped, and the same password logs in there once /etc/securetty names the line", login_root_refused),
         case("login-locked-refused", "A locked password is refused at login and the unlocked one logs in", login_locked_refused),
         case("login-expired-refused", "An expired account is refused at login, and logs in once its expiry is cleared", login_expired_refused),
         case("login-tty-owned", "The session's terminal belongs to the account, group tty, mode 0620", login_tty_owned),

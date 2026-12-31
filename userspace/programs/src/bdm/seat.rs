@@ -4,10 +4,11 @@
 //! and play sound; assigning it revokes those four rights from its previous owner
 //! (`kernel/src/fs/devfs/seat.rs`). bdm gives it to `greeter` while no session
 //! runs and to the session's account while one does. The account also gets
-//! `/run/bwm` (bwm's sockets, 0700) and `/run/user/<uid>` (0700). A directory an
+//! `/run/bwm` (bwm's sockets, 0700). A directory an
 //! account owned is moved aside and then emptied by a child that has become that
 //! account, so a symbolic link planted inside it cannot make root remove anything
 //! else, and the account cannot hold bdm up by stopping that child.
+//! `/run/user/<uid>` is that of all sessions of the account (`session.rs`).
 use super::pids;
 use bu_accounts::Account;
 use libbreenix::process::{self, ForkResult};
@@ -160,25 +161,8 @@ fn make_private(path: &str, account: &Account) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|e| format!("chmod {path}: {e}"))
 }
 
-/// A fresh `/run/bwm` of `account`'s, mode 0700: the login screen's, for `greeter`.
+/// A fresh `/run/bwm` of `account`'s, mode 0700: for its session, or for `greeter`'s login screen.
 pub fn prepare_bwm(account: &Account) -> Result<(), String> {
     clear(BWM_DIR)?;
     make_private(BWM_DIR, account)
-}
-
-/// `/run/bwm` and `/run/user/<uid>` for a session of `account`. A runtime directory
-/// left by an earlier session of the same account is kept when it is still the
-/// account's private directory.
-pub fn prepare(account: &Account, runtime: &str) -> Result<(), String> {
-    prepare_bwm(account)?;
-    if !Path::new("/run/user").exists() {
-        fs::create_dir("/run/user").map_err(|e| format!("create /run/user: {e}"))?;
-        fs::set_permissions("/run/user", fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod /run/user: {e}"))?;
-    }
-    let kept = fs::symlink_metadata(runtime).is_ok_and(|m| m.is_dir() && m.uid() == account.uid && m.mode() & 0o7777 == 0o700);
-    if !kept {
-        clear(runtime)?;
-        make_private(runtime, account)?;
-    }
-    Ok(())
 }

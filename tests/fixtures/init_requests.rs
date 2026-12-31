@@ -43,6 +43,11 @@ fn detach_console() {}
 fn to_serial(_: &str) {}
 thread_local! { static SIGNED_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn signed_in(_: i32) -> bool { SIGNED_IN.get() }
+const LOCKED: (bool, bool) = (false, false);
+const EMPTY: (bool, bool) = (false, true);
+const SET: (bool, bool) = (true, false);
+thread_local! { static ROOT_PASSWORD: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new(LOCKED) }; }
+fn root_password() -> (bool, bool) { ROOT_PASSWORD.get() }
 thread_local! { static STARTED: std::cell::RefCell<Vec<String>> = Default::default(); }
 /// The commands that init started since the last call.
 fn started() -> Vec<String> { STARTED.with(|all| all.take()) }
@@ -468,6 +473,90 @@ fn a_request_that_another_one_overtakes_is_told_so() {
     let _off = ask("shutdown poweroff");
     init.pass();
     assert!(answer(&restart).unwrap().ends_with(OVERTAKEN));
+    done();
+}
+
+/// Rescue mode asks for root's password alone, so that a mistake in the rules of pam.d(5) keeps nobody out of it.
+#[test]
+fn rescue_mode_asks_for_roots_password() {
+    const ASKS_ROOT: &str = "/bin/getty --skip-login --login-program=/sbin/sulogin";
+    ROOT_PASSWORD.set(SET);
+    let mut init = system("sulogin", "");
+    let _rescue = ask("runlevel S");
+    init.pass();
+    // Nobody has typed a password at the login on the console, so it makes way.
+    assert_eq!(init.state("getty-console"), Some(State::Stopping));
+    init.end("getty-console");
+    init.pass();
+    assert_eq!((init.state("getty-console"), started()), (Some(State::Running), vec![ASKS_ROOT.to_string()]));
+    // Who has signed in there keeps the shell when the other services come back.
+    SIGNED_IN.set(true);
+    let _back = ask("runlevel 3");
+    init.facts.network_ms = 1;
+    init.pass();
+    assert_eq!(init.state("getty-console"), Some(State::Running));
+    init.end("getty-console");
+    NOW.fetch_add(services::MAX_DELAY_MS, Ordering::Relaxed);
+    init.pass();
+    assert!(started().contains(&"/bin/getty".to_string()));
+    SIGNED_IN.set(false);
+    done();
+    // init's own login does as the table's does, and goes back too.
+    let mut init = system("sulogin-own", "sshd\nweb\ngetty-console\n");
+    assert_eq!(init.own(), Some(State::Running));
+    started();
+    let _rescue = ask("runlevel S");
+    init.pass();
+    init.end(OWN_LOGIN);
+    init.pass();
+    assert_eq!(started(), [ASKS_ROOT.replace("getty", "getty --noclear")]);
+    let _back = ask("runlevel 3");
+    init.pass();
+    init.end(OWN_LOGIN);
+    init.pass();
+    assert_eq!(started(), ["/bin/getty --noclear"]);
+    done();
+    // An empty password is enough there, and once root is locked the other accounts can log in.
+    ROOT_PASSWORD.set(EMPTY);
+    let mut init = system("sulogin-empty", "");
+    started();
+    let _rescue = ask("runlevel S");
+    init.pass();
+    init.end("getty-console");
+    init.pass();
+    assert_eq!(started(), [ASKS_ROOT]);
+    ROOT_PASSWORD.set(LOCKED);
+    init.end("getty-console");
+    NOW.fetch_add(services::MAX_DELAY_MS, Ordering::Relaxed);
+    init.pass();
+    assert_eq!(started(), ["/bin/getty"]);
+    done();
+}
+
+/// tty6 asks for root's password, but not for one that is empty or that nobody can type. Each start looks again.
+#[test]
+fn a_terminal_for_root_is_an_ordinary_one_while_root_has_no_password() {
+    let table = format!("{TABLE}[getty-tty6]\ncommand = /bin/getty --skip-login --login-program=/sbin/sulogin tty6\n");
+    let mut init = system_of("root-terminal", "", &table);
+    let (login, asks) = ("/bin/getty tty6", "/bin/getty --skip-login --login-program=/sbin/sulogin tty6");
+    for (password, command) in [(EMPTY, login), (SET, asks), (LOCKED, login), (SET, asks), (EMPTY, login)] {
+        ROOT_PASSWORD.set(password);
+        started();
+        init.end("getty-tty6");
+        NOW.fetch_add(services::MAX_DELAY_MS, Ordering::Relaxed);
+        init.pass();
+        assert_eq!(started(), [command]);
+        // The table is the same, so the prompt stays when it is read again.
+        let again = ask("reload");
+        init.pass();
+        assert!(answer(&again).unwrap().starts_with("ok") && init.state("getty-tty6") == Some(State::Running));
+    }
+    // A password that root has had since makes the prompt change with the next reading.
+    ROOT_PASSWORD.set(SET);
+    let _again = ask("reload");
+    init.pass();
+    assert_eq!(init.state("getty-tty6"), Some(State::Stopping));
+    ROOT_PASSWORD.set(LOCKED);
     done();
 }
 

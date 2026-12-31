@@ -1,0 +1,5 @@
+# sudoers(5) says who may do what.
+@include common-auth
+@include common-account
+@include common-session
+@include common-password

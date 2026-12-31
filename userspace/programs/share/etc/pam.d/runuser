@@ -1,0 +1,3 @@
+# runuser(1), which only root can use.
+auth       sufficient  pam_rootok.so
+@include common-session
