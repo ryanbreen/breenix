@@ -257,7 +257,7 @@ pub fn source_to(dst: &Addr, wish: impl Into<Wish>) -> Option<Addr> {
 /// The MTU of `link` for IPv6: a port's router can lower it (RFC 4861 section
 /// 6.3.4).
 pub fn link_mtu(link: Link) -> u16 {
-    let own = super::config().mtu_by(link);
+    let own = super::with_config(|config| config.mtu_by(link));
     let told = with_link(link, |nd| nd.routes().mtu).flatten();
     told.and_then(|mtu| u16::try_from(mtu).ok()).map_or(own, |mtu| mtu.min(own))
 }
@@ -294,7 +294,7 @@ fn path_mtu_by(link: Option<Link>, dst: &Addr, fit: Fit) -> u32 {
         learned.unwrap_or(u16::MAX).min(link_mtu(link)).into()
     } else {
         // This host's other addresses stay when `lo` has no room for IPv6.
-        super::config().loopback_mtu.max(ipv6::MIN_MTU as u32)
+        super::with_config(|config| config.loopback_mtu).max(ipv6::MIN_MTU as u32)
     };
     path.min(fit.most)
 }
@@ -851,6 +851,11 @@ pub fn output(
     sent
 }
 
+/// Whether `lo` takes what is for this host's address on `own`.
+fn loops(own: Link) -> bool {
+    super::with_config(|config| if own == Link::Loopback { config.loops6() } else { config.loopback_up })
+}
+
 /// Why a packet does not go as it is.
 enum Halt {
     Lost(TxError),
@@ -912,8 +917,7 @@ fn depart(packet: &[u8], most: u32, wish: Wish) -> Result<(), TxError> {
         Goes::Nowhere => return Err(TxError::Filtered),
     };
     if let Some(own) = looped {
-        let config = super::config();
-        if !(if own == Link::Loopback { config.loops6() } else { config.loopback_up }) {
+        if !loops(own) {
             return Err(TxError::NoRoute);
         }
         let len = now.len();
@@ -1078,8 +1082,7 @@ fn route_unchanged(
     };
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
-        let config = super::config();
-        if !(if link == Link::Loopback { config.loops6() } else { config.loopback_up }) {
+        if !loops(link) {
             return Err(TxError::NoRoute.into());
         }
         let mut packets = packets()?;
