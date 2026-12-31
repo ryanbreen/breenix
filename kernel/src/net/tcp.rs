@@ -78,7 +78,7 @@ use buckets::{Buckets, Room};
 use super::counters::{self, Mib};
 use super::flow;
 use super::icmp::TcpMtuQuote;
-use super::interface::Link;
+use super::interface::{Link, Wish};
 use super::ip::{Bound, Ip};
 use super::ipv6::Marks;
 use super::socket_rows::{Inet, LISTEN};
@@ -1612,8 +1612,8 @@ impl TcpConnection {
     /// Take what the socket's options say of the packets of this connection,
     /// whose handshake begins.
     fn start_as(&mut self, fields: &IpFields) {
-        self.marks = fields.to(self.id.remote_ip);
-        self.mss = self.mss.min(fields.path_mss(self.id.remote_ip));
+        self.marks = fields.to(self.id.local_ip, self.id.remote_ip);
+        self.mss = self.mss.min(fields.path_mss(self.id.local_ip, self.id.remote_ip));
     }
 
     /// A connection in `state` whose first sequence number is `initial_seq`:
@@ -1624,8 +1624,9 @@ impl TcpConnection {
         state: TcpState,
         initial_seq: u32,
         owner_pid: crate::process::process::ProcessId,
+        wish: Wish,
     ) -> Self {
-        let recv_mss = wire::local_mss(id.remote_ip);
+        let recv_mss = wire::local_mss(id.local_ip, id.remote_ip, wish);
         TcpConnection {
             id,
             state,
@@ -2279,7 +2280,7 @@ impl TcpConnection {
             // tail, a resend, urgent data and Limited Transmit go segment by
             // segment, as the data does when the route cannot take a batch.
             if !limited && new_data && len == mss && self.snd_up.is_none() {
-                if let Some(limit) = wire::batch_limit(self.id.remote_ip) {
+                if let Some(limit) = wire::batch_limit(self.id.local_ip, self.id.remote_ip, self.marks.wish) {
                     let queued = self.tx_buffer.len() - self.tx_sent;
                     let segments = room.min(allowance).min(queued).min(limit) / len;
                     if segments >= 2 {
@@ -4196,7 +4197,10 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         update_window(&mut conn);
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
-        conn.marks = options.fields.to(conn.id.remote_ip);
+        let zone = wire::zone(conn.id.remote_ip, conn.marks.wish.by);
+        let mut fields = options.fields;
+        fields.wish.by = fields.wish.by.or(zone);
+        conn.marks = fields.to(conn.id.local_ip, conn.id.remote_ip);
         // As with the interface's MTU, a larger one is for later connections.
         conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
         conn.signals_urgent = options.signals_urgent;
@@ -4429,30 +4433,25 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
     })
 }
 
-/// Cut what connections send to fit `eth0`, whose MTU is now `mtu`.
-pub(crate) fn limit_mss(mtu: u16) {
-    limit_connections(|remote| wire::mss_limit(Link::Ethernet, mtu, remote));
-}
-
-/// The same for the tunnel device `link`.
-pub(crate) fn limit_tunnel_mss(link: Link, mtu: u16) {
-    limit_connections(|remote| wire::mss_limit(link, mtu, remote));
+/// Cut what connections send to fit `link`, whose MTU is now `mtu`.
+pub(crate) fn limit_mss(link: Link, mtu: u16) {
+    limit_connections(|id, wish| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip, wish));
 }
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.
 pub(crate) fn limit_loopback_mss(mtu: u32) {
-    limit_connections(|remote| wire::loopback_mss_limit(mtu, remote));
+    limit_connections(|id, wish| wire::loopback_mss_limit(mtu, id.local_ip, id.remote_ip, wish));
 }
 
 /// Go over all connections, a few per hold, for an administrator who changed the MTU.
-fn limit_connections(limit: impl Fn(Ip) -> Option<u16>) {
+fn limit_connections(limit: impl Fn(&ConnectionId, Wish) -> Option<u16>) {
     let mut end = usize::MAX;
     while end != 0 {
         end = with_tcp_connections(|connections| {
             let part = swept(end, connections.established.len());
             for at in part.clone().rev() {
                 let mut conn = connections.hold(at);
-                let Some(mss) = limit(conn.id.remote_ip).filter(|limit| conn.mss > *limit) else {
+                let Some(mss) = limit(&conn.id, conn.marks.wish).filter(|limit| conn.mss > *limit) else {
                     continue;
                 };
                 let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
@@ -4741,7 +4740,7 @@ fn handle_segment(
         let Some(index) = listener else {
             return (None, false);
         };
-        handle_listener_segment(tables, index, local_ip, src_ip, header, after);
+        handle_listener_segment(tables, index, ip, header, after);
         (None, true)
     });
     if let Some(notice) = notice {
@@ -4759,7 +4758,7 @@ fn handle_segment(
     }
 
     // No connection and no listener - send RST
-    send_rst(local_ip, src_ip, header);
+    send_rst(ip, header);
 }
 
 /// Handle a segment that arrived in SYN_SENT (RFC 9293 3.10.7.3).
@@ -5062,8 +5061,7 @@ fn handle_tcp_for_connection(
 fn handle_listener_segment(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: Ip,
-    src_ip: Ip,
+    ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
 ) {
@@ -5071,21 +5069,11 @@ fn handle_listener_segment(
         return;
     }
     if header.flags.ack {
-        send_tcp_packet(
-            local_ip,
-            src_ip,
-            header.dst_port,
-            header.src_port,
-            header.ack_num,
-            0,
-            TcpFlags::rst(),
-            0,
-            &[],
-        );
+        send_rst(ip, header);
         return;
     }
     if header.flags.syn {
-        handle_syn_for_listener(tables, index, local_ip, src_ip, header, after);
+        handle_syn_for_listener(tables, index, ip, header, after);
     }
 }
 
@@ -5096,11 +5084,11 @@ fn handle_listener_segment(
 fn handle_syn_for_listener(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: Ip,
-    src_ip: Ip,
+    ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
 ) {
+    let (local_ip, src_ip) = (wire::local_of(ip.dst), ip.src);
     let listener = tables.listeners.get(index);
     let id = listener.id;
     let children = &listener.children;
@@ -5118,7 +5106,10 @@ fn handle_syn_for_listener(
     // Larger than any the old connection has used (RFC 9293 3.6.1).
     let isn = Some(generate_isn(&conn_id)).filter(|isn| after.is_none_or(|after| seq_lt(after, *isn)));
     let isn = isn.or(after.map(|after| after.wrapping_add(1))).unwrap();
-    let child = Box::try_new(TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid));
+    let mut fields = listener.fields;
+    fields.wish.by = fields.wish.by.or(wire::zone(src_ip, Some(ip.link)));
+    let child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid, fields.wish);
+    let child = Box::try_new(child);
     let Ok(mut child) = child else {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
@@ -5126,7 +5117,7 @@ fn handle_syn_for_listener(
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
     child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
-    child.start_as(&listener.fields);
+    child.start_as(&fields);
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
@@ -5164,7 +5155,7 @@ fn handle_syn_for_listener(
 
 /// Answer a segment no connection or listener takes with a reset
 /// (RFC 9293 3.10.7.1).
-fn send_rst(src_ip: Ip, dst_ip: Ip, header: &TcpHeader) {
+fn send_rst(ip: &Arrived, header: &TcpHeader) {
     let (seq, ack, flags) = if header.flags.ack {
         (header.ack_num, 0, TcpFlags::rst())
     } else {
@@ -5172,16 +5163,13 @@ fn send_rst(src_ip: Ip, dst_ip: Ip, header: &TcpHeader) {
             header.payload_len as u32 + header.flags.syn as u32 + header.flags.fin as u32;
         (0, header.seq_num.wrapping_add(length), TcpFlags::rst_ack())
     };
-
-    send_tcp_packet(
-        src_ip,
-        dst_ip,
-        header.dst_port,
-        header.src_port,
-        seq,
-        ack,
+    send_control(
+        (wire::local_of(ip.dst), header.dst_port),
+        (ip.src, header.src_port),
+        (seq, ack),
         flags,
         0,
+        wire::zone(ip.src, Some(ip.link)),
         &[],
     );
 }
@@ -5199,18 +5187,21 @@ pub fn send_tcp_packet(
     window_size: u16,
     payload: &[u8],
 ) {
-    let seg = Segment {
-        src_ip,
-        dst_ip,
-        src_port,
-        dst_port,
-        seq: seq_num,
-        ack: ack_num,
-        flags,
-        window: window_size,
-        urgent: 0,
-        marks: super::ipv4::DEFAULT_TTL.into(),
-    };
+    send_control((src_ip, src_port), (dst_ip, dst_port), (seq_num, ack_num), flags, window_size, None, payload);
+}
+
+/// `send_tcp_packet` by the interface `by`, if there is a need for that one.
+fn send_control(
+    (src_ip, src_port): (Ip, u16),
+    (dst_ip, dst_port): (Ip, u16),
+    (seq, ack): (u32, u32),
+    flags: TcpFlags,
+    window: u16,
+    by: Option<Link>,
+    payload: &[u8],
+) {
+    let marks = super::ipv6::Marks { wish: by.into(), ..super::ipv4::DEFAULT_TTL.into() };
+    let seg = Segment { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, window, urgent: 0, marks };
     // A control segment that cannot be sent is recovered by the peer's
     // retransmission; there is no caller to report it to.
     transmit(&seg, &[], [payload, &[]]);
@@ -5266,7 +5257,7 @@ fn connect(
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let Ends { at, port: local_port, from, remote: (remote_ip, remote_port) } = ends;
-    let local_ip = wire::source(from, remote_ip, claim.device)?;
+    let local_ip = wire::source(from, remote_ip, fields.wish)?;
     let conn_id = ConnectionId {
         local_ip,
         local_port,
@@ -5275,7 +5266,7 @@ fn connect(
     };
 
     let isn = generate_isn(&conn_id);
-    let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid));
+    let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid, fields.wish));
     let mut conn = conn.map_err(|_| ENOMEM)?;
     let recv_mss = conn.recv_mss;
     conn.start_as(&fields);

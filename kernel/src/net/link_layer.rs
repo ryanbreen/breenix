@@ -173,7 +173,7 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Whether a received frame to `dst` passes `eth0`'s multicast list: any
+/// Whether a received frame to `dst` passes a port's multicast list: any
 /// frame that is not to a multicast group does, and one to a group does when
 /// the group is listed (SIOCADDMULTI) or it is the broadcast address.
 pub fn passes_multicast_list(dst: &[u8], listed: &[[u8; 6]]) -> bool {

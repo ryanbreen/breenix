@@ -1,5 +1,6 @@
-//! VirtIO network device on the PCI bus of an x86-64 machine, through the
-//! legacy interface or the modern one (`pci_x86`).
+//! VirtIO network devices on the PCI bus of an x86-64 machine, through the
+//! legacy interface or the modern one (`pci_x86`). Each is a unit, in the order
+//! of the bus, and an interface of its own (`net::ports`).
 //!
 //! One receive queue (0) and one transmit queue (1), without mergeable receive
 //! buffers, so each received frame is in one buffer behind a `virtio_net_hdr`
@@ -28,6 +29,10 @@ use spin::{Mutex, Once};
 
 /// The device has a MAC address in its configuration space.
 const VIRTIO_NET_F_MAC: u64 = 1 << 5;
+/// The device tells in its configuration space whether it has a link (5.1.4).
+const VIRTIO_NET_F_STATUS: u64 = 1 << 16;
+const CONFIG_STATUS: u16 = 6;
+const S_LINK_UP: u16 = 1;
 /// The device takes `virtio_net_hdr` and the frame in any split of descriptors.
 /// Without it a legacy device wants the header in one of its own (5.1.6.6).
 const VIRTIO_F_ANY_LAYOUT: u64 = 1 << 27;
@@ -85,15 +90,29 @@ struct Queues {
 }
 
 // SAFETY: the buffers are kernel pages reached through the direct map, used
-// only under `QUEUES`' lock.
+// only under `Unit::queues`' lock.
 unsafe impl Send for Queues {}
 
-static SHARED: Once<Shared> = Once::new();
-static QUEUES: Mutex<Option<Queues>> = Mutex::new(None);
+struct Unit {
+    shared: Once<Shared>,
+    queues: Mutex<Option<Queues>>,
+}
 
-fn with_queues<R>(f: impl FnOnce(&Shared, &mut Queues) -> R) -> Option<R> {
-    let shared = SHARED.get()?;
-    x86_64::instructions::interrupts::without_interrupts(|| QUEUES.lock().as_mut().map(|queues| f(shared, queues)))
+/// The devices this drives, at most.
+const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+
+static UNITS: [Unit; MAX_UNITS] =
+    [const { Unit { shared: Once::new(), queues: Mutex::new(None) } }; MAX_UNITS];
+
+fn shared(unit: usize) -> Option<&'static Shared> {
+    UNITS.get(unit)?.shared.get()
+}
+
+fn with_queues<R>(unit: usize, f: impl FnOnce(&Shared, &mut Queues) -> R) -> Option<R> {
+    let shared = shared(unit)?;
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        UNITS[unit].queues.lock().as_mut().map(|queues| f(shared, queues))
+    })
 }
 
 impl Queues {
@@ -226,12 +245,20 @@ impl Queues {
     }
 }
 
-/// Find the VirtIO network device and bring it up.
+/// Find the VirtIO network devices and bring them up. An error is why the first
+/// that failed did, when none is up.
 pub fn init() -> Result<(), &'static str> {
-    let pci = crate::drivers::pci::find_virtio_net_devices()?
-        .into_iter()
-        .next()
-        .ok_or("VirtIO net: no device on the PCI bus")?;
+    let mut failed = None;
+    for pci in crate::drivers::pci::find_virtio_net_devices()? {
+        let Some(unit) = UNITS.get(count()) else { break };
+        if let Err(error) = attach(unit, pci) {
+            failed = failed.or(Some(error));
+        }
+    }
+    if count() != 0 { Ok(()) } else { Err(failed.unwrap_or("VirtIO net: no device on the PCI bus")) }
+}
+
+fn attach(unit: &'static Unit, pci: crate::drivers::pci::Device) -> Result<(), &'static str> {
     let mut rx_buffers = Vec::new();
     rx_buffers.try_reserve_exact(RX_BUFFERS).map_err(|_| "VirtIO net RX buffer tracking")?;
     let mut tx_buffers = Vec::new();
@@ -241,7 +268,7 @@ pub fn init() -> Result<(), &'static str> {
     let mut tx_free = Vec::new();
     tx_free.try_reserve_exact(TX_BUFFERS).map_err(|_| "VirtIO net TX free list")?;
 
-    let wanted = VIRTIO_NET_F_MAC | VIRTIO_F_ANY_LAYOUT | CSUM | HOST_TSO4;
+    let wanted = VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS | VIRTIO_F_ANY_LAYOUT | CSUM | HOST_TSO4;
     let (mut transport, features, interrupt) = Transport::open(&pci, wanted, message_interrupt, "virtio-net")?;
     if features & VIRTIO_NET_F_MAC == 0 {
         transport.reset();
@@ -296,49 +323,67 @@ pub fn init() -> Result<(), &'static str> {
     transport.driver_ok();
     transport.notify_queue(RX_QUEUE);
     let gathers = queues.tx.queue_size().min(MAX_DESCRIPTORS) as usize >= TX_CHAIN;
-    x86_64::instructions::interrupts::without_interrupts(|| *QUEUES.lock() = Some(queues));
-    SHARED.call_once(|| Shared { transport, interrupt, mac, features, gathers });
+    x86_64::instructions::interrupts::without_interrupts(|| *unit.queues.lock() = Some(queues));
+    unit.shared.call_once(|| Shared { transport, interrupt, mac, features, gathers });
     pci.claim("virtio-net");
     // A frame that came before this was reported to nobody.
     post_deferred(DeferredKind::NetRx);
     Ok(())
 }
 
-pub fn is_initialized() -> bool {
-    SHARED.get().is_some()
+/// How many devices are up.
+pub fn count() -> usize {
+    UNITS.iter().take_while(|unit| unit.shared.get().is_some()).count()
 }
 
 /// The interrupt line of the device, if its interrupts come by its pin.
-pub fn irq_line() -> Option<u8> {
-    match SHARED.get()?.interrupt {
+pub fn irq_line(unit: usize) -> Option<u8> {
+    match shared(unit)?.interrupt {
         Interrupt::Line(line) => Some(line),
         Interrupt::Message(_) => None,
     }
 }
 
-pub fn mac_address() -> Option<[u8; 6]> {
-    SHARED.get().map(|shared| shared.mac)
+pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
+    shared(unit).map(|shared| shared.mac)
+}
+
+/// Whether the device has a link. One without the STATUS feature always has
+/// (5.1.4.2).
+pub fn link_up(unit: usize) -> bool {
+    shared(unit).is_some_and(|shared| {
+        shared.features & VIRTIO_NET_F_STATUS == 0
+            || shared.transport.read_config_u16(CONFIG_STATUS) & S_LINK_UP != 0
+    })
+}
+
+/// Whether nothing tells of a change of the link: with messages the device has one
+/// for its queues alone.
+pub fn link_is_silent(unit: usize) -> bool {
+    shared(unit).is_some_and(|shared| {
+        shared.features & VIRTIO_NET_F_STATUS != 0 && matches!(shared.interrupt, Interrupt::Message(_))
+    })
 }
 
 /// Whether `transmit_fragments` takes frames.
-pub fn gathers() -> bool {
-    SHARED.get().is_some_and(|shared| shared.gathers)
+pub fn gathers(unit: usize) -> bool {
+    shared(unit).is_some_and(|shared| shared.gathers)
 }
 
 /// The largest frame `transmit_fragments` segments in one request, when the
 /// device offers TCPv4 segmentation, which goes with its checksums (5.1.3.1).
-pub fn tso_max_frame() -> Option<usize> {
-    let shared = SHARED.get()?;
+pub fn tso_max_frame(unit: usize) -> Option<usize> {
+    let shared = shared(unit)?;
     let segments = shared.features & (CSUM | HOST_TSO4) == CSUM | HOST_TSO4;
     (shared.gathers && segments).then_some(MAX_TSO_FRAME)
 }
 
 /// Queue one Ethernet frame for transmission.
-pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
+pub fn transmit(unit: usize, data: &[u8]) -> Result<(), &'static str> {
     if data.len() > FRAME_MAX {
         return Err("Packet too large");
     }
-    with_queues(|shared, net| net.send(&shared.transport, &[0; MODERN_HEADER], data, None))
+    with_queues(unit, |shared, net| net.send(&shared.transport, &[0; MODERN_HEADER], data, None))
         .unwrap_or(Err("VirtIO net not initialized"))
 }
 
@@ -346,11 +391,12 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
 /// copied. With `offload` it is a TCPv4 frame, or a batch of segments, whose
 /// checksum the device completes.
 pub fn transmit_fragments(
+    unit: usize,
     head: &[u8],
     fragments: &Fragments,
     offload: Option<TxOffload>,
 ) -> Result<(), OffloadError> {
-    let shared = SHARED.get().ok_or(OffloadError::Device("VirtIO net not initialized"))?;
+    let shared = shared(unit).ok_or(OffloadError::Device("VirtIO net not initialized"))?;
     let len = head.len() + fragments.len();
     if !shared.gathers || head.len() > FRAME_MAX {
         return Err(OffloadError::Unsupported("Packet too large"));
@@ -360,7 +406,7 @@ pub fn transmit_fragments(
         None if len <= FRAME_MAX => [0; MODERN_HEADER],
         None => return Err(OffloadError::Unsupported("Packet too large")),
     };
-    with_queues(|shared, net| net.send(&shared.transport, &header, head, Some(fragments)))
+    with_queues(unit, |shared, net| net.send(&shared.transport, &header, head, Some(fragments)))
         .unwrap_or(Err("VirtIO net not initialized"))
         .map_err(OffloadError::Device)
 }
@@ -368,8 +414,8 @@ pub fn transmit_fragments(
 /// Copy the next received frame into `out` and give its buffer back to the
 /// device. Returns the frame length, or `None` when no frame is waiting: the
 /// next one then interrupts.
-pub fn receive(out: &mut [u8]) -> Option<usize> {
-    with_queues(|shared, net| {
+pub fn receive(unit: usize, out: &mut [u8]) -> Option<usize> {
+    with_queues(unit, |shared, net| {
         let Some((buffer, written)) = net.take_rx() else {
             net.announce_rx(&shared.transport);
             net.reclaim_tx();
@@ -396,19 +442,27 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
     .flatten()
 }
 
-/// Interrupt on line `irq`: acknowledge the device and raise NetRx if it has
-/// returned buffers.
+/// Interrupt on line `irq`: acknowledge the devices, raise NetRx if one has
+/// returned buffers, and wake the thread of one whose link may have changed.
 ///
-/// CRITICAL: hard-IRQ context. One register read, no lock, no logging.
+/// CRITICAL: hard-IRQ context. One register read a device, no lock, no logging.
 pub fn handle_interrupt(irq: u8) {
-    if let Some(shared) = SHARED.get() {
-        if shared.interrupt == Interrupt::Line(irq) && shared.transport.read_isr() & 1 != 0 {
+    for (unit, shared) in UNITS.iter().map_while(|unit| unit.shared.get()).enumerate() {
+        if shared.interrupt != Interrupt::Line(irq) {
+            continue;
+        }
+        // 4.1.4.5: a queue's, and a change of the configuration.
+        let status = shared.transport.read_isr();
+        if status & 1 != 0 {
             post_deferred(DeferredKind::NetRx);
+        }
+        if status & 2 != 0 {
+            crate::net::ports::link_changed(crate::net::ports::Card::VirtioPci(unit as u8));
         }
     }
 }
 
-/// The device's message: the receive queue has frames.
+/// A device's message: its receive queue has frames.
 fn message_interrupt() {
     post_deferred(DeferredKind::NetRx);
 }

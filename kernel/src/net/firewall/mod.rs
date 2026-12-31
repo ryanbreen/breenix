@@ -390,7 +390,7 @@ fn device(link: Link, names: Option<&super::interface::Names>) -> Device {
         name: names.map_or([0; 16], |names| *names.get(link)),
         kind: match link {
             Link::Loopback => Device::LOOPBACK,
-            Link::Ethernet => Device::ETHERNET,
+            Link::Ethernet(_) => Device::ETHERNET,
             Link::Tunnel(_) if super::link_mac(link).is_some() => Device::ETHERNET,
             Link::Tunnel(_) => super::link_layer::ARPHRD_NONE,
         },
@@ -552,7 +552,7 @@ impl Stage {
         match choice {
             Some(Choice { what: Translates::Masquerade, .. }) if !by_loopback => {
                 let sweeps = table.sweeps();
-                let Some(addr) = outside_address(self.v6, birth.to()) else { return false };
+                let Some(addr) = outside_address(self.v6, birth.to(), self.output) else { return false };
                 birth.masquerade(addr, sweeps);
             }
             _ => {
@@ -571,9 +571,9 @@ impl Stage {
         match (self.hook, self.v6) {
             (Hook::Output, true) => Some(ipv6::LOOPBACK),
             (Hook::Output, false) => Some(v4([127, 0, 0, 1])),
-            (_, true) if super::inet6::is_own(&to) => Some(to),
-            (_, true) => super::inet6::source_to(&from, None),
-            (_, false) => Some(super::config().ip_addr).filter(|addr| *addr != [0; 4]).map(v4),
+            (_, true) if super::inet6::here(Some(&from), &to, self.input).is_some() => Some(to),
+            (_, true) => super::inet6::source_to(&from, self.input),
+            (_, false) => super::config().address_on(self.input?).map(v4),
         }
     }
 }
@@ -585,14 +585,15 @@ fn v4(addr: [u8; 4]) -> [u8; 16] {
     whole
 }
 
-/// This host's address on the way to `to`.
-fn outside_address(v6: bool, to: [u8; 16]) -> Option<[u8; 16]> {
+/// This host's address on the way to `to` by the interface `by`, which the packet
+/// leaves by.
+fn outside_address(v6: bool, to: [u8; 16], by: Option<Link>) -> Option<[u8; 16]> {
     if v6 {
-        return super::inet6::source_to(&to, None);
+        return super::inet6::source_to(&to, by);
     }
     let [a, b, c, d, ..] = to;
-    let config = super::config();
-    config.route([a, b, c, d]).map(|hop| v4(hop.source)).filter(|addr| *addr != [0; 16])
+    let way = super::config().way([0; 4], [a, b, c, d], by)?;
+    Some(v4(way.source)).filter(|addr| *addr != [0; 16])
 }
 
 /// This host's addresses may be others now, or an interface may be down: end the

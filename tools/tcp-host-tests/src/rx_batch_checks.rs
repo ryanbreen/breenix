@@ -95,7 +95,7 @@ impl Receiver {
         net::ipv4::Ipv4Packet {
             src_ip: PEER_IP,
             dst_ip: net::LOCAL_IP,
-            link: crate::net::interface::Link::Ethernet,
+            link: crate::net::interface::Link::Ethernet(0),
             payload: &[],
             ttl: 64,
             tos: 0,
@@ -293,7 +293,7 @@ fn a_read_takes_what_arrives_during_its_copy_up_to_its_room() {
     ON_COPY.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             for segment in &late {
-                let ip = net::ipv4::Ipv4Packet { src_ip: PEER_IP, dst_ip: id.local_ip.v4_part(), link: crate::net::interface::Link::Ethernet, payload: &[], ttl: 64, tos: 0 };
+                let ip = net::ipv4::Ipv4Packet { src_ip: PEER_IP, dst_ip: id.local_ip.v4_part(), link: crate::net::interface::Link::Ethernet(0), payload: &[], ttl: 64, tos: 0 };
                 tcp::handle_tcp(&ip, segment.as_slice());
             }
         }))

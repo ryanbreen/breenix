@@ -27,14 +27,14 @@ fn a_rejected_queue_pair_count_keeps_one_pair() {
 
     // The 16 flows each transmit on transmitq1, and receiveq1 still receives.
     for port in 0..16u16 {
-        net_mmio::transmit(&tcp_frame(40000 + port, 22, 64)).expect("transmit");
+        net_mmio::transmit(0, &tcp_frame(40000 + port, 22, 64)).expect("transmit");
     }
     device::with(|d| {
         assert_eq!(d.tx.len(), 16);
         assert!(d.tx.iter().all(|p| p.queue == 1), "queues {:?}", d.tx.iter().map(|p| p.queue).collect::<Vec<_>>());
         assert!(d.deliver(0, &tcp_frame(22, 40000, 64)));
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain().len(), 1);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

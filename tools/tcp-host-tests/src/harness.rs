@@ -506,7 +506,7 @@ impl Flow {
         let ip = tcp::Arrived {
             src: self.id.remote_ip,
             dst: self.id.local_ip,
-            link: crate::net::interface::Link::Ethernet,
+            link: crate::net::interface::Link::Ethernet(0),
         };
         tcp::handle_tcp(ip, segment.as_slice());
     }

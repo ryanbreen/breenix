@@ -116,7 +116,7 @@ fn deliver(peer_port: u16, port: u16, seq: u32, ack: u32, flags: TcpFlags, paylo
     let segment = tcp::build_tcp_packet_with_checksum(
         PEER_IP, LOCAL_IP, peer_port, port, seq, ack, flags, u16::MAX, payload,
     );
-    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link: Link::Ethernet, payload: &segment, ttl: 64, tos: 0 };
+    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link: Link::Ethernet(0), payload: &segment, ttl: 64, tos: 0 };
     tcp::handle_tcp(&ip, segment.as_slice());
 }
 

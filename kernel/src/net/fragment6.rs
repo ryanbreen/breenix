@@ -196,7 +196,7 @@ pub fn piece(ip: &Ipv6Packet, fragment: &Fragment) -> Option<(Key, Piece)> {
 /// header are the first one's. None without memory for it, or when it is longer
 /// than a packet can be.
 pub fn whole(partial: &Partial) -> Option<Vec<u8>> {
-    let first = Ipv6Packet::parse(partial.packets().next()?, Link::Ethernet)?;
+    let first = Ipv6Packet::parse(partial.packets().next()?, Link::FIRST)?;
     let Payload::Part(Fragment { at, named_at, next, .. }) = first.payload() else {
         return None;
     };

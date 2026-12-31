@@ -36,6 +36,7 @@ mod rules;
 mod timechange;
 #[path = "bprefs_helper/timeconf.rs"]
 mod timeconf;
+mod fixed_address;
 mod network_time;
 mod new_password;
 

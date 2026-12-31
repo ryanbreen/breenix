@@ -1,8 +1,51 @@
-# Networking: IPv6, name servers, the firewall, and notices
+# Networking: network cards, IPv6, name servers, the firewall, and notices
 
-What a user of Breenix can expect of IPv6 on the Ethernet interface `eth0`, and
-how to try it without a router. The kernel's part is in `kernel/src/net/`, one
+What a user of Breenix can expect of network cards with several ports, and of IPv6 on
+them, and how to try it without a router. The kernel's part is in `kernel/src/net/`, one
 file for each RFC or two, named below.
+
+## Ports
+
+Each port of each network card is an interface, up to four, with or without a cable:
+`eth0` is the first that is found, `eth1` the next one. A port follows its cable: `ip link`
+says `NO-CARRIER` for one without a link, `/proc/net/dev` counts each for itself, and a port
+that is plugged in later comes up then. Each has a DHCP client of its own where the boot
+gives no address, so a port without a cable makes no other wait. A machine without saved
+settings comes up by whichever port has a cable: the network counts as up, and the services that
+need it start, once any port with a link has its address.
+
+The numbers follow the order of the PCI functions, with or without a link. Breenix once
+called the first port with a link `eth0`. On a machine whose only cable is in a later port,
+that port now has a later number, and what names `eth0` there does not find it: the stanzas of
+`/etc/network/interfaces`, the rules of the firewall, and scripts. Nothing carries
+such settings over: change the name in them, or move the cable.
+
+One function says for each packet by which port it leaves, from which address, and to which
+router: `NetConfig::way` in `interface.rs`, and `way` in `inet6.rs` for IPv6. It goes by the
+destination, the source if the packet has one, and the port if somebody names one
+(`SO_BINDTODEVICE`, the zone of a link-local address, or `dev` in a route). A route by a port
+without a link does not count while another port has one, however long its prefix or low its
+metric is. Of routes with the same prefix, the one by the port that has the source
+address goes first, and then the one with the lowest metric.
+
+What the sender wishes of the way, a port or only a host on the link (`MSG_DONTROUTE`), is one
+value, `interface::Wish`. The socket makes it, and it goes with the datagram or the connection down
+to the driver: the size of a segment, the first SYN, and a packet that the firewall has
+translated are all looked up with that one. Nothing is sent from an address that the machine no
+longer has, whether its lease ran out or it was deleted. A send from it gets `EADDRNOTAVAIL`, and an
+established TCP connection ends with `ETIMEDOUT` once its retries are over. The firewall alone sends in
+another host's name: `reject with tcp reset` answers as the host that the segment was to.
+
+When two ports have a lease, both have the routes of their leases. The first one that gets
+a default route has the metric 0, and the next one 100. A port keeps its metric while the machine
+runs, also when its lease ends and it gets another, so the other port takes over when the first
+loses its cable, and gives way when the cable is back. dhcpcd(8) prefers interfaces in the same
+way, by the carrier, the lease, and the lowest metric.
+
+Two ports in one network do no harm: each has an address of its own, answers ARP for that one
+alone, and what a program sends from it leaves by its port. When one port loses its link, what is
+new goes by the other, which does not answer ARP for the address of the first. To have one
+address on both cables takes a bond, which Breenix does not have yet.
 
 ## Addresses
 
@@ -13,17 +56,26 @@ file for each RFC or two, named below.
 | DHCPv6 (RFC 8415) | A lease, when a router says that addresses are managed | `dhcp6.rs` |
 | By hand | `ip address add`, `ifconfig`, or rtnetlink(7) | `rtnetlink.rs` |
 
+An IPv4 address that `ip address add` gives a port never ends or holds the port's DHCP client,
+whenever it comes: the lease then stands beside it. What replaces the port's own address ends the
+client: `ifconfig` (SIOCSIFADDR), deleting that address, and a fixed address in the saved settings.
+ifup(8) starts it again for a port that is set to DHCP. For a port that `/etc/network/interfaces`
+marks `auto` and gives a fixed address, init ends the client before ifup sets the address, and
+Preferences does the same. If ifup sets none, the client runs again. A port that has any address
+counts as configured: `/proc/net/pnp` says `#MANUAL` where that came by netlink alone, and nothing
+waits for a lease then. A client that ends during an exchange sends nothing more.
+
 The DHCPv6 client is the kernel's, as the one for IPv4 is. It renews a lease,
 asks any server when its own is silent, and removes the address when the lease is
 over. `dhcp release`, or removing the address by hand, gives it back, and ifdown(8)
 does that. The client then waits for `dhcp renew`, or for the interface to be taken
 down and set up again. Where a router offers other settings alone, the client asks for the name
 servers and search domains alone. `/proc/breenix/dhcp6` shows what it does and its
-lease.
+lease, for each port.
 
 These settings are in `/proc/sys/net/ipv6/conf/`, under `eth0`, `all`, and
-`default`, which are one setting by three names, because there is one interface.
-ifup(8) sets them.
+`default`, which are one setting by three names. It holds for each port: there is no `eth1`
+there, nor under `/proc/sys/net/ipv4/conf/`. ifup(8) sets them.
 
 | Setting | Values |
 | --- | --- |
@@ -37,7 +89,8 @@ ifup(8) sets them.
 and routers (RFC 8106) gave, as long as each lasts. Init copies it to
 `/run/resolv.conf` whenever it changes, at the latest within a minute, and
 `/etc/resolv.conf` is a link to that file, so getaddrinfo(3) and the commands follow
-the network.
+the network. The servers that a port without a link told of come last, since resolv.conf(5)
+counts three.
 
 The newest search domains of a router go first, and the file has at most six, in
 a line of at most 1,024 characters, because the programs that read it take no
@@ -98,7 +151,7 @@ them.
 
 ## Packet sockets
 
-A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of `eth0` and
+A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of the ports and
 the packets that go through `lo`, those twice, on their way out and on their way in.
 `PACKET_ADD_MEMBERSHIP` asks for a multicast group, for all of them, or for every
 frame on the link, and `PACKET_STATISTICS` counts the packets and those that were
@@ -146,9 +199,7 @@ ip -d link show t0
 
 There can be 8 devices. There are no several queues, no header for a virtual machine, no
 polled input, and no TUNSETIFINDEX. A device is renamed only while it is down. A tunnel
-follows no router advertisements, and IPv4's reports of groups go by `eth0` alone. A
-connection between link-local addresses over a tunnel takes its segment size from `eth0`'s
-MTU.
+follows no router advertisements, and IPv4's reports of groups go by the ports alone.
 
 On one laptop, a copy of 200 MB from one ARM64 guest to another took 3.2 seconds through
 `ssh -w` over a TUN and 2.7 over a TAP, encrypted and over the emulated card, where `lo`
@@ -171,8 +222,8 @@ echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
 `forwarding` is there for `all`, `default`, `eth0`, and `lo` in both versions, and
 writing one changes the others as on Linux. Turning IPv6's on makes the host a router:
 it says so in its neighbor advertisements, joins the routers' group, and follows
-no router advertisements. Breenix has one network card, so it forwards between networks
-on the same link, or hands translated packets on; two addresses on `eth0` do.
+no router advertisements. Breenix forwards between the networks of its ports, and between two
+networks on one of them.
 
 A forwarded packet has one hop less. Its sender is told by ICMP when it has none
 left, when there is no route, when the packet is too big and must not be cut, and when

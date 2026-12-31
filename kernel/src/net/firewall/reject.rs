@@ -67,7 +67,7 @@ pub fn answer4(ip: &Ipv4Packet, reject: Reject, seen: Option<Seen>) {
             let segment = (ip.protocol == PROTOCOL_TCP).then_some(ip.payload);
             let (from, to) = (ip.src_ip.into(), ip.dst_ip.into());
             if let Some(reset) = segment.and_then(|segment| reset(segment, len, from, to)) {
-                let fields = Fields { seen, ..ipv4::DEFAULT_TTL.into() };
+                let fields = Fields { seen, foreign: true, ..ipv4::DEFAULT_TTL.into() };
                 // As lost as any other packet, when it cannot be sent.
                 let _ = super::super::ip_output(ip.dst_ip, ip.src_ip, PROTOCOL_TCP, fields, &reset);
             }
@@ -81,14 +81,14 @@ pub fn answer4(ip: &Ipv4Packet, reject: Reject, seen: Option<Seen>) {
     let config = super::super::config();
     let own = [ip.dst_ip, ip.src_ip].into_iter().find(|addr| config.is_local(*addr));
     let from = own.unwrap_or_else(|| config.source(ip.src_ip));
-    icmp::tell(ip, from, (ICMP_DEST_UNREACHABLE, code), 0, seen);
+    icmp::tell(ip, from, (ICMP_DEST_UNREACHABLE, code), 0, seen, true);
 }
 
 pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
     if ipv6::is_multicast(&ip.dst) {
         return;
     }
-    let sender = seen.map_or(inet6::Sender::Host, |seen| inet6::Sender::Firewall(answers(seen)));
+    let sender = inet6::Sender::Firewall(seen.map(answers));
     let code = match reject {
         Reject::Reset => {
             let segment = match ip.payload() {
@@ -97,17 +97,17 @@ pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
             };
             let len = ipv6::HEADER_SIZE + ip.payload_len() - (ip.bytes.len() - segment.len());
             if let Some(reset) = reset(segment, len, ip.src.into(), ip.dst.into()) {
-                let marks = inet6::hop_limit().into();
-                let _ = inet6::output(&ip.dst, &ip.src, ipv6::TCP, marks, &reset, sender);
+                let _ = inet6::output(&ip.dst, &ip.src, ipv6::TCP, inet6::answering(ip), &reset, sender);
             }
             return;
         }
         Reject::Unreachable(code) => code,
         Reject::Either(code) => [0, 4, 3, 1][usize::from(code & 3)],
     };
-    let own = |addr: &ipv6::Addr| *addr == ipv6::LOOPBACK || inet6::is_own(addr);
+    let own = |addr: &ipv6::Addr| inet6::here(None, addr, Some(ip.link)).is_some();
     let here = [ip.dst, ip.src].into_iter().find(own);
-    let Some(from) = here.or_else(|| inet6::source_to(&ip.src, None)) else { return };
+    let by = Some(ip.link).filter(|_| ipv6::is_link_local(&ip.src));
+    let Some(from) = here.or_else(|| inet6::source_to(&ip.src, by)) else { return };
     // What this host sent itself is answered however often it comes.
     let link = if own(&ip.src) { Link::Loopback } else { ip.link };
     inet6::tell(&Ipv6Packet { link, ..*ip }, &from, (icmpv6::DESTINATION_UNREACHABLE, code), 0, sender);

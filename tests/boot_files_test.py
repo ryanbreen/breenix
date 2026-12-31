@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run etc-reconcile and init's IPv6 key against a tree, with mounts and accounts that the check plays."""
+"""Run etc-reconcile and init's network step against a tree, with mounts and accounts that the check plays."""
 
 import os
 from pathlib import Path
@@ -54,6 +54,11 @@ mod played {
             pub mod raw { pub unsafe fn syscall3(_: u64, _: u64, length: u64, _: u64) -> u64 { length } }
         }
     }
+    /// No port is there.
+    pub mod fixed_address {
+        pub fn end_dhcp(_: &str) -> Result<(), String> { Ok(()) }
+        pub fn or_dhcp(_: &str) -> Result<bool, String> { Ok(false) }
+    }
     /// std::fs, which tells what init does after the key's file is written.
     pub mod files {
         pub use std::fs::*;
@@ -82,7 +87,12 @@ mod init_network {
     use crate::played::libbreenix;
     include!("init_network.rs");
     pub fn keep(file: &Path) { keep_ipv6_secret(file).unwrap() }
+    pub fn fixed(interfaces: &str, dhcp: &str) -> Vec<String> {
+        fixed_ports(interfaces.as_bytes(), dhcp).into_iter().map(String::from).collect()
+    }
 }
+#[allow(dead_code)]
+mod netconf;
 
 use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}};
 
@@ -127,6 +137,20 @@ fn the_name_of_the_key_is_on_the_disk_before_the_kernel_has_the_key() {
     assert_eq!(done, ["rename stable_secret", "sync ipv6", "kernel "]);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_port_with_a_saved_address_has_its_dhcp_client_ended() {
+    let port = |name, client, state| format!("interface: {name}\nclient: {client}\nstate: {state}\npending_request: none\n");
+    let dhcp = [port("eth0", "yes", "BOUND"), port("eth1", "yes", "INIT"), port("eth2", "yes", "INIT")].join("\n");
+    let file = "auto lo eth0 eth1\niface lo inet loopback\niface eth0 inet static\n  address 192.0.2.7/24\n\
+                iface eth1 inet dhcp\niface eth2 inet static\n  address 192.0.2.8/24\n";
+    // `ifup -a` leaves out the one that is not marked.
+    assert_eq!(init_network::fixed(file, &dhcp), ["eth0"]);
+    // The boot gave this one its address, or its client has ended.
+    for (client, state) in [("no", "static"), ("yes", "static")] {
+        assert!(init_network::fixed(file, &port("eth0", client, state)).is_empty());
+    }
+}
 '''
 
 
@@ -139,6 +163,9 @@ def init_network():
     source = "".join(line for line in (PROGRAMS / "init_network.rs").read_text().splitlines(True)
                      if not line.startswith("//!"))
     source = replaced(source, "use std::fs::{self, ", "use crate::played::files::{self as fs, ")
+    source = replaced(source, '#[path = "fixed_address.rs"]\nmod fixed_address;\n', "use crate::played::fixed_address;\n")
+    source = replaced(source, '#[allow(dead_code)] // This step takes only its readers of the interfaces file.\n'
+                              '#[path = "bprefs_helper/netconf.rs"]\nmod netconf;\n', "use crate::netconf;\n")
     # It is there, and nobody can read it, like the kernel's file before it has a key.
     return replaced(source, '"/proc/sys/net/ipv6/conf/default/stable_secret"', '"/"')
 
@@ -151,6 +178,7 @@ if __name__ == "__main__":
         (crate / "src/lib.rs").write_text(HARNESS)
         (crate / "src/etc_reconcile.rs").write_text((PROGRAMS / "etc_reconcile.rs").read_text())
         (crate / "src/init_network.rs").write_text(init_network())
+        (crate / "src/netconf.rs").write_text((PROGRAMS / "bprefs_helper/netconf.rs").read_text())
         (crate / "Cargo.toml").write_text(
             '[package]\nname = "boot-files-check"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n')
         raise SystemExit(subprocess.call([sys.executable, str(ROOT / "scripts/host_safety.py"),

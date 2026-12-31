@@ -1,11 +1,11 @@
 //! ARP (Address Resolution Protocol) implementation
 //!
-//! Implements RFC 826 for IPv4-to-Ethernet address resolution, on `eth0` and on
-//! the tunnel devices that carry Ethernet frames.
+//! Implements RFC 826 for IPv4-to-Ethernet address resolution, on the ports of
+//! network cards and on the tunnel devices that carry Ethernet frames.
 
 use spin::Mutex;
 
-use super::interface::Link;
+use super::interface::{Link, MAX_PORTS};
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::netdevice::{ATF_COM, ATF_PERM};
 use crate::syscall::errno::ENOBUFS;
@@ -25,11 +25,15 @@ pub const ARP_OP_REPLY: u16 = 2;
 /// ARP packet header size for Ethernet/IPv4
 pub const ARP_PACKET_SIZE: usize = 28;
 
-/// Maximum ARP cache entries
-const ARP_CACHE_SIZE: usize = 16;
+/// The entries that each port has room for.
+const PORT_ENTRIES: usize = 16;
 
-/// Entries set to stay, of those above. The other half is left to learn in.
-const MAX_PERMANENT: usize = ARP_CACHE_SIZE / 2;
+/// Maximum ARP cache entries
+const ARP_CACHE_SIZE: usize = PORT_ENTRIES * MAX_PORTS;
+
+/// The most of an interface's entries that are set to stay. The other half is left
+/// to learn in.
+const MAX_PERMANENT: usize = PORT_ENTRIES / 2;
 
 /// ARP cache entry
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,22 +175,23 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
         None => return,
     };
 
-    if link == Link::Ethernet {
-        super::dhcp::observe_arp(arp.sender_mac, arp.sender_ip, arp.target_ip);
-    }
+    super::dhcp::observe_arp(link, arp.sender_mac, arp.sender_ip, arp.target_ip);
     // An unconfigured interface must not answer probes for 0.0.0.0.
-    if !config.has_address_on(link) {
+    if config.address_on(link).is_none() {
         return;
     }
 
-    // Always learn from ARP packets (update cache with sender info)
-    if update_cache(link, &arp.sender_ip, &arp.sender_mac) {
-        super::notices::changed();
+    // Always learn from ARP packets (update cache with sender info). A probe has no
+    // address of the sender's yet (RFC 5227 section 1.1).
+    if arp.sender_ip != [0; 4] {
+        if update_cache(link, &arp.sender_ip, &arp.sender_mac) {
+            super::notices::changed();
+        }
+        super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
     }
-    super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
 
     // Check if this ARP is for us
-    if !config.owns(arp.target_ip) {
+    if !config.answers_for(link, arp.target_ip) {
         return;
     }
 
@@ -203,7 +208,7 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
             let _ = super::transmit_frame(link, &arp_frame(&our_mac, &eth_frame.src_mac, &reply));
         }
         ARP_OP_REPLY => {
-            if link == Link::Ethernet && arp.sender_ip == config.gateway {
+            if link.is_port() && arp.sender_ip == config.gateway {
                 static NOTICE: crate::log_notice::Node = crate::log_notice::Node::new();
                 static POSTED: core::sync::atomic::AtomicBool =
                     core::sync::atomic::AtomicBool::new(false);
@@ -241,12 +246,18 @@ fn update_cache(link: Link, ip: &[u8; 4], mac: &[u8; 6]) -> bool {
 }
 
 /// Put `entry` in slot `at`, else in an empty slot, else in place of the first
-/// entry that is not permanent.
+/// entry that is not permanent. An interface with `PORT_ENTRIES` gives up one of its
+/// own, so that the neighbors of one port do not drive out another's.
 fn store(cache: &mut [Option<Entry>; ARP_CACHE_SIZE], at: Option<usize>, entry: Entry) {
+    let learned = |slot: &Option<Entry>, own: bool| {
+        slot.is_some_and(|old| !old.permanent && (!own || old.link == entry.link))
+    };
+    let full = cache.iter().flatten().filter(|old| old.link == entry.link).count() >= PORT_ENTRIES;
     let slot = at
+        .or_else(|| cache.iter().position(|slot| full && learned(slot, true)))
         .or_else(|| cache.iter().position(Option::is_none))
-        .or_else(|| cache.iter().position(|slot| slot.is_some_and(|old| !old.permanent)));
-    // MAX_PERMANENT leaves slots that are not.
+        .or_else(|| cache.iter().position(|slot| learned(slot, false)));
+    // The bounds on the permanent ones leave slots that are not.
     if let Some(slot) = slot {
         cache[slot] = Some(entry);
     }
@@ -257,8 +268,9 @@ pub fn set(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
     let known = cache.iter().position(|slot| slot.is_some_and(|entry| entry.is_of(link, ip)));
-    let others = cache.iter().flatten().filter(|entry| entry.permanent && !entry.is_of(link, ip));
-    if permanent && others.count() >= MAX_PERMANENT {
+    let others = || cache.iter().flatten().filter(|entry| entry.permanent && !entry.is_of(link, ip));
+    let own = others().filter(|entry| entry.link == link).count();
+    if permanent && (own >= MAX_PERMANENT || others().count() >= MAX_PERMANENT * MAX_PORTS) {
         return Err(ENOBUFS);
     }
     store(&mut cache, known, Entry { link, ip: *ip, mac: *mac, permanent });
@@ -297,7 +309,7 @@ pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
 
 /// Send an ARP request for an IP address on `link`
 pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
-    let source = super::config().source(*target_ip);
+    let source = super::config().asks_from(link, *target_ip);
     let our_mac = super::link_mac(link).ok_or("Network device not initialized")?;
 
     let arp_packet = ArpPacket::build(
@@ -313,11 +325,11 @@ pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Drop learned neighbors when DHCP invalidates the uplink configuration.
-pub fn clear() {
+/// Drop the neighbors learned on `link` when DHCP invalidates its configuration.
+pub fn clear(link: Link) {
     let _guard = super::net_lock_guard();
     for slot in ARP_CACHE.lock().iter_mut() {
-        if slot.is_some_and(|entry| entry.link == Link::Ethernet && !entry.permanent) {
+        if slot.is_some_and(|entry| entry.link == link && !entry.permanent) {
             *slot = None;
         }
     }

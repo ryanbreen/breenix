@@ -1,4 +1,4 @@
-//! `eth0`'s IPv6 routes: where a packet goes first, as routers tell (RFC 4861
+//! A port's IPv6 routes: where a packet goes first, as routers tell (RFC 4861
 //! sections 5.2, 6.3, and 8.3, with RFC 4191's router preference) and as set by
 //! hand. Routers also give the link's parameters, and the DNS servers and search
 //! domains (RFC 8106).

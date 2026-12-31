@@ -118,6 +118,8 @@ pub const MI_MODE_PORT_POLLING: u32 = 1 << 4;
 pub const TX_MAC_MODE: usize = 0x045c;
 pub const TX_MAC_MODE_ENABLE: u32 = 1 << 1;
 pub const TX_MAC_MODE_MBUF_LOCKUP_FIX: u32 = 1 << 8;
+/// Bit 3 is the PHY's link signal while the MAC does not poll the PHY (p. 322).
+pub const TX_MAC_STATUS: usize = 0x0460;
 pub const TX_MAC_LENGTHS: usize = 0x0464;
 /// IPG CRS, IPG and slot time (step 26, p. 143); bits 31:16 are the BMC
 /// pass-through fields and are kept.

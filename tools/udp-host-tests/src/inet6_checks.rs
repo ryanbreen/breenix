@@ -52,7 +52,7 @@ fn echo(kind: u8, ident: u16, payload: &[u8]) -> Vec<u8> {
 /// A packet from the wire.
 pub(super) fn arrive(src: Addr, dst: Addr, next: u8, hop_limit: u8, payload: &[u8]) {
     let to = if ipv6::is_multicast(&dst) { ipv6::group_mac(&dst) } else { MAC };
-    inet6::receive(&to, &ipv6::build(&src, &dst, next, hop_limit, payload).unwrap());
+    inet6::receive(Link::FIRST, &to, &ipv6::build(&src, &dst, next, hop_limit, payload).unwrap());
 }
 
 pub(super) fn arrive_icmp(src: Addr, dst: Addr, hop_limit: u8, message: Vec<u8>) {
@@ -89,7 +89,7 @@ pub(super) fn about_groups(packet: &[u8]) -> bool {
 
 /// What became of the link-local address.
 pub(super) fn status() -> Option<ndisc::Status> {
-    inet6::own(Link::Ethernet)[0].map(|own| own.status)
+    inet6::own(Link::Ethernet(0))[0].map(|own| own.status)
 }
 
 /// Move the clock on by `ms` and run what is due.
@@ -196,7 +196,7 @@ fn walk(first: u8, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
-    let parse = |bytes: &[u8]| Ipv6Packet::parse(bytes, Link::Ethernet).map(|ip| match ip.payload() {
+    let parse = |bytes: &[u8]| Ipv6Packet::parse(bytes, Link::Ethernet(0)).map(|ip| match ip.payload() {
         Payload::Upper { next, message, fragment } => {
             let name = if next == ipv6::ICMPV6 { "icmp" } else { "udp" };
             format!("{name} {} {fragment}", message.len())
@@ -289,8 +289,8 @@ fn duplicate_address_detection_precedes_the_address() {
     frames();
     OFFLINE.store(false, Ordering::Relaxed);
     inet6::refresh();
-    assert!(inet6::listens(&[0x33, 0x33, 0, 0, 0, 1]) && inet6::listens(&[0x33, 0x33, 0xff, 0x12, 0x34, 0x56]));
-    assert!(!inet6::listens(&[0x33, 0x33, 0, 0, 0, 2]));
+    assert!(inet6::listens(Link::FIRST, &[0x33, 0x33, 0, 0, 0, 1]) && inet6::listens(Link::FIRST, &[0x33, 0x33, 0xff, 0x12, 0x34, 0x56]));
+    assert!(!inet6::listens(Link::FIRST, &[0x33, 0x33, 0, 0, 0, 2]));
     let sk = socket();
     assert_eq!(sk.ops().bind(&sk, &at(OWN, ETH)), Err(EADDRNOTAVAIL), "a tentative address is not assigned");
     probing();
@@ -299,14 +299,14 @@ fn duplicate_address_detection_precedes_the_address() {
     let (to, packet) = &sent[0];
     // RFC 4862 5.4.2: from ::, to the solicited-node group, with hop limit 255.
     assert_eq!(*to, [0x33, 0x33, 0xff, 0x12, 0x34, 0x56]);
-    let ip = Ipv6Packet::parse(packet, Link::Ethernet).unwrap();
+    let ip = Ipv6Packet::parse(packet, Link::Ethernet(0)).unwrap();
     assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (ipv6::UNSPECIFIED, ipv6::solicited_node(&OWN), 255));
     let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
     assert!(icmpv6::intact(&ip, message));
     assert_eq!((message[0], &message[8..24]), (135, &OWN[..]));
     assert_eq!(message[24..26], [14, 1], "RFC 7527's nonce, and no source address option");
     // Our own solicitation looped back carries our nonce, so it is no conflict.
-    inet6::receive(to, packet);
+    inet6::receive(Link::FIRST, to, packet);
     assert!(inet6::if_inet6(&Names::DEFAULT, true).unwrap().ends_with("fe80000000000000505400fffe123456 02 40 20 c0     eth0\n"));
     // Until then an echo reply does not reach it (RFC 4862 5.4).
     let early = socket();
@@ -358,7 +358,7 @@ fn solicitations_are_answered_only_when_valid() {
     let sent = frames();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, PEER_MAC);
-    let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet).unwrap();
+    let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet(0)).unwrap();
     let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
     assert!(icmpv6::intact(&ip, message));
     assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (OWN, PEER, 255));
@@ -574,7 +574,7 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
         arrive_icmp(PEER, dst, 64, echo(128, 5, b"abc"));
         let sent = frames();
         assert_eq!((sent.len(), sent[0].0), (1, PEER_MAC));
-        let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet).unwrap();
+        let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet(0)).unwrap();
         let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
         assert!(icmpv6::intact(&ip, message));
         assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (OWN, PEER, 64));
@@ -593,7 +593,7 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
     }
     // To this host inside a frame to many (RFC 4443 2.4(e)).
     let request = ipv6::build(&PEER, &OWN, 58, 64, &sealed(PEER, OWN, echo(128, 5, b"abc"))).unwrap();
-    inet6::receive(&[0x33, 0x33, 0, 0, 0, 1], &request);
+    inet6::receive(Link::FIRST, &[0x33, 0x33, 0, 0, 0, 1], &request);
     let mut corrupt = sealed(PEER, OWN, echo(128, 5, b"abc"));
     corrupt[9] ^= 1;
     arrive(PEER, OWN, 58, 64, &corrupt);
@@ -648,7 +648,7 @@ fn a_socket_pings_this_host_under_the_kernels_identifier() {
     for name in [IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT] {
         set(&sk, name, 1).unwrap();
     }
-    for (dst, link, scope) in [(ipv6::LOOPBACK, Link::Loopback, 0), (OWN, Link::Ethernet, ETH)] {
+    for (dst, link, scope) in [(ipv6::LOOPBACK, Link::Loopback, 0), (OWN, Link::Ethernet(0), ETH)] {
         assert_eq!(send(&sk, &request(), Some(at(dst, scope)), None), Ok(15));
         let (n, msg) = recv(&sk, 100, 0);
         assert_eq!(n, Ok(15));

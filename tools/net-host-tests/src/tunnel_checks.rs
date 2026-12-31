@@ -4,9 +4,10 @@
 //! that ours differ.
 use super::interface::*;
 use super::netdevice::*;
+use super::only;
 use crate::syscall::errno::*;
 
-const DEVICE: Device = Device { mac: Some([2, 0, 0, 0, 0, 1]), carrier: true };
+const DEVICE: Devices = only(Device { mac: Some([2, 0, 0, 0, 0, 1]), carrier: true });
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 9];
 const TUN: u16 = IFF_TUN | IFF_NO_PI;
 const TAP: u16 = IFF_TAP | IFF_NO_PI;
@@ -185,7 +186,7 @@ fn only_who_may_make_a_device_changes_its_owner_group_and_stay() {
 #[test]
 fn an_address_with_another_end_brings_the_route_to_it() {
     let table = &mut Table::new();
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    table.set_static(Link::Ethernet(0), [10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     let (link, _) = attach(table, "tn", TUN).unwrap();
     let flags = |table: &mut Table| {
         let data = ask(table, SIOCGIFFLAGS, "tn", &[]).unwrap();
@@ -205,7 +206,8 @@ fn an_address_with_another_end_brings_the_route_to_it() {
     assert_eq!(get(table, SIOCGIFBRDADDR, "tn"), [0; 4]);
     let config = table.config(|| 0);
     assert!(config.is_broadcast([10, 9, 0, 255]), "taken though not shown");
-    assert_eq!((config.link_to([10, 9, 0, 7]), config.source([10, 9, 0, 7])), (Some(link), [10, 9, 0, 1]));
+    let way = config.way([0; 4], [10, 9, 0, 7], None).unwrap();
+    assert_eq!((way.link, way.source), (link, [10, 9, 0, 1]));
     assert_eq!(config.source([8, 8, 8, 8]), [10, 0, 2, 15]);
     set(table, SIOCSIFDSTADDR, "tn", [0; 4]);
     assert_eq!(routes(table, link), []);

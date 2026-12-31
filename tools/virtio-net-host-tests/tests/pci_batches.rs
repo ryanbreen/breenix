@@ -16,14 +16,14 @@ const HEADERS: usize = 54;
 
 fn receive_all() -> Vec<u32> {
     let mut buffer = [0; 2048];
-    std::iter::from_fn(|| net_legacy::receive(&mut buffer).map(|len| frame_number(&buffer[..len]))).collect()
+    std::iter::from_fn(|| net_legacy::receive(0, &mut buffer).map(|len| frame_number(&buffer[..len]))).collect()
 }
 
 #[test]
 fn a_batch_is_one_notice_and_a_burst_is_one_interrupt() {
     pci_x86::offer(MAC | CSUM | HOST_TSO4 | ANY_LAYOUT);
     net_legacy::init().expect("init");
-    assert!(net_legacy::tso_max_frame().is_some());
+    assert!(net_legacy::tso_max_frame(0).is_some());
 
     // Sixteen pages of payload in segments of 1448 bytes.
     let mut pages = FramePoolBuilder::<16>::new();
@@ -41,7 +41,7 @@ fn a_batch_is_one_notice_and_a_burst_is_one_interrupt() {
         d.holds_tx = true;
         d.notices = [0; 2];
     });
-    net_legacy::transmit_fragments(&frame[..HEADERS], &payload, Some(TxOffload::Tcp4 { mss: 1448 })).expect("sent");
+    net_legacy::transmit_fragments(0, &frame[..HEADERS], &payload, Some(TxOffload::Tcp4 { mss: 1448 })).expect("sent");
     drop(payload);
     pci_x86::with(|d| {
         assert_eq!(d.notices, [0, 1]);
@@ -67,7 +67,7 @@ fn a_batch_is_one_notice_and_a_burst_is_one_interrupt() {
     for n in 0..1000 {
         assert!(pci_x86::deliver(10, &numbered_frame(n)));
         if n >= 100 {
-            let len = net_legacy::receive(&mut buffer).expect("a frame");
+            let len = net_legacy::receive(0, &mut buffer).expect("a frame");
             assert_eq!(frame_number(&buffer[..len]), n - 100);
         }
     }

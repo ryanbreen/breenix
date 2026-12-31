@@ -89,7 +89,7 @@ fn datagrams_cross_this_host_with_their_ancillary_data() {
     let (server, port) = bound(UNSPECIFIED, 0);
     ask_everything(&server);
     let client = udp6();
-    for (dst, link, scope) in [(LOOPBACK, Link::Loopback, 0), (OWN, Link::Ethernet, ETH)] {
+    for (dst, link, scope) in [(LOOPBACK, Link::Loopback, 0), (OWN, Link::Ethernet(0), ETH)] {
         assert_eq!(send(&client, b"hello", Some(at(dst, port, scope))), Ok(5));
         let msg = received(&server);
         assert_eq!(msg.data, b"hello");
@@ -132,7 +132,7 @@ fn datagrams_cross_the_link_with_a_checksum() {
     let sent = frames();
     let (to, packet) = sent.last().unwrap();
     assert_eq!((*to, packet.len()), (PEER_MAC, 40 + 8 + 3));
-    let ip = Ipv6Packet::parse(packet, Link::Ethernet).unwrap();
+    let ip = Ipv6Packet::parse(packet, Link::Ethernet(0)).unwrap();
     assert_eq!((ip.src, ip.dst, ip.marks.traffic_class, ip.marks.hop_limit), (OWN, PEER, 1, 64));
     let Payload::Upper { next: ipv6::UDP, message, .. } = ip.payload() else { panic!() };
     assert_eq!((&message[..2], &message[2..6]), (&port.to_be_bytes()[..], &[2, 188, 0, 11][..]));
@@ -140,10 +140,10 @@ fn datagrams_cross_the_link_with_a_checksum() {
     // Congestion met on the way (RFC 3168) reaches the receiver.
     let mut packet = ipv6::build(&PEER, &OWN, 17, 9, &datagram(OWN, port, b"abc")).unwrap();
     packet[1] = 0x30;
-    inet6::receive(&MAC, &packet);
+    inet6::receive(Link::FIRST, &MAC, &packet);
     let msg = received(&sk);
     assert_eq!((&msg.data[..], msg.from.clone()), (&b"abc"[..], dest()));
-    assert_eq!(control(&msg), told(OWN, Link::Ethernet, 9, 3));
+    assert_eq!(control(&msg), told(OWN, Link::Ethernet(0), 9, 3));
     // A connected socket hears its peer alone.
     sk.ops().connect(&sk, &at(PEER, 700, ETH), false).unwrap();
     assert_eq!(sk.ops().peer_name(&sk), Ok(at(PEER, 700, ETH)));
@@ -437,7 +437,7 @@ fn hostile_packets_change_nothing() {
     ];
     for seed in &seeds {
         for len in 0..seed.len() {
-            inet6::receive(&MAC, &seed[..len]);
+            inet6::receive(Link::FIRST, &MAC, &seed[..len]);
             inet6::handle_local(&seed[..len], Link::Loopback, &mut Pass::default());
         }
     }
@@ -452,8 +452,8 @@ fn hostile_packets_change_nothing() {
         if random::next_u64() % 4 == 0 {
             packet.resize(random::next_u64() as usize % 200, random::next_u64() as u8);
         }
-        inet6::receive(&MAC, &packet);
-        inet6::handle_local(&packet, Link::Ethernet, &mut Pass::default());
+        inet6::receive(Link::FIRST, &MAC, &packet);
+        inet6::handle_local(&packet, Link::Ethernet(0), &mut Pass::default());
         while let (Ok(_), msg) = recv(&sk, 2000, 0) {
             // The fields no checksum covers may differ.
             assert!(msg.data.len() <= 7);
@@ -469,8 +469,8 @@ fn hostile_packets_change_nothing() {
         if let Some(first) = packet.first_mut() {
             *first = 0x60;
         }
-        inet6::handle_local(&packet, Link::Ethernet, &mut Pass::default());
-        if let Some(ip) = Ipv6Packet::parse(&packet, Link::Ethernet) {
+        inet6::handle_local(&packet, Link::Ethernet(0), &mut Pass::default());
+        if let Some(ip) = Ipv6Packet::parse(&packet, Link::Ethernet(0)) {
             let _ = (ip.payload(), ip.draws_errors());
         }
         if packet.len() >= icmpv6::MESSAGE_HEADER {

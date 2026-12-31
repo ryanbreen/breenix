@@ -20,7 +20,7 @@ fn sent() -> usize {
 }
 
 fn queue(hop: [u8; 4]) {
-    enqueue_arp_pending(Link::Ethernet, hop, vec![vec![0x45; 20]], false, None).unwrap();
+    enqueue_arp_pending(Link::Ethernet(0), hop, vec![vec![0x45; 20]], false, None).unwrap();
 }
 
 /// Start each check at its own time with an empty queue, and leave it empty:
@@ -30,7 +30,7 @@ struct Fresh;
 impl Fresh {
     fn start() -> Self {
         crate::time::NOW_MS.fetch_add(1_000_000, Ordering::Relaxed);
-        flush_arp_pending_packets(Link::Ethernet, &[0; 4], &[0; 6]);
+        flush_arp_pending_packets(Link::Ethernet(0), &[0; 4], &[0; 6]);
         Fresh
     }
 }
@@ -38,7 +38,7 @@ impl Fresh {
 impl Drop for Fresh {
     fn drop(&mut self) {
         crate::time::NOW_MS.fetch_add(1_000_000, Ordering::Relaxed);
-        flush_arp_pending_packets(Link::Ethernet, &[0; 4], &[0; 6]);
+        flush_arp_pending_packets(Link::Ethernet(0), &[0; 4], &[0; 6]);
     }
 }
 
@@ -49,7 +49,7 @@ fn e1_16_replay_leaves_the_loopback_charge_alone() {
     LOOPBACK_QUEUE_BYTES.store(4096, Ordering::Relaxed);
     queue(HOP);
     let before = sent();
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     assert_eq!(sent(), before + 1, "the resolved packet was not sent");
     assert_eq!(
         LOOPBACK_QUEUE_BYTES.load(Ordering::Relaxed),
@@ -68,11 +68,11 @@ fn e1_16_refused_replay_frame_is_counted_not_left_queued() {
     queue(HOP);
     let (before, drops) = (sent(), counted_drops());
     let ((), refused) =
-        crate::fail_alloc::fail_nth(0, || flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC));
+        crate::fail_alloc::fail_nth(0, || flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC));
     assert!(refused, "the replay's frame was not refused");
     assert_eq!(sent(), before);
     assert_eq!(counted_drops(), drops + 1, "the refused packet was not counted");
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     assert_eq!(sent(), before, "the refused packet stayed queued");
 }
 
@@ -83,11 +83,11 @@ fn a_replay_keeps_to_an_mtu_lowered_meanwhile() {
     let _serial = serial();
     let _fresh = Fresh::start();
     for len in [1028, 576] {
-        enqueue_arp_pending(Link::Ethernet, HOP, vec![vec![0x45; len]], false, None).unwrap();
+        enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; len]], false, None).unwrap();
     }
     let (before, drops) = (sent(), counted_drops());
     MTU.store(576, Ordering::Relaxed);
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     MTU.store(1500, Ordering::Relaxed);
     assert_eq!((sent(), counted_drops()), (before + 1, drops + 1));
 }
@@ -100,15 +100,15 @@ fn a_datagram_waits_whole_or_not_at_all() {
     let _fresh = Fresh::start();
     let fragments = |count: usize| vec![vec![0x45; 1500]; count];
     let before = sent();
-    enqueue_arp_pending(Link::Ethernet, HOP, fragments(23), false, None).unwrap();
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(23), false, None).unwrap();
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     assert_eq!(sent(), before + 23);
     // Three of the longest datagrams have room. Nothing of a fourth is kept.
     for _ in 0..3 {
-        enqueue_arp_pending(Link::Ethernet, HOP, fragments(45), false, None).unwrap();
+        enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(45), false, None).unwrap();
     }
-    assert!(enqueue_arp_pending(Link::Ethernet, HOP, fragments(45), false, None).is_err());
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    assert!(enqueue_arp_pending(Link::Ethernet(0), HOP, fragments(45), false, None).is_err());
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     assert_eq!(sent(), before + 23 + 3 * 45);
 }
 
@@ -124,9 +124,9 @@ fn a_forwarded_packet_s_sender_is_told_when_nobody_answers() {
         Some(Forwarded { quote, seen: None })
     };
     for last in 0..8 {
-        enqueue_arp_pending(Link::Ethernet, HOP, vec![vec![0x45; 20]], true, quote(last)).unwrap();
+        enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; 20]], true, quote(last)).unwrap();
     }
-    assert!(enqueue_arp_pending(Link::Ethernet, HOP, vec![vec![0x45; 20]], true, quote(8)).is_err());
+    assert!(enqueue_arp_pending(Link::Ethernet(0), HOP, vec![vec![0x45; 20]], true, quote(8)).is_err());
     queue(OTHER_HOP);
     let wait = |ms: u64| {
         crate::time::NOW_MS.fetch_add(ms, Ordering::Relaxed);
@@ -145,7 +145,7 @@ fn a_forwarded_packet_s_sender_is_told_when_nobody_answers() {
     assert_eq!(*icmp::TOLD.lock(), told);
     // This host's own still waits.
     let before = sent();
-    flush_arp_pending_packets(Link::Ethernet, &OTHER_HOP, &HOP_MAC);
+    flush_arp_pending_packets(Link::Ethernet(0), &OTHER_HOP, &HOP_MAC);
     assert_eq!(sent(), before + 1);
 }
 
@@ -165,7 +165,7 @@ fn e1_16_requeue_into_a_refilled_queue_counts_the_rest() {
         }))
     });
     let (before, drops) = (sent(), counted_drops());
-    flush_arp_pending_packets(Link::Ethernet, &HOP, &HOP_MAC);
+    flush_arp_pending_packets(Link::Ethernet(0), &HOP, &HOP_MAC);
     assert_eq!(sent(), before + 1);
     assert_eq!(counted_drops(), drops + 1, "the packet that could not go back was not counted");
 }

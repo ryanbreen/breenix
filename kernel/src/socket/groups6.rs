@@ -41,7 +41,7 @@ impl Groups6 {
     /// discovery.
     pub fn join(&self, request: &[u8]) -> Result<(), i32> {
         let (link, addr) = group(request)?;
-        let link = link.unwrap_or(Link::Ethernet);
+        let link = link.unwrap_or_else(inet6::usual);
         let mut groups = self.0.lock();
         if groups.contains(&(link, addr)) {
             return Err(EADDRINUSE);

@@ -214,7 +214,7 @@ fn deliver(dst: [u8; 4], port: u16, peer_port: u16, seq: u32, ack: u32, flags: T
     let ip = crate::net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: dst,
-        link: crate::net::interface::Link::Ethernet,
+        link: crate::net::interface::Link::Ethernet(0),
         payload: &wire,
         ttl: 64,
         tos: 0,

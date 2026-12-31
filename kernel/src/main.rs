@@ -2577,11 +2577,11 @@ fn kernel_main_continue() -> ! {
     {
         // BCM5720 brings carrier and DHCP up on its worker. Do not race the
         // userspace network cases against that asynchronous configuration.
-        if drivers::bcm5720::is_initialized() {
+        if drivers::bcm5720::count() != 0 {
             let interrupts_were_enabled = x86_64::instructions::interrupts::are_enabled();
             x86_64::instructions::interrupts::enable();
             let started = time::get_monotonic_time();
-            while net::dhcp::lease().is_none() {
+            while !net::ports::links().any(|link| net::dhcp::lease(link).is_some()) {
                 if time::get_monotonic_time() - started >= 60_000 {
                     log::warn!("testing network did not acquire a DHCP lease; continuing tests");
                     break;

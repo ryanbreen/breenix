@@ -43,13 +43,16 @@ pub mod reassembly;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 
-use interface::NetConfig;
+use interface::{Link, NetConfig, Wish};
 
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
 pub fn config() -> NetConfig {
     let mut table = interface::Table::new();
-    table.set_static(LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    table.set_static(Link::Ethernet(0), LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    if UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed) {
+        table.set_up(&interface::name("eth0"), false).unwrap();
+    }
     table.config(|| 0)
 }
 
@@ -65,10 +68,6 @@ pub fn is_broadcast_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_broadcast(addr)
 }
 
-pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.route(dst).is_some_and(interface::Hop::on_link)
-}
-
 /// Why IP output failed.
 pub enum TxError {
     NoBufs,
@@ -78,17 +77,9 @@ pub enum TxError {
 /// Set while the interface has no route to the peer.
 pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
-    !UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
-    device.is_none() || config.link_to(dst) == device
-}
-
-/// There is no tunnel device.
-pub fn link_toward(_: ip::Ip) -> interface::Link {
-    interface::Link::Ethernet
+/// There is one port, and no tunnel device.
+pub fn link_toward(_: ip::Ip, _: ip::Ip, _: Wish) -> Link {
+    Link::Ethernet(0)
 }
 
 pub fn net_lock_guard() -> crate::masked::Masked {
@@ -96,14 +87,14 @@ pub fn net_lock_guard() -> crate::masked::Masked {
 }
 
 /// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
-pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
-    if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu.into() }
+pub fn path_mtu(_src: [u8; 4], dst: [u8; 4], _: Wish, _mode: u8) -> u32 {
+    if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu_by(Link::Ethernet(0)).into() }
 }
 
 /// IPv6 output to the harness's peer, from one link-local address. The
 /// kernel's own is checked in tools/udp-host-tests.
 pub mod inet6 {
-    use super::interface::Link;
+    use super::interface::{Link, Wish};
     use super::ipv6::{self, Addr, Marks};
     use super::{packet, BatchError, TxError};
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -111,12 +102,12 @@ pub mod inet6 {
     /// How often the default hop limit was asked for, which takes the lock of
     /// neighbor discovery.
     pub static HOP_LIMITS: AtomicU32 = AtomicU32::new(0);
-    pub fn hop_limit() -> u8 {
+    pub fn hop_limit(_: Link) -> u8 {
         HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
         64
     }
     pub fn link_mtu(_: super::interface::Link) -> u16 {
-        super::config().mtu
+        super::config().mtu_by(Link::Ethernet(0))
     }
     pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
     /// The fields of the last segment that left.
@@ -138,26 +129,38 @@ pub mod inet6 {
     }
 
     pub fn is_on(link: Link) -> bool {
-        link == Link::Ethernet
+        link == Link::Ethernet(0)
+    }
+    pub fn on() -> bool {
+        true
+    }
+    pub fn usual() -> Link {
+        Link::Ethernet(0)
+    }
+    pub fn way(_: Option<&Addr>, _: &Addr, wish: impl Into<Wish>) -> Link {
+        wish.into().by.unwrap_or_else(usual)
     }
     pub fn link_of(addr: &Addr) -> Option<Link> {
-        (*addr == LOCAL6).then_some(Link::Ethernet)
+        (*addr == LOCAL6).then_some(Link::Ethernet(0))
     }
     pub fn is_own(addr: &Addr) -> bool {
         *addr == LOCAL6
     }
-    pub fn reaches(dst: &Addr, _: Option<Link>, _on_link: bool) -> bool {
+    pub fn here(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>) -> Option<Link> {
+        if *dst == ipv6::LOOPBACK { Some(Link::Loopback) } else { link_of(dst) }
+    }
+    pub fn reaches(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>) -> bool {
         ipv6::is_link_local(dst)
     }
-    pub fn source_to(_dst: &Addr, _: Option<Link>) -> Option<Addr> {
+    pub fn source_to(_dst: &Addr, _: impl Into<Wish>) -> Option<Addr> {
         Some(LOCAL6)
     }
-    pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
+    pub fn path_mtu(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>, fit: Fit) -> u32 {
         let probes = fit.mode == 3;
         let path = match *dst {
             ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
-            _ if probes => super::config().mtu.into(),
-            _ => LEARNED.load(Ordering::Relaxed).min(super::config().mtu.into()),
+            _ if probes => super::config().mtu_by(Link::Ethernet(0)).into(),
+            _ => LEARNED.load(Ordering::Relaxed).min(super::config().mtu_by(Link::Ethernet(0)).into()),
         };
         path.min(fit.most)
     }
@@ -203,10 +206,6 @@ pub mod control {
     }
 }
 
-pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    config.source(dst)
-}
-
 pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     if config.is_local(dst) {
         dst
@@ -215,8 +214,8 @@ pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     }
 }
 
-pub fn current_packet_src_mac() -> [u8; 6] {
-    [0x52, 0x55, 10, 0, 2, 2]
+pub fn current_packet_src() -> Option<(Link, [u8; 6])> {
+    Some((Link::Ethernet(0), [0x52, 0x55, 10, 0, 2, 2]))
 }
 
 /// IP output: the segment is recorded, or refused while the harness says so.
@@ -234,7 +233,7 @@ pub fn send_ipv4_from(
 pub fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
-    _: [u8; 6],
+    _: Option<(Link, [u8; 6])>,
     _: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), ()> {
@@ -252,7 +251,7 @@ pub enum BatchError {
 }
 
 /// The batch the route's device segments, as the harness sets it.
-pub fn tcp_batch_limit(_dst: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4], _: Wish) -> Option<usize> {
     crate::harness::batch_limit()
 }
 

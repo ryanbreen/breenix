@@ -547,7 +547,7 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: flow.id.remote_ip.v4_part(),
         dst_ip: flow.id.local_ip.v4_part(),
-        link: crate::net::interface::Link::Ethernet,
+        link: crate::net::interface::Link::Ethernet(0),
         payload: &segment,
         ttl: 64,
         tos: 0,
