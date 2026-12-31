@@ -7,7 +7,7 @@ mounted at once, beside BreenFS, and each is unmounted clean.
 | Type | Read | Written | Driver |
 |------|------|---------|--------|
 | `ext2` and `ext3` | Yes | Yes | `kernel/src/fs/ext2` |
-| `ext4` | Yes | Without extents and a journal of its own. Otherwise the mount is read-only, and only the journal is replayed | `kernel/src/fs/ext2/ext4.rs`, `groups.rs`, `folders.rs`, `journal.rs`, `replay.rs`, and `xattr.rs` |
+| `ext4` | Yes | Yes, as `mkfs.ext4` makes it. With some features that are not its default the mount is read-only | `kernel/src/fs/ext2` too: `ext4.rs`, `extents.rs`, `groups.rs`, `folders.rs`, `journal.rs`, `replay.rs`, `orphans.rs`, and `xattr.rs`, with `kernel/src/block/journaled.rs` |
 | `vfat`: FAT12, FAT16, and FAT32, with long names | Yes | Yes | `kernel/src/fs/fat` |
 
 `/proc/filesystems` has them, so mount(8) without `-t` finds the type itself. A second mount of a disk shows the first
@@ -47,52 +47,65 @@ What a disk still refuses then is given up, with a line in the log that names th
 
 ## ext2, ext3, and ext4
 
-- Written: what e2fsprogs makes as ext2 or ext3, with `sparse_super`, `large_file`, and `filetype`, and without a journal
-  also with `huge_file`, `dir_nlink`, `extra_isize`, `flex_bg`, `uninit_bg`, `meta_bg`, `metadata_csum`,
-  `metadata_csum_seed`, and `64bit` with fewer than 2^32 blocks. So a disk that is made with
-  `mkfs.ext4 -O ^has_journal,^extent,^64bit` is written. mkfs.ext4 does not make one of 64 bits without extents, and
-  e2fsck(8) asks for extents on it.
+- Written: what e2fsprogs makes as ext2, ext3, or ext4 without options, with fewer than 2^32 blocks. These are the features
+  `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `orphan_file`, `filetype`, `extent`, `64bit`, `flex_bg`,
+  `metadata_csum_seed`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, and `metadata_csum`, each
+  of them or none. `uninit_bg`, `meta_bg`, and `sparse_super2` are written too.
+- Every change of an ext4 with a journal goes through it, as with `data=ordered` on Linux: the bytes of files are at their
+  places before a commit names them. After a loss of power the filesystem is whole, and has all that was synced, once the
+  journal is replayed, here, by Linux, or by e2fsck(8). `needs_recovery` is set from mount(2) to umount(2). The rules are
+  at the top of `kernel/src/block/journaled.rs`.
+- The journal of an ext3 stays empty, and an ext3 is written as an ext2 is. An ext4 without a journal is too. After a loss
+  of power e2fsck(8) corrects their counts, and no data that was synced is lost.
+- A new file has its blocks in extents where the disk has that feature, up to 2^32 blocks. A file with blocks in the older
+  form stays in it.
 - A new file has no attributes but its access control lists. A change that fails, for example because the disk is full, is
   taken back whole: the link count, the times with their fractions, and the blocks are what they were. write(2) returns
-  the number of bytes that are in the file.
+  the number of bytes that are in the file. On a full disk a write into room that fallocate(2) reserved can need one block
+  more, for the tree of extents, and is then ENOSPC.
 - A folder that is changed loses its hashed index, which `e2fsck -D` makes again: without the index's mark a folder is a
   plain list of names, which every system reads. With checksums the blocks of the index get those of a list. A loss of
   power just then can leave some without: they are read, and one gets its checksum before a name goes into it.
 - A map of free blocks or inodes that does not go with its checksum, as a loss of power can leave it, is not used: its
-  group gets nothing new, and gives nothing back, until e2fsck(8) has corrected it. The same loss can leave only some
-  sectors of a block of a folder or of attributes, or of the superblock. With checksums reading the block is then EIO, and
-  the volume is not mounted, until e2fsck(8) has corrected it. A journal would keep them from that.
+  group gets nothing new, and gives nothing back, until e2fsck(8) has corrected it. Without a journal the same loss can
+  leave only some sectors of a block of a folder, of extents, or of attributes. With checksums reading the block is then
+  EIO until e2fsck(8) has corrected it.
+- A mount changes only one sector of the superblock, whose checksum is in the other one: a field that no system uses,
+  `s_snapshot_id`, gets the value with which the checksum stays right. So no loss of power leaves half of a change there.
 - A volume whose groups have their maps or inodes outside of the filesystem, on each other, or on the superblock is
   mounted read-only, and the log names e2fsck(8).
-- A file with more blocks than the count in memory can tell, 2 TiB, is read, and not written (EFBIG). A block of
-  attributes whose checksum differs is neither counted down nor given back when a file that has it goes.
+- Without `huge_file`, and for blocks in the older form, a file has at most 2 TiB (EFBIG). A block of attributes whose
+  checksum differs is neither counted down nor given back when a file that has it goes.
 - A write that is refused memory gives ENOMEM. Blocks that are still to be given back then, behind the end of a file,
   are remembered, and the kernel gives them back later. Until then only writes to that file fail, with ENOMEM.
 - A block or an inode that is given back is handed out again when its bit and the counts are on the disk. When a write of
-  them fails, it stays out until a next try of the same release has ended well, or until the volume is mounted anew.
-- Read: extents, `64bit` with fewer than 2^32 blocks, `flex_bg`, `meta_bg`, `inline_data`, `large_dir`, `ea_inode`,
-  `metadata_csum`, `metadata_csum_seed`, `mmp`, `sparse_super2`, and what other features leave readable. The checksums of
-  the superblock, the groups, the inodes, the extents, the folders, and the attributes are compared, and one that differs
-  is EIO. Blocks that were reserved and not written are zeros.
-- Asked to write a disk with a feature that is only read, or an ext4 with a journal, the mount is read-only and the log has
-  one line about it. `/proc/mounts` says `ro`. mount(8) says so too, names the features that stand in the way, and names
-  mkfs.ext2 and mkfs.breenfs.
+  them fails, it stays out until a next try of the same release has ended well, or until the volume is mounted anew. With a
+  journal that is after the commit, and when little else is free, a write waits for one.
+- Only read: `fast_commit`, `inline_data`, `large_dir`, `ea_inode`, `mmp`, `quota`, `project`, `verity`, `read-only`,
+  `shared_blocks`, and what other features leave readable. The checksums of the superblock, the groups, the inodes, the
+  extents, the folders, and the attributes are compared, and one that differs is EIO. Blocks that were reserved and not
+  written are zeros.
+- Asked to write a disk with a feature that is only read, the mount is read-only and the log has one line about it.
+  `/proc/mounts` says `ro`. mount(8) says so too. The same holds for a journal on another disk, of an older form (its
+  superblock of version 1), with holes, or that says that an error happened: the log says which.
 - An ext3 or ext4 disk that was not unmounted has its last changes in its journal. A mount reads the whole journal first.
   Then it writes them to their places up to the last whole commit, before it reads anything else, and the log says how many
   blocks that were. A read-only mount does it too. A loss of power on the way does no harm: the next mount begins again.
-- A journal may end in the middle of a transaction, which is what a loss of power leaves. Anything else is damage: a
-  commit whose checksum differs, a block that cannot be read, and a commit or a later transaction behind the place where
-  the journal ends. Without checksums in the journal, a changed byte in a copy of a block cannot be told.
+- A journal may end in the middle of a transaction, or of the block of its commit, which is what a loss of power leaves.
+  Anything else is damage: a commit whose checksum differs, a block that cannot be read, and a commit or a later
+  transaction behind the place where the journal ends. Without checksums in the journal, a changed byte in a copy of a
+  block cannot be told.
 - A journal is not replayed when it is damaged, when it can have fast commits, on a device that takes no writes, and on a
   disk with `mmp`, which another host can have mounted. Then nothing is written to the disk, and the mount is read-only
   as long as it lasts: `mount -o remount,rw` is EROFS. A block that the journal has a later copy of is read from there,
   and the log says why, and names e2fsck(8) for a damaged one. Behind the damage, and in fast commits, nothing is read, so
   the last changes are missing.
 - With `noload` the journal is left out, nothing is written, and the mount is read-only as long as it lasts.
-- Files that had no name but were in use, and files that were being cut shorter, are on a list on the disk. A mount that
-  may write ends them. When the list or one of them is damaged, the list stays, and the mount is read-only. On a disk of
-  ext4 they stay there for Linux or e2fsck(8). A block of attributes that such a file shared can be counted once too often
-  after a loss of power at that moment, which e2fsck(8) corrects.
+- Files that had no name but were in use, and files that were being cut shorter, are on a list on the disk, or in the
+  file of the feature `orphan_file`. A mount that may write ends them. When the list, that file, or one of them is
+  damaged, they stay, and the mount is read-only. This driver puts its own on the list alone, which Linux and e2fsck(8)
+  read on every ext4. Without a journal a block of attributes that such a file shared can be counted once too often after
+  a loss of power at that moment, which e2fsck(8) corrects.
 - Not mounted (EINVAL): `encrypt`, `casefold`, compression, a journal on another disk, `bigalloc`, blocks of more than
   4096 bytes, and 2^32 blocks or more.
 - getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).
@@ -149,5 +162,6 @@ transfers of any length are made.
 ## Sources
 
 The FAT driver is made from Microsoft's FAT File System Specification of 2005 and from what mount(8) says of its options.
-What the ext2 driver reads of ext4 follows "ext4 Data Structures and Algorithms" of the Linux kernel's documentation. Both
-were compared with disks that e2fsprogs, dosfstools, and Debian's kernel wrote.
+What the ext2 driver does with ext4 follows "ext4 Data Structures and Algorithms" of the Linux kernel's documentation. Both
+were compared with disks that e2fsprogs, dosfstools, and Linux wrote, and Linux and e2fsprogs read what this kernel writes
+(`tools/ext2-host-tests/linux`).

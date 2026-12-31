@@ -10,7 +10,7 @@ use crate::indexed::{e2fsprogs, folder, Disk};
 use std::path::{Path, PathBuf};
 
 /// Options of mke2fs for each format that is written, and the size of the disk.
-const KINDS: [(&str, &[&str], &str); 13] = [
+pub const KINDS: [(&str, &[&str], &str); 23] = [
     ("inodes", &["-t", "ext2", "-b", "1024", "-I", "256", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
     ("groups", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "^has_journal,^extent,^64bit,^metadata_csum,uninit_bg"], "3M"),
     // Many small groups, whose bitmaps are not all in the first.
@@ -26,16 +26,32 @@ const KINDS: [(&str, &[&str], &str); 13] = [
     ("checksums, 64 bits, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-O", "^has_journal"], "3M"),
     ("checksums, 64 bits, small groups", &["-t", "ext4", "-b", "1024", "-g", "256", "-N", "256", "-O", "^has_journal,meta_bg,^resize_inode"], "3M"),
     ("large inodes", &["-t", "ext2", "-b", "4096", "-I", "512", "-N", "128", "-O", "huge_file,dir_nlink,extra_isize"], "3M"),
+    ("extents", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "extent,^has_journal,^64bit,^metadata_csum,uninit_bg"], "3M"),
+    ("extents, checksums", &["-t", "ext4", "-b", "1024", "-N", "128", "-O", "extent,^has_journal"], "3M"),
+    ("extents, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-O", "extent,^has_journal"], "4M"),
+    ("extents, small groups", &["-t", "ext4", "-b", "1024", "-g", "256", "-N", "256", "-O", "extent,^has_journal,meta_bg,^resize_inode"], "3M"),
+    // All that mkfs.ext4 makes.
+    ("journal", &["-t", "ext4", "-b", "1024", "-N", "128", "-J", "size=1"], "4M"),
+    ("journal, large blocks", &["-t", "ext4", "-b", "4096", "-N", "128", "-J", "size=4"], "9M"),
+    ("journal, no checksums", &["-t", "ext4", "-b", "1024", "-N", "128", "-J", "size=1", "-O", "^metadata_csum,uninit_bg,^orphan_file"], "4M"),
+    ("journal, 32 bits", &["-t", "ext4", "-b", "2048", "-N", "128", "-J", "size=2", "-O", "^64bit,^metadata_csum,uninit_bg"], "5M"),
+    ("journal, pointers", &["-t", "ext4", "-b", "1024", "-N", "128", "-J", "size=1", "-O", "^extent,^64bit"], "4M"),
+    ("journal, small groups", &["-t", "ext4", "-b", "1024", "-g", "1024", "-N", "256", "-J", "size=1", "-O", "^flex_bg,^resize_inode"], "5M"),
 ];
 
-fn bytes(disk: &Disk) -> Vec<u8> {
+pub fn bytes(disk: &Disk) -> Vec<u8> {
     disk.bytes.lock().unwrap().clone()
 }
 
 /// What e2fsck finds of the disk. It does not like 64 bits without extents, so it
-/// gets such a disk with that feature, which allows files without them.
+/// gets such a disk with that feature, which allows files without them. A disk whose
+/// journal has something is replayed first, by it and by us.
 pub fn assert_clean(folder: &Path, disk: &Disk, what: &str) {
     let now = folder.join("now");
+    if Ext2Superblock::read_from(disk).unwrap().needs_replay() {
+        assert_recovers(&now, &bytes(disk), what);
+        return;
+    }
     std::fs::write(&now, bytes(disk)).unwrap();
     if { Ext2Superblock::read_from(disk).unwrap().s_feature_incompat } & 0x80 != 0 {
         e2fsprogs("debugfs", &["-w", "-R", "feature extent", now.to_str().unwrap()]);
@@ -44,9 +60,30 @@ pub fn assert_clean(folder: &Path, disk: &Disk, what: &str) {
     assert_eq!(status, 0, "{what}: {said}");
 }
 
+/// What a loss of power left is whole after a replay, e2fsck's and ours.
+pub fn assert_recovers(image: &Path, bytes_of: &[u8], what: &str) -> Disk {
+    let path = image.to_str().unwrap();
+    std::fs::write(image, bytes_of).unwrap();
+    // Without -f it replays, ends the files without a name, and looks at no more.
+    let (status, said) = e2fsprogs("e2fsck", &["-p", path]);
+    assert!(status <= 1, "{what}, replayed by e2fsck: {said}");
+    let (status, said) = e2fsprogs("e2fsck", &["-fn", path]);
+    assert_eq!(status, 0, "{what}, replayed by e2fsck: {said}");
+    let ours = disk(bytes_of.to_vec());
+    let mut fs = open_disk(&ours, false).unwrap();
+    assert!(!fs.is_read_only(), "{what}");
+    fs.host_unmount().unwrap();
+    drop(fs);
+    assert!(!Ext2Superblock::read_from(&ours).unwrap().needs_replay(), "{what}");
+    std::fs::write(image, bytes(&ours)).unwrap();
+    let (status, said) = e2fsprogs("e2fsck", &["-fn", path]);
+    assert_eq!(status, 0, "{what}, replayed by us: {said}");
+    ours
+}
+
 /// An empty filesystem. mke2fs makes none of 64 bits without extents, so both
 /// folders of one that has them get blocks in the older form, and the feature goes.
-fn empty(folder: &Path, options: &[&str], size: &str) -> Vec<u8> {
+pub fn empty(folder: &Path, options: &[&str], size: &str) -> Vec<u8> {
     let image = folder.join("empty");
     let path = image.to_str().unwrap();
     let _ = std::fs::remove_file(&image);
@@ -69,14 +106,15 @@ fn empty(folder: &Path, options: &[&str], size: &str) -> Vec<u8> {
     std::fs::read(&image).unwrap()
 }
 
+/// Whether mke2fs makes its folders with extents, though the disk is to have none.
 fn has_extents(options: &[&str]) -> bool {
-    options.contains(&"ext4") && !options.iter().any(|option| option.contains("^extent"))
+    options.contains(&"ext4") && !options.contains(&"-J") && !options.iter().any(|option| option.contains("^extent") || option.starts_with("extent,"))
 }
 
 /// A tree on the disk and its equal on the host.
-struct Both {
-    fs: Ext2Fs,
-    tree: PathBuf,
+pub struct Both {
+    pub fs: Ext2Fs,
+    pub tree: PathBuf,
     random: Random,
     folders: Vec<String>,
     files: Vec<String>,
@@ -84,14 +122,14 @@ struct Both {
 }
 
 impl Both {
-    fn new(disk: &Disk, tree: PathBuf, seed: u64) -> Self {
+    pub fn new(disk: &Disk, tree: PathBuf, seed: u64) -> Self {
         let fs = open_disk(disk, false).unwrap();
         assert_eq!(fs.superblock.access(), Access::Write);
         Self { fs, tree, random: Random::new(seed), folders: vec![String::new()], files: Vec::new(), next: 0 }
     }
 
     /// With what is in the tree already.
-    fn with_all(mut self) -> Self {
+    pub fn with_all(mut self) -> Self {
         let mut at = 0;
         while at < self.folders.len() {
             let folder = self.folders[at].clone();
@@ -132,7 +170,7 @@ impl Both {
         }
     }
 
-    fn step(&mut self) {
+    pub fn step(&mut self) {
         let into = self.folders[self.random.below(self.folders.len())].clone();
         let (dir, name) = (self.ino(&into), self.name());
         let new = format!("{into}/{name}");
@@ -242,6 +280,11 @@ fn keep(folder: &Path, name: &str, disk: &Disk, tree: &Path) {
     run("tar", &["--no-mac-metadata", "-cf", archive.to_str().unwrap(), "-C", tree.to_str().unwrap(), "."]);
 }
 
+/// `EXT4_SEED=NUMBER` makes other trees.
+fn seed_of(kind: usize) -> u64 {
+    kind as u64 + 1000 * std::env::var("EXT4_SEED").map_or(0, |seed| seed.parse::<u64>().unwrap())
+}
+
 /// The disks of ../linux/turns.py, after a Linux changed them: they are read, and
 /// changed once more. `EXT4_WRITTEN=FOLDER cargo test linux_turns -- --ignored`.
 #[test]
@@ -256,11 +299,11 @@ fn linux_turns() {
         run("tar", &["-xpf", from.join(format!("{name}.tar")).to_str().unwrap(), "-C", tree.to_str().unwrap()]);
         let disk = disk(std::fs::read(from.join(format!("{name}.img"))).unwrap());
         let count = compare(&open_disk(&disk, false).unwrap(), EXT2_ROOT_INO, &tree, true);
-        let mut both = Both::new(&disk, tree.clone(), 100 + seed as u64).with_all();
+        let mut both = Both::new(&disk, tree.clone(), 100 + seed_of(seed)).with_all();
         for _ in 0..500 {
             both.step();
         }
-        both.fs.sync().unwrap();
+        both.fs.host_unmount().unwrap();
         assert_clean(&folder, &disk, name);
         compare(&both.fs, EXT2_ROOT_INO, &tree, true);
         println!("{name}: {count} equal");
@@ -286,7 +329,7 @@ fn what_is_written_is_clean_and_equal() {
         let disk = disk(empty(&folder, &large, "24M"));
         let tree = folder.join(name);
         std::fs::create_dir(&tree).unwrap();
-        let mut both = Both::new(&disk, tree.clone(), seed as u64);
+        let mut both = Both::new(&disk, tree.clone(), seed_of(seed));
         for step in 0..900 {
             both.step();
             if step % 300 == 299 {
@@ -294,12 +337,14 @@ fn what_is_written_is_clean_and_equal() {
                 assert_clean(&folder, &disk, &format!("{name}, step {step}"));
             }
         }
+        // Half of those with a journal are left in the middle, for the next one to replay.
+        if seed % 2 == 0 || !both.fs.device.has_log() { both.fs.host_unmount().unwrap(); }
         drop(both);
-        let fs = open_disk(&disk, false).unwrap();
-        assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 100, "{name}");
         if let Some(kept) = &kept {
             keep(kept, name, &disk, &tree);
         }
+        let fs = open_disk(&disk, false).unwrap();
+        assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 100, "{name}");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -325,14 +370,14 @@ fn places(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
 }
 
 /// Damage leads to no panic, to no write past the end of the filesystem, and to
-/// no more memory than so small a disk is worth.
+/// little more memory than the mount of the whole disk asks for.
 #[test]
 fn ten_thousand_damaged_disks_that_are_written_stop_nothing() {
     /// Behind the filesystem.
     const BEHIND: usize = 64 << 10;
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("written-damaged");
-    let images = [1, 2, 4, 5, 6, 7, 9, 11].map(|kind| {
+    let images = [1, 2, 4, 5, 6, 7, 9, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map(|kind| {
         let (name, options, size) = KINDS[kind];
         let disk = disk(empty(&folder, options, size));
         let tree = folder.join(name);
@@ -343,12 +388,14 @@ fn ten_thousand_damaged_disks_that_are_written_stop_nothing() {
         }
         both.fs.sync().unwrap();
         let bytes = bytes(&disk);
-        (places(&bytes), bytes)
+        let (fs, asked) = crate::fail_alloc::bytes_asked(|| open_disk(&self::disk(bytes.clone()), false));
+        fs.unwrap();
+        (places(&bytes), bytes, asked)
     });
     let (mut mounted, mut written, mut most, mut longest) = (0, 0, 0, std::time::Duration::ZERO);
     for case in 0..10_000 {
         let mut random = Random::new(case);
-        let (places, bytes) = &images[case as usize % images.len()];
+        let (places, bytes, whole) = &images[case as usize % images.len()];
         let mut bytes = bytes.clone();
         let end = bytes.len();
         damage(&mut bytes, places, &mut random);
@@ -356,7 +403,7 @@ fn ten_thousand_damaged_disks_that_are_written_stop_nothing() {
         let disk = disk(bytes);
         let start = std::time::Instant::now();
         let (fs, asked) = crate::fail_alloc::bytes_asked(|| open_disk(&disk, false));
-        most = most.max(asked);
+        most = most.max(asked.saturating_sub(*whole));
         if let Ok(mut fs) = fs {
             mounted += 1;
             use_all(&mut fs);
@@ -366,8 +413,8 @@ fn ten_thousand_damaged_disks_that_are_written_stop_nothing() {
         written += usize::from(disk.writes.lock().unwrap().len() > 10);
         assert!(disk.bytes.lock().unwrap()[end..].iter().all(|byte| *byte == 0xee), "case {case}");
     }
-    println!("{mounted} mounted, {written} written, at most {most} bytes for a mount, and {longest:?} for a disk");
-    assert!(most < 4 << 20 && longest.as_secs() < 5);
+    println!("{mounted} mounted, {written} written, at most {most} bytes more for a mount, and {longest:?} for a disk");
+    assert!(most < 2 << 20 && longest.as_secs() < 5);
     assert!(mounted > 5000 && written > 3000, "only {mounted} of the damaged disks were mounted, and {written} written");
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -519,9 +566,10 @@ fn groups_that_lie_on_each_other_are_not_written() {
     let word = |at: usize| u32::from_le_bytes(made[at..at + 4].try_into().unwrap());
     let blocks = word(1024 + 4);
     assert!(!open_disk(&disk(made.clone()), false).unwrap().is_read_only());
-    // The bitmaps and the inodes of the second group.
+    // The bitmaps and the inodes of the second group, which has the first copy of the
+    // superblock and of the descriptors.
     for (field, value) in [
-        (0, 1), (0, 2), (0, word(2048 + 8) + 1), (0, blocks), (0, u32::MAX), (4, word(2048 + 32)), (4, 0), (8, word(2048 + 8)), (8, word(2048 + 4)), (8, blocks - 1),
+        (0, 1), (0, 2), (0, 1025), (4, 1026), (0, word(2048 + 8) + 1), (0, blocks), (0, u32::MAX), (4, word(2048 + 32)), (4, 0), (8, word(2048 + 8)), (8, word(2048 + 4)), (8, blocks - 1),
     ] {
         let mut bytes_of = made.clone();
         bytes_of[2048 + 32 + field..][..4].copy_from_slice(&value.to_le_bytes());
@@ -572,7 +620,7 @@ fn damaged_attributes_are_not_given_back() {
 /// A file with more blocks than we can count keeps their count, and its blocks,
 /// whoever wants to write it.
 #[test]
-fn a_file_with_too_many_blocks_is_not_written() {
+fn a_count_of_48_bits_is_kept_and_an_impossible_one_not_changed() {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let folder = folder("written-many");
     let (_, options, size) = KINDS[12];
@@ -585,11 +633,18 @@ fn a_file_with_too_many_blocks_is_not_written() {
     drop(fs);
     // The high half of the count.
     disk.bytes.lock().unwrap()[place + 116] = 1;
+    let mut fs = open_disk(&disk, false).unwrap();
+    fs.write_file_range(ino, 0, &[2; 100]).unwrap();
+    assert_eq!(fs.read_inode(ino).unwrap().sectors(), (1 << 32) + 40);
+    fs.sync().unwrap();
+    drop(fs);
+    assert_eq!(bytes(&disk)[place + 116..place + 118], [1, 0]);
+    disk.bytes.lock().unwrap()[place + 116..place + 118].fill(0xff);
+    disk.bytes.lock().unwrap()[place + 28..place + 32].fill(0xff);
     let blocks = || [bytes(&disk)[place + 28..place + 32].to_vec(), bytes(&disk)[place + 40..place + 118].to_vec()].concat();
     let before = blocks();
     let mut fs = open_disk(&disk, false).unwrap();
     let inode = fs.read_inode(ino).unwrap();
-    assert_eq!({ inode.i_blocks }, u32::MAX);
     assert_eq!(fs.write_file_range(ino, 0, &[2; 100]), Err("File too large"));
     assert!(fs.begin_resize_file_as(ino, 100, false).is_err());
     let device = std::sync::Arc::new(PinnedDevice(Box::new(disk.clone())));

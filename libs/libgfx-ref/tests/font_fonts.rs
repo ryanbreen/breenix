@@ -168,7 +168,7 @@ fn every_shipped_font_loads_and_its_glyphs_resolve() {
             }
         }
     }
-    assert_eq!(fonts, 29);
+    assert_eq!(fonts, 36);
     // PT Serif's kern subtable states its 125,762 bytes modulo 65,536; its last pair is read.
     let pt = Font::parse(&std::fs::read(format!("{dir}/PTSerif-Regular.ttf")).unwrap()).unwrap();
     let (a, v) = (pt.glyph_for('A' as u32), pt.glyph_for('V' as u32));

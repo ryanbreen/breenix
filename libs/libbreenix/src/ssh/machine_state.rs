@@ -361,6 +361,8 @@ mod tests {
 
     /// A scratch root with a generation's /etc and a store, owned by the test
     /// user, who stands in for root (files cannot be given away without privilege).
+    /// A test that is root itself, as in a container, has another user as its operator. The
+    /// tests' container runs them as 65534, so nobody is another number here.
     struct Tree {
         root: PathBuf,
         uid: u32,
@@ -379,14 +381,17 @@ mod tests {
                 fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
             }
             fs::set_permissions(root.join(STORE), fs::Permissions::from_mode(0o700)).unwrap();
-            fs::write(root.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n").unwrap();
-            fs::write(root.join("etc/group"), "root:x:0:\nnobody:x:65534:\n").unwrap();
+            fs::write(root.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\nnobody:x:65533:65533:nobody:/nonexistent:/bin/false\n").unwrap();
+            fs::write(root.join("etc/group"), "root:x:0:\nnobody:x:65533:\n").unwrap();
             fs::write(root.join("etc/shadow"), "root:$6$console:::::::\n").unwrap();
             fs::write(root.join("etc/shells"), "/bin/sh\n/bin/bsh\n").unwrap();
             for (file, mode) in [("passwd", 0o644), ("group", 0o644), ("shadow", 0o600)] {
                 fs::set_permissions(root.join("etc").join(file), fs::Permissions::from_mode(mode)).unwrap();
             }
-            let (uid, gid) = unsafe { (getuid(), getgid()) };
+            let (uid, gid) = match unsafe { (getuid(), getgid()) } {
+                (0, _) => (1000, 1000),
+                own => own,
+            };
             Tree { root, uid, gid }
         }
 
@@ -555,7 +560,7 @@ mod tests {
     #[test]
     fn root_and_colliding_or_malformed_entries_are_refused() {
         let tree = Tree::new("collide");
-        tree.store_file("etc/passwd", "toor:x:0:0:toor:/root:/bin/sh\nimposter:x:65534:1:x:/home/imposter:/bin/sh\nshort:x:5\n", 0o644);
+        tree.store_file("etc/passwd", "toor:x:0:0:toor:/root:/bin/sh\nimposter:x:65533:1:x:/home/imposter:/bin/sh\nshort:x:5\n", 0o644);
         let report = reconcile(&tree.root, true).unwrap().unwrap();
         assert!(report.accounts.is_empty());
         assert_eq!(report.problems.len(), 3, "{:?}", report.problems);

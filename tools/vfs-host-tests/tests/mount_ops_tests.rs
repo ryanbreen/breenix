@@ -46,7 +46,7 @@ impl Tree {
         let ino = fs.root().unwrap();
         let entry = registry::MountPoint::new(
             root, b"/".to_vec(), kind, RW, registry::Backend::Fs(fs.clone()), ino, None, None,
-        );
+        ).unwrap();
         registry::register(entry).unwrap();
         for name in [&b"a"[..], b"b", b"a b"] {
             directory(fs.as_ref(), ino, name);
@@ -240,7 +240,7 @@ fn a_walk_waits_to_see_whether_a_mount_goes() {
 fn on_name(tree: &Tree, name: &[u8], id: usize, fs: Arc<dyn FileSystem>) -> (usize, u64) {
     let Place { path, cover, parent, custody, claim: _claim, .. } = tree.at_root(name);
     let ino = fs.root().unwrap();
-    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(fs), ino, Some(cover), Some(parent));
+    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(fs), ino, Some(cover), Some(parent)).unwrap();
     entry.custody = Some(custody);
     registry::register(entry).unwrap();
     cover
@@ -435,6 +435,28 @@ fn listing_the_mounts_without_memory_is_an_error() {
     }
 }
 
+// Defect: a mount(2) that ran out of memory for the mount's own entry stopped the kernel.
+#[test]
+fn a_mount_without_memory_is_an_error_and_gives_its_directory_back() {
+    let tree = Tree::new();
+    let mounts = points();
+    for refused in 1.. {
+        let place = tree.at_root(b"a");
+        let source = b"proc".to_vec();
+        let (made, asked) = sweep_allocation(refused, || mount_ops::new_virtual(place, "proc", RW, source, crate::process::pid_ns::PidNs::FIRST));
+        if asked < refused {
+            assert_eq!(made, Ok(()));
+            assert!(refused > 2, "a state and a filesystem at least");
+            break;
+        }
+        assert_eq!(made, Err(Errno(ENOMEM)), "allocation {refused}");
+        assert_eq!(points(), mounts, "allocation {refused}");
+        // rmdir(2), which a claim keeps away.
+        let a = tree.fs.lookup(tree.fs.root().unwrap(), b"a").unwrap();
+        assert_eq!(registry::removing(tree.root, a, || Ok(())), Ok(()), "allocation {refused}");
+    }
+}
+
 #[test]
 fn a_move_leaves_the_mount_hidden_below_it() {
     let tree = Tree::new();
@@ -452,7 +474,7 @@ fn daemon_mount(place: Place) -> usize {
     let Place { path, cover, parent, custody, claim: _claim, .. } = place;
     let id = registry::allocate_id().unwrap();
     let user = registry::Backend::User(id as u64);
-    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
+    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent)).unwrap();
     entry.custody = Some(custody);
     registry::register_user(entry).unwrap();
     id

@@ -16,12 +16,13 @@ use crate::block::{
     cache::WriteGroup,
     cache_kernel::{self, SystemCache},
     claims::Claim,
-    write_behind::{Role, Stopped, WriteBehind},
+    write_behind::{Place, Role, Stopped, WriteBehind},
     BlockDevice, BlockError,
 };
 use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Blocks that are read from elsewhere, as those that a journal has a later
@@ -45,6 +46,8 @@ pub struct MountDevice {
     /// The writes that the disk does not have yet, on a mount that says of each
     /// what it is (`BlockDevice::write_as`).
     behind: Option<WriteBehind>,
+    /// `keep_own`.
+    own: Vec<(u64, u64)>,
     /// Whether nothing is ever to be written through this mount (`seal`).
     sealed: AtomicBool,
     /// Only on a sealed mount.
@@ -63,11 +66,16 @@ impl MountDevice {
             stopped,
             cache,
             behind: None,
+            own: Vec::new(),
             sealed: AtomicBool::new(false),
             overlay: None,
             _claim: claim,
         }
     }
+
+    /// `own` is what the filesystem is made of, in order and with nothing twice: each
+    /// first block of the device, and the one behind it.
+    pub(crate) fn keep_own(&mut self, own: Vec<(u64, u64)>) { self.own = own; }
 
     /// Hold writes back, for a filesystem with blocks of `size` bytes, of which
     /// one step under its lock writes at most `step`. `wake` asks for a
@@ -104,6 +112,11 @@ impl MountDevice {
         self.behind().map_or(Ok(()), |(behind, cache)| behind.write_back(cache, self.inner.as_ref()))
     }
 
+    /// `write_back` until most of the room is free again.
+    pub(crate) fn write_most(&self) -> Result<(), BlockError> {
+        self.with_disk(WriteBehind::write_most)
+    }
+
     /// Whether a later `write_back` has something to do.
     pub(crate) fn is_behind(&self) -> bool {
         self.held() != 0 && !self.stopped.is_set()
@@ -122,10 +135,56 @@ impl MountDevice {
 
     /// Wait for the disk to take some of what is held back.
     pub(crate) fn make_room(&self) -> Result<(), BlockError> {
+        self.make_room_beside(0)
+    }
+
+    /// The two for a step that writes `more` blocks besides.
+    pub(crate) fn has_room_beside(&self, more: usize) -> bool {
+        self.behind.as_ref().is_none_or(|behind| behind.has_room_beside(more))
+    }
+
+    pub(crate) fn make_room_beside(&self, more: usize) -> Result<(), BlockError> {
+        self.with_disk(|behind, cache, disk| behind.make_room_beside(more, cache, disk))
+    }
+
+    fn with_disk(
+        &self, act: impl FnOnce(&WriteBehind, &'static SystemCache, &dyn BlockDevice) -> Result<(), BlockError>,
+    ) -> Result<(), BlockError> {
         let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
-        self.behind().map_or(Ok(()), |(behind, cache)| behind.make_room(cache, self.inner.as_ref()))
+        self.behind().map_or(Ok(()), |(behind, cache)| act(behind, cache, self.inner.as_ref()))
     }
+
+    /// Write by the journal at `place` once `start_log` says so, or say why not.
+    pub(crate) fn prepare_log(&mut self, place: Place) -> Result<(), &'static str> {
+        let behind = self.behind.as_mut().ok_or("nothing is held back on this mount")?;
+        behind.prepare_log(self.inner.as_ref(), place)
+    }
+
+    pub(crate) fn has_log(&self) -> bool { self.behind.as_ref().is_some_and(WriteBehind::has_log) }
+
+    pub(crate) fn is_journaled(&self) -> bool { self.behind.as_ref().is_some_and(WriteBehind::is_journaled) }
+
+    pub(crate) fn start_log(&self) -> Result<(), BlockError> { self.with_disk(|behind, _, disk| behind.start_log(disk)) }
+
+    pub(crate) fn stop_log(&self) -> Result<(), BlockError> { self.with_disk(|behind, _, disk| behind.stop_log(disk)) }
+
+    /// The filesystem is whole as it is now: what was written so far is one
+    /// transaction of its journal. The caller has the mount's lock.
+    pub(crate) fn close(&self) {
+        if let Some(behind) = &self.behind { behind.close(); }
+    }
+
+    /// There is no room until what became free (`note_freed`) can be used again.
+    pub(crate) fn want_commit(&self) {
+        if let Some(behind) = self.behind.as_ref().filter(|behind| behind.is_journaled()) { behind.want_commit(); }
+    }
+
+    pub(crate) fn note_freed(&self, count: u32) {
+        if let Some(behind) = &self.behind { behind.note_freed(count); }
+    }
+
+    pub(crate) fn freed(&self) -> u32 { self.behind.as_ref().map_or(0, WriteBehind::freed) }
 
     /// `write_as` for bytes of a file, from one who has no lock of the mount: it
     /// waits for the disk when there is no room.
@@ -134,6 +193,8 @@ impl MountDevice {
     }
 
     fn hold(&self, role: Role, start: u64, count: usize, buf: &[u8], waits: bool) -> Result<(), BlockError> {
+        // Only a file's map leads to a place for these.
+        if matches!(role, Role::Data | Role::Pointers) { self.check_place(start, count)?; }
         let Some((behind, cache)) = self.behind() else { return self.write_blocks(start, count, buf) };
         // A step that had begun when the mount stopped ends in memory, where the
         // tree stays whole. The next one finds that it has stopped.
@@ -292,6 +353,19 @@ impl BlockDevice for MountDevice {
         self.behind.is_some()
     }
 
+    fn keep_freed(&self, start: u64, map: &mut [u8]) {
+        if let Some((behind, cache)) = self.behind() {
+            behind.keep_freed(cache, self.inner.as_ref(), start, map);
+        }
+    }
+
+    fn check_place(&self, start: u64, count: usize) -> Result<(), BlockError> {
+        let before = self.own.partition_point(|(first, _)| *first < start.saturating_add(count as u64));
+        if before == 0 || self.own[before - 1].1 <= start { return Ok(()); }
+        self.stopped.enter("A map or a bitmap gives a file a block of the ext2 filesystem itself (check the disk with e2fsck)");
+        Err(BlockError::IoError)
+    }
+
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
         if self.behind.is_some() {
             return self.write_as(Role::Alone, block, 1, buf);
@@ -347,7 +421,6 @@ impl BlockDevice for MountDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use spin::Mutex;
 

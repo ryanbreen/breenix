@@ -170,7 +170,7 @@ fn native_unmount_refuses_custody_and_keeps_the_mount_available() {
     registry::register(registry::MountPoint::new(
         id, b"/native-unmount-fixture".to_vec(), "breenfs", Default::default(),
         registry::Backend::Fs(fs.clone()), 2, Some((0, 151)), Some((0, 2)),
-    )).unwrap();
+    ).unwrap()).unwrap();
 
     let held = registry::pin(id).unwrap();
     assert_eq!(unmount(id, 0), Err(Errno(EBUSY)));

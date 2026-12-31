@@ -45,7 +45,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
     let entry = |fs: Arc<dyn FileSystem>, root, read_only| {
         let flags = MountFlags { read_only, ..flags };
         let fs = registry::Backend::Fs(fs);
-        let mut entry = registry::MountPoint::new(id, copy_bytes(&path)?, kind, flags, fs, root, Some(cover), Some(parent));
+        let mut entry = registry::MountPoint::new(id, copy_bytes(&path)?, kind, flags, fs, root, Some(cover), Some(parent))?;
         entry.space = cred.space;
         entry.source = copy_bytes(&source)?;
         entry.custody = Some(custody.clone());

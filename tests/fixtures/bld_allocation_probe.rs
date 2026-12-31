@@ -39,6 +39,7 @@ pub mod syscall {
         pub const FUTEX: u64 = 1;
         pub const MMAP: u64 = 2;
         pub const MUNMAP: u64 = 3;
+        pub const MREMAP: u64 = 4;
     }
 }
 
@@ -74,6 +75,26 @@ pub mod raw {
     pub unsafe fn syscall2(number: u64, addr: u64, len: u64) -> u64 {
         assert_eq!(number, crate::syscall::nr::MUNMAP);
         crate::munmap(addr as *mut u8, len as usize) as u64
+    }
+
+    /// One call that maps, and as many mappings as before. The host has no mremap, so this copies.
+    pub unsafe fn syscall4(number: u64, addr: u64, old: u64, new: u64, flags: u64) -> u64 {
+        assert_eq!((number, flags), (crate::syscall::nr::MREMAP, 1));
+        crate::MAPS.fetch_add(1, crate::Relaxed);
+        let moved = crate::native::mmap(
+            std::ptr::null_mut(),
+            new as usize,
+            crate::PROT_READ | crate::PROT_WRITE,
+            crate::MAP_PRIVATE | crate::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if moved == crate::MAP_FAILED {
+            return (-12i64) as u64;
+        }
+        std::ptr::copy_nonoverlapping(addr as *const u8, moved, old.min(new) as usize);
+        assert_eq!(crate::native::munmap(addr as *mut u8, old as usize), 0);
+        moved as u64
     }
 
     pub unsafe fn syscall3(number: u64, addr: u64, len: u64, advice: u64) -> u64 {

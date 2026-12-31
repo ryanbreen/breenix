@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Recovery boot classification, staging and scoring; no hardware needed."""
-from metal_tools_test import StateTest, boot, load_script, m
+from metal_tools_test import StateTest, boot, cargo_reports_image, load_script, m
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -108,6 +108,7 @@ class FaultBuildTest(unittest.TestCase):
             calls = []
             def call(command, **options):
                 calls.append(command)
+                cargo_reports_image(command, options, clone)
                 return 0
             with patch.dict(build.os.environ, CARGO_BUILD_JOBS='4'), \
                  patch.object(build.subprocess, 'run',
@@ -116,7 +117,8 @@ class FaultBuildTest(unittest.TestCase):
                 self.assertEqual(build.inner(args), 0)
             record = m.read_json(out / 'build.json')
         self.assertEqual(calls[1], ['cargo', 'build', '--release', '--bin', 'qemu-uefi',
-                                    '--features', 'xhci_fault_inject'])
+                                    '--features', 'xhci_fault_inject',
+                                    '--message-format=json-render-diagnostics'])
         self.assertEqual((record['profile'], record['features']), ('fault-test', ['xhci_fault_inject']))
 
 

@@ -2,16 +2,11 @@
 //! the real wait for a shrink (`mod.rs`, `reclaim.rs`), on one thread: a wait
 //! for work that only this thread does never ends, and fails here.
 extern crate alloc;
-extern crate self as spin;
 
 use std::cell::{Cell, RefCell};
-use std::sync::OnceLock;
 
-pub struct Once<T>(OnceLock<T>);
-impl<T> Once<T> {
-    pub const fn new() -> Self { Self(OnceLock::new()) }
-    pub fn call_once(&self, f: impl FnOnce() -> T) -> &T { self.0.get_or_init(f) }
-}
+#[path = "@ROOT@/tests/fixtures/first_use.rs"]
+pub mod first_use;
 
 static IDLE: &str = "service reached its idle wait";
 static STUCK: &str = "the service waits for work that only it does";
@@ -59,9 +54,11 @@ mod task {
         }
         pub fn schedule_current_wait() {}
     }
+    pub use crate::first_use;
     pub mod kthread {
+        pub type KthreadHandle = ();
         /// The test runs it on its own thread.
-        pub fn kthread_run(entry: fn(), _name: &str) -> Result<(), ()> { crate::SERVICE.set(Some(entry)); Ok(()) }
+        pub fn service(entry: fn(), _name: &str) -> Result<(), ()> { crate::SERVICE.set(Some(entry)); Ok(()) }
     }
     pub mod scheduler {
         #[allow(dead_code)]
@@ -191,7 +188,7 @@ mod ext2 {
     @AFTER_BARRIER@
 
     pub fn service_orphans(_slot: &'static MountSlot) -> Finalize { Finalize::Idle }
-    pub fn write_held(_slot: &'static MountSlot) -> bool { false }
+    pub fn write_held(_slot: &'static MountSlot, _due: bool) -> bool { false }
 
     pub struct Handle { pub object: Object }
     pub struct Object { pub map: Map }

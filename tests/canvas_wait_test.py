@@ -90,6 +90,7 @@ mod task {
     }
 }
 
+mod memory { pub mod oom { pub fn before_another_look(error: i32) -> Result<(), i32> { Err(error) } } }
 mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) }
 }
@@ -102,6 +103,10 @@ mod ipc {
         pub enum WriteAttempt { BrokenPipe, WouldBlock }
         impl PipeBuffer {
             pub fn try_write(&mut self, _: &[u8], _: bool) -> Result<usize, WriteAttempt> { unreachable!() }
+            pub fn has_data_or_eof(&self) -> bool { unreachable!() }
+            pub fn available(&self) -> usize { unreachable!() }
+            pub fn space(&self) -> usize { unreachable!() }
+            pub fn data_waiters(&mut self) -> Result<Arc<WaitQueue>, i32> { unreachable!() }
             pub fn has_readers(&self) -> bool { unreachable!() }
             pub fn has_write_space(&self, _: usize) -> bool { unreachable!() }
         }

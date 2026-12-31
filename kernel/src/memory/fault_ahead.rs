@@ -1,10 +1,12 @@
 //! The zero-fill of a private anonymous page fault, and anonymous fault-ahead
 //! (K5 PR 1, docs/plans/phase3-gap-plan-20261201.md section 17): a fault that
-//! lands on the page right after its VMA's previous fault maps the pages
-//! after it too, zeroed, in a window that doubles on each such hit up to
-//! `MAX_RUN` pages. Core only, so `tests/anon_fault_ahead.rs` drives the
+//! lands on the page right after the pages its VMA's previous fault mapped
+//! maps the pages after it too, zeroed, in a window that doubles on each such
+//! hit up to `MAX_RUN` pages. One on the page right before them does the same
+//! with the pages before it. Core only, so `tests/anon_fault_ahead.rs` drives the
 //! same sequence the kernel runs (`anon_map::handle_fault`) through a
 //! counting page table and frame pool.
+use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// The page size this sequence maps in.
@@ -17,8 +19,13 @@ pub const MAX_RUN: usize = 16;
 /// log2 of `MAX_RUN`.
 const MAX_LOG: u64 = 4;
 
-/// The low bits of a `FaultAhead` word that hold the last window's log2.
-const LOG_MASK: u64 = PAGE - 1;
+/// The parts of a `FaultAhead` word below its page address: the last window's
+/// log2, whether its run went down, that there was a fault, and the pages it
+/// mapped, less one.
+const LOG_MASK: u64 = 7;
+const DOWN: u64 = 1 << 3;
+const FAULTED: u64 = 1 << 4;
+const PAGES_SHIFT: u32 = 5;
 
 /// mmap's flag and protection bits, as the Linux ABI numbers them, that
 /// decide whether a VMA goes ahead (`goes_ahead`).
@@ -46,25 +53,37 @@ pub fn goes_ahead(flags: u32, prot: u32, shm: bool) -> bool {
         && !shm
 }
 
-/// A VMA's fault-ahead word: the page right after its last fault's run, with
-/// that fault's window (log2) in the low bits; 0 before its first fault. Read
+/// A VMA's fault-ahead word: the lowest page of its last fault's run, with
+/// that run's length, direction, and window in the low bits; 0 before its first fault. Read
 /// and written with relaxed loads and stores only: two faults that race on it
 /// can make the next fault a miss. Correctness does not rest on it, because
 /// each page is still installed only if absent, under the page-table lock.
 #[derive(Debug, Default)]
 pub struct FaultAhead(AtomicU64);
 
-/// The run a fault maps: `pages` from the faulting page, the faulting page
-/// included, and the window it was planned under.
+/// The run a fault maps: `pages` from the faulting page up, or `down`, the
+/// faulting page included, and the window it was planned under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub pages: usize,
+    pub down: bool,
     log: u64,
 }
 
 impl Plan {
     /// One page, the window a miss starts from.
-    pub const ONE: Self = Self { pages: 1, log: 0 };
+    pub const ONE: Self = Self { pages: 1, down: false, log: 0 };
+
+    /// The page `index` pages on from `page` in the run's direction.
+    fn page(&self, page: u64, index: usize) -> u64 {
+        let offset = index as u64 * PAGE;
+        if self.down { page - offset } else { page + offset }
+    }
+
+    /// The lowest of the first `pages` pages of a run from `page`.
+    fn first(&self, page: u64, pages: usize) -> u64 {
+        if self.down { self.page(page, pages - 1) } else { page }
+    }
 }
 
 impl FaultAhead {
@@ -72,24 +91,36 @@ impl FaultAhead {
         Self(AtomicU64::new(0))
     }
 
-    /// The run a fault on `page` (page-aligned) maps in a VMA ending at
-    /// `end`: one page on a miss; on a hit, twice the last window, at most
-    /// `MAX_RUN` pages, cut at `end`.
-    pub fn plan(&self, page: u64, end: u64) -> Plan {
+    /// The run a fault on `page` (page-aligned) maps in `range`, its VMA or
+    /// the part of it that may go ahead: one page on a miss; on a hit, twice
+    /// the last window, at most `MAX_RUN` pages, cut at the range's end. A
+    /// walk that turns around starts again with two pages.
+    pub fn plan(&self, page: u64, range: &Range<u64>) -> Plan {
         let word = self.0.load(Ordering::Relaxed);
-        if word & !LOG_MASK != page || word == 0 {
+        if word == 0 {
             return Plan::ONE;
         }
-        let log = (word & LOG_MASK) + 1;
-        let log = if log > MAX_LOG { MAX_LOG } else { log };
-        let room = ((end - page) / PAGE) as usize;
+        let first = word & !(PAGE - 1);
+        let mapped = ((word & (PAGE - 1)) >> PAGES_SHIFT) + 1;
+        let down = if page == first + mapped * PAGE {
+            false
+        } else if page + PAGE == first {
+            true
+        } else {
+            return Plan::ONE;
+        };
+        let last = if down == (word & DOWN != 0) { word & LOG_MASK } else { 0 };
+        let log = if last < MAX_LOG { last + 1 } else { MAX_LOG };
+        let room = if down { (page - range.start) / PAGE + 1 } else { (range.end - page) / PAGE } as usize;
         let pages = 1usize << log;
-        Plan { pages: if pages < room { pages } else { room }, log }
+        Plan { pages: if pages < room { pages } else { room }, down, log }
     }
 
     /// Note that a fault on `page` under `plan` mapped `pages` pages from it.
     pub fn record(&self, page: u64, pages: usize, plan: Plan) {
-        self.0.store((page + pages as u64 * PAGE) | plan.log, Ordering::Relaxed);
+        let down = if plan.down { DOWN } else { 0 };
+        let pages_bits = (pages as u64 - 1) << PAGES_SHIFT;
+        self.0.store(plan.first(page, pages) | pages_bits | FAULTED | down | plan.log, Ordering::Relaxed);
     }
 }
 
@@ -177,8 +208,9 @@ pub trait ZeroFill {
 
 /// The VMA a fault lies in, as the zero-fill sees it.
 pub struct Region<'a> {
-    /// End of the VMA (exclusive).
-    pub end: u64,
+    /// The addresses around the fault that a run may map: the VMA's, less
+    /// what is in swap.
+    pub range: Range<u64>,
     /// An mmap is still installing its pages (`Vma::reservation`).
     pub reserved: bool,
     /// The VMA's word, when it goes ahead (`goes_ahead`).
@@ -204,7 +236,7 @@ pub enum Fill {
 /// allows when `permitted`, by a fault taken on an absent entry when
 /// `absent` (x86's P bit clear, an ARM64 translation fault). The faulting
 /// page's checks, frame and install are main's; a fault on a hit
-/// (`FaultAhead::plan`) also maps the pages after it while they are absent,
+/// (`FaultAhead::plan`) also maps the pages next to it while they are absent,
 /// frames are available above the low watermark and the VMA lasts.
 pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted: bool, absent: bool) -> Fill {
     let page = address & !(PAGE - 1);
@@ -231,7 +263,7 @@ pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted
         Some(None) => {}
     }
     let plan = match region.ahead {
-        Some(ahead) => ahead.plan(page, region.end),
+        Some(ahead) => ahead.plan(page, &region.range),
         None => Plan::ONE,
     };
     let Some(frame) = space.zeroed_frame() else {
@@ -277,7 +309,7 @@ fn fill_one<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
 
 /// What a run's install did with the faulting page.
 enum Run {
-    /// Mapped: the faulting page and the pages after it, this many in total.
+    /// Mapped: the faulting page and the pages next to it, this many in total.
     Mapped(usize),
     /// Another fault installed the page first.
     Raced,
@@ -286,7 +318,7 @@ enum Run {
 }
 
 /// A fill of up to `plan.pages` pages from `page`: the faulting page, then
-/// each page after it in order until one is present, an install fails, or
+/// each page on from it in order until one is present, an install fails, or
 /// the frames taken above the watermark run out. If the faulting page's
 /// install fails for want of a table frame while ahead frames are held,
 /// they go back and the install runs once more, as main's would have.
@@ -311,7 +343,7 @@ fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
         Installed::Installed => {
             let mut mapped = 0;
             while let Some(ahead) = frames[mapped..taken].first_mut().and_then(Option::take) {
-                match install_absent(table, page + (mapped as u64 + 1) * PAGE, ahead) {
+                match install_absent(table, plan.page(page, mapped + 1), ahead) {
                     Installed::Installed => mapped += 1,
                     Installed::AlreadyMapped(ahead) | Installed::Failed(ahead) => {
                         space.free(ahead);
@@ -320,7 +352,7 @@ fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
                 }
             }
             free_rest(&mut frames[..taken]);
-            space.flush(page, 1 + mapped);
+            space.flush(plan.first(page, 1 + mapped), 1 + mapped);
             Run::Mapped(1 + mapped)
         }
         Installed::AlreadyMapped(frame) => {

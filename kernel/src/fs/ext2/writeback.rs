@@ -1,6 +1,8 @@
 //! Task-context suffix and orphan finalization. Idle waits are event driven;
 //! only a spent guard budget or an I/O failure needs a timed retry.
 
+use crate::task::first_use::FirstUse;
+use crate::task::kthread::{self, KthreadHandle};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -44,10 +46,10 @@ pub(super) fn request_orphan() {
 }
 
 pub fn init() -> Result<(), &'static str> {
-    static START: spin::Once<Result<(), &'static str>> = spin::Once::new();
-    *START.call_once(|| crate::task::kthread::kthread_run(service, "ext2-writeback")
+    static THREAD: FirstUse<KthreadHandle> = FirstUse::new();
+    THREAD.start(|| kthread::service(service, "ext2-writeback"))
         .map(|_| ())
-        .map_err(|_| "Failed to start ext2 finalization service"))
+        .map_err(|_| "Failed to start ext2 finalization service")
 }
 
 fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> bool) {
@@ -85,17 +87,18 @@ fn in_time(nanoseconds: u64) -> u64 {
 /// takes half of the room. Returns when it will have, if there is some.
 fn write_held(due: Option<u64>) -> Option<u64> {
     let due = due.or_else(|| HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS)))?;
-    if !HALF.swap(false, Ordering::AcqRel) && in_time(0) < due {
+    let is_due = in_time(0) >= due;
+    if !HALF.swap(false, Ordering::AcqRel) && !is_due {
         return Some(due);
     }
     // Cleared first: a write that comes meanwhile asks again.
     HELD.store(false, Ordering::Release);
     for slot in super::mount_slots() {
-        if super::write_held(slot) {
+        if super::write_held(slot, is_due) {
             HELD.store(true, Ordering::Release);
         }
     }
-    HELD.load(Ordering::Acquire).then(|| in_time(HOLD_NS))
+    HELD.load(Ordering::Acquire).then(|| if is_due { in_time(HOLD_NS) } else { due })
 }
 
 fn service() {

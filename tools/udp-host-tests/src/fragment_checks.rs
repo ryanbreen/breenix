@@ -189,6 +189,10 @@ fn fragments_no_packet_has_are_dropped() {
 /// section 3.2 gives it 16 bits). A datagram without a checksum could not tell.
 #[test]
 fn a_number_used_again_does_not_mix_two_packets() {
+    crate::in_own_process(module_path!(), "a_number_used_again_does_not_mix_two_packets", a_number_used_again);
+}
+
+fn a_number_used_again() {
     let _serial = serial();
     let (sk, port) = receiver();
     let unsummed = |id: u16, fill: u8| {

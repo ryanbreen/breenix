@@ -51,10 +51,10 @@ fn mount(bytes: Vec<u8>, block: usize) -> (Ext2Fs, Disk) {
 
 /// A file that was synced and not changed since: from which block of the log on
 /// it is there, and what is in it.
-struct Kept {
-    from: usize,
-    path: String,
-    bytes: Vec<u8>,
+pub struct Kept {
+    pub from: usize,
+    pub path: String,
+    pub bytes: Vec<u8>,
 }
 
 fn pattern(seed: usize, len: usize) -> Vec<u8> {
@@ -87,9 +87,9 @@ fn rename(fs: &mut Ext2Fs, from: u32, old: &str, to: u32, new: &str) {
 }
 
 /// Some of everything that changes a filesystem. `write_back` stands for the
-/// thread that writes what has waited for long.
-fn work(fs: &mut Ext2Fs, disk: &Disk, kept: &mut Vec<Kept>) {
-    let size = disk.block;
+/// thread that writes what has waited for long, and `written` counts what reached
+/// the disk.
+pub fn work(fs: &mut Ext2Fs, size: usize, written: &dyn Fn() -> usize, kept: &mut Vec<Kept>) {
     let long = "x".repeat(180);
     let mut dirs = Vec::new();
     for round in 0..3 {
@@ -103,7 +103,7 @@ fn work(fs: &mut Ext2Fs, disk: &Disk, kept: &mut Vec<Kept>) {
         fs.create_symlink_in(&"to/".repeat(40), dir, "slow", 0, 0).unwrap();
         fs.create_symlink_in("fast", dir, "fast", 0, 0).unwrap();
         fs.sync().unwrap();
-        kept.push(Kept { from: disk.log.lock().unwrap().len(), path: format!("/dir{round}/settled"), bytes: settled });
+        kept.push(Kept { from: written(), path: format!("/dir{round}/settled"), bytes: settled });
 
         // Two that append in turn, a hole, and a write in place.
         let (one, two) = (file(fs, dir, "one", b""), file(fs, dir, "two", b""));
@@ -232,7 +232,7 @@ fn a_cut_leaves_nothing_worse_when_writes_are_held_back() {
         let made = std::fs::read(&image).unwrap();
         let (mut fs, disk) = mount(made.clone(), block);
         let mut kept = Vec::new();
-        work(&mut fs, &disk, &mut kept);
+        work(&mut fs, block, &|| disk.log.lock().unwrap().len(), &mut kept);
         let end = disk.bytes.lock().unwrap().clone();
         let known = cuts(&folder, &made, &disk, &kept);
         let (status, said) = check(&image, &end);
@@ -242,7 +242,7 @@ fn a_cut_leaves_nothing_worse_when_writes_are_held_back() {
             let (fs, disk) = mount(made.clone(), block);
             let mut fs = fs.host_hold_back_in(room * block, step);
             let mut kept = Vec::new();
-            work(&mut fs, &disk, &mut kept);
+            work(&mut fs, block, &|| disk.log.lock().unwrap().len(), &mut kept);
             let now = cuts(&folder, &made, &disk, &kept);
             for (kind, first) in &now {
                 assert!(known.iter().any(|(old, _)| old == kind), "{block}, room {room}: {kind:?} after block {first}");

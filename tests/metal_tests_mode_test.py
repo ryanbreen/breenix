@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests mode: the testing kernel's build, delivery, completion and main-path scoring; no hardware needed."""
-from metal_tools_test import StateTest, boot, load_script, m
+from metal_tools_test import StateTest, boot, cargo_reports_image, load_script, m
 from pathlib import Path
 import re
 import shutil
@@ -106,6 +106,7 @@ class TestsBuildTest(unittest.TestCase):
             calls = []
             def call(command, **options):
                 calls.append(command)
+                cargo_reports_image(command, options, clone)
                 return 0
             with patch.dict(build.os.environ, CARGO_BUILD_JOBS='4'), \
                  patch.object(build.subprocess, 'run',
@@ -118,7 +119,8 @@ class TestsBuildTest(unittest.TestCase):
             # Main's scoring needs its definition and catalog in the boot record.
             self.assertTrue({'docs/boot-path.json', 'xtask/src/boot_stages.rs'} <= set(record['definition']))
             self.assertTrue(set(CONTRACTS) <= set(record['definition']))
-        self.assertEqual(calls[1], ['cargo', 'build', '--release', '--bin', 'qemu-uefi', '--features', 'testing'])
+        self.assertEqual(calls[1], ['cargo', 'build', '--release', '--bin', 'qemu-uefi', '--features', 'testing',
+                                    '--message-format=json-render-diagnostics'])
         self.assertEqual((record['profile'], record['features']), ('testing', ['testing']))
 
 

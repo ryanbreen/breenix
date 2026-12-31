@@ -20,7 +20,7 @@ fn mounted(disk: Arc<dyn BlockDevice>, id: usize) -> Fs {
     registry::register(registry::MountPoint::new(
         id, format!("/unmount-users-{id}").into_bytes(), "breenfs", Default::default(),
         registry::Backend::Fs(fs.clone()), 2, Some((0, id as u64)), Some((0, 2)),
-    )).unwrap();
+    ).unwrap()).unwrap();
     fs
 }
 
@@ -69,7 +69,7 @@ fn beside(fs: &Fs, shown: usize, id: usize) {
     let mut entry = registry::MountPoint::new(
         id, format!("/unmount-users-{id}").into_bytes(), "breenfs", Default::default(),
         registry::Backend::Fs(fs.clone()), 2, Some((0, id as u64)), Some((0, 2)),
-    );
+    ).unwrap();
     entry.bind = Some((shown, 2));
     registry::register(entry).unwrap();
 }

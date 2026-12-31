@@ -224,15 +224,18 @@ pub mod sync {
     pub use crate::Mutex as IrqSpinLock;
     pub use crate::Mutex as SleepLock;
 }
+#[path = "first_use.rs"]
+pub mod first_use;
 // The leap second service. The first start of its thread fails.
 pub mod task {
+    pub use crate::first_use;
     pub mod kthread {
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
         pub static STARTS: AtomicU32 = AtomicU32::new(0);
         pub static WAKES: AtomicU32 = AtomicU32::new(0);
         #[derive(Clone)]
         pub struct KthreadHandle;
-        pub fn kthread_run(_: fn(), _: &str) -> Result<KthreadHandle, ()> {
+        pub fn service(_: fn(), _: &str) -> Result<KthreadHandle, ()> {
             if STARTS.fetch_add(1, Relaxed) == 0 { Err(()) } else { Ok(KthreadHandle) }
         }
         pub fn kthread_unpark(_: &KthreadHandle) {

@@ -1139,8 +1139,8 @@
     {
       "name": "Exec ext2 /bin OK",
       "marker": "EXEC_EXT2_BIN_OK",
-      "failureMeaning": "exec /bin/hello_world from ext2 failed",
-      "checkHint": "Check load_elf_from_ext2(), verify ext2 has /bin/hello_world"
+      "failureMeaning": "exec /usr/libexec/breenix/hello_world from ext2 failed",
+      "checkHint": "Check load_elf_from_ext2(), verify ext2 has /usr/libexec/breenix/hello_world"
     },
     {
       "name": "Exec ext2 ENOENT OK",

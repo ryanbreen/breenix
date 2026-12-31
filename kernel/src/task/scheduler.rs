@@ -3633,6 +3633,19 @@ impl Scheduler {
         super::process_task::reserve_fault_exit_room(total)
     }
 
+    /// Give back the room that a peak of threads left in the tables, down to what the listed
+    /// threads and the reserved admissions are owed (`reserve_admission_capacity`).
+    fn release_spare(&mut self) -> bool {
+        use super::fallible::{keep_queue_room, keep_room};
+        let owed = self.threads.len() + ADMISSION_RESERVED.load(Ordering::Acquire);
+        keep_room(&mut self.threads, owed)
+            && self.per_cpu_queues.iter_mut().all(|queue| keep_queue_room(queue, owed))
+            && self.timer_heap.heaps.iter_mut().all(|heap| heap.keep_total(owed))
+            && self.retirement_grace.release_spare()
+            && keep_room(&mut self.unpinned_free, 0)
+            && super::process_task::release_fault_exit_spare(owed)
+    }
+
     #[cfg(target_arch = "aarch64")]
     fn publish_wake_index(&mut self) {
         for thread in &mut self.threads {
@@ -8433,6 +8446,11 @@ fn reserve_room() -> Result<AdmissionRoom, super::fallible::NoMemory> {
         Ok(AdmissionRoom { counted: true })
     })
     .unwrap_or(Ok(AdmissionRoom::unreserved()))
+}
+
+/// `Scheduler::release_spare` under the whole scheduler, as `reserve_room` reserves.
+pub(super) fn release_thread_spare() -> bool {
+    with_scheduler(Scheduler::release_spare).unwrap_or(true)
 }
 
 impl Drop for AdmissionRoom {

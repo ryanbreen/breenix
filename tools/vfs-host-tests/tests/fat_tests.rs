@@ -1481,7 +1481,7 @@ fn a_failed_filesystem_is_given_up_by_an_unmount_and_with_its_last_user() {
         registry::register(registry::MountPoint::new(
             4_715, b"/fat-by-force".to_vec(), "vfat", Default::default(),
             registry::Backend::Fs(fs.clone()), ROOT, Some((0, 4_715)), Some((0, 2)),
-        )).unwrap();
+        ).unwrap()).unwrap();
         let node = file(&fs, ROOT, "f").unwrap();
         write(&fs, &node, 0, b"some bytes").unwrap();
         drop(node);

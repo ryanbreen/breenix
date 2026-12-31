@@ -281,6 +281,23 @@
    "reason": "The tables, the spare list, and the writer's buffers have their full length since the mount; a block's copy is reserved before it is filled."
   },
   {
+   "file": "kernel/src/block/journaled.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from mount(2)",
+   "rollback": "before the mount exists: the journal's lists have their full length since then",
+   "functions": [
+    "Log::note_bytes",
+    "Log::note_copies",
+    "WriteBehind::commit",
+    "WriteBehind::gather",
+    "WriteBehind::prepare_log",
+    "WriteBehind::purge",
+    "WriteBehind::put_home"
+   ],
+   "status": "converted",
+   "reason": "An entry for each slot, and a number for each block that the journal can have, are reserved at the mount; a request is never longer than the writer's buffer."
+  },
+  {
    "file": "kernel/src/block/write_policy.rs",
    "owner": "E1-18",
    "error": "ENOMEM from open(2)",
@@ -1921,7 +1938,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2BlockGroupDesc::read_table",
-    "Ext2Superblock::has_its_groups",
+    "Ext2Superblock::own_blocks",
     "claim"
    ],
    "status": "converted"
@@ -2094,10 +2111,35 @@
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
     "push",
-    "Replay::load"
+    "Replay::load",
+    "keep_own",
+    "prepare"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."
+  },
+  {
+   "file": "kernel/src/fs/ext2/extents.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "functions": [
+    "trim",
+    "walk::go"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before each push, extend, or resize."
+  },
+  {
+   "file": "kernel/src/fs/ext2/listed.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "functions": [
+    "Listed::reserve"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before the table gets its new length, and the old one stays without it."
   },
   {
    "file": "kernel/src/fs/ext2/orphans.rs",
@@ -2105,7 +2147,9 @@
    "error": "ENOMEM",
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
-    "Ext2Fs::orphans"
+    "Ext2Fs::end_by_log",
+    "Ext2Fs::orphans",
+    "Ext2Fs::note_listed"
    ],
    "status": "converted",
    "reason": "A try_reserve secures the room before each push, extend, or resize."
@@ -2218,7 +2262,7 @@
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "hold"
+    "Quarantine::join"
    ],
    "status": "converted"
   },
@@ -2957,6 +3001,7 @@
    "functions": [
     "Text::write_str",
     "below_bind",
+    "bind_devpts",
     "bind_object",
     "entry::cover",
     "entry::pivot_root",
@@ -5440,10 +5485,11 @@
    "functions": [
     "Ipv4Packet::try_build",
     "Ipv4Packet::try_build_as",
-    "deliver"
+    "deliver",
+    "on_its_way"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it. deliver reserves the copy of a received packet with options exactly, and counts one without memory for it in IpInDiscards."
+   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it. on_its_way reserves the copy of a received packet with options exactly, and counts one without memory for it in IpInDiscards."
   },
   {
    "file": "kernel/src/net/control.rs",
@@ -5567,6 +5613,8 @@
    "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
    "rollback": "Reserve send capacity before appending, receive capacity before publication and default stream capacity before publishing a connect or removing a child from the accept queue",
    "functions": [
+    "ConnTable::set_places",
+    "ConnTable::to_the_end",
     "SendPermit::prepare",
     "TcpConnection::publish_rx",
     "TcpConnection::queue_tx",
@@ -5587,7 +5635,7 @@
     "try_build_segment"
    ],
    "status": "converted",
-   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows pushes at most that many in one."
+   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows pushes at most that many in one. The queues that set_places and to_the_end push into run through links in the entries themselves, and allocate nothing."
   },
   {
    "file": "kernel/src/net/tcp/buckets.rs",
@@ -5596,10 +5644,10 @@
    "rollback": "Reserve both indexes before publishing any membership",
    "functions": [
     "Buckets::push_reserved",
-    "Buckets::try_reserve_one"
+    "Buckets::try_reserve"
    ],
    "status": "converted",
-   "reason": "try_reserve_one reserves the entry and grows the head array with try_reserve_exact before the resize, and push_reserved fills that entry capacity. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
+   "reason": "try_reserve reserves the entries and grows the head array with try_reserve_exact before the resize, and push_reserved fills that entry capacity. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
   },
   {
    "file": "kernel/src/net/tcp/receive.rs",
@@ -6187,12 +6235,13 @@
    "functions": [
     "Graph::add",
     "Graph::enter",
+    "UnixMsg::admit",
     "UnixMsg::new",
     "UnixQueue::push",
     "UnixQueue::push_stream"
    ],
    "status": "converted",
-   "reason": "Graph::try_reserve makes room for the edges and nodes that Graph::add and Graph::enter push, UnixMsg::new reserves its payload, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
+   "reason": "Graph::try_reserve makes room for the edges and nodes that Graph::add and Graph::enter push, UnixMsg::admit reserves the copy of the data, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
   },
   {
    "file": "kernel/src/socket/unix_ns.rs",
@@ -6446,6 +6495,7 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
+    "discard_anonymous",
     "dontneed_pass",
     "sys_madvise",
     "sys_mlock",
@@ -7276,6 +7326,18 @@
    "file": "kernel/src/task/fallible.rs",
    "owner": "E1-13",
    "status": "converted",
+   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
+   "rollback": "before any row moves",
+   "functions": [
+    "keep_queue_room",
+    "keep_room"
+   ],
+   "reason": "The replacement takes try_reserve_exact before append moves the rows into it."
+  },
+  {
+   "file": "kernel/src/task/fallible.rs",
+   "owner": "E1-13",
+   "status": "converted",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
@@ -7286,6 +7348,17 @@
     "try_to_vec"
    ],
    "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved left with E2.8's merge, whose hand-off moves no row's superseded roots."
+  },
+  {
+   "file": "kernel/src/task/scheduler/deadline_heap.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
+   "rollback": "before any row moves",
+   "functions": [
+    "DeadlineHeap::keep_total"
+   ],
+   "reason": "The replacement takes try_reserve_exact before append moves the rows into it."
   },
   {
    "file": "kernel/src/task/scheduler/deadline_heap.rs",
@@ -8304,6 +8377,244 @@
    ],
    "status": "converted",
    "reason": "The line reserves MAX_CANON bytes when the terminal is made, and type_char adds only below that."
+  },
+  {
+   "file": "kernel/src/block/table.rs",
+   "owner": "E1-18",
+   "error": "Error::NoMemory",
+   "rollback": "before the disk is written",
+   "functions": [
+    "install",
+    "logical"
+   ],
+   "status": "converted",
+   "reason": "Each entry follows a try_reserve of one."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished text",
+   "functions": [
+    "mounts_text"
+   ],
+   "status": "converted",
+   "reason": "The rows of mounts that a user's program serves are written apart, and copied into room that try_reserve_exact made."
+  },
+  {
+   "file": "kernel/src/net/firewall/expr.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the rule is in the draft",
+   "functions": [
+    "read_list"
+   ],
+   "status": "converted",
+   "reason": "The list reserves an entry for each expression that was counted first."
+  },
+  {
+   "file": "kernel/src/net/firewall/mod.rs",
+   "owner": "E1-16",
+   "error": "the packet is dropped",
+   "rollback": "before the packet is changed",
+   "functions": [
+    "Bytes::own"
+   ],
+   "status": "converted",
+   "reason": "Each reserves with try_reserve_exact the bytes or entries that it then adds."
+  },
+  {
+   "file": "kernel/src/net/firewall/nfnetlink.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM, or ENOBUFS to one who listens",
+   "rollback": "before the draft is published",
+   "functions": [
+    "Datagrams::close",
+    "Told::places",
+    "Told::told",
+    "batch"
+   ],
+   "status": "converted",
+   "reason": "Each entry follows a try_reserve, and one without room marks the answer as failed."
+  },
+  {
+   "file": "kernel/src/net/firewall/ruleset.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "the draft is dropped whole, and the rules in use stay",
+   "functions": [
+    "Draft::delete_elements",
+    "Draft::drop_rules",
+    "Draft::new_rule",
+    "Draft::set_name",
+    "Ruleset::follow",
+    "Ruleset::uses",
+    "cloned",
+    "push"
+   ],
+   "status": "converted",
+   "reason": "Each list reserves its length, or one entry, before it grows."
+  },
+  {
+   "file": "kernel/src/net/firewall/set.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "the draft is dropped whole, and the set in use stays",
+   "functions": [
+    "Set::add",
+    "Set::copy",
+    "Set::push"
+   ],
+   "status": "converted",
+   "reason": "add reserves both lists at the message's length, and Set::reserve makes the room that copy and add fill through push."
+  },
+  {
+   "file": "kernel/src/net/firewall/track.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the table is published",
+   "functions": [
+    "Shelf::new",
+    "Table::new"
+   ],
+   "status": "converted",
+   "reason": "The parts and their places are reserved whole, and the table never grows."
+  },
+  {
+   "file": "kernel/src/net/firewall/wire.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the bytes are read by anyone",
+   "functions": [
+    "Writer::put",
+    "copied"
+   ],
+   "status": "converted",
+   "reason": "A writer without room is marked as failed, and finish says so."
+  },
+  {
+   "file": "kernel/src/net/forward.rs",
+   "owner": "E1-16",
+   "error": "the packet is dropped and counted",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "copy",
+    "cut4"
+   ],
+   "status": "converted",
+   "reason": "The copy reserves the packet's length, and the list of parts an entry for each."
+  },
+  {
+   "file": "kernel/src/net/fragment6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the first fragment is queued",
+   "functions": [
+    "split"
+   ],
+   "status": "converted",
+   "reason": "Each fragment reserves its whole length, and the list an entry for each."
+  },
+  {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS; no redirect",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "depart",
+    "redirect"
+   ],
+   "status": "converted",
+   "reason": "depart reserves the packet's length, and redirect the most that an ICMPv6 error may have."
+  },
+  {
+   "file": "kernel/src/net/mod.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the packet is queued",
+   "functions": [
+    "depart"
+   ],
+   "status": "converted",
+   "reason": "Each reserves with try_reserve_exact the bytes or entries that it then adds."
+  },
+  {
+   "file": "kernel/src/process/pid_ns.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM",
+   "rollback": "before the names are given out",
+   "functions": [
+    "PidNs::names"
+   ],
+   "status": "converted",
+   "reason": "The numbers reserve one for each level."
+  },
+  {
+   "file": "kernel/src/socket/netlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the part of the list is queued",
+   "functions": [
+    "NetlinkSock::list"
+   ],
+   "status": "converted",
+   "reason": "The queue reserves one entry for the part."
+  },
+  {
+   "file": "kernel/src/syscall/aio.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "before the context is one of the address space",
+   "functions": [
+    "keep"
+   ],
+   "status": "converted",
+   "reason": "The list of contexts reserves one entry under the lock that it is then added under."
+  },
+  {
+   "file": "kernel/src/net/tcp/ports.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the port is held",
+   "functions": [
+    "Ports::take"
+   ],
+   "status": "converted",
+   "reason": "try_reserve makes the room for the names of a holder before the same hold of the lock takes the port, and the set of used ports is a fixed bitmap."
+  },
+  {
+   "file": "kernel/src/net/tcp/queues.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on setup or counted SYN drop",
+   "rollback": "before the entry is in the table",
+   "functions": [
+    "Deadlines::move_into",
+    "Deadlines::push_reserved"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_one makes the room for each entry before it is added, and move_into appends only into a room with a larger capacity."
+  },
+  {
+   "file": "kernel/src/socket/udp.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the port is bound",
+   "functions": [
+    "SocketRegistry::add"
+   ],
+   "status": "converted",
+   "reason": "The list of the port reserves one entry before the push, and the set of used ports is a fixed bitmap."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_table.rs",
+   "owner": "E1-14",
+   "error": "none",
+   "rollback": "the table keeps its room",
+   "functions": [
+    "MountTable::taken_out"
+   ],
+   "status": "converted",
+   "reason": "The smaller list reserves room for more entries than there are, and without memory for it the table stays as it is."
   }
  ]
 }

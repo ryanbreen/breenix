@@ -53,14 +53,22 @@ fn a_file_is_read_with_few_requests() {
     };
     // The tests beside this one have the same small cache, and can take from it
     // what was read ahead. That only adds requests.
-    let fewest = |read: &dyn Fn() -> usize| (0..40).map(|_| read()).min().unwrap();
+    let fewest = |most: usize, read: &dyn Fn() -> usize| {
+        let mut fewest = usize::MAX;
+        for _ in 0..200 {
+            fewest = fewest.min(read());
+            if fewest <= most { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        fewest
+    };
     for held in [true, false] {
         for (piece, most) in [(4096, 20), (1000, 20), (65536, 20), (1 << 20, 8)] {
-            let count = fewest(&|| read(held, &mut (0..bytes.len()).step_by(piece).map(|at| (at, piece))));
+            let count = fewest(most, &|| read(held, &mut (0..bytes.len()).step_by(piece).map(|at| (at, piece))));
             assert!(count <= most, "{count} requests for pieces of {piece}");
         }
         // Each piece, and the table of pointers.
-        assert_eq!(fewest(&|| read(held, &mut [1_310_720, 393_216, 917_504].into_iter().map(|at| (at, 4096)))), 4);
+        assert_eq!(fewest(4, &|| read(held, &mut [1_310_720, 393_216, 917_504].into_iter().map(|at| (at, 4096)))), 4);
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

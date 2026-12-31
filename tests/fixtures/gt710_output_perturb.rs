@@ -39,6 +39,7 @@ mod fs {
 }
 mod memory { pub mod kmem { pub fn release_slab_caches()->bool { true } } pub mod large { pub fn release_kept_spans()->bool { true } } pub mod kernel_stack { pub fn release_kept()->bool { true } } }
 mod window { pub fn release_spare()->bool { true } }
+mod task { pub fn release_spare()->bool { true } }
 mod per_cpu { pub fn preemption_hold(){} pub fn preemption_release(){} }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }

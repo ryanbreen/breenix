@@ -3,7 +3,7 @@
 use crate::ext2::{Access, Ext2Fs, EXT2_ROOT_INO};
 use crate::ext4_images::{compare, open_disk, run, unfinished};
 use crate::damage::{damage, Random};
-use crate::images::{disk, use_all};
+use crate::images::{disk, disk as disk_of, use_all};
 use crate::indexed::{check, e2fsprogs, folder, Disk};
 use std::path::Path;
 
@@ -12,10 +12,15 @@ fn needs_replay(bytes: &[u8]) -> bool {
     bytes[1024 + 0x60] & 4 != 0
 }
 
+/// The replay alone: the mount does not begin to write.
 fn mount(bytes: Vec<u8>) -> (Ext2Fs, Disk) {
     crate::time::UNIX_TIME.set(1_798_000_000);
     let disk = disk(bytes);
-    (open_disk(&disk, false).unwrap(), disk)
+    let fs = Ext2Fs::host_replay(Box::new(disk.clone()), false).unwrap();
+    if fs.device.has_log() {
+        fs.device.set_read_only(true);
+    }
+    (fs, disk)
 }
 
 fn bytes(disk: &Disk) -> Vec<u8> {
@@ -26,12 +31,15 @@ fn bytes(disk: &Disk) -> Vec<u8> {
 /// mount it again: it is always the same in the end. A disk can also have any of
 /// the sectors since the last flush, and not the others.
 fn cut_off(dirty: &[u8], step: usize) {
-    let (_, whole) = mount(dirty.to_vec());
+    let (fs, whole) = mount(dirty.to_vec());
+    let is_ours = fs.device.has_log();
     let (done, writes, flushes) = (bytes(&whole), whole.writes.lock().unwrap(), whole.flushes.lock().unwrap());
     assert!(writes.len() > 20, "nothing was replayed");
+    // How often a journal was begun differs.
+    let own = if is_ours { journal_in(dirty) } else { 0..0 };
     let is_same = |cut: Vec<u8>, what: &str| {
         let again = bytes(&mount(cut).1);
-        let other: Vec<_> = (0..done.len()).filter(|at| again[*at] != done[*at]).collect();
+        let other: Vec<_> = (0..done.len()).filter(|at| again[*at] != done[*at] && !own.contains(at)).collect();
         assert!(other.is_empty(), "cut off after {what} of {} sectors: {:x?} is {:x?}", writes.len(), &other[..other.len().min(9)],
             other.iter().take(9).map(|at| (again[*at], done[*at])).collect::<Vec<_>>());
     };
@@ -82,7 +90,7 @@ fn a_replay_leaves_what_e2fsck_does() {
         let (fs, disk) = mount(dirty.clone());
         let ours = bytes(&disk);
         assert!(!needs_replay(&ours));
-        assert_eq!(fs.superblock.access(), Access::Read);
+        assert_eq!(fs.superblock.access(), Access::Write);
         drop(fs);
         // Past the superblock, which e2fsck gives its times, and the journal.
         let own = journal_of(&image);
@@ -94,6 +102,15 @@ fn a_replay_leaves_what_e2fsck_does() {
         cut_off(&dirty, 1);
     }
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// The bytes of a journal that is in one piece.
+fn journal_in(bytes: &[u8]) -> std::ops::Range<usize> {
+    let size = 1024 << bytes[1024 + 0x18];
+    let is_superblock = |block: &[u8]| block.starts_with(&[0xc0, 0x3b, 0x39, 0x98, 0, 0, 0, 4]);
+    let first = bytes.chunks(size).position(is_superblock).expect("there is no journal");
+    let length = u32::from_be_bytes(bytes[first * size + 0x10..][..4].try_into().unwrap()) as usize;
+    first * size..(first + length) * size
 }
 
 /// The blocks of the journal of `image`, a disk of `unfinished`.
@@ -374,19 +391,22 @@ fn linux_journals() {
         assert!(needs_replay(&dirty), "{name:?}");
         let (fs, disk) = mount(dirty.clone());
         files += compare(&fs, EXT2_ROOT_INO, Path::new(&tree), true);
-        let is_ext3 = name.to_str().unwrap().contains("ext3");
-        assert_eq!(fs.superblock.access(), if is_ext3 { Access::Write } else { Access::Read }, "{name:?}");
+        assert_eq!(fs.superblock.access(), Access::Write, "{name:?}");
         drop(fs);
         let ours = bytes(&disk);
         assert!(!needs_replay(&ours), "{name:?}");
-        if !is_ext3 {
-            // Files without a name wait there for one who can remove them.
-            std::fs::write(&image, &ours).unwrap();
-            let (status, said) = e2fsprogs("e2fsck", &["-fp", image.to_str().unwrap()]);
-            assert!(status <= 1, "{name:?}: {said}");
-        }
-        let (status, said) = check(&image, &if is_ext3 { ours } else { std::fs::read(&image).unwrap() });
+        let (status, said) = check(&image, &ours);
         assert_eq!(status, 0, "{name:?}: {said}");
+        // And it is written after that.
+        let disk = disk_of(std::fs::read(&image).unwrap());
+        let mut both = crate::written::Both::new(&disk, tree.clone(), files as u64).with_all();
+        for _ in 0..200 {
+            both.step();
+        }
+        both.fs.host_unmount().unwrap();
+        crate::written::assert_clean(&folder, &disk, name.to_str().unwrap());
+        compare(&both.fs, EXT2_ROOT_INO, &tree, true);
+        drop(both);
         if name.to_str().unwrap().ends_with("-3.img") {
             cut_off(&dirty, 9);
         }

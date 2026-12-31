@@ -21,8 +21,10 @@ pub mod create_node;
 pub mod dir;
 pub mod errno;
 mod ext4;
+mod extents;
 mod folders;
 mod groups;
+mod cached_write;
 mod dir_names;
 mod directory_io;
 mod data_ops;
@@ -35,6 +37,7 @@ pub mod generation;
 pub mod inode;
 mod inode_index;
 mod journal;
+mod listed;
 pub mod live_inode;
 pub(crate) use crate::block::mount_device;
 pub(crate) mod mapped_io;
@@ -116,6 +119,8 @@ pub struct Ext2Fs {
     shrink_reclaims: alloc::collections::BTreeMap<u32, PendingShrink>,
     /// The preallocations under way, and those that were given up.
     reserving: Vec<write::Reserving>,
+    /// The list of orphans that a disk with a journal has, the last one first in it.
+    listed: listed::Listed,
     /// Set for a mount that mount(2) made: how it is to be left.
     volume: Option<volume::Volume>,
 }
@@ -251,10 +256,11 @@ impl Ext2Fs {
         let mut device = mount_device::MountDevice::new(device, claim, stopped.clone(), cached);
         let (superblock, block_groups, overlay) = journal::open(&device, noload)?;
         device.overlay = overlay;
-        if superblock.access() == Access::Write
-            && !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back)
-        {
-            return Err("No memory for ext2 mount");
+        if superblock.access() == Access::Write {
+            if !device.hold_back(superblock.block_size(), step_blocks(&superblock, block_groups.len()), writeback::held_back) {
+                return Err("No memory for ext2 mount");
+            }
+            journal::prepare(&mut device, &superblock, &block_groups)?;
         }
         let epochs = alloc::sync::Arc::try_new(durability::Epochs::new()).map_err(|_| "No memory for ext2 mount")?;
         let device = alloc::sync::Arc::try_new(device).map_err(|_| "No memory for ext2 mount")?;
@@ -279,6 +285,7 @@ impl Ext2Fs {
             eviction_cursor: 0,
             shrink_reclaims: alloc::collections::BTreeMap::new(),
             reserving: Vec::new(),
+            listed: listed::Listed::default(),
             volume: None,
         };
         fs.end_orphans()?;
@@ -290,16 +297,6 @@ impl Ext2Fs {
         let prior = if self.superblock.s_state == 1 { "clean" } else { "unclean" };
         crate::serial_println!("[storage] {} prior state={}", name, prior);
         self.mark_dirty()
-    }
-
-    /// Take the clean mark off a mount that can write.
-    fn mark_dirty(&mut self) -> Result<(), &'static str> {
-        if !self.is_read_only() {
-            self.superblock.s_state &= !1;
-            self.superblock.write_to(self.device.as_ref()).map_err(block_group::device_error("Failed to mark mount dirty"))?;
-            self.sync()?;
-        }
-        Ok(())
     }
 
     pub fn is_read_only(&self) -> bool { self.device.is_read_only() }
@@ -348,6 +345,7 @@ impl Ext2Fs {
     /// past the mount's copy of recent blocks, for checks that compare the
     /// mount's counts with what reached the disk.
     pub fn persisted_metadata(&self) -> Result<(Ext2Superblock, Vec<Ext2BlockGroupDesc>), &'static str> {
+        self.device.close();
         self.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
         let device = self.device.uncached();
         let superblock = Ext2Superblock::read_from(device).map_err(block_group::device_error("Failed to read superblock"))?;
@@ -801,34 +799,6 @@ impl Ext2Fs {
         self.write_file_range_as(inode_num, offset, data, false)
     }
 
-    /// User content changes clear execution privilege bits for unprivileged writers.
-    pub fn write_file_range_as(
-        &mut self,
-        inode_num: u32,
-        offset: u64,
-        data: &[u8],
-        unprivileged: bool,
-    ) -> Result<usize, &'static str> {
-        self.ensure_writable()?;
-        self.check_data_io(inode_num)?;
-        // Private mappings: give bound holes cache frames and reserve poison
-        // room before the disk changes; afterwards only apply what ext2
-        // published, which allocates nothing.
-        let mapped = self.live_inodes.get(inode_num);
-        if let Some(object) = &mapped {
-            object.map.prepare_write(offset, data.len())?;
-        }
-        let result = self.write_file_range_disk(inode_num, offset, data, unprivileged, false);
-        if let Some(object) = mapped {
-            match result {
-                Ok(written) => object.map.commit_write(offset, data[..written].into()),
-                Err(_) => object.map.invalidate(offset, data.len() as u64),
-            }
-            object.map.repair(self, inode_num.into());
-        }
-        result
-    }
-
     /// Write a modified inode back to disk
     ///
     /// # Arguments
@@ -963,13 +933,14 @@ impl Ext2Fs {
         let result = self.resize_file_disk(inode_num, length, unprivileged).map(|progress| {
             progress.map(|progress| self.queue_shrink(inode_num, progress, owner, custody))
         });
-        if let (Some(object), Some(before)) = (mapped, before) {
-            let boundary = before.min(length);
-            if result.is_err() && boundary % 4096 != 0 {
-                // The tail zeroing of the boundary block may not have landed.
-                object.map.invalidate(boundary, 1);
+        match (mapped, before) {
+            // The tail zeroing of the boundary block may not have landed.
+            (Some(_), Some(before)) if result.is_err() => {
+                let boundary = before.min(length);
+                self.read_again(inode_num, boundary, u64::from(boundary % 4096 != 0));
             }
-            object.map.repair(self, inode_num.into());
+            (Some(object), _) => object.map.repair(self, inode_num.into()),
+            _ => {}
         }
         result
     }
@@ -1888,7 +1859,12 @@ pub struct Ext2WriteGuard {
 impl Ext2WriteGuard {
     /// The device, when a step is to wait for room for what it holds back.
     fn full(&self) -> Option<alloc::sync::Arc<mount_device::MountDevice>> {
-        self.as_ref().filter(|fs| !fs.device.has_room()).map(|fs| fs.device.clone())
+        let fs = self.as_ref()?;
+        fs.ask_for_freed();
+        if fs.device.has_room() { return None; }
+        // The guard is given and taken back between whole states of the filesystem.
+        fs.device.close();
+        Some(fs.device.clone())
     }
 
     /// Whether a long write is to let go of the guard between two of its pieces:
@@ -2159,11 +2135,17 @@ pub fn write_mount(pin: live_inode::MountPin) -> Result<Ext2WriteGuard, &'static
 }
 
 /// Give the disk what the mount holds back, without its guard: whether some is
-/// left that a later try can write.
-fn write_held(slot: &'static MountSlot) -> bool {
-    let Ok(device) = read_slot(slot).map(|guard| guard.as_ref().map(|fs| fs.device.clone())) else { return true };
+/// left that a later try can write. If it is not `due` but only much, a mount with a
+/// journal gives as much as makes room: then no commit comes for each part of a file.
+fn write_held(slot: &'static MountSlot, due: bool) -> bool {
+    let device = read_slot(slot).map(|guard| guard.as_ref().map(|fs| {
+        // Whoever reads sees a whole state.
+        fs.device.close();
+        fs.device.clone()
+    }));
+    let Ok(device) = device else { return true };
     device.is_some_and(|device| {
-        let _ = device.write_back();
+        let _ = if due || !device.is_journaled() { device.write_back() } else { device.write_most() };
         device.is_behind()
     })
 }
@@ -2486,7 +2468,15 @@ fn reclaim_fs_write(slot: &'static MountSlot, pressure_only: bool) -> Result<Ext
                 }
                 guard = fs_write_raw(slot)?;
             }
-            Finalize::Idle if cohort_end == objects.len() => return Ok(guard),
+            Finalize::Idle if cohort_end == objects.len() => {
+                if !pressure_only || objects.is_empty() { return Ok(guard); }
+                // A journal hides what this freed until a commit, and the guard is
+                // given again after that (`Ext2WriteGuard::full`).
+                drop(guard);
+                let guard = fs_write_raw(slot)?;
+                if let Some((pin, fs)) = pin.zip(guard.as_ref()) { pin.verify(fs)?; }
+                return Ok(guard);
+            }
             Finalize::Idle => {
                 cohort_at = cohort_end;
                 drop(guard);
@@ -2555,7 +2545,8 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let (cover, parent) = (Some((root_id, home_ino)), Some((root_id, root_ino)));
     crate::fs::vfs::mount::register(crate::fs::vfs::mount::MountPoint::new(
         mount_id, path, "ext2", flags, crate::fs::vfs::mount::Backend::Fs(backend.clone()),
-        root, cover, parent)).map_err(|_| "Mount registration failed")?;
+        root, cover, parent)
+        .map_err(|_| "No memory for ext2 mount")?).map_err(|_| "Mount registration failed")?;
     // Registration, which can be refused, precedes activation's s_state
     // write (E1-15 review M2).
     if let Err(error) = fs.activate("home") {
@@ -2590,7 +2581,7 @@ fn mount_explicit_device(
     mount::register(mount::MountPoint::new(
         point.id, path, "ext2", adapter::Ext2Adapter::mount_flags(&fs, point.flags),
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
-    ))?;
+    )?)?;
     // Registration, which can be refused, precedes activation's s_state
     // write (E1-15 review M2).
     if let Err(error) = fs.activate(point.path) {
@@ -2743,10 +2734,11 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
         crate::fs::vfs::Report::State => {
             let guard = read_mount(pin)?;
             let fs = guard.as_ref().ok_or("Missing mount")?;
+            fs.device.close();
             fs.device.write_back().map_err(block_group::device_error("Failed to flush filesystem"))?;
             let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(block_group::device_error("Failed to read disk state"))?;
             writeln!(text, "{} mounted={}", name,
-                if sb.s_state == 0 { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
+                if sb.s_state == 0 || sb.needs_replay() { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
                 .map_err(|_| "No memory for ext2 report")?;
         }
     }

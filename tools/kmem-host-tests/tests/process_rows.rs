@@ -46,6 +46,19 @@ fn a_row_that_finds_no_memory_is_refused_before_the_table_changes() {
     // One for each row, and more for the times the table itself grew.
     assert!(refused > 100);
 
+    // The room past the rows goes back, or stays when the smaller table is refused.
+    rows.reserve_place().unwrap();
+    assert_eq!(fail_alloc::fail_nth(0, || rows.release_spare()), (false, true));
+    assert!(rows.release_spare() && rows.len() == 100);
+    assert!(allocates_nothing(|| assert!(rows.release_spare())));
+
+    // A queue keeps its order.
+    let mut queue: std::collections::VecDeque<u64> = (0..100).collect();
+    queue.rotate_left(60);
+    queue.truncate(50);
+    assert!(fallible::keep_queue_room(&mut queue, 52) && queue.capacity() == 52);
+    assert!(queue.iter().copied().eq((60..100).chain(0..10)));
+
     // Exec, which can no longer fail, gives a thread's row its leader's number.
     assert_eq!(rows.remove(&3), Some([3; 8]));
     assert!(allocates_nothing(|| {

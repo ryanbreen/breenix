@@ -274,6 +274,7 @@ pub struct Entry<B> {
 }
 
 impl<B> Entry<B> {
+    /// ENOMEM without the memory for it.
     pub fn new(
         id: usize,
         path: Vec<u8>,
@@ -283,8 +284,10 @@ impl<B> Entry<B> {
         root: u64,
         cover: Option<InodeKey>,
         parent: Option<InodeKey>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Errno> {
+        let state = MountState::new(id, flags, || {});
+        let filesystem = Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) };
+        Ok(Self {
             id,
             space: INITIAL,
             device_id: id as u64,
@@ -303,13 +306,13 @@ impl<B> Entry<B> {
             tied: false,
             propagation: Propagation::Private,
             custody: None,
-            state: Held::Named(Arc::new(MountState::new(id, flags, || {}))),
-            filesystem: Arc::new(Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) }),
+            state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
+            filesystem: Arc::try_new(filesystem).map_err(|_| Errno(ENOMEM))?,
             ending: None,
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
-        }
+        })
     }
 
     /// The mount's state, which a detached mount without users has no more.
@@ -1157,7 +1160,27 @@ impl<B> MountTable<B> {
         if self.is_covered(entry) || !force && (entry.is_ending() || !entry.unused()) {
             return Err(Errno(EBUSY));
         }
-        Ok(self.entries.remove(at))
+        Ok(self.taken_out(at))
+    }
+
+    #[cfg(test)]
+    pub fn room(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    /// The mount at `at`, out of the table. The table gives back the room of the
+    /// copies that ended namespaces had, when there is memory to move the others.
+    fn taken_out(&mut self, at: usize) -> Entry<B> {
+        let entry = self.entries.remove(at);
+        let room = 2 * self.entries.len().max(8);
+        if self.entries.capacity() > 2 * room {
+            let mut smaller = Vec::new();
+            if smaller.try_reserve_exact(room).is_ok() {
+                smaller.append(&mut self.entries);
+                self.entries = smaller;
+            }
+        }
+        entry
     }
 
     /// Whether a filesystem would end with mount `id` if it were unmounted now: EBUSY while
@@ -1198,7 +1221,7 @@ impl<B> MountTable<B> {
         if self.is_covered(&self.entries[at]) {
             return Err(Errno(EBUSY));
         }
-        Ok(Some(self.entries.remove(at)))
+        Ok(Some(self.taken_out(at)))
     }
 
     /// The filesystem of mount `id`, which `take` left, goes on at the time `now`, and so do

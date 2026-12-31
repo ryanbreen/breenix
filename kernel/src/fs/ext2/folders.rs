@@ -149,11 +149,20 @@ impl Ext2Fs {
     /// those in `data` that have none.
     pub(super) fn drop_index(&mut self, ino: u32, inode: &mut Ext2Inode, data: (usize, &mut [u8])) -> Result<(), &'static str> {
         let nodes = self.nodes(ino, inode, (data.0, &*data.1))?;
+        // With a journal the two are one step, and this is a whole state before it.
+        let (is_journaled, count) = (self.device.is_journaled(), nodes.places.len());
+        if is_journaled && !self.device.has_room_beside(count) {
+            self.device.close();
+            self.device.make_room_beside(count).map_err(device_error(NOT_WRITTEN))?;
+            if !self.device.has_room_beside(count) {
+                return Err(NOT_WRITTEN);
+            }
+        }
         if inode.i_flags & EXT2_INDEX_FL != 0 {
             let mut plain = *inode;
             plain.i_flags &= !EXT2_INDEX_FL;
             plain.i_links_count = counted(self.links(inode)?);
-            if let Err(error) = self.write_inode(ino, &plain).and_then(|()| self.sync()) {
+            if let Err(error) = self.write_inode(ino, &plain).and_then(|()| if is_journaled { Ok(()) } else { self.sync() }) {
                 if self.write_inode(ino, inode).is_err() {
                     self.fail_writes();
                 }
@@ -168,7 +177,7 @@ impl Ext2Fs {
         drop(self.dir_names.take(inode));
         let size = self.superblock.block_size();
         for ((index, block), bytes) in nodes.places.iter().zip(nodes.blocks.chunks_exact(size)) {
-            let written = if self.device.has_room() { Ok(()) } else { self.device.make_room() }
+            let written = if is_journaled || self.device.has_room() { Ok(()) } else { self.device.make_room() }
                 .and_then(|()| write_ext2_block_as(self.device.as_ref(), Role::Alone, *block, size, bytes));
             if let Err(error) = written {
                 // Its names are all there, but some blocks have no checksum.

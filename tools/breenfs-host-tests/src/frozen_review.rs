@@ -1014,6 +1014,11 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
         _ => super::measurement::ReplayMode::Away,
     };
     super::measurement::set_replay_mode(&fs, mode);
+    // std lists a thread-local's destructor at its first use, which allocates
+    // and cannot fail: that is before the sweep, not a point of it.
+    super::measurement::on_snapshot_sync(None);
+    super::measurement::on_snapshot_synced(None);
+    super::measurement::on_part_copy(None);
     if matches!(case, Sweep::Edit(NamespaceEdit::DeleteRoot)) {
         fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
     }

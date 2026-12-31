@@ -245,7 +245,7 @@ pub fn unlisted() -> &'static crate::mount_table::MountPin {
     PIN.get_or_init(|| {
         let mut table = crate::mount_table::MountTable::new();
         let id = table.allocate_id().unwrap();
-        table.insert(crate::mount_table::Entry::new(id, b"/".to_vec(), "fixture", MountFlags::default(), (), 1, None, None)).unwrap();
+        table.insert(crate::mount_table::Entry::new(id, b"/".to_vec(), "fixture", MountFlags::default(), (), 1, None, None).unwrap()).unwrap();
         table.pin(id).unwrap()
     })
 }

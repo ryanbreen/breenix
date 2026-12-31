@@ -325,6 +325,8 @@ pub mod task {
         }
     }
 
+    pub use crate::first_use;
+
     /// `ktcptimerd` does not start: the checks run its pass themselves.
     pub mod kthread {
         pub struct KthreadHandle;
@@ -333,7 +335,7 @@ pub mod task {
                 2
             }
         }
-        pub fn kthread_run<F: FnOnce() + Send + 'static>(
+        pub fn service<F: FnOnce() + Send + 'static>(
             _func: F,
             _name: &str,
         ) -> Result<KthreadHandle, ()> {
@@ -453,7 +455,11 @@ pub mod ipc {
 // Host fixture threads have no kernel preemption depth.
 pub mod sync {
     pub use spin::Mutex as SpinLock;
+    pub use spin::Mutex as SleepLock;
 }
+
+#[path = "../../../kernel/src/task/first_use.rs"]
+pub mod first_use;
 
 pub mod socket;
 

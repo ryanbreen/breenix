@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 static NOW: AtomicU64 = AtomicU64::new(1);
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Orphans of the case end without a pause.
+static ORPHANS: AtomicBool = AtomicBool::new(false);
 fn monotonic_ns() -> Option<i128> {
     if STOPPED.load(Ordering::SeqCst) {
         None
@@ -74,6 +76,13 @@ mod process {
                 Ok(Fd(8))
             }
             9 => Err(Error),
+            -1 if ORPHANS.load(Ordering::SeqCst) => Ok(Fd(40)),
+            // Two orphans of the case that runs, and then the case.
+            -1 => {
+                static LEFT: AtomicU64 = AtomicU64::new(3);
+                let left = LEFT.fetch_sub(1, Ordering::SeqCst);
+                Ok(Fd(if left == 1 { 11 } else { 40 + left }))
+            }
             10 => {
                 STOPPED.store(true, Ordering::SeqCst);
                 Ok(Fd(0))
@@ -120,6 +129,7 @@ fn frozen_observation_and_dead_child_are_bounded() {
     screen::start(1);
     let waited = wait_exit(
         7,
+        false,
         Some(1),
         10,
         &mut || {},
@@ -133,11 +143,12 @@ fn frozen_observation_and_dead_child_are_bounded() {
     assert!(NOW.load(Ordering::SeqCst) >= 120_000_000_001);
     screen::finish(NOW.load(Ordering::SeqCst));
     let start = monotonic_ns();
-    let waited = wait_exit(7, start, 1000, &mut || {}, None, None, None, None, None);
+    let waited = wait_exit(7, false, start, 1000, &mut || {}, None, None, None, None, None);
     assert!(matches!(waited,Waited::TimedOut(ms) if ms>=1000));
     assert!(NOW.load(Ordering::SeqCst) < 122_000_000_000);
     let waited = wait_exit(
         8,
+        false,
         start,
         1000,
         &mut || {},
@@ -155,6 +166,7 @@ fn reports_and_wait_errors_are_preserved() {
     let start = monotonic_ns();
     let published = wait_exit(
         7,
+        false,
         start,
         10,
         &mut || {},
@@ -165,9 +177,15 @@ fn reports_and_wait_errors_are_preserved() {
         None,
     );
     assert!(matches!(published,Waited::Published(bytes) if bytes == [7; 24]));
-    let failed = wait_exit(9, start, 10, &mut || {}, None, None, None, None, None);
+    let failed = wait_exit(9, false, start, 10, &mut || {}, None, None, None, None, None);
     assert!(matches!(failed, Waited::Failed(Error)));
-    let stopped = wait_exit(10, start, 10, &mut || {}, None, None, None, None, None);
+    let adopting = wait_exit(11, true, start, 10, &mut || {}, None, None, None, None, None);
+    assert!(matches!(adopting, Waited::Exited(0)));
+    ORPHANS.store(true, Ordering::SeqCst);
+    let late = wait_exit(11, true, monotonic_ns(), 10, &mut || {}, None, None, None, None, None);
+    assert!(matches!(late, Waited::TimedOut(ms) if (10..20).contains(&ms)));
+    ORPHANS.store(false, Ordering::SeqCst);
+    let stopped = wait_exit(10, false, start, 10, &mut || {}, None, None, None, None, None);
     assert!(matches!(stopped, Waited::ClockStopped(0)));
     STOPPED.store(false, Ordering::SeqCst);
 }

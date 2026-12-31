@@ -75,7 +75,9 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
     ]),
     category("new-disk", "A person makes a file system on a new disk and mounts it", &[
         case("breenfs-made-here", "A BreenFS made here is found by its name, keeps a file over a remount, and is not replaced unasked", new_disk::breenfs_made_here),
-        case("ext4-told-read-only", "mount says that an ext4 becomes read-only, why, and what to do", new_disk::ext4_told_read_only),
+        case("ext4-made-here", "An ext4 made here without options is written, filled to its end, and whole after that", new_disk::ext4_made_here),
+        case("ext4-room-of-deleted", "On a full ext4, a write to an open file and a new folder have the room of a file that was just deleted", new_disk::ext4_room_of_deleted),
+        case("ext4-told-read-only", "mount says that an ext4 with a feature that is not written becomes read-only, why, and what to do", new_disk::ext4_told_read_only),
         case("partition-beside-mounted", "With one partition mounted, its disk takes a new table and another partition, and refuses each write to the mounted one", new_disk::partition_beside_a_mounted_one),
     ]),
     category("test-root", "Every suite runs with the test root on the copy-on-write filesystem", &[

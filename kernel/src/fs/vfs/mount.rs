@@ -419,7 +419,8 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
         0,
         None,
         parent,
-    );
+    )
+    .expect("virtual mount");
     if path == "/dev" && kind == "devfs" {
         entry.device_id = DEVFS_DEVICE;
     }
@@ -435,15 +436,17 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
 // Fill their named covers from registered parent roots in either boot order.
 fn attach_virtual_parents(table: &mut MountTable<Backend>) {
     let named = |m: &&MountPoint| m.is_boots_own() && at_name(m);
-    let parents: Vec<_> = table.iter().filter(named)
-        .filter_map(|m| {
+    // One at a time, since a mount(2) without memory comes here too.
+    loop {
+        let next = table.iter().filter(named).find_map(|m| {
             let slash = m.path.iter().rposition(|b| *b == b'/')?;
             let parent_path = if slash == 0 { b"/".as_slice() } else { &m.path[..slash] };
             let parent = table.iter().find(|p| p.space == INITIAL && p.path == parent_path)?;
-            Some((m.id, (parent.id, parent.root)))
-        }).collect();
-    for (id, parent) in parents {
-        table.get_mut(id).expect("registered virtual mount").parent = Some(parent);
+            let parent = Some((parent.id, parent.root));
+            (m.parent != parent).then_some((m.id, parent))
+        });
+        let Some((id, parent)) = next else { break };
+        table.get_mut(id).expect("registered virtual mount").parent = parent;
     }
 }
 
@@ -1035,7 +1038,8 @@ pub fn bind_home_if_unmounted() {
         home,
         Some((native, home)),
         Some((native, root)),
-    );
+    )
+    .expect("home bind");
     entry.custody = Some(pin);
     // A bind is of the same device (`bind_source`).
     entry.source = source;

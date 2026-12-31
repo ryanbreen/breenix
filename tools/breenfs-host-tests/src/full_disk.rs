@@ -214,7 +214,13 @@ fn the_room_of_a_deleted_file_is_there_for_the_next_write() {
         }
         v.unlink(names[0]).unwrap();
         if round % 2 == 0 {
-            let (_, available) = v.df();
+            // df counts a delete when it has finished, which the worker may do.
+            let offers = || v.df().1;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while offers() * (BS as u64) < whole - MIB as u64 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let available = offers();
             assert!(available * BS as u64 >= whole - MIB as u64, "round {round}: df offers {available} blocks of {}", whole / BS as u64);
         }
         let node = v.create(names[1]).unwrap();

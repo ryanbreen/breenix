@@ -1318,7 +1318,10 @@ fn limit() {
         wait(two);
         go.put(0);
         wait(one);
-        sleep_ms(50);
+        // Linux ends it a little after the wait, and Breenix with the wait.
+        if !cfg!(target_os = "breenix") {
+            sleep_ms(50);
+        }
         let three = child(|| {
             say!("after the first's end {}", r(unshare(NEWUSER)));
             0

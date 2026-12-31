@@ -73,6 +73,10 @@ mod images;
 mod ext4_images;
 mod replayed;
 mod written;
+mod journaled;
+mod own_blocks;
+mod grown;
+mod trees;
 
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]
@@ -82,6 +86,11 @@ mod mapped_transfer_tests;
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
 mod short_memory;
+#[cfg(test)]
+#[path = "../../test-support/own_process.rs"]
+mod own_process;
+#[cfg(test)]
+use own_process::in_own_process;
 mod stopped;
 mod repairs;
 mod durability;

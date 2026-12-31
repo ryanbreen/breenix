@@ -82,6 +82,9 @@ impl Ext2Fs {
             .ok_or("Inode already unlinked")?;
         target_after.update_timestamps(false, false, true);
         let links = target_after.i_links_count;
+        if links == 0 {
+            self.join_list(target_inode_num, &mut target_after)?;
+        }
 
         // The name goes first; the count it held falls after it is gone.
         let mut writes = Vec::new();
@@ -108,6 +111,7 @@ impl Ext2Fs {
         self.commit_writes(&writes, "Failed to write directory entry removal")?;
         self.dir_names.put_removed(names, &records, &image, size);
         if links == 0 {
+            self.note_listed(target_inode_num)?;
             handle.object.orphan.store(true, Ordering::Release);
             // The last observer queues reclamation; writers settle pending
             // allocations under space pressure before trying new allocation.
@@ -245,6 +249,7 @@ impl Ext2Fs {
         let mut target_after = target_inode;
         target_after.i_links_count = 0;
         target_after.update_timestamps(false, false, true);
+        self.join_list(target_inode_num, &mut target_after)?;
 
         // Held from before the disk changes, so the zero-link inode can be
         // handed to the finalizer afterwards without allocating.
@@ -280,6 +285,7 @@ impl Ext2Fs {
         self.commit_writes(&writes, "Failed to write directory removal")?;
         self.dir_names.put_removed(names, &records, &parent_image, size);
         drop(self.dir_names.take(&target_inode));
+        self.note_listed(target_inode_num)?;
 
         handle.object.orphan.store(true, Ordering::Release);
         match handle.release_sole() {

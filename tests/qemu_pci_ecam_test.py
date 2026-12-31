@@ -77,7 +77,11 @@ struct MmioBus { config: usize, bar0: usize }
 struct Watchdog<T>(T);
 impl<T> Watchdog<T> {
     fn new(bus: T) -> Self { Self(bus) }
+    fn previous_expired(&self) -> bool { true }
 }
+mod fs { pub mod devfs { pub mod watchdog {
+    pub fn record_boot_status(expired: bool) { assert!(expired); }
+} } }
 #[path = "@ROOT@/kernel/src/drivers/i6300esb_discover.rs"]
 mod probe;
 fn main() {
