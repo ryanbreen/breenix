@@ -568,7 +568,8 @@ fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
 }
 
 // DEV-250(2a): with stock far above the hold, a one-ROOT volume reports
-// main's availability less at most the hold's blocks, and an ordinary
+// main's availability less at most the hold's blocks and what the next small
+// change needs beside its data, and an ordinary
 // metadata grant up to that figure is admitted.
 #[test]
 fn single_root_statfs_is_main_less_at_most_the_hold() {
@@ -580,7 +581,7 @@ fn single_root_statfs_is_main_less_at_most_the_hold() {
     let main = state.reservations.available(state.durable.free_blocks);
     let hold = (state.durable.global_reserve / 4).max(floor);
     assert!(units > 2 * hold, "the image must start far above the hold: {units} units, hold {hold}");
-    assert!(available <= main && main - available <= 4 * hold,
+    assert!(available <= main && main - available <= 4 * hold + state.room_beside(u64::MAX),
         "f_bavail {available} against main's {main}, hold {hold}");
     let estimate = Estimate { fs_levels: available / 8, ..Estimate::default() };
     let grant = state.reserve_namespace(estimate, Operation::Allocate).unwrap();

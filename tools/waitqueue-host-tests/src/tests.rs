@@ -1,6 +1,6 @@
 //! Brief B1's deterministic tests against the production event queue.
 
-use crate::budget::with_budget;
+use crate::budget::{reclaim_with, with_budget};
 use crate::event_queue::{EventQueue, PrepareOutcome};
 use crate::model::{interleavings, End, Event, Model, State};
 use std::cell::Cell;
@@ -382,6 +382,47 @@ fn out_of_memory_at_reservation_changes_nothing() {
     assert!(!queue.has_waiters(&model));
     assert_eq!(model.state(W), State::Running);
     assert!(!model.masked());
+}
+
+/// Defect: the list grew under its lock. With no memory for that, the allocation
+/// reclaimed some, and what it freed woke the threads of the same queue: the CPU
+/// waited for its own lock forever.
+#[test]
+fn a_full_queue_grows_into_a_reclaim_that_wakes_it() {
+    use std::{rc::Rc, sync::mpsc, time::Duration};
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        for wakes in [false, true] {
+            let all = Rc::new((Model::with_threads(&[W]), EventQueue::new()));
+            let (model, queue) = &*all;
+            let reclaimed = Rc::new(Cell::new(false));
+            let (freed, woken) = (reclaimed.clone(), all.clone());
+            reclaim_with(move || {
+                freed.set(true);
+                if wakes {
+                    woken.1.wake_all_deferred(&woken.0);
+                } else {
+                    assert!(woken.1.has_waiters(&woken.0));
+                }
+            });
+            // Others take what room there is.
+            assert!(queue.add(model, 100));
+            let mut other = 100;
+            let mut outcome = PrepareOutcome::Mismatch;
+            while !reclaimed.get() {
+                other += 1;
+                queue.finish(model);
+                outcome = with_budget(0, || queue.prepare_checked(model, None, || true));
+                assert!(reclaimed.get() || queue.take(model, W) && queue.add(model, other));
+            }
+            // Those that it woke left room.
+            let expected = if wakes { PrepareOutcome::Queued } else { PrepareOutcome::OutOfMemory };
+            assert_eq!((outcome, queue.contains(model, W)), (expected, wakes));
+            assert!(!model.masked());
+        }
+        done.send(()).unwrap();
+    });
+    ended.recv_timeout(Duration::from_secs(20)).expect("the queue waits for its own lock, or an assertion failed");
 }
 
 /// B1 requirement 6 after each way a wait ends: wake, timeout, signal, a

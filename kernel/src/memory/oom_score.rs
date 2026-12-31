@@ -9,6 +9,42 @@
 //!
 //! The module has no kernel dependency.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// Pages that a thread has taken off a list or out of a process to give their
+/// memory back, and that are not free yet. No list shows them, and the thread can
+/// lose its CPU while it has them.
+///
+/// An allocation can come here, with any lock held, so nobody is woken: whoever
+/// waits for these looks again after each short sleep.
+pub struct Leaving {
+    pages: AtomicU64,
+}
+
+/// Those of reclaim (`file_map::hold_isolated`) and of swap (`paging::Counted`).
+pub static LEAVING: Leaving = Leaving::new();
+
+impl Leaving {
+    pub const fn new() -> Self {
+        Self { pages: AtomicU64::new(0) }
+    }
+
+    /// `pages` more are taken. Called while the lock is held that they are taken under.
+    pub fn take(&self, pages: usize) {
+        self.pages.fetch_add(pages as u64, Ordering::SeqCst);
+    }
+
+    /// `pages` of them are settled: each is free by now, or back where it was.
+    pub fn settle(&self, pages: usize) {
+        self.pages.fetch_sub(pages as u64, Ordering::SeqCst);
+    }
+
+    /// Whether there are any. If not, those there were are free to be found.
+    pub fn any(&self) -> bool {
+        self.pages.load(Ordering::SeqCst) != 0
+    }
+}
+
 /// What one that insists had for its tries, which was not enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tried {
@@ -122,23 +158,33 @@ impl Requests {
     }
 }
 
+/// How long memory that is on its way has to come free.
+pub const SOON_NS: u64 = 200_000_000;
+
 /// What a turn of `oomd` needs from the kernel.
 pub trait Turn {
+    fn now(&mut self) -> u64;
     /// Whether a request for one frame finds one.
     fn finds_a_frame(&mut self) -> bool;
     /// How many frames are free now.
     fn free(&mut self) -> u64;
     /// How many of the processes that were ended have given their memory back.
     fn endings(&mut self) -> u64;
-    /// Whether memory is on its way, from a process that is gone or from `swapd`.
+    /// Whether memory is on its way, from a process that is gone, from reclaim, or
+    /// from `swapd`.
     fn is_coming(&mut self) -> bool;
-    /// Wait a short time for memory to come free. Whether it did.
-    fn wait(&mut self) -> bool;
+    /// Whether memory was said to have come free since the turn began. Not all that
+    /// comes free is (`Leaving`).
+    fn came_free(&mut self) -> bool;
+    /// Sleep for a moment.
+    fn pause(&mut self);
     /// End the process with the most points. False when nobody is left to end.
     fn end_one(&mut self) -> bool;
 }
 
-/// Find out whether memory came free, and otherwise end a process.
+/// Find out whether memory came free, and otherwise end a process. Every process
+/// that is ended for its memory is ended here, and only once none is on its way, or
+/// what is has not come within `SOON_NS`.
 ///
 /// One free frame ends the turn of a fault that has just begun to ask. It can
 /// need more than one, and then gives back what it got and asks again, until it
@@ -148,22 +194,34 @@ pub trait Turn {
 /// (`Tried::may_try`). For that it returns the count of endings, and what is free
 /// (`Requests::let_try`).
 pub fn turn(kernel: &mut impl Turn, insist: Option<Tried>) -> Option<(u64, u64)> {
-    let try_again = match insist {
-        Some(tried) if kernel.endings() == tried.endings => {
-            let free = kernel.free();
-            if tried.may_try(free) {
-                return Some((tried.endings, free));
+    let until = kernel.now() + SOON_NS;
+    loop {
+        let coming = kernel.is_coming();
+        match insist {
+            Some(tried) if kernel.endings() == tried.endings => {
+                let free = kernel.free();
+                if tried.may_try(free) {
+                    return Some((tried.endings, free));
+                }
             }
-            false
+            Some(_) => return None,
+            None if kernel.finds_a_frame() || kernel.came_free() => return None,
+            None => {}
         }
-        Some(_) => true,
-        // Not every frame that comes free ends the wait: look once more.
-        None => kernel.finds_a_frame() || (kernel.is_coming() && (kernel.wait() || kernel.finds_a_frame())),
-    };
-    if !try_again && !kernel.end_one() {
+        // What was on its way before the look can be free since, and what is now can
+        // have been taken during it.
+        if kernel.now() >= until || !(coming || kernel.is_coming()) {
+            break;
+        }
+        kernel.pause();
+    }
+    if !kernel.end_one() {
         // A process that is on its way out, or one that gives memory back by
         // itself, can still help.
-        kernel.wait();
+        let until = kernel.now() + SOON_NS;
+        while !kernel.came_free() && kernel.now() < until {
+            kernel.pause();
+        }
     }
     None
 }

@@ -356,7 +356,7 @@ mod guest_space;
 /// DEV-357(3a): files-io's statfs cases compute f_bavail from the inputs the
 /// state row reports and require equality. On this one-ROOT volume some free
 /// blocks hold no node once files are written, so what is free less the
-/// reserve and the charge is not the reported count.
+/// reserve, the charge, and what a small change needs is not the reported count.
 #[test]
 fn the_state_row_reports_statfs_inputs() {
     let device = journalled();
@@ -370,7 +370,7 @@ fn the_state_row_reports_statfs_inputs() {
         let free = space.free + space.pending;
         assert_eq!((free, space.reserve), (stats.free_blocks, 4096), "{when}: {text}");
         assert_eq!(space.available().unwrap(), stats.available_blocks, "{when}: {text}");
-        assert_eq!(stats.available_blocks < free - space.reserve - space.charged, binds,
+        assert_eq!(stats.available_blocks < free - space.reserve - space.charged - space.beside, binds,
             "{when}: whether some free blocks hold no node: {text}");
     };
     check(&fs, "fresh mount", false);

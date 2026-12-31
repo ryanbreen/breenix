@@ -6,9 +6,10 @@
 use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
+use crate::memory::oom_score;
 use crate::memory::file_map::{
     activate_inactive, advise_dontneed, bind, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
-    page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
+    is_free, page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
     quarantine_frames, reclaim, MmapFlags, PageDaemon, ProcessId, ProcessPageTable, Protection, RangeEnd, VirtAddr, Vma,
     EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
 };
@@ -405,6 +406,103 @@ fn a_cache_dropped_during_an_isolation_is_freed_after_it() {
     assert!(!cache.alive(), "the cache outlived the isolation");
 }
 
+/// Memory that is short, for `oom_score::turn`: only the frames `wanted` can come
+/// free.
+struct Short<'a> {
+    wanted: &'a [u64],
+    began: std::time::Instant,
+    /// How long the turn waits at most, in place of `SOON_NS`.
+    patience: std::time::Duration,
+    /// Says when a wait begins, or that a process was ended.
+    says: &'a std::sync::mpsc::Sender<bool>,
+    found: bool,
+    ended: bool,
+}
+impl oom_score::Turn for Short<'_> {
+    fn finds_a_frame(&mut self) -> bool {
+        self.found = self.wanted.iter().any(|&pfn| is_free(pfn));
+        self.found
+    }
+    fn free(&mut self) -> u64 { 0 }
+    fn endings(&mut self) -> u64 { 0 }
+    fn is_coming(&mut self) -> bool { oom_score::LEAVING.any() }
+    fn came_free(&mut self) -> bool { false }
+    fn now(&mut self) -> u64 {
+        (self.began.elapsed().as_secs_f64() / self.patience.as_secs_f64() * oom_score::SOON_NS as f64) as u64
+    }
+    fn pause(&mut self) {
+        let _ = self.says.send(false);
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+    fn end_one(&mut self) -> bool {
+        self.ended = true;
+        let _ = self.says.send(true);
+        true
+    }
+}
+
+/// Reclaim a file's four pages, `dirty` or not, and have another thread run
+/// production's turn for a fault that finds no frame, from when the scan has
+/// judged the pages and let go of the lists' lock. The scan goes on when that thread waits, or, if it is `stuck`, when
+/// it ended a process. Returns whether the thread ended one, and found a frame.
+fn short_during_a_scan(id: usize, dirty: bool, stuck: bool) -> (bool, bool) {
+    let (fs, made) = files(id, &[b"last"], &[4]);
+    let node = fs.open(made[0].0).unwrap();
+    let store = bind_host(node.clone(), made[0].1.len() as u64, true, true, true);
+    for page in 0..4 { store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap(); }
+    drop(store);
+    if !dirty { fs.fsync(&node, false).unwrap(); }
+    let wanted: Vec<u64> = (0..4).map(|page| node.map.cached_frame(page).unwrap()).collect();
+    let patience = std::time::Duration::from_millis(if dirty || stuck { 50 } else { 20_000 });
+    let (go, begin) = std::sync::mpsc::channel::<()>();
+    let (says, heard) = std::sync::mpsc::channel();
+    let asker = std::thread::spawn(move || {
+        begin.recv().unwrap();
+        let mut short = Short { wanted: &wanted, began: std::time::Instant::now(), patience, says: &says, found: false, ended: false };
+        oom_score::turn(&mut short, None);
+        (short.ended, short.found)
+    });
+    let judged = node.clone();
+    let mut begun = false;
+    fill_window::on_judged(Some(Box::new(move |_| {
+        // The first batch can keep the pages, for their references.
+        if begun || !dirty && cached(&judged) != 0 { return; }
+        begun = true;
+        go.send(()).unwrap();
+        while !heard.recv().unwrap() && stuck {}
+    })));
+    quarantine_frames(true);
+    let report = reclaim(64, true);
+    quarantine_frames(false);
+    fill_window::on_judged(None);
+    assert_eq!(report.freed, if dirty { 0 } else { 4 }, "{report:?}");
+    asker.join().unwrap()
+}
+
+/// Defect: a scan took the last pages off the lists and lost its CPU before their
+/// frames were free. A fault found no frame, no list showed a page, and nothing said
+/// that memory was coming, so a process was ended although memory was about to
+/// be free.
+#[test]
+fn a_fault_waits_for_the_pages_that_a_scan_holds() {
+    own_lru_pool();
+    assert_eq!(short_during_a_scan(3_406_031, false, false), (false, true));
+}
+
+/// Pages that a scan puts back, and those of a scan that does not go on, put the
+/// end of a process off by one short wait.
+#[test]
+fn a_fault_does_not_wait_forever_for_the_pages_that_a_scan_holds() {
+    own_lru_pool();
+    assert_eq!(short_during_a_scan(3_406_032, true, false), (true, false));
+    assert_eq!(short_during_a_scan(3_406_033, false, true), (true, false));
+    // Each scan counts its pages back.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while oom_score::LEAVING.any() {
+        assert!(std::time::Instant::now() < end, "pages are still counted as leaving");
+    }
+}
+
 /// The shrinker's work is bounded by its target plus one batch (E1 7.3):
 /// over 200 pages a binding covers, a target of 10 looks at no more than 10
 /// pages plus one batch and frees none. Its lock is taken with `try_lock`
@@ -690,12 +788,55 @@ fn a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list() {
 fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
     let mut daemon = PageDaemon::new();
     let wants = || [PAGES_PER_HOLD, 0];
-    let mut early = Vec::new();
+    let mut waits = Vec::new();
     for _ in 0..2 {
-        let ran = daemon.round(wants, |ready| early.push(ready()), |_, _| 0);
+        let ran = daemon.round(wants, || false, |ready, period| waits.push((ready(), period)), |_, _| 0, || {});
         assert_eq!(ran, Some(0), "the round's pass");
     }
-    assert_eq!(early, [true, false], "the rounds' early wake conditions");
+    assert_eq!(waits, [(true, false), (false, true)], "the rounds' early wake conditions, and whether they wait a period");
+}
+
+/// Defect: the daemon slept 200 ms after each pass, whatever the pass freed, and
+/// a writer fills the frames it freed in 10. Only a look with nothing to free, or
+/// one that a refused request alone called for, is followed by a period's wait.
+#[test]
+fn the_page_daemon_waits_no_period_after_a_pass_that_freed_pages() {
+    let mut daemon = PageDaemon::new();
+    let mut waits = Vec::new();
+    for (want, refused) in [(64, false), (0, false), (64, true), (0, true), (64, false), (0, false)] {
+        daemon.round(|| [want], || refused, |_, period| waits.push(period), |_, want| want, || {});
+    }
+    assert_eq!(waits, [false, false, false, false, true, false]);
+}
+
+/// Defect: with no page to free, the frames of the path cache counted as pages that a
+/// pass had freed. Lookups on another CPU filled the cache again at once, so the daemon
+/// emptied it round after round without a rest, and said that memory was coming.
+#[test]
+fn the_page_daemon_rests_while_only_the_path_cache_gives_memory_back() {
+    const PERIOD: u64 = 200;
+    let mut daemon = PageDaemon::new();
+    let clock = std::cell::Cell::new(0);
+    let (mut looks, mut released) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let ran = daemon.round(
+            || [PAGES_PER_HOLD, PAGES_PER_HOLD],
+            || true,
+            |early, stalled| {
+                if stalled && !early() {
+                    clock.set(clock.get() + PERIOD);
+                }
+                looks.push(clock.get());
+            },
+            |_, _| 0,
+            // It holds as much again each time.
+            || released.push(clock.get()),
+        );
+        // What `page_daemon_looks` and `may_reclaim` answer from.
+        assert_eq!(ran, Some(0), "the round says that it freed pages");
+    }
+    assert_eq!(looks, [0, PERIOD, 2 * PERIOD, 3 * PERIOD]);
+    assert_eq!(released, looks);
 }
 
 /// With only zone 1 (Normal) under pressure, the daemon's pass reclaims
@@ -707,16 +848,16 @@ fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
 fn the_page_daemon_reclaims_each_pressured_zone_alone() {
     let mut daemon = PageDaemon::new();
     let mut passes = Vec::new();
-    daemon.round(|| [0, 64], |_| {}, |zones, want| {
+    daemon.round(|| [0, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
-    });
+    }, || panic!("the passes freed pages"));
     assert_eq!(passes, [(1..2, 64)], "the passes with only Normal under pressure");
     passes.clear();
-    daemon.round(|| [32, 64], |_| {}, |zones, want| {
+    daemon.round(|| [32, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
-    });
+    }, || panic!("the passes freed pages"));
     assert_eq!(passes, [(0..1, 32), (1..2, 64)], "the passes with both zones under pressure");
 }
 

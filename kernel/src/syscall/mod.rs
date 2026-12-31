@@ -705,6 +705,25 @@ pub fn fatal_signal_pending() -> bool {
     })
 }
 
+/// Whether a signal that ends the current thread's process is pending: a SIGKILL, or
+/// one that the process does not catch. For a wait that other signals do not end.
+/// Takes the process manager's lock when a signal is pending.
+pub fn ending_signal_pending() -> bool {
+    if fatal_signal_pending() {
+        return true;
+    }
+    if !signal_wait_signals().is_some_and(|signals| signals.mirror.interrupting(&signals)) {
+        return false;
+    }
+    let Some(tid) = signal_wait_thread() else { return false };
+    let mut guard = crate::process::manager();
+    let row = guard.as_mut().and_then(|manager| manager.find_process_by_thread_mut(tid));
+    row.is_some_and(|(_, row)| {
+        row.signals.collect_timer_signals(&row.itimers);
+        crate::signal::delivery::fatal_default_signal(row).is_some()
+    })
+}
+
 /// The current thread's signal state, when its return-work hint says a
 /// signal or a stop may be waiting for it (`signal_wait_thread`).
 fn signal_wait_signals() -> Option<alloc::sync::Arc<crate::signal::ThreadSignals>> {

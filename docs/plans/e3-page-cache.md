@@ -1145,7 +1145,9 @@ section 7.3). <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-ca
 ### 12.4 The page daemon and direct reclaim
 
 - **The page daemon** is one kernel thread. It parks on the zones' pressure flags (E1 5.3, set when a zone
-  crosses `low`). When woken, it scans until every zone is at `high`, or until a full pass frees nothing. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
+  crosses `low`). When woken, it scans until every zone is at `high`, or until a full pass frees nothing.
+  Only after a pass that freed nothing does it wait 200 ms before it looks again. Before that wait it lets
+  go of the files and directories that only the path cache holds, which does not count as a pass that freed. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
   - Each pass also checks the dirty share of the inactive tail. When dirty pages make up more than half of
     the candidates it skipped, it asks their mounts to freeze, so the next pass finds them clean.
   - From E3-13 it also harvests accessed bits for the inactive tail's mapped pages through the reverse map,
@@ -2658,9 +2660,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-6, an observer's adoption (4.2).** An open file drops its clean pages and Holes that no binding
   covers and no claim holds (`drop_unbound_clean`), and a kept cache no VNode holds goes whole, because
   before E3-11 a bound page cannot be refilled by its fault.
-- **E3-6, the page daemon (12.4).** It reads the zones' pressure flags every 200 ms and reclaims back to
+- **E3-6, the page daemon (12.4).** It read the zones' pressure flags every 200 ms and reclaimed back to
   `high`, rather than waiting for a wake from the allocator, because the allocator crosses `low` inside
-  allocations that may not wake a thread; the allocator's slow path runs the shrinker itself. A retaining
+  allocations that could not wake a thread then; now the zone that comes under pressure wakes it
+  (`task::nudge`). The allocator's slow path runs the shrinker itself. A retaining
   filesystem's service start registers the shrinker and starts the daemon. It does not ask mounts to freeze
   for dirty pages, because before E3-8 the dirty cache pages are mapped stores the writeback service
   already writes back. <!-- claim-lint:ok: kernel/src/memory/file_map.rs page_daemon and start_page_daemon, a design record of this PR. -->

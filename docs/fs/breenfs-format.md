@@ -219,9 +219,9 @@ transaction, and one split per level. The transaction also holds space-tree node
 per allocated node or extent), at most min(changes × (space height + 1), 2 × space nodes + space height). A failed
 reservation returns ENOSPC with nothing changed. New data and new names leave `global_reserve` (clamp(floor(total_blocks/200),
 4096, 262144) blocks) free, or more where the recovery of a volume with one root needs it. Half of that serves
-changes that give back what they take, and the rest serves operations that free space. `f_bavail` excludes it and
-outstanding reservations. A write over blocks that a snapshot shares needs new blocks. A commit that runs out of space is a bug:
-the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
+changes that give back what they take, and the rest serves operations that free space. `f_bavail` excludes it,
+outstanding reservations, and what the next small change needs beside its data (breenfs-design.md 2.8). A write over
+blocks that a snapshot shares needs new blocks. A commit that runs out of space is a bug: the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.8, not a measured result. -->
 
 ### 2.9 Limits, features and versions
 

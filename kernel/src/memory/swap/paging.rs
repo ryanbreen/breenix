@@ -13,6 +13,7 @@ use crate::memory::fault_ahead::MAX_RUN;
 use crate::memory::file_map::{Access, FaultOutcome};
 use crate::memory::frame_allocator::{acquire_leaf_mapping, zone_of};
 use crate::memory::oom;
+use crate::memory::oom_score::LEAVING;
 use crate::memory::process_memory::{make_cow_flags, LeafBatch, ProcessPageTable};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::signal::constants::{SIGBUS, SIGSEGV};
@@ -57,13 +58,31 @@ fn swappable(vma: &Vma) -> bool {
         && vma.reservation == 0
 }
 
+/// `LEAVING` counts a page for as long as this lives. A page can take the last slot,
+/// and then nobody asks `swapd` for a pass. So it is counted before it has one:
+/// whoever finds no slot left finds the count.
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        LEAVING.take(1);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        LEAVING.settle(1);
+    }
+}
+
 /// A page on its way to the device.
-#[derive(Clone, Copy)]
 struct Out {
     entry: Entry,
     frame: u64,
     /// Where it was mapped.
     address: u64,
+    _counted: Counted,
 }
 
 /// Pages taken out of an address space, on their way to the device. The batch
@@ -92,7 +111,7 @@ impl Drop for Batch {
 
 impl Batch {
     pub fn new() -> Self {
-        Self { pages: [None; BATCH], held: 0, zones: ANY_ZONE, refused: false, spare: Spare::default(), looked: 0 }
+        Self { pages: [const { None }; BATCH], held: 0, zones: ANY_ZONE, refused: false, spare: Spare::default(), looked: 0 }
     }
 
     /// Whether pages are left that the device had no memory to take. They are
@@ -145,6 +164,7 @@ impl Batch {
             {
                 continue;
             }
+            let counted = Counted::new();
             let Some(entry) = AREAS.lock().take(number(frame)) else {
                 self.refused = true;
                 break;
@@ -160,7 +180,7 @@ impl Batch {
                 continue;
             };
             leaves.push(leaf);
-            self.keep(Out { entry, frame: number(frame), address });
+            self.keep(Out { entry, frame: number(frame), address, _counted: counted });
         }
         leaves.flush_keeping_frames();
         at
@@ -225,6 +245,8 @@ impl Batch {
                 freed += usize::from(!super::is_shared(frame));
                 super::free(frame);
             }
+            // Its frame is free, so it is no longer counted.
+            drop(out);
         }
         if freed != 0 {
             oom::note_freed();
