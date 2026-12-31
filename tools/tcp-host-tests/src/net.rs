@@ -255,6 +255,11 @@ pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4], _: Wish) -> Option<usize> {
     crate::harness::batch_limit()
 }
 
+/// Whether the route's device has no room, as the harness sets it.
+pub fn is_full(_: ip::Ip, _: ip::Ip, _: [u8; 4], _: Wish) -> bool {
+    crate::harness::device_full()
+}
+
 /// Route the production transport head and fragments to the selected test wire.
 pub fn send_tcp_fragments(
     src: [u8; 4],

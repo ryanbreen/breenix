@@ -182,6 +182,18 @@ pub(super) fn transmit(frame: &[u8]) -> Result<(), &'static str> {
     sent
 }
 
+/// Whether the port that a connection's segments leave by has no room, `head` being such a
+/// frame's start with only its addresses and ports in place. Where the plan goes by more,
+/// whether no port has.
+pub(super) fn is_full(head: &[u8]) -> bool {
+    let full = |port: &u8| ports::is_full(Link::Ethernet(*port));
+    let plan = plan();
+    match plan.picks_by_ports(head) {
+        Some(port) => full(&port),
+        None => plan.ports().iter().all(full),
+    }
+}
+
 /// Whether each port that carries gathers a frame from a head and fragments, which goes by
 /// one of them.
 pub(super) fn gathers() -> bool {
@@ -205,8 +217,8 @@ pub(super) fn transmit_fragments(
     };
     let port = Link::Ethernet(port);
     let sent = ports::transmit_fragments(port, head, fragments, offload);
-    if !matches!(sent, Err(OffloadError::Unsupported(_))) {
-        super::count_sent(port, head.len() + fragments.len(), sent.is_ok());
+    if sent.is_ok() {
+        super::count_sent(port, head.len() + fragments.len(), true);
     }
     sent
 }

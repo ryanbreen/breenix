@@ -455,6 +455,10 @@ fn a_connection_keeps_to_its_port() {
         let plan = Plan::unpack(end.plan().pack());
         assert_eq!(plan, end.plan());
         let [port] = *plan.picks(frame, || panic!("a turn")) else { panic!("not one port") };
+        // TCP asks for the port before there is a frame, with the addresses and ports alone.
+        let mut bare = frame.to_vec();
+        bare.iter_mut().take(12).for_each(|byte| *byte = 0);
+        assert_eq!(plan.picks_by_ports(&bare), (hash == 1).then_some(port));
         port
     };
     let (layer2, layer34, layer23) = (0, 1, 2);

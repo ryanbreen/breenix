@@ -256,8 +256,8 @@ pub fn receive_counters() -> ReceiveCounters {
 }
 
 /// Set when a connection has come into `ConnTable::output`: one that holds output it
-/// could not send, data or a FIN that IP output refused, or data a newly opened
-/// peer window lets out, or owes an ACK at the end of the receive pass
+/// could not send, data that waits for room in the device or a FIN that IP output
+/// refused, or data a newly opened peer window lets out, or owes an ACK at the end of the receive pass
 /// (`TcpConnection::output_due`). `drain_deferred_tx` runs its output again.
 static TX_RETRY: AtomicBool = AtomicBool::new(false);
 /// The connections whose output IP refuses before a pass over them gives up.
@@ -271,7 +271,7 @@ pub fn tcp_wake_rejected() -> u64 {
 /// did. One that IP refuses goes to the end, for the next pass. Called after
 /// process_rx() completes and after each round of loopback delivery.
 pub fn drain_deferred_tx() {
-    if !TX_RETRY.swap(false, Ordering::AcqRel) {
+    if !TX_RETRY.swap(false, Ordering::SeqCst) {
         return;
     }
     let mut left = usize::MAX;
@@ -1280,6 +1280,8 @@ pub struct TcpConnection {
     rtx_deadline_ms: u64,
     /// Consecutive timeouts without progress.
     retries: u32,
+    /// `begin_again` has sent the SYN since the last of them.
+    begun_again: bool,
     /// Window probes sent since the peer's window shut, for their backoff.
     probes: u32,
     /// When a segment without data outside the window was last answered.
@@ -1715,6 +1717,7 @@ impl TcpConnection {
             rtt_probe: None,
             rtx_deadline_ms: 0,
             retries: 0,
+            begun_again: false,
             probes: 0,
             unwanted_ack_ms: None,
             snd_up: None,
@@ -2124,6 +2127,18 @@ impl TcpConnection {
         sent
     }
 
+    /// Whether the device has no room for `seg`, whose data or FIN then stays queued: nothing is
+    /// built for a card that would refuse it. The second look is for room that came
+    /// before `drain_deferred_tx` could know that someone waits for it.
+    fn must_wait(&self, seg: &Segment) -> bool {
+        let [[a, b], [c, d]] = [seg.src_port, seg.dst_port].map(u16::to_be_bytes);
+        let full = || wire::is_full(seg.src_ip, seg.dst_ip, [a, b, c, d], seg.marks.wish);
+        full() && {
+            TX_RETRY.store(true, Ordering::SeqCst);
+            full()
+        }
+    }
+
     fn output_data(
         &self,
         seg: &Segment,
@@ -2132,6 +2147,9 @@ impl TcpConnection {
         mss: Option<u16>,
     ) -> Result<(), super::BatchError> {
         use super::BatchError;
+        if self.must_wait(seg) {
+            return Err(BatchError::Refused);
+        }
         if let Some(fragments) = self.tx_buffer.gather(offset, len) {
             let mut head = Head::new();
             let header = head.prepend(TCP_HEADER_MIN_SIZE);
@@ -2317,7 +2335,7 @@ impl TcpConnection {
         }
         if self.fin_queued && !self.fin_in_flight() && !self.fin_acked {
             let seg = self.segment(self.send_next, TcpFlags::fin_ack());
-            if !transmit(&seg, &[], [&[], &[]]) {
+            if self.must_wait(&seg) || !transmit(&seg, &[], [&[], &[]]) {
                 return false;
             }
             self.record_window(&seg);
@@ -2802,25 +2820,41 @@ impl TcpConnection {
         }
     }
 
+    /// Send the SYN again. False when IP output refused it.
+    fn send_syn(&mut self) -> bool {
+        let seg = self.segment(self.send_initial, TcpFlags::syn());
+        let mut stack = [0; SYN_OPTION_CAPACITY];
+        let options = syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
+        let sent = transmit(&seg, options, [&[], &[]]);
+        if sent {
+            self.record_window(&seg);
+        }
+        sent
+    }
+
+    /// The peer answered our SYN for an older connection between these ports, in
+    /// TIME_WAIT say, to which its number belonged. Our reset has ended that one, so
+    /// the SYN goes again now (RFC 9293 3.5.1, Figure 9, line 7): it was not lost, and
+    /// there is no timeout to wait for. A peer that keeps the old one all the same,
+    /// or did not get the reset, is asked again when the timer says so.
+    fn begin_again(&mut self) {
+        if !core::mem::replace(&mut self.begun_again, true) && self.send_syn() {
+            self.last_send_ms = now_ms();
+            self.restart_retransmit();
+            TX_SYN_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
+            count_resend(None);
+        }
+    }
+
     /// Send the SYN or SYN+ACK again as it was, and back off.
     fn resend_syn(&mut self, now: u64) {
-        let sent = if self.state == TcpState::SynSent {
-            let seg = self.segment(self.send_initial, TcpFlags::syn());
-            let mut stack = [0; SYN_OPTION_CAPACITY];
-            let options = syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
-            let sent = transmit(&seg, options, [&[], &[]]);
-            if sent {
-                self.record_window(&seg);
-            }
-            sent
-        } else {
-            self.send_syn_ack()
-        };
+        let sent = if self.state == TcpState::SynSent { self.send_syn() } else { self.send_syn_ack() };
         if sent {
             TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
             TX_SYN_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
             count_resend(Some(Resend::Timeout));
         }
+        self.begun_again = false;
         self.rtt_probe = None;
         self.retries += 1;
         self.rto_ms = self.backed_off(1);
@@ -3899,7 +3933,7 @@ fn snapshot<T>(
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
 /// `retransmit_timeouts` counts timer expiries, those of a peer that went away
 /// included, as Linux's TCPTimeouts does. `syn_retransmits` are the ones of a
-/// handshake, and `timeout_aborts` the connections they ended (TCPSynRetrans and
+/// handshake, after a timeout or the end of an older connection (`begin_again`), and `timeout_aborts` the connections they ended (TCPSynRetrans and
 /// TCPAbortOnTimeout there), and `time_wait_overflows` is TCPTimeWaitOverflow. `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
 /// repairs, holes SACK blocks show, tail probes, and resends after a timeout;
@@ -4768,6 +4802,7 @@ fn handle_syn_sent(conn: &mut TcpConnection, header: &TcpHeader) {
         // is one.
         if !header.flags.rst {
             conn.send_reset_at(header.ack_num);
+            conn.begin_again();
         }
         return;
     }

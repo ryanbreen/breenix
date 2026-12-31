@@ -294,6 +294,36 @@ fn a_record_answers_as_the_connection_did() {
     assert_eq!(tcp_bind_port(net.here, 20_000, false), Ok(()));
 }
 
+/// A peer that keeps an older connection whatever this end says (RFC 1337 has reasons to)
+/// gets the SYN again once for each time that the timer allows, and no storm.
+#[test]
+fn an_older_connection_that_stays_gets_one_more_syn_for_each_timeout() {
+    let _clock = harness::lock(1000);
+    for net in nets() {
+        let _fixture = Fixture::new();
+        let id = net.connect(20_000).unwrap();
+        let first = harness::take_sent(20_000).pop().unwrap();
+        for _ in 0..2 {
+            for (n, sent) in [(0, 2), (1, 1), (2, 1)] {
+                let old = first.seq.wrapping_sub(50 + n);
+                let answer = net.deliver(&id, 7_000, old, TcpFlags::ack(), &[]);
+                assert_eq!(answer.len(), sent);
+                assert_eq!((answer[0].flags, answer[0].seq), (TcpFlags::rst().to_byte(), old));
+                if let Some(syn) = answer.get(1) {
+                    assert_eq!((syn.flags, syn.seq, syn.mss), (first.flags, first.seq, first.mss));
+                }
+            }
+            let due = run_timers().unwrap();
+            assert!(harness::take_sent(20_000).is_empty());
+            harness::advance(due - now());
+            run_timers();
+            assert_eq!(harness::take_sent(20_000).len(), 1);
+        }
+        net.deliver(&id, 100, first.seq.wrapping_add(1), TcpFlags::syn_ack(), &[]);
+        assert_eq!(tcp_get_state(&id), Some(TcpState::Established));
+    }
+}
+
 fn now() -> u64 {
     harness::now_ms()
 }

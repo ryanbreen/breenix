@@ -289,6 +289,36 @@ fn count_sent(link: interface::Link, bytes: usize, taken: bool) {
     }
 }
 
+/// Whether the device by which a TCP segment from `src` to `dst`, another host, leaves has
+/// no room for it. `ports` is its first four bytes. A true answer turns false before the
+/// next `tcp::drain_deferred_tx`.
+pub(super) fn is_full(src: ip::Ip, dst: ip::Ip, ports: [u8; 4], wish: Wish) -> bool {
+    if !ports::any_full() {
+        return false;
+    }
+    let link = link_toward(src, dst, wish);
+    if ports::card(link) != Some(ports::Card::Bond) {
+        return ports::is_full(link);
+    }
+    let mut frame = [0; ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE + 4];
+    let (head, packet) = frame.split_at_mut(ethernet::ETHERNET_HEADER_SIZE);
+    let (kind, size) = if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
+        packet[0] = 0x45;
+        packet[9] = ipv4::PROTOCOL_TCP;
+        packet[12..16].copy_from_slice(&src);
+        packet[16..20].copy_from_slice(&dst);
+        (ethernet::ETHERTYPE_IPV4, ipv4::IPV4_HEADER_MIN_SIZE)
+    } else {
+        packet[6] = ipv6::TCP;
+        packet[8..24].copy_from_slice(&src.as_v6());
+        packet[24..40].copy_from_slice(&dst.as_v6());
+        (ethernet::ETHERTYPE_IPV6, ipv6::HEADER_SIZE)
+    };
+    head[12..].copy_from_slice(&kind.to_be_bytes());
+    packet[size..size + 4].copy_from_slice(&ports);
+    bond::is_full(&frame)
+}
+
 /// The addressing of an interface that does not use DHCP.
 struct StaticConfig {
     ip_addr: [u8; 4],
@@ -1721,7 +1751,8 @@ fn gathers(link: interface::Link) -> bool {
 }
 
 /// Send a packet in parts by the port `link` to `mac`, with `tso_mss` as one
-/// TCPv4 segmentation request.
+/// TCPv4 segmentation request. One that a full device refuses is not counted as
+/// dropped: TCP keeps the data, and sends it when there is room.
 fn send_gathered(
     link: interface::Link,
     mac: &[u8; 6],
@@ -1739,8 +1770,8 @@ fn send_gathered(
     );
     let offload = tso_mss.map(|mss| TxOffload::Tcp4 { mss });
     let sent = ports::transmit_fragments(link, head.bytes(), fragments, offload);
-    if !matches!(sent, Err(OffloadError::Unsupported(_))) {
-        count_sent(link, head.bytes().len() + fragments.len(), sent.is_ok());
+    if sent.is_ok() {
+        count_sent(link, head.bytes().len() + fragments.len(), true);
     }
     sent.map_err(|e| match e {
         OffloadError::Unsupported(_) => BatchError::Unavailable,

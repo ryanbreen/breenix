@@ -6,10 +6,16 @@
 //! softirq's reclaim makes the queue available again.
 use virtio_net_host_tests::device::{self, f, Config};
 use virtio_net_host_tests::drivers::virtio::net_mmio;
+use virtio_net_host_tests::net::ports;
 use virtio_net_host_tests::support::tcp_frame;
 
 fn tx_interrupts() -> u32 {
     device::with(|d| d.queues[1].interrupts)
+}
+
+/// Whether TCP waits for room.
+fn full() -> bool {
+    ports::FULL.load(std::sync::atomic::Ordering::SeqCst) != 0
 }
 
 #[test]
@@ -45,5 +51,23 @@ fn a_full_transmit_queue_becomes_available_without_receive_traffic() {
     assert_eq!(net_mmio::reclaim_tx_completed(0), 128);
     device::with(|d| d.hold_tx = false);
     net_mmio::transmit(0, &frame).expect("transmit after reclaim");
+
+    // Who waits for room hears of it once a quarter is free, and each completion until
+    // then interrupts: nothing else would look.
+    device::with(|d| {
+        d.complete_tx(1, 256);
+        d.hold_tx = true;
+    });
+    assert_eq!(net_mmio::reclaim_tx_completed(0), 129);
+    assert!(!full());
+    while net_mmio::transmit(0, &frame).is_ok() {}
+    assert!(full());
+    for (more, room) in [(1, false), (62, false), (1, true)] {
+        let before = tx_interrupts();
+        device::with(|d| d.complete_tx(1, more));
+        assert_eq!(tx_interrupts(), before + 1);
+        assert_eq!(net_mmio::reclaim_tx_completed(0), more);
+        assert_eq!(full(), !room);
+    }
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

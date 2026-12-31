@@ -208,3 +208,33 @@ fn an_unacceptable_acknowledgement_is_answered_now_and_then() {
     }
     pair.settle();
 }
+
+/// Defect: a client that got the port of a connection just ended, whose bytes had run
+/// ahead of the clock that numbers begin from (RFC 6528), waited a second to connect.
+/// The server's TIME_WAIT took the SYN for an old one, and the reset that its answer
+/// drew ended that, but the SYN went again only by its timer.
+#[test]
+fn a_port_used_again_at_once_connects_without_a_wait() {
+    let _serial = harness::lock(13_000_000);
+    let (client, server) = (43_011, 43_012);
+    let size = tcp::DEFAULT_RCVBUF;
+    let listener = tcp::tcp_listen(LOOPBACK_IP, server, 4, ProcessId(1), true, 64, size, 0, None).unwrap();
+    let again = || harness::stat("syn_retransmits");
+    let before = again();
+    for turn in 0..3 {
+        let near = tcp::tcp_connect([0; 4], client, LOOPBACK_IP, server, ProcessId(1), 64, size).unwrap();
+        settle([client, server]);
+        assert!(tcp::tcp_is_established(&near), "connection {turn}");
+        let far = tcp::tcp_accept_socket(listener).expect("accept").expect("a connection");
+        let pair = Pair { ends: [near, far] };
+        assert_eq!(tcp::tcp_sendmsg(&near, &[0x5a; 5_000], false), Ok(5_000));
+        pair.settle();
+        assert_eq!(pair.read(1), 5_000);
+        for end in [far, near] {
+            tcp::tcp_close(&end).unwrap();
+            pair.settle();
+        }
+    }
+    assert_eq!(again(), before + 2);
+    tcp::tcp_unlisten(listener);
+}

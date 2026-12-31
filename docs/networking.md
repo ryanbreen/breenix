@@ -467,6 +467,16 @@ was after something changed, so what came and went at once is not told of, and a
 router that only renews its route is not either. While nobody listens, nothing is
 compared.
 
+## A full network card
+
+A connection may send more at once than the send queue of a card holds: 64 frames with a
+BCM5720. The card's driver says when the queue is full, and when it has room again
+(`ports::note_full`). Until then TCP keeps its data and a FIN, and builds nothing. A reset, or a
+timeout without an answer, ends the connection and what waits with it. What a full card
+refuses all the same is counted as dropped in `/proc/net/dev`: a datagram, whose sender gets
+ENOBUFS, or a lone acknowledgment. An e1000, an RTL8139, and virtio-net on x86-64 do not
+say it, so there TCP offers a segment again when something has arrived, or its timer is over.
+
 ## Many connections and sockets
 
 A connection, a port, a listener, and a UDP socket are each found by a key, and what
@@ -489,8 +499,11 @@ A port in TIME_WAIT is used again as follows:
 
 - bind(2) with SO_REUSEADDR takes it, if the socket that had it also set that.
 - A peer may connect again from the same port with a SYN beyond all that it has sent
-  before (RFC 9293 section 3.6.1, and RFC 6191). An older SYN is a late one: it draws an
-  acknowledgment of the old connection, and nothing begins.
+  before (RFC 9293 section 3.6.1, and RFC 6191). An older SYN may be a late one: it draws an
+  acknowledgment of the old connection, and nothing begins. A peer that is connecting answers
+  that with a reset, which ends the wait, and sends its SYN again at once (section 3.5.1,
+  Figure 9). As a client Breenix does so once for each time that its timer would, and
+  `syn_retransmits` counts it.
 - When the 60 seconds are over the port is free, also if a program kept the socket open for
   some of them after its shutdown(2). While the socket is open, it keeps the port.
 - The peer's last FIN again has the 60 seconds begin again. No other segment does: one outside
