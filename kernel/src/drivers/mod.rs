@@ -25,7 +25,9 @@ pub mod hidraw;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;
 pub mod pci;
+pub(crate) mod usb_config;
 pub(crate) mod usb_inventory;
+pub mod usbfs;
 pub mod xhci;
 #[cfg(target_arch = "x86_64")]
 pub mod rtl8139;

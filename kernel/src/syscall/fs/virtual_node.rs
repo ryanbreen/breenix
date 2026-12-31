@@ -60,7 +60,10 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
             fill_pty_slave_stat(&mut st, &pair);
             return Ok((st, SyntheticNode::Slave(pair)));
         }
-        _ if path == "/dev/bus" || path.starts_with("/dev/bus/") => fill_proc(&mut st, path)?,
+        _ if path == "/dev/bus" || path.starts_with("/dev/bus/") => match procfs::bus::lookup(path) {
+            Some(procfs::bus::Node::Descriptors(address)) => crate::drivers::usbfs::fill_stat(&mut st, address),
+            _ => fill_proc(&mut st, path)?,
+        },
         _ if path == "/sys" || path.starts_with("/sys/") => {
             let node = procfs::sysfs::lookup(path).ok_or(ENOENT as u64)?;
             st.st_dev = procfs::sysfs::DEVICE;

@@ -62,8 +62,8 @@ pub const BUS_USB: u32 = 3;
 pub struct About {
     pub vendor: u16,
     pub product: u16,
-    /// The root port and the interface.
-    pub port: u8,
+    /// Where the device is plugged in, and the interface.
+    pub path: super::usb_config::Path,
     pub interface: u8,
     /// Its maker's and its own names, and its serial number.
     pub name: String,
@@ -77,7 +77,7 @@ impl About {
         use core::fmt::Write;
         let mut place = String::new();
         place.try_reserve_exact(24).map_err(|_| ENOMEM)?;
-        write!(place, "usb-xhci-{}/input{}", self.port, self.interface).map_err(|_| ENOMEM)?;
+        write!(place, "usb-xhci-{}/input{}", self.path, self.interface).map_err(|_| ENOMEM)?;
         Ok(place)
     }
 }

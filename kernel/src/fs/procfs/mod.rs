@@ -771,6 +771,11 @@ impl ProcEntryType {
             || matches!(self, ProcEntryType::Sysfs(node) if node.link())
     }
 
+    /// Whether the entry is a USB device's node, below /dev/bus.
+    pub fn is_device(&self) -> bool {
+        matches!(self, Self::Bus(bus::Node::Descriptors(_)))
+    }
+
     /// Check if this is a directory
     pub fn is_directory(&self) -> bool {
         if let Self::Bus(node) = self { return node.directory(); }

@@ -125,6 +125,74 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/drivers/usb_config.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "endpoints"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve(1)."
+  },
+  {
+   "file": "kernel/src/drivers/usbfs/desk.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "Desk::claim",
+    "Desk::next",
+    "Desk::open",
+    "Desk::submit"
+   ],
+   "status": "converted",
+   "reason": "Desk::new reserves room for all that there can be, and each push stays within it: FILES files, the device's interfaces, and MOST requests."
+  },
+  {
+   "file": "kernel/src/drivers/usbfs/mod.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "File::open",
+    "Request::finish",
+    "copy_in"
+   ],
+   "status": "converted",
+   "reason": "prepare reserves FILES sessions, File::open reserves room for MOST finished URBs before the file is there, and copy_in resizes after a try_reserve_exact of the same length."
+  },
+  {
+   "file": "kernel/src/drivers/xhci/hub.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "Controller::branch_at",
+    "Controller::hub_reads"
+   ],
+   "status": "converted",
+   "reason": "branch_at pushes after a try_reserve(1), and hub_reads puts the device back into the room that it was taken from."
+  },
+  {
+   "file": "kernel/src/drivers/xhci/programs.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "Controller::ask",
+    "Controller::control_ended",
+    "Controller::end_programs",
+    "Controller::open_pipes",
+    "Controller::unhalt",
+    "Pipe::begin",
+    "Pipe::take",
+    "Programs::keep"
+   ],
+   "status": "converted",
+   "reason": "ask and Pipe::begin push to rings, which are fixed pages. control_ended and Pipe::take resize within the length that the request reserved. end_programs and unhalt put back what they took out. open_pipes and keep reserve first."
+  },
+  {
    "file": "kernel/src/fs/notify/mod.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -171,6 +239,28 @@
    ],
    "status": "converted",
    "reason": "The report grows a TryString, and its name buffer has a fixed size."
+  },
+  {
+   "file": "kernel/src/fs/procfs/sysfs.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read or a listing below /sys",
+   "rollback": "before any bytes are returned",
+   "functions": [
+    "Live::usb_devices"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve(1)."
+  },
+  {
+   "file": "kernel/src/fs/procfs/sysfs_usb.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read or a listing below /sys",
+   "rollback": "before any bytes are returned",
+   "functions": [
+    "Usb::bytes"
+   ],
+   "status": "converted",
+   "reason": "The copy follows a try_reserve_exact of its length."
   },
   {
    "file": "kernel/src/fs/vfs/exec.rs",
@@ -772,7 +862,7 @@
   {
    "file": "kernel/src/drivers/usb_inventory.rs",
    "owner": "E1-19",
-   "error": "none to a caller: a string that cannot be reserved is left out of the inventory (decode returns None)",
+   "error": "the attach fails (\"no room for it in memory\") and is tried again as any that memory was refused for",
    "rollback": "before the decoded string replaces the device's empty one",
    "functions": [
     "decode"
@@ -936,6 +1026,19 @@
    ],
    "status": "converted",
    "reason": "#3891: try_reserve(config.len()) secures the inventory's copy of the configuration descriptor before extend_from_slice."
+  },
+  {
+   "file": "kernel/src/drivers/xhci/mod.rs",
+   "owner": "E1-19",
+   "error": "the call's errno, or the driver's own error",
+   "rollback": "before the controller, or the desk, has it",
+   "functions": [
+    "Controller::abort_command",
+    "Controller::address",
+    "Controller::publish_device"
+   ],
+   "status": "converted",
+   "reason": "The first two push to the command ring, which is a fixed page. publish_device reserves the drivers' names first."
   },
   {
    "file": "kernel/src/drivers/xhci/platform.rs",
@@ -2481,18 +2584,6 @@
    "site": "raw.extend_from_slice( &pci::pci_read_config_dword(bus, dev, func, offset as u8).to_le_bytes(), )",
    "status": "converted",
    "reason": "#3891: the Config arm reserves the 64- or 256-byte configuration header with try_reserve_exact before the per-dword extends, which then stay within it."
-  },
-  {
-   "file": "kernel/src/fs/procfs/bus.rs",
-   "owner": "E1-20",
-   "error": "ENOMEM on a /dev/bus/usb descriptor read",
-   "rollback": "before any descriptor bytes are returned",
-   "functions": [
-    "Node::read"
-   ],
-   "site": "raw.extend_from_slice(&device.raw)",
-   "status": "converted",
-   "reason": "The Descriptors(n) arm copies the device's cached descriptors into a fresh buffer on each read: try_reserve_exact(device.raw.len()) comes first, so a refusal returns ENOMEM before any bytes, and extend_from_slice then stays within the reservation."
   },
   {
    "file": "kernel/src/fs/procfs/holds.rs",

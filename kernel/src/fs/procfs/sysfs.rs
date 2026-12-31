@@ -175,6 +175,34 @@ impl Facts for Live {
         }
         Ok(())
     }
+
+    fn usb_devices(&self, each: &mut dyn FnMut(&layout::UsbDevice<'_>)) -> Result<(), i32> {
+        use crate::drivers::{usb_config, usbfs, xhci};
+        for device in (1..=127).filter_map(xhci::usb_device) {
+            let path = super::text::render(format_args!("{}", device.path))?;
+            let configuration = device.configuration();
+            let mut interfaces = Vec::new();
+            for raw in usb_config::interfaces(configuration) {
+                let raw = <[u8; 9]>::try_from(&raw[..9]).map_err(|_| EIO)?;
+                interfaces.try_reserve(1).map_err(oom)?;
+                interfaces.push((raw, device.driver(raw[2])));
+            }
+            let (major, minor) = usbfs::numbers(device.address);
+            each(&layout::UsbDevice {
+                address: device.address,
+                major,
+                minor,
+                path: &path,
+                speed: device.speed,
+                ports: device.ports,
+                descriptors: &device.raw,
+                strings: device.strings.each_ref().map(String::as_str),
+                configuration,
+                interfaces: &interfaces,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The node `path` names.

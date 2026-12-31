@@ -885,10 +885,12 @@ fn open_virtual(
     if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode, through, opened) {
         return result;
     }
-    // The descriptor nodes use the same read-only, per-open snapshot
-    // and directory machinery as procfs, also under /dev/bus.
-    if crate::fs::procfs::bus::lookup(path).is_some() {
-        return handle_procfs_open(path, flags, through, opened);
+    // The nodes use the same read-only, per-open snapshot and directory machinery
+    // as procfs, also under /dev/bus. A USB device's is a device.
+    match crate::fs::procfs::bus::lookup(path) {
+        Some(crate::fs::procfs::bus::Node::Descriptors(address)) => return open_usb(address, flags, opened),
+        Some(_) => return handle_procfs_open(path, flags, through, opened),
+        None => {}
     }
     match path {
         "/dev" => return handle_devfs_directory_open(flags, through, opened),
@@ -911,6 +913,23 @@ fn open_virtual(
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     handle_procfs_open(path, flags, through, opened)
+}
+
+/// Open a USB device's node (`drivers::usbfs`) for root, and one that is a reader for
+/// smart cards for the seat's owner too.
+fn open_usb(address: u8, flags: u32, opened: &mut Acted) -> SyscallResult {
+    if flags & O_DIRECTORY != 0 {
+        return SyscallResult::Err(super::errno::ENOTDIR as u64);
+    }
+    let admission = match current_file_credentials() {
+        Ok(cred) => crate::fs::devfs::seat::admit(&cred),
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let Some(admission) = admission else { return SyscallResult::Err(super::errno::EACCES as u64) };
+    match crate::drivers::usbfs::File::open(address, admission, flags & 3 != O_RDONLY) {
+        Ok(object) => install_object(object, flags, None, None, opened),
+        Err(errno) => SyscallResult::Err(errno as u64),
+    }
 }
 
 // A metadata-only description. Native files use the descriptor's namespace
@@ -2789,6 +2808,10 @@ fn access_resolved(
                 return result;
             }
             if let Some(node) = resolved.virtual_path().and_then(crate::fs::procfs::bus::lookup) {
+                if matches!(node, crate::fs::procfs::bus::Node::Descriptors(_)) {
+                    let may = cred.may(crate::drivers::usbfs::attrs(), mode);
+                    return if may { SyscallResult::Ok(0) } else { SyscallResult::Err(EACCES as u64) };
+                }
                 return if mode & 2 != 0 || (!node.directory() && mode & 1 != 0) {
                     SyscallResult::Err(EACCES as u64)
                 } else { SyscallResult::Ok(0) };
@@ -3967,6 +3990,7 @@ fn handle_procfs_getdents64(
                 _ => match crate::fs::procfs::directory_child(dir_path, name, pids) {
                     Some(entry) if entry.is_directory() => (entry.inode(), DT_DIR),
                     Some(entry) if entry.is_link() => (entry.inode(), DT_LNK),
+                    Some(entry) if entry.is_device() => (entry.inode(), DT_CHR),
                     Some(entry) => (entry.inode(), DT_REG),
                     None => (0, DT_REG),
                 },

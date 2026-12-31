@@ -1738,8 +1738,8 @@ and the HID Usage Tables; their comments cite the sections.
   then reports; without it, it disables the port and resets it. `[usb] replug exercise: port <n>: reattached
   <k> of 10 rounds` closes the exercise. The `usb-keyboard` milestone's stages are
   the attach, the detach and the second attach.
-- **Hubs.** The machine's census found its keyboard device on a root port, so there is no hub class driver;
-  a keyboard behind a hub is not attached.
+- **Hubs.** A keyboard behind a hub is attached like one at a port of the machine ([USB](../devices/usb.md)). The
+  replug exercise takes only those at a port of the machine.
 
 The pure parts have host tests in their own files, run with `rustc --edition=2021 --test` on
 `kernel/src/drivers/hid_boot/{report,queue,interface}.rs` and `kernel/src/drivers/xhci/spec.rs`.

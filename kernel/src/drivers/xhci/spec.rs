@@ -309,6 +309,18 @@ pub fn setup_no_data(setup: u64) -> Trb {
 pub fn setup_data_out(setup: u64) -> Trb {
     Trb::new(2, setup, 8, (1 << 6) | (2 << 16))
 }
+/// Setup Stage followed by an IN Data Stage (TRT 3).
+pub fn setup_data_in(setup: u64) -> Trb {
+    Trb::new(2, setup, 8, (1 << 6) | (3 << 16))
+}
+/// IN Data Stage of at most `length` bytes, interrupting on a short packet.
+pub fn data_in(buffer: u64, length: u32) -> Trb {
+    Trb::new(3, buffer, length, (1 << 16) | (1 << 2))
+}
+/// OUT Status Stage, for requests with IN data, interrupting on completion.
+pub fn status_out() -> Trb {
+    Trb::new(4, 0, 0, 1 << 5)
+}
 /// OUT Data Stage of `length` bytes.
 pub fn data_out(buffer: u64, length: u32) -> Trb {
     Trb::new(3, buffer, length, 0)
@@ -385,6 +397,13 @@ pub fn interrupt_out_context(interval: u8, max_packet: u16, burst: u8, ring: u64
     let mut context = interrupt_in_context(interval, max_packet, burst, ring);
     context[1] = context[1] & !(7 << 3) | 3 << 3;
     context
+}
+
+/// The same dwords of a bulk endpoint, EP Type 6 for IN and 2 for OUT: no interval, one
+/// packet a burst, and an Average TRB Length of 3 KiB to begin with (4.14.1.1).
+pub fn bulk_context(reads: bool, max_packet: u16, ring: u64) -> [u32; 5] {
+    let kind = if reads { 6 } else { 2 };
+    [0, (3 << 1) | (kind << 3) | (max_packet as u32) << 16, (ring as u32 & !15) | 1, (ring >> 32) as u32, 3072]
 }
 
 pub fn packet_size(speed: u64, encoded: u8) -> Result<u16, &'static str> {

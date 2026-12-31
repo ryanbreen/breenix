@@ -103,6 +103,65 @@ impl EnumerationError {
     }
 }
 
+/// Memory that a controller can be told of.
+pub(super) trait Pages {
+    fn give_back(self);
+}
+
+/// The owner of pages that the controller was not told of. They go back with it, on every way
+/// out, unless `told` takes them: from then on the controller's slot has them, and they go back
+/// after the slot does.
+pub(super) struct Untold<P: Pages>(Option<P>);
+
+impl<P: Pages> Untold<P> {
+    /// One for each of `sizes`, or none.
+    pub(super) fn all<const N: usize, E>(
+        sizes: [usize; N], mut make: impl FnMut(usize) -> Result<P, E>,
+    ) -> Result<[Self; N], E> {
+        let mut made = [const { Self(None) }; N];
+        for (own, size) in made.iter_mut().zip(sizes) {
+            own.0 = Some(make(size)?);
+        }
+        Ok(made)
+    }
+
+    pub(super) fn told(mut self) -> P {
+        self.0.take().expect("only `told` takes them, and once")
+    }
+}
+
+impl<P: Pages> Drop for Untold<P> {
+    fn drop(&mut self) {
+        if let Some(pages) = self.0.take() {
+            pages.give_back();
+        }
+    }
+}
+
+/// What an enumerated device needs before anybody knows of it.
+pub(super) trait Setup {
+    /// Its boot keyboard, if it has one. A device that fails here is given back, and the error
+    /// is how that ended.
+    fn keyboard(&mut self) -> Result<(), Attach>;
+    /// What else the kernel drives.
+    fn others(&mut self) -> Result<(), &'static str>;
+    /// Tell everybody, or after an error nobody.
+    fn publish(&mut self) -> Result<(), &'static str>;
+    /// Take back all that was set up, with the slot.
+    fn give_back(&mut self, why: &'static str) -> Attach;
+}
+
+/// Set up a device and publish it, or leave nothing of it behind.
+pub(super) fn set_up(device: &mut impl Setup) -> Attach {
+    if let Err(outcome) = device.keyboard() {
+        return outcome;
+    }
+    match device.others().and_then(|()| device.publish()) {
+        Ok(()) => Attach::Settled,
+        Err(error) => device.give_back(error),
+    }
+}
+
 /// The root ports, for the census.
 pub(super) trait Ports {
     fn connected(&mut self, port: u8) -> bool;
