@@ -6,7 +6,8 @@
 //! marks `auto` (`ifup -a`). A file that is not there is a setting nobody
 //! made, and its step is skipped. The kernel configured the network at boot
 //! (its own DHCP or fixed address); this step replaces that only where the
-//! file says so.
+//! file says so. A port that the file gives a fixed address has its DHCP client
+//! ended before that (`fixed_address.rs`).
 //!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
@@ -17,10 +18,18 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
+#[path = "fixed_address.rs"]
+mod fixed_address;
+#[allow(dead_code)] // This step takes only its readers of the interfaces file.
+#[path = "bprefs_helper/netconf.rs"]
+mod netconf;
+
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const INTERFACES_FILE: &str = "/etc/network/interfaces";
 const HOSTNAME: &str = "/bin/hostname";
 const IFUP: &str = "/usr/sbin/ifup";
+/// The kernel's DHCP clients, one section for each port.
+const DHCP: &str = "/proc/breenix/dhcp";
 
 /// The key of this machine's private IPv6 addresses (RFC 7217), which are the
 /// same at each boot because this file is, and where the kernel takes it.
@@ -97,6 +106,21 @@ pub const STEPS: [Step; 2] = [
     Step { file: INTERFACES_FILE, program: IFUP, args: &["-a", "--no-loopback"] },
 ];
 
+/// The ports to which `interfaces` gives a fixed IPv4 address at boot, and whose
+/// DHCP client runs, by the kernel's list `dhcp`.
+fn fixed_ports<'a>(interfaces: &[u8], dhcp: &'a str) -> Vec<&'a str> {
+    let runs = |section: &'a str| {
+        let name = section.lines().find_map(|line| line.strip_prefix("interface: "))?;
+        let has = |wanted| section.lines().any(|line| line == wanted);
+        (has("client: yes") && !has("state: static")).then_some(name)
+    };
+    let fixed = |name: &&str| {
+        let stanza = |line| netconf::opens_inet(line, name) && netconf::words(line).nth(3) == Some(b"static");
+        netconf::marks_auto(interfaces, name) && netconf::lines(interfaces).any(stanza)
+    };
+    dhcp.split("\n\n").filter_map(runs).filter(fixed).collect()
+}
+
 /// Run each step whose file exists and report it on init's output. Returns
 /// false when a step that ran failed.
 pub fn apply_saved_settings() -> bool {
@@ -104,6 +128,14 @@ pub fn apply_saved_settings() -> bool {
     if let Err(error) = keep_ipv6_secret(Path::new(IPV6_SECRET_FILE)) {
         ok = false;
         println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");
+    }
+    let dhcp = fs::read_to_string(DHCP).unwrap_or_default();
+    let fixed = fs::read(INTERFACES_FILE).map_or(Vec::new(), |file| fixed_ports(&file, &dhcp));
+    for port in &fixed {
+        if let Err(error) = fixed_address::end_dhcp(port) {
+            ok = false;
+            println!("[init] network settings: {port}: its DHCP client goes on: {error}");
+        }
     }
     for step in &STEPS {
         if !std::path::Path::new(step.file).exists() {
@@ -120,6 +152,13 @@ pub fn apply_saved_settings() -> bool {
                 ok = false;
                 println!("[init] network settings: {shown}: {e}");
             }
+        }
+    }
+    for port in &fixed {
+        match fixed_address::or_dhcp(port) {
+            Ok(false) => {}
+            Ok(true) => println!("[init] network settings: {port}: no address was set, so DHCP is asked for one"),
+            Err(error) => println!("[init] network settings: {port}: {error}"),
         }
     }
     ok

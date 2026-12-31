@@ -360,10 +360,12 @@ struct Reply {
     rebinding: Option<u32>,
 }
 
-/// Whether the address of `link` is to come from DHCP: also before carrier and
-/// the first exchange, and after a lease expires.
+/// Whether `link` waits for DHCP to give it an address: also before carrier and
+/// the first exchange, and after a lease expires. With any address it is
+/// configured, though its client may go on to get a lease beside that.
 pub fn configuration_required(link: Link) -> bool {
     super::uses_dhcp(link)
+        && super::config().address_on(link).is_none()
         && port(link).is_some_and(|port| port.control.load(Ordering::Acquire) & HELD != HELD_STATIC)
 }
 
@@ -472,6 +474,9 @@ impl Port {
         // With a netmask of 32 bits no other host is on this wire, and a gateway that
         // answers for every address would look like one that has ours.
         if lease.subnet_mask != [255; 4] && !self.probe(mac, lease.ip_addr) {
+            if self.held() {
+                return None;
+            }
             self.event("lease refused: address probe failed; DECLINE", lease);
             let message = build_message(
                 DHCPDECLINE,
@@ -823,7 +828,7 @@ impl Port {
         wait_until(now().saturating_add(u64::from(random % 1_000_000_000)));
         let mut sent = true;
         for _ in 0..3 {
-            if self.conflict.load(Ordering::Acquire) {
+            if self.held() || self.conflict.load(Ordering::Acquire) {
                 break;
             }
             let packet =
@@ -838,12 +843,13 @@ impl Port {
         }
         wait_until(now().saturating_add(2_000_000_000));
         self.probing.store(false, Ordering::Release);
-        sent && !self.conflict.load(Ordering::Acquire)
+        sent && !self.held() && !self.conflict.load(Ordering::Acquire)
     }
 
     /// Broadcast one message and poll the receive ring until the awaited reply
     /// (or, for a REQUEST, a NAK) arrives or `timeout_ms` passes. A retransmission
-    /// keeps a reply that arrived for an earlier copy after that copy's wait.
+    /// keeps a reply that arrived for an earlier copy after that copy's wait. A client
+    /// that was stopped meanwhile sends nothing more.
     fn exchange(
         self,
         mac: [u8; 6],
@@ -852,6 +858,9 @@ impl Port {
         awaited: u8,
         timeout_ms: u64,
     ) -> Option<Reply> {
+        if self.held() {
+            return None;
+        }
         if self.awaited.swap(awaited, Ordering::AcqRel) != awaited {
             let _ = self.take_reply();
         }

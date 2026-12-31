@@ -163,7 +163,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     let came = journey.came(ip.bytes);
     let tell = |packet: &[u8], kind: (u8, u8), word: u32, seen: Option<Seen>| {
         if let Some(packet) = Ipv4Packet::parse(packet) {
-            icmp::tell(&packet, cfg.source(packet.src_ip), kind, word, seen);
+            icmp::tell(&packet, cfg.source(packet.src_ip), kind, word, seen, false);
         }
     };
     let (from, to) = (ip.src_ip, ip.dst_ip);
@@ -244,7 +244,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
     let tell = |kind: (u8, u8), word: u32, seen: Option<Seen>| {
         let from = inet6::source_to(&ip.src, None);
         if let (Some(came), Some(from)) = (Ipv6Packet::parse(came, ip.link), from) {
-            inet6::tell(&came, &from, kind, word, inet6::Sender::about(seen));
+            inet6::tell(&came, &from, kind, word, inet6::Sender::Host(seen));
         }
     };
     if ipv6::never_passes(&ip.src) || ipv6::never_passes(&ip.dst) {

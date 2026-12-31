@@ -646,33 +646,68 @@ fn an_attempt_that_nobody_answered_is_made_again_at_once_when_asked_for() {
     assert_eq!(dhcp::lease(ETH0).map(|lease| lease.ip_addr), Some(ADDRESS));
 }
 
-/// An address that netlink adds (`rtnetlink::new_address`) takes a port without a lease
-/// from DHCP, as SIOCSIFADDR does, and one beside a lease does not.
+/// An address that netlink adds (`rtnetlink::new_address`) never ends a port's client: a
+/// lease comes beside it. Until then the port is configured by it, and nobody waits.
 #[test]
-fn an_address_added_to_a_port_without_a_lease_stops_its_client() {
+fn a_lease_comes_beside_an_address_that_was_added() {
     let _guard = setup();
-    let add = |ip| {
-        let mask = Some([255, 255, 255, 0]);
-        let request = interface::AddressRequest { link: ETH0, ip, mask, peer: None, broadcast: None, label: None };
-        let by_hand = INTERFACES.lock().unwrap().add_address(&request).unwrap();
-        if by_hand {
-            dhcp::hold_static(ETH0);
-            dhcp::forget_lease(ETH0);
-        }
-        by_hand
+    let request = interface::AddressRequest {
+        link: ETH0,
+        ip: BY_HAND,
+        mask: Some([255, 255, 255, 0]),
+        peer: None,
+        broadcast: None,
+        label: None,
     };
-    assert!(!add([198, 51, 100, 8]));
-    assert_eq!((status("state"), dhcp::configuration_required(ETH0)), ("BOUND".into(), true));
     dhcp::request(ETH0, dhcp::Request::Release);
     dhcp::maintain(ETH0, MAC, true);
-    assert!(add(BY_HAND));
-    assert_eq!((status("state"), dhcp::configuration_required(ETH0)), ("static".into(), false));
+    PEER.lock().unwrap().silent = true;
+    dhcp::request(ETH0, dhcp::Request::Renew);
+    dhcp::maintain(ETH0, MAC, true);
+    assert!(dhcp::configuration_required(ETH0));
+    assert_eq!(proc_net::generate_pnp().unwrap(), "#PROTO: DHCP\n");
+
+    INTERFACES.lock().unwrap().add_address(&request).unwrap();
+    assert!(!dhcp::configuration_required(ETH0));
     assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
-    let mut table = INTERFACES.lock().unwrap();
-    for ip in [BY_HAND, [198, 51, 100, 8]] {
-        let request = interface::AddressRequest { link: ETH0, ip, mask: None, peer: None, broadcast: None, label: None };
-        table.delete_address(&request).unwrap();
-    }
+    assert!(dhcp::next_turn(ETH0).is_some(), "its client goes on");
+
+    PEER.lock().unwrap().silent = false;
+    CLOCK.store(dhcp::next_turn(ETH0).unwrap(), Ordering::Relaxed);
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!((status("state"), dhcp::lease(ETH0).map(|lease| lease.ip_addr)), ("BOUND".into(), Some(ADDRESS)));
+    assert!(config().is_local(BY_HAND) && config().is_local(ADDRESS));
+    assert!(proc_net::generate_pnp().unwrap().starts_with("#PROTO: DHCP\n"));
+    INTERFACES.lock().unwrap().delete_address(&request).unwrap();
+}
+
+/// A client that is stopped while an exchange runs neither asks for what it was offered
+/// nor declines it.
+#[test]
+fn a_client_stopped_during_an_exchange_sends_nothing_more() {
+    let _guard = setup();
+    dhcp::request(ETH0, dhcp::Request::Release);
+    dhcp::maintain(ETH0, MAC, true);
+    dhcp::request(ETH0, dhcp::Request::Renew);
+    let sent = PEER.lock().unwrap().sent.len();
+    *DURING_SEND.lock().unwrap() = Some(|| set_by_hand(BY_HAND));
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!(PEER.lock().unwrap().sent.len(), sent + 1, "the DISCOVER alone");
+    assert_eq!((config().ip_addr, status("state")), (BY_HAND, "static".into()));
+
+    // During the REQUEST, whose address another host turns out to have.
+    PEER.lock().unwrap().conflict = true;
+    let sent = PEER.lock().unwrap().sent.len();
+    set_by_hand([0; 4]);
+    dhcp::request(ETH0, dhcp::Request::Renew);
+    *DURING_SEND.lock().unwrap() = Some(|| {
+        *DURING_SEND.lock().unwrap() = Some(|| set_by_hand(BY_HAND));
+    });
+    dhcp::maintain(ETH0, MAC, true);
+    let peer = PEER.lock().unwrap();
+    assert_eq!((peer.sent.len(), peer.declines), (sent + 2, 0));
+    drop(peer);
+    assert_eq!((config().ip_addr, status("state")), (BY_HAND, "static".into()));
 }
 
 #[test]

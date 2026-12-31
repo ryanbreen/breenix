@@ -1156,9 +1156,8 @@ impl Table {
     }
 
     /// Add an address beside those the interface has, for the network with its
-    /// netmask. Returns whether this takes a port from DHCP: beside a lease it does
-    /// not, and without one the port has its address by hand now.
-    pub fn add_address(&mut self, request: &AddressRequest) -> Result<bool, i32> {
+    /// netmask. A port keeps its DHCP client, and a lease then stands beside it.
+    pub fn add_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
         let AddressRequest { link, ip, mask, broadcast, label, peer } = *request;
         let (mask, peer) = (mask.unwrap_or(ALL_ONES), peer.unwrap_or(ip));
         if ip[0] == 0 || ip[0] >= 224 || !contiguous(mask) {
@@ -1178,8 +1177,7 @@ impl Table {
         self.addresses.place(self.addresses.len(), address)?;
         self.connect(address);
         self.refresh();
-        let alias = text(&label).contains(&b':');
-        Ok(link.is_port() && !alias && self.own_address(link).is_none())
+        Ok(())
     }
 
     /// Give an address that is there the request's broadcast address. One that

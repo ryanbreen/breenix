@@ -676,7 +676,7 @@ fn carry_out(link: Link, action: Action) {
                     let ip = Ipv6Packet::parse_header(quote, link);
                     if let Some((ip, from)) = ip.and_then(|ip| Some((ip, source_to(&ip.src, answering(&ip).wish)?))) {
                         let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
-                        tell(&ip, &from, kind, 0, Sender::about(*seen));
+                        tell(&ip, &from, kind, 0, Sender::Host(*seen));
                     }
                     continue;
                 }
@@ -779,27 +779,24 @@ pub fn igmp6(names: &interface::Names) -> Result<String, i32> {
 /// Who a packet is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
-    /// This host, which answers another.
-    Host,
+    /// This host, which answers another. The connection is that of the packet that
+    /// it answers, when the firewall knows it.
+    Host(Option<Seen>),
     /// A socket's datagram. With `loop_back`, a group this host is in gets a
     /// copy here too (IPV6_MULTICAST_LOOP).
     Socket { loop_back: bool, fit: Fit },
     /// TCP.
     Tcp,
-    /// The firewall, which tells the sender of a packet of this connection that
-    /// it is rejected.
-    Firewall(Seen),
+    /// The firewall, which tells the sender of a packet, of this connection if it has
+    /// one, that it is rejected. It may do so in the name of the host that the packet was
+    /// to.
+    Firewall(Option<Seen>),
 }
 
 impl Sender {
-    /// Who sends an error about a packet, of the connection `seen` if it has one.
-    pub fn about(seen: Option<Seen>) -> Self {
-        seen.map_or(Self::Host, Self::Firewall)
-    }
-
     fn fit(self) -> Fit {
         match self {
-            Self::Host | Self::Firewall(_) => Fit::CUT,
+            Self::Host(_) | Self::Firewall(_) => Fit::CUT,
             Self::Socket { fit, .. } => fit,
             Self::Tcp => Fit::WHOLE,
         }
@@ -990,7 +987,7 @@ pub fn redirect(link: Link, to: &Addr, target: &Addr, dst: &Addr, packet: &[u8])
     icmpv6::seal(&from, to, &mut message);
     const ON_THE_LINK: u8 = 255;
     let marks = Marks { wish: link.into(), ..ON_THE_LINK.into() };
-    let _ = output(&from, to, ipv6::ICMPV6, marks, &message, Sender::Host);
+    let _ = output(&from, to, ipv6::ICMPV6, marks, &message, Sender::Host(None));
 }
 
 /// Whether what goes to `dst` by `link` goes as its sender wishes, when that may be
@@ -1035,7 +1032,7 @@ fn route_unchanged(
         if !firewall::sees_output() {
             return Ok(Pass::default());
         }
-        let seen = if let Sender::Firewall(seen) = sender { Some(seen) } else { None };
+        let seen = if let Sender::Host(seen) | Sender::Firewall(seen) = sender { seen } else { None };
         let link = if to_self { Link::Loopback } else { link };
         let packet =
             if whole { core::mem::take(&mut packets.first) } else { ipv6::build(src, dst, next, marks, message)? };
@@ -1090,7 +1087,7 @@ fn route_unchanged(
     }
     let (mut packets, now) = (packets()?, now_ms());
     filter(&mut packets)?;
-    let asked = !matches!(sender, Sender::Host | Sender::Firewall(_));
+    let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_));
     // The firewall resets a connection in the name of whom it is with.
     let foreign = matches!(sender, Sender::Firewall(_));
     // An address is this host's on each of its links.
@@ -1557,7 +1554,7 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
     reply.extend_from_slice(message);
     reply[0] = icmpv6::ECHO_REPLY;
     icmpv6::seal(&src, &ip.src, &mut reply);
-    let _ = output(&src, &ip.src, ipv6::ICMPV6, answering(ip), &reply, Sender::Host);
+    let _ = output(&src, &ip.src, ipv6::ICMPV6, answering(ip), &reply, Sender::Host(None));
 }
 
 /// Tell `ip`'s sender that this host could not process it, unless it went to a
@@ -1580,7 +1577,7 @@ fn answer_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
 /// address it was sent to.
 fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     if let Some(from) = answers_from(ip) {
-        send_error_from(ip, &from, kind, word, Sender::Host);
+        send_error_from(ip, &from, kind, word, Sender::Host(None));
     }
 }
 

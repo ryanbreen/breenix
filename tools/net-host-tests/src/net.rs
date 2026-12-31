@@ -136,7 +136,7 @@ mod icmp {
     pub const ICMP_DEST_UNREACHABLE: u8 = 3;
     pub const HOST_UNREACHABLE: u8 = 1;
     pub static TOLD: spin::Mutex<Vec<([u8; 4], (u8, u8))>> = spin::Mutex::new(Vec::new());
-    pub fn tell(ip: &super::ipv4::Ipv4Packet, _: [u8; 4], kind: (u8, u8), _: u32, _: Option<super::firewall::Seen>) {
+    pub fn tell(ip: &super::ipv4::Ipv4Packet, _: [u8; 4], kind: (u8, u8), _: u32, _: Option<super::firewall::Seen>, _: bool) {
         TOLD.lock().push((ip.src_ip, kind));
     }
 }

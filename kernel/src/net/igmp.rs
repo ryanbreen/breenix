@@ -333,7 +333,8 @@ pub fn run_due() -> Option<u64> {
         // To the link alone, for each router on it to look at (RFC 2113), with
         // the precedence of network control.
         let alert = Options::ROUTER_ALERT;
-        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, wish: link.into(), loops: false, seen: None };
+        let fields =
+            Fields { ttl: 1, tos: 0xc0, options: &alert, wish: link.into(), loops: false, seen: None, foreign: false };
         // It is not from another port's address: RFC 3376 section 4.2.13 has 0.0.0.0 for
         // a port without one, before its lease too. Without a way out it is lost, as on a
         // wire.

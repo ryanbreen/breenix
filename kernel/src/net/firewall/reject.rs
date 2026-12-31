@@ -67,7 +67,7 @@ pub fn answer4(ip: &Ipv4Packet, reject: Reject, seen: Option<Seen>) {
             let segment = (ip.protocol == PROTOCOL_TCP).then_some(ip.payload);
             let (from, to) = (ip.src_ip.into(), ip.dst_ip.into());
             if let Some(reset) = segment.and_then(|segment| reset(segment, len, from, to)) {
-                let fields = Fields { seen, ..ipv4::DEFAULT_TTL.into() };
+                let fields = Fields { seen, foreign: true, ..ipv4::DEFAULT_TTL.into() };
                 // As lost as any other packet, when it cannot be sent.
                 let _ = super::super::ip_output(ip.dst_ip, ip.src_ip, PROTOCOL_TCP, fields, &reset);
             }
@@ -81,14 +81,14 @@ pub fn answer4(ip: &Ipv4Packet, reject: Reject, seen: Option<Seen>) {
     let config = super::super::config();
     let own = [ip.dst_ip, ip.src_ip].into_iter().find(|addr| config.is_local(*addr));
     let from = own.unwrap_or_else(|| config.source(ip.src_ip));
-    icmp::tell(ip, from, (ICMP_DEST_UNREACHABLE, code), 0, seen);
+    icmp::tell(ip, from, (ICMP_DEST_UNREACHABLE, code), 0, seen, true);
 }
 
 pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
     if ipv6::is_multicast(&ip.dst) {
         return;
     }
-    let sender = seen.map_or(inet6::Sender::Host, |seen| inet6::Sender::Firewall(answers(seen)));
+    let sender = inet6::Sender::Firewall(seen.map(answers));
     let code = match reject {
         Reject::Reset => {
             let segment = match ip.payload() {

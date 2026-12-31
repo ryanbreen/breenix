@@ -34,9 +34,9 @@ pub fn tunnels() -> List<Tunnel, MAX_TUNNELS> {
     tunnels
 }
 
-/// Change the interface table for an administrator, by whichever way he asks.
-/// `change` also gives the port whose own address is now set, or gone, by hand:
-/// that port's DHCP client stops, and its lease is forgotten.
+/// Change the interface table for an administrator. `change` also gives the port
+/// whose own address is now replaced, or gone, by hand: that port's DHCP client
+/// stops, and its lease is forgotten. One added beside that ends nothing.
 pub fn by_hand<R>(change: impl FnOnce(&mut Table) -> Result<(R, Option<Link>), i32>) -> Result<R, i32> {
     let (result, own) = {
         let _guard = super::net_lock_guard();

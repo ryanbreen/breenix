@@ -698,7 +698,7 @@ fn only_a_port_stands_in_for_one_without_a_link() {
     let asker = Asker { file: 1, root: true, user: 0, in_group: &|_| false };
     let (tunnel, _) = table.attach(&name("tn"), IFF_TUN | IFF_NO_PI, MAC, &asker).unwrap();
     let address = AddressRequest { link: tunnel, ip: [10, 9, 0, 1], mask: Some([255, 255, 255, 0]), peer: None, broadcast: None, label: None };
-    assert_eq!(table.add_address(&address), Ok(false));
+    table.add_address(&address).unwrap();
     set_flags(&mut table, "tn", IFF_UP).unwrap();
     table.add_route(&RouteRequest { link: Some(tunnel), metric: Some(500), ..route([0; 4], [0; 4]) }).unwrap();
     table.set_linked(FIRST, false);

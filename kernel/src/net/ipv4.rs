@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
 use super::firewall::{self, Goes, Journey, Pass, Seen};
-use super::interface::{Link, Wish};
+use super::interface::{Link, NetConfig, Wish};
 use super::ip_options::Options;
 use super::ipv6::Marks;
 use super::{forward, icmp, igmp, parts};
@@ -56,12 +56,24 @@ pub struct Fields<'a> {
     pub loops: bool,
     /// The connection that the firewall sends it about.
     pub seen: Option<Seen>,
+    /// Whether the firewall answers with it a packet that was to another host, in whose
+    /// name it then is: its source need not be this host's.
+    pub foreign: bool,
+}
+
+impl Fields<'_> {
+    /// Whether it may go from `src`. A socket keeps an address that its interface has
+    /// lost: a lease ran out, or it was deleted. Nothing is sent with that by any port.
+    /// Without one yet the source is 0.0.0.0.
+    pub fn may_be_from(&self, cfg: &NetConfig, src: [u8; 4]) -> bool {
+        self.foreign || src == [0; 4] || cfg.is_local(src)
+    }
 }
 
 impl From<Marks> for Fields<'_> {
     fn from(marks: Marks) -> Self {
         let (ttl, tos) = (marks.hop_limit, marks.traffic_class);
-        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None }
+        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None, foreign: false }
     }
 }
 

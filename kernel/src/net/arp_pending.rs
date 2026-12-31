@@ -141,7 +141,8 @@ pub(super) fn run_due() -> Option<u64> {
         } else if let Some(Forwarded { quote, seen }) = gone {
             if let Some(ip) = Ipv4Packet::parse_prefix(&quote, usize::MAX) {
                 let from = super::config().source(ip.src_ip);
-                icmp::tell(&ip, from, (icmp::ICMP_DEST_UNREACHABLE, icmp::HOST_UNREACHABLE), 0, seen);
+                let kind = (icmp::ICMP_DEST_UNREACHABLE, icmp::HOST_UNREACHABLE);
+                icmp::tell(&ip, from, kind, 0, seen, false);
             }
         } else {
             return next;

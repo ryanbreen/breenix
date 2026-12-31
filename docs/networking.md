@@ -33,7 +33,8 @@ value, `interface::Wish`. The socket makes it, and it goes with the datagram or 
 to the driver: the size of a segment, the first SYN, and a packet that the firewall has
 translated are all looked up with that one. Nothing is sent from an address that the machine no
 longer has, whether its lease ran out or it was deleted. A send from it gets `EADDRNOTAVAIL`, and an
-established TCP connection ends with `ETIMEDOUT` once its retries are over.
+established TCP connection ends with `ETIMEDOUT` once its retries are over. The firewall alone sends in
+another host's name: `reject with tcp reset` answers as the host that the segment was to.
 
 When two ports have a lease, both have the routes of their leases. The first one that gets
 a default route has the metric 0, and the next one 100. A port keeps its metric while the machine
@@ -54,6 +55,15 @@ address on both cables takes a bond, which Breenix does not have yet.
 | A router's prefix | A lasting private address (RFC 7217), and temporary ones (RFC 8981) if asked for | `own6.rs` |
 | DHCPv6 (RFC 8415) | A lease, when a router says that addresses are managed | `dhcp6.rs` |
 | By hand | `ip address add`, `ifconfig`, or rtnetlink(7) | `rtnetlink.rs` |
+
+An IPv4 address that `ip address add` gives a port never ends or holds the port's DHCP client,
+whenever it comes: the lease then stands beside it. What replaces the port's own address ends the
+client: `ifconfig` (SIOCSIFADDR), deleting that address, and a fixed address in the saved settings.
+ifup(8) starts it again for a port that is set to DHCP. For a port that `/etc/network/interfaces`
+marks `auto` and gives a fixed address, init ends the client before ifup sets the address, and
+Preferences does the same. If ifup sets none, the client runs again. A port that has any address
+counts as configured: `/proc/net/pnp` says `#MANUAL` where that came by netlink alone, and nothing
+waits for a lease then. A client that ends during an exchange sends nothing more.
 
 The DHCPv6 client is the kernel's, as the one for IPv4 is. It renews a lease,
 asks any server when its own is silent, and removes the address when the lease is

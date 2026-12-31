@@ -4,6 +4,7 @@ pub enum TxError {
     NoBufs,
     MsgSize,
     Filtered,
+    NoAddress,
 }
 impl From<firewall::Stopped> for TxError {
     fn from(_: firewall::Stopped) -> Self {
@@ -12,6 +13,9 @@ impl From<firewall::Stopped> for TxError {
 }
 #[path = "../../test-support/no_firewall.rs"]
 pub mod firewall;
+#[cfg(test)]
+#[path = "answers.rs"]
+pub mod answers;
 #[path = "../../test-support/no_forward.rs"]
 pub mod forward;
 #[path = "../../test-support/no_arp_pending.rs"]
@@ -23,6 +27,7 @@ impl TxError {
             Self::NoBufs => 105,
             Self::MsgSize => 90,
             Self::Filtered => 1,
+            Self::NoAddress => 99,
         }
     }
 }
@@ -149,6 +154,18 @@ pub mod udp;
 pub mod tcp {
     use super::ip::Ip;
     use super::ipv6::Ipv6Packet;
+
+    #[cfg(test)]
+    pub const TCP_HEADER_MIN_SIZE: usize = 20;
+
+    #[cfg(test)]
+    pub fn tcp_checksum(src: Ip, dst: Ip, segment: &[u8]) -> u16 {
+        let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) else {
+            return super::ipv6::checksum(&src.as_v6(), &dst.as_v6(), super::ipv6::TCP, segment);
+        };
+        let len = (segment.len() as u16).to_be_bytes();
+        super::ipv4::internet_checksum(&[&src[..], &dst, &[0, super::ipv4::PROTOCOL_TCP], &len, segment].concat())
+    }
 
     /// The segments handed up, and the errors for this host's.
     pub static SEGMENTS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
@@ -456,6 +473,9 @@ pub fn ip_output_as<'f>(
     let flags = if mode == pmtu::DONT { 0 } else { 0x4000 };
     let id = ipv4::Ipv4Packet::next_id();
     let fields = fields.into();
+    if !fields.may_be_from(&config(), src) {
+        return Err(TxError::NoAddress);
+    }
     let leaving = fields.options.leaving(src, dst, is_local_addr, since_midnight());
     let (dst, wish) = (fields.options.first_hop(dst), fields.wish);
     let fields = ipv4::Fields { options: &leaving, ..fields };

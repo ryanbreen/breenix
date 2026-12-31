@@ -2150,7 +2150,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
             Err(_) => return Err(TxError::Filtered),
         };
         packets.push(packet);
-        send_out(&cfg, out, packets, pass, fields.seen.is_some(), |packets| whole(&packets[0]))
+        send_out(&cfg, out, packets, pass, fields.foreign, |packets| whole(&packets[0]))
     })())
 }
 
@@ -2424,10 +2424,7 @@ fn route_output(
         leaving = options.leaving(src, dst, |addr| cfg.is_local(addr), since_midnight());
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
-    // A socket keeps an address that its interface has lost: a lease ran out, or it was
-    // deleted. Nothing is sent with that by any port. Without one yet the source is
-    // 0.0.0.0, and the firewall answers in the name of another host.
-    if src != [0; 4] && fields.seen.is_none() && !cfg.is_local(src) {
+    if !fields.may_be_from(&cfg, src) {
         return Err(TxError::NoAddress);
     }
     let out = way_out(&cfg, src, dst, &fields)?;
@@ -2473,7 +2470,7 @@ fn route_output(
             Err(_) => return Err(TxError::Filtered),
         };
     }
-    send_out(&cfg, out, packets, pass, fields.seen.is_some(), |_| whole(fragment::DONT_FRAGMENT))
+    send_out(&cfg, out, packets, pass, fields.foreign, |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)

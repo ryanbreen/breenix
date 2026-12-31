@@ -356,15 +356,9 @@ fn new_address(request: &Request) -> Result<(), Refusal> {
             return Err(unsupported("An IPv4 address has the scope of its kind, its network's route, and no end here"));
         }
         let address = address4(&ask, link, ip);
-        let result = control::by_hand(|table| {
-            let own = match table.add_address(&address) {
-                Err(EEXIST) if mode.replace && !mode.exclusive => {
-                    table.replace_address(&address)?;
-                    false
-                }
-                result => result?,
-            };
-            Ok(((), own.then_some(link)))
+        let result = with_table(|table| match table.add_address(&address) {
+            Err(EEXIST) if mode.replace && !mode.exclusive => table.replace_address(&address),
+            result => result,
         });
         return result.map_err(|errno| match errno {
             EOPNOTSUPP => unsupported("An address keeps its label here"),

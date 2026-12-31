@@ -504,13 +504,13 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
 /// 792). Broadcasts, multicast, noninitial fragments, other errors, and invalid
 /// sources never draw one.
 pub fn send_error(ip: &Ipv4Packet, l4: &[u8], kind: (u8, u8)) {
-    tell(&Ipv4Packet { payload: l4, ..*ip }, ip.dst_ip, kind, 0, None);
+    tell(&Ipv4Packet { payload: l4, ..*ip }, ip.dst_ip, kind, 0, None, false);
 }
 
 /// `send_error` from this host's address `from`, for a packet that is not to it.
-/// `word` is what the kind has behind the checksum, and `seen` the connection of
-/// the error, when the firewall knows it.
-pub fn tell(ip: &Ipv4Packet, from: [u8; 4], kind: (u8, u8), word: u32, seen: Option<Seen>) {
+/// `word` is what the kind has behind the checksum, `seen` the connection of the
+/// error, when the firewall knows it, and `foreign` is as `Fields` has it.
+pub fn tell(ip: &Ipv4Packet, from: [u8; 4], kind: (u8, u8), word: u32, seen: Option<Seen>, foreign: bool) {
     let l4 = ip.payload;
     if l4.len() < 8
         || is_error(ip, l4)
@@ -552,7 +552,7 @@ pub fn tell(ip: &Ipv4Packet, from: [u8; 4], kind: (u8, u8), word: u32, seen: Opt
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
     // With the precedence of internetwork control (RFC 1812 section 4.3.2.5).
-    let fields = Fields { tos: 0xc0, seen, ..ipv4::DEFAULT_TTL.into() };
+    let fields = Fields { tos: 0xc0, seen, foreign, ..ipv4::DEFAULT_TTL.into() };
     if let Err(TxError::NoBufs) = send_as(from, ip.src_ip, fields, &packet[..len], pmtu::DONT) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
         // The error did not go out, so the next one may use this allowance, unless
