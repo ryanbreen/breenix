@@ -24,7 +24,7 @@ fn inventory() -> UsbDevice {
         9, 2, 25, 0, 1, 1, 0, 128, 10, 9, 4, 0, 0, 1, 3, 1, 1, 0, 7, 5, 0x81, 3, 8, 0, 10,
     ]);
     d.raw.extend_from_slice(&[9, 2, 9, 0, 0, 2, 0, 128, 25]);
-    d.strings[0] = usb_inventory::decode(&[8, 3, 65, 0, 10, 0, 66, 0]).unwrap();
+    d.strings[0] = usb_inventory::decode(&[8, 3, 65, 0, 10, 0, 66, 0]).unwrap().unwrap();
     d.active = 1;
     d.drivers.push((0, "keyboard"));
     d
@@ -107,6 +107,6 @@ fn usb_order_and_safe_strings() {
     ] {
         assert!(text.contains(field), "{field}: {text}");
     }
-    assert!(usb_inventory::decode(&[5, 3, 65, 0, 5]).is_none());
-    assert!(usb_inventory::decode(&[6, 3, 65, 0]).is_none());
+    assert!(usb_inventory::decode(&[5, 3, 65, 0, 5]).unwrap().is_none());
+    assert!(usb_inventory::decode(&[6, 3, 65, 0]).unwrap().is_none());
 }

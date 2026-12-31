@@ -41,6 +41,8 @@ use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use super::usb_config::Path;
 use super::usb_inventory::{decode, UsbDevice};
 use super::usbfs;
+use ports::NO_ROOM;
+use recovery::Untold;
 
 // USB 2.0 §9.4.6 assigns addresses 1..127. A snapshot survives detach
 // only while a reader holds it. No control transfers run under this lock.
@@ -301,7 +303,7 @@ impl Dma {
         // frames' physical addresses are what this driver programs and
         // returns, as before; dma::alloc zeroes them.
         let limit = if address64 { crate::memory::dma::Limit::Any } else { crate::memory::dma::Limit::Dma32 };
-        let run = crate::memory::dma::alloc(pages * 4096, limit).ok_or("no contiguous DMA frames")?;
+        let run = crate::memory::dma::alloc(pages * 4096, limit).ok_or(NO_ROOM)?;
         let phys = run.phys();
         if !address64 && phys + (pages * 4096) as u64 > 1u64 << 32 {
             run.free();
@@ -368,16 +370,21 @@ impl Dma {
         pages
     }
 }
+impl recovery::Pages for Dma {
+    fn give_back(self) {
+        self.release();
+    }
+}
 struct Ring {
     memory: Dma,
     producer: Producer,
 }
 impl Ring {
     fn new(address64: bool) -> Result<Self, &'static str> {
-        Ok(Self {
-            memory: Dma::new(4096, address64)?,
-            producer: Producer::new(),
-        })
+        Ok(Self::on(Dma::new(4096, address64)?))
+    }
+    fn on(memory: Dma) -> Self {
+        Self { memory, producer: Producer::new() }
     }
     fn push(&mut self, mut trb: Trb) -> u64 {
         let index = self.producer.index;
@@ -1388,6 +1395,7 @@ impl Controller {
     /// descriptors. A device that fails after Enable Slot is reclaimed.
     fn enumerate(&mut self, port: u8) -> Result<(), recovery::EnumerationError> {
         use recovery::EnumerationError::{Retry, Unreclaimed};
+        self.devices.try_reserve(1).map_err(|_| Retry(NO_ROOM))?;
         let (speed_id, speed) = self.reach(port).map_err(Retry)?;
         let hub::Place { path, parent, tt } = self.place(port, speed).map_err(Unreclaimed)?;
         let protocol = self.protocols[path.ports()[0] as usize];
@@ -1398,39 +1406,11 @@ impl Controller {
         if slot == 0 || slot > self.slots {
             return Err(Unreclaimed("Enable Slot returned invalid slot"));
         }
-        let allocated = (|| {
-            Ok::<_, &'static str>(Device {
-                slot,
-                port,
-                path,
-                parent,
-                tt,
-                output: Dma::new(32 * self.contexts.stride, self.address64)?,
-                input: Dma::new(33 * self.contexts.stride, self.address64)?,
-                ep0: Ring::new(self.address64)?,
-                data: Dma::new(65536, self.address64)?,
-                packet: if speed >= 5_000_000_000 {
-                    512
-                } else if speed == 480_000_000 {
-                    64
-                } else {
-                    8
-                },
-                speed,
-                config: Vec::new(),
-                address: 0,
-                inventory: None,
-                keyboard: None,
-                pointers: Vec::new(),
-                line: crate::drivers::hidraw::Line::new(),
-                programs: programs::Programs::default(),
-                hub: None,
-                ep0_retries: 0,
-                census_resets: 0,
-            })
-        })();
-        let mut device = match allocated {
-            Ok(device) => device,
+        let stride = self.contexts.stride;
+        let pages = Untold::all([32 * stride, 33 * stride, 4096, 65536], |bytes| Dma::new(bytes, self.address64));
+        let [output, input, ep0, data] = match pages {
+            // The slot is the device's from here on, and `reclaim` gives both back.
+            Ok(pages) => pages.map(Untold::told),
             Err(error) => {
                 // The controller has no contexts for this slot yet; free the slot.
                 return match self.command_code(spec::disable_slot(slot)) {
@@ -1438,6 +1418,35 @@ impl Controller {
                     _ => Err(Unreclaimed("failed to disable uninitialized slot")),
                 };
             }
+        };
+        let mut device = Device {
+            slot,
+            port,
+            path,
+            parent,
+            tt,
+            output,
+            input,
+            ep0: Ring::on(ep0),
+            data,
+            packet: if speed >= 5_000_000_000 {
+                512
+            } else if speed == 480_000_000 {
+                64
+            } else {
+                8
+            },
+            speed,
+            config: Vec::new(),
+            address: 0,
+            inventory: None,
+            keyboard: None,
+            pointers: Vec::new(),
+            line: crate::drivers::hidraw::Line::new(),
+            programs: programs::Programs::default(),
+            hub: None,
+            ep0_retries: 0,
+            census_resets: 0,
         };
         match self.address_and_describe(&mut device, port, speed_id, protocol) {
             Ok(()) => {
@@ -1579,14 +1588,14 @@ impl Controller {
             }
         }
         // USB 2.0 §9.6.7: string descriptor index 0 lists supported LANGIDs.
-        // Optional strings cannot veto an otherwise usable device.
+        // Optional strings cannot veto an otherwise usable device. Only a full memory ends the attach.
         if info.raw[14..17].iter().any(|&id| id != 0) {
-            if let Some(langs) = self.string_bytes(device, 0, 0) {
+            if let Some(langs) = self.string_bytes(device, 0, 0)? {
                 let lang = u16::from_le_bytes([langs[2], langs[3]]);
                 for (s, &id) in info.strings.iter_mut().zip(&info.raw[14..17]) {
                     if id != 0 {
-                        if let Some(value) = self.string_bytes(device, id, lang).and_then(|b| decode(&b)) {
-                            *s = value;
+                        if let Some(bytes) = self.string_bytes(device, id, lang)? {
+                            *s = decode(&bytes).map_err(|_| NO_ROOM)?.unwrap_or_default();
                         }
                     }
                 }
@@ -1596,31 +1605,39 @@ impl Controller {
         Ok(())
     }
 
-    fn string_bytes(&mut self, device: &mut Device, index: u8, lang: u16) -> Option<Vec<u8>> {
+    /// A string as the device gives it, None if it gives no good one, and an error only without memory.
+    fn string_bytes(&mut self, device: &mut Device, index: u8, lang: u16) -> Result<Option<Vec<u8>>, &'static str> {
         // GET_DESCRIPTOR, device-to-host standard request, STRING type 3.
         let setup = |len| spec::setup(0x80, 6, 0x0300 | u16::from(index), lang, len);
-        let began = now();
-        let header = self.read_descriptor(device, &setup, 2, 2);
-        self.others(began);
-        let header = header.ok()?;
+        let mut read = |len| {
+            let began = now();
+            let bytes = self.read_descriptor(device, &setup, len, len);
+            self.others(began);
+            match bytes {
+                Err(NO_ROOM) => Err(NO_ROOM),
+                bytes => Ok(bytes.ok()),
+            }
+        };
+        let Some(header) = read(2)? else { return Ok(None) };
         let len = u16::from(header[0]);
-        if header[1] != 3 || len < 4 || len % 2 != 0 { return None; }
-        let began = now();
-        let bytes = self.read_descriptor(device, &setup, len, len);
-        self.others(began);
-        bytes.ok().filter(|bytes| bytes[..2] == header)
+        if header[1] != 3 || len < 4 || len % 2 != 0 { return Ok(None); }
+        Ok(read(len)?.filter(|bytes| bytes[..2] == header))
     }
 
+    /// Tell the inventory and the programs' side of the device, once all is there that they
+    /// need. After an error neither of them knows it.
     fn publish_device(&mut self, index: usize) -> Result<(), &'static str> {
         let d = &mut self.devices[index];
         let Some(mut info) = d.inventory.take() else { return Ok(()) };
-        info.drivers.try_reserve_exact(2 + d.pointers.len()).map_err(|_| "USB inventory allocation")?;
+        info.drivers.try_reserve_exact(2 + d.pointers.len()).map_err(|_| NO_ROOM)?;
         info.drivers.extend(d.keyboard.as_ref().map(|keyboard| (keyboard.interface, "keyboard")));
         info.drivers.extend(d.pointers.iter().filter_map(pointer::Pipe::driver));
         info.drivers.extend(d.hub.as_ref().map(|hub| (hub.pipe.endpoint.interface, "hub")));
-        let snapshot = Arc::try_new(info).map_err(|_| "USB inventory allocation")?;
-        USB.lock()[d.address as usize] = Some(snapshot.clone());
-        d.programs.desk = Some(usbfs::plug(snapshot).map_err(|_| "no room for its node")?);
+        let snapshot = Arc::try_new(info).map_err(|_| NO_ROOM)?;
+        let desk = usbfs::prepare(snapshot.clone()).map_err(|_| NO_ROOM)?;
+        USB.lock()[d.address as usize] = Some(snapshot);
+        usbfs::plug(&desk);
+        d.programs.desk = Some(desk);
         Ok(())
     }
 
@@ -1659,7 +1676,7 @@ impl Controller {
         first: u16,
     ) -> Result<Vec<u8>, &'static str> {
         let mut descriptor = Vec::new();
-        descriptor.try_reserve_exact(len as usize).map_err(|_| "xHCI descriptor allocation")?;
+        descriptor.try_reserve_exact(len as usize).map_err(|_| NO_ROOM)?;
         descriptor.resize(len as usize, 0);
         let attempt = core::cell::Cell::new(first);
         let request = setup(len);
@@ -1669,7 +1686,7 @@ impl Controller {
             let len = attempt.replace(len);
             let mut pointers = Vec::new();
             // A 16-bit transfer spans at most two 64 KiB data fragments.
-            pointers.try_reserve_exact(4).map_err(|_| "xHCI EP0 pointer allocation")?;
+            pointers.try_reserve_exact(4).map_err(|_| NO_ROOM)?;
             pointers.push(device.ep0.push(Trb::new(2, setup(len), 8, (1 << 6) | (3 << 16))));
             let mut offset = 0usize;
             while offset < len as usize {

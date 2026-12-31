@@ -1,7 +1,7 @@
 //! USB 2.0 §§9.4.3 and 9.6.1–9.6.7. Only the xHCI worker talks to EP0.
 //! Readers hold immutable wire bytes independent of DMA and pipe state.
 use super::usb_config::{self, Path};
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::TryReserveError, string::String, vec::Vec};
 use core::fmt::{self, Write};
 
 pub struct UsbDevice {
@@ -20,14 +20,15 @@ pub struct UsbDevice {
     pub drivers: Vec<(u8, &'static str)>,
 }
 
-/// USB 2.0 table 9-16. Do not let a device insert records in the listing.
-pub fn decode(bytes: &[u8]) -> Option<String> {
+/// USB 2.0 table 9-16. Do not let a device insert records in the listing. None for one that is
+/// not a string.
+pub fn decode(bytes: &[u8]) -> Result<Option<String>, TryReserveError> {
     if bytes.len() < 2 || bytes.len() % 2 != 0 || bytes[0] as usize != bytes.len() || bytes[1] != 3
     {
-        return None;
+        return Ok(None);
     }
     let mut s = String::new();
-    s.try_reserve(bytes.len() * 2).ok()?;
+    s.try_reserve(bytes.len() * 2)?;
     let units = bytes[2..]
         .chunks_exact(2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]));
@@ -35,7 +36,7 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
         let c = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
         s.push(if c.is_control() { '?' } else { c });
     }
-    Some(s)
+    Ok(Some(s))
 }
 
 impl UsbDevice {

@@ -1,7 +1,8 @@
 //! HID interrupt-IN pipes other than the boot keyboard's, configured from published
 //! USB/HID/xHCI formats: those of pointers, and of the interfaces whose reports go to
 //! programs (`drivers::hidraw`), or both. `raw` has the way out of the latter.
-use super::{spec, Controller, Dma, Ring, Trb};
+use super::{spec, Controller, Dma, Ring, Trb, NO_ROOM};
+use crate::syscall::errno::ENOMEM;
 use crate::drivers::hid_boot::{interface::PointerInterface, pointer::Layout, raw::Shape};
 use crate::drivers::hidraw;
 use alloc::sync::Arc;
@@ -102,10 +103,16 @@ pub(super) struct Pipe {
 
 impl Controller {
     pub(super) fn attach_pointers(&mut self, index: usize) -> Result<(), &'static str> {
-        let mut interfaces = Vec::new();
+        let (mut interfaces, mut full) = (Vec::new(), false);
         let read = crate::drivers::hid_boot::interface::pointers(&self.devices[index].config, &mut |p| {
-            interfaces.push(p)
+            match interfaces.try_reserve(1) {
+                Ok(()) => interfaces.push(p),
+                Err(_) => full = true,
+            }
         });
+        if full {
+            return Err(NO_ROOM);
+        }
         let port = self.devices[index].port;
         if let Err(error) = read {
             log::warn!("[usb] port {port}: an interface is not used: {error}");
@@ -127,12 +134,12 @@ impl Controller {
             let number = interface.interface;
             match self.configure_pointer(index, interface) {
                 Ok(()) => {}
-                Err(Refused::Interface(error)) => {
+                Err(Refused::Interface(error)) if error != NO_ROOM => {
                     log::warn!("[usb] port {port}: interface {number} is not used: {error}");
                 }
                 // A command without an answer can leave the controller owning device.input.
                 // Do not rewrite that shared DMA context for another interface.
-                Err(Refused::Device(error)) => return Err(error),
+                Err(Refused::Interface(error) | Refused::Device(error)) => return Err(error),
             }
         }
         Ok(())
@@ -174,6 +181,8 @@ impl Controller {
         if layout.is_none() && !raw {
             return Ok(());
         }
+        self.devices[index].pointers.try_reserve(1).map_err(|_| NO_ROOM)?;
+        ATTACHED.lock().try_reserve(1).map_err(|_| NO_ROOM)?;
         let interval = spec::interrupt_interval(self.devices[index].speed, hid.interval)?;
         // A report longer than a packet comes in several, and ends its TD.
         let packet = usize::from(hid.max_packet);
@@ -255,7 +264,9 @@ impl Controller {
         }
         let at = self.devices[index].pointers.len() - 1;
         if self.devices[index].pointers[at].layout.is_none() {
-            self.plug_pipe(index, at, &hid, &descriptor);
+            if self.plug_pipe(index, at, &hid, &descriptor) == Err(ENOMEM) {
+                return Err(NO_ROOM.into());
+            }
             // Without a node nobody is to have its reports.
             if self.devices[index].pointers[at].raw.is_some() {
                 self.queue_pointer(index, at);
@@ -263,7 +274,7 @@ impl Controller {
             return Ok(());
         }
         let pipe = &mut self.devices[index].pointers[at];
-        let mut capabilities = Vec::new();
+        let (mut capabilities, mut full) = (Vec::new(), false);
         pipe.layout
             .as_ref()
             .unwrap()
@@ -274,6 +285,8 @@ impl Controller {
                 {
                     c.minimum = c.minimum.min(minimum);
                     c.maximum = c.maximum.max(maximum);
+                } else if capabilities.try_reserve(1).is_err() {
+                    full = true;
                 } else {
                     capabilities.push(input_abi::Capability {
                         kind,
@@ -283,16 +296,20 @@ impl Controller {
                     });
                 }
             });
+        if full {
+            return Err(NO_ROOM.into());
+        }
+        // Without it nobody would hear of what the endpoint sends.
         pipe.input = Some(crate::input::stream::register_hardware(
             crate::input::hardware::Description {
                 capabilities,
                 keyboard: None,
             },
-        )?);
+        ).map_err(|_| NO_ROOM)?);
         pipe.interface = Some(hid.interface);
         super::keyboard::register_pointer_replay();
-        if raw {
-            self.plug_pipe(index, at, &hid, &descriptor);
+        if raw && self.plug_pipe(index, at, &hid, &descriptor) == Err(ENOMEM) {
+            return Err(NO_ROOM.into());
         }
         // Stay in Report protocol, including wheel/absolute axes and report IDs.
         // Boot mouse protocol's fixed three bytes cannot describe a tablet.
@@ -318,16 +335,17 @@ impl Controller {
         Ok(())
     }
 
-    /// Give programs the interface of a pipe that is set up. Without room for one more it
-    /// has no node, and a pointer is one all the same.
-    fn plug_pipe(&mut self, index: usize, at: usize, hid: &PointerInterface, descriptor: &[u8]) {
-        match self.plug(index, hid, descriptor) {
-            Ok(raw) => self.devices[index].pointers[at].raw = Some(raw),
-            Err(errno) => log::warn!(
-                "[usb] port {}: no /dev/hidraw node for interface {}: errno {errno}",
-                self.devices[index].port, hid.interface
-            ),
-        }
+    /// Give programs the interface of a pipe that is set up. Without a number for one more
+    /// it has no node, and a pointer is one all the same.
+    fn plug_pipe(
+        &mut self, index: usize, at: usize, hid: &PointerInterface, descriptor: &[u8],
+    ) -> Result<(), i32> {
+        let raw = self.plug(index, hid, descriptor).inspect_err(|errno| log::warn!(
+            "[usb] port {}: no /dev/hidraw node for interface {}: errno {errno}",
+            self.devices[index].port, hid.interface
+        ))?;
+        self.devices[index].pointers[at].raw = Some(raw);
+        Ok(())
     }
 
     /// An endpoint gives errors again and again. That of an interface that programs have
@@ -338,7 +356,8 @@ impl Controller {
         let (slot, port) = (device.slot, device.port);
         let pipe = &mut device.pointers[pipe_index];
         if pipe.raw.is_none() {
-            return self.teardown(index, why);
+            self.teardown(index, why);
+            return;
         }
         log::warn!("[usb] port {port}: endpoint {:#x} is not used any more: {why}", pipe.endpoint);
         pipe.unregister();

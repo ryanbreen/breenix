@@ -19,10 +19,11 @@
 //! | nothing connected | any | the device goes | EMPTY, and all is forgiven |
 //! | connected | NO POWER, EMPTY | | SETTLING for 100 ms |
 //! | connected, and that has changed | SETTLING | | SETTLING for another 100 ms, a failure after 2 s |
-//! | connected, and that has changed | RESETTING, IN USE, GIVEN UP | the device goes | SETTLING for 100 ms, and all is forgiven |
-//! | connected, and the time is over | SETTLING | reset, if no other port is in one | RESETTING |
+//! | connected, and that has changed | IN USE, GIVEN UP | the device goes | SETTLING for 100 ms, and all is forgiven |
+//! | connected, and that has changed | RESETTING | the port is disabled | the same, once the hub says that the port is quiet |
+//! | connected, and the time is over | SETTLING | reset, if no other port is in one | RESETTING, also if the request fails |
 //! | enabled | RESETTING | the device gets its number and its drivers | IN USE, or a failure |
-//! | not enabled after 500 ms | RESETTING | | a failure |
+//! | not enabled after 500 ms | RESETTING | the port is disabled | a failure, once the hub says that the port is quiet |
 //! | enabled | IN USE | | IN USE |
 //! | not enabled | IN USE | the device goes | a failure |
 //! | enabled | SETTLING, GIVEN UP | the port is disabled | the same |
@@ -30,12 +31,15 @@
 //!
 //! A failure disables the port, so that the device does not hear what is for the next one with
 //! its address. The first two go to SETTLING, for 200 and for 400 ms, and the third one to
-//! GIVEN UP, as does one after which the device has used up its time. A device that the
-//! driver gives up while it is in use goes there too (`gave_up`). One that was in use for ten
-//! seconds begins from none.
+//! GIVEN UP, as does one after which the device has used up its time. A device in use that
+//! the driver gives up is a failure too (`gave_up`), and commonly comes before the hub's word
+//! of the same fault, which then finds no device in use. One that was in use for ten seconds
+//! begins from none.
 //!
 //! A device has address 0 from its reset on until it gets its own, and two of them would both
-//! answer, so one port at a time is in RESETTING, of all hubs together.
+//! answer, so one port at a time is in RESETTING, of all hubs together. A port is quiet if it
+//! is not enabled and in no reset. A hub that does not say so within 500 ms of being asked for
+//! it is given up.
 
 const SECOND: u64 = 1_000_000_000;
 /// The ports that a route string can name (xHCI 1.2, 6.2.2).
@@ -76,6 +80,8 @@ pub const PORT_POWER: u16 = 8;
 const CHANGES: u16 = 16;
 
 const GONE: &str = "the hub is gone";
+/// The kernel had no room for something. That says nothing of the hub or of the device.
+pub const NO_ROOM: &str = "no room for it in memory";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -83,7 +89,9 @@ pub enum State {
     Empty,
     /// The connection has bounced for too long at `until`.
     Settling { until: u64 },
-    Resetting { until: u64 },
+    /// With `over` it is of no use any more, and the hub has until then to say that the port
+    /// is quiet.
+    Resetting { until: u64, over: bool },
     InUse { since: u64 },
     GivenUp,
 }
@@ -222,14 +230,6 @@ impl Ports {
         self.failures >= FAILURES
     }
 
-    /// The driver has given up the device that is in use at the port.
-    pub fn gave_up(&mut self, port: u8) {
-        let own = &mut self.list[usize::from(port)];
-        if matches!(own.state, State::InUse { .. }) {
-            (own.state, own.due) = (State::GivenUp, None);
-        }
-    }
-
     /// Whether the port is to have no power for now.
     fn blocked(&self, port: u8) -> bool {
         let over = |port: u8| self.status(port) & OVER_CURRENT != 0;
@@ -283,7 +283,7 @@ pub fn due<'a, T: Copy + 'a>(hubs: impl Iterator<Item = (T, &'a Ports)> + Clone)
 
 fn ask(hub: &mut impl Hub, what: Ask) -> Result<u32, &'static str> {
     let answer = hub.request(what);
-    if let Some(ports) = hub.ports() {
+    if let Some(ports) = hub.ports().filter(|_| answer != Err(NO_ROOM)) {
         ports.answered(answer.is_ok());
     }
     answer
@@ -325,6 +325,13 @@ pub fn silence(hub: &mut impl Hub, port: u8) {
     }
 }
 
+/// The driver has given up the device that is in use at the port.
+pub fn gave_up(hub: &mut impl Hub, port: u8) {
+    if let Some(State::InUse { since }) = hub.ports().map(|ports| ports.state(port)) {
+        lose(hub, port, since, "the device does not answer any more");
+    }
+}
+
 /// Look at a port, whose turn it is, and do one thing.
 pub fn step(hub: &mut impl Hub, port: u8, free: bool) -> Result<(), &'static str> {
     let now = hub.now();
@@ -333,11 +340,12 @@ pub fn step(hub: &mut impl Hub, port: u8, free: bool) -> Result<(), &'static str
     let is_due = own.due.take_if(|due| *due <= now).is_some();
     let done = if port == 0 { hub_step(hub) } else { port_step(hub, port, is_due, free) };
     if done.is_err() {
-        // The hub did not answer, or refuses. What was found so far does not count.
+        // The hub did not answer, or refuses. What was found so far does not count, and until
+        // then the hub would only say the same again.
         let again = hub.now() + SETTLE;
         if let Some(ports) = hub.ports() {
             let own = &mut ports.list[usize::from(port)];
-            own.due = Some(own.due.map_or(again, |due| due.max(again)));
+            (own.news, own.due) = (Some(again), Some(own.due.map_or(again, |due| due.max(again))));
         }
     }
     done
@@ -363,7 +371,7 @@ fn hub_step(hub: &mut impl Hub) -> Result<(), &'static str> {
 }
 
 fn port_step(hub: &mut impl Hub, port: u8, is_due: bool, free: bool) -> Result<(), &'static str> {
-    let (status, _) = look(hub, port, 5, CHANGES)?;
+    let (status, changed) = look(hub, port, 5, CHANGES)?;
     let now = hub.now();
     let at = usize::from(port);
     let ports = hub.ports().ok_or(GONE)?;
@@ -372,12 +380,13 @@ fn port_step(hub: &mut impl Hub, port: u8, is_due: bool, free: bool) -> Result<(
     if status & ENABLED != 0 {
         ports.list[at].quiet = false;
     }
-    if (status ^ before) & OVER_CURRENT != 0 {
+    if (status ^ before | changed) & OVER_CURRENT != 0 {
         let over = status & OVER_CURRENT != 0;
-        if over && ports.shared {
+        if ports.shared && (over || before & OVER_CURRENT == 0) {
             // The others have lost their power too, and not each hub says so.
             ports.tell(!1 & !(1 << port), now);
-        } else if !over {
+        }
+        if !over {
             ports.wake(now);
         }
         hub.note(port, if over { "too much current" } else { "the current is right again" });
@@ -394,6 +403,12 @@ fn port_step(hub: &mut impl Hub, port: u8, is_due: bool, free: bool) -> Result<(
         return Ok(());
     }
     let own = &mut hub.ports().ok_or(GONE)?.list[at];
+    if let State::Resetting { until, over } = state {
+        let hears = status & (ENABLED | RESETTING);
+        if hears != 0 && (over || moved || now >= until && hears != ENABLED) {
+            return end_reset(hub, port, moved, if over { until } else { now + RESET });
+        }
+    }
     match state {
         State::Settling { until } if moved && now < until => (own.due, own.left) = (Some(now + SETTLE), BUDGET),
         State::Settling { .. } if moved => fail(hub, port, "the connection does not settle"),
@@ -405,10 +420,14 @@ fn port_step(hub: &mut impl Hub, port: u8, is_due: bool, free: bool) -> Result<(
         }
         State::Settling { .. } if is_due && !free => own.due = Some(now),
         State::Settling { .. } if is_due => {
+            // The hub can begin with it and fail the request all the same.
             own.quiet = false;
-            ask(hub, Ask::Set(port, PORT_RESET))?;
+            own.state = State::Resetting { until: now + RESET, over: false };
+            let asked = ask(hub, Ask::Set(port, PORT_RESET));
+            let now = hub.now();
             let own = &mut hub.ports().ok_or(GONE)?.list[at];
-            (own.state, own.due) = (State::Resetting { until: now + RESET }, Some(now + LOOK));
+            (own.state, own.due) = (State::Resetting { until: now + RESET, over: false }, Some(now + LOOK));
+            asked?;
         }
         State::Resetting { .. } if status & (ENABLED | RESETTING) == ENABLED => {
             let limit = now + own.left;
@@ -425,20 +444,32 @@ fn port_step(hub: &mut impl Hub, port: u8, is_due: bool, free: bool) -> Result<(
                 }
             }
         }
-        State::Resetting { until } if now >= until => fail(hub, port, "the reset does not end"),
+        State::Resetting { until, over } if over || now >= until => fail(hub, port, "the reset does not end"),
         State::Resetting { .. } => own.due = Some(now + LOOK),
         State::InUse { since } if status & ENABLED == 0 => {
-            if now - since >= STABLE {
-                (own.tries, own.left) = (0, BUDGET);
-            }
             detach(hub, port, state, "port disabled");
-            fail(hub, port, "the port was disabled");
+            lose(hub, port, since, "the port was disabled");
         }
         State::InUse { .. } => {}
         // A reset that ended late.
         State::Settling { .. } | State::GivenUp if status & ENABLED != 0 => silence(hub, port),
         _ => {}
     }
+    Ok(())
+}
+
+/// Disable a port whose reset is of no use, and look at it until it is quiet.
+fn end_reset(hub: &mut impl Hub, port: u8, moved: bool, until: u64) -> Result<(), &'static str> {
+    let now = hub.now();
+    let ports = hub.ports().ok_or(GONE)?;
+    if now >= until {
+        ports.failures = FAILURES;
+        return Err("the hub does not end a reset");
+    }
+    let own = &mut ports.list[usize::from(port)];
+    own.moved = moved;
+    (own.state, own.due) = (State::Resetting { until, over: true }, Some(now + LOOK));
+    silence(hub, port);
     Ok(())
 }
 
@@ -469,10 +500,25 @@ fn no_power(hub: &mut impl Hub, port: u8, state: State, blocked: bool, is_due: b
     Ok(())
 }
 
+/// Its caller says what comes of the port, and not `gave_up`.
 fn detach(hub: &mut impl Hub, port: u8, state: State, why: &str) {
     if matches!(state, State::InUse { .. }) {
+        if let Some(ports) = hub.ports() {
+            ports.list[usize::from(port)].state = State::GivenUp;
+        }
         hub.detach(port, why);
     }
+}
+
+/// The device that was in use `since` then has failed.
+fn lose(hub: &mut impl Hub, port: u8, since: u64, why: &str) {
+    let now = hub.now();
+    let Some(ports) = hub.ports() else { return };
+    let own = &mut ports.list[usize::from(port)];
+    if now - since >= STABLE {
+        (own.tries, own.left) = (0, BUDGET);
+    }
+    fail(hub, port, why);
 }
 
 /// The device did not get into use, or not for long.

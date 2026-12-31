@@ -6,7 +6,7 @@
 mod ports;
 
 use ports::{Ask, Attached, Ports, State, BUDGET, CONNECTED, ENABLED, FAILURES, HUB_OVER_CURRENT};
-use ports::{MOST, OVER_CURRENT, PORT_ENABLE, PORT_POWER, PORT_RESET, POWER, RESETTING, TRIES};
+use ports::{MOST, NO_ROOM, OVER_CURRENT, PORT_ENABLE, PORT_POWER, PORT_RESET, POWER, RESETTING, TRIES};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MS: u64 = 1_000_000;
@@ -41,8 +41,25 @@ struct Socket {
     reset_ends: u64,
 }
 
+/// How a request to reset a port ends badly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cut {
+    /// The hub resets the port, and its answer is lost.
+    After,
+    /// The hub does nothing.
+    Before,
+}
+
 /// A hub, and the driver's side of it.
 struct Made {
+    /// The next requests for a reset that end badly.
+    cuts: Vec<Cut>,
+    /// It reports no change until then.
+    says_from: u64,
+    /// The driver has no memory for a request until then.
+    full_until: u64,
+    /// How long a reset takes that no request ends, not even the one that disables the port.
+    stubborn: Option<u64>,
     ports: Option<Ports>,
     sockets: Vec<Socket>,
     shared: bool,
@@ -72,7 +89,11 @@ impl World {
         for (count, shared) in hubs {
             let ports = Ports::new(*count, *shared, 100 * MS, 0);
             let sockets = vec![Socket::default(); usize::from(*count) + 1];
-            world.hubs.push(Made { ports: Some(ports), sockets, shared: *shared, own: 0, dead: false });
+            let (cuts, stubborn) = (vec![], None);
+            let own = 0;
+            world.hubs.push(Made {
+                cuts, says_from: 0, full_until: 0, stubborn, ports: Some(ports), sockets, shared: *shared, own, dead: false,
+            });
         }
         world
     }
@@ -142,7 +163,8 @@ impl World {
             }
             let ports = made.sockets.iter().enumerate().skip(1).filter(|(_, socket)| socket.status >> 16 != 0);
             let bits = ports.fold(u16::from(made.own >> 16 != 0), |bits, (port, _)| bits | 1 << port);
-            if let Some(ports) = made.ports.as_mut().filter(|ports| !ports.has_news() && !made.dead) {
+            let speaks = !made.dead && made.says_from <= now;
+            if let Some(ports) = made.ports.as_mut().filter(|ports| !ports.has_news() && speaks) {
                 ports.tell(bits, now);
             }
         }
@@ -177,6 +199,16 @@ impl World {
             }
         }
         self.steps - before
+    }
+
+    /// What the driver does when a device in use gives errors.
+    fn driver_ends(&mut self, hub: usize, port: u8) {
+        ports::Hub::detach(&mut At(self, hub), port, "interrupt-IN recovery failed");
+    }
+
+    /// The failures that were counted.
+    fn failures(&self) -> usize {
+        self.notes.iter().filter(|(_, _, what)| !what.starts_with("not used") && !what.contains("current")).count()
     }
 
     fn state(&self, hub: usize, port: u8) -> State {
@@ -237,7 +269,14 @@ impl ports::Hub for At<'_> {
         }
         self.0.now += MS / 4;
         let now = self.0.now;
+        if now < self.0.hubs[self.1].full_until {
+            return Err(NO_ROOM);
+        }
+        let stubborn = self.0.hubs[self.1].stubborn;
+        let cuts = &mut self.0.hubs[self.1].cuts;
+        let cut = if matches!(ask, Ask::Set(_, PORT_RESET)) { cuts.pop() } else { None };
         match ask {
+            _ if cut == Some(Cut::Before) => {}
             Ask::Status(0) => return Ok(self.0.hubs[self.1].own),
             Ask::Clear(0, feature) => self.0.hubs[self.1].own &= !(1 << 16 << feature),
             Ask::Status(port) => return Ok(self.socket(port).status),
@@ -257,7 +296,7 @@ impl ports::Hub for At<'_> {
                 let socket = self.socket(port);
                 if let Some(device) = socket.device.as_mut().filter(|_| socket.status & CONNECTED != 0) {
                     device.address = 0;
-                    let took = if device.kind == Kind::Endless { 800 } else { 15 };
+                    let took = stubborn.unwrap_or(if device.kind == Kind::Endless { 800 } else { 15 });
                     (socket.status, socket.reset_ends) = (socket.status & !ENABLED | RESETTING, now + took * MS);
                 }
                 let hubs = &self.0.hubs;
@@ -266,12 +305,12 @@ impl ports::Hub for At<'_> {
             }
             Ask::Clear(port, PORT_ENABLE) => {
                 let socket = self.socket(port);
-                socket.status &= !(ENABLED | RESETTING);
+                socket.status &= if stubborn.is_some() { !ENABLED } else { !(ENABLED | RESETTING) };
             }
             Ask::Clear(port, feature @ 16..=20) => self.socket(port).status &= !(1 << feature),
             _ => panic!("{ask:?}"),
         }
-        Ok(0)
+        if cut.is_some() { Err("no answer") } else { Ok(0) }
     }
 
     fn attach(&mut self, port: u8, limit: u64) -> Attached {
@@ -306,6 +345,8 @@ impl ports::Hub for At<'_> {
         self.give_back(port);
         let address = self.0.in_use.remove(&(self.1, port)).unwrap();
         assert!(self.0.addresses.remove(&address));
+        // The driver says so whoever asked for it.
+        ports::gave_up(self, port);
     }
 
     fn note(&mut self, port: u8, what: &str) {
@@ -439,16 +480,125 @@ fn a_port_that_lost_its_device_tries_again_and_not_for_ever() {
 }
 
 #[test]
-fn a_device_that_the_driver_gave_up_stays_so() {
-    let mut world = World::new(&[(1, false)]);
+fn a_fault_that_the_driver_sees_too_is_one_failure() {
+    // A keyboard is asked every few milliseconds, and the hub up to 256 ms later.
+    for (driver, hub_says) in [(0, 0), (0, 5), (0, 120), (0, 205), (0, 256), (0, 400), (3, 0), (90, 0)] {
+        let mut world = World::new(&[(2, false)]);
+        world.plug(0, 1, Kind::Works);
+        world.run(SECOND);
+        for round in 1..=TRIES {
+            assert!(world.is_in_use(0, 1), "{driver} {hub_says} {round}");
+            world.fault(0, 1);
+            world.hubs[0].says_from = world.now + hub_says * MS;
+            world.run(driver * MS);
+            // The hub can have been first.
+            if world.in_use.contains_key(&(0, 1)) {
+                world.driver_ends(0, 1);
+            }
+            assert!(!world.is_in_use(0, 1));
+            world.run(SECOND);
+            assert_eq!(world.failures(), usize::from(round), "{driver} {hub_says}: {:?}", world.notes);
+        }
+        assert_eq!((world.state(0, 1), world.status(0, 1)), (State::GivenUp, POWER | CONNECTED));
+        assert_eq!(world.run(60 * SECOND), 0);
+        world.pull(0, 1);
+        world.plug(0, 1, Kind::Works);
+        world.run(SECOND);
+        assert!(world.is_in_use(0, 1));
+        // One that worked for long has all its tries.
+        for _ in 0..10 {
+            world.run(12 * SECOND);
+            assert!(world.is_in_use(0, 1));
+            world.driver_ends(0, 1);
+        }
+    }
+}
+
+#[test]
+fn a_reset_whose_request_ends_badly_is_a_reset() {
+    for cut in [Cut::After, Cut::Before] {
+        for cuts in 1..=4 {
+            let mut world = World::new(&[(2, false), (2, false)]);
+            for hub in 0..2 {
+                world.hubs[hub].cuts = vec![cut; cuts];
+                for port in 1..=2 {
+                    world.plug(hub, port, Kind::Works);
+                }
+            }
+            // `request` and `attach` look for a second one at address 0.
+            world.run(8 * SECOND);
+            assert_eq!(world.in_use.len(), 4, "{cut:?} {cuts}: {:?}", world.notes);
+            assert_eq!(world.failures(), if cut == Cut::After { 0 } else { 2 * cuts }, "{:?}", world.notes);
+        }
+    }
+}
+
+#[test]
+fn a_plug_that_bounces_during_its_reset_is_silenced_first() {
+    for moment in [RESETTING, ENABLED] {
+        for stubborn in [None, Some(60)] {
+            let mut world = World::new(&[(2, false)]);
+            world.hubs[0].stubborn = stubborn;
+            world.plug(0, 1, Kind::Works);
+            world.plug(0, 2, Kind::Works);
+            while world.status(0, 1) & moment == 0 {
+                if !world.turn() {
+                    world.now += MS;
+                }
+                world.report();
+            }
+            assert!(matches!(world.state(0, 1), State::Resetting { .. }));
+            world.hubs[0].sockets[1].status |= CONNECTED << 16;
+            world.run(SECOND);
+            assert!(world.is_in_use(0, 1) && world.is_in_use(0, 2), "{moment} {stubborn:?}: {:?}", world.notes);
+            assert_eq!(world.failures(), 0, "a plug that bounces is no failure");
+        }
+    }
+}
+
+#[test]
+fn a_hub_that_does_not_end_a_reset_is_given_up() {
+    // The first ends it late, and the port is disabled then.
+    for (took, stays) in [(800, true), (20_000, false)] {
+        let mut world = World::new(&[(2, false), (1, false)]);
+        world.hubs[0].stubborn = Some(took);
+        world.plug(0, 1, Kind::Works);
+        world.run(300 * MS);
+        world.plug(1, 1, Kind::Works);
+        world.run(20 * SECOND);
+        assert!(world.is_in_use(1, 1), "{took}");
+        assert_eq!(world.hubs[0].ports.is_some(), stays, "{took}: {:?}", world.notes);
+        if stays {
+            assert_eq!((world.state(0, 1), world.status(0, 1)), (State::GivenUp, POWER | CONNECTED));
+            assert_eq!(world.failures(), usize::from(TRIES));
+        }
+    }
+}
+
+#[test]
+fn a_hub_is_not_blamed_for_a_full_memory() {
+    let mut world = World::new(&[(2, false)]);
     world.plug(0, 1, Kind::Works);
     world.run(SECOND);
-    ports::Hub::detach(&mut At(&mut world, 0), 1, "interrupt-IN errors");
-    world.hubs[0].ports.as_mut().unwrap().gave_up(1);
-    assert_eq!((world.state(0, 1), world.status(0, 1)), (State::GivenUp, POWER | CONNECTED));
-    assert_eq!(world.run(SECOND), 0);
-    world.pull(0, 1);
+    world.plug(0, 2, Kind::Works);
+    world.hubs[0].full_until = world.now + 3 * SECOND;
+    let steps = world.run(3 * SECOND);
+    assert!((10..40).contains(&steps), "asked again, and not all the time: {steps}");
+    assert!(world.is_in_use(0, 1));
+    world.run(SECOND);
+    assert!(world.is_in_use(0, 1) && world.is_in_use(0, 2));
+}
+
+#[test]
+fn too_much_current_that_is_over_already_took_the_power_from_all() {
+    let mut world = World::new(&[(2, true)]);
     world.plug(0, 1, Kind::Works);
+    world.run(SECOND);
+    // Only the port with the fault says so.
+    world.hubs[0].sockets[1].status = 0;
+    world.hubs[0].sockets[2].status = OVER_CURRENT << 16;
+    world.run(10 * MS);
+    assert!(!world.is_in_use(0, 1));
     world.run(SECOND);
     assert!(world.is_in_use(0, 1));
 }

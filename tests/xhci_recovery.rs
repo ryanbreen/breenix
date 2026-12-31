@@ -332,6 +332,80 @@ fn reset_device_exercise_configures_on_the_last_reset() {
     assert_eq!((e.resets.as_slice(), e.fault.refusals), ([1, 2].as_slice(), 2));
 }
 
+/// A device's attach, as `Controller::enumerate` and `Fresh` do it, with memory that is refused.
+struct Fresh<'a> {
+    memory: &'a Memory,
+    /// The pages that the controller has been told of.
+    pages: Vec<Page<'a>>,
+    /// Who knows of the device.
+    inventory: bool,
+    programs: bool,
+}
+#[derive(Default)]
+struct Memory {
+    taken: std::cell::Cell<usize>,
+    /// How many are still granted.
+    left: std::cell::Cell<usize>,
+}
+struct Page<'a>(&'a Memory, usize);
+impl Memory {
+    fn take(&self, bytes: usize) -> Result<Page<'_>, &'static str> {
+        self.left.set(self.left.get().checked_sub(1).ok_or("no room")?);
+        let pages = bytes.div_ceil(4096);
+        self.taken.set(self.taken.get() + pages);
+        Ok(Page(self, pages))
+    }
+}
+impl recovery::Pages for Page<'_> {
+    fn give_back(self) {
+        self.0.taken.set(self.0.taken.get() - self.1);
+    }
+}
+impl recovery::Setup for Fresh<'_> {
+    fn keyboard(&mut self) -> Result<(), Attach> { Ok(()) }
+    fn others(&mut self) -> Result<(), &'static str> {
+        self.pages.push(self.memory.take(4096)?);
+        self.pages.push(self.memory.take(32768)?);
+        Ok(())
+    }
+    fn publish(&mut self) -> Result<(), &'static str> {
+        self.pages.push(self.memory.take(1)?);
+        self.pages.push(self.memory.take(1)?);
+        (self.inventory, self.programs) = (true, true);
+        Ok(())
+    }
+    fn give_back(&mut self, _why: &'static str) -> Attach {
+        assert!(!self.inventory && !self.programs, "nobody was told");
+        self.pages.drain(..).for_each(recovery::Pages::give_back);
+        Attach::Refused
+    }
+}
+
+#[test]
+fn a_device_that_is_refused_memory_leaves_nothing_behind() {
+    const EACH: usize = 8;
+    let memory = Memory::default();
+    for round in 0..200 {
+        let granted = round % (EACH + 1);
+        memory.left.set(granted);
+        let made = recovery::Untold::all([1024, 1056, 4096, 65536], |bytes| memory.take(bytes));
+        assert_eq!(made.is_ok(), granted >= 4);
+        let Ok(made) = made else {
+            assert_eq!(memory.taken.get(), 0, "refused after {granted}");
+            continue;
+        };
+        let pages = made.map(recovery::Untold::told).into();
+        let mut device = Fresh { memory: &memory, pages, inventory: false, programs: false };
+        let outcome = recovery::set_up(&mut device);
+        assert_eq!((device.inventory, device.programs), (granted == EACH, granted == EACH));
+        assert_eq!(outcome, if granted == EACH { Attach::Settled } else { Attach::Refused });
+        // One that works has its pages until it is pulled out.
+        assert_eq!(memory.taken.get(), if granted == EACH { 1 + 1 + 1 + 16 + 1 + 8 + 1 + 1 } else { 0 });
+        device.pages.drain(..).for_each(recovery::Pages::give_back);
+    }
+    assert_eq!(memory.taken.get(), 0);
+}
+
 #[test]
 fn an_unreclaimed_enumeration_stops_resets() {
     use recovery::EnumerationError::{Retry, Unreclaimed};

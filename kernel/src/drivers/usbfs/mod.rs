@@ -280,14 +280,14 @@ fn device(address: u8) -> Option<Arc<Device>> {
     DEVICES.lock().get(usize::from(address))?.clone()
 }
 
-/// A device was plugged in, and the kernel's drivers have what they want of it.
-pub fn plug(info: Arc<UsbDevice>) -> Result<Arc<Device>, i32> {
+/// All that a device needs here, before anybody knows of it. The kernel's drivers have what
+/// they want of it.
+pub fn prepare(info: Arc<UsbDevice>) -> Result<Arc<Device>, i32> {
     let mut endpoints = usb_config::endpoints(info.configuration(), info.speed).map_err(|_| ENOMEM)?;
     endpoints.retain(|endpoint| info.driver(endpoint.interface).is_none());
     let interfaces = usb_config::interfaces(info.configuration()).count();
     let mut sessions = Vec::new();
     sessions.try_reserve_exact(FILES).map_err(|_| ENOMEM)?;
-    let address = usize::from(info.address);
     let device = Device {
         info,
         endpoints,
@@ -296,9 +296,12 @@ pub fn plug(info: Arc<UsbDevice>) -> Result<Arc<Device>, i32> {
         owed: Arc::try_new(AtomicUsize::new(0)).map_err(|_| ENOMEM)?,
         settled: WaitQueue::new(),
     };
-    let device = Arc::try_new(device).map_err(|_| ENOMEM)?;
-    let _none = DEVICES.lock().get_mut(address).ok_or(ENODEV)?.replace(device.clone());
-    Ok(device)
+    Arc::try_new(device).map_err(|_| ENOMEM)
+}
+
+/// The device is there for programs. It has an address, 1 to 127.
+pub fn plug(device: &Arc<Device>) {
+    let _none = DEVICES.lock()[usize::from(device.info.address)].replace(device.clone());
 }
 
 /// Nobody serves the devices any more.

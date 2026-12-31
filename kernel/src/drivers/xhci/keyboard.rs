@@ -8,6 +8,7 @@
 //! 4.19 and 5.4.8 (port changes and port power); USB 2.0 9.4; HID 1.11 7.2
 //! and Appendices B and F. A refused configuration is retried on a reset
 //! device (4.10.2.1.2). `hub` has the devices behind hubs.
+use super::ports::NO_ROOM;
 use super::recovery::{self, Attach, DEVICE_RESETS};
 use super::{
     delay, now, ports, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, HUBS_READY,
@@ -54,17 +55,9 @@ impl Controller {
                 // The census's resets count against this attach's budget.
                 let used = self.devices[index].census_resets;
                 self.within(ports::BUDGET, |controller| {
-                    let first = controller.attach_keyboard(index, used);
+                    let first = recovery::set_up(&mut Fresh { controller, index, resets: used });
                     recovery::reset_while_refused(&mut Reattach { controller, port }, first, used);
-                    if let Some(index) = controller.devices.iter().position(|d| d.port == port) {
-                        controller.attach_others(index);
-                    }
                 });
-            }
-        }
-        for index in 0..self.devices.len() {
-            if let Err(error) = self.publish_device(index) {
-                log::error!("[usb] port {}: {error}", self.devices[index].port);
             }
         }
         // The devices behind hubs come one after the other, and those here work meanwhile.
@@ -272,18 +265,18 @@ impl Controller {
     /// result is `Refused`: the caller resets and enumerates it again
     /// (4.10.2.1.2, `recovery::reset_while_refused`). `resets` counts the
     /// resets this attach has used.
-    fn attach_keyboard(&mut self, index: usize, resets: u32) -> Attach {
+    fn attach_keyboard(&mut self, index: usize, resets: u32) -> Result<(), Attach> {
         let port = self.devices[index].port;
         let boot = match interface::find(&self.devices[index].config) {
             Ok(Some(boot)) => boot,
-            Ok(None) => return Attach::Settled,
+            Ok(None) => return Ok(()),
             Err(error) => {
                 log::error!("[usb] port {port}: configuration descriptor unusable: {error}");
-                return Attach::Settled;
+                return Ok(());
             }
         };
         let Err(error) = self.configure_keyboard(index, boot, resets) else {
-            return Attach::Settled;
+            return Ok(());
         };
         log::error!("[usb] port {port}: boot keyboard configuration FAILED: {error}");
         // Give the slot back; the device is not driven in this state.
@@ -292,11 +285,11 @@ impl Controller {
         match self.reclaim(device) {
             Some(pages) => {
                 log::info!("[usb] port {port}: unconfigured keyboard's slot {slot} disabled, {pages} pages returned");
-                Attach::Refused
+                Err(Attach::Refused)
             }
             None => {
                 log::error!("[usb] port {port}: slot {slot} not reclaimed; its memory stays with the controller");
-                Attach::Settled
+                Err(Attach::Settled)
             }
         }
     }
@@ -423,13 +416,13 @@ impl Controller {
             info.active = boot.configuration;
         }
         let mut codes = Vec::new();
-        codes.try_reserve_exact(256 + 8).map_err(|_| "USB keyboard code allocation")?;
+        codes.try_reserve_exact(256 + 8).map_err(|_| NO_ROOM)?;
         codes.extend((0..=255).filter_map(report::usage_code));
         codes.extend([29, 42, 56, 125, 97, 54, 100, 126]);
         codes.sort_unstable();
         codes.dedup();
         let mut capabilities = Vec::new();
-        capabilities.try_reserve_exact(codes.len()).map_err(|_| "USB keyboard capabilities allocation")?;
+        capabilities.try_reserve_exact(codes.len()).map_err(|_| NO_ROOM)?;
         capabilities.extend(codes.into_iter().map(|code| input_abi::Capability {
             kind: input_abi::kind::KEY,
             code,
@@ -472,7 +465,7 @@ impl Controller {
         let mut device = self.devices.remove(index);
         let result = self.ep0_transfer(&mut device, setup, &|device: &mut Device| {
             let mut pointers = Vec::new();
-            pointers.try_reserve_exact(3).map_err(|_| "xHCI EP0 pointer allocation")?;
+            pointers.try_reserve_exact(3).map_err(|_| NO_ROOM)?;
             if out.is_empty() {
                 pointers.push(device.ep0.push(spec::setup_no_data(setup)));
             } else {
@@ -684,31 +677,28 @@ impl Controller {
         self.within(ports::BUDGET, |controller| {
             let first = controller.attach_once(port, 0);
             recovery::reset_while_refused(&mut Reattach { controller, port }, first, 0);
-            if let Some(index) = controller.devices.iter().position(|d| d.port == port) {
-                controller.attach_others(index);
-                if let Err(error) = controller.publish_device(index) {
-                    log::error!("[usb] port {port}: {error}");
-                }
-            }
         });
     }
 
-    /// Configure what a device has besides a boot keyboard.
-    pub(super) fn attach_others(&mut self, index: usize) {
-        let port = self.devices[index].port;
+    /// Configure what a device has besides a boot keyboard. One without a configuration, a hub
+    /// that cannot be used, and one that there is no room for have failed. The others go on
+    /// without an interface that did not answer.
+    fn attach_others(&mut self, index: usize) -> Result<(), &'static str> {
         if let Err(error) = self.attach_pointers(index) {
-            log::error!("[usb] port {port}: pointer attach FAILED: {error}");
+            let device = &self.devices[index];
+            log::error!("[usb] port {}: pointer attach FAILED: {error}", device.port);
+            if error == NO_ROOM || device.inventory.as_ref().is_some_and(|info| info.active == 0) {
+                return Err(error);
+            }
         }
-        if let Err(error) = self.attach_hub(index) {
-            log::error!("[usb] port {port}: hub attach FAILED: {error}");
-        }
+        self.attach_hub(index)
     }
 
     pub(super) fn attach_once(&mut self, port: u8, resets: u32) -> Attach {
         match self.enumerate(port) {
             Ok(()) => {
                 let index = self.devices.len() - 1;
-                self.attach_keyboard(index, resets)
+                recovery::set_up(&mut Fresh { controller: self, index, resets })
             }
             Err(error) => {
                 // Do not retry if enumeration could not return the slot.
@@ -718,7 +708,9 @@ impl Controller {
         }
     }
 
-    pub(super) fn teardown(&mut self, mut index: usize, why: &str) {
+    /// The device goes, with all that is behind it. False if the controller did not give its
+    /// slot back.
+    pub(super) fn teardown(&mut self, mut index: usize, why: &str) -> bool {
         if self.devices[index].hub.is_some() {
             index = self.teardown_behind(index);
         }
@@ -756,6 +748,7 @@ impl Controller {
                 "[usb] port {port}: slot {slot} ({why}) not reclaimed; its memory stays with the controller"
             ),
         }
+        reclaimed.is_some()
     }
 
     /// Stop each endpoint, take its events, disable the slot, clear its DCBAA
@@ -955,6 +948,27 @@ impl recovery::Port for Reattach<'_> {
             self.port
         );
         self.controller.attach_once(self.port, reset)
+    }
+}
+
+/// A device that was enumerated, and whose port's attach has used `resets` resets.
+struct Fresh<'a> {
+    controller: &'a mut Controller,
+    index: usize,
+    resets: u32,
+}
+impl recovery::Setup for Fresh<'_> {
+    fn keyboard(&mut self) -> Result<(), Attach> {
+        self.controller.attach_keyboard(self.index, self.resets)
+    }
+    fn others(&mut self) -> Result<(), &'static str> {
+        self.controller.attach_others(self.index)
+    }
+    fn publish(&mut self) -> Result<(), &'static str> {
+        self.controller.publish_device(self.index)
+    }
+    fn give_back(&mut self, why: &'static str) -> Attach {
+        if self.controller.teardown(self.index, why) { Attach::Refused } else { Attach::Settled }
     }
 }
 

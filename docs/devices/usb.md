@@ -92,12 +92,17 @@ Each port of a hub is in one of six states: without power, empty, settling, in a
 top of `kernel/src/drivers/xhci/ports.rs` has every step between them.
 
 - **A device that cannot be used** is tried three times, with a longer pause each time, and gets five seconds in all. Then
-  its port is off until the device is plugged in again. A port that turns itself off gets the same three tries, and a device
-  that has worked for ten seconds has them all again.
+  its port is off until the device is plugged in again. A port that turns itself off gets the same three tries, and so does a
+  device in use whose transfers fail, where the hub's own report of the same fault does not count again. A device that has
+  worked for ten seconds has them all again.
+- **When memory is full,** a device behind a hub gets these tries too. It is known to the kernel and to programs as a whole or
+  not at all, and what it had taken is given back. Listening to a hub takes no memory.
+- **One device at a time is in a reset,** because each answers at address 0 after it. A port whose reset was asked for is off
+  before another gets one, also when the request itself failed. A hub that does not say so within half a second is given up.
 - **Too much current** takes the power from a port, or from all of them if they share a switch. The port gets it back when
   the hub says that this is over, after a pause that doubles each time, up to eight seconds.
-- **A hub that fails** three requests in a row, or four reports, is not used until it is plugged in again, and the devices
-  behind it go with it.
+- **A hub that fails** three requests in a row, or four reports, is given up, and the devices behind it go with it. One at the
+  controller's own port is not used until it is plugged in again. One behind another hub gets its three tries there.
 - **The other devices go on.** At a start, the devices at the controller's own ports come first, before any port of a hub is
   looked at. While the kernel numbers a device or waits for one that does not answer, it still delivers every key, every
   move of a pointer, and what programs have already asked for. **A key waits one second at most**, and only for a request to
@@ -120,5 +125,6 @@ up no other. The data goes through a buffer of the kernel's, so a device never w
 `tests/usb_programs.rs` has descriptors that lie, interfaces with one owner, transfers that are cut, a file closed in the
 middle, what is left after the device or the seat goes, and the answer to every type and number of a control request, with
 and without a length. `tests/usb_hub.rs` takes a made-up hub through each line of the table of its ports.
+`tests/xhci_recovery.rs` refuses each piece of memory for a device in turn and counts what is left.
 `tools/sysfs-host-tests/src/usb.rs` has the files in sysfs. The suite case `bus-files` compares the node, sysfs, and
 `/proc/bus/usb/devices`.

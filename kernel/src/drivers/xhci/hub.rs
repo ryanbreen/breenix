@@ -12,7 +12,7 @@
 //! one thing at one port at a time, so a device that comes and goes behind a hub holds up no
 //! other for long. A hub for SuperSpeed is two devices, and only the one for USB 2.0 is used,
 //! which every hub has.
-use super::ports::{self, Ask, Attached, Ports, HIGH_SPEED, LOW_SPEED};
+use super::ports::{self, Ask, Attached, Ports, HIGH_SPEED, LOW_SPEED, NO_ROOM};
 use super::programs::{is_its, sent, Pipe};
 use super::recovery::Attach;
 use super::{now, spec, Controller, Device, Trb, PATIENCE, SECOND};
@@ -26,6 +26,8 @@ const REFUSED: &str = "the hub refuses a request";
 /// A hub that is in use.
 pub(super) struct Hub {
     pub(super) pipe: Pipe,
+    /// The room for its next report, while none is waited for.
+    room: Vec<u8>,
     ports: Ports,
     errors: u8,
     /// It is on its way out, and nothing is asked of it any more.
@@ -91,7 +93,7 @@ impl ports::Hub for At<'_> {
             Ok(id) => id,
             Err(error) => {
                 self.note(port, error);
-                return Attached::Never;
+                return if error == NO_ROOM { Attached::Fails } else { Attached::Never };
             }
         };
         // 10 ms for the device to recover (7.1.7.5).
@@ -130,7 +132,7 @@ impl Controller {
         // The numbers of the root ports come first.
         let first = self.ports.checked_add(1).ok_or("no number for the port")?;
         let id = (first..=u8::MAX).find(free).ok_or("no number for the port")?;
-        self.branches.try_reserve(1).map_err(|_| "USB hub allocation")?;
+        self.branches.try_reserve(1).map_err(|_| NO_ROOM)?;
         self.branches.push(Branch { id, slot, port });
         Ok(id)
     }
@@ -209,15 +211,11 @@ impl Controller {
 
     /// Enumerate and configure the device at a hub's port, once.
     fn attach_behind(&mut self, port: u8) -> Attached {
-        let outcome = self.attach_once(port, 0);
-        let Some(index) = self.devices.iter().position(|device| device.port == port) else {
-            return if outcome == Attach::Refused { Attached::Fails } else { Attached::Never };
-        };
-        self.attach_others(index);
-        if let Err(error) = self.publish_device(index) {
-            log::error!("[usb] port {port}: {error}");
+        match self.attach_once(port, 0) {
+            Attach::Refused => Attached::Fails,
+            Attach::Settled if self.devices.iter().any(|device| device.port == port) => Attached::Works,
+            Attach::Settled => Attached::Never,
         }
-        Attached::Works
     }
 
     /// A device behind a hub hears nothing any more, before its address can be another's.
@@ -228,11 +226,11 @@ impl Controller {
         }
     }
 
-    /// The device at `port` is not used any more, whatever its port says.
+    /// The device at `port` is not there any more for the driver. If its hub's port says that
+    /// it is in use, that is a failure of the device.
     pub(super) fn gave_up(&mut self, port: u8) {
-        let Some((slot, port)) = self.branch(port) else { return };
-        if let Some(ports) = ports::Hub::ports(&mut At { controller: self, slot }) {
-            ports.gave_up(port);
+        if let Some((slot, port)) = self.branch(port) {
+            ports::gave_up(&mut At { controller: self, slot }, port);
         }
     }
 
@@ -249,11 +247,14 @@ impl Controller {
             return Ok(());
         }
         let number = interface[2];
-        let endpoints = usb_config::endpoints(info.configuration(), speed).map_err(|_| "USB hub allocation")?;
+        let endpoints = usb_config::endpoints(info.configuration(), speed).map_err(|_| NO_ROOM)?;
         let changes = |own: &&usb_config::Endpoint| own.interface == number && own.kind == Kind::Interrupt && own.is_in();
         let endpoint = *endpoints.iter().find(changes).ok_or("a hub without its endpoint")?;
         let own = self.hub_reads(slot, spec::setup(0xa0, 6, 0x2900, 0, 8), 8)?;
         let &[_, 0x29, count, low, _, power, ..] = own.as_slice() else { return Err("invalid hub descriptor") };
+        // Listening needs no memory from here on.
+        let mut room = Vec::new();
+        room.try_reserve_exact(usize::from(endpoint.packet)).map_err(|_| NO_ROOM)?;
         let pipe = Pipe::new(endpoint, self.address64)?;
         // Hub, Number of Ports, and for a fast one how long its translator thinks. It is used
         // with one translator for all ports, as it is without another setting of its interface.
@@ -273,7 +274,7 @@ impl Controller {
         // All ports have one switch if the lowest two bits are 0.
         let ports = Ports::new(count, low & 3 == 0, u64::from(power) * SECOND / 500, now());
         let device = &mut self.devices[index];
-        device.hub = Some(Hub { pipe, ports, errors: 0, gone: false });
+        device.hub = Some(Hub { pipe, room, ports, errors: 0, gone: false });
         if let Some(info) = &mut device.inventory {
             info.ports = count;
         }
@@ -286,8 +287,7 @@ impl Controller {
     pub(super) fn serve_hubs(&mut self) {
         let lost = |device: &Device| device.hub.as_ref().is_some_and(|hub| hub.ports.is_lost());
         while let Some(index) = self.devices.iter().position(lost) {
-            log::warn!("[usb] port {}: the hub is not used until it is plugged in again", self.devices[index].port);
-            self.teardown(index, "the hub does not answer");
+            self.teardown(index, "the hub does not answer, or not as it should");
         }
         let Some(turn) = ports::next(self.hubs(), now()) else { return };
         let slot = turn.hub;
@@ -305,12 +305,7 @@ impl Controller {
     fn listen_to_hub(&mut self, index: usize) {
         let device = &mut self.devices[index];
         let Some(hub) = device.hub.as_mut().filter(|hub| !hub.ports.has_news() && !hub.pipe.is_busy()) else { return };
-        let length = usize::from(hub.pipe.endpoint.packet);
-        let mut room = Vec::new();
-        if room.try_reserve_exact(length).is_err() {
-            return log::warn!("[usb] slot {}: no memory for the hub's changes", device.slot);
-        }
-        hub.pipe.begin(room, length, false);
+        hub.pipe.begin(core::mem::take(&mut hub.room), usize::from(hub.pipe.endpoint.packet), false);
         let (slot, dci) = (device.slot, hub.pipe.endpoint.dci());
         self.ring_doorbell(slot, u32::from(dci));
     }
@@ -325,11 +320,13 @@ impl Controller {
         let Some(index) = self.devices.iter().position(is_it) else { return false };
         let slot = self.devices[index].slot;
         let Some(hub) = self.devices[index].hub.as_mut() else { return true };
-        let (bits, _) = hub.pipe.take(|td| sent(td, &event));
+        (hub.room, _) = hub.pipe.take(|td| sent(td, &event));
+        let bits = hub.room.iter().take(2).rev().fold(0, |all, byte| all << 8 | u16::from(*byte));
+        hub.room.clear();
         match event.code() {
             1 | 13 => {
                 hub.errors = 0;
-                hub.ports.tell(bits.iter().take(2).rev().fold(0, |all, byte| all << 8 | u16::from(*byte)), now());
+                hub.ports.tell(bits, now());
             }
             26..=28 => return true,
             code => {

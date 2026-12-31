@@ -160,7 +160,7 @@
     "copy_in"
    ],
    "status": "converted",
-   "reason": "plug reserves FILES sessions, File::open reserves room for MOST finished URBs before the file is there, and copy_in resizes after a try_reserve_exact of the same length."
+   "reason": "prepare reserves FILES sessions, File::open reserves room for MOST finished URBs before the file is there, and copy_in resizes after a try_reserve_exact of the same length."
   },
   {
    "file": "kernel/src/drivers/xhci/hub.rs",
@@ -862,7 +862,7 @@
   {
    "file": "kernel/src/drivers/usb_inventory.rs",
    "owner": "E1-19",
-   "error": "none to a caller: a string that cannot be reserved is left out of the inventory (decode returns None)",
+   "error": "the attach fails (\"no room for it in memory\") and is tried again as any that memory was refused for",
    "rollback": "before the decoded string replaces the device's empty one",
    "functions": [
     "decode"
