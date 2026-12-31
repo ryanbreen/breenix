@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use bu_unit::{Change, How, Mode as Presets, Outcome, Problem};
+use bu_unit::{Change, How, Mode as Presets, Name, Outcome, Problem, Units};
 
 use crate::{
     command, load,
@@ -340,14 +340,22 @@ pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, root:
                 Files::Link => units.link_files(&words, how),
                 Files::Revert => units.revert(&words),
                 Files::SetDefault => match words.first().copied().unwrap_or("") {
-                    word if load::builtin(word).is_some() && !bu_unit::Name::new(word).is_some_and(|name| units.files(&name).is_ok()) => {
-                        out.write_all(own_default(&manager.loader, word).as_bytes())?;
+                    word if is_fileless(&units, word) => {
+                        let link = Path::new(load::FOLDERS[0]).join("default.target");
+                        out.write_all(own_link(&manager.loader, &link, &Path::new(load::FOLDERS[3]).join(word), true).as_bytes())?;
                         return Ok(true);
                     }
                     word => units.set_default(word),
                 },
                 Files::AddWants | Files::AddRequires => match words.split_first() {
-                    Some((target, words)) => units.depend(target, words, if *verb == Files::AddWants { "wants" } else { "requires" }, how),
+                    Some((target, words)) => {
+                        let kind = if *verb == Files::AddWants { "wants" } else { "requires" };
+                        if !is_fileless(&units, target) { units.depend(target, words, kind, how) }
+                        else {
+                            out.write_all(hang(&manager.loader, &units, &format!("{target}.{kind}"), words, how).as_bytes())?;
+                            return Ok(true);
+                        }
+                    }
                     None => Outcome::default(),
                 },
             };
@@ -366,26 +374,47 @@ fn property(out: &mut dyn Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(out, "{key}={}", value.replace('\n', " "))
 }
 
-/// default.target as a link to one of init's own targets, where a file of that target would be. As with every other
-/// link of a unit, only a link gives way to it, and never a file that somebody wrote.
-fn own_default(loader: &load::Loader, target: &str) -> String {
-    let link = Path::new(load::FOLDERS[0]).join("default.target");
-    let to = Path::new(load::FOLDERS[3]).join(target);
-    let place = loader.below(&link);
+/// Whether a name is one of init's own targets, and has no file.
+fn is_fileless(units: &Units, name: &str) -> bool {
+    load::builtin(name).is_some() && !Name::new(name).is_some_and(|name| units.files(&name).is_ok())
+}
+
+/// Hangs units on one of init's own targets, by links in its `folder`. All of them have to be there before one is made.
+fn hang(loader: &load::Loader, units: &Units, folder: &str, words: &[&str], how: How) -> String {
+    let find = |word: &&str| {
+        let name = Name::new(word).ok_or_else(|| Problem::Name((*word).into()))?;
+        if name.is_template() { return Err(Problem::Template(name, folder.rsplit_once('.').map_or(folder, |(target, _)| target).into())); }
+        let file = units.files(&name)?.into_iter().next().ok_or_else(|| Problem::Missing((*word).into()))?;
+        Ok((units.at(how).join(folder).join(word), loader.above(&file)))
+    };
+    match words.iter().map(find).collect::<Result<Vec<_>, _>>() {
+        Ok(links) => links.iter().map(|(link, to)| own_link(loader, link, to, how.force)).collect(),
+        Err(why) => row(&["failed", &why.to_string()]),
+    }
+}
+
+/// A link that has to do with one of init's own targets, as default.target to where a file of the target would be. As
+/// with every other link of a unit, only a link gives way to it, and never a file that somebody wrote.
+fn own_link(loader: &load::Loader, link: &Path, to: &Path, force: bool) -> String {
+    let place = loader.below(link);
     let make = || -> Result<bool, Problem> {
-        let wrong = |why: io::Error| Problem::Io(Some(link.clone()), why);
+        let wrong = |why: io::Error| Problem::Io(Some(link.into()), why);
         fs::create_dir_all(place.parent().unwrap_or(&place)).map_err(wrong)?;
-        match std::os::unix::fs::symlink(&to, &place) {
+        match std::os::unix::fs::symlink(to, &place) {
             Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
             made => return made.map(|()| true).map_err(wrong),
         }
         match fs::read_link(&place) {
             // Not a link.
-            Err(why) if why.kind() == io::ErrorKind::InvalidInput => return Err(Problem::Exists(link.clone(), None)),
-            there => if there.map_err(wrong)? == to { return Ok(false); },
+            Err(why) if why.kind() == io::ErrorKind::InvalidInput => return Err(Problem::Exists(link.into(), None)),
+            there => match there.map_err(wrong)? {
+                old if old == to => return Ok(false),
+                old if !force => return Err(Problem::Exists(link.into(), Some(old))),
+                _ => {}
+            },
         }
-        let new = place.with_file_name(format!(".default.target.{}", std::process::id()));
-        std::os::unix::fs::symlink(&to, &new).map_err(wrong)?;
+        let new = place.with_file_name(format!(".link.{}", std::process::id()));
+        std::os::unix::fs::symlink(to, &new).map_err(wrong)?;
         fs::rename(&new, &place).map(|()| true).map_err(|why| { let _ = fs::remove_file(&new); wrong(why) })
     };
     match make() {

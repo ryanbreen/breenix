@@ -6,7 +6,7 @@
 //! what was found, until the next look.
 use std::{
     cell::OnceCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     fs,
     io::Read,
@@ -187,6 +187,7 @@ pub fn look(root: &Path) -> Result<Found, String> {
     let chosen = link.as_deref().and_then(Path::file_name).and_then(|name| TARGETS.iter().find(|(known, _)| name == *known));
     found.default = chosen.map(|(name, _)| name.to_string());
     let mut names = BTreeSet::new();
+    let mut links = HashSet::new();
     for folder in FOLDERS {
         for entry in fs::read_dir(root.join(&folder[1..])).into_iter().flatten().flatten() {
             let Ok(name) = entry.file_name().into_string() else { continue };
@@ -198,11 +199,13 @@ pub fn look(root: &Path) -> Result<Found, String> {
                 continue;
             };
             for link in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
-                // A link that leads to nothing on purpose takes one of the vendor's away.
-                let masked = fs::read_link(link.path()).is_ok_and(|to| to == Path::new("/dev/null"));
+                // Another file says nothing here.
+                let Ok(to) = fs::read_link(link.path()) else { continue };
                 let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some_and(|name| !name.is_template()));
-                let Some(name) = name.filter(|_| !masked) else { continue };
+                let Some(name) = name else { continue };
                 count.add(1, unit.len() + name.len())?;
+                // A link that leads to nothing on purpose takes the one of that name in the next folders away.
+                if !links.insert((unit.to_owned(), dep, name.clone())) || to == Path::new("/dev/null") { continue; }
                 found.hooks.entry(unit.into()).or_default().push((dep, name));
             }
         }
@@ -392,6 +395,11 @@ impl Loader {
     /// A path of the system as init sees it.
     pub fn below(&self, path: &Path) -> PathBuf {
         below(&self.root, path)
+    }
+
+    /// A path that init sees as the system has it.
+    pub fn above(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.root).map_or_else(|_| path.into(), |below| Path::new("/").join(below))
     }
 
     /// The folders as they are at this moment, for a process that may wait.
