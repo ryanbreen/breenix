@@ -23,7 +23,7 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
    with a message when it is unavailable), and the shell as a login shell (`argv[0]` is `-` and its name).
 
 `/etc/login.defs` is read strictly: a malformed value keeps the secure default. `ROOT_LOGIN` governs remote
-logins only (ruling S14): root logs in with its own password (S9) on the local console and the virtual terminals
+logins only (ruling S14), and only where [/etc/pam.d](#the-rules-in-etcpamd) is missing: root logs in with its own password (S9) on the local console and the virtual terminals
 whatever it says, and on any other line (a pseudo-terminal) login accepts uid 0 only under `ROOT_LOGIN yes`. The
 shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd goes by `PermitRootLogin` in
 `/etc/ssh/sshd_config`, and the shipped file says `no` (D4). `FAIL_DELAY` (default 2 seconds) is a
@@ -41,7 +41,7 @@ at mode 0600.
 | Program | Behaviour |
 |---|---|
 | `agetty LINE [BAUD] [TERM]`, `getty [LINE]` | Serves the console, a virtual terminal or a pseudo-terminal line. Before the prompt it returns a line that the previous session left owned by an account to root (0620, group tty) and records the logout, so that account cannot open the line again; then it revokes the line from the descriptors still open on it (`vhangup`) and opens it again, so a process left from the previous session cannot read the next login's input or write to its screen. |
-| `/bin/login [-p] [-h HOST] [[-f] NAME]` | Root only. Reads the password with echo off, validates the account, refuses root on a pseudo-terminal line under `ROOT_LOGIN no`, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
+| `/bin/login [-p] [-h HOST] [[-f] NAME]` | Root only. Reads the password with echo off, validates the account, refuses root on a line that `/etc/securetty` does not name, such as a pseudo-terminal, prints `Login incorrect` after the failure delay for each refusal, and records the attempt with its reason. A session then follows the steps above. The kernel's console input-provenance report runs on the console and the virtual terminals only. |
 | `/bin/su [-] [-c command] [name]` | 4755 root. A command from `-c` runs in a new session, so it cannot push input into the caller's terminal. The target is root unless named. A caller other than root types the target's password on `/dev/tty`, whatever groups the caller is in. `-` gives the target's login environment, umask and home; without it the caller's environment and directory stay, with HOME, SHELL, USER, and LOGNAME set to the target's and PATH reset for root. |
 | `/sbin/runuser [-u user] [command]` | 0755. Root only, and asks for no password. It shares su's code, and it is not set-user-ID. When the target is root, USER and LOGNAME stay the caller's, as runuser(1) specifies. `-u` sets HOME, USER, and LOGNAME by that rule, and keeps the caller's SHELL and PATH. |
 | `/sbin/sulogin [-e] [tty]` | 0755. Root only. Asks for root's password before a maintenance shell. A locked or unreadable root account gets a shell with `-e` only. |
@@ -66,8 +66,10 @@ matching rule is refused even after password authentication. <!-- claim-lint:ok:
 login, su, runuser, sudo, passwd, chsh, chfn, cron, and atd go by the files in `/etc/pam.d`, one for each, as pam.d(5)
 of Wonderland describes them. The image has a file for each of them, and what the files have in common is in
 `common-auth`, `common-account`, `common-password`, `common-session`, and `common-login`. `other` refuses whatever has no
-file of its own. Limits of a session are in `/etc/security/limits.conf`, its variables in `/etc/environment` and
-`/etc/security/pam_env.conf`, and the terminals of root in `/etc/securetty`.
+file of its own. Limits of a session are in `/etc/security/limits.conf`, and its variables in `/etc/environment` and
+`/etc/security/pam_env.conf`. Root logs in on the terminals that `/etc/securetty` names, and `ROOT_LOGIN` in
+`/etc/login.defs` counts only without these rules: who had set it to yes, for root over telnet, adds `pts/0` and so on
+to `/etc/securetty`.
 
 - **sshd stays with keys.** The shipped `sshd_config` has no `UsePAM`, so a login with a key does not meet these files.
 - **The desktop** checks the password itself, and does not read them either.
@@ -94,9 +96,11 @@ and the serial capture:
 
 ```text
 2026-10-21T19:04:11Z sudo[214] user=uw target=root tty=pts/0 result=ok cmd=/usr/bin/id -u
-2026-10-21T19:04:15Z login[230] user=ua target=ua tty=tty2 result=refused:password cmd=
+2026-10-21T19:04:15Z login[230] user=ua target=ua tty=tty2 result=refused:auth_err cmd=
 ```
 
+The reason of a refusal is the answer of the rules in `/etc/pam.d` (pam.d(5) of Wonderland names them all), or `password`,
+`account-expired`, and the like where there are no rules.
 Each field keeps printable ASCII without `=`, so a record stays one line. No password or hash is written.
 
 ## Login records

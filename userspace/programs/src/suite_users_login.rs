@@ -324,13 +324,13 @@ fn login_bad_password() -> CaseResult {
     let run = getty_login(&pty, &user.name, "not-the-password")?;
     run.says("Login incorrect")?;
     want(run.probe().is_err(), "a wrong password started a session")?;
-    logged("login", &user.name, &user.name, "refused:password")?;
+    logged("login", &user.name, &user.name, "refused:auth_err")?;
     Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &identity(&user))?)
 }
 
 fn login_root_refused() -> CaseResult {
     let _shells = probe_shells()?;
-    let _etc = EtcGuard::save(&["/etc/shadow", "/etc/passwd", "/etc/login.defs"])?;
+    let _etc = EtcGuard::save(&["/etc/shadow", "/etc/passwd", "/etc/securetty"])?;
     let password = random_word(14)?;
     root_password(&password)?;
     ac::usermod(Path::new("/"), "root", &ac::UserMod { shell: Some(PROBE.into()), ..Default::default() })?;
@@ -340,12 +340,11 @@ fn login_root_refused() -> CaseResult {
     let pty = Pty::open()?;
     let run = getty_login(&pty, "root", &password)?;
     run.says("Login incorrect")?;
-    want(run.probe().is_err(), "root logged in on a pseudo-terminal under ROOT_LOGIN no")?;
-    logged("login", "root", "root", "refused:root-login")?;
-    // The same password and shell log in on that line once login.defs permits root.
-    let defs = fs::read_to_string("/etc/login.defs").map_err(|e| e.to_string())?;
-    want(defs.lines().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["ROOT_LOGIN", "no"]), "login.defs does not say ROOT_LOGIN no")?;
-    fs::write("/etc/login.defs", defs.replace("ROOT_LOGIN no", "ROOT_LOGIN yes")).map_err(|e| e.to_string())?;
+    want(run.probe().is_err(), "root logged in on a pseudo-terminal that /etc/securetty does not name")?;
+    logged("login", "root", "root", "refused:auth_err")?;
+    // The same password and shell log in on that line once securetty(5) names it.
+    let lines = fs::read_to_string("/etc/securetty").map_err(|e| e.to_string())?;
+    fs::write("/etc/securetty", format!("{lines}{}\n", pty.line())).map_err(|e| e.to_string())?;
     Ok(report_has(&getty_login(&pty, "root", &password)?.probe()?, &[("uid", "0,0,0".to_string())])?)
 }
 
@@ -358,7 +357,7 @@ fn login_locked_refused() -> CaseResult {
     let run = getty_login(&pty, &user.name, &user.password)?;
     run.says("Login incorrect")?;
     want(run.probe().is_err(), "a locked account logged in")?;
-    logged("login", &user.name, &user.name, "refused:password")?;
+    logged("login", &user.name, &user.name, "refused:auth_err")?;
     ac::usermod(root, &user.name, &ac::UserMod { unlock: true, ..Default::default() })?;
     Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &identity(&user))?)
 }
@@ -372,7 +371,7 @@ fn login_expired_refused() -> CaseResult {
     let run = getty_login(&pty, &user.name, &user.password)?;
     run.says("Your account has expired; please contact your system administrator.")?;
     want(run.probe().is_err(), "an expired account logged in")?;
-    logged("login", &user.name, &user.name, "refused:account-expired")?;
+    logged("login", &user.name, &user.name, "refused:acct_expired")?;
     ac::usermod(root, &user.name, &ac::UserMod { expire: Some(None), ..Default::default() })?;
     Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &identity(&user))?)
 }
@@ -914,7 +913,7 @@ fn su_wrong_password() -> CaseResult {
     run.exited(1)?;
     run.says("Authentication failure")?;
     want(run.probe().is_err(), "a wrong password ran the target's shell")?;
-    logged("su", &caller.name, &target.name, "refused:password")?;
+    logged("su", &caller.name, &target.name, "refused:auth_err")?;
     let run = as_caller(&caller, &["/bin/su", &target.name], &[], "/", &[("Password: ", &target.password)])?;
     Ok(report_has(&run.probe()?, &identity(&target))?)
 }
@@ -971,7 +970,7 @@ fn su_logged() -> CaseResult {
     as_caller(&caller, &["/bin/su", &target.name], &[], "/", &[("Password: ", &target.password)])?.probe()?;
     as_caller(&caller, &["/bin/su", &target.name], &[], "/", &[("Password: ", "not-the-password")])?.exited(1)?;
     logged("su", &caller.name, &target.name, "ok")?;
-    logged("su", &caller.name, &target.name, "refused:password")?;
+    logged("su", &caller.name, &target.name, "refused:auth_err")?;
     let log = fs::read_to_string(AUTH_LOG).map_err(|e| e.to_string())?;
     want(!log.contains(&target.password), "the auth log holds a password")?;
     Ok(attrs(Path::new(AUTH_LOG), 0o640, 0, 4, false)?)
@@ -1045,7 +1044,7 @@ fn sudo_wrong_password() -> CaseResult {
     run.says("Sorry, try again.")?;
     run.says("3 incorrect password attempts")?;
     want(run.probe().is_err(), "a wrong password ran a command as root")?;
-    Ok(logged("sudo", &caller.name, "root", "refused:password")?)
+    Ok(logged("sudo", &caller.name, "root", "refused:auth_err")?)
 }
 
 /// The umask is the caller's with 022 added, unless login.defs(5) names one.
@@ -1190,7 +1189,7 @@ fn sudo_logged() -> CaseResult {
     let mine: Vec<&str> = log.lines().filter(|l| l.contains(" sudo[") && l.contains(&format!(" user={} ", caller.name))).collect();
     want(mine.iter().any(|l| l.contains(" result=ok ") && l.ends_with(&format!(" cmd={PROBE}"))),
         format!("no successful sudo record naming the command: {mine:?}"))?;
-    want(mine.iter().any(|l| l.contains(" result=refused:password ")), "no refused sudo record")?;
+    want(mine.iter().any(|l| l.contains(" result=refused:auth_err ")), "no refused sudo record")?;
     want(!log.contains(&caller.password), "the auth log holds a password")?;
     Ok(attrs(Path::new(AUTH_LOG), 0o640, 0, 4, false)?)
 }
