@@ -1,4 +1,5 @@
 //! Page-aligned memory-lock reservations, owned by an address space under PM.
+use super::vma::MmapFlags;
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -50,6 +51,11 @@ impl MemoryLocks {
     /// present, and None is not at all.
     pub fn growth(&self, last: u64) -> Option<bool> {
         self.holding(last).map(|(_, _, on_fault)| on_fault).or(self.future.then_some(self.onfault))
+    }
+
+    /// The same for a mapping that is made with `flags`: MAP_LOCKED, or MCL_FUTURE.
+    pub fn of_new(&self, flags: MmapFlags) -> Option<bool> {
+        if flags.contains(MmapFlags::LOCKED) { Some(false) } else { self.future.then_some(self.onfault) }
     }
 
     pub fn additional(&self, start: u64, end: u64) -> u64 {

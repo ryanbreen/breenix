@@ -2349,9 +2349,8 @@ fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate:
         let mut tables = space.tables();
         // A fault at or above the bottom: another thread sharing this
         // address space faulted below the same bottom and grew the stack
-        // first. The access is retried if its page is mapped now. A fault
-        // reads no process row, so RLIMIT_MEMLOCK has no root exemption.
-        crate::process::limits::grow_user_stack(mapping, &mut tables, far, false)
+        // first. The access is retried if its page is mapped now.
+        crate::process::limits::grow_user_stack(mapping, &mut tables, far)
     }))
 }
 

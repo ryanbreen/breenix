@@ -101,14 +101,12 @@ super::ns_limits::chain(&parent.cred.user_ns, parent.cred.uid).all(|user| {
 /// it first. `Resolved` when `addr`'s page is mapped now.
 ///
 /// The mapping lock is held (shared is enough) and the page-table lock, which
-/// covers the stack bounds and the memory-lock records. `privileged` is the
-/// RLIMIT_MEMLOCK exemption when the caller knows the process's credentials:
-/// a fault reads no process row and passes false.
+/// covers the stack bounds and the memory-lock records. The stack is the calling
+/// thread's process's, whose CAP_IPC_LOCK exempts it from RLIMIT_MEMLOCK.
 pub fn grow_user_stack(
 mapping: &Mapping,
 tables: &mut Tables,
 addr: u64,
-privileged: bool,
 ) -> Lookup<NoTarget> {
     #[cfg(target_arch = "aarch64")]
     use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
@@ -137,7 +135,7 @@ privileged: bool,
     if page_aligned < stack_bottom
         && tables.memory_locks.future
         && (crate::syscall::memory_advice::check_limit(
-            privileged,
+            crate::memory::address_space::current_privileged(),
             limits,
             &tables.memory_locks,
             tables.memory_locks.additional(page_aligned, stack_bottom),

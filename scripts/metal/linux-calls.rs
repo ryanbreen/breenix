@@ -1452,6 +1452,9 @@ unsafe extern "C" fn run(stack: *const u64) -> ! {
     if asked("errors") {
         about_itself::errors();
     }
+    if asked("locks") {
+        about_itself::locks();
+    }
     if asked("tcp") {
         net::tcp();
     }

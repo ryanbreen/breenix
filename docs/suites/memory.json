@@ -443,6 +443,10 @@
           "title": "After mlockall(MCL_FUTURE), a new anonymous mapping is resident as soon as mmap returns: unmapping it untouched gives back all 16 pages as resident"
         },
         {
+          "id": "map-locked",
+          "title": "mmap with MAP_LOCKED has all 16 pages resident and counts 64 kB in VmLck until it is unmapped, and without privilege fails with EAGAIN over RLIMIT_MEMLOCK and with EPERM when the limit is 0"
+        },
+        {
           "id": "mlockall-einval",
           "title": "mlockall with no flags or with an unknown flag fails with EINVAL"
         },

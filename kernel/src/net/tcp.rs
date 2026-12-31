@@ -5008,7 +5008,7 @@ fn handle_segment(
     }
 
     // No connection and no listener - send RST
-    send_rst(ip, header, None);
+    send_rst(ip, header);
 }
 
 /// Handle a segment that arrived in SYN_SENT (RFC 9293 3.10.7.3).
@@ -5325,7 +5325,7 @@ fn handle_listener_segment(
         return;
     }
     if header.flags.ack {
-        send_rst(ip, header, key.as_ref());
+        send_signed_rst(ip, header, key.as_ref());
         return;
     }
     if header.flags.syn {
@@ -5415,7 +5415,12 @@ fn handle_syn_for_listener(
 
 /// Answer a segment no connection or listener takes with a reset
 /// (RFC 9293 3.10.7.1).
-fn send_rst(ip: &Arrived, header: &TcpHeader, key: Option<&Arc<Key>>) {
+fn send_rst(ip: &Arrived, header: &TcpHeader) {
+    send_signed_rst(ip, header, None);
+}
+
+/// The same, signed when the peer shares a key with the listener.
+fn send_signed_rst(ip: &Arrived, header: &TcpHeader, key: Option<&Arc<Key>>) {
     let (seq, ack, flags) = if header.flags.ack {
         (header.ack_num, 0, TcpFlags::rst())
     } else {
