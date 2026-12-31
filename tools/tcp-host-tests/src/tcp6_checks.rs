@@ -5,7 +5,7 @@
 use crate::errno::{
     EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EHOSTUNREACH, EINPROGRESS, EINVAL, ENETUNREACH,
 };
-use crate::harness::{self, PEER6, PEER_IP, PEER_PORT};
+use crate::harness::{self, ANOTHER_IP, PEER6, PEER_IP, PEER_PORT};
 use crate::net::inet6::{HOP_LIMITS, LEARNED, LOCAL6, MARKS};
 use crate::net::interface::Link;
 use crate::net::ip::Ip;
@@ -15,7 +15,8 @@ use crate::net::LOCAL_IP;
 use crate::socket::addr::SockAddr;
 use crate::socket::object::{RecvMsg, SendMsg, Socket, SocketProto};
 use crate::socket::opts::{
-    self, IPPROTO_IPV6, IPV6_MTU, IPV6_MTU_DISCOVER, IPV6_PKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY,
+    self, IPPROTO_IP, IPPROTO_IPV6, IPV6_MTU, IPV6_MTU_DISCOVER, IPV6_PKTINFO, IPV6_TCLASS, IPV6_TRANSPARENT,
+    IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_TRANSPARENT,
 };
 use crate::socket::tcp::TcpSock;
 use std::sync::atomic::Ordering;
@@ -289,6 +290,41 @@ fn addresses_a_connection_cannot_use_are_refused() {
     assert_eq!(bound(10, v6(LOCAL6, 16041), false).err(), Some(EINVAL), "no scope");
     // None of them kept a port: the socket is still unbound.
     assert_eq!(sk.ops().try_local_name(&sk), Ok(v6(UNSPECIFIED, 0)));
+}
+
+/// IP_TRANSPARENT, which is IPV6_TRANSPARENT too: a connection from another host's
+/// address, but not from a group's.
+#[test]
+fn a_transparent_socket_connects_from_another_hosts_address() {
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let own = |port| SockAddr::Inet { addr: ANOTHER_IP, port };
+    assert_eq!(bound(2, own(16045), false).err(), Some(EADDRNOTAVAIL));
+    let transparent = |family: u16| {
+        let sk = socket(family);
+        let (level, name) = if family == 2 { (IPPROTO_IP, IP_TRANSPARENT) } else { (IPPROTO_IPV6, IPV6_TRANSPARENT) };
+        opts::setsockopt(&sk, level, name, &1i32.to_ne_bytes()).unwrap();
+        sk
+    };
+    let sk = transparent(2);
+    let group = SockAddr::Inet { addr: [239, 1, 1, 1], port: 16045 };
+    assert_eq!(sk.ops().bind(&sk, &group), Err(EADDRNOTAVAIL));
+    for (family, port, here, to) in
+        [(2, 16045, own(16045), peer), (10, 16046, mapped(ANOTHER_IP, 16046), mapped(PEER_IP, PEER_PORT))]
+    {
+        let sk = transparent(family);
+        sk.ops().bind(&sk, &here).unwrap();
+        assert_eq!(sk.ops().connect(&sk, &to, true), Err(EINPROGRESS));
+        assert!(TcpFlags::from_byte(harness::take_sent(port).pop().expect("a SYN").flags).syn);
+        let id = ConnectionId {
+            local_ip: ANOTHER_IP.into(),
+            local_port: port,
+            remote_ip: PEER_IP.into(),
+            remote_port: PEER_PORT,
+        };
+        assert_eq!(tcp::tcp_get_state(&id), Some(TcpState::SynSent));
+        assert_eq!(sk.ops().try_local_name(&sk), Ok(here));
+    }
 }
 
 /// An error for our SYN ends the attempt, so that a program can go on to

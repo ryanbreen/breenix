@@ -197,6 +197,9 @@ const ACK: u8 = 0x10;
 const PSH: u8 = 0x08;
 const URG: u8 = 0x20;
 
+/// Another host's address, which a socket with IP_TRANSPARENT may have.
+pub const ANOTHER_IP: [u8; 4] = [198, 51, 100, 77];
+
 pub fn ip_output(
     src: impl Into<Ip>,
     dst: impl Into<Ip>,
@@ -211,6 +214,7 @@ pub fn ip_output(
     }
     assert!(
         (src, dst) == (LOCAL_IP.into(), PEER_IP.into())
+            || (src, dst) == (ANOTHER_IP.into(), PEER_IP.into())
             || (src, dst) == (LOOPBACK_IP.into(), LOOPBACK_IP.into())
             || (src, dst) == (inet6::LOCAL6.into(), PEER6.into())
             || src == dst && src == ipv6::LOOPBACK.into(),

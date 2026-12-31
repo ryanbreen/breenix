@@ -652,9 +652,9 @@ pub fn hears(sk: &Socket, arrival: &Arrival) -> bool {
         && arrival.dst.as_v4().is_none_or(|dst| !is_multicast(dst) || joined(dst))
 }
 
-/// Whether a send with `flags` reaches the hosts of this one's links alone.
-pub fn on_link_only(sk: &Socket, flags: u32) -> bool {
-    flags & MSG_DONTROUTE != 0 || sk.common.with_opts(|o| o.dontroute)
+/// What a send with `flags` wishes of its way, beside the interface `by`.
+pub fn wish_by(sk: &Socket, by: Option<Link>, flags: u32) -> Wish {
+    sk.common.with_opts(|o| Wish { by, near: flags & MSG_DONTROUTE != 0 || o.dontroute, foreign: o.transparent })
 }
 
 /// What a send with `flags` to the IPv4 address `dst` wishes of its way: the socket's
@@ -662,7 +662,7 @@ pub fn on_link_only(sk: &Socket, flags: u32) -> bool {
 pub fn wish(sk: &Socket, dst: [u8; 4], named: Option<Link>, flags: u32) -> Wish {
     let set = || sk.common.with_opts(|o| o.multicast_if4.map(|(link, _)| link));
     let by = sk.common.device().or(named).or_else(|| if is_multicast(dst) { set() } else { None });
-    Wish { by, near: on_link_only(sk, flags) }
+    wish_by(sk, by, flags)
 }
 
 /// What an IPv4 packet leaves a socket with, beyond where it goes.

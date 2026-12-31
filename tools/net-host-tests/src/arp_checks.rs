@@ -53,8 +53,8 @@ fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
     for host in 100..140 {
         receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, host], [10, 0, 2, host]), HOST_IP);
     }
-    assert_eq!(arp::lookup(Link::Ethernet(0), &fixed), Some([2, 0, 0, 0, 0, 50]));
-    assert!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
+    assert_eq!(arp::lookup(Link::Ethernet(0), &fixed, true), Some([2, 0, 0, 0, 0, 50]));
+    assert!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 139], true).is_some(), "the last neighbor was not learned");
     assert_eq!(arp::entry(Link::Ethernet(0), &fixed).unwrap().flags(), 6);
     arp::clear(Link::FIRST);
     assert_eq!(arp::entries(Link::FIRST).unwrap().len(), 1);
@@ -64,7 +64,25 @@ fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
     assert_eq!((1..=8).map(set).filter(|result| result.is_err()).count(), 1);
     assert!(arp::remove(Link::Ethernet(0), &fixed) && !arp::remove(Link::Ethernet(0), &fixed));
     arp::flush(Link::Ethernet(0));
-    assert_eq!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 1]), None);
+    assert_eq!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 1], true), None);
+}
+
+/// A question for one neighbor has it, and nobody's hardware address is 0.
+#[test]
+fn no_neighbor_has_the_hardware_address_0() {
+    let _serial = serial();
+    let link = Link::Ethernet(0);
+    arp::flush(link);
+    receive(ARP_OP_REPLY, ([0; 6], PEER_IP), HOST_IP);
+    assert_eq!(arp::entry(link, &PEER_IP), None);
+    receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
+    receive(ARP_OP_REPLY, ([0; 6], PEER_IP), HOST_IP);
+    for permanent in [false, true] {
+        assert_eq!(arp::set(link, &PEER_IP, &[0; 6], permanent), Err(crate::syscall::errno::EINVAL));
+    }
+    let entry = arp::entry(link, &PEER_IP).unwrap();
+    assert_eq!((entry.mac, arp::entries(link).unwrap()), (Some(PEER_MAC), vec![entry]));
+    arp::flush(link);
 }
 
 /// Defect: an entry was good for ever, so what was sent to a neighbor whose hardware address
@@ -90,7 +108,7 @@ fn a_neighbor_that_does_not_answer_is_asked_for_anew() {
     assert!(pass(29_000).is_none() && reachable(state()));
     assert!(pass(1_000).is_none() && state() == Some(State::Stale));
     assert!(pass(100_000).is_none(), "asked for an entry that nobody uses");
-    assert_eq!(arp::lookup(link, &PEER_IP), Some(PEER_MAC));
+    assert_eq!(arp::lookup(link, &PEER_IP, true), Some(PEER_MAC));
     assert!(pass(4_999).is_none());
     assert_eq!(pass(1), Some(expected_frame(PEER_MAC, ARP_OP_REQUEST, [0; 6])));
     receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
@@ -105,7 +123,7 @@ fn a_neighbor_that_does_not_answer_is_asked_for_anew() {
     for ask in 0..3 {
         arp::doubt(link, &PEER_IP);
         assert!(pass(if ask == 0 { 0 } else { 1_000 }).is_some(), "ask {ask}");
-        assert_eq!(arp::lookup(link, &PEER_IP), Some(PEER_MAC));
+        assert_eq!(arp::lookup(link, &PEER_IP, true), Some(PEER_MAC));
     }
     assert!(pass(1_000).is_none());
     assert_eq!(state(), None);
@@ -115,7 +133,7 @@ fn a_neighbor_that_does_not_answer_is_asked_for_anew() {
     receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), HOST_IP);
     receive(ARP_OP_REQUEST, (new, PEER_IP), [10, 0, 2, 99]);
     assert_eq!(state(), Some(State::Stale));
-    assert_eq!(arp::lookup(link, &PEER_IP), Some(new));
+    assert_eq!(arp::lookup(link, &PEER_IP, true), Some(new));
 
     // One that was set to stay is not asked for.
     arp::set(link, &PEER_IP, &PEER_MAC, true).unwrap();

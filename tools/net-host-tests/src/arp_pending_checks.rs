@@ -186,7 +186,7 @@ fn a_neighbor_that_is_gone_is_asked_for_once_a_second() {
 
     // It comes back, and what waited last goes to it.
     assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP)), (0, 3));
-    assert_eq!(arp::lookup(LINK, &HOP), Some(HOP_MAC));
+    assert_eq!(arp::lookup(LINK, &HOP, true), Some(HOP_MAC));
 }
 
 /// After three questions without an answer the senders of what waited are told: those
@@ -234,7 +234,7 @@ fn a_flood_of_unknown_addresses_leaves_room() {
     let _serial = serial();
     let _fresh = Fresh::start();
     receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP);
-    arp::lookup(LINK, &HOP);
+    arp::lookup(LINK, &HOP, true);
     // Echo replies, resets, and errors are as much a stranger's doing.
     let others = |host: u8, nth: u8| match nth % 4 {
         0 => forward([10, 0, 3, host], host),
@@ -269,7 +269,7 @@ fn a_flood_of_unknown_addresses_leaves_room() {
     assert_eq!((own([10, 0, 4, 1], UDP, 0), told()), (Err(TxError::NoHost), vec![]));
     assert_eq!((own([10, 0, 4, 1], TCP, SYN), told()), (Ok(()), vec![(HOST_IP, UNREACHABLE)]));
     assert_eq!(arp::entries(LINK).unwrap().len(), ROOM + 1);
-    assert_eq!(arp::lookup(LINK, &HOP), Some(HOP_MAC));
+    assert_eq!(arp::lookup(LINK, &HOP, true), Some(HOP_MAC));
     assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, [10, 0, 2, 200]), HOST_IP)), (0, 1));
 }
 
@@ -304,7 +304,7 @@ fn a_sweep_of_a_network_finds_each_host_that_is_there() {
         arp::run_due();
     }
     assert_eq!((sent() - before, told().len()), (2 * (254 - there.len()), 254 - there.len()));
-    assert!(there.iter().all(|&host| arp::lookup(LINK, &[10, 0, 2, host]).is_some()));
+    assert!(there.iter().all(|&host| arp::lookup(LINK, &[10, 0, 2, host], true).is_some()));
 }
 
 /// Defect: packets from outside to eight addresses that nobody has took each place that
