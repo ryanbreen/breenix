@@ -12,7 +12,7 @@ use super::bond;
 use super::counters::Interface;
 use super::ethtool::{self, Driver, Features, Settings};
 use super::interface::{Link, CARDS, MAX_PORTS};
-use super::mii::{self, Change, Keeper, Phy, Speed, Turn};
+use super::mii::{self, Change, Fault, Keeper, Phy, Speed, Turn};
 use super::netlink::Refusal;
 use super::packet::Fragments;
 #[cfg(target_arch = "x86_64")]
@@ -408,21 +408,34 @@ struct Copper {
     /// Held for each use of the PHY but the BCM5720's own, whose thread also reads the
     /// status. It sleeps, since a PHY takes a while to answer.
     keeper: SleepLock<Keeper>,
-    /// What the keeper knows, for who only asks, who never waits for the PHY: its last
-    /// reading that settled, and the speed that the port is set to without negotiation.
-    known: IrqSpinLock<(Option<Phy>, Option<Speed>)>,
+    /// What the keeper knows, for who only asks, who never waits for the PHY.
+    known: IrqSpinLock<Known>,
+    /// A setting has still to bring a link.
+    on_trial: AtomicBool,
     /// The link may be another than at that reading.
     doubt: AtomicBool,
     /// When the port's thread has something to do for the PHY, or `NEVER`.
     due: AtomicU64,
 }
 
+struct Known {
+    /// The last reading that settled.
+    phy: Option<Phy>,
+    /// The speed that the port is set to without negotiation.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // For the BCM5720.
+    set: Option<Speed>,
+    /// The last good settings go back, so `set` says nothing.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))] // For the BCM5720.
+    going_back: bool,
+}
+
 const NEVER: u64 = u64::MAX;
 
 static COPPER: [Copper; CARDS] = [const {
     Copper {
-        keeper: SleepLock::new(Keeper::new(mii::PATIENCE_NS)),
-        known: IrqSpinLock::new((None, None)),
+        keeper: SleepLock::new(Keeper::new()),
+        known: IrqSpinLock::new(Known { phy: None, set: None, going_back: false }),
+        on_trial: AtomicBool::new(false),
         doubt: AtomicBool::new(true),
         due: AtomicU64::new(NEVER),
     }
@@ -439,10 +452,23 @@ pub fn doubt(link: Link) {
     }
 }
 
-/// The speed that an administrator set a port to, without negotiation.
+/// The speed that a port is set to without negotiation, from who holds its PHY: as an
+/// administrator set it, or as the PHY itself says while the last good settings go back.
 #[cfg(target_arch = "x86_64")]
-pub fn set_speed(link: Link) -> Option<Speed> {
-    copper(link)?.known.lock().1
+pub fn set_speed(link: Link, phy: &mut dyn mii::Registers) -> Result<Option<Speed>, &'static str> {
+    let known = copper(link).map(|copper| {
+        let known = copper.known.lock();
+        (known.set, known.going_back)
+    });
+    match known {
+        Some((_, true)) => mii::forced_speed(phy),
+        known => Ok(known.and_then(|(set, _)| set)),
+    }
+}
+
+/// Whether a setting of the port has still to bring a link.
+pub(super) fn on_trial(link: Link) -> bool {
+    copper(link).is_some_and(|copper| copper.on_trial.load(Ordering::Acquire))
 }
 
 /// Run `f` on the PHY of a card that has one, and on what is kept of it.
@@ -451,23 +477,26 @@ fn with_keeper<R>(link: Link, f: impl FnOnce(&mut Keeper, &mut dyn mii::Register
     let mut keeper = copper.keeper.lock();
     with_phy(link, |phy| {
         let done = f(&mut keeper, phy);
-        *copper.known.lock() = (keeper.settled(), keeper.set());
+        *copper.known.lock() = Known { phy: keeper.settled(), set: keeper.set(), going_back: keeper.going_back() };
+        copper.on_trial.store(keeper.on_trial(), Ordering::Release);
         copper.due.store(keeper.due().unwrap_or(NEVER), Ordering::Release);
         done
     })
 }
 
 /// Have the PHY of a port do what `order` says of what it does now. True when that is
-/// something. `failed` words what a PHY does wrong. None for a port without a PHY.
+/// something. `failed` words why it cannot. None for a port without a PHY.
 pub(super) fn change_phy(
     link: Link,
     order: impl FnOnce(&Phy) -> Result<Option<Change>, Refusal>,
-    failed: impl Fn(&'static str) -> Refusal,
+    failed: impl Fn(Fault) -> Refusal,
 ) -> Option<Result<bool, Refusal>> {
     let done = with_keeper(link, |keeper, phy| {
-        let now = keeper.look(phy).map_err(&failed)?;
-        let Some(change) = order(&now)? else { return Ok(false) };
-        keeper.change(phy, change, linked(link), nudge::now_ns()).map_err(&failed)?;
+        let up = keeper.ready(phy, nudge::now_ns()).map_err(&failed)?;
+        let does = keeper.look(phy).map_err(|error| failed(error.into()))?;
+        let Some(change) = order(&does)? else { return Ok(false) };
+        let linked = up || linked(link);
+        keeper.change(phy, change, linked, nudge::now_ns()).map_err(|error| failed(error.into()))?;
         Ok(true)
     });
     // The thread sees to it that the link comes back.
@@ -486,11 +515,11 @@ pub fn tend(link: Link) -> Option<u64> {
         match with_keeper(link, |keeper, phy| keeper.turn(phy, linked(link), doubt, now))? {
             Turn::Nothing => {}
             Turn::PutBack => {
-                crate::serial_println!("[net] {}: a change of its settings brought no link, so those before it are back", Label(link));
+                crate::serial_println!("[net] {}: its last good settings are back, after a change that failed or brought no link", Label(link));
                 super::genetlink::put_back(link);
             }
             Turn::Stuck(error) => {
-                crate::serial_println!("[net] {}: its settings before a change do not go back: {error}", Label(link));
+                crate::serial_println!("[net] {}: its last good settings do not go back yet: {error}", Label(link));
             }
         }
     }
@@ -518,7 +547,7 @@ pub(super) fn settings(link: Link) -> Option<Settings> {
         Card::VirtioPci(_) | Card::VirtioMmio(_) => Some(Settings::Plain(None)),
         #[cfg(target_arch = "x86_64")]
         Card::VirtioPci(_) => Some(Settings::Plain(None)),
-        _ => copper(link)?.known.lock().0.map(Settings::Copper),
+        _ => copper(link)?.known.lock().phy.map(Settings::Copper),
     }
 }
 

@@ -44,6 +44,8 @@ const CONTROL_APART: u16 = 1 << 15 | 1 << 14 | 1 << 11 | 1 << 10;
 const STATUS_EXTENDED: u16 = 1 << 8;
 const STATUS_NEGOTIATED: u16 = 1 << 5;
 const STATUS_NEGOTIATES: u16 = 1 << 3;
+/// Low once after the link was away, also when it is back.
+const STATUS_LINK: u16 = 1 << 2;
 /// The partner has seen what this end advertises.
 const PARTNER_ACKNOWLEDGES: u16 = 1 << 14;
 /// 1000BASE-T at full duplex, in the extended status.
@@ -107,6 +109,22 @@ pub struct Phy {
     pub speed: Option<(u32, bool)>,
 }
 
+/// The speed that a control register says is set without negotiation.
+fn forced(control: u16) -> Option<Speed> {
+    let mbps = match control & (CONTROL_1000 | CONTROL_100) {
+        CONTROL_1000 => 1000,
+        CONTROL_100 => 100,
+        _ => 10,
+    };
+    (control & CONTROL_NEGOTIATE == 0).then_some((mbps, control & CONTROL_FULL != 0))
+}
+
+/// The same from the PHY itself, for as long as nobody else knows it.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))] // For the BCM5720, which only x86-64 has.
+pub fn forced_speed(phy: &mut dyn Registers) -> Result<Option<Speed>, &'static str> {
+    steady(phy, CONTROL).map(forced)
+}
+
 /// Read a PHY's registers once. This clears what the status keeps of a link that was
 /// away for a moment.
 fn look(phy: &mut dyn Registers) -> Result<Phy, &'static str> {
@@ -123,14 +141,9 @@ fn look(phy: &mut dyn Registers) -> Result<Phy, &'static str> {
         can |= modes(phy.read(EXTENDED_STATUS)?, IN_EXTENDED);
         advertised |= modes(phy.read(GIGABIT_CONTROL)?, IN_GIGABIT_CONTROL);
     }
-    let negotiates = control & CONTROL_NEGOTIATE != 0;
+    let speed = forced(control);
+    let negotiates = speed.is_none();
     if !negotiates {
-        let mbps = match control & (CONTROL_1000 | CONTROL_100) {
-            CONTROL_1000 => 1000,
-            CONTROL_100 => 100,
-            _ => 10,
-        };
-        let speed = Some((mbps, control & CONTROL_FULL != 0));
         return Ok(Phy { can, advertised: advertised & TWISTED_PAIR, partner: None, negotiates, speed });
     }
     advertised |= NEGOTIATES;
@@ -160,6 +173,17 @@ fn steady(phy: &mut dyn Registers, register: u8) -> Result<u16, &'static str> {
     Err("the PHY's register does not keep still")
 }
 
+fn status(phy: &mut dyn Registers) -> Result<u16, &'static str> {
+    // Nobody answered.
+    steady(phy, STATUS).and_then(|status| if matches!(status, 0 | u16::MAX) { Err("the PHY has no status") } else { Ok(status) })
+}
+
+/// Whether a PHY has a link now, which it negotiated unless its speed is `set`.
+fn has_link(phy: &mut dyn Registers, set: bool) -> Result<bool, &'static str> {
+    let wanted = if set { STATUS_LINK } else { STATUS_LINK | STATUS_NEGOTIATED };
+    Ok(status(phy)? & wanted == wanted)
+}
+
 /// Write a register, and see that it has the bits of `mask` as they were written.
 fn put(phy: &mut dyn Registers, register: u8, value: u16, mask: u16) -> Result<(), &'static str> {
     phy.write(register, value)?;
@@ -187,23 +211,21 @@ pub enum Change {
 /// The speed in Mb/s, and whether it is full duplex.
 pub type Speed = (u32, bool);
 
-/// The registers that a change writes, as they were before it.
-#[derive(Clone, Copy, Debug)]
-struct Registered {
+/// The settings of a port: the registers that a change writes, and the speed that the
+/// port is `set` to without negotiation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Setting {
     control: u16,
     page: u16,
     gigabit: Option<u16>,
+    set: Option<Speed>,
 }
 
-impl Registered {
-    fn read(phy: &mut dyn Registers) -> Result<Self, &'static str> {
-        let status = steady(phy, STATUS)?;
-        if matches!(status, 0 | u16::MAX) {
-            return Err("the PHY has no status");
-        }
-        let extended = status & STATUS_EXTENDED != 0;
+impl Setting {
+    fn read(phy: &mut dyn Registers, set: Option<Speed>) -> Result<Self, &'static str> {
+        let extended = status(phy)? & STATUS_EXTENDED != 0;
         let gigabit = if extended { Some(steady(phy, GIGABIT_CONTROL)?) } else { None };
-        Ok(Self { control: steady(phy, CONTROL)?, page: steady(phy, ADVERTISED)?, gigabit })
+        Ok(Self { control: steady(phy, CONTROL)?, page: steady(phy, ADVERTISED)?, gigabit, set })
     }
 
     fn advertise(&self, phy: &mut dyn Registers) -> Result<(), &'static str> {
@@ -214,10 +236,10 @@ impl Registered {
         }
     }
 
-    /// Negotiate, or stay at the speed `set`.
-    fn run(&self, phy: &mut dyn Registers, set: Option<Speed>) -> Result<(), &'static str> {
+    /// Negotiate, or stay at the speed that is set.
+    fn run(&self, phy: &mut dyn Registers) -> Result<(), &'static str> {
         let control = self.control & !CONTROL_APART;
-        let Some((mbps, full)) = set else {
+        let Some((mbps, full)) = self.set else {
             return put(phy, CONTROL, control | CONTROL_NEGOTIATE | CONTROL_RESTART, CONTROL_NEGOTIATE);
         };
         const SPEED: Bits = &[(CONTROL_100, 1), (CONTROL_FULL, 2)];
@@ -228,59 +250,144 @@ impl Registered {
 
     /// Have the PHY as it was, twice if need be. Its negotiation starts again only if it
     /// was `stopped`, since that costs the link.
-    fn put_back(&self, phy: &mut dyn Registers, set: Option<Speed>, stopped: bool) -> Result<(), &'static str> {
+    fn put_back(&self, phy: &mut dyn Registers, stopped: bool) -> Result<(), &'static str> {
         let mut once = || {
             self.advertise(phy)?;
-            if stopped { self.run(phy, set) } else { Ok(()) }
+            if stopped { self.run(phy) } else { Ok(()) }
         };
         once().or_else(|_| once())
     }
 }
 
-/// What goes back into the PHY unless the link comes.
+/// How long a setting that brings no link is left in place.
+const PATIENCE_NS: u64 = 10_000_000_000;
+/// By when a change that costs the link has cost it: negotiation that starts again breaks
+/// the link at once, and for 1.5 s at most (28.3.2, break_link_timer).
+const LOSS_NS: u64 = 2_000_000_000;
+/// The time between two looks at the link of a setting on trial.
+const SAMPLE_NS: u64 = 100_000_000;
+/// The time before a PHY that has not settled is looked at again, and before the next try
+/// to go back. It doubles.
+const AGAIN_NS: u64 = 1_000_000_000;
+
+/// Whether the settings of a port are good, which is what brings a machine back that is
+/// reached over that port alone. `then` has all that becomes of them:
+///
+/// | State | What comes | The next state |
+/// | --- | --- | --- |
+/// | `Good` | a change is written, and the port had a link, or its settings went back within 10 s | `OnTrial`, with the setting before the change as the good one |
+/// | `Good` | a change is written, and the port had no link | `Good`: there is nothing to go back to |
+/// | `OnTrial` | a change is written | `OnTrial` for 10 s more, with the same good setting |
+/// | either | a change fails halfway, and the setting before it is written again, which costs the link | as for a change that is written |
+/// | either | a change fails halfway, and the setting before it does not go back | `TakenBack` |
+/// | `OnTrial` | the PHY says that it has no link | `OnTrial`: the old link is gone |
+/// | `OnTrial` | the PHY says that it has a link, once the old one is gone or 2 s have passed | `Good`, however late |
+/// | `OnTrial` | no such word in 10 s | `TakenBack` |
+/// | `TakenBack` | the good setting is not in the registers | `TakenBack`: again after 1 s, 2 s, 4 s, and then each 8 s, with a link or without |
+/// | `TakenBack` | it is | `Good` |
+/// | `TakenBack` | a change is asked for | `TakenBack`: the change is refused as busy |
+///
+/// Nothing else changes the state. So a cable that is pulled takes no good setting back, and
+/// a carrier that the driver still counts as up makes no setting good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// A change before `until` counts as one of a port with a link, which is on its way.
+    Good { until: u64 },
+    OnTrial { good: Setting, written: u64, look: u64, lost: bool },
+    TakenBack { good: Setting, at: u64, tries: u32 },
+}
+
 #[derive(Clone, Copy, Debug)]
-struct Undo {
-    /// When it does, in nanoseconds.
-    at: u64,
-    registers: Registered,
-    set: Option<Speed>,
-    /// The change failed, and could not be taken back: with a link too.
-    failed: bool,
-    tries: u32,
+enum Event {
+    /// New settings are in the registers, in place of `before`.
+    Written { before: Setting, linked: bool },
+    /// The registers have a part of new settings, and `before` does not go back.
+    Halfway { before: Setting },
+    /// Whether the PHY says that it has a link. None when it says nothing.
+    Link(Option<bool>),
+    /// Whether the good setting is in the registers again.
+    Back(bool),
+}
+
+impl State {
+    fn then(self, event: Event, now: u64) -> Self {
+        let after = |wait| now.saturating_add(wait);
+        let trial = |good| State::OnTrial { good, written: now, look: after(SAMPLE_NS), lost: false };
+        match (self, event) {
+            (State::Good { until }, Event::Written { before, linked }) if linked || now < until => trial(before),
+            (State::OnTrial { good, .. }, Event::Written { .. }) => trial(good),
+            (State::Good { .. }, Event::Halfway { before: good }) | (State::OnTrial { good, .. }, Event::Halfway { .. }) => {
+                State::TakenBack { good, at: now, tries: 0 }
+            }
+            (State::OnTrial { written, lost, .. }, Event::Link(Some(true)))
+                if lost || now >= written.saturating_add(LOSS_NS) =>
+            {
+                State::Good { until: 0 }
+            }
+            (State::OnTrial { good, written, .. }, Event::Link(_)) if now >= written.saturating_add(PATIENCE_NS) => {
+                State::TakenBack { good, at: now, tries: 0 }
+            }
+            (State::OnTrial { good, written, lost, .. }, Event::Link(up)) => {
+                State::OnTrial { good, written, look: after(SAMPLE_NS), lost: lost || up == Some(false) }
+            }
+            (State::TakenBack { .. }, Event::Back(true)) => State::Good { until: after(PATIENCE_NS) },
+            (State::TakenBack { good, tries, .. }, Event::Back(false)) => {
+                State::TakenBack { good, at: after(AGAIN_NS << tries.min(3)), tries: tries.saturating_add(1) }
+            }
+            (state, _) => state,
+        }
+    }
+
+    /// When the port's thread has something to do for it.
+    fn due(self) -> Option<u64> {
+        match self {
+            State::Good { .. } => None,
+            State::OnTrial { look, written, .. } => Some(look.min(written.saturating_add(PATIENCE_NS))),
+            State::TakenBack { at, .. } => Some(at),
+        }
+    }
 }
 
 /// What a turn of the port's thread did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
     Nothing,
-    /// The link did not come with a change, so the settings before it are back.
+    /// The link did not come with a change, so the last good settings are back.
     PutBack,
     /// They are to go back, and the PHY did not take them, for the first time.
     Stuck(&'static str),
 }
 
-/// How long a link may be away after a change.
-pub const PATIENCE_NS: u64 = 10_000_000_000;
-/// The time before a PHY that has not settled is looked at again. It doubles.
-const AGAIN_NS: u64 = 1_000_000_000;
+/// Why settings cannot be changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The last good ones are on their way back.
+    Busy,
+    Phy(&'static str),
+}
+
+impl From<&'static str> for Fault {
+    fn from(error: &'static str) -> Self {
+        Fault::Phy(error)
+    }
+}
 
 /// What is known of a port's PHY. The port's thread keeps it, and who changes something.
 /// Who only asks gets the last reading that settled.
 pub struct Keeper {
-    patience: u64,
     settled: Option<Phy>,
     /// The speed that an administrator set the port to here. Only then does the port not
-    /// negotiate, whatever a reading says.
+    /// negotiate, whatever a reading says. It says nothing while settings go back.
     set: Option<Speed>,
-    undo: Option<Undo>,
+    state: State,
     /// When to look again, and how often that has brought nothing.
     again: Option<u64>,
     misses: u32,
 }
 
 impl Keeper {
-    pub const fn new(patience: u64) -> Self {
-        Self { patience, settled: None, set: None, undo: None, again: None, misses: 0 }
+    pub const fn new() -> Self {
+        Self { settled: None, set: None, state: State::Good { until: 0 }, again: None, misses: 0 }
     }
 
     pub fn settled(&self) -> Option<Phy> {
@@ -291,9 +398,19 @@ impl Keeper {
         self.set
     }
 
+    /// Whether a setting has still to bring a link.
+    pub fn on_trial(&self) -> bool {
+        matches!(self.state, State::OnTrial { .. })
+    }
+
+    /// Whether settings go back, and only the PHY itself says what it does.
+    pub fn going_back(&self) -> bool {
+        matches!(self.state, State::TakenBack { .. })
+    }
+
     /// When the port's thread has something to do for the PHY.
     pub fn due(&self) -> Option<u64> {
-        [self.again, self.undo.map(|undo| undo.at)].into_iter().flatten().min()
+        [self.again, self.state.due()].into_iter().flatten().min()
     }
 
     /// Read the PHY until two readings in a row agree with each other, and with whether
@@ -316,40 +433,49 @@ impl Keeper {
         Err("the PHY's registers do not keep still")
     }
 
+    /// Whether the PHY has a link, which settles a trial that is over.
+    fn link(&mut self, phy: &mut dyn Registers, now: u64) -> Result<bool, &'static str> {
+        let up = has_link(phy, self.set.is_some());
+        self.state = self.state.then(Event::Link(up.ok()), now);
+        up
+    }
+
+    /// Before a change: whether the PHY has a link, or why nothing can be changed.
+    pub fn ready(&mut self, phy: &mut dyn Registers, now: u64) -> Result<bool, Fault> {
+        let up = self.link(phy, now);
+        if self.going_back() { Err(Fault::Busy) } else { Ok(up?) }
+    }
+
     /// Carry out `change`, or leave the PHY as it was with an error. With a port that is
-    /// `linked`, the thread takes it back when the link stays away.
+    /// `linked`, the thread takes it back when the link stays away. After `ready`.
     pub fn change(&mut self, phy: &mut dyn Registers, change: Change, linked: bool, now: u64) -> Result<(), &'static str> {
-        let old = Registered::read(phy)?;
-        let mut new = old;
-        let mut set = None;
+        let before = Setting::read(phy, self.set)?;
+        let mut new = Setting { set: None, ..before };
         match change {
             Change::Advertise(modes) => {
-                new.page = with(old.page, modes, IN_PAGE);
-                new.gigabit = old.gigabit.map(|gigabit| with(gigabit, modes, IN_GIGABIT_CONTROL));
+                new.page = with(before.page, modes, IN_PAGE);
+                new.gigabit = before.gigabit.map(|gigabit| with(gigabit, modes, IN_GIGABIT_CONTROL));
             }
             Change::Restart => {}
-            Change::Force { fast, full } => set = Some((if fast { 100 } else { 10 }, full)),
+            Change::Force { fast, full } => new.set = Some((if fast { 100 } else { 10 }, full)),
         }
         let advertised = if matches!(change, Change::Advertise(_)) { new.advertise(phy) } else { Ok(()) };
         let stopped = advertised.is_ok();
-        let at = now.saturating_add(self.patience);
-        let before = Undo { at, registers: old, set: self.set, failed: false, tries: 0 };
-        if let Err(error) = advertised.and_then(|()| new.run(phy, set)) {
-            if old.put_back(phy, self.set, stopped).is_err() {
-                self.undo = Some(Undo { failed: true, at: now, ..self.undo.unwrap_or(before) });
+        let written = Event::Written { before, linked };
+        self.misses = 0;
+        if let Err(error) = advertised.and_then(|()| new.run(phy)) {
+            match before.put_back(phy, stopped) {
+                Ok(()) if stopped => self.state = self.state.then(written, now),
+                Ok(()) => {}
+                Err(_) => self.state = self.state.then(Event::Halfway { before }, now),
             }
             self.again = Some(now);
             return Err(error);
         }
-        // Several changes in a row go back to the last settings that had a link.
-        self.undo = match self.undo {
-            Some(undo) => Some(Undo { at, failed: false, ..undo }),
-            None => Some(before).filter(|_| linked),
-        };
-        self.set = set;
-        let _ = self.look(phy);
+        self.state = self.state.then(written, now);
+        self.set = new.set;
+        let _ = (self.link(phy, now), self.look(phy));
         self.again = Some(now.saturating_add(AGAIN_NS));
-        self.misses = 0;
         Ok(())
     }
 
@@ -357,24 +483,24 @@ impl Keeper {
     /// when that is due, or when there is `doubt` whether the link is what it was.
     pub fn turn(&mut self, phy: &mut dyn Registers, linked: bool, doubt: bool, now: u64) -> Turn {
         let mut turn = Turn::Nothing;
-        if let Some(undo) = self.undo.filter(|undo| undo.at <= now) {
-            self.undo = None;
-            if undo.failed || !linked {
-                match undo.registers.put_back(phy, undo.set, true) {
+        if self.on_trial() {
+            let _ = self.link(phy, now);
+        }
+        match self.state {
+            State::TakenBack { good, at, tries } if at <= now => {
+                let back = good.put_back(phy, true);
+                self.state = self.state.then(Event::Back(back.is_ok()), now);
+                match back {
                     Ok(()) => {
-                        self.set = undo.set;
-                        self.again = Some(now);
+                        self.set = good.set;
+                        (self.again, self.misses) = (Some(now), 0);
                         turn = Turn::PutBack;
                     }
-                    Err(error) => {
-                        let at = now.saturating_add(self.patience);
-                        self.undo = Some(Undo { at, tries: undo.tries.saturating_add(1), ..undo });
-                        if undo.tries == 0 {
-                            turn = Turn::Stuck(error);
-                        }
-                    }
+                    Err(error) if tries == 0 => turn = Turn::Stuck(error),
+                    Err(_) => {}
                 }
             }
+            _ => {}
         }
         if doubt {
             self.misses = 0;

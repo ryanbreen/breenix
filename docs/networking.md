@@ -498,10 +498,23 @@ Netlink, the ioctl, and the bond take a copy of that reading, without the driver
 A port counts as one that does not negotiate only when an administrator set it so.
 
 `-s` and `-r` write the registers and read them back. When a step fails, the command gets
-the error, and the old values are in place again. A port that had a link before the change
-and has none 10 s after it gets its old setting back and starts negotiation again. The
-kernel's log says so, and the group `monitor` is told. The command does not wait for that.
-A port that had no link before keeps the new setting.
+the error, and the old values are in place again. The command does not wait for the link.
+
+A new setting of a port that had a link is on trial for 10 s (`mii.rs` has a table of all that
+can become of it):
+
+- It is good as soon as the PHY itself says that there is a link, once the old one is gone or
+  2 s have passed. From then on a cable that is pulled changes nothing about it.
+- When no link has come in 10 s, the last good setting goes back into the registers and
+  negotiation starts again. The kernel's log says so, and the group `monitor` is told.
+- A second change during the trial has 10 s of its own, and the same good setting to go back to.
+- If the PHY does not take the good setting, the port's thread writes it again after 1 s, 2 s,
+  4 s, and then each 8 s, with a link or without, until the registers have it. Meanwhile the
+  BCM5720 follows the speed that its PHY says, and `-s` and `-r` get EBUSY.
+- The port's DHCP client asks for nothing during the trial, and goes on right after it.
+
+A port that had no link before the change has no good setting to go back to, and keeps the
+new one.
 
 ## A full network card
 

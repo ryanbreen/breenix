@@ -3,7 +3,7 @@
 
 use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP};
 use crate::net::ethtool::*;
-use crate::net::mii::{self, Change, Keeper, Modes, Phy, Registers, Turn};
+use crate::net::mii::{self, Change, Fault, Keeper, Modes, Phy, Registers, Turn};
 use crate::net::netlink::{requests_by, Answer, Refusal};
 use crate::netlink_checks::{message, only, random};
 
@@ -18,6 +18,8 @@ struct Card {
     silent: bool,
     /// So many writes of this register fail.
     refuses: Option<(u8, u32)>,
+    /// It does so many things more, and then no other.
+    fails_after: Option<u32>,
     reads: u32,
 }
 
@@ -29,6 +31,23 @@ impl Card {
         }
         card
     }
+
+    /// The link comes, by negotiation if that is on, or goes.
+    fn link(&mut self, up: bool) {
+        let negotiated = if self.registers[0] & 0x1000 != 0 { 1 << 5 } else { 0 };
+        self.registers[1] = self.registers[1] & !0x24 | if up { 1 << 2 | negotiated } else { 0 };
+    }
+
+    fn cut(&mut self) -> Result<(), &'static str> {
+        match &mut self.fails_after {
+            Some(0) => Err("cut"),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 impl Registers for Card {
@@ -37,6 +56,7 @@ impl Registers for Card {
         if self.silent {
             return Err("silent");
         }
+        self.cut()?;
         if let Some((_, value)) = self.wrong.take_if(|(wrong, _)| *wrong == register) {
             return Ok(value);
         }
@@ -47,6 +67,7 @@ impl Registers for Card {
         if self.silent {
             return Err("silent");
         }
+        self.cut()?;
         if let Some((_, left)) = self.refuses.as_mut().filter(|(refused, left)| *refused == register && *left > 0) {
             *left -= 1;
             return Err("refused");
@@ -58,11 +79,10 @@ impl Registers for Card {
     }
 }
 
-/// How long the keeper of the checks waits for a link.
-const PATIENCE: u64 = 5_000;
+const SECOND: u64 = 1_000_000_000;
 
 fn look(card: &mut Card) -> Phy {
-    Keeper::new(PATIENCE).look(card).unwrap()
+    Keeper::new().look(card).unwrap()
 }
 
 fn attribute(kind: u16, data: &[u8]) -> Vec<u8> {
@@ -121,7 +141,7 @@ const PORT: Modes = mii::TWISTED_PAIR | mii::NEGOTIATES;
 #[test]
 fn a_phy_says_what_its_registers_say_and_does_what_it_is_told() {
     let mut card = Card::new();
-    let mut keeper = Keeper::new(PATIENCE);
+    let mut keeper = Keeper::new();
     let phy = keeper.look(&mut card).unwrap();
     assert_eq!(phy.can, FAST | mii::T1000_FULL | mii::T1000_HALF | PORT);
     assert_eq!(phy.advertised, FAST | mii::T1000_FULL | mii::PAUSE | mii::ASYMMETRIC_PAUSE | PORT);
@@ -143,71 +163,220 @@ fn a_phy_says_what_its_registers_say_and_does_what_it_is_told() {
     // While they negotiate there is no speed.
     let mut card = Card::new();
     card.registers[1] &= !(1 << 5);
-    let mut keeper = Keeper::new(PATIENCE);
+    let mut keeper = Keeper::new();
     let phy = keeper.look(&mut card).unwrap();
     assert_eq!((phy.speed, phy.partner), (None, None));
 }
 
-/// A partner that never links again after the change at 1000, and the keeper's turns.
-fn lost(card: &mut Card, change: Change) -> Keeper {
-    let mut keeper = Keeper::new(PATIENCE);
+const FORCED: Change = Change::Force { fast: true, full: true };
+const SLOW: Change = Change::Force { fast: false, full: false };
+const LESS: Change = Change::Advertise(mii::T100_FULL | PORT);
+
+/// The keeper of a port whose link was up, and `change` at 0, whose link is not there yet.
+fn on_trial(card: &mut Card, change: Change) -> Keeper {
+    let mut keeper = Keeper::new();
     keeper.look(card).unwrap();
-    keeper.change(card, change, true, 1000).unwrap();
+    keeper.change(card, change, true, 0).unwrap();
+    card.link(false);
+    assert!(keeper.on_trial());
     keeper
 }
 
-const FORCED: Change = Change::Force { fast: true, full: true };
+/// The next turn that the keeper asks for, with a port that counts as `linked`.
+fn next(keeper: &mut Keeper, card: &mut Card, linked: bool) -> (u64, Turn) {
+    let at = keeper.due().unwrap();
+    (at, keeper.turn(card, linked, false, at))
+}
 
 #[test]
-fn a_change_that_costs_the_link_is_taken_back() {
+fn a_setting_without_a_link_goes_back_to_the_last_good_one() {
     for change in [FORCED, Change::Advertise(mii::T10_HALF | PORT), Change::Restart] {
         let mut card = Card::new();
-        let mut keeper = lost(&mut card, change);
+        let mut keeper = on_trial(&mut card, change);
         assert_eq!(keeper.set().is_some(), change == FORCED);
-        // Another one before the time is up goes back to what had a link, too.
-        keeper.change(&mut card, Change::Force { fast: false, full: false }, false, 3000).unwrap();
-        assert_eq!(keeper.turn(&mut card, false, true, 7999), Turn::Nothing);
-        assert_eq!(keeper.due(), Some(8000), "{change:?}");
+        assert_eq!(keeper.turn(&mut card, false, true, 3 * SECOND), Turn::Nothing);
+        // A second one on trial has 10 s of its own, and the same way back.
+        assert_eq!(keeper.ready(&mut card, 4 * SECOND), Ok(false));
+        keeper.change(&mut card, SLOW, false, 4 * SECOND).unwrap();
+        assert_eq!(keeper.turn(&mut card, false, true, 14 * SECOND - 1), Turn::Nothing);
+        assert_eq!(keeper.due(), Some(14 * SECOND), "{change:?}");
         card.writes.clear();
-        assert_eq!(keeper.turn(&mut card, false, false, 8000), Turn::PutBack);
+        assert_eq!(keeper.turn(&mut card, false, false, 14 * SECOND), Turn::PutBack);
         assert_eq!(card.writes, [(4, 0x0de1), (9, 0x0200), (0, 0x1340)], "{change:?}");
-        assert_eq!((keeper.set(), keeper.settled()), (None, Some(look(&mut Card::new()))));
-        assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
+        assert_eq!((keeper.set(), keeper.on_trial(), keeper.going_back()), (None, false, false));
+        // It is not on trial itself. Another change before its link is there again is.
+        assert_eq!(keeper.turn(&mut card, false, true, 20 * SECOND), Turn::Nothing);
+        keeper.change(&mut card, SLOW, false, 20 * SECOND).unwrap();
+        assert_eq!(keeper.turn(&mut card, false, false, 30 * SECOND), Turn::PutBack);
+        card.link(true);
+        assert_eq!(keeper.turn(&mut card, true, true, 33 * SECOND), Turn::Nothing);
+        assert_eq!((card.registers, keeper.settled()), (Card::new().registers, Some(look(&mut Card::new()))));
     }
-    // One whose link comes stays, and so does one on a port that had none.
+    // One on a port that had no link stays, and is what the next one goes back to, without
+    // negotiation.
     let mut card = Card::new();
-    let mut keeper = lost(&mut card, FORCED);
-    assert_eq!(keeper.turn(&mut card, true, false, 6000), Turn::Nothing);
-    assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
+    card.link(false);
+    let mut keeper = Keeper::new();
     keeper.change(&mut card, Change::Force { fast: false, full: true }, false, 0).unwrap();
-    assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
-    assert_eq!(keeper.set(), Some((10, true)));
-    // One that was set goes back to that, without negotiation.
-    keeper.change(&mut card, Change::Restart, true, 0).unwrap();
-    assert_eq!(keeper.turn(&mut card, false, false, PATIENCE), Turn::PutBack);
+    assert!(!keeper.on_trial());
+    card.link(true);
+    assert_eq!(keeper.ready(&mut card, 60 * SECOND), Ok(true));
+    keeper.change(&mut card, Change::Restart, true, 60 * SECOND).unwrap();
+    card.link(false);
+    assert_eq!(keeper.turn(&mut card, false, false, 70 * SECOND), Turn::PutBack);
     assert_eq!((keeper.set(), card.registers[0] & 0x3140), (Some((10, true)), 0x0100));
 }
 
 #[test]
+fn a_link_after_a_change_makes_the_setting_good() {
+    // Seen a moment before the cable is pulled, within the 10 s.
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, FORCED);
+    assert_eq!(next(&mut keeper, &mut card, true), (SECOND / 10, Turn::Nothing));
+    assert!(keeper.on_trial());
+    card.link(true);
+    next(&mut keeper, &mut card, false);
+    assert!(!keeper.on_trial());
+    card.link(false);
+    for at in [1, 9, 10, 11, 1000] {
+        assert_eq!(keeper.turn(&mut card, false, true, at * SECOND), Turn::Nothing);
+    }
+    assert_eq!((keeper.set(), card.registers[0]), (Some((100, true)), 0x2100));
+
+    // The next one goes back to it, and not to what was before. A link that only the
+    // command itself sees counts too.
+    for seen in [true, false] {
+        let mut card = Card::new();
+        let mut keeper = on_trial(&mut card, FORCED);
+        keeper.turn(&mut card, true, false, SECOND);
+        card.link(true);
+        if seen {
+            keeper.turn(&mut card, true, false, 2 * SECOND);
+        }
+        assert_eq!(keeper.ready(&mut card, 3 * SECOND), Ok(true));
+        keeper.change(&mut card, SLOW, true, 3 * SECOND).unwrap();
+        card.link(false);
+        assert_eq!(keeper.turn(&mut card, false, false, 13 * SECOND), Turn::PutBack);
+        assert_eq!((keeper.set(), card.registers[0]), (Some((100, true)), 0x2100));
+    }
+
+    // The old link is not taken for the new one. One that never goes is, after 2 s.
+    let mut card = Card::new();
+    let mut keeper = Keeper::new();
+    keeper.change(&mut card, FORCED, true, 0).unwrap();
+    for (at, on_trial) in [(1, true), (19, true), (20, false)] {
+        assert_eq!(keeper.turn(&mut card, true, false, at * SECOND / 10), Turn::Nothing);
+        assert_eq!(keeper.on_trial(), on_trial, "{at}");
+    }
+    // Nor is one that is still being negotiated.
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, LESS);
+    card.registers[1] |= 1 << 2;
+    assert_eq!(keeper.turn(&mut card, true, false, 5 * SECOND), Turn::Nothing);
+    assert_eq!(keeper.turn(&mut card, true, false, 10 * SECOND), Turn::PutBack);
+}
+
+#[test]
+fn a_thread_that_looks_seldom_does_the_same() {
+    // The carrier still counts as up, which says nothing.
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, FORCED);
+    assert_eq!(keeper.turn(&mut card, true, false, 5 * SECOND), Turn::Nothing);
+    assert_eq!(keeper.turn(&mut card, true, false, 15 * SECOND), Turn::PutBack);
+    // It looks for the first time when the time is up: at a link, at none, and at a PHY that
+    // does not say.
+    for (at, linked) in [(10, true), (20, true), (10, false), (20, false)] {
+        let mut card = Card::new();
+        let mut keeper = on_trial(&mut card, FORCED);
+        card.link(linked);
+        let turn = if linked { Turn::Nothing } else { Turn::PutBack };
+        assert_eq!(keeper.turn(&mut card, true, false, at * SECOND), turn);
+        assert_eq!(keeper.set().is_some(), linked);
+    }
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, FORCED);
+    card.silent = true;
+    assert_eq!(keeper.turn(&mut card, true, false, 5 * SECOND), Turn::Nothing);
+    assert_eq!(keeper.turn(&mut card, true, false, 10 * SECOND), Turn::Stuck("silent"));
+    // A command that comes before it does not start again.
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, FORCED);
+    assert_eq!(keeper.ready(&mut card, 12 * SECOND), Err(Fault::Busy));
+    assert_eq!(keeper.turn(&mut card, true, false, 12 * SECOND), Turn::PutBack);
+}
+
+#[test]
+fn a_way_back_that_fails_at_any_step_is_done_again() {
+    for change in [FORCED, LESS] {
+        let mut steps = 0;
+        loop {
+            let mut card = Card::new();
+            let mut keeper = on_trial(&mut card, change);
+            keeper.turn(&mut card, false, false, SECOND);
+            // The look at the link has two readings. What comes after it is the way back.
+            card.fails_after = Some(2 + steps);
+            let turn = keeper.turn(&mut card, false, false, 10 * SECOND);
+            if turn == Turn::PutBack {
+                break;
+            }
+            assert_eq!(turn, Turn::Stuck("cut"), "{change:?}, step {steps}");
+            // Its link comes back, or not, and the MAC does as the PHY says, at any step.
+            card.fails_after = None;
+            card.link(steps % 2 == 0);
+            let negotiates = card.registers[0] & 0x1000 != 0;
+            assert_eq!(mii::forced_speed(&mut card), Ok((!negotiates).then_some((100, true))));
+            assert!(keeper.going_back());
+            assert_eq!(keeper.ready(&mut card, 10 * SECOND), Err(Fault::Busy));
+            // The PHY fails again. The way back goes on, less often.
+            card.silent = true;
+            for (at, linked) in [(11, true), (13, false), (17, true), (25, false), (33, true)] {
+                assert_eq!(keeper.due(), Some(at * SECOND), "{change:?}, step {steps}");
+                assert_eq!(keeper.turn(&mut card, linked, false, at * SECOND), Turn::Nothing);
+            }
+            card.silent = false;
+            card.link(steps % 2 == 0);
+            assert_eq!(keeper.turn(&mut card, steps % 2 == 0, false, 41 * SECOND), Turn::PutBack);
+            assert_eq!((keeper.set(), keeper.going_back()), (None, false));
+            card.link(true);
+            assert_eq!(card.registers, Card::new().registers, "{change:?}, step {steps}");
+            assert_eq!(keeper.ready(&mut card, 42 * SECOND), Ok(true));
+            steps += 1;
+        }
+        assert!(steps >= 9, "{steps} steps: a write and two readings of each of three registers");
+    }
+}
+
+#[test]
 fn a_change_that_fails_leaves_the_phy_as_it_was() {
-    let less = Change::Advertise(mii::T100_FULL | PORT);
     // The page is written and the rest is refused: negotiation does not start again.
     let mut card = Card { refuses: Some((9, 1)), ..Card::new() };
-    let mut keeper = Keeper::new(PATIENCE);
-    assert_eq!(keeper.change(&mut card, less, true, 0), Err("refused"));
+    let mut keeper = Keeper::new();
+    assert_eq!(keeper.change(&mut card, LESS, true, 0), Err("refused"));
     assert_eq!((card.registers, card.writes.last()), (Card::new().registers, Some(&(9, 0x0200))));
+    assert!(!keeper.on_trial());
     assert_eq!(keeper.turn(&mut card, true, false, 0), Turn::Nothing);
-    // The speed is refused, and then the first try to go back.
+    // The speed is refused, and then the first try to go back. That costs the link, so a
+    // change in the next moment still has its way back.
     let mut card = Card { refuses: Some((0, 2)), ..Card::new() };
     assert_eq!(keeper.change(&mut card, FORCED, true, 0), Err("refused"));
-    assert_eq!((card.registers, keeper.set()), (Card::new().registers, None));
+    assert_eq!((card.registers, keeper.set(), keeper.on_trial()), (Card::new().registers, None, true));
     // The thread does what the change could not, with a link too.
     let mut card = Card { refuses: Some((0, 4)), ..Card::new() };
-    assert_eq!(keeper.change(&mut card, less, true, 0), Err("refused"));
-    assert_eq!(keeper.due(), Some(0));
+    let mut keeper = Keeper::new();
+    assert_eq!(keeper.change(&mut card, LESS, true, 0), Err("refused"));
+    assert_eq!((keeper.due(), keeper.going_back()), (Some(0), true));
     card.writes.clear();
     assert_eq!(keeper.turn(&mut card, true, false, 0), Turn::PutBack);
     assert_eq!(card.registers, Card::new().registers);
+    // On trial, back to the last good one, and not to the one that was on trial.
+    let mut card = Card::new();
+    let mut keeper = on_trial(&mut card, FORCED);
+    card.refuses = Some((0, 3));
+    assert_eq!(keeper.change(&mut card, SLOW, false, SECOND), Err("refused"));
+    assert!(keeper.going_back());
+    assert_eq!(keeper.turn(&mut card, false, false, SECOND), Turn::PutBack);
+    card.link(true);
+    assert_eq!((card.registers, keeper.set()), (Card::new().registers, None));
 }
 
 #[test]
@@ -218,12 +387,12 @@ fn a_wrong_reading_changes_nothing() {
         assert_eq!(look(&mut card), phy, "register {register}");
         // Nor what is written, which keeps the bits that are nobody's to change.
         let mut card = Card { wrong: Some((register, value)), ..Card::new() };
-        Keeper::new(PATIENCE).change(&mut card, Change::Advertise(mii::T100_FULL | PORT), true, 0).unwrap();
+        Keeper::new().change(&mut card, Change::Advertise(mii::T100_FULL | PORT), true, 0).unwrap();
         assert_eq!(card.writes, [(4, 0x0101), (9, 0), (0, 0x1340)], "register {register}");
     }
     // The port was not set to a speed here, so one that says so is not believed.
     let mut card = Card::new();
-    let mut keeper = Keeper::new(PATIENCE);
+    let mut keeper = Keeper::new();
     keeper.look(&mut card).unwrap();
     card.registers[0] = 0;
     keeper.turn(&mut card, true, true, 0);
@@ -237,7 +406,7 @@ fn a_wrong_reading_changes_nothing() {
 #[test]
 fn a_silent_phy_is_asked_less_and_less() {
     let mut card = Card { silent: true, ..Card::new() };
-    let mut keeper = Keeper::new(PATIENCE);
+    let mut keeper = Keeper::new();
     assert_eq!(keeper.change(&mut card, FORCED, true, 0), Err("silent"));
     assert_eq!((keeper.settled(), keeper.set()), (None, None));
     let (mut now, mut doubt, mut turns) = (0, true, 0);
@@ -246,15 +415,6 @@ fn a_silent_phy_is_asked_less_and_less() {
         (now, doubt, turns) = (keeper.due().unwrap(), false, turns + 1);
     }
     assert!((50..100).contains(&turns), "{turns} times in an hour");
-    // One that falls silent after a change is asked for the old settings until it takes them.
-    let mut card = Card::new();
-    let mut keeper = lost(&mut card, FORCED);
-    card.silent = true;
-    assert_eq!(keeper.turn(&mut card, false, false, 6000), Turn::Stuck("silent"));
-    assert_eq!(keeper.turn(&mut card, false, false, 11_000), Turn::Nothing);
-    card.silent = false;
-    assert_eq!(keeper.turn(&mut card, false, false, 16_000), Turn::PutBack);
-    assert_eq!(card.registers, Card::new().registers);
 }
 
 fn told(phy: &Phy, more: &[(u16, &[u8])]) -> Result<Option<Change>, i32> {
@@ -323,7 +483,7 @@ fn settings_that_are_asked_for_become_orders() {
     }
     // One that is set negotiates again with all that it has.
     let mut card = Card::new();
-    let mut keeper = Keeper::new(PATIENCE);
+    let mut keeper = Keeper::new();
     keeper.change(&mut card, Change::Force { fast: true, full: true }, true, 0).unwrap();
     let set = keeper.look(&mut card).unwrap();
     assert_eq!(told(&set, &[(2, &[1])]), Ok(Some(Change::Advertise(phy.can))));

@@ -1119,10 +1119,11 @@ impl Port {
         }
     }
 
-    /// The speed that the link has, by negotiation or as an administrator set it.
-    fn resolved(f: &Function, interface: Link) -> Result<Option<phy::Resolved>, &'static str> {
+    /// The speed that the link has, by negotiation or as it is set without.
+    fn resolved(mut f: &Function, interface: Link) -> Result<Option<phy::Resolved>, &'static str> {
         let _one = MDIO.lock();
-        f.phy_resolved(ports::set_speed(interface).map(|(mbps, full_duplex)| phy::Resolved { mbps, full_duplex }))
+        let set = ports::set_speed(interface, &mut f)?;
+        f.phy_resolved(set.map(|(mbps, full_duplex)| phy::Resolved { mbps, full_duplex }))
     }
 
     /// Wait for the first link. A port without a cable has none, maybe for good,

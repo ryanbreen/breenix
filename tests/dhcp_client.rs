@@ -737,6 +737,40 @@ fn a_client_stopped_during_an_exchange_sends_nothing_more() {
     assert_eq!((config().ip_addr, status("state")), (BY_HAND, "static".into()));
 }
 
+/// A setting of the port that has still to bring a link ends the client's waits, which
+/// would keep the port's thread from it for 10 s and more, and its turns come afterwards.
+#[test]
+fn a_setting_on_trial_holds_the_client_back_and_not_the_other_way_round() {
+    const S: u64 = 1_000_000_000;
+    let _guard = setup();
+    dhcp::request(ETH0, dhcp::Request::Release);
+    dhcp::maintain(ETH0, MAC, true);
+    let (now, sent) = (|| CLOCK.load(Ordering::Relaxed), || PEER.lock().unwrap().sent.len());
+    // Without a server: the first wait ends, and nothing more goes out.
+    PEER.lock().unwrap().silent = true;
+    let (start, before) = (now(), sent());
+    *ports::TRIAL.lock().unwrap() = (start + S, start + 5 * S);
+    dhcp::request(ETH0, dhcp::Request::Renew);
+    dhcp::maintain(ETH0, MAC, true);
+    assert!((start + S..start + 2 * S).contains(&now()), "{} ms", (now() - start) / 1_000_000);
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!(sent(), before + 1);
+    // Then it asks at once. This time the trial begins while it looks whether another host
+    // has the address, which is no reason to decline that.
+    PEER.lock().unwrap().silent = false;
+    CLOCK.store(start + 5 * S, Ordering::Relaxed);
+    assert!(dhcp::next_turn(ETH0).is_some_and(|at| at <= now()));
+    *ports::TRIAL.lock().unwrap() = (start + 7 * S, start + 9 * S);
+    dhcp::maintain(ETH0, MAC, true);
+    assert!((start + 7 * S..start + 8 * S).contains(&now()), "{} ms", (now() - start) / 1_000_000);
+    assert_eq!((sent(), PEER.lock().unwrap().declines), (before + 3, 0));
+    assert!(dhcp::lease(ETH0).is_none());
+    CLOCK.store(start + 9 * S, Ordering::Relaxed);
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!(dhcp::lease(ETH0).map(|lease| lease.ip_addr), Some(ADDRESS));
+    *ports::TRIAL.lock().unwrap() = (0, 0);
+}
+
 #[test]
 fn setting_the_leased_address_by_hand_keeps_it_and_its_routes() {
     let _guard = setup();
@@ -1070,6 +1104,12 @@ pub mod net {
         pub static UNPLUGGED: crate::Mutex<Option<crate::interface::Link>> = crate::Mutex::new(None);
         pub fn linked(link: crate::interface::Link) -> bool {
             *UNPLUGGED.lock().unwrap() != Some(link)
+        }
+        /// The port has a setting that has still to bring a link, from this time to that.
+        pub static TRIAL: crate::Mutex<(u64, u64)> = crate::Mutex::new((0, 0));
+        pub fn on_trial(_: crate::interface::Link) -> bool {
+            let (from, to) = *TRIAL.lock().unwrap();
+            (from..to).contains(&crate::dhcp::now())
         }
         pub struct Label(pub crate::interface::Link);
         impl std::fmt::Display for Label {

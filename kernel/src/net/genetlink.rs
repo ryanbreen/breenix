@@ -9,13 +9,13 @@ use alloc::vec::Vec;
 use super::ethtool::{self, Ask, Call, Counts, Features, Port, Record};
 use super::interface::{Link, Name};
 use super::netlink::{requests_by, Answer, LinkRow, Options, Refusal};
-use super::mii::{Change, Phy};
+use super::mii::{Change, Fault, Phy};
 use super::{control, netdevice, ports, rtnetlink};
 use crate::fs::procfs::sysctl::RELEASE;
 use crate::process::privilege::{require, Operation};
 use crate::socket::netlink::{Listeners, NETLINK_GENERIC};
 use crate::sync::SleepLock;
-use crate::syscall::errno::{EINVAL, EIO, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP, EPERM};
+use crate::syscall::errno::{EBUSY, EINVAL, EIO, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP, EPERM};
 
 /// Held by who changes something.
 static CHANGES: SleepLock<()> = SleepLock::new(());
@@ -167,7 +167,11 @@ fn set_link_modes(ask: &Ask, link: Link) -> Result<bool, Refusal> {
 /// Have the PHY of `link` do what `order` says, which knows what it does now. True when
 /// that is something.
 fn change_link(link: Link, order: impl FnOnce(&Phy) -> Result<Option<Change>, Refusal>) -> Result<bool, Refusal> {
-    ports::change_phy(link, order, |_| Refusal { errno: EIO, why: "The PHY did not take it" })
+    let failed = |fault| match fault {
+        Fault::Busy => Refusal { errno: EBUSY, why: "The port's last good settings are on their way back" },
+        Fault::Phy(_) => Refusal { errno: EIO, why: "The PHY did not take it" },
+    };
+    ports::change_phy(link, order, failed)
         .unwrap_or(Err(EOPNOTSUPP.into()))
 }
 
