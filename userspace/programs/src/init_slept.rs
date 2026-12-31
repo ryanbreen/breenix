@@ -36,20 +36,22 @@ impl Watch {
         (self.looked + SECOND).saturating_sub(now()).div_ceil(1_000_000)
     }
 
-    /// Set the wall clock right if the machine slept since the last look.
-    pub fn look(&mut self) {
+    /// Set the wall clock right if the machine slept since the last look, and say for how many nanoseconds it did.
+    pub fn look(&mut self) -> Option<u64> {
         use std::io::Read;
         let awake = now().saturating_sub(self.looked);
-        if awake < SECOND { return; }
+        if awake < SECOND { return None; }
         self.looked += awake;
         // The seconds are above the low byte. A read that finds none is an error.
         let mut counted = [0u8; 8];
         let began = self.clock.read(&mut counted).map_or(0, |_| u64::from_ne_bytes(counted) >> 8);
-        let Some(missed) = slept(began, awake) else { return };
-        match forward(missed) {
+        let missed = slept(began, awake)?;
+        let set = forward(missed);
+        match &set {
             Ok(()) => print!("[init] the computer slept for {} s, and the clock is set\n", missed / SECOND),
             Err(e) => print!("[init] the computer slept for {} s, but the clock is not set: {}\n", missed / SECOND, e),
         }
+        set.is_ok().then_some(missed)
     }
 }
 

@@ -18,6 +18,7 @@ target/
 # These libraries, and the toolchain's corpus crate, do not.
 /libs/arm64-boot-contract/Cargo.lock
 /libs/breenix-logo/Cargo.lock
+/libs/breenix-units/Cargo.lock
 /libs/libclipboard/Cargo.lock
 /libs/libsmb/Cargo.lock
 /libs/smbfs/Cargo.lock

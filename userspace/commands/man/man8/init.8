@@ -17,7 +17,9 @@ The initial service level is 5 on a supervised desktop and 3 otherwise.
 .PP
 PID 1 records boot, level changes, and dead sessions in the login
 databases. A successful command means the supervisor accepted the request.
+.PP
+PID 1 also runs the units of systemd's unit files, units-files(5).
 .SH FILES
-/etc/breenix/services, /run/utmp, and /var/log/wtmp
+/etc/breenix/services, /etc/systemd/system, /run/utmp, and /var/log/wtmp
 .SH SEE ALSO
 svc(1), runlevel(8), and shutdown(8)
