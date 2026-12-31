@@ -772,6 +772,11 @@ impl NetConfig {
         self.way(ANY, dst, Some(link)).map_or_else(|| self.speaks_as(link), |way| way.source)
     }
 
+    /// Whether a route leads by `link` to the router `addr`.
+    pub fn leads_by(&self, link: Link, addr: [u8; 4]) -> bool {
+        self.hops.as_slice().iter().any(|hop| hop.link() == Some(link) && !hop.is_near() && hop.gateway == addr)
+    }
+
     /// Whether `link` answers for `addr`, an address of this host's, when a neighbor
     /// there asks whose it is. A port does not for another port's: with both in one
     /// network each would.

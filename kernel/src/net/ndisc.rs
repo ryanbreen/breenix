@@ -67,11 +67,8 @@ impl From<i32> for Temporary {
     }
 }
 
-/// Neighbors remembered, beside those that are asked for. A full cache gives up the one
-/// least recently sent to.
+/// Neighbors remembered without the heap, beside those that are asked for (`neighbors.rs`).
 pub const NEIGHBORS: usize = 32;
-/// The most that `Ndisc::neighbors` gives.
-pub const LISTED: usize = Neighbors::<Addr, Packets, NEIGHBORS>::MOST;
 /// Those of them that are set to stay. The others are left to learn in.
 const MAX_PERMANENT: usize = NEIGHBORS / 2;
 
@@ -605,10 +602,16 @@ impl Ndisc {
             NUD_STALE | NUD_DELAY | NUD_PROBE => State::Stale,
             _ => return Err(EOPNOTSUPP),
         };
-        let neighbor = self.neighbors.entry(addr, mac);
+        let gateway = |addr: &Addr| self.routes.leads_by(addr, now);
+        let neighbor = self.neighbors.entry(addr, mac, true, now, gateway).ok_or(ENOBUFS)?;
         neighbor.move_to(mac);
         neighbor.state = state;
         Ok(())
+    }
+
+    /// `mac` is the hardware address of `addr`, as a message of its own said.
+    fn learn(&mut self, addr: &Addr, mac: [u8; 6], now: u64) {
+        self.neighbors.learn(addr, mac, now, |addr| self.routes.leads_by(addr, now));
     }
 
     /// Forget a neighbor. Returns whether it was known.
@@ -652,7 +655,7 @@ impl Ndisc {
         if self.bare {
             return Some([0; 6]);
         }
-        self.neighbors.lookup(&hop, now)
+        self.neighbors.lookup(&hop, now).map(|(mac, _)| mac)
     }
 
     /// Packets to `dst` seem to get lost: ask the neighbor that they go to now.
@@ -672,7 +675,7 @@ impl Ndisc {
             return;
         };
         if let Some(mac) = said.mac {
-            self.neighbors.learn(&ip.src, mac);
+            self.learn(&ip.src, mac, now);
         }
         let Some(interface) = self.interface.as_mut() else { return };
         let within = |ms: u32, (low, high): (u64, u64)| u64::from(ms).clamp(low, high);
@@ -702,7 +705,7 @@ impl Ndisc {
             routes.next_hop(dst, now, self.own.connected(dst), |addr| Self::knows(&self.neighbors, addr))
         };
         if let Some((hop, Some(mac))) = self.routes.redirected(ip, message, now, next_hop) {
-            self.neighbors.learn(&hop, mac);
+            self.learn(&hop, mac, now);
         }
     }
 
@@ -733,7 +736,7 @@ impl Ndisc {
             return None;
         }
         if let Some(mac) = options.link_address {
-            self.neighbors.learn(&ip.src, mac);
+            self.learn(&ip.src, mac, now);
         }
         // A unicast solicitation may leave its sender's address out; without
         // one in the cache the answer has no destination, and the sender asks
@@ -814,7 +817,10 @@ impl Ndisc {
             }
             return;
         }
-        let neighbor = self.neighbors.entry(&target, changed.unwrap_or_default());
+        let gateway = |addr: &Addr| self.routes.leads_by(addr, now);
+        let Some(neighbor) = self.neighbors.entry(&target, changed.unwrap_or_default(), false, now, gateway) else {
+            return;
+        };
         if let Some(mac) = changed {
             neighbor.move_to(mac);
         }

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use super::arp_pending::{self, Waiting};
-use super::interface::{Link, MAX_PORTS, MAX_TUNNELS};
+use super::interface::{Link, NetConfig, MAX_PORTS, MAX_TUNNELS};
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::nd_timer;
 use super::neighbors::{Neighbor, Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
@@ -32,8 +32,9 @@ pub const ARP_OP_REPLY: u16 = 2;
 /// ARP packet header size for Ethernet/IPv4
 pub const ARP_PACKET_SIZE: usize = 28;
 
-/// The entries that each interface has room for, beside those that are asked for.
-pub const ENTRIES: usize = 32;
+/// The entries that each interface has room for without the heap (`neighbors.rs`), beside
+/// those that are asked for.
+const ENTRIES: usize = 32;
 
 /// The most of them that are set to stay.
 const MAX_PERMANENT: usize = 8;
@@ -106,7 +107,7 @@ fn on<R>(link: Link, f: impl FnOnce(&mut OnThis) -> R) -> Option<R> {
 pub fn init() {
     // Cache is already initialized with default values
     #[cfg(target_arch = "x86_64")]
-    log::debug!("ARP: Cache initialized ({} entries for each interface)", ENTRIES);
+    log::debug!("ARP: Cache initialized (up to {} entries for each interface)", super::neighbors::KNOWN);
 }
 
 /// Parsed ARP packet
@@ -227,7 +228,7 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
     // address of the sender's yet (RFC 5227 section 1.1).
     if arp.sender_ip != [0; 4] {
         let answers = arp.operation == ARP_OP_REPLY && config.answers_for(link, arp.target_ip);
-        if update_cache(link, &arp.sender_ip, &arp.sender_mac, answers) {
+        if update_cache(&config, link, &arp.sender_ip, &arp.sender_mac, answers) {
             super::notices::changed();
         }
         super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
@@ -275,11 +276,11 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
 /// Take in what a neighbor said of itself. It `answers` when it replied to this host: a
 /// request, or a reply that nobody asked for, does not show that it hears this one (RFC
 /// 4861 sections 7.2.3 and 7.2.5). Returns whether that is news.
-fn update_cache(link: Link, ip: &[u8; 4], mac: &[u8; 6], answers: bool) -> bool {
+fn update_cache(config: &NetConfig, link: Link, ip: &[u8; 4], mac: &[u8; 6], answers: bool) -> bool {
+    let now = now_ms();
     let news = on(link, |neighbors| {
-        let news = neighbors.learn(ip, *mac);
+        let news = neighbors.learn(ip, *mac, now, |ip| config.leads_by(link, *ip));
         if let Some(entry) = neighbors.find(ip).filter(|entry| answers && entry.state != State::Permanent) {
-            let now = now_ms();
             entry.confirm(now, now + REACHABLE_MS);
         }
         news
@@ -289,13 +290,14 @@ fn update_cache(link: Link, ip: &[u8; 4], mac: &[u8; 6], answers: bool) -> bool 
 
 /// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent.
 pub fn set(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+    let (config, now) = (super::config(), now_ms());
     let set = on(link, |neighbors| {
         if permanent && neighbors.permanent_beside(ip) >= MAX_PERMANENT {
             return Err(ENOBUFS);
         }
-        let entry = neighbors.entry(ip, *mac);
+        let entry = neighbors.entry(ip, *mac, true, now, |ip| config.leads_by(link, *ip)).ok_or(ENOBUFS)?;
         entry.move_to(*mac);
-        entry.state = if permanent { State::Permanent } else { State::Reachable { until: now_ms() + REACHABLE_MS } };
+        entry.state = if permanent { State::Permanent } else { State::Reachable { until: now + REACHABLE_MS } };
         Ok(())
     });
     set.unwrap_or(Err(ENOBUFS))
@@ -314,11 +316,12 @@ pub fn entry(link: Link, ip: &[u8; 4]) -> Option<Entry> {
 
 /// The entries of `link`, in no order.
 pub fn entries(link: Link) -> Result<Vec<Entry>, i32> {
+    let count = known_on(link, |neighbors| neighbors.iter().count()).unwrap_or(0);
     let mut list = Vec::new();
-    list.try_reserve_exact(OnThis::MOST).map_err(|_| ENOMEM)?;
+    list.try_reserve_exact(count).map_err(|_| ENOMEM)?;
     let now = now_ms();
     known_on(link, |neighbors| {
-        list.extend(neighbors.iter().map(|neighbor| Entry::of(link, neighbor, now)).take(OnThis::MOST));
+        list.extend(neighbors.iter().map(|neighbor| Entry::of(link, neighbor, now)).take(count));
     });
     Ok(list)
 }
@@ -326,10 +329,7 @@ pub fn entries(link: Link) -> Result<Vec<Entry>, i32> {
 /// The hardware address for a packet to `ip`. One that nobody confirmed for a while is to
 /// be confirmed.
 pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
-    let (mac, due) = known_on(link, |neighbors| {
-        let mac = neighbors.lookup(ip, now_ms())?;
-        Some((mac, neighbors.get(ip).and_then(|entry| entry.due())))
-    })??;
+    let (mac, due) = known_on(link, |neighbors| neighbors.lookup(ip, now_ms()))??;
     if due.is_some() {
         nd_timer::note(due);
     }

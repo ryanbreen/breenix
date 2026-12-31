@@ -8,7 +8,7 @@ use super::*;
 use crate::errno::*;
 use crate::net::interface::{Link, Names};
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload};
-use crate::net::{icmpv6, inet6, nd_timer, ndisc, FRAMES, NOW_MS, OFFLINE};
+use crate::net::{icmpv6, inet6, nd_timer, ndisc, neighbors, FRAMES, NOW_MS, OFFLINE};
 use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::control::{Control6, PktInfo6};
@@ -470,14 +470,14 @@ fn a_flood_of_neighbors_does_not_displace_one_in_use() {
     let sk = socket();
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
     resolve_peer();
-    for n in 0..200u8 {
+    for n in 0..neighbors::KNOWN as u16 + 200 {
         let mut addr = PEER;
-        addr[14] = 1;
-        addr[15] = n;
-        arrive_icmp(addr, ipv6::solicited_node(&OWN), 255, neighbor(135, 0, OWN, &link_option(1, [2, 0, 0, 0, 1, n])));
+        let [high, low] = n.to_be_bytes();
+        addr[13..].copy_from_slice(&[1, high, low]);
+        arrive_icmp(addr, ipv6::solicited_node(&OWN), 255, neighbor(135, 0, OWN, &link_option(1, [2, 0, 0, 1, high, low])));
         // Strangers this host answers: a known one, and one it has to look for.
         arrive_icmp(addr, OWN, 64, echo(128, 5, b""));
-        addr[14] = 2;
+        addr[13] = 2;
         arrive_icmp(addr, OWN, 64, echo(128, 5, b""));
     }
     frames();
@@ -491,30 +491,36 @@ fn a_full_cache_keeps_a_resolution_in_progress_and_drops_the_oldest() {
     let _serial = serial();
     fresh();
     let sk = socket();
-    let peer = |n: u8| {
+    let peer = |n: u16| {
         let mut addr = PEER;
-        addr[14..].copy_from_slice(&[3, n]);
+        addr[14..].copy_from_slice(&(0x300 + n).to_be_bytes());
         addr
     };
-    let answer = |n: u8| {
-        let options = link_option(2, [2, 0, 0, 0, 3, n]);
+    let mac = |n: u16| {
+        let [high, low] = n.to_be_bytes();
+        [2, 0, 0, 0, 3 + high, low]
+    };
+    let answer = |n: u16| {
+        let options = link_option(2, mac(n));
         arrive_icmp(peer(n), OWN, 255, neighbor(136, 0x60, peer(n), &options));
     };
-    // Fill the 32 entries, each sent to and answered within one millisecond.
-    for n in 0..32 {
+    // Fill the entries, each sent to and answered within one millisecond.
+    let known = neighbors::KNOWN as u16;
+    for n in 0..known {
         send(&sk, &request(), Some(at(peer(n), ETH)), None).unwrap();
         answer(n);
     }
     frames();
     for n in [100, 101] {
-        send(&sk, &numbered(n), Some(at(peer(n), ETH)), None).unwrap();
+        send(&sk, &numbered(n), Some(at(peer(known + u16::from(n)), ETH)), None).unwrap();
     }
     frames();
     for n in [100, 101] {
-        answer(n);
-        assert_eq!(numbers(&frames(), [2, 0, 0, 0, 3, n]), [n]);
+        let late = known + u16::from(n);
+        answer(late);
+        assert_eq!(numbers(&frames(), mac(late)), [n]);
     }
-    // The first two of the 32 made room; the third is still known.
+    // The first two of them made room; the third is still known.
     send(&sk, &request(), Some(at(peer(2), ETH)), None).unwrap();
     assert_eq!(frames()[0].1[40], 128);
     send(&sk, &request(), Some(at(peer(0), ETH)), None).unwrap();

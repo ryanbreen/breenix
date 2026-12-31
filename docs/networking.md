@@ -343,7 +343,7 @@ not know the header.
 
 Groups are not forwarded, and there are no routing tables but the one, no reverse path
 filter (`rp_filter`), and no answers for others (`proxy_arp`). Forwarded packets wait for
-at most a quarter as many unknown neighbors as an interface has places for, and three for each.
+at most 64 unknown neighbors on an interface, and three for each.
 
 ## The firewall
 
@@ -478,8 +478,16 @@ one takes the place of the oldest. When nobody has answered a second after the l
 their senders hear that the host is unreachable, and the next packet begins again. TCP sends
 again by its own timer and not because an address is missing.
 
-Each interface has room for 256 addresses of either version that are asked for, beside the 32
-neighbors that answered, so a program can look for each host of a network with 254 of them at once
+An interface remembers 1,024 neighbors of either version that answered. The first 32 need no
+memory of their own, and the others, on every interface and of both versions, are at most 8,192,
+which take a little more than 1 MiB. When there is no place or no memory for one more, a neighbor
+that no socket of this host sent to goes first, and then the one that a socket used longest ago. The
+gateways and those that were set by hand to stay never go. A host that only sends something to this
+one, as in a sweep, takes no place of a neighbor that a socket uses and that is not stale: it
+is answered, and not remembered.
+
+Each interface has room for 256 addresses of either version that are asked for, beside those
+neighbors, so a program can look for each host of a network with 254 of them at once
 while others reach new hosts. At most 64 of the 256 are for what no socket of this host began:
 packets that it forwards, and its own echo replies, ICMP errors, TCP resets, and answers to a SYN.
 When the room is full, a new address takes the place of the one that has been asked for longest, if

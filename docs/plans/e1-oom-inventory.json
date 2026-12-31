@@ -8712,6 +8712,17 @@
   {
    "file": "kernel/src/net/neighbors.rs",
    "owner": "E1-16",
+   "error": "none",
+   "rollback": "The neighbor takes the place of another one, or is not remembered",
+   "functions": [
+    "Neighbors::entry"
+   ],
+   "status": "converted",
+   "reason": "free has reserved the entry of the list and the box before the insert. The other insert fills a slot of an array."
+  },
+  {
+   "file": "kernel/src/net/neighbors.rs",
+   "owner": "E1-16",
    "error": "ENOBUFS to the sender, or a segment that its connection sends again",
    "rollback": "Reserve the place before the address is asked for",
    "functions": [

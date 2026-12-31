@@ -1716,10 +1716,11 @@ pub fn remove_neighbor(link: Link, addr: &Addr) -> Result<(), i32> {
 
 /// The neighbors of `link`.
 pub fn neighbors(link: Link) -> Result<Vec<ndisc::Listed>, i32> {
+    let count = with_link(link, |nd| nd.neighbors(0).count()).unwrap_or(0);
     let mut list = Vec::new();
-    list.try_reserve_exact(ndisc::LISTED).map_err(|_| ENOMEM)?;
+    list.try_reserve_exact(count).map_err(|_| ENOMEM)?;
     let now = now_ms();
-    with_link(link, |nd| list.extend(nd.neighbors(now).take(ndisc::LISTED)));
+    with_link(link, |nd| list.extend(nd.neighbors(now).take(count)));
     Ok(list)
 }
 

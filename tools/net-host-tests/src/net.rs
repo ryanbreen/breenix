@@ -121,6 +121,8 @@ pub(crate) use arp_pending::flush_arp_pending_packets;
 #[path = "../../../kernel/src/net/neighbors.rs"]
 mod neighbors;
 
+#[path = "neighbors_checks.rs"]
+mod neighbors_checks;
 #[path = "arp_pending_checks.rs"]
 mod arp_pending_checks;
 
