@@ -28,7 +28,7 @@ fn the_largest_accepted_frame_fits_the_posted_receive_buffers() {
             frame.len()
         );
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![frame]);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

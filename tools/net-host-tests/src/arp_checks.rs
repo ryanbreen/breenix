@@ -24,7 +24,7 @@ fn receive(operation: u16, sender: ([u8; 6], [u8; 4]), target: [u8; 4]) {
         ethertype: ETHERTYPE_ARP,
         payload: &packet,
     };
-    arp::handle_arp(Link::Ethernet, &frame, &ArpPacket::parse(&packet).unwrap());
+    arp::handle_arp(Link::Ethernet(0), &frame, &ArpPacket::parse(&packet).unwrap());
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn every_address_of_the_interface_is_answered_for_and_asked_from() {
     receive(ARP_OP_REQUEST, (PEER_MAC, PEER_IP), [10, 0, 2, 99]);
     assert_eq!(transmitted().0, count, "answered for another host");
 
-    arp::request(Link::Ethernet, &[198, 51, 100, 9]).unwrap();
+    arp::request(Link::Ethernet(0), &[198, 51, 100, 9]).unwrap();
     assert_eq!(transmitted().1[28..32], ALIAS_IP, "asked from the address on that network");
 }
 
@@ -46,24 +46,24 @@ fn every_address_of_the_interface_is_answered_for_and_asked_from() {
 fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
     let _serial = serial();
     let fixed = [10, 0, 2, 50];
-    arp::flush(Link::Ethernet);
-    arp::set(Link::Ethernet, &fixed, &[2, 0, 0, 0, 0, 50], true).unwrap();
+    arp::flush(Link::Ethernet(0));
+    arp::set(Link::Ethernet(0), &fixed, &[2, 0, 0, 0, 0, 50], true).unwrap();
     receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, 99], fixed), HOST_IP);
     for host in 100..140 {
         receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, host], [10, 0, 2, host]), HOST_IP);
     }
-    assert_eq!(arp::lookup(Link::Ethernet, &fixed), Some([2, 0, 0, 0, 0, 50]));
-    assert!(arp::lookup(Link::Ethernet, &[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
-    assert_eq!(arp::entry(Link::Ethernet, &fixed).unwrap().flags(), 6);
-    arp::clear();
+    assert_eq!(arp::lookup(Link::Ethernet(0), &fixed), Some([2, 0, 0, 0, 0, 50]));
+    assert!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
+    assert_eq!(arp::entry(Link::Ethernet(0), &fixed).unwrap().flags(), 6);
+    arp::clear(Link::FIRST);
     assert_eq!(arp::entries().iter().flatten().count(), 1);
 
     // Half the cache may be permanent, so the other half is left to learn in.
-    let set = |host: u8| arp::set(Link::Ethernet, &[10, 0, 2, host], &PEER_MAC, true);
+    let set = |host: u8| arp::set(Link::Ethernet(0), &[10, 0, 2, host], &PEER_MAC, true);
     assert_eq!((1..=8).map(set).filter(|result| result.is_err()).count(), 1);
-    assert!(arp::remove(Link::Ethernet, &fixed) && !arp::remove(Link::Ethernet, &fixed));
-    arp::flush(Link::Ethernet);
-    assert_eq!(arp::lookup(Link::Ethernet, &[10, 0, 2, 1]), None);
+    assert!(arp::remove(Link::Ethernet(0), &fixed) && !arp::remove(Link::Ethernet(0), &fixed));
+    arp::flush(Link::Ethernet(0));
+    assert_eq!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 1]), None);
 }
 
 fn transmitted() -> (usize, [u8; 64]) {
@@ -93,7 +93,7 @@ fn e1_16_received_request_is_answered_without_the_heap() {
     };
     let parsed = ArpPacket::parse(&request).unwrap();
     let (before, _) = transmitted();
-    let ((), refused) = crate::fail_alloc::fail_nth(0, || arp::handle_arp(Link::Ethernet, &frame, &parsed));
+    let ((), refused) = crate::fail_alloc::fail_nth(0, || arp::handle_arp(Link::Ethernet(0), &frame, &parsed));
     assert!(!refused, "answering a request allocated");
     let (count, sent) = transmitted();
     assert_eq!(count, before + 1, "the request went unanswered");
@@ -104,7 +104,7 @@ fn e1_16_received_request_is_answered_without_the_heap() {
 fn e1_16_request_for_an_unresolved_send_needs_no_heap() {
     let _serial = serial();
     let (before, _) = transmitted();
-    let (result, refused) = crate::fail_alloc::fail_nth(0, || arp::request(Link::Ethernet, &PEER_IP));
+    let (result, refused) = crate::fail_alloc::fail_nth(0, || arp::request(Link::Ethernet(0), &PEER_IP));
     assert!(!refused, "building the request allocated");
     assert_eq!(result, Ok(()));
     let (count, sent) = transmitted();

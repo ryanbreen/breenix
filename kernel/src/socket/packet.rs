@@ -5,7 +5,7 @@
 //! - Only a privileged process opens one (EPERM), as packet(7) requires
 //!   CAP_NET_RAW. The protocol socket(2) and bind(2) give is an ethertype in
 //!   network order: ETH_P_ALL takes frames of any type, 0 takes no frame.
-//! - A socket receives the frames `eth0` receives, and those it sends except
+//! - A socket receives the frames the ports receive, and those they send except
 //!   the socket's own, each with a `struct sockaddr_ll` saying who sent it and
 //!   how it was addressed (PACKET_HOST, BROADCAST, MULTICAST, OTHERHOST,
 //!   OUTGOING). A frame to a multicast group passes only when the host takes
@@ -14,9 +14,9 @@
 //!   its way in, behind an Ethernet header without addresses. One that `lo` had no
 //!   room for is not. Of what the host sends, a socket for one ethertype sees
 //!   nothing, as on Linux.
-//! - A tunnel device's packets are seen as `eth0`'s are. A TUN's have no header and
+//! - A tunnel device's packets are seen as a port's are. A TUN's have no header and
 //!   no addresses.
-//! - PACKET_ADD_MEMBERSHIP asks `eth0` for a group, for all groups, or for
+//! - PACKET_ADD_MEMBERSHIP asks a port for a group, for all groups, or for
 //!   every frame (promiscuous mode), until PACKET_DROP_MEMBERSHIP or the
 //!   socket's end. What it brings, every packet socket receives.
 //! - SO_ATTACH_FILTER's program (`filter.rs`) picks and cuts what is queued,
@@ -46,7 +46,7 @@ use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{int_value, SOL_SOCKET, SO_DETACH_FILTER, SO_LOCK_FILTER};
 use super::wait::wait_until;
 use crate::net::ethernet::{ETHERTYPE_IPV4, ETHERTYPE_IPV6};
-use crate::net::interface::{Kind, Link, Tunnel};
+use crate::net::interface::{Kind, Link, Tunnel, MAX_PORTS};
 use crate::net::link_layer::{
     self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE, ETHERNET_HEADER,
     PACKET_MULTICAST, PACKET_OTHERHOST,
@@ -73,11 +73,15 @@ const PACKET_STATISTICS: i32 = 6;
 const PACKET_MR_MULTICAST: u16 = 0;
 const PACKET_MR_PROMISC: u16 = 1;
 const PACKET_MR_ALLMULTI: u16 = 2;
-/// Another address for this host, for which `eth0` has to take every frame.
+/// Another address for this host, for which a port has to take every frame.
 const PACKET_MR_UNICAST: u16 = 3;
-/// The interface indexes SIOCGIFINDEX gives `lo` and `eth0`.
+/// The interface index SIOCGIFINDEX gives `lo`.
 const LOOPBACK_INDEX: i32 = 1;
-const ETHERNET_INDEX: i32 = 2;
+
+/// The card's port with this interface index.
+fn port(ifindex: i32) -> Option<Link> {
+    crate::net::link_of(ifindex).filter(|link| link.is_port())
+}
 
 struct Received {
     from: LinkAddr,
@@ -117,7 +121,7 @@ impl Membership {
     }
 }
 
-/// What the packet sockets ask of `eth0` together: how many ask for every
+/// What the packet sockets ask of a port together: how many ask for every
 /// frame, how many for every group, and the groups that others ask for, one as
 /// often as it is asked for.
 struct Asked {
@@ -126,34 +130,38 @@ struct Asked {
     groups: Vec<[u8; 6]>,
 }
 
-static ASKED: IrqSpinLock<Asked> = IrqSpinLock::new(Asked { promiscuous: 0, all: 0, groups: Vec::new() });
-/// `ASKED.promiscuous` is not 0, for the receive path to read without its lock.
-static PROMISCUOUS: AtomicBool = AtomicBool::new(false);
+static ASKED: IrqSpinLock<[Asked; MAX_PORTS]> =
+    IrqSpinLock::new([const { Asked { promiscuous: 0, all: 0, groups: Vec::new() } }; MAX_PORTS]);
+/// `Asked::promiscuous` is not 0, for the receive path to read without its lock.
+static PROMISCUOUS: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
 
-/// Whether `eth0` receives the frames for other hosts.
-pub fn promiscuous() -> bool {
-    PROMISCUOUS.load(Ordering::Acquire)
+/// Whether the port `link` receives the frames for other hosts.
+pub fn promiscuous(link: Link) -> bool {
+    link.port().is_some_and(|port| PROMISCUOUS[port].load(Ordering::Acquire))
 }
 
-/// Whether the sockets ask `eth0` for multicast groups, and for every frame.
-pub fn asks() -> (bool, bool) {
-    let asked = ASKED.lock();
+/// Whether the sockets ask the port `link` for multicast groups, and for every
+/// frame.
+pub fn asks(link: Link) -> (bool, bool) {
+    let Some(port) = link.port() else { return (false, false) };
+    let asked = &ASKED.lock()[port];
     (asked.all != 0 || !asked.groups.is_empty(), asked.promiscuous != 0)
 }
 
-/// Whether a socket asks for the group of a frame to `mac`.
-fn asks_for(mac: &[u8; 6]) -> bool {
-    let asked = ASKED.lock();
+/// Whether a socket asks the port `link` for the group of a frame to `mac`.
+fn asks_for(link: Link, mac: &[u8; 6]) -> bool {
+    let Some(port) = link.port() else { return false };
+    let asked = &ASKED.lock()[port];
     asked.promiscuous != 0 || asked.all != 0 || asked.groups.contains(mac)
 }
 
-/// Have what `membership` says among what is asked of `eth0`, or no longer. `lo`
+/// Have what `membership` says among what is asked of its port, or no longer. `lo`
 /// has it all. `apply_multicast_filter` tells the device afterward.
 fn ask(membership: &Membership, more: bool) -> Result<(), i32> {
-    if membership.ifindex != ETHERNET_INDEX {
+    let Some(port) = port(membership.ifindex).and_then(Link::port) else {
         return Ok(());
-    }
-    let mut asked = ASKED.lock();
+    };
+    let asked = &mut ASKED.lock()[port];
     let count = |count: &mut usize| *count = if more { *count + 1 } else { count.saturating_sub(1) };
     match membership.kind {
         PACKET_MR_PROMISC | PACKET_MR_UNICAST => count(&mut asked.promiscuous),
@@ -169,7 +177,7 @@ fn ask(membership: &Membership, more: bool) -> Result<(), i32> {
         }
         _ => {}
     }
-    PROMISCUOUS.store(asked.promiscuous != 0, Ordering::Release);
+    PROMISCUOUS[port].store(asked.promiscuous != 0, Ordering::Release);
     Ok(())
 }
 
@@ -254,23 +262,23 @@ pub fn open(kind: u16, protocol: u16) -> Result<Arc<Socket>, i32> {
     Ok(sk)
 }
 
-/// Give `bytes`, a frame `eth0` received (or sent, `outgoing`), to the packet
-/// sockets that take it, except `sender`.
-pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
+/// Give `bytes`, a frame that the port `link` received (or sent, `outgoing`), to
+/// the packet sockets that take it, except `sender`.
+pub fn tap(link: Link, bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
     if !any_open() {
         return;
     }
-    let Some(own) = crate::net::own_mac() else {
+    let Some(own) = crate::net::link_mac(link) else {
         return;
     };
     let Some(frame) = Frame::of(bytes, own, outgoing) else {
         return;
     };
-    let passes = |mac| crate::net::passes_multicast(mac) || asks_for(mac);
+    let passes = |mac| crate::net::passes_multicast(link, mac) || asks_for(link, mac);
     if frame.pkttype == PACKET_MULTICAST && !bytes.first_chunk().is_some_and(passes) {
         return;
     }
-    offer(&frame, ETHERNET_INDEX, sender.map(core::ptr::from_ref));
+    offer(&frame, link.index(), sender.map(core::ptr::from_ref));
 }
 
 /// The same for `bytes`, which went by the tunnel device `link`.
@@ -569,8 +577,8 @@ impl ProtoOps for PacketSock {
         // packet(7) lists ENOTCONN for no interface address, but Linux was
         // observed to answer ENXIO to an omitted one, index 0, and an unknown
         // index alike.
-        match ifindex {
-            LOOPBACK_INDEX => {
+        match (ifindex, port(ifindex)) {
+            (LOOPBACK_INDEX, _) => {
                 let config = crate::net::config();
                 if !config.loopback_up {
                     return Err(ENETDOWN);
@@ -579,13 +587,13 @@ impl ProtoOps for PacketSock {
                 let frame = self.frame(msg.data, to.as_ref(), protocol, Some([0; 6]), mtu)?;
                 crate::net::loop_frame(&frame, sk).map_err(|_| ENOBUFS)?;
             }
-            ETHERNET_INDEX => {
-                if !crate::net::ethernet_up() {
+            (_, Some(link)) => {
+                if !crate::net::ethernet_up(link) {
                     return Err(ENETDOWN);
                 }
-                let mtu = usize::from(crate::net::config().mtu);
-                let frame = self.frame(msg.data, to.as_ref(), protocol, crate::net::own_mac(), mtu)?;
-                crate::net::packet_transmit(&frame, sk).map_err(|_| ENOBUFS)?;
+                let mtu = usize::from(crate::net::config().mtu_by(link));
+                let frame = self.frame(msg.data, to.as_ref(), protocol, crate::net::link_mac(link), mtu)?;
+                crate::net::packet_transmit(link, &frame, sk).map_err(|_| ENOBUFS)?;
             }
             _ => {
                 let tunnel = tunnel(ifindex).ok_or(ENXIO)?;
@@ -646,15 +654,15 @@ impl ProtoOps for PacketSock {
     fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
         let (protocol, ifindex) = self.with_state(|s| (s.protocol, s.ifindex));
         let mut addr = [0; 8];
-        let (hatype, halen) = match ifindex {
-            ETHERNET_INDEX => match crate::net::own_mac() {
+        let (hatype, halen) = match (ifindex, port(ifindex)) {
+            (LOOPBACK_INDEX, _) => (ARPHRD_LOOPBACK, 6),
+            (_, Some(link)) => match crate::net::link_mac(link) {
                 Some(mac) => {
                     addr[..6].copy_from_slice(&mac);
                     (ARPHRD_ETHER, 6)
                 }
                 None => (ARPHRD_ETHER, 0),
             },
-            LOOPBACK_INDEX => (ARPHRD_LOOPBACK, 6),
             _ => match tunnel(ifindex) {
                 Some(Tunnel { kind: Kind::Tap, mac, .. }) => {
                     addr[..6].copy_from_slice(&mac);

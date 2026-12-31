@@ -1,8 +1,26 @@
-# Networking: IPv6, name servers, the firewall, and notices
+# Networking: network cards, IPv6, name servers, the firewall, and notices
 
-What a user of Breenix can expect of IPv6 on the Ethernet interface `eth0`, and
-how to try it without a router. The kernel's part is in `kernel/src/net/`, one
+What a user of Breenix can expect of network cards with several ports, and of IPv6 on
+them, and how to try it without a router. The kernel's part is in `kernel/src/net/`, one
 file for each RFC or two, named below.
+
+## Ports
+
+Each port of each network card is an interface, up to four, with or without a cable:
+`eth0` is the first that is found, `eth1` the next one. A port follows its cable: `ip link`
+says `NO-CARRIER` for one without a link, `/proc/net/dev` counts each for itself, and a port
+that is plugged in later comes up then. Each has a DHCP client of its own where the boot
+gives no address, so a port without a cable makes no other wait.
+
+When two ports have a lease, both have the routes of their leases, and the first one that
+got its default route keeps the lowest metric, 0. The other's is 100, so it takes over when the
+first loses its cable, or its lease ends. dhcpcd(8) prefers interfaces in the same way, by
+the carrier, the lease, and the lowest metric.
+
+Two ports in one network do no harm: each has an address of its own, answers ARP for that one
+alone, and what a program sends from it leaves by its port. When one port loses its link, what is
+new goes by the other, which does not answer ARP for the address of the first. To have one
+address on both cables takes a bond, which Breenix does not have yet.
 
 ## Addresses
 
@@ -19,11 +37,11 @@ over. `dhcp release`, or removing the address by hand, gives it back, and ifdown
 does that. The client then waits for `dhcp renew`, or for the interface to be taken
 down and set up again. Where a router offers other settings alone, the client asks for the name
 servers and search domains alone. `/proc/breenix/dhcp6` shows what it does and its
-lease.
+lease, for each port.
 
 These settings are in `/proc/sys/net/ipv6/conf/`, under `eth0`, `all`, and
-`default`, which are one setting by three names, because there is one interface.
-ifup(8) sets them.
+`default`, which are one setting by three names. It holds for each port: there is no `eth1`
+there, nor under `/proc/sys/net/ipv4/conf/`. ifup(8) sets them.
 
 | Setting | Values |
 | --- | --- |
@@ -98,7 +116,7 @@ them.
 
 ## Packet sockets
 
-A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of `eth0` and
+A packet socket (packet(7)), which needs CAP_NET_RAW, sees the frames of the ports and
 the packets that go through `lo`, those twice, on their way out and on their way in.
 `PACKET_ADD_MEMBERSHIP` asks for a multicast group, for all of them, or for every
 frame on the link, and `PACKET_STATISTICS` counts the packets and those that were
@@ -146,9 +164,7 @@ ip -d link show t0
 
 There can be 8 devices. There are no several queues, no header for a virtual machine, no
 polled input, and no TUNSETIFINDEX. A device is renamed only while it is down. A tunnel
-follows no router advertisements, and IPv4's reports of groups go by `eth0` alone. A
-connection between link-local addresses over a tunnel takes its segment size from `eth0`'s
-MTU.
+follows no router advertisements, and IPv4's reports of groups go by the ports alone.
 
 On one laptop, a copy of 200 MB from one ARM64 guest to another took 3.2 seconds through
 `ssh -w` over a TUN and 2.7 over a TAP, encrypted and over the emulated card, where `lo`
@@ -171,8 +187,8 @@ echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
 `forwarding` is there for `all`, `default`, `eth0`, and `lo` in both versions, and
 writing one changes the others as on Linux. Turning IPv6's on makes the host a router:
 it says so in its neighbor advertisements, joins the routers' group, and follows
-no router advertisements. Breenix has one network card, so it forwards between networks
-on the same link, or hands translated packets on; two addresses on `eth0` do.
+no router advertisements. Breenix forwards between the networks of its ports, and between two
+networks on one of them.
 
 A forwarded packet has one hop less. Its sender is told by ICMP when it has none
 left, when there is no route, when the packet is too big and must not be cut, and when

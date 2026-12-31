@@ -182,7 +182,7 @@ fn interface(iface: &str, method: &Method) -> Result<(), String> {
     if !netchange::devices(&devices).contains(&iface.as_bytes()) {
         return Err(format!("no such interface: {iface}"));
     }
-    if *method == Method::Dhcp && netchange::lacks_dhcp_client(&read_config(PROC_DHCP)?) {
+    if *method == Method::Dhcp && netchange::lacks_dhcp_client(&read_config(PROC_DHCP)?, iface) {
         return Err(format!("{iface} has a fixed address from boot and no DHCP client"));
     }
     let existed = std::fs::symlink_metadata(netconf::INTERFACES).is_ok();

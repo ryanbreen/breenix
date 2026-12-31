@@ -43,13 +43,13 @@ pub mod reassembly;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 
-use interface::NetConfig;
+use interface::{Link, NetConfig};
 
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
 pub fn config() -> NetConfig {
     let mut table = interface::Table::new();
-    table.set_static(LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    table.set_static(Link::Ethernet(0), LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.config(|| 0)
 }
 
@@ -86,9 +86,13 @@ pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::
     device.is_none() || config.link_to(dst) == device
 }
 
-/// There is no tunnel device.
-pub fn link_toward(_: ip::Ip) -> interface::Link {
-    interface::Link::Ethernet
+/// There is one port, and no tunnel device.
+pub fn link_toward(_: ip::Ip, _: ip::Ip) -> Link {
+    Link::Ethernet(0)
+}
+
+pub fn link_from(src: [u8; 4], dst: [u8; 4]) -> Option<Link> {
+    config().link_from(src, dst)
 }
 
 pub fn net_lock_guard() -> crate::masked::Masked {
@@ -97,7 +101,7 @@ pub fn net_lock_guard() -> crate::masked::Masked {
 
 /// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
 pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
-    if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu.into() }
+    if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu_by(Link::Ethernet(0)).into() }
 }
 
 /// IPv6 output to the harness's peer, from one link-local address. The
@@ -116,7 +120,7 @@ pub mod inet6 {
         64
     }
     pub fn link_mtu(_: super::interface::Link) -> u16 {
-        super::config().mtu
+        super::config().mtu_by(Link::Ethernet(0))
     }
     pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
     /// The fields of the last segment that left.
@@ -138,10 +142,19 @@ pub mod inet6 {
     }
 
     pub fn is_on(link: Link) -> bool {
-        link == Link::Ethernet
+        link == Link::Ethernet(0)
+    }
+    pub fn on() -> bool {
+        true
+    }
+    pub fn usual() -> Link {
+        Link::Ethernet(0)
+    }
+    pub fn way(_: Option<&Addr>, _: &Addr, by: Option<Link>) -> Link {
+        by.unwrap_or_else(usual)
     }
     pub fn link_of(addr: &Addr) -> Option<Link> {
-        (*addr == LOCAL6).then_some(Link::Ethernet)
+        (*addr == LOCAL6).then_some(Link::Ethernet(0))
     }
     pub fn is_own(addr: &Addr) -> bool {
         *addr == LOCAL6
@@ -156,8 +169,8 @@ pub mod inet6 {
         let probes = fit.mode == 3;
         let path = match *dst {
             ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
-            _ if probes => super::config().mtu.into(),
-            _ => LEARNED.load(Ordering::Relaxed).min(super::config().mtu.into()),
+            _ if probes => super::config().mtu_by(Link::Ethernet(0)).into(),
+            _ => LEARNED.load(Ordering::Relaxed).min(super::config().mtu_by(Link::Ethernet(0)).into()),
         };
         path.min(fit.most)
     }
@@ -203,8 +216,8 @@ pub mod control {
     }
 }
 
-pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    config.source(dst)
+pub fn source_ip_by(config: &NetConfig, dst: [u8; 4], device: Option<Link>) -> [u8; 4] {
+    device.and_then(|device| config.source_by(dst, device)).unwrap_or_else(|| config.source(dst))
 }
 
 pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
@@ -215,8 +228,8 @@ pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     }
 }
 
-pub fn current_packet_src_mac() -> [u8; 6] {
-    [0x52, 0x55, 10, 0, 2, 2]
+pub fn current_packet_src() -> Option<(Link, [u8; 6])> {
+    Some((Link::Ethernet(0), [0x52, 0x55, 10, 0, 2, 2]))
 }
 
 /// IP output: the segment is recorded, or refused while the harness says so.
@@ -234,7 +247,7 @@ pub fn send_ipv4_from(
 pub fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
-    _: [u8; 6],
+    _: Option<(Link, [u8; 6])>,
     _: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), ()> {
@@ -252,7 +265,7 @@ pub enum BatchError {
 }
 
 /// The batch the route's device segments, as the harness sets it.
-pub fn tcp_batch_limit(_dst: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4]) -> Option<usize> {
     crate::harness::batch_limit()
 }
 

@@ -1,7 +1,7 @@
 //! ARP (Address Resolution Protocol) implementation
 //!
-//! Implements RFC 826 for IPv4-to-Ethernet address resolution, on `eth0` and on
-//! the tunnel devices that carry Ethernet frames.
+//! Implements RFC 826 for IPv4-to-Ethernet address resolution, on the ports of
+//! network cards and on the tunnel devices that carry Ethernet frames.
 
 use spin::Mutex;
 
@@ -171,22 +171,23 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
         None => return,
     };
 
-    if link == Link::Ethernet {
-        super::dhcp::observe_arp(arp.sender_mac, arp.sender_ip, arp.target_ip);
-    }
+    super::dhcp::observe_arp(link, arp.sender_mac, arp.sender_ip, arp.target_ip);
     // An unconfigured interface must not answer probes for 0.0.0.0.
     if !config.has_address_on(link) {
         return;
     }
 
-    // Always learn from ARP packets (update cache with sender info)
-    if update_cache(link, &arp.sender_ip, &arp.sender_mac) {
-        super::notices::changed();
+    // Always learn from ARP packets (update cache with sender info). A probe has no
+    // address of the sender's yet (RFC 5227 section 1.1).
+    if arp.sender_ip != [0; 4] {
+        if update_cache(link, &arp.sender_ip, &arp.sender_mac) {
+            super::notices::changed();
+        }
+        super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
     }
-    super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
 
     // Check if this ARP is for us
-    if !config.owns(arp.target_ip) {
+    if !config.answers_for(link, arp.target_ip) {
         return;
     }
 
@@ -203,7 +204,7 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
             let _ = super::transmit_frame(link, &arp_frame(&our_mac, &eth_frame.src_mac, &reply));
         }
         ARP_OP_REPLY => {
-            if link == Link::Ethernet && arp.sender_ip == config.gateway {
+            if link.is_port() && arp.sender_ip == config.gateway {
                 static NOTICE: crate::log_notice::Node = crate::log_notice::Node::new();
                 static POSTED: core::sync::atomic::AtomicBool =
                     core::sync::atomic::AtomicBool::new(false);
@@ -297,7 +298,7 @@ pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
 
 /// Send an ARP request for an IP address on `link`
 pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
-    let source = super::config().source(*target_ip);
+    let source = super::config().source_on(link, *target_ip);
     let our_mac = super::link_mac(link).ok_or("Network device not initialized")?;
 
     let arp_packet = ArpPacket::build(
@@ -313,11 +314,11 @@ pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Drop learned neighbors when DHCP invalidates the uplink configuration.
-pub fn clear() {
+/// Drop the neighbors learned on `link` when DHCP invalidates its configuration.
+pub fn clear(link: Link) {
     let _guard = super::net_lock_guard();
     for slot in ARP_CACHE.lock().iter_mut() {
-        if slot.is_some_and(|entry| entry.link == Link::Ethernet && !entry.permanent) {
+        if slot.is_some_and(|entry| entry.link == link && !entry.permanent) {
             *slot = None;
         }
     }

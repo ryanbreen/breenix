@@ -25,6 +25,18 @@ pub const ICMP_ECHO_REPLY: u8 = 0;
 #[cfg(target_arch = "x86_64")]
 static GATEWAY_ECHO_RECEIVED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The gateway of the port that asks: another one's than the default route's, when
+/// that is a further port.
+#[cfg(target_arch = "x86_64")]
+static EXPECTED_GATEWAY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Await an answer of `gateway`, and forget an earlier one.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn expect_gateway_echo(gateway: [u8; 4]) {
+    EXPECTED_GATEWAY.store(u32::from_be_bytes(gateway), core::sync::atomic::Ordering::Relaxed);
+    GATEWAY_ECHO_RECEIVED.store(false, core::sync::atomic::Ordering::Release);
+}
+
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn gateway_echo_received() -> bool {
     GATEWAY_ECHO_RECEIVED.load(core::sync::atomic::Ordering::Acquire)
@@ -478,9 +490,12 @@ fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
         ICMP_ECHO_REPLY => {
             // Preserve the networking boot stage without taking the logger's
             // locks in NetRx. The idle/thread writer emits this actual event.
-            if ip.src_ip == super::config().gateway && icmp.identifier == 1 && icmp.sequence == 1 {
-                #[cfg(target_arch = "x86_64")]
+            let ours = icmp.identifier == 1 && icmp.sequence == 1;
+            #[cfg(target_arch = "x86_64")]
+            if ours && EXPECTED_GATEWAY.load(core::sync::atomic::Ordering::Relaxed) == u32::from_be_bytes(ip.src_ip) {
                 GATEWAY_ECHO_RECEIVED.store(true, core::sync::atomic::Ordering::Release);
+            }
+            if ours && ip.src_ip == super::config().gateway {
                 static ECHO_REPLY_NOTICE: crate::log_notice::Node = crate::log_notice::Node::new();
                 ECHO_REPLY_NOTICE.post_again("NET: ICMP echo reply received from gateway");
             }

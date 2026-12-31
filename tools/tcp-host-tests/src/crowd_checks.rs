@@ -40,7 +40,7 @@ impl Net {
         let segment = build_tcp_packet_with_checksum(
             self.there, self.here, id.remote_port, id.local_port, seq, ack, flags, u16::MAX, data,
         );
-        handle_tcp(Arrived { link: Link::Ethernet, src: self.there, dst: self.here }, segment.as_slice());
+        handle_tcp(Arrived { link: Link::Ethernet(0), src: self.there, dst: self.here }, segment.as_slice());
         drain_deferred_tx();
         harness::take_sent(id.local_port)
     }

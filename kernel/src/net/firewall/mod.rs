@@ -390,7 +390,7 @@ fn device(link: Link, names: Option<&super::interface::Names>) -> Device {
         name: names.map_or([0; 16], |names| *names.get(link)),
         kind: match link {
             Link::Loopback => Device::LOOPBACK,
-            Link::Ethernet => Device::ETHERNET,
+            Link::Ethernet(_) => Device::ETHERNET,
             Link::Tunnel(_) if super::link_mac(link).is_some() => Device::ETHERNET,
             Link::Tunnel(_) => super::link_layer::ARPHRD_NONE,
         },
@@ -573,7 +573,11 @@ impl Stage {
             (Hook::Output, false) => Some(v4([127, 0, 0, 1])),
             (_, true) if super::inet6::is_own(&to) => Some(to),
             (_, true) => super::inet6::source_to(&from, None),
-            (_, false) => Some(super::config().ip_addr).filter(|addr| *addr != [0; 4]).map(v4),
+            (_, false) => {
+                let config = super::config();
+                let addr = self.input.map_or(config.ip_addr, |input| config.address_on(input));
+                Some(addr).filter(|addr| *addr != [0; 4]).map(v4)
+            }
         }
     }
 }

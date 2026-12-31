@@ -57,7 +57,7 @@ fn arrive_fragment(next: u8, offset: u16, more: bool, id: u32, data: &[u8]) {
 
 /// Give `packet` to `parts`: the packet it completed.
 fn take(parts: &mut Reassembly, packet: &[u8], now: u64) -> Option<Vec<u8>> {
-    let ip = Ipv6Packet::parse(packet, Link::Ethernet).unwrap();
+    let ip = Ipv6Packet::parse(packet, Link::Ethernet(0)).unwrap();
     let Payload::Part(part) = ip.payload() else { panic!("{:?}", ip.payload()) };
     assert_eq!(part.fault(&ip), None);
     let (key, piece) = fragment6::piece(&ip, &part)?;
@@ -131,7 +131,7 @@ fn headers_before_the_fragment_header_and_congestion_marks_survive() {
     assert_eq!(take(&mut parts, &packet(0xb9, 0, true, &[1; 16]), 0).map(|whole| whole[..2].to_vec()), Some(vec![0x6b, 0x90]));
     take(&mut parts, &packet(3, 16, false, &[2; 5]), 0);
     let whole = take(&mut parts, &packet(1, 0, true, &[1; 16]), 0).unwrap();
-    let ip = Ipv6Packet::parse(&whole, Link::Ethernet).unwrap();
+    let ip = Ipv6Packet::parse(&whole, Link::Ethernet(0)).unwrap();
     assert_eq!(ip.marks.traffic_class, 3, "one of them met congestion (RFC 3168 section 5.3)");
     let Payload::Upper { next: ipv6::UDP, message, .. } = ip.payload() else { panic!() };
     assert_eq!(message, [&[1; 16][..], &[2; 5]].concat());
@@ -147,7 +147,7 @@ fn a_datagram_in_fragments_reaches_its_socket() {
     let packets = cut(&datagram(OWN, port, &data), 1280, 7);
     for packet in packets.iter().rev() {
         assert_eq!(got(&sk), Err(EAGAIN));
-        inet6::receive(&MAC, packet);
+        inet6::receive(Link::FIRST, &MAC, packet);
     }
     assert!(got(&sk) == Ok(data));
     // Neighbor discovery does not come in fragments (RFC 6980).
@@ -263,9 +263,9 @@ fn random_fragments_never_make_a_packet_that_was_not_sent() {
             packet[at] = dice.next() as u8;
         }
         packet.truncate(1 + dice.below(packet.len()));
-        inet6::receive(&MAC, packet);
+        inet6::receive(Link::FIRST, &MAC, packet);
         let whole = packets.swap_remove(1 + dice.below(packets.len() - 1));
-        inet6::receive(&MAC, &whole);
+        inet6::receive(Link::FIRST, &MAC, &whole);
         if let Ok(data) = got(&sk) {
             assert!(data == bytes(3000));
         }
@@ -544,7 +544,7 @@ fn a_refused_allocation_loses_a_fragment_and_not_the_host() {
     let packets = cut(&try_build_udp6_packet(&PEER, &OWN, 700, port, &bytes(3000)).unwrap(), 1500, 5);
     for nth in 0.. {
         let ((), failed) = fail_alloc::fail_nth(nth, || {
-            packets.iter().for_each(|packet| inet6::receive(&MAC, packet));
+            packets.iter().for_each(|packet| inet6::receive(Link::FIRST, &MAC, packet));
         });
         let data = got(&sk);
         if !failed {

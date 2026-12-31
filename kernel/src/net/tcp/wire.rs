@@ -107,13 +107,13 @@ pub fn local_of(dst: Ip) -> Ip {
     dst.as_v4().map_or(dst, |v4| net::local_ip_of_inbound(&net::config(), v4).into())
 }
 
-/// The MSS this host offers for a connection with `remote`, which the path does
-/// not change (RFC 8201 section 5.4).
-pub fn local_mss(remote: Ip) -> u16 {
+/// The MSS this host offers for a connection of `local` with `remote`, which the
+/// path does not change (RFC 8201 section 5.4).
+pub fn local_mss(local: Ip, remote: Ip) -> u16 {
     if is_local(remote) {
         loopback_mss(net::config().loopback_mtu, remote)
     } else {
-        let link = net::link_toward(remote);
+        let link = net::link_toward(local, remote);
         link_mss(link, net::config().mtu_by(link), remote)
     }
 }
@@ -137,10 +137,10 @@ fn link_mss(link: Link, mtu: u16, remote: Ip) -> u16 {
     ETHERNET_MSS.min(mtu.saturating_sub((header + TCP_HEADER_MIN_SIZE) as u16).max(1))
 }
 
-/// The most a segment to `remote` may carry once `link`'s MTU is `mtu`. None
-/// when it does not go there.
-pub fn mss_limit(link: Link, mtu: u16, remote: Ip) -> Option<u16> {
-    (!is_local(remote) && net::link_toward(remote) == link).then(|| link_mss(link, mtu, remote))
+/// The most a segment of `local` to `remote` may carry once `link`'s MTU is `mtu`.
+/// None when it does not go there.
+pub fn mss_limit(link: Link, mtu: u16, local: Ip, remote: Ip) -> Option<u16> {
+    (!is_local(remote) && net::link_toward(local, remote) == link).then(|| link_mss(link, mtu, remote))
 }
 
 /// The same for `lo`'s MTU.
@@ -168,7 +168,7 @@ pub fn source(from: Ip, remote: Ip, device: Option<Link>) -> Result<Ip, i32> {
     // A connection to the loopback network is made from 127.0.0.1, so its
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
     // to, any 127.x.x.x, which is this connection's remote address.
-    Ok(if from.is_any() { net::source_ip_in(&config, v4).into() } else { from })
+    Ok(if from.is_any() { net::source_ip_by(&config, v4, device).into() } else { from })
 }
 
 /// Hand IP a contiguous segment. False when it refused it.
@@ -197,9 +197,10 @@ pub fn send_fragments(
     inet6::send_tcp_fragments(&src.as_v6(), &dst.as_v6(), marks, head, fragments)
 }
 
-/// The most data one segmentation batch to `dst` carries. IPv6 has none.
-pub fn batch_limit(dst: Ip) -> Option<usize> {
-    net::tcp_batch_limit(dst.as_v4()?)
+/// The most data one segmentation batch from `src` to `dst` carries. IPv6 has
+/// none.
+pub fn batch_limit(src: Ip, dst: Ip) -> Option<usize> {
+    net::tcp_batch_limit(src.as_v4()?, dst.as_v4()?)
 }
 
 /// Send the SYN+ACK of a new child on the receive path. A refusal by the device
@@ -208,9 +209,9 @@ pub fn batch_limit(dst: Ip) -> Option<usize> {
 pub fn send_syn_ack(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         // The SYN's sender is not the next hop where the answer goes another way.
-        let on_ethernet = net::link_toward(dst.into()) == Link::Ethernet;
-        let mac = if on_ethernet { net::current_packet_src_mac() } else { [0; 6] };
-        return net::try_send_syn_ack(src, dst, mac, marks, segment).is_ok();
+        let way = net::link_from(src, dst);
+        let from = net::current_packet_src().filter(|(link, _)| way.is_none_or(|way| way == *link));
+        return net::try_send_syn_ack(src, dst, from, marks, segment).is_ok();
     }
     send(src, dst, marks, segment)
 }

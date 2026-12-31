@@ -257,7 +257,7 @@ pub mod flow;
 pub fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
-    _: [u8; 6],
+    _: Option<(interface::Link, [u8; 6])>,
     marks: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), ()> {
@@ -271,7 +271,7 @@ pub enum BatchError {
     #[allow(dead_code)] // the device-refused case; loopback has no device
     Refused,
 }
-pub fn tcp_batch_limit(_: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(_: [u8; 4], _: [u8; 4]) -> Option<usize> {
     None
 }
 pub fn send_tcp_fragments(
@@ -288,8 +288,8 @@ pub fn net_lock_guard() {}
 pub fn loopback_work_queued() {}
 pub fn loopback_work_done() {}
 pub fn drain_loopback_queue() {}
-pub fn current_packet_src_mac() -> [u8; 6] {
-    [0; 6]
+pub fn current_packet_src() -> Option<(interface::Link, [u8; 6])> {
+    None
 }
 pub struct Config {
     pub ip_addr: [u8; 4],
@@ -304,8 +304,11 @@ impl Config {
         self.mtu
     }
 }
-pub fn link_toward(_: ip::Ip) -> interface::Link {
-    interface::Link::Ethernet
+pub fn link_toward(_: ip::Ip, _: ip::Ip) -> interface::Link {
+    interface::Link::Ethernet(0)
+}
+pub fn link_from(_: [u8; 4], _: [u8; 4]) -> Option<interface::Link> {
+    None
 }
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr
@@ -319,7 +322,7 @@ pub fn leaves_by_in(_: &Config, _: [u8; 4], _: Option<interface::Link>) -> bool 
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst
 }
-pub fn source_ip_in(config: &Config, _: [u8; 4]) -> [u8; 4] {
+pub fn source_ip_by(config: &Config, _: [u8; 4], _: Option<interface::Link>) -> [u8; 4] {
     config.ip_addr
 }
 

@@ -54,7 +54,7 @@ const POLLRDHUP: u16 = 0x2000;
 /// (RFC 4007 section 8): the source of an answer to `::1`, for one.
 pub fn scope_of(addr: &ipv6::Addr, link: Link) -> u32 {
     if ipv6::is_link_local(addr) {
-        let own = || crate::net::inet6::link_of(addr).unwrap_or(Link::Ethernet);
+        let own = || crate::net::inet6::link_of(addr).unwrap_or_else(crate::net::inet6::usual);
         (if link == Link::Loopback { own() } else { link }).index() as u32
     } else if ipv6::is_multicast(addr) && ipv6::group_scope(addr) <= 2 {
         link.index() as u32
@@ -81,7 +81,8 @@ pub fn mtu_info(addr: &ipv6::Addr, port: u16, mtu: u32) -> [u8; 32] {
     info[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
     info[2..4].copy_from_slice(&port.to_be_bytes());
     info[8..24].copy_from_slice(addr);
-    info[24..28].copy_from_slice(&scope_of(addr, Link::Ethernet).to_ne_bytes());
+    let link = crate::net::inet6::way(None, addr, None);
+    info[24..28].copy_from_slice(&scope_of(addr, link).to_ne_bytes());
     info[28..].copy_from_slice(&mtu.to_ne_bytes());
     info
 }
@@ -611,7 +612,7 @@ pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
         None => crate::net::inet6::path_mtu(&to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
     };
     let note = Note {
-        link: Link::Ethernet,
+        link: Link::FIRST,
         port: 0,
         dst: Ip::ANY_V4,
         local: ANY,
@@ -734,7 +735,7 @@ pub fn source_for(
         Some(source) if !crate::net::is_local_addr_in(config, source) => return Err(ENETUNREACH),
         Some(source) => source,
         None if own => local,
-        None => chosen.unwrap_or_else(|| crate::net::source_ip_in(config, dst)),
+        None => chosen.unwrap_or_else(|| crate::net::source_ip_by(config, dst, sk.common.device().or(named))),
     };
     if source[0] == 127 && !to_self && !group {
         return Err(EINVAL);

@@ -735,7 +735,7 @@ fn validate_hardirq_surface(
 
     let e1000_handler = function_spans(e1000)
         .into_iter()
-        .filter(|function| function.name == "handle_interrupt")
+        .filter(|function| ["handle_interrupt", "interrupted"].contains(&function.name.as_str()))
         .find_map(|function| {
             let body = &e1000[function.open..=function.close];
             let mask = code_mask(body);

@@ -20,14 +20,14 @@ fn a_full_transmit_queue_becomes_available_without_receive_traffic() {
 
     // Completed at once: reclaimed by later transmissions, no interrupt each.
     for _ in 0..10 {
-        net_mmio::transmit(&frame).expect("transmit");
+        net_mmio::transmit(0, &frame).expect("transmit");
     }
     assert_eq!(tx_interrupts(), 0, "completions with room left interrupted");
 
     // Now the device holds what it is given, and the ring fills.
     device::with(|d| d.hold_tx = true);
     let mut sent = 0;
-    while net_mmio::transmit(&frame).is_ok() {
+    while net_mmio::transmit(0, &frame).is_ok() {
         sent += 1;
         assert!(sent <= 256, "more transmissions than descriptors");
     }
@@ -37,13 +37,13 @@ fn a_full_transmit_queue_becomes_available_without_receive_traffic() {
     device::with(|d| d.complete_tx(1, 128));
     assert_eq!(tx_interrupts(), 1, "the full queue asked for a completion interrupt");
     let softirqs = device::with(|d| d.softirqs);
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(device::with(|d| d.softirqs), softirqs + 1, "the interrupt raised NetRx");
     device::with(|d| assert_eq!(d.int_status, 0, "the interrupt was acknowledged"));
 
     // The softirq's reclaim takes them back, and transmission resumes.
-    assert_eq!(net_mmio::reclaim_tx_completed(), 128);
+    assert_eq!(net_mmio::reclaim_tx_completed(0), 128);
     device::with(|d| d.hold_tx = false);
-    net_mmio::transmit(&frame).expect("transmit after reclaim");
+    net_mmio::transmit(0, &frame).expect("transmit after reclaim");
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

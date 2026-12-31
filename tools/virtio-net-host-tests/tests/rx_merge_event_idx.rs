@@ -36,7 +36,7 @@ fn merged_frames_malformed_merges_and_event_index_wrap() {
         assert!(d.deliver(0, &big));
         assert_eq!(d.queues[0].used_idx.wrapping_sub(before), 2, "the frame took two buffers");
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![big.clone()]);
     device::with(|d| assert_eq!(d.avail_pending(0), 256, "both buffers were offered again"));
 
@@ -53,7 +53,7 @@ fn merged_frames_malformed_merges_and_event_index_wrap() {
         // A descriptor id outside the ring.
         d.deliver_raw(0, &[(Some(9999), 100, Some(header(1)))]);
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), Vec::<Vec<u8>>::new(), "malformed completions were delivered");
     device::with(|d| {
         // The 255 buffers the driver got back are offered again; the one the device
@@ -61,7 +61,7 @@ fn merged_frames_malformed_merges_and_event_index_wrap() {
         assert_eq!(d.avail_pending(0), 255);
         assert!(d.deliver(0, &big));
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![big.clone()], "a good frame after the malformed ones");
 
     // Three frames per drain, one interrupt per drain, across the wrap of
@@ -78,7 +78,7 @@ fn merged_frames_malformed_merges_and_event_index_wrap() {
             }
         });
         assert_eq!(rx_interrupts() - before, 1, "round {round}: interrupts");
-        net_mmio::handle_interrupt();
+        net_mmio::handle_interrupt(0);
         let frames = drain();
         let numbered: Vec<u32> = frames.iter().take(3).map(|fr| frame_number(fr)).collect();
         assert_eq!(numbered, vec![next, next + 1, next + 2], "round {round}");

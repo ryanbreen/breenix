@@ -8,11 +8,13 @@
 //!
 //! Each of the controller's two ports is its own PCI function with its own
 //! DMA engines, MAC and PHY (Section 2, "Overview of Features", p. 53), so a
-//! `Port` owns exactly one function's registers, rings and PHY. A function
-//! attaches only when its PHY reports link at handoff; a port with no cable
-//! is left as the firmware left it.
+//! `Port` owns exactly one function's registers, rings and PHY. Each port is an
+//! interface of its own (`net::ports`), in the order of the PCI functions, with
+//! or without a cable. The first whose PHY reports link at handoff attaches at
+//! driver initialization, with interrupts off; the others attach in their
+//! network threads, so that no boot waits for them.
 //!
-//! Attaching a function, with interrupts off at driver initialization:
+//! Attaching a function:
 //! the guide's "Device Reset Procedure" (Section 7, p. 147), including its
 //! bootcode mailbox handshake, then the "Initialization Procedure" (Section 7,
 //! pp. 140-147) with one send ring, one standard receive producer ring and one
@@ -45,21 +47,23 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use spin::Mutex;
+use spin::{Mutex, Once};
 
 use crate::arch_impl::x86_64::timer;
 use crate::drivers::pci::{
     self, pci_read_config_dword, pci_read_config_word, pci_write_config_dword,
     pci_write_config_word, Device,
 };
-use crate::net::dhcp;
+use crate::net::interface::Link;
+use crate::net::{dhcp, ports};
 use regs::*;
 
 pub const BROADCOM_VENDOR_ID: u16 = 0x14e4;
 pub const BCM5720_DEVICE_ID: u16 = 0x165f;
 
-/// The BCM5720's ports, each a PCI function (Section 2, p. 53).
-const MAX_PORTS: usize = 2;
+/// The ports this drives, at most. A BCM5720 has two, each a PCI function
+/// (Section 2, p. 53).
+const MAX_PORTS: usize = crate::net::interface::MAX_PORTS;
 
 /// Ring sizes: the smallest the rings take (Section 4, "Ring Control Blocks",
 /// p. 72), except the return ring, which must hold at least the producer
@@ -92,38 +96,73 @@ const BOOTCODE_TIMEOUT_MS: u64 = 10_000;
 const LINK_TIMEOUT_MS: u64 = 15_000;
 #[cfg(not(feature = "testing"))]
 const CENSUS_TIMEOUT_MS: u64 = 60_000;
-/// Each attached port's register window, for its interrupt handler, which
-/// takes no lock; 0 until the port's rings are live.
-static IRQ_REGS: [AtomicUsize; MAX_PORTS] = [const { AtomicUsize::new(0) }; MAX_PORTS];
-/// MSI interrupts each attached port has taken.
-static INTERRUPTS: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
+/// One port, in the order in which the functions were found.
+struct Slot {
+    /// Its MAC address, known from driver initialization on.
+    mac: Once<[u8; 6]>,
+    /// The port, or its function, from driver initialization until its thread
+    /// starts.
+    waiting: Mutex<Option<Waiting>>,
+    /// The port in service: its link has been up once.
+    port: Mutex<Option<Port>>,
+    ready: AtomicBool,
+    /// Its register window, for its interrupt handler, which takes no lock; 0
+    /// until the port's rings are live.
+    irq_regs: AtomicUsize,
+    /// MSI interrupts it has taken.
+    interrupts: AtomicU64,
+    /// Whether it receives multicast frames to any group, kept for init
+    /// step 73.
+    all_multicast: AtomicBool,
+    /// Whether it receives the frames for other hosts, kept likewise.
+    promiscuous: AtomicBool,
+}
+
+enum Waiting {
+    Attached(Port),
+    Found(Function),
+}
+
+static SLOTS: [Slot; MAX_PORTS] = [const {
+    Slot {
+        mac: Once::new(),
+        waiting: Mutex::new(None),
+        port: Mutex::new(None),
+        ready: AtomicBool::new(false),
+        irq_regs: AtomicUsize::new(0),
+        interrupts: AtomicU64::new(0),
+        all_multicast: AtomicBool::new(false),
+        promiscuous: AtomicBool::new(false),
+    }
+}; MAX_PORTS];
+
 /// MSI handlers take no argument, so each port slot has its own.
-const HANDLERS: [fn(); MAX_PORTS] = [interrupt_slot_0, interrupt_slot_1];
-/// Attached ports, from driver initialization until their probes start.
-static ATTACHED: Mutex<Vec<Port>> = Mutex::new(Vec::new());
-static ATTACHMENT_PRESENT: AtomicBool = AtomicBool::new(false);
-static READY: AtomicBool = AtomicBool::new(false);
-
-fn interrupt_slot_0() {
-    interrupt(0);
-}
-
-fn interrupt_slot_1() {
-    interrupt(1);
-}
+const HANDLERS: [fn(); MAX_PORTS] = [interrupt::<0>, interrupt::<1>, interrupt::<2>, interrupt::<3>];
 
 /// Acknowledge the port's interrupt (Section 11, "ISR Flow", step 1,
 /// p. 231): a nonzero interrupt mailbox holds further interrupts until the
 /// receive drain has serviced the status block and writes 0 to it.
-fn interrupt(slot: usize) {
-    let regs = IRQ_REGS[slot].load(Ordering::Acquire);
+fn interrupt<const SLOT: usize>() {
+    let slot = &SLOTS[SLOT];
+    let regs = slot.irq_regs.load(Ordering::Acquire);
     if regs == 0 {
         return;
     }
     // SAFETY: the port's mapped register window, published once it was live.
     unsafe { write_volatile((regs + MBOX_INTERRUPT_0) as *mut u32, 1) };
-    INTERRUPTS[slot].fetch_add(1, Ordering::Release);
+    slot.interrupts.fetch_add(1, Ordering::Release);
     crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
+}
+
+/// Run `f` on the port in service in `slot`.
+// The mutex guard is named after the BH guard: Rust 2021 tail temporaries
+// otherwise outlive locals, allowing BH exit to dispatch NetRx into this lock.
+fn with_port<R>(slot: usize, f: impl FnOnce(&mut Port) -> R) -> Option<R> {
+    let slot = SLOTS.get(slot)?;
+    let _guard = crate::net::net_lock_guard();
+    let mut port = slot.port.lock();
+    let done = port.as_mut().map(f);
+    done
 }
 
 fn now_ms() -> u64 {
@@ -472,7 +511,7 @@ impl Port {
         port.phy_setup = port.f.phy_configure(negotiated_at_handoff)?;
         port.phy_configured_ms = now_ms();
         port.post_receive_buffers();
-        IRQ_REGS[slot].store(port.f.regs, Ordering::Release);
+        SLOTS[slot].irq_regs.store(port.f.regs, Ordering::Release);
         port.enable_interrupts();
         log::info!(
             "[bcm5720] {}: MSI vector {:#x}; send ring {}, standard receive ring {}, return ring {}; receive BD initiator found {:#x}; PHY configured",
@@ -698,7 +737,7 @@ impl Port {
         // 73. Multicast filters: the hash registers set to ones while the
         //     interface's list (SIOCADDMULTI) has a group, else left at their
         //     reset zeros (p. 137).
-        write_receive_filter(f, ALL_MULTICAST.load(Ordering::Acquire), PROMISCUOUS.load(Ordering::Acquire));
+        self.write_receive_filter();
         // MSI with untagged status (the MSI Mode register's note, p. 470).
         f.set_bits(MSI_MODE, MODE_ENABLE | MSI_MODE_SINGLE_SHOT_DISABLE);
     }
@@ -882,7 +921,7 @@ impl Port {
             self.f.write32(MBOX_STD_PRODUCER, self.std_producer);
             if good {
                 if report && !self.rx_reported && self.tx_reported
-                    && INTERRUPTS[self.slot].load(Ordering::Acquire) > self.rx_irq_baseline {
+                    && self.interrupts() > self.rx_irq_baseline {
                     self.rx_reported = true;
                     static RECEIVED: crate::log_notice::Node = crate::log_notice::Node::new();
                     RECEIVED.post_again("[bcm5720] first frame received");
@@ -894,59 +933,99 @@ impl Port {
         None
     }
 
-    fn report_failure(mac: [u8; 6], reason: &str) {
+    fn interrupts(&self) -> u64 {
+        SLOTS[self.slot].interrupts.load(Ordering::Acquire)
+    }
+
+    /// Ones in the four hash registers pass any multicast group; zeros pass no
+    /// group (Section 6, "Setup multicast filters", p. 137). The stack's own
+    /// list then decides what it keeps, so no hash of each group is needed.
+    fn write_receive_filter(&self) {
+        let slot = &SLOTS[self.slot];
+        let value = if slot.all_multicast.load(Ordering::Acquire) { u32::MAX } else { 0 };
+        for register in 0..MAC_HASH_REGISTERS {
+            self.f.write32(MAC_HASH_0 + 4 * register, value);
+        }
+        let mode = self.f.read32(RX_MAC_MODE) & !RX_MAC_MODE_PROMISCUOUS;
+        let promiscuous = if slot.promiscuous.load(Ordering::Acquire) { RX_MAC_MODE_PROMISCUOUS } else { 0 };
+        self.f.write32(RX_MAC_MODE, mode | promiscuous);
+    }
+
+    fn report_failure(slot: usize, reason: &str) {
         // Take the snapshot under the port and bottom-half guards.
         // Release both guards before using the logger.
-        let snapshot = {
-            let _guard = crate::net::net_lock_guard();
-            let ports = ATTACHED.lock();
-            ports.iter().find(|port| port.mac == mac).map(|port| (
-                INTERRUPTS[port.slot].load(Ordering::Acquire),
-                port.status.word(0), port.status.word(4), port.f.read32(MBOX_INTERRUPT_0),
-                port.status.word(4) & 0xffff, port.return_consumer,
-                port.std_producer, port.rx_errored, port.rx_last_error_flags,
-                port.f.read32(STAT_IN_OCTETS), port.f.read32(STAT_IN_DISCARDS),
-                port.f.read32(RX_BD_INITIATOR_MODE), port.f.read32(RX_MAC_MODE),
-                port.f.phy_link(),
-            ))
-        };
+        let snapshot = with_port(slot, |port| (
+            port.interrupts(),
+            port.status.word(0), port.status.word(4), port.f.read32(MBOX_INTERRUPT_0),
+            port.status.word(4) & 0xffff, port.return_consumer,
+            port.std_producer, port.rx_errored, port.rx_last_error_flags,
+            port.f.read32(STAT_IN_OCTETS), port.f.read32(STAT_IN_DISCARDS),
+            port.f.read32(RX_BD_INITIATOR_MODE), port.f.read32(RX_MAC_MODE),
+            port.f.phy_status(),
+        ));
         if let Some((irqs, status, indices, mailbox, return_producer, consumer, producer, errors, flags,
-                     octets, discards, rbdi, rx_mode, carrier)) = snapshot {
-            log::warn!("[bcm5720] {reason} failure: MSI={irqs} status={status:#x} indices={indices:#x} mailbox={mailbox:#x} return_producer={return_producer} return={consumer} posted={producer} errors={errors} flags={flags:#x} rx_octets={octets} discards={discards} rbdi={rbdi:#x} rx_mode={rx_mode:#x} carrier={carrier:?}");
+                     octets, discards, rbdi, rx_mode, phy)) = snapshot {
+            log::warn!("[bcm5720] {reason} failure: slot={slot} MSI={irqs} status={status:#x} indices={indices:#x} mailbox={mailbox:#x} return_producer={return_producer} return={consumer} posted={producer} errors={errors} flags={flags:#x} rx_octets={octets} discards={discards} rbdi={rbdi:#x} rx_mode={rx_mode:#x} phy={phy:x?}");
         }
     }
 
-    /// Bring the port into service and maintain its DHCP configuration.
-    fn run(mut self) {
+    /// Wait for the first link. A port without a cable has none, maybe for good,
+    /// and then asks once a second.
+    fn first_link(&self) -> phy::Resolved {
         let bdf = self.f.bdf();
-        let link = loop {
+        let mut waited = false;
+        let mut failures = 0;
+        loop {
             match self.f.phy_resolved() {
-                Ok(Some(link)) => break link,
+                Ok(Some(link)) => return link,
                 Ok(None) => {}
                 Err(error) => {
-                    log::warn!("[bcm5720] {bdf}: PHY unreadable while waiting for link: {error}");
-                    return;
+                    failures += 1;
+                    if carrier::tell(failures) {
+                        log::warn!("[bcm5720] {bdf}: PHY unreadable while waiting for link, {failures} times: {error}");
+                    }
                 }
             }
-            if now_ms() - self.phy_configured_ms > LINK_TIMEOUT_MS {
+            if !waited && now_ms() - self.phy_configured_ms > LINK_TIMEOUT_MS {
+                waited = true;
                 let control = self.f.phy_read(MII_BMCR);
                 let latched_status = self.f.phy_read(MII_BMSR);
                 let current_status = self.f.phy_read(MII_BMSR);
                 let auxiliary = self.f.phy_read(MII_AUX_STATUS);
-                log::warn!(
-                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration: setup={:?} handoff={} BMCR={control:04x?} BMSR={latched_status:04x?}/{current_status:04x?} AUX={auxiliary:04x?}",
+                log::info!(
+                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration, and still looking: setup={:?} handoff={} BMCR={control:04x?} BMSR={latched_status:04x?}/{current_status:04x?} AUX={auxiliary:04x?}",
                     self.phy_setup, self.negotiated_at_handoff
                 );
-                return;
             }
-            sleep_ms(20);
+            sleep_ms(if waited { 1000 } else { 20 });
+        }
+    }
+
+    /// Bring the port of `slot` into service, and maintain its DHCP
+    /// configuration.
+    fn run(slot: usize, waiting: Waiting) {
+        let mut port = match waiting {
+            Waiting::Attached(port) => port,
+            Waiting::Found(function) => {
+                let bdf = function.bdf();
+                match Self::attach(function, slot) {
+                    Ok(port) => port,
+                    Err(error) => {
+                        log::warn!("[bcm5720] {bdf}: attach failed: {error}");
+                        return;
+                    }
+                }
+            }
         };
-        self.set_link(link);
+        let interface = ports::of(ports::Card::Bcm5720(slot as u8));
+        let first = port.first_link();
+        port.set_link(first);
         log::info!(
-            "[bcm5720] link up {} Mb/s {} duplex, {} ms after PHY configuration",
-            link.mbps,
-            if link.full_duplex { "full" } else { "half" },
-            now_ms() - self.phy_configured_ms
+            "[bcm5720] link up {} Mb/s {} duplex, {} ms after PHY configuration, {}",
+            first.mbps,
+            if first.full_duplex { "full" } else { "half" },
+            now_ms() - port.phy_configured_ms,
+            port.f.bdf()
         );
 
         // Only production starts the tick census. Where it runs (no fw_cfg),
@@ -962,97 +1041,153 @@ impl Port {
             }
         }
 
-        let mac = self.mac;
-        let _ = self.f.read32(STAT_OUT_BROADCAST);
+        let mac = port.mac;
+        let _ = port.f.read32(STAT_OUT_BROADCAST);
         // Frames queued during link negotiation and the census already own
         // receive buffers, even when no interrupt has been recorded yet.
         // Return them before DHCP with runtime reporting disabled.
         let mut scratch = [0u8; RX_BUFFER_SIZE as usize];
         let mut recycled = 0;
         for _ in 0..RETURN_RING_ENTRIES {
-            if self.drain(&mut scratch, false).is_none() { break; }
+            if port.drain(&mut scratch, false).is_none() { break; }
             recycled += 1;
         }
-        self.rx_irq_baseline = INTERRUPTS[self.slot].load(Ordering::Acquire);
+        port.rx_irq_baseline = port.interrupts();
         if recycled != 0 {
             log::info!("[bcm5720] {recycled} startup frames recycled, uncounted");
         }
         {
             let _guard = crate::net::net_lock_guard();
-            ATTACHED.lock().push(self);
-            READY.store(true, Ordering::Release);
+            let mut service = SLOTS[slot].port.lock();
+            // What the interface asked for while the port waited for its link.
+            port.write_receive_filter();
+            *service = Some(port);
+            SLOTS[slot].ready.store(true, Ordering::Release);
         }
         crate::net::register_net_softirq();
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
+        let Some(interface) = interface else { return };
+        ports::set_linked(interface, true);
         let mut connectivity_reported = false;
-        if let Some(lease) = dhcp::acquire(mac) {
+        if let Some(lease) = dhcp::acquire(interface, mac) {
             connectivity_reported = true;
-            log::info!("[bcm5720] reply received: DHCP server acknowledged the requested lease");
-            log::info!("[dhcp] lease acquired");
-            let counters = {
-                let _guard = crate::net::net_lock_guard();
-                let ports = ATTACHED.lock();
-                ports.iter().find(|p| p.mac == mac).map(|port|
-                    (INTERRUPTS[port.slot].load(Ordering::Acquire), port.rx_errored, port.rx_last_error_flags))
-            };
-            if let Some((interrupts, errors, flags)) = counters {
-                log::info!("[bcm5720] MSI interrupts {interrupts}, receive errors {errors}, last flags {flags:#x}");
-            }
-            match crate::net::arp::request(crate::net::interface::Link::Ethernet, &lease.gateway) {
-                Ok(()) => log::info!("ARP request sent successfully"),
-                Err(error) => log::warn!("[bcm5720] gateway ARP request failed: {error}"),
-            }
-            let _ = crate::net::ping(lease.gateway);
-            if !crate::net::dns_probe::run(lease) {
-                Self::report_failure(mac, "connectivity");
-            }
+            Self::report_lease(slot, interface, lease);
         } else {
             log::warn!("[dhcp] no lease acquired; interface remains unconfigured");
-            Self::report_failure(mac, "DHCP");
+            Self::report_failure(slot, "DHCP");
         }
         let mut carrier = carrier::Carrier::linked();
-        let [a, b, c, d] = dhcp::lease().map(|l| l.ip_addr).unwrap_or([0; 4]);
-        log::info!("[bcm5720] carrier up; address={a}.{b}.{c}.{d} down debounce={} successful samples", carrier::DOWN_SAMPLES);
+        let mut running = true;
+        let mut unconfirmed = 0u64;
+        let address = Address(interface);
+        log::info!("[bcm5720] carrier up; address={address} down debounce={} successful samples", carrier::DOWN_SAMPLES);
         loop {
-            let sample = {
-                let _guard = crate::net::net_lock_guard();
-                let ports = ATTACHED.lock();
-                ports.iter().find(|p| p.mac == mac)
-                    .ok_or("attached port missing").and_then(|p| p.f.phy_link())
-            };
-            let [a, b, c, d] = dhcp::lease().map(|l| l.ip_addr).unwrap_or([0; 4]);
+            let (sample, low) = Self::look(slot);
             let previous_failures = carrier.failures;
-            carrier.sample(sample);
+            carrier.sample(sample.map(|sample| sample != carrier::Sample::Down));
             // The MDIO and port/BH guards are gone before logging in this worker.
-            if let Err(error) = sample {
-                crate::tracing::providers::net_rx::BCM5720_PHY_READ_FAILED.increment();
-                log::warn!("[bcm5720] carrier unknown: address={a}.{b}.{c}.{d} PHY read failed streak={} last-carrier={} error={error}",
-                    carrier.failures, if carrier.up { "up" } else { "down" });
-            } else if previous_failures != 0 {
-                log::info!("[bcm5720] PHY reads recovered after {previous_failures} failures; address={a}.{b}.{c}.{d}");
+            match sample {
+                Err(error) => {
+                    crate::tracing::providers::net_rx::BCM5720_PHY_READ_FAILED.increment();
+                    if carrier::tell(carrier.failures) {
+                        log::warn!("[bcm5720] carrier unknown: address={address} PHY read failed streak={} last-carrier={} error={error}",
+                            carrier.failures, if carrier.up { "up" } else { "down" });
+                    }
+                }
+                Ok(_) if previous_failures != 0 => {
+                    log::info!("[bcm5720] PHY reads recovered after {previous_failures} failures; address={address}");
+                }
+                Ok(_) => {}
             }
-            if sample == Ok(false) {
-                log::warn!("[bcm5720] carrier sample down: address={a}.{b}.{c}.{d} debounced-carrier={}",
-                    if carrier.up { "up" } else { "down" });
+            // A reading without a link that the next ones do not bear out.
+            if let (Ok(carrier::Sample::Up { .. }), Some(low)) = (sample, low) {
+                unconfirmed += 1;
+                if carrier::tell(unconfirmed) {
+                    log::warn!("[bcm5720] link reading not confirmed, {unconfirmed} times: address={address} the PHY's status {:x?}, the MAC's {:#x}; the link stays up",
+                        low.phy, low.mac);
+                }
             }
-            dhcp::maintain(mac, carrier.up);
+            if running && !carrier.up {
+                running = false;
+                log::warn!("[bcm5720] carrier down: address={address} after {} samples; readings {low:x?}", carrier::DOWN_SAMPLES);
+            } else if carrier.up && (!running || sample == Ok(carrier::Sample::Up { dropped: true })) {
+                // The link came back, maybe with another speed.
+                let resolved = with_port(slot, |port| {
+                    let resolved = port.f.phy_resolved().ok().flatten();
+                    resolved.inspect(|link| port.set_link(*link))
+                }).flatten();
+                if let (false, Some(link)) = (running, resolved) {
+                    running = true;
+                    log::info!("[bcm5720] carrier up again: address={address} {} Mb/s {} duplex",
+                        link.mbps, if link.full_duplex { "full" } else { "half" });
+                }
+            }
+            ports::set_linked(interface, running);
+            dhcp::maintain(interface, mac, running);
             if !connectivity_reported {
-                if let Some(lease) = dhcp::lease() {
+                if let Some(lease) = dhcp::lease(interface) {
                     connectivity_reported = true;
-                    log::info!("[bcm5720] reply received: DHCP server acknowledged the requested lease");
-                    log::info!("[dhcp] lease acquired");
-                    match crate::net::arp::request(crate::net::interface::Link::Ethernet, &lease.gateway) {
-                        Ok(()) => log::info!("ARP request sent successfully"),
-                        Err(error) => log::warn!("[bcm5720] gateway ARP request failed: {error}"),
-                    }
-                    let _ = crate::net::ping(lease.gateway);
-                    if !crate::net::dns_probe::run(lease) {
-                        Self::report_failure(mac, "connectivity");
-                    }
+                    Self::report_lease(slot, interface, lease);
                 }
             }
             sleep_ms(1000);
         }
+    }
+
+    /// Look at the link: a sample, and the first reading without a link.
+    fn look(slot: usize) -> (Result<carrier::Sample, &'static str>, Option<Low>) {
+        let mut low = None;
+        let mut again = false;
+        let sample = carrier::look(|| {
+            if core::mem::replace(&mut again, true) {
+                sleep_ms(carrier::CONFIRM_MS);
+            }
+            let (status, mac) = with_port(slot, |port| (port.f.phy_status(), port.f.read32(TX_MAC_STATUS)))
+                .ok_or("port not in service")?;
+            let status = status?;
+            if !status.link() && low.is_none() {
+                low = Some(Low { phy: status, mac });
+            }
+            Ok(carrier::Reading { up: status.link(), dropped: status.dropped() })
+        });
+        (sample, low)
+    }
+
+    /// Say that the port has its first lease, and try the network with it.
+    fn report_lease(slot: usize, interface: Link, lease: dhcp::Lease) {
+        log::info!("[bcm5720] reply received: DHCP server acknowledged the requested lease");
+        log::info!("[dhcp] lease acquired");
+        if let Some((interrupts, errors, flags)) =
+            with_port(slot, |port| (port.interrupts(), port.rx_errored, port.rx_last_error_flags))
+        {
+            log::info!("[bcm5720] MSI interrupts {interrupts}, receive errors {errors}, last flags {flags:#x}");
+        }
+        match crate::net::arp::request(interface, &lease.gateway) {
+            Ok(()) => log::info!("ARP request sent successfully"),
+            Err(error) => log::warn!("[bcm5720] gateway ARP request failed: {error}"),
+        }
+        let _ = crate::net::ping_from(lease.ip_addr, lease.gateway);
+        if !crate::net::dns_probe::run(interface, lease) {
+            Self::report_failure(slot, "connectivity");
+        }
+    }
+}
+
+/// A reading without a link: the two readings of the PHY's status, and the MAC's
+/// transmit status, whose Link Up bit follows the PHY's link signal (p. 204).
+#[derive(Clone, Copy, Debug)]
+struct Low {
+    phy: phy::Status,
+    mac: u32,
+}
+
+/// The address of an interface, in the log.
+struct Address(Link);
+
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d] = dhcp::lease(self.0).map(|lease| lease.ip_addr).unwrap_or([0; 4]);
+        write!(f, "{a}.{b}.{c}.{d}")
     }
 }
 
@@ -1065,14 +1200,11 @@ pub struct ReceiveCounters {
     pub tx_ring_full: u64,
 }
 
-/// Cold procfs snapshot of the port the stack uses for output. Read only
+/// Cold procfs snapshot of the port of `slot`, once it is in service. Read only
 /// the host receive list placement counters, outside the interrupt path.
-pub fn receive_counters() -> Option<ReceiveCounters> {
-    let _guard = crate::net::net_lock_guard();
-    let ports = ATTACHED.lock();
-    let port = ports.first()?;
-    Some(ReceiveCounters {
-        msi: INTERRUPTS[port.slot].load(Ordering::Relaxed),
+pub fn receive_counters(slot: usize) -> Option<ReceiveCounters> {
+    with_port(slot, |port| ReceiveCounters {
+        msi: port.interrupts(),
         no_rx_bd: port.f.read32(STAT_NO_RX_BD),
         in_discards: port.f.read32(STAT_IN_DISCARDS),
         in_errors: port.f.read32(STAT_IN_ERRORS),
@@ -1081,81 +1213,56 @@ pub fn receive_counters() -> Option<ReceiveCounters> {
     })
 }
 
-pub fn is_initialized() -> bool {
-    ATTACHMENT_PRESENT.load(Ordering::Acquire)
+/// The same of all ports in service, added up.
+pub fn all_receive_counters() -> Option<ReceiveCounters> {
+    (0..count()).filter_map(receive_counters).reduce(|sum, port| ReceiveCounters {
+        msi: sum.msi + port.msi,
+        no_rx_bd: sum.no_rx_bd.wrapping_add(port.no_rx_bd),
+        in_discards: sum.in_discards.wrapping_add(port.in_discards),
+        in_errors: sum.in_errors.wrapping_add(port.in_errors),
+        bad_completions: sum.bad_completions.wrapping_add(port.bad_completions),
+        tx_ring_full: sum.tx_ring_full + port.tx_ring_full,
+    })
 }
 
-/// Whether the ports receive multicast frames to any group, kept for init
-/// step 73.
-static ALL_MULTICAST: AtomicBool = AtomicBool::new(false);
-/// Whether they receive the frames for other hosts, kept likewise.
-static PROMISCUOUS: AtomicBool = AtomicBool::new(false);
-
-/// Ones in the four hash registers pass any multicast group; zeros pass no
-/// group (Section 6, "Setup multicast filters", p. 137). The stack's own
-/// list then decides what it keeps, so no hash of each group is needed.
-fn write_receive_filter(f: &Function, all: bool, promiscuous: bool) {
-    let value = if all { u32::MAX } else { 0 };
-    for register in 0..MAC_HASH_REGISTERS {
-        f.write32(MAC_HASH_0 + 4 * register, value);
-    }
-    let mode = f.read32(RX_MAC_MODE) & !RX_MAC_MODE_PROMISCUOUS;
-    f.write32(RX_MAC_MODE, if promiscuous { mode | RX_MAC_MODE_PROMISCUOUS } else { mode });
+/// How many ports were found.
+pub fn count() -> usize {
+    SLOTS.iter().take_while(|slot| slot.mac.get().is_some()).count()
 }
 
 /// Receive multicast frames to any group, or to no group, and with
-/// `promiscuous` every frame, on each attached port.
-pub fn set_receive_filter(all: bool, promiscuous: bool) {
-    ALL_MULTICAST.store(all, Ordering::Release);
-    PROMISCUOUS.store(promiscuous, Ordering::Release);
-    let _guard = crate::net::net_lock_guard();
-    let ports = ATTACHED.lock();
-    for port in ports.iter() {
-        write_receive_filter(&port.f, all, promiscuous);
-    }
+/// `promiscuous` every frame, on one port.
+pub fn set_receive_filter(slot: usize, all: bool, promiscuous: bool) {
+    SLOTS[slot].all_multicast.store(all, Ordering::Release);
+    SLOTS[slot].promiscuous.store(promiscuous, Ordering::Release);
+    with_port(slot, |port| port.write_receive_filter());
 }
 
-// Name the mutex guard after the BH guard: Rust 2021 tail temporaries
-// otherwise outlive locals, allowing BH exit to dispatch NetRx into this lock.
-pub fn mac_address() -> Option<[u8; 6]> {
-    let _guard = crate::net::net_lock_guard();
-    let ports = ATTACHED.lock();
-    ports.first().map(|port| port.mac)
+pub fn mac_address(slot: usize) -> Option<[u8; 6]> {
+    SLOTS.get(slot)?.mac.get().copied()
 }
 
-pub fn transmit(frame: &[u8]) -> Result<(), &'static str> {
-    if !READY.load(Ordering::Acquire) { return Err("link not ready"); }
-    let _guard = crate::net::net_lock_guard();
-    let mut ports = ATTACHED.lock();
-    ports.first_mut().ok_or("no port")?.send(frame)
+pub fn transmit(slot: usize, frame: &[u8]) -> Result<(), &'static str> {
+    if !SLOTS[slot].ready.load(Ordering::Acquire) { return Err("link not ready"); }
+    with_port(slot, |port| port.send(frame)).unwrap_or(Err("no port"))
 }
 
-pub fn receive(output: &mut [u8]) -> Option<usize> {
-    if !READY.load(Ordering::Acquire) { return None; }
-    let _guard = crate::net::net_lock_guard();
-    let mut ports = ATTACHED.lock();
-    for port in ports.iter_mut() {
-        if let Some(length) = port.receive(output) { return Some(length); }
-    }
-    None
+pub fn receive(slot: usize, output: &mut [u8]) -> Option<usize> {
+    if !SLOTS[slot].ready.load(Ordering::Acquire) { return None; }
+    with_port(slot, |port| port.receive(output)).flatten()
 }
 
-/// Attach the first BCM5720 function whose PHY has link at handoff.
-/// The network stack currently owns one interface and one DHCP client.
-/// Called at driver initialization, interrupts off. Returns how many attached.
+/// Find the BCM5720 functions, and attach the first whose PHY has link at
+/// handoff. Called at driver initialization, interrupts off. Returns how many
+/// ports there are.
 pub fn init() -> usize {
-    let Some(devices) = pci::get_devices() else {
-        return 0;
-    };
-    let mut attached = 0;
-    for device in devices.into_iter().filter(|device| {
+    let mut attached = false;
+    for device in pci::get_devices().into_iter().flatten().filter(|device| {
         device.vendor_id == BROADCOM_VENDOR_ID && device.device_id == BCM5720_DEVICE_ID
     }) {
+        let number = count();
+        let Some(slot) = SLOTS.get(number) else { break };
         let bdf = Bdf(device.bus, device.device, device.function);
-        if attached != 0 {
-            log::info!("[bcm5720] {bdf}: not attached: the network interface is already selected");
-            continue;
-        }
         let (function, host_control, command) = match Function::map(device) {
             Ok(mapped) => mapped,
             Err(error) => {
@@ -1163,40 +1270,42 @@ pub fn init() -> usize {
                 continue;
             }
         };
-        match function.phy_link() {
-            Ok(true) => {}
-            Ok(false) => {
-                function.release(host_control, command);
-                log::info!("[bcm5720] {bdf}: no link at handoff; left as the firmware left it");
-                continue;
-            }
+        let mac = match function.mac_address() {
+            Ok(mac) => mac,
             Err(error) => {
                 function.release(host_control, command);
                 log::warn!("[bcm5720] {bdf}: not attached: {error}");
                 continue;
             }
-        }
-        match Port::attach(function, attached) {
-            Ok(port) => {
-                crate::arch_without_interrupts(|| ATTACHED.lock().push(port));
-                pci::claim(bdf.0, bdf.1, bdf.2, "bcm5720");
-                attached += 1;
-                ATTACHMENT_PRESENT.store(true, Ordering::Release);
+        };
+        slot.mac.call_once(|| mac);
+        pci::claim(bdf.0, bdf.1, bdf.2, "bcm5720");
+        let linked = function.phy_status().map(|status| status.link());
+        let waiting = if !attached && linked == Ok(true) {
+            match Port::attach(function, number) {
+                Ok(port) => Waiting::Attached(port),
+                Err(error) => {
+                    log::warn!("[bcm5720] {bdf}: attach failed: {error}");
+                    continue;
+                }
             }
-            Err(error) => log::warn!("[bcm5720] {bdf}: attach failed: {error}"),
-        }
+        } else {
+            log::info!("[bcm5720] {bdf}: link at handoff {linked:?}; its thread attaches it");
+            Waiting::Found(function)
+        };
+        attached |= matches!(waiting, Waiting::Attached(_));
+        *slot.waiting.lock() = Some(waiting);
     }
-    attached
+    count()
 }
 
-/// Start each attached port's link and DHCP maintenance thread. Called once the scheduler runs
+/// Start each port's link and DHCP maintenance thread. Called once the scheduler runs
 /// and interrupts are enabled.
 pub fn start_networking() {
-    let ports = crate::arch_without_interrupts(|| core::mem::take(&mut *ATTACHED.lock()));
-    for port in ports {
-        let bdf = port.f.bdf();
-        if let Err(error) = crate::task::kthread::kthread_run(move || port.run(), "kbcm5720") {
-            log::warn!("[bcm5720] {bdf}: network thread not started: {error:?}");
+    for (number, slot) in SLOTS.iter().enumerate().take(count()) {
+        let Some(waiting) = slot.waiting.lock().take() else { continue };
+        if let Err(error) = crate::task::kthread::kthread_run(move || Port::run(number, waiting), "kbcm5720") {
+            log::warn!("[bcm5720] port {number}: network thread not started: {error:?}");
         }
     }
 }

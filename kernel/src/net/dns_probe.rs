@@ -1,6 +1,6 @@
 //! Bounded boot connectivity query, from RFC 1035 sections 4.1.1-4.1.4.
 //! Uses DHCP's nameserver; this is independent of userspace resolver sockets.
-use super::{dhcp::Lease, ipv4::Ipv4Packet, udp};
+use super::{dhcp::Lease, interface::Link, ipv4::Ipv4Packet, udp};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 const PORT: u16 = 49151;
@@ -9,10 +9,23 @@ static SERVER: AtomicU32 = AtomicU32::new(0);
 static ID: AtomicU16 = AtomicU16::new(0);
 static ANSWER: AtomicBool = AtomicBool::new(false);
 
-pub fn run(lease: Lease) -> bool {
+/// Ask by the port `link`, which got `lease`. Two ports take turns: there is one
+/// question at a time.
+pub fn run(link: Link, lease: Lease) -> bool {
+    static ASKING: AtomicBool = AtomicBool::new(false);
     let Some(server) = lease.nameservers.into_iter().flatten().next() else {
         return false;
     };
+    while ASKING.swap(true, Ordering::Acquire) {
+        crate::drivers::bcm5720::sleep_ms(50);
+    }
+    let success = ask(link, &lease, server);
+    ASKING.store(false, Ordering::Release);
+    success
+}
+
+fn ask(link: Link, lease: &Lease, server: [u8; 4]) -> bool {
+    super::icmp::expect_gateway_echo(lease.gateway);
     let id = crate::arch_impl::x86_64::timer::rdtsc() as u16;
     ID.store(id, Ordering::Relaxed);
     ANSWER.store(false, Ordering::Relaxed);
@@ -24,10 +37,11 @@ pub fn run(lease: Lease) -> bool {
     query[12..].copy_from_slice(QUESTION);
     for _ in 0..5 {
         // Retry gateway discovery too: a newly forwarding link may lose ARP.
-        let _ = super::arp::request(super::interface::Link::Ethernet, &lease.gateway);
-        let _ = super::ping(lease.gateway);
+        let _ = super::arp::request(link, &lease.gateway);
+        let _ = super::ping_from(lease.ip_addr, lease.gateway);
         if let Ok(datagram) = udp::try_build_udp_packet(lease.ip_addr, server, PORT, 53, &query) {
-            let _ = super::send_ipv4(server, super::ipv4::PROTOCOL_UDP, &datagram);
+            let (protocol, ttl) = (super::ipv4::PROTOCOL_UDP, super::ipv4::DEFAULT_TTL);
+            let _ = super::send_ipv4_from(lease.ip_addr, server, protocol, ttl, &datagram);
         }
         for _ in 0..200 {
             if ANSWER.load(Ordering::Acquire) && super::icmp::gateway_echo_received() {

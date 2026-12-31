@@ -294,9 +294,9 @@ engines, MAC and PHY. `kernel/src/drivers/bcm5720` drives one function per port 
 "BCM5718 Family Programmer's Reference Guide" (5718-PG107-R, which covers the BCM5719 and BCM5720), the PCI
 specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide's section and page for each value.
 
-- **Which ports attach.** At driver initialization the driver reads each function's PHY status and attaches the
-  functions with link at handoff. A function without link is put back as the firmware left it, so the second port
-  can attach later without redesign.
+- **Which ports attach.** Each function attaches, with or without a link at handoff, and is an interface: `eth0` is
+  the first PCI function and `eth1` the second. A thread of each port waits for its first link, and one without a
+  cable makes no other wait.
 - **Reset.** The guide's device reset procedure, including its handshake with the controller's bootcode through
   the firmware mailbox in internal memory: the driver writes the magic value before the core-clock reset and
   waits for the bootcode's answer. The management firmware's routing bits in the EMAC and Mode Control registers

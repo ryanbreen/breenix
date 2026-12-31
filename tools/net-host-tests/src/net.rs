@@ -27,6 +27,13 @@ pub mod interface;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/net/netdevice.rs"]
 mod netdevice;
+
+/// A machine whose only port is `eth0`, with this device behind it.
+const fn only(device: netdevice::Device) -> netdevice::Devices {
+    let mut devices = [netdevice::Device { mac: None, carrier: false }; interface::MAX_PORTS];
+    devices[0] = device;
+    netdevice::Devices(devices)
+}
 #[allow(dead_code)] // The kernel starts the ARP table with its heading.
 #[path = "../../../kernel/src/net/config_rows.rs"]
 mod config_rows;
@@ -74,7 +81,7 @@ pub static MTU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::n
 
 pub fn config() -> interface::NetConfig {
     let mut table = interface::Table::new();
-    table.set_static(HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    table.set_static(interface::Link::Ethernet(0), HOST_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.set_address(&interface::name("eth0:1"), ALIAS_IP).unwrap();
     table.set_mtu(&interface::name("eth0"), MTU.load(core::sync::atomic::Ordering::Relaxed)).unwrap();
     table.config(|| 0)
@@ -163,9 +170,9 @@ pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Resul
     }
     let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
         .map_err(|_| "No buffer space available")?;
-    transmit_frame(interface::Link::Ethernet, &frame)
+    transmit_frame(interface::Link::Ethernet(0), &frame)
 }
 
 pub mod dhcp {
-    pub fn observe_arp(_: [u8; 6], _: [u8; 4], _: [u8; 4]) {}
+    pub fn observe_arp(_: super::interface::Link, _: [u8; 6], _: [u8; 4], _: [u8; 4]) {}
 }

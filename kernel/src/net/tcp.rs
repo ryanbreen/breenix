@@ -1625,7 +1625,7 @@ impl TcpConnection {
         initial_seq: u32,
         owner_pid: crate::process::process::ProcessId,
     ) -> Self {
-        let recv_mss = wire::local_mss(id.remote_ip);
+        let recv_mss = wire::local_mss(id.local_ip, id.remote_ip);
         TcpConnection {
             id,
             state,
@@ -2279,7 +2279,7 @@ impl TcpConnection {
             // tail, a resend, urgent data and Limited Transmit go segment by
             // segment, as the data does when the route cannot take a batch.
             if !limited && new_data && len == mss && self.snd_up.is_none() {
-                if let Some(limit) = wire::batch_limit(self.id.remote_ip) {
+                if let Some(limit) = wire::batch_limit(self.id.local_ip, self.id.remote_ip) {
                     let queued = self.tx_buffer.len() - self.tx_sent;
                     let segments = room.min(allowance).min(queued).min(limit) / len;
                     if segments >= 2 {
@@ -4429,30 +4429,25 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
     })
 }
 
-/// Cut what connections send to fit `eth0`, whose MTU is now `mtu`.
-pub(crate) fn limit_mss(mtu: u16) {
-    limit_connections(|remote| wire::mss_limit(Link::Ethernet, mtu, remote));
-}
-
-/// The same for the tunnel device `link`.
-pub(crate) fn limit_tunnel_mss(link: Link, mtu: u16) {
-    limit_connections(|remote| wire::mss_limit(link, mtu, remote));
+/// Cut what connections send to fit `link`, whose MTU is now `mtu`.
+pub(crate) fn limit_mss(link: Link, mtu: u16) {
+    limit_connections(|id| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip));
 }
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.
 pub(crate) fn limit_loopback_mss(mtu: u32) {
-    limit_connections(|remote| wire::loopback_mss_limit(mtu, remote));
+    limit_connections(|id| wire::loopback_mss_limit(mtu, id.remote_ip));
 }
 
 /// Go over all connections, a few per hold, for an administrator who changed the MTU.
-fn limit_connections(limit: impl Fn(Ip) -> Option<u16>) {
+fn limit_connections(limit: impl Fn(&ConnectionId) -> Option<u16>) {
     let mut end = usize::MAX;
     while end != 0 {
         end = with_tcp_connections(|connections| {
             let part = swept(end, connections.established.len());
             for at in part.clone().rev() {
                 let mut conn = connections.hold(at);
-                let Some(mss) = limit(conn.id.remote_ip).filter(|limit| conn.mss > *limit) else {
+                let Some(mss) = limit(&conn.id).filter(|limit| conn.mss > *limit) else {
                     continue;
                 };
                 let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;

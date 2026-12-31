@@ -89,29 +89,29 @@ pub fn init() -> usize {
 
             // MSI where the function has it; otherwise the INTx line its
             // Interrupt Line register names.
-            match e1000::interrupt_by_msi() {
-                Ok(vector) => log::info!("E1000: interrupts by MSI vector {vector:#x}"),
-                Err(reason) => {
-                    log::info!("E1000: no MSI ({reason}); INTx line {:?}", e1000::irq_line());
-                    enable_network_intx(e1000::irq_line());
+            for unit in 0..e1000::count() {
+                match e1000::interrupt_by_msi(unit) {
+                    Ok(vector) => log::info!("E1000 {unit}: interrupts by MSI vector {vector:#x}"),
+                    Err(reason) => {
+                        log::info!("E1000 {unit}: no MSI ({reason}); INTx line {:?}", e1000::irq_line(unit));
+                        enable_network_intx(e1000::irq_line(unit));
+                    }
                 }
             }
         }
-        Err(e) => {
-            log::warn!("E1000 network driver initialization failed: {}", e);
-            init_other_network_device();
-        }
+        Err(e) => log::warn!("E1000 network driver initialization failed: {}", e),
     }
+    init_other_network_devices();
 
-    // Broadcom BCM5720 ports with link at handoff (bare-metal x86).
+    // Broadcom BCM5720 ports (bare-metal x86).
     let bcm5720_ports = bcm5720::init();
     if bcm5720_ports > 0 {
-        log::info!("BCM5720 driver attached {bcm5720_ports} port(s)");
+        log::info!("BCM5720 driver found {bcm5720_ports} port(s)");
     }
 
     if e1000::is_initialized()
-        || bcm5720::is_initialized()
-        || virtio::net_legacy::is_initialized()
+        || bcm5720::count() != 0
+        || virtio::net_legacy::count() != 0
         || rtl8139::is_initialized()
     {
         log::info!("[devices] network initialized: driver attached");
@@ -122,25 +122,18 @@ pub fn init() -> usize {
     device_count
 }
 
-/// Attach the VirtIO network device or the RTL8139 when there is no
-/// e1000, and unmask the interrupt line the attached controller uses.
+/// Attach the VirtIO network devices and the RTL8139, and unmask the interrupt
+/// lines they use.
 #[cfg(target_arch = "x86_64")]
-fn init_other_network_device() {
-    let line = match virtio::net_legacy::init() {
-        Ok(()) => virtio::net_legacy::irq_line(),
-        Err(virtio_err) => match rtl8139::init() {
-            Ok(()) => rtl8139::irq_line(),
-            Err(rtl_err) => {
-                log::info!(
-                    "No other network driver attached: {}; {}",
-                    virtio_err,
-                    rtl_err
-                );
-                None
-            }
-        },
-    };
-    enable_network_intx(line);
+fn init_other_network_devices() {
+    match virtio::net_legacy::init() {
+        Ok(()) => (0..virtio::net_legacy::count()).for_each(|unit| enable_network_intx(virtio::net_legacy::irq_line(unit))),
+        Err(reason) => log::info!("VirtIO network driver not attached: {reason}"),
+    }
+    match rtl8139::init() {
+        Ok(()) => enable_network_intx(rtl8139::irq_line()),
+        Err(reason) => log::info!("RTL8139 driver not attached: {reason}"),
+    }
 }
 
 /// Unmask the shared PCI line a network function's Interrupt Line register
@@ -277,6 +270,11 @@ pub fn init() -> usize {
         // An entropy device on PCI, when the boot attaches virtio-rng-pci rather than the MMIO one.
         init_entropy_pci();
 
+        // An Intel card, when the boot attaches one.
+        if e1000::init().is_ok() {
+            serial_println!("[drivers] Intel e1000 network driver initialized");
+        }
+
         // Initialize AHCI from PCI
         match ahci::init() {
             Ok(count) => {
@@ -334,14 +332,12 @@ pub fn init() -> usize {
         // Initialize VirtIO network driver (PCI transport) — Parallels
         match virtio::net_pci::init() {
             Ok(()) => serial_println!("[drivers] VirtIO network (PCI) initialized"),
-            Err(e) => {
-                serial_println!("[drivers] VirtIO network (PCI) init failed: {}", e);
-                // No VirtIO net — try Intel e1000/e1000e (VMware Fusion)
-                match e1000::init() {
-                    Ok(()) => serial_println!("[drivers] Intel e1000 network driver initialized"),
-                    Err(e2) => serial_println!("[drivers] e1000 init also failed: {}", e2),
-                }
-            }
+            Err(e) => serial_println!("[drivers] VirtIO network (PCI) init failed: {}", e),
+        }
+        // Intel e1000/e1000e (VMware Fusion)
+        match e1000::init() {
+            Ok(()) => serial_println!("[drivers] Intel e1000 network driver initialized"),
+            Err(e) => serial_println!("[drivers] e1000 init failed: {}", e),
         }
 
         init_entropy_pci();

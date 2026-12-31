@@ -170,7 +170,7 @@ impl<'a> Ipv4Packet<'a> {
             checksum,
             src_ip,
             dst_ip,
-            link: Link::Ethernet,
+            link: Link::FIRST,
             bytes,
             header,
             payload,

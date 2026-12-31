@@ -1,110 +1,125 @@
-//! The maintenance thread of a network card: receive polling for the e1000 on
-//! ARM64 (VMware), and the DHCP client on x86-64 where an e1000 or a VirtIO card
-//! is the interface and takes DHCP.
+//! The maintenance thread of each port of a network card but the BCM5720's, whose
+//! driver has threads of its own (`drivers::bcm5720`). It keeps what the stack knows
+//! of the port's link, and runs the port's DHCP client where its address comes from
+//! DHCP (`net::uses_dhcp`).
 //!
-//! ARM64: VMware's ARM64 platform has no GICv2m frame, and Breenix drives
-//! neither a GICv3 ITS nor legacy INTx routing, so the e1000 there raises no
-//! interrupt; AHCI and xHCI poll on VMware for the same reason. Without one, a
-//! frame from outside the VM sat in the receive ring until an unrelated NetRx
-//! raise (a loopback send, say) drained it, and a DNS reply was read only after
-//! the resolver had given up. ke1000rxd checks the ring once per timer tick and
+//! The cards tell of a change of their link by an interrupt (`ports::link_changed`),
+//! so the thread sleeps until one comes, until the client's next deadline
+//! (`dhcp::next_turn`), or until a request or a change of the interface. One port
+//! waits for no other: each has its own thread. A VirtIO card with messages tells
+//! this driver only of its frames, so its link is read once a second.
+//!
+//! ARM64's e1000 is polled: VMware's ARM64 platform has no GICv2m frame, and
+//! Breenix drives neither a GICv3 ITS nor legacy INTx routing, so the card there
+//! raises no interrupt; AHCI and xHCI poll on VMware for the same reason. Without
+//! one, a frame from outside the VM sat in the receive ring until an unrelated NetRx
+//! raise (a loopback send, say) drained it, and a DNS reply was read only after the
+//! resolver had given up. The thread checks the ring once per timer tick and
 //! raises NetRx when a frame is waiting, so delivery takes the softirq path an
 //! interrupt-driven NIC takes.
-//!
-//! x86-64: both cards interrupt, by message or INTx, so their frames need no poller.
-//! Unless a launcher of Breenix's started it, the stack takes its address from DHCP (`net::uses_dhcp`),
-//! whose client runs from a thread: the BCM5720 runs it on its own worker,
-//! and for the others knetdhcp calls `dhcp::maintain`, then sleeps until the
-//! lease state machine's next deadline (`dhcp::next_turn`), or until a request, a
-//! change of the interface, or a change of the link wakes it.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::drivers::e1000;
+use super::interface::{Link, MAX_PORTS};
+use super::ports::{self, Card};
+#[cfg(target_arch = "x86_64")]
+use crate::drivers::virtio::net_legacy;
 use crate::task::kthread;
+use crate::task::nudge::{self, Nudge};
 #[cfg(target_arch = "aarch64")]
-use crate::task::scheduler;
+use crate::drivers::e1000;
 #[cfg(target_arch = "aarch64")]
 use crate::task::deferred_work::{post_deferred, DeferredKind};
+#[cfg(target_arch = "aarch64")]
+use crate::task::scheduler;
 
-static RX_POLL_TID: AtomicU64 = AtomicU64::new(0);
-
-/// The least time between two turns of the DHCP client.
+/// The least time between two turns of a port's thread.
+const TURN_NS: u64 = 100_000_000;
+/// How often a link is read that no interrupt tells of.
 #[cfg(target_arch = "x86_64")]
-const DHCP_INTERVAL_NS: u64 = 100_000_000;
+const LINK_NS: u64 = 1_000_000_000;
 
-#[cfg(target_arch = "x86_64")]
-static DHCP_WORKER: crate::task::nudge::Nudge = crate::task::nudge::Nudge::new();
+static WORKERS: [Nudge; MAX_PORTS] = [const { Nudge::new() }; MAX_PORTS];
+const NAMES: [&str; MAX_PORTS] = ["knet0", "knet1", "knet2", "knet3"];
 
-/// Give the DHCP client a turn: it has a request, or its link changed. The
-/// workers that poll their card (ARM64's e1000, the BCM5720) see it by themselves.
-pub(crate) fn wake_dhcp_worker() {
-    #[cfg(target_arch = "x86_64")]
-    DHCP_WORKER.raise();
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the threads run, so that one can sleep between two looks at a ring.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn started() -> bool {
+    STARTED.load(Ordering::Acquire)
 }
 
-/// Start the thread when its card is the interface. ARM64 needs it for
-/// receive, since the e1000 there takes no interrupt; x86-64 needs it only
-/// when the card takes DHCP and no BCM5720, whose worker owns the one DHCP
-/// client, is attached.
+/// Give the thread of `link` a turn: there is a request for its DHCP client, or its
+/// link changed. Interrupt handlers do. The threads that poll their card (ARM64's
+/// e1000, the BCM5720) see it by themselves.
+pub(crate) fn wake_dhcp_worker(link: Link) {
+    if let Some(worker) = link.port().and_then(|port| WORKERS.get(port)) {
+        worker.raise();
+    }
+}
+
+/// Start the threads.
 pub fn init_rx_poll() {
-    let ours = super::active_tx_driver_is_e1000();
-    #[cfg(target_arch = "x86_64")]
-    let ours = ours || crate::drivers::virtio::net_legacy::is_initialized();
-    if !ours || RX_POLL_TID.load(Ordering::Acquire) != 0 {
+    if STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    #[cfg(target_arch = "x86_64")]
-    let (worker, name): (fn(), &str) = {
-        if !super::uses_dhcp() || crate::drivers::bcm5720::is_initialized() {
-            return;
+    for link in ports::links() {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(Card::Bcm5720(_)) = ports::card(link) {
+            continue;
         }
-        (dhcp_worker_fn, "knetdhcp")
-    };
-    #[cfg(target_arch = "aarch64")]
-    let (worker, name): (fn(), &str) = (rx_poll_fn, "ke1000rxd");
-    match kthread::kthread_run(worker, name) {
-        Ok(handle) => RX_POLL_TID.store(handle.tid(), Ordering::Release),
-        Err(error) => crate::serial_println!("[net] failed to start {}: {:?}", name, error),
+        let Some(name) = link.port().and_then(|port| NAMES.get(port)) else { continue };
+        if let Err(error) = kthread::kthread_run(move || port_worker(link), name) {
+            crate::serial_println!("[net] failed to start {}: {:?}", name, error);
+        }
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-fn dhcp_worker_fn() {
-    let Some(sleeper) = DHCP_WORKER.sleeper() else { return };
+fn port_worker(link: Link) {
+    let worker = link.port().and_then(|port| WORKERS.get(port));
+    let Some(sleeper) = worker.and_then(Nudge::sleeper) else { return };
     loop {
         sleeper.lower();
-        let soonest = crate::task::nudge::now_ns().saturating_add(DHCP_INTERVAL_NS);
-        let mac = super::get_mac_address();
-        if let Some(mac) = mac {
-            if super::active_tx_driver_is_e1000() {
-                super::dhcp::maintain(mac, e1000::link_up());
-            } else {
-                // The VirtIO card's cable is a virtual one, and always in.
-                super::dhcp::maintain(mac, true);
+        let soonest = nudge::now_ns().saturating_add(TURN_NS);
+        #[cfg(target_arch = "aarch64")]
+        if let Some(Card::E1000(unit)) = ports::card(link) {
+            if e1000::can_receive(unit.into()) {
+                post_deferred(DeferredKind::NetRx);
             }
+            take_turn(link);
+            sleep_one_tick();
+            continue;
         }
-        sleeper.rest(soonest, if mac.is_some() { super::dhcp::next_turn() } else { Some(soonest) });
+        let next = take_turn(link);
+        #[cfg(target_arch = "x86_64")]
+        let next = match ports::card(link) {
+            Some(Card::VirtioPci(unit)) if net_legacy::link_is_silent(unit.into()) => {
+                let look = nudge::now_ns().saturating_add(LINK_NS);
+                Some(next.map_or(look, |next| next.min(look)))
+            }
+            _ => next,
+        };
+        sleeper.rest(soonest, next);
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-fn rx_poll_fn() {
-    loop {
-        if e1000::can_receive() {
-            post_deferred(DeferredKind::NetRx);
-        }
-        if let Some(mac) = super::get_mac_address() {
-            super::dhcp::maintain(mac, e1000::link_up());
-        }
-        sleep_one_tick();
+/// Look at the link, and give the DHCP client a turn. Returns when that next has
+/// something to do.
+fn take_turn(link: Link) -> Option<u64> {
+    let linked = ports::driver_link_up(link);
+    ports::set_linked(link, linked);
+    if !super::uses_dhcp(link) {
+        return None;
     }
+    super::dhcp::maintain(link, ports::mac(link)?, linked);
+    super::dhcp::next_turn(link)
 }
 
 /// Block on the timer for one tick: the block/yield/halt sequence of
 /// `sys_nanosleep` and the dispatch census thread's `sleep_one_interval`.
 #[cfg(target_arch = "aarch64")]
-fn sleep_one_tick() {
+pub(super) fn sleep_one_tick() {
     use crate::task::thread::ThreadState;
 
     let Some(tid) = scheduler::current_thread_id() else {

@@ -138,7 +138,7 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let one = match (request.dumps(), ask.index, ask.name) {
         (true, ..) => None,
         (false, 0, None) => return Err(EINVAL.into()),
-        (false, 0, Some(name)) => Some(netdevice::present(control::names().exactly(&name)?, &control::device())?),
+        (false, 0, Some(name)) => Some(netdevice::present(control::names().exactly(&name)?, &control::devices())?),
         (false, index, _) => Some(link(index)?),
     };
     list_links(ask.statistics, &mut |row| {
@@ -152,11 +152,12 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 
 /// Each link of this machine, as rtnetlink and /sys/class/net list it.
 pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
-    let device = control::device();
+    let devices = control::devices();
     let names = control::names();
-    for link in names.links().filter(|link| netdevice::present(*link, &device).is_ok()) {
+    for link in names.links().filter(|link| netdevice::present(*link, &devices).is_ok()) {
+        let device = devices.of(link);
         let (flags, mtu, tunnel) =
-            with_table(|table| (netdevice::flags(table, link, &device), table.mtu(link), table.tunnel(link).copied()));
+            with_table(|table| (netdevice::flags(table, link, &devices), table.mtu(link), table.tunnel(link).copied()));
         if tunnel.is_none() && matches!(link, Link::Tunnel(_)) {
             continue;
         }
@@ -177,7 +178,7 @@ pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
                 None => (interface::MIN_MTU, interface::MAX_MTU),
                 Some(tunnel) => (interface::MIN_MTU, tunnel.kind.most()),
             },
-            mac: tunnel.map(|tunnel| tunnel.mac).or(device.mac.filter(|_| !loopback)).unwrap_or([0; 6]),
+            mac: tunnel.map(|tunnel| tunnel.mac).or(device.mac).unwrap_or([0; 6]),
             carrier: is_up && carrier,
             // Nothing says whether `lo` or a program's end works, as on Linux.
             state: match (is_up && carrier, loopback || tunnel.is_some()) {
@@ -214,7 +215,7 @@ fn set_link(request: &Request) -> Result<(), Refusal> {
         Err(_) if request.flags & CREATE != 0 => return Err(unsupported("No link can be made here")),
         found => found?,
     };
-    let device = control::device();
+    let devices = control::devices();
     let ioctl = |request: u64, data: &[u8]| {
         let mut ifreq = [0; IFREQ_SIZE];
         let (name, value) = ifreq.split_at_mut(interface::IFNAMSIZ);
@@ -222,7 +223,7 @@ fn set_link(request: &Request) -> Result<(), Refusal> {
         value[..data.len()].copy_from_slice(data);
         control::interface(request, &mut ifreq)
     };
-    let flags = u32::from(with_table(|table| netdevice::flags(table, link, &device)));
+    let flags = u32::from(with_table(|table| netdevice::flags(table, link, &devices)));
     let up = u32::from(netdevice::IFF_UP);
     if (ask.flags ^ flags) & ask.change & !up != 0 {
         return Err(unsupported("Only whether a link is up can be set here"));
@@ -273,18 +274,22 @@ fn addresses(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 /// seconds from `now`.
 fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(AddressRow)) {
     let wanted = |of: u8, link: Link| (family == 0 || family == of) && (index == 0 || index == link.index());
-    let present = control::device().mac.is_some();
-    let (list, lease) = with_table(|table| (table.address_list(), table.lease()));
-    let ends = lease.map_or(own6::FOREVER, |lease| match lease.expires_at {
+    let devices = control::devices();
+    let ends = |lease: interface::Lease| match lease.expires_at {
         u64::MAX => own6::FOREVER,
         at => at / 1_000_000,
+    };
+    let (list, leases) = with_table(|table| {
+        let lease = |port: usize| table.lease(Link::Ethernet(port as u8));
+        (table.address_list(), core::array::from_fn::<_, { interface::MAX_PORTS }, _>(lease))
     });
     let table = list.as_slice();
     for (at, address) in table.iter().enumerate() {
-        if !wanted(AF_INET, address.link) || address.link == Link::Ethernet && !present {
+        if !wanted(AF_INET, address.link) || netdevice::present(address.link, &devices).is_err() {
             continue;
         }
-        let until = if address.leased() { ends } else { own6::FOREVER };
+        let lease = address.link.port().filter(|_| address.leased()).and_then(|port| leases[port]);
+        let until = lease.map_or(own6::FOREVER, ends);
         let network = address.network();
         let second = network.is_some() && table[..at].iter().any(|before| before.network() == network);
         each(AddressRow {
@@ -396,13 +401,13 @@ fn delete_address(request: &Request) -> Result<(), Refusal> {
         let own = table.delete_address(&address4(&ask, link, ip))?;
         if own {
             // Under the table's lock, so that a lease arriving now is refused.
-            dhcp::hold_static();
+            dhcp::hold_static(link);
         }
         Ok(own)
     })
     .map_err(kept)?;
     if own {
-        dhcp::forget_lease();
+        dhcp::forget_lease(link);
     }
     Ok(())
 }
@@ -446,8 +451,8 @@ fn routes4(write: &mut dyn FnMut(RouteRow)) {
     let (routes, list) = with_table(|table| (table.route_list(), table.address_list()));
     let addresses = list.as_slice();
     // Without a card nothing goes by one.
-    let card = control::device().mac.is_some();
-    let there = |link: Option<Link>| card || link != Some(Link::Ethernet);
+    let devices = control::devices();
+    let there = |link: Option<Link>| link.is_none_or(|link| netdevice::present(link, &devices).is_ok());
     let row = |to: [u8; 4], len: u8| RouteRow {
         to: to.into(),
         len,
@@ -542,21 +547,23 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let (kind, link, hop, source) = match ask.to.as_v4() {
         Some(to) => {
             let config = super::config();
-            let link = config.link_to(to).ok_or(ENETUNREACH)?;
-            let hop = config.route(to).map_or(to, |hop| hop.next_hop(to));
+            let usual = by.and_then(|by| config.source_by(to, by)).unwrap_or_else(|| config.source(to));
+            let from = ask.source.map_or(usual, |source| source.v4_part());
+            let link = config.link_from(from, to).ok_or(ENETUNREACH)?;
+            let hop = config.route_from(from, to).map_or(to, |hop| hop.next_hop(to));
             let kind = match link {
                 _ if config.is_broadcast(to) => RTN_BROADCAST,
                 Link::Loopback => RTN_LOCAL,
-                Link::Ethernet | Link::Tunnel(_) => RTN_UNICAST,
+                Link::Ethernet(_) | Link::Tunnel(_) => RTN_UNICAST,
             };
-            (kind, link, Ip::from(if kind == RTN_UNICAST { hop } else { to }), Ip::from(config.source(to)))
+            (kind, link, Ip::from(if kind == RTN_UNICAST { hop } else { to }), Ip::from(usual))
         }
         None if ours(&ask.to) => (RTN_LOCAL, Link::Loopback, ask.to, ask.to),
         None => {
             let to = ask.to.as_v6();
             let source = inet6::source_to(&to, by).ok_or(ENETUNREACH)?;
             if ipv6::is_multicast(&to) {
-                (RTN_MULTICAST, by.unwrap_or(Link::Ethernet), ask.to, source.into())
+                (RTN_MULTICAST, by.unwrap_or_else(inet6::usual), ask.to, source.into())
             } else {
                 let (link, hop) = inet6::next_hop(&to, by).ok_or(ENETUNREACH)?;
                 (RTN_UNICAST, link, hop.into(), source.into())
@@ -642,9 +649,9 @@ fn new_route(request: &Request) -> Result<(), Refusal> {
         // A gateway tells its link, if it is a neighbor on one.
         (None, Hop::Via(via)) => {
             let way = inet6::next_hop(&via, None).filter(|(_, hop)| *hop == via);
-            way.map_or(Link::Ethernet, |(link, _)| link)
+            way.map_or_else(inet6::usual, |(link, _)| link)
         }
-        _ => Link::Ethernet,
+        _ => Link::FIRST,
     };
     let route = router6::Route {
         dst: ask.to.as_v6(),

@@ -84,10 +84,10 @@ fn scoped(scope_id: u32) -> Option<Link> {
 }
 
 /// The link of a socket at `local` where its addresses need one: a link-local
-/// address tells its own, and otherwise it is `eth0`.
+/// address tells its own, and otherwise it is the first port that has IPv6.
 pub fn link_by(local: Ip) -> Link {
     let link = if local.is_v4() { None } else { inet6::link_of(&local.as_v6()) };
-    link.unwrap_or(Link::Ethernet)
+    link.unwrap_or_else(inet6::usual)
 }
 
 /// Where a send goes from and to.
@@ -187,7 +187,7 @@ pub fn source_for(
     let named = named
         .or_else(|| group.then(|| sk.common.with_opts(|o| o.multicast_if)).flatten())
         .or_else(|| source.filter(ipv6::is_link_local).map(|source| link_by(source.into())));
-    let link = if scope_of(dst, Link::Ethernet) == 0 {
+    let link = if scope_of(dst, Link::FIRST) == 0 {
         named
     } else {
         Some(match (scoped(scope_id), named) {
@@ -203,7 +203,7 @@ pub fn source_for(
     let on = match link {
         Some(Link::Loopback) => own,
         Some(link) => inet6::is_on(link),
-        None if group => inet6::is_on(Link::Ethernet),
+        None if group => inet6::on(),
         None => true,
     };
     if !on || !own && !group && !inet6::reaches(dst, link, on_link_only(sk, flags)) {

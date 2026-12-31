@@ -41,7 +41,12 @@ fn table() -> interface::Table {
     let mut table = interface::Table::new();
     let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
     let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway).unwrap();
+    table.set_static(interface::Link::FIRST, [10, 0, 2, 15], [255, 255, 255, 0], gateway).unwrap();
+    table.set_mtu(&interface::name("eth0"), MTU.load(core::sync::atomic::Ordering::Relaxed).into()).unwrap();
+    if SECOND_PORT.load(core::sync::atomic::Ordering::Relaxed) {
+        table.set_ports(2);
+        table.set_linked(interface::Link::Ethernet(1), true);
+    }
     let tunnel = TUNNEL.load(core::sync::atomic::Ordering::Relaxed);
     if tunnel != 0 {
         let name = *b"t0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
@@ -55,7 +60,6 @@ fn table() -> interface::Table {
 }
 pub fn config() -> interface::NetConfig {
     let mut config = table().config(|| 0);
-    config.mtu = MTU.load(core::sync::atomic::Ordering::Relaxed);
     config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);
     config
 }
@@ -85,7 +89,36 @@ pub fn leaves_by_in(
     dst: [u8; 4],
     device: Option<interface::Link>,
 ) -> bool {
-    device.is_none() || config.link_to(dst) == device
+    device.is_none_or(|device| config.leaves_by(dst, device))
+}
+pub fn source_ip_by(config: &interface::NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> [u8; 4] {
+    device.and_then(|device| config.source_by(dst, device)).unwrap_or_else(|| config.source(dst))
+}
+/// Set while there is a second port, which has a link.
+pub static SECOND_PORT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The frames IPv6 sent by it, as `FRAMES` has the first port's.
+pub static SECOND_FRAMES: std::sync::Mutex<Vec<([u8; 6], Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+pub mod ports {
+    use super::interface::Link;
+    use core::sync::atomic::Ordering;
+    pub fn count() -> usize {
+        1 + usize::from(super::SECOND_PORT.load(Ordering::Relaxed))
+    }
+    pub fn links() -> impl Iterator<Item = Link> {
+        (0..count() as u8).map(Link::Ethernet)
+    }
+    pub fn linked(link: Link) -> bool {
+        link != Link::FIRST || !super::OFFLINE.load(Ordering::Relaxed)
+    }
+    pub fn mac(link: Link) -> Option<[u8; 6]> {
+        match link {
+            Link::Ethernet(0) => linked(link).then_some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+            _ => Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x57]),
+        }
+    }
+    pub fn gathers(_: Link) -> bool {
+        false
+    }
 }
 #[path = "../../../kernel/src/net/counters.rs"]
 pub mod counters;
@@ -163,7 +196,7 @@ pub mod tcp {
         ip.record(segment);
     }
 
-    pub fn limit_mss(_: u16) {}
+    pub fn limit_mss(_: super::interface::Link, _: u16) {}
 
     pub fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
         ERRORS.lock().unwrap().push((*id, seq, errno));
@@ -192,9 +225,6 @@ pub mod dhcp {
         Release,
         Renew,
     }
-    pub fn carrier() -> bool {
-        true
-    }
     pub fn receive(_: &super::ipv4::Ipv4Packet) -> bool {
         false
     }
@@ -203,10 +233,8 @@ pub mod dhcp {
 pub enum BatchError {
     Unavailable,
 }
-pub fn gathers() -> bool {
-    false
-}
 pub fn send_gathered(
+    _: interface::Link,
     _: &[u8; 6],
     _: u16,
     _: packet::Head,
@@ -320,10 +348,6 @@ pub static REFUSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 pub fn monotonic_ns() -> u64 {
     NOW_MS.load(core::sync::atomic::Ordering::Relaxed) * 1_000_000
 }
-pub fn own_mac() -> Option<[u8; 6]> {
-    let offline = OFFLINE.load(core::sync::atomic::Ordering::Relaxed);
-    (!offline).then_some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
-}
 pub fn apply_multicast_filter() {}
 pub fn send_ipv6_to(link: interface::Link, to: &[u8; 6], payload: &[u8]) -> Result<(), &'static str> {
     if let interface::Link::Tunnel(_) = link {
@@ -336,7 +360,7 @@ pub fn send_ipv6_to(link: interface::Link, to: &[u8; 6], payload: &[u8]) -> Resu
     let mut copy = Vec::new();
     copy.try_reserve_exact(payload.len()).map_err(|_| "no memory")?;
     copy.extend_from_slice(payload);
-    let mut frames = FRAMES.lock().unwrap();
+    let mut frames = if link == interface::Link::FIRST { &FRAMES } else { &SECOND_FRAMES }.lock().unwrap();
     frames.try_reserve(1).map_err(|_| "no memory")?;
     frames.push((*to, copy));
     Ok(())
@@ -422,7 +446,7 @@ pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
     if is_local_addr(dst) {
         return interface::LOOPBACK_MTU;
     }
-    let link = u32::from(config().mtu);
+    let link = u32::from(config().mtu_by(interface::Link::FIRST));
     match mode {
         pmtu::WANT | pmtu::DO => learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into())),
         _ => link,
@@ -456,7 +480,7 @@ pub fn ip_output_as<'f>(
     }
     let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE + leaving.len();
     let refused = matches!(
-        pmtu::plan(mode, total, config().mtu, path_mtu(dst, mode).min(u32::from(u16::MAX)) as u16),
+        pmtu::plan(mode, total, config().mtu_by(interface::Link::FIRST), path_mtu(dst, mode).min(u32::from(u16::MAX)) as u16),
         pmtu::Send::TooBig(_)
     );
     if !is_local_addr(dst) && refused {

@@ -25,14 +25,14 @@ fn intx_fallback_unmasks_the_line_the_function_names() {
     let drivers = read("kernel/src/drivers/mod.rs");
     let fallback = section(&drivers, "match e1000::init() {", "// Broadcom BCM5720");
     assert!(!fallback.contains("enable_irq10()"), "the e1000 fallback assumes IRQ 10:\n{fallback}");
-    assert!(fallback.contains("enable_network_intx(e1000::irq_line())"), "{fallback}");
+    assert!(fallback.contains("enable_network_intx(e1000::irq_line(unit))"), "{fallback}");
     let helper = section(&drivers, "fn enable_network_intx(", "\n}\n");
     assert!(helper.contains("Some(10) => crate::interrupts::enable_irq10()"), "{helper}");
     assert!(helper.contains("Some(11) => crate::interrupts::enable_irq11()"), "{helper}");
     assert!(helper.contains("pci_intx_routing_known()"), "unknown routing stays masked:\n{helper}");
 
     let driver = read("kernel/src/drivers/e1000/mod.rs");
-    let irq_line = section(&driver, "pub fn irq_line()", "\n}\n");
+    let irq_line = section(&driver, "pub fn irq_line(", "\n}\n");
     assert!(irq_line.contains(".interrupt_line"), "{irq_line}");
 }
 
@@ -47,11 +47,12 @@ fn x86_e1000_has_a_dhcp_worker_and_an_early_drain() {
     assert!(!net.contains("#[cfg(target_arch = \"aarch64\")]\npub use rx_poll::init_rx_poll;"));
 
     let worker = read("kernel/src/net/rx_poll.rs");
-    let x86 = section(&worker, "#[cfg(target_arch = \"x86_64\")]\nfn dhcp_worker_fn()", "\n}\n");
-    assert!(x86.contains("dhcp::maintain(mac, e1000::link_up())"), "{x86}");
+    let turn = section(&worker, "\nfn take_turn(", "\n}\n");
+    assert!(turn.contains("dhcp::maintain(link, ports::mac(link)?, linked)"), "{turn}");
+    let client = turn.find("dhcp::maintain").unwrap();
+    assert!(turn.find("if !super::uses_dhcp(link)").is_some_and(|at| at < client), "only an interface that takes DHCP: {turn}");
     let start = section(&worker, "pub fn init_rx_poll()", "\n}\n");
-    assert!(start.contains("dhcp_worker_fn"), "{start}");
-    assert!(start.contains("uses_dhcp()"), "only an interface that takes DHCP: {start}");
+    assert!(start.contains("for link in ports::links()") && start.contains("port_worker(link)"), "each port: {start}");
 
     let main = read("kernel/src/main.rs");
     let deferred_work = main.find("task::deferred_work::init_deferred_work();").expect("deferred_work start");

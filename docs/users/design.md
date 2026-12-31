@@ -223,8 +223,8 @@ second while the DHCP client is working toward a lease. An administrator's chang
   what it held. The interface must be
   listed in `/proc/net/dev` and must not be `lo`. A static address must be unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
   network. Choosing DHCP asks the kernel's client to renew without taking the interface down. Where the kernel
-  has no client for IPv4 (an address fixed at boot, as on ARM64 QEMU), `/proc/breenix/dhcp` says `client: no`, and
-  the helper refuses before it changes the file or runs ifup.
+  has no client for IPv4 (an address fixed at boot, as on ARM64 QEMU), `/proc/breenix/dhcp` says `client: no` among
+  that interface's lines, and the helper refuses before it changes the file or runs ifup.
 - `dns` replaces the `nameserver` lines of `/etc/resolv.conf` with up to three addresses and keeps the other lines.
 - `hostname` writes `/etc/hostname` and runs `hostname NAME`. The name is at most 64 bytes of dot-separated labels
   of letters, digits, and hyphens.

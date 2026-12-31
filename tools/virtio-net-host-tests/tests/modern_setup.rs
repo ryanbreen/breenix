@@ -50,14 +50,14 @@ fn modern_setup_accepts_version_1_and_confirms_features_ok() {
 
     // With VERSION_1 the header is 12 bytes (section 5.1.6).
     let frame = tcp_frame(40000, 22, 64);
-    net_mmio::transmit(&frame).expect("transmit");
+    net_mmio::transmit(0, &frame).expect("transmit");
     device::with(|d| {
         let sent = &d.tx.last().expect("one transmission").bytes;
         assert_eq!(&sent[..12], &[0u8; 12]);
         assert_eq!(&sent[12..], &frame[..]);
         assert!(d.deliver(0, &frame));
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![frame]);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }
