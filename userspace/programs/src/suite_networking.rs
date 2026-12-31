@@ -2772,23 +2772,27 @@ fn web_sendfile_shared() -> CaseResult {
     check(position(&file)? as usize == bytes.len(), "the position is not at the end")
 }
 
-/// The file loses all but its first bytes while sendfile waits for room.
+/// The file loses all but its first bytes while sendfile waits for room: before a byte
+/// of it went, and after one went as a probe of the shut window.
 fn web_sendfile_shrunk() -> CaseResult {
     const LEFT: usize = 100;
-    let (path, bytes, file) = web_file("shrunk", 100_000)?;
-    let t = tcp_pair()?;
-    let before = filled(&t.s)?;
-    let mut sender = spawn(|| {
-        let n = sendfile(t.s.0, &file, None, 100_000);
-        check(n == LEFT as i64, &format!("sendfile returned {}, not the {LEFT} bytes that are left", shown(n)))?;
-        check(sendfile(t.s.0, &file, None, 100_000) == 0, "sendfile at the new end does not return 0")
-    })?;
-    sleep_ms(200);
-    std::fs::File::options().write(true).open(&path.0).and_then(|file| file.set_len(LEFT as u64))
-        .map_err(|e| format!("shortening the file failed: {e}"))?;
-    let got = recv_exact(&t.c, before + LEFT, ARRIVE_MS, "the reader");
-    sender.finish(ARRIVE_MS, "the sender")?;
-    check(got?[before..] == bytes[..LEFT], "the bytes that came are not the file's")
+    for wait in [100, 500] {
+        let (path, bytes, file) = web_file("shrunk", 100_000)?;
+        let t = tcp_pair()?;
+        let before = filled(&t.s)?;
+        let mut sender = spawn(|| {
+            let n = sendfile(t.s.0, &file, None, 100_000);
+            check(n == LEFT as i64, &format!("sendfile returned {}, not the {LEFT} bytes that are left", shown(n)))?;
+            check(sendfile(t.s.0, &file, None, 100_000) == 0, "sendfile at the new end does not return 0")
+        })?;
+        sleep_ms(wait);
+        std::fs::File::options().write(true).open(&path.0).and_then(|file| file.set_len(LEFT as u64))
+            .map_err(|e| format!("shortening the file failed: {e}"))?;
+        let got = recv_exact(&t.c, before + LEFT, ARRIVE_MS, "the reader");
+        sender.finish(ARRIVE_MS, "the sender")?;
+        check(got?[before..] == bytes[..LEFT], "the bytes that came are not the file's")?;
+    }
+    Ok(())
 }
 
 fn web_sendfile_datagram() -> CaseResult {
