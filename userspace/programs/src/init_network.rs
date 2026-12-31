@@ -9,6 +9,8 @@
 //! file says so. A port that the file gives a fixed address has its DHCP client
 //! ended before that (`fixed_address.rs`).
 //!
+//! The keymap of the consoles, which /etc/vconsole.conf names, comes first.
+//!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -24,6 +26,7 @@ mod fixed_address;
 #[path = "bprefs_helper/netconf.rs"]
 mod netconf;
 
+const KEYMAP_FILE: &str = "/etc/vconsole.conf";
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const INTERFACES_FILE: &str = "/etc/network/interfaces";
 const HOSTNAME: &str = "/bin/hostname";
@@ -121,10 +124,26 @@ fn fixed_ports<'a>(interfaces: &[u8], dhcp: &'a str) -> Vec<&'a str> {
     dhcp.split("\n\n").filter_map(runs).filter(fixed).collect()
 }
 
+/// Load the keymap that /etc/vconsole.conf names (vconsole.conf(5), KEYMAP), which `localectl set-keymap`
+/// writes. Without the file or the setting, the consoles keep the keymap that the kernel begins with.
+fn load_keymap() {
+    let text = fs::read_to_string(KEYMAP_FILE).unwrap_or_default();
+    let names = text.lines().filter_map(|line| line.trim().strip_prefix("KEYMAP="));
+    let Some(name) = names.last().map(|name| name.trim_matches(['"', '\''])).filter(|name| !name.is_empty()) else {
+        return;
+    };
+    match Command::new("/usr/bin/loadkeys").args(["-q", "--", name]).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => println!("[init] loadkeys {name:?}: {status}"),
+        Err(error) => println!("[init] loadkeys {name:?}: {error}"),
+    }
+}
+
 /// Run each step whose file exists and report it on init's output. Returns
 /// false when a step that ran failed.
 pub fn apply_saved_settings() -> bool {
     let mut ok = true;
+    load_keymap();
     if let Err(error) = keep_ipv6_secret(Path::new(IPV6_SECRET_FILE)) {
         ok = false;
         println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");

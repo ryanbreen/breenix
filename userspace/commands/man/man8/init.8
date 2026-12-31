@@ -17,7 +17,10 @@ PID 1 records boot, level changes, and dead sessions in the login
 databases. A successful command means the supervisor accepted the request.
 .PP
 PID 1 also runs the units of systemd's unit files, units-files(5).
+.PP
+At the start it loads the keymap that KEYMAP= in vconsole.conf(5) names into
+the consoles, with loadkeys(1).
 .SH FILES
-/etc/breenix/services, /etc/systemd/system, /run/utmp, and /var/log/wtmp
+/etc/breenix/services, /etc/systemd/system, /etc/vconsole.conf, /run/utmp, and /var/log/wtmp
 .SH SEE ALSO
 svc(1), runlevel(8), and shutdown(8)
