@@ -78,6 +78,9 @@ fail with ENODEV, and what they had is given back.
 - A device cannot be reset by a program, and an interface has its first setting.
 - Of a device with several configurations the kernel sets one, the first that it can use itself, or else the first.
 
+- Hubs are used as USB 2.0 has them: up to five in a row, and 15 ports of each. A device that speaks only SuperSpeed is not
+  seen behind one. If a hub's reports fail four times in a row, it is not used until it is plugged in again.
+
 ## How it works
 
 `kernel/src/drivers/usb_config.rs` reads what a device says of itself and leaves out what makes no sense, such as a second

@@ -7,8 +7,7 @@
 //! the device's structures), 4.6.8, 4.6.10 and 4.10.2.1 (halt recovery),
 //! 4.19 and 5.4.8 (port changes and port power); USB 2.0 9.4; HID 1.11 7.2
 //! and Appendices B and F. A refused configuration is retried on a reset
-//! device (4.10.2.1.2). Devices behind hubs are not driven: the machine's
-//! port census found its keyboard on a root port.
+//! device (4.10.2.1.2). `hub` has the devices behind hubs.
 use super::recovery::{self, Attach, DEVICE_RESETS};
 use super::{
     delay, now, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, LEDS,
@@ -64,9 +63,7 @@ impl Controller {
                     used,
                 );
                 if let Some(index) = self.devices.iter().position(|d| d.port == port) {
-                    if let Err(error) = self.attach_pointers(index) {
-                        log::error!("[usb] port {port}: pointer attach FAILED: {error}");
-                    }
+                    self.attach_others(index);
                 }
             }
         }
@@ -75,6 +72,7 @@ impl Controller {
                 log::error!("[usb] port {}: {error}", self.devices[index].port);
             }
         }
+        while self.serve_hubs() {}
         STATE.store(STATE_READY, Ordering::Release);
         loop {
             let deadline = self.next_deadline();
@@ -82,6 +80,7 @@ impl Controller {
                 self.service()?;
             }
             self.dispatch();
+            self.serve_hubs();
             self.tick_keyboards();
             if CONSOLE_START.swap(false, Ordering::SeqCst) {
                 // A fault-test kernel's recovery exercise replaces the replug exercise.
@@ -136,7 +135,8 @@ impl Controller {
 
     /// Now, when events are already waiting; otherwise the next repeat.
     fn next_deadline(&self) -> Option<u64> {
-        if !self.completions.is_empty() || !self.port_events.is_empty() {
+        let hub = |device: &Device| device.hub.as_ref().is_some_and(super::hub::Hub::waits);
+        if !self.completions.is_empty() || !self.port_events.is_empty() || self.devices.iter().any(hub) {
             return Some(now());
         }
         let repeat = self
@@ -218,7 +218,7 @@ impl Controller {
             if event.kind() != 32 {
                 continue;
             }
-            if self.dispatch_pointer(event) || self.report_sent(event) || self.program_event(event) {
+            if self.dispatch_pointer(event) || self.report_sent(event) || self.program_event(event) || self.hub_event(event) {
                 continue;
             }
             let dci = ((event.control >> 16) & 31) as u8;
@@ -411,9 +411,10 @@ impl Controller {
         self.devices[index].keyboard.as_mut().unwrap().input = Some(input);
         crate::input::control::register(&SUITE_REPLAY, false);
         log::info!(
-            "[usb] boot keyboard attached: port={port} path=root speed={speed} bit/s slot={slot} \
+            "[usb] boot keyboard attached: port={port} path={} speed={speed} bit/s slot={slot} \
              interface={} endpoint={:#04x} max-packet={} bInterval={} interval={interval} leds={leds} \
              ep0-retries={} device-resets={resets}",
+            self.devices[index].path,
             boot.interface,
             boot.endpoint,
             boot.max_packet,
@@ -652,12 +653,21 @@ impl Controller {
             0,
         );
         if let Some(index) = self.devices.iter().position(|d| d.port == port) {
-            if let Err(error) = self.attach_pointers(index) {
-                log::error!("[usb] port {port}: pointer attach FAILED: {error}");
-            }
+            self.attach_others(index);
             if let Err(error) = self.publish_device(index) {
                 log::error!("[usb] port {port}: {error}");
             }
+        }
+    }
+
+    /// Configure what a device has besides a boot keyboard.
+    fn attach_others(&mut self, index: usize) {
+        let port = self.devices[index].port;
+        if let Err(error) = self.attach_pointers(index) {
+            log::error!("[usb] port {port}: pointer attach FAILED: {error}");
+        }
+        if let Err(error) = self.attach_hub(index) {
+            log::error!("[usb] port {port}: hub attach FAILED: {error}");
         }
     }
 
@@ -675,7 +685,10 @@ impl Controller {
         }
     }
 
-    pub(super) fn teardown(&mut self, index: usize, why: &str) {
+    pub(super) fn teardown(&mut self, mut index: usize, why: &str) {
+        if self.devices[index].hub.is_some() {
+            index = self.teardown_behind(index);
+        }
         let mut device = self.devices.remove(index);
         super::USB.lock()[device.address as usize] = None;
         device.programs.pull_out();
@@ -721,7 +734,8 @@ impl Controller {
             .chain(device.keyboard.as_ref().map(|p| p.dci))
             .chain(device.pointers.iter().map(|p| p.dci))
             .chain(device.pointers.iter().filter_map(super::pointer::Pipe::out_dci))
-            .chain(device.programs.dcis());
+            .chain(device.programs.dcis())
+            .chain(device.hub.as_ref().map(|hub| hub.pipe.endpoint.dci()));
         for dci in dcis {
             match self.command_code(spec::stop_endpoint(slot, dci)) {
                 // Stopped, or not running (halted, stopped or not yet enabled).
@@ -758,6 +772,9 @@ impl Controller {
         for pipe in device.pointers {
             pages += pipe.release();
         }
+        if let Some(hub) = device.hub {
+            pages += hub.pipe.release();
+        }
         Some(pages + device.programs.release())
     }
 
@@ -769,7 +786,9 @@ impl Controller {
     /// connection the port reports once powered (4.19.3). Without it, the
     /// port is disabled (PED written 1), torn down and attached again.
     fn replug_exercise(&mut self) {
-        let mut ports = self.port_snapshot(true).peekable();
+        // Only a root port can be switched off and on here.
+        let own = self.ports;
+        let mut ports = self.port_snapshot(true).filter(|port| *port <= own).peekable();
         if ports.peek().is_none() {
             log::info!("[usb] replug exercise: no boot keyboard attached");
             return;
@@ -892,7 +911,7 @@ struct Reattach<'a> {
 }
 impl recovery::Port for Reattach<'_> {
     fn connected(&self) -> bool {
-        self.controller.portsc(self.port) & CCS != 0
+        self.controller.is_connected(self.port)
     }
     fn reset(&mut self, reset: u32) -> Attach {
         log::warn!(

@@ -10,6 +10,7 @@
 //! Serial suite input lives in input::host; procfs retains its counter export.
 #[cfg(target_arch = "x86_64")]
 pub use crate::input::host as host_keys;
+mod hub;
 mod keyboard;
 mod suite_replay;
 mod wait_evidence;
@@ -411,6 +412,10 @@ struct Device {
     slot: u8,
     port: u8,
     path: Path,
+    /// The address of the hub that it is behind, and the hub that speaks for it to a faster
+    /// bus (`hub::Place`).
+    parent: u8,
+    tt: Option<(u8, u8)>,
     output: Dma,
     input: Dma,
     ep0: Ring,
@@ -426,6 +431,7 @@ struct Device {
     /// The programs' report that is on its way by EP0 (`raw`).
     line: crate::drivers::hidraw::Line<raw::Report>,
     programs: programs::Programs,
+    hub: Option<hub::Hub>,
     /// EP0 requests sent again since Address Device.
     ep0_retries: u32,
     /// Device resets the census used before this enumeration succeeded.
@@ -451,6 +457,7 @@ struct Controller {
     port_events: VecDeque<u8>,
     protocols: Vec<Protocol>,
     devices: Vec<Device>,
+    branches: Vec<hub::Branch>,
     console: crate::drivers::hid_boot::Console,
     /// The LED state last sent to the keyboards: the console's lock state.
     keyboard_leds: u8,
@@ -735,6 +742,7 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
         port_events,
         protocols,
         devices: Vec::new(),
+        branches: Vec::new(),
         console: crate::drivers::hid_boot::Console::new(),
         keyboard_leds: 0,
         #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
@@ -1264,8 +1272,9 @@ impl Controller {
     /// descriptors. A device that fails after Enable Slot is reclaimed.
     fn enumerate(&mut self, port: u8) -> Result<(), recovery::EnumerationError> {
         use recovery::EnumerationError::{Retry, Unreclaimed};
-        let (speed_id, speed) = self.reset_port(port).map_err(Retry)?;
-        let protocol = self.protocols[port as usize];
+        let (speed_id, speed) = self.reset_any_port(port).map_err(Retry)?;
+        let hub::Place { path, parent, tt } = self.place(port, speed).map_err(Unreclaimed)?;
+        let protocol = self.protocols[path.ports()[0] as usize];
         let slot = self
             .command(Trb::new(9, 0, 0, (protocol.slot_type as u32) << 16))
             .map_err(Unreclaimed)?
@@ -1277,7 +1286,9 @@ impl Controller {
             Ok::<_, &'static str>(Device {
                 slot,
                 port,
-                path: Path::root(port),
+                path,
+                parent,
+                tt,
                 output: Dma::new(32 * self.contexts.stride, self.address64)?,
                 input: Dma::new(33 * self.contexts.stride, self.address64)?,
                 ep0: Ring::new(self.address64)?,
@@ -1297,6 +1308,7 @@ impl Controller {
                 pointers: Vec::new(),
                 line: crate::drivers::hidraw::Line::new(),
                 programs: programs::Programs::default(),
+                hub: None,
                 ep0_retries: 0,
                 census_resets: 0,
             })
@@ -1374,8 +1386,10 @@ impl Controller {
         let input = &device.input;
         input.put32(4, 3); // Add Slot + EP0 contexts (6.2.5).
         let slot_at = self.contexts.input(0);
-        input.put32(slot_at, (1 << 27) | ((speed_id as u32) << 20));
-        input.put32(slot_at + 4, (port as u32) << 16);
+        input.put32(slot_at, (1 << 27) | ((speed_id as u32) << 20) | device.path.route());
+        input.put32(slot_at + 4, (device.path.ports()[0] as u32) << 16);
+        let (hub, at) = device.tt.unwrap_or((0, 0));
+        input.put32(slot_at + 8, hub as u32 | (at as u32) << 8);
         let ep_at = self.contexts.input(1);
         input.put32(
             ep_at + 4,
@@ -1419,14 +1433,14 @@ impl Controller {
         if desc.len() != 18 || desc[0] != 18 || desc[1] != 1 || desc[17] == 0 {
             return Err("invalid device descriptor");
         }
-        log::info!("[xhci] port {port}: USB {}.{:02x} speed={} bit/s id={} slot={} address={} class={:02x}/{:02x}/{:02x} EP0={} configurations={}",
-            protocol.major, protocol.minor, speed, speed_id, slot, device.output.get32(self.contexts.output(0) + 12) & 255,
+        log::info!("[xhci] port {port}: path={} USB {}.{:02x} speed={} bit/s id={} slot={} address={} class={:02x}/{:02x}/{:02x} EP0={} configurations={}",
+            device.path, protocol.major, protocol.minor, speed, speed_id, slot, device.output.get32(self.contexts.output(0) + 12) & 255,
             desc[4], desc[5], desc[6], device.packet, desc[17]);
         // xHCI §6.2.2, Slot Context DW3, USB Device Address.
         let address = device.output.get32(self.contexts.output(0) + 12) as u8;
         if !(1..=127).contains(&address) { return Err("invalid USB address"); }
         device.address = address;
-        let mut info = UsbDevice::new(address, device.path, 0, speed);
+        let mut info = UsbDevice::new(address, device.path, device.parent, speed);
         info.raw = desc;
         for index in 0..info.raw[17] {
             let header = self.descriptor(device, 2, index, 9)?;
@@ -1479,9 +1493,10 @@ impl Controller {
     fn publish_device(&mut self, index: usize) -> Result<(), &'static str> {
         let d = &mut self.devices[index];
         let Some(mut info) = d.inventory.take() else { return Ok(()) };
-        info.drivers.try_reserve_exact(1 + d.pointers.len()).map_err(|_| "USB inventory allocation")?;
+        info.drivers.try_reserve_exact(2 + d.pointers.len()).map_err(|_| "USB inventory allocation")?;
         info.drivers.extend(d.keyboard.as_ref().map(|keyboard| (keyboard.interface, "keyboard")));
         info.drivers.extend(d.pointers.iter().filter_map(pointer::Pipe::driver));
+        info.drivers.extend(d.hub.as_ref().map(|hub| (hub.pipe.endpoint.interface, "hub")));
         let snapshot = Arc::try_new(info).map_err(|_| "USB inventory allocation")?;
         USB.lock()[d.address as usize] = Some(snapshot.clone());
         d.programs.desk = Some(usbfs::plug(snapshot).map_err(|_| "no room for its node")?);
@@ -1586,6 +1601,8 @@ impl Controller {
     /// Setup TD, past the halted TD's remaining stages.
     fn recover_ep0(&mut self, device: &Device) -> Result<(), &'static str> {
         self.reset_endpoint(device.slot, 1)?;
+        let address = device.output.get32(self.contexts.output(0) + 12) as u8;
+        self.clear_translator(device.tt, address, 1);
         self.set_dequeue(device.slot, 1, device.ep0.enqueue())
     }
     /// Take back the TDs of a request that the device has not answered:

@@ -1,8 +1,8 @@
 //! What a USB device says of its interfaces and endpoints, and where it is plugged in.
 //!
 //! Source authority: USB 2.0, 4.1.1 (the tiers), 5.7.3 and 5.8.3 (the sizes of packets),
-//! and 9.6.3 to 9.6.6 (the descriptors); USB 3.2, 9.6.6 (packets of 1,024 bytes); xHCI 1.2,
-//! 8.9 (the route string). Pure: `tests/usb_programs.rs` runs it. A device can say
+//! and 9.6.3 to 9.6.6 (the descriptors); xHCI 1.2, 7.6.9 (packets of 1,024 bytes at
+//! SuperSpeed) and 6.2.2 (the route string). Pure: `tests/usb_programs.rs` runs it. A device can say
 //! anything, so what makes no sense is left out here, once for all who ask.
 
 use alloc::collections::TryReserveError;

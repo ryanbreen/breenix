@@ -32,9 +32,9 @@ pub(super) struct Programs {
     lost: bool,
 }
 
-/// An endpoint that a program has used.
-struct Pipe {
-    endpoint: Endpoint,
+/// An endpoint that a program has used, or that of a hub (`hub`).
+pub(super) struct Pipe {
+    pub(super) endpoint: Endpoint,
     ring: Ring,
     buffer: Dma,
     /// Where in the buffer the data is, all of it on one side of a 64 KiB boundary (6.4.1).
@@ -56,7 +56,7 @@ enum Halt {
     Error,
 }
 
-struct Td {
+pub(super) struct Td {
     /// The TRB that has the data, and the one whose end is the transfer's.
     trbs: [u64; 2],
     length: usize,
@@ -91,6 +91,11 @@ impl Programs {
         }
     }
 
+    /// Have the memory of a pipe that the controller did not give back.
+    pub(super) fn keep(&mut self, pipe: Pipe) {
+        self.pipes.push(Pipe { lost: true, ..pipe });
+    }
+
     /// Return the memory, once the controller has given the slot back.
     pub(super) fn release(self) -> usize {
         release(self.pipes)
@@ -102,7 +107,7 @@ fn release(pipes: Vec<Pipe>) -> usize {
 }
 
 impl Pipe {
-    fn new(endpoint: Endpoint, address64: bool) -> Result<Self, &'static str> {
+    pub(super) fn new(endpoint: Endpoint, address64: bool) -> Result<Self, &'static str> {
         let ring = Ring::new(address64)?;
         let buffer = match Dma::new(2 * LONGEST, address64) {
             Ok(buffer) => buffer,
@@ -116,7 +121,7 @@ impl Pipe {
         Ok(Self { endpoint, ring, buffer, at, td: None, halt: Halt::No, lost: false })
     }
 
-    fn release(self) -> usize {
+    pub(super) fn release(self) -> usize {
         self.ring.memory.release() + self.buffer.release()
     }
 
@@ -138,8 +143,18 @@ impl Pipe {
         Ok(context)
     }
 
-    /// Queue `data`, or room for `length` bytes.
-    fn begin(&mut self, mut data: Vec<u8>, length: usize, zero: bool) {
+    /// Whether the TRB is one of its transfer's.
+    pub(super) fn has(&self, trb: u64) -> bool {
+        self.td.as_ref().is_some_and(|td| td.trbs.contains(&trb))
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.td.is_some()
+    }
+
+    /// Queue `data`, which for an endpoint that receives is empty and has room for `length`
+    /// bytes.
+    pub(super) fn begin(&mut self, mut data: Vec<u8>, length: usize, zero: bool) {
         let at = self.buffer.phys + self.at as u64;
         let bytes = length as u32;
         let trbs = if self.endpoint.is_in() {
@@ -157,12 +172,13 @@ impl Pipe {
         self.td = Some(Td { trbs, length, data });
     }
 
-    /// The transfer is over, and `actual` bytes went or came. Returns those that came.
-    fn take(&mut self, actual: usize) -> (Vec<u8>, usize) {
-        let Some(Td { mut data, length, .. }) = self.td.take() else { return (Vec::new(), 0) };
-        let actual = actual.min(length);
+    /// The transfer is over, and `count` says how many bytes went or came. Returns those
+    /// that came, and the count.
+    pub(super) fn take(&mut self, count: impl FnOnce(&Td) -> usize) -> (Vec<u8>, usize) {
+        let Some(td) = self.td.take() else { return (Vec::new(), 0) };
+        let actual = count(&td).min(td.length);
+        let mut data = td.data;
         if self.endpoint.is_in() {
-            // It has room for `length`.
             data.resize(actual, 0);
             self.buffer.read(self.at, &mut data);
         }
@@ -170,7 +186,7 @@ impl Pipe {
     }
 }
 
-fn is_its(event: &Trb, slot: u8, dci: u8) -> bool {
+pub(super) fn is_its(event: &Trb, slot: u8, dci: u8) -> bool {
     event.kind() == 32 && event.slot() == slot && (event.control >> 16) & 31 == u32::from(dci)
 }
 
@@ -247,14 +263,16 @@ impl Controller {
         match pipes.find(|pipe| pipe.endpoint == *endpoint).map_or(Halt::No, |pipe| pipe.halt) {
             Halt::No => Ok(()),
             Halt::Refused => self.unhalt(index, endpoint.address),
-            Halt::Error => match self.control(index, spec::clear_endpoint_halt(endpoint.address), &[]) {
-                Ok(1) => self.unhalt(index, endpoint.address),
-                Ok(_) => Err(EPROTO),
-                Err(_) => {
-                    self.programs_lose_ep0(index);
-                    Err(EPROTO)
+            Halt::Error => {
+                if endpoint.kind == Kind::Bulk {
+                    let device = &self.devices[index];
+                    self.clear_translator(device.tt, device.address, endpoint.dci());
                 }
-            },
+                match self.control(index, spec::clear_endpoint_halt(endpoint.address), &[]) {
+                    Ok(1) => self.unhalt(index, endpoint.address),
+                    _ => Err(EPROTO),
+                }
+            }
         }
     }
 
@@ -301,6 +319,7 @@ impl Controller {
         let kernels = |dci| {
             device.keyboard.as_ref().is_some_and(|pipe| pipe.dci == dci)
                 || device.pointers.iter().any(|pipe| pipe.dci == dci || pipe.out_dci() == Some(dci))
+                || device.hub.as_ref().is_some_and(|hub| hub.pipe.endpoint.dci() == dci)
         };
         let missing = |endpoint: &&Endpoint| {
             endpoint.interface == interface
@@ -324,7 +343,7 @@ impl Controller {
             release(new);
             return made;
         }
-        let configured = self.configure_pipes(index, &new, 0);
+        let configured = self.configure_pipes(index, &new, 0, [0; 3]);
         let refused = match configured {
             Ok(1) => None,
             // Not enough of something in the controller, or no room on the bus.
@@ -347,8 +366,10 @@ impl Controller {
     }
 
     /// Configure Endpoint for `pipes`, after dropping the endpoints that `drop` has as
-    /// flags. Returns the completion code.
-    fn configure_pipes(&mut self, index: usize, pipes: &[Pipe], drop: u32) -> Result<u8, &'static str> {
+    /// flags. `slot` is what the Slot Context gets besides. Returns the completion code.
+    pub(super) fn configure_pipes(
+        &mut self, index: usize, pipes: &[Pipe], drop: u32, slot: [u32; 3],
+    ) -> Result<u8, &'static str> {
         let device = &self.devices[index];
         let mut contexts = [[0; 5]; 30];
         for (pipe, context) in pipes.iter().zip(&mut contexts) {
@@ -361,8 +382,8 @@ impl Controller {
         input.put32(0, drop);
         input.put32(4, pipes.iter().fold(1, |flags, pipe| flags | 1 << pipe.endpoint.dci()));
         let slot_at = self.contexts.input(0);
-        for word in (0..12).step_by(4) {
-            input.put32(slot_at + word, device.output.get32(self.contexts.output(0) + word));
+        for (word, more) in slot.iter().enumerate() {
+            input.put32(slot_at + word * 4, device.output.get32(self.contexts.output(0) + word * 4) | more);
         }
         let own = input.get32(slot_at);
         let entries = pipes.iter().fold(own >> 27, |most, pipe| most.max(u32::from(pipe.endpoint.dci())));
@@ -393,13 +414,11 @@ impl Controller {
             self.control_ended(index, &desk, event.code());
             return true;
         }
-        let its = |pipe: &Pipe| pipe.td.as_ref().is_some_and(|td| td.trbs.contains(&trb));
-        let Some(at) = programs.pipes.iter().position(|pipe| pipe.endpoint.dci() == dci && its(pipe)) else {
+        let Some(at) = programs.pipes.iter().position(|pipe| pipe.endpoint.dci() == dci && pipe.has(trb)) else {
             return false;
         };
         let pipe = &mut programs.pipes[at];
-        let actual = pipe.td.as_ref().map_or(0, |td| sent(td, &event));
-        let (data, actual) = pipe.take(actual);
+        let (data, actual) = pipe.take(|td| sent(td, &event));
         let errno = errno_of(event.code());
         pipe.halt = match event.code() {
             6 => Halt::Refused,
@@ -435,9 +454,19 @@ impl Controller {
         end(desk, endpoint, data, End { errno, actual });
     }
 
-    /// The device has cleared an endpoint's halt and begins with DATA0 again, and so does
-    /// the controller: the endpoint is dropped and added in one command, which 4.6.8 names
-    /// for one that is not halted.
+    /// The device has cleared the halt of an idle endpoint and begins with DATA0 again, and so
+    /// does the controller: the endpoint is dropped and added in one command, which 4.6.8
+    /// names for one that is not halted.
+    pub(super) fn renew(&mut self, index: usize, pipe: &Pipe) -> Result<(), &'static str> {
+        let dci = pipe.endpoint.dci();
+        self.quiet(index, self.devices[index].slot, dci)?;
+        match self.configure_pipes(index, core::slice::from_ref(pipe), 1 << dci, [0; 3])? {
+            1 => Ok(()),
+            _ => Err("Configure Endpoint refused"),
+        }
+    }
+
+    /// The same for a program's endpoint, if it was used at all.
     fn unhalt(&mut self, index: usize, address: u8) -> Result<(), i32> {
         let device = &mut self.devices[index];
         let slot = device.slot;
@@ -445,19 +474,9 @@ impl Controller {
             return Ok(());
         };
         let pipe = device.programs.pipes.remove(at);
-        let dci = pipe.endpoint.dci();
-        let result = if pipe.lost {
-            Err("the controller has it")
-        } else {
-            self.quiet(index, slot, dci).and_then(|()| {
-                match self.configure_pipes(index, core::slice::from_ref(&pipe), 1 << dci)? {
-                    1 => Ok(()),
-                    _ => Err("Configure Endpoint refused"),
-                }
-            })
-        };
+        let result = if pipe.lost { Err("the controller has it") } else { self.renew(index, &pipe) };
         if let Err(error) = result {
-            log::warn!("[usb] slot {slot}: endpoint {dci} did not recover: {error}");
+            log::warn!("[usb] slot {slot}: endpoint {address:#04x} did not recover: {error}");
         }
         // There is room: it was taken out.
         self.devices[index].programs.pipes.push(Pipe { halt: Halt::No, lost: result.is_err(), ..pipe });
@@ -499,9 +518,9 @@ impl Controller {
         }
         let halted = self.devices[index].output.get32(self.contexts.output(usize::from(dci))) & 7 == 2;
         let pipe = &mut self.devices[index].programs.pipes[at];
-        if let Some(td) = &pipe.td {
+        if pipe.is_busy() {
             let event = self.completions.iter().find(|event| is_its(event, slot, dci));
-            let (data, actual) = pipe.take(event.map_or(0, |event| sent(td, event)));
+            let (data, actual) = pipe.take(|td| event.map_or(0, |event| sent(td, event)));
             end(desk, address, data, End { errno: cut_errno(cut), actual });
         }
         self.completions.retain(|event| !is_its(event, slot, dci));
@@ -561,7 +580,7 @@ impl Controller {
 
 /// The bytes of `td` that went or came, by its event (6.4.2.1 and 4.6.9): what is left is in
 /// it, or with Stopped - Short Packet what was done, or nothing with Stopped - Length Invalid.
-fn sent(td: &Td, event: &Trb) -> usize {
+pub(super) fn sent(td: &Td, event: &Trb) -> usize {
     let left = (event.status & 0xff_ffff) as usize;
     if td.trbs[0] != td.trbs[1] && event.parameter & !15 == td.trbs[1] {
         return td.length;

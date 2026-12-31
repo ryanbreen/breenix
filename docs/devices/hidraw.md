@@ -49,7 +49,6 @@ owner opened fail with ENODEV.
 
 - 16 devices at once.
 - No requests for feature and input reports (HIDIOCSFEATURE, HIDIOCGFEATURE, and those of Linux 5.11).
-- A device behind a USB hub is not seen, as with every USB device.
 - An interface whose reports are longer than 1,024 bytes is not used.
 
 ## Tests

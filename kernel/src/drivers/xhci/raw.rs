@@ -63,7 +63,7 @@ impl Controller {
         descriptor: &[u8],
     ) -> Result<Arc<hidraw::Device>, i32> {
         let device = &self.devices[index];
-        let mut about = About { port: device.port, interface: hid.interface, ..About::default() };
+        let mut about = About { path: device.path, interface: hid.interface, ..About::default() };
         about.descriptor = copy(descriptor)?;
         if let Some(info) = &device.inventory {
             // USB 2.0 table 9-8: idVendor and idProduct.

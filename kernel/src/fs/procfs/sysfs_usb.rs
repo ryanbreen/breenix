@@ -200,7 +200,7 @@ impl Device<'_> {
             File::Configuration => writeln!(out, "{}", set[5]),
             File::Interfaces => writeln!(out, "{:2}", set[4]),
             File::Attributes => writeln!(out, "{:02x}", set[7]),
-            // USB 2.0, table 9-10, and USB 3.2, table 9-21: units of 2 mA, or of 8.
+            // USB 2.0, table 9-10: units of 2 mA, and of 8 at SuperSpeed.
             File::Power => writeln!(out, "{}mA", u16::from(set[8]) * if self.speed >= 5_000_000_000 { 8 } else { 2 }),
             File::Class => writeln!(out, "{:02x}", self.byte(4)),
             File::SubClass => writeln!(out, "{:02x}", self.byte(5)),
