@@ -56,6 +56,10 @@ pub fn config() -> NetConfig {
     table.config(|| 0)
 }
 
+pub fn with_config<R>(ask: impl FnOnce(&NetConfig) -> R) -> R {
+    ask(&config())
+}
+
 pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_local(addr)
 }

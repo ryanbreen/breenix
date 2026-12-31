@@ -38,7 +38,6 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
-use interface::NetConfig;
 /// Set while the interface has no default route.
 pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -73,6 +72,9 @@ pub fn config() -> interface::NetConfig {
     let mut config = table().config(|| 0);
     config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);
     config
+}
+pub fn with_config<R>(ask: impl FnOnce(&interface::NetConfig) -> R) -> R {
+    ask(&config())
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)

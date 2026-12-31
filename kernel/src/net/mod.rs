@@ -214,9 +214,8 @@ pub(crate) fn ethernet_up(link: interface::Link) -> bool {
 
 /// Whether packets from `src` to `dst` have a hardware address to go to.
 fn resolved(src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> bool {
-    let cfg = config();
-    match cfg.way(src, dst, wish) {
-        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(&cfg, link, &hop).is_some(),
+    match with_config(|cfg| cfg.way(src, dst, wish)) {
+        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(link, &hop).is_some(),
         _ => false,
     }
 }
@@ -227,15 +226,16 @@ pub(super) fn doubt(src: ip::Ip, dst: ip::Ip, wish: Wish) {
     let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) else {
         return inet6::doubt(&src.as_v6(), &dst.as_v6(), wish);
     };
-    if let Some(Way { link, toward: Toward::Next(hop), .. }) = config().way(src, dst, wish) {
+    if let Some(Way { link, toward: Toward::Next(hop), .. }) = with_config(|cfg| cfg.way(src, dst, wish)) {
         arp::doubt(link, &hop);
     }
 }
 
 /// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
 /// end of a TUN has none, and 0 stands for it.
-fn neighbor_mac(cfg: &NetConfig, link: interface::Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
-    if cfg.points(link) { Some([0; 6]) } else { arp::lookup(link, ip) }
+fn neighbor_mac(link: interface::Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
+    let points = matches!(link, interface::Link::Tunnel(_)) && with_config(|cfg| cfg.points(link));
+    if points { Some([0; 6]) } else { arp::lookup(link, ip) }
 }
 
 
@@ -1220,11 +1220,18 @@ pub fn uses_dhcp(link: interface::Link) -> bool {
     { matches!(ports::card(link), Some(ports::Card::E1000(_))) }
 }
 
-/// Current configuration; DHCP interfaces lose their address at lease expiry.
-pub fn config() -> NetConfig {
+/// What `ask` finds in the current configuration, whose lock is held meanwhile, so it
+/// takes no other. DHCP interfaces lose their address at lease expiry.
+pub fn with_config<R>(ask: impl FnOnce(&NetConfig) -> R) -> R {
     let _guard = net_lock_guard();
-    let config = INTERFACES.lock().config(dhcp::now);
-    config
+    let found = INTERFACES.lock().with_config(dhcp::now, ask);
+    found
+}
+
+/// The whole configuration. It has a thousand bytes, so what asks for each packet
+/// has `with_config` look.
+pub fn config() -> NetConfig {
+    with_config(|cfg| *cfg)
 }
 
 pub use rx_claim::PollOutcome;
@@ -1652,7 +1659,7 @@ fn process_packet(link: interface::Link, data: &[u8]) {
                     ip_packet.link = link;
                     #[cfg(target_arch = "x86_64")]
                     if ip_packet.protocol == ipv4::PROTOCOL_UDP && dns_probe::asks(link)
-                        && config().owns(ip_packet.dst_ip)
+                        && with_config(|cfg| cfg.owns(ip_packet.dst_ip))
                         && ip_packet.flags_fragment & 0x3fff == 0
                         && ipv4::internet_checksum(ip_packet.header) == 0 {
                         if let Some((header, payload)) = udp::UdpHeader::parse(ip_packet.payload) {
@@ -1695,11 +1702,8 @@ pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4], wish: Wish) -> Option<usize> 
     if !ports::any_gathers() {
         return None;
     }
-    let cfg = config();
-    if is_broadcast_addr_in(&cfg, dst) {
-        return None;
-    }
-    let link = cfg.way(src, dst, wish).map(|way| way.link).filter(|link| gathers(*link))?;
+    let way = with_config(|cfg| if cfg.is_broadcast(dst) { None } else { cfg.way(src, dst, wish) });
+    let link = way.map(|way| way.link).filter(|link| gathers(*link))?;
     let frame = ports::tso_max_frame(link)?;
     Some(frame - ethernet::ETHERNET_HEADER_SIZE - ipv4::IPV4_HEADER_MIN_SIZE - tcp::TCP_HEADER_MIN_SIZE)
 }
@@ -1713,19 +1717,22 @@ pub(super) fn send_tcp_fragments(
     fragments: &packet::Fragments,
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
-    let cfg = config();
-    let Some(Way { link, toward: Toward::Next(next), .. }) = cfg.way(src, dst, marks.wish) else {
+    let (way, own, mtu) = with_config(|cfg| {
+        let way = cfg.way(src, dst, marks.wish);
+        (way, cfg.is_local(src), way.map_or(0, |way| cfg.mtu_by(way.link)))
+    });
+    let Some(Way { link, toward: Toward::Next(next), .. }) = way else {
         return Err(BatchError::Unavailable);
     };
     if !gathers(link) {
         return Err(BatchError::Unavailable);
     }
     let dst_mac = arp::lookup(link, &next).ok_or(BatchError::Unavailable)?;
-    if !cfg.is_local(src) {
+    if !own {
         return Err(BatchError::Refused);
     }
     let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();
-    if mss.is_none() && total > usize::from(cfg.mtu_by(link)) {
+    if mss.is_none() && total > usize::from(mtu) {
         return Err(BatchError::Unavailable);
     }
     let total = u16::try_from(total).map_err(|_| BatchError::Unavailable)?;
@@ -1897,7 +1904,7 @@ fn prepare_ethernet_frame(
             && ip.protocol == ipv4::PROTOCOL_UDP
             && udp::UdpHeader::parse(ip.payload).is_some_and(|(h, _)| h.src_port == 68 && h.dst_port == 67);
         let nameless = ip.src_ip == [0; 4] && (ip.protocol == igmp::PROTOCOL_IGMP || discovery());
-        if !nameless && !config().owns(ip.src_ip) {
+        if !nameless && !with_config(|cfg| cfg.owns(ip.src_ip)) {
             return Err(Invalid("No DHCP address"));
         }
     }
@@ -1928,7 +1935,7 @@ pub fn link_toward(local: ip::Ip, remote: ip::Ip, wish: Wish) -> interface::Link
     match remote.as_v4() {
         Some(v4) => {
             let usual = wish.by.unwrap_or(interface::Link::FIRST);
-            config().way(local.v4_part(), v4, wish).map_or(usual, |way| way.link)
+            with_config(|cfg| cfg.way(local.v4_part(), v4, wish)).map_or(usual, |way| way.link)
         }
         None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), wish),
     }
@@ -1996,11 +2003,11 @@ impl TxError {
 }
 
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
-    is_local_addr_in(&config(), addr)
+    with_config(|cfg| cfg.is_local(addr))
 }
 
 pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
-    is_broadcast_addr_in(&config(), addr)
+    with_config(|cfg| cfg.is_broadcast(addr))
 }
 
 pub fn is_local_addr_in(cfg: &NetConfig, addr: [u8; 4]) -> bool {
@@ -2141,8 +2148,8 @@ pub(super) fn try_send_syn_ack(
     let pass = match firewall::lets_out4(&packet, packet.len(), link, None) {
         Ok(pass) => pass,
         Err(Stopped::Changes) => {
-            let (cfg, fields) = (config(), marks.into());
-            let _ = depart(&cfg, &packet, way_out(&cfg, src, dst, &fields)?, u16::MAX, &fields);
+            let fields = Fields { foreign: true, ..marks.into() };
+            let _ = depart(&packet, way_out(src, dst, &fields)?.0, u16::MAX, &fields);
             return Ok(());
         }
         Err(_) => {
@@ -2196,10 +2203,9 @@ pub fn ip_output_as<'f>(
 /// way out is EMSGSIZE. `fields` say only which way it goes.
 pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(), TxError> {
     counted((|| {
-        let cfg = config();
         let src = packet.get(12..16).and_then(|src| src.first_chunk()).copied().unwrap_or_default();
-        let out = way_out(&cfg, src, dst, fields)?;
-        let mtu = cfg.mtu_by(out.link());
+        // Its sender may write any source.
+        let (out, mtu) = way_out(src, dst, &Fields { foreign: true, ..*fields })?;
         if packet.len() > usize::from(mtu) {
             return Err(TxError::MsgSize);
         }
@@ -2213,11 +2219,11 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
         };
         let pass = match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu, fields),
+            Err(Stopped::Changes) => return depart(&packet, out, mtu, fields),
             Err(_) => return Err(TxError::Filtered),
         };
         packets.push(packet);
-        send_out(&cfg, out, packets, pass, fields.foreign, |packets| whole(&packets[0]))
+        send_out(out, packets, pass, fields.foreign, |packets| whole(&packets[0]))
     })())
 }
 
@@ -2358,10 +2364,17 @@ impl Out {
 }
 
 /// The way out from `src` to `dst`, which is a source route's first address when
-/// the packet has one.
-fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
-    let Way { link, toward, .. } = cfg.way(src, dst, fields.wish).ok_or(TxError::NoRoute)?;
-    Ok(match toward {
+/// the packet has one, and its MTU. NoAddress when `src` is not this host's, if that
+/// matters to `fields`.
+fn way_out(src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<(Out, u16), TxError> {
+    let (Way { link, toward, .. }, mtu) = with_config(|cfg| {
+        if !fields.may_be_from(cfg, src) {
+            return Err(TxError::NoAddress);
+        }
+        let way = cfg.way(src, dst, fields.wish).ok_or(TxError::NoRoute)?;
+        Ok((way, cfg.mtu_by(way.link)))
+    })?;
+    let out = match toward {
         _ if link == interface::Link::Loopback => Out::Loopback,
         Toward::Here => Out::Loopback,
         Toward::All => Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false },
@@ -2370,13 +2383,14 @@ fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Resu
             Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 }
         }
         Toward::Next(ip) => Out::Next { link, ip },
-    })
+    };
+    Ok((out, mtu))
 }
 
 /// Send a whole packet of this host, which was to leave by `out`, as the firewall
 /// may translate it: to another host, maybe, and by another way then, still as `fields`
 /// wish. It leaves in packets of at most `most` bytes.
-fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16, fields: &Fields) -> Result<(), TxError> {
+fn depart(packet: &[u8], out: Out, most: u16, fields: &Fields) -> Result<(), TxError> {
     let (mut pass, mut journey) = (Pass::default(), Journey::default());
     let copy = |packet: &[u8]| {
         let mut copy = Vec::new();
@@ -2393,8 +2407,8 @@ fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16, fields: &Fields) 
     if now[16..20] != packet[16..20] {
         let [src, dst] = [12, 16].map(|at| [now[at], now[at + 1], now[at + 2], now[at + 3]]);
         // What a rule redirects to this host itself is here for each of its interfaces.
-        let wish = if cfg.is_local(dst) { Wish::default() } else { fields.wish };
-        out = way_out(cfg, src, dst, &Fields { ttl: now[8], wish, ..*fields })?;
+        let wish = if is_local_addr(dst) { Wish::default() } else { fields.wish };
+        out = way_out(src, dst, &Fields { ttl: now[8], wish, foreign: true, ..*fields })?.0;
     }
     match firewall::leaves(&now, packet, false, out.link(), &mut pass, &mut journey) {
         Goes::On => {}
@@ -2408,15 +2422,15 @@ fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16, fields: &Fields) 
     if now[12] == 127 {
         return Err(TxError::NoRoute);
     }
-    let packets = forward::cut4(copy(&now)?, most.min(cfg.mtu_by(out.link())))?;
-    send_out(cfg, out, packets, pass, true, |_| Ok(now))
+    let mtu = with_config(|cfg| cfg.mtu_by(out.link()));
+    let packets = forward::cut4(copy(&now)?, most.min(mtu))?;
+    send_out(out, packets, pass, true, |_| Ok(now))
 }
 
 /// Give `packets`, which the firewall lets out with `pass`, to the way `out`.
 /// `foreign` ones can be from an address that is not this host's. `whole` makes
 /// the datagram they carry in one packet, for this host.
 fn send_out(
-    cfg: &NetConfig,
     out: Out,
     packets: Vec<Vec<u8>>,
     pass: Pass,
@@ -2450,7 +2464,7 @@ fn send_out(
             return Ok(());
         }
     };
-    let mac = if let Some(mac) = neighbor_mac(cfg, link, &next_hop) {
+    let mac = if let Some(mac) = neighbor_mac(link, &next_hop) {
         mac
     } else {
         if link_mac(link).is_none() {
@@ -2484,27 +2498,22 @@ fn route_output(
     if total > usize::from(u16::MAX) {
         return Err(TxError::MsgSize);
     }
-    let cfg = config();
     let (mut dst, mut fields, options) = (dst, fields, fields.options);
     let leaving;
     if !options.is_empty() {
-        leaving = options.leaving(src, dst, |addr| cfg.is_local(addr), since_midnight());
+        leaving = options.leaving(src, dst, is_local_addr, since_midnight());
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
-    if !fields.may_be_from(&cfg, src) {
-        return Err(TxError::NoAddress);
-    }
-    let out = way_out(&cfg, src, dst, &fields)?;
+    let (out, mtu) = way_out(src, dst, &fields)?;
     let whole = |flags| {
         let id = ipv4::Ipv4Packet::next_id();
         ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)
     };
-    let mtu = cfg.mtu_by(out.link());
     if out == Out::Loopback && total <= usize::from(mtu) {
         let packet = whole(fragment::DONT_FRAGMENT)?;
         return match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => send_loopback(packet, pass),
-            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu, &fields),
+            Err(Stopped::Changes) => depart(&packet, out, mtu, &fields),
             Err(_) => Err(TxError::Filtered),
         };
     }
@@ -2533,11 +2542,11 @@ fn route_output(
         };
         pass = match firewall::lets_out4(packet, total, out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, packet, out, most, &fields),
+            Err(Stopped::Changes) => return depart(packet, out, most, &fields),
             Err(_) => return Err(TxError::Filtered),
         };
     }
-    send_out(&cfg, out, packets, pass, fields.foreign, |_| whole(fragment::DONT_FRAGMENT))
+    send_out(out, packets, pass, fields.foreign, |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)

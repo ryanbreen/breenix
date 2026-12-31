@@ -248,6 +248,9 @@ static ETHERNET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn config() -> interface::NetConfig {
     INTERFACES.lock().unwrap().config(dhcp::now)
 }
+pub fn with_config<R>(ask: impl FnOnce(&interface::NetConfig) -> R) -> R {
+    ask(&config())
+}
 pub fn configure_lease(link: Link, lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
     let mut table = INTERFACES.lock().unwrap();
     match lease {
@@ -268,8 +271,8 @@ pub fn ethernet_up(_: Link) -> bool {
 pub fn resolved(_: [u8; 4], _: [u8; 4], _: Link) -> bool {
     true
 }
-pub fn is_local_addr_in(config: &interface::NetConfig, ip: [u8; 4]) -> bool {
-    config.is_local(ip)
+pub fn is_local_addr(ip: [u8; 4]) -> bool {
+    with_config(|config| config.is_local(ip))
 }
 pub fn is_broadcast_addr_in(config: &interface::NetConfig, ip: [u8; 4]) -> bool {
     config.is_broadcast(ip)

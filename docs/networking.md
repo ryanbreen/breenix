@@ -467,6 +467,26 @@ was after something changed, so what came and went at once is not told of, and a
 router that only renews its route is not either. While nobody listens, nothing is
 compared.
 
+## Neighbors, and when TCP sends again
+
+`ip neigh` lists the hardware addresses of both versions with the states of RFC 4861 section
+7.3. One that nobody confirmed for 30 seconds is stale, and five seconds after the next packet
+to it, it is asked by unicast, up to three times, a second apart. Without an answer the entry
+goes, and the next packet asks everybody. When TCP's timeout is over without an answer, the
+neighbor on the way is asked at once, so a connection goes on some seconds after its
+neighbor got another network card, or its address moved to another machine.
+One that is set by hand (`ip neigh add ... nud permanent`) stays as it is.
+
+The timeout is the smoothed round trip and four times its variation (RFC 6298), with 200 ms as the
+least that the second part counts. The RFC has a second as the least of the whole, to keep a late
+acknowledgment from a resend that nobody needs. On lines of 0, 20, and 80 ms, whose
+round trip varied by as much again, and with peers that kept an acknowledgment for
+up to 40 ms, no segment more went again than with a second. The first timeout, before any
+round trip is measured, is still a second.
+
+A tail loss probe (RFC 8985 section 7) goes after two round trips, and never later than the
+timeout, which begins again after it.
+
 ## A full network card
 
 A connection may send more at once than the send queue of a card holds: 64 frames with a
