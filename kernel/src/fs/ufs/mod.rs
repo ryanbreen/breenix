@@ -550,14 +550,15 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
 }
 
 fn umount(target: u64, flags: u64) -> Result<(), u64> {
-    use crate::fs::vfs::unmount::{MNT_DETACH, MNT_FORCE};
+    use crate::fs::vfs::unmount::{MNT_DETACH, MNT_FORCE, UMOUNT_NOFOLLOW};
     let cred = crate::fs::permissions::Credentials::current(false)?;
     require(Operation::Mount)?;
-    if flags & !(MNT_FORCE | MNT_DETACH) != 0 {
+    if flags & !(MNT_FORCE | MNT_DETACH | UMOUNT_NOFOLLOW) != 0 {
         return Err(EINVAL as u64);
     }
     let raw = userptr::copy_path_bytes_from_user(target)?;
-    let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?;
+    let follow = flags & UMOUNT_NOFOLLOW == 0;
+    let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, follow, &cred)?;
     mount_ops::unmount_at(point, flags, &cred)
 }
 

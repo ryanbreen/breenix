@@ -2547,7 +2547,7 @@ pub fn sys_symlink(target: u64, linkpath: u64) -> SyscallResult {
     sys_symlink_from(target, AT_FDCWD, linkpath)
 }
 fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
-    use super::errno::{EEXIST, EINVAL, ENOENT, EPERM};
+    use super::errno::{EEXIST, ENOENT, EPERM};
     use crate::fs::{attrs::InodeAttrs, vfs::{names, NewNode}};
     use super::userptr::copy_path_bytes_from_user;
     use crate::fs::namei::{FinalPart, Target};
@@ -2557,6 +2557,9 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         Ok(p) => p,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    if target_str.is_empty() {
+        return SyscallResult::Err(ENOENT as u64);
+    }
     let link = match resolve_user_create_at(dirfd, linkpath) {
         Ok(r) => r,
         Err(e) => return e,
@@ -2568,10 +2571,6 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         String::from_utf8_lossy(&link.path)
     );
 
-    // Validate target is not empty
-    if target_str.is_empty() {
-        return SyscallResult::Err(EINVAL as u64);
-    }
     if link.final_part != FinalPart::Name {
         return SyscallResult::Err(EEXIST as u64);
     }
