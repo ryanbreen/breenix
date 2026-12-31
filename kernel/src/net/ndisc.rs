@@ -841,15 +841,8 @@ impl Ndisc {
             Status::Tentative | Status::Duplicate => return None,
             Status::Valid => {}
         }
-        let router = if self.router { ROUTER } else { 0 };
-        let reply = |flags, dst: &Addr| {
-            let option = (TARGET_LINK_ADDRESS, maker.mac);
-            Message::new((NEIGHBOR_ADVERTISEMENT, router | flags), &target, dst, Some(&target), option)
-        };
         if probing {
-            let message = reply(OVERRIDE, &ipv6::ALL_NODES);
-            let to = ipv6::group_mac(&ipv6::ALL_NODES);
-            return Some(Action::Discover { to, message, probe: None });
+            return Some(self.tell_all(&target, &maker));
         }
         if self.own.find(&ip.src).is_some() {
             return None;
@@ -865,8 +858,31 @@ impl Ndisc {
                 .filter(|neighbor| !matches!(neighbor.state, State::Incomplete { .. }))
                 .map(|neighbor| neighbor.mac)
         });
-        let message = reply(SOLICITED | OVERRIDE, &ip.src);
+        let message = self.advertise(&target, &maker, SOLICITED, &ip.src);
         to.map(|to| Action::Discover { to, message, probe: None })
+    }
+
+    /// The advertisement to `dst` that the address `own` is here.
+    fn advertise(&self, own: &Addr, maker: &Maker, solicited: u8, dst: &Addr) -> Message {
+        let flags = if self.router { ROUTER } else { 0 } | solicited | OVERRIDE;
+        Message::new((NEIGHBOR_ADVERTISEMENT, flags), own, dst, Some(own), (TARGET_LINK_ADDRESS, maker.mac))
+    }
+
+    fn tell_all(&self, own: &Addr, maker: &Maker) -> Action {
+        let message = self.advertise(own, maker, 0, &ipv6::ALL_NODES);
+        Action::Discover { to: ipv6::group_mac(&ipv6::ALL_NODES), message, probe: None }
+    }
+
+    /// The link leads to its nodes by another way now: tell its routers of each group again,
+    /// and give the advertisement that nobody asked for of the `nth` address, if that is
+    /// in use (section 7.2.6).
+    pub fn moved(&mut self, nth: usize, now: u64) -> Option<Action> {
+        if nth == 0 {
+            self.groups.restate(now);
+        }
+        let maker = self.interface.as_ref().filter(|_| !self.bare)?.maker;
+        let own = self.own.iter().nth(nth).filter(|own| own.status == Status::Valid)?;
+        Some(self.tell_all(&own.addr, &maker))
     }
 
     /// Handle `message`, an advertisement in `ip` (sections 7.1.2 and 7.2.5).

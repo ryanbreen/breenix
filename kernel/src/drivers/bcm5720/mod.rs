@@ -70,7 +70,7 @@ pub const BCM5720_DEVICE_ID: u16 = 0x165f;
 
 /// The ports this drives, at most. A BCM5720 has two, each a PCI function
 /// (Section 2, p. 53).
-const MAX_PORTS: usize = crate::net::interface::MAX_PORTS;
+const MAX_PORTS: usize = crate::net::interface::CARDS;
 
 /// Ring sizes: the smallest the rings take (Section 4, "Ring Control Blocks",
 /// p. 72), except the return ring, which must hold at least the producer
@@ -1225,9 +1225,15 @@ impl Port {
                     }
                 }
             }
-            ports::set_linked(interface, running);
-            // An administrator can have stopped the client before the cable came.
-            dhcp::maintain(interface, mac, running);
+            // A bond has another port, so it hears of the first sample, whose readings
+            // confirm each other; how long a drop is to last there is its `downdelay`.
+            let monitor = crate::net::bond::monitor(interface);
+            ports::set_linked(interface, running && (monitor.is_none() || sample != Ok(carrier::Sample::Down)));
+            // The bond's client asks for its ports. An administrator can have stopped this
+            // one before the cable came.
+            if !ports::is_bonded(interface) {
+                dhcp::maintain(interface, mac, running);
+            }
             let lease = dhcp::lease(interface);
             if !core::mem::replace(&mut asked, true) && lease.is_none() && !dhcp::held(interface) {
                 log::warn!("[dhcp] no lease acquired; interface remains unconfigured");
@@ -1252,7 +1258,7 @@ impl Port {
                     carrier.unsettle();
                 }
             }
-            sleep_ms(1000);
+            sleep_ms(monitor.unwrap_or(1000));
         }
     }
 

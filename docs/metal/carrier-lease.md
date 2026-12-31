@@ -60,6 +60,9 @@ Lease records include the address, the monotonic T1, T2, and expiry deadlines, a
 sample errors, including each sample in a streak. Logs are emitted after
 releasing network and port guards; no interrupt path gains logging.
 
+A port of a bond is looked at each `miimon`, 100 ms without a word, and the bond hears of the
+first sample without a link: another port takes over, and `downdelay` is its debounce.
+
 `tests/bcm5720_carrier.rs` exercises the production debounce and the confirmation, and
 `tests/bcm5720_phy.rs` the transactions.
 `tests/dhcp_client.rs` drives the production DHCP client with a deterministic

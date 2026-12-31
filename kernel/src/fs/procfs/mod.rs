@@ -221,6 +221,9 @@ pub enum ProcEntryType {
     BlockCache,
     /// /proc/net - network directory
     NetDir,
+    /// /proc/net/bonding, and the file of the bond in it, which are there with it
+    NetBondingDir,
+    NetBonding,
     /// /proc/net/pnp - boot-time autoconfiguration, in Linux ipconfig's format
     NetPnp,
     /// /proc/net/arp - the ARP cache, proc_pid_net(5)
@@ -412,6 +415,8 @@ impl ProcEntryType {
             ProcEntryType::BlockDir => "block",
             ProcEntryType::BlockCache => "cache",
             ProcEntryType::NetDir => "net",
+            ProcEntryType::NetBondingDir => "bonding",
+            ProcEntryType::NetBonding => "bond",
             ProcEntryType::NetPnp => "pnp",
             ProcEntryType::NetArp => "arp",
             ProcEntryType::NetDev => "dev",
@@ -553,6 +558,8 @@ impl ProcEntryType {
             ProcEntryType::BlockDir => "/proc/block",
             ProcEntryType::BlockCache => "/proc/block/cache",
             ProcEntryType::NetDir => "/proc/net",
+            ProcEntryType::NetBondingDir => "/proc/net/bonding",
+            ProcEntryType::NetBonding => "/proc/net/bonding/<name>",
             ProcEntryType::NetPnp => "/proc/net/pnp",
             ProcEntryType::NetArp => "/proc/net/arp",
             ProcEntryType::NetDev => "/proc/net/dev",
@@ -695,6 +702,8 @@ impl ProcEntryType {
             ProcEntryType::BlockDir => 600,
             ProcEntryType::BlockCache => 601,
             ProcEntryType::NetDir => 400,
+            ProcEntryType::NetBondingDir => 421,
+            ProcEntryType::NetBonding => 422,
             ProcEntryType::NetPnp => 401,
             ProcEntryType::NetTcp => 402,
             ProcEntryType::NetUdp => 404,
@@ -784,6 +793,7 @@ impl ProcEntryType {
                 | ProcEntryType::DriverDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
+                | ProcEntryType::NetBondingDir
                 | ProcEntryType::Holds(_, Hold::Fd | Hold::FdInfo | Hold::Ns)
                 | ProcEntryType::PidDir(_)
                 | ProcEntryType::PidTasks(_)
@@ -1038,7 +1048,7 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
 
     // Try dynamic per-PID paths (e.g., "123/status", "123")
     let normalized = name.trim_start_matches('/');
-    if let Some(entry) = lookup_trace_teardown_path(normalized) {
+    if let Some(entry) = lookup_trace_teardown_path(normalized).or_else(|| lookup_bond_path(normalized)) {
         return Some(entry);
     }
     lookup_pid_relative(normalized)
@@ -1064,7 +1074,8 @@ pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
     // PROCFS lock is released here before we try dynamic PID lookup
 
     // Try dynamic per-PID paths (e.g., /proc/123/status, /proc/123)
-    lookup_trace_teardown_path(path.trim_start_matches("/proc/")).or_else(|| lookup_pid_path(path))
+    let relative = path.trim_start_matches("/proc/");
+    lookup_trace_teardown_path(relative).or_else(|| lookup_bond_path(relative)).or_else(|| lookup_pid_path(path))
 }
 
 /// Look up an entry by inode number
@@ -1228,6 +1239,13 @@ pub fn directory_child(dir: &str, name: &str, pids: &PidNs) -> Option<ProcEntryT
             }
         };
     }
+    if let Some(entry) = dir.strip_prefix("/proc/net").and_then(|dir| match (dir, name) {
+        ("", "bonding") => lookup_bond_path("net/bonding"),
+        ("/bonding", _) => Some(ProcEntry::new(ProcEntryType::NetBonding)),
+        _ => None,
+    }) {
+        return Some(entry.entry_type);
+    }
     let procfs = PROCFS.lock();
     procfs
         .entries
@@ -1312,7 +1330,29 @@ pub fn list_net_entries() -> Result<Vec<String>, i32> {
     entries.push(copy_text("udp")?);
     entries.push(copy_text("udp6")?);
     entries.push(copy_text("unix")?);
+    if crate::net::bond::name().is_some() {
+        entries.try_reserve(1).map_err(oom)?;
+        entries.push(copy_text("bonding")?);
+    }
     Ok(entries)
+}
+
+/// What /proc/net/bonding lists.
+pub fn list_bonds() -> Result<Vec<String>, i32> {
+    let name = crate::net::bond::name();
+    let name = name.as_ref().and_then(|name| core::str::from_utf8(crate::net::interface::text(name)).ok());
+    list_names(name, copy_text)
+}
+
+fn lookup_bond_path(relative: &str) -> Option<ProcEntry> {
+    let rest = relative.strip_prefix("net/bonding")?;
+    let name = crate::net::bond::name()?;
+    let kind = match rest.strip_prefix('/') {
+        None if rest.is_empty() => ProcEntryType::NetBondingDir,
+        Some(file) if file.as_bytes() == crate::net::interface::text(&name) => ProcEntryType::NetBonding,
+        _ => return None,
+    };
+    Some(ProcEntry::new(kind))
 }
 
 /// List entries in the /proc/breenix directory
@@ -1615,6 +1655,8 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
         ProcEntryType::BlockDir => text(copy_text("cache\n")),
         ProcEntryType::BlockCache => text(crate::block::cache_report::try_render(&crate::block::cache_kernel::system_cache().counters()).map_err(oom)),
         ProcEntryType::NetDir => listing(list_net_entries()?),
+        ProcEntryType::NetBondingDir => listing(list_bonds()?),
+        ProcEntryType::NetBonding => crate::net::bond::proc_net_bonding().map(String::into_bytes),
         ProcEntryType::NetArp => crate::net::control::proc_net_arp().map(String::into_bytes),
         ProcEntryType::NetDev => crate::net::control::proc_net_dev().map(String::into_bytes),
         ProcEntryType::NetDevMcast => crate::net::control::proc_net_dev_mcast().map(String::into_bytes),

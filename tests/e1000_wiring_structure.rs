@@ -52,7 +52,9 @@ fn x86_e1000_has_a_dhcp_worker_and_an_early_drain() {
     let client = turn.find("dhcp::maintain").unwrap();
     assert!(turn.find("if !super::uses_dhcp(link)").is_some_and(|at| at < client), "only an interface that takes DHCP: {turn}");
     let start = section(&worker, "pub fn init_rx_poll()", "\n}\n");
-    assert!(start.contains("for link in ports::links()") && start.contains("port_worker(link)"), "each port: {start}");
+    assert!(start.contains("for link in ports::links()") && start.contains("start_worker(link)"), "each port: {start}");
+    let thread = section(&worker, "fn start_worker(", "\n}\n");
+    assert!(thread.contains("kthread_run(move || port_worker(link)"), "{thread}");
 
     let main = read("kernel/src/main.rs");
     let deferred_work = main.find("task::deferred_work::init_deferred_work();").expect("deferred_work start");

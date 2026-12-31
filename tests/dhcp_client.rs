@@ -609,6 +609,33 @@ fn a_renew_request_goes_out_ahead_of_t1_and_a_silent_server_keeps_the_schedule()
     assert_eq!(status("last_result"), "no-carrier");
 }
 
+/// A bond has its link only seconds after init found that its fixed address does not work,
+/// and asked for a lease in place of it.
+#[test]
+fn a_renew_request_without_a_link_is_done_when_the_link_comes() {
+    let _guard = setup();
+    for stop in [set_by_hand as fn([u8; 4]), |_| dhcp::request(ETH0, dhcp::Request::Release)] {
+        stop([0; 4]);
+        for carrier in [true, false, true, false] {
+            dhcp::maintain(ETH0, MAC, carrier);
+        }
+        assert!(dhcp::lease(ETH0).is_none() && dhcp::held(ETH0));
+        dhcp::request(ETH0, dhcp::Request::Renew);
+        let sent = PEER.lock().unwrap().sent.len();
+        dhcp::maintain(ETH0, MAC, false);
+        assert_eq!((status("last_result"), dhcp::next_turn(ETH0)), ("no-carrier".into(), None));
+        assert_eq!(PEER.lock().unwrap().sent.len(), sent);
+        dhcp::maintain(ETH0, MAC, true);
+        assert_eq!(dhcp::lease(ETH0).map(|lease| lease.ip_addr), Some(ADDRESS));
+        // An address set after such a request takes it back.
+        dhcp::request(ETH0, dhcp::Request::Renew);
+        dhcp::maintain(ETH0, MAC, false);
+        set_by_hand(BY_HAND);
+        dhcp::maintain(ETH0, MAC, true);
+        assert!(dhcp::lease(ETH0).is_none() && dhcp::held(ETH0));
+    }
+}
+
 const BY_HAND: [u8; 4] = [198, 51, 100, 7];
 
 /// The neighbor that a packet to `dst` goes to, and the address it is from.
@@ -1031,6 +1058,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
     assert!(dhcp::acquire(ETH0, MAC).is_none());
 }
 
+use net::ports;
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
     pub use crate::{config, control, dhcp, inet6, interface, ipv6};
@@ -1042,6 +1070,12 @@ pub mod net {
         pub static UNPLUGGED: crate::Mutex<Option<crate::interface::Link>> = crate::Mutex::new(None);
         pub fn linked(link: crate::interface::Link) -> bool {
             *UNPLUGGED.lock().unwrap() != Some(link)
+        }
+        pub struct Label(pub crate::interface::Link);
+        impl std::fmt::Display for Label {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{:?}", self.0)
+            }
         }
     }
     pub static STATIC_NAMESERVER: super::Mutex<Option<[u8; 4]>> = super::Mutex::new(None);

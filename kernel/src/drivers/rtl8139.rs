@@ -20,7 +20,7 @@ use core::sync::atomic::Ordering;
 use spin::{Mutex, Once};
 
 use crate::drivers::pci::Device;
-use crate::net::interface::MAX_PORTS;
+use crate::net::interface::CARDS;
 use crate::net::ports;
 
 pub const VENDOR_ID: u16 = 0x10ec;
@@ -28,6 +28,8 @@ pub const DEVICE_ID: u16 = 0x8139;
 
 // Register offsets from the I/O base.
 const IDR0: u16 = 0x00;
+/// Two words, a bit for each hash of a group's address. A reset leaves them as they are.
+const MAR0: u16 = 0x08;
 const TSD0: u16 = 0x10;
 const TSAD0: u16 = 0x20;
 const RBSTART: u16 = 0x30;
@@ -60,11 +62,14 @@ const INT_RX: u16 = INT_ROK | INT_RER | INT_RXOVW | INT_FOVW;
 // Receive configuration: accept broadcast, multicast and frames to our
 // address; WRAP; unlimited DMA burst; 8 KiB ring; no early-receive threshold.
 const RCR_APM: u32 = 1 << 1;
+/// Accept frames to any station too.
+const RCR_AAP: u32 = 1 << 0;
 const RCR_AM: u32 = 1 << 2;
 const RCR_AB: u32 = 1 << 3;
 const RCR_WRAP: u32 = 1 << 7;
 const RCR_MXDMA_UNLIMITED: u32 = 7 << 8;
 const RCR_RXFTH_NONE: u32 = 7 << 13;
+const RCR_USUAL: u32 = RCR_APM | RCR_AM | RCR_AB | RCR_WRAP | RCR_MXDMA_UNLIMITED | RCR_RXFTH_NONE;
 
 // Transmit status: the controller has copied the frame out (OWN).
 const TSD_OWN: u32 = 1 << 13;
@@ -109,7 +114,7 @@ struct Unit {
     shared: Once<Shared>,
 }
 
-static UNITS: [Unit; MAX_PORTS] = [const { Unit { device: Mutex::new(None), shared: Once::new() } }; MAX_PORTS];
+static UNITS: [Unit; CARDS] = [const { Unit { device: Mutex::new(None), shared: Once::new() } }; CARDS];
 
 // Port accessors without the `nomem` option the `x86_64` crate's `Port` uses,
 // so the compiler orders them with the loads and stores of the receive ring
@@ -234,10 +239,7 @@ fn attach(unit: &'static Unit, pci_dev: &Device) -> Result<(), &'static str> {
     outl(io_base + RBSTART, rx_phys as u32);
     outw(io_base + IMR, INT_RX | INT_TOK | INT_TER | INT_LINK);
     outw(io_base + ISR, 0xffff);
-    outl(
-        io_base + RCR,
-        RCR_APM | RCR_AM | RCR_AB | RCR_WRAP | RCR_MXDMA_UNLIMITED | RCR_RXFTH_NONE,
-    );
+    outl(io_base + RCR, RCR_USUAL);
     outb(io_base + CR, CR_RE | CR_TE);
 
     x86_64::instructions::interrupts::without_interrupts(|| {
@@ -287,6 +289,17 @@ pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
 /// Whether the port has a link.
 pub fn link_up(unit: usize) -> bool {
     shared(unit).is_some_and(|shared| inb(shared.io_base + MSR) & MSR_LINKB == 0)
+}
+
+/// Receive the frames to every group with `all`, and with `promiscuous` those to other
+/// stations.
+pub fn set_receive_filter(unit: usize, all: bool, promiscuous: bool) {
+    with_device(unit, |nic| {
+        if all {
+            [MAR0, MAR0 + 4].iter().for_each(|register| outl(nic.io_base + register, u32::MAX));
+        }
+        outl(nic.io_base + RCR, RCR_USUAL | if promiscuous { RCR_AAP } else { 0 });
+    });
 }
 
 /// Send one Ethernet frame, padded to the 60-byte minimum.

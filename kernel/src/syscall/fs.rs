@@ -3909,6 +3909,11 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
+    } else if dir_path == "/proc/net/bonding" {
+        match crate::fs::procfs::list_bonds() {
+            Ok(entries) => entries,
+            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+        }
     } else if let Some(listed) = crate::fs::procfs::list_held(dir_path) {
         match listed {
             Ok(v) => v,

@@ -2,7 +2,9 @@
 //! devices. What is expected of `lo` and of the tunnels is what a Linux 7.0
 //! container printed for the same settings.
 use super::{list, lookup, machine, read};
-use crate::sysfs_layout::{Interface, Tunnel};
+use crate::sysfs_layout::{Bond, Interface, Tunnel};
+
+type EachFile<'a> = &'a mut dyn FnMut(&str, std::fmt::Arguments<'_>);
 
 const OTHER: Interface = Interface {
     index: 1,
@@ -17,9 +19,19 @@ const OTHER: Interface = Interface {
     state: "unknown",
     statistics: [0; 18],
     tunnel: None,
+    bond: None,
 };
 
-pub fn interfaces() -> [Interface<'static>; 4] {
+fn of_a_bond(each: EachFile<'_>) {
+    each("active_slave", format_args!(""));
+    each("mode", format_args!("802.3ad 4\n"));
+}
+
+fn of_its_port(each: EachFile<'_>) {
+    each("state", format_args!("active\n"));
+}
+
+pub fn interfaces() -> [Interface<'static>; 6] {
     let mut statistics = [0; 18];
     (statistics[0], statistics[3], statistics[17]) = (7, 900, 3);
     [
@@ -53,6 +65,14 @@ pub fn interfaces() -> [Interface<'static>; 4] {
             tunnel: Some(Tunnel { flags: 0x1802, owner: Some(1000), group: Some(0) }),
             ..OTHER
         },
+        Interface {
+            index: 3,
+            name: "eth1",
+            real: true,
+            bond: Some(Bond { master: Some("bond0"), files: &of_its_port }),
+            ..OTHER
+        },
+        Interface { index: 4, name: "bond0", bond: Some(Bond { master: None, files: &of_a_bond }), ..OTHER },
     ]
 }
 
@@ -95,18 +115,32 @@ fn an_interface_shows_what_linux_shows() {
     assert!(!list(&home("lo"), facts).contains(&"owner".into()));
 }
 
+#[test]
+fn a_bond_and_its_port_show_their_settings() {
+    let facts = &machine();
+    let (bond, port) = ("/sys/devices/virtual/net/bond0", "/sys/devices/net/eth1");
+    assert_eq!(list(&format!("{bond}/bonding"), facts), ["active_slave", "mode"]);
+    assert_eq!(read(&format!("{bond}/bonding/active_slave"), facts), "");
+    assert_eq!(read(&format!("{bond}/bonding/mode"), facts), "802.3ad 4\n");
+    assert_eq!(read(&format!("{port}/bonding_slave/state"), facts), "active\n");
+    assert_eq!(lookup(&format!("{port}/master"), facts).unwrap().target(facts).unwrap(), "../../virtual/net/bond0");
+    for none in [format!("{bond}/master"), format!("{bond}/bonding_slave"), format!("{port}/bonding")] {
+        assert_eq!(lookup(&none, facts), None, "{none}");
+    }
+}
+
 /// Each link leads to the directory of its interface, and from there to the class.
 #[test]
 fn the_links_lead_to_one_directory_for_each() {
     let facts = &machine();
-    assert_eq!(list("/sys/class/net", facts), ["lo", "eth0", "tn", "tp"]);
-    assert_eq!(list("/sys/devices/net", facts), ["eth0"]);
-    assert_eq!(list("/sys/devices/virtual/net", facts), ["lo", "tn", "tp"]);
+    assert_eq!(list("/sys/class/net", facts), ["lo", "eth0", "tn", "tp", "eth1", "bond0"]);
+    assert_eq!(list("/sys/devices/net", facts), ["eth0", "eth1"]);
+    assert_eq!(list("/sys/devices/virtual/net", facts), ["lo", "tn", "tp", "bond0"]);
     for name in list("/sys/class/net", facts) {
         let link = lookup(&format!("/sys/class/net/{name}"), facts).unwrap();
         let to = link.target(facts).unwrap();
         let home = format!("/sys/{}", to.strip_prefix("../../").unwrap());
-        assert_eq!(home, format!("/sys/devices/{}net/{name}", if name == "eth0" { "" } else { "virtual/" }));
+        assert_eq!(home, format!("/sys/devices/{}net/{name}", if name.starts_with("eth") { "" } else { "virtual/" }));
         let up = home.matches('/').count() - 1;
         let subsystem = lookup(&format!("{home}/subsystem"), facts).unwrap();
         assert_eq!(subsystem.target(facts).unwrap(), format!("{}class/net", "../".repeat(up)));

@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, List, Name, Table, Tunnel, MAX_TUNNELS};
 use super::netdevice::{self, Change, Device, Devices};
-use super::{forward, arp, config_rows, counters, dhcp, inet6, ipv6, notices, ports, tcp, tunnel};
+use super::{forward, arp, bond, config_rows, counters, dhcp, inet6, ipv6, notices, ports, tcp, tunnel};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -16,7 +16,7 @@ use crate::syscall::errno::{
 pub fn devices() -> Devices {
     let device = |port: usize| {
         let link = Link::Ethernet(port as u8);
-        Device { mac: ports::mac(link), carrier: ports::linked(link) }
+        Device { mac: super::link_mac(link), carrier: ports::linked(link) }
     };
     Devices(core::array::from_fn(device))
 }
@@ -77,12 +77,20 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
     })?;
     match change {
         Change::Down(link) => {
+            bond::look(link);
             super::wake_dhcp_worker(link);
             arp::flush(link);
             inet6::forget_set(link);
             inet6::refresh();
         }
         Change::Mtu(link, mtu) => {
+            {
+                let _guard = super::net_lock_guard();
+                let mut table = super::INTERFACES.lock();
+                if table.bond() == Some(link) {
+                    table.spread_mtu();
+                }
+            }
             tcp::limit_mss(link, mtu);
             inet6::refresh();
         }
@@ -100,6 +108,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         }
         Change::Multicast(_) => super::apply_multicast_filter(),
         Change::Up(link) => {
+            bond::look(link);
             super::wake_dhcp_worker(link);
             inet6::refresh();
         }

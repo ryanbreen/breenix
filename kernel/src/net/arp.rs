@@ -325,6 +325,14 @@ pub fn request(link: Link, target_ip: &[u8; 4]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Send a probe for no address by `link`, whose switches learn from it where `link`'s
+/// hardware address is.
+pub fn probe_none(link: Link) -> Result<(), &'static str> {
+    let mac = super::link_mac(link).ok_or("Network device not initialized")?;
+    let probe = ArpPacket::build(ARP_OP_REQUEST, &mac, &[0; 4], &[0; 6], &[0; 4]);
+    super::transmit_frame(link, &arp_frame(&mac, &BROADCAST_MAC, &probe))
+}
+
 /// Drop the neighbors learned on `link` when DHCP invalidates its configuration.
 pub fn clear(link: Link) {
     let _guard = super::net_lock_guard();

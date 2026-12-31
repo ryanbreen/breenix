@@ -7,27 +7,30 @@
 //! made, and its step is skipped. The kernel configured the network at boot
 //! (its own DHCP or fixed address); this step replaces that only where the
 //! file says so. A port that the file gives a fixed address has its DHCP client
-//! ended before that (`fixed_address.rs`).
+//! ended before that (`fixed_address.rs`), and a bond that it describes is made.
+//! What the file says is what ifquery(8) prints, which reads the files that it
+//! names with `source` too.
 //!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[path = "fixed_address.rs"]
 mod fixed_address;
-#[allow(dead_code)] // This step takes only its readers of the interfaces file.
-#[path = "bprefs_helper/netconf.rs"]
-mod netconf;
 
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const INTERFACES_FILE: &str = "/etc/network/interfaces";
 const HOSTNAME: &str = "/bin/hostname";
 const IFUP: &str = "/usr/sbin/ifup";
+const IFQUERY: &str = "/usr/sbin/ifquery";
+const IP: &str = "/usr/bin/ip";
+/// Where the kernel has a file for each bond.
+const BONDS: &str = "/proc/net/bonding";
 /// The kernel's DHCP clients, one section for each port.
 const DHCP: &str = "/proc/breenix/dhcp";
 
@@ -106,19 +109,123 @@ pub const STEPS: [Step; 2] = [
     Step { file: INTERFACES_FILE, program: IFUP, args: &["-a", "--no-loopback"] },
 ];
 
-/// The ports to which `interfaces` gives a fixed IPv4 address at boot, and whose
-/// DHCP client runs, by the kernel's list `dhcp`.
-fn fixed_ports<'a>(interfaces: &[u8], dhcp: &'a str) -> Vec<&'a str> {
+/// What ifquery(8) prints for `args`.
+fn asked(args: &[&str]) -> io::Result<String> {
+    answer(&Command::new(IFQUERY).args(args).output()?)
+}
+
+/// What `output` answers. The list of names fails for a name after `auto` that nothing
+/// describes, and has the others all the same.
+fn answer(output: &Output) -> io::Result<String> {
+    let (printed, wrong) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        if printed.is_empty() {
+            return Err(io::Error::other(wrong.trim().to_owned()));
+        }
+        println!("[init] network settings: {INTERFACES_FILE}: {}", wrong.trim());
+    }
+    Ok(printed.into_owned())
+}
+
+/// The interfaces that are configured at boot, each with its options as `ask`, ifquery(8),
+/// prints them. One that it cannot tell of is passed over and takes no other along.
+fn interfaces(ask: impl Fn(&[&str]) -> io::Result<String>) -> io::Result<Vec<(String, String)>> {
+    let mut all = Vec::new();
+    for name in ask(&["--list"])?.lines().filter(|name| *name != "lo") {
+        match ask(&[name]) {
+            Ok(printed) => all.push((name.to_owned(), printed)),
+            Err(error) => println!("[init] network settings: {INTERFACES_FILE}: {name} is passed over: {error}"),
+        }
+    }
+    Ok(all)
+}
+
+/// The options in what ifquery(8) printed, by names that have `-` for each `_`.
+fn options(printed: &str) -> impl Iterator<Item = (String, &str)> {
+    printed.lines().filter_map(|line| line.split_once(": ")).map(|(name, value)| (name.replace('_', "-"), value.trim()))
+}
+
+/// Which of `interfaces` have a fixed IPv4 address, and a DHCP client that runs, by the
+/// kernel's list `dhcp`.
+fn fixed_ports<'a>(interfaces: &[(String, String)], dhcp: &'a str) -> Vec<&'a str> {
     let runs = |section: &'a str| {
         let name = section.lines().find_map(|line| line.strip_prefix("interface: "))?;
         let has = |wanted| section.lines().any(|line| line == wanted);
         (has("client: yes") && !has("state: static")).then_some(name)
     };
     let fixed = |name: &&str| {
-        let stanza = |line| netconf::opens_inet(line, name) && netconf::words(line).nth(3) == Some(b"static");
-        netconf::marks_auto(interfaces, name) && netconf::lines(interfaces).any(stanza)
+        let printed = interfaces.iter().filter(|(other, _)| other == name);
+        printed.flat_map(|(_, printed)| options(printed)).any(|(option, value)| {
+            let address = value.split('/').next().unwrap_or(value);
+            option == "address" && address.parse::<Ipv4Addr>().is_ok()
+        })
     };
     dhcp.split("\n\n").filter_map(runs).filter(fixed).collect()
+}
+
+/// A bond that the file describes: its `bond-slaves`, and its other options that start
+/// with `bond-`, by the names that `ip link add type bond` has for them.
+#[derive(Debug, PartialEq, Eq)]
+struct Bond<'a> {
+    ports: Vec<&'a str>,
+    options: Vec<String>,
+    /// Only a port that has joined can be the first choice.
+    primary: Option<&'a str>,
+}
+
+fn bond(printed: &str) -> Option<Bond<'_>> {
+    const MODES: [&str; 5] = ["balance-rr", "active-backup", "balance-xor", "broadcast", "802.3ad"];
+    let mut bond = Bond { ports: Vec::new(), options: Vec::new(), primary: None };
+    let mut mode = "802.3ad";
+    for (option, value) in options(printed) {
+        match option.strip_prefix("bond-") {
+            Some("slaves") => bond.ports = value.split_whitespace().filter(|port| *port != "none").collect(),
+            Some("mode") => mode = value.parse().ok().and_then(|number: usize| MODES.get(number).copied()).unwrap_or(value),
+            Some("primary") => bond.primary = Some(value),
+            Some(other) => bond.options.extend([other.replace('-', "_"), value.to_owned()]),
+            None => {}
+        }
+    }
+    bond.options.splice(0..0, ["mode".to_owned(), mode.to_owned()]);
+    (!bond.ports.is_empty()).then_some(bond)
+}
+
+/// Run ip(8). Says why it failed.
+fn ip(args: &[&str]) -> bool {
+    let why = match Command::new(IP).args(args).output() {
+        Ok(output) if output.status.success() => return true,
+        Ok(output) => String::from_utf8_lossy(&output.stderr).trim().replace('\n', " "),
+        Err(error) => error.to_string(),
+    };
+    println!("[init] network settings: ip {}: {why}", args.join(" "));
+    false
+}
+
+/// Make `bond` with the name `name`, and bring it up. A port that cannot join it stays as it
+/// was, and without any there is no bond, so the machine is on the network as without one.
+fn make_bond(name: &str, bond: &Bond<'_>) -> bool {
+    let mut add = vec!["link", "add", name, "type", "bond"];
+    add.extend(bond.options.iter().map(String::as_str));
+    if !ip(&add) {
+        return false;
+    }
+    let mut joined = Vec::new();
+    for port in &bond.ports {
+        if ip(&["link", "set", port, "down"]) {
+            if ip(&["link", "set", port, "master", name]) {
+                joined.push(*port);
+            } else {
+                ip(&["link", "set", port, "up"]);
+            }
+        }
+    }
+    if joined.is_empty() {
+        ip(&["link", "del", name]);
+        return false;
+    }
+    let first = bond.primary.is_none_or(|port| ip(&["link", "set", name, "type", "bond", "primary", port]));
+    println!("[init] network settings: {name} is a bond of {}", joined.join(" and "));
+    ip(&["link", "set", name, "up"]) && first && joined.len() == bond.ports.len()
 }
 
 /// Run each step whose file exists and report it on init's output. Returns
@@ -129,8 +236,20 @@ pub fn apply_saved_settings() -> bool {
         ok = false;
         println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");
     }
+    let interfaces = if Path::new(INTERFACES_FILE).exists() { interfaces(asked) } else { Ok(Vec::new()) };
+    let interfaces = interfaces.unwrap_or_else(|error| {
+        ok = false;
+        println!("[init] network settings: {INTERFACES_FILE}: {error}");
+        Vec::new()
+    });
+    for (name, printed) in &interfaces {
+        // One that is there was made by an earlier run.
+        if let Some(bond) = bond(printed).filter(|_| !Path::new(BONDS).join(name).exists()) {
+            ok &= make_bond(name, &bond);
+        }
+    }
     let dhcp = fs::read_to_string(DHCP).unwrap_or_default();
-    let fixed = fs::read(INTERFACES_FILE).map_or(Vec::new(), |file| fixed_ports(&file, &dhcp));
+    let fixed = fixed_ports(&interfaces, &dhcp);
     for port in &fixed {
         if let Err(error) = fixed_address::end_dhcp(port) {
             ok = false;

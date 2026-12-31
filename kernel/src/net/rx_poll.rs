@@ -42,7 +42,7 @@ const TURN_NS: u64 = 100_000_000;
 const LINK_NS: u64 = 1_000_000_000;
 
 static WORKERS: [Nudge; MAX_PORTS] = [const { Nudge::new() }; MAX_PORTS];
-const NAMES: [&str; MAX_PORTS] = ["knet0", "knet1", "knet2", "knet3"];
+const NAMES: [&str; MAX_PORTS] = ["knet0", "knet1", "knet2", "knet3", "knet4"];
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -65,10 +65,16 @@ pub fn init_rx_poll() {
         if let Some(Card::Bcm5720(_)) = ports::card(link) {
             continue;
         }
-        let Some(name) = link.port().and_then(|port| NAMES.get(port)) else { continue };
-        if let Err(error) = kthread::kthread_run(move || port_worker(link), name) {
-            crate::serial_println!("[net] failed to start {}: {:?}", name, error);
-        }
+        start_worker(link);
+    }
+}
+
+/// Start the thread of the port `link`. The bond's stays when the bond goes, and is that
+/// of the next one.
+pub(super) fn start_worker(link: Link) {
+    let Some(name) = link.port().and_then(|port| NAMES.get(port)) else { return };
+    if let Err(error) = kthread::kthread_run(move || port_worker(link), name) {
+        crate::serial_println!("[net] failed to start {}: {:?}", name, error);
     }
 }
 
@@ -82,7 +88,7 @@ fn polled(link: Link) -> Option<bool> {
             let unit = usize::from(unit);
             net_pci::get_irq(unit).is_none().then(|| net_pci::rx_used_pending(unit))
         }
-        Card::VirtioMmio(_) => None,
+        Card::VirtioMmio(_) | Card::Bond => None,
     }
 }
 
@@ -118,6 +124,9 @@ fn port_worker(link: Link) {
 fn take_turn(link: Link) -> Option<u64> {
     let linked = ports::driver_link_up(link);
     ports::set_linked(link, linked);
+    if ports::is_bonded(link) {
+        return None;
+    }
     if !super::uses_dhcp(link) {
         if linked {
             super::try_gateway(link);

@@ -9,6 +9,7 @@ use crate::errno::*;
 use crate::net::interface::{Link, Names};
 use crate::net::ipv6::{self, Addr, Ipv6Packet};
 use crate::net::{icmpv6, inet6, FRAMES};
+use std::sync::atomic::Ordering;
 use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::control::Control6;
@@ -129,6 +130,30 @@ fn a_group_is_received_and_reported_while_a_socket_is_in_it() {
     ask(&query(100, ipv6::UNSPECIFIED, &[2, 125, 0, 0]));
     let told: usize = wait(1000).iter().map(|(_, _, groups)| groups.len()).sum();
     assert_eq!(told, 33, "in as many reports as they take");
+}
+
+/// A bond whose traffic moves to another port tells the switches of its address and groups.
+#[test]
+fn a_link_that_moved_is_told_of_again() {
+    let _serial = serial();
+    fresh();
+    wait(5_000);
+    assert!(inet6::announce(Link::Ethernet(0)));
+    // The advertisement goes to all nodes, and nobody asked for it (RFC 4861 section 7.2.6).
+    let sent = std::mem::take(&mut *FRAMES.lock().unwrap());
+    let told: Vec<_> = sent.iter().filter(|(_, packet)| packet[40] == 136).collect();
+    assert_eq!((told.len(), told[0].0), (1, [0x33, 0x33, 0, 0, 0, 1]));
+    let message = &told[0].1[40..];
+    assert_eq!((message[0], message[4], &message[8..24]), (136, 0x20, &OWN[..]));
+    FRAMES.lock().unwrap().extend(sent.into_iter().filter(|(_, packet)| about_groups(packet)));
+    let own = ipv6::solicited_node(&OWN);
+    assert!(wait(1_000).iter().any(|(_, _, groups)| groups.iter().any(|(_, group)| *group == own)));
+    // Without an address in use there is none to tell of.
+    net::OFFLINE.store(true, Ordering::Relaxed);
+    inet6::refresh();
+    assert!(!inet6::announce(Link::Ethernet(0)));
+    net::OFFLINE.store(false, Ordering::Relaxed);
+    fresh();
 }
 
 #[test]
