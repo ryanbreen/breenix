@@ -458,11 +458,19 @@ impl Answer {
 /// states wanted (a bit for each), and one socket's addresses.
 const DIAG_REQUEST: usize = 56;
 
+/// What a TCP socket tells of itself, and its congestion control (sock_diag(7)).
+const INET_DIAG_INFO: u16 = 2;
+const INET_DIAG_CONG: u16 = 4;
+/// Its name (`tcp/congestion.rs`).
+const CONGESTION: &[u8] = b"cubic";
+
 /// What sock_diag(7) is asked to list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiagRequest {
     pub family: u8,
     pub protocol: u8,
+    /// The attributes wanted: number `n` for bit `n - 1`.
+    pub extensions: u8,
     pub states: u32,
 }
 
@@ -472,22 +480,23 @@ impl DiagRequest {
         let body = request.body();
         // The family is there in each kind of request, and the rest in an IP
         // one's.
-        let &[family, protocol, ..] = body else {
+        let &[family, protocol, extensions, ..] = body else {
             return Err(malformed("The message is cut short"));
         };
         if !matches!(family, AF_INET | AF_INET6) {
-            return Ok(Self { family, protocol: 0, states: 0 });
+            return Ok(Self { family, protocol: 0, extensions: 0, states: 0 });
         }
         let (fixed, attributes) = Attributes::after(body, DIAG_REQUEST)?;
         attributes.only(&[], "The sockets are listed without a filter here")?;
-        Ok(Self { family, protocol, states: word(fixed, 4) })
+        Ok(Self { family, protocol, extensions, states: word(fixed, 4) })
     }
 }
 
 impl Answer {
     /// One TCP socket, `row`, as `struct inet_diag_msg`, which a user and an
-    /// inode own.
-    pub fn socket(&mut self, request: &Request, family: u8, row: &Inet, uid: u32, ino: u64) {
+    /// inode own, with what `wanted` asks for of `info`.
+    pub fn socket(&mut self, request: &Request, wanted: &DiagRequest, row: &Inet, uid: u32, ino: u64, info: Option<&[u8]>) {
+        let family = wanted.family;
         let retries = if row.timer == 4 { row.probes } else { row.retries };
         let address = |(ip, _): (Ip, u16)| if family == AF_INET {
             let mut bytes = [0; 16];
@@ -510,6 +519,15 @@ impl Answer {
             let inode = u32::try_from(ino).unwrap_or(0);
             for number in [row.ticks.saturating_mul(10) as u32, row.rx as u32, row.tx as u32, uid, inode] {
                 m.put(&number.to_ne_bytes());
+            }
+            let asked = |kind: u16| wanted.extensions >> (kind - 1) & 1 != 0;
+            if let Some(info) = info {
+                if asked(INET_DIAG_INFO) {
+                    m.attribute(INET_DIAG_INFO, info);
+                }
+                if asked(INET_DIAG_CONG) {
+                    m.text(INET_DIAG_CONG, CONGESTION);
+                }
             }
         });
     }

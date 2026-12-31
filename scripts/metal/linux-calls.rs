@@ -1,8 +1,9 @@
 //! A static program for ARM64 and x86-64 that makes system calls which Linux's programs
 //! make, each by its number, and prints what it sees. It prints the same text on Linux:
-//! `linux-calls.txt` beside it is the text of Linux 7.0, for the five parts together, on
-//! ext4: a volume of a container without Docker's filter of system calls
-//! (`--security-opt seccomp=unconfined`).
+//! `linux-calls.txt` beside it is the text of Linux 7.0, for its first five parts together,
+//! on ext4: a volume of a container without Docker's filter of system calls
+//! (`--security-opt seccomp=unconfined`). `linux-calls-more.txt` is that of the parts after
+//! them (`errors` and `tcp`) in a privileged container, on any file system.
 //!
 //!     rustc --edition=2021 -O -C panic=abort --target aarch64-unknown-none \
 //!         -C relocation-model=static -C relro-level=off -C link-arg=-no-pie \
@@ -13,7 +14,8 @@
 //! (preadv2, pwritev2, sync_file_range, epoll_pwait2, close_range, openat2, pidfd_getfd,
 //! kcmp, and mlock2), `clock` (settimeofday, clock_settime, and clock_adjtime, after it
 //! has given up root and every capability, without which it stops, so it sets no clock), `sync` (the attribute S), and `aio` (io_setup,
-//! io_submit, io_getevents, io_pgetevents, io_cancel, and io_destroy). `flush`, for
+//! io_submit, io_getevents, io_pgetevents, io_cancel, and io_destroy), `errors` (of
+//! symlinkat and umount2), and `tcp` (TCP_MAXSEG and TCP_INFO). `flush`, for
 //! Breenix alone, checks that the attribute S and the mount option sync flush the disk.
 //! It works in a new directory, linux-calls.d, and removes it. Where there is something of
 //! that name already, it stops and touches nothing.
@@ -58,6 +60,11 @@ numbers! {
     DUP3 = 24, 292; MUNMAP = 215, 11; CAPSET = 91, 126; MREMAP = 216, 25; RENAMEAT2 = 276, 316; PREADV = 69, 295;
     PWRITEV = 70, 296;
 }
+
+#[path = "linux-calls-proc.rs"]
+mod about_itself;
+#[path = "linux-calls-net.rs"]
+mod net;
 
 const AT_FDCWD: u64 = -100i64 as u64;
 const O_WRONLY: u64 = 1;
@@ -130,7 +137,8 @@ const ERRORS: &[(i64, &str)] = &[
     (1, "EPERM"), (2, "ENOENT"), (3, "ESRCH"), (4, "EINTR"), (5, "EIO"), (7, "E2BIG"), (9, "EBADF"), (11, "EAGAIN"),
     (12, "ENOMEM"), (13, "EACCES"), (14, "EFAULT"), (17, "EEXIST"), (18, "EXDEV"), (19, "ENODEV"), (20, "ENOTDIR"),
     (21, "EISDIR"), (22, "EINVAL"), (24, "EMFILE"), (25, "ENOTTY"), (27, "EFBIG"), (28, "ENOSPC"), (29, "ESPIPE"),
-    (30, "EROFS"), (32, "EPIPE"), (38, "ENOSYS"), (40, "ELOOP"), (75, "EOVERFLOW"), (95, "EOPNOTSUPP"),
+    (30, "EROFS"), (32, "EPIPE"), (38, "ENOSYS"), (40, "ELOOP"), (75, "EOVERFLOW"), (92, "ENOPROTOOPT"), (95, "EOPNOTSUPP"),
+    (98, "EADDRINUSE"), (104, "ECONNRESET"), (107, "ENOTCONN"), (110, "ETIMEDOUT"), (111, "ECONNREFUSED"),
 ];
 
 /// One line: what was done, and the number or the error that came of it.
@@ -1440,6 +1448,12 @@ unsafe extern "C" fn run(stack: *const u64) -> ! {
     }
     if asked("flush") {
         flush();
+    }
+    if asked("errors") {
+        about_itself::errors();
+    }
+    if asked("tcp") {
+        net::tcp();
     }
     for name in ["a\0", "b\0"] {
         call(UNLINKAT, [AT_FDCWD, at(name), 0]);

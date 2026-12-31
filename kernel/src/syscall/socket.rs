@@ -599,6 +599,13 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         if (room as i32) < 0 {
             return Err(EINVAL);
         }
+        if let (opts::IPPROTO_TCP, opts::TCP_INFO, SocketProto::Tcp(sock)) = (level as i32, name as i32, &sk.proto) {
+            let info = sock.info(&sk);
+            let n = info.len().min(room as usize);
+            user(userptr::write_user_bytes(optval, info.as_ptr(), n))?;
+            user(userptr::copy_to_user(optlen as *mut u32, &(n as u32)))?;
+            return Ok(0);
+        }
         let mut out = OptBuf::new();
         opts::getsockopt(&sk, level as i32, name as i32, &mut out)?;
         let n = opts::result_len(level as i32, name as i32, room as usize, out.len)?;

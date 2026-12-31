@@ -45,6 +45,8 @@ pub struct IpFields {
     pub fit: Fit,
     /// SO_BINDTODEVICE or the interface that the peer's address names, and SO_DONTROUTE.
     pub wish: Wish,
+    /// TCP_MAXSEG: the most data a segment of either end may carry.
+    pub segment: Option<u16>,
 }
 
 impl IpFields {
@@ -75,7 +77,7 @@ impl IpFields {
 
 impl From<u8> for IpFields {
     fn from(ttl: u8) -> Self {
-        Self { ttl, tos: 0, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT, wish: Wish::default() }
+        Self { ttl, tos: 0, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT, wish: Wish::default(), segment: None }
     }
 }
 

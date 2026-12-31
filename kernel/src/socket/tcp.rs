@@ -20,8 +20,8 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::addr6::{self, Asked, Name, Way};
 use super::datagram::named;
-use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
-use super::opts::{IPPROTO_TCP, TCP_NODELAY};
+use super::object::{deliver_or_stash, OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::opts::{IPPROTO_TCP, TCP_MAXSEG, TCP_NODELAY};
 use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
@@ -480,6 +480,22 @@ impl TcpSock {
         }
     }
 
+    /// TCP_INFO.
+    pub fn info(&self, sk: &Socket) -> tcp::info::Info {
+        let known = match self.state() {
+            TcpSockState::Connected(conn) => tcp::info::of_connection(&conn),
+            TcpSockState::Listening { id, .. } => tcp::info::of_listening(id),
+            _ => None,
+        };
+        known.unwrap_or_else(|| tcp::info::unconnected(asked_segment(sk)))
+    }
+
+    /// TCP_MAXSEG: what a segment of the connection carries now, or what was asked for.
+    pub fn segment(&self, sk: &Socket) -> u16 {
+        let now = self.connection().and_then(|conn| tcp::info::segment_size(&conn));
+        now.unwrap_or_else(|| asked_segment(sk))
+    }
+
     /// The state for a deferred release, leaving this one unbound.
     pub(super) fn detach(&mut self) -> TcpSock {
         let inner = self.inner.get_mut();
@@ -549,6 +565,10 @@ fn binding(sk: &Socket, addr: Ip) -> Bound {
     Bound { addr, v6only: sk.common.with_opts(|o| o.v6only) }
 }
 
+fn asked_segment(sk: &Socket) -> u16 {
+    sk.common.with_opts(|o| o.segment).unwrap_or(tcp::info::UNKNOWN_MSS)
+}
+
 /// What the socket's options say of its packets.
 fn fields(sk: &Socket) -> IpFields {
     sk.common.with_opts(|o| IpFields {
@@ -558,6 +578,7 @@ fn fields(sk: &Socket) -> IpFields {
         traffic_class: o.traffic_class & !ECN,
         fit: o.fit(),
         wish: o.wish(),
+        segment: o.segment,
     })
 }
 
@@ -812,6 +833,14 @@ impl ProtoOps for TcpSock {
             TcpSockState::Connected(conn) => tcp::tcp_readiness(&conn)
                 .unwrap_or(POLLIN | POLLOUT | POLLHUP | POLLRDHUP),
         }
+    }
+
+    fn getsockopt(&self, sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
+        if (level, name) != (IPPROTO_TCP, TCP_MAXSEG) {
+            return Err(errno::ENOPROTOOPT);
+        }
+        out.put_int(self.segment(sk).into());
+        Ok(())
     }
 
     fn is_listening(&self, _sk: &Socket) -> bool {
