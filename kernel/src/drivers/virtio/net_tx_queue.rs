@@ -256,6 +256,18 @@ impl<R: TxRing> TxQueue<R> {
         self.reclaim()
     }
 
+    /// Take back what the device has returned, and say whether a quarter of the
+    /// descriptors is free. While it is not, the next returned buffer interrupts.
+    pub fn has_room(&mut self) -> bool {
+        self.reclaim();
+        while self.free() < u32::from(self.size) / 4 {
+            if self.arm_and_recheck() == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Hand one buffer to the device. `fill` gets the descriptor chosen and
     /// returns the bus address and length of the bytes it wrote for it; the
     /// descriptor, its ring entry and the new index are then published in order.

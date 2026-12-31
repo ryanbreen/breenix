@@ -387,6 +387,29 @@ impl TxRing for MmioTxRing {
 struct TxState {
     queue: TxQueue<MmioTxRing>,
     pool: Pool,
+    /// The stack was told that the queue has no room.
+    full: bool,
+}
+
+impl TxState {
+    /// Tell the stack when unit `unit`'s queue refuses a frame for want of room, and
+    /// when it has room again. Its next returned buffer interrupts meanwhile.
+    fn note_room(&mut self, unit: usize, refused: bool) {
+        let full = refused || self.full && !self.queue.has_room();
+        if core::mem::replace(&mut self.full, full) != full {
+            crate::net::ports::note_full(crate::net::ports::Card::VirtioMmio(unit as u8), full);
+        }
+    }
+
+    /// The same after a submission. Room that this one found interrupts no more, and
+    /// NetRx has those who wait for it go on.
+    fn submitted<T>(&mut self, unit: usize, result: &Result<T, TxError>) {
+        let waited = self.full;
+        self.note_room(unit, matches!(result, Err(TxError::Full)));
+        if waited && !self.full {
+            crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
+        }
+    }
 }
 
 /// One completed packet. Under refill pressure the stack may process its
@@ -647,6 +670,7 @@ impl Pair {
                     pins: [const { None }; MAX_DEPTH as usize],
                 }),
                 pool: Pool::EMPTY,
+                full: false,
             }),
         }
     }
@@ -1062,7 +1086,7 @@ pub fn transmit_offload(unit: usize, frame: &[u8], offload: TxOffload) -> Result
     let info = device(unit).ok_or(OffloadError::Device("Network device not initialized"))?;
     let header = offload_header(info.neg.features, frame, frame.len(), offload)
         .map_err(OffloadError::Unsupported)?;
-    submit(info, frame, &header).map_err(|e| match e {
+    submit(unit, info, frame, &header).map_err(|e| match e {
         TxError::TooLong => OffloadError::Unsupported("Packet too large"),
         other => OffloadError::Device(tx_error_text(other)),
     })
@@ -1082,7 +1106,7 @@ pub fn transmit(unit: usize, data: &[u8]) -> Result<(), &'static str> {
     if data.len() > info.neg.max_frame {
         return Err("Packet too large");
     }
-    submit(info, data, &[0; 12]).map_err(tx_error_text)
+    submit(unit, info, data, &[0; 12]).map_err(tx_error_text)
 }
 
 /// Submit a linear head and immutable DMA fragments. The ring holds its own
@@ -1149,8 +1173,9 @@ pub fn transmit_fragments(
             .chain(fragments.iter().map(|f| f.bytes()))
             .chain(core::iter::once(pad));
         submit_copy(state, hdr, separate, frame_len + pad.len(), pieces)
-    }
-    .map_err(|e| match e {
+    };
+    state.submitted(unit, &idx);
+    let idx = idx.map_err(|e| match e {
         TxError::TooLong => OffloadError::Unsupported(tx_error_text(e)),
         other => OffloadError::Device(tx_error_text(other)),
     })?;
@@ -1206,7 +1231,7 @@ fn submit_copy<'a>(
     })
 }
 
-fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxError> {
+fn submit(unit: usize, info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxError> {
     let k = tx_queue_for(frame, info.tx_pairs);
     let mut guard = info.pairs[k].tx.lock();
     let state = &mut *guard;
@@ -1216,7 +1241,9 @@ fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxEr
         info.neg.separate_header,
         frame.len(),
         core::iter::once(frame),
-    )?;
+    );
+    state.submitted(unit, &idx);
+    let idx = idx?;
     if state.queue.should_notify(idx) {
         notify(info.base_virt, 2 * k as u32 + 1);
     }
@@ -1226,7 +1253,13 @@ fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxEr
 /// Take back completed transmissions on the active queues; returns how many.
 pub fn reclaim_tx_completed(unit: usize) -> usize {
     let Some(info) = device(unit) else { return 0 };
-    info.pairs[..info.tx_pairs].iter().map(|pair| pair.tx.lock().queue.reclaim()).sum()
+    let reclaim = |pair: &Pair| {
+        let mut tx = pair.tx.lock();
+        let returned = tx.queue.reclaim();
+        tx.note_room(unit, false);
+        returned
+    };
+    info.pairs[..info.tx_pairs].iter().map(reclaim).sum()
 }
 
 /// The next completed frame, with owned references to the device's old

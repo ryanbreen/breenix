@@ -278,6 +278,10 @@ pub enum BatchError {
 pub fn tcp_batch_limit(_: [u8; 4], _: [u8; 4], _: interface::Wish) -> Option<usize> {
     None
 }
+/// The device always has room.
+pub fn is_full(_: ip::Ip, _: ip::Ip, _: [u8; 4], _: interface::Wish) -> bool {
+    false
+}
 pub fn send_tcp_fragments(
     _: [u8; 4],
     _: [u8; 4],

@@ -58,6 +58,8 @@ struct Port {
     bonded: AtomicBool,
     /// The features of `CHANGE` that an administrator wants used.
     wanted: AtomicU32,
+    /// How many of its send queues have no room (`note_full`).
+    full: AtomicUsize,
     traffic: Interface,
 }
 
@@ -69,6 +71,8 @@ const CHANGE: u32 = ethtool::CHECKSUMS | ethtool::SEGMENTS;
 /// fragments: found once, and asked for each packet.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static GATHERS: AtomicBool = AtomicBool::new(false);
+/// How many send queues have no room, of all ports.
+static FULL: AtomicUsize = AtomicUsize::new(0);
 
 static PORTS: [Port; MAX_PORTS] = [const {
     Port {
@@ -77,6 +81,7 @@ static PORTS: [Port; MAX_PORTS] = [const {
         linked: AtomicBool::new(false),
         bonded: AtomicBool::new(false),
         wanted: AtomicU32::new(CHANGE),
+        full: AtomicUsize::new(0),
         traffic: Interface::new(),
     }
 }; MAX_PORTS];
@@ -160,6 +165,31 @@ impl fmt::Display for Label {
 /// How many ports there are. The interface table has one even without a card.
 pub fn count() -> usize {
     COUNT.load(Ordering::Acquire)
+}
+
+/// A send queue of `card` has no room for another frame now, or has room again. Only a
+/// driver whose card interrupts for the frames it has sent says so, and NetRx follows
+/// each time that there is room again: TCP waits for it.
+pub fn note_full(card: Card, full: bool) {
+    let Some(port) = of(card).and_then(port) else { return };
+    for count in [&port.full, &FULL] {
+        if full {
+            count.fetch_add(1, Ordering::SeqCst);
+        } else {
+            count.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether a send queue of any port has no room.
+pub(super) fn any_full() -> bool {
+    FULL.load(Ordering::SeqCst) != 0
+}
+
+/// Whether one of the port `link` has none. The bond's are those of its ports
+/// (`bond::is_full`).
+pub(super) fn is_full(link: Link) -> bool {
+    port(link).is_some_and(|port| port.full.load(Ordering::SeqCst) != 0)
 }
 
 /// Whether any port gathers.

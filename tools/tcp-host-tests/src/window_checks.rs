@@ -233,6 +233,36 @@ fn a_shut_window_whose_peer_is_gone_ends_with_etimedout() {
     assert_eq!(tcp::tcp_take_error(&flow.id), Some(crate::syscall::errno::ETIMEDOUT));
 }
 
+/// Defect: a sender with more window than a card's send queue holds offered it a frame
+/// after each that left, to be thrown away, about as many as it sent. Data and a FIN wait
+/// for room, go in order when there is some, and not at all once the far end is gone.
+#[test]
+fn data_waits_for_room_in_the_device() {
+    let _serial = harness::lock(3_950_000);
+    for batches in [None, Some(60_000)] {
+        harness::offer_batches(batches);
+        for gone in [false, true] {
+            let flow = Flow::connect(40314 + u16::from(gone) + 2 * u16::from(batches.is_some()));
+            harness::fill_device(true);
+            flow.write(3 * SMSS as usize);
+            tcp::tcp_shutdown(&flow.id, false, true);
+            for _ in 0..100 {
+                tcp::drain_deferred_tx();
+            }
+            assert_eq!(flow.sent(), vec![]);
+            if gone {
+                flow.reset();
+            }
+            harness::fill_device(false);
+            tcp::drain_deferred_tx();
+            let sent: usize = harness::take_batches(flow.id.local_port).iter().map(|batch| batch.1).sum();
+            let rest = flow.sent();
+            assert_eq!(sent + rest.iter().map(|s| s.len).sum::<usize>(), if gone { 0 } else { 3 * SMSS as usize });
+            assert_eq!(rest.last().is_some_and(|s| s.flags & harness::FIN != 0), !gone);
+        }
+    }
+}
+
 /// Output that IP refused goes when the timer finds room for it, as new data:
 /// the timeout stays, since nothing was lost.
 #[test]

@@ -78,6 +78,8 @@ const MAX_PORTS: usize = crate::net::interface::CARDS;
 /// rings' combined entries (Section 6, "Ring Control Blocks", p. 123) and
 /// fills one page.
 const SEND_RING_ENTRIES: u32 = 64;
+/// The free entries at which who waits for room in the full send ring goes on.
+const SEND_ROOM: u32 = 16;
 const STD_RING_ENTRIES: u32 = 64;
 const RETURN_RING_ENTRIES: u32 = 128;
 /// A producer ring is full one entry short of its size (Section 4, "Producer
@@ -540,6 +542,8 @@ struct Port {
     /// Return ring entries flagged in error, and the last one's error flags.
     rx_errored: u32,
     tx_ring_full: u64,
+    /// The stack was told that the send ring has no room (`note_room`).
+    full: bool,
     rx_last_error_flags: u32,
 }
 
@@ -584,6 +588,7 @@ impl Port {
             rbdi_at_init: 0,
             rx_errored: 0,
             tx_ring_full: 0,
+            full: false,
             rx_last_error_flags: 0,
         };
         port.initialize();
@@ -931,7 +936,20 @@ impl Port {
         self.send_producer = (self.send_producer + 1) % SEND_RING_ENTRIES;
         fence(Ordering::SeqCst);
         self.f.write32(MBOX_SEND_PRODUCER, self.send_producer);
+        self.note_room();
         Ok(())
+    }
+
+    /// Tell the stack when the last free entry of the send ring is taken, and when
+    /// `SEND_ROOM` are free again. Each frame that leaves interrupts, so the receive
+    /// drain gets here for it.
+    fn note_room(&mut self) {
+        let taken = (self.send_producer + SEND_RING_ENTRIES - self.send_consumer()) % SEND_RING_ENTRIES;
+        let free = SEND_RING_ENTRIES - 1 - taken;
+        let full = if self.full { free < SEND_ROOM } else { free == 0 };
+        if core::mem::replace(&mut self.full, full) != full {
+            ports::note_full(ports::Card::Bcm5720(self.slot as u8), full);
+        }
     }
 
     /// The send consumer index from the status block (Section 4, Table 14,
@@ -950,6 +968,7 @@ impl Port {
         self.f.write32(MBOX_INTERRUPT_0, 1);
         self.memory.status.set_word(0, self.memory.status.word(0) & !STATUS_WORD_UPDATED);
         fence(Ordering::SeqCst);
+        self.note_room();
         if report && !self.tx_reported && self.send_consumer() != 0
             && self.f.read32(STAT_OUT_BROADCAST) != 0 {
             self.tx_reported = true;

@@ -22,6 +22,7 @@ const PEER_WINDOW: u16 = 65535;
 static SERIAL: Mutex<()> = Mutex::new(());
 static CLOCK_MS: AtomicU64 = AtomicU64::new(0);
 static REFUSE: AtomicBool = AtomicBool::new(false);
+static FULL: AtomicBool = AtomicBool::new(false);
 static WIRE: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
 /// The largest TCP payload the route's device segments in one batch, if
 /// the route has segmentation offload (by default it has not).
@@ -38,6 +39,7 @@ pub fn lock(start_ms: u64) -> MutexGuard<'static, ()> {
     tcp::provision_packet_frames();
     CLOCK_MS.store(start_ms, Ordering::SeqCst);
     REFUSE.store(false, Ordering::SeqCst);
+    FULL.store(false, Ordering::SeqCst);
     WIRE.lock().unwrap().clear();
     *BATCH_LIMIT.lock().unwrap() = None;
     BATCHES.lock().unwrap().clear();
@@ -52,6 +54,16 @@ pub fn offer_batches(limit: Option<usize>) {
 
 pub fn batch_limit() -> Option<usize> {
     *BATCH_LIMIT.lock().unwrap()
+}
+
+/// Fill the send queue of the route's device, or make room in it. A full one says so,
+/// and what it gets all the same is thrown away: `ip_output` allows that for no data.
+pub fn fill_device(full: bool) {
+    FULL.store(full, Ordering::SeqCst);
+}
+
+pub fn device_full() -> bool {
+    FULL.load(Ordering::SeqCst)
 }
 
 /// A batch TCP handed to the route's device: refused while output is refused,
@@ -73,6 +85,7 @@ pub fn batch_output(
         "a batch left for an address no check uses"
     );
     let (header, payload) = TcpHeader::parse(segment).expect("TCP sent an unparseable batch");
+    assert!(!device_full(), "a batch for a full device");
     assert!(
         payload.len() <= limit,
         "a {}-byte batch over the {limit}-byte limit",
@@ -207,6 +220,7 @@ pub fn ip_output(
         "TCP sent a segment with a bad checksum"
     );
     let (header, payload) = TcpHeader::parse(segment).expect("TCP sent an unparseable segment");
+    assert!(!device_full() || payload.is_empty(), "data for a full device");
     WIRE.lock().unwrap().push(Sent {
         src_port: header.src_port,
         dst_port: header.dst_port,
@@ -451,6 +465,11 @@ impl Flow {
 
     /// Hand the segment to TCP as the receive path does, then run deferred
     /// output as the receive path does once it has processed its batch.
+    /// The peer resets the connection.
+    pub fn reset(&self) {
+        self.deliver(self.peer_seq, self.data_start, 0x04 | ACK, &[]);
+    }
+
     fn deliver(&self, seq: u32, ack: u32, flags: u8, options: &[u8]) {
         self.deliver_payload(seq, ack, flags, options, &[], 0);
     }
