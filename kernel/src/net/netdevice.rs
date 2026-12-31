@@ -90,6 +90,9 @@ pub const IFF_RUNNING: u16 = 0x40;
 pub const IFF_NOARP: u16 = 0x80;
 pub const IFF_PROMISC: u16 = 0x100;
 pub const IFF_ALLMULTI: u16 = 0x200;
+/// A bond, and a port of one.
+pub const IFF_MASTER: u16 = 0x400;
+pub const IFF_SLAVE: u16 = 0x800;
 pub const IFF_MULTICAST: u16 = 0x1000;
 
 const AF_INET: u16 = 2;
@@ -221,7 +224,11 @@ pub fn flags(table: &Table, link: Link, devices: &Devices) -> u16 {
     let up = table.is_up(link);
     let (fixed, running) = match link {
         Link::Loopback => (IFF_LOOPBACK, true),
-        Link::Ethernet(_) => (IFF_BROADCAST | IFF_MULTICAST, devices.of(link).carrier),
+        Link::Ethernet(_) => {
+            let bond = if table.is_bonded(link) { IFF_SLAVE } else { 0 };
+            let bond = if table.bond() == Some(link) { IFF_MASTER } else { bond };
+            (IFF_BROADCAST | IFF_MULTICAST | bond, devices.of(link).carrier)
+        }
         Link::Tunnel(_) => match table.tunnel(link) {
             Some(tunnel) if tunnel.kind == Kind::Tun => (IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST, tunnel.attached()),
             Some(tunnel) => (IFF_BROADCAST | IFF_MULTICAST, tunnel.attached()),

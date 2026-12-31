@@ -3,9 +3,9 @@
 //! `/sys/devices/virtual/net` if it is not, and `/sys/class/net` links to them.
 //!
 //! Sources (interface facts): the kernel's published ABI documents
-//! sysfs-class-net and sysfs-class-net-statistics, its operstates document,
-//! ip-tuntap(8)'s flags, and black-box reads of a Linux 7.0 container's
-//! `/sys/class/net` for `lo` and for tunnel devices. A file that says nothing
+//! sysfs-class-net and sysfs-class-net-statistics, its operstates document and
+//! its one on bonding, ip-tuntap(8)'s flags, and black-box reads of a Linux 7.0
+//! container's `/sys/class/net` for `lo`, tunnel devices, and a bond. A file that says nothing
 //! true here is not there. All are read only: rtnetlink(7) and netdevice(7)
 //! have the requests that change them.
 use super::{render, Facts, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR};
@@ -13,7 +13,7 @@ use alloc::string::String;
 use core::fmt::{self, Write};
 
 /// One interface as it is now.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Interface<'a> {
     pub index: u16,
     pub name: &'a str,
@@ -33,6 +33,36 @@ pub struct Interface<'a> {
     /// The first of `struct rtnl_link_stats64`, and 0 for what follows.
     pub statistics: [u64; 18],
     pub tunnel: Option<Tunnel>,
+    pub bond: Option<Bond<'a>>,
+}
+
+/// What takes each file's name and text.
+pub type EachFile<'a> = &'a mut dyn FnMut(&str, fmt::Arguments<'_>);
+
+/// What a bond, or a port of one, has besides.
+#[derive(Clone, Copy)]
+pub struct Bond<'a> {
+    /// The name of the bond, for a port.
+    pub master: Option<&'a str>,
+    /// Gives the files of its directory.
+    pub files: &'a dyn Fn(EachFile<'_>),
+}
+
+impl Bond<'_> {
+    fn directory(&self) -> &'static str {
+        if self.master.is_some() { "bonding_slave" } else { "bonding" }
+    }
+
+    /// What `pick` gives of the file with the number `wanted`.
+    fn file(&self, wanted: u8, mut pick: impl FnMut(&str, fmt::Arguments<'_>)) {
+        let mut at = 0;
+        (self.files)(&mut |name, text| {
+            if at == wanted {
+                pick(name, text);
+            }
+            at += 1;
+        });
+    }
 }
 
 /// What a tunnel device has besides.
@@ -143,6 +173,11 @@ pub enum Net {
     File(u16, File),
     Statistics(u16),
     Statistic(u16, u8),
+    /// The link to its bond, the directory of its settings as a bond or as a port of one,
+    /// and a file there.
+    Master(u16),
+    Bonding(u16),
+    BondFile(u16, u8),
 }
 
 /// What `pick` gives of the interface that `wanted` accepts.
@@ -162,17 +197,23 @@ impl Net {
     pub fn directory(self) -> bool {
         matches!(
             self,
-            Self::Class | Self::Cards | Self::Virtual | Self::Others | Self::Interface(_) | Self::Statistics(_)
+            Self::Class
+                | Self::Cards
+                | Self::Virtual
+                | Self::Others
+                | Self::Interface(_)
+                | Self::Statistics(_)
+                | Self::Bonding(_)
         )
     }
 
     pub fn link(self) -> bool {
-        matches!(self, Self::Link(_) | Self::Subsystem(_))
+        matches!(self, Self::Link(_) | Self::Subsystem(_) | Self::Master(_))
     }
 
     /// Inode numbers above every other one in sysfs.
     pub fn inode(self) -> u64 {
-        let of = |index: u16, slot: u64| (1 << 47) + u64::from(index) * 64 + slot;
+        let of = |index: u16, slot: u64| (1 << 47) + u64::from(index) * 128 + slot;
         match self {
             Self::Class => 0x510,
             Self::Cards => 0x511,
@@ -184,6 +225,9 @@ impl Net {
             Self::Statistics(index) => of(index, 3),
             Self::Statistic(index, which) => of(index, 4 + u64::from(which)),
             Self::File(index, file) => of(index, 32 + file as u64),
+            Self::Master(index) => of(index, 64),
+            Self::Bonding(index) => of(index, 65),
+            Self::BondFile(index, which) => of(index, 66 + u64::from(which)),
         }
     }
 
@@ -200,6 +244,14 @@ impl Net {
             Self::Interface(index) => match name {
                 "subsystem" => Some(Self::Subsystem(index)),
                 "statistics" => Some(Self::Statistics(index)),
+                "master" | "bonding" | "bonding_slave" => {
+                    let bond = |i: &Interface<'_>| i.index == index && i.bond.is_some_and(|bond| match name {
+                        "master" => bond.master.is_some(),
+                        name => bond.directory() == name,
+                    });
+                    find(facts, &bond, |_| ()).ok()?;
+                    Some(if name == "master" { Self::Master(index) } else { Self::Bonding(index) })
+                }
                 _ => {
                     let &(_, file) = FILES.iter().find(|(n, _)| *n == name)?;
                     has(index, file).then_some(Self::File(index, file))
@@ -207,6 +259,20 @@ impl Net {
             },
             Self::Statistics(index) => {
                 STATISTICS.iter().position(|n| *n == name).map(|which| Self::Statistic(index, which as u8))
+            }
+            Self::Bonding(index) => {
+                let (mut at, mut found) = (0, None);
+                facts.interfaces(&mut |i| {
+                    if let Some(bond) = i.bond.filter(|_| i.index == index) {
+                        (bond.files)(&mut |file, _| {
+                            if file == name {
+                                found = Some(Self::BondFile(index, at));
+                            }
+                            at += 1;
+                        });
+                    }
+                });
+                found
             }
             _ => None,
         }
@@ -233,12 +299,21 @@ impl Net {
                 facts.interfaces(&mut |i| {
                     if i.index == index {
                         FILES.iter().filter(|(_, file)| file.of(i)).for_each(|(name, _)| add(name));
+                        if let Some(bond) = i.bond {
+                            add(bond.directory());
+                            bond.master.into_iter().for_each(|_| add("master"));
+                        }
                     }
                 });
                 add("statistics");
                 add("subsystem");
             }
             Self::Statistics(_) => STATISTICS.iter().for_each(|name| add(name)),
+            Self::Bonding(index) => facts.interfaces(&mut |i| {
+                if let Some(bond) = i.bond.filter(|_| i.index == index) {
+                    (bond.files)(&mut |name, _| add(name));
+                }
+            }),
             _ => return Err(ENOTDIR),
         }
         result
@@ -254,6 +329,10 @@ impl Net {
                 let real = find(facts, &|i| i.index == index, |i| i.real)?;
                 render(format_args!("../../../{}class/net", if real { "" } else { "../" }))
             }
+            Self::Master(index) => find(facts, &|i| i.index == index, |i| {
+                let master = i.bond.and_then(|bond| bond.master).ok_or(ENOENT)?;
+                render(format_args!("../../virtual/net/{master}"))
+            })?,
             _ => Err(ENOENT),
         }
     }
@@ -273,6 +352,11 @@ impl Net {
             Self::Statistic(index, which) => on(index, &mut |i| {
                 let count = i.statistics.get(usize::from(which)).unwrap_or(&0);
                 writeln!(out, "{count}").map_err(|_| ENOMEM)
+            }),
+            Self::BondFile(index, which) => on(index, &mut |i| {
+                let mut written = Err(ENOENT);
+                i.bond.ok_or(ENOENT)?.file(which, |_, text| written = out.write_fmt(text).map_err(|_| ENOMEM));
+                written
             }),
             _ => Err(EISDIR),
         }

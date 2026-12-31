@@ -6,11 +6,12 @@
 //!
 //! Not done, and refused in words: other tables than the main one, more than one
 //! gateway for a route, a route's own source address and metrics, and links that
-//! are made. Only a tunnel device can be removed. `notices.rs` tells who listens of
-//! changes.
+//! are made, but for one bond (`bond.rs`). Only that and a tunnel device can be removed.
+//! `notices.rs` tells who listens of changes.
 
 use alloc::vec::Vec;
 
+use super::bonding::{self, Shown};
 use super::interface::{self, Link, Names, Present, Table, Toward};
 use super::link_layer::ARPHRD_ETHER;
 use super::ip::Ip;
@@ -19,7 +20,7 @@ use super::netdevice::{self, IFREQ_SIZE};
 use super::netlink::*;
 use super::own6::{self, Lifetimes, Manual, Mode};
 use super::router6::{self, Hop};
-use super::{arp, control, inet6, ndisc, notices, tunnel};
+use super::{arp, bond, control, inet6, ndisc, notices, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
     EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
@@ -142,8 +143,7 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         (false, index, _) => Some(link(index)?),
     };
     list_links(ask.statistics, &mut |row| {
-        let wanted = !ask.nothing && (!ask.tunnels || row.tunnel.is_some());
-        if wanted && one.is_none_or(|one| one.index() == row.index) {
+        if one.map_or_else(|| ask.wants(&row), |one| one.index() == row.index) {
             row.write(answer, request);
         }
     });
@@ -154,6 +154,7 @@ fn links(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
     let devices = control::devices();
     let names = control::names();
+    let master = with_table(|table| table.bond()).map_or(0, |bond| bond.index());
     for link in names.links().filter(|link| netdevice::present(*link, &devices).is_ok()) {
         let device = devices.of(link);
         let (flags, mtu, tunnel) =
@@ -165,11 +166,18 @@ pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
         let loopback = link == Link::Loopback;
         let is_up = flags & u32::from(netdevice::IFF_UP) != 0;
         let carrier = loopback || tunnel.map_or(device.carrier, |tunnel| tunnel.attached());
+        let bond = if link.index() == master || flags & u32::from(netdevice::IFF_SLAVE) != 0 {
+            bond::shown(link)
+        } else {
+            None
+        };
         each(LinkRow {
             index: link.index(),
             name: *names.get(link),
             loopback,
             tunnel,
+            bond,
+            master: if matches!(bond, Some(Shown::Port { .. })) { master } else { 0 },
             flags: flags | if is_up && carrier { IFF_LOWER_UP } else { 0 },
             mtu,
             mtu_range: match tunnel {
@@ -197,24 +205,60 @@ fn asked_link(ask: &LinkRequest) -> Result<Link, Refusal> {
     if ask.index == 0 { named(&control::names()).ok_or(ENODEV.into()) } else { link(ask.index) }
 }
 
-/// Take away a tunnel device, with its addresses and its routes. The program that has
-/// it keeps its descriptor, which has no device then.
+/// Take away the bond or a tunnel device, with its addresses and its routes. The program
+/// that has a tunnel device keeps its descriptor, which has no device then.
 fn delete_link(request: &Request) -> Result<(), Refusal> {
     let link = asked_link(&LinkRequest::read(request)?)?;
+    if with_table(|table| table.bond()) == Some(link) {
+        return bond::remove(link).map_err(refusal);
+    }
     if !matches!(link, Link::Tunnel(_)) {
-        return Err(unsupported("Only a tunnel device can be removed here"));
+        return Err(unsupported("Only a bond and a tunnel device can be removed here"));
     }
     Ok(tunnel::remove(link)?)
 }
 
-/// Set an interface's MTU, its name, its address, and whether it is up, as the
-/// requests of netdevice(7) do.
+fn refusal((errno, why): bonding::Refused) -> Refusal {
+    Refusal { errno, why }
+}
+
+/// The options that `ask` has for a bond, in its order.
+fn bond_options(ask: &LinkRequest) -> Vec<bonding::Change> {
+    ask.options.iter().flatten().copied().collect()
+}
+
+/// Make the bond that `ask` describes, and set what else it asks for.
+fn make_bond(ask: &LinkRequest) -> Result<(), Refusal> {
+    let name = ask.name.unwrap_or([0; interface::IFNAMSIZ]);
+    let link = bond::make(&name, &bond_options(ask)).map_err(refusal)?;
+    // There is none that is half as it was asked for.
+    set(&LinkRequest { index: link.index(), name: None, sort: Sort::Any, ..*ask }, link).inspect_err(|_| {
+        let _ = bond::remove(link);
+    })
+}
+
+/// Change a link, or make the bond.
 fn set_link(request: &Request) -> Result<(), Refusal> {
     let ask = LinkRequest::read(request)?;
-    let link = match asked_link(&ask) {
-        Err(_) if request.flags & CREATE != 0 => return Err(unsupported("No link can be made here")),
-        found => found?,
-    };
+    let unnamed = ask.index == 0 && ask.name.is_none();
+    match asked_link(&ask) {
+        Err(_) if request.flags & CREATE != 0 && (ask.name.is_some() || unnamed) => match ask.sort {
+            Sort::Bond => make_bond(&ask),
+            _ => Err(unsupported("Only a bond can be made here")),
+        },
+        Ok(_) if request.flags & (CREATE | EXCLUSIVE) == CREATE | EXCLUSIVE => Err(EEXIST.into()),
+        found => set(&ask, found?),
+    }
+}
+
+/// Set an interface's MTU, its name, its address, and whether it is up, as the
+/// requests of netdevice(7) do, the bond that it is a port of, and a bond's options.
+fn set(ask: &LinkRequest, link: Link) -> Result<(), Refusal> {
+    match ask.sort {
+        Sort::Any => {}
+        Sort::Bond => bond::change(link, &bond_options(ask)).map_err(refusal)?,
+        _ => return Err(unsupported("Only a bond's options can be set here")),
+    }
     let devices = control::devices();
     let ioctl = |request: u64, data: &[u8]| {
         let mut ifreq = [0; IFREQ_SIZE];
@@ -238,8 +282,18 @@ fn set_link(request: &Request) -> Result<(), Refusal> {
     if let Some(name) = ask.name.filter(|_| ask.index != 0) {
         ioctl(netdevice::SIOCSIFNAME, &name)?;
     }
-    if ask.change & up != 0 {
-        ioctl(netdevice::SIOCSIFFLAGS, &((ask.flags & up) as u16).to_ne_bytes())?;
+    let set_up = |to: u32| ioctl(netdevice::SIOCSIFFLAGS, &((ask.flags & to) as u16).to_ne_bytes());
+    // A link joins a bond while it is down.
+    let first = ask.flags & up == 0;
+    if ask.change & up != 0 && first {
+        set_up(up)?;
+    }
+    if let Some(master) = ask.master {
+        let master = if master == 0 { None } else { Some(self::link(master as i32)?) };
+        bond::set_master(link, master).map_err(refusal)?;
+    }
+    if ask.change & up != 0 && !first {
+        set_up(up)?;
     }
     Ok(())
 }

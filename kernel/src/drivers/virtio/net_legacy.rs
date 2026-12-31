@@ -99,7 +99,7 @@ struct Unit {
 }
 
 /// The devices this drives, at most.
-const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+const MAX_UNITS: usize = crate::net::interface::CARDS;
 
 static UNITS: [Unit; MAX_UNITS] =
     [const { Unit { shared: Once::new(), queues: Mutex::new(None) } }; MAX_UNITS];

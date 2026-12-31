@@ -44,6 +44,13 @@ mod counters;
 mod interface_checks;
 #[path = "tunnel_checks.rs"]
 mod tunnel_checks;
+#[path = "../../../kernel/src/net/lacp.rs"]
+mod lacp;
+#[allow(dead_code)] // netlink and /proc read the rest.
+#[path = "../../../kernel/src/net/bonding.rs"]
+mod bonding;
+#[path = "bond_checks.rs"]
+mod bond_checks;
 #[allow(dead_code)] // IP output sets Don't Fragment itself.
 #[path = "../../../kernel/src/net/fragment.rs"]
 mod fragment;

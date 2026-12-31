@@ -8,7 +8,8 @@
 
 use alloc::vec::Vec;
 
-use super::interface::{self, Kind, Name, Tunnel, IFNAMSIZ};
+use super::bonding::{Change, Shown};
+use super::interface::{self, Kind, Link, Name, Tunnel, IFNAMSIZ};
 use super::ip::Ip;
 use super::ipv6;
 use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
@@ -522,6 +523,8 @@ const SKIP_STATISTICS: u32 = 8;
 // (`IFLA_TUN_*`).
 const IFLA_INFO_KIND: u16 = 1;
 const IFLA_INFO_DATA: u16 = 2;
+const IFLA_INFO_SLAVE_KIND: u16 = 4;
+const IFLA_INFO_SLAVE_DATA: u16 = 5;
 const IFLA_TUN_OWNER: u16 = 1;
 const IFLA_TUN_GROUP: u16 = 2;
 const IFLA_TUN_TYPE: u16 = 3;
@@ -531,6 +534,92 @@ const IFLA_TUN_PERSIST: u16 = 6;
 const IFLA_TUN_MULTI_QUEUE: u16 = 7;
 /// The kind of link that tunnel devices are, TAPs too.
 const TUNNELS: &[u8] = b"tun";
+// What is in the data for a bond (`IFLA_BOND_*`), in IFLA_BOND_AD_INFO there, and for a port
+// of one (`IFLA_BOND_SLAVE_*`).
+const IFLA_BOND_MODE: u16 = 1;
+const IFLA_BOND_ACTIVE_SLAVE: u16 = 2;
+const IFLA_BOND_MIIMON: u16 = 3;
+const IFLA_BOND_UPDELAY: u16 = 4;
+const IFLA_BOND_DOWNDELAY: u16 = 5;
+const IFLA_BOND_USE_CARRIER: u16 = 6;
+const IFLA_BOND_PRIMARY: u16 = 11;
+const IFLA_BOND_XMIT_HASH_POLICY: u16 = 14;
+const IFLA_BOND_MIN_LINKS: u16 = 18;
+const IFLA_BOND_AD_LACP_RATE: u16 = 21;
+const IFLA_BOND_AD_SELECT: u16 = 22;
+const IFLA_BOND_AD_INFO: u16 = 23;
+const IFLA_BOND_AD_LACP_ACTIVE: u16 = 29;
+const IFLA_BOND_AD_INFO_AGGREGATOR: u16 = 1;
+const IFLA_BOND_AD_INFO_NUM_PORTS: u16 = 2;
+const IFLA_BOND_AD_INFO_ACTOR_KEY: u16 = 3;
+const IFLA_BOND_AD_INFO_PARTNER_KEY: u16 = 4;
+const IFLA_BOND_AD_INFO_PARTNER_MAC: u16 = 5;
+const IFLA_BOND_SLAVE_STATE: u16 = 1;
+const IFLA_BOND_SLAVE_MII_STATUS: u16 = 2;
+const IFLA_BOND_SLAVE_LINK_FAILURE_COUNT: u16 = 3;
+const IFLA_BOND_SLAVE_PERM_HWADDR: u16 = 4;
+const IFLA_BOND_SLAVE_AD_AGGREGATOR_ID: u16 = 6;
+const IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE: u16 = 7;
+const IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE: u16 = 8;
+const BONDS: &[u8] = b"bond";
+
+/// What kind of link a request is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    /// It names none.
+    Any,
+    Tunnel,
+    Bond,
+    BondPort,
+    /// One that this host has not.
+    Other,
+}
+
+/// As many options of a bond as one request changes.
+pub type BondOptions = [Option<Change>; 10];
+
+/// The options in IFLA_INFO_DATA.
+fn bond_options(data: &[u8]) -> Result<BondOptions, Refusal> {
+    let mut options = [None; 10];
+    let mut free = options.iter_mut();
+    for (kind, value) in Attributes(data).iter() {
+        let number = match *value {
+            [byte] => byte.into(),
+            [a, b, c, d] => u32::from_ne_bytes([a, b, c, d]),
+            _ => return Err(malformed("An option of a bond has a length of its own")),
+        };
+        // An index is that of a card's port; another's is no port of the bond.
+        let port = || match number as i32 {
+            0 => Ok(None),
+            index => (0..interface::MAX_PORTS as u8)
+                .find(|port| Link::Ethernet(*port).index() == index)
+                .map(Some)
+                .ok_or(malformed("That link is no port of the bond")),
+        };
+        let option = match kind {
+            IFLA_BOND_MODE => Change::Mode(number),
+            IFLA_BOND_ACTIVE_SLAVE => Change::Active(port()?),
+            IFLA_BOND_MIIMON => Change::Monitor(number),
+            IFLA_BOND_UPDELAY => Change::UpDelay(number),
+            IFLA_BOND_DOWNDELAY => Change::DownDelay(number),
+            IFLA_BOND_PRIMARY => Change::Primary(port()?),
+            IFLA_BOND_XMIT_HASH_POLICY => Change::Hash(number),
+            IFLA_BOND_MIN_LINKS => Change::LeastLinks(number),
+            IFLA_BOND_AD_LACP_RATE => Change::Fast(number),
+            IFLA_BOND_AD_SELECT => Change::Select(number),
+            // The card's word is all there is, and this end always speaks first.
+            IFLA_BOND_USE_CARRIER | IFLA_BOND_AD_LACP_ACTIVE if number == 1 => continue,
+            _ => {
+                return Err(unsupported(
+                    "Only a bond's mode, active_slave, miimon, updelay, downdelay, primary, \
+                     xmit_hash_policy, min_links, lacp_rate, and ad_select can be set here",
+                ))
+            }
+        };
+        *free.next().ok_or(malformed("An option of a bond is there twice"))? = Some(option);
+    }
+    Ok(options)
+}
 
 /// RFC 2863's states of a link.
 pub const OPERATIONAL_UNKNOWN: u8 = 0;
@@ -551,10 +640,12 @@ pub struct LinkRequest {
     pub statistics: bool,
     /// Its new hardware address.
     pub mac: Option<[u8; 6]>,
-    /// It asks for the tunnel devices alone.
-    pub tunnels: bool,
-    /// It asks for the links of another one, or of another kind, and there are none.
-    pub nothing: bool,
+    /// It is about links of this kind, to be made, changed, or listed.
+    pub sort: Sort,
+    pub options: BondOptions,
+    /// The index of the bond that the link is to be a port of, or whose ports are asked for,
+    /// and 0 for none.
+    pub master: Option<u32>,
 }
 
 impl LinkRequest {
@@ -567,8 +658,8 @@ impl LinkRequest {
         let (fixed, attributes) = Attributes::after(body, LINK_HEADER)?;
         if matches!(request.kind, NEW_LINK | SET_LINK) {
             attributes.only(
-                &[IFLA_IFNAME, IFLA_MTU, IFLA_ADDRESS, IFLA_EXT_MASK],
-                "Only a link's name, its MTU, its address, and whether it is up can be set here",
+                &[IFLA_IFNAME, IFLA_MTU, IFLA_ADDRESS, IFLA_EXT_MASK, IFLA_MASTER, IFLA_LINKINFO],
+                "Only a link's name, its MTU, its address, its bond, and whether it is up can be set here",
             )?;
         }
         let name = match attributes.name(IFLA_IFNAME)? {
@@ -576,15 +667,43 @@ impl LinkRequest {
             None => attributes.name(IFLA_ALT_IFNAME)?,
         };
         let shown = attributes.number(IFLA_EXT_MASK)?.unwrap_or(0) & SKIP_STATISTICS == 0;
-        let kind = attributes.get(IFLA_LINKINFO).map(|info| Attributes(info).get(IFLA_INFO_KIND).unwrap_or(&[]));
-        let tunnels = kind.is_some_and(|kind| kind.split(|&byte| byte == 0).next() == Some(TUNNELS));
-        let nothing = attributes.number(IFLA_MASTER)?.is_some_and(|master| master != 0) || kind.is_some() && !tunnels;
+        let mut options = [None; 10];
+        let sort = match attributes.get(IFLA_LINKINFO).map(Attributes) {
+            None => Sort::Any,
+            Some(info) => {
+                let is = |kind, name| info.get(kind).and_then(|kind| kind.split(|&byte| byte == 0).next()) == Some(name);
+                if is(IFLA_INFO_KIND, BONDS) {
+                    options = bond_options(info.get(IFLA_INFO_DATA).unwrap_or(&[]))?;
+                    Sort::Bond
+                } else if is(IFLA_INFO_KIND, TUNNELS) {
+                    Sort::Tunnel
+                } else if is(IFLA_INFO_SLAVE_KIND, BONDS) {
+                    Sort::BondPort
+                } else {
+                    Sort::Other
+                }
+            }
+        };
+        let master = attributes.number(IFLA_MASTER)?;
         let mac = attributes.get(IFLA_ADDRESS).map(hardware).transpose()?;
         let (flags, change) = (word(fixed, 8), word(fixed, 12));
         // As Linux did, 0 changes all that `flags` has.
         let change = if change == 0 { flags } else { change };
         let index = word(fixed, 4) as i32;
-        Ok(Self { index, name, flags, change, mtu: attributes.number(IFLA_MTU)?, statistics: shown, mac, tunnels, nothing })
+        let mtu = attributes.number(IFLA_MTU)?;
+        Ok(Self { index, name, flags, change, mtu, statistics: shown, mac, sort, options, master })
+    }
+
+    /// Whether it asks for `row`, when it asks for more than one.
+    pub fn wants(&self, row: &LinkRow) -> bool {
+        self.master.is_none_or(|master| master == 0 || row.master as u32 == master)
+            && match self.sort {
+                Sort::Any => true,
+                Sort::Tunnel => row.tunnel.is_some(),
+                Sort::Bond => matches!(row.bond, Some(Shown::Bond { .. })),
+                Sort::BondPort => matches!(row.bond, Some(Shown::Port { .. })),
+                Sort::Other => false,
+            }
     }
 }
 
@@ -596,6 +715,9 @@ pub struct LinkRow {
     pub loopback: bool,
     /// It is a tunnel device, with these settings.
     pub tunnel: Option<Tunnel>,
+    /// It is a bond, or a port of the one with the index `master`.
+    pub bond: Option<Shown>,
+    pub master: i32,
     pub flags: u32,
     pub mtu: u32,
     /// The least and the most it can be.
@@ -665,6 +787,12 @@ impl LinkRow {
             if let Some(tunnel) = &self.tunnel {
                 m.nested(IFLA_LINKINFO, |m| tunnel_info(m, tunnel));
             }
+            if self.master != 0 {
+                m.number(IFLA_MASTER, self.master as u32);
+            }
+            if let Some(bond) = &self.bond {
+                m.nested(IFLA_LINKINFO, |m| bond_info(m, bond));
+            }
             if let Some(counts) = self.statistics {
                 let mut bytes = [0; 25 * 8];
                 for (to, count) in bytes.chunks_mut(8).zip(counts) {
@@ -695,6 +823,66 @@ fn tunnel_info(m: &mut Writer, tunnel: &Tunnel) {
             m.attribute(kind, &[set.into()]);
         }
     });
+}
+
+/// What it tells of a bond, or of a port of one.
+fn bond_info(m: &mut Writer, bond: &Shown) {
+    let index = |port| Link::Ethernet(port).index() as u32;
+    match *bond {
+        Shown::Bond { settings, active, group, .. } => {
+            m.text(IFLA_INFO_KIND, BONDS);
+            m.nested(IFLA_INFO_DATA, |m| {
+                for (kind, value) in [
+                    (IFLA_BOND_MODE, settings.mode as u8),
+                    (IFLA_BOND_USE_CARRIER, 1),
+                    (IFLA_BOND_XMIT_HASH_POLICY, settings.hash as u8),
+                    (IFLA_BOND_AD_LACP_ACTIVE, 1),
+                    (IFLA_BOND_AD_LACP_RATE, settings.fast.into()),
+                    (IFLA_BOND_AD_SELECT, settings.select as u8),
+                ] {
+                    m.attribute(kind, &[value]);
+                }
+                for (kind, value) in [
+                    (IFLA_BOND_ACTIVE_SLAVE, active.map(index)),
+                    (IFLA_BOND_MIIMON, Some(settings.monitor)),
+                    (IFLA_BOND_UPDELAY, Some(settings.up_delay)),
+                    (IFLA_BOND_DOWNDELAY, Some(settings.down_delay)),
+                    (IFLA_BOND_PRIMARY, settings.primary.map(index)),
+                    (IFLA_BOND_MIN_LINKS, Some(settings.least_links)),
+                ] {
+                    if let Some(value) = value {
+                        m.number(kind, value);
+                    }
+                }
+                let Some((number, ports, group)) = group else { return };
+                m.nested(IFLA_BOND_AD_INFO, |m| {
+                    for (kind, value) in [
+                        (IFLA_BOND_AD_INFO_AGGREGATOR, number),
+                        (IFLA_BOND_AD_INFO_NUM_PORTS, ports),
+                        (IFLA_BOND_AD_INFO_ACTOR_KEY, group.key),
+                        (IFLA_BOND_AD_INFO_PARTNER_KEY, group.partner_key),
+                    ] {
+                        m.attribute(kind, &value.to_ne_bytes());
+                    }
+                    m.attribute(IFLA_BOND_AD_INFO_PARTNER_MAC, &group.partner);
+                });
+            });
+        }
+        Shown::Port { carries, mii, failures, mac, group } => {
+            m.text(IFLA_INFO_SLAVE_KIND, BONDS);
+            m.nested(IFLA_INFO_SLAVE_DATA, |m| {
+                // BOND_STATE_ACTIVE, or BOND_STATE_BACKUP.
+                m.attribute(IFLA_BOND_SLAVE_STATE, &[(!carries).into()]);
+                m.attribute(IFLA_BOND_SLAVE_MII_STATUS, &[mii]);
+                m.number(IFLA_BOND_SLAVE_LINK_FAILURE_COUNT, failures);
+                m.attribute(IFLA_BOND_SLAVE_PERM_HWADDR, &mac);
+                let Some((number, actor, partner)) = group else { return };
+                m.attribute(IFLA_BOND_SLAVE_AD_AGGREGATOR_ID, &number.to_ne_bytes());
+                m.attribute(IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE, &[actor]);
+                m.attribute(IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE, &u16::from(partner).to_ne_bytes());
+            });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

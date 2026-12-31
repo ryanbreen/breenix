@@ -87,10 +87,11 @@ fn a_new_device_gets_the_name_and_number_that_linux_gives() {
     }
     let whole = *b"0123456789abcdef";
     let (link, _) = table.attach(&whole, TUN, MAC, &root()).unwrap();
-    assert_eq!((named(&table, link), link.index()), ("0123456789abcde", 3));
+    // 3 is the number of a bond, which can come later.
+    assert_eq!((named(&table, link), link.index()), ("0123456789abcde", 4));
     // An index is not given again while there are others.
     assert!(close(&mut table, link));
-    assert_eq!(attach(&mut table, "", TUN).unwrap().0.index(), 4);
+    assert_eq!(attach(&mut table, "", TUN).unwrap().0.index(), 5);
 }
 
 #[test]

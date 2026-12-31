@@ -110,7 +110,22 @@ pub mod ports {
             _ => Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x57]),
         }
     }
+    pub fn is_bonded(_: Link) -> bool {
+        false
+    }
 }
+/// There is none here; net-host-tests checks one.
+pub mod bond {
+    pub fn run_due() -> Option<u64> {
+        None
+    }
+}
+#[allow(dead_code)] // Only what netlink tells of a bond is used.
+#[path = "../../../kernel/src/net/bonding.rs"]
+pub mod bonding;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/lacp.rs"]
+mod lacp;
 #[path = "../../../kernel/src/net/counters.rs"]
 pub mod counters;
 #[allow(dead_code)]

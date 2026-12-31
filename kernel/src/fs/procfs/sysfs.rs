@@ -122,11 +122,24 @@ impl Facts for Live {
 
     fn interfaces(&self, each: &mut dyn FnMut(&layout::Interface<'_>)) {
         use crate::net::interface::text;
+        let bond = crate::net::bond::name();
+        let names = crate::net::control::names();
         crate::net::rtnetlink::list_links(true, &mut |row| {
+            use crate::net::bonding::Shown;
+            let port_name = |port| *names.get(crate::net::interface::Link::Ethernet(port));
+            let files = |shown: Shown| {
+                let port_name = &port_name;
+                move |file: &mut dyn FnMut(&str, core::fmt::Arguments<'_>)| shown.files(row.carrier, port_name, file)
+            };
+            let files = row.bond.map(files);
             each(&layout::Interface {
+                bond: files.as_ref().map(|files| layout::Bond {
+                    master: bond.as_ref().filter(|_| row.master != 0).and_then(|name| core::str::from_utf8(text(name)).ok()),
+                    files,
+                }),
                 index: row.index as u16,
                 name: core::str::from_utf8(text(&row.name)).unwrap_or(""),
-                real: !row.loopback && row.tunnel.is_none(),
+                real: !row.loopback && row.tunnel.is_none() && !matches!(row.bond, Some(Shown::Bond { .. })),
                 hardware: row.hardware(),
                 addresses: row.addresses(),
                 flags: row.flags as u16,
