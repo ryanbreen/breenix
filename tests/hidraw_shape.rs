@@ -17,7 +17,7 @@ mod queues;
 #[path = "../kernel/src/drivers/hid_boot/raw.rs"]
 mod raw;
 
-use queues::{Line, Outgoing, Readers, Refusal, MOST_OUTGOING};
+use queues::{Line, Outgoing, Readers, Refusal, MOST_OUTGOING, PAUSE_NS};
 use raw::Shape;
 
 /// The report descriptor of CTAP 2.1, section 11.2.8.1: reports of 64 bytes each way.
@@ -67,6 +67,10 @@ fn a_security_key_and_a_tablet_are_for_programs_and_what_types_or_moves_is_not()
     assert!(for_programs(&[&kept(8), &SECURITY_KEY[..]].concat()));
     assert!(!for_programs(&[&kept(9), &SECURITY_KEY[..]].concat()));
     assert!(!for_programs(&[&[0xb4], &SECURITY_KEY[..]].concat()));
+    // Whichever of two pages a reader takes for the usage, a keyboard is one.
+    for pages in [[1, 7], [7, 1]] {
+        assert!(!for_programs(&[0x05, pages[0], 0x09, 6, 0x05, pages[1], 0xa1, 1, 0xc0]), "{pages:?}");
+    }
     // The usage may name its own page, and the page may be restored (6.2.2.7).
     assert!(!for_programs(&[0x05, 0x0c, 0x0b, 6, 0, 1, 0, 0xa1, 1, 0xc0]));
     assert!(!for_programs(&[0x05, 1, 0xa4, 0x05, 0x0c, 0xb4, 0x09, 6, 0xa1, 1, 0xc0]));
@@ -126,13 +130,13 @@ fn a_device_that_never_answers_holds_its_other_interface_up_once() {
     let mut trb = 0;
     let (mut sent, mut failed) = (Vec::new(), Vec::new());
     for report in 0..MOST_OUTGOING {
-        waiting[0].add(report).unwrap();
-        waiting[1].add(report).unwrap();
+        waiting[0].add(report, 0).unwrap();
+        waiting[1].add(report, 0).unwrap();
     }
-    assert_eq!(waiting[0].add(99), Err(Refusal::Full));
+    assert_eq!(waiting[0].add(99, 0), Err(Refusal::Full));
     for now in 0..200 {
         if let Some(((interface, report), _)) = line.overdue(now) {
-            waiting[interface].unanswered();
+            waiting[interface].unanswered(now);
             failed.push(report);
             failed.extend(core::iter::from_fn(|| waiting[interface].next()));
         }
@@ -158,8 +162,29 @@ fn a_device_that_never_answers_holds_its_other_interface_up_once() {
     let steps: Vec<u64> = sent.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
     assert_eq!(steps.iter().filter(|step| **step != 1).collect::<Vec<_>>(), [&(1 + PATIENCE)]);
     // It is sent nothing more until it says something.
-    assert_eq!(waiting[0].add(1), Err(Refusal::Silent));
+    assert_eq!(waiting[0].add(1, 200), Err(Refusal::Silent));
     waiting[0].answered();
-    assert_eq!(waiting[0].add(1), Ok(()));
+    assert_eq!(waiting[0].add(1, 200), Ok(()));
     assert_eq!(line.ended(1), None, "an event of nobody's report ends none");
+}
+
+#[test]
+fn a_silent_device_gets_one_report_after_each_pause() {
+    let mut waiting = Outgoing::new().unwrap();
+    waiting.unanswered(5);
+    assert_eq!(waiting.add('a', 4 + PAUSE_NS), Err(Refusal::Silent));
+    let mut now = 5 + PAUSE_NS;
+    for trial in ['b', 'c'] {
+        assert_eq!(waiting.add(trial, now), Ok(()));
+        // The others wait for what becomes of it.
+        assert_eq!(waiting.add('d', now + 1), Err(Refusal::Silent));
+        assert_eq!(waiting.next(), Some(trial));
+        waiting.unanswered(now + 2);
+        assert_eq!(waiting.add('e', now + 1 + PAUSE_NS), Err(Refusal::Silent));
+        now += 2 + PAUSE_NS;
+    }
+    // The device takes this one, and no longer has to be spared.
+    assert_eq!(waiting.add('f', now), Ok(()));
+    waiting.answered();
+    assert_eq!([waiting.add('g', now), waiting.add('h', now)], [Ok(()); 2]);
 }
