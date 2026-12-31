@@ -172,7 +172,7 @@ impl Net {
 
     /// Inode numbers above every other one in sysfs.
     pub fn inode(self) -> u64 {
-        let of = |index: u16, slot: u64| (1 << 48) + u64::from(index) * 64 + slot;
+        let of = |index: u16, slot: u64| (1 << 47) + u64::from(index) * 64 + slot;
         match self {
             Self::Class => 0x510,
             Self::Cards => 0x511,

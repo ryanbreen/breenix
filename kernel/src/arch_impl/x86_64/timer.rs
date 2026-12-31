@@ -9,6 +9,7 @@
 
 #![allow(dead_code)] // HAL module - complete API for x86_64 timer operations
 
+use super::tsc_rate::{Interval, PERIOD_TICKS, PIT_HZ};
 use crate::arch_impl::traits::TimerOps;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -121,9 +122,6 @@ unsafe fn inb(port: u16) -> u8 {
     value
 }
 
-/// PIT input clock, in Hz.
-const PIT_HZ: u64 = 1_193_182;
-
 /// Calibrate TSC frequency using the PIT as a reference.
 ///
 /// This function uses the PIT's known frequency to measure how many
@@ -144,76 +142,18 @@ pub fn calibrate() {
             frequency_hz / 1_000_000,
             frequency_hz
         );
-        if let Some((port, wide)) = super::platform::pm_timer() {
-            // SAFETY: the FADT names the port as the PM timer's.
-            KVM_PM_START.call_once(|| unsafe { pm_reading(port, wide) });
-        }
+        begin_correction("KVM");
         log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
         return;
     }
 
-    // PIT channel 2 runs as a square wave of ~50 ms periods, and the TSC times
-    // its rising edges. An edge is seen between the last poll that read OUT low
-    // and the first that read it high; a port access is a VM exit of tens of
-    // microseconds on the x86 gate, so one edge is known to within one poll.
-    // Timing whole periods between two edges found the same way cancels the
-    // exit's own latency, and spreading the edges five or six periods apart
-    // divides the remaining error by the span: a single 50 ms countdown timed
-    // from its starting write left the kernel up to 1100 ppm off the host.
-    const PERIOD_TICKS: u16 = 59660;
-    const MIN_PERIODS: usize = 5;
-    // Collections refused for a polling gap before calibration gives up.
-    const ATTEMPTS: u32 = 8;
-
     log::info!("Calibrating TSC frequency using PIT...");
 
-    // The edges are counted, not the periods between them, so the collection
-    // is only usable if no rising edge went unseen. OUT stays low for half a
-    // period, and an edge is missed only when no poll falls inside that low
-    // half, so an interval that hides an edge holds a gap over half a period.
-    // Requiring the longest gap after the first edge to stay under a quarter
-    // of the shortest interval therefore refuses any collection in which one
-    // interval missed an edge while another did not, and any in which every
-    // interval missed exactly one; it cannot see every interval missing two
-    // or more. A refused collection, whose virtual CPU was descheduled for a
-    // long gap, is taken again.
-    let mut attempt = 0;
-    let edges = loop {
-        attempt += 1;
-        let Some((edges, max_gap)) = (unsafe { pit_rising_edges(PERIOD_TICKS) }) else {
-            panic!("TSC calibration observed no PIT channel 2 square wave");
-        };
-        let shortest = edges.windows(2).map(|pair| pair[1].at - pair[0].at).min().unwrap_or(0);
-        if max_gap.saturating_mul(4) < shortest {
-            break edges;
-        }
-        log::warn!(
-            "TSC calibration attempt {} refused: a {}-cycle gap between PIT polls could hide an edge (shortest interval {})",
-            attempt,
-            max_gap,
-            shortest
-        );
-        if attempt == ATTEMPTS {
-            panic!("TSC calibration could not observe every PIT edge in {} attempts", ATTEMPTS);
-        }
+    let mut seen = [Interval::default(); EDGES - 1];
+    let Some(measured) = by_pit(&mut seen) else {
+        return go_on_roughly(&seen);
     };
-
-    // The two edges at least MIN_PERIODS apart whose times are known most
-    // tightly: a virtual CPU descheduled across an edge widens that edge.
-    let mut best = (0, MIN_PERIODS);
-    for first in 0..edges.len() {
-        for last in first + MIN_PERIODS..edges.len() {
-            let width = edges[first].width + edges[last].width;
-            if width < edges[best.0].width + edges[best.1].width {
-                best = (first, last);
-            }
-        }
-    }
-    let (first, last) = (edges[best.0], edges[best.1]);
-    let periods = (best.1 - best.0) as u64;
-    let tsc_elapsed = last.at - first.at;
-    let pit_ticks = periods * PERIOD_TICKS as u64;
-    let measured_hz = tsc_elapsed * PIT_HZ / pit_ticks;
+    let measured_hz = measured.hz;
 
     // The rate the processor states (CPUID 15H/16H) is taken when the PIT
     // measurement agrees with it; otherwise the measurement is the rate.
@@ -222,7 +162,7 @@ pub fn calibrate() {
     let frequency_hz = chosen.hz;
 
     TSC_FREQUENCY_HZ.store(frequency_hz, Ordering::SeqCst);
-    TSC_BASE.store(first.at, Ordering::SeqCst);
+    TSC_BASE.store(measured.first, Ordering::SeqCst);
     TSC_CALIBRATED.store(true, Ordering::SeqCst);
 
     log::info!(
@@ -232,10 +172,10 @@ pub fn calibrate() {
     );
     log::info!(
         "TSC cycles over {} PIT periods ({} ms): {} (within {})",
-        periods,
-        pit_ticks * 1000 / PIT_HZ,
-        tsc_elapsed,
-        first.width + last.width
+        measured.periods,
+        measured.periods * u64::from(PERIOD_TICKS) * 1000 / PIT_HZ,
+        measured.cycles,
+        measured.width
     );
     match stated {
         Some(stated) => log::info!(
@@ -253,6 +193,110 @@ pub fn calibrate() {
     }
 
     // HAL boot stage marker - proves HAL timer operations are working
+    log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
+}
+
+/// What the PIT gave: the rate, the first edge, and the periods and cycles from there.
+struct PitRate {
+    hz: u64,
+    first: u64,
+    periods: u64,
+    cycles: u64,
+    /// What the cycles are unsure by.
+    width: u64,
+}
+
+/// Measure the TSC's rate by the PIT. None when it could not be seen well enough, and then
+/// `seen` has the best of what was.
+fn by_pit(seen: &mut [Interval; EDGES - 1]) -> Option<PitRate> {
+    // PIT channel 2 runs as a square wave of ~50 ms periods, and the TSC times
+    // its rising edges. An edge is seen between the last poll that read OUT low
+    // and the first that read it high; a port access is a VM exit of tens of
+    // microseconds on the x86 gate, so one edge is known to within one poll.
+    // Timing whole periods between two edges found the same way cancels the
+    // exit's own latency, and spreading the edges five or six periods apart
+    // divides the remaining error by the span: a single 50 ms countdown timed
+    // from its starting write left the kernel up to 1100 ppm off the host.
+    const MIN_PERIODS: usize = 5;
+    // Collections refused for a polling gap before calibration gives up.
+    const ATTEMPTS: u32 = 8;
+
+    // The edges are counted, not the periods between them, so the collection
+    // is only usable if no rising edge went unseen. OUT stays low for half a
+    // period, and an edge is missed only when no poll falls inside that low
+    // half, so an interval that hides an edge holds a gap over half a period.
+    // Requiring the longest gap after the first edge to stay under a quarter
+    // of the shortest interval therefore refuses any collection in which one
+    // interval missed an edge while another did not, and any in which every
+    // interval missed exactly one; it cannot see every interval missing two
+    // or more. A refused collection, whose virtual CPU was descheduled for a
+    // long gap, is taken again.
+    let mut attempt = 0;
+    let edges = loop {
+        attempt += 1;
+        let Some((edges, max_gap)) = (unsafe { pit_rising_edges(PERIOD_TICKS) }) else {
+            log::warn!("TSC calibration observed no PIT channel 2 square wave");
+            return None;
+        };
+        let intervals = edges.windows(2).map(|pair| Interval {
+            cycles: pair[1].at - pair[0].at,
+            gap: pair[1].gap,
+            width: pair[0].width + pair[1].width,
+        });
+        let shortest = intervals.clone().map(|interval| interval.cycles).min().unwrap_or(0);
+        if max_gap.saturating_mul(4) < shortest {
+            break edges;
+        }
+        log::warn!(
+            "TSC calibration attempt {} refused: a {}-cycle gap between PIT polls could hide an edge (shortest interval {})",
+            attempt,
+            max_gap,
+            shortest
+        );
+        // The collection with the best interval is what a rough rate comes from.
+        let mark = |interval: &Interval| (interval.gap.saturating_mul(4) >= interval.cycles, interval.width);
+        if attempt == 1 || intervals.clone().map(|i| mark(&i)).min() < seen.iter().map(mark).min() {
+            seen.iter_mut().zip(intervals).for_each(|(seen, interval)| *seen = interval);
+        }
+        if attempt == ATTEMPTS {
+            log::warn!("TSC calibration could not observe every PIT edge in {} attempts", ATTEMPTS);
+            return None;
+        }
+    };
+
+    // The two edges at least MIN_PERIODS apart whose times are known most
+    // tightly: a virtual CPU descheduled across an edge widens that edge.
+    let mut best = (0, MIN_PERIODS);
+    for first in 0..edges.len() {
+        for last in first + MIN_PERIODS..edges.len() {
+            let width = edges[first].width + edges[last].width;
+            if width < edges[best.0].width + edges[best.1].width {
+                best = (first, last);
+            }
+        }
+    }
+    let (first, last) = (edges[best.0], edges[best.1]);
+    let periods = (best.1 - best.0) as u64;
+    let cycles = last.at - first.at;
+    Some(PitRate {
+        hz: cycles * PIT_HZ / (periods * u64::from(PERIOD_TICKS)),
+        first: first.at,
+        periods,
+        cycles,
+        width: first.width + last.width,
+    })
+}
+
+/// The PIT could not be watched: go on with the best rate there is, which `correct_rate`
+/// corrects before anything keeps it. A clock that runs a little wrong for a moment is better
+/// than a machine that does not start.
+fn go_on_roughly(seen: &[Interval]) {
+    let rate = super::tsc_rate::rough(seen, super::tsc_rate::stated(cpuid_leaves()));
+    TSC_FREQUENCY_HZ.store(rate.hz, Ordering::SeqCst);
+    TSC_BASE.store(rdtsc_serialized(), Ordering::SeqCst);
+    TSC_CALIBRATED.store(true, Ordering::SeqCst);
+    begin_correction(ROUGH);
+    log::warn!("[tsc] {} Hz for now, a rough rate, using={}", rate.hz, rate.source);
     log::info!("HAL_TIMER_CALIBRATED: TSC calibration via HAL complete");
 }
 
@@ -356,43 +400,74 @@ fn cpuid_leaves() -> super::tsc_rate::Leaves {
     }
 }
 
-/// The PM timer when KVM's rate was taken, for `correct_rate`.
-static KVM_PM_START: spin::Once<super::tsc_rate::PmReading> = spin::Once::new();
+/// Where the rate came from that `correct_rate` is to correct, and the PM timer then.
+static CORRECTION: spin::Once<(&str, Option<super::tsc_rate::PmReading>)> = spin::Once::new();
+const ROUGH: &str = "a rough";
+
+fn begin_correction(source: &'static str) {
+    // SAFETY: the FADT names the port as the PM timer's.
+    let start = super::platform::pm_timer().map(|(port, wide)| unsafe { pm_reading(port, wide) });
+    CORRECTION.call_once(|| (source, start));
+}
 
 /// The rate that KVM reports is the host's nominal one, in whole kHz, and the counter can run
 /// tens of ppm off it, seconds in a day. The PM timer follows the host's clock, so the time
 /// since `calibrate` on it gives the true rate. The clock goes on from where it is.
 ///
+/// A rough rate is corrected the same way, however far off it is, and by the PIT, watched once
+/// more, on a machine without a PM timer that counts.
+///
 /// It runs once, on one CPU with interrupts off, before anything keeps the rate: the scheduler's
 /// tick, the LAPIC timer, and the page that programs read the clock from.
 pub fn correct_rate() {
     use super::tsc_rate::{by_pm_timer, correct, pm_span, ppm_apart};
-    let (Some(&start), Some((port, wide))) = (KVM_PM_START.get(), super::platform::pm_timer()) else { return };
+    let Some(&(source, start)) = CORRECTION.get() else { return };
     let reported = frequency_hz();
-    let enough = start.at + pm_span(start, reported);
-    while rdtsc() < enough {
-        core::hint::spin_loop();
-    }
-    // SAFETY: the FADT names the port as the PM timer's.
-    let end = unsafe { pm_reading(port, wide) };
-    let Some(measured) = by_pm_timer(start, end, wide, reported) else {
-        log::info!("[tsc] pm_timer did not count");
-        return;
+    let measured = start.zip(super::platform::pm_timer()).and_then(|(start, (port, wide))| {
+        let enough = start.at + pm_span(start, reported);
+        while rdtsc() < enough {
+            core::hint::spin_loop();
+        }
+        // SAFETY: the FADT names the port as the PM timer's.
+        let end = unsafe { pm_reading(port, wide) };
+        let measured = by_pm_timer(start, end, wide, reported);
+        if measured.is_none() {
+            log::info!("[tsc] pm_timer did not count");
+        }
+        measured.map(|measured| (measured, (end.at - start.at) / (reported / 1000)))
+    });
+    let rate = match measured {
+        Some((measured, ms)) => {
+            let rate = if source == ROUGH { measured.hz } else { correct(reported, measured) };
+            log::info!(
+                "[tsc] pm_timer={} Hz over {} ms (within {} ppm) apart={} ppm from {} rate using={}",
+                measured.hz,
+                ms,
+                measured.within_ppm,
+                ppm_apart(measured.hz, reported),
+                source,
+                if rate == reported { source } else { "pm_timer" }
+            );
+            rate
+        }
+        None if source == ROUGH => match by_pit(&mut [Interval::default(); EDGES - 1]) {
+            Some(measured) => {
+                log::info!("[tsc] pit={} Hz apart={} ppm from a rough rate using=pit", measured.hz,
+                    ppm_apart(measured.hz, reported));
+                measured.hz
+            }
+            None => {
+                log::warn!("[tsc] the rate stays rough: the time of day may drift");
+                return;
+            }
+        },
+        None => return,
     };
-    let rate = correct(reported, measured);
     let now = rdtsc_serialized();
     let elapsed = now - TSC_BASE.load(Ordering::SeqCst);
     let elapsed = (u128::from(elapsed) * u128::from(rate) / u128::from(reported)) as u64;
     TSC_BASE.store(now - elapsed, Ordering::SeqCst);
     TSC_FREQUENCY_HZ.store(rate, Ordering::SeqCst);
-    log::info!(
-        "[tsc] pm_timer={} Hz over {} ms (within {} ppm) apart={} ppm from KVM's rate using={}",
-        measured.hz,
-        (end.at - start.at) / (reported / 1000),
-        measured.within_ppm,
-        ppm_apart(measured.hz, reported),
-        if rate == reported { "kvm" } else { "pm_timer" }
-    );
 }
 
 /// Say how far the rate in use is from the one that the PM timer gives over 50 ms.
@@ -432,6 +507,9 @@ unsafe fn pm_reading(port: u16, wide: bool) -> super::tsc_rate::PmReading {
     best
 }
 
+/// The edges of one collection.
+const EDGES: usize = 7;
+
 /// A rising edge of PIT channel 2's OUT, timed by the TSC.
 #[derive(Clone, Copy, Default)]
 struct PitEdge {
@@ -439,12 +517,14 @@ struct PitEdge {
     at: u64,
     /// TSC cycles between the reads either side of the edge.
     width: u64,
+    /// The longest time between two polls since the edge before it.
+    gap: u64,
 }
 
 /// Run PIT channel 2 as a square wave of `period` ticks and time its first
-/// seven rising edges, with the longest TSC gap between consecutive polls from
+/// `EDGES` rising edges, with the longest TSC gap between consecutive polls from
 /// the first edge on, or `None` when OUT stopped toggling.
-unsafe fn pit_rising_edges(period: u16) -> Option<([PitEdge; 7], u64)> {
+unsafe fn pit_rising_edges(period: u16) -> Option<([PitEdge; EDGES], u64)> {
     // Bounds the wait for one edge far above a period's worth of polls, so a
     // PIT that never toggles fails calibration instead of hanging the boot.
     const POLLS_PER_EDGE: u64 = 50_000_000;
@@ -463,20 +543,23 @@ unsafe fn pit_rising_edges(period: u16) -> Option<([PitEdge; 7], u64)> {
     outb(PIT_CHANNEL2_PORT, (period >> 8) as u8);
 
     // Bit 5 of port 0x61 is channel 2's OUT.
-    let mut edges = [PitEdge::default(); 7];
+    let mut edges = [PitEdge::default(); EDGES];
     let mut found = 0;
     let mut was_high = inb(PIT_GATE_PORT) & 0x20 != 0;
     let mut last = rdtsc_serialized();
     let mut polls = 0u64;
     let mut max_gap = 0u64;
+    let mut gap = 0u64;
     while found < edges.len() && polls < POLLS_PER_EDGE {
         let high = inb(PIT_GATE_PORT) & 0x20 != 0;
         let at = rdtsc_serialized();
         if found > 0 {
             max_gap = max_gap.max(at - last);
         }
+        gap = gap.max(at - last);
         if high && !was_high {
-            edges[found] = PitEdge { at: last + (at - last) / 2, width: at - last };
+            edges[found] = PitEdge { at: last + (at - last) / 2, width: at - last, gap };
+            gap = at - last;
             found += 1;
             polls = 0;
         }

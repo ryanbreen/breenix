@@ -5,8 +5,8 @@
 #[path = "../kernel/src/arch_impl/x86_64/tsc_rate.rs"]
 mod tsc_rate;
 
-use tsc_rate::{by_pm_timer, choose, correct, pm_span, ppm_apart, stated, Leaves, PmRate, PmReading, Stated,
-    AGREEMENT_PPM, MOST_CORRECTED_PPM, PM_TIMER_HZ};
+use tsc_rate::{by_pm_timer, choose, correct, pm_span, ppm_apart, rough, stated, Interval, Leaves, PmRate, PmReading,
+    Stated, AGREEMENT_PPM, ASSUMED, MOST_CORRECTED_PPM, PERIOD_TICKS, PIT_HZ, PM_TIMER_HZ};
 
 /// Synthetic CPUID values, unrelated to any measured machine.
 const SYNTHETIC: Leaves = Leaves {
@@ -58,6 +58,57 @@ fn a_stated_rate_is_used_only_when_the_pit_agrees() {
     let measured = choose(3_010_000_000, cpuid);
     assert_eq!(measured, Stated { hz: 3_010_000_000, source: "pit" });
     assert_eq!(choose(2_399_000_000, None), Stated { hz: 2_399_000_000, source: "pit" });
+}
+
+/// A machine whose edges could not all be seen goes on with the best of what was.
+#[test]
+fn a_rough_rate_is_the_best_of_what_was_seen() {
+    const HZ: u64 = 3_000_000_000;
+    let period = HZ * u64::from(PERIOD_TICKS) / PIT_HZ;
+    let poll = 30_000; // 10 us
+    let seen = |cycles, gap, width| Interval { cycles, gap, width };
+    let clean = seen(period + poll, poll, 2 * poll);
+    // The host stopped the machine across an edge: that edge is late, the interval before it
+    // is long, and the next one is short. In another it hid one edge.
+    let late = seen(period + period / 3, period / 2, period / 2);
+    let short = seen(period - period / 3, poll, period / 2);
+    let hidden = seen(2 * period, period * 3 / 4, 2 * poll);
+    // Two stops of more than half a period each hid two edges, and no gap tells of it.
+    let two_hidden = seen(3 * period, period * 5 / 8, poll);
+    let all = [late, short, hidden, two_hidden, clean, hidden];
+    let found = rough(&all, None);
+    assert_eq!(found.source, "pit, roughly");
+    assert!(ppm_apart(found.hz, HZ) < 300, "{found:?}");
+    // Whatever was seen, it is a rate, and near enough to be corrected.
+    for some in [&all[..1], &all[1..2], &all[..3], &[hidden, late]] {
+        let found = rough(some, None);
+        assert!((HZ / 2..=2 * HZ).contains(&found.hz), "{some:?}: {found:?}");
+    }
+    // The processor's own word is better, unless what was seen speaks against it.
+    let says = |hz| Some(Stated { hz, source: "cpuid-15h" });
+    assert_eq!(rough(&all, says(HZ)).source, "cpuid-15h");
+    assert_eq!(rough(&all, says(HZ + HZ / 100)).source, "pit, roughly");
+    assert_eq!(rough(&[late], says(HZ)).source, "cpuid-15h");
+    // Nothing was seen: no square wave.
+    let nothing = [Interval::default(); 6];
+    assert_eq!(rough(&nothing, says(HZ)).hz, HZ);
+    assert_eq!(rough(&nothing, None), ASSUMED);
+}
+
+/// The PM timer corrects a rate that is far off, and one that was only assumed.
+#[test]
+fn a_rough_rate_is_near_enough_for_the_pm_timer() {
+    for actual in [1_000_000_000u64, 3_000_000_000, 6_000_000_000] {
+        for about in [ASSUMED.hz, actual / 2, actual * 2] {
+            let start = PmReading { count: 0xff_f000, at: 5_000, width: 3_000 };
+            let span = pm_span(start, about);
+            let counted = u128::from(span) * u128::from(PM_TIMER_HZ) / u128::from(actual);
+            let count = (u128::from(start.count) + counted) as u32 & 0xff_ffff;
+            let end = PmReading { count, at: start.at + span, width: 3_000 };
+            let found = by_pm_timer(start, end, false, about).unwrap();
+            assert!(ppm_apart(found.hz, actual) <= 20, "{about} for {actual}: {found:?}");
+        }
+    }
 }
 
 #[test]
