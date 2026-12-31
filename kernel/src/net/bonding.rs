@@ -371,6 +371,17 @@ impl Plan {
         };
         core::slice::from_ref(&ports[number as usize % ports.len()])
     }
+
+    /// The port by which the frame leaves that starts with `head`, where the addresses and
+    /// the ports of its packet are all that decides.
+    pub fn picks_by_ports(&self, head: &[u8]) -> Option<u8> {
+        let known = match self.mode {
+            Mode::RoundRobin | Mode::Broadcast => false,
+            Mode::ActiveBackup => true,
+            Mode::Xor | Mode::Lacp => self.hash == Hash::Layer34,
+        };
+        known.then(|| self.picks(head, || 0).first().copied())?
+    }
 }
 
 /// A bond.

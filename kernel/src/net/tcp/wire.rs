@@ -192,6 +192,11 @@ pub fn send(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     inet6::output(&src.as_v6(), &dst.as_v6(), ipv6::TCP, marks, segment, inet6::Sender::Tcp).is_ok()
 }
 
+/// Whether the device on the way to `dst` has no room for a segment with these `ports`.
+pub fn is_full(src: Ip, dst: Ip, ports: [u8; 4], wish: Wish) -> bool {
+    net::is_full(src, dst, ports, wish) && !is_local(src, dst, wish)
+}
+
 /// Hand the way out to `dst` a head and fragments, when it can gather them.
 pub fn send_fragments(
     src: Ip,
