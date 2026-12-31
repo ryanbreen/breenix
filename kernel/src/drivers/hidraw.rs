@@ -23,6 +23,7 @@ use crate::syscall::errno::{EAGAIN, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOTTY, 
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use crate::task::park::{self, WaitEnd, WaitMode};
 use crate::task::waitqueue::WaitQueue;
+use crate::window::events::now_ns;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -187,11 +188,16 @@ impl Device {
     }
 
     /// The device did not take a report in time. The others would each wait as long, so
-    /// they fail, and so do the next ones until the device says something.
+    /// they fail, and so do the next ones until the device says something or a while is over.
     pub fn unanswered(&self) {
-        self.state.lock().outgoing.unanswered();
+        self.state.lock().outgoing.unanswered(now_ns());
         self.fail_waiting(ETIMEDOUT);
         self.wake_readers();
+    }
+
+    /// The device took a report.
+    pub fn took(&self) {
+        self.state.lock().outgoing.answered();
     }
 
     /// The device sent a report.
@@ -223,7 +229,7 @@ impl Device {
     pub fn next_to_send(&self) -> Option<Arc<Transfer>> {
         let (full, next) = {
             let mut state = self.state.lock();
-            (state.outgoing.refuses() == Some(Refusal::Full), state.outgoing.next())
+            (state.outgoing.refuses(now_ns()) == Some(Refusal::Full), state.outgoing.next())
         };
         if full {
             self.wake_readers();
@@ -312,28 +318,33 @@ impl File {
         crate::drivers::xhci::reports_wait();
         // The device may have the report by now, so a signal does not end this.
         let wait = || {
-            let until = crate::window::events::now_ns() + PATIENCE_NS;
+            let until = now_ns() + PATIENCE_NS;
             let _ = park::wait(&transfer.waits, || transfer.end().is_some(), Some(until), WaitMode::Uninterruptible);
             transfer.end()
         };
         let end = wait().or_else(|| {
             // Its turn did not come, or the worker has it now, and says soon what became of it.
             let taken = self.device.state.lock().outgoing.take(|other| Arc::ptr_eq(other, &transfer));
-            if taken.is_some() { Some(Err(ETIMEDOUT)) } else { wait() }
+            if taken.is_none() {
+                return wait();
+            }
+            // Its place is free for one that waits.
+            self.device.wake_readers();
+            Some(Err(ETIMEDOUT))
         });
         end.unwrap_or(Err(EIO)).map(|()| bytes.len() as u64)
     }
 
     /// Put `transfer` in the queue, once there is room.
     fn queue(&self, transfer: &Arc<Transfer>, nonblocking: bool) -> Result<(), i32> {
-        let until = crate::window::events::now_ns() + PATIENCE_NS;
+        let until = now_ns() + PATIENCE_NS;
         loop {
             let added = {
                 let mut state = self.device.state.lock();
                 if !state.plugged {
                     return Err(ENODEV);
                 }
-                state.outgoing.add(transfer.clone())
+                state.outgoing.add(transfer.clone(), now_ns())
             };
             match added {
                 Ok(()) => return Ok(()),
@@ -421,7 +432,7 @@ impl IpcFile for File {
             return POLLERR | POLLHUP;
         }
         // A write that is refused at once does not wait either.
-        let full = self.device.state.lock().outgoing.refuses() == Some(Refusal::Full);
+        let full = self.device.state.lock().outgoing.refuses(now_ns()) == Some(Refusal::Full);
         let out = if full { 0 } else { POLLOUT };
         if self.reader.reports.lock().is_empty() { out } else { POLLIN | out }
     }
