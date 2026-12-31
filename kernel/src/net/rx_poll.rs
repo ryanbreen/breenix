@@ -103,12 +103,11 @@ fn port_worker(link: Link) {
             if waiting {
                 post_deferred(DeferredKind::NetRx);
             }
-            take_turn(link);
-            ports::tend(link);
+            look(link);
             sleep_one_tick();
             continue;
         }
-        let next = [take_turn(link), ports::tend(link)].into_iter().flatten().min();
+        let next = look(link);
         let next = match ports::card(link) {
             Some(Card::VirtioPci(unit)) if net_pci::link_is_silent(unit.into()) => {
                 let look = nudge::now_ns().saturating_add(LINK_NS);
@@ -120,11 +119,18 @@ fn port_worker(link: Link) {
     }
 }
 
-/// Look at the link, and give the DHCP client a turn. Returns when that next has
-/// something to do.
-fn take_turn(link: Link) -> Option<u64> {
+/// Look at the link, at the card's PHY, and at the DHCP client. Returns when one of them
+/// next has something to do. The PHY comes first, since the client's turn can last for
+/// seconds: who asks for the speed has it as soon as there is a link.
+fn look(link: Link) -> Option<u64> {
     let linked = ports::driver_link_up(link);
     ports::set_linked(link, linked);
+    let phy = ports::tend(link);
+    [phy, take_turn(link, linked)].into_iter().flatten().min()
+}
+
+/// Give the DHCP client of a port a turn. Returns when that next has something to do.
+fn take_turn(link: Link, linked: bool) -> Option<u64> {
     if ports::is_bonded(link) {
         return None;
     }

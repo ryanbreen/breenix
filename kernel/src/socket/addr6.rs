@@ -85,10 +85,13 @@ pub fn scoped(scope_id: u32) -> Option<Link> {
 }
 
 /// The link of a socket at `local` where its addresses need one: a link-local
-/// address tells its own, and otherwise it is the first port that has IPv6.
+/// address tells its own, and otherwise it is the first port that has IPv6. No IPv4
+/// address needs one, so nothing is looked up for it.
 pub fn link_by(local: Ip) -> Link {
-    let link = if local.is_v4() { None } else { inet6::link_of(&local.as_v6()) };
-    link.unwrap_or_else(inet6::usual)
+    if local.is_v4() {
+        return Link::FIRST;
+    }
+    inet6::link_of(&local.as_v6()).unwrap_or_else(inet6::usual)
 }
 
 /// Where a send goes from and to, and by which way.

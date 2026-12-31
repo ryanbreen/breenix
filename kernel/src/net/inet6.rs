@@ -14,7 +14,8 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering
 
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
-use super::arp_pending::{self, Forwarded};
+use super::arp;
+use super::arp_pending::Forwarded;
 use super::firewall::{self, Goes, Journey, Pass, Seen, Stopped};
 use super::fragment6::{self, Fragment, Packets};
 use super::icmp::TcpMtuQuote;
@@ -23,6 +24,7 @@ use super::interface::{self, Link, Wish, MAX_PORTS, MAX_TUNNELS};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary, Trust};
+use super::neighbors::Lack;
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
@@ -256,7 +258,7 @@ pub fn source_to(dst: &Addr, wish: impl Into<Wish>) -> Option<Addr> {
 /// The MTU of `link` for IPv6: a port's router can lower it (RFC 4861 section
 /// 6.3.4).
 pub fn link_mtu(link: Link) -> u16 {
-    let own = super::config().mtu_by(link);
+    let own = super::with_config(|config| config.mtu_by(link));
     let told = with_link(link, |nd| nd.routes().mtu).flatten();
     told.and_then(|mtu| u16::try_from(mtu).ok()).map_or(own, |mtu| mtu.min(own))
 }
@@ -293,7 +295,7 @@ fn path_mtu_by(link: Option<Link>, dst: &Addr, fit: Fit) -> u32 {
         learned.unwrap_or(u16::MAX).min(link_mtu(link)).into()
     } else {
         // This host's other addresses stay when `lo` has no room for IPv6.
-        super::config().loopback_mtu.max(ipv6::MIN_MTU as u32)
+        super::with_config(|config| config.loopback_mtu).max(ipv6::MIN_MTU as u32)
     };
     path.min(fit.most)
 }
@@ -616,7 +618,8 @@ pub fn run_due() -> Option<u64> {
                 first.iter().for_each(|first| report_late(first));
             }
             None => {
-                let others = igmp::run_due().into_iter().chain(arp_pending::run_due()).chain(bond::run_due());
+                let others = igmp::run_due().into_iter().chain(arp::run_due());
+                let others = others.chain(bond::run_due());
                 return next.into_iter().chain(late).chain(others).min();
             }
         }
@@ -674,6 +677,10 @@ fn carry_out(link: Link, action: Action) {
         }
         Action::Unreachable(waiting) => {
             for packets in waiting.iter().flatten() {
+                // Nobody is to be told of an answer that is lost.
+                if packets.forwarded.is_none() && is_answer(&packets.first) {
+                    continue;
+                }
                 if let Some(Forwarded { quote, seen }) = &packets.forwarded {
                     let ip = Ipv6Packet::parse_header(quote, link);
                     if let Some((ip, from)) = ip.and_then(|ip| Some((ip, source_to(&ip.src, answering(&ip).wish)?))) {
@@ -725,6 +732,12 @@ fn report_unreachable(link: Link, packet: &[u8]) -> Result<(), TxError> {
     let error = icmpv6::error(&own, &own, kind, 0, packet)?;
     let report = ipv6::build(&own, &own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
     super::enqueue_local_packet(report, link, Pass::default().looped())
+}
+
+/// Whether `packet`, one of this host's, answers another host.
+fn is_answer(packet: &[u8]) -> bool {
+    let next = packet.get(ipv6::NEXT_HEADER_AT).copied().unwrap_or_default();
+    super::ip::is_answer(next, packet.get(ipv6::HEADER_SIZE..).unwrap_or_default())
 }
 
 fn transmit(link: Link, to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
@@ -849,6 +862,11 @@ pub fn output(
     sent
 }
 
+/// Whether `lo` takes what is for this host's address on `own`.
+fn loops(own: Link) -> bool {
+    super::with_config(|config| if own == Link::Loopback { config.loops6() } else { config.loopback_up })
+}
+
 /// Why a packet does not go as it is.
 enum Halt {
     Lost(TxError),
@@ -910,8 +928,7 @@ fn depart(packet: &[u8], most: u32, wish: Wish) -> Result<(), TxError> {
         Goes::Nowhere => return Err(TxError::Filtered),
     };
     if let Some(own) = looped {
-        let config = super::config();
-        if !(if own == Link::Loopback { config.loops6() } else { config.loopback_up }) {
+        if !loops(own) {
             return Err(TxError::NoRoute);
         }
         let len = now.len();
@@ -924,12 +941,13 @@ fn depart(packet: &[u8], most: u32, wish: Wish) -> Result<(), TxError> {
         return Err(TxError::NoRoute);
     }
     let most = (most as usize).min(link_mtu(link).into());
+    let asked = !is_answer(&now);
     let packets = if now.len() > most {
         fragment6::split(&now, most, crate::random::next_u64() as u32)?
     } else {
         Packets::one(now)
     };
-    send_on(link, &dst, packets, true)
+    send_on(link, &dst, packets, asked)
 }
 
 /// Send `packets` on by `link` to `dst` that are another host's. Their sender is
@@ -950,6 +968,17 @@ pub fn pass_on(
     send_on(link, dst, packets, false)
 }
 
+/// Packets from `src` to `dst` seem to get lost: ask the neighbor on their way whether it
+/// is still there.
+pub fn doubt(src: &Addr, dst: &Addr, wish: Wish) {
+    let now = now_ms();
+    let due = with_link(way(Some(src), dst, wish), |nd| {
+        nd.doubt(dst, now);
+        nd.next_due()
+    });
+    nd_timer::note(due.flatten());
+}
+
 /// Send `packets`, which need not be from this host, by `link`, for a socket
 /// (`asked`) or for another host.
 fn send_on(link: Link, dst: &Addr, packets: Packets, asked: bool) -> Result<(), TxError> {
@@ -966,9 +995,27 @@ fn carry_on(link: Link, sent: Sent, due: Option<u64>) -> Result<(), TxError> {
             nd_timer::note(due);
             transmit_all(link, &mac, &packets)
         }
-        Sent::Held => {
+        Sent::Held(gone) => {
+            if gone.iter().any(Option::is_some) {
+                carry_out(link, Action::Unreachable(gone));
+            }
             pump();
             Ok(())
+        }
+        // The host that it came from hears of it, and so does TCP, whose connection goes on or
+        // gives up by that: a segment that is refused would come again at once. Any other
+        // sender hears it from its call. A connection gets over a want of memory by its timer.
+        Sent::Full(packets, lack) => {
+            let forwarded = packets.forwarded.is_some();
+            let tcp = !forwarded && packets.first.get(ipv6::NEXT_HEADER_AT) == Some(&ipv6::TCP);
+            if forwarded || tcp && lack == Lack::Room {
+                carry_out(link, Action::Unreachable([Some(packets), None, None]));
+            }
+            if tcp {
+                counters::count6(Mib::IpOutDiscards);
+                return Ok(());
+            }
+            Err(lack.into())
         }
         Sent::Refused => Err(TxError::NoRoute),
     }
@@ -1065,8 +1112,7 @@ fn route_unchanged(
     };
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
-        let config = super::config();
-        if !(if link == Link::Loopback { config.loops6() } else { config.loopback_up }) {
+        if !loops(link) {
             return Err(TxError::NoRoute.into());
         }
         let mut packets = packets()?;
@@ -1103,7 +1149,7 @@ fn route_unchanged(
     }
     let (mut packets, now) = (packets()?, now_ms());
     filter(&mut packets)?;
-    let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_));
+    let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_)) && !super::ip::is_answer(next, message);
     // The firewall resets a connection in the name of whom it is with.
     let foreign = matches!(sender, Sender::Firewall(_));
     // An address is this host's on each of its links.
@@ -1669,11 +1715,12 @@ pub fn remove_neighbor(link: Link, addr: &Addr) -> Result<(), i32> {
 }
 
 /// The neighbors of `link`.
-pub fn neighbors(link: Link) -> [Option<ndisc::Listed>; ndisc::NEIGHBORS] {
-    let mut list = [None; ndisc::NEIGHBORS];
+pub fn neighbors(link: Link) -> Result<Vec<ndisc::Listed>, i32> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(ndisc::LISTED).map_err(|_| ENOMEM)?;
     let now = now_ms();
-    with_link(link, |nd| list.iter_mut().zip(nd.neighbors(now)).for_each(|(slot, neighbor)| *slot = Some(neighbor)));
-    list
+    with_link(link, |nd| list.extend(nd.neighbors(now).take(ndisc::LISTED)));
+    Ok(list)
 }
 
 /// The interface a packet to the unicast address `dst` leaves by, `by` if that is

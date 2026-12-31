@@ -230,6 +230,11 @@ impl Recovery {
         self.partial_seen = false;
     }
 
+    /// The timer had expired in vain: what it guarded against does not come.
+    pub fn forget_timeout(&mut self) {
+        self.recover = None;
+    }
+
     /// The acknowledgement `ack` covers more than `recover` (RFC 6582
     /// section 4: `ack - 1 > recover`), or no marker guards entry.
     fn beyond_recover(&self, ack: u32) -> bool {

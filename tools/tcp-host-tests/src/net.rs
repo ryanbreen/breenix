@@ -56,6 +56,10 @@ pub fn config() -> NetConfig {
     table.config(|| 0)
 }
 
+pub fn with_config<R>(ask: impl FnOnce(&NetConfig) -> R) -> R {
+    ask(&config())
+}
+
 pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_local(addr)
 }
@@ -253,6 +257,11 @@ pub enum BatchError {
 /// The batch the route's device segments, as the harness sets it.
 pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4], _: Wish) -> Option<usize> {
     crate::harness::batch_limit()
+}
+
+/// The neighbor on the way is asked whether it is there.
+pub fn doubt(_: ip::Ip, _: ip::Ip, _: Wish) {
+    crate::harness::DOUBTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Whether the route's device has no room, as the harness sets it.

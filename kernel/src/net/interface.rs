@@ -546,7 +546,7 @@ struct PortNow {
     mtu: u16,
 }
 
-/// What the packet paths need of the table, copied out of its lock for each packet.
+/// What the packet paths need of the table.
 #[derive(Clone, Copy, Debug)]
 pub struct NetConfig {
     /// The first address of a card's port; 0.0.0.0 until one has any.
@@ -1052,16 +1052,21 @@ impl Table {
         }
     }
 
-    /// The packet paths' view. A lease stops counting at its expiry even when
-    /// the DHCP worker has not removed it yet; `now` is read only for a lease.
-    pub fn config(&self, now: impl FnOnce() -> u64) -> NetConfig {
+    /// What `ask` finds in the packet paths' view. A lease stops counting at its expiry
+    /// even when the DHCP worker has not removed it yet; `now` is read only for a lease.
+    pub fn with_config<R>(&self, now: impl FnOnce() -> u64, ask: impl FnOnce(&NetConfig) -> R) -> R {
         if self.ends != u64::MAX {
             let now = now();
             if now >= self.ends {
-                return self.snapshot(now);
+                return ask(&self.snapshot(now));
             }
         }
-        self.config
+        ask(&self.config)
+    }
+
+    /// The view itself, copied.
+    pub fn config(&self, now: impl FnOnce() -> u64) -> NetConfig {
+        self.with_config(now, |config| *config)
     }
 
     pub fn is_up(&self, link: Link) -> bool {

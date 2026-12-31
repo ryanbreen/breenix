@@ -28,7 +28,9 @@ pub(super) fn initial_window(smss: u32) -> u32 {
     (10 * smss).min((2 * smss).max(14_600))
 }
 
-/// A connection's congestion policy and its window.
+/// A connection's congestion policy and its window. A copy brings them back after a
+/// timeout that was in vain.
+#[derive(Clone)]
 pub(super) struct Controller {
     cwnd: u32,
     ssthresh: u32,
@@ -40,6 +42,7 @@ pub(super) struct Controller {
     epoch: Option<Epoch>,
 }
 
+#[derive(Clone)]
 struct Epoch {
     start_ms: u64,
     /// How long the curve takes to reach `w_max` (K).
@@ -201,6 +204,19 @@ impl Controller {
         }
         // The loss window: one segment (RFC 5681 section 3.1).
         self.cwnd = smss;
+    }
+
+    /// The timeout before which the policy was `before` was in vain. When the `whole` flight
+    /// of then arrived, the window is as it was. Otherwise only the threshold is, no higher
+    /// than the window was, and slow start leads there (RFC 2883 section 5.2) while the rest
+    /// goes again.
+    pub fn undo_timeout(&mut self, before: Self, whole: bool) {
+        *self = if whole {
+            Self { cwnd: before.cwnd.max(self.cwnd), ..before }
+        } else {
+            let ssthresh = before.ssthresh.min(before.cwnd).max(self.ssthresh);
+            Self { cwnd: self.cwnd, ssthresh, epoch: None, ..before }
+        };
     }
 
     /// The sender is about to send after an idle period longer than the

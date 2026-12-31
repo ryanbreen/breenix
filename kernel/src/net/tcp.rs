@@ -232,6 +232,20 @@ enum Repair {
     Again,
 }
 
+/// A segment that a timer sent a second time, until it is clear whether that was in vain:
+/// the peer says that this very range arrived twice (RFC 2883), or acknowledges something
+/// sent later without having said so. How soon it answers proves nothing.
+struct Again {
+    from: u32,
+    to: u32,
+    /// The end of all that had been sent by then.
+    sent_to: u32,
+    /// FlightSize then.
+    flight: u32,
+    /// The policy before a timeout, which cut the window. A tail loss probe does not.
+    before: Option<congestion::Controller>,
+}
+
 fn count_resend(cause: Option<Resend>) {
     TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
     if cause == Some(Resend::Timeout) {
@@ -345,14 +359,15 @@ const DEFER_AGAIN_MS: u64 = 1_000;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
 const RTO_INITIAL_MS: u64 = 1_000;
-/// The floor of a computed timeout: RFC 6298 2.4's one second.
-const RTO_MIN_MS: u64 = 1_000;
+/// The least that a timeout goes beyond the smoothed round trip. RFC 6298 2.4 rounds all of
+/// it up to a second. Linux documents 200 ms (ip-sysctl's `tcp_rto_min_us`), which is about
+/// as long as a peer holds an acknowledgement back.
+const RTO_MIN_MS: u64 = 200;
 /// The timeout data transmission starts with when the handshake's own timer
 /// expired (RFC 6298 5.7).
 const RTO_AFTER_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
 /// RFC 6298 2.5 allows a ceiling of 60 seconds or more.
 const RTO_MAX_MS: u64 = 120_000;
-const RTO_GRANULARITY_MS: u64 = 1;
 /// The timeouts in a row that may pass before a connection, or one still
 /// opening, is given up (R2 of RFC 9293 3.8.3).
 pub(crate) const MAX_RETRIES: u32 = 15;
@@ -1256,9 +1271,12 @@ pub struct TcpConnection {
     recovery: recovery::Recovery,
     /// What the peer holds beyond `send_unack` (`tcp/sack.rs`).
     sacked: sack::Scoreboard,
-    /// When a tail loss probe goes, and whether the last one sent data again.
+    /// When a tail loss probe goes, and whether a round trip was timed since the last one.
     probe_deadline_ms: Option<u64>,
-    probe_resent: bool,
+    timed_since_probe: bool,
+    /// How long the peer may hold the acknowledgement of a lone segment, as far as a probe
+    /// allows for that (RFC 8985's TLP.max_ack_delay).
+    ack_delay_ms: u64,
     /// When the oldest hole is lost, however little was held behind it.
     late_deadline_ms: Option<u64>,
     /// A repair of the first unacknowledged segment not yet sent: output
@@ -1276,6 +1294,8 @@ pub struct TcpConnection {
     /// The segment being timed: the sequence number its ACK reaches, and when it
     /// was sent. Retransmitted segments are never timed (Karn's rule).
     rtt_probe: Option<(u32, u64)>,
+    /// What a timeout or a tail loss probe sent a second time.
+    again: Option<Again>,
     /// When the retransmission timer fires, 0 when it is not running.
     rtx_deadline_ms: u64,
     /// Consecutive timeouts without progress.
@@ -1706,7 +1726,8 @@ impl TcpConnection {
             recovery: recovery::Recovery::new(),
             sacked: sack::Scoreboard::new(),
             probe_deadline_ms: None,
-            probe_resent: false,
+            timed_since_probe: true,
+            ack_delay_ms: PROBE_LONE_MS,
             late_deadline_ms: None,
             repair: None,
             resend: None,
@@ -1715,6 +1736,7 @@ impl TcpConnection {
             srtt_ms: 0,
             rttvar_ms: 0,
             rtt_probe: None,
+            again: None,
             rtx_deadline_ms: 0,
             retries: 0,
             begun_again: false,
@@ -2245,6 +2267,8 @@ impl TcpConnection {
             // No data or FIN has left for longer than a timeout: the ACK clock is gone,
             // so start again from at most the initial window (RFC 5681 4.1).
             self.cc.on_idle_restart(smss);
+            // The window before an earlier timeout does not come back after that.
+            self.again.take_if(|again| again.before.is_some());
         }
         while self.tx_sent < self.tx_buffer.len() {
             let room = (self.send_window as usize).saturating_sub(self.tx_sent);
@@ -2358,6 +2382,8 @@ impl TcpConnection {
         let lost = self.sacked.oldest_lost(ack, smss);
         if self.recovery.duplicate(&mut self.cc, ack, highest_sent, flight, smss, lost) {
             self.sacked.restart();
+            // The window answers this loss, whatever the timer did before.
+            self.again = None;
             TX_FAST_RECOVERIES.fetch_add(1, Ordering::Relaxed);
             self.repair = Some(Repair::Fast);
         }
@@ -2415,20 +2441,28 @@ impl TcpConnection {
 
     /// Ask for a tail loss probe in two round trips (RFC 8985 section 7.2). When
     /// the last segments of a flight are lost, nothing arrives behind them to
-    /// say so, and without it they wait for the retransmission timer, at least
-    /// a second.
+    /// say so, and without it they wait for the retransmission timer. Where that would be
+    /// over first, the probe goes at that time and in its place. The next one waits until
+    /// the last is settled and a round trip was timed (section 7.3), so that needless ones
+    /// do not keep the timeout from growing.
     fn arm_probe(&mut self) {
+        let probing = self.again.as_ref().is_some_and(|again| again.before.is_none());
         let wanted = self.sack_permitted
+            && self.timed_since_probe
+            && !probing
             && self.srtt_ms >= PROBE_FROM_MS
             && self.send_unack != self.send_max
             && self.send_window != 0
             && self.sacked.is_empty()
             && !self.sacked.probing()
             && !self.recovery.active()
-            && self.retries == 0;
+            && self.retries == 0
+            // Nor while what a timeout lost still goes again.
+            && self.recovery.recover().is_none_or(|last| seq_lt(last, self.send_unack));
         self.probe_deadline_ms = wanted.then(|| {
             let lone = self.data_in_flight() <= usize::from(self.mss);
-            now_ms() + 2 * self.srtt_ms + if lone { PROBE_LONE_MS } else { 0 }
+            let timeout = if self.rtx_deadline_ms == 0 { now_ms() + self.rto_ms } else { self.rtx_deadline_ms };
+            (now_ms() + 2 * self.srtt_ms + if lone { self.ack_delay_ms } else { 0 }).min(timeout)
         });
     }
 
@@ -2463,11 +2497,17 @@ impl TcpConnection {
             self.send_max = self.send_next;
         } else {
             self.rtt_probe = None;
+            // In a recovery the window has answered.
+            if !self.recovery.active() {
+                let from = end.wrapping_sub(len.max(1) as u32);
+                self.again =
+                    Some(Again { from, to: end, sent_to: self.send_max, flight: flight as u32, before: None });
+            }
             TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             TX_TAIL_PROBES.fetch_add(1, Ordering::Relaxed);
         }
         self.recovery.sent(len as u32);
-        self.probe_resent = !fresh;
+        self.timed_since_probe = false;
         self.last_send_ms = now_ms();
         self.sacked.probe(end);
         self.restart_retransmit();
@@ -2509,7 +2549,7 @@ impl TcpConnection {
             }
             self.sacked.resent(seq.wrapping_add(len as u32), self.send_max, offset == 0);
             self.recovery.sent(len as u32);
-            self.rtt_probe = None;
+            (self.rtt_probe, self.again) = (None, None);
             self.last_send_ms = now_ms();
             TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             TX_SACK_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
@@ -2535,7 +2575,7 @@ impl TcpConnection {
             return false;
         }
         // Karn's rule: an ACK may now answer either copy, so it is not timed.
-        self.rtt_probe = None;
+        (self.rtt_probe, self.again) = (None, None);
         self.last_send_ms = now_ms();
         TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
         let counter = match repair {
@@ -2638,7 +2678,7 @@ impl TcpConnection {
         self.send_next = self.send_unack;
         self.tx_sent = 0;
         self.resend = Some(Resend::Other);
-        self.rtt_probe = None;
+        (self.rtt_probe, self.again) = (None, None);
         self.restart_retransmit();
         self.output_due = true;
     }
@@ -2712,6 +2752,7 @@ impl TcpConnection {
 
     /// Fold a round-trip sample into the timeout (RFC 6298 2.2-2.4).
     fn sample_rtt(&mut self, rtt: u64) {
+        self.timed_since_probe = true;
         if self.srtt_ms == 0 {
             self.srtt_ms = rtt.max(1);
             self.rttvar_ms = rtt / 2;
@@ -2720,8 +2761,7 @@ impl TcpConnection {
             self.rttvar_ms = (3 * self.rttvar_ms + delta) / 4;
             self.srtt_ms = ((7 * self.srtt_ms + rtt) / 8).max(1);
         }
-        self.rto_ms = (self.srtt_ms + (4 * self.rttvar_ms).max(RTO_GRANULARITY_MS))
-            .clamp(RTO_MIN_MS, RTO_MAX_MS);
+        self.rto_ms = (self.srtt_ms + (4 * self.rttvar_ms).max(RTO_MIN_MS)).min(RTO_MAX_MS);
     }
 
     /// True while something sent awaits its acknowledgement, the peer's window
@@ -2757,14 +2797,15 @@ impl TcpConnection {
     /// Run the timers that are due. `tx_available` keeps whether the send pool has
     /// frames, once somebody has asked.
     fn run_due(&mut self, now: u64, tx_available: &mut Option<bool>) {
+        // A probe starts the retransmission timer again (RFC 8985 section 7.3).
+        if self.probe_deadline_ms.is_some_and(|deadline| now >= deadline) && !self.send_probe() {
+            self.probe_deadline_ms = Some(self.quarter_round_trip());
+        }
         if self.rtx_deadline_ms != 0 && now >= self.rtx_deadline_ms {
             self.retransmit_timeout(now);
         }
         if self.late_deadline_ms.is_some_and(|deadline| now >= deadline) {
             self.count_late_as_lost();
-        }
-        if self.probe_deadline_ms.is_some_and(|deadline| now >= deadline) && !self.send_probe() {
-            self.probe_deadline_ms = Some(self.quarter_round_trip());
         }
         if self.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
             self.ack_deadline_ms = None;
@@ -2809,7 +2850,10 @@ impl TcpConnection {
             TIMEOUT_ABORTS.fetch_add(1, Ordering::Relaxed);
             self.error = Some(ETIMEDOUT);
             self.close_now();
-        } else if handshake {
+            return;
+        }
+        wire::doubt(self.id.local_ip, self.id.remote_ip, self.marks.wish);
+        if handshake {
             self.resend_syn(now);
         } else if self.send_window == 0 && !self.tx_buffer.is_empty() {
             self.probe_window(now);
@@ -2888,18 +2932,30 @@ impl TcpConnection {
         let highest_sent = self.send_max.wrapping_sub(1);
         let flight = self.data_in_flight() as u32;
         let first = self.retries == 0;
+        // After a probe that is not acknowledged, or in a recovery, more than this one
+        // segment went again.
+        let probed = self.again.take().is_some_and(|again| seq_lt(self.send_unack, again.to));
+        let before = (first && !probed && !self.recovery.active()).then(|| self.cc.clone());
         self.recovery.timeout(&mut self.cc, highest_sent, flight, u32::from(self.mss), first);
         self.sacked.clear();
         self.repair = None;
         self.resend = Some(Resend::Timeout);
         self.send_next = self.send_unack;
         self.tx_sent = 0;
+        // Karn's rule: what goes twice is not timed. The doubled timeout stays until
+        // something that went once was (RFC 6298 section 5).
         self.rtt_probe = None;
         self.retries += 1;
         self.rto_ms = self.backed_off(1);
+        let sent_to = self.send_max;
         self.push_output();
         if self.send_next != self.send_unack {
             TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            // One segment, or a FIN alone. What follows it here was never sent before.
+            let len = (flight.min(u32::from(self.mss)) as usize).min(self.tx_sent).max(1) as u32;
+            let from = self.send_unack;
+            let to = from.wrapping_add(len);
+            self.again = before.map(|before| Again { from, to, sent_to, flight, before: Some(before) });
         }
         self.arm_retransmit();
     }
@@ -2914,6 +2970,38 @@ impl TcpConnection {
             self.rtx_deadline_ms = now + self.backed_off(self.retries);
         } else {
             self.arm_retransmit();
+        }
+    }
+
+    /// What `ack`, with the blocks `sack`, says of the segment that a timer sent a second
+    /// time. `repeated` is for one that has nothing new and no blocks.
+    fn settle_again(&mut self, ack: u32, sack: &sack::Blocks, repeated: bool) {
+        let Some(again) = &self.again else { return };
+        let twice = sack.repeats(again.from, again.to, ack);
+        let passed = seq_lt(again.sent_to, ack);
+        // A peer that says nothing of what comes twice answers a probe so (RFC 8985
+        // section 7.4.2, case 2). An acknowledgement of just the probe leaves it open.
+        let settled = twice || passed || repeated && again.before.is_none() && ack == again.sent_to;
+        let Some(again) = self.again.take_if(|_| settled) else { return };
+        if twice && again.flight <= u32::from(self.mss) {
+            // The peer holds what it says of a lone segment for longer than was allowed.
+            self.ack_delay_ms = (2 * self.ack_delay_ms).min(RTO_MAX_MS);
+        }
+        match again.before {
+            // The timeout was in vain.
+            Some(before) if twice => {
+                let whole = !seq_lt(ack, again.sent_to);
+                self.cc.undo_timeout(before, whole);
+                if whole {
+                    self.recovery.forget_timeout();
+                }
+            }
+            // The probe filled a hole that nothing else showed: the line lost a segment,
+            // and the window answers.
+            None if passed && !twice => {
+                self.cc.on_enter_recovery(again.flight, u32::from(self.mss), false);
+            }
+            _ => {}
         }
     }
 
@@ -2936,9 +3024,15 @@ impl TcpConnection {
         }
         let acked = ack.wrapping_sub(self.send_unack) as usize;
         let held_was = self.sacked.held();
-        let flight_was = self.data_in_flight() as u32;
         let smss = u32::from(self.mss);
         let mut freed = false;
+        // The acknowledgement and its window as they were, without data.
+        let repeated = acked == 0
+            && payload_len == 0
+            && !header.flags.syn
+            && !header.flags.fin
+            && self.send_window == window_was;
+        self.settle_again(ack, &header.sack, repeated && header.sack.is_empty());
         // A duplicate ACK in RFC 5681 section 2's sense: data is outstanding,
         // and the segment carries no data, no SYN or FIN, and neither moves the
         // cumulative ACK nor changes the window. A window update is not one,
@@ -2949,11 +3043,7 @@ impl TcpConnection {
         let duplicate = acked == 0
             && self.data_in_flight() != 0
             && if header.sack.is_empty() {
-                payload_len == 0
-                    && !header.flags.syn
-                    && !header.flags.fin
-                    && self.send_window == window_was
-                    && self.send_window != 0
+                repeated && self.send_window != 0
             } else {
                 self.sacked.take(&header.sack, ack, self.send_max)
             };
@@ -2964,13 +3054,7 @@ impl TcpConnection {
             self.tx_buffer.consume(data);
             self.send_unack = ack;
             self.late_deadline_ms = None;
-            let probed = self.sacked.advance(ack, self.send_max) && !self.recovery.active();
-            if probed && self.probe_resent && !header.sack.repeats(ack) {
-                // The probe filled a hole that nothing else showed: the line
-                // lost a segment, and the window answers (RFC 8985 7.4). In a
-                // recovery it has.
-                self.cc.on_enter_recovery(flight_was, smss, false);
-            }
+            self.sacked.advance(ack, self.send_max);
             self.sacked.take(&header.sack, ack, self.send_max);
             if seq_lt(self.send_next, ack) {
                 self.send_next = ack;
@@ -3026,6 +3110,7 @@ impl TcpConnection {
                 // The shut window dropped whatever was sent past it: send it
                 // again from the oldest unacknowledged byte now that it opened.
                 self.sacked.clear();
+                self.again = None;
                 self.send_next = self.send_unack;
                 self.tx_sent = 0;
                 self.resend = Some(Resend::Other);

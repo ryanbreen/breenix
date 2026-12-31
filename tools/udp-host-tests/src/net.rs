@@ -1,6 +1,7 @@
 #[derive(Debug, PartialEq)]
 pub enum TxError {
     NoRoute,
+    NoHost,
     NoBufs,
     MsgSize,
     Filtered,
@@ -18,12 +19,19 @@ pub mod firewall;
 pub mod answers;
 #[path = "../../test-support/no_forward.rs"]
 pub mod forward;
+/// IPv4's neighbors are net-host-tests'.
+pub mod arp {
+    pub fn run_due() -> Option<u64> {
+        None
+    }
+}
 #[path = "../../test-support/no_arp_pending.rs"]
 pub mod arp_pending;
 impl TxError {
     pub fn errno(self) -> i32 {
         match self {
             Self::NoRoute => 101,
+            Self::NoHost => 113,
             Self::NoBufs => 105,
             Self::MsgSize => 90,
             Self::Filtered => 1,
@@ -32,7 +40,6 @@ impl TxError {
     }
 }
 pub fn net_lock_guard() {}
-use interface::NetConfig;
 /// Set while the interface has no default route.
 pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -67,6 +74,9 @@ pub fn config() -> interface::NetConfig {
     let mut config = table().config(|| 0);
     config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);
     config
+}
+pub fn with_config<R>(ask: impl FnOnce(&interface::NetConfig) -> R) -> R {
+    ask(&config())
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
@@ -299,6 +309,9 @@ pub mod ipv6;
 pub mod mld;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
+#[allow(dead_code)] // ARP uses the rest.
+#[path = "../../../kernel/src/net/neighbors.rs"]
+pub mod neighbors;
 #[allow(dead_code)] // The hardware types; no packet socket is here.
 #[path = "../../../kernel/src/net/link_layer.rs"]
 pub mod link_layer;

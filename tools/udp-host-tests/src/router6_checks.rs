@@ -372,7 +372,7 @@ fn neighbors_are_set_and_removed_by_hand() {
     assert_eq!(inet6::set_neighbor(Link::Ethernet(0), &OWN, mac, ndisc::NUD_PERMANENT, ADD), Err(EINVAL));
     arrive_icmp(PEER, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, PEER_MAC)));
     assert_eq!(sent_to(PEER).unwrap().1, mac);
-    let listed = inet6::neighbors(Link::Ethernet(0))[0].unwrap();
+    let listed = inet6::neighbors(Link::Ethernet(0)).unwrap()[0];
     assert_eq!((listed.addr, listed.mac, listed.state), (PEER, Some(mac), ndisc::NUD_PERMANENT));
     // Half of the table is left to learn in.
     let other = |n: usize| host([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], n as u8);
@@ -383,13 +383,13 @@ fn neighbors_are_set_and_removed_by_hand() {
     inet6::set_neighbor(Link::Ethernet(0), &other(40), mac, ndisc::NUD_REACHABLE, ADD).unwrap();
     fresh();
     assert_eq!(sent_to(PEER).unwrap().1, mac);
-    assert_eq!(inet6::neighbors(Link::Ethernet(0)).iter().flatten().count(), ndisc::NEIGHBORS / 2);
+    assert_eq!(inet6::neighbors(Link::Ethernet(0)).unwrap().len(), ndisc::NEIGHBORS / 2);
     inet6::set_neighbor(Link::Ethernet(0), &PEER, PEER_MAC, ndisc::NUD_STALE, CHANGE).unwrap();
     assert_eq!(sent_to(PEER).unwrap().1, PEER_MAC);
     inet6::remove_neighbor(Link::Ethernet(0), &PEER).unwrap();
     assert_eq!(inet6::remove_neighbor(Link::Ethernet(0), &PEER), Err(ENOENT));
     inet6::forget_set(Link::Ethernet(0));
-    assert!(inet6::neighbors(Link::Ethernet(0)).iter().all(Option::is_none));
+    assert!(inet6::neighbors(Link::Ethernet(0)).unwrap().is_empty());
 }
 
 fn solicitations() -> Vec<Vec<u8>> {

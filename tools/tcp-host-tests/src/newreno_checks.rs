@@ -10,6 +10,10 @@ use crate::net::tcp;
 /// One round trip of the scripted path.
 const RTT_MS: u64 = 10;
 
+/// The timeout of a warmed flow: its smoothed round trip, as each segment of a burst is
+/// acknowledged alone, and the 200 ms that are the least beyond that.
+const RTO_MS: u64 = 21 + 200;
+
 /// Segments in the initial window.
 const FIRST: u32 = 10;
 
@@ -47,8 +51,7 @@ fn warmed_flow(port: u16, segments: u32) -> Flow {
     let info = flow.info();
     assert_eq!((info.cwnd, info.ssthresh), (segments * SMSS, u32::MAX));
     assert_eq!(info.send_unack, flow.at(earlier));
-    // RFC 6298 2.4: a computed timeout has a one-second floor.
-    assert_eq!(info.rto_ms, 1_000, "the computed timeout's floor");
+    assert_eq!(info.rto_ms, RTO_MS, "the computed timeout's floor");
     flow
 }
 
@@ -137,7 +140,7 @@ fn a_timeout_repairs_the_oldest_segment_and_marks_recover() {
     flow.write((12 * SMSS) as usize);
     assert_eq!(data(&flow.sent()).len(), 12, "the twelve-segment flight");
     let deadline = flow.info().rtx_deadline_ms;
-    assert_eq!(deadline, harness::now_ms() + 1_000);
+    assert_eq!(deadline, harness::now_ms() + RTO_MS);
 
     // The peer acknowledges no segment: the timer expires.
     harness::set_clock(deadline);
@@ -147,8 +150,8 @@ fn a_timeout_repairs_the_oldest_segment_and_marks_recover() {
     assert_eq!((info.cwnd, info.ssthresh), (SMSS, after_loss(12)), "(cwnd, ssthresh) after the timeout");
     assert_eq!(info.recover, Some(base + 12 * SMSS - 1), "recover marks the highest byte sent");
     assert!(!info.in_recovery);
-    assert_eq!(info.rto_ms, 2_000, "the timeout backs off");
-    assert_eq!(info.rtx_deadline_ms, deadline + 2_000);
+    assert_eq!(info.rto_ms, 2 * RTO_MS, "the timeout backs off");
+    assert_eq!(info.rtx_deadline_ms, deadline + 2 * RTO_MS);
     assert_eq!(stat("retransmit_timeouts") - timeouts_before, 1);
     assert_eq!(stat("timeout_retransmits") - resent_before, 1);
 
@@ -170,7 +173,7 @@ fn a_timeout_repairs_the_oldest_segment_and_marks_recover() {
     let info = flow.info();
     assert_eq!(data(&flow.sent()), vec![(base, SMSS as usize)]);
     assert_eq!((info.cwnd, info.ssthresh), (SMSS, after_loss(12)), "the second expiry moved the threshold");
-    assert_eq!(info.rto_ms, 4_000);
+    assert_eq!(info.rto_ms, 4 * RTO_MS);
 
     // Everything is acknowledged, past recover. New data, one loss among it,
     // and three duplicates beyond recover start a fresh recovery.
@@ -248,7 +251,7 @@ fn limited_transmit_sends_new_data_on_the_first_two_duplicates() {
     let _serial = harness::lock(4_000_000);
     let flow = warmed_flow(40004, 22);
     let base = flow.at(12);
-    harness::advance(2_000);
+    harness::advance(2 * RTO_MS);
     flow.write((13 * SMSS) as usize);
     let flight: Vec<_> = (0..FIRST).map(|n| (base + n * SMSS, SMSS as usize)).collect();
     assert_eq!(data(&flow.sent()), flight, "the idle restart's window");
