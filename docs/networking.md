@@ -647,6 +647,20 @@ These still look at each of a number that a program chooses:
 - A list of all sockets, such as `/proc/net/tcp`, which lets go of the tables after every 64.
 - A table that is nearly full moves to one twice as large in one step.
 
+## What a connection tells of itself, and signed segments
+
+TCP_INFO gives the figures of a connection by tcp(7), and `ss -i` shows them. TCP_MAXSEG
+reads the most data of a segment, and set before a connection it limits both ends.
+
+TCP_MD5SIG and TCP_MD5SIG_EXT give a socket a key for a peer, or for a network of peers
+(RFC 2385, `kernel/src/net/tcp/signature.rs`). `nc -S` uses them. Every segment of both ends then has
+an MD5 digest of itself and of the key, and one without the right digest is dropped with no
+answer; `signatures_refused` in `/proc/net/tcp_stats` counts it. A listener's key goes to
+what accept(2) returns. A socket holds up to 512 keys, and nothing shows them. Each
+segment is digested alone, so the network card does not divide the data of such a connection. The
+digest proves that the peer knows the key. It is no encryption, and MD5 is weak by today's
+measure.
+
 ## Segmentation by the network card
 
 TCP over IPv6 cuts its own segments. IPv4's code can leave that to a VirtIO card

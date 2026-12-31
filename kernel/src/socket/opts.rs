@@ -167,10 +167,13 @@ pub const TCP_KEEPIDLE: i32 = 4;
 pub const TCP_KEEPINTVL: i32 = 5;
 pub const TCP_KEEPCNT: i32 = 6;
 pub const TCP_DEFER_ACCEPT: i32 = 9;
+pub const TCP_INFO: i32 = 11;
+/// The keys of RFC 2385's signatures (`TcpSock::set_key`), for a peer and for a network.
+pub const TCP_MD5SIG: i32 = 14;
+pub const TCP_MD5SIG_EXT: i32 = 32;
 /// TCP Fast Open (RFC 7413) is off, as /proc/sys/net/ipv4/tcp_fastopen says. A
 /// listener may name the length of its queue, and nothing comes of it; a
 /// connection cannot ask for it.
-pub const TCP_INFO: i32 = 11;
 pub const TCP_FASTOPEN: i32 = 23;
 pub const TCP_FASTOPEN_CONNECT: i32 = 30;
 /// Linux caps the length at net.core.somaxconn.

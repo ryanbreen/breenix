@@ -573,6 +573,18 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         {
             return sock.attach(&filter_program(optval, len as usize)?).map(|()| 0);
         }
+        if let (opts::IPPROTO_TCP, opts::TCP_MD5SIG | opts::TCP_MD5SIG_EXT, SocketProto::Tcp(sock)) =
+            (level as i32, name as i32, &sk.proto)
+        {
+            let mut value = [0; crate::socket::tcp::KEY_VALUE];
+            if (len as usize) < value.len() {
+                return Err(EINVAL);
+            }
+            let set = user(userptr::read_user_bytes(value.as_mut_ptr(), optval, value.len()))
+                .and_then(|()| sock.set_key(&sk, &value, name as i32 == opts::TCP_MD5SIG_EXT));
+            crate::random::erase::wipe(&mut value);
+            return set.map(|()| 0);
+        }
         // Only the option's own bytes are read, so a value that ends at the
         // end of a page is never read past.
         let mut value = [0u8; OptBuf::MAX];

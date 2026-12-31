@@ -2,13 +2,14 @@
 //! records, found by their addresses and ports, of which the first to end is known,
 //! in whatever order their sockets were closed.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::buckets::{Buckets, Room};
 use super::queues::Deadlines;
 use super::{
-    is_fin_again, seq_lt, sequence_acceptable, transmit, tuple_key, Claim, ConnectionId, Segment, TcpHeader,
+    is_fin_again, seq_lt, sequence_acceptable, transmit, tuple_key, Claim, ConnectionId, Key, Segment, TcpHeader,
     TIME_WAIT_MS, TX_PURE_ACKS, UNWANTED_ACK_MS,
 };
 
@@ -32,6 +33,8 @@ pub(super) struct Waiting {
     pub window: u32,
     pub mss: u16,
     pub v6_socket: bool,
+    /// What signs the segments of both ends.
+    pub key: Option<Arc<Key>>,
     /// What it holds its port with.
     pub claim: Claim,
     /// The connection's number (`snapshot`).
@@ -98,7 +101,7 @@ impl Waiting {
             }
             self.answered_ms = Some(now);
         }
-        if transmit(&self.ack, &[], [&[], &[]]) {
+        if transmit(&self.ack, &[], self.key.as_ref()) {
             TX_PURE_ACKS.fetch_add(1, Ordering::Relaxed);
         }
     }

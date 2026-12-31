@@ -25,6 +25,7 @@ use super::opts::{IPPROTO_TCP, TCP_MAXSEG, TCP_NODELAY};
 use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
+use crate::net::tcp::signature::{self, Key, Keys};
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
 use crate::memory::oom::with_memory;
 use crate::syscall::errno;
@@ -39,6 +40,7 @@ const MSG_PEEK: u32 = 0x2;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_WAITALL: u32 = 0x100;
 
+const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 /// ECN's two bits of the traffic class, which are TCP's to set and not the
 /// application's (RFC 3168 section 6.1). It sets none.
@@ -50,6 +52,9 @@ const SHUT_WR: u8 = 1;
 /// How often a close lingering under SO_LINGER looks at its connection, which
 /// no longer tells the closing socket of its changes.
 const LINGER_POLL_NS: u64 = 10_000_000;
+
+/// The length of what TCP_MD5SIG takes.
+pub const KEY_VALUE: usize = 136 + signature::KEY;
 
 #[derive(Clone, Copy, Debug)]
 pub enum TcpSockState {
@@ -71,6 +76,8 @@ struct Inner {
     interrupted: Option<InterruptedConnect>,
     /// Counts the changes of `state`.
     changes: u64,
+    /// The keys of its peers (`set_key`).
+    keys: Option<Arc<Keys>>,
 }
 
 /// A blocking connect that its thread was sent back to make once more while its
@@ -100,7 +107,7 @@ impl InterruptedConnect {
 
 impl Inner {
     fn new(state: TcpSockState) -> Self {
-        Inner { state, bound: None, claim: Claim::default(), interrupted: None, changes: 0 }
+        Inner { state, bound: None, claim: Claim::default(), interrupted: None, changes: 0, keys: None }
     }
 
     /// Give the socket its next state. An interrupted connect ends with the
@@ -138,6 +145,11 @@ impl TcpSock {
 
     pub fn connected(conn: ConnectionId) -> TcpSock {
         TcpSock { inner: Mutex::new(Inner::new(TcpSockState::Connected(conn))) }
+    }
+
+    fn with_keys(mut self, keys: Option<Arc<Keys>>) -> TcpSock {
+        self.inner.get_mut().keys = keys;
+        self
     }
 
     /// Begin a connection to `to`: it, `Inner::changes`, and whether this call began
@@ -183,8 +195,9 @@ impl TcpSock {
         };
         // The connection takes over the binding, or the socket keeps it.
         let ends = Ends { at, port, from, remote: (dst, to.port) };
+        let fields = IpFields { wish, ..fields(sk) };
         let opened =
-            tcp::tcp_connect_socket(ends, pid, IpFields { wish, ..fields(sk) }, rcvbuf, inner.claim_now(sk));
+            tcp::tcp_connect_socket(ends, pid, fields, rcvbuf, inner.claim_now(sk), inner.keys.as_ref());
         let conn = match opened {
             Ok(conn) => conn,
             Err(error) => {
@@ -211,9 +224,11 @@ impl TcpSock {
         let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
         // Preserve the options used for this handshake even if the listener
         // changed them while the connection waited in the accept queue.
-        let (marks, rcvbuf) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
+        let (marks, rcvbuf, key) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
+        let keys = key.map_or(Ok(None), |key| Keys::of_child(&key, conn.remote_ip));
         let peer = peer(sk, &conn, marks.wish.by);
-        match Socket::new_child(sk, SocketProto::Tcp(TcpSock::connected(conn))) {
+        let child = keys.map(|keys| SocketProto::Tcp(TcpSock::connected(conn).with_keys(keys)));
+        match child.and_then(|child| Socket::new_child(sk, child)) {
             Ok(socket) => {
                 socket.common.with_opts(|o| {
                     if conn.remote_ip.is_v4() {
@@ -280,7 +295,7 @@ impl TcpSock {
             }
             TcpSockState::Connected(_) => return Err(errno::EINVAL),
         };
-        match tcp::tcp_listen(
+        match tcp::tcp_listen_signed(
             at,
             port,
             backlog,
@@ -289,6 +304,7 @@ impl TcpSock {
             fields(sk),
             rcvbuf,
             defer_seconds,
+            inner.keys.clone(),
             Some(Arc::downgrade(sk)),
         ) {
             Ok(id) => {
@@ -494,6 +510,41 @@ impl TcpSock {
     pub fn segment(&self, sk: &Socket) -> u16 {
         let now = self.connection().and_then(|conn| tcp::info::segment_size(&conn));
         now.unwrap_or_else(|| asked_segment(sk))
+    }
+
+    /// TCP_MD5SIG, or with `network` TCP_MD5SIG_EXT, with the `struct tcp_md5sig` of the
+    /// ABI: a socket address in 128 bytes, flags, the length of the peer's network, that
+    /// of the key in two bytes, an interface's number, and the key. An empty key takes
+    /// the one of the peer away.
+    pub fn set_key(&self, sk: &Socket, value: &[u8; KEY_VALUE], network: bool) -> Result<(), i32> {
+        const PREFIX: u8 = 1;
+        let family = u16::from_ne_bytes([value[0], value[1]]);
+        let addr = match family {
+            _ if family != sk.family => return Err(errno::EINVAL),
+            AF_INET => Ip::from([value[4], value[5], value[6], value[7]]),
+            _ => Ip::from(core::array::from_fn::<u8, 16, _>(|at| value[8 + at])),
+        };
+        let prefix = match value[128] {
+            _ if !network => None,
+            0 => None,
+            PREFIX => Some(value[129]),
+            // An interface alone, by its number, is not told apart.
+            _ => return Err(errno::EINVAL),
+        };
+        let len = usize::from(u16::from_ne_bytes([value[130], value[131]]));
+        let key = value[136..].get(..len).ok_or(errno::EINVAL)?;
+        let key = Key::new(addr, prefix, key).ok_or(errno::EINVAL)?;
+        let mut inner = self.inner.lock();
+        let keys = Keys::with(inner.keys.as_ref(), key)?;
+        match inner.state {
+            TcpSockState::Connected(conn) => tcp::tcp_set_keys(&conn, keys.as_ref()),
+            TcpSockState::Listening { id, .. } => tcp::tcp_set_listener_keys(id, keys.clone()),
+            TcpSockState::Unbound | TcpSockState::Bound { .. } => {}
+        }
+        let old = core::mem::replace(&mut inner.keys, keys);
+        drop(inner);
+        drop(old);
+        Ok(())
     }
 
     /// The state for a deferred release, leaving this one unbound.
@@ -811,7 +862,7 @@ impl ProtoOps for TcpSock {
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         match self.state() {
             TcpSockState::Connected(conn) if tcp::tcp_has_peer(&conn) => {
-                let by = tcp::tcp_inherited_options(&conn).and_then(|(marks, _)| marks.wish.by);
+                let by = tcp::tcp_inherited_options(&conn).and_then(|(marks, ..)| marks.wish.by);
                 Ok(peer(sk, &conn, by))
             }
             _ => Err(errno::ENOTCONN),

@@ -75,6 +75,7 @@ pub(crate) fn seed_wildcard(
                 v6_socket: false,
                 rcv_cap: DEFAULT_RCVBUF / 2,
                 defer_seconds: 0,
+                keys: None,
                 owner: None,
             })
             .unwrap();

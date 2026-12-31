@@ -78,11 +78,11 @@ impl Unit {
     }
 }
 
-/// A data segment with no flag but ACK and PSH. A SYN, FIN, RST or URG goes to
-/// TCP on its own, after the run before it.
+/// A data segment with no flag but ACK and PSH, and no signature. A SYN, FIN, RST or
+/// URG goes to TCP on its own, after the run before it.
 fn joinable(header: &TcpHeader, len: usize) -> bool {
     let flags = &header.flags;
-    len != 0 && flags.ack && !flags.syn && !flags.fin && !flags.rst && !flags.urg
+    len != 0 && flags.ack && !flags.syn && !flags.fin && !flags.rst && !flags.urg && header.signature.is_none()
 }
 
 /// One receive batch. Feed it each TCP segment in arrival order with `add`,
