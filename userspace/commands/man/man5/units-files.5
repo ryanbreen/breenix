@@ -65,7 +65,9 @@ all limits for a whole unit: MemoryMax, TasksMax, CPUQuota, and the others of sy
 .IP \(bu 2
 a line of SystemCallFilter with a group, such as @system\-service. When it allows calls, no such line holds.
 .IP \(bu 2
-ReadOnlyPaths, ReadWritePaths, and InaccessiblePaths for a path that is a file. Those that are folders hold.
+ReadOnlyPaths, ReadWritePaths, and InaccessiblePaths for a path that is a file. Those that are folders hold, but /dev, /proc,
+and /sys cannot be made read\-only: a unit that names one of them for that does not start, and in one that names a folder
+around them they stay as they are. Nor can a mounted share, and a unit that would need it does not start.
 .IP \(bu 2
 SyslogIdentifier when it is not the name of the unit, credentials, PAMName, and RequiresMountsFor. All local disks are there
 before the first unit starts.

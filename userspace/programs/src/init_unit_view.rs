@@ -20,8 +20,8 @@ use super::folder::{parts, LINKS};
 pub enum What {
     /// The folder itself.
     Same,
-    /// Another folder, held open since before the first mount.
-    Bind(std::fs::File),
+    /// Another folder, held open since before the first mount, and its path.
+    Bind(std::fs::File, String),
     /// A new file system without files.
     Empty,
     /// A folder that nobody can look into.
@@ -49,8 +49,18 @@ fn open(path: &str) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).custom_flags(flags as i32).open(path)
 }
 
-fn held(folder: &std::fs::File) -> String {
-    format!("/proc/self/fd/{}", folder.as_raw_fd())
+/// Which folder it is.
+fn id(folder: &std::fs::File) -> Option<(u64, u64)> {
+    folder.metadata().map(|there| (there.dev(), there.ino())).ok()
+}
+
+/// Bind a folder that was opened as `path`, whatever is mounted there by now.
+fn bind(folder: &std::fs::File, path: &str, to: &str, flags: u64) -> std::io::Result<()> {
+    match mount(&format!("/proc/self/fd/{}", folder.as_raw_fd()), to, "", MS_BIND | flags, "") {
+        // The kernel takes folders of /dev, /proc, and /sys by their paths only.
+        Err(why) if why.raw_os_error() == Some(22) && open(path).is_ok_and(|now| id(&now).is_some() && id(&now) == id(folder)) => mount(path, to, "", MS_BIND | flags, ""),
+        bound => bound,
+    }
 }
 
 /// Where a path leads inside `root`. What is missing on the way has no links.
@@ -90,7 +100,7 @@ impl View {
     /// Hold a folder of the system for a row. None if it is missing and may be.
     pub fn source(&self, key: &str, path: &str, optional: bool) -> Told<Option<What>> {
         match open(path) {
-            Ok(folder) => Ok(Some(What::Bind(folder))),
+            Ok(folder) => Ok(Some(What::Bind(folder, path.into()))),
             Err(why) if optional && why.kind() == ErrorKind::NotFound => Ok(None),
             Err(why) if why.kind() == ErrorKind::NotADirectory => Err(format!("{key}{path}: only a folder can be bound here")),
             Err(why) => Err(format!("{key}{path}: {why}")),
@@ -111,11 +121,10 @@ impl View {
         };
         row.read_only |= read_only;
         row.optional &= optional;
-        let id = |folder: &std::fs::File| folder.metadata().map(|there| (there.dev(), there.ino())).ok();
         match (&row.what, &what) {
             (_, What::Same) | (What::Empty, What::Empty) | (What::Nothing, What::Nothing) => {}
             (What::Same, _) => (row.what, row.key) = (what, key.into()),
-            (What::Bind(old), What::Bind(new)) if id(old) == id(new) => {}
+            (What::Bind(old, _), What::Bind(new, _)) if id(old) == id(new) => {}
             _ => return Err(format!("{} and {key} want two different things at {}", row.key, at.display())),
         }
         Ok(())
@@ -124,7 +133,7 @@ impl View {
     /// What a setting without paths says of a folder that is there. What the unit itself says goes before it.
     pub fn add(&mut self, key: &str, path: &str, what: What, read_only: bool, optional: bool) -> Told<()> {
         let at = self.real(key, path)?;
-        if !std::fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) && !matches!(what, What::Bind(_)) { return Ok(()); }
+        if !std::fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) && !matches!(what, What::Bind(..)) { return Ok(()); }
         match self.rows.get_mut(&at) {
             None => { self.rows.insert(at, Row { what, read_only, optional, key: key.into() }); }
             Some(row) if matches!(row.what, What::Same) && !matches!(what, What::Same) => {
@@ -148,16 +157,26 @@ impl View {
             if !self.mount_one(&path, cannot)? { self.rows.remove(&path); }
         }
         let wrong = |why: Error| format!("the mounts: {why}");
-        let strict = |view: &Self, path: &Path| view.around(path).is_some_and(|(_, row)| row.read_only);
+        let mut open = Vec::new();
         for (path, flags) in Mounts::read().map_err(wrong)?.reachable() {
-            if flags & MS_RDONLY != 0 || !strict(&self, &path) { continue; }
-            mount("none", &name(&path)?, "", MS_REMOUNT | MS_BIND | MS_RDONLY | flags, "").map_err(|why| format!("{}: {why}", path.display()))?;
+            let Some((folder, row)) = self.around(&path).filter(|(_, row)| row.read_only && flags & MS_RDONLY == 0) else { continue };
+            match mount("none", &name(&path)?, "", MS_REMOUNT | MS_BIND | MS_RDONLY | flags, "") {
+                Ok(()) => {}
+                // The kernel has no read-only /dev, /proc, or /sys. That is no reason against a rule for all of `/`.
+                Err(why) if why.raw_os_error() == Some(22) && folder != path && ["dev", "proc", "sys"].iter().any(|own| path.starts_with(self.root.join(own))) => {
+                    cannot(&row.key);
+                    open.push(path);
+                }
+                Err(why) if why.raw_os_error() == Some(22) => return Err(format!("{} {}: what is mounted there cannot be read-only here", row.key, path.display())),
+                Err(why) => return Err(format!("{} {}: {why}", row.key, path.display())),
+            }
         }
         let now = Mounts::read().map_err(wrong)?.reachable();
         for (path, row) in &self.rows {
             if path != Path::new("/") && !now.contains_key(path) { return Err(format!("{} is not in force at {}", row.key, path.display())); }
         }
-        match now.iter().find(|(path, flags)| *flags & MS_RDONLY == 0 && strict(&self, path)) {
+        let strict = |path: &Path| self.around(path).is_some_and(|(_, row)| row.read_only);
+        match now.iter().find(|(path, flags)| *flags & MS_RDONLY == 0 && strict(path) && !open.contains(path)) {
             Some((path, _)) => Err(format!("{} can still be written", path.display())),
             None => Ok(()),
         }
@@ -170,8 +189,8 @@ impl View {
         let above = path.parent().and_then(|parent| self.around(parent));
         if let Some((hidden, _)) = above.filter(|(_, above)| matches!(above.what, What::Nothing)) {
             return match row.what {
-                What::Bind(_) | What::Empty if row.optional => Ok(false),
-                What::Bind(_) | What::Empty => Err(wrong(&format!("the unit must not see {}, where this would be", hidden.display()))),
+                What::Bind(..) | What::Empty if row.optional => Ok(false),
+                What::Bind(..) | What::Empty => Err(wrong(&format!("the unit must not see {}, where this would be", hidden.display()))),
                 What::Same if !row.read_only => { cannot(&row.key); Ok(false) }
                 _ => Ok(false),
             };
@@ -183,12 +202,12 @@ impl View {
         match std::fs::symlink_metadata(path) {
             Ok(there) if there.is_dir() => {}
             Ok(_) => match row.what {
-                What::Bind(_) | What::Empty => return Err(wrong(&"only a folder can be mounted on")),
+                What::Bind(..) | What::Empty => return Err(wrong(&"only a folder can be mounted on")),
                 What::Same if !differs => return Ok(false),
                 _ => { cannot(&row.key); return Ok(false); }
             },
             Err(why) => match row.what {
-                What::Bind(_) | What::Empty => std::fs::create_dir_all(path).map_err(|why| wrong(&why))?,
+                What::Bind(..) | What::Empty => std::fs::create_dir_all(path).map_err(|why| wrong(&why))?,
                 _ if row.optional => return Ok(false),
                 _ => return Err(wrong(&why)),
             },
@@ -199,9 +218,9 @@ impl View {
             What::Same if path == Path::new("/") => Ok(()),
             What::Same if !differs => return Ok(false),
             What::Same => mount(&to, &to, "", MS_BIND | MS_REC, ""),
-            What::Bind(folder) => mount(&held(folder), &to, "", MS_BIND | MS_REC, ""),
+            What::Bind(folder, path) => bind(folder, path, &to, MS_REC),
             What::Empty => mount("tmpfs", &to, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755"),
-            What::Nothing => mount(&held(&self.nothing), &to, "", MS_BIND, ""),
+            What::Nothing => bind(&self.nothing, NOTHING, &to, 0),
         }.map_err(|why| wrong(&why))?;
         Ok(true)
     }
