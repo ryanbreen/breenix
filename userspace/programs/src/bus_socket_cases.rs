@@ -53,6 +53,15 @@ pub fn buses() -> CaseResult {
         !fs::exists("/proc/bus/pci/devices").map_err(io_error)?,
         "undocumented PCI summary",
     )?;
+    // The devices, among their interfaces, which have no devnum.
+    let mut devices = Vec::new();
+    for name in names("/sys/bus/usb/devices")? {
+        let dir = format!("/sys/bus/usb/devices/{name}");
+        if let Ok(devnum) = fs::read_to_string(format!("{dir}/devnum")) {
+            let devnum = devnum.trim().parse::<u32>().map_err(|e| e.to_string())?;
+            devices.push((devnum, fs::read(format!("{dir}/descriptors")).map_err(io_error)?));
+        }
+    }
     let text = fs::read_to_string("/proc/bus/usb/devices").map_err(io_error)?;
     let mut usb = 0;
     for bus in names("/dev/bus/usb")? {
@@ -60,10 +69,6 @@ pub fn buses() -> CaseResult {
         for number in names(&dir)? {
             let path = format!("{dir}/{number}");
             let raw = fs::read(&path).map_err(io_error)?;
-            check(
-                fs::OpenOptions::new().write(true).open(&path).is_err(),
-                "USB accepted write open",
-            )?;
             // USB 2.0 tables 9-8 and 9-10: device followed by bNumConfigurations records.
             check(
                 raw.len() >= 18 && raw[..2] == [18, 1] && raw[17] != 0,
@@ -88,11 +93,13 @@ pub fn buses() -> CaseResult {
                 s.contains(&format!("Dev#={address:3} ")) && s.contains(&id) && s.contains("C:")
             });
             check(off == raw.len() && found, &format!("{path} {id}"))?;
+            let own = devices.iter().find(|(devnum, _)| *devnum == u32::from(address));
+            check(own.is_some_and(|(_, descriptors)| *descriptors == raw), &format!("{path} in sysfs"))?;
             usb += 1;
         }
     }
     check(
-        usb == text.matches("T:  Bus=").count(),
+        usb == text.matches("T:  Bus=").count() && usb == devices.len(),
         "USB topology count",
     )?;
     value("pci", pci.len() as i64, "", None);

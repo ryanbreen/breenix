@@ -33,6 +33,7 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `devices/net/eth0/`, `devices/virtual/net/NAME/` | `address`, `addr_len`, `broadcast`, `carrier`, `flags`, `ifindex`, `mtu`, `operstate`, `tx_queue_len`, `type`, `statistics/`, and others of an interface, all to be read only; a tunnel device also has `tun_flags`, `owner`, and `group`. `carrier` is EINVAL while the interface is down |
 | `class/hidraw/hidrawN` | A link to the node's directory in its device's, `devices/hid/BUS:VENDOR:PRODUCT.INSTANCE/hidraw/hidrawN/`, which has `dev`, `uevent`, and the links `device` and `subsystem` ([raw HID devices](../devices/hidraw.md)) |
 | `devices/hid/BUS:VENDOR:PRODUCT.INSTANCE/` | `report_descriptor`, as the device gave it, and `uevent` with HID_ID, HID_NAME, HID_PHYS, and HID_UNIQ |
+| `bus/usb/devices/`, `bus/usb/drivers/` | Links to each USB device, each of its interfaces, and those that a driver has, in `devices/usb/` ([USB devices for programs](../devices/usb.md)) |
 | `class/watchdog/watchdog0/`, `class/rtc/rtc0/` | See `docs/devices/watchdog-and-rtc.md` |
 
 Sources: statfs(2), cpuset(7), and the rust-lang libc crate. The kernel's CPU topology, memory-hotplug, and
@@ -94,7 +95,8 @@ the `profile` cargo feature (`kernel/src/profile/`) is separate and unchanged.
 
 - `tools/sysfs-host-tests`: the layout's CPU lists, CPU directories, memory blocks across a hole and two ranges, a
   block in two zones, the pool files, meminfo's lines, the huge-page refusal by privilege, and lookup edges with
-  unique inodes; `src/net.rs` has the network interfaces and their files, and `src/hid.rs` the HID devices.
+  unique inodes; `src/net.rs` has the network interfaces and their files, `src/hid.rs` the HID devices, and
+  `src/usb.rs` the USB devices.
 - `tools/vfs-host-tests` (`statfs_reports_distinct_nonzero_mount_ids`): `/sys` reports `SYSFS_MAGIC`.
 - Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
   `--case report-needs`. Each write they make is refused, so the cases leave CPU, memory, and pool state as they found it.

@@ -1,4 +1,8 @@
 extern crate alloc;
+#[allow(dead_code)] // tests/usb_programs.rs has the rest.
+#[path = "../kernel/src/drivers/usb_config.rs"]
+mod usb_config;
+#[allow(dead_code)]
 #[path = "../kernel/src/drivers/usb_inventory.rs"]
 mod usb_inventory;
 // The host exercises only the formatting API used by the bus files.
@@ -12,7 +16,7 @@ use bus::Node;
 use usb_inventory::UsbDevice;
 
 fn inventory() -> UsbDevice {
-    let mut d = UsbDevice::new(7, 3, 12_000_000);
+    let mut d = UsbDevice::new(7, usb_config::Path::root(4).under(3).unwrap(), 2, 12_000_000);
     d.raw.extend_from_slice(&[
         18, 1, 0, 2, 0, 0, 0, 8, 0x34, 0x12, 0x78, 0x56, 0, 1, 1, 0, 0, 2,
     ]);
@@ -22,7 +26,7 @@ fn inventory() -> UsbDevice {
     d.raw.extend_from_slice(&[9, 2, 9, 0, 0, 2, 0, 128, 25]);
     d.strings[0] = usb_inventory::decode(&[8, 3, 65, 0, 10, 0, 66, 0]).unwrap();
     d.active = 1;
-    d.keyboard = Some(0);
+    d.drivers.push((0, "keyboard"));
     d
 }
 
@@ -82,7 +86,7 @@ fn usb_order_and_safe_strings() {
     assert_eq!(bus::list("/dev/bus/usb/001").unwrap().unwrap(), ["007"]);
     let device = bus::lookup("/dev/bus/usb/001/007").unwrap();
     assert_ne!(device.inode(), Node::DevBus.inode());
-    assert_eq!(device.read(false).unwrap(), inventory().raw);
+    assert!(matches!(device, Node::Descriptors(7)));
     let text = String::from_utf8(
         bus::lookup("/proc/bus/usb/devices")
             .unwrap()
@@ -91,7 +95,7 @@ fn usb_order_and_safe_strings() {
     )
     .unwrap();
     for field in [
-        "Bus=01",
+        "Bus=01 Lev=02 Prnt=02 Port=02",
         "Dev#=  7",
         "Ver= 2.00",
         "Vendor=1234 ProdID=5678",

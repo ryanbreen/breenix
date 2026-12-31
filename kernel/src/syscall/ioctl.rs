@@ -158,6 +158,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 Err(e) => SyscallResult::Err(e),
             };
         }
+        if let Some(file) = object.as_any().downcast_ref::<crate::drivers::usbfs::File>() {
+            return match file.ioctl(request, arg) {
+                Ok(n) => SyscallResult::Ok(n),
+                Err(errno) => SyscallResult::Err(errno as u64),
+            };
+        }
         if let Some(file) = object.as_any().downcast_ref::<crate::net::tunnel::File>() {
             return match file.ioctl(request, arg) {
                 Ok(n) => SyscallResult::Ok(n),

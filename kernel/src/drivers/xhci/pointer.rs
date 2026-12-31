@@ -111,17 +111,15 @@ impl Controller {
             log::warn!("[usb] port {port}: an interface is not used: {error}");
         }
         if self.devices[index].keyboard.is_none() {
-            if let Some(interface) = interfaces.first() {
-                if self.control(
-                    index,
-                    spec::set_configuration(interface.configuration),
-                    &[],
-                )? != 1
-                {
-                    return Err("pointer SET_CONFIGURATION refused");
+            // Without an interface for us the device is there for programs.
+            let own = interfaces.first().map(|interface| interface.configuration);
+            let value = own.or(self.devices[index].config.get(5).copied()).filter(|value| *value != 0);
+            if let Some(value) = value {
+                if self.control(index, spec::set_configuration(value), &[])? != 1 {
+                    return Err("SET_CONFIGURATION refused");
                 }
                 if let Some(info) = &mut self.devices[index].inventory {
-                    info.active = interface.configuration;
+                    info.active = value;
                 }
             }
         }
@@ -657,6 +655,12 @@ fn record(port: u8, endpoint: u8, data: &[u8]) {
 }
 
 impl Pipe {
+    /// What drives its interface, and which that is.
+    pub(super) fn driver(&self) -> Option<(u8, &'static str)> {
+        let pointer = self.interface.map(|interface| (interface, "pointer"));
+        pointer.or(self.raw.as_ref().map(|raw| (raw.about.interface, "hidraw")))
+    }
+
     pub(super) fn out_dci(&self) -> Option<u8> {
         self.out.as_ref().map(|out| out.dci)
     }

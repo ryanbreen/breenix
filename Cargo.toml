@@ -1040,6 +1040,12 @@ name = "held_console_writers_structure"
 name = "hidraw_shape"
 
 [[test]]
+name = "bus_files"
+
+[[test]]
+name = "usb_programs"
+
+[[test]]
 name = "timer_overruns"
 
 [[test]]

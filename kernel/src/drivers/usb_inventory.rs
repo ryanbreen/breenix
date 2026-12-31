@@ -1,17 +1,23 @@
 //! USB 2.0 §§9.4.3 and 9.6.1–9.6.7. Only the xHCI worker talks to EP0.
 //! Readers hold immutable wire bytes independent of DMA and pipe state.
+use super::usb_config::{self, Path};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 
 pub struct UsbDevice {
     pub address: u8,
-    pub port: u8,
+    pub path: Path,
+    /// The address of the hub that it is behind, and 0 at a root port.
+    pub parent: u8,
     pub speed: u64,
+    /// The ports of a hub.
+    pub ports: u8,
     pub raw: Vec<u8>,
     pub strings: [String; 3],
+    /// The configuration that is set, and 0 without one.
     pub active: u8,
-    pub keyboard: Option<u8>,
-    pub pointers: [u64; 4],
+    /// The interfaces that the kernel drives, and by what.
+    pub drivers: Vec<(u8, &'static str)>,
 }
 
 /// USB 2.0 table 9-16. Do not let a device insert records in the listing.
@@ -33,28 +39,41 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 }
 
 impl UsbDevice {
-    pub fn new(address: u8, port: u8, speed: u64) -> Self {
+    pub fn new(address: u8, path: Path, parent: u8, speed: u64) -> Self {
         Self {
             address,
-            port,
+            path,
+            parent,
             speed,
+            ports: 0,
             raw: Vec::new(),
             strings: Default::default(),
             active: 0,
-            keyboard: None,
-            pointers: [0; 4],
+            drivers: Vec::new(),
         }
     }
 
+    /// The configuration that is set, with all that belongs to it. Empty without one.
+    pub fn configuration(&self) -> &[u8] {
+        usb_config::configuration(&self.raw, self.active).filter(|_| self.active != 0).unwrap_or(&[])
+    }
+
+    /// What in the kernel drives the interface.
+    pub fn driver(&self, interface: u8) -> Option<&'static str> {
+        self.drivers.iter().find(|(number, _)| *number == interface).map(|(_, driver)| *driver)
+    }
+
     /// kdoc driver-api/usb/usb, /proc/bus/usb/devices. Breenix has one
-    /// controller, with directly attached devices and no synthetic root hub.
+    /// controller, and no synthetic root hub.
     pub fn describe(&self, out: &mut impl Write, count: usize) -> fmt::Result {
         let d = self.raw.get(..18).ok_or(fmt::Error)?;
         let speed = self.speed / 1_000_000;
         write!(
             out,
-            "T:  Bus=01 Lev=01 Prnt=00 Port={:02} Cnt={count:02} Dev#={:3} Spd=",
-            self.port.saturating_sub(1),
+            "T:  Bus=01 Lev={:02} Prnt={:02} Port={:02} Cnt={count:02} Dev#={:3} Spd=",
+            self.path.ports().len(),
+            self.parent,
+            self.path.port().saturating_sub(1),
             self.address
         )?;
         if self.speed == 1_500_000 {
@@ -62,7 +81,7 @@ impl UsbDevice {
         } else {
             write!(out, "{speed}")?;
         }
-        writeln!(out, " MxCh= 0")?;
+        writeln!(out, " MxCh={:2}", self.ports)?;
         writeln!(
             out,
             "D:  Ver={:2x}.{:02x} Cls={:02x} Sub={:02x} Prot={:02x} MxPS={:2} #Cfgs={:3}",
@@ -104,15 +123,7 @@ impl UsbDevice {
                 }
                 4 if len >= 9 => {
                     let n = item[2];
-                    let driver = if !active || item[3] != 0 {
-                        "(none)"
-                    } else if self.keyboard == Some(n) {
-                        "keyboard"
-                    } else if self.pointers[n as usize / 64] & (1 << (n % 64)) != 0 {
-                        "pointer"
-                    } else {
-                        "(none)"
-                    };
+                    let driver = self.driver(n).filter(|_| active && item[3] == 0).unwrap_or("(none)");
                     writeln!(out, "I:  If#={n:2} Alt={:2} #EPs={:2} Cls={:02x} Sub={:02x} Prot={:02x} Driver={driver}", item[3],item[4],item[5],item[6],item[7])?;
                 }
                 5 if len >= 7 => {

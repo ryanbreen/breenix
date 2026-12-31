@@ -116,6 +116,10 @@ impl Controller {
 
     fn send_by_ep0(&mut self, index: usize) {
         let device = &mut self.devices[index];
+        // A program's transfer ends in its time, and the next look comes with its event.
+        if device.programs.has_ep0() {
+            return;
+        }
         for at in device.line.turns(device.pointers.len()) {
             let pipe = &device.pointers[at];
             let Some(raw) = pipe.raw.as_ref().filter(|_| pipe.out.is_none()) else { continue };
@@ -165,9 +169,10 @@ impl Controller {
         true
     }
 
-    /// EP0 is wanted for another request, which is not to wait behind a report that the
-    /// device does not answer: wait for the report here, or take it back.
+    /// EP0 is wanted for another request, which is not to wait behind a report, or a
+    /// program's transfer, that the device does not answer: wait for it here, or take it back.
     pub(super) fn settle_report(&mut self, index: usize) {
+        self.settle_program(index);
         let Some(trbs) = self.devices[index].line.trbs() else { return };
         match self.event_any(&trbs, 32) {
             Ok(event) => {
@@ -204,7 +209,7 @@ impl Controller {
         raw.unanswered();
     }
 
-    fn with_device<R>(&mut self, index: usize, f: impl FnOnce(&mut Self, &Device) -> R) -> R {
+    pub(super) fn with_device<R>(&mut self, index: usize, f: impl FnOnce(&mut Self, &Device) -> R) -> R {
         let device = self.devices.remove(index);
         let result = f(self, &device);
         self.devices.insert(index, device);

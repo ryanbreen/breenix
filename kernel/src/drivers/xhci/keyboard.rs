@@ -12,7 +12,7 @@
 use super::recovery::{self, Attach, DEVICE_RESETS};
 use super::{
     delay, now, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, LEDS,
-    PORT_CHANGES, REPLUG, REPORTS, SECOND, STATE, STATE_READY,
+    PORT_CHANGES, PROGRAMS, REPLUG, REPORTS, SECOND, STATE, STATE_READY,
 };
 use crate::drivers::hid_boot::{interface, report};
 use alloc::{collections::VecDeque, vec::Vec};
@@ -100,6 +100,8 @@ impl Controller {
             }
             REPORTS.store(false, Ordering::SeqCst);
             self.send_reports();
+            PROGRAMS.store(false, Ordering::SeqCst);
+            self.serve_programs();
             self.suite_replay();
             #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
             if super::REPLAY.swap(false, Ordering::SeqCst) {
@@ -141,7 +143,7 @@ impl Controller {
             .devices
             .iter()
             .filter_map(|d| d.keyboard.as_ref()?.state.repeat_due());
-        repeat.chain(self.reports_due()).min()
+        repeat.chain(self.reports_due()).chain(self.programs_due()).min()
     }
 
     /// Replay one boot report on the first attached boot keyboard, through the
@@ -216,7 +218,7 @@ impl Controller {
             if event.kind() != 32 {
                 continue;
             }
-            if self.dispatch_pointer(event) || self.report_sent(event) {
+            if self.dispatch_pointer(event) || self.report_sent(event) || self.program_event(event) {
                 continue;
             }
             let dci = ((event.control >> 16) & 31) as u8;
@@ -676,6 +678,7 @@ impl Controller {
     pub(super) fn teardown(&mut self, index: usize, why: &str) {
         let mut device = self.devices.remove(index);
         super::USB.lock()[device.address as usize] = None;
+        device.programs.pull_out();
         for pipe in &mut device.pointers {
             pipe.unregister();
         }
@@ -717,7 +720,8 @@ impl Controller {
         let dcis = core::iter::once(1)
             .chain(device.keyboard.as_ref().map(|p| p.dci))
             .chain(device.pointers.iter().map(|p| p.dci))
-            .chain(device.pointers.iter().filter_map(super::pointer::Pipe::out_dci));
+            .chain(device.pointers.iter().filter_map(super::pointer::Pipe::out_dci))
+            .chain(device.programs.dcis());
         for dci in dcis {
             match self.command_code(spec::stop_endpoint(slot, dci)) {
                 // Stopped, or not running (halted, stopped or not yet enabled).
@@ -754,7 +758,7 @@ impl Controller {
         for pipe in device.pointers {
             pages += pipe.release();
         }
-        Some(pages)
+        Some(pages + device.programs.release())
     }
 
     /// Once per console boot: detach and reattach each boot keyboard

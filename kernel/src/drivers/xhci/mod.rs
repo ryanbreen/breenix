@@ -22,6 +22,7 @@ mod firmware;
 pub use firmware::set_rsdp as set_firmware_rsdp;
 mod platform;
 mod pointer;
+mod programs;
 mod raw;
 #[cfg(target_arch = "aarch64")]
 pub use platform::get_irq;
@@ -35,7 +36,9 @@ use crate::{
     task::{kthread, scheduler, thread::ThreadState},
 };
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use super::usb_config::Path;
 use super::usb_inventory::{decode, UsbDevice};
+use super::usbfs;
 
 // USB 2.0 §9.4.6 assigns addresses 1..127. A snapshot survives detach
 // only while a reader holds it. No control transfers run under this lock.
@@ -133,6 +136,23 @@ static REPORTS: AtomicBool = AtomicBool::new(false);
 /// `drivers::hidraw` has reports for its devices.
 pub fn reports_wait() {
     request(&REPORTS);
+}
+
+/// A request: a program wants something of a device, or not any more (`programs`).
+static PROGRAMS: AtomicBool = AtomicBool::new(false);
+
+/// `drivers::usbfs` has requests for its devices.
+pub fn programs_wait() {
+    request(&PROGRAMS);
+}
+
+/// The same from where nothing may be woken: a file's last reference can drop in the
+/// scheduler.
+pub fn programs_closed() {
+    PROGRAMS.store(true, Ordering::SeqCst);
+    if WORK.signal() != 0 {
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::UsbWake);
+    }
 }
 
 /// A thread-context request: the pointer replay control has a report for the
@@ -390,6 +410,7 @@ struct Protocol {
 struct Device {
     slot: u8,
     port: u8,
+    path: Path,
     output: Dma,
     input: Dma,
     ep0: Ring,
@@ -404,6 +425,7 @@ struct Device {
     pointers: Vec<pointer::Pipe>,
     /// The programs' report that is on its way by EP0 (`raw`).
     line: crate::drivers::hidraw::Line<raw::Report>,
+    programs: programs::Programs,
     /// EP0 requests sent again since Address Device.
     ep0_retries: u32,
     /// Device resets the census used before this enumeration succeeded.
@@ -726,6 +748,7 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
     if result.is_err() {
         // Nobody serves them any more.
         crate::drivers::hidraw::devices().iter().flatten().for_each(|device| device.pull_out());
+        usbfs::pull_all_out();
         // Stop the failed controller; Dma retains its pages if the halt fails.
         wr(
             controller.op,
@@ -1017,6 +1040,7 @@ impl Controller {
                 && (CONSOLE_START.load(Ordering::SeqCst)
                     || LEDS.load(Ordering::SeqCst)
                     || REPORTS.load(Ordering::SeqCst)
+                    || PROGRAMS.load(Ordering::SeqCst)
                     || replay_requested()
                     || suite_replay::pending())
         };
@@ -1253,6 +1277,7 @@ impl Controller {
             Ok::<_, &'static str>(Device {
                 slot,
                 port,
+                path: Path::root(port),
                 output: Dma::new(32 * self.contexts.stride, self.address64)?,
                 input: Dma::new(33 * self.contexts.stride, self.address64)?,
                 ep0: Ring::new(self.address64)?,
@@ -1271,6 +1296,7 @@ impl Controller {
                 keyboard: None,
                 pointers: Vec::new(),
                 line: crate::drivers::hidraw::Line::new(),
+                programs: programs::Programs::default(),
                 ep0_retries: 0,
                 census_resets: 0,
             })
@@ -1400,7 +1426,7 @@ impl Controller {
         let address = device.output.get32(self.contexts.output(0) + 12) as u8;
         if !(1..=127).contains(&address) { return Err("invalid USB address"); }
         device.address = address;
-        let mut info = UsbDevice::new(address, port, speed);
+        let mut info = UsbDevice::new(address, device.path, 0, speed);
         info.raw = desc;
         for index in 0..info.raw[17] {
             let header = self.descriptor(device, 2, index, 9)?;
@@ -1453,14 +1479,12 @@ impl Controller {
     fn publish_device(&mut self, index: usize) -> Result<(), &'static str> {
         let d = &mut self.devices[index];
         let Some(mut info) = d.inventory.take() else { return Ok(()) };
-        info.keyboard = d.keyboard.as_ref().map(|k| k.interface);
-        for pointer in &d.pointers {
-            if let Some(n) = pointer.interface {
-                info.pointers[n as usize / 64] |= 1 << (n % 64);
-            }
-        }
+        info.drivers.try_reserve_exact(1 + d.pointers.len()).map_err(|_| "USB inventory allocation")?;
+        info.drivers.extend(d.keyboard.as_ref().map(|keyboard| (keyboard.interface, "keyboard")));
+        info.drivers.extend(d.pointers.iter().filter_map(pointer::Pipe::driver));
         let snapshot = Arc::try_new(info).map_err(|_| "USB inventory allocation")?;
-        USB.lock()[d.address as usize] = Some(snapshot);
+        USB.lock()[d.address as usize] = Some(snapshot.clone());
+        d.programs.desk = Some(usbfs::plug(snapshot).map_err(|_| "no room for its node")?);
         Ok(())
     }
 
