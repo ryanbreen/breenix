@@ -4,10 +4,10 @@
 //! in reach of its locks.
 
 use super::errno::{EFAULT, EINVAL, ENOTTY, EOPNOTSUPP};
-use super::userptr::{copy_from_user, copy_to_user};
+use super::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::SyscallResult;
 use crate::net::interface::{Name, IFNAMSIZ};
-use crate::net::{control, netdevice};
+use crate::net::{control, ethtool, genetlink, netdevice};
 use crate::process::privilege::{allowed, require, Operation};
 use crate::socket::object::{Socket, SocketProto};
 use crate::socket::owner::{self, Target};
@@ -85,6 +85,7 @@ fn handle(socket: &Arc<Socket>, request: u64, arg: u64) -> Result<(), u64> {
             let privileged = || require(Operation::NetAdmin).map_err(|errno| errno as i32);
             control::private_request(request, &name, root, privileged).map_err(errno)
         }
+        netdevice::SIOCETHTOOL => device_call(arg),
         _ if netdevice::known_interface_request(request) => {
             let mut ifreq: [u8; netdevice::IFREQ_SIZE] = copy_from_user(arg as *const _)?;
             control::interface(request, &mut ifreq).map_err(errno)?;
@@ -109,6 +110,25 @@ fn device_name(address: u64) -> Result<Name, u64> {
         }
     }
     Ok(name)
+}
+
+/// SIOCETHTOOL: `ifr_data` points to a record that starts with the number of the call.
+fn device_call(arg: u64) -> Result<(), u64> {
+    let errno = |errno: i32| errno as u64;
+    let ifreq: [u8; netdevice::IFREQ_SIZE] = copy_from_user(arg as *const _)?;
+    let (name, data) = ifreq.split_at(IFNAMSIZ);
+    let name: Name = name.try_into().map_err(|_| EINVAL as u64)?;
+    let record = u64::from_ne_bytes(*data.first_chunk().ok_or(EINVAL as u64)?);
+    let at = |offset: usize| record.checked_add(offset as u64).ok_or(EFAULT as u64);
+    genetlink::there_is(&name).map_err(errno)?;
+    let number: u32 = copy_from_user(record as *const u32)?;
+    let mut head = [0; ethtool::Call::HEAD];
+    let len = ethtool::Call::head(number).map_err(errno)?;
+    read_user_bytes(head.as_mut_ptr(), record, len)?;
+    // What it was a moment ago, whatever another thread wrote there since.
+    head[..4].copy_from_slice(&number.to_ne_bytes());
+    let answer = genetlink::call(&name, ethtool::Call::read(&head).map_err(errno)?).map_err(errno)?;
+    write_user_bytes(at(answer.at)?, answer.bytes.as_ptr(), answer.bytes.len())
 }
 
 /// SIOCGIFCONF: whole `ifreq` entries while they fit. Without a buffer, only

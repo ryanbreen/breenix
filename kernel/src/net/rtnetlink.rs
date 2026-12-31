@@ -20,7 +20,7 @@ use super::netdevice::{self, IFREQ_SIZE};
 use super::netlink::*;
 use super::own6::{self, Lifetimes, Manual, Mode};
 use super::router6::{self, Hop};
-use super::{arp, bond, control, inet6, ndisc, notices, tunnel};
+use super::{arp, bond, control, inet6, ndisc, notices, ports, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
     EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
@@ -187,6 +187,7 @@ pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
                 Some(tunnel) => (interface::MIN_MTU, tunnel.kind.most()),
             },
             mac: tunnel.map(|tunnel| tunnel.mac).or(device.mac).unwrap_or([0; 6]),
+            permanent: ports::own_mac(link),
             carrier: is_up && carrier,
             // Nothing says whether `lo` or a program's end works, as on Linux.
             state: match (is_up && carrier, loopback || tunnel.is_some()) {

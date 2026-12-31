@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::bonding::{Bond, Change, Plan, Refused, Shown};
 use super::ethernet::ETHERNET_HEADER_SIZE;
+use super::ethtool::Settings;
 use super::interface::{Link, Name, Table};
 use super::lacp::{Mac, ETHERTYPE_SLOW};
 use super::packet::Fragments;
@@ -180,6 +181,20 @@ pub(super) fn transmit(frame: &[u8]) -> Result<(), &'static str> {
         }
     }
     sent
+}
+
+/// The Mb/s of the ports that carry, and whether they are full duplex: together where
+/// each packet goes by one of them, else the slowest. None if one is not known.
+pub(super) fn speed() -> Option<(u32, bool)> {
+    let plan = plan();
+    let speeds = plan.ports().iter().map(|port| match ports::settings(Link::Ethernet(*port)) {
+        Some(Settings::Copper(phy)) => phy.speed,
+        _ => None,
+    });
+    let add = |(sum, every): (u32, bool), (mbps, full): (u32, bool)| {
+        (if plan.is_single() { sum + mbps } else { sum.min(mbps) }, every && full)
+    };
+    speeds.reduce(|one, other| Some(add(one?, other?)))?
 }
 
 /// Whether the port that a connection's segments leave by has no room, `head` being such a

@@ -100,6 +100,7 @@ pub const PHY_ADDRESS: u32 = 1;
 // PHY Control, PHY register 0 (SDM 13.4.7.1.1 Table 13-16; DS 10.2.11.1).
 pub const PHY_CONTROL: u32 = 0;
 pub const PHY_CONTROL_LOOPBACK: u16 = 1 << 14;
+pub const PHY_CONTROL_RESET: u16 = 1 << 15;
 pub const PHY_CONTROL_AN_ENABLE: u16 = 1 << 12;
 pub const PHY_CONTROL_POWER_DOWN: u16 = 1 << 11;
 /// Read/write on the 8254x; read-only with no effect on the 82574.

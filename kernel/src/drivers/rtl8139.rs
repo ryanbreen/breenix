@@ -21,7 +21,7 @@ use spin::{Mutex, Once};
 
 use crate::drivers::pci::Device;
 use crate::net::interface::CARDS;
-use crate::net::ports;
+use crate::net::{mii, ports};
 
 pub const VENDOR_ID: u16 = 0x10ec;
 pub const DEVICE_ID: u16 = 0x8139;
@@ -41,6 +41,9 @@ const ISR: u16 = 0x3e;
 const RCR: u16 = 0x44;
 const CONFIG1: u16 = 0x52;
 const MSR: u16 = 0x58;
+/// The EEPROM command register, which also locks the configuration.
+const CR9346: u16 = 0x50;
+const CR9346_UNLOCKED: u8 = 0xc0;
 
 // Command register.
 const CR_RST: u8 = 0x10;
@@ -284,6 +287,40 @@ pub fn irq_line(unit: usize) -> Option<u8> {
 
 pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
     shared(unit).map(|shared| shared.mac)
+}
+
+/// The PHY's registers, which the controller has among its own.
+struct Phy(u16);
+
+impl mii::Registers for Phy {
+    fn read(&mut self, register: u8) -> Result<u16, &'static str> {
+        Ok(inw(self.0 + phy_register(register).ok_or("RTL8139: no such PHY register")?))
+    }
+
+    /// The card negotiates or not as its EEPROM has it.
+    fn negotiated_at_first(&self) -> bool {
+        false
+    }
+
+    fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
+        let register = self.0 + phy_register(register).ok_or("RTL8139: no such PHY register")?;
+        outb(self.0 + CR9346, CR9346_UNLOCKED);
+        outw(register, value);
+        outb(self.0 + CR9346, 0);
+        Ok(())
+    }
+}
+
+/// Where the basic mode control and status registers are, and those of negotiation: what
+/// this end advertises, and what the other one does.
+fn phy_register(register: u8) -> Option<u16> {
+    [(0, 0x62), (1, 0x64), (4, 0x66), (5, 0x68)].into_iter().find(|(number, _)| *number == register).map(|(_, at)| at)
+}
+
+/// Run `f` on the PHY, for one caller at a time (`ports::with_keeper`). Nothing else here
+/// uses its registers or the lock of the configuration.
+pub fn with_phy<R>(unit: usize, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
+    shared(unit).map(|shared| f(&mut Phy(shared.io_base)))
 }
 
 /// Whether the port has a link.

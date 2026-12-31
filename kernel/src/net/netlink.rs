@@ -105,7 +105,7 @@ pub fn unsupported(why: &'static str) -> Refusal {
     Refusal { errno: EOPNOTSUPP, why }
 }
 
-fn malformed(why: &'static str) -> Refusal {
+pub(super) fn malformed(why: &'static str) -> Refusal {
     Refusal { errno: EINVAL, why }
 }
 
@@ -158,6 +158,11 @@ pub fn queries(data: &[u8]) -> impl Iterator<Item = Request<'_>> {
     requests(data).map(|request| Request { lists: true, ..request })
 }
 
+/// The requests of a socket whose protocol tells by `reads` which of them only ask.
+pub fn requests_by(data: &[u8], reads: impl Fn(&Request) -> bool) -> impl Iterator<Item = Request<'_>> {
+    requests(data).map(move |request| Request { lists: reads(&request), ..request })
+}
+
 /// What a message from here is about: a request, or a change.
 #[derive(Clone, Copy)]
 pub struct To {
@@ -167,6 +172,11 @@ pub struct To {
     deleted: bool,
 }
 
+impl To {
+    /// Who hears of a change that nobody here asked for.
+    pub(super) const EVERYONE: Self = Self { sequence: 0, flags: 0, deleted: false };
+}
+
 impl From<&Request<'_>> for To {
     fn from(request: &Request) -> Self {
         Self { sequence: request.sequence, flags: if request.dumps() { MULTI } else { 0 }, deleted: false }
@@ -174,13 +184,13 @@ impl From<&Request<'_>> for To {
 }
 
 /// The attributes after a message's own header.
-#[derive(Clone, Copy)]
-struct Attributes<'a>(&'a [u8]);
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Attributes<'a>(&'a [u8]);
 
 impl<'a> Attributes<'a> {
     /// A message's first `header` bytes, and its attributes. EINVAL if one is
     /// cut.
-    fn after(body: &'a [u8], header: usize) -> Result<(&'a [u8], Self), Refusal> {
+    pub(super) fn after(body: &'a [u8], header: usize) -> Result<(&'a [u8], Self), Refusal> {
         let (fixed, rest) = body.split_at_checked(header).ok_or(malformed("The message is cut short"))?;
         let attributes = Self(rest);
         let read: usize = attributes.iter().map(|(_, data)| aligned(ATTRIBUTE + data.len())).sum();
@@ -191,7 +201,7 @@ impl<'a> Attributes<'a> {
         Ok((fixed, attributes))
     }
 
-    fn iter(&self) -> impl Iterator<Item = (u16, &'a [u8])> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u16, &'a [u8])> {
         let mut rest = self.0;
         core::iter::from_fn(move || {
             let len = usize::from(half(rest.get(..ATTRIBUTE)?, 0));
@@ -203,12 +213,23 @@ impl<'a> Attributes<'a> {
         })
     }
 
-    fn get(&self, wanted: u16) -> Option<&'a [u8]> {
+    pub(super) fn get(&self, wanted: u16) -> Option<&'a [u8]> {
         self.iter().find(|(kind, _)| *kind == wanted).map(|(_, data)| data)
     }
 
+    /// The attributes in one that may be left out.
+    pub(super) fn nest(&self, kind: u16) -> Result<Option<Self>, Refusal> {
+        self.get(kind).map(|data| Self::after(data, 0).map(|(_, inner)| inner)).transpose()
+    }
+
+    /// The byte of an attribute that may be left out.
+    pub(super) fn byte(&self, kind: u16) -> Result<Option<u8>, Refusal> {
+        let Some(data) = self.get(kind) else { return Ok(None) };
+        data.first().copied().map(Some).ok_or(malformed("A number is cut short"))
+    }
+
     /// The 32-bit number of an attribute that may be left out.
-    fn number(&self, kind: u16) -> Result<Option<u32>, Refusal> {
+    pub(super) fn number(&self, kind: u16) -> Result<Option<u32>, Refusal> {
         let Some(data) = self.get(kind) else { return Ok(None) };
         let bytes = data.first_chunk::<4>().ok_or(malformed("A number is cut short"))?;
         Ok(Some(u32::from_ne_bytes(*bytes)))
@@ -220,7 +241,7 @@ impl<'a> Attributes<'a> {
     }
 
     /// The interface name in an attribute that may be left out.
-    fn name(&self, kind: u16) -> Result<Option<Name>, Refusal> {
+    pub(super) fn name(&self, kind: u16) -> Result<Option<Name>, Refusal> {
         let Some(data) = self.get(kind) else { return Ok(None) };
         let text = data.split(|&byte| byte == 0).next().unwrap_or(&[]);
         let mut name = [0; IFNAMSIZ];
@@ -233,7 +254,7 @@ impl<'a> Attributes<'a> {
     }
 
     /// Refuse an attribute outside `known`, as one this host does not act on.
-    fn only(&self, known: &[u16], why: &'static str) -> Result<(), Refusal> {
+    pub(super) fn only(&self, known: &[u16], why: &'static str) -> Result<(), Refusal> {
         if self.iter().all(|(kind, _)| known.contains(&kind)) { Ok(()) } else { Err(unsupported(why)) }
     }
 }
@@ -290,13 +311,13 @@ pub struct Answer {
 }
 
 /// One message, or a part of it.
-struct Writer {
+pub(super) struct Writer {
     bytes: Vec<u8>,
     failed: bool,
 }
 
 impl Writer {
-    fn put(&mut self, bytes: &[u8]) {
+    pub(super) fn put(&mut self, bytes: &[u8]) {
         if self.failed || self.bytes.try_reserve(bytes.len()).is_err() {
             self.failed = true;
         } else {
@@ -304,19 +325,19 @@ impl Writer {
         }
     }
 
-    fn attribute(&mut self, kind: u16, data: &[u8]) {
+    pub(super) fn attribute(&mut self, kind: u16, data: &[u8]) {
         self.put(&((ATTRIBUTE + data.len()) as u16).to_ne_bytes());
         self.put(&kind.to_ne_bytes());
         self.put(data);
         self.put(&[0; 3][..aligned(data.len()) - data.len()]);
     }
 
-    fn number(&mut self, kind: u16, value: u32) {
+    pub(super) fn number(&mut self, kind: u16, value: u32) {
         self.attribute(kind, &value.to_ne_bytes());
     }
 
     /// An attribute of those that `write` puts.
-    fn nested(&mut self, kind: u16, write: impl FnOnce(&mut Self)) {
+    pub(super) fn nested(&mut self, kind: u16, write: impl FnOnce(&mut Self)) {
         let start = self.bytes.len();
         self.attribute(kind, &[]);
         write(self);
@@ -332,7 +353,7 @@ impl Writer {
     }
 
     /// Text, with the NUL that ends it.
-    fn text(&mut self, kind: u16, text: &[u8]) {
+    pub(super) fn text(&mut self, kind: u16, text: &[u8]) {
         self.put(&((ATTRIBUTE + text.len() + 1) as u16).to_ne_bytes());
         self.put(&kind.to_ne_bytes());
         self.put(text);
@@ -360,7 +381,7 @@ impl Answer {
         self.failed
     }
 
-    fn message(&mut self, to: impl Into<To>, kind: u16, flags: u16, write: impl FnOnce(&mut Writer)) {
+    pub(super) fn message(&mut self, to: impl Into<To>, kind: u16, flags: u16, write: impl FnOnce(&mut Writer)) {
         let mut message = Writer { bytes: Vec::new(), failed: self.failed };
         let to = to.into();
         // The kinds that remove follow the ones that add.
@@ -509,6 +530,7 @@ const IFLA_TXQLEN: u16 = 13;
 const IFLA_OPERSTATE: u16 = 16;
 const IFLA_LINKMODE: u16 = 17;
 const IFLA_LINKINFO: u16 = 18;
+const IFLA_PERM_ADDRESS: u16 = 54;
 const IFLA_STATS64: u16 = 23;
 const IFLA_GROUP: u16 = 27;
 const IFLA_EXT_MASK: u16 = 29;
@@ -723,6 +745,8 @@ pub struct LinkRow {
     /// The least and the most it can be.
     pub mtu_range: (u32, u32),
     pub mac: [u8; 6],
+    /// That of a card itself.
+    pub permanent: Option<[u8; 6]>,
     pub carrier: bool,
     pub state: u8,
     /// The first of `struct rtnl_link_stats64`.
@@ -783,6 +807,9 @@ impl LinkRow {
             if let Some((own, all)) = self.addresses() {
                 m.attribute(IFLA_ADDRESS, &own);
                 m.attribute(IFLA_BROADCAST, &all);
+            }
+            if let Some(mac) = self.permanent {
+                m.attribute(IFLA_PERM_ADDRESS, &mac);
             }
             if let Some(tunnel) = &self.tunnel {
                 m.nested(IFLA_LINKINFO, |m| tunnel_info(m, tunnel));
@@ -1349,7 +1376,7 @@ impl Row {
 
     /// The message that tells of it at `now`.
     fn notice(self, now: u32, deleted: bool) -> Result<Vec<u8>, i32> {
-        let (mut answer, to) = (Answer::new(0, usize::MAX), To { sequence: 0, flags: 0, deleted });
+        let (mut answer, to) = (Answer::new(0, usize::MAX), To { deleted, ..To::EVERYONE });
         match self.from(now) {
             Self::Link(row) => row.write(&mut answer, to),
             Self::Address(row) => row.write(&mut answer, to),
