@@ -163,7 +163,7 @@ pub(crate) fn list_links(statistics: bool, each: &mut dyn FnMut(LinkRow)) {
         let flags = u32::from(flags);
         let loopback = link == Link::Loopback;
         let is_up = flags & u32::from(netdevice::IFF_UP) != 0;
-        let carrier = loopback || tunnel.map_or(device.carrier, |tunnel| tunnel.attached);
+        let carrier = loopback || tunnel.map_or(device.carrier, |tunnel| tunnel.attached());
         each(LinkRow {
             index: link.index(),
             name: *names.get(link),

@@ -400,14 +400,19 @@ fn cpuid_leaves() -> super::tsc_rate::Leaves {
     }
 }
 
-/// Where the rate came from that `correct_rate` is to correct, and the PM timer then.
+/// Where the rate came from that `correct_rate` is to correct, and the PM timer then. A
+/// rough rate cannot tell how often a 24-bit timer started over since, so it has none, and
+/// `correct_rate` starts anew.
 static CORRECTION: spin::Once<(&str, Option<super::tsc_rate::PmReading>)> = spin::Once::new();
 const ROUGH: &str = "a rough";
 
 fn begin_correction(source: &'static str) {
+    CORRECTION.call_once(|| (source, if source == ROUGH { None } else { pm_now() }));
+}
+
+fn pm_now() -> Option<super::tsc_rate::PmReading> {
     // SAFETY: the FADT names the port as the PM timer's.
-    let start = super::platform::pm_timer().map(|(port, wide)| unsafe { pm_reading(port, wide) });
-    CORRECTION.call_once(|| (source, start));
+    super::platform::pm_timer().map(|(port, wide)| unsafe { pm_reading(port, wide) })
 }
 
 /// The rate that KVM reports is the host's nominal one, in whole kHz, and the counter can run
@@ -423,7 +428,7 @@ pub fn correct_rate() {
     use super::tsc_rate::{by_pm_timer, correct, pm_span, ppm_apart};
     let Some(&(source, start)) = CORRECTION.get() else { return };
     let reported = frequency_hz();
-    let measured = start.zip(super::platform::pm_timer()).and_then(|(start, (port, wide))| {
+    let measured = start.or_else(pm_now).zip(super::platform::pm_timer()).and_then(|(start, (port, wide))| {
         let enough = start.at + pm_span(start, reported);
         while rdtsc() < enough {
             core::hint::spin_loop();

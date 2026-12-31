@@ -11,13 +11,23 @@ const MAC: [u8; 6] = [2, 0, 0, 0, 0, 9];
 const TUN: u16 = IFF_TUN | IFF_NO_PI;
 const TAP: u16 = IFF_TAP | IFF_NO_PI;
 
+/// The next open file, of root's.
 fn root() -> Asker<'static> {
-    Asker { root: true, user: 0, in_group: &|_| false }
+    static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    Asker { file: OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed), root: true, user: 0, in_group: &|_| false }
 }
 
-/// A user of the group 50.
+/// The next open file, of a user's of the group 50.
 fn user() -> Asker<'static> {
-    Asker { root: false, user: 1000, in_group: &|group| group == 50 }
+    Asker { root: false, user: 1000, in_group: &|group| group == 50, ..root() }
+}
+
+/// The file that has `link` is closed. Returns whether the device is gone with it.
+fn close(table: &mut Table, link: Link) -> bool {
+    let file = table.tunnel(link).unwrap().holder.unwrap();
+    let (closed, gone) = table.detach(file).unwrap();
+    assert_eq!(closed, link);
+    gone
 }
 
 fn attach(table: &mut Table, wanted: &str, flags: u16) -> Result<(Link, bool), i32> {
@@ -78,7 +88,7 @@ fn a_new_device_gets_the_name_and_number_that_linux_gives() {
     let (link, _) = table.attach(&whole, TUN, MAC, &root()).unwrap();
     assert_eq!((named(&table, link), link.index()), ("0123456789abcde", 3));
     // An index is not given again while there are others.
-    assert!(table.detach(link));
+    assert!(close(&mut table, link));
     assert_eq!(attach(&mut table, "", TUN).unwrap().0.index(), 4);
 }
 
@@ -89,14 +99,16 @@ fn a_device_is_taken_by_one_program_that_may() {
     let (link, _) = attach(table, "vpn", TUN).unwrap();
     assert_eq!(attach(table, "vpn", TUN), Err(EBUSY));
     table.change_tunnel(link, |tunnel| tunnel.persists = true).unwrap();
-    assert!(!table.detach(link));
+    assert!(!close(table, link));
     assert_eq!(attach(table, "vpn", TAP), Err(EINVAL));
     assert_eq!(attach(table, "vpn", TUN | IFF_TUN_EXCL), Err(EBUSY));
     // Ours: Linux gives one without an owner and a group to anyone.
     let try_as_user = |table: &mut Table, owner, group| {
         table.change_tunnel(link, |tunnel| (tunnel.owner, tunnel.group) = (owner, group)).unwrap();
         let taken = table.attach(&name("vpn"), TUN, MAC, &user());
-        table.detach(link);
+        if taken.is_ok() {
+            close(table, link);
+        }
         taken
     };
     for (owner, group, taken) in [
@@ -113,6 +125,61 @@ fn a_device_is_taken_by_one_program_that_may() {
         assert_eq!(try_as_user(table, owner, group), expected, "{owner:?} {group:?}");
     }
     assert_eq!(attach(table, "vpn", TUN), Ok((link, false)));
+}
+
+/// A file is no more than the one it was, whatever its device's number and name are given to.
+#[test]
+fn the_file_of_a_device_that_is_gone_can_do_nothing_to_the_next() {
+    let table = &mut Table::new();
+    let (old, new) = (root(), root());
+    let (link, _) = table.attach(&name("vpn"), TUN, MAC, &old).unwrap();
+    table.remove_tunnel(link).unwrap();
+    // Until the indexes start over, and the next one gets the same again.
+    let same = (0..100_000).any(|_| {
+        let (next, _) = table.attach(&name("vpn"), TUN, MAC, &new).unwrap();
+        next == link || table.remove_tunnel(next).is_err()
+    });
+    assert!(same);
+    table.change_held(new.file, true, |tunnel| tunnel.persists = true).unwrap();
+    assert!(table.held(old.file).is_none());
+    assert_eq!(table.change_held(old.file, true, |tunnel| tunnel.persists = false), Err(EBADFD));
+    // Its close comes late, and the device stays the other's.
+    assert_eq!(table.detach(old.file), None);
+    assert_eq!(table.tunnel(link).unwrap().holder, Some(new.file));
+    assert_eq!(table.detach(new.file), Some((link, false)));
+    // Closed twice, it lets go of nothing that another took meanwhile.
+    let third = root();
+    table.attach(&name("vpn"), TUN, MAC, &third).unwrap();
+    assert_eq!((table.detach(new.file), table.held(third.file).is_some()), (None, true));
+    // One file has one device: the second TUNSETIFF, whatever it asks for.
+    assert_eq!(table.attach(&name("other"), TUN, MAC, &third), Err(EEXIST));
+    assert_eq!(table.attach(&name("vpn"), 0, MAC, &third), Err(EEXIST));
+}
+
+/// Who was lent a device does not say who has it next.
+#[test]
+fn only_who_may_make_a_device_changes_its_owner_group_and_stay() {
+    let table = &mut Table::new();
+    let (owner, borrower) = (root(), user());
+    let (link, _) = table.attach(&name("vpn"), TUN, MAC, &owner).unwrap();
+    let lend = |tunnel: &mut Tunnel| (tunnel.persists, tunnel.owner) = (true, Some(1000));
+    table.change_held(owner.file, true, lend).unwrap();
+    table.detach(owner.file);
+    table.attach(&name("vpn"), TUN, MAC, &borrower).unwrap();
+    let settings = *table.tunnel(link).unwrap();
+    let changes: [fn(&mut Tunnel); 4] = [
+        |tunnel| tunnel.persists = false,
+        |tunnel| tunnel.owner = Some(1001),
+        |tunnel| tunnel.group = Some(50),
+        |tunnel| tunnel.owner = None,
+    ];
+    for change in changes {
+        assert_eq!(table.change_held(borrower.file, false, change), Err(EPERM));
+        assert_eq!(*table.tunnel(link).unwrap(), settings);
+    }
+    table.change_held(borrower.file, false, lend).unwrap();
+    table.change_held(borrower.file, true, changes[1]).unwrap();
+    assert_eq!(table.tunnel(link).unwrap().owner, Some(1001));
 }
 
 #[test]
@@ -159,7 +226,7 @@ fn an_address_with_another_end_brings_the_route_to_it() {
     assert_eq!(table.config(|| 0).mtu_by(link), 65_535);
     ask(table, SIOCSIFFLAGS, "tn", &0u16.to_ne_bytes()).unwrap();
     assert_eq!((routes(table, link), table.config(|| 0).mtu_by(link)), (vec![], 0));
-    assert!(table.detach(link));
+    assert!(close(table, link));
     assert!(table.addresses().iter().all(|address| address.link != link) && table.names().exactly(&name("tn")).is_err());
 }
 

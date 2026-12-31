@@ -400,6 +400,8 @@ struct Device {
     inventory: Option<UsbDevice>,
     keyboard: Option<keyboard::Pipe>,
     pointers: Vec<pointer::Pipe>,
+    /// The programs' report that is on its way by EP0 (`raw`).
+    line: crate::drivers::hidraw::Line<raw::Report>,
     /// EP0 requests sent again since Address Device.
     ep0_retries: u32,
     /// Device resets the census used before this enumeration succeeded.
@@ -1266,6 +1268,7 @@ impl Controller {
                 inventory: None,
                 keyboard: None,
                 pointers: Vec::new(),
+                line: crate::drivers::hidraw::Line::new(),
                 ep0_retries: 0,
                 census_resets: 0,
             })

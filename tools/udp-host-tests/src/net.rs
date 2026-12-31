@@ -45,7 +45,7 @@ fn table() -> interface::Table {
     let tunnel = TUNNEL.load(core::sync::atomic::Ordering::Relaxed);
     if tunnel != 0 {
         let name = *b"t0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-        let root = interface::Asker { root: true, user: 0, in_group: &|_| false };
+        let root = interface::Asker { file: 1, root: true, user: 0, in_group: &|_| false };
         table.attach(&name, tunnel, [2, 0, 0, 0, 0, 9], &root).unwrap();
         table.set_address(&name, [10, 9, 0, 1]).unwrap();
         table.set_netmask(&name, [255, 255, 255, 0]).unwrap();

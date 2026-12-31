@@ -108,6 +108,9 @@ pub struct PointerInterface {
 
 /// Visit each non-keyboard HID interrupt-IN endpoint at alternate setting 0.
 /// Reports sharing an endpoint are separated by their descriptor's report IDs.
+///
+/// What cannot be read of one interface is an error, which comes after the others were
+/// visited.
 pub fn pointers(
     config: &[u8],
     visit: &mut dyn FnMut(PointerInterface),
@@ -119,6 +122,7 @@ pub fn pointers(
     {
         return Err("invalid HID configuration");
     }
+    let mut read = Ok(());
     let mut selected = None;
     let mut report_length = 0;
     let mut at = 9;
@@ -141,7 +145,10 @@ pub fn pointers(
             }
             0x21 if selected.is_some() => {
                 if len < 6 || len < 6 + d[5] as usize * 3 {
-                    return Err("short HID descriptor");
+                    read = Err("short HID descriptor");
+                    selected = None;
+                    at += len;
+                    continue;
                 }
                 for entry in d[6..].chunks_exact(3).take(d[5] as usize) {
                     if entry[0] == 0x22 {
@@ -156,9 +163,9 @@ pub fn pointers(
                 if d[2] & 0x80 != 0 && d[3] & 3 == 3 {
                     let size = u16::from_le_bytes([d[4], d[5]]);
                     if d[2] & 15 == 0 || size & 0x7ff == 0 || d[6] == 0 || report_length == 0 {
-                        return Err(
-                            "HID pointer endpoint has no number, size, interval or descriptor",
-                        );
+                        read = Err("HID pointer endpoint has no number, size, interval or descriptor");
+                        at += len;
+                        continue;
                     }
                     visit(PointerInterface {
                         configuration: config[5],
@@ -175,7 +182,7 @@ pub fn pointers(
         }
         at += len;
     }
-    Ok(())
+    read
 }
 
 /// An interface's interrupt-OUT endpoint, which takes its output reports (HID 1.11 4.4).

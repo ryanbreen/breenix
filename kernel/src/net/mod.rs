@@ -73,7 +73,7 @@ pub use nd_timer::init as init_neighbor_discovery;
 pub use rx_poll::init_rx_poll;
 pub(crate) use rx_poll::wake_dhcp_worker;
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -393,7 +393,7 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
 };
 
 /// The interfaces, their addresses, and the routes. No other lock is taken
-/// while this one is held.
+/// while this one is held, but a tunnel device's queue's (`tunnel.rs`).
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 
 /// Make `eth0`'s device receive multicast frames to any group while its
@@ -496,9 +496,9 @@ struct LoopbackPacket {
     /// The interface it is received on: `lo`, a tunnel device, or another for
     /// this host's copy of a broadcast it sent there.
     link: interface::Link,
-    /// The kind of the tunnel device that it came in by, whose program wrote it: a
-    /// TAP's is a whole frame.
-    wire: Option<interface::Kind>,
+    /// The tunnel device that it came in by, whose program wrote it: a TAP's is a whole
+    /// frame.
+    wire: Option<Arc<tunnel::Device>>,
     /// What packet sockets are to see of it, until they have.
     looped: Option<crate::socket::packet::Looped>,
     /// What the firewall has said of it.
@@ -835,8 +835,8 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
             if let Some(looped) = packet.looped.take() {
                 looped.tap(&packet.data);
             }
-            let handled = match (packet.wire, ipv4::Ipv4Packet::parse(&packet.data)) {
-                (Some(kind), _) => tunnel::receive(packet.link, kind, &packet.data, &mut packet.pass),
+            let handled = match (&packet.wire, ipv4::Ipv4Packet::parse(&packet.data)) {
+                (Some(device), _) => tunnel::receive(device, &packet.data, &mut packet.pass),
                 (None, Some(mut parsed_ip)) => {
                     parsed_ip.link = packet.link;
                     ipv4::handle_loopback_ipv4(&parsed_ip, &mut packet.pass)
@@ -2119,16 +2119,16 @@ fn enqueue_looped(
     enqueue(ip_packet, link, None, looped, pass)
 }
 
-/// Queue what a tunnel device's program wrote, for the stack to receive on `link`
+/// Queue what the program of the tunnel device `device` wrote, for the stack to receive
 /// once the program's call holds nothing.
-fn enqueue_received(packet: Vec<u8>, link: interface::Link, kind: interface::Kind) -> Result<(), TxError> {
-    enqueue(packet, link, Some(kind), None, Pass::default())
+fn enqueue_received(packet: Vec<u8>, device: Arc<tunnel::Device>) -> Result<(), TxError> {
+    enqueue(packet, device.link, Some(device), None, Pass::default())
 }
 
 fn enqueue(
     ip_packet: Vec<u8>,
     link: interface::Link,
-    wire: Option<interface::Kind>,
+    wire: Option<Arc<tunnel::Device>>,
     looped: Option<crate::socket::packet::Looped>,
     pass: Pass,
 ) -> Result<(), TxError> {

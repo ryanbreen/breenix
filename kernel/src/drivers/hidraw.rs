@@ -10,14 +10,16 @@
 //! The xHCI worker plugs a device in, gives it the reports that come, takes those
 //! that go out, and pulls it out. It waits for nobody here. A lock here is taken
 //! with interrupts off, because a file's last reference can drop in the scheduler,
-//! and nothing is freed under it.
+//! and nothing is freed under it. `queues` has the lists.
+
+mod queues;
 
 use crate::fs::devfs::seat::Admission;
 use crate::fs::devfs::{self, DeviceType};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::poll::events::{POLLERR, POLLHUP, POLLIN, POLLOUT};
 use crate::sync::IrqSpinLock;
-use crate::syscall::errno::{EAGAIN, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOTTY};
+use crate::syscall::errno::{EAGAIN, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOTTY, ETIMEDOUT};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use crate::task::park::{self, WaitEnd, WaitMode};
 use crate::task::waitqueue::WaitQueue;
@@ -26,6 +28,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use queues::{Outgoing, Readers, Refusal};
+pub use queues::Line;
 
 /// The devices there can be at once.
 pub const MOST: usize = 16;
@@ -36,8 +40,8 @@ pub const MAJOR: u32 = 241;
 const WAITING: usize = 256;
 /// The longest report a program sends.
 pub const LONGEST: usize = 4096;
-/// How long a program waits for the worker to say what became of its report. The
-/// worker gives a device less.
+/// How long a report waits for its turn, and how long a program waits for the worker to
+/// say what became of one that it took. The worker gives a device less.
 const PATIENCE_NS: u64 = 10_000_000_000;
 
 // The requests: 'H', with the size of what they fill in (asm-generic's _IOR).
@@ -87,8 +91,8 @@ pub struct Device {
 
 struct State {
     plugged: bool,
-    readers: Vec<Arc<Reader>>,
-    outgoing: VecDeque<Arc<Transfer>>,
+    readers: Readers<Arc<Reader>>,
+    outgoing: Outgoing<Arc<Transfer>>,
 }
 
 /// An open file's reports.
@@ -120,7 +124,8 @@ pub fn devices() -> [Option<Arc<Device>>; MOST] {
 /// there is none.
 pub fn plug(about: About) -> Result<Arc<Device>, i32> {
     let instance = INSTANCES.fetch_add(1, Ordering::Relaxed) + 1;
-    let state = IrqSpinLock::new(State { plugged: true, readers: Vec::new(), outgoing: VecDeque::new() });
+    let outgoing = Outgoing::new().map_err(|_| ENOMEM)?;
+    let state = IrqSpinLock::new(State { plugged: true, readers: Readers::new(), outgoing });
     let mut device = Arc::try_new(Device { number: 0, instance, about, state }).map_err(|_| ENOMEM)?;
     {
         let mut devices = DEVICES.lock();
@@ -139,7 +144,7 @@ pub fn plug(about: About) -> Result<Arc<Device>, i32> {
 
 /// The seat has another owner: its last one's programs are told so.
 pub fn seat_revoked() {
-    devices().iter().flatten().for_each(|device| device.each_reader(|reader| reader.waits.notify_all()));
+    devices().iter().flatten().for_each(|device| device.wake_readers());
 }
 
 impl Device {
@@ -151,30 +156,52 @@ impl Device {
             let place = &mut devices[usize::from(self.number)];
             if place.as_ref().is_some_and(|there| there.instance == self.instance) { place.take() } else { None }
         };
-        let outgoing = {
-            let mut state = self.state.lock();
-            state.plugged = false;
-            core::mem::take(&mut state.outgoing)
-        };
-        outgoing.iter().for_each(|transfer| transfer.finish(Err(ENODEV)));
-        self.each_reader(|reader| reader.waits.notify_all());
+        self.state.lock().plugged = false;
+        self.fail_waiting(ENODEV);
+        self.wake_readers();
         drop(place);
     }
 
-    /// Do `f` for each open file. The files that open meanwhile are not among them.
+    /// Do `f` once for each open file.
     fn each_reader(&self, mut f: impl FnMut(&Reader)) {
-        let mut next = 0;
+        let mut last = 0;
         loop {
-            let reader = self.state.lock().readers.get(next).cloned();
-            let Some(reader) = reader else { return };
+            let next = self.state.lock().readers.after(last);
+            let Some((number, reader)) = next else { return };
             f(&reader);
-            next += 1;
+            last = number;
         }
+    }
+
+    /// Those that read, and those that wait for room for a report.
+    fn wake_readers(&self) {
+        self.each_reader(|reader| reader.waits.notify_all());
+    }
+
+    fn fail_waiting(&self, errno: i32) {
+        loop {
+            let next = self.state.lock().outgoing.next();
+            let Some(transfer) = next else { return };
+            transfer.finish(Err(errno));
+        }
+    }
+
+    /// The device did not take a report in time. The others would each wait as long, so
+    /// they fail, and so do the next ones until the device says something.
+    pub fn unanswered(&self) {
+        self.state.lock().outgoing.unanswered();
+        self.fail_waiting(ETIMEDOUT);
+        self.wake_readers();
     }
 
     /// The device sent a report.
     pub fn received(&self, report: &[u8]) {
-        if report.is_empty() || self.state.lock().readers.is_empty() {
+        let unread = {
+            let mut state = self.state.lock();
+            state.outgoing.answered();
+            state.readers.is_empty()
+        };
+        if report.is_empty() || unread {
             return;
         }
         let Some(report) = copy(report).and_then(|report| Arc::try_new(report).ok()) else { return };
@@ -194,7 +221,14 @@ impl Device {
 
     /// The next report for the device, which the worker finishes.
     pub fn next_to_send(&self) -> Option<Arc<Transfer>> {
-        self.state.lock().outgoing.pop_front()
+        let (full, next) = {
+            let mut state = self.state.lock();
+            (state.outgoing.refuses() == Some(Refusal::Full), state.outgoing.next())
+        };
+        if full {
+            self.wake_readers();
+        }
+        next
     }
 }
 
@@ -221,6 +255,8 @@ fn copy(bytes: &[u8]) -> Option<Vec<u8>> {
 pub struct File {
     device: Arc<Device>,
     reader: Arc<Reader>,
+    /// The reader's number among the device's, and 0 before it is there.
+    number: u64,
     admission: Admission,
 }
 
@@ -239,18 +275,15 @@ impl File {
         let waits = Arc::try_new(WaitQueue::new()).map_err(no_memory)?;
         let reader = Reader { reports: IrqSpinLock::new(reports), arrivals: AtomicU64::new(0), waits };
         let reader = Arc::try_new(reader).map_err(no_memory)?;
-        let file = Arc::try_new(Self { device, reader, admission }).map_err(no_memory)?;
-        let mut state = file.device.state.lock();
-        if !state.plugged {
-            drop(state);
-            return Err(ENODEV as u64);
+        let mut file = Arc::try_new(Self { device, reader, number: 0, admission }).map_err(no_memory)?;
+        // Nobody else has it yet.
+        if let Some(file) = Arc::get_mut(&mut file) {
+            let mut state = file.device.state.lock();
+            if !state.plugged {
+                return Err(ENODEV as u64);
+            }
+            file.number = state.readers.add(file.reader.clone()).map_err(|_| ENOMEM as u64)?;
         }
-        let room = state.readers.try_reserve(1);
-        if room.is_ok() {
-            state.readers.push(file.reader.clone());
-        }
-        drop(state);
-        room.map_err(|_| ENOMEM as u64)?;
         Ok(file)
     }
 
@@ -260,7 +293,7 @@ impl File {
         if self.admission.holds() && self.device.state.lock().plugged { Ok(()) } else { Err(ENODEV) }
     }
 
-    fn send(&self, bytes: &[u8]) -> Result<u64, i32> {
+    fn send(&self, bytes: &[u8], nonblocking: bool) -> Result<u64, i32> {
         let number = *bytes.first().ok_or(EINVAL)?;
         // Without a number the device is not sent the byte for it.
         let data = if number == 0 { &bytes[1..] } else { bytes };
@@ -275,27 +308,49 @@ impl File {
             waits: WaitQueue::new(),
         };
         let transfer = Arc::try_new(transfer).map_err(|_| ENOMEM)?;
-        {
-            let mut state = self.device.state.lock();
-            if !state.plugged {
-                return Err(ENODEV);
-            }
-            state.outgoing.try_reserve(1).map_err(|_| ENOMEM)?;
-            state.outgoing.push_back(transfer.clone());
-        }
+        self.queue(&transfer, nonblocking)?;
         crate::drivers::xhci::reports_wait();
         // The device may have the report by now, so a signal does not end this.
+        let wait = || {
+            let until = crate::window::events::now_ns() + PATIENCE_NS;
+            let _ = park::wait(&transfer.waits, || transfer.end().is_some(), Some(until), WaitMode::Uninterruptible);
+            transfer.end()
+        };
+        let end = wait().or_else(|| {
+            // Its turn did not come, or the worker has it now, and says soon what became of it.
+            let taken = self.device.state.lock().outgoing.take(|other| Arc::ptr_eq(other, &transfer));
+            if taken.is_some() { Some(Err(ETIMEDOUT)) } else { wait() }
+        });
+        end.unwrap_or(Err(EIO)).map(|()| bytes.len() as u64)
+    }
+
+    /// Put `transfer` in the queue, once there is room.
+    fn queue(&self, transfer: &Arc<Transfer>, nonblocking: bool) -> Result<(), i32> {
         let until = crate::window::events::now_ns() + PATIENCE_NS;
-        let _ = park::wait(&transfer.waits, || transfer.end().is_some(), Some(until), WaitMode::Uninterruptible);
-        if transfer.end().is_none() {
-            // The worker has ended: nothing sends it any more.
-            let mut state = self.device.state.lock();
-            let at = state.outgoing.iter().position(|other| Arc::ptr_eq(other, &transfer));
-            let taken = at.and_then(|at| state.outgoing.remove(at));
-            drop(state);
-            drop(taken);
+        loop {
+            let added = {
+                let mut state = self.device.state.lock();
+                if !state.plugged {
+                    return Err(ENODEV);
+                }
+                state.outgoing.add(transfer.clone())
+            };
+            match added {
+                Ok(()) => return Ok(()),
+                Err(Refusal::Silent) => return Err(ETIMEDOUT),
+                Err(Refusal::Full) if nonblocking => return Err(EAGAIN),
+                Err(Refusal::Full) => {}
+            }
+            let ready = || self.poll_events() & (POLLOUT | POLLERR) != 0;
+            match park::wait(&self.reader.waits, ready, Some(until), WaitMode::Interruptible) {
+                Ok(WaitEnd::Interrupted(errno)) => return Err(errno),
+                Ok(WaitEnd::NoMemory) => return Err(ENOMEM),
+                Ok(WaitEnd::Timeout) => return Err(ETIMEDOUT),
+                Ok(WaitEnd::Killed) | Err(_) => return Err(EINTR),
+                Ok(_) => {}
+            }
+            self.there()?;
         }
-        transfer.end().unwrap_or(Err(EIO)).map(|()| bytes.len() as u64)
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
@@ -346,10 +401,8 @@ fn string(to: u64, room: usize, text: &str) -> Result<u64, u64> {
 
 impl Drop for File {
     fn drop(&mut self) {
-        let mut state = self.device.state.lock();
-        let at = state.readers.iter().position(|reader| Arc::ptr_eq(reader, &self.reader));
-        // Not its last reference, which is this file's.
-        at.map(|at| state.readers.swap_remove(at));
+        // Freed once the lock is not held.
+        let _reader = self.device.state.lock().readers.remove(self.number);
     }
 }
 
@@ -367,7 +420,10 @@ impl IpcFile for File {
         if self.there().is_err() {
             return POLLERR | POLLHUP;
         }
-        if self.reader.reports.lock().is_empty() { POLLOUT } else { POLLIN | POLLOUT }
+        // A write that is refused at once does not wait either.
+        let full = self.device.state.lock().outgoing.refuses() == Some(Refusal::Full);
+        let out = if full { 0 } else { POLLOUT };
+        if self.reader.reports.lock().is_empty() { out } else { POLLIN | out }
     }
 
     fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
@@ -383,8 +439,12 @@ impl IpcFile for File {
         requested.min(LONGEST + 2)
     }
 
-    fn write(&self, bytes: &[u8], _append: bool) -> Result<u64, u64> {
-        self.send(bytes).map_err(|errno| errno as u64)
+    fn write(&self, bytes: &[u8], append: bool) -> Result<u64, u64> {
+        self.write_with_status(bytes, append, false)
+    }
+
+    fn write_with_status(&self, bytes: &[u8], _append: bool, nonblocking: bool) -> Result<u64, u64> {
+        self.send(bytes, nonblocking).map_err(|errno| errno as u64)
     }
 
     fn has_records(&self) -> bool {

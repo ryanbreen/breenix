@@ -67,13 +67,13 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         Change::LoopbackMtu(mtu) => tcp::limit_loopback_mss(mtu),
         Change::Tunnel(link) => {
             tcp::limit_tunnel_mss(link, super::config().mtu_by(link));
-            tunnel::changed(link);
+            tunnel::changed(link, false);
             inet6::refresh();
         }
         Change::TunnelDown(link) => {
             arp::flush(link);
             inet6::forget_set(link);
-            tunnel::changed(link);
+            tunnel::changed(link, true);
             inet6::refresh();
         }
         Change::Multicast(_) => super::apply_multicast_filter(),

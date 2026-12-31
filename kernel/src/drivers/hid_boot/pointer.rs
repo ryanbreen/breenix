@@ -48,15 +48,87 @@ struct Field {
     relative: bool,
 }
 
+/// What the global items of a descriptor have set (6.2.2.7), as they give it.
 #[derive(Clone, Copy, Default)]
-struct Globals {
-    page: u16,
+pub struct Globals {
+    pub page: u32,
     minimum: i32,
     maximum: u32,
     maximum_bytes: usize,
-    size: u8,
-    count: u16,
-    id: u8,
+    pub size: u32,
+    pub count: u32,
+    pub id: u32,
+}
+
+/// An item with its tag and its value (6.2.2.2 and 6.2.2.3).
+pub enum Item {
+    Main(u8, u32),
+    /// It has changed `Items::globals`.
+    Global(u8),
+    /// And whether its value has four bytes, as a usage with its page has.
+    Local(u8, u32, bool),
+    Long,
+}
+
+/// The items of a report descriptor. All that is read of one is read by this, so that no
+/// two readers see another page or size in it.
+pub struct Items<'a> {
+    rest: &'a [u8],
+    pub globals: Globals,
+    stack: [Globals; 8],
+    depth: usize,
+}
+
+impl<'a> Items<'a> {
+    pub fn new(descriptor: &'a [u8]) -> Self {
+        Self { rest: descriptor, globals: Globals::default(), stack: [Globals::default(); 8], depth: 0 }
+    }
+
+    /// The next item. None at the end.
+    pub fn next(&mut self) -> Result<Option<Item>, &'static str> {
+        let Some((&prefix, rest)) = self.rest.split_first() else { return Ok(None) };
+        if prefix == 0xfe {
+            // Its size, its tag, and that many bytes.
+            let bytes = 2 + usize::from(rest.first().copied().unwrap_or(0));
+            self.rest = rest.get(bytes..).unwrap_or(&[]);
+            return Ok(Some(Item::Long));
+        }
+        let bytes = [0, 1, 2, 4][usize::from(prefix & 3)];
+        let (data, rest) = rest.split_at_checked(bytes).ok_or("truncated HID item")?;
+        self.rest = rest;
+        let value = data.iter().rev().fold(0u32, |value, byte| value << 8 | u32::from(*byte));
+        let tag = prefix >> 4;
+        Ok(Some(match prefix >> 2 & 3 {
+            0 => Item::Main(tag, value),
+            1 => {
+                self.global(tag, value, bytes)?;
+                Item::Global(tag)
+            }
+            _ => Item::Local(if prefix >> 2 & 3 == 2 { tag } else { 15 }, value, bytes == 4),
+        }))
+    }
+
+    fn global(&mut self, tag: u8, value: u32, bytes: usize) -> Result<(), &'static str> {
+        let globals = &mut self.globals;
+        match tag {
+            0 => globals.page = value,
+            1 => globals.minimum = if bytes == 0 { 0 } else { signed(value, bytes) },
+            2 => (globals.maximum, globals.maximum_bytes) = (value, bytes),
+            7 => globals.size = value,
+            8 => globals.id = value,
+            9 => globals.count = value,
+            10 => {
+                *self.stack.get_mut(self.depth).ok_or("HID global stack overflow")? = *globals;
+                self.depth += 1;
+            }
+            11 => {
+                self.depth = self.depth.checked_sub(1).ok_or("HID global stack underflow")?;
+                *globals = self.stack[self.depth];
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 pub struct Layout {
@@ -96,9 +168,7 @@ impl Layout {
             bits: [0; 256],
             ids: false,
         };
-        let mut globals = Globals::default();
-        let mut stack = [Globals::default(); 8];
-        let mut depth = 0usize;
+        let mut items = Items::new(descriptor);
         let mut usages = [0u32; 64];
         let mut used = 0usize;
         let mut minimum_usage = None;
@@ -106,89 +176,31 @@ impl Layout {
         let mut collections = [false; 16];
         let mut collection_depth = 0usize;
         let mut pointer_application = false;
-        let mut at = 0;
-        while at < descriptor.len() {
-            let prefix = descriptor[at];
-            at += 1;
-            if prefix == 0xfe {
-                return Err("long HID items are unsupported");
-            }
-            let bytes = match prefix & 3 {
-                3 => 4,
-                n => n as usize,
-            };
-            if at + bytes > descriptor.len() {
-                return Err("truncated HID item");
-            }
-            let mut value = 0u32;
-            for i in 0..bytes {
-                value |= (descriptor[at + i] as u32) << (8 * i);
-            }
-            at += bytes;
-            let tag = prefix >> 4;
-            match (prefix >> 2 & 3, tag) {
-                (1, 0) => {
-                    globals.page = u16::try_from(value).map_err(|_| "HID usage page too large")?
-                }
-                (1, 1) => globals.minimum = if bytes == 0 { 0 } else { signed(value, bytes) },
-                (1, 2) => {
-                    globals.maximum = value;
-                    globals.maximum_bytes = bytes;
-                }
-                (1, 7) => {
-                    globals.size = u8::try_from(value).map_err(|_| "HID report size too large")?;
-                }
-                (1, 8) => {
-                    globals.id = u8::try_from(value).map_err(|_| "HID report ID too large")?;
-                    if globals.id == 0 {
-                        return Err("zero HID report ID");
+        while let Some(item) = items.next()? {
+            let globals = items.globals;
+            let whole = |value, whole| if whole { value } else { globals.page << 16 | value };
+            match item {
+                Item::Long => return Err("long HID items are unsupported"),
+                Item::Global(0) if globals.page > 0xffff => return Err("HID usage page too large"),
+                Item::Global(7) if globals.size > 0xff => return Err("HID report size too large"),
+                Item::Global(8) => {
+                    match globals.id {
+                        0 => return Err("zero HID report ID"),
+                        1..=0xff => layout.ids = true,
+                        _ => return Err("HID report ID too large"),
                     }
-                    layout.ids = true;
                 }
-                (1, 9) => {
-                    globals.count =
-                        u16::try_from(value).map_err(|_| "HID report count too large")?
-                }
-                (1, 10) => {
-                    if depth == stack.len() {
-                        return Err("HID global stack overflow");
-                    }
-                    stack[depth] = globals;
-                    depth += 1;
-                }
-                (1, 11) => {
-                    if depth == 0 {
-                        return Err("HID global stack underflow");
-                    }
-                    depth -= 1;
-                    globals = stack[depth];
-                }
-                (2, 0) => {
+                Item::Global(9) if globals.count > 0xffff => return Err("HID report count too large"),
+                Item::Local(0, value, four) => {
                     if used == usages.len() {
                         return Err("too many HID usages");
                     }
-                    usages[used] = if bytes == 4 {
-                        value
-                    } else {
-                        ((globals.page as u32) << 16) | value
-                    };
+                    usages[used] = whole(value, four);
                     used += 1;
                 }
-                (2, 1) => {
-                    minimum_usage = Some(if bytes == 4 {
-                        value
-                    } else {
-                        ((globals.page as u32) << 16) | value
-                    })
-                }
-                (2, 2) => {
-                    maximum_usage = Some(if bytes == 4 {
-                        value
-                    } else {
-                        ((globals.page as u32) << 16) | value
-                    })
-                }
-                (0, _) => {
+                Item::Local(1, value, four) => minimum_usage = Some(whole(value, four)),
+                Item::Local(2, value, four) => maximum_usage = Some(whole(value, four)),
+                Item::Main(tag, value) => {
                     if tag == 10 {
                         if collection_depth == collections.len() {
                             return Err("HID collection stack overflow");
@@ -209,8 +221,9 @@ impl Layout {
                         pointer_application = collections[collection_depth];
                     } else if tag == 8 {
                         let bits = &mut layout.bits[globals.id as usize];
-                        let size = (globals.size as u32)
-                            .checked_mul(globals.count as u32)
+                        let size = globals
+                            .size
+                            .checked_mul(globals.count)
                             .ok_or("HID report overflow")?;
                         if size + *bits as u32 > 4096 {
                             return Err("HID report exceeds buffer");
@@ -241,9 +254,9 @@ impl Layout {
                                         return Err("too many pointer fields");
                                     }
                                     layout.fields[layout.count] = Field {
-                                        id: globals.id,
+                                        id: globals.id as u8,
                                         offset: *bits + n as u16 * globals.size as u16,
-                                        size: globals.size,
+                                        size: globals.size as u8,
                                         page,
                                         usage,
                                         minimum: globals.minimum,

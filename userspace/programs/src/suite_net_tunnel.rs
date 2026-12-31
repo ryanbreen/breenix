@@ -159,6 +159,10 @@ pub(super) fn tunnel() -> CaseResult {
     let owned = as_user(A, || {
         let tun = device()?;
         take(&tun, "suite0").map_err(|ret| format!("its owner's TUNSETIFF: {ret}"))?;
+        // Who has it next is for who may make one. What is so already is no change.
+        refused("its owner's TUNSETPERSIST off", setting(&tun, TUNSETPERSIST, 0), EPERM)?;
+        refused("its owner's TUNSETOWNER", setting(&tun, TUNSETOWNER, UA + 1), EPERM)?;
+        ok("its owner's TUNSETPERSIST on", setting(&tun, TUNSETPERSIST, 1))?;
         echoes(&tun, 56)
     });
     let tun = device()?;

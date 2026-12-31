@@ -1,6 +1,9 @@
 //! Which HID interfaces programs may have as `/dev/hidraw<N>`
 //! (`kernel/src/drivers/hid_boot/raw.rs`), and how their reports go out
-//! (`interface.rs`, whose own tests run here).
+//! (`interface.rs`, whose own tests run here). `kernel/src/drivers/hidraw/queues.rs` has
+//! who reads an interface and what waits for it.
+
+extern crate alloc;
 
 #[allow(dead_code)] // The boot keyboard's requests are the driver's.
 #[path = "../kernel/src/drivers/hid_boot/interface.rs"]
@@ -8,9 +11,13 @@ mod interface;
 #[allow(dead_code)] // The driver decodes with it.
 #[path = "../kernel/src/drivers/hid_boot/pointer.rs"]
 mod pointer;
+#[allow(dead_code)] // The driver uses all of it.
+#[path = "../kernel/src/drivers/hidraw/queues.rs"]
+mod queues;
 #[path = "../kernel/src/drivers/hid_boot/raw.rs"]
 mod raw;
 
+use queues::{Line, Outgoing, Readers, Refusal, MOST_OUTGOING};
 use raw::Shape;
 
 /// The report descriptor of CTAP 2.1, section 11.2.8.1: reports of 64 bytes each way.
@@ -51,6 +58,15 @@ fn a_security_key_and_a_tablet_are_for_programs_and_what_types_or_moves_is_not()
     }
     // One collection of keys keeps the whole interface.
     assert!(!for_programs(&[&SECURITY_KEY[..], &application(1, 6, &keys)].concat()));
+    // Behind two pages that were kept, and in a descriptor that keeps more than there is room
+    // for, or gives back what it did not keep, nothing is hidden.
+    let kept = |times: usize| [&vec![0xa4; times][..], &[0x05, 0x0c], &vec![0xb4; times]].concat();
+    for times in [2, 8, 9] {
+        assert!(!for_programs(&[&[0x05, 1][..], &kept(times), &[0x09, 6, 0xa1, 1, 0xc0]].concat()), "{times}");
+    }
+    assert!(for_programs(&[&kept(8), &SECURITY_KEY[..]].concat()));
+    assert!(!for_programs(&[&kept(9), &SECURITY_KEY[..]].concat()));
+    assert!(!for_programs(&[&[0xb4], &SECURITY_KEY[..]].concat()));
     // The usage may name its own page, and the page may be restored (6.2.2.7).
     assert!(!for_programs(&[0x05, 0x0c, 0x0b, 6, 0, 1, 0, 0xa1, 1, 0xc0]));
     assert!(!for_programs(&[0x05, 1, 0xa4, 0x05, 0x0c, 0xb4, 0x09, 6, 0xa1, 1, 0xc0]));
@@ -74,4 +90,76 @@ fn the_longest_input_report_is_counted_with_its_number() {
     }
     assert_eq!(Shape::of(&[0xfe]), Shape::default());
     assert_eq!(Shape::of(&[0x77, 0xff, 0xff, 0xff, 0xff, 0x97, 0xff, 0xff, 0xff, 0xff, 0x81, 2]).input, 1 << 29);
+}
+
+/// Readers are woken one after another, and may be closed by what the first of them does.
+#[test]
+fn a_reader_that_closes_while_all_are_woken_hides_no_other() {
+    for closes in 1..=4 {
+        for at in 1..=4 {
+            let mut readers = Readers::new();
+            let numbers: Vec<u64> = ["a", "b", "c", "d"].map(|name| readers.add(name).unwrap()).into();
+            assert_eq!(numbers, [1, 2, 3, 4]);
+            let (mut last, mut woken) = (0, Vec::new());
+            while let Some((number, _)) = readers.after(last) {
+                woken.push(number);
+                last = number;
+                if number == at {
+                    readers.remove(closes);
+                }
+            }
+            let expected: Vec<u64> = (1..=4).filter(|number| *number != closes || closes <= at).collect();
+            assert_eq!(woken, expected, "{closes} closes at {at}");
+            assert_eq!(readers.add("e").unwrap(), 5, "a number is not given again");
+        }
+    }
+}
+
+/// One device with a keyboard and two interfaces for programs, whose reports go by EP0. The
+/// first never answers. The worker starts and ends reports and waits for none, so each of its
+/// steps here is one in which the keyboard has its turn.
+#[test]
+fn a_device_that_never_answers_holds_its_other_interface_up_once() {
+    const PATIENCE: u64 = 5;
+    let mut line: Line<(usize, usize)> = Line::new();
+    let mut waiting = [Outgoing::new().unwrap(), Outgoing::new().unwrap()];
+    let mut trb = 0;
+    let (mut sent, mut failed) = (Vec::new(), Vec::new());
+    for report in 0..MOST_OUTGOING {
+        waiting[0].add(report).unwrap();
+        waiting[1].add(report).unwrap();
+    }
+    assert_eq!(waiting[0].add(99), Err(Refusal::Full));
+    for now in 0..200 {
+        if let Some(((interface, report), _)) = line.overdue(now) {
+            waiting[interface].unanswered();
+            failed.push(report);
+            failed.extend(core::iter::from_fn(|| waiting[interface].next()));
+        }
+        // The second one's is there by the next step.
+        if let Some(trbs) = line.trbs().filter(|_| line.due() != Some(now)) {
+            if trb % 2 == 0 {
+                sent.extend(line.ended(trbs[2]).map(|(_, report)| (now, report)));
+            }
+        }
+        for interface in line.turns(2) {
+            if let Some(report) = waiting[interface].next() {
+                // An even number is the second one's.
+                trb = if interface == 1 { trb + 2 - trb % 2 } else { trb + 1 + trb % 2 };
+                line.send(interface, (interface, report), [trb * 100, trb * 100 + 1, trb * 100 + 2], now + PATIENCE);
+                break;
+            }
+        }
+        assert!(line.due().is_none_or(|due| due <= now + PATIENCE));
+    }
+    assert_eq!(failed, (0..MOST_OUTGOING).collect::<Vec<_>>());
+    assert_eq!(sent.iter().map(|(_, report)| *report).collect::<Vec<_>>(), (0..MOST_OUTGOING).collect::<Vec<_>>());
+    // Held up once for the time that one report has, and then never.
+    let steps: Vec<u64> = sent.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+    assert_eq!(steps.iter().filter(|step| **step != 1).collect::<Vec<_>>(), [&(1 + PATIENCE)]);
+    // It is sent nothing more until it says something.
+    assert_eq!(waiting[0].add(1), Err(Refusal::Silent));
+    waiting[0].answered();
+    assert_eq!(waiting[0].add(1), Ok(()));
+    assert_eq!(line.ended(1), None, "an event of nobody's report ends none");
 }

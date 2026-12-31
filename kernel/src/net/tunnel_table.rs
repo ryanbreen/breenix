@@ -9,7 +9,7 @@
 //! has neither owner nor group is root's alone, where Linux gives it to anyone.
 
 use super::{label, text, valid_name, Link, List, Name, Table, IFNAMSIZ};
-use crate::syscall::errno::{EBUSY, EINVAL, ENOBUFS, ENODEV, EPERM};
+use crate::syscall::errno::{EBADFD, EBUSY, EEXIST, EINVAL, ENOBUFS, ENODEV, EPERM};
 
 /// The tunnel devices there can be at once.
 pub const MAX_TUNNELS: usize = 8;
@@ -88,8 +88,10 @@ pub struct Tunnel {
     pub persists: bool,
     /// Its packets have four bytes ahead of them that tell of them.
     pub informs: bool,
-    /// A program has it, which is its carrier.
-    pub attached: bool,
+    /// The open file that has it, by a number that no other file ever has. A file has the
+    /// device whose row names it, and none once that row is gone, whatever index and name
+    /// the next device gets.
+    pub holder: Option<u64>,
 }
 
 impl Tunnel {
@@ -103,8 +105,13 @@ impl Tunnel {
         group: None,
         persists: false,
         informs: false,
-        attached: false,
+        holder: None,
     };
+
+    /// Whether a program has it, which is its carrier.
+    pub fn attached(&self) -> bool {
+        self.holder.is_some()
+    }
 
     /// The flags TUNGETIFF and `tun_flags` in /sys show. IFF_NO_PI is among them
     /// whatever the program asked for, as on Linux.
@@ -115,6 +122,8 @@ impl Tunnel {
 
 /// Who asks for a tunnel device.
 pub struct Asker<'a> {
+    /// The open file that is to have it (`Tunnel::holder`).
+    pub file: u64,
     pub root: bool,
     pub user: u32,
     pub in_group: &'a dyn Fn(u32) -> bool,
@@ -173,6 +182,11 @@ impl Table {
         self.tunnels.as_mut_slice().iter_mut().find(|tunnel| Link::Tunnel(tunnel.index) == link)
     }
 
+    /// The device that the open file `file` has.
+    pub fn held(&self, file: u64) -> Option<&Tunnel> {
+        self.tunnels().iter().find(|tunnel| tunnel.holder == Some(file))
+    }
+
     /// Whether the interface has one other end, and no neighbors to ask for.
     pub fn points(&self, link: Link) -> bool {
         self.tunnel(link).is_some_and(|tunnel| tunnel.kind == Kind::Tun)
@@ -181,8 +195,11 @@ impl Table {
     /// Give the program that asks a tunnel device: the one `wanted` names, else a new
     /// one with that name, in which `%d` is the lowest number that is free, or with
     /// its kind's own name when it is empty. `flags` are TUNSETIFF's, and `mac` a new
-    /// TAP's hardware address. Returns whether it is new.
+    /// TAP's hardware address. Returns whether it is new. EEXIST for a file that has one.
     pub fn attach(&mut self, wanted: &Name, flags: u16, mac: [u8; 6], who: &Asker) -> Result<(Link, bool), i32> {
+        if self.held(who.file).is_some() {
+            return Err(EEXIST);
+        }
         let kind = kind_of(flags)?;
         let informs = flags & IFF_NO_PI == 0;
         // The last byte is a NUL, whatever it was.
@@ -198,10 +215,10 @@ impl Table {
             if !who.may_take(tunnel) {
                 return Err(EPERM);
             }
-            if tunnel.attached {
+            if tunnel.attached() {
                 return Err(EBUSY);
             }
-            (tunnel.attached, tunnel.informs) = (true, informs);
+            (tunnel.holder, tunnel.informs) = (Some(who.file), informs);
             self.refresh();
             return Ok((link, false));
         }
@@ -212,7 +229,7 @@ impl Table {
         let index = self.fresh_index();
         let mac = if kind == Kind::Tap { mac } else { [0; 6] };
         let mtu = super::MAX_MTU;
-        let tunnel = Tunnel { index, kind, mac, mtu, informs, attached: true, ..Tunnel::NONE };
+        let tunnel = Tunnel { index, kind, mac, mtu, informs, holder: Some(who.file), ..Tunnel::NONE };
         // In the order of the indexes, which start over after the last there is.
         let at = self.tunnels().iter().position(|old| old.index > index).unwrap_or(self.tunnels().len());
         self.tunnels.place(at, tunnel)?;
@@ -268,25 +285,40 @@ impl Table {
         Err(ENOBUFS)
     }
 
-    /// Change what a device's program sets of it.
+    /// Change a tunnel device's settings.
     pub fn change_tunnel(&mut self, link: Link, change: impl FnOnce(&mut Tunnel)) -> Result<(), i32> {
         change(self.tunnel_mut(link).ok_or(ENODEV)?);
         self.refresh();
         Ok(())
     }
 
-    /// The program that had the device is gone. Returns whether the device is too:
-    /// one that does not stay goes with its addresses and routes.
-    pub fn detach(&mut self, link: Link) -> bool {
-        match self.tunnel_mut(link) {
-            Some(tunnel) if tunnel.persists => {
-                tunnel.attached = false;
-                self.refresh();
-                false
-            }
-            Some(_) => self.remove_tunnel(link).is_ok(),
-            None => false,
+    /// Change what decides who may have the device of the open file `file` next, and whether
+    /// it stays. That is for who may make one, `admin`, and EPERM for others, who may have been
+    /// lent it. A change to what is so already is none.
+    pub fn change_held(&mut self, file: u64, admin: bool, change: impl FnOnce(&mut Tunnel)) -> Result<(), i32> {
+        let tunnel = *self.held(file).ok_or(EBADFD)?;
+        let mut changed = tunnel;
+        change(&mut changed);
+        if changed == tunnel {
+            return Ok(());
         }
+        if !admin {
+            return Err(EPERM);
+        }
+        self.change_tunnel(Link::Tunnel(tunnel.index), |tunnel| *tunnel = changed)
+    }
+
+    /// The open file `file` is closed. Returns the device that it had, and whether that is
+    /// gone too: one that does not stay goes with its addresses and routes.
+    pub fn detach(&mut self, file: u64) -> Option<(Link, bool)> {
+        let tunnel = *self.held(file)?;
+        let link = Link::Tunnel(tunnel.index);
+        let left = if tunnel.persists {
+            self.change_tunnel(link, |tunnel| tunnel.holder = None)
+        } else {
+            self.remove_tunnel(link)
+        };
+        left.ok().map(|()| (link, !tunnel.persists))
     }
 
     /// Take a tunnel device away, with its addresses and routes. ENODEV without it.

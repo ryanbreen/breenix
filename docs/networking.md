@@ -132,13 +132,16 @@ ip -d link show t0
   are there too.
 - To make a device needs CAP_NET_ADMIN. One that stays (`TUNSETPERSIST`) may be taken by
   its owner and by its group. With neither, it is root's alone, where Linux gives it to anyone.
+  To change its owner, its group, or whether it stays needs CAP_NET_ADMIN too.
 - One read is one packet, cut to the buffer, and one write or writev(2) is one packet. A write
   that is no packet is EINVAL, and one while the device is down is EIO. A read waits while
   nothing is there, or is EAGAIN with O_NONBLOCK, and poll(2) tells of both.
 - The packets that wait for the program are 500 for a TUN and 1,000 for a TAP, and at most
-  4 MiB. More are lost, and counted in the interface's statistics.
+  4 MiB. More are lost, and counted in the interface's statistics. What waits when the device
+  is set down is lost too.
 - The interface is in netlink, `/proc/net/dev`, and `/sys/class/net`, and is set as the
-  others are. A device goes when its program closes it, unless it stays.
+  others are. A device goes when its program closes it, unless it stays. The file of a device
+  that was deleted has none, and gives EBADFD, also when another has its name and number.
 - A TUN has no neighbors, so its IPv6 address is valid at once, and nothing asks for it.
 
 There can be 8 devices. There are no several queues, no header for a virtual machine, no

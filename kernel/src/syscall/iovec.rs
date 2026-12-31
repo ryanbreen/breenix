@@ -265,7 +265,8 @@ fn write_packet_vectors(entry: &FileDescriptor, object: &dyn IpcFile, vectors: &
     if !entry.writable() {
         return Err(errno::EBADF as u64);
     }
-    object.write(&gather(vectors, 0..object.write_buffer_size(len), false)?, false)
+    let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
+    object.write_with_status(&gather(vectors, 0..object.write_buffer_size(len), false)?, false, nonblocking)
 }
 
 /// One write of all the buffers to a file that a process serves. A buffer that

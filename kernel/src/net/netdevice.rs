@@ -211,8 +211,8 @@ pub fn flags(table: &Table, link: Link, device: &Device) -> u16 {
         Link::Loopback => (IFF_LOOPBACK, true),
         Link::Ethernet => (IFF_BROADCAST | IFF_MULTICAST, device.carrier),
         Link::Tunnel(_) => match table.tunnel(link) {
-            Some(tunnel) if tunnel.kind == Kind::Tun => (IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST, tunnel.attached),
-            Some(tunnel) => (IFF_BROADCAST | IFF_MULTICAST, tunnel.attached),
+            Some(tunnel) if tunnel.kind == Kind::Tun => (IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST, tunnel.attached()),
+            Some(tunnel) => (IFF_BROADCAST | IFF_MULTICAST, tunnel.attached()),
             None => (0, false),
         },
     };

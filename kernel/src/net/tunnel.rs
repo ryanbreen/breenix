@@ -3,22 +3,24 @@
 //! a card's packets do, through the firewall and the routes, and what the stack
 //! sends there waits for it to read. `docs/networking.md` says what the requests do.
 //!
-//! `interface::tunnel_table` has the devices' settings and says who may take one.
-//! `DEVICES` has what carries their packets.
+//! `interface::tunnel_table` has the devices' settings, says who may take one, and says
+//! which open file has it: a device's row names the file, and a file keeps nothing of its
+//! device. So a file whose device was taken away has none, whichever comes next.
+//! `DEVICES` has what carries their packets. Both, and the reader of a device's queue,
+//! change in one step under the locks of both.
 //!
-//! Lock order: `DEVICES`, the interface table, and a device's queue. A file's own
-//! lock is held for nothing else. `net_lock_guard` comes before `DEVICES`, because
-//! its end can run deferred work that sends here.
+//! Lock order: `DEVICES`, the interface table, and a device's queue. `net_lock_guard`
+//! comes before `DEVICES`, because its end can run deferred work that sends here.
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::counters::{self, Interface, Mib};
 use super::ethernet::{self, EthernetFrame};
 use super::firewall::Pass;
-use super::interface::{self, information, written, Asker, Kind, Link, Table, Tunnel, INFORMATION, MAX_TUNNELS};
+use super::interface::{self, information, written, Asker, Kind, Link, Name, Tunnel, INFORMATION, MAX_TUNNELS};
 use super::ipv4::{self, Handled, Ipv4Packet};
 use super::{arp, inet6, link_layer, netdevice};
 use crate::fs::attrs::Kgid;
@@ -28,7 +30,7 @@ use crate::ipc::poll::events::{POLLERR, POLLIN, POLLOUT};
 use crate::process::privilege::{allowed, Operation};
 use crate::socket::object::Socket;
 use crate::sync::IrqSpinLock;
-use crate::syscall::errno::{EAGAIN, EBADFD, EBUSY, EEXIST, EINTR, EINVAL, EIO, ENOMEM};
+use crate::syscall::errno::{EAGAIN, EBADFD, EBUSY, EINTR, EINVAL, EIO, ENOMEM};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use crate::task::park::{self, WaitEnd, WaitMode};
 use crate::task::waitqueue::WaitQueue;
@@ -49,27 +51,41 @@ const MOST_WAITING: usize = 4 * 1024 * 1024;
 const MOST_WRITTEN: usize = 256 * 1024;
 const LONGEST: usize = 65_535 + ethernet::ETHERNET_HEADER_SIZE + 4;
 
+/// An open file of `/dev/net/tun`, as its device knows it.
+struct Holder {
+    /// The file's number, which no other ever has (`Tunnel::holder`).
+    number: u64,
+    /// Its last descriptor was closed, and `sweep` is to let its device go.
+    closed: AtomicBool,
+    waits: Arc<WaitQueue>,
+}
+
 /// What waits for the program that has a device.
 struct Queue {
     packets: VecDeque<Vec<u8>>,
     bytes: usize,
-    /// Whom to wake: absent while no program has the device, whose packets are lost
-    /// then.
-    reader: Option<Arc<WaitQueue>>,
+    /// Who has the device. While nobody has it, its packets are lost.
+    holder: Option<Arc<Holder>>,
+    /// Whether the device is up. While it is not, its packets are lost too.
+    up: bool,
 }
 
-struct Device {
-    link: Link,
+pub(super) struct Device {
+    pub(super) link: Link,
     kind: Kind,
     counted: Interface,
     queue: IrqSpinLock<Queue>,
     /// The packets that were ever put in the queue.
     arrivals: AtomicU64,
+    /// It was taken away, and another may have its link.
+    gone: AtomicBool,
 }
 
 static DEVICES: IrqSpinLock<[Option<Arc<Device>>; MAX_TUNNELS]> = IrqSpinLock::new([const { None }; MAX_TUNNELS]);
-/// The devices whose last descriptor was closed where they could not be let go.
-static ABANDONED: IrqSpinLock<[Option<Arc<Device>>; MAX_TUNNELS]> = IrqSpinLock::new([const { None }; MAX_TUNNELS]);
+/// The files of `/dev/net/tun` that were ever opened.
+static OPENED: AtomicU64 = AtomicU64::new(0);
+/// A file was closed where its device could not be let go.
+static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn device(link: Link) -> Option<Arc<Device>> {
     let devices = DEVICES.lock();
@@ -77,28 +93,27 @@ fn device(link: Link) -> Option<Arc<Device>> {
     device.cloned()
 }
 
-fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
-    let _guard = super::net_lock_guard();
-    let mut table = super::INTERFACES.lock();
-    f(&mut table)
-}
+/// What a device held when it was let go, to be freed once no lock is held.
+type Left = (Option<Arc<Holder>>, VecDeque<Vec<u8>>);
 
 impl Device {
-    fn new(link: Link, kind: Kind, reader: Arc<WaitQueue>) -> Self {
-        let queue = Queue { packets: VecDeque::new(), bytes: 0, reader: Some(reader) };
-        Self { link, kind, counted: Interface::new(), queue: IrqSpinLock::new(queue), arrivals: AtomicU64::new(0) }
-    }
-
-    /// Its settings, or None once it is gone.
-    fn settings(&self) -> Option<Tunnel> {
-        with_table(|table| table.tunnel(self.link).copied())
+    fn new(holder: Arc<Holder>) -> Self {
+        let queue = Queue { packets: VecDeque::new(), bytes: 0, holder: Some(holder), up: false };
+        Self {
+            link: Link::Loopback,
+            kind: Kind::Tun,
+            counted: Interface::new(),
+            queue: IrqSpinLock::new(queue),
+            arrivals: AtomicU64::new(0),
+            gone: AtomicBool::new(false),
+        }
     }
 
     /// Queue `packet` for the program. False when it is lost.
     fn queue(&self, packet: Vec<u8>) -> bool {
-        let reader = {
+        let holder = {
             let mut queue = self.queue.lock();
-            let Some(reader) = queue.reader.clone() else { return false };
+            let Some(holder) = queue.holder.clone().filter(|_| queue.up) else { return false };
             let full = queue.packets.len() >= self.kind.queue() as usize || queue.bytes + packet.len() > MOST_WAITING;
             if full || queue.packets.try_reserve(1).is_err() {
                 return false;
@@ -106,9 +121,9 @@ impl Device {
             queue.bytes += packet.len();
             queue.packets.push_back(packet);
             self.arrivals.fetch_add(1, Ordering::Release);
-            reader
+            holder
         };
-        reader.notify_all();
+        holder.waits.notify_all();
         true
     }
 
@@ -123,32 +138,17 @@ impl Device {
         !self.queue.lock().packets.is_empty()
     }
 
-    /// Give the device to the program that waits on `reader`, or to none. What waits
-    /// is another's.
-    fn give_to(&self, reader: Option<Arc<WaitQueue>>) {
-        let old = {
-            let mut queue = self.queue.lock();
-            let old = core::mem::replace(&mut queue.reader, reader);
-            queue.bytes = 0;
-            (old, core::mem::take(&mut queue.packets))
-        };
-        if let Some(reader) = old.0 {
-            reader.notify_all();
-        }
+    /// Nobody has the device any more, and what waits in it is nobody's.
+    fn let_go(&self) -> Left {
+        let mut queue = self.queue.lock();
+        queue.bytes = 0;
+        (queue.holder.take(), core::mem::take(&mut queue.packets))
     }
 
-    /// The device came up or went down: what waits in it is lost with the latter.
-    fn turned(&self, up: bool) {
-        let (reader, lost) = {
-            let mut queue = self.queue.lock();
-            let lost = if up { VecDeque::new() } else { core::mem::take(&mut queue.packets) };
-            queue.bytes = if up { queue.bytes } else { 0 };
-            (queue.reader.clone(), lost)
-        };
-        drop(lost);
-        if let Some(reader) = reader {
-            reader.notify_all();
-        }
+    /// The number of the file that has it, if that was closed.
+    fn closed(&self) -> Option<u64> {
+        let queue = self.queue.lock();
+        queue.holder.as_ref().filter(|holder| holder.closed.load(Ordering::SeqCst)).map(|holder| holder.number)
     }
 }
 
@@ -180,10 +180,11 @@ fn copy(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(copy)
 }
 
-/// Receive `data`, which the program of the device `link` wrote. It is as untrusted as
-/// what a wire brings, and goes through the same checks. `Retry` is `ipv4`'s.
-pub(super) fn receive(link: Link, kind: Kind, data: &[u8], pass: &mut Pass) -> Handled {
-    if !super::config().is_up(link) {
+/// Receive `data`, which the program of `device` wrote. It is as untrusted as what a wire
+/// brings, and goes through the same checks. `Retry` is `ipv4`'s.
+pub(super) fn receive(device: &Device, data: &[u8], pass: &mut Pass) -> Handled {
+    let (link, kind) = (device.link, device.kind);
+    if device.gone.load(Ordering::Acquire) || !super::config().is_up(link) {
         return Handled::Done;
     }
     super::no_packet_src_mac();
@@ -226,11 +227,31 @@ pub(super) fn counted<R>(link: Link, show: impl FnOnce(&Interface) -> R) -> Opti
     device(link).map(|device| show(&device.counted))
 }
 
-/// A setting of the device was changed by an interface request.
-pub(super) fn changed(link: Link) {
-    let up = super::config().is_up(link);
-    if let Some(device) = device(link) {
-        device.turned(up);
+/// A setting of the device was changed by an interface request, which took it `down` or did
+/// not. What waits in a device that goes down is lost, also when it is up again by now.
+pub(super) fn changed(link: Link, down: bool) {
+    let left: Left = {
+        let _guard = super::net_lock_guard();
+        let devices = DEVICES.lock();
+        let table = super::INTERFACES.lock();
+        let Some(device) = devices.iter().flatten().find(|device| device.link == link) else { return };
+        let mut queue = device.queue.lock();
+        queue.up = table.is_up(link);
+        let lost = if down || !queue.up {
+            queue.bytes = 0;
+            core::mem::take(&mut queue.packets)
+        } else {
+            VecDeque::new()
+        };
+        (queue.holder.clone(), lost)
+    };
+    tell(left);
+}
+
+/// Wake who waits for the device, and free what waited in it.
+fn tell((holder, _): Left) {
+    if let Some(holder) = holder {
+        holder.waits.notify_all();
     }
 }
 
@@ -243,10 +264,13 @@ pub(super) fn remove(link: Link) -> Result<(), i32> {
         let mut table = super::INTERFACES.lock();
         table.remove_tunnel(link)?;
         let slot = devices.iter_mut().find(|slot| slot.as_ref().is_some_and(|device| device.link == link));
-        slot.and_then(Option::take)
+        slot.and_then(Option::take).map(|device| {
+            device.gone.store(true, Ordering::Release);
+            (device.let_go(), device)
+        })
     };
-    if let Some(gone) = gone {
-        gone.give_to(None);
+    if let Some((left, _)) = gone {
+        tell(left);
     }
     forget(link);
     Ok(())
@@ -258,94 +282,92 @@ fn forget(link: Link) {
     inet6::refresh();
 }
 
-/// The program that had `device` closed it.
-fn detach(device: &Device) {
-    let gone = {
-        let _guard = super::net_lock_guard();
-        let mut devices = DEVICES.lock();
-        let mut table = super::INTERFACES.lock();
-        let gone = table.detach(device.link);
+/// Let go of the devices whose files are closed.
+fn sweep() {
+    loop {
+        // Freed once no lock is held.
+        let (link, gone, _left, _device) = {
+            let _guard = super::net_lock_guard();
+            let mut devices = DEVICES.lock();
+            let mut table = super::INTERFACES.lock();
+            let closed = |slot: &mut Option<Arc<Device>>| Some((slot.as_ref()?.closed()?, slot.clone()?));
+            let Some((number, device)) = devices.iter_mut().find_map(closed) else { return };
+            let gone = table.detach(number).is_some_and(|(_, gone)| gone);
+            if gone {
+                device.gone.store(true, Ordering::Release);
+                let of = |slot: &&mut Option<Arc<Device>>| slot.as_ref().is_some_and(|other| Arc::ptr_eq(other, &device));
+                devices.iter_mut().find(of).map(Option::take);
+            }
+            (device.link, gone, device.let_go(), device)
+        };
         if gone {
-            let of = |slot: &&mut Option<Arc<Device>>| slot.as_ref().is_some_and(|other| other.link == device.link);
-            // Not the last reference, which is the caller's.
-            devices.iter_mut().find(of).map(Option::take);
+            forget(link);
+        } else {
+            super::notices::changed();
         }
-        gone
-    };
-    device.give_to(None);
-    if gone {
-        forget(device.link);
-    } else {
-        super::notices::changed();
     }
 }
 
-/// Let go of the devices that were closed where that could not be done.
+/// `sweep`, if a file was closed where that could not be done.
 pub(crate) fn drain_abandoned() {
-    let abandoned = core::mem::replace(&mut *ABANDONED.lock(), [const { None }; MAX_TUNNELS]);
-    abandoned.iter().flatten().for_each(|device| detach(device));
+    if CLOSED.swap(false, Ordering::SeqCst) {
+        sweep();
+    }
 }
 
-/// Take or make the device that `ifreq` names for a program that waits on `reader`,
-/// and put its name there.
-fn attach(ifreq: &mut [u8; netdevice::IFREQ_SIZE], reader: &Arc<WaitQueue>) -> Result<Arc<Device>, i32> {
+/// Take or make the device that `ifreq` names for the file `own`, and put its name there.
+/// EEXIST when the file has one.
+fn attach(ifreq: &mut [u8; netdevice::IFREQ_SIZE], own: &Arc<Holder>) -> Result<(), i32> {
     let cred = Credentials::current(false).map_err(|errno| errno as i32)?;
     let in_group = |group| cred.in_group(Kgid::stored(group));
-    let who = Asker { root: allowed(&cred, Operation::NetAdmin), user: cred.euid.number(), in_group: &in_group };
+    let root = allowed(&cred, Operation::NetAdmin);
+    let who = Asker { file: own.number, root, user: cred.euid.number(), in_group: &in_group };
     let (name, flags) = ifreq.split_first_chunk_mut::<{ interface::IFNAMSIZ }>().ok_or(EINVAL)?;
     let flags = u16::from_ne_bytes([flags[0], flags[1]]);
     // An address of its own maker's (IEEE 802's local bit), to one host.
     let [first, mac @ .., _, _] = crate::random::next_u64().to_ne_bytes();
     let mac = [first & !1 | 2, mac[0], mac[1], mac[2], mac[3], mac[4]];
     // One that was closed is free for the next.
-    drain_abandoned();
-    let kind = interface::kind_of(flags)?;
-    let fresh = Arc::try_new(Device::new(Link::Loopback, kind, reader.clone())).map_err(|_| ENOMEM)?;
-    let (device, new) = {
+    sweep();
+    let mut fresh = Some(Arc::try_new(Device::new(own.clone())).map_err(|_| ENOMEM)?);
+    let new = {
         let _guard = super::net_lock_guard();
         let mut devices = DEVICES.lock();
         let mut table = super::INTERFACES.lock();
         let (link, new) = table.attach(name, flags, mac, &who)?;
         *name = *table.names().get(link);
-        let there = devices.iter().flatten().find(|device| device.link == link).cloned();
-        let device = match there {
-            Some(device) => device,
-            None => {
-                let mut fresh = fresh;
-                if let Some(device) = Arc::get_mut(&mut fresh) {
-                    device.link = link;
-                }
-                // As many as the table has.
-                if let Some(free) = devices.iter_mut().find(|slot| slot.is_none()) {
-                    *free = Some(fresh.clone());
-                }
-                fresh
+        if let Some(there) = devices.iter().flatten().find(|device| device.link == link) {
+            there.queue.lock().holder = Some(own.clone());
+        } else if let (Some(mut device), Some(settings)) = (fresh.take(), table.tunnel(link)) {
+            if let Some(device) = Arc::get_mut(&mut device) {
+                (device.link, device.kind) = (link, settings.kind);
             }
-        };
-        (device, new)
+            // As many as the table has.
+            if let Some(free) = devices.iter_mut().find(|slot| slot.is_none()) {
+                *free = Some(device);
+            }
+        }
+        new
     };
     if new {
         inet6::refresh();
     } else {
-        device.give_to(Some(reader.clone()));
         super::notices::changed();
     }
-    Ok(device)
-}
-
-/// What an open file of `/dev/net/tun` has.
-enum Has {
-    Nothing,
-    /// A request is about to give it one.
-    Soon,
-    Device(Arc<Device>),
+    Ok(())
 }
 
 /// An open file of `/dev/net/tun`. Its device is the one TUNSETIFF gave it, for as
 /// long as the device is there.
 pub struct File {
-    has: IrqSpinLock<Has>,
-    readers: Arc<WaitQueue>,
+    own: Arc<Holder>,
+}
+
+/// A file's device, its settings, and its name.
+struct Held {
+    device: Arc<Device>,
+    settings: Tunnel,
+    name: Name,
 }
 
 impl core::fmt::Debug for File {
@@ -356,20 +378,21 @@ impl core::fmt::Debug for File {
 
 impl File {
     pub fn open() -> Result<Arc<dyn IpcFile>, u64> {
-        let readers = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
-        let file = Self { has: IrqSpinLock::new(Has::Nothing), readers };
-        Ok(Arc::try_new(file).map_err(|_| ENOMEM as u64)?)
+        let waits = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
+        let number = OPENED.fetch_add(1, Ordering::Relaxed);
+        let own = Arc::try_new(Holder { number, closed: AtomicBool::new(false), waits }).map_err(|_| ENOMEM as u64)?;
+        Ok(Arc::try_new(Self { own }).map_err(|_| ENOMEM as u64)?)
     }
 
-    /// The device and its settings: EBADFD before TUNSETIFF, and once the device was
-    /// taken away.
-    fn device(&self) -> Result<(Arc<Device>, Tunnel), i32> {
-        let device = match &*self.has.lock() {
-            Has::Device(device) => device.clone(),
-            Has::Nothing | Has::Soon => return Err(EBADFD),
-        };
-        let settings = device.settings().ok_or(EBADFD)?;
-        Ok((device, settings))
+    /// The file's device: EBADFD before TUNSETIFF, and once the device was taken away.
+    fn held(&self) -> Result<Held, i32> {
+        let _guard = super::net_lock_guard();
+        let devices = DEVICES.lock();
+        let table = super::INTERFACES.lock();
+        let settings = *table.held(self.own.number).ok_or(EBADFD)?;
+        let link = Link::Tunnel(settings.index);
+        let device = devices.iter().flatten().find(|device| device.link == link).ok_or(EBADFD)?.clone();
+        Ok(Held { device, settings, name: *table.names().get(link) })
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
@@ -385,16 +408,20 @@ impl File {
             }
             TUNSETIFF => {
                 let mut asked = copy_from_user(ifreq.cast_const()).map_err(fault)?;
-                self.take(&mut asked)?;
+                attach(&mut asked, &self.own)?;
                 return copy_to_user(ifreq, &asked).map_err(fault);
             }
             _ => {}
         }
-        let (device, settings) = self.device()?;
-        let link = device.link;
-        let change = |change: &dyn Fn(&mut Tunnel)| with_table(|table| table.change_tunnel(link, change));
-        // An ID of the caller's user namespace.
+        let Held { settings, name: named, .. } = self.held()?;
         let cred = || Credentials::current(false).map_err(fault);
+        let change = |change: &dyn Fn(&mut Tunnel)| {
+            let admin = allowed(&cred()?, Operation::NetAdmin);
+            let _guard = super::net_lock_guard();
+            let mut table = super::INTERFACES.lock();
+            table.change_held(self.own.number, admin, change)
+        };
+        // An ID of the caller's user namespace.
         let id = u32::try_from(arg & 0xffff_ffff).ok().filter(|id| *id != u32::MAX).ok_or(EINVAL);
         match request {
             TUNSETPERSIST => change(&|tunnel| tunnel.persists = arg as u32 != 0),
@@ -415,7 +442,7 @@ impl File {
             TUNGETIFF => {
                 let mut answer = [0; netdevice::IFREQ_SIZE];
                 let (name, flags) = answer.split_at_mut(interface::IFNAMSIZ);
-                name.copy_from_slice(super::control::names().get(link));
+                name.copy_from_slice(&named);
                 flags[..2].copy_from_slice(&settings.flags().to_ne_bytes());
                 copy_to_user(ifreq, &answer).map_err(fault)
             }
@@ -423,30 +450,8 @@ impl File {
         }
     }
 
-    /// TUNSETIFF. EEXIST when the file has a device.
-    fn take(&self, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Result<(), i32> {
-        if self.device().is_ok() {
-            return Err(EEXIST);
-        }
-        let old = {
-            let mut has = self.has.lock();
-            if let Has::Soon = *has {
-                return Err(EBUSY);
-            }
-            core::mem::replace(&mut *has, Has::Soon)
-        };
-        drop(old);
-        let taken = attach(ifreq, &self.readers);
-        let (now, result) = match taken {
-            Ok(device) => (Has::Device(device), Ok(())),
-            Err(errno) => (Has::Nothing, Err(errno)),
-        };
-        *self.has.lock() = now;
-        result
-    }
-
     fn receive(&self, bytes: &[u8]) -> Result<u64, i32> {
-        let (device, settings) = self.device()?;
+        let Held { device, settings, .. } = self.held()?;
         let (ethertype, start) = written(settings.kind, settings.informs, bytes)?;
         if !settings.up {
             return Err(EIO);
@@ -463,7 +468,7 @@ impl File {
             let to = if settings.kind == Kind::Tap { packet.first_chunk() } else { None };
             device.counted.received(packet.len(), to.unwrap_or(&[0; 6]));
             // Full, the queue loses it, as a wire can.
-            let _ = super::enqueue_received(data, device.link, device.kind);
+            let _ = super::enqueue_received(data, device);
             super::drain_loopback_queue();
         }
         Ok(bytes.len() as u64)
@@ -472,16 +477,12 @@ impl File {
 
 impl Drop for File {
     fn drop(&mut self) {
-        let Has::Device(device) = core::mem::replace(self.has.get_mut(), Has::Nothing) else { return };
+        // The device's own reference tells `sweep`, whoever makes it.
+        self.own.closed.store(true, Ordering::SeqCst);
         if crate::socket::object::release_may_run_here() {
-            detach(&device);
-            return;
+            return sweep();
         }
-        // There is a place for each device there can be. One that another program
-        // took from this one, by deleting it, is nobody's by now.
-        if let Some(free) = ABANDONED.lock().iter_mut().find(|slot| slot.is_none()) {
-            *free = Some(device);
-        }
+        CLOSED.store(true, Ordering::SeqCst);
         crate::task::process_task::release_deferred();
     }
 }
@@ -499,26 +500,25 @@ impl IpcFile for File {
     }
 
     fn describe(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
-        let names = super::control::names();
-        let name = self.device().map(|(device, _)| device.link);
-        writeln!(out, "iff:\t{}", name.map_or("", |link| names.text(link)))
+        let name = self.held().map(|held| held.name).unwrap_or_default();
+        writeln!(out, "iff:\t{}", core::str::from_utf8(interface::text(&name)).unwrap_or(""))
     }
 
     fn poll_events(&self) -> i16 {
-        match self.device() {
+        match self.held() {
             Err(_) => POLLERR,
-            Ok((_, settings)) if !settings.up => 0,
-            Ok((device, _)) if device.waits() => POLLIN | POLLOUT,
+            Ok(held) if !held.settings.up => 0,
+            Ok(held) if held.device.waits() => POLLIN | POLLOUT,
             Ok(_) => POLLOUT,
         }
     }
 
     fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
-        Some(self.readers.clone())
+        Some(self.own.waits.clone())
     }
 
     fn changes(&self) -> Option<(u64, u64)> {
-        let arrivals = self.device().map_or(0, |(device, _)| device.arrivals.load(Ordering::Acquire));
+        let arrivals = self.held().map_or(0, |held| held.device.arrivals.load(Ordering::Acquire));
         Some((arrivals, 0))
     }
 
@@ -541,7 +541,7 @@ impl IpcFile for File {
     /// One packet, cut to `count` bytes: what does not fit is lost.
     fn read_records(&self, count: usize, nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
         loop {
-            let (device, settings) = self.device().map_err(|errno| errno as u64)?;
+            let Held { device, settings, .. } = self.held().map_err(|errno| errno as u64)?;
             let ahead = if settings.informs { INFORMATION } else { 0 };
             let room = count.checked_sub(ahead).ok_or(EINVAL as u64)?;
             if let Some(packet) = Some(&device).filter(|_| settings.up).and_then(|device| device.take()) {
@@ -556,7 +556,7 @@ impl IpcFile for File {
                 return Err(EAGAIN as u64);
             }
             let ready = || self.poll_events() & (POLLIN | POLLERR) != 0;
-            match park::wait(&self.readers, ready, None, WaitMode::Interruptible) {
+            match park::wait(&self.own.waits, ready, None, WaitMode::Interruptible) {
                 Ok(WaitEnd::Interrupted(errno)) => return Err(errno as u64),
                 Ok(WaitEnd::NoMemory) => return Err(ENOMEM as u64),
                 Ok(WaitEnd::Killed) | Err(_) => return Err(EINTR as u64),

@@ -8650,12 +8650,22 @@
    "rollback": "before the reader or the report is in a list",
    "functions": [
     "Device::received",
-    "File::open",
-    "File::send",
     "copy"
    ],
    "status": "converted",
-   "reason": "open reserves all the reports that may wait and the room for the reader, so received pushes only into that room. send reserves one entry before the push. copy reserves its bytes exactly."
+   "reason": "File::open reserves all the reports that may wait, so received pushes only into that room. copy reserves its bytes exactly."
+  },
+  {
+   "file": "kernel/src/drivers/hidraw/queues.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM on open; a full queue refuses a report",
+   "rollback": "before the reader or the report is in a list",
+   "functions": [
+    "Outgoing::add",
+    "Readers::add"
+   ],
+   "status": "converted",
+   "reason": "Readers::add reserves one entry before the push. Outgoing::new reserves all that may wait, and add refuses more than that."
   },
   {
    "file": "kernel/src/drivers/xhci/raw.rs",
@@ -8663,12 +8673,14 @@
    "error": "ENOMEM",
    "rollback": "before the device has a node",
    "functions": [
-    "Controller::send_next",
+    "Controller::send_by_ep0",
+    "Controller::send_by_out",
+    "Controller::with_device",
     "copy",
     "joined"
    ],
    "status": "converted",
-   "reason": "copy and joined reserve their bytes exactly. The push of send_next is into the transfer ring, a fixed page."
+   "reason": "copy and joined reserve their bytes exactly. The pushes of send_by_ep0 and send_by_out are into the transfer rings, a fixed page each. with_device puts the device back into the room that it left."
   },
   {
    "file": "kernel/src/fs/devfs/mod.rs",

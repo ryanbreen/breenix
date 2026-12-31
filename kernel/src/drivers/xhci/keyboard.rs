@@ -430,6 +430,7 @@ impl Controller {
         setup: u64,
         out: &[u8],
     ) -> Result<u8, &'static str> {
+        self.settle_report(index);
         // The device leaves the list for the transfer so the controller can
         // wait for it. The list is read by `dispatch`, between transfers.
         let mut device = self.devices.remove(index);
@@ -677,6 +678,9 @@ impl Controller {
         super::USB.lock()[device.address as usize] = None;
         for pipe in &mut device.pointers {
             pipe.unregister();
+        }
+        if let Some((_, sent)) = device.line.trbs().and_then(|[trb, ..]| device.line.ended(trb)) {
+            sent.finish(Err(crate::syscall::errno::ENODEV));
         }
         if !device.pointers.is_empty() {
             crate::input::pointer::release(device.port);
