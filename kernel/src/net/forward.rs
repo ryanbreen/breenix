@@ -19,8 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::interface::Link;
-use super::{arp, inet6, NetConfig, TxError};
+use super::{arp, inet6, NetConfig, Toward, TxError, Way};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -164,7 +163,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     let came = journey.came(ip.bytes);
     let tell = |packet: &[u8], kind: (u8, u8), word: u32, seen: Option<Seen>| {
         if let Some(packet) = Ipv4Packet::parse(packet) {
-            icmp::tell(&packet, cfg.source(packet.src_ip), kind, word, seen);
+            icmp::tell(&packet, cfg.source(packet.src_ip), kind, word, seen, false);
         }
     };
     let (from, to) = (ip.src_ip, ip.dst_ip);
@@ -180,8 +179,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
             options => options,
         }
     };
-    let out = cfg.route(to).and_then(|hop| Some((hop, hop.link?)));
-    let Some((hop, link)) = out.filter(|(_, link)| *link != Link::Loopback && cfg.is_up(*link)) else {
+    let Some(Way { link, source, toward: Toward::Next(next_hop) }) = cfg.way([0; 4], to, None) else {
         tell(came, (ICMP_DEST_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;
     };
@@ -200,7 +198,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     now[8] -= 1;
     let header = &mut now[..ip.header.len()];
     if let Some(options) = &options {
-        let options = options.arrived(hop.source, |addr| cfg.is_local(addr), super::since_midnight());
+        let options = options.arrived(source, |addr| cfg.is_local(addr), super::since_midnight());
         header[IPV4_HEADER_MIN_SIZE..].copy_from_slice(options.bytes());
     }
     seal(header);
@@ -211,10 +209,9 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
             Goes::Nowhere => return Mib::IpInDiscards,
         }
     }
-    let next_hop = hop.next_hop(to);
     // The sender can reach the next hop itself when both are on one link (RFC 1812
     // section 5.2.7.2, and RFC 1620). With a translated packet that would not do.
-    let near = |addr| cfg.route(addr).is_some_and(|hop| hop.on_link());
+    let near = |addr| cfg.way([0; 4], addr, Some(link)).is_some_and(|way| way.is_near(addr));
     if options.is_none()
         && ip.link == link
         && !cfg.points(link)
@@ -247,7 +244,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
     let tell = |kind: (u8, u8), word: u32, seen: Option<Seen>| {
         let from = inet6::source_to(&ip.src, None);
         if let (Some(came), Some(from)) = (Ipv6Packet::parse(came, ip.link), from) {
-            inet6::tell(&came, &from, kind, word, inet6::Sender::about(seen));
+            inet6::tell(&came, &from, kind, word, inet6::Sender::Host(seen));
         }
     };
     if ipv6::never_passes(&ip.src) || ipv6::never_passes(&ip.dst) {
@@ -280,7 +277,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
         && ip.link == link
         && now[8..40] == came[8..40]
         && ip.src != next_hop
-        && inet6::next_hop(&ip.src, None) == Some((link, ip.src))
+        && inet6::next_hop(&ip.src, Some(link)) == Some((link, ip.src))
         && may_redirect(ip.src.into(), ip.src[15])
     {
         inet6::redirect(link, &ip.src, &next_hop, &ip.dst, &now);

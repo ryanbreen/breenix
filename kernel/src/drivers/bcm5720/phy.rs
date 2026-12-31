@@ -23,6 +23,26 @@ pub struct Resolved {
     pub full_duplex: bool,
 }
 
+/// The clause 22 status register, read twice: the MI Communication register after
+/// each reading, with the PHY address, the register number, and the value.
+#[derive(Clone, Copy, Debug)]
+pub struct Status {
+    first: u32,
+    second: u32,
+}
+
+impl Status {
+    /// The link bit latches low, so the second reading has the current state.
+    pub fn link(&self) -> bool {
+        self.second as u16 & BMSR_LINK != 0
+    }
+
+    /// The first reading reports a drop since the last one.
+    pub fn dropped(&self) -> bool {
+        self.first as u16 & BMSR_LINK == 0
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Setup {
     Preserved,
@@ -30,19 +50,33 @@ pub(super) enum Setup {
 }
 
 impl Function {
-    fn mdio(&self, command: u32) -> Result<u32, &'static str> {
-        self.write32(MI_COMMUNICATION, command | MI_COM_START_BUSY);
+    fn mdio_idle(&self) -> Result<(), &'static str> {
         for _ in 0..MDIO_POLLS {
-            let value = self.read32(MI_COMMUNICATION);
-            if value & MI_COM_START_BUSY == 0 {
-                return Ok(value);
+            if self.read32(MI_COMMUNICATION) & MI_COM_START_BUSY == 0 {
+                return Ok(());
             }
             delay_us(10);
         }
         Err("MDIO transaction did not complete")
     }
 
+    /// One transaction. A command written while an earlier transaction is under
+    /// way spoils both (p. 212), so it waits for that one to end. The value is
+    /// read once more after Start/Busy has cleared, so it is not the one that the
+    /// register held when the transaction ended.
+    fn mdio(&self, command: u32) -> Result<u32, &'static str> {
+        self.mdio_idle()?;
+        self.write32(MI_COMMUNICATION, command | MI_COM_START_BUSY);
+        self.mdio_idle()?;
+        Ok(self.read32(MI_COMMUNICATION))
+    }
+
     pub(super) fn phy_read(&self, register: u8) -> Result<u16, &'static str> {
+        self.phy_read_word(register).map(|value| value as u16)
+    }
+
+    /// Read a PHY register. The value is in the low 16 bits of the result.
+    fn phy_read_word(&self, register: u8) -> Result<u32, &'static str> {
         let value = self.mdio(
             (u32::from(self.phy) << MI_COM_PHY_SHIFT)
                 | (u32::from(register) << MI_COM_REG_SHIFT)
@@ -51,7 +85,7 @@ impl Function {
         if value & MI_COM_READ_FAILED != 0 {
             return Err("the PHY did not answer an MDIO read");
         }
-        Ok(value as u16)
+        Ok(value)
     }
 
     pub(super) fn phy_write(&self, register: u8, value: u16) -> Result<(), &'static str> {
@@ -64,12 +98,8 @@ impl Function {
         .map(|_| ())
     }
 
-    /// The link bit of the clause 22 status register. It latches low, so the
-    /// first read reports a drop since the last read and the second the
-    /// current state.
-    pub(super) fn phy_link(&self) -> Result<bool, &'static str> {
-        self.phy_read(MII_BMSR)?;
-        Ok(self.phy_read(MII_BMSR)? & BMSR_LINK != 0)
+    pub(super) fn phy_status(&self) -> Result<Status, &'static str> {
+        Ok(Status { first: self.phy_read_word(MII_BMSR)?, second: self.phy_read_word(MII_BMSR)? })
     }
 
     /// The PHY identifier, registers 2 and 3.
@@ -128,7 +158,7 @@ impl Function {
         for _ in 0..1500 {
             // Reset may have latched a previous link drop. Only the second
             // status read tells us whether loopback has dropped it *now*.
-            if !self.phy_link()? {
+            if !self.phy_status()?.link() {
                 link_down = true;
                 break;
             }

@@ -194,6 +194,8 @@ mod netlink_checks;
 #[cfg(test)]
 mod option_checks;
 #[cfg(test)]
+mod reject_checks;
+#[cfg(test)]
 mod router6_checks;
 #[cfg(test)]
 mod tunnel_checks;

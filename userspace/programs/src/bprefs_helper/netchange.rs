@@ -53,12 +53,15 @@ pub fn interface_name(field: &[u8]) -> Result<&str, &'static str> {
     std::str::from_utf8(field).map_err(|_| "malformed interface name")
 }
 
-/// Whether /proc/breenix/dhcp says that the kernel has no DHCP client for IPv4,
-/// as where the boot gave the interface a fixed address. Its state does not say
-/// so: `static` is also an address set later, from which a renewal goes back to
-/// DHCP. A kernel without the line leaves the answer to ifup.
-pub fn lacks_dhcp_client(proc_dhcp: &[u8]) -> bool {
-    lines(proc_dhcp).any(|line| line.trim_ascii() == b"client: no")
+/// Whether /proc/breenix/dhcp says that the kernel has no DHCP client for IPv4 on
+/// `iface`, as where the boot gave the interface a fixed address. Its state does
+/// not say so: `static` is also an address set later, from which a renewal goes
+/// back to DHCP. A kernel without the line leaves the answer to ifup.
+pub fn lacks_dhcp_client(proc_dhcp: &[u8], iface: &str) -> bool {
+    lines(proc_dhcp)
+        .skip_while(|line| line.trim_ascii().strip_prefix(b"interface: ") != Some(iface.as_bytes()))
+        .take_while(|line| !line.trim_ascii().is_empty())
+        .any(|line| line.trim_ascii() == b"client: no")
 }
 
 /// Whether ifup has an interface on record as configured, from the exit code

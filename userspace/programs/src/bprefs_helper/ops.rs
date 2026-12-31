@@ -4,6 +4,7 @@
 //! its configuration file (a scratch file beside it, fsync, rename, and an
 //! fsync of the directory), so the setting survives a reboot, then applies it
 //! live.
+use super::fixed_address;
 use super::netchange::{self, Change};
 use super::netconf::{self, Method};
 use super::network_time;
@@ -169,7 +170,8 @@ fn ifup_as_it_is(iface: &str) -> Result<(), String> {
 ///
 /// For a static address, ifdown runs first, forced because the kernel, not
 /// ifup, configured the interface at boot; it deconfigures with the new
-/// stanza, and reports a step it cannot undo and goes on. For DHCP, ifup runs
+/// stanza, and reports a step it cannot undo and goes on. Then the interface's DHCP
+/// client ends, and it runs again if ifup sets no address. For DHCP, ifup runs
 /// alone (`ifup_as_it_is`): it asks the kernel's client to renew, and a lease
 /// replaces the interface's address and routes when it comes. Where the boot
 /// fixed the address, as on ARM64 QEMU, the kernel has no client for IPv4, and
@@ -182,7 +184,7 @@ fn interface(iface: &str, method: &Method) -> Result<(), String> {
     if !netchange::devices(&devices).contains(&iface.as_bytes()) {
         return Err(format!("no such interface: {iface}"));
     }
-    if *method == Method::Dhcp && netchange::lacks_dhcp_client(&read_config(PROC_DHCP)?) {
+    if *method == Method::Dhcp && netchange::lacks_dhcp_client(&read_config(PROC_DHCP)?, iface) {
         return Err(format!("{iface} has a fixed address from boot and no DHCP client"));
     }
     let existed = std::fs::symlink_metadata(netconf::INTERFACES).is_ok();
@@ -192,7 +194,13 @@ fn interface(iface: &str, method: &Method) -> Result<(), String> {
         Method::Dhcp => ifup_as_it_is(iface),
         Method::Static { .. } => {
             let _ = run(IFDOWN, &[b"--force", iface.as_bytes()]);
-            run(IFUP, &[iface.as_bytes()])
+            // Where this fails, ifup's answer says what is wrong.
+            let ended = fixed_address::end_dhcp(iface);
+            let up = run(IFUP, &[iface.as_bytes()]);
+            if up.is_err() && ended.is_ok() {
+                let _ = fixed_address::or_dhcp(iface);
+            }
+            up
         }
     };
     let Err(why) = up else { return Ok(()) };

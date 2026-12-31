@@ -26,6 +26,8 @@ struct Model {
     loopback_at: Option<u64>,
     drop_delay: Option<u64>,
     latched_low: bool,
+    /// How many readings of the register still find a transaction under way.
+    busy: Cell<u32>,
 }
 
 struct Function {
@@ -52,6 +54,7 @@ impl Function {
                 loopback_at: None,
                 drop_delay: Some(3000),
                 latched_low: true,
+                busy: Cell::new(0),
             }),
         }
     }
@@ -61,6 +64,7 @@ impl Function {
         assert_eq!((command >> MI_COM_PHY_SHIFT) & 31, 2);
         let register = ((command >> MI_COM_REG_SHIFT) & 31) as u8;
         let mut m = self.model.borrow_mut();
+        assert_eq!(m.busy.replace(3), 0, "a command during a transaction spoils both");
         let value = if command & MI_COM_CMD_READ != 0 {
             if register == MII_BMCR
                 && m.reset_at
@@ -108,7 +112,15 @@ impl Function {
 
     fn read32(&self, offset: usize) -> u32 {
         assert_eq!(offset, MI_COMMUNICATION);
-        self.model.borrow().response
+        let m = self.model.borrow();
+        match m.busy.get() {
+            0 => m.response,
+            left => {
+                m.busy.set(left - 1);
+                // The data are not there before the transaction has ended.
+                MI_COM_START_BUSY
+            }
+        }
     }
 }
 
@@ -116,7 +128,11 @@ impl Function {
 fn keep_negotiated_firmware_link_even_with_a_latched_drop() {
     let f = Function::new(BMCR_AUTONEG_ENABLE);
     assert_eq!(f.phy_id().unwrap(), 0x0362_5f60);
-    assert!(f.phy_link().unwrap());
+    // A transaction that something else started ends before the first of ours.
+    f.model.borrow().busy.set(2);
+    let status = f.phy_status().unwrap();
+    assert!(status.link() && status.dropped(), "up now, and down once since the reset");
+    assert!(!f.phy_status().unwrap().dropped());
     f.model.borrow_mut().latched_low = true;
     f.phy_configure(false).unwrap();
     assert!(

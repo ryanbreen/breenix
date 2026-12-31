@@ -88,7 +88,7 @@ fn legacy_setup_uses_the_devices_256_entries_and_negotiates_the_legacy_word() {
 
     // With merged receive buffers the legacy header is 12 bytes, both ways.
     let frame = tcp_frame(40000, 22, 100);
-    net_mmio::transmit(&frame).expect("transmit");
+    net_mmio::transmit(0, &frame).expect("transmit");
     device::with(|d| {
         let sent = d.tx.last().expect("one transmission").bytes.clone();
         assert_eq!(sent.len(), 12 + frame.len());
@@ -96,7 +96,7 @@ fn legacy_setup_uses_the_devices_256_entries_and_negotiates_the_legacy_word() {
         assert_eq!(&sent[12..], &frame[..]);
         assert!(d.deliver(0, &frame), "the driver offered room");
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![frame]);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

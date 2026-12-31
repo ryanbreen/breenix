@@ -39,7 +39,7 @@ fn reports() -> Vec<(u8, Addr, Vec<(u8, Addr)>)> {
     let mut frames = core::mem::take(&mut *FRAMES.lock().unwrap());
     frames.retain(|(_, packet)| about_groups(packet));
     let read = |(mac, packet): ([u8; 6], Vec<u8>)| {
-        let ip = Ipv6Packet::parse(&packet, Link::Ethernet).unwrap();
+        let ip = Ipv6Packet::parse(&packet, Link::Ethernet(0)).unwrap();
         assert_eq!((mac, ip.marks.hop_limit, ip.alerts_routers()), (ipv6::group_mac(&ip.dst), 1, true));
         let message = &packet[48..];
         assert!(icmpv6::intact(&ip, message));

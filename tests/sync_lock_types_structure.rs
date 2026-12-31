@@ -567,11 +567,19 @@ const ISR_FILES: &[IsrFile] = &[
         follow: true,
     },
     IsrFile { file: "kernel/src/drivers/nvme/mod.rs", functions: &["handle_interrupt", "drain_io_cq"], follow: true },
-    IsrFile { file: "kernel/src/drivers/e1000/mod.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile {
+        file: "kernel/src/drivers/e1000/mod.rs",
+        functions: &["handle_interrupt", "message_to", "interrupted"],
+        follow: true,
+    },
     IsrFile { file: "kernel/src/drivers/virtio/net_legacy.rs", functions: &["handle_interrupt", "message_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/rtl8139.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/xhci/mod.rs", functions: &["handle_interrupt"], follow: true },
-    IsrFile { file: "kernel/src/drivers/bcm5720/mod.rs", functions: &["interrupt_slot_0", "interrupt_slot_1"], follow: true },
+    IsrFile { file: "kernel/src/drivers/bcm5720/mod.rs", functions: &["interrupt"], follow: true },
+    // A change of a card's link wakes the port's thread.
+    IsrFile { file: "kernel/src/net/ports.rs", functions: &["link_changed"], follow: true },
+    IsrFile { file: "kernel/src/net/rx_poll.rs", functions: &["wake_dhcp_worker"], follow: true },
+    IsrFile { file: "kernel/src/task/nudge.rs", functions: &["raise"], follow: true },
     IsrFile { file: "kernel/src/task/completion.rs", functions: &["complete"], follow: false },
     IsrFile { file: "kernel/src/task/deferred_work.rs", functions: &["post_deferred"], follow: true },
     IsrFile {
@@ -688,15 +696,15 @@ const INTERRUPT_GATES: &[&str] = &[
 /// The MSI and MSI-X vector registrations: (file, arguments with whitespace
 /// removed).
 /// The handler named in each is a listed root (xHCI passes its own
-/// `handle_interrupt` through `platform::enable_interrupt`, and BCM5720's
-/// `HANDLERS` holds `interrupt_slot_0` and `interrupt_slot_1`; the virtio
-/// drivers pass their `message_interrupt` through `Transport::open`). The last
-/// argument is the name for /proc/interrupts, whose text `code_of` takes out.
+/// `handle_interrupt` through `platform::enable_interrupt`; the `HANDLERS` of the
+/// BCM5720 hold `interrupt` and those of the e1000 `message_to`, once for each port;
+/// the virtio drivers pass their `message_interrupt` through `Transport::open`). The
+/// last argument is the name for /proc/interrupts, whose text `code_of` takes out.
 const MSI_REGISTRATIONS: &[(&str, &str)] = &[
     ("kernel/src/arch_impl/x86_64/apic/wakeup.rs", "interrupt,"),
     ("kernel/src/drivers/ahci/mod.rs", "pci_dev,timeout_msi::interrupt_entry,"),
     ("kernel/src/drivers/bcm5720/mod.rs", "&f.device,HANDLERS[slot],"),
-    ("kernel/src/drivers/e1000/mod.rs", "&device,handle_interrupt,"),
+    ("kernel/src/drivers/e1000/mod.rs", "&device,HANDLERS[number],"),
     ("kernel/src/drivers/virtio/pci_x86.rs", "pci,handler,name"),
     ("kernel/src/drivers/xhci/platform.rs", "device,handler,"),
 ];
@@ -984,7 +992,9 @@ fn x86_interrupt_gates_and_vectors_are_inventoried() {
     let xhci = read_repo("kernel/src/drivers/xhci/mod.rs").replace(char::is_whitespace, "");
     assert!(xhci.contains("platform::enable_interrupt(&self.pci,handle_interrupt)"));
     let bcm = read_repo("kernel/src/drivers/bcm5720/mod.rs").replace(char::is_whitespace, "");
-    assert!(bcm.contains("=[interrupt_slot_0,interrupt_slot_1];"));
+    assert!(bcm.contains("=[interrupt::<0>,interrupt::<1>,interrupt::<2>,interrupt::<3>];"));
+    let e1000 = read_repo("kernel/src/drivers/e1000/mod.rs").replace(char::is_whitespace, "");
+    assert!(e1000.contains("=[message_to::<0>,message_to::<1>,message_to::<2>,message_to::<3>];"));
 
     // Each driver an inventoried function calls by path is inventoried too.
     let mut missing = Vec::new();

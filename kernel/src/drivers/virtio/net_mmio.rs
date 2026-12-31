@@ -3,7 +3,7 @@
 //!
 //! Each queue pair is a receive queue and a transmit queue of up to 1024
 //! entries, sized from the device's QueueNumMax and the driver's DMA budget,
-//! each behind its own lock (`RXQ`, `TXQ`). Their rings and copy buffers are
+//! each behind its own lock (`Pair`). Their rings and copy buffers are
 //! frames allocated at `init`, held for the device's lifetime. With
 //! VIRTIO_NET_F_CTRL_VQ and VIRTIO_NET_F_MQ the driver asks for one pair per
 //! CPU through the control queue, and transmits on one pair if the device
@@ -25,8 +25,9 @@
 //! asks for one (`net_tx_queue`), so a full queue becomes available again
 //! without receive traffic.
 //!
-//! The device's addresses and what was negotiated are written once, at the end
-//! of `init`, into `DEVICE`.
+//! Each network device is a unit, and an interface of its own (`net::ports`). Its
+//! queues, its addresses, and what was negotiated are written once, at the end
+//! of `init`, into `DEVICES`.
 
 use super::barrier;
 use super::mmio::{
@@ -39,6 +40,7 @@ use super::net_tx_queue::{
 };
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::net::packet::{Fragments, Frame, FramePool, FramePoolBuilder};
+use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -94,6 +96,12 @@ const VIRTIO_IRQ_BASE: u32 = 48;
 const REG_QUEUE_NOTIFY: u64 = 0x050;
 const REG_INTERRUPT_STATUS: u64 = 0x060;
 const REG_INTERRUPT_ACK: u64 = 0x064;
+/// Of the interrupt status: the device's configuration changed (section 4.2.2).
+const INTERRUPT_CONFIG: u32 = 1 << 1;
+/// The device configuration's `status` field, there with the STATUS feature,
+/// and its bit VIRTIO_NET_S_LINK_UP (section 5.1.4).
+const REG_CONFIG_STATUS: u64 = 0x100 + 6;
+const S_LINK_UP: u16 = 1;
 
 /// A split virtqueue's memory (section 2.7): the descriptor table, the
 /// available ring with `used_event`, padding to the next page, then the used
@@ -287,7 +295,7 @@ fn negotiate(offered: u64, version: u32, mtu: u16) -> Result<Negotiated, &'stati
     })
 }
 
-/// The device, written once when `init` has finished.
+/// A device, written once when it is set up.
 struct DeviceInfo {
     /// Physical base of the MMIO window.
     base: u64,
@@ -304,10 +312,25 @@ struct DeviceInfo {
     rx_pairs: usize,
     /// The pairs transmitted on: those the device confirmed, or the first.
     tx_pairs: usize,
+    pairs: Vec<Pair>,
+    /// The receive queue `receive` looks at first.
+    rx_next: AtomicUsize,
     rx_frames: FramePool,
 }
 
-static DEVICE: spin::Once<DeviceInfo> = spin::Once::new();
+/// The devices this drives, at most.
+const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+
+static DEVICES: [spin::Once<DeviceInfo>; MAX_UNITS] = [const { spin::Once::new() }; MAX_UNITS];
+
+fn device(unit: usize) -> Option<&'static DeviceInfo> {
+    DEVICES.get(unit)?.get()
+}
+
+/// How many devices are set up.
+pub fn count() -> usize {
+    DEVICES.iter().map_while(spin::Once::get).count()
+}
 
 /// A transmit queue's memory, as `TxQueue` publishes to it.
 struct MmioTxRing {
@@ -606,22 +629,28 @@ struct CtrlState {
     last_used: u16,
 }
 
-const RX_EMPTY: IrqSafeMutex<RxState> = IrqSafeMutex::new(RxState::EMPTY);
-const TX_EMPTY: IrqSafeMutex<TxState> = IrqSafeMutex::new(TxState {
-    queue: TxQueue::new(MmioTxRing {
-        ring: Ring::EMPTY,
-        pins: [const { None }; MAX_DEPTH as usize],
-    }),
-    pool: Pool::EMPTY,
-});
+/// A receive queue and a transmit queue, each under its own lock. The lock of
+/// the transmit queue covers its descriptor ownership, its available index, and
+/// its used cursor (section 2.7.13).
+struct Pair {
+    rx: IrqSafeMutex<RxState>,
+    tx: IrqSafeMutex<TxState>,
+}
 
-/// Each receive queue, under its own lock.
-static RXQ: [IrqSafeMutex<RxState>; MAX_PAIRS] = [RX_EMPTY; MAX_PAIRS];
-/// Each transmit queue: descriptor ownership, the available index and the
-/// used cursor, changed under that queue's lock (section 2.7.13).
-static TXQ: [IrqSafeMutex<TxState>; MAX_PAIRS] = [TX_EMPTY; MAX_PAIRS];
-/// The receive queue `receive` looks at first.
-static RX_NEXT: AtomicUsize = AtomicUsize::new(0);
+impl Pair {
+    fn new() -> Self {
+        Pair {
+            rx: IrqSafeMutex::new(RxState::EMPTY),
+            tx: IrqSafeMutex::new(TxState {
+                queue: TxQueue::new(MmioTxRing {
+                    ring: Ring::EMPTY,
+                    pins: [const { None }; MAX_DEPTH as usize],
+                }),
+                pool: Pool::EMPTY,
+            }),
+        }
+    }
+}
 
 /// Write QueueNotify for `queue` through the HHDM mapping.
 fn notify(base_virt: u64, queue: u32) {
@@ -630,37 +659,38 @@ fn notify(base_virt: u64, queue: u32) {
     }
 }
 
-/// Initialize the VirtIO network device
+/// Initialize the VirtIO network devices. An error is why the first that failed
+/// did, when none is set up. QEMU's `virt` machine gives the first device of its
+/// command line the highest slot, so the slots are searched from the top.
 pub fn init() -> Result<(), &'static str> {
-    if DEVICE.get().is_some() {
+    if count() != 0 {
         return Ok(());
     }
-    crate::serial_println!("[virtio-net] Searching for network device...");
+    crate::serial_println!("[virtio-net] Searching for network devices...");
 
-    for i in 0..VIRTIO_MMIO_COUNT {
-        let base = VIRTIO_MMIO_BASE + (i as u64) * VIRTIO_MMIO_SIZE;
-        if let Some(mut device) = VirtioMmioDevice::probe(base) {
-            if device.device_id() == device_id::NETWORK {
-                crate::serial_println!("[virtio-net] Found network device at {:#x} (slot {})", base, i);
-                let (mac, neg, rx_pairs, tx_pairs, rx_frames) = init_device(&mut device)?;
-                let irq = VIRTIO_IRQ_BASE + i as u32;
+    let mut failed = None;
+    let mut units = DEVICES.iter();
+    for slot in (0..VIRTIO_MMIO_COUNT).rev() {
+        let base = VIRTIO_MMIO_BASE + (slot as u64) * VIRTIO_MMIO_SIZE;
+        let Some(mut device) = VirtioMmioDevice::probe(base) else { continue };
+        if device.device_id() != device_id::NETWORK {
+            continue;
+        }
+        crate::serial_println!("[virtio-net] Found network device at {:#x} (slot {})", base, slot);
+        match init_device(&mut device, base, slot) {
+            Ok(info) => {
+                let Some(unit) = units.next() else { break };
+                unit.call_once(|| info);
+                let irq = VIRTIO_IRQ_BASE + slot as u32;
                 crate::serial_println!("[virtio-net] Network device IRQ {} (will enable after net init)", irq);
-                DEVICE.call_once(|| DeviceInfo {
-                    base,
-                    base_virt: crate::memory::physical_memory_offset().as_u64() + base,
-                    slot: i,
-                    mac,
-                    neg,
-                    rx_pairs,
-                    tx_pairs,
-                    rx_frames,
-                });
-                return Ok(());
+                if units.as_slice().is_empty() {
+                    break;
+                }
             }
+            Err(error) => failed = failed.or(Some(error)),
         }
     }
-
-    Err("No VirtIO network device found")
+    if count() != 0 { Ok(()) } else { Err(failed.unwrap_or("No VirtIO network device found")) }
 }
 
 /// A little-endian u16 of the device configuration (legacy: guest-endian,
@@ -714,6 +744,7 @@ fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring,
 /// for publication after the receive pool has finished growing.
 fn setup_pair(
     device: &VirtioMmioDevice,
+    pair: &Pair,
     version: u32,
     k: usize,
     depth: u16,
@@ -746,7 +777,7 @@ fn setup_pair(
 
     let rx_ring = Ring::at(rx_ring, rx_depth);
     {
-        let mut rx = RXQ[k].lock();
+        let mut rx = pair.rx.lock();
         rx.ring = rx_ring;
         rx.descs_per_buf = dpb;
         rx.buffers = buffers;
@@ -756,7 +787,7 @@ fn setup_pair(
 
     let tx_ring = Ring::at(tx_ring, tx_depth);
     {
-        let mut tx = TXQ[k].lock();
+        let mut tx = pair.tx.lock();
         tx.queue.ring_mut().ring = tx_ring;
         tx.queue.configure(tx_depth, tx_depth);
         tx.queue.start(neg.has(features::EVENT_IDX));
@@ -765,9 +796,9 @@ fn setup_pair(
     Some((rx_page, tx_page))
 }
 
-/// Offer the `buffers` receive buffers of pair `k`. Returns whether to notify.
-fn fill_rx(k: usize, frames: &FramePool) -> bool {
-    let mut rx = RXQ[k].lock();
+/// Offer the `buffers` receive buffers of a pair. Returns whether to notify.
+fn fill_rx(pair: &Pair, frames: &FramePool) -> bool {
+    let mut rx = pair.rx.lock();
     for b in 0..rx.buffers {
         rx.frames[usize::from(b)] = Some(frames.take().expect("reserved receive frame"));
         rx.write_buffer_descs(b);
@@ -811,11 +842,8 @@ fn control(device: &VirtioMmioDevice, queue: u32, ctrl: &mut CtrlState, class: u
     false
 }
 
-/// Bring the device up: returns its MAC address, what was negotiated, the
-/// queue pairs set up, and the pairs the device confirmed for transmission.
-fn init_device(
-    device: &mut VirtioMmioDevice,
-) -> Result<([u8; 6], Negotiated, usize, usize, FramePool), &'static str> {
+/// Bring up the device of `slot`, whose registers are at `base`.
+fn init_device(device: &mut VirtioMmioDevice, base: u64, slot: usize) -> Result<DeviceInfo, &'static str> {
     use super::mmio::status;
     let version = device.version();
     crate::serial_println!("[virtio-net] Device version: {}", version);
@@ -866,8 +894,8 @@ fn init_device(
     let mac = if neg.has(features::MAC) {
         core::array::from_fn(|i| device.read_config_u8(i))
     } else {
-        // A locally administered address (section 5.1.4.2).
-        [0x02, 0x42, 0x52, 0x4e, 0x58, 0x01]
+        // A locally administered address (section 5.1.4.2), another for each device.
+        [0x02, 0x42, 0x52, 0x4e, 0x58, 1 + count() as u8]
     };
     crate::serial_println!(
         "[virtio-net] MAC address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -897,8 +925,14 @@ fn init_device(
         depth /= 2;
     }
     let mut pairs = want.min((budget / pair_pages(depth, neg.separate_header).max(1)).max(1));
+    let mut queues = Vec::new();
+    if queues.try_reserve_exact(pairs).is_err() {
+        device.write_status(status::FAILED);
+        return Err("No memory for the virtio-net queues");
+    }
+    queues.extend((0..pairs).map(|_| Pair::new()));
     queue_pages[0] = loop {
-        if let Some(pages) = setup_pair(device, version, 0, depth, &neg, &mut assigned, &mut rx_frames) {
+        if let Some(pages) = setup_pair(device, &queues[0], version, 0, depth, &neg, &mut assigned, &mut rx_frames) {
             break pages;
         }
         if depth <= MIN_DEPTH {
@@ -908,7 +942,9 @@ fn init_device(
         depth /= 2;
     };
     for (k, pages) in queue_pages.iter_mut().enumerate().take(pairs).skip(1) {
-        let Some(prepared) = setup_pair(device, version, k, depth, &neg, &mut assigned, &mut rx_frames) else {
+        let Some(prepared) =
+            setup_pair(device, &queues[k], version, k, depth, &neg, &mut assigned, &mut rx_frames)
+        else {
             pairs = k;
             break;
         };
@@ -917,8 +953,8 @@ fn init_device(
     rx_frames.provision(assigned + RX_RESERVE);
     let rx_frames = rx_frames.finish();
     for (k, &(rx_page, tx_page)) in queue_pages.iter().enumerate().take(pairs) {
-        let rx_ring = RXQ[k].lock().ring;
-        let tx_ring = TXQ[k].lock().queue.ring_mut().ring;
+        let rx_ring = queues[k].rx.lock().ring;
+        let tx_ring = queues[k].tx.lock().queue.ring_mut().ring;
         place_queue(device, version, 2 * k as u32, &rx_ring, rx_page);
         place_queue(device, version, 2 * k as u32 + 1, &tx_ring, tx_page);
     }
@@ -943,7 +979,7 @@ fn init_device(
     // and the device is told of them after it.
     let mut kick = [false; MAX_PAIRS];
     for (k, kick) in kick.iter_mut().enumerate().take(pairs) {
-        *kick = fill_rx(k, &rx_frames);
+        *kick = fill_rx(&queues[k], &rx_frames);
     }
     device.driver_ok();
     for (k, &kick) in kick.iter().enumerate().take(pairs) {
@@ -965,14 +1001,25 @@ fn init_device(
             }
         }
     }
-    let rx_depth = RXQ[0].lock().ring.size;
-    let tx_depth = TXQ[0].lock().queue.size();
+    let rx_depth = queues[0].rx.lock().ring.size;
+    let tx_depth = queues[0].tx.lock().queue.size();
     crate::serial_println!(
         "[virtio-net] {} queue pair(s) active of {} set up (device {}, wanted {}); RX depth {}, TX depth {}",
         active, pairs, device_pairs, want, rx_depth, tx_depth
     );
     crate::serial_println!("[virtio-net] Network device initialized successfully");
-    Ok((mac, neg, pairs, active, rx_frames))
+    Ok(DeviceInfo {
+        base,
+        base_virt: crate::memory::physical_memory_offset().as_u64() + base,
+        slot,
+        mac,
+        neg,
+        rx_pairs: pairs,
+        tx_pairs: active,
+        pairs: queues,
+        rx_next: AtomicUsize::new(0),
+        rx_frames,
+    })
 }
 
 /// The transmit queue for `frame`: its IPv4 flow's hash over the queue pairs,
@@ -1001,8 +1048,8 @@ fn tx_queue_for(frame: &[u8], pairs: usize) -> usize {
 
 /// The largest frame `transmit_offload` segments in one request, when the
 /// device negotiated TCPv4 segmentation offload.
-pub fn tso_max_frame() -> Option<usize> {
-    let info = DEVICE.get()?;
+pub fn tso_max_frame(unit: usize) -> Option<usize> {
+    let info = device(unit)?;
     let chain = (MAX_CHAIN - 1) * BUF - info.neg.hdr_len;
     info.neg.has(features::HOST_TSO4).then(|| MAX_TSO_FRAME.min(chain))
 }
@@ -1011,8 +1058,8 @@ pub fn tso_max_frame() -> Option<usize> {
 /// whose TCP checksum the device completes. Refused without a change to the
 /// queue when the frame or the negotiated features cannot carry it; the
 /// caller then sends it in software.
-pub fn transmit_offload(frame: &[u8], offload: TxOffload) -> Result<(), OffloadError> {
-    let info = DEVICE.get().ok_or(OffloadError::Device("Network device not initialized"))?;
+pub fn transmit_offload(unit: usize, frame: &[u8], offload: TxOffload) -> Result<(), OffloadError> {
+    let info = device(unit).ok_or(OffloadError::Device("Network device not initialized"))?;
     let header = offload_header(info.neg.features, frame, frame.len(), offload)
         .map_err(OffloadError::Unsupported)?;
     submit(info, frame, &header).map_err(|e| match e {
@@ -1030,8 +1077,8 @@ fn tx_error_text(error: TxError) -> &'static str {
 }
 
 /// Transmit a frame without offload.
-pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
-    let info = DEVICE.get().ok_or("Network device not initialized")?;
+pub fn transmit(unit: usize, data: &[u8]) -> Result<(), &'static str> {
+    let info = device(unit).ok_or("Network device not initialized")?;
     if data.len() > info.neg.max_frame {
         return Err("Packet too large");
     }
@@ -1041,13 +1088,12 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
 /// Submit a linear head and immutable DMA fragments. The ring holds its own
 /// reference to each payload descriptor until it takes back a used chain.
 pub fn transmit_fragments(
+    unit: usize,
     head: &[u8],
     fragments: &Fragments,
     offload: Option<TxOffload>,
 ) -> Result<(), OffloadError> {
-    let info = DEVICE
-        .get()
-        .ok_or(OffloadError::Device("Network device not initialized"))?;
+    let info = device(unit).ok_or(OffloadError::Device("Network device not initialized"))?;
     let frame_len = head.len() + fragments.len();
     let header = match offload {
         Some(offload) => offload_header(info.neg.features, head, frame_len, offload)
@@ -1056,7 +1102,7 @@ pub fn transmit_fragments(
         None => return Err(OffloadError::Unsupported("Packet too large")),
     };
     let k = tx_queue_for(head, info.tx_pairs);
-    let mut guard = TXQ[k].lock();
+    let mut guard = info.pairs[k].tx.lock();
     let state = &mut *guard;
     let hdr = &header[..info.neg.hdr_len];
     let separate = info.neg.separate_header;
@@ -1162,7 +1208,7 @@ fn submit_copy<'a>(
 
 fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxError> {
     let k = tx_queue_for(frame, info.tx_pairs);
-    let mut guard = TXQ[k].lock();
+    let mut guard = info.pairs[k].tx.lock();
     let state = &mut *guard;
     let idx = submit_copy(
         state,
@@ -1178,21 +1224,21 @@ fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxEr
 }
 
 /// Take back completed transmissions on the active queues; returns how many.
-pub fn reclaim_tx_completed() -> usize {
-    let Some(info) = DEVICE.get() else { return 0 };
-    TXQ[..info.tx_pairs].iter().map(|q| q.lock().queue.reclaim()).sum()
+pub fn reclaim_tx_completed(unit: usize) -> usize {
+    let Some(info) = device(unit) else { return 0 };
+    info.pairs[..info.tx_pairs].iter().map(|pair| pair.tx.lock().queue.reclaim()).sum()
 }
 
 /// The next completed frame, with owned references to the device's old
 /// buffers. The queue publishes replacements in batches.
-pub fn receive() -> Option<RxFrame> {
-    let info = DEVICE.get()?;
-    let start = RX_NEXT.load(Ordering::Relaxed);
+pub fn receive(unit: usize) -> Option<RxFrame> {
+    let info = device(unit)?;
+    let start = info.rx_next.load(Ordering::Relaxed);
     for i in 0..info.rx_pairs {
         let k = (start + i) % info.rx_pairs;
-        let mut rx = RXQ[k].lock();
+        let mut rx = info.pairs[k].rx.lock();
         if let Some(frame) = rx.next_frame(&info.rx_frames) {
-            RX_NEXT.store((k + 1) % info.rx_pairs, Ordering::Relaxed);
+            info.rx_next.store((k + 1) % info.rx_pairs, Ordering::Relaxed);
             return Some(frame);
         }
         if rx.recycle() {
@@ -1204,12 +1250,12 @@ pub fn receive() -> Option<RxFrame> {
 
 /// Offer the receive buffers taken since the last call back to the device.
 /// Call after processing a batch of received frames.
-pub fn recycle_rx_buffers() {
-    let Some(info) = DEVICE.get() else { return };
-    for (k, queue) in RXQ[..info.rx_pairs].iter().enumerate() {
+pub fn recycle_rx_buffers(unit: usize) {
+    let Some(info) = device(unit) else { return };
+    for (k, pair) in info.pairs[..info.rx_pairs].iter().enumerate() {
         // VirtIO 1.2 section 2.7: only a used buffer has returned to the
         // driver, so only those are offered again.
-        let kick = queue.lock().recycle();
+        let kick = pair.rx.lock().recycle();
         if kick {
             notify(info.base_virt, 2 * k as u32);
         }
@@ -1217,73 +1263,96 @@ pub fn recycle_rx_buffers() {
 }
 
 /// Completions dropped as malformed or too large, over the receive queues.
-pub fn rx_dropped() -> u64 {
-    let Some(info) = DEVICE.get() else { return 0 };
-    RXQ[..info.rx_pairs].iter().map(|q| q.lock().dropped).sum()
+pub fn rx_dropped(unit: usize) -> u64 {
+    let Some(info) = device(unit) else { return 0 };
+    info.pairs[..info.rx_pairs].iter().map(|pair| pair.rx.lock().dropped).sum()
 }
 
 /// The accepted feature bits.
-pub fn negotiated_features() -> Option<u64> {
-    DEVICE.get().map(|d| d.neg.features)
+pub fn negotiated_features(unit: usize) -> Option<u64> {
+    device(unit).map(|d| d.neg.features)
 }
 
 /// Get the MAC address
-pub fn mac_address() -> Option<[u8; 6]> {
-    DEVICE.get().map(|d| d.mac)
+pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
+    device(unit).map(|d| d.mac)
 }
 
-/// Enable the network device's interrupt in the GIC.
+/// Whether the device has a link. One without the STATUS feature always has
+/// (section 5.1.4.2).
+pub fn link_up(unit: usize) -> bool {
+    let Some(info) = device(unit) else { return false };
+    if !info.neg.has(features::STATUS) {
+        return true;
+    }
+    // SAFETY: a field of the device configuration, read at its width.
+    let status = unsafe {
+        crate::arch_impl::aarch64::mmio::read16((info.base_virt + REG_CONFIG_STATUS) as *const u16)
+    };
+    u16::from_le(status) & S_LINK_UP != 0
+}
+
+/// Enable the network devices' interrupts in the GIC.
 ///
 /// Called after the network stack is fully initialized (ARP resolved, etc.)
 /// to avoid interrupt storms during the synchronous init polling loop.
 pub fn enable_net_irq() {
-    let Some(irq) = get_irq() else {
-        return;
-    };
-    crate::serial_println!("[virtio-net] Enabling IRQ {} for network device", irq);
     use crate::arch_impl::aarch64::gic;
     use crate::arch_impl::traits::InterruptController;
-    gic::Gicv2::enable_irq(irq as u8);
+    for info in DEVICES.iter().map_while(spin::Once::get) {
+        let irq = VIRTIO_IRQ_BASE + info.slot as u32;
+        crate::serial_println!("[virtio-net] Enabling IRQ {} for network device", irq);
+        gic::Gicv2::enable_irq(irq as u8);
+    }
 }
 
-/// Get the IRQ number for the network device (if initialized)
-pub fn get_irq() -> Option<u32> {
-    DEVICE.get().map(|d| VIRTIO_IRQ_BASE + d.slot as u32)
+/// The unit that interrupts as `irq`.
+pub fn unit_of_irq(irq: u32) -> Option<usize> {
+    let slot = irq.checked_sub(VIRTIO_IRQ_BASE)? as usize;
+    DEVICES.iter().map_while(spin::Once::get).position(|info| info.slot == slot)
 }
 
-/// Interrupt handler for VirtIO network device
+/// Interrupt handler for a VirtIO network device
 ///
 /// Called from the GIC interrupt dispatcher. Acknowledges the device interrupt
 /// and raises the NetRx softirq, which takes back transmit completions and
 /// drains the receive queues: the MMIO device has one interrupt for its
-/// queues.
+/// queues, and for a change of its link, which the port's worker looks at.
 ///
 /// Uses direct volatile MMIO access (no probe/lock) — safe in interrupt context.
-pub fn handle_interrupt() {
-    let Some(info) = DEVICE.get() else {
+pub fn handle_interrupt(unit: usize) {
+    let Some(info) = device(unit) else {
         return;
     };
 
-    unsafe {
+    let status = unsafe {
         let status_addr = (info.base_virt + REG_INTERRUPT_STATUS) as *const u32;
         let status = crate::arch_impl::aarch64::mmio::read32(status_addr);
         if status != 0 {
             let ack_addr = (info.base_virt + REG_INTERRUPT_ACK) as *mut u32;
             crate::arch_impl::aarch64::mmio::write32(ack_addr, status);
         }
+        status
+    };
+    if status & INTERRUPT_CONFIG != 0 {
+        crate::net::ports::link_changed(crate::net::ports::Card::VirtioMmio(unit as u8));
     }
 
     crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
-/// Test the network device
+/// Test the network devices
 pub fn test_device() -> Result<(), &'static str> {
-    let info = DEVICE.get().ok_or("Network device not initialized")?;
-    let mac = info.mac;
-    crate::serial_println!(
-        "[virtio-net] Device test - MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} at {:#x}",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], info.base
-    );
+    if count() == 0 {
+        return Err("Network device not initialized");
+    }
+    for info in DEVICES.iter().map_while(spin::Once::get) {
+        let mac = info.mac;
+        crate::serial_println!(
+            "[virtio-net] Device test - MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} at {:#x}",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], info.base
+        );
+    }
     crate::serial_println!("[virtio-net] Test passed!");
     Ok(())
 }

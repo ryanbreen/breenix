@@ -391,7 +391,7 @@ pub fn generate_teardown_pid(pid: u64) -> Result<String, i32> {
 
 #[cfg(target_arch = "aarch64")]
 fn append_gicv2m_diag(output: &mut Text) -> Result<(), i32> {
-    let Some(irq) = crate::drivers::virtio::net_pci::get_irq() else {
+    let Some(irq) = crate::drivers::virtio::net_pci::get_irq(0) else {
         return Ok(());
     };
 
@@ -477,7 +477,7 @@ fn append_spi_diag(output: &mut Text, prefix: &str, irq: u32) -> Result<(), i32>
 
 #[cfg(target_arch = "aarch64")]
 fn append_net_pci_diag(output: &mut Text) -> Result<(), i32> {
-    let Some(net) = crate::drivers::virtio::net_pci::diag_snapshot() else {
+    let Some(net) = crate::drivers::virtio::net_pci::diag_snapshot(0) else {
         return Ok(());
     };
 

@@ -11,11 +11,12 @@ use super::interface::{name, Link, Names, Table};
 use super::ip::Ip;
 use super::link_layer::*;
 use super::netdevice::*;
+use super::only;
 use super::pmtu::{self, Send};
 use crate::syscall::errno::*;
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
-const DEVICE: Device = Device { mac: Some(MAC), carrier: true };
+const DEVICE: Devices = only(Device { mac: Some(MAC), carrier: true });
 const GROUP: [u8; 6] = [0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb];
 
 fn ifreq(label: &str, data: &[u8]) -> [u8; IFREQ_SIZE] {
@@ -43,7 +44,7 @@ fn index_of(table: &mut Table, label: &str) -> Result<i32, i32> {
 #[test]
 fn a_downed_interface_takes_a_new_name_every_request_then_uses() {
     let mut table = Table::new();
-    table.set_static([10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    table.set_static(Link::Ethernet(0), [10, 0, 2, 15], [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
     table.set_address(&name("eth0:1"), [198, 51, 100, 7]).unwrap();
     // netdevice(7): only while the interface is down.
     assert_eq!(rename(&mut table, "eth0", "net0"), Err(EBUSY));
@@ -56,12 +57,12 @@ fn a_downed_interface_takes_a_new_name_every_request_then_uses() {
     assert_eq!(rename(&mut table, "eth0:1", "x"), Err(ENODEV));
     assert_eq!(rename(&mut table, "eth0", "eth0"), Ok(Change::None));
     assert_eq!(rename(&mut table, "eth0", "net0"), Ok(Change::None));
-    assert_eq!(index_of(&mut table, "net0"), Ok(Link::Ethernet.index()));
+    assert_eq!(index_of(&mut table, "net0"), Ok(Link::Ethernet(0).index()));
     assert_eq!(index_of(&mut table, "eth0"), Err(ENODEV));
     // The alias follows, and SIOCGIFNAME and the route rows say the new name.
     assert_eq!(table.address(&name("net0:1")).unwrap().ip, [198, 51, 100, 7]);
     assert_eq!(table.address(&name("eth0:1")), Err(ENODEV));
-    let mut by_index = ifreq("", &Link::Ethernet.index().to_ne_bytes());
+    let mut by_index = ifreq("", &Link::Ethernet(0).index().to_ne_bytes());
     interface_request(&mut table, &DEVICE, SIOCGIFNAME, &mut by_index).unwrap();
     assert_eq!(&by_index[..5], b"net0\0");
     let mut flags = ifreq("net0", &IFF_UP.to_ne_bytes());
@@ -100,7 +101,7 @@ fn the_multicast_list_adds_once_deletes_once_and_prints_as_linux_does() {
     assert_eq!(multicast(&mut table, SIOCADDMULTI, "eth0", 1, GROUP), Err(EINVAL));
     assert_eq!(multicast(&mut table, SIOCADDMULTI, "lo", 0, GROUP), Err(EINVAL));
     assert_eq!(multicast(&mut table, SIOCADDMULTI, "nosuch", 0, GROUP), Err(ENODEV));
-    assert_eq!(table.multicast(), &[GROUP]);
+    assert_eq!(table.multicast(Link::Ethernet(0)), &[GROUP]);
     let mut row = String::new();
     // Added by SIOCADDMULTI, received for IPv6, and both, as Linux counts them.
     for users in [(true, false), (false, true), (true, true)] {
@@ -116,8 +117,8 @@ fn the_multicast_list_adds_once_deletes_once_and_prints_as_linux_does() {
     }
     assert_eq!(multicast(&mut table, SIOCADDMULTI, "eth0", 0, GROUP), Err(ENOBUFS));
     // The list decides which group frames packet sockets see.
-    assert!(passes_multicast_list(&[1, 0, 0x5e, 0, 1, 3], table.multicast()));
-    assert!(!passes_multicast_list(&GROUP, table.multicast()));
+    assert!(passes_multicast_list(&[1, 0, 0x5e, 0, 1, 3], table.multicast(Link::Ethernet(0))));
+    assert!(!passes_multicast_list(&GROUP, table.multicast(Link::Ethernet(0))));
     assert!(passes_multicast_list(&[0xff; 6], &[]));
     assert!(passes_multicast_list(&MAC, &[]));
     assert!(config_rows::IGMP.starts_with("Idx\tDevice    : Count Querier\tGroup"));
@@ -137,7 +138,7 @@ fn tunnel_requests_find_no_tunnel_device_and_dhcp_keeps_its_names() {
     assert_eq!(ask(SIOCADDTUNNEL, "tunl0", false), Ok(Private::Tunnel(EPERM)));
     assert_eq!(ask(SIOCDELTUNNEL, "tunl0", true), Ok(Private::Tunnel(ENODEV)));
     assert_eq!(ask(SIOCCHGTUNNEL, "tunl0", true), Ok(Private::Tunnel(ENODEV)));
-    assert_eq!(ask(BREENIX_DHCP_RENEW, "eth0", true), Ok(Private::Dhcp(Link::Ethernet)));
+    assert_eq!(ask(BREENIX_DHCP_RENEW, "eth0", true), Ok(Private::Dhcp(Link::Ethernet(0))));
     assert_eq!(ask(SIOCDELTUNNEL, "eth0", true), Err(EOPNOTSUPP));
 }
 
@@ -253,11 +254,11 @@ fn link_addresses_and_frames_read_as_packet_7_gives_them() {
 /// the machine has, so `eth0`'s index is ENODEV while no device is attached.
 #[test]
 fn a_packet_bind_names_any_interface_or_a_present_one() {
-    let absent = Device { mac: None, carrier: false };
+    let absent = only(Device { mac: None, carrier: false });
     assert_eq!(bound_link(&Names::DEFAULT, 0, &absent), Ok(None));
     assert_eq!(bound_link(&Names::DEFAULT, 1, &absent), Ok(Some(Link::Loopback)));
     assert_eq!(bound_link(&Names::DEFAULT, 2, &absent), Err(ENODEV));
-    assert_eq!(bound_link(&Names::DEFAULT, 2, &DEVICE), Ok(Some(Link::Ethernet)));
+    assert_eq!(bound_link(&Names::DEFAULT, 2, &DEVICE), Ok(Some(Link::Ethernet(0))));
     for index in [-1, 3, 999] {
         assert_eq!(bound_link(&Names::DEFAULT, index, &DEVICE), Err(ENODEV), "index {index}");
     }

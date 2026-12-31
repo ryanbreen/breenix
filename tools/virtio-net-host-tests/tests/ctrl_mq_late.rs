@@ -29,12 +29,12 @@ fn a_late_queue_pair_answer_does_not_strand_received_frames() {
             assert!(d.deliver(rx, &tcp_frame(22, 40000 + rx as u16, 64)), "receiveq {rx}");
         }
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain().len(), 2, "a frame on the second receive queue was not drained");
 
     // Unconfirmed pairs carry no transmissions.
     for port in 0..16u16 {
-        net_mmio::transmit(&tcp_frame(40000 + port, 22, 64)).expect("transmit");
+        net_mmio::transmit(0, &tcp_frame(40000 + port, 22, 64)).expect("transmit");
     }
     device::with(|d| {
         assert!(d.tx.iter().all(|p| p.queue == 1), "queues {:?}", d.tx.iter().map(|p| p.queue).collect::<Vec<_>>());

@@ -1,7 +1,7 @@
 //! The DHCPv6 client through the kernel's own files (RFC 8415): these checks play
 //! the server, and the router whose flags have it asked.
 use super::inet6_checks::*;
-use super::router6_checks::{advert, hear, search, ROUTER};
+use super::router6_checks::{advert, hear, search, NEAR, ROUTER};
 use super::tests::serial;
 use crate::net::dhcp::Request;
 use crate::net::ipv6::{self, Addr};
@@ -101,7 +101,7 @@ fn say(message: &[u8]) {
 }
 
 fn leased() -> Vec<(Addr, u64, u64)> {
-    let own = inet6::own(Link::Ethernet).into_iter().flatten().filter(|own| own.origin == Origin::Leased);
+    let own = inet6::own(Link::Ethernet(0)).into_iter().flatten().filter(|own| own.origin == Origin::Leased);
     own.map(|own| (own.addr, own.preferred_until, own.valid_until)).collect()
 }
 
@@ -111,7 +111,7 @@ fn state() -> String {
 }
 
 fn start(flags: u8) {
-    inet6::dhcp_request(Request::Renew);
+    inet6::dhcp_request(Link::FIRST, Request::Renew);
     fresh();
     hear(ROUTER, advert(0, flags, 1800, &[]));
 }
@@ -162,8 +162,8 @@ fn a_lease_is_taken_renewed_and_lost() {
     assert!(!inet6::is_own(&NEXT), "it is checked first");
     (0..3).for_each(|_| after(1000));
     assert!(inet6::is_own(&NEXT));
-    assert!(!inet6::reaches(&LEASED, None, true), "who else is on the link is the router's to say");
-    assert_eq!(inet6::servers()[0], Some(NAMES));
+    assert!(!inet6::reaches(None, &LEASED, NEAR), "who else is on the link is the router's to say");
+    assert_eq!(servers()[0], Some(NAMES));
     let mut domains = Vec::new();
     inet6::domains(|domain| domains.push(domain.as_str().to_owned()));
     assert_eq!(domains, ["lease.test"]);
@@ -195,7 +195,7 @@ fn a_lease_is_taken_renewed_and_lost() {
         after(1000);
     }
     asked();
-    assert!(leased().is_empty() && !inet6::link_of(&NEXT).is_some() && inet6::servers()[0].is_none());
+    assert!(leased().is_empty() && !inet6::link_of(&NEXT).is_some() && servers()[0].is_none());
     assert_eq!(state(), "SELECTING");
     wait(1, 30);
 }
@@ -212,7 +212,7 @@ fn a_server_says_what_becomes_of_a_lease() {
     assert!(leased().is_empty(), "nobody committed to that");
     say(&solicit.answer(7, SERVER, &[forever, option(14, &[])]));
     assert_eq!(leased(), [(LEASED, FOREVER, FOREVER)]);
-    inet6::dhcp_request(Request::Renew);
+    inet6::dhcp_request(Link::FIRST, Request::Renew);
     let renew = wait(5, 1);
     let unknown = option(3, &[renew.get(3).unwrap()[..12].to_vec(), option(13, &[0, 3])].concat());
     say(&renew.answer(7, SECOND, &[unknown]));
@@ -251,7 +251,7 @@ fn a_full_lease_replaces_an_address() {
     let numbered = |n: u8, valid: u32| { let mut addr = LEASED; addr[15] = n; (addr, valid, valid) };
     let four: Vec<_> = (0..4).map(|n| numbered(n, 200)).collect();
     say(&solicit.answer(7, SERVER, &[option(14, &[]), solicit.association(0, 0, &four)]));
-    inet6::dhcp_request(Request::Renew);
+    inet6::dhcp_request(Link::FIRST, Request::Renew);
     let renew = wait(5, 1);
     let next = [&[numbered(9, 200)][..], &four[..3], &[numbered(3, 0)]].concat();
     say(&renew.answer(7, SERVER, &[renew.association(0, 0, &next)]));
@@ -270,9 +270,9 @@ fn a_failure_is_no_answer() {
     after(600_000);
     let again = asked().pop().unwrap();
     say(&again.answer(7, SERVER, &[option(13, &[0, 1])]));
-    assert_eq!((inet6::servers()[0], state()), (Some(NAMES), "INFORMING".to_owned()));
+    assert_eq!((servers()[0], state()), (Some(NAMES), "INFORMING".to_owned()));
     say(&wait(11, 2).answer(7, SERVER, &[option(23, &ROUTER)]));
-    assert_eq!((inet6::servers()[0], state()), (Some(ROUTER), "INFORMED".to_owned()));
+    assert_eq!((servers()[0], state()), (Some(ROUTER), "INFORMED".to_owned()));
 }
 
 /// resolv.conf(5)'s line has whole domains, as many as its readers take.
@@ -302,7 +302,7 @@ fn name_servers_come_alone() {
     let inform = wait(11, 2);
     assert!(inform.get(3).is_none() && inform.get(2).is_none());
     say(&inform.answer(7, SERVER, &[option(23, &[NAMES, ROUTER].concat()), option(32, &1200u32.to_be_bytes())]));
-    assert_eq!(inet6::servers()[..3], [Some(NAMES), Some(ROUTER), None]);
+    assert_eq!(servers()[..3], [Some(NAMES), Some(ROUTER), None]);
     assert!(leased().is_empty() && state() == "INFORMED");
     after(1_199_000);
     assert!(asked().is_empty());
@@ -310,7 +310,7 @@ fn name_servers_come_alone() {
     assert_eq!(asked()[0].kind, 11);
     // A server's come first, and what both name is there once.
     hear(ROUTER, advert(0, OTHER, 1800, &[&super::router6_checks::dns(600, &[ROUTER, OWN]), &search(600, b"\x03lan\0")]));
-    assert_eq!(inet6::servers()[..4], [Some(NAMES), Some(ROUTER), Some(OWN), None]);
+    assert_eq!(servers()[..4], [Some(NAMES), Some(ROUTER), Some(OWN), None]);
     hear(ROUTER, advert(0, MANAGED | OTHER, 1800, &[]));
     wait(1, 2);
 }
@@ -323,7 +323,7 @@ fn a_lease_is_given_back() {
     lease(3600, 7200);
     (0..3).for_each(|_| after(1000));
     assert!(asked().is_empty() && inet6::is_own(&LEASED));
-    assert!(inet6::dhcp_request(Request::Release));
+    assert!(inet6::dhcp_request(Link::FIRST, Request::Release));
     assert!(!inet6::link_of(&LEASED).is_some(), "it is not used from then on");
     let release = asked().pop().unwrap();
     assert_eq!((release.kind, release.get(2), release.addresses()), (8, Some(SERVER), vec![LEASED]));
@@ -331,12 +331,12 @@ fn a_lease_is_given_back() {
     hear(ROUTER, advert(0, MANAGED, 1800, &[]));
     after(10_000);
     assert!(asked().is_empty() && state() == "released");
-    inet6::dhcp_request(Request::Renew);
+    inet6::dhcp_request(Link::FIRST, Request::Renew);
     assert_eq!(asked()[0].kind, 1);
 
     lease(3600, 7200);
     after(1000);
-    inet6::remove_address(Link::Ethernet, &LEASED, 128).unwrap();
+    inet6::remove_address(Link::Ethernet(0), &LEASED, 128).unwrap();
     assert_eq!(asked().pop().unwrap().kind, 8);
     // That holds on the next link too, until the interface is taken down.
     for asks in [false, true] {
@@ -344,7 +344,7 @@ fn a_lease_is_given_back() {
         hear(ROUTER, advert(0, MANAGED, 1800, &[]));
         after(10_000);
         assert_eq!(asked().iter().any(|message| message.kind == 1), asks);
-        inet6::forget_set(Link::Ethernet);
+        inet6::forget_set(Link::Ethernet(0));
     }
 
     lease(3600, 7200);
@@ -359,7 +359,7 @@ fn a_lease_is_given_back() {
     // One set by hand on top of a leased one is nobody's to take away.
     lease(3600, 7200);
     (0..3).for_each(|_| after(1000));
-    assert!(inet6::own(Link::Ethernet)[0].is_some_and(|own| own.status == Status::Valid));
+    assert!(inet6::own(Link::Ethernet(0))[0].is_some_and(|own| own.status == Status::Valid));
     fresh();
     assert!(leased().is_empty(), "the lease went with the link");
 }
@@ -409,4 +409,10 @@ fn a_hostile_server_changes_nothing() {
     }
     assert!(leased().len() <= 4);
     fresh();
+}
+
+/// The addresses alone of the name servers.
+fn servers() -> [Option<Addr>; 12] {
+    let all = inet6::servers();
+    core::array::from_fn(|at| all[at].map(|(addr, _)| addr))
 }

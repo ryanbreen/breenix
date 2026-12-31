@@ -54,7 +54,7 @@ fn connected(sk: &Arc<Socket>, port: u16) -> ConnectionId {
     let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
     assert_eq!(sk.ops().connect(sk, &peer, true), Err(crate::errno::EINPROGRESS));
     let syn = harness::take_sent(port).pop().expect("a SYN");
-    deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+    deliver(Link::Ethernet(0), PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
     harness::take_sent(port);
     let id = flow(port, PEER_PORT);
     assert_eq!(tcp::tcp_get_state(&id), Some(TcpState::Established));
@@ -210,7 +210,7 @@ fn an_accepted_connection_inherits_the_keepalive_options() {
     set(&listener, IPPROTO_TCP, TCP_KEEPCNT, 13).unwrap();
     listener.ops().bind(&listener, &local(15302)).unwrap();
     listener.ops().listen(&listener, 4).unwrap();
-    handshake(Link::Ethernet, PEER_PORT, 15302);
+    handshake(Link::Ethernet(0), PEER_PORT, 15302);
     let (child, _) = listener.ops().accept(&listener, true).unwrap();
     let read = [TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT].map(|name| get(&child, IPPROTO_TCP, name));
     assert_eq!(read, [11, 75, 13]);
@@ -250,7 +250,7 @@ fn reuseport_listeners_of_one_user_share_connections() {
     EUID.set(0);
     assert_eq!(hijack, Some(EADDRINUSE), "socket(7): another user cannot join");
     for peer_port in 6000..6032 {
-        assert!(handshake(Link::Ethernet, peer_port, 15303));
+        assert!(handshake(Link::Ethernet(0), peer_port, 15303));
     }
     let mut children = Vec::new();
     let taken: Vec<_> = group
@@ -284,7 +284,7 @@ fn an_interface_binding_limits_listeners_and_connections() {
     opts::setsockopt(&sk, SOL_SOCKET, SO_BINDTODEVICE, b"eth0\0").unwrap();
     sk.ops().listen(&sk, 4).unwrap();
     assert!(!handshake(Link::Loopback, 6000, 15304));
-    assert!(handshake(Link::Ethernet, 6001, 15304));
+    assert!(handshake(Link::Ethernet(0), 6001, 15304));
     let (child, _) = sk.ops().accept(&sk, true).unwrap();
     let mut out = OptBuf::new();
     opts::getsockopt(&child, SOL_SOCKET, SO_BINDTODEVICE, &mut out).unwrap();
@@ -333,7 +333,7 @@ fn an_interrupted_connect_owes_its_outcome_to_the_same_call_only() {
         let sk = socket();
         let accept = || {
             let syn = harness::take_sent(port).pop().expect("a SYN");
-            deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+            deliver(Link::Ethernet(0), PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
         };
         sk.ops().bind(&sk, &local(port)).unwrap();
         wait::signal_next_wait(ended);
@@ -400,7 +400,7 @@ fn a_connect_after_eintr_is_a_new_call() {
         }
         assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "ended with {ended}");
         let syn = harness::take_sent(port).pop().expect("a SYN");
-        deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        deliver(Link::Ethernet(0), PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
         assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "ended with {ended}");
         PLACE.set((0, 0));
     }
@@ -429,7 +429,7 @@ fn the_outcome_of_an_interrupted_connect_does_not_outlive_its_restart() {
         assert_eq!(connect(None), Err(EFAULT), "the call made once more");
         assert_eq!(connect(Some(&peer)), Err(EALREADY));
         let syn = harness::take_sent(55870).pop().expect("a SYN");
-        deliver(Link::Ethernet, PEER_PORT, 55870, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        deliver(Link::Ethernet(0), PEER_PORT, 55870, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
         assert_eq!(connect(Some(&peer)), Err(EISCONN));
     });
     PLACE.set((0, 0));
@@ -450,7 +450,7 @@ fn a_connect_in_a_handler_leaves_the_outcome_to_the_interrupted_one() {
     PLACE.set((1, 0));
     assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY));
     let syn = harness::take_sent(55860).pop().expect("a SYN");
-    deliver(Link::Ethernet, PEER_PORT, 55860, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+    deliver(Link::Ethernet(0), PEER_PORT, 55860, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
     assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN));
     PLACE.set((0, 0));
     assert_eq!(sk.ops().connect(&sk, &peer, false), Ok(()));
@@ -478,7 +478,7 @@ fn a_connect_made_again_gets_the_outcome_of_the_first() {
             let answer = move || {
                 let ack = syn.seq.wrapping_add(1);
                 let flags = if refused { TcpFlags::rst_ack() } else { TcpFlags::syn_ack() };
-                deliver(Link::Ethernet, PEER_PORT, port, 100, ack, flags);
+                deliver(Link::Ethernet(0), PEER_PORT, port, 100, ack, flags);
             };
             assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EALREADY), "{case}");
             CURRENT.set(9);

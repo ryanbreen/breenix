@@ -11,7 +11,7 @@ fn without_any_layout_the_ten_byte_header_has_its_own_descriptor() {
     net_mmio::init().expect("init");
 
     let frame = tcp_frame(40000, 22, 300);
-    net_mmio::transmit(&frame).expect("transmit");
+    net_mmio::transmit(0, &frame).expect("transmit");
     device::with(|d| {
         let accepted = d.writes_to(reg::DRIVER_FEATURES).first().map(|w| w.value);
         assert_eq!(accepted, Some((f::MAC | f::STATUS | f::EVENT_IDX) as u32));
@@ -35,7 +35,7 @@ fn without_any_layout_the_ten_byte_header_has_its_own_descriptor() {
 
         assert!(d.deliver(0, &frame));
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain(), vec![frame]);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

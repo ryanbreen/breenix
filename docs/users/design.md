@@ -217,14 +217,14 @@ default route (`ip -j -4 route`), the boot's configuration and the kernel DHCP c
 second while the DHCP client is working toward a lease. An administrator's change goes through bprefs-helper:
 - `interface IFACE dhcp|static ADDRESS NETMASK GATEWAY` replaces that interface's `inet` stanza in
   `/etc/network/interfaces`, marks it `auto`, and keeps the other lines (claim-lint:ok:
-  tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE` and `ifup IFACE` for a static address, or
-  ifup alone for DHCP. An interface that ifup has on record as configured gets `ifup --state-dir` with an empty
+  tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE`, ends the interface's DHCP client, and runs
+  `ifup IFACE` for a static address, or ifup alone for DHCP. An interface that ifup has on record as configured gets `ifup --state-dir` with an empty
   record, because `ifup --force` answers 0 there also when a command failed. When ifup fails, the file gets back
   what it held. The interface must be
   listed in `/proc/net/dev` and must not be `lo`. A static address must be unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
   network. Choosing DHCP asks the kernel's client to renew without taking the interface down. Where the kernel
-  has no client for IPv4 (an address fixed at boot, as on ARM64 QEMU), `/proc/breenix/dhcp` says `client: no`, and
-  the helper refuses before it changes the file or runs ifup.
+  has no client for IPv4 (an address fixed at boot, as on ARM64 QEMU), `/proc/breenix/dhcp` says `client: no` among
+  that interface's lines, and the helper refuses before it changes the file or runs ifup.
 - `dns` replaces the `nameserver` lines of `/etc/resolv.conf` with up to three addresses and keeps the other lines.
 - `hostname` writes `/etc/hostname` and runs `hostname NAME`. The name is at most 64 bytes of dot-separated labels
   of letters, digits, and hyphens.
@@ -232,7 +232,8 @@ second while the DHCP client is working toward a lease. An administrator's chang
 Each file is published by a scratch file beside it, fsync, rename, and an fsync of its directory. On every boot,
 after `/etc` is reconciled and before the services start, init runs `hostname -F /etc/hostname` when that file
 exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and prints one
-`[init] network settings:` line for each. Without those files the kernel's own boot configuration stands.
+`[init] network settings:` line for each. Before ifup it ends the DHCP client of each port that the file marks
+`auto` and gives a static address, since a lease would stand beside that address. Without those files the kernel's own boot configuration stands.
 `init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
 **Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name that

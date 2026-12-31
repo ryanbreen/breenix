@@ -15,12 +15,13 @@ pub struct Interface {
     pub rx_multicast: AtomicU64,
     pub tx_packets: AtomicU64,
     pub tx_bytes: AtomicU64,
+    /// Frames there was no memory for between the device and the stack.
+    pub rx_dropped: AtomicU64,
     /// Frames the device did not take.
     pub tx_dropped: AtomicU64,
 }
 
 pub static LOOPBACK: Interface = Interface::new();
-pub static ETHERNET: Interface = Interface::new();
 
 impl Interface {
     pub const fn new() -> Self {
@@ -30,6 +31,7 @@ impl Interface {
             rx_multicast: AtomicU64::new(0),
             tx_packets: AtomicU64::new(0),
             tx_bytes: AtomicU64::new(0),
+            rx_dropped: AtomicU64::new(0),
             tx_dropped: AtomicU64::new(0),
         }
     }

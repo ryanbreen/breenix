@@ -222,7 +222,7 @@ pub fn igmp6_row(out: &mut String, index: i32, device: &str, group: &[u8; 16], u
 /// One line of /proc/net/dev_mcast: the interface's index and name, the
 /// address's users and global users, and the address in hex, in the columns
 /// Linux printed. An address SIOCADDMULTI added has one user, a `global` one;
-/// a group `eth0` receives has a user more.
+/// a group the port receives has a user more.
 pub fn dev_mcast_row(
     out: &mut String,
     index: i32,

@@ -60,6 +60,7 @@ pub struct Network {
     /// The default route's gateway and device.
     pub gateway: Option<(String, String)>,
     pub pnp: Pnp,
+    /// Of the interface that the default route leaves by, or else the first one.
     /// Empty where the kernel lacks /proc/breenix/dhcp.
     pub client: Option<Client>,
     /// /etc/resolv.conf's name servers.
@@ -176,10 +177,13 @@ pub fn parse_pnp(text: &str) -> Result<Pnp, String> {
     Ok(Pnp { dhcp, nameservers })
 }
 
-/// /proc/breenix/dhcp's `name: value` lines.
-pub fn parse_client(text: &str) -> Client {
+/// /proc/breenix/dhcp's `name: value` lines, of which each interface has its own
+/// behind an empty line: those of `iface`, or else the first.
+pub fn parse_client(text: &str, iface: Option<&str>) -> Client {
     let mut client = Client::default();
-    for line in text.lines() {
+    let of = |part: &&str| part.lines().next().and_then(|line| line.strip_prefix("interface: ")) == iface;
+    let part = text.split("\n\n").find(of).or_else(|| text.split("\n\n").next()).unwrap_or_default();
+    for line in part.lines() {
         let Some((key, value)) = line.split_once(": ") else { continue };
         let value = value.trim().to_string();
         match key {
@@ -225,7 +229,7 @@ pub fn read() -> Result<Network, String> {
     let gateway = parse_default_route(&output(IP, &["-j", "-4", "route"])?)?;
     let pnp = parse_pnp(&std::fs::read_to_string(PNP).map_err(|e| format!("{PNP}: {e}"))?)?;
     let client = match std::fs::read_to_string(DHCP) {
-        Ok(text) => Some(parse_client(&text)),
+        Ok(text) => Some(parse_client(&text, gateway.as_ref().map(|(_, device)| device.as_str()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{DHCP}: {e}")),
     };

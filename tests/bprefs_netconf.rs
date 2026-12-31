@@ -37,10 +37,11 @@ fn interface_names_are_device_names_other_than_loopback() {
 /// An address that was set later is `static` as well, and a renewal goes back to DHCP from it.
 #[test]
 fn only_an_interface_without_a_client_is_refused_dhcp() {
-    assert!(netchange::lacks_dhcp_client(b"interface: eth0\nclient: no\nstate: static\npending_request: none\n"));
-    assert!(!netchange::lacks_dhcp_client(b"interface: eth0\nclient: yes\nstate: static\npending_request: none\n"));
-    assert!(!netchange::lacks_dhcp_client(b"interface: eth0\nstate: static\n"), "an older kernel");
-    assert!(!netchange::lacks_dhcp_client(b""));
+    let both = b"interface: eth0\nclient: no\nstate: static\npending_request: none\n\ninterface: eth1\nclient: yes\nstate: static\n";
+    assert!(netchange::lacks_dhcp_client(both, "eth0"));
+    assert!(!netchange::lacks_dhcp_client(both, "eth1"));
+    assert!(!netchange::lacks_dhcp_client(b"interface: eth0\nstate: static\n", "eth0"), "an older kernel");
+    assert!(!netchange::lacks_dhcp_client(b"", "eth0"));
 }
 
 /// ifup must not run when nobody knows whether it would do anything.
@@ -223,11 +224,15 @@ fn the_pane_reads_ip_json_and_the_kernels_files() {
     assert!(!network::parse_pnp("#MANUAL\n").unwrap().dhcp);
     assert!(network::parse_pnp("").is_err());
 
-    let client = network::parse_client("interface: eth0\nstate: BOUND\naddress: 10.0.2.15\npending_request: none\nlast_result: acquired\n");
+    let two = "interface: eth0\nstate: BOUND\naddress: 10.0.2.15\npending_request: none\nlast_result: acquired\n\n\
+               interface: eth1\nstate: INIT\npending_request: none\nlast_result: none\n";
+    assert_eq!(network::parse_client(two, Some("eth1")).address, None);
+    assert_eq!(network::parse_client(two, None), network::parse_client(two, Some("eth0")));
+    let client = network::parse_client(two, Some("tun0"));
     assert_eq!((client.state.as_str(), client.address.as_deref(), client.last_result.as_str()), ("BOUND", Some("10.0.2.15"), "acquired"));
     assert!(!client.working());
-    assert!(network::parse_client("state: REQUESTING\npending_request: none\n").working());
-    assert!(network::parse_client("state: static\npending_request: renew\n").working());
+    assert!(network::parse_client("state: REQUESTING\npending_request: none\n", None).working());
+    assert!(network::parse_client("state: static\npending_request: renew\n", Some("eth0")).working());
 
     let joined = network::assemble(ifaces, b"auto eth0\niface eth0 inet dhcp\n");
     assert_eq!(joined[0].configured.as_ref().map(|c| (c.method.as_str(), c.auto)), Some(("dhcp", true)));

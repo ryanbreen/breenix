@@ -2,7 +2,7 @@
 //! on must fit, including the data already outstanding.
 
 use crate::harness::{self, data, Flow, SMSS};
-use crate::net::{self, tcp};
+use crate::net::{self, interface::Link, tcp};
 use core::sync::atomic::Ordering;
 
 #[test]
@@ -14,7 +14,7 @@ fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
     busy.write(3 * SMSS as usize);
     assert_eq!(data(&busy.sent()).len(), 3, "the initial window");
 
-    tcp::limit_mss(576);
+    tcp::limit_mss(Link::FIRST, 576);
 
     // 576 less the 20-byte IPv4 and TCP headers (RFC 9293 3.7.1).
     assert_eq!((busy.info().smss, idle.info().smss), (536, 536));
@@ -36,7 +36,7 @@ fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
     assert_eq!(loopback.info().smss, 1460);
 
     // A larger MTU does not raise an open connection's segment size.
-    tcp::limit_mss(1500);
+    tcp::limit_mss(Link::FIRST, 1500);
     assert_eq!(busy.info().smss, 536);
 }
 
@@ -44,7 +44,7 @@ fn a_smaller_mtu_cuts_outstanding_and_later_segments() {
 #[test]
 fn an_mtu_lowered_during_the_handshake_holds_after_it() {
     let _serial = harness::lock(1_000_000);
-    let flow = Flow::connect_while(40954, || tcp::limit_mss(576));
+    let flow = Flow::connect_while(40954, || tcp::limit_mss(Link::FIRST, 576));
     assert_eq!(flow.info().smss, 536);
     flow.write(SMSS as usize);
     assert!(data(&flow.sent()).iter().all(|&(_, len)| len <= 536));

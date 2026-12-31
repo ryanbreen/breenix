@@ -11,16 +11,18 @@
 //!
 //! The functions this binds: the 82540EM (8086:100E), QEMU's default x86-64
 //! NIC, and the 82574L (8086:10D3), which VMware Fusion presents to ARM64
-//! guests as `e1000e`.
+//! guests as `e1000e`. Each function found is a `Unit`, counted from 0 in the order
+//! of the PCI bus, and has an interface of its own (`net::ports`).
 //!
 //! Interrupts: on x86-64 the function interrupts by MSI where it can, or on
 //! the IRQ 10 or 11 line its Interrupt Line register names (`drivers::init`). Its causes stay masked until the driver state
 //! is published. `handle_interrupt` acknowledges ICR through the register
-//! window, without a lock, and raises NetRx. On ARM64 the causes stay masked
-//! and `net::rx_poll` polls `can_receive` once per tick.
+//! window, without a lock, and raises NetRx, or has the port's worker look at a
+//! link that changed. On ARM64 the causes stay masked and `net::rx_poll` polls
+//! `can_receive` and `link_up` once per tick.
 //!
 //! Memory, taken from outside the kernel heap:
-//! - The descriptor rings share one page. The device writes descriptors back
+//! - A unit's descriptor rings share one page. The device writes descriptors back
 //!   next to ones the CPU writes, four to a 64-byte line, so on ARM64 they
 //!   live in the kernel's non-cacheable `.dma` section (the linker script and
 //!   the loader map it Normal Non-Cacheable), where no CPU cache line can
@@ -36,7 +38,9 @@
 mod nic;
 mod regs;
 
-use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(target_arch = "x86_64")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{compiler_fence, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 #[cfg(target_arch = "aarch64")]
@@ -64,16 +68,33 @@ const _: () = assert!(TX_RING_OFFSET + nic::TX_RING * nic::DESCRIPTOR_BYTES <= P
 #[cfg(target_arch = "x86_64")]
 const UNCALIBRATED_COUNTER_HZ: u64 = 10_000_000_000;
 
-static DRIVER: Mutex<Option<Driver>> = Mutex::new(None);
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
-/// The mapped register window, published once the function is running; the
-/// interrupt entry and `link_up` use it without taking `DRIVER`.
-static REGISTER_BASE: AtomicUsize = AtomicUsize::new(0);
-/// The model, for the interrupt entry.
-#[cfg(target_arch = "x86_64")]
-static IS_82574: AtomicBool = AtomicBool::new(false);
-/// The station address, bytes 0-5 in bits 0-47.
-static STATION_ADDRESS: AtomicU64 = AtomicU64::new(0);
+/// The functions this drives, at most.
+const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+
+/// One attached function.
+struct Unit {
+    driver: Mutex<Option<Driver>>,
+    /// The mapped register window, published once the function is running; the
+    /// interrupt entry and `link_up` use it without taking `driver`.
+    registers: AtomicUsize,
+    /// The model, for the interrupt entry.
+    #[cfg(target_arch = "x86_64")]
+    is_82574: AtomicBool,
+    /// The station address, bytes 0-5 in bits 0-47.
+    address: AtomicU64,
+}
+
+static UNITS: [Unit; MAX_UNITS] = [const {
+    Unit {
+        driver: Mutex::new(None),
+        registers: AtomicUsize::new(0),
+        #[cfg(target_arch = "x86_64")]
+        is_82574: AtomicBool::new(false),
+        address: AtomicU64::new(0),
+    }
+}; MAX_UNITS];
+/// How many of them are attached.
+static ATTACHED: AtomicUsize = AtomicUsize::new(0);
 
 struct Driver {
     nic: Nic,
@@ -155,24 +176,25 @@ impl Page {
     }
 }
 
-/// The ring page in ARM64's non-cacheable `.dma` section.
+/// A unit's ring page in ARM64's non-cacheable `.dma` section.
 #[cfg(target_arch = "aarch64")]
 #[repr(C, align(4096))]
 struct RingPage(core::cell::UnsafeCell<[u8; PAGE]>);
 
-// SAFETY: only the one attached driver uses the page: `init`, before the
-// driver is published, then holders of `DRIVER`.
+// SAFETY: only its unit's driver uses the page: `init`, before the driver is
+// published, then holders of `Unit::driver`.
 #[cfg(target_arch = "aarch64")]
 unsafe impl Sync for RingPage {}
 
 #[cfg(target_arch = "aarch64")]
 #[link_section = ".dma"]
-static RING_PAGE: RingPage = RingPage(core::cell::UnsafeCell::new([0; PAGE]));
+static RING_PAGES: [RingPage; MAX_UNITS] =
+    [const { RingPage(core::cell::UnsafeCell::new([0; PAGE])) }; MAX_UNITS];
 
-/// The page holding both descriptor rings.
+/// The page holding both descriptor rings of `unit`.
 #[cfg(target_arch = "aarch64")]
-fn ring_page() -> Result<Page, &'static str> {
-    let virt = RING_PAGE.0.get() as usize;
+fn ring_page(unit: usize) -> Result<Page, &'static str> {
+    let virt = RING_PAGES[unit].0.get() as usize;
     // SAFETY: the page is the driver's alone (see `RingPage`); kernel start-up
     // zeroed the section, and the device has not been given its address yet.
     unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE) };
@@ -182,7 +204,7 @@ fn ring_page() -> Result<Page, &'static str> {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn ring_page() -> Result<Page, &'static str> {
+fn ring_page(_unit: usize) -> Result<Page, &'static str> {
     Page::allocate()
 }
 
@@ -195,10 +217,10 @@ struct Hardware {
 }
 
 impl Hardware {
-    fn new(base: usize) -> Result<Self, &'static str> {
+    fn new(base: usize, unit: usize) -> Result<Self, &'static str> {
         let mut hw = Self {
             window: Window { base },
-            rings: ring_page()?,
+            rings: ring_page(unit)?,
             rx: [Page::NONE; RX_PAGES],
             tx: [Page::NONE; TX_PAGES],
         };
@@ -385,8 +407,8 @@ fn map_registers(bar: &pci::Bar) -> Result<usize, &'static str> {
     Ok((crate::arch_impl::aarch64::constants::HHDM_BASE + bar.address) as usize)
 }
 
-fn find_function() -> Option<(Device, Model)> {
-    pci::get_devices()?.into_iter().find_map(|device| {
+fn functions() -> impl Iterator<Item = (Device, Model)> {
+    pci::get_devices().into_iter().flatten().filter_map(|device| {
         if device.vendor_id != INTEL_VENDOR_ID {
             return None;
         }
@@ -394,33 +416,64 @@ fn find_function() -> Option<(Device, Model)> {
     })
 }
 
-#[cfg(target_arch = "x86_64")]
-fn model() -> Model {
-    if IS_82574.load(Ordering::Acquire) {
-        Model::Pcie82574
-    } else {
-        Model::Pci8254x
+impl Unit {
+    #[cfg(target_arch = "x86_64")]
+    fn model(&self) -> Model {
+        if self.is_82574.load(Ordering::Acquire) {
+            Model::Pcie82574
+        } else {
+            Model::Pci8254x
+        }
+    }
+
+    fn window(&self) -> Option<Window> {
+        let base = self.registers.load(Ordering::Acquire);
+        (base != 0).then_some(Window { base })
+    }
+
+    /// Run `f` on the attached function, with its lock and bottom halves held.
+    fn with<R>(&self, f: impl FnOnce(&mut Driver) -> R) -> Result<R, &'static str> {
+        let _guard = crate::net::net_lock_guard();
+        let mut slot = self.driver.lock();
+        let done = slot.as_mut().map(f).ok_or("e1000 not initialized");
+        done
     }
 }
 
-fn window() -> Option<Window> {
-    let base = REGISTER_BASE.load(Ordering::Acquire);
-    (base != 0).then_some(Window { base })
+/// Unit `unit`, which is attached.
+fn unit(unit: usize) -> Option<&'static Unit> {
+    UNITS[..count()].get(unit)
 }
 
-/// Find, reset and start the first supported function. On x86-64 its
-/// interrupt causes are unmasked once the driver is published; the caller
-/// then connects MSI or INTx.
+/// Find, reset and start each supported function. An error is why the first that
+/// failed did, when none is attached.
 pub fn init() -> Result<(), &'static str> {
-    if INITIALIZED.load(Ordering::Acquire) {
+    if count() != 0 {
         return Ok(());
     }
-    let (device, model) = find_function().ok_or("no Intel 82540EM or 82574 found")?;
+    let mut failed = None;
+    for (device, model) in functions() {
+        if count() == MAX_UNITS {
+            break;
+        }
+        if let Err(error) = attach(device, model) {
+            failed = failed.or(Some(error));
+        }
+    }
+    if count() != 0 { Ok(()) } else { Err(failed.unwrap_or("no Intel 82540EM or 82574 found")) }
+}
+
+/// Reset and start one function as the next unit. On x86-64 its interrupt causes
+/// are unmasked once the driver is published; the caller of `init` then connects
+/// MSI or INTx.
+fn attach(device: Device, model: Model) -> Result<(), &'static str> {
+    let number = count();
+    let unit = &UNITS[number];
     let bar = *device.get_mmio_bar().ok_or("e1000: no memory BAR")?;
     device.enable_memory_space();
     device.enable_bus_master();
     let base = map_registers(&bar)?;
-    let mut hw = Hardware::new(base)?;
+    let mut hw = Hardware::new(base, number)?;
     let nic = match Nic::bring_up(&mut hw, model) {
         Ok(nic) => nic,
         Err(error) => {
@@ -445,13 +498,13 @@ pub fn init() -> Result<(), &'static str> {
     );
     let mut address = [0u8; 8];
     address[..6].copy_from_slice(&mac);
-    STATION_ADDRESS.store(u64::from_le_bytes(address), Ordering::Release);
+    unit.address.store(u64::from_le_bytes(address), Ordering::Release);
     #[cfg(target_arch = "x86_64")]
-    IS_82574.store(model == Model::Pcie82574, Ordering::Release);
+    unit.is_82574.store(model == Model::Pcie82574, Ordering::Release);
     device.claim("e1000");
     {
         let _guard = crate::net::net_lock_guard();
-        let mut slot = DRIVER.lock();
+        let mut slot = unit.driver.lock();
         *slot = Some(Driver {
             nic,
             hw,
@@ -459,8 +512,8 @@ pub fn init() -> Result<(), &'static str> {
             device,
         });
     }
-    REGISTER_BASE.store(base, Ordering::Release);
-    INITIALIZED.store(true, Ordering::Release);
+    unit.registers.store(base, Ordering::Release);
+    ATTACHED.store(number + 1, Ordering::Release);
     // Only now can a cause reach a consumer: an interrupt before this point
     // would be acknowledged by `handle_interrupt` and no consumer to drain it.
     #[cfg(target_arch = "x86_64")]
@@ -468,53 +521,43 @@ pub fn init() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Deliver the function's interrupts by MSI (PCI Local Bus 3.0, 6.8.1) and
+/// Deliver a unit's interrupts by MSI (PCI Local Bus 3.0, 6.8.1) and
 /// return the vector. A cause pending when the message was enabled sent no
 /// message, and holds off the next one, so the hand-off acknowledges it and
 /// raises NetRx for any frame already waiting.
 #[cfg(target_arch = "x86_64")]
-pub fn interrupt_by_msi() -> Result<u8, &'static str> {
-    let device = {
-        let _guard = crate::net::net_lock_guard();
-        let slot = DRIVER.lock();
-        slot.as_ref().map(|driver| driver.device.clone())
-    };
-    let device = device.ok_or("e1000 not initialized")?;
-    let vector = crate::arch_impl::x86_64::msi::enable(&device, handle_interrupt, "e1000")?;
-    let owed = {
-        let _guard = crate::net::net_lock_guard();
-        let mut slot = DRIVER.lock();
-        let owed = match slot.as_mut() {
-            Some(driver) => driver.nic.interrupts_routed(&mut driver.hw, model()),
-            None => false,
-        };
-        owed
-    };
-    if owed {
+pub fn interrupt_by_msi(number: usize) -> Result<u8, &'static str> {
+    /// MSI handlers take no argument, so each unit has its own.
+    const HANDLERS: [fn(); MAX_UNITS] =
+        [message_to::<0>, message_to::<1>, message_to::<2>, message_to::<3>];
+    let unit = unit(number).ok_or("e1000 not initialized")?;
+    let device = unit.with(|driver| driver.device.clone())?;
+    let vector = crate::arch_impl::x86_64::msi::enable(&device, HANDLERS[number], "e1000")?;
+    let model = unit.model();
+    if unit.with(|driver| driver.nic.interrupts_routed(&mut driver.hw, model))? {
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
     Ok(vector)
 }
 
-/// The line the function's Interrupt Line register names (SDM 4.1; DS
+/// The line a unit's Interrupt Line register names (SDM 4.1; DS
 /// 9.1.2.16), for the INTx fallback.
 #[cfg(target_arch = "x86_64")]
-pub fn irq_line() -> Option<u8> {
-    let _guard = crate::net::net_lock_guard();
-    let slot = DRIVER.lock();
-    let line = slot.as_ref().map(|driver| driver.device.interrupt_line);
-    line
+pub fn irq_line(number: usize) -> Option<u8> {
+    unit(number)?.with(|driver| driver.device.interrupt_line).ok()
+}
+
+/// How many functions are attached.
+pub fn count() -> usize {
+    ATTACHED.load(Ordering::Acquire)
 }
 
 pub fn is_initialized() -> bool {
-    INITIALIZED.load(Ordering::Acquire)
+    count() != 0
 }
 
-pub fn mac_address() -> Option<[u8; 6]> {
-    if !is_initialized() {
-        return None;
-    }
-    let bytes = STATION_ADDRESS.load(Ordering::Acquire).to_le_bytes();
+pub fn mac_address(number: usize) -> Option<[u8; 6]> {
+    let bytes = unit(number)?.address.load(Ordering::Acquire).to_le_bytes();
     let mut mac = [0; 6];
     mac.copy_from_slice(&bytes[..6]);
     Some(mac)
@@ -522,16 +565,14 @@ pub fn mac_address() -> Option<[u8; 6]> {
 
 /// Receive multicast frames to any group, or only those the multicast table array
 /// passes, and with `promiscuous` every frame (`nic::set_receive_filter`).
-pub fn set_receive_filter(all: bool, promiscuous: bool) {
-    let _guard = crate::net::net_lock_guard();
-    let mut slot = DRIVER.lock();
-    if let Some(driver) = slot.as_mut() {
-        nic::set_receive_filter(&mut driver.hw, all, promiscuous);
+pub fn set_receive_filter(number: usize, all: bool, promiscuous: bool) {
+    if let Some(unit) = unit(number) {
+        let _ = unit.with(|driver| nic::set_receive_filter(&mut driver.hw, all, promiscuous));
     }
 }
 
-pub fn link_up() -> bool {
-    match window() {
+pub fn link_up(number: usize) -> bool {
+    match unit(number).and_then(Unit::window) {
         Some(mut window) => nic::link_up(&mut window),
         None => false,
     }
@@ -541,53 +582,53 @@ pub fn link_up() -> bool {
 /// is waiting: an interrupt before `net::init` registered the NetRx handler
 /// raised it to no one, and the frame would otherwise wait for the next
 /// receive interrupt. The stack's first send drains it. ARM64 polls instead.
-pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
-    let (sent, waiting) = {
-        let _guard = crate::net::net_lock_guard();
-        let mut slot = DRIVER.lock();
-        let driver = slot.as_mut().ok_or("e1000 not initialized")?;
+pub fn transmit(number: usize, data: &[u8]) -> Result<(), &'static str> {
+    let (sent, waiting) = unit(number).ok_or("e1000 not initialized")?.with(|driver| {
         let sent = driver.nic.transmit(&mut driver.hw, data).map_err(nic::TxError::as_str);
         let waiting = cfg!(target_arch = "x86_64") && driver.nic.can_receive(&mut driver.hw);
         (sent, waiting)
-    };
+    })?;
     if waiting {
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
     sent
 }
 
-pub fn receive(buffer: &mut [u8]) -> Result<usize, &'static str> {
-    let _guard = crate::net::net_lock_guard();
-    let mut slot = DRIVER.lock();
-    let driver = slot.as_mut().ok_or("e1000 not initialized")?;
-    let received = driver.nic.receive(&mut driver.hw, buffer).map_err(nic::RxError::as_str);
-    received
+pub fn receive(number: usize, buffer: &mut [u8]) -> Result<usize, &'static str> {
+    unit(number)
+        .ok_or("e1000 not initialized")?
+        .with(|driver| driver.nic.receive(&mut driver.hw, buffer).map_err(nic::RxError::as_str))?
 }
 
-pub fn can_receive() -> bool {
-    if !is_initialized() {
-        return false;
+pub fn can_receive(number: usize) -> bool {
+    unit(number).is_some_and(|unit| unit.with(|driver| driver.nic.can_receive(&mut driver.hw)) == Ok(true))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn message_to<const UNIT: usize>() {
+    interrupted(UNIT);
+}
+
+/// The interrupt entry for IRQ 10/11, which other devices share.
+#[cfg(target_arch = "x86_64")]
+pub fn handle_interrupt() {
+    for number in 0..count() {
+        interrupted(number);
     }
-    let _guard = crate::net::net_lock_guard();
-    let mut slot = DRIVER.lock();
-    let waiting = match slot.as_mut() {
-        Some(driver) => driver.nic.can_receive(&mut driver.hw),
-        None => false,
-    };
-    waiting
 }
 
-/// The interrupt entry for MSI and for IRQ 10/11, which other devices share.
+/// Take a unit's interrupt.
 /// Takes no lock: it acknowledges ICR through the register window and leaves
 /// the rings to the NetRx bottom half.
 #[cfg(target_arch = "x86_64")]
-pub fn handle_interrupt() {
-    let Some(mut window) = window() else {
+fn interrupted(number: usize) {
+    let unit = &UNITS[number];
+    let Some(mut window) = unit.window() else {
         return;
     };
-    let causes = nic::acknowledge_interrupt(&mut window, model());
+    let causes = nic::acknowledge_interrupt(&mut window, unit.model());
     if causes & regs::INT_LSC != 0 {
-        crate::net::wake_dhcp_worker();
+        crate::net::ports::link_changed(crate::net::ports::Card::E1000(number as u8));
     }
     if nic::needs_receive_work(causes) {
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);

@@ -1,7 +1,7 @@
 //! The IPv4 groups this host's sockets are in, by interface, and what the
-//! routers and switches at `eth0` are told of them: IGMP version 3 (RFC 3376),
-//! and version 2 (RFC 2236) or 1 (RFC 1112) while a querier on the link speaks
-//! only that. `mld.rs` is IPv6's.
+//! routers and switches at each port of a network card are told of its groups: IGMP
+//! version 3 (RFC 3376), and version 2 (RFC 2236) or 1 (RFC 1112) while a querier on
+//! the link speaks only that. `mld.rs` is IPv6's.
 //!
 //! A socket here takes a group from any source, so a report has a group whole
 //! or not at all. A query about some sources of a group is answered for all of
@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::interface::{Link, Names};
+use super::interface::{Link, Names, MAX_PORTS};
 use super::ip_options::Options;
 use super::ipv4::{internet_checksum, Fields, Ipv4Packet};
 use super::{config_rows, nd_timer, pmtu};
@@ -72,18 +72,19 @@ impl Group {
 
 struct Host {
     groups: Vec<Group>,
-    /// The version of a querier that speaks no newer one, and until when it
-    /// counts.
-    old: Option<(u8, u64)>,
+    /// The version of a querier at each port that speaks no newer one, and until
+    /// when it counts.
+    old: [Option<(u8, u64)>; MAX_PORTS],
 }
 
-static HOST: IrqSpinLock<Host> = IrqSpinLock::new(Host { groups: Vec::new(), old: None });
-/// How many groups sockets are in on `eth0`, whose device then has to pass
+static HOST: IrqSpinLock<Host> = IrqSpinLock::new(Host { groups: Vec::new(), old: [None; MAX_PORTS] });
+/// How many groups sockets are in on each port, whose device then has to pass
 /// frames to groups.
-static ON_ETHERNET: AtomicUsize = AtomicUsize::new(0);
+static ON_PORT: [AtomicUsize; MAX_PORTS] = [const { AtomicUsize::new(0) }; MAX_PORTS];
 
 /// A message to send.
 struct Message {
+    link: Link,
     to: Address,
     bytes: Vec<u8>,
 }
@@ -93,18 +94,18 @@ pub fn group_mac([_, b, c, d]: Address) -> [u8; 6] {
     [0x01, 0x00, 0x5e, b & 0x7f, c, d]
 }
 
-/// Whether a socket is in a group on `eth0`.
-pub fn on() -> bool {
-    ON_ETHERNET.load(Ordering::Acquire) != 0
+/// Whether a socket is in a group on the port `link`.
+pub fn on(link: Link) -> bool {
+    link.port().and_then(|port| ON_PORT.get(port)).is_some_and(|count| count.load(Ordering::Acquire) != 0)
 }
 
-/// Whether `eth0` takes frames to `mac` for a group.
-pub fn listens(mac: &[u8; 6]) -> bool {
+/// Whether the port `link` takes frames to `mac` for a group.
+pub fn listens(link: Link, mac: &[u8; 6]) -> bool {
     *mac == group_mac(ALL_HOSTS)
-        || on()
+        || on(link)
             && mac[..3] == [0x01, 0x00, 0x5e]
             && HOST.lock().groups.iter().any(|group| {
-                group.link == Link::Ethernet && group.sockets != 0 && group_mac(group.addr) == *mac
+                group.link == link && group.sockets != 0 && group_mac(group.addr) == *mac
             })
 }
 
@@ -158,9 +159,11 @@ pub fn leave(link: Link, addr: Address) {
     host.count();
 }
 
-/// `eth0` runs again: tell its routers of each group once more.
-pub fn restate() {
-    HOST.lock().groups.iter_mut().filter(|group| group.sockets != 0).for_each(Group::changed);
+/// The port `link` runs again: tell its routers of each group once more.
+pub fn restate(link: Link) {
+    let mut host = HOST.lock();
+    host.groups.iter_mut().filter(|group| group.link == link && group.sockets != 0).for_each(Group::changed);
+    drop(host);
     nd_timer::note(run_due());
 }
 
@@ -173,7 +176,7 @@ pub fn tell() {
 impl Group {
     /// Report from now on that it came or went. No router is at `lo`.
     fn changed(&mut self) {
-        if self.link == Link::Ethernet && self.addr != ALL_HOSTS {
+        if self.link.is_port() && self.addr != ALL_HOSTS {
             (self.left, self.change_at, self.answer_at) = (ROBUSTNESS, now_ms(), NEVER);
         }
     }
@@ -185,23 +188,26 @@ impl Host {
     }
 
     fn count(&self) {
-        let here = self.groups.iter().filter(|group| group.link == Link::Ethernet && group.sockets != 0);
-        ON_ETHERNET.store(here.count(), Ordering::Release);
+        for (port, count) in ON_PORT.iter().enumerate() {
+            let here = |group: &&Group| group.link.port() == Some(port) && group.sockets != 0;
+            count.store(self.groups.iter().filter(here).count(), Ordering::Release);
+        }
     }
 
-    /// The version to speak at `now`.
-    fn version(&mut self, now: u64) -> u8 {
-        self.old = self.old.filter(|(_, until)| now < *until);
-        self.old.map_or(3, |(version, _)| version)
+    /// The version to speak on `link` at `now`.
+    fn version(&mut self, link: Link, now: u64) -> u8 {
+        let Some(old) = link.port().and_then(|port| self.old.get_mut(port)) else { return 3 };
+        *old = old.filter(|(_, until)| now < *until);
+        old.map_or(3, |(version, _)| version)
     }
 
     /// The next message that is due, if there is memory for it. A report lost
     /// for want of that is made up for by the next one.
     fn poll(&mut self, now: u64) -> Option<Message> {
-        while self.groups.iter().any(|group| group.due() <= now) {
-            let message = match self.version(now) {
-                3 => self.report_v3(now),
-                version => self.report_one(now, version),
+        while let Some(link) = self.groups.iter().find(|group| group.due() <= now).map(|group| group.link) {
+            let message = match self.version(link, now) {
+                3 => self.report_v3(link, now),
+                version => self.report_one(link, now, version),
             };
             self.drop_gone();
             if message.is_some() {
@@ -211,7 +217,7 @@ impl Host {
         None
     }
 
-    fn report_v3(&mut self, now: u64) -> Option<Message> {
+    fn report_v3(&mut self, link: Link, now: u64) -> Option<Message> {
         let mut bytes = Vec::new();
         let room = bytes.try_reserve_exact(8 + 8 * RECORDS).is_ok();
         let mut put = |part: &[u8]| {
@@ -221,7 +227,8 @@ impl Host {
         };
         put(&[REPORT_V3, 0, 0, 0, 0, 0, 0, 0]);
         let mut count = 0;
-        for group in self.groups.iter_mut().filter(|group| group.due() <= now).take(RECORDS) {
+        let due = self.groups.iter_mut().filter(|group| group.link == link && group.due() <= now);
+        for group in due.take(RECORDS) {
             let kind = match (group.change_at <= now, group.sockets != 0) {
                 (false, _) => IS_EXCLUDE,
                 (true, true) => TO_EXCLUDE,
@@ -233,11 +240,11 @@ impl Host {
             count += 1;
         }
         *bytes.get_mut(7)? = count;
-        Some(Message { to: V3_ROUTERS, bytes })
+        Some(Message { link, to: V3_ROUTERS, bytes })
     }
 
-    fn report_one(&mut self, now: u64, version: u8) -> Option<Message> {
-        let group = self.groups.iter_mut().find(|group| group.due() <= now)?;
+    fn report_one(&mut self, link: Link, now: u64, version: u8) -> Option<Message> {
+        let group = self.groups.iter_mut().find(|group| group.link == link && group.due() <= now)?;
         let joined = group.sockets != 0;
         group.sent(now);
         if !joined {
@@ -254,24 +261,26 @@ impl Host {
         bytes.try_reserve_exact(8).ok()?;
         bytes.extend_from_slice(&[kind, 0, 0, 0]);
         bytes.extend_from_slice(&group.addr);
-        Some(Message { to, bytes })
+        Some(Message { link, to, bytes })
     }
 
-    /// Answer the query `message` (RFC 3376 sections 4.1 and 5.2).
-    fn asked(&mut self, message: &[u8], now: u64) {
+    /// Answer the query `message`, which came by the port `link` (RFC 3376 sections
+    /// 4.1 and 5.2).
+    fn asked(&mut self, link: Link, message: &[u8], now: u64) {
+        let Some(old) = link.port().and_then(|port| self.old.get_mut(port)) else { return };
         let (code, about) = (u64::from(message[1]), &message[4..8]);
         let longest = if message.len() >= 12 {
             // A long time is a mantissa and an exponent.
             100 * if code < 0x80 { code } else { (code & 0xf | 0x10) << ((code >> 4 & 7) + 3) }
         } else {
             let version = if code == 0 { 1 } else { 2 };
-            let version = self.old.map_or(version, |(old, _)| version.min(old));
-            self.old = Some((version, now + OLD_QUERIER_MS));
+            let version = old.map_or(version, |(old, _)| version.min(old));
+            *old = Some((version, now + OLD_QUERIER_MS));
             if code == 0 { 10_000 } else { 100 * code }
         };
         let all = about == [0; 4];
         let told = self.groups.iter_mut().filter(|group| {
-            group.link == Link::Ethernet && group.sockets != 0 && group.addr != ALL_HOSTS
+            group.link == link && group.sockets != 0 && group.addr != ALL_HOSTS
         });
         let at = now + delay(longest);
         for group in told.filter(|group| all || group.addr == about) {
@@ -294,12 +303,12 @@ impl Group {
 /// Take `ip`, an IGMP message.
 pub fn received(ip: &Ipv4Packet) {
     let message = ip.payload;
-    if ip.link != Link::Ethernet || message.len() < 8 || internet_checksum(message) != 0 || message[0] != QUERY {
+    if !ip.link.is_port() || message.len() < 8 || internet_checksum(message) != 0 || message[0] != QUERY {
         return;
     }
     let due = {
         let mut host = HOST.lock();
-        host.asked(message, now_ms());
+        host.asked(ip.link, message, now_ms());
         host.groups.iter().map(Group::due).min()
     };
     nd_timer::note(due.filter(|&due| due != NEVER));
@@ -315,7 +324,7 @@ pub fn run_due() -> Option<u64> {
                 None => Err(host.groups.iter().map(Group::due).min().filter(|&due| due != NEVER)),
             }
         };
-        let Message { to, mut bytes } = match next {
+        let Message { link, to, mut bytes } = match next {
             Ok(message) => message,
             Err(due) => return due,
         };
@@ -324,10 +333,13 @@ pub fn run_due() -> Option<u64> {
         // To the link alone, for each router on it to look at (RFC 2113), with
         // the precedence of network control.
         let alert = Options::ROUTER_ALERT;
-        let link = Some(Link::Ethernet);
-        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, link, loops: false, seen: None };
-        // Without an address or a way out it is lost, as on a wire.
-        let _ = super::ip_output_as(super::config().ip_addr, to, PROTOCOL_IGMP, fields, &bytes, pmtu::PROBE);
+        let fields =
+            Fields { ttl: 1, tos: 0xc0, options: &alert, wish: link.into(), loops: false, seen: None, foreign: false };
+        // It is not from another port's address: RFC 3376 section 4.2.13 has 0.0.0.0 for
+        // a port without one, before its lease too. Without a way out it is lost, as on a
+        // wire.
+        let from = super::config().address_on(link).unwrap_or_default();
+        let _ = super::ip_output_as(from, to, PROTOCOL_IGMP, fields, &bytes, pmtu::PROBE);
     }
 }
 
@@ -354,7 +366,7 @@ pub fn proc_net_igmp(names: &Names, links: impl Iterator<Item = Link>) -> Result
     for link in links {
         let groups = groups(link)?;
         text.try_reserve(64 + 48 * groups.len()).map_err(|_| ENOMEM)?;
-        let version = HOST.lock().version(now_ms());
+        let version = HOST.lock().version(link, now_ms());
         let _ = writeln!(text, "{}\t{:<10}: {:5}      V{version}", link.index(), names.text(link), groups.len());
         for (addr, users) in groups {
             let _ = writeln!(text, "\t\t\t\t{:08X} {users:5} 0:00000000\t\t0", u32::from_le_bytes(addr));

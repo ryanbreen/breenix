@@ -12,20 +12,20 @@ fn the_header_has_its_own_descriptor_and_no_offload_is_used() {
     // Segmentation without the checksums it needs is not used either.
     pci_x86::offer(1 << 5 | 1 << 11);
     net_legacy::init().expect("init");
-    assert!(net_legacy::gathers());
-    assert_eq!(net_legacy::tso_max_frame(), None);
+    assert!(net_legacy::gathers(0));
+    assert_eq!(net_legacy::tso_max_frame(0), None);
 
     let frame = tcp_frame(1000, 22, 1000);
-    net_legacy::transmit(&frame).expect("sent");
+    net_legacy::transmit(0, &frame).expect("sent");
 
     let mut pages = FramePoolBuilder::<1>::new();
     pages.provision(1);
     let mut page = pages.finish::<0>().take().expect("a page");
     page.writable()[..1000].copy_from_slice(&frame[54..]);
     let payload = Fragments::from_fragment(page.into_fragment(0..1000));
-    net_legacy::transmit_fragments(&frame[..54], &payload, None).expect("sent");
+    net_legacy::transmit_fragments(0, &frame[..54], &payload, None).expect("sent");
     let offload = Some(TxOffload::Tcp4 { mss: 1460 });
-    let refused = net_legacy::transmit_fragments(&frame[..54], &payload, offload);
+    let refused = net_legacy::transmit_fragments(0, &frame[..54], &payload, offload);
     assert!(matches!(refused, Err(OffloadError::Unsupported(_))));
 
     pci_x86::with(|d| {
