@@ -16,7 +16,8 @@
 //! raise (a loopback send, say) drained it, and a DNS reply was read only after the
 //! resolver had given up. The thread checks the ring once per timer tick and
 //! raises NetRx when a frame is waiting, so delivery takes the softirq path an
-//! interrupt-driven NIC takes.
+//! interrupt-driven NIC takes. A VirtIO card on ARM64's PCI bus that has got no
+//! message is polled the same way.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,7 +48,7 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Give the thread of `link` a turn: there is a request for its DHCP client, or its
 /// link changed. Interrupt handlers do. The threads that poll their card (ARM64's
-/// e1000, the BCM5720) see it by themselves.
+/// `polled`, the BCM5720) see it by themselves.
 pub(crate) fn wake_dhcp_worker(link: Link) {
     if let Some(worker) = link.port().and_then(|port| WORKERS.get(port)) {
         worker.raise();
@@ -71,6 +72,20 @@ pub fn init_rx_poll() {
     }
 }
 
+/// Whether a frame waits in the card of `link`, if the card has no interrupt to tell
+/// of it.
+#[cfg(target_arch = "aarch64")]
+fn polled(link: Link) -> Option<bool> {
+    match ports::card(link)? {
+        Card::E1000(unit) => Some(e1000::can_receive(unit.into())),
+        Card::VirtioPci(unit) => {
+            let unit = usize::from(unit);
+            net_pci::get_irq(unit).is_none().then(|| net_pci::rx_used_pending(unit))
+        }
+        Card::VirtioMmio(_) => None,
+    }
+}
+
 fn port_worker(link: Link) {
     let worker = link.port().and_then(|port| WORKERS.get(port));
     let Some(sleeper) = worker.and_then(Nudge::sleeper) else { return };
@@ -78,8 +93,8 @@ fn port_worker(link: Link) {
         sleeper.lower();
         let soonest = nudge::now_ns().saturating_add(TURN_NS);
         #[cfg(target_arch = "aarch64")]
-        if let Some(Card::E1000(unit)) = ports::card(link) {
-            if e1000::can_receive(unit.into()) {
+        if let Some(waiting) = polled(link) {
+            if waiting {
                 post_deferred(DeferredKind::NetRx);
             }
             take_turn(link);

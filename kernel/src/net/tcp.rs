@@ -78,7 +78,7 @@ use buckets::{Buckets, Room};
 use super::counters::{self, Mib};
 use super::flow;
 use super::icmp::TcpMtuQuote;
-use super::interface::Link;
+use super::interface::{Link, Wish};
 use super::ip::{Bound, Ip};
 use super::ipv6::Marks;
 use super::socket_rows::{Inet, LISTEN};
@@ -1624,8 +1624,9 @@ impl TcpConnection {
         state: TcpState,
         initial_seq: u32,
         owner_pid: crate::process::process::ProcessId,
+        wish: Wish,
     ) -> Self {
-        let recv_mss = wire::local_mss(id.local_ip, id.remote_ip);
+        let recv_mss = wire::local_mss(id.local_ip, id.remote_ip, wish);
         TcpConnection {
             id,
             state,
@@ -2279,7 +2280,7 @@ impl TcpConnection {
             // tail, a resend, urgent data and Limited Transmit go segment by
             // segment, as the data does when the route cannot take a batch.
             if !limited && new_data && len == mss && self.snd_up.is_none() {
-                if let Some(limit) = wire::batch_limit(self.id.local_ip, self.id.remote_ip) {
+                if let Some(limit) = wire::batch_limit(self.id.local_ip, self.id.remote_ip, self.marks.wish) {
                     let queued = self.tx_buffer.len() - self.tx_sent;
                     let segments = room.min(allowance).min(queued).min(limit) / len;
                     if segments >= 2 {
@@ -4196,9 +4197,10 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         update_window(&mut conn);
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
-        let zone = wire::zone(conn.id.remote_ip, conn.marks.by);
-        conn.marks = options.fields.to(conn.id.local_ip, conn.id.remote_ip);
-        conn.marks.by = conn.marks.by.or(zone);
+        let zone = wire::zone(conn.id.remote_ip, conn.marks.wish.by);
+        let mut fields = options.fields;
+        fields.wish.by = fields.wish.by.or(zone);
+        conn.marks = fields.to(conn.id.local_ip, conn.id.remote_ip);
         // As with the interface's MTU, a larger one is for later connections.
         conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
         conn.signals_urgent = options.signals_urgent;
@@ -4433,23 +4435,23 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
 
 /// Cut what connections send to fit `link`, whose MTU is now `mtu`.
 pub(crate) fn limit_mss(link: Link, mtu: u16) {
-    limit_connections(|id| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip));
+    limit_connections(|id, wish| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip, wish));
 }
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.
 pub(crate) fn limit_loopback_mss(mtu: u32) {
-    limit_connections(|id| wire::loopback_mss_limit(mtu, id.local_ip, id.remote_ip));
+    limit_connections(|id, wish| wire::loopback_mss_limit(mtu, id.local_ip, id.remote_ip, wish));
 }
 
 /// Go over all connections, a few per hold, for an administrator who changed the MTU.
-fn limit_connections(limit: impl Fn(&ConnectionId) -> Option<u16>) {
+fn limit_connections(limit: impl Fn(&ConnectionId, Wish) -> Option<u16>) {
     let mut end = usize::MAX;
     while end != 0 {
         end = with_tcp_connections(|connections| {
             let part = swept(end, connections.established.len());
             for at in part.clone().rev() {
                 let mut conn = connections.hold(at);
-                let Some(mss) = limit(&conn.id).filter(|limit| conn.mss > *limit) else {
+                let Some(mss) = limit(&conn.id, conn.marks.wish).filter(|limit| conn.mss > *limit) else {
                     continue;
                 };
                 let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
@@ -5104,7 +5106,10 @@ fn handle_syn_for_listener(
     // Larger than any the old connection has used (RFC 9293 3.6.1).
     let isn = Some(generate_isn(&conn_id)).filter(|isn| after.is_none_or(|after| seq_lt(after, *isn)));
     let isn = isn.or(after.map(|after| after.wrapping_add(1))).unwrap();
-    let child = Box::try_new(TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid));
+    let mut fields = listener.fields;
+    fields.wish.by = fields.wish.by.or(wire::zone(src_ip, Some(ip.link)));
+    let child = TcpConnection::new(conn_id, TcpState::SynReceived, isn, listener.owner_pid, fields.wish);
+    let child = Box::try_new(child);
     let Ok(mut child) = child else {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
@@ -5112,8 +5117,7 @@ fn handle_syn_for_listener(
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
     child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
-    let by = listener.fields.by.or(wire::zone(src_ip, Some(ip.link)));
-    child.start_as(&IpFields { by, ..listener.fields });
+    child.start_as(&fields);
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
@@ -5196,7 +5200,7 @@ fn send_control(
     by: Option<Link>,
     payload: &[u8],
 ) {
-    let marks = super::ipv6::Marks { by, ..super::ipv4::DEFAULT_TTL.into() };
+    let marks = super::ipv6::Marks { wish: by.into(), ..super::ipv4::DEFAULT_TTL.into() };
     let seg = Segment { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, window, urgent: 0, marks };
     // A control segment that cannot be sent is recovered by the peer's
     // retransmission; there is no caller to report it to.
@@ -5253,7 +5257,7 @@ fn connect(
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let Ends { at, port: local_port, from, remote: (remote_ip, remote_port) } = ends;
-    let local_ip = wire::source(from, remote_ip, claim.device)?;
+    let local_ip = wire::source(from, remote_ip, fields.wish)?;
     let conn_id = ConnectionId {
         local_ip,
         local_port,
@@ -5262,7 +5266,7 @@ fn connect(
     };
 
     let isn = generate_isn(&conn_id);
-    let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid));
+    let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid, fields.wish));
     let mut conn = conn.map_err(|_| ENOMEM)?;
     let recv_mss = conn.recv_mss;
     conn.start_as(&fields);

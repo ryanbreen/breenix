@@ -400,7 +400,7 @@ fn an_accepted_tcp_report_sets_the_path_mtu() {
         let tcp = vec![0; 20 + data];
         let segment = Ipv4Packet::try_build(HOST, dst, net::ipv4::PROTOCOL_TCP, 64, &tcp).unwrap();
         arrive(ROUTER, HOST, PROTOCOL_ICMP, &message(3, 4, 0, next_hop, &segment[..28]));
-        assert_eq!(net::path_mtu([0; 4], dst, None, net::pmtu::WANT), mtu, "connection: {connection:?}");
+        assert_eq!(net::path_mtu([0; 4], dst, None.into(), net::pmtu::WANT), mtu, "connection: {connection:?}");
     }
     *net::tcp::CONNECTION.lock().unwrap() = None;
 }

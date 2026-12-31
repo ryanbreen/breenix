@@ -265,7 +265,7 @@ pub fn uses_dhcp(_: Link) -> bool {
 pub fn ethernet_up(_: Link) -> bool {
     ETHERNET_UP.load(Ordering::Relaxed)
 }
-pub fn resolved(_: [u8; 4], _: [u8; 4]) -> bool {
+pub fn resolved(_: [u8; 4], _: [u8; 4], _: Link) -> bool {
     true
 }
 pub fn is_local_addr_in(config: &interface::NetConfig, ip: [u8; 4]) -> bool {
@@ -453,8 +453,8 @@ pub fn send_ethernet(link: Link, _: &[u8; 6], protocol: u16, data: &[u8]) -> Res
     let ip = ipv4::Ipv4Packet::parse(data).unwrap();
     send(link, ip.src_ip, ip.dst_ip, ip.payload)
 }
-pub fn ip_output(src: [u8; 4], dst: [u8; 4], _: u8, _: u8, data: &[u8]) -> Result<(), TxError> {
-    let link = config().way(src, dst, None).ok_or(TxError::NoBufs)?.link;
+pub fn ip_output(src: [u8; 4], dst: [u8; 4], _: u8, fields: ipv4::Fields, data: &[u8]) -> Result<(), TxError> {
+    let link = config().way(src, dst, fields.wish).ok_or(TxError::NoBufs)?.link;
     send(link, src, dst, data).map_err(|_| TxError::NoBufs)
 }
 pub fn process_rx_budgeted(_: usize) {
@@ -625,6 +625,54 @@ fn set_by_hand(ip: [u8; 4]) {
         dhcp::hold_static(ETH0);
     }
     dhcp::forget_lease(ETH0);
+}
+
+/// The thread of a card whose driver asks for it does not wait ten seconds after the
+/// first attempt that nobody answered.
+#[test]
+fn an_attempt_that_nobody_answered_is_made_again_at_once_when_asked_for() {
+    let _guard = setup();
+    dhcp::request(ETH0, dhcp::Request::Release);
+    dhcp::maintain(ETH0, MAC, true);
+    PEER.lock().unwrap().silent = true;
+    dhcp::request(ETH0, dhcp::Request::Renew);
+    dhcp::maintain(ETH0, MAC, true);
+    let sent = PEER.lock().unwrap().sent.len();
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!(PEER.lock().unwrap().sent.len(), sent, "not by itself");
+    PEER.lock().unwrap().silent = false;
+    dhcp::ask_at_once(ETH0);
+    dhcp::maintain(ETH0, MAC, true);
+    assert_eq!(dhcp::lease(ETH0).map(|lease| lease.ip_addr), Some(ADDRESS));
+}
+
+/// An address that netlink adds (`rtnetlink::new_address`) takes a port without a lease
+/// from DHCP, as SIOCSIFADDR does, and one beside a lease does not.
+#[test]
+fn an_address_added_to_a_port_without_a_lease_stops_its_client() {
+    let _guard = setup();
+    let add = |ip| {
+        let mask = Some([255, 255, 255, 0]);
+        let request = interface::AddressRequest { link: ETH0, ip, mask, peer: None, broadcast: None, label: None };
+        let by_hand = INTERFACES.lock().unwrap().add_address(&request).unwrap();
+        if by_hand {
+            dhcp::hold_static(ETH0);
+            dhcp::forget_lease(ETH0);
+        }
+        by_hand
+    };
+    assert!(!add([198, 51, 100, 8]));
+    assert_eq!((status("state"), dhcp::configuration_required(ETH0)), ("BOUND".into(), true));
+    dhcp::request(ETH0, dhcp::Request::Release);
+    dhcp::maintain(ETH0, MAC, true);
+    assert!(add(BY_HAND));
+    assert_eq!((status("state"), dhcp::configuration_required(ETH0)), ("static".into(), false));
+    assert_eq!(proc_net::generate_pnp().unwrap(), "#MANUAL\n");
+    let mut table = INTERFACES.lock().unwrap();
+    for ip in [BY_HAND, [198, 51, 100, 8]] {
+        let request = interface::AddressRequest { link: ETH0, ip, mask: None, peer: None, broadcast: None, label: None };
+        table.delete_address(&request).unwrap();
+    }
 }
 
 #[test]
@@ -950,7 +998,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
 
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
-    pub use crate::{control, dhcp, inet6, interface, ipv6};
+    pub use crate::{config, control, dhcp, inet6, interface, ipv6};
     pub mod ports {
         pub fn links() -> impl Iterator<Item = crate::interface::Link> {
             crate::config().ports().collect::<Vec<_>>().into_iter()
@@ -1363,6 +1411,14 @@ fn each_port_has_a_client_and_a_lease_of_its_own() {
     dhcp::maintain(ETH1, SECOND_MAC, true);
     assert_eq!((config().own().collect::<Vec<_>>(), dhcp::lease(ETH1).is_none()), (vec![ADDRESS], true));
 
+    // A port that is left to nobody, without an address, configures no machine.
+    dhcp::hold_static(ETH1);
+    let nameless = proc_net::generate_pnp().unwrap();
+    assert!(nameless.starts_with("#PROTO: DHCP\n"), "{nameless}");
+    for request in [dhcp::Request::Renew, dhcp::Request::Release] {
+        dhcp::request(ETH1, request);
+        dhcp::maintain(ETH1, SECOND_MAC, true);
+    }
     // With an address set by hand on the first, the network is up once either has what it
     // needs and a cable, and what a port without one told of comes last.
     set_by_hand(BY_HAND);

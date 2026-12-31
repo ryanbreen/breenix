@@ -19,7 +19,7 @@ use super::netdevice::{self, IFREQ_SIZE};
 use super::netlink::*;
 use super::own6::{self, Lifetimes, Manual, Mode};
 use super::router6::{self, Hop};
-use super::{arp, control, dhcp, inet6, ndisc, notices, tunnel};
+use super::{arp, control, inet6, ndisc, notices, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
     EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
@@ -356,9 +356,15 @@ fn new_address(request: &Request) -> Result<(), Refusal> {
             return Err(unsupported("An IPv4 address has the scope of its kind, its network's route, and no end here"));
         }
         let address = address4(&ask, link, ip);
-        let result = with_table(|table| match table.add_address(&address) {
-            Err(EEXIST) if mode.replace && !mode.exclusive => table.replace_address(&address),
-            result => result,
+        let result = control::by_hand(|table| {
+            let own = match table.add_address(&address) {
+                Err(EEXIST) if mode.replace && !mode.exclusive => {
+                    table.replace_address(&address)?;
+                    false
+                }
+                result => result?,
+            };
+            Ok(((), own.then_some(link)))
         });
         return result.map_err(|errno| match errno {
             EOPNOTSUPP => unsupported("An address keeps its label here"),
@@ -397,19 +403,8 @@ fn delete_address(request: &Request) -> Result<(), Refusal> {
         }
         return inet6::remove_address(link, &ask.ip.as_v6(), ask.prefix.unwrap_or(128)).map_err(kept);
     };
-    let own = with_table(|table| {
-        let own = table.delete_address(&address4(&ask, link, ip))?;
-        if own {
-            // Under the table's lock, so that a lease arriving now is refused.
-            dhcp::hold_static(link);
-        }
-        Ok(own)
-    })
-    .map_err(kept)?;
-    if own {
-        dhcp::forget_lease(link);
-    }
-    Ok(())
+    let address = address4(&ask, link, ip);
+    control::by_hand(|table| Ok(((), table.delete_address(&address)?.then_some(link)))).map_err(kept)
 }
 
 // ---------------------------------------------------------------------------
@@ -539,7 +534,7 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let by = ask.index.filter(|index| *index != 0).map(link).transpose()?;
     let ours = |ip: &Ip| match ip.as_v4() {
         Some(ip) => super::config().is_local(ip),
-        None => inet6::here(None, &ip.as_v6(), by).is_some(),
+        None => inet6::here(ask.source.map(|source| source.as_v6()).as_ref(), &ip.as_v6(), by).is_some(),
     };
     if ask.source.is_some_and(|source| !ours(&source)) {
         return Err(Refusal { errno: EINVAL, why: "The source is no address of this host's" });

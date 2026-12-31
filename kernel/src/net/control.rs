@@ -5,7 +5,7 @@
 use alloc::string::String;
 use core::sync::atomic::Ordering;
 
-use super::interface::{self, Link, List, Name, Tunnel, MAX_TUNNELS};
+use super::interface::{self, Link, List, Name, Table, Tunnel, MAX_TUNNELS};
 use super::netdevice::{self, Change, Device, Devices};
 use super::{forward, arp, config_rows, counters, dhcp, inet6, ipv6, notices, ports, tcp, tunnel};
 use crate::syscall::errno::{
@@ -34,28 +34,47 @@ pub fn tunnels() -> List<Tunnel, MAX_TUNNELS> {
     tunnels
 }
 
+/// Change the interface table for an administrator, by whichever way he asks.
+/// `change` also gives the port whose own address is now set, or gone, by hand:
+/// that port's DHCP client stops, and its lease is forgotten.
+pub fn by_hand<R>(change: impl FnOnce(&mut Table) -> Result<(R, Option<Link>), i32>) -> Result<R, i32> {
+    let (result, own) = {
+        let _guard = super::net_lock_guard();
+        let mut table = super::INTERFACES.lock();
+        let (result, own) = change(&mut table)?;
+        // Under the table's lock, so that a lease arriving now finds the
+        // address taken (`configure_lease`).
+        if let Some(link) = own {
+            dhcp::hold_static(link);
+        }
+        (result, own)
+    };
+    if let Some(link) = own {
+        dhcp::forget_lease(link);
+    }
+    Ok(result)
+}
+
 /// Carry out an interface request (netdevice(7)).
 pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Result<(), i32> {
     let devices = devices();
-    let change = {
-        let _guard = super::net_lock_guard();
-        let mut table = super::INTERFACES.lock();
-        let change = netdevice::interface_request(&mut table, &devices, request, ifreq)?;
-        match change {
-            Change::Up(link) => ports::set_up(link, true),
-            Change::Down(link) => ports::set_up(link, false),
-            // Under the table's lock, so that a lease arriving now finds the
-            // address taken (`configure_lease`).
-            Change::OwnAddress(link) => dhcp::hold_static(link),
+    let change = by_hand(|table| {
+        let change = netdevice::interface_request(table, &devices, request, ifreq)?;
+        let own = match change {
+            Change::Up(link) | Change::Down(link) => {
+                ports::set_up(link, change == Change::Up(link));
+                None
+            }
+            Change::OwnAddress(link) => Some(link),
             Change::None
             | Change::Mtu(..)
             | Change::LoopbackMtu(_)
             | Change::Multicast(_)
             | Change::Tunnel(_)
-            | Change::TunnelDown(_) => {}
-        }
-        change
-    };
+            | Change::TunnelDown(_) => None,
+        };
+        Ok((change, own))
+    })?;
     match change {
         Change::Down(link) => {
             super::wake_dhcp_worker(link);
@@ -63,7 +82,6 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             inet6::forget_set(link);
             inet6::refresh();
         }
-        Change::OwnAddress(link) => dhcp::forget_lease(link),
         Change::Mtu(link, mtu) => {
             tcp::limit_mss(link, mtu);
             inet6::refresh();
@@ -85,7 +103,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             super::wake_dhcp_worker(link);
             inet6::refresh();
         }
-        Change::None => {}
+        Change::None | Change::OwnAddress(_) => {}
     }
     notices::changed();
     Ok(())

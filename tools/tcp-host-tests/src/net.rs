@@ -43,7 +43,7 @@ pub mod reassembly;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 
-use interface::{Link, NetConfig};
+use interface::{Link, NetConfig, Wish};
 
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
@@ -78,7 +78,7 @@ pub enum TxError {
 pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// There is one port, and no tunnel device.
-pub fn link_toward(_: ip::Ip, _: ip::Ip) -> Link {
+pub fn link_toward(_: ip::Ip, _: ip::Ip, _: Wish) -> Link {
     Link::Ethernet(0)
 }
 
@@ -87,14 +87,14 @@ pub fn net_lock_guard() -> crate::masked::Masked {
 }
 
 /// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
-pub fn path_mtu(_src: [u8; 4], dst: [u8; 4], _by: Option<Link>, _mode: u8) -> u32 {
+pub fn path_mtu(_src: [u8; 4], dst: [u8; 4], _: Wish, _mode: u8) -> u32 {
     if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu_by(Link::Ethernet(0)).into() }
 }
 
 /// IPv6 output to the harness's peer, from one link-local address. The
 /// kernel's own is checked in tools/udp-host-tests.
 pub mod inet6 {
-    use super::interface::Link;
+    use super::interface::{Link, Wish};
     use super::ipv6::{self, Addr, Marks};
     use super::{packet, BatchError, TxError};
     use core::sync::atomic::{AtomicU32, Ordering};
@@ -137,8 +137,8 @@ pub mod inet6 {
     pub fn usual() -> Link {
         Link::Ethernet(0)
     }
-    pub fn way(_: Option<&Addr>, _: &Addr, by: Option<Link>) -> Link {
-        by.unwrap_or_else(usual)
+    pub fn way(_: Option<&Addr>, _: &Addr, wish: impl Into<Wish>) -> Link {
+        wish.into().by.unwrap_or_else(usual)
     }
     pub fn link_of(addr: &Addr) -> Option<Link> {
         (*addr == LOCAL6).then_some(Link::Ethernet(0))
@@ -146,16 +146,16 @@ pub mod inet6 {
     pub fn is_own(addr: &Addr) -> bool {
         *addr == LOCAL6
     }
-    pub fn here(_: Option<&Addr>, dst: &Addr, _: Option<Link>) -> Option<Link> {
+    pub fn here(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>) -> Option<Link> {
         if *dst == ipv6::LOOPBACK { Some(Link::Loopback) } else { link_of(dst) }
     }
-    pub fn reaches(dst: &Addr, _: Option<Link>, _on_link: bool) -> bool {
+    pub fn reaches(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>) -> bool {
         ipv6::is_link_local(dst)
     }
-    pub fn source_to(_dst: &Addr, _: Option<Link>) -> Option<Addr> {
+    pub fn source_to(_dst: &Addr, _: impl Into<Wish>) -> Option<Addr> {
         Some(LOCAL6)
     }
-    pub fn path_mtu(_: Option<&Addr>, dst: &Addr, _: Option<Link>, fit: Fit) -> u32 {
+    pub fn path_mtu(_: Option<&Addr>, dst: &Addr, _: impl Into<Wish>, fit: Fit) -> u32 {
         let probes = fit.mode == 3;
         let path = match *dst {
             ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
@@ -251,7 +251,7 @@ pub enum BatchError {
 }
 
 /// The batch the route's device segments, as the harness sets it.
-pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(_src: [u8; 4], _dst: [u8; 4], _: Wish) -> Option<usize> {
     crate::harness::batch_limit()
 }
 

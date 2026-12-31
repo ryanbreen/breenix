@@ -428,12 +428,12 @@ pub(crate) fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     PATH_MTU.lock().unwrap().get(dst.into(), monotonic_ns())
 }
 /// The kernel's `path_mtu`, for one interface table.
-pub fn path_mtu(src: [u8; 4], dst: [u8; 4], by: Option<interface::Link>, mode: u8) -> u32 {
+pub fn path_mtu(src: [u8; 4], dst: [u8; 4], wish: interface::Wish, mode: u8) -> u32 {
     if is_local_addr(dst) {
         return interface::LOOPBACK_MTU;
     }
     let config = config();
-    let link = u32::from(config.mtu_by(config.way(src, dst, by).map_or(interface::Link::FIRST, |way| way.link)));
+    let link = u32::from(config.mtu_by(config.way(src, dst, wish).map_or(interface::Link::FIRST, |way| way.link)));
     match mode {
         pmtu::WANT | pmtu::DO => learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into())),
         _ => link,
@@ -457,17 +457,17 @@ pub fn ip_output_as<'f>(
     let id = ipv4::Ipv4Packet::next_id();
     let fields = fields.into();
     let leaving = fields.options.leaving(src, dst, is_local_addr, since_midnight());
-    let (dst, link) = (fields.options.first_hop(dst), fields.link);
+    let (dst, wish) = (fields.options.first_hop(dst), fields.wish);
     let fields = ipv4::Fields { options: &leaving, ..fields };
     let packet = ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, data, id, flags)?;
     let group = ipv4::is_multicast(dst);
-    let link = config().way(src, dst, link).map(|way| way.link);
+    let link = config().way(src, dst, wish).map(|way| way.link);
     if !is_local_addr(dst) && !is_broadcast_addr(dst) && link.is_none() {
         return Err(TxError::NoRoute);
     }
     let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE + leaving.len();
     let refused = matches!(
-        pmtu::plan(mode, total, config().mtu_by(interface::Link::FIRST), path_mtu(src, dst, link, mode).min(u32::from(u16::MAX)) as u16),
+        pmtu::plan(mode, total, config().mtu_by(interface::Link::FIRST), path_mtu(src, dst, wish, mode).min(u32::from(u16::MAX)) as u16),
         pmtu::Send::TooBig(_)
     );
     if !is_local_addr(dst) && refused {

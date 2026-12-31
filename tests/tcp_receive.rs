@@ -207,7 +207,7 @@ pub enum TxError {
 }
 /// These checks run over IPv4. tools/tcp-host-tests has IPv6's.
 pub mod inet6 {
-    use super::interface::Link;
+    use super::interface::{Link, Wish};
     use super::ipv6::{Addr, Marks};
     use super::{packet, BatchError};
 
@@ -221,13 +221,13 @@ pub mod inet6 {
     impl Fit {
         pub const CUT: Self = Self { most: u32::MAX };
     }
-    pub fn path_mtu(_: Option<&Addr>, _: &Addr, _: Option<Link>, _: Fit) -> u32 {
+    pub fn path_mtu(_: Option<&Addr>, _: &Addr, _: Wish, _: Fit) -> u32 {
         unreachable!()
     }
-    pub fn way(_: Option<&Addr>, _: &Addr, _: Option<Link>) -> Link {
+    pub fn way(_: Option<&Addr>, _: &Addr, _: Wish) -> Link {
         unreachable!()
     }
-    pub fn here(_: Option<&Addr>, _: &Addr, _: Option<Link>) -> Option<Link> {
+    pub fn here(_: Option<&Addr>, _: &Addr, _: Wish) -> Option<Link> {
         unreachable!()
     }
     pub fn hop_limit(_: Link) -> u8 {
@@ -275,7 +275,7 @@ pub enum BatchError {
     #[allow(dead_code)] // the device-refused case; loopback has no device
     Refused,
 }
-pub fn tcp_batch_limit(_: [u8; 4], _: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(_: [u8; 4], _: [u8; 4], _: interface::Wish) -> Option<usize> {
     None
 }
 pub fn send_tcp_fragments(
@@ -307,12 +307,12 @@ impl Config {
     pub fn mtu_by(&self, _: interface::Link) -> u16 {
         self.mtu
     }
-    pub fn way(&self, _: [u8; 4], _: [u8; 4], _: Option<interface::Link>) -> Option<interface::Way> {
+    pub fn way(&self, _: [u8; 4], _: [u8; 4], _: interface::Wish) -> Option<interface::Way> {
         let link = interface::Link::Loopback;
         Some(interface::Way { link, source: self.ip_addr, toward: interface::Toward::Here })
     }
 }
-pub fn link_toward(_: ip::Ip, _: ip::Ip) -> interface::Link {
+pub fn link_toward(_: ip::Ip, _: ip::Ip, _: interface::Wish) -> interface::Link {
     interface::Link::Ethernet(0)
 }
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {

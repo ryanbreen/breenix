@@ -3,9 +3,9 @@
 //! requests, made with a Perl script that packs the structures by hand.
 use super::{config_rows, counters};
 use super::interface::{
-    name, AddressRequest, Lease, Link, NetConfig, Present, RouteRequest, Table, Toward, Way, BY_HAND,
+    name, AddressRequest, Lease, Link, NetConfig, Present, RouteRequest, Table, Toward, Way, Wish, BY_HAND,
 };
-use super::interface::{RTF_GATEWAY, RTF_HOST, RTF_REJECT};
+use super::interface::{Asker, IFF_NO_PI, IFF_TUN, RTF_GATEWAY, RTF_HOST, RTF_REJECT};
 use super::netdevice::*;
 use super::only;
 use crate::syscall::errno::*;
@@ -586,7 +586,7 @@ fn flow(table: &Table, dst: [u8; 4]) -> Option<(Link, [u8; 4], [u8; 4])> {
 }
 
 /// The same of a packet from `src`, by `by`.
-fn leads(table: &Table, src: [u8; 4], dst: [u8; 4], by: Option<Link>) -> Option<(Link, [u8; 4], [u8; 4])> {
+fn leads(table: &Table, src: [u8; 4], dst: [u8; 4], by: impl Into<Wish>) -> Option<(Link, [u8; 4], [u8; 4])> {
     match config(table).way(src, dst, by)? {
         Way { link, source, toward: Toward::Next(next) } => Some((link, next, source)),
         Way { link, source, .. } => Some((link, dst, source)),
@@ -633,6 +633,79 @@ fn two_ports_in_one_network_keep_their_addresses_apart() {
     assert_eq!(flow(table, far), Some((FIRST, gateway, one)));
     // The first lease ends, and the second one's port does its work.
     assert_eq!(table.config(|| 1_600).way([0; 4], far, None).map(|way| way.link), Some(SECOND));
+}
+
+/// Each wish of a sender with one, two, and three ports, of which the first two are in
+/// one network: it is met by the port that it names, or not at all.
+#[test]
+fn a_wish_is_met_by_its_own_port_or_not_at_all() {
+    let (far, near, apart) = ([8, 8, 8, 8], [10, 0, 2, 77], [192, 0, 2, 77]);
+    let third = Link::Ethernet(2);
+    let leases = [
+        (FIRST, LEASE),
+        (SECOND, Lease { ip: [10, 0, 2, 16], ..LEASE }),
+        (third, Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE }),
+    ];
+    let any = [0; 4];
+    let only_near = |by| Wish { by, near: true };
+    for ports in 1..=3 {
+        let mut table = Table::new();
+        table.set_ports(ports);
+        for (link, lease) in &leases[..ports] {
+            table.set_linked(*link, true);
+            table.set_lease(*link, *lease, false).unwrap();
+        }
+        let table = &table;
+        for (link, lease) in &leases[..ports] {
+            let (link, own, gateway) = (*link, lease.ip, lease.gateway);
+            // By a port: with its address, by its router, and to what is on its wire.
+            assert_eq!(leads(table, any, far, link), Some((link, gateway, own)), "{ports}");
+            for dst in [[255; 4], [224, 0, 0, 251]] {
+                assert_eq!(leads(table, any, dst, link), Some((link, dst, own)), "{ports}");
+            }
+            // Only to neighbors: no router will do, whichever port or source is named.
+            for (src, by) in [(any, None), (own, None), (any, Some(link)), (own, Some(link))] {
+                assert_eq!(leads(table, src, far, only_near(by)), None, "{ports} {src:?} {by:?}");
+            }
+            let neighbor = if link == third { apart } else { near };
+            assert_eq!(leads(table, any, neighbor, only_near(Some(link))), Some((link, neighbor, own)));
+            assert_eq!(leads(table, own, neighbor, only_near(None)), Some((link, neighbor, own)));
+            // A neighbor of another port is one only by a router.
+            let theirs = if link == third { near } else { apart };
+            assert_eq!(leads(table, any, theirs, link), Some((link, gateway, own)));
+            assert_eq!(leads(table, any, theirs, only_near(Some(link))), None);
+        }
+        // There is no such port.
+        let missing = Link::Ethernet(ports as u8);
+        for dst in [far, near, apart, [255; 4]] {
+            assert_eq!(leads(table, any, dst, missing), None, "{ports}");
+        }
+        // With nothing named, the first port's way, and for a neighbor of the third its own.
+        assert_eq!(leads(table, any, near, only_near(None)), Some((FIRST, near, LEASE.ip)));
+        let own_way = Some((third, apart, [192, 0, 2, 9]));
+        assert_eq!(leads(table, any, apart, only_near(None)), own_way.filter(|_| ports == 3));
+    }
+}
+
+/// Without its cable a port gives way to another port, and to no tunnel device: what
+/// leaves by that would be the tunnel's own packets too.
+#[test]
+fn only_a_port_stands_in_for_one_without_a_link() {
+    let far = [8, 8, 8, 8];
+    let mut table = Table::new();
+    table.set_ports(2);
+    table.set_lease(FIRST, LEASE, false).unwrap();
+    let asker = Asker { file: 1, root: true, user: 0, in_group: &|_| false };
+    let (tunnel, _) = table.attach(&name("tn"), IFF_TUN | IFF_NO_PI, MAC, &asker).unwrap();
+    let address = AddressRequest { link: tunnel, ip: [10, 9, 0, 1], mask: Some([255, 255, 255, 0]), peer: None, broadcast: None, label: None };
+    assert_eq!(table.add_address(&address), Ok(false));
+    set_flags(&mut table, "tn", IFF_UP).unwrap();
+    table.add_route(&RouteRequest { link: Some(tunnel), metric: Some(500), ..route([0; 4], [0; 4]) }).unwrap();
+    table.set_linked(FIRST, false);
+    table.set_linked(SECOND, true);
+    assert_eq!(flow(&table, far).unwrap().0, FIRST);
+    table.set_lease(SECOND, Lease { ip: [10, 0, 2, 16], ..LEASE }, false).unwrap();
+    assert_eq!(flow(&table, far).unwrap().0, SECOND);
 }
 
 /// A port without a link gives way to one that has one, and gets its place back.

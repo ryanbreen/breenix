@@ -83,7 +83,7 @@ use counters::Mib;
 use firewall::{Goes, Journey, Pass, Stopped};
 use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 pub use interface::NetConfig;
-use interface::{Toward, Way};
+use interface::{Toward, Way, Wish};
 use ipv4::Fields;
 
 #[cfg(target_arch = "aarch64")]
@@ -210,9 +210,9 @@ pub(crate) fn ethernet_up(link: interface::Link) -> bool {
 }
 
 /// Whether packets from `src` to `dst` have a hardware address to go to.
-fn resolved(src: [u8; 4], dst: [u8; 4]) -> bool {
+fn resolved(src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> bool {
     let cfg = config();
-    match cfg.way(src, dst, None) {
+    match cfg.way(src, dst, wish) {
         Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(&cfg, link, &hop).is_some(),
         _ => false,
     }
@@ -1361,25 +1361,13 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 
     reclaim_driver_tx_completed();
 
-    let mut remaining = budget;
-    let mut outcome = PollOutcome::Drained;
-
     // A port alone has the whole budget; several take turns until none has a frame.
-    let turn = if ports::count() > 1 { RX_TURN } else { u32::MAX };
-    let mut more = true;
-    while more && remaining > 0 {
-        more = false;
-        for link in ports::links() {
-            let most = turn.min(remaining);
-            let taken = receive_from(link, most);
-            remaining -= taken;
-            more |= taken == most;
-        }
-    }
-
-    if remaining == 0 {
-        outcome = PollOutcome::BudgetExhausted;
-    }
+    let count = ports::count();
+    let turn = if count > 1 { RX_TURN } else { u32::MAX };
+    let (remaining, asked) = rx_claim::rounds(&RX_PENDING_WHILE_PROCESSING, count, budget, turn, |port, most| {
+        receive_from(interface::Link::Ethernet(port as u8), most)
+    });
+    let outcome = if remaining == 0 { PollOutcome::BudgetExhausted } else { PollOutcome::Drained };
 
     // Drain deferred TX queue — packets queued during RX processing (e.g., TCP
     // SYN-ACK responses) can now be sent safely since RX processing is complete.
@@ -1391,7 +1379,7 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 
     crate::tracing::providers::net_rx::count_guard_release();
     RX_PROCESSING.store(false, Ordering::SeqCst);
-    if RX_PENDING_WHILE_PROCESSING.load(Ordering::SeqCst) {
+    if asked || RX_PENDING_WHILE_PROCESSING.load(Ordering::SeqCst) {
         crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
     }
     outcome
@@ -1416,10 +1404,7 @@ fn receive_from(link: interface::Link, most: u32) -> u32 {
             if processed {
                 net_pci::recycle_rx_buffers(unit);
             }
-            if taken == most
-                || (!RX_PENDING_WHILE_PROCESSING.swap(false, Ordering::AcqRel)
-                    && !net_pci::rx_used_pending(unit))
-            {
+            if taken == most || !net_pci::rx_used_pending(unit) {
                 break;
             }
         },
@@ -1635,10 +1620,10 @@ pub enum BatchError {
 }
 
 /// The largest TCP payload one segmentation-offload batch from `src` to `dst`
-/// carries, when the route there leaves through a device that segments TCPv4: a
+/// carries, when the way there leaves through a device that segments TCPv4: a
 /// virtio-net device with HOST_TSO4. Loopback and broadcast destinations and
 /// the other devices get no batch.
-pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4]) -> Option<usize> {
+pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4], wish: Wish) -> Option<usize> {
     // The devices first: TCP asks once per full segment, and without the
     // offload this answers without taking the configuration lock.
     if !ports::any_gathers() {
@@ -1648,7 +1633,7 @@ pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4]) -> Option<usize> {
     if is_broadcast_addr_in(&cfg, dst) {
         return None;
     }
-    let link = cfg.way(src, dst, None).map(|way| way.link).filter(|link| gathers(*link))?;
+    let link = cfg.way(src, dst, wish).map(|way| way.link).filter(|link| gathers(*link))?;
     let frame = ports::tso_max_frame(link)?;
     Some(frame - ethernet::ETHERNET_HEADER_SIZE - ipv4::IPV4_HEADER_MIN_SIZE - tcp::TCP_HEADER_MIN_SIZE)
 }
@@ -1663,11 +1648,14 @@ pub(super) fn send_tcp_fragments(
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
     let cfg = config();
-    let Some(Way { link, toward: Toward::Next(next), .. }) = cfg.way(src, dst, marks.by) else {
+    let Some(Way { link, toward: Toward::Next(next), .. }) = cfg.way(src, dst, marks.wish) else {
         return Err(BatchError::Unavailable);
     };
-    let dst_mac = arp::lookup(link, &next).filter(|_| gathers(link)).ok_or(BatchError::Unavailable)?;
-    if uses_dhcp(link) && !cfg.owns(src) {
+    if !gathers(link) {
+        return Err(BatchError::Unavailable);
+    }
+    let dst_mac = arp::lookup(link, &next).ok_or(BatchError::Unavailable)?;
+    if !cfg.is_local(src) {
         return Err(BatchError::Refused);
     }
     let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();
@@ -1833,14 +1821,16 @@ fn prepare_ethernet_frame(
     if ethertype == ethernet::ETHERTYPE_IPV4 && ipv4::Ipv4Packet::parse(payload).is_none() {
         return Err(Invalid("Invalid IPv4 packet"));
     }
-    if uses_dhcp(link) && ethertype == ethernet::ETHERTYPE_IPV4 && !foreign {
+    if ethertype == ethernet::ETHERTYPE_IPV4 && !foreign && ports::links().any(uses_dhcp) {
         let ip = ipv4::Ipv4Packet::parse(payload).ok_or(Invalid("Invalid IPv4 packet"))?;
         // Queued packets and established sockets cannot retain an expired or
-        // replaced source address. Discovery/DECLINE alone use 0.0.0.0.
-        let discovery = ip.src_ip == [0; 4] && ip.dst_ip == [255; 4]
+        // replaced source address, by whichever port they leave. Discovery and DECLINE
+        // use 0.0.0.0, and so does a report of membership (RFC 3376 section 4.2.13).
+        let discovery = || ip.dst_ip == [255; 4]
             && ip.protocol == ipv4::PROTOCOL_UDP
             && udp::UdpHeader::parse(ip.payload).is_some_and(|(h, _)| h.src_port == 68 && h.dst_port == 67);
-        if !discovery && !config().owns(ip.src_ip) {
+        let nameless = ip.src_ip == [0; 4] && (ip.protocol == igmp::PROTOCOL_IGMP || discovery());
+        if !nameless && !config().owns(ip.src_ip) {
             return Err(Invalid("No DHCP address"));
         }
     }
@@ -1865,11 +1855,15 @@ pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
 }
 
 /// The interface that what this host sends from its address `local` to `remote`,
-/// another host, leaves by: the first port while there is no way there.
-pub fn link_toward(local: ip::Ip, remote: ip::Ip) -> interface::Link {
+/// another host, leaves by: the one it wishes while there is no way there, or the first
+/// port.
+pub fn link_toward(local: ip::Ip, remote: ip::Ip, wish: Wish) -> interface::Link {
     match remote.as_v4() {
-        Some(v4) => config().way(local.v4_part(), v4, None).map_or(interface::Link::FIRST, |way| way.link),
-        None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), None),
+        Some(v4) => {
+            let usual = wish.by.unwrap_or(interface::Link::FIRST);
+            config().way(local.v4_part(), v4, wish).map_or(usual, |way| way.link)
+        }
+        None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), wish),
     }
 }
 
@@ -1910,6 +1904,8 @@ pub enum TxError {
     MsgSize,
     /// The firewall does not let it out.
     Filtered,
+    /// Its source is not an address of this host's, any more maybe (ip(7)).
+    NoAddress,
 }
 impl TxError {
     pub fn errno(self) -> i32 {
@@ -1918,6 +1914,7 @@ impl TxError {
             Self::NoBufs => 105, // ENOBUFS (Linux).
             Self::MsgSize => crate::syscall::errno::EMSGSIZE,
             Self::Filtered => crate::syscall::errno::EPERM,
+            Self::NoAddress => crate::syscall::errno::EADDRNOTAVAIL,
         }
     }
     fn description(self) -> &'static str {
@@ -1926,6 +1923,7 @@ impl TxError {
             Self::NoBufs => "No buffer space available",
             Self::MsgSize => "Message too large",
             Self::Filtered => "Operation not permitted",
+            Self::NoAddress => "Cannot assign requested address",
         }
     }
 }
@@ -2076,7 +2074,8 @@ pub(super) fn try_send_syn_ack(
     let pass = match firewall::lets_out4(&packet, packet.len(), link, None) {
         Ok(pass) => pass,
         Err(Stopped::Changes) => {
-            let _ = depart(&config(), &packet, way_out(&config(), src, dst, &marks.into())?, u16::MAX);
+            let (cfg, fields) = (config(), marks.into());
+            let _ = depart(&cfg, &packet, way_out(&cfg, src, dst, &fields)?, u16::MAX, &fields);
             return Ok(());
         }
         Err(_) => {
@@ -2127,7 +2126,7 @@ pub fn ip_output_as<'f>(
 
 /// Send `packet`, whose header its sender wrote (raw(7) IP_HDRINCL), towards
 /// `dst`. No router or host cuts it for the sender: one that is too long for the
-/// way out is EMSGSIZE. `fields` say only which way one to a group goes.
+/// way out is EMSGSIZE. `fields` say only which way it goes.
 pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(), TxError> {
     counted((|| {
         let cfg = config();
@@ -2147,7 +2146,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
         };
         let pass = match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu),
+            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu, fields),
             Err(_) => return Err(TxError::Filtered),
         };
         packets.push(packet);
@@ -2160,7 +2159,7 @@ fn counted(sent: Result<(), TxError>) -> Result<(), TxError> {
     match sent {
         Ok(()) => {}
         Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
-        Err(TxError::NoBufs | TxError::MsgSize | TxError::Filtered) => counters::count(Mib::IpOutDiscards),
+        Err(_) => counters::count(Mib::IpOutDiscards),
     }
     sent
 }
@@ -2205,13 +2204,12 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
     PATH_MTU.lock().lower(dst.into(), mtu, now)
 }
 
-/// The path MTU from `src` to `dst`, by `by` if that is named, that a socket is told of
-/// (IP_MTU, and the EMSGSIZE report's ee_info): `lo`'s for a local destination, else the
-/// smaller of its interface's and the learned estimate. PROBE and DONT ignore the
-/// estimate.
-pub fn path_mtu(src: [u8; 4], dst: [u8; 4], by: Option<interface::Link>, mode: u8) -> u32 {
+/// The path MTU from `src` to `dst` that a socket is told of (IP_MTU, and the EMSGSIZE
+/// report's ee_info): `lo`'s for a local destination, else the smaller of its
+/// interface's and the learned estimate. PROBE and DONT ignore the estimate.
+pub fn path_mtu(src: [u8; 4], dst: [u8; 4], wish: Wish, mode: u8) -> u32 {
     let cfg = config();
-    let link = cfg.way(src, dst, by).map_or(interface::Link::FIRST, |way| way.link);
+    let link = cfg.way(src, dst, wish).map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
     if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
         return cfg.looped_mtu().into();
     }
@@ -2295,7 +2293,7 @@ impl Out {
 /// The way out from `src` to `dst`, which is a source route's first address when
 /// the packet has one.
 fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
-    let Way { link, toward, .. } = cfg.way(src, dst, fields.link).ok_or(TxError::NoRoute)?;
+    let Way { link, toward, .. } = cfg.way(src, dst, fields.wish).ok_or(TxError::NoRoute)?;
     Ok(match toward {
         _ if link == interface::Link::Loopback => Out::Loopback,
         Toward::Here => Out::Loopback,
@@ -2309,9 +2307,9 @@ fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Resu
 }
 
 /// Send a whole packet of this host, which was to leave by `out`, as the firewall
-/// may translate it: to another host, maybe, and by another way then. It leaves
-/// in packets of at most `most` bytes.
-fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxError> {
+/// may translate it: to another host, maybe, and by another way then, still as `fields`
+/// wish. It leaves in packets of at most `most` bytes.
+fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16, fields: &Fields) -> Result<(), TxError> {
     let (mut pass, mut journey) = (Pass::default(), Journey::default());
     let copy = |packet: &[u8]| {
         let mut copy = Vec::new();
@@ -2326,8 +2324,10 @@ fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxE
     };
     let mut out = out;
     if now[16..20] != packet[16..20] {
-        let src = [now[12], now[13], now[14], now[15]];
-        out = way_out(cfg, src, [now[16], now[17], now[18], now[19]], &now[8].into())?;
+        let [src, dst] = [12, 16].map(|at| [now[at], now[at + 1], now[at + 2], now[at + 3]]);
+        // What a rule redirects to this host itself is here for each of its interfaces.
+        let wish = if cfg.is_local(dst) { Wish::default() } else { fields.wish };
+        out = way_out(cfg, src, dst, &Fields { ttl: now[8], wish, ..*fields })?;
     }
     match firewall::leaves(&now, packet, false, out.link(), &mut pass, &mut journey) {
         Goes::On => {}
@@ -2424,6 +2424,12 @@ fn route_output(
         leaving = options.leaving(src, dst, |addr| cfg.is_local(addr), since_midnight());
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
+    // A socket keeps an address that its interface has lost: a lease ran out, or it was
+    // deleted. Nothing is sent with that by any port. Without one yet the source is
+    // 0.0.0.0, and the firewall answers in the name of another host.
+    if src != [0; 4] && fields.seen.is_none() && !cfg.is_local(src) {
+        return Err(TxError::NoAddress);
+    }
     let out = way_out(&cfg, src, dst, &fields)?;
     let whole = |flags| {
         let id = ipv4::Ipv4Packet::next_id();
@@ -2434,7 +2440,7 @@ fn route_output(
         let packet = whole(fragment::DONT_FRAGMENT)?;
         return match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => send_loopback(packet, pass),
-            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu),
+            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu, &fields),
             Err(_) => Err(TxError::Filtered),
         };
     }
@@ -2463,7 +2469,7 @@ fn route_output(
         };
         pass = match firewall::lets_out4(packet, total, out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, packet, out, most),
+            Err(Stopped::Changes) => return depart(&cfg, packet, out, most, &fields),
             Err(_) => return Err(TxError::Filtered),
         };
     }

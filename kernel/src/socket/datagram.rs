@@ -11,6 +11,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
+use super::addr6::Way;
 use super::control::{ControlList, PktInfo, PktInfo6};
 use super::object::{RecvMsg, Socket};
 use super::opts::{
@@ -20,7 +21,7 @@ use super::opts::{
 };
 use crate::net::icmp::Cause;
 use crate::net::inet6;
-use crate::net::interface::{Link, NetConfig};
+use crate::net::interface::{Link, NetConfig, Wish};
 use crate::net::ip::Ip;
 use crate::net::ip_options::Options;
 use crate::net::ipv4::{is_multicast, Fields, Ipv4Packet};
@@ -602,19 +603,21 @@ pub fn forgets_paths(sk: &Socket, level: i32, name: i32) -> bool {
     (level, name) == (IPPROTO_IPV6, IPV6_RECVPATHMTU) && sk.common.with_opts(|o| !o.recvpathmtu)
 }
 
-/// A send from `src` to `to`, by the interface `by` if that is named, fails with
-/// EMSGSIZE: the socket's IP_MTU_DISCOVER or IPV6_MTU_DISCOVER mode refuses to
-/// fragment it, and it is over the MTU the report carries: the path's for DO, the
-/// interface's for PROBE. `tell` gives the report of that to the socket.
-pub fn too_big(sk: &Socket, (src, by): (Ip, Option<Link>), to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
-    let (link, mtu) = match to.0.as_v4() {
+/// A send that goes `way`, to `port` there, fails with EMSGSIZE: the socket's
+/// IP_MTU_DISCOVER or IPV6_MTU_DISCOVER mode refuses to fragment it, and it is over the
+/// MTU the report carries: the path's for DO, the interface's for PROBE. `tell` gives
+/// the report of that to the socket.
+pub fn too_big(sk: &Socket, way: &Way, port: u16, tell: impl FnOnce(&Report) -> bool) {
+    let (&Way { src, dst, wish }, to) = (way, (way.dst, port));
+    let (link, mtu) = match dst.as_v4() {
+        // An IPv4 address needs no link beside it.
         Some(dst) => {
             let mode = sk.common.with_opts(|o| o.pmtudisc);
-            (Link::FIRST, crate::net::path_mtu(src.v4_part(), dst, by, mode))
+            (Link::FIRST, crate::net::path_mtu(src.v4_part(), dst, wish, mode))
         }
         None => {
-            let (src, dst, fit) = (src.as_v6(), to.0.as_v6(), sk.common.with_opts(|o| o.fit()));
-            (inet6::way(Some(&src), &dst, by), inet6::path_mtu(Some(&src), &dst, by, fit))
+            let (src, dst, fit) = (src.as_v6(), dst.as_v6(), sk.common.with_opts(|o| o.fit()));
+            (inet6::way(Some(&src), &dst, wish), inet6::path_mtu(Some(&src), &dst, wish, fit))
         }
     };
     let note = Note {
@@ -654,11 +657,12 @@ pub fn on_link_only(sk: &Socket, flags: u32) -> bool {
     flags & MSG_DONTROUTE != 0 || sk.common.with_opts(|o| o.dontroute)
 }
 
-/// The interface that the socket sends to the IPv4 address `dst` by, or that the send
-/// names, if either does.
-pub fn way_out(sk: &Socket, dst: [u8; 4], info: Option<Link>) -> Option<Link> {
+/// What a send with `flags` to the IPv4 address `dst` wishes of its way: the socket's
+/// interface, or the one that the send names.
+pub fn wish(sk: &Socket, dst: [u8; 4], named: Option<Link>, flags: u32) -> Wish {
     let set = || sk.common.with_opts(|o| o.multicast_if4.map(|(link, _)| link));
-    sk.common.device().or(info).or_else(|| if is_multicast(dst) { set() } else { None })
+    let by = sk.common.device().or(named).or_else(|| if is_multicast(dst) { set() } else { None });
+    Wish { by, near: on_link_only(sk, flags) }
 }
 
 /// What an IPv4 packet leaves a socket with, beyond where it goes.
@@ -685,8 +689,9 @@ impl Sending {
     }
 }
 
-/// The address to send from to `dst`, for a socket at `local` (0.0.0.0 while
-/// unbound) and a send with `flags` and IP_PKTINFO `info`.
+/// The address to send from to `dst`, and what the packet wishes of its way, for a
+/// socket at `local` (0.0.0.0 while unbound) and a send with `flags` and IP_PKTINFO
+/// `info`.
 ///
 /// EACCES for a broadcast without SO_BROADCAST, ENETUNREACH when the route
 /// does not leave by the interface the socket or the send names, or `info`
@@ -699,39 +704,39 @@ pub fn source_for(
     local: [u8; 4],
     flags: u32,
     info: Option<&PktInfo>,
-) -> Result<[u8; 4], i32> {
+) -> Result<([u8; 4], Wish), i32> {
     // With a source route, the way is the one to its first address.
     let dst = sk.common.with_opts(|o| o.options.first_hop(dst));
     let group = is_multicast(dst);
     let named = info.and_then(|info| info.link);
-    let by = way_out(sk, dst, named);
-    let way = config.way(ANY, dst, by);
-    if on_link_only(sk, flags) && way.is_none_or(|way| !way.is_near(dst)) {
+    let wish = wish(sk, dst, named, flags);
+    // A socket bound to an address of many hosts sends from its own.
+    let own = local != ANY && !is_multicast(local) && !crate::net::is_broadcast_addr_in(config, local);
+    let asked = info.and_then(|info| info.source).or(own.then_some(local));
+    let way = config.way(asked.unwrap_or(ANY), dst, wish);
+    if wish.near && way.is_none() {
         return Err(ENETUNREACH);
     }
     if crate::net::is_broadcast_addr_in(config, dst) && !sk.common.broadcast() {
         return Err(EACCES);
     }
     // Without a way that somebody named, output says that there is none.
-    if named.is_some() && named != by || way.is_none() && (group || by.is_some()) {
+    if named.is_some() && named != wish.by || way.is_none() && (group || wish.by.is_some()) {
         return Err(ENETUNREACH);
     }
     let set = way.filter(|_| group).and_then(|way| {
         let set = sk.common.with_opts(|o| o.multicast_if4);
         set.filter(|(at, addr)| *at == way.link && *addr != ANY).map(|(_, addr)| addr)
     });
-    // A socket bound to an address of many hosts sends from its own.
-    let own = local != ANY && !is_multicast(local) && !crate::net::is_broadcast_addr_in(config, local);
-    let source = match info.and_then(|info| info.source) {
-        Some(source) if !crate::net::is_local_addr_in(config, source) => return Err(ENETUNREACH),
-        Some(source) => source,
-        None if own => local,
-        None => set.unwrap_or(way.map_or(config.ip_addr, |way| way.source)),
-    };
+    let known = |source| crate::net::is_local_addr_in(config, source);
+    if info.and_then(|info| info.source).is_some_and(|source| !known(source)) {
+        return Err(ENETUNREACH);
+    }
+    let source = asked.or(set).unwrap_or_else(|| way.map_or(config.ip_addr, |way| way.source));
     if source[0] == 127 && !crate::net::is_local_addr_in(config, dst) && !group {
         return Err(EINVAL);
     }
-    Ok(source)
+    Ok((source, wish))
 }
 
 /// poll(2)'s events for a datagram socket. An error waiting in the error queue

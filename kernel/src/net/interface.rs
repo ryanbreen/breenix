@@ -12,6 +12,11 @@
 //! does (RFC 1122 section 3.3.4.2, the strong model). With one port none of this makes
 //! a difference.
 //!
+//! What the sender wishes of the way is a `Wish`. A socket makes it, once, and it goes
+//! with the datagram or the connection down to the driver, beside the source and the
+//! destination that the header has: each look-up on the way, for the size of a segment
+//! too or after a translation, is made with that one.
+//!
 //! Errors are the errnos Linux returned for the same request, observed in a
 //! container and recorded in `tools/net-host-tests/src/interface_checks.rs`.
 
@@ -464,6 +469,28 @@ impl Hop {
     }
 }
 
+/// What the sender of a packet wishes of its way, beside its source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wish {
+    /// The interface that it leaves by: the one that its socket is bound to or that the
+    /// send names, or the zone of an IPv6 address.
+    pub by: Option<Link>,
+    /// Only to a host that no router leads to (MSG_DONTROUTE).
+    pub near: bool,
+}
+
+impl From<Option<Link>> for Wish {
+    fn from(by: Option<Link>) -> Self {
+        Self { by, near: false }
+    }
+}
+
+impl From<Link> for Wish {
+    fn from(by: Link) -> Self {
+        Some(by).into()
+    }
+}
+
 /// Whom a packet goes to on the interface of its way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toward {
@@ -634,9 +661,13 @@ impl NetConfig {
                 && self.locals.as_slice().iter().any(|local| local.broadcast == addr)
     }
 
-    /// How a packet from `src` to `dst` leaves, if it can. `src` is 0.0.0.0 while its
-    /// sender has no address, and `by` the interface that the sender names, if it does.
-    pub fn way(&self, src: [u8; 4], dst: [u8; 4], by: Option<Link>) -> Option<Way> {
+    /// How a packet from `src` to `dst` leaves, if it can as its sender wishes. `src` is
+    /// 0.0.0.0 while the sender has no address.
+    pub fn way(&self, src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> Option<Way> {
+        self.way_as(src, dst, wish.into())
+    }
+
+    fn way_as(&self, src: [u8; 4], dst: [u8; 4], Wish { by, near }: Wish) -> Option<Way> {
         let from = |own: [u8; 4]| if src == ANY { own } else { src };
         if self.is_local(dst) {
             let here = self.loops() && by.is_none_or(|by| by == Link::Loopback);
@@ -647,6 +678,7 @@ impl NetConfig {
             return Some(Way { link, source: from(own), toward: Toward::All });
         }
         if dst[0] & 0xf0 == 0xe0 {
+            // Its hosts are on the link, wherever a router leads.
             let link = by.or_else(|| self.hop(src, dst, None, false)?.link).filter(|link| self.is_up(*link))?;
             if link == Link::Loopback && !self.loops() {
                 return None;
@@ -654,7 +686,7 @@ impl NetConfig {
             let own = if link == Link::Loopback { LOCALHOST } else { self.speaks_as(link) };
             return Some(Way { link, source: from(own), toward: Toward::Group });
         }
-        let hop = self.hop(src, dst, by, false)?;
+        let hop = self.hop(src, dst, by, near)?;
         let next = if hop.is_near() { dst } else { hop.gateway };
         Some(Way { link: hop.link?, source: from(hop.source), toward: Toward::Next(next) })
     }
@@ -676,7 +708,9 @@ impl NetConfig {
         }
         let cut = |hop: &Hop| hop.link.is_some_and(|link| !self.is_linked(link));
         if cut(best) {
-            best = matching.find(|hop| !cut(hop)).unwrap_or(best);
+            // Only another port stands in for one without a link, and a refusal stands.
+            let stands_in = |hop: &&Hop| !cut(hop) && hop.link().is_none_or(Link::is_port);
+            best = matching.find(stands_in).unwrap_or(best);
         }
         let link = best.link?;
         let own = self.link_of(src).filter(|own| own.is_port() && link.is_port() && *own != link);
@@ -1122,8 +1156,9 @@ impl Table {
     }
 
     /// Add an address beside those the interface has, for the network with its
-    /// netmask.
-    pub fn add_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
+    /// netmask. Returns whether this takes a port from DHCP: beside a lease it does
+    /// not, and without one the port has its address by hand now.
+    pub fn add_address(&mut self, request: &AddressRequest) -> Result<bool, i32> {
         let AddressRequest { link, ip, mask, broadcast, label, peer } = *request;
         let (mask, peer) = (mask.unwrap_or(ALL_ONES), peer.unwrap_or(ip));
         if ip[0] == 0 || ip[0] >= 224 || !contiguous(mask) {
@@ -1143,7 +1178,8 @@ impl Table {
         self.addresses.place(self.addresses.len(), address)?;
         self.connect(address);
         self.refresh();
-        Ok(())
+        let alias = text(&label).contains(&b':');
+        Ok(link.is_port() && !alias && self.own_address(link).is_none())
     }
 
     /// Give an address that is there the request's broadcast address. One that

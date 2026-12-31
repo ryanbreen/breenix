@@ -28,6 +28,13 @@ without a link does not count while another port has one, however long its prefi
 metric is. Of routes with the same prefix, the one by the port that has the source
 address goes first, and then the one with the lowest metric.
 
+What the sender wishes of the way, a port or only a host on the link (`MSG_DONTROUTE`), is one
+value, `interface::Wish`. The socket makes it, and it goes with the datagram or the connection down
+to the driver: the size of a segment, the first SYN, and a packet that the firewall has
+translated are all looked up with that one. Nothing is sent from an address that the machine no
+longer has, whether its lease ran out or it was deleted. A send from it gets `EADDRNOTAVAIL`, and an
+established TCP connection ends with `ETIMEDOUT` once its retries are over.
+
 When two ports have a lease, both have the routes of their leases. The first one that gets
 a default route has the metric 0, and the next one 100. A port keeps its metric while the machine
 runs, also when its lease ends and it gets another, so the other port takes over when the first

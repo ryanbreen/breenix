@@ -12,7 +12,8 @@
 //! interface of its own (`net::ports`), in the order of the PCI functions, with
 //! or without a cable. The first whose PHY reports link at handoff attaches at
 //! driver initialization, with interrupts off; the others attach in their
-//! network threads, so that no boot waits for them. What fails there is tried again.
+//! network threads, so that no boot waits for them. What fails there is tried a few
+//! times more, and then the port is left alone until the machine's next start.
 //!
 //! No port waits for another: each has its thread, its lock, and its registers. The
 //! thread alone uses the PHY, without the lock, since an MDIO transaction takes much
@@ -45,6 +46,7 @@
 
 mod phy;
 mod carrier;
+mod hold;
 mod regs;
 
 use alloc::vec::Vec;
@@ -99,8 +101,6 @@ const PCI_CAP_EXPRESS: u8 = 0x10;
 /// (Section 7, "Device Reset Procedure", step 11, p. 147).
 const BOOTCODE_TIMEOUT_MS: u64 = 10_000;
 const LINK_TIMEOUT_MS: u64 = 15_000;
-/// The wait before a port is attached again, which doubles up to 32 times this.
-const RETRY_MS: u64 = 10_000;
 #[cfg(not(feature = "testing"))]
 const CENSUS_TIMEOUT_MS: u64 = 60_000;
 /// One port, in the order in which the functions were found.
@@ -108,7 +108,7 @@ struct Slot {
     /// Its MAC address, known from driver initialization on.
     mac: Once<[u8; 6]>,
     /// The port, or its function, from driver initialization until its thread
-    /// starts.
+    /// takes it.
     waiting: Mutex<Option<Waiting>>,
     /// The port in service: its link has been up once.
     port: Mutex<Option<Port>>,
@@ -128,6 +128,16 @@ struct Slot {
 enum Waiting {
     Attached(Port),
     Found(Function),
+}
+
+impl Waiting {
+    /// Nobody will take care of it. A function that has not attached has no memory of
+    /// this machine's to write to.
+    fn stop(self) {
+        if let Self::Attached(port) = self {
+            port.stop();
+        }
+    }
 }
 
 static SLOTS: [Slot; MAX_PORTS] = [const {
@@ -214,8 +224,8 @@ impl fmt::Display for Bdf {
 /// One zeroed, physically contiguous page reachable through the physical
 /// memory map. x86 DMA is cache-coherent, so the cacheable mapping is used.
 ///
-/// A port keeps its pages for the rest of the boot. One is dropped only when a port
-/// is not attached, before the controller has been given its address.
+/// Dropping one gives it back, so a controller that has been given its address must
+/// have stopped (`hold::Held`).
 struct DmaPage {
     phys: u64,
     virt: usize,
@@ -428,6 +438,15 @@ impl Function {
         }
     }
 
+    /// Stop the function: a reset stops its DMA engines, its MAC, and its
+    /// interrupts, and the bootcode's answer says that it was carried out. Without
+    /// that the function may run on, though it is told not to use the bus.
+    fn stop(&self) -> Result<(), &'static str> {
+        let stopped = self.reset();
+        self.set_command(self.command() & !PCI_COMMAND_BUS_MASTER);
+        stopped.map(|_| ())
+    }
+
     /// MAC address 0 as the bootcode loaded it from NVRAM (Section 6, "MAC
     /// Address Setup/Configuration", Table 36, p. 136).
     fn mac_address(&self) -> Result<[u8; 6], &'static str> {
@@ -465,19 +484,37 @@ impl Function {
     }
 }
 
-/// An attached port: its function, its rings and buffers in host memory, and
-/// the driver's ring indices.
-struct Port {
-    f: Function,
-    slot: usize,
-    vector: u8,
-    mac: [u8; 6],
+/// The rings and buffers of a port in host memory.
+struct Memory {
     status: DmaPage,
     send_ring: DmaPage,
     std_ring: DmaPage,
     return_ring: DmaPage,
     rx_buffers: Vec<DmaPage>,
     tx_buffers: Vec<DmaPage>,
+}
+
+impl Memory {
+    fn allocate() -> Result<Self, &'static str> {
+        Ok(Self {
+            status: DmaPage::allocate()?,
+            send_ring: DmaPage::allocate()?,
+            std_ring: DmaPage::allocate()?,
+            return_ring: DmaPage::allocate()?,
+            rx_buffers: DmaPage::several(RX_BUFFERS)?,
+            tx_buffers: DmaPage::several(SEND_RING_ENTRIES as usize)?,
+        })
+    }
+}
+
+/// An attached port: its function, its rings and buffers, and the driver's ring
+/// indices.
+struct Port {
+    f: Function,
+    slot: usize,
+    vector: u8,
+    mac: [u8; 6],
+    memory: hold::Held<Memory>,
     tx_reported: bool,
     rx_reported: bool,
     rx_irq_baseline: u64,
@@ -500,6 +537,11 @@ impl Port {
     fn attach(f: &Function, slot: usize) -> Result<Self, &'static str> {
         let asic = f.config_read(PCI_MISC_HOST_CONTROL) >> 16;
         let phy_id = f.phy_id()?;
+        // Keep a positive handoff observation across the warm MAC reset.
+        // If the optional sample fails, setup can still assess the live PHY.
+        let negotiated_at_handoff = f.phy_negotiated_at_handoff().unwrap_or(false);
+        let bootcode_ms = f.reset()?;
+        // After the first step that fails, so that a port that never attaches fills no log.
         log::info!(
             "[bcm5720] found {} rev {} asic {:#06x} phy {:#010x} at address {}",
             f.bdf(),
@@ -508,24 +550,18 @@ impl Port {
             phy_id,
             f.phy
         );
-        // Keep a positive handoff observation across the warm MAC reset.
-        // If the optional sample fails, setup can still assess the live PHY.
-        let negotiated_at_handoff = f.phy_negotiated_at_handoff().unwrap_or(false);
-        let bootcode_ms = f.reset()?;
         log::info!("[bcm5720] reset complete: the bootcode answered in {bootcode_ms} ms");
         let mac = f.mac_address()?;
+        let memory = Memory::allocate()?;
+        // The last that can fail: from here on the controller has the memory.
+        let vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot], "bcm5720")?;
 
         let mut port = Self {
             f: f.clone(),
             slot,
-            vector: 0,
+            vector,
             mac,
-            status: DmaPage::allocate()?,
-            send_ring: DmaPage::allocate()?,
-            std_ring: DmaPage::allocate()?,
-            return_ring: DmaPage::allocate()?,
-            rx_buffers: DmaPage::several(RX_BUFFERS)?,
-            tx_buffers: DmaPage::several(SEND_RING_ENTRIES as usize)?,
+            memory: hold::Held::new(memory),
             tx_reported: false,
             rx_reported: false,
             rx_irq_baseline: 0,
@@ -539,10 +575,19 @@ impl Port {
             tx_ring_full: 0,
             rx_last_error_flags: 0,
         };
-        // The last that can fail: from here on the controller has the pages.
-        port.vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot], "bcm5720")?;
         port.initialize();
         Ok(port)
+    }
+
+    /// Stop a port that is not in service. Its memory is given back when the
+    /// controller confirms that, and stays taken for good when it does not.
+    fn stop(self) {
+        SLOTS[self.slot].irq_regs.store(0, Ordering::Release);
+        let stopped = self.f.stop();
+        if let Err(error) = stopped {
+            log::warn!("[bcm5720] {}: not stopped, and its memory stays taken: {error}", self.f.bdf());
+        }
+        self.memory.end(stopped.is_ok());
     }
 
     /// Configure the PHY and let the port receive. After a failure it can be called
@@ -606,8 +651,8 @@ impl Port {
         f.write32(STD_RING_REPLENISH_THRESHOLD, 0x19);
         // 15-16. The standard producer ring's control block; its NIC address
         //        keeps its default on this family. The jumbo ring is not used.
-        f.write32(STD_RING_RCB + RCB_HOST_HIGH as usize, self.std_ring.high());
-        f.write32(STD_RING_RCB + RCB_HOST_LOW as usize, self.std_ring.low());
+        f.write32(STD_RING_RCB + RCB_HOST_HIGH as usize, self.memory.std_ring.high());
+        f.write32(STD_RING_RCB + RCB_HOST_LOW as usize, self.memory.std_ring.low());
         f.write32(
             STD_RING_RCB + RCB_LENGTH_FLAGS as usize,
             (STD_RING_ENTRIES << RCB_MAX_LEN_SHIFT) | (RX_BUFFER_SIZE << RCB_MAX_FRAME_SHIFT),
@@ -625,8 +670,8 @@ impl Port {
         //     Block" and "Host-Based Send Ring", pp. 108-109); the other send rings
         //     are disabled.
         f.write32(MBOX_SEND_PRODUCER, 0);
-        f.mem_write(NIC_SEND_RCB + RCB_HOST_HIGH, self.send_ring.high());
-        f.mem_write(NIC_SEND_RCB + RCB_HOST_LOW, self.send_ring.low());
+        f.mem_write(NIC_SEND_RCB + RCB_HOST_HIGH, self.memory.send_ring.high());
+        f.mem_write(NIC_SEND_RCB + RCB_HOST_LOW, self.memory.send_ring.low());
         f.mem_write(
             NIC_SEND_RCB + RCB_LENGTH_FLAGS,
             SEND_RING_ENTRIES << RCB_MAX_LEN_SHIFT,
@@ -645,8 +690,8 @@ impl Port {
                 RCB_FLAG_RING_DISABLED,
             );
         }
-        f.mem_write(NIC_RETURN_RCB + RCB_HOST_HIGH, self.return_ring.high());
-        f.mem_write(NIC_RETURN_RCB + RCB_HOST_LOW, self.return_ring.low());
+        f.mem_write(NIC_RETURN_RCB + RCB_HOST_HIGH, self.memory.return_ring.high());
+        f.mem_write(NIC_RETURN_RCB + RCB_HOST_LOW, self.memory.return_ring.low());
         f.mem_write(
             NIC_RETURN_RCB + RCB_LENGTH_FLAGS,
             RETURN_RING_ENTRIES << RCB_MAX_LEN_SHIFT,
@@ -698,8 +743,8 @@ impl Port {
         f.write32(HC_RX_MAX_FRAMES_DURING_INT, 0x05);
         f.write32(HC_TX_MAX_FRAMES_DURING_INT, 0x05);
         // 38. Where the status block goes.
-        f.write32(HC_STATUS_BLOCK_HIGH, self.status.high());
-        f.write32(HC_STATUS_BLOCK_LOW, self.status.low());
+        f.write32(HC_STATUS_BLOCK_HIGH, self.memory.status.high());
+        f.write32(HC_STATUS_BLOCK_LOW, self.memory.status.low());
         // 39. Host coalescing on. The low three bits of the MSI data come from
         //     Host Coalescing Mode bits 6:4 (Section 11, "MSI", p. 240), so
         //     they carry the vector's own.
@@ -819,17 +864,17 @@ impl Port {
     /// Write standard ring entry `slot` to describe receive buffer `buffer`
     /// (Section 4, Table 11, p. 79, in the word order of Table 67).
     fn describe_receive_buffer(&self, slot: u32, buffer: usize) {
-        let page = &self.rx_buffers[buffer];
+        let page = &self.memory.rx_buffers[buffer];
         let base = slot as usize * RX_BD_WORDS;
-        self.std_ring.set_word(base, page.high());
-        self.std_ring.set_word(base + 1, page.low());
-        self.std_ring
+        self.memory.std_ring.set_word(base, page.high());
+        self.memory.std_ring.set_word(base + 1, page.low());
+        self.memory.std_ring
             .set_word(base + 2, ((buffer as u32) << 16) | RX_BUFFER_SIZE);
-        self.std_ring.set_word(base + 3, 0);
-        self.std_ring.set_word(base + 4, 0);
-        self.std_ring.set_word(base + 5, 0);
-        self.std_ring.set_word(base + 6, 0);
-        self.std_ring.set_word(base + 7, buffer as u32);
+        self.memory.std_ring.set_word(base + 3, 0);
+        self.memory.std_ring.set_word(base + 4, 0);
+        self.memory.std_ring.set_word(base + 5, 0);
+        self.memory.std_ring.set_word(base + 6, 0);
+        self.memory.std_ring.set_word(base + 7, buffer as u32);
     }
 
     fn post_receive_buffers(&mut self) {
@@ -855,7 +900,7 @@ impl Port {
             self.tx_ring_full += 1;
             return Err("send ring full");
         }
-        let tx_buffer = &self.tx_buffers[self.send_producer as usize];
+        let tx_buffer = &self.memory.tx_buffers[self.send_producer as usize];
         // SAFETY: this slot's page is no longer owned by the controller.
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -865,13 +910,13 @@ impl Port {
             );
         }
         let base = self.send_producer as usize * SEND_BD_WORDS;
-        self.send_ring.set_word(base, tx_buffer.high());
-        self.send_ring.set_word(base + 1, tx_buffer.low());
-        self.send_ring.set_word(
+        self.memory.send_ring.set_word(base, tx_buffer.high());
+        self.memory.send_ring.set_word(base + 1, tx_buffer.low());
+        self.memory.send_ring.set_word(
             base + 2,
             ((frame.len() as u32) << 16) | SEND_BD_PACKET_END | SEND_BD_COAL_NOW,
         );
-        self.send_ring.set_word(base + 3, 0);
+        self.memory.send_ring.set_word(base + 3, 0);
         self.send_producer = (self.send_producer + 1) % SEND_RING_ENTRIES;
         fence(Ordering::SeqCst);
         self.f.write32(MBOX_SEND_PRODUCER, self.send_producer);
@@ -881,7 +926,7 @@ impl Port {
     /// The send consumer index from the status block (Section 4, Table 14,
     /// p. 84: word 4, bits 31:16).
     fn send_consumer(&self) -> u32 {
-        self.status.word(4) >> 16
+        self.memory.status.word(4) >> 16
     }
 
     /// One bounded return-ring drain (guide Section 11, pp. 231-234).
@@ -892,7 +937,7 @@ impl Port {
 
     fn drain(&mut self, output: &mut [u8], report: bool) -> Option<usize> {
         self.f.write32(MBOX_INTERRUPT_0, 1);
-        self.status.set_word(0, self.status.word(0) & !STATUS_WORD_UPDATED);
+        self.memory.status.set_word(0, self.memory.status.word(0) & !STATUS_WORD_UPDATED);
         fence(Ordering::SeqCst);
         if report && !self.tx_reported && self.send_consumer() != 0
             && self.f.read32(STAT_OUT_BROADCAST) != 0 {
@@ -901,22 +946,22 @@ impl Port {
             SENT.post_again("[bcm5720] frame sent: controller consumed and MAC counted the broadcast");
         }
         for _ in 0..RETURN_RING_ENTRIES {
-            let produced = self.status.word(4) & 0xffff;
+            let produced = self.memory.status.word(4) & 0xffff;
             fence(Ordering::Acquire);
             if self.return_consumer == produced % RETURN_RING_ENTRIES {
                 self.f.write32(MBOX_INTERRUPT_0, 0);
                 let _ = self.f.read32(MBOX_INTERRUPT_0);
                 // A status update concurrent with rearm must schedule a drain
                 // even if its interrupt was cleared by the mailbox write.
-                if self.status.word(0) & STATUS_WORD_UPDATED != 0 {
+                if self.memory.status.word(0) & STATUS_WORD_UPDATED != 0 {
                     crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
                 }
                 return None;
             }
             let base = self.return_consumer as usize * RX_BD_WORDS;
-            let buffer = (self.return_ring.word(base + 2) >> 16) as usize;
-            let length = (self.return_ring.word(base + 2) & 0xffff) as usize;
-            let flags = self.return_ring.word(base + 3) & 0xffff;
+            let buffer = (self.memory.return_ring.word(base + 2) >> 16) as usize;
+            let length = (self.memory.return_ring.word(base + 2) & 0xffff) as usize;
+            let flags = self.memory.return_ring.word(base + 3) & 0xffff;
             self.return_consumer = (self.return_consumer + 1) % RETURN_RING_ENTRIES;
             if buffer >= RX_BUFFERS {
                 self.rx_errored += 1;
@@ -934,11 +979,11 @@ impl Port {
                 // SAFETY: the checked length fits the DMA buffer and output; the ring
                 // descriptor owns this buffer until it is reposted below.
                 unsafe { core::ptr::copy_nonoverlapping(
-                    self.rx_buffers[buffer].virt as *const u8,
+                    self.memory.rx_buffers[buffer].virt as *const u8,
                     output.as_mut_ptr(), length - 4); }
             } else {
                 self.rx_errored += 1;
-                self.rx_last_error_flags = self.return_ring.word(base + 5);
+                self.rx_last_error_flags = self.memory.return_ring.word(base + 5);
             }
             self.describe_receive_buffer(self.std_producer, buffer);
             self.std_producer = (self.std_producer + 1) % STD_RING_ENTRIES;
@@ -984,8 +1029,8 @@ impl Port {
         // Release both guards before using the logger.
         let snapshot = with_port(slot, |port| (
             port.interrupts(),
-            port.status.word(0), port.status.word(4), port.f.read32(MBOX_INTERRUPT_0),
-            port.status.word(4) & 0xffff, port.return_consumer,
+            port.memory.status.word(0), port.memory.status.word(4), port.f.read32(MBOX_INTERRUPT_0),
+            port.memory.status.word(4) & 0xffff, port.return_consumer,
             port.std_producer, port.rx_errored, port.rx_last_error_flags,
             port.f.read32(STAT_IN_OCTETS), port.f.read32(STAT_IN_DISCARDS),
             port.f.read32(RX_BD_INITIATOR_MODE), port.f.read32(RX_MAC_MODE),
@@ -1010,9 +1055,10 @@ impl Port {
         }
     }
 
-    /// The port of `waiting`, started. A step that fails is tried again, less and
-    /// less often: the port is an interface, which a passing failure must not leave
-    /// without a driver.
+    /// The port of `waiting`, started. A step that fails is tried a few times again,
+    /// less and less often: the port is an interface, which a passing failure must not
+    /// leave without a driver. After that the card is left alone, and this only
+    /// answers what an administrator asks of the DHCP client.
     fn started(mut waiting: Waiting, slot: usize, interface: Link, mac: [u8; 6]) -> Self {
         let mut failures = 0;
         loop {
@@ -1028,12 +1074,14 @@ impl Port {
                 },
                 Err((function, error)) => (Waiting::Found(function), error),
             };
-            let again = RETRY_MS << failures.min(5);
             failures += 1;
-            log::warn!(
-                "[bcm5720] port {slot}: attach failed, {failures} times: {error}; again in {} s",
-                again / 1000
-            );
+            let Some(again) = hold::next_try(failures) else {
+                log::warn!("[bcm5720] port {slot}: not attached in {failures} tries, and left alone until the next start: {error}");
+                waiting.stop();
+                loop {
+                    Self::wait(interface, mac, LINK_TIMEOUT_MS);
+                }
+            };
             Self::wait(interface, mac, again);
         }
     }
@@ -1073,9 +1121,12 @@ impl Port {
 
     /// Bring the port of `slot` into service, and maintain its DHCP
     /// configuration.
-    fn run(slot: usize, waiting: Waiting) {
-        let Some(interface) = ports::of(ports::Card::Bcm5720(slot as u8)) else { return };
-        let Some(mac) = mac_address(slot) else { return };
+    fn run(slot: usize) {
+        let Some(waiting) = SLOTS[slot].waiting.lock().take() else { return };
+        let (Some(interface), Some(mac)) = (ports::of(ports::Card::Bcm5720(slot as u8)), mac_address(slot)) else {
+            log::warn!("[bcm5720] port {slot} is no interface, since the machine has too many");
+            return waiting.stop();
+        };
         let mut port = Self::started(waiting, slot, interface, mac);
         // The thread's own, for the PHY and for what follows its link.
         let f = port.f.clone();
@@ -1182,6 +1233,9 @@ impl Port {
                 log::warn!("[dhcp] no lease acquired; interface remains unconfigured");
                 Self::report_failure(slot, &f, "DHCP");
                 carrier.unsettle();
+                // A switch can drop what is sent just after the link came up.
+                dhcp::ask_at_once(interface);
+                continue;
             }
             if let Some(lease) = lease.filter(|_| !leased) {
                 leased = true;
@@ -1371,9 +1425,16 @@ pub fn init() -> usize {
 /// and interrupts are enabled.
 pub fn start_networking() {
     for (number, slot) in SLOTS.iter().enumerate().take(count()) {
-        let Some(waiting) = slot.waiting.lock().take() else { continue };
-        if let Err(error) = crate::task::kthread::kthread_run(move || Port::run(number, waiting), "kbcm5720") {
-            log::warn!("[bcm5720] port {number}: network thread not started: {error:?}");
+        if slot.waiting.lock().is_none() {
+            continue;
+        }
+        let started = hold::employ(
+            || crate::task::kthread::kthread_run(move || Port::run(number), "kbcm5720").map(|_| ()),
+            || slot.waiting.lock().take(),
+            Waiting::stop,
+        );
+        if let Err(error) = started {
+            log::warn!("[bcm5720] port {number}: network thread not started, so the port is stopped: {error:?}");
         }
     }
 }

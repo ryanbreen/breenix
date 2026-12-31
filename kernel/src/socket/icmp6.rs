@@ -16,9 +16,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
-use super::addr6::{bindable, link_by, marks, source_for};
+use super::addr6::{bindable, link_by, marks, source_for, Name, Way};
 use super::datagram::{
-    forgets_errors, forgets_paths, named, poll_bits, scope_of, takes_from, too_big, Arrival, ErrorQueue,
+    forgets_errors, forgets_paths, named, poll_bits, takes_from, too_big, Arrival, ErrorQueue,
     PacketQueue, Report, Wants, MSG_ERRQUEUE,
 };
 use super::icmp::{self, enter, free_ident, Registry};
@@ -64,6 +64,8 @@ struct State {
     source: Addr,
     /// The peer and the port connect(2) was given, which ICMPv6 does not use.
     peer: Option<(Addr, u16)>,
+    /// The peer's `Way::zone`.
+    zone: Option<Link>,
     /// A datagram socket's identifier, once it has one.
     ident: Option<u16>,
     /// The ICMPv6 types that a raw socket does not want: bit `type % 32` of word
@@ -81,6 +83,7 @@ impl State {
             local: UNSPECIFIED,
             source: UNSPECIFIED,
             peer: None,
+            zone: None,
             ident: None,
             unwanted: [0; 8],
             checksum_at: None,
@@ -346,12 +349,14 @@ impl ProtoOps for Icmp6Sock {
             let dst = if addr == UNSPECIFIED { LOOPBACK } else { addr };
             let local = self.with_state(|s| s.local);
             let sticky = sk.common.with_opts(|o| o.sticky);
-            let (source, _) = source_for(sk, &dst, scope_id, local, sticky, 0)?;
+            let (source, wish) = source_for(sk, &dst, scope_id, local, sticky, 0)?;
+            let way = Way { src: source.into(), dst: dst.into(), wish };
             if !self.raw {
                 self.identify(sk)?;
             }
             self.with_state(|s| {
                 s.peer = Some((dst, port));
+                s.zone = way.zone();
                 s.source = source;
             });
         }
@@ -372,19 +377,20 @@ impl ProtoOps for Icmp6Sock {
         if !self.raw && (msg.data.len() < MESSAGE_HEADER || msg.data[..2] != [ECHO_REQUEST, 0]) {
             return Err(EINVAL);
         }
-        let (local, peer) = self.with_state(|s| (s.local_ip(), s.peer));
+        let (local, peer, zone) = self.with_state(|s| (s.local_ip(), s.peer, s.zone));
         let (dst, scope_id) = match &msg.dest {
             Some(addr) => {
                 let (addr, _, scope_id) = parts(addr)?;
                 (addr, scope_id)
             }
             None => {
-                let (addr, _) = peer.ok_or(EDESTADDRREQ)?;
-                (addr, scope_of(&addr, link_by(local.into())))
+                let (addr, port) = peer.ok_or(EDESTADDRREQ)?;
+                (addr, Name::kept(addr.into(), port, zone).scope_id)
             }
         };
         let info = msg.control6.info.or_else(|| sk.common.with_opts(|o| o.sticky));
-        let (src, by) = source_for(sk, &dst, scope_id, local, info, msg.flags)?;
+        let (src, wish) = source_for(sk, &dst, scope_id, local, info, msg.flags)?;
+        let way = Way { src: src.into(), dst: dst.into(), wish };
         let next = sk.protocol as u8;
         let built;
         let message = match self.with_state(|s| s.checksum_at) {
@@ -398,12 +404,12 @@ impl ProtoOps for Icmp6Sock {
             }
             None => msg.data,
         };
-        let marks = marks(sk, dst.into(), &msg.control6, by);
+        let marks = marks(sk, &way, &msg.control6);
         let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
         let sent = inet6::output(&src, &dst, next, marks, message, sender)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
-            too_big(sk, (src.into(), by), (dst.into(), 0), |report| {
+            too_big(sk, &way, 0, |report| {
                 self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             });
         }
@@ -453,9 +459,9 @@ impl ProtoOps for Icmp6Sock {
     }
 
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        let (local, peer) = self.with_state(|s| (s.local_ip(), s.peer));
+        let (peer, zone) = self.with_state(|s| (s.peer, s.zone));
         let (addr, port) = peer.ok_or(ENOTCONN)?;
-        Ok(named(true, addr.into(), port, link_by(local.into())))
+        Ok(named(true, addr.into(), port, zone.unwrap_or(Link::FIRST)))
     }
 
     fn poll(&self, sk: &Socket) -> u16 {

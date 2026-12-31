@@ -333,9 +333,10 @@ pub fn run_due() -> Option<u64> {
         // To the link alone, for each router on it to look at (RFC 2113), with
         // the precedence of network control.
         let alert = Options::ROUTER_ALERT;
-        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, link: Some(link), loops: false, seen: None };
+        let fields = Fields { ttl: 1, tos: 0xc0, options: &alert, wish: link.into(), loops: false, seen: None };
         // It is not from another port's address: RFC 3376 section 4.2.13 has 0.0.0.0 for
-        // a port without one. Without a way out it is lost, as on a wire.
+        // a port without one, before its lease too. Without a way out it is lost, as on a
+        // wire.
         let from = super::config().address_on(link).unwrap_or_default();
         let _ = super::ip_output_as(from, to, PROTOCOL_IGMP, fields, &bytes, pmtu::PROBE);
     }

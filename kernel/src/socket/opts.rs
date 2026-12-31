@@ -31,11 +31,12 @@ use alloc::sync::Arc;
 
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
+use super::addr6::scoped;
 use super::datagram::mtu_info;
 use super::{groups4, groups6};
 use super::object::{OptBuf, Socket};
 use super::paths6;
-use crate::net::interface::{self, Link, IFNAMSIZ};
+use crate::net::interface::{self, Link, Wish, IFNAMSIZ};
 use crate::net::inet6::{self, Fit};
 use crate::net::ip::Ip;
 use crate::net::ip_options::{self, Options};
@@ -352,6 +353,13 @@ impl SockOpts {
             path_follower: 0,
             keep: Keepalive::DEFAULT,
         }
+    }
+
+    /// What each of the socket's packets wishes of its way. A send, or the peer's
+    /// address, can name an interface when these options do not.
+    pub fn wish(&self) -> Wish {
+        let by = self.device.or_else(|| self.sticky.and_then(|info| info.link));
+        Wish { by, near: self.dontroute }
     }
 
     /// How the socket's IPv6 packets meet an MTU too small for them.
@@ -1036,18 +1044,19 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         // The path MTU to a connected socket's peer, whatever the socket has a
         // packet be.
         if matches!(name, IPV6_MTU | IPV6_PATHMTU) {
-            let SockAddr::Inet6 { addr, port, .. } = sk.ops().peer_name(sk)? else {
+            let SockAddr::Inet6 { addr, port, scope_id } = sk.ops().peer_name(sk)? else {
                 return Err(ENOTCONN);
             };
-            let (mode, mode4, by) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc, o.device));
+            let (mode, mode4, mut wish) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc, o.wish()));
+            wish.by = wish.by.or_else(|| scoped(scope_id));
             let local = own_address(sk)?;
             let mtu = match Ip::from(addr).as_v4() {
-                Some(v4) => crate::net::path_mtu(local.v4_part(), v4, by, mode4),
-                None => inet6::path_mtu(Some(&local.as_v6()), &addr, by, Fit { mode, most: u32::MAX }),
+                Some(v4) => crate::net::path_mtu(local.v4_part(), v4, wish, mode4),
+                None => inet6::path_mtu(Some(&local.as_v6()), &addr, wish, Fit { mode, most: u32::MAX }),
             };
             match name {
                 IPV6_MTU => out.put_int(mtu as i32),
-                _ => out.put(&mtu_info(&addr, port, inet6::way(Some(&local.as_v6()), &addr, by), mtu)),
+                _ => out.put(&mtu_info(&addr, port, inet6::way(Some(&local.as_v6()), &addr, wish), mtu)),
             }
             return Ok(());
         }
@@ -1076,8 +1085,8 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
             _ => None,
         };
         let addr = peer.ok_or(ENOTCONN)?;
-        let (mode, by) = sk.common.with_opts(|o| (o.pmtudisc, o.device));
-        out.put_int(crate::net::path_mtu(own_address(sk)?.v4_part(), addr, by, mode) as i32);
+        let (mode, wish) = sk.common.with_opts(|o| (o.pmtudisc, o.wish()));
+        out.put_int(crate::net::path_mtu(own_address(sk)?.v4_part(), addr, wish, mode) as i32);
         return Ok(());
     }
     if ipv4 {

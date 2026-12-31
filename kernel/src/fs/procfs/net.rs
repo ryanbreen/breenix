@@ -29,11 +29,12 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
     let room = 256 * (1 + MAX_PORTS) + 80 * servers.len() + crate::net::inet6::SEARCH_LINE + 1;
     text.try_reserve_exact(room).map_err(|_| -12)?;
     // A machine has the addresses set by hand that it needs once a port with a link
-    // does, or when nothing asks for a lease. A server that two leases name is there
+    // has one, or when nothing asks for a lease. A server that two leases name is there
     // once.
+    let config = crate::net::config();
     let dhcp = |link| crate::net::dhcp::lease(link).is_some() || crate::net::dhcp::configuration_required(link);
     let fixed = !dhcp(Link::FIRST) && !ports::links().any(dhcp)
-        || ports::links().any(|link| ports::linked(link) && !dhcp(link));
+        || ports::links().any(|link| ports::linked(link) && !dhcp(link) && config.address_on(link).is_some());
     text.push_str(if fixed { "#MANUAL\n" } else { "#PROTO: DHCP\n" });
     let row = |text: &mut String, kind: &str, [a, b, c, d]: [u8; 4]| {
         let start = text.len();

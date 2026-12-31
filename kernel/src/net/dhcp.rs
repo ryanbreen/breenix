@@ -236,6 +236,14 @@ pub fn maintain(link: Link, mac: [u8; 6], carrier: bool) {
     }
 }
 
+/// Have the client of `link` try again at its next turn, instead of ten seconds
+/// after an attempt that nobody answered.
+pub fn ask_at_once(link: Link) {
+    if let Some(port) = port(link) {
+        port.next_attempt.store(0, Ordering::Release);
+    }
+}
+
 /// When `maintain` next has something to do for `link` without a request or a
 /// change of the link: monotonic nanoseconds, and none when no time brings it work.
 pub fn next_turn(link: Link) -> Option<u64> {
@@ -502,7 +510,9 @@ impl Port {
             }
             sent?;
         } else {
-            super::ip_output(src, dst, ipv4::PROTOCOL_UDP, ipv4::DEFAULT_TTL, &datagram).ok()?;
+            // By this client's port, though another may lead to the server too.
+            let fields = ipv4::Fields { wish: self.link.into(), ..ipv4::DEFAULT_TTL.into() };
+            super::ip_output(src, dst, ipv4::PROTOCOL_UDP, fields, &datagram).ok()?;
         }
         counters::count(Mib::UdpOutDatagrams);
         Some(())
@@ -762,7 +772,7 @@ impl Port {
             // The message may wait for the server's hardware address, and cannot be
             // sent once the address is gone.
             let deadline = now().saturating_add(1_000_000_000);
-            while !super::resolved(lease.ip_addr, lease.server) && now() < deadline {
+            while !super::resolved(lease.ip_addr, lease.server, self.link) && now() < deadline {
                 let _ = super::process_rx_budgeted(64);
                 super::between_rx_polls();
             }

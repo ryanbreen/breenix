@@ -12,7 +12,7 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::addr6::{check_bind, link_by, marks, way, Asked, Name, Way};
 use super::datagram::{
-    forgets_errors, forgets_paths, hears, named, poll_bits, takes_from, too_big, way_out, Arrival,
+    forgets_errors, forgets_paths, hears, named, poll_bits, takes_from, too_big, wish, Arrival,
     ErrorQueue, PacketQueue, Refused, Report, Sending, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
@@ -79,6 +79,8 @@ pub struct Returned<'a> {
 pub struct UdpState {
     local: Option<(Bound, u16)>,
     peer: Option<(Ip, u16)>,
+    /// The peer's `Way::zone`.
+    zone: Option<Link>,
     source: Option<Ip>,
     autobound: bool,
     /// Its binding's number (`Binding`), while it has one.
@@ -95,6 +97,7 @@ impl UdpState {
         Self {
             local: None,
             peer: None,
+            zone: None,
             source: None,
             autobound: false,
             number: 0,
@@ -614,11 +617,12 @@ impl ProtoOps for UdpSock {
                 let name = Name::of(sk, addr)?;
                 let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
                 let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
-                let Way { src, dst, .. } = connect_way(&config, sk, &name, local)?;
+                let way = connect_way(&config, sk, &name, local)?;
                 self.ensure_bound(sk)?;
                 crate::socket::udp::with_locked_masked(self, |s| {
-                    s.peer = Some((dst, name.port));
-                    s.source = Some(src);
+                    s.peer = Some((way.dst, name.port));
+                    s.zone = way.zone();
+                    s.source = Some(way.src);
                 });
             }
         }
@@ -633,7 +637,7 @@ impl ProtoOps for UdpSock {
         // concurrent send/connect calls cannot append using a stale destination.
         let plan = |s: &mut UdpState, config: &NetConfig| {
             let to = if let Some(cork) = &s.cork {
-                Name::kept(cork.header.way.dst, cork.header.dst_port, cork.header.way.src)
+                Name::kept(cork.header.way.dst, cork.header.dst_port, cork.header.way.zone())
             } else if let Some(dest) = &msg.dest {
                 let name = Name::of(sk, dest)?;
                 if name.port == 0 {
@@ -642,22 +646,17 @@ impl ProtoOps for UdpSock {
                 name
             } else {
                 let (addr, port) = s.peer.ok_or(EDESTADDRREQ)?;
-                Name::kept(addr, port, s.source.unwrap_or(addr))
+                Name::kept(addr, port, s.zone)
             };
             let asked =
                 Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
             let wildcard = Ip::any(sk.family == AF_INET6);
             let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
-            let link = match (&msg.info, &msg.control6.info) {
-                (Some(info), _) => info.link,
-                (None, info) => info.and_then(|info| info.link),
-            };
-            let by = way.dst.as_v4().map_or(way.by, |dst| way_out(sk, dst, link));
             let header = Header {
                 way,
                 src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
                 dst_port: to.port,
-                marks: marks(sk, way.dst, &msg.control6, by),
+                marks: marks(sk, &way, &msg.control6),
             };
             let most = payload_max(way.dst);
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
@@ -726,7 +725,7 @@ impl ProtoOps for UdpSock {
         match result {
             Ok(()) => count(dst, Mib::UdpOutDatagrams),
             Err(ENOBUFS) => count(dst, Mib::UdpSndbufErrors),
-            Err(EMSGSIZE) => too_big(sk, (header.way.src, header.marks.by), (dst, header.dst_port), |report| {
+            Err(EMSGSIZE) => too_big(sk, &header.way, header.dst_port, |report| {
                 with_locked_masked(self, |s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             }),
             Err(_) => {}
@@ -795,9 +794,9 @@ impl ProtoOps for UdpSock {
         Ok(named(v6, addr, port, link_by(addr)))
     }
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
-        let (peer, source) = crate::socket::udp::with_locked_masked(self, |s| (s.peer, s.source));
+        let (peer, zone) = crate::socket::udp::with_locked_masked(self, |s| (s.peer, s.zone));
         let (addr, port) = peer.ok_or(ENOTCONN)?;
-        Ok(named(sk.family == AF_INET6, addr, port, link_by(source.unwrap_or(addr))))
+        Ok(named(sk.family == AF_INET6, addr, port, zone.unwrap_or(Link::FIRST)))
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
@@ -838,7 +837,7 @@ fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Resul
             return Err(EACCES);
         }
         // `way` finds one to a group its interface.
-        let leads = || config.way([0; 4], v4, sk.common.device()).is_some();
+        let leads = || config.way([0; 4], v4, wish(sk, v4, None, 0)).is_some();
         if !name.addr.is_any() && !is_multicast(v4) && !leads() {
             return Err(ENETUNREACH);
         }

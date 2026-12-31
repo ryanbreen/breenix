@@ -12,7 +12,7 @@ use super::datagram::{on_link_only, scope_of, source_for as source_for_v4};
 use super::object::Socket;
 use super::opts::MULTICAST_HOPS_DEFAULT;
 use crate::net::inet6;
-use crate::net::interface::{Link, NetConfig};
+use crate::net::interface::{Link, NetConfig, Wish};
 use crate::net::ip::Ip;
 use crate::net::ipv4::is_multicast;
 use crate::net::ipv6::{self, Addr, Marks, LOOPBACK, UNSPECIFIED};
@@ -48,10 +48,11 @@ impl Name {
         }
     }
 
-    /// The name of a peer that the socket at `local` already has.
-    pub fn kept(addr: Ip, port: u16, local: Ip) -> Self {
-        let scope_id = if addr.is_v4() { 0 } else { scope_of(&addr.as_v6(), link_by(local)) };
-        Self { addr, port, scope_id }
+    /// The name of a peer that the socket already has, whose address is of the `zone`
+    /// (`Way::zone`) if that tells it from another link's.
+    pub fn kept(addr: Ip, port: u16, zone: Option<Link>) -> Self {
+        let zone = zone.filter(|_| !addr.is_v4());
+        Self { addr, port, scope_id: zone.map_or(0, |link| scope_of(&addr.as_v6(), link)) }
     }
 
     /// The host this names as a destination, for a socket at `local`: its
@@ -79,7 +80,7 @@ fn agreed(links: &[Option<Link>]) -> Result<Option<Link>, i32> {
 }
 
 /// The link of a nonzero `sin6_scope_id`.
-fn scoped(scope_id: u32) -> Option<Link> {
+pub fn scoped(scope_id: u32) -> Option<Link> {
     i32::try_from(scope_id).ok().and_then(crate::net::link_of)
 }
 
@@ -90,13 +91,20 @@ pub fn link_by(local: Ip) -> Link {
     link.unwrap_or_else(inet6::usual)
 }
 
-/// Where a send goes from and to.
+/// Where a send goes from and to, and by which way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Way {
     pub src: Ip,
     pub dst: Ip,
-    /// The interface an IPv6 packet leaves by, if the send or the socket names it.
-    pub by: Option<Link>,
+    pub wish: Wish,
+}
+
+impl Way {
+    /// The interface that `dst` is of, when another host can have that address on
+    /// another one. A connected socket keeps it with its peer.
+    pub fn zone(&self) -> Option<Link> {
+        self.wish.by.filter(|link| !self.dst.is_v4() && scope_of(&self.dst.as_v6(), *link) != 0)
+    }
 }
 
 /// What a send says about its way, beyond the destination.
@@ -124,8 +132,8 @@ pub fn way(
         if local.is_v4() {
             return Err(ENETUNREACH);
         }
-        let (src, by) = source_for(sk, &dst.as_v6(), to.scope_id, local.as_v6(), info6(), asked.flags)?;
-        return Ok(Way { src: src.into(), dst, by });
+        let (src, wish) = source_for(sk, &dst.as_v6(), to.scope_id, local.as_v6(), info6(), asked.flags)?;
+        return Ok(Way { src: src.into(), dst, wish });
     };
     let mut over = asked.info.copied();
     let mut from = local.as_v4();
@@ -139,13 +147,13 @@ pub fn way(
         }
     }
     let from = from.ok_or(ENETUNREACH)?;
-    let src = source_for_v4(config, sk, v4, from, asked.flags, over.as_ref())?;
-    Ok(Way { src: src.into(), dst, by: None })
+    let (src, wish) = source_for_v4(config, sk, v4, from, asked.flags, over.as_ref())?;
+    Ok(Way { src: src.into(), dst, wish })
 }
 
-/// The address to send from, and the interface if one is named, to `dst`, whose `sin6_scope_id` is `scope_id`,
-/// for a socket at `local` (`::` while unbound) and a send with `flags` and
-/// IPV6_PKTINFO `info`.
+/// The address to send from, and what the packet wishes of its way, to `dst`, whose
+/// `sin6_scope_id` is `scope_id`, for a socket at `local` (`::` while unbound) and a send
+/// with `flags` and IPV6_PKTINFO `info`.
 pub fn source_for(
     sk: &Socket,
     dst: &Addr,
@@ -153,7 +161,7 @@ pub fn source_for(
     local: Addr,
     info: Option<PktInfo6>,
     flags: u32,
-) -> Result<(Addr, Option<Link>), i32> {
+) -> Result<(Addr, Wish), i32> {
     let group = ipv6::is_multicast(dst);
     if *dst == UNSPECIFIED {
         return Err(ENETUNREACH);
@@ -182,7 +190,7 @@ pub fn source_for(
             Some(source) if ipv6::is_link_local(&source) => Err(ENETUNREACH),
             Some(source) => Ok(source),
         };
-        return Ok((source?, None));
+        return Ok((source?, Wish::default()));
     }
     let named = named
         .or_else(|| group.then(|| sk.common.with_opts(|o| o.multicast_if)).flatten())
@@ -197,15 +205,16 @@ pub fn source_for(
             (scoped, _) => scoped.ok_or(ENETUNREACH)?,
         })
     };
+    let wish = Wish { by: link, near: on_link_only(sk, flags) };
     // Its own addresses are reached by `lo` too, but one of a link by that link.
-    let own = inet6::here(source.as_ref(), dst, link).is_some();
+    let own = inet6::here(source.as_ref(), dst, wish).is_some();
     let on = match link {
         Some(Link::Loopback) => own && !ipv6::is_link_local(dst),
         Some(link) => inet6::is_on(link),
         None if group => inet6::on(),
         None => true,
     };
-    if !on || !own && !group && !inet6::reaches(dst, link, on_link_only(sk, flags)) {
+    if !on || !own && !group && !inet6::reaches(source.as_ref(), dst, wish) {
         return Err(ENETUNREACH);
     }
     let source = match source {
@@ -214,9 +223,9 @@ pub fn source_for(
         Some(LOOPBACK) => Err(EINVAL),
         Some(source) if inet6::is_own(&source) => Ok(source),
         Some(_) => Err(EADDRNOTAVAIL),
-        None => inet6::source_to(dst, link).ok_or(EADDRNOTAVAIL),
+        None => inet6::source_to(dst, wish).ok_or(EADDRNOTAVAIL),
     };
-    Ok((source?, link))
+    Ok((source?, wish))
 }
 
 /// Whether an IPv6 socket may be bound to `addr`: `::`, `::1`, or one of an
@@ -259,27 +268,28 @@ pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
 
 const SOCK_DGRAM: u16 = 2;
 
-/// The hop limit and the traffic class of a packet to `dst` by the interface `by`, if
-/// one is named: what the send asked for, and otherwise what the socket's options say.
-/// An IPv4 packet has a time to live and a type of service in their place.
-pub fn marks(sk: &Socket, dst: Ip, control: &Control6, by: Option<Link>) -> Marks {
+/// The hop limit and the traffic class of a packet that goes `way`: what the send asked
+/// for, and otherwise what the socket's options say. An IPv4 packet has a time to live
+/// and a type of service in their place.
+pub fn marks(sk: &Socket, way: &Way, control: &Control6) -> Marks {
+    let &Way { src, dst, wish } = way;
     sk.common.with_opts(|o| {
         if dst.is_v4() {
             let ttl = if is_multicast(dst.v4_part()) { o.multicast_ttl4 } else { o.ttl };
             return Marks {
                 hop_limit: control.ttl.unwrap_or(ttl),
                 traffic_class: control.tos.unwrap_or(o.tos),
-                by,
+                wish,
             };
         }
         let group = ipv6::is_multicast(&dst.as_v6());
         let hops = if group { Some(o.multicast_hops) } else { o.hops };
-        let link = || inet6::way(None, &dst.as_v6(), by);
+        let link = || inet6::way(Some(&src.as_v6()), &dst.as_v6(), wish);
         let default = || if group { MULTICAST_HOPS_DEFAULT } else { inet6::hop_limit(link()) };
         Marks {
             hop_limit: control.hop_limit.unwrap_or(hops).unwrap_or_else(default),
             traffic_class: control.traffic_class.unwrap_or(Some(o.traffic_class)).unwrap_or(0),
-            by,
+            wish,
         }
     })
 }

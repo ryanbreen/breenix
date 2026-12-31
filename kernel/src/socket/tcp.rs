@@ -23,6 +23,7 @@ use super::datagram::named;
 use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{IPPROTO_TCP, TCP_NODELAY};
 use super::wait::{now_ns, wait_until};
+use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
 use crate::memory::oom::with_memory;
@@ -168,7 +169,7 @@ impl TcpSock {
             TcpSockState::Listening { .. } => return Err(errno::EISCONN),
         };
         let at = bound.map_or_else(|| wildcard(sk), |(at, _)| at);
-        let Way { src: from, dst, by } = way(sk, to, at.addr)?;
+        let Way { src: from, dst, wish } = way(sk, to, at.addr)?;
         let port = match bound {
             Some((_, port)) => port,
             None => {
@@ -183,7 +184,7 @@ impl TcpSock {
         // The connection takes over the binding, or the socket keeps it.
         let ends = Ends { at, port, from, remote: (dst, to.port) };
         let opened =
-            tcp::tcp_connect_socket(ends, pid, IpFields { by, ..fields(sk) }, rcvbuf, inner.claim_now(sk));
+            tcp::tcp_connect_socket(ends, pid, IpFields { wish, ..fields(sk) }, rcvbuf, inner.claim_now(sk));
         let conn = match opened {
             Ok(conn) => conn,
             Err(error) => {
@@ -208,10 +209,10 @@ impl TcpSock {
         // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
         let deadline = sk.common.rcv_deadline();
         let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
-        let peer = name(sk, conn.remote_ip, conn.remote_port, conn.local_ip);
         // Preserve the options used for this handshake even if the listener
         // changed them while the connection waited in the accept queue.
         let (marks, rcvbuf) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
+        let peer = peer(sk, &conn, marks.wish.by);
         match Socket::new_child(sk, SocketProto::Tcp(TcpSock::connected(conn))) {
             Ok(socket) => {
                 socket.common.with_opts(|o| {
@@ -556,7 +557,7 @@ fn fields(sk: &Socket) -> IpFields {
         hops: o.hops,
         traffic_class: o.traffic_class & !ECN,
         fit: o.fit(),
-        by: o.device,
+        wish: o.wish(),
     })
 }
 
@@ -789,7 +790,8 @@ impl ProtoOps for TcpSock {
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         match self.state() {
             TcpSockState::Connected(conn) if tcp::tcp_has_peer(&conn) => {
-                Ok(name(sk, conn.remote_ip, conn.remote_port, conn.local_ip))
+                let by = tcp::tcp_inherited_options(&conn).and_then(|(marks, _)| marks.wish.by);
+                Ok(peer(sk, &conn, by))
             }
             _ => Err(errno::ENOTCONN),
         }
@@ -877,18 +879,24 @@ fn name(sk: &Socket, addr: Ip, port: u16, local: Ip) -> SockAddr {
     named(sk.family == AF_INET6, addr, port, addr6::link_by(local))
 }
 
+/// The name of the peer of `conn`, whose segments leave by the interface `by` if it has
+/// one of its own.
+fn peer(sk: &Socket, conn: &ConnectionId, by: Option<Link>) -> SockAddr {
+    let link = by.unwrap_or_else(|| addr6::link_by(conn.local_ip));
+    named(sk.family == AF_INET6, conn.remote_ip, conn.remote_port, link)
+}
+
 /// Where a connect to `to` goes from and to, for a socket at `local`. For an
-/// IPv4 socket at no address, net/tcp.rs chooses the one to send from.
+/// IPv4 socket, net/tcp.rs looks whether there is such a way, and chooses the address
+/// to send from while it has none.
 fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.family == AF_INET6 {
         return addr6::way(&crate::net::config(), sk, to, local, &Asked::default());
     }
-    let (dst, by) = (to.addr.v4_part(), sk.common.device());
-    let near = || crate::net::config().way([0; 4], dst, by).is_some_and(|way| way.is_near(dst));
-    if sk.common.with_opts(|o| o.dontroute) && !to.addr.is_any() && !near() {
-        return Err(errno::ENETUNREACH);
-    }
-    Ok(Way { src: local, dst: to.addr, by })
+    let mut wish = sk.common.with_opts(|o| o.wish());
+    // 0.0.0.0 is on no link.
+    wish.near &= !to.addr.is_any();
+    Ok(Way { src: local, dst: to.addr, wish })
 }
 
 /// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is

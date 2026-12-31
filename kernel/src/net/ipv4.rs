@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
 use super::firewall::{self, Goes, Journey, Pass, Seen};
-use super::interface::Link;
+use super::interface::{Link, Wish};
 use super::ip_options::Options;
 use super::ipv6::Marks;
 use super::{forward, icmp, igmp, parts};
@@ -51,8 +51,7 @@ pub struct Fields<'a> {
     /// As IP_OPTIONS has them: a source route's first address is not the
     /// destination yet, and this host is in no record.
     pub options: &'a Options,
-    /// The interface that it leaves by, if its sender names one.
-    pub link: Option<Link>,
+    pub wish: Wish,
     /// Whether this host's members of the group have it too.
     pub loops: bool,
     /// The connection that the firewall sends it about.
@@ -62,7 +61,7 @@ pub struct Fields<'a> {
 impl From<Marks> for Fields<'_> {
     fn from(marks: Marks) -> Self {
         let (ttl, tos) = (marks.hop_limit, marks.traffic_class);
-        Self { ttl, tos, options: &Options::NONE, link: marks.by, loops: true, seen: None }
+        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None }
     }
 }
 

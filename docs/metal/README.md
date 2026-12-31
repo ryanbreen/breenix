@@ -296,10 +296,12 @@ specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide
 
 - **Which ports attach.** Each function attaches, with or without a link at handoff, and is an interface: `eth0` is
   the first PCI function and `eth1` the second. A thread of each port waits for its first link, and one without a
-  cable makes no other wait. An attach that fails is tried again after 10 s, and then after twice as long each
-  time, up to 320 s. The thread reads the PHY without the lock that receive and transmit take, since an MDIO
-  transaction takes much longer than a frame. Whether the reset of one function disturbs the link of the other has
-  not been measured.
+  cable makes no other wait. An attach that fails is tried again after 10, 20, 40, and 80 s. After the fifth
+  the port is left alone until the next start, and the log says so. A port for which no thread can be made is
+  stopped, and the log says that too. The memory of a port that has started is given back only
+  once the card has confirmed its reset, and is kept for good if it does not. The thread reads
+  the PHY without the lock that receive and transmit take, since an MDIO transaction takes much longer than a
+  frame. Whether the reset of one function disturbs the link of the other has not been measured.
 - **Reset.** The guide's device reset procedure, including its handshake with the controller's bootcode through
   the firmware mailbox in internal memory: the driver writes the magic value before the core-clock reset and
   waits for the bootcode's answer. The management firmware's routing bits in the EMAC and Mode Control registers

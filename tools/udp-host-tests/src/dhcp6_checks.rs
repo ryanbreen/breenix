@@ -1,7 +1,7 @@
 //! The DHCPv6 client through the kernel's own files (RFC 8415): these checks play
 //! the server, and the router whose flags have it asked.
 use super::inet6_checks::*;
-use super::router6_checks::{advert, hear, search, ROUTER};
+use super::router6_checks::{advert, hear, search, NEAR, ROUTER};
 use super::tests::serial;
 use crate::net::dhcp::Request;
 use crate::net::ipv6::{self, Addr};
@@ -162,7 +162,7 @@ fn a_lease_is_taken_renewed_and_lost() {
     assert!(!inet6::is_own(&NEXT), "it is checked first");
     (0..3).for_each(|_| after(1000));
     assert!(inet6::is_own(&NEXT));
-    assert!(!inet6::reaches(&LEASED, None, true), "who else is on the link is the router's to say");
+    assert!(!inet6::reaches(None, &LEASED, NEAR), "who else is on the link is the router's to say");
     assert_eq!(servers()[0], Some(NAMES));
     let mut domains = Vec::new();
     inet6::domains(|domain| domains.push(domain.as_str().to_owned()));
