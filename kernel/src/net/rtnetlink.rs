@@ -739,47 +739,42 @@ fn delete_route(request: &Request) -> Result<(), Refusal> {
 // Neighbors
 
 fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
-    let one = if request.dumps() {
-        if wants_proxies(request) {
-            return Ok(());
+    if request.dumps() {
+        if !wants_proxies(request) {
+            list_neighbors(family(request), &mut |row| row.write(answer, request))?;
         }
-        None
-    } else {
-        let ask = NeighborRequest::read(request)?;
-        link(ask.index)?;
-        Some(ask)
+        return Ok(());
+    }
+    let ask = NeighborRequest::read(request)?;
+    let link = link(ask.index)?;
+    let found = match ask.ip.as_v4() {
+        Some(ip) => arp::entry(link, &ip).map(NeighborRow::from),
+        None => inet6::neighbor(link, &ask.ip.as_v6()).map(|entry| listed6(link, entry)),
     };
-    let mut found = false;
-    list_neighbors(family(request), &mut |row| {
-        if one.is_none_or(|one| (one.index, one.ip) == (row.index, row.ip)) {
-            row.write(answer, request);
-            found = true;
-        }
-    })?;
-    if one.is_some() && !found { Err(ENOENT.into()) } else { Ok(()) }
+    found.ok_or(ENOENT)?.write(answer, request);
+    Ok(())
+}
+
+impl From<arp::Entry> for NeighborRow {
+    fn from(entry: arp::Entry) -> Self {
+        let state = ndisc::nud(entry.state);
+        Self { index: entry.link.index(), ip: entry.ip.into(), mac: entry.mac, state, router: false }
+    }
+}
+
+/// `entry`, a neighbor of `link`'s.
+fn listed6(link: Link, entry: ndisc::Listed) -> NeighborRow {
+    let ndisc::Listed { addr, mac, state, router } = entry;
+    NeighborRow { index: link.index(), ip: addr.into(), mac, state, router }
 }
 
 /// The neighbors of `family`, 0 for each.
 fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) -> Result<(), i32> {
     for link in control::names().links().filter(|_| family != AF_INET6) {
-        let four = arp::entries(link)?.into_iter().map(|entry| NeighborRow {
-            index: link.index(),
-            ip: entry.ip.into(),
-            mac: entry.mac,
-            state: ndisc::nud(entry.state),
-            router: false,
-        });
-        four.for_each(&mut *each);
+        arp::entries(link)?.into_iter().map(NeighborRow::from).for_each(&mut *each);
     }
     for link in control::names().links().filter(|link| family != AF_INET && *link != Link::Loopback) {
-        let six = inet6::neighbors(link)?.into_iter().map(|entry| NeighborRow {
-            index: link.index(),
-            ip: entry.addr.into(),
-            mac: entry.mac,
-            state: entry.state,
-            router: entry.router,
-        });
-        six.for_each(&mut *each);
+        inet6::neighbors(link)?.into_iter().map(|entry| listed6(link, entry)).for_each(&mut *each);
     }
     Ok(())
 }

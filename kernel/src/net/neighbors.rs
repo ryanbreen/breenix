@@ -16,6 +16,7 @@
 //! finds its neighbor among them in a few steps.
 
 use alloc::boxed::Box;
+use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -47,6 +48,8 @@ pub const KNOWN: usize = 1024;
 /// The most of them that are on the heap, on all links and of IPv4 and IPv6 together: a
 /// little more than 1 MiB.
 const ON_HEAP: usize = 8192;
+/// The most entries of a link: those that answered, and those that are asked for.
+pub const MOST: usize = KNOWN + ROOM;
 static PLACES: AtomicUsize = AtomicUsize::new(0);
 
 /// One of the `ON_HEAP`, until it is dropped.
@@ -202,6 +205,21 @@ impl From<Lack> for TxError {
             Lack::Room => TxError::NoHost,
             Lack::Heap => TxError::NoBufs,
         }
+    }
+}
+
+/// A list of what `copy` finds under its lock. That copies all there is when the list has room
+/// for it, and nothing otherwise, and returns how many there are. The memory is taken between
+/// two calls, when others can come, so in the end there is room for the `MOST` that can be.
+pub fn list<T>(mut copy: impl FnMut(&mut Vec<T>) -> usize) -> Result<Vec<T>, TryReserveError> {
+    let (mut list, mut tries) = (Vec::new(), 0);
+    loop {
+        let count = copy(&mut list);
+        if count <= list.capacity() {
+            return Ok(list);
+        }
+        tries += 1;
+        list.try_reserve_exact(if tries < 3 { count } else { count.max(MOST) })?;
     }
 }
 
@@ -454,13 +472,15 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
     }
 
     /// The entry for `addr`, whose hardware address is `mac` if it had none: `Stale` then,
-    /// and with no use yet if it is new. What waits for it can go. None when there is no place
-    /// for it, which one that is set by hand (`by_hand`), was asked for by a socket, or is
-    /// named by `keeps`, as the gateways are, takes from another one.
+    /// and with no use yet if it is new. What waits for it can go. None without any hardware
+    /// address for it, or when there is no place for it, which one that is set by hand
+    /// (`by_hand`), was asked for by a socket, or is named by `keeps`, as the gateways are,
+    /// takes from another one. One that was asked for does without a place, unless it is set
+    /// by hand: those that are asked for come and go.
     pub fn entry(
         &mut self,
         addr: &A,
-        mac: [u8; 6],
+        mac: Option<[u8; 6]>,
         by_hand: bool,
         now: u64,
         keeps: impl Fn(&A) -> bool,
@@ -469,7 +489,10 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
         if let Some(at @ (At::First(_) | At::More(_))) = at {
             return self.at(at);
         }
-        let wanted = by_hand || keeps(addr) || at.and_then(|at| self.at(at)).is_some_and(|asked| asked.by_socket);
+        let asked = at.and_then(|at| self.at(at));
+        let wanted = by_hand || keeps(addr) || asked.as_ref().is_some_and(|asked| asked.by_socket);
+        // One that answered has its address, and keeps it.
+        let mac = if asked.is_some_and(|asked| !asked.is_incomplete()) { None } else { Some(mac?) };
         let free = self.free(addr).or_else(|| {
             let spare = self.spare(wanted, now, keeps)?;
             self.take(spare);
@@ -477,18 +500,20 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
         });
         let Some(free) = free else {
             // One that was asked for, and answered, stays among those.
-            let neighbor = self.at(at?)?;
-            if neighbor.is_incomplete() {
-                neighbor.move_to(mac);
+            let at = at.filter(|_| !by_hand)?;
+            if let Some(mac) = mac {
+                self.at(at)?.move_to(mac);
                 self.soonest = 0;
             }
-            return self.at(at?);
+            return self.at(at);
         };
         let mut neighbor = at.and_then(|at| self.take(at)).unwrap_or(Neighbor::new(*addr));
         if neighbor.pending.is_some() {
             self.soonest = 0;
         }
-        neighbor.move_to(mac);
+        if let Some(mac) = mac {
+            neighbor.move_to(mac);
+        }
         match free {
             Free::First(at) => Some(self.first[at].insert(neighbor)),
             Free::More(at, place, room) => {
@@ -502,7 +527,7 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
     /// whether that is news. A stranger without a place is not remembered (`entry`).
     pub fn learn(&mut self, addr: &A, mac: [u8; 6], now: u64, keeps: impl Fn(&A) -> bool) -> bool {
         let new = self.get(addr).is_none_or(Neighbor::is_incomplete);
-        let Some(neighbor) = self.entry(addr, mac, false, now, keeps) else { return false };
+        let Some(neighbor) = self.entry(addr, Some(mac), false, now, keeps) else { return false };
         if neighbor.state == State::Permanent {
             return false;
         }
@@ -513,8 +538,9 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
         new || moved
     }
 
-    /// Make room to ask for one more, and give what waited for the one that had it.
-    fn make_room(&mut self, by_socket: bool, now: u64) -> Result<Waited<P>, Lack> {
+    /// Make room to ask for one more, and give what waited for the one that had it, which is
+    /// none that `keeps` names.
+    fn make_room(&mut self, by_socket: bool, now: u64, keeps: impl Fn(&A) -> bool) -> Result<Waited<P>, Lack> {
         let others = self.asked.iter().filter(|neighbor| !neighbor.by_socket).count();
         // Each of the others' has its place, and a new one of theirs takes only one of these.
         let theirs = !by_socket && others >= ROOM_FOR_OTHERS;
@@ -522,22 +548,28 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
             self.asked.try_reserve(1).map_err(|_| Lack::Heap)?;
             return Ok([const { None }; PENDING]);
         }
-        let (at, longest) = self
+        let (at, _) = self
             .asked
             .iter()
             .enumerate()
-            .filter(|(_, neighbor)| !(theirs && neighbor.by_socket))
+            .filter(|(_, neighbor)| now >= neighbor.since_ms.saturating_add(ANSWER_MS))
+            .filter(|(_, neighbor)| !(theirs && neighbor.by_socket) && !keeps(&neighbor.addr))
             .min_by_key(|(_, neighbor)| neighbor.since_ms)
             .ok_or(Lack::Room)?;
-        if now < longest.since_ms.saturating_add(ANSWER_MS) {
-            return Err(Lack::Room);
-        }
         Ok(waited(self.asked.swap_remove(at).pending))
     }
 
     /// Send `packet` to `addr`, for a socket (`by_socket`) or as this host's answer, or
-    /// another's. It may set a deadline (`next_due`) even when it goes now.
-    pub fn send(&mut self, addr: &A, packet: P, by_socket: bool, now: u64) -> Sent<P> {
+    /// another's. It may set a deadline (`next_due`) even when it goes now. One that `keeps`
+    /// names is not given up to ask for `addr`.
+    pub fn send(
+        &mut self,
+        addr: &A,
+        packet: P,
+        by_socket: bool,
+        now: u64,
+        keeps: impl Fn(&A) -> bool,
+    ) -> Sent<P> {
         self.sends += 1;
         let sends = self.sends;
         let at = self.position(addr);
@@ -558,7 +590,7 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
             return Sent::Held(queue.hold(packet, share), [const { None }; PENDING]);
         }
         let Ok(mut queue) = Box::try_new(Queue::new()) else { return Sent::Refused(packet, Lack::Heap) };
-        let gone = match self.make_room(by_socket, now) {
+        let gone = match self.make_room(by_socket, now, keeps) {
             Ok(gone) => gone,
             Err(lack) => return Sent::Refused(packet, lack),
         };
@@ -571,12 +603,15 @@ impl<A: Copy + Ord, P: Waits, const N: usize> Neighbors<A, P, N> {
         Sent::Held(None, gone)
     }
 
-    /// The hardware address for a packet to `addr` now, and when `poll` has something to do for
-    /// that neighbor. None when it is not known.
-    pub fn lookup(&mut self, addr: &A, now: u64) -> Option<([u8; 6], Option<u64>)> {
+    /// The hardware address for a packet to `addr` now, of a socket or not (`by_socket`), and
+    /// when `poll` has something to do for that neighbor. None when it is not known.
+    pub fn lookup(&mut self, addr: &A, by_socket: bool, now: u64) -> Option<([u8; 6], Option<u64>)> {
         self.sends += 1;
         let sends = self.sends;
         let neighbor = self.find(addr)?;
+        if by_socket && !neighbor.by_socket {
+            neighbor.by_socket = true;
+        }
         let (mac, due) = (neighbor.used_at(now, sends)?, neighbor.due());
         self.note(due);
         Some((mac, due))

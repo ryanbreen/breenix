@@ -13,9 +13,9 @@ use super::arp_pending::{self, Waiting};
 use super::interface::{Link, NetConfig, MAX_PORTS, MAX_TUNNELS};
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::nd_timer;
-use super::neighbors::{Neighbor, Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
+use super::neighbors::{self, Neighbor, Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
 use super::netdevice::{ATF_COM, ATF_PERM};
-use crate::syscall::errno::{ENOBUFS, ENOMEM};
+use crate::syscall::errno::{EINVAL, ENOBUFS, ENOMEM};
 
 /// ARP hardware type for Ethernet
 pub const ARP_HTYPE_ETHERNET: u16 = 1;
@@ -225,8 +225,8 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
     }
 
     // Always learn from ARP packets (update cache with sender info). A probe has no
-    // address of the sender's yet (RFC 5227 section 1.1).
-    if arp.sender_ip != [0; 4] {
+    // address of the sender's yet (RFC 5227 section 1.1). No host has the hardware address 0.
+    if arp.sender_ip != [0; 4] && arp.sender_mac != [0; 6] {
         let answers = arp.operation == ARP_OP_REPLY && config.answers_for(link, arp.target_ip);
         if update_cache(&config, link, &arp.sender_ip, &arp.sender_mac, answers) {
             super::notices::changed();
@@ -288,14 +288,18 @@ fn update_cache(config: &NetConfig, link: Link, ip: &[u8; 4], mac: &[u8; 6], ans
     news == Some(true)
 }
 
-/// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent.
+/// Set an entry by hand (SIOCSARP). ENOBUFS when no more may be permanent, or there is no
+/// place for it.
 pub fn set(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), i32> {
+    if *mac == [0; 6] {
+        return Err(EINVAL);
+    }
     let (config, now) = (super::config(), now_ms());
     let set = on(link, |neighbors| {
         if permanent && neighbors.permanent_beside(ip) >= MAX_PERMANENT {
             return Err(ENOBUFS);
         }
-        let entry = neighbors.entry(ip, *mac, true, now, |ip| config.leads_by(link, *ip)).ok_or(ENOBUFS)?;
+        let entry = neighbors.entry(ip, Some(*mac), true, now, |ip| config.leads_by(link, *ip)).ok_or(ENOBUFS)?;
         entry.move_to(*mac);
         entry.state = if permanent { State::Permanent } else { State::Reachable { until: now + REACHABLE_MS } };
         Ok(())
@@ -316,20 +320,21 @@ pub fn entry(link: Link, ip: &[u8; 4]) -> Option<Entry> {
 
 /// The entries of `link`, in no order.
 pub fn entries(link: Link) -> Result<Vec<Entry>, i32> {
-    let count = known_on(link, |neighbors| neighbors.iter().count()).unwrap_or(0);
-    let mut list = Vec::new();
-    list.try_reserve_exact(count).map_err(|_| ENOMEM)?;
     let now = now_ms();
-    known_on(link, |neighbors| {
-        list.extend(neighbors.iter().map(|neighbor| Entry::of(link, neighbor, now)).take(count));
-    });
-    Ok(list)
+    let copy = |list: &mut Vec<Entry>, known: &mut OnThis| {
+        let count = known.iter().count();
+        if count <= list.capacity() {
+            list.extend(known.iter().map(|neighbor| Entry::of(link, neighbor, now)));
+        }
+        count
+    };
+    neighbors::list(|list| known_on(link, |known| copy(list, known)).unwrap_or(0)).map_err(|_| ENOMEM)
 }
 
-/// The hardware address for a packet to `ip`. One that nobody confirmed for a while is to
-/// be confirmed.
-pub fn lookup(link: Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
-    let (mac, due) = known_on(link, |neighbors| neighbors.lookup(ip, now_ms()))??;
+/// The hardware address for a packet to `ip`, of a socket or not (`asked`). One that nobody
+/// confirmed for a while is to be confirmed.
+pub fn lookup(link: Link, ip: &[u8; 4], asked: bool) -> Option<[u8; 6]> {
+    let (mac, due) = known_on(link, |neighbors| neighbors.lookup(ip, asked, now_ms()))??;
     if due.is_some() {
         nd_timer::note(due);
     }
@@ -348,8 +353,8 @@ pub fn doubt(link: Link, ip: &[u8; 4]) {
 /// Send `waiting` to `ip` on `link`, for this host (`own`) or another, once its hardware
 /// address is known, which is asked for.
 pub(super) fn send(link: Link, ip: &[u8; 4], waiting: Waiting, own: bool) -> Sent<Waiting> {
-    let now = now_ms();
-    let sent = on(link, |neighbors| match neighbors.send(ip, waiting, own, now) {
+    let (config, now) = (super::config(), now_ms());
+    let sent = on(link, |neighbors| match neighbors.send(ip, waiting, own, now, |ip| config.leads_by(link, *ip)) {
         sent @ Sent::Held(..) => (sent, neighbors.first_question(ip, now), neighbors.next_due()),
         sent => (sent, false, neighbors.next_due()),
     });

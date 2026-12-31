@@ -219,7 +219,7 @@ pub(crate) fn ethernet_up(link: interface::Link) -> bool {
 /// Whether packets from `src` to `dst` have a hardware address to go to.
 fn resolved(src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> bool {
     match with_config(|cfg| cfg.way(src, dst, wish)) {
-        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(link, &hop).is_some(),
+        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(link, &hop, false).is_some(),
         _ => false,
     }
 }
@@ -235,11 +235,11 @@ pub(super) fn doubt(src: ip::Ip, dst: ip::Ip, wish: Wish) {
     }
 }
 
-/// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
-/// end of a TUN has none, and 0 stands for it.
-fn neighbor_mac(link: interface::Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
+/// The hardware address of `ip`, a neighbor on `link`, once it is known, for a packet of a
+/// socket or not (`asked`). The other end of a TUN has none, and 0 stands for it.
+fn neighbor_mac(link: interface::Link, ip: &[u8; 4], asked: bool) -> Option<[u8; 6]> {
     let points = matches!(link, interface::Link::Tunnel(_)) && with_config(|cfg| cfg.points(link));
-    if points { Some([0; 6]) } else { arp::lookup(link, ip) }
+    if points { Some([0; 6]) } else { arp::lookup(link, ip, asked) }
 }
 
 
@@ -1729,7 +1729,7 @@ pub(super) fn send_tcp_fragments(
     if !gathers(link) {
         return Err(BatchError::Unavailable);
     }
-    let dst_mac = arp::lookup(link, &next).ok_or(BatchError::Unavailable)?;
+    let dst_mac = arp::lookup(link, &next, true).ok_or(BatchError::Unavailable)?;
     if !own {
         return Err(BatchError::Refused);
     }
@@ -2470,7 +2470,7 @@ fn send_out(
             return Ok(());
         }
     };
-    let mac = if let Some(mac) = neighbor_mac(link, &next_hop) {
+    let mac = if let Some(mac) = neighbor_mac(link, &next_hop, arp_pending::is_asked(&packets)) {
         mac
     } else {
         if link_mac(link).is_none() {

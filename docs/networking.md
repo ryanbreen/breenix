@@ -482,7 +482,8 @@ An interface remembers 1,024 neighbors of either version that answered. The firs
 memory of their own, and the others, on every interface and of both versions, are at most 8,192,
 which take a little more than 1 MiB. When there is no place or no memory for one more, a neighbor
 that no socket of this host sent to goes first, and then the one that a socket used longest ago. The
-gateways and those that were set by hand to stay never go. A host that only sends something to this
+gateways and those that were set by hand to stay never go, and one that is set by hand gets
+ENOBUFS when each place is taken by those. A host that only sends something to this
 one, as in a sweep, takes no place of a neighbor that a socket uses and that is not stale: it
 is answered, and not remembered.
 
@@ -491,7 +492,7 @@ neighbors, so a program can look for each host of a network with 254 of them at 
 while others reach new hosts. At most 64 of the 256 are for what no socket of this host began:
 packets that it forwards, and its own echo replies, ICMP errors, TCP resets, and answers to a SYN.
 When the room is full, a new address takes the place of the one that has been asked for longest, if
-that had a full second for its answer. All packets that wait, on every interface and of both
+that had a full second for its answer. A gateway's place is not given away. All packets that wait, on every interface and of both
 versions, hold at most 4 MiB, and what no socket began waits only while less than 1 MiB is
 taken. A sender without a place hears at once that the host is unreachable: a program by
 EHOSTUNREACH from its call, a TCP connection by the error that a router would send, and the sender

@@ -15,7 +15,7 @@ use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
 use super::mld::{self, Listener};
-use super::neighbors::{self, Lack, Neighbors, State, Step, Waited, Waits, ASK_MS, REACHABLE_MS};
+use super::neighbors::{self, Lack, Neighbor, Neighbors, State, Step, Waited, Waits, ASK_MS, REACHABLE_MS};
 use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe, FOREVER};
 pub use super::own6::{Own, Status};
 use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
@@ -566,17 +566,24 @@ impl Ndisc {
         self.temporary = temporary;
     }
 
+    fn listed(&self, neighbor: &Neighbor<Addr, Packets>, now: u64) -> Listed {
+        let state = nud(neighbor.state_at(now));
+        Listed {
+            addr: neighbor.addr,
+            mac: (state != NUD_INCOMPLETE).then_some(neighbor.mac),
+            state,
+            router: self.routes.routers(now).any(|router| router.addr == neighbor.addr),
+        }
+    }
+
     /// The neighbors, in no order.
     pub fn neighbors(&self, now: u64) -> impl Iterator<Item = Listed> + '_ {
-        self.neighbors.iter().map(move |neighbor| {
-            let state = nud(neighbor.state_at(now));
-            Listed {
-                addr: neighbor.addr,
-                mac: (state != NUD_INCOMPLETE).then_some(neighbor.mac),
-                state,
-                router: self.routes.routers(now).any(|router| router.addr == neighbor.addr),
-            }
-        })
+        self.neighbors.iter().map(move |neighbor| self.listed(neighbor, now))
+    }
+
+    /// The one of them that is `addr`.
+    pub fn neighbor(&self, addr: &Addr, now: u64) -> Option<Listed> {
+        self.neighbors.get(addr).map(|neighbor| self.listed(neighbor, now))
     }
 
     /// Set a neighbor by hand, for good or until it is found to have changed.
@@ -585,7 +592,7 @@ impl Ndisc {
         if self.bare {
             return Err(EOPNOTSUPP);
         }
-        if ipv6::is_multicast(addr) || *addr == UNSPECIFIED || self.own.find(addr).is_some() {
+        if ipv6::is_multicast(addr) || *addr == UNSPECIFIED || self.own.find(addr).is_some() || mac == [0; 6] {
             return Err(EINVAL);
         }
         match self.neighbors.get(addr) {
@@ -603,7 +610,7 @@ impl Ndisc {
             _ => return Err(EOPNOTSUPP),
         };
         let gateway = |addr: &Addr| self.routes.leads_by(addr, now);
-        let neighbor = self.neighbors.entry(addr, mac, true, now, gateway).ok_or(ENOBUFS)?;
+        let neighbor = self.neighbors.entry(addr, Some(mac), true, now, gateway).ok_or(ENOBUFS)?;
         neighbor.move_to(mac);
         neighbor.state = state;
         Ok(())
@@ -634,7 +641,8 @@ impl Ndisc {
         if self.bare {
             return Sent::Now([0; 6], packets);
         }
-        match self.neighbors.send(&hop, packets, asked, now) {
+        let gateway = |addr: &Addr| self.routes.leads_by(addr, now);
+        match self.neighbors.send(&hop, packets, asked, now, gateway) {
             neighbors::Sent::Now(mac, packets) => Sent::Now(mac, packets),
             // An older one for the same neighbor is lost, as on a wire.
             neighbors::Sent::Held(_, gone) => Sent::Held(gone),
@@ -642,20 +650,20 @@ impl Ndisc {
         }
     }
 
-    /// The hardware address to send a packet from `src` to `dst` now. None
-    /// when it is not known, or `src` may not be used: `send` says which, and
-    /// starts to find it out.
+    /// The hardware address to send a socket's packet from `src` to `dst` now.
+    /// None when it is not known, or `src` may not be used: `send` says which,
+    /// and starts to find it out.
     pub fn known(&mut self, src: &Addr, dst: &Addr, now: u64) -> Option<[u8; 6]> {
-        if self.own.usable(src) { self.known_to(dst, now) } else { None }
+        if self.own.usable(src) { self.known_to(dst, true, now) } else { None }
     }
 
-    /// `known`, for a packet that need not be from this host.
-    pub fn known_to(&mut self, dst: &Addr, now: u64) -> Option<[u8; 6]> {
+    /// `known`, for a packet that need not be from this host, nor a socket's (`asked`).
+    pub fn known_to(&mut self, dst: &Addr, asked: bool, now: u64) -> Option<[u8; 6]> {
         let hop = self.next_hop(dst, now)?;
         if self.bare {
             return Some([0; 6]);
         }
-        self.neighbors.lookup(&hop, now).map(|(mac, _)| mac)
+        self.neighbors.lookup(&hop, asked, now).map(|(mac, _)| mac)
     }
 
     /// Packets to `dst` seem to get lost: ask the neighbor that they go to now.
@@ -818,7 +826,7 @@ impl Ndisc {
             return;
         }
         let gateway = |addr: &Addr| self.routes.leads_by(addr, now);
-        let Some(neighbor) = self.neighbors.entry(&target, changed.unwrap_or_default(), false, now, gateway) else {
+        let Some(neighbor) = self.neighbors.entry(&target, changed, false, now, gateway) else {
             return;
         };
         if let Some(mac) = changed {

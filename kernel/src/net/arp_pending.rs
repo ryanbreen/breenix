@@ -41,17 +41,23 @@ impl Waits for Waiting {
     }
 }
 
-impl Waiting {
-    /// The protocol of what it carries, and that as far as the first packet has it.
-    fn message(&self) -> Option<(u8, &[u8])> {
-        let packet = self.packets.first()?;
-        let header = usize::from(packet.first()? & 0xf) * 4;
-        Some((*packet.get(9)?, packet.get(header..)?))
-    }
+/// The protocol of what `packets`, a datagram or its fragments, carry, and that as far as
+/// the first one has it.
+fn message(packets: &[Vec<u8>]) -> Option<(u8, &[u8])> {
+    let packet = packets.first()?;
+    let header = usize::from(packet.first()? & 0xf) * 4;
+    Some((*packet.get(9)?, packet.get(header..)?))
+}
 
+/// Whether a socket sent `packets`, which are of this host.
+pub(super) fn is_asked(packets: &[Vec<u8>]) -> bool {
+    !message(packets).is_some_and(|(protocol, message)| ip::is_answer(protocol, message))
+}
+
+impl Waiting {
     /// Whether a socket of this host sent it.
     fn is_asked(&self) -> bool {
-        self.forwarded.is_none() && !self.message().is_some_and(|(protocol, message)| ip::is_answer(protocol, message))
+        self.forwarded.is_none() && is_asked(&self.packets)
     }
 }
 
@@ -85,7 +91,7 @@ pub(super) fn enqueue_arp_pending(
         Sent::Refused(waiting, lack) => {
             count_dropped(&waiting);
             let forwarded = waiting.forwarded.is_some();
-            let tcp = !forwarded && waiting.message().is_some_and(|(protocol, _)| protocol == PROTOCOL_TCP);
+            let tcp = !forwarded && message(&waiting.packets).is_some_and(|(protocol, _)| protocol == PROTOCOL_TCP);
             // A connection gets over a want of memory by its timer.
             if forwarded || tcp && lack == Lack::Room {
                 unreachable(waiting);

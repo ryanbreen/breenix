@@ -959,7 +959,7 @@ pub fn pass_on(
     quote: impl FnOnce() -> Option<Forwarded>,
 ) -> Result<(), TxError> {
     let now = now_ms();
-    let known = with_link(link, |nd| (nd.known_to(dst, now), nd.next_due()));
+    let known = with_link(link, |nd| (nd.known_to(dst, false, now), nd.next_due()));
     if let Some((Some(mac), due)) = known {
         nd_timer::note(due);
         return transmit_all(link, &mac, &packets);
@@ -1029,7 +1029,7 @@ pub fn redirect(link: Link, to: &Addr, target: &Addr, dst: &Addr, packet: &[u8])
     let now = now_ms();
     let known = with_link(link, |nd| {
         let from = nd.own().link_local().filter(|own| own.status == Status::Valid).map(|own| own.addr);
-        (from, nd.known_to(target, now).filter(|_| !nd.is_bare()))
+        (from, nd.known_to(target, false, now).filter(|_| !nd.is_bare()))
     });
     let Some((Some(from), mac)) = known else { return };
     let mut message = Vec::new();
@@ -1716,12 +1716,21 @@ pub fn remove_neighbor(link: Link, addr: &Addr) -> Result<(), i32> {
 
 /// The neighbors of `link`.
 pub fn neighbors(link: Link) -> Result<Vec<ndisc::Listed>, i32> {
-    let count = with_link(link, |nd| nd.neighbors(0).count()).unwrap_or(0);
-    let mut list = Vec::new();
-    list.try_reserve_exact(count).map_err(|_| ENOMEM)?;
     let now = now_ms();
-    with_link(link, |nd| list.extend(nd.neighbors(now).take(count)));
-    Ok(list)
+    let copy = |list: &mut Vec<ndisc::Listed>, nd: &mut Ndisc| {
+        let count = nd.neighbors(now).count();
+        if count <= list.capacity() {
+            list.extend(nd.neighbors(now));
+        }
+        count
+    };
+    super::neighbors::list(|list| with_link(link, |nd| copy(list, nd)).unwrap_or(0)).map_err(|_| ENOMEM)
+}
+
+/// The neighbor `addr` of `link`.
+pub fn neighbor(link: Link, addr: &Addr) -> Option<ndisc::Listed> {
+    let now = now_ms();
+    with_link(link, |nd| nd.neighbor(addr, now))?
 }
 
 /// The interface a packet to the unicast address `dst` leaves by, `by` if that is
