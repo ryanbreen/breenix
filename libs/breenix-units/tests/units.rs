@@ -312,8 +312,26 @@ fn services_of_the_table_are_units() {
     assert_eq!(world.ask("restart cron.service", 10), "job crond.service restart done success\nok\n");
     assert_eq!(world.m.asked, ["restart crond"]);
     assert!(world.ask("start sshd.service", 10).contains("masked") || world.state("sshd.service").starts_with("active"));
+    assert!(world.ask("disable runtime=yes -- cron.service", 0).starts_with("failed"));
+    assert!(world.ask("show cron.service", 0).contains("UnitFileState=enabled\n"));
     assert_eq!(world.ask("disable cron.service", 0), "disabled cron.service\nok\n");
     assert!(world.ask("show cron.service", 0).contains("UnitFileState=disabled\n"));
+}
+
+/// A link to a template hangs an instance on the unit: that of the unit, or one with the unit's name.
+#[test]
+fn a_template_is_hung_on_a_template() {
+    let mut world = World::new("hung", &[
+        ("a@.target", "[Unit]"),
+        ("b@.service", "[Service]\nExecStart=/p/stay\n[Install]\nWantedBy=a@.target"),
+        ("graphical.target.wants/b@.service", "-> ../b@.service"),
+        ("a@y.target.wants/b@k.service", "-> ../b@.service"),
+    ]);
+    assert!(world.ask("enable b@.service", 0).starts_with("made"));
+    for (target, services) in [("a@x.target", &["b@x.service"][..]), ("a@y.target", &["b@k.service", "b@y.service"]), ("graphical.target", &["b@graphical.service"])] {
+        world.ask(&format!("start {target}"), 10);
+        for name in services { assert_eq!(world.state(name), "active/running success", "{name}"); }
+    }
 }
 
 #[test]
@@ -328,6 +346,8 @@ fn links_of_unit_files_by_requests() {
     assert!(world.ask("enable b.service", 0).contains("no-install\n"));
     assert!(world.ask("mask b.service", 0).contains("made"));
     assert!(world.ask("start b.service", 0).starts_with("refused b.service masked"));
+    assert!(world.ask("mask rescue.target", 0).contains("made"));
+    assert!(world.ask("set-default rescue.target", 0).starts_with("failed"));
     assert!(world.ask("set-default graphical.target", 0).starts_with("made /etc/systemd/system/default.target"));
     assert!(world.ask("show", 0).contains("DefaultUnit=graphical.target\n"));
     let files = world.ask("list-unit-files", 0);

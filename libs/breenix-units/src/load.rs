@@ -201,7 +201,7 @@ pub fn look(root: &Path) -> Result<Found, String> {
             for link in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
                 // Another file says nothing here.
                 let Ok(to) = fs::read_link(link.path()) else { continue };
-                let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some_and(|name| !name.is_template()));
+                let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some());
                 let Some(name) = name else { continue };
                 count.add(1, unit.len() + name.len())?;
                 // A link that leads to nothing on purpose takes the one of that name in the next folders away.
@@ -472,8 +472,14 @@ impl Loader {
         self.found.of(name).map_or_else(Vec::new, |(_, dropins)| dropins.clone())
     }
 
+    /// What the links in the folders of `name` hang on the unit. One to a template stands for the instance that the unit
+    /// itself is of, and for one with the unit's name if it is of none.
     fn hook(&self, found: &mut Definition, name: &Name) {
-        for (dep, other) in self.found.hooks.get(name.as_str()).into_iter().flatten() { found.depend(*dep, other); }
+        for (dep, other) in self.found.hooks.get(name.as_str()).into_iter().flatten() {
+            let template = Name::new(other).filter(Name::is_template);
+            let own = template.and_then(|template| template.with(found.name.instance().unwrap_or(found.name.prefix())));
+            found.depend(*dep, own.as_ref().map_or(other, Name::as_str));
+        }
     }
 
     /// An alias has a file with another name in one of the folders. The file of a template is that of each instance,

@@ -275,6 +275,11 @@ pub fn begin(manager: &mut Manager, m: &mut dyn Machine, request: Request) -> Ta
                 names.retain(|name| {
                     let own = manager.have(m, name).ok().and_then(|name| manager.units.get(&name));
                     let Some(Body::Table(service)) = own.map(|unit| unit.def.body.clone()) else { return true };
+                    if runtime {
+                        // Without this it would be for good, and nobody would know.
+                        head += &row(&["failed", &format!("{name} is a service of the table, whose list has no part that ends with this run of the system, so --runtime is not for it")]);
+                        return false;
+                    }
                     head += &match m.enable(&service, on) {
                         Ok(()) => row(&[if on { "enabled" } else { "disabled" }, name]),
                         Err(why) => row(&["failed", &why]),
@@ -374,9 +379,9 @@ fn property(out: &mut dyn Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(out, "{key}={}", value.replace('\n', " "))
 }
 
-/// Whether a name is one of init's own targets, and has no file.
+/// Whether a name is one of init's own targets, and has no file, nor a link that masks it.
 fn is_fileless(units: &Units, name: &str) -> bool {
-    load::builtin(name).is_some() && !Name::new(name).is_some_and(|name| units.files(&name).is_ok())
+    load::builtin(name).is_some() && Name::new(name).is_some_and(|name| matches!(units.files(&name), Err(Problem::Missing(_))))
 }
 
 /// Hangs units on one of init's own targets, by links in its `folder`. All of them have to be there before one is made.

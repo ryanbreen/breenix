@@ -30,7 +30,7 @@ fn since_start() -> u64 {
     #[derive(Default)]
     struct Timespec { seconds: i64, nanoseconds: i64 }
     extern "C" { fn clock_gettime(clock: i32, time: *mut Timespec) -> i32; }
-    const CLOCK_MONOTONIC: i32 = 1;
+    const CLOCK_MONOTONIC: i32 = if cfg!(target_os = "macos") { 6 } else { 1 };
     let mut time = Timespec::default();
     // SAFETY: the call writes the seconds and nanoseconds of `time`, or nothing if it fails.
     if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) } != 0 { return 0; }
@@ -120,8 +120,9 @@ impl Log {
         let mut text = [&self.held, gap.as_bytes(), data].concat();
         let full = size.max(self.header.len() as u64) + (TIME_LINE + text.len()) as u64 > LIMIT;
         if full { rotate(&self.path)?; }
+        // A new file has a mark of its own. With that of the one before it, two messages would have the same cursor.
         if (full || size == 0) && !text.is_empty() && !text.starts_with(b"[time] ") {
-            text.splice(..0, time_line(*self.time.get_or_insert_with(now)).into_bytes());
+            text.splice(..0, time_line(*self.time.insert(now())).into_bytes());
         }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;

@@ -108,7 +108,8 @@ pub struct Step {
 /// The steps, in order. `--no-loopback` keeps ifup to the stanzas the file
 /// marks `auto`: the kernel brings up loopback itself.
 pub const STEPS: [Step; 2] = [
-    Step { file: HOSTNAME_FILE, program: HOSTNAME, args: &["-F", HOSTNAME_FILE] },
+    // The file can have comments alone, which is no name: -b takes localhost then.
+    Step { file: HOSTNAME_FILE, program: HOSTNAME, args: &["-b", "-F", HOSTNAME_FILE] },
     Step { file: INTERFACES_FILE, program: IFUP, args: &["-a", "--no-loopback"] },
 ];
 
@@ -169,7 +170,8 @@ fn fixed_ports<'a>(interfaces: &[(String, String)], dhcp: &'a str) -> Vec<&'a st
 /// Load the keymap that /etc/vconsole.conf names (vconsole.conf(5), KEYMAP), which `localectl set-keymap`
 /// writes. Without the file or the setting, the consoles keep the keymap that the kernel begins with.
 fn load_keymap() {
-    let text = fs::read_to_string(KEYMAP_FILE).unwrap_or_default();
+    let text = fs::read(KEYMAP_FILE).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
     let names = text.lines().filter_map(|line| line.trim().strip_prefix("KEYMAP="));
     let Some(name) = names.last().map(|name| name.trim_matches(['"', '\''])).filter(|name| !name.is_empty()) else {
         return;
