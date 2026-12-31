@@ -53,9 +53,10 @@ impl Blocks {
         self.count == 0
     }
 
-    /// The first block says that something before `ack` arrived twice (RFC 2883).
-    pub fn repeats(&self, ack: u32) -> bool {
-        self.iter().next().is_some_and(|(_, right)| !seq_lt(ack, right))
+    /// The first block says that just `from..to`, which `ack` covers, arrived twice (RFC 2883
+    /// section 5).
+    pub fn repeats(&self, from: u32, to: u32, ack: u32) -> bool {
+        !seq_lt(ack, to) && self.iter().next() == Some((from, to))
     }
 
     fn iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -158,13 +159,13 @@ impl Scoreboard {
     }
 
     /// The cumulative acknowledgement moved to `una`, with everything before
-    /// `end` sent. True when that covers a tail loss probe.
-    pub fn advance(&mut self, una: u32, end: u32) -> bool {
+    /// `end` sent.
+    pub fn advance(&mut self, una: u32, end: u32) {
         let gone = self.ranges[..self.count].partition_point(|range| !seq_lt(una, range.1));
         self.ranges.copy_within(gone..self.count, 0);
         self.count -= gone;
         self.oldest_sent_at = end;
-        self.probe.take_if(|probe| !seq_lt(una, *probe)).is_some()
+        self.probe.take_if(|probe| !seq_lt(una, *probe));
     }
 
     /// Recovery begins or ends: nothing has been sent again in it.

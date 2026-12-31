@@ -367,119 +367,310 @@ fn a_probe_goes_no_later_than_the_timeout_and_in_its_place() {
     flow.sent();
 }
 
-/// Write one short segment to a peer `rtt_ms` away that holds its acknowledgement for
-/// `hold_ms`, and answers one that comes again at once, with SACK as a repetition (RFC 2883).
-/// The first `lost` sendings do not arrive. Returns how often it went again, and when first.
-fn exchange(flow: &Flow, (rtt_ms, sack): (u64, bool), hold_ms: u64, lost: usize) -> (usize, u64) {
-    let begin = flow.info().send_max;
-    let end = begin.wrapping_add(100);
-    flow.write(100);
-    let start = harness::now_ms();
-    let mut sendings = Vec::new();
-    let mut arrivals: VecDeque<u64> = VecDeque::new();
-    let mut acks: Vec<(u64, bool)> = Vec::new();
-    let (mut has, mut answered) = (false, false);
-    while !answered {
-        let now = harness::now_ms();
-        assert!(now - start < 5_000, "nothing arrives");
-        // Of an acknowledgement and a timer in one millisecond, the timer comes first.
-        tcp::run_timers();
-        for sent in flow.sent().into_iter().filter(|sent| sent.len != 0) {
-            assert_eq!(sent.seq, begin);
-            sendings.push(now - start);
-            if sendings.len() > lost {
-                arrivals.push_back(now + rtt_ms / 2);
-            }
-        }
-        while arrivals.front().is_some_and(|&at| at <= now) {
-            arrivals.pop_front();
-            let back = now + rtt_ms - rtt_ms / 2;
-            acks.push(if has { (back, true) } else { (back + hold_ms, false) });
-            has = true;
-        }
-        if let Some(&(_, repeated)) = acks.iter().find(|ack| ack.0 <= now) {
-            let blocks = [(begin, end)];
-            flow.ack_sacked(end, if sack && repeated { &blocks } else { &[] });
-            answered = true;
-        }
-        harness::advance(1);
+/// A peer that answers what comes twice at once, with SACK naming it (RFC 2883), holds each
+/// other acknowledgement for `hold_ms`, and is `rtt_ms` away.
+struct Far {
+    flow: Flow,
+    rtt_ms: u64,
+    hold_ms: u64,
+    sack: bool,
+    peer: Peer,
+    flying: VecDeque<(u64, u32, usize)>,
+    acks: Vec<(u64, u32, Vec<(u32, u32)>)>,
+    /// Data segments that left since the last write.
+    sendings: usize,
+}
+
+impl Far {
+    /// A connection whose handshake takes `handshake_ms`.
+    fn connect(port: u16, handshake_ms: u64, rtt_ms: u64, sack: bool) -> Self {
+        let (flow, _) = Flow::connect_over(port, handshake_ms, sack);
+        flow.sent();
+        let peer = Peer { next: flow.data_start, held: Vec::new() };
+        let (flying, acks, sendings) = (VecDeque::new(), Vec::new(), 0);
+        Self { flow, rtt_ms, hold_ms: 0, sack, peer, flying, acks, sendings }
     }
-    // What the peer still says has nothing new.
-    harness::advance(hold_ms + 2 * rtt_ms);
-    tcp::run_timers();
-    assert!(flow.sent().iter().all(|sent| sent.len == 0));
-    (sendings.len() - 1, sendings.get(1).copied().unwrap_or(0))
+
+    /// Write `len` bytes, and let the time pass until the peer has all and nothing is on its
+    /// way. The sendings that `lost` names do not arrive. Returns how many went, and how long
+    /// it took until the peer had all.
+    fn deliver(&mut self, len: usize, lost: &[usize]) -> (usize, u64) {
+        self.flow.write(len);
+        let (start, end) = (harness::now_ms(), self.peer.next.wrapping_add(len as u32));
+        self.sendings = 0;
+        let mut took = None;
+        while took.is_none() || !self.flying.is_empty() || !self.acks.is_empty() {
+            let now = harness::now_ms();
+            assert!(now - start < 200_000, "it does not arrive");
+            // Of an acknowledgement and a timer in one millisecond, the timer comes first.
+            tcp::run_timers();
+            let batches = harness::take_batches(self.flow.id.local_port);
+            let batched = batches.into_iter().flat_map(|(seq, len, mss)| {
+                (0..len / usize::from(mss)).map(move |n| (seq.wrapping_add((n * usize::from(mss)) as u32), mss.into()))
+            });
+            let single = self.flow.sent().into_iter().filter(|sent| sent.len != 0).map(|sent| (sent.seq, sent.len));
+            for (seq, len) in batched.chain(single).collect::<Vec<_>>() {
+                if !lost.contains(&self.sendings) {
+                    self.flying.push_back((now + self.rtt_ms / 2, seq, len));
+                }
+                self.sendings += 1;
+            }
+            while self.flying.front().is_some_and(|arrival| arrival.0 <= now) {
+                let (_, seq, len) = self.flying.pop_front().unwrap();
+                let to = seq.wrapping_add(len as u32);
+                let had = !before(self.peer.next, to) || self.peer.held.iter().any(|h| !before(seq, h.0) && !before(h.1, to));
+                let at_once = self.peer.take(seq, len) || had;
+                let twice = had.then_some((seq, to));
+                let blocks = twice.into_iter().chain(self.peer.held.iter().copied()).take(4);
+                let blocks = blocks.filter(|_| self.sack).collect();
+                let hold_ms = if at_once { 0 } else { self.hold_ms };
+                self.acks.push((now + self.rtt_ms - self.rtt_ms / 2 + hold_ms, self.peer.next, blocks));
+                if self.peer.next == end {
+                    took.get_or_insert(now - start);
+                }
+            }
+            let (due, later) = self.acks.drain(..).partition(|ack| ack.0 <= now);
+            self.acks = later;
+            for (_, ack, blocks) in Vec::from(due) {
+                self.flow.ack_sacked(ack, &blocks);
+            }
+            harness::advance(1);
+        }
+        (self.sendings, took.unwrap())
+    }
+
+    /// `deliver` for one short segment. Returns how often it went again.
+    fn exchange(&mut self, lost: &[usize]) -> usize {
+        self.deliver(100, lost).0 - 1
+    }
+
+    fn close(self) {
+        tcp::tcp_close_connection(&self.flow.id, true, false).unwrap();
+        self.flow.sent();
+    }
 }
 
 /// Defect: against a peer that holds its acknowledgements for longer than the timeout
-/// allows, each short segment went twice for ever, and each time the window shrank.
+/// allows, each short segment went twice for ever. The timeout doubles until a segment
+/// goes once, whose time it learns (RFC 6298 section 5). A probe does not double it, so
+/// there is no second one before that (RFC 8985 section 7.3).
 #[test]
-fn a_held_acknowledgement_is_no_loss_for_long() {
+fn a_held_acknowledgement_costs_a_few_resends_and_then_none() {
     let _serial = harness::lock(17_000_000);
     let mut port = 42_600;
     for sack in [true, false] {
-        for rtt_ms in [1, 20, 80] {
+        for rtt_ms in [0, 1, 20, 80] {
             for hold_ms in [40, 200, 500] {
-                let line = (rtt_ms, sack);
                 let case = format!("round trip {rtt_ms}, held {hold_ms}, SACK {sack}");
                 port += 1;
-                let (flow, _) = Flow::connect_over(port, rtt_ms, sack);
-                flow.sent();
-                (0..20).for_each(|_| assert_eq!(exchange(&flow, line, 0, 0).0, 0, "{case}"));
-                let before = flow.info();
-                let again: Vec<usize> = (0..20).map(|_| exchange(&flow, line, hold_ms, 0).0).collect();
-                let after = flow.info();
-                assert!(again[6..].iter().all(|&again| again == 0), "{case}: {again:?}");
-                if hold_ms == 40 {
-                    assert_eq!(again, [0; 20], "{case}");
-                }
-                // Without SACK, the answer to a repetition looks like the one to a repair.
-                if sack || hold_ms != 500 {
-                    // After a pause it begins again from the initial window, of ten segments.
+                let mut far = Far::connect(port, rtt_ms, rtt_ms, sack);
+                (0..20).for_each(|_| assert_eq!(far.exchange(&[]), 0, "{case}"));
+                let before = far.flow.info();
+                far.hold_ms = hold_ms;
+                let again: Vec<usize> = (0..20).map(|_| far.exchange(&[])).collect();
+                let after = far.flow.info();
+                let most = if hold_ms == 40 { 0 } else if sack && hold_ms == 500 && rtt_ms > 1 { 3 } else { 2 };
+                assert!(again.iter().sum::<usize>() <= most, "{case}: {again:?}");
+                assert!(again[3..].iter().all(|&again| again == 0), "{case}: {again:?}");
+                // With SACK the peer says that they were in vain. Without it they are losses.
+                if sack || hold_ms == 40 {
                     assert!(after.cwnd >= 10 * harness::SMSS, "{case}: {before:?} {after:?}");
                     assert_eq!(after.ssthresh, before.ssthresh, "{case}");
                 }
-                tcp::tcp_close_connection(&flow.id, true, false).unwrap();
-                flow.sent();
+                far.close();
             }
         }
     }
 }
 
-/// The acknowledgement comes just after a timeout, sooner than any round trip: it is of the
-/// first sending, so the window comes back and the timeout learns how long it took. A segment
-/// that is lost goes again as soon as before, and then the window answers.
+/// Ten segments after a handshake that was slower than the path, of which the last three or
+/// all are lost. Defect: the answer to the one sent again came sooner than the handshake, so
+/// the rest was taken for being on its way, and each segment waited for a doubled timeout.
 #[test]
-fn a_timeout_in_vain_is_undone_and_a_real_loss_is_not() {
+fn what_a_flight_lost_goes_again_in_slow_start_after_one_timeout() {
     let _serial = harness::lock(18_000_000);
-    for (port, sack) in [(42_651, true), (42_652, false)] {
-        let line = (20, sack);
-        let (flow, _) = Flow::connect_over(port, 20, sack);
-        flow.sent();
-        (0..20).for_each(|_| _ = exchange(&flow, line, 0, 0));
-        let before = flow.info();
-        assert_eq!(exchange(&flow, line, 205, 0), (1, before.rto_ms));
-        let after = flow.info();
-        assert!((after.cwnd, after.ssthresh) >= (before.cwnd, before.ssthresh), "{before:?} {after:?}");
-        assert!((226..2 * before.rto_ms).contains(&after.rto_ms), "{before:?} {after:?}");
-        assert_eq!(exchange(&flow, line, 205, 0).0, 0, "SACK {sack}");
+    let mut port = 42_650;
+    for sack in [true, false] {
+        for batches in [true, false] {
+            for (first, rounds) in [(7, 1), (0, 3)] {
+                let case = format!("SACK {sack}, batches {batches}, lost from {first}");
+                port += 1;
+                harness::offer_batches(batches.then_some(64_000));
+                let mut far = Far::connect(port, 60, 50, sack);
+                let lost: Vec<usize> = (first..10).collect();
+                let (sent, took) = far.deliver(10 * harness::SMSS as usize, &lost);
+                // The first timeout is one second after the last acknowledgement. Then one
+                // segment goes, and in each round trip twice as many as in the one before
+                // (RFC 5681 section 3.1). The line takes a millisecond more for each.
+                let since = if first == 0 { 0 } else { 50 };
+                assert!(took <= since + 1_000 + 51 * rounds + 25, "{case}: {took} ms");
+                assert!(sent <= 10 + lost.len() + 1, "{case}: {sent}");
+                assert!(far.flow.info().ssthresh <= 10 * harness::SMSS, "{case}: {:?}", far.flow.info());
+                far.close();
+            }
+        }
+    }
+    harness::offer_batches(None);
+}
 
+/// A path that gets faster, so that the answer to what was lost and went again comes sooner
+/// than any before it. That is no proof that it was not lost: the window answers, and
+/// nothing is timed.
+#[test]
+fn an_early_answer_does_not_undo_a_loss() {
+    let _serial = harness::lock(18_500_000);
+    for (port, sack) in [(42_671, true), (42_672, false)] {
+        // The first segment is lost, and then one of a connection that has timed many.
+        let mut far = Far::connect(port, 100, 20, sack);
+        assert_eq!(far.exchange(&[0]), 1);
+        let info = far.flow.info();
+        assert_eq!((info.rto_ms, info.ssthresh), (2_000, 2 * harness::SMSS), "SACK {sack}");
+        far.close();
+
+        let mut far = Far::connect(port + 10, 100, 100, sack);
+        (0..10).for_each(|_| assert_eq!(far.exchange(&[]), 0));
+        let before = far.flow.info();
+        far.rtt_ms = 20;
+        // With SACK, the first goes again as a probe, and is lost as well.
+        let lost = if sack { &[0, 1][..] } else { &[0] };
+        assert_eq!(far.exchange(lost), lost.len());
+        let info = far.flow.info();
+        assert_eq!((info.rto_ms, info.ssthresh), (2 * before.rto_ms, 2 * harness::SMSS), "SACK {sack}");
+        assert!(info.cwnd < before.cwnd);
+        // The timeout falls once a segment that went once was timed.
+        assert_eq!(far.exchange(&[]), 0);
+        assert!(far.flow.info().rto_ms < info.rto_ms, "{:?}", far.flow.info());
+        far.close();
+    }
+}
+
+/// One segment of 1000 bytes that goes again by a timeout. The connection has timed round
+/// trips of less than 2 ms, for which no probe goes. Returns its range.
+fn timed_out(flow: &Flow) -> (u32, u32) {
+    flow.write(1_000);
+    let from = harness::data(&flow.sent())[0].0;
+    harness::set_clock(flow.info().rtx_deadline_ms);
+    tcp::run_timers();
+    assert_eq!(harness::data(&flow.sent()), [(from, 1_000)]);
+    (from, from.wrapping_add(1_000))
+}
+
+/// Only a report of just the range that went again undoes a timeout, once, and no later than
+/// something sent after it is acknowledged. Defect: any range before the acknowledgement did,
+/// so a peer could have each loss forgotten.
+#[test]
+fn a_timeout_is_undone_by_a_report_of_just_its_segment_and_once() {
+    let _serial = harness::lock(18_800_000);
+    let (flow, _) = Flow::connect_over(42_691, 1, true);
+    flow.sent();
+    let window = |flow: &Flow| (flow.info().cwnd, flow.info().ssthresh);
+    let round = |flow: &Flow| {
+        flow.write(1_000);
+        harness::advance(1);
+        flow.ack(flow.info().send_max);
+        flow.sent();
+    };
+    (0..5).for_each(|_| round(&flow));
+
+    // The acknowledgement comes first, and the report after it.
+    let before = window(&flow);
+    let (from, to) = timed_out(&flow);
+    flow.ack(to);
+    assert!(window(&flow).0 < before.0 && window(&flow).1 < before.1);
+    let doubled = flow.info().rto_ms;
+    flow.ack_sacked(to, &[(from, to)]);
+    assert_eq!(window(&flow), before);
+    assert_eq!(flow.info().rto_ms, doubled, "nothing was timed");
+    let counted = (from, to);
+
+    // After each further loss it names something else.
+    let old = flow.data_start;
+    for n in 0..4 {
+        round(&flow);
+        let before = window(&flow);
+        let (from, to) = timed_out(&flow);
+        let other = [(old, old + 100), (from, to - 1), (from - 1, to), counted][n];
+        flow.ack_sacked(to, &[other]);
+        flow.ack_sacked(to, &[counted]);
+        let after = window(&flow);
+        assert!(after.0 < before.0 && after.1 <= 2 * harness::SMSS, "{n}: {before:?} {after:?}");
+    }
+
+    // One that comes after something later was acknowledged comes too late.
+    round(&flow);
+    let (from, to) = timed_out(&flow);
+    flow.ack(to);
+    round(&flow);
+    let before = window(&flow);
+    flow.ack_sacked(flow.info().send_max, &[(from, to)]);
+    assert_eq!(window(&flow), before);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    flow.sent();
+}
+
+/// The first of ten segments arrived and the others did not, nor did the answer. The report
+/// brings back the threshold alone, and the others still go again, in slow start.
+#[test]
+fn a_timeout_in_vain_does_not_hide_what_else_was_lost() {
+    let _serial = harness::lock(18_900_000);
+    let (flow, _) = Flow::connect_over(42_692, 1, true);
+    flow.sent();
+    flow.write(10 * harness::SMSS as usize);
+    let before = flow.info();
+    assert_eq!(harness::data(&flow.sent()).len(), 10);
+    harness::set_clock(before.rtx_deadline_ms);
+    tcp::run_timers();
+    assert_eq!(harness::data(&flow.sent()), [(flow.at(0), harness::SMSS as usize)]);
+    flow.ack_sacked(flow.at(1), &[(flow.at(0), flow.at(1))]);
+    let info = flow.info();
+    assert_eq!((info.cwnd, info.ssthresh), (2 * harness::SMSS, before.cwnd), "{info:?}");
+    assert_eq!(harness::data(&flow.sent()).len(), 2);
+    flow.ack(flow.at(3));
+    assert_eq!(harness::data(&flow.sent()).len(), 3, "one acknowledgement, so one more");
+    flow.ack(flow.at(10));
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    flow.sent();
+}
+
+/// A probe of a lone segment on a path of less than 1 ms, whose peer held an acknowledgement
+/// once. Defect: the first sending's acknowledgement, which came just after the probe had
+/// left, counted as a loss. It decides nothing (RFC 8985 section 7.4.2): the report does, or
+/// the acknowledgement of something later.
+#[test]
+fn an_acknowledgement_of_just_the_probe_decides_nothing() {
+    let _serial = harness::lock(18_950_000);
+    let mut settled = Vec::new();
+    for (port, says) in [(42_693, 0), (42_694, 1), (42_695, 2)] {
+        let (flow, _) = Flow::connect_over(port, 0, true);
+        flow.sent();
+        flow.write(100);
+        harness::advance(40);
+        flow.ack(flow.info().send_max);
+        flow.write(100);
+        let from = harness::data(&flow.sent()).pop().unwrap().0;
+        let to = from.wrapping_add(100);
         let before = flow.info();
-        let (again, at) = exchange(&flow, line, 0, 1);
-        assert!(again == 1 && at <= before.rto_ms, "{at} {before:?}");
-        assert!(flow.info().cwnd < before.cwnd, "SACK {sack}: {before:?} {:?}", flow.info());
+        while harness::data(&flow.sent()).is_empty() {
+            harness::advance(1);
+            tcp::run_timers();
+        }
+        assert_eq!(flow.info().rto_ms, before.rto_ms, "a probe, and no timeout");
+        flow.ack(to);
+        let (cwnd, ssthresh) = (flow.info().cwnd, flow.info().ssthresh);
+        assert!(cwnd >= before.cwnd && ssthresh == before.ssthresh, "{before:?} {:?}", flow.info());
+        match says {
+            0 => {}
+            1 => flow.ack_sacked(to, &[(from, to)]),
+            // A peer that does not say what came twice.
+            _ => flow.ack(to),
+        }
+        flow.write(100);
+        flow.ack(flow.info().send_max);
+        settled.push(flow.info().ssthresh == ssthresh && flow.info().cwnd >= cwnd);
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
         flow.sent();
     }
-    // The handshake alone says how near this peer is: it holds the first acknowledgement.
-    let (flow, _) = Flow::connect_over(42_653, 0, false);
-    flow.sent();
-    exchange(&flow, (0, false), 40, 0);
-    let before = flow.info();
-    assert_eq!(exchange(&flow, (0, false), 0, 1).0, 1);
-    assert!(flow.info().cwnd < before.cwnd, "{before:?} {:?}", flow.info());
-    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
-    flow.sent();
+    assert_eq!(settled, [false, true, true], "without a word it was a loss");
 }
 
 /// All connections together may grow by two megabytes, and what one gave back
