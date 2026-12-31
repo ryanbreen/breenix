@@ -25,7 +25,7 @@ fn deep_queues_still_give_one_pair_per_cpu() {
             assert!(d.deliver(rx, &tcp_frame(22, 40000 + rx as u16, 64)));
         }
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain().len(), 4);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

@@ -1,4 +1,4 @@
-//! `eth0`'s DHCPv6 client (RFC 8415), beside `dhcp.rs`'s for IPv4: it leases
+//! A port's DHCPv6 client (RFC 8415), beside `dhcp.rs`'s for IPv4: it leases
 //! addresses when a router says that this network's come from a server, and asks
 //! for the name servers alone when only those do (RFC 4861 section 4.2's M and
 //! O flags).

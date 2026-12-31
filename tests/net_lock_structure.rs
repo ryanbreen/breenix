@@ -735,7 +735,7 @@ fn validate_hardirq_surface(
 
     let e1000_handler = function_spans(e1000)
         .into_iter()
-        .filter(|function| function.name == "handle_interrupt")
+        .filter(|function| ["handle_interrupt", "interrupted"].contains(&function.name.as_str()))
         .find_map(|function| {
             let body = &e1000[function.open..=function.close];
             let mask = code_mask(body);
@@ -792,7 +792,7 @@ fn validate_unmatched_tcp_rst_is_dropped(source: &str) -> Result<(), String> {
     let (_, listener_return_close) = braced_block_span(handle, &handle_mask, listener_return)
         .ok_or_else(|| "cannot parse handle_segment listener-found return".to_string())?;
     let send_rst = handle
-        .find("send_rst(local_ip, src_ip, header);")
+        .find("send_rst(ip, header);")
         .ok_or_else(|| "handle_segment lost its no-socket RST response".to_string())?;
     if identifier_offsets(handle, &handle_mask, "send_rst").len() != 1 {
         return Err("handle_segment must have exactly one no-socket send_rst call".to_string());

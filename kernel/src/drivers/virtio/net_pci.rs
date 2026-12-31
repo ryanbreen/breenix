@@ -2,7 +2,8 @@
 //!
 //! Implements a network device driver using VirtIO legacy PCI transport.
 //! On Parallels, the VirtIO network device (1af4:1000) is a legacy transitional
-//! device that exposes registers via BAR0 memory-mapped I/O.
+//! device that exposes registers via BAR0 memory-mapped I/O. Each that the machine
+//! has is a port of its own, in the order of the bus.
 //!
 //! Legacy VirtIO PCI register layout (at BAR0):
 //!   0x00: Device Features (read, 32-bit)
@@ -13,14 +14,17 @@
 //!   0x10: Queue Notify (write, 16-bit)
 //!   0x12: Device Status (r/w, 8-bit)
 //!   0x13: ISR Status (read, 8-bit)
-//!   0x14+: Device config (MAC at 0x14-0x19)
+//!   0x14+: Device config (MAC at 0x14-0x19, link status at 0x1a), which begins at
+//!          0x18 while MSI-X is on (Virtio 1.2, 4.1.4.8)
 
 use crate::drivers::pci;
+use crate::net::interface::MAX_PORTS;
 use core::ptr::{read_volatile, write_volatile};
 
 #[path = "tx_hold.rs"]
 mod tx_hold;
 use core::sync::atomic::{fence, AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use spin::Once;
 
 // Legacy VirtIO PCI register offsets (from BAR0)
 const REG_DEVICE_FEATURES: usize = 0x00;
@@ -46,6 +50,9 @@ const AVAIL_F_NO_INTERRUPT: u16 = 1;
 /// VirtIO network features
 const FEATURE_MAC: u32 = 1 << 5;
 const FEATURE_STATUS: u32 = 1 << 16;
+/// The link status in the device configuration, and its bit for a link (5.1.4).
+const CONFIG_STATUS: usize = 6;
+const STATUS_LINK_UP: u16 = 1;
 
 /// Maximum packet size (MTU + headers)
 pub const MAX_PACKET_SIZE: usize = 1514;
@@ -145,107 +152,73 @@ const EMPTY_PCI_TX_BUFFER: TxBuffer = TxBuffer {
     data: [0; MAX_PACKET_SIZE],
 };
 
-// Static buffers
-static mut PCI_RX_QUEUE: QueueMemory = QueueMemory {
-    desc: [VirtqDesc {
-        addr: 0,
-        len: 0,
-        flags: 0,
-        next: 0,
-    }; VIRTQ_SIZE],
-    avail: VirtqAvail {
-        flags: AtomicU16::new(0),
-        idx: 0,
-        ring: [0; VIRTQ_SIZE],
-    },
+const EMPTY_QUEUE: QueueMemory = QueueMemory {
+    desc: [VirtqDesc { addr: 0, len: 0, flags: 0, next: 0 }; VIRTQ_SIZE],
+    avail: VirtqAvail { flags: AtomicU16::new(0), idx: 0, ring: [0; VIRTQ_SIZE] },
     _padding: [0; 8192 - 4096 - (4 + 2 * VIRTQ_SIZE)],
-    used: VirtqUsed {
-        flags: 0,
-        idx: 0,
-        ring: [VirtqUsedElem { id: 0, len: 0 }; VIRTQ_SIZE],
-    },
+    used: VirtqUsed { flags: 0, idx: 0, ring: [VirtqUsedElem { id: 0, len: 0 }; VIRTQ_SIZE] },
 };
+const EMPTY_RX_BUFFER: RxBuffer = RxBuffer { hdr: EMPTY_PCI_TX_BUFFER.hdr, data: [0; MAX_PACKET_SIZE] };
 
-static mut PCI_TX_QUEUE: QueueMemory = QueueMemory {
-    desc: [VirtqDesc {
-        addr: 0,
-        len: 0,
-        flags: 0,
-        next: 0,
-    }; VIRTQ_SIZE],
-    avail: VirtqAvail {
-        flags: AtomicU16::new(0),
-        idx: 0,
-        ring: [0; VIRTQ_SIZE],
-    },
-    _padding: [0; 8192 - 4096 - (4 + 2 * VIRTQ_SIZE)],
-    used: VirtqUsed {
-        flags: 0,
-        idx: 0,
-        ring: [VirtqUsedElem { id: 0, len: 0 }; VIRTQ_SIZE],
-    },
-};
+/// Receive buffers of one device.
+const RX_BUFFERS: usize = 4;
 
-static mut PCI_RX_BUFFER_0: RxBuffer = RxBuffer {
-    hdr: VirtioNetHdr {
-        flags: 0,
-        gso_type: 0,
-        hdr_len: 0,
-        gso_size: 0,
-        csum_start: 0,
-        csum_offset: 0,
-    },
-    data: [0; MAX_PACKET_SIZE],
-};
-static mut PCI_RX_BUFFER_1: RxBuffer = RxBuffer {
-    hdr: VirtioNetHdr {
-        flags: 0,
-        gso_type: 0,
-        hdr_len: 0,
-        gso_size: 0,
-        csum_start: 0,
-        csum_offset: 0,
-    },
-    data: [0; MAX_PACKET_SIZE],
-};
-static mut PCI_RX_BUFFER_2: RxBuffer = RxBuffer {
-    hdr: VirtioNetHdr {
-        flags: 0,
-        gso_type: 0,
-        hdr_len: 0,
-        gso_size: 0,
-        csum_start: 0,
-        csum_offset: 0,
-    },
-    data: [0; MAX_PACKET_SIZE],
-};
-static mut PCI_RX_BUFFER_3: RxBuffer = RxBuffer {
-    hdr: VirtioNetHdr {
-        flags: 0,
-        gso_type: 0,
-        hdr_len: 0,
-        gso_size: 0,
-        csum_start: 0,
-        csum_offset: 0,
-    },
-    data: [0; MAX_PACKET_SIZE],
-};
+// The memory of each device, by its number.
+static mut PCI_RX_QUEUES: [QueueMemory; MAX_PORTS] = [EMPTY_QUEUE; MAX_PORTS];
+static mut PCI_TX_QUEUES: [QueueMemory; MAX_PORTS] = [EMPTY_QUEUE; MAX_PORTS];
+static mut PCI_RX_BUFFERS: [[RxBuffer; RX_BUFFERS]; MAX_PORTS] = [const { [EMPTY_RX_BUFFER; RX_BUFFERS] }; MAX_PORTS];
+static mut PCI_TX_BUFFERS: [[TxBuffer; PCI_TX_POOL_SIZE]; MAX_PORTS] = [[EMPTY_PCI_TX_BUFFER; PCI_TX_POOL_SIZE]; MAX_PORTS];
 
-static mut PCI_TX_BUFFERS: [TxBuffer; PCI_TX_POOL_SIZE] = [EMPTY_PCI_TX_BUFFER; PCI_TX_POOL_SIZE];
-static PCI_TX_SLOT_IN_FLIGHT: [AtomicBool; PCI_TX_POOL_SIZE] =
-    [const { AtomicBool::new(false) }; PCI_TX_POOL_SIZE];
-static PCI_TX_AVAIL_HEAD: AtomicU16 = AtomicU16::new(0);
-/// How far the used rings have been read. Only the context that drains receive
-/// moves them (`net::process_rx_budgeted`), and any other may read them: the
-/// check after interrupts were asked for again, and the diagnostics.
-static PCI_RX_LAST_USED: AtomicU16 = AtomicU16::new(0);
-static PCI_TX_LAST_USED: AtomicU16 = AtomicU16::new(0);
+/// The entry of `unit` in one of the arrays above.
+fn of_unit<T>(array: *mut [T; MAX_PORTS], unit: usize) -> *mut T {
+    debug_assert!(unit < MAX_PORTS);
+    array.cast::<T>().wrapping_add(unit)
+}
 
-/// TX slots filled while the RX ring is being consumed, which this device
-/// drops if they are published then (`tx_hold`). The same lock orders each
-/// publish to the TX avail ring.
-static PCI_TX_HOLD: crate::irq_safe_mutex::IrqSafeMutex<tx_hold::TxHold<PCI_TX_POOL_SIZE>> =
-    crate::irq_safe_mutex::IrqSafeMutex::new(tx_hold::TxHold::new());
+fn rx_queue(unit: usize) -> *mut QueueMemory {
+    of_unit(&raw mut PCI_RX_QUEUES, unit)
+}
+
+fn tx_queue(unit: usize) -> *mut QueueMemory {
+    of_unit(&raw mut PCI_TX_QUEUES, unit)
+}
+
+/// What the driver keeps of one device beside that memory.
+struct Unit {
+    /// What does not change once the device is set up, and is set last.
+    state: Once<NetPciState>,
+    /// The INTID of its interrupt, 0 without one.
+    irq: AtomicU32,
+    tx_in_flight: [AtomicBool; PCI_TX_POOL_SIZE],
+    tx_avail_head: AtomicU16,
+    /// How far the used rings have been read. Only the context that drains receive
+    /// moves them (`net::process_rx_budgeted`), and any other may read them: the
+    /// check after interrupts were asked for again, and the diagnostics.
+    rx_last_used: AtomicU16,
+    tx_last_used: AtomicU16,
+    /// TX slots filled while the RX ring is being consumed, which this device
+    /// drops if they are published then (`tx_hold`). The same lock orders each
+    /// publish to the TX avail ring.
+    tx_hold: crate::irq_safe_mutex::IrqSafeMutex<tx_hold::TxHold<PCI_TX_POOL_SIZE>>,
+}
+
+static UNITS: [Unit; MAX_PORTS] = [const {
+    Unit {
+        state: Once::new(),
+        irq: AtomicU32::new(0),
+        tx_in_flight: [const { AtomicBool::new(false) }; PCI_TX_POOL_SIZE],
+        tx_avail_head: AtomicU16::new(0),
+        rx_last_used: AtomicU16::new(0),
+        tx_last_used: AtomicU16::new(0),
+        tx_hold: crate::irq_safe_mutex::IrqSafeMutex::new(tx_hold::TxHold::new()),
+    }
+}; MAX_PORTS];
+
+fn state(unit: usize) -> Option<&'static NetPciState> {
+    UNITS.get(unit)?.state.get()
+}
+
+// Of the first device alone.
 static RX_REARM_SAMPLE_SEQ: AtomicU64 = AtomicU64::new(0);
 static RX_REARM_SAMPLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static RX_SOFTIRQ_ENTRY_SAMPLE: AtomicU64 = AtomicU64::new(0);
@@ -265,6 +238,8 @@ struct NetPciState {
     tx_queue_pfn: u32,
     rx_queue_size: u16,
     tx_queue_size: u16,
+    /// Where the device configuration begins.
+    config: usize,
 }
 
 /// Non-hot-path virtio-net queue/register diagnostics for procfs snapshots.
@@ -321,9 +296,6 @@ pub struct ManualGicv2mDiagSnapshot {
     pub msi_after: u32,
 }
 
-static mut NET_PCI_STATE: Option<NetPciState> = None;
-static DEVICE_INITIALIZED: AtomicBool = AtomicBool::new(false);
-static NET_PCI_IRQ: AtomicU32 = AtomicU32::new(0);
 static NET_PCI_MSI_COUNT: AtomicU32 = AtomicU32::new(0);
 static MANUAL_GICV2M_TEST_DONE: AtomicBool = AtomicBool::new(false);
 static MANUAL_GICV2M_TEST_IRQ: AtomicU32 = AtomicU32::new(0);
@@ -367,22 +339,18 @@ fn reg_write_u32(bar0: u64, offset: usize, val: u32) {
     unsafe { write_volatile((bar0 + offset as u64) as *mut u32, val) }
 }
 
-/// Get the GIC INTID for the VirtIO PCI net interrupt, if MSI is enabled.
-pub fn get_irq() -> Option<u32> {
-    let irq = NET_PCI_IRQ.load(Ordering::Relaxed);
-    if irq != 0 {
-        Some(irq)
-    } else {
-        None
-    }
+/// The GIC INTID of the device's interrupt, if MSI is enabled.
+pub fn get_irq(unit: usize) -> Option<u32> {
+    Some(UNITS.get(unit)?.irq.load(Ordering::Acquire)).filter(|irq| *irq != 0)
 }
 
 /// VirtIO legacy MSI-X register offsets (present when MSI-X is enabled at PCI level).
 /// These replace the device config at BAR0+0x14; device config shifts to 0x18.
 const MSIX_CONFIG_VECTOR: usize = 0x14;
 const MSIX_QUEUE_VECTOR: usize = 0x16;
+const MSIX_DEVICE_CONFIG: usize = 0x18;
 
-fn log_rx_queue_activation_readback(stage: &str, bar0_virt: u64) {
+fn log_rx_queue_activation_readback(stage: &str, unit: usize, bar0_virt: u64) {
     reg_write_u16(bar0_virt, REG_QUEUE_SELECT, 0);
     let pfn = reg_read_u32(bar0_virt, REG_QUEUE_PFN);
     let size = reg_read_u16(bar0_virt, REG_QUEUE_SIZE);
@@ -390,7 +358,7 @@ fn log_rx_queue_activation_readback(stage: &str, bar0_virt: u64) {
     let status = reg_read_u8(bar0_virt, REG_DEVICE_STATUS);
     let isr = reg_read_u8(bar0_virt, REG_ISR_STATUS);
     let (avail_flags, avail_idx, used_idx) = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         (
             (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
@@ -412,13 +380,13 @@ fn log_rx_queue_activation_readback(stage: &str, bar0_virt: u64) {
     );
 }
 
-fn log_rx_init_window(stage: &str, bar0_virt: u64) {
+fn log_rx_init_window(stage: &str, unit: usize, bar0_virt: u64) {
     reg_write_u16(bar0_virt, REG_QUEUE_SELECT, 0);
     let pfn = reg_read_u32(bar0_virt, REG_QUEUE_PFN);
     let vector = reg_read_u16(bar0_virt, MSIX_QUEUE_VECTOR);
     let status = reg_read_u8(bar0_virt, REG_DEVICE_STATUS);
     let (avail_flags, avail_idx, used_flags, used_idx) = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         (
             (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
@@ -512,7 +480,8 @@ fn trace_msix_programming(
 }
 
 /// Set up PCI MSI or MSI-X delivery for the VirtIO network device through GICv2m.
-fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
+/// Returns where the device configuration begins afterwards.
+fn setup_net_pci_msi(unit: usize, pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) -> usize {
     use crate::arch_impl::aarch64::gic;
 
     pci_dev.dump_capabilities();
@@ -528,14 +497,14 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
             if spi != 0 {
                 pci_dev.configure_msi(cap_offset, doorbell as u32, spi as u16);
                 gic::configure_spi_edge_triggered(spi);
-                NET_PCI_IRQ.store(spi, Ordering::Relaxed);
+                UNITS[unit].irq.store(spi, Ordering::Relaxed);
                 gic::enable_spi(spi);
                 crate::serial_println!(
                     "[virtio-net-pci] MSI enabled: SPI {} doorbell={:#x}",
                     spi,
                     doorbell
                 );
-                return;
+                return REG_DEVICE_CONFIG;
             }
         }
         crate::serial_println!("[virtio-net-pci] MSI setup failed — trying MSI-X");
@@ -548,7 +517,7 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
             crate::serial_println!(
                 "[virtio-net-pci] No MSI or MSI-X capability — polling fallback"
             );
-            return;
+            return REG_DEVICE_CONFIG;
         }
     };
 
@@ -563,14 +532,14 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
         Some(d) => d,
         None => {
             crate::serial_println!("[virtio-net-pci] GICv2m not available — polling fallback");
-            return;
+            return REG_DEVICE_CONFIG;
         }
     };
 
     let spi = crate::platform_config::allocate_msi_spi();
     if spi == 0 {
         crate::serial_println!("[virtio-net-pci] Failed to allocate MSI SPI — polling fallback");
-        return;
+        return REG_DEVICE_CONFIG;
     }
 
     // Program all MSI-X table entries with the same SPI (single-vector mode).
@@ -584,7 +553,7 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
     // ARP/ICMP polling. This avoids the GICv2m level-triggered SPI storm
     // during init (the device fires MSIs for ARP replies, and the level
     // stays asserted through EOI).
-    NET_PCI_IRQ.store(spi, Ordering::Release);
+    UNITS[unit].irq.store(spi, Ordering::Release);
 
     // Enable MSI-X at PCI level and disable legacy INTx
     pci_dev.enable_msix(msix_cap);
@@ -610,7 +579,7 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
         cfg_rb,
         rx_rb
     );
-    log_rx_queue_activation_readback("after_msix_vector", bar0_virt);
+    log_rx_queue_activation_readback("after_msix_vector", unit, bar0_virt);
     #[cfg(target_arch = "aarch64")]
     trace_msix_programming(pci_dev, msix_cap, doorbell, spi, table_size, cfg_rb, rx_rb);
 
@@ -621,8 +590,8 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
         );
         pci_dev.disable_msix(msix_cap);
         pci_dev.enable_intx();
-        NET_PCI_IRQ.store(0, Ordering::Relaxed);
-        return;
+        UNITS[unit].irq.store(0, Ordering::Relaxed);
+        return REG_DEVICE_CONFIG;
     }
 
     crate::serial_println!(
@@ -631,18 +600,30 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
         doorbell,
         table_size
     );
+    MSIX_DEVICE_CONFIG
 }
 
-/// Initialize the VirtIO network device via PCI legacy transport.
+/// Find the VirtIO network devices with the PCI legacy transport and set them up. An
+/// error is why the first that failed did, when none is.
 pub fn init() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-net-pci] Searching for VirtIO network device on PCI bus...");
 
     let net_devices = pci::find_virtio_net_devices()?;
-    if net_devices.is_empty() {
-        return Err("No VirtIO network PCI device found");
+    let mut failed = None;
+    for pci_dev in &net_devices {
+        let unit = count();
+        if unit == MAX_PORTS {
+            break;
+        }
+        if let Err(error) = init_device(unit, pci_dev) {
+            crate::serial_println!("[virtio-net-pci] Not set up: {}", error);
+            failed = failed.or(Some(error));
+        }
     }
+    if count() != 0 { Ok(()) } else { Err(failed.unwrap_or("No VirtIO network PCI device found")) }
+}
 
-    let pci_dev = &net_devices[0];
+fn init_device(unit: usize, pci_dev: &pci::Device) -> Result<(), &'static str> {
     crate::serial_println!(
         "[virtio-net-pci] Found at {:02x}:{:02x}.{} [{:04x}:{:04x}]",
         pci_dev.bus,
@@ -720,14 +701,12 @@ pub fn init() -> Result<(), &'static str> {
     }
 
     // Read MAC address from device config (offset 0x14)
-    let mac = [
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 0),
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 1),
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 2),
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 3),
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 4),
-        reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + 5),
-    ];
+    let mac = if guest_features & FEATURE_MAC != 0 {
+        core::array::from_fn(|at| reg_read_u8(bar0_virt, REG_DEVICE_CONFIG + at))
+    } else {
+        // A locally administered address (5.1.4.2), another for each device.
+        [0x02, 0x42, 0x52, 0x4e, 0x58, 0x11 + unit as u8]
+    };
     crate::serial_println!(
         "[virtio-net-pci] MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         mac[0],
@@ -740,48 +719,44 @@ pub fn init() -> Result<(), &'static str> {
 
     // Set up RX queue (queue 0)
     let (rx_queue_size, rx_queue_pfn) =
-        setup_legacy_queue(bar0_virt, 0, &raw const PCI_RX_QUEUE as u64)?;
-    log_rx_queue_activation_readback("after_rx_pfn", bar0_virt);
+        setup_legacy_queue(unit, bar0_virt, 0, rx_queue(unit) as u64)?;
+    log_rx_queue_activation_readback("after_rx_pfn", unit, bar0_virt);
 
     // Set up TX queue (queue 1)
     let (tx_queue_size, tx_queue_pfn) =
-        setup_legacy_queue(bar0_virt, 1, &raw const PCI_TX_QUEUE as u64)?;
-    reset_tx_slots();
+        setup_legacy_queue(unit, bar0_virt, 1, tx_queue(unit) as u64)?;
 
-    unsafe {
-        let ptr = &raw mut NET_PCI_STATE;
-        *ptr = Some(NetPciState {
-            bar0_virt,
-            mac,
-            device_features,
-            guest_features,
-            rx_queue_pfn,
-            tx_queue_pfn,
-            rx_queue_size,
-            tx_queue_size,
-        });
-    }
-
-    setup_net_pci_msi(pci_dev, bar0_virt);
+    let config = setup_net_pci_msi(unit, pci_dev, bar0_virt);
 
     // DRIVER_OK
     let cur_status = reg_read_u8(bar0_virt, REG_DEVICE_STATUS);
-    log_rx_init_window("before_driver_ok", bar0_virt);
+    log_rx_init_window("before_driver_ok", unit, bar0_virt);
     reg_write_u8(bar0_virt, REG_DEVICE_STATUS, cur_status | STATUS_DRIVER_OK);
-    log_rx_init_window("after_driver_ok", bar0_virt);
-    log_rx_queue_activation_readback("after_driver_ok", bar0_virt);
+    log_rx_init_window("after_driver_ok", unit, bar0_virt);
+    log_rx_queue_activation_readback("after_driver_ok", unit, bar0_virt);
 
     // Post initial RX buffers
-    post_rx_buffers()?;
-    log_rx_queue_activation_readback("after_rx_notify", bar0_virt);
+    post_rx_buffers(unit, bar0_virt);
+    log_rx_queue_activation_readback("after_rx_notify", unit, bar0_virt);
 
-    DEVICE_INITIALIZED.store(true, Ordering::Release);
+    UNITS[unit].state.call_once(|| NetPciState {
+        bar0_virt,
+        mac,
+        device_features,
+        guest_features,
+        rx_queue_pfn,
+        tx_queue_pfn,
+        rx_queue_size,
+        tx_queue_size,
+        config,
+    });
     pci_dev.claim("virtio-net");
     crate::serial_println!("[virtio-net-pci] Network device initialized successfully");
     Ok(())
 }
 
 fn setup_legacy_queue(
+    unit: usize,
     bar0_virt: u64,
     queue_idx: u16,
     queue_virt_addr: u64,
@@ -814,7 +789,7 @@ fn setup_legacy_queue(
         (*q).used.idx = 0;
     }
     if queue_idx == 0 {
-        log_rx_init_window("after_rx_ring_zero", bar0_virt);
+        log_rx_init_window("after_rx_ring_zero", unit, bar0_virt);
     }
 
     // Legacy VirtIO: set queue PFN (physical page frame number)
@@ -829,73 +804,38 @@ fn setup_legacy_queue(
         queue_phys
     );
     if queue_idx == 0 {
-        log_rx_init_window("after_rx_pfn_window", bar0_virt);
+        log_rx_init_window("after_rx_pfn_window", unit, bar0_virt);
     }
 
     Ok((queue_max, queue_pfn))
 }
 
-fn reset_tx_slots() {
-    for slot in PCI_TX_SLOT_IN_FLIGHT.iter() {
-        slot.store(false, Ordering::Release);
-    }
-    PCI_TX_AVAIL_HEAD.store(0, Ordering::Release);
+fn claim_tx_slot(unit: &Unit) -> Option<usize> {
+    unit.tx_in_flight.iter().position(|slot| {
+        slot.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok()
+    })
 }
 
-fn claim_tx_slot() -> Option<usize> {
-    for (idx, slot) in PCI_TX_SLOT_IN_FLIGHT.iter().enumerate() {
-        if slot
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn release_tx_slot(idx: usize) {
-    if idx < PCI_TX_POOL_SIZE {
-        PCI_TX_SLOT_IN_FLIGHT[idx].store(false, Ordering::Release);
-    }
-}
-
-/// Get the physical address of an RX buffer by index
-fn rx_buffer_phys(idx: usize) -> u64 {
-    match idx {
-        0 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_0 as u64),
-        1 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_1 as u64),
-        2 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_2 as u64),
-        3 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_3 as u64),
-        _ => 0,
-    }
+/// One of a device's RX buffers.
+fn rx_buffer(unit: usize, idx: usize) -> Option<*mut RxBuffer> {
+    let buffers = of_unit(&raw mut PCI_RX_BUFFERS, unit).cast::<RxBuffer>();
+    (idx < RX_BUFFERS).then(|| buffers.wrapping_add(idx))
 }
 
 /// Get the data portion of an RX buffer by index
-fn rx_buffer_data(idx: usize) -> Option<&'static [u8]> {
-    unsafe {
-        match idx {
-            0 => Some(&(&raw const PCI_RX_BUFFER_0).as_ref().unwrap().data[..]),
-            1 => Some(&(&raw const PCI_RX_BUFFER_1).as_ref().unwrap().data[..]),
-            2 => Some(&(&raw const PCI_RX_BUFFER_2).as_ref().unwrap().data[..]),
-            3 => Some(&(&raw const PCI_RX_BUFFER_3).as_ref().unwrap().data[..]),
-            _ => None,
-        }
-    }
+fn rx_buffer_data(unit: usize, idx: usize) -> Option<&'static [u8]> {
+    // SAFETY: a static buffer that the device gave back, and which only
+    // `recycle_rx_buffers` gives it again.
+    rx_buffer(unit, idx).map(|buffer| unsafe { &(&raw const (*buffer).data).as_ref().unwrap()[..] })
 }
 
 /// Post RX buffers to the device for receiving packets
-fn post_rx_buffers() -> Result<(), &'static str> {
-    let state = unsafe {
-        let ptr = &raw mut NET_PCI_STATE;
-        (*ptr).as_ref().ok_or("Network device not initialized")?
-    };
-
+fn post_rx_buffers(unit: usize, bar0_virt: u64) {
     unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
+        let q = rx_queue(unit);
 
-        for i in 0..4 {
-            let buf_phys = rx_buffer_phys(i);
+        for i in 0..RX_BUFFERS {
+            let buf_phys = rx_buffer(unit, i).map_or(0, |buffer| crate::memory::dma::bus_of(buffer as u64));
             let buf_len = (core::mem::size_of::<VirtioNetHdr>() + MAX_PACKET_SIZE) as u32;
 
             (*q).desc[i] = VirtqDesc {
@@ -907,61 +847,53 @@ fn post_rx_buffers() -> Result<(), &'static str> {
 
             (*q).avail.ring[i] = i as u16;
             match i {
-                0 => log_rx_init_window("after_rx_desc0", state.bar0_virt),
-                1 => log_rx_init_window("after_rx_desc1", state.bar0_virt),
-                2 => log_rx_init_window("after_rx_desc2", state.bar0_virt),
-                3 => log_rx_init_window("after_rx_desc3", state.bar0_virt),
+                0 => log_rx_init_window("after_rx_desc0", unit, bar0_virt),
+                1 => log_rx_init_window("after_rx_desc1", unit, bar0_virt),
+                2 => log_rx_init_window("after_rx_desc2", unit, bar0_virt),
+                3 => log_rx_init_window("after_rx_desc3", unit, bar0_virt),
                 _ => {}
             }
         }
 
         (*q).avail.flags.store(0, Ordering::Relaxed);
         fence(Ordering::SeqCst);
-        log_rx_init_window("before_rx_avail_idx", state.bar0_virt);
-        (*q).avail.idx = 4;
+        log_rx_init_window("before_rx_avail_idx", unit, bar0_virt);
+        (*q).avail.idx = RX_BUFFERS as u16;
         fence(Ordering::SeqCst);
         #[cfg(target_arch = "aarch64")]
         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        log_rx_init_window("after_rx_avail_idx", state.bar0_virt);
+        log_rx_init_window("after_rx_avail_idx", unit, bar0_virt);
     }
 
     // Notify device about RX queue (queue 0)
-    log_rx_init_window("before_rx_notify", state.bar0_virt);
-    reg_write_u16(state.bar0_virt, REG_QUEUE_NOTIFY, 0);
-    log_rx_init_window("after_rx_notify_window", state.bar0_virt);
+    log_rx_init_window("before_rx_notify", unit, bar0_virt);
+    reg_write_u16(bar0_virt, REG_QUEUE_NOTIFY, 0);
+    log_rx_init_window("after_rx_notify_window", unit, bar0_virt);
 
     for _ in 0..10_000 {
         let used_idx = unsafe {
-            let q = &raw const PCI_RX_QUEUE;
+            let q = rx_queue(unit);
             read_volatile(&(*q).used.idx)
         };
         if used_idx != 0 {
-            log_rx_init_window("first_used_advance", state.bar0_virt);
-            return Ok(());
+            log_rx_init_window("first_used_advance", unit, bar0_virt);
+            return;
         }
         core::hint::spin_loop();
     }
-    log_rx_init_window("first_used_not_observed", state.bar0_virt);
-
-    Ok(())
+    log_rx_init_window("first_used_not_observed", unit, bar0_virt);
 }
 
 /// Transmit a packet
-pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
+pub fn transmit(unit: usize, data: &[u8]) -> Result<(), &'static str> {
     if data.len() > MAX_PACKET_SIZE {
         return Err("Packet too large");
     }
 
-    let bar0_virt = unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        (*ptr)
-            .as_ref()
-            .ok_or("Network device not initialized")?
-            .bar0_virt
-    };
+    let bar0_virt = state(unit).ok_or("Network device not initialized")?.bar0_virt;
 
-    let slot = claim_tx_slot().ok_or("TX queue full")?;
-    let tx_ptr = unsafe { (&raw mut PCI_TX_BUFFERS).cast::<TxBuffer>().add(slot) };
+    let slot = claim_tx_slot(&UNITS[unit]).ok_or("TX queue full")?;
+    let tx_ptr = of_unit(&raw mut PCI_TX_BUFFERS, unit).cast::<TxBuffer>().wrapping_add(slot);
 
     unsafe {
         (*tx_ptr).hdr = VirtioNetHdr::default();
@@ -972,7 +904,7 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
     let total_len = core::mem::size_of::<VirtioNetHdr>() + data.len();
 
     unsafe {
-        let q = &raw mut PCI_TX_QUEUE;
+        let q = tx_queue(unit);
         (*q).desc[slot] = VirtqDesc {
             addr: tx_phys,
             len: total_len as u32,
@@ -981,22 +913,24 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
         };
     }
 
-    PCI_TX_HOLD
+    UNITS[unit]
+        .tx_hold
         .lock()
-        .transmit(&mut PciRings { bar0_virt }, slot as u16);
+        .transmit(&mut PciRings { unit, bar0_virt }, slot as u16);
 
     Ok(())
 }
 
-/// This device's ring and doorbell writes, in the order `PCI_TX_HOLD`
-/// decides. Used only while holding `PCI_TX_HOLD`.
+/// One device's ring and doorbell writes, in the order its `tx_hold`
+/// decides. Used only while holding that.
 struct PciRings {
+    unit: usize,
     bar0_virt: u64,
 }
 
 impl tx_hold::TxRings for PciRings {
     fn publish_tx(&mut self, slot: u16) {
-        publish_tx_slot(slot);
+        publish_tx_slot(self.unit, slot);
     }
 
     fn notify_tx(&mut self) {
@@ -1005,10 +939,10 @@ impl tx_hold::TxRings for PciRings {
 
     fn repost_rx(&mut self) {
         unsafe {
-            let q = &raw mut PCI_RX_QUEUE;
+            let q = of_unit(&raw mut PCI_RX_QUEUES, self.unit);
             let mut avail_idx = (*q).avail.idx;
 
-            for i in 0..4u16 {
+            for i in 0..RX_BUFFERS as u16 {
                 (*q).avail.ring[(avail_idx % VIRTQ_SIZE as u16) as usize] = i;
                 avail_idx = avail_idx.wrapping_add(1);
             }
@@ -1025,11 +959,11 @@ impl tx_hold::TxRings for PciRings {
 }
 
 /// Put a filled TX descriptor on the avail ring. The caller holds
-/// `PCI_TX_HOLD` and notifies the device afterwards.
-fn publish_tx_slot(slot: u16) {
-    let avail_idx = PCI_TX_AVAIL_HEAD.fetch_add(1, Ordering::AcqRel);
+/// the device's `tx_hold` and notifies the device afterwards.
+fn publish_tx_slot(unit: usize, slot: u16) {
+    let avail_idx = UNITS[unit].tx_avail_head.fetch_add(1, Ordering::AcqRel);
     unsafe {
-        let q = &raw mut PCI_TX_QUEUE;
+        let q = tx_queue(unit);
         fence(Ordering::Release);
         (*q).avail.ring[(avail_idx % VIRTQ_SIZE as u16) as usize] = slot;
         fence(Ordering::Release);
@@ -1039,15 +973,15 @@ fn publish_tx_slot(slot: u16) {
 }
 
 /// Reclaim completed TX descriptors and free their buffer slots.
-pub fn reclaim_tx_completed() -> usize {
+pub fn reclaim_tx_completed(unit: usize) -> usize {
     let mut reclaimed = 0usize;
 
-    if !is_initialized() {
+    if state(unit).is_none() {
         return 0;
     }
-    let mut last_used = PCI_TX_LAST_USED.load(Ordering::Relaxed);
+    let mut last_used = UNITS[unit].tx_last_used.load(Ordering::Relaxed);
     unsafe {
-        let q = &raw const PCI_TX_QUEUE;
+        let q = tx_queue(unit);
         let used_idx = read_volatile(&(*q).used.idx);
         fence(Ordering::Acquire);
 
@@ -1056,23 +990,20 @@ pub fn reclaim_tx_completed() -> usize {
             let elem = read_volatile(&(*q).used.ring[used_slot]);
             let slot = elem.id as usize;
             if slot < PCI_TX_POOL_SIZE {
-                release_tx_slot(slot);
+                UNITS[unit].tx_in_flight[slot].store(false, Ordering::Release);
                 reclaimed += 1;
             }
             last_used = last_used.wrapping_add(1);
         }
     }
-    PCI_TX_LAST_USED.store(last_used, Ordering::Relaxed);
+    UNITS[unit].tx_last_used.store(last_used, Ordering::Relaxed);
 
     reclaimed
 }
 
 /// Check for received packets (non-blocking).
-pub fn receive() -> Option<&'static [u8]> {
-    let state = unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        (*ptr).as_ref()?
-    };
+pub fn receive(unit: usize) -> Option<&'static [u8]> {
+    let state = state(unit)?;
 
     // Check and clear ISR status (reading clears it on legacy)
     let isr = reg_read_u8(state.bar0_virt, REG_ISR_STATUS);
@@ -1081,11 +1012,11 @@ pub fn receive() -> Option<&'static [u8]> {
     fence(Ordering::SeqCst);
 
     let used_idx = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         read_volatile(&(*q).used.idx)
     };
 
-    let last_used = PCI_RX_LAST_USED.load(Ordering::Relaxed);
+    let last_used = UNITS[unit].rx_last_used.load(Ordering::Relaxed);
     if used_idx == last_used {
         return None;
     }
@@ -1094,13 +1025,13 @@ pub fn receive() -> Option<&'static [u8]> {
     super::barrier::read();
 
     let (desc_idx, packet_len) = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         let elem = read_volatile(&(*q).used.ring[(last_used % VIRTQ_SIZE as u16) as usize]);
         (elem.id as usize, elem.len as usize)
     };
 
     crate::tracing::providers::net_rx::count_ring_drain();
-    PCI_RX_LAST_USED.store(last_used.wrapping_add(1), Ordering::Relaxed);
+    UNITS[unit].rx_last_used.store(last_used.wrapping_add(1), Ordering::Relaxed);
 
     let hdr_size = core::mem::size_of::<VirtioNetHdr>();
     if packet_len <= hdr_size {
@@ -1108,36 +1039,42 @@ pub fn receive() -> Option<&'static [u8]> {
     }
 
     let data_len = packet_len - hdr_size;
-    let packet = rx_buffer_data(desc_idx).map(|buf| &buf[..data_len]);
+    let packet = rx_buffer_data(unit, desc_idx).map(|buf| &buf[..data_len]);
     if packet.is_some() {
         // A packet is handed up and the stack may answer it while the RX
         // ring is still being consumed: hold TX until `recycle_rx_buffers`.
-        PCI_TX_HOLD.lock().begin_rx();
+        UNITS[unit].tx_hold.lock().begin_rx();
     }
     packet
 }
 
 /// Re-post all consumed RX buffers back to the device.
-pub fn recycle_rx_buffers() {
-    let bar0_virt = unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        match (*ptr).as_ref() {
-            Some(s) => s.bar0_virt,
-            None => return,
-        }
-    };
+pub fn recycle_rx_buffers(unit: usize) {
+    let Some(&NetPciState { bar0_virt, .. }) = state(unit) else { return };
 
     // RX consumption is over: the hold re-posts and notifies RX, then
     // publishes what it held, in order.
-    PCI_TX_HOLD.lock().finish_rx(&mut PciRings { bar0_virt });
+    UNITS[unit].tx_hold.lock().finish_rx(&mut PciRings { unit, bar0_virt });
 }
 
 /// Get the MAC address
-pub fn mac_address() -> Option<[u8; 6]> {
-    unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        (*ptr).as_ref().map(|s| s.mac)
-    }
+pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
+    state(unit).map(|state| state.mac)
+}
+
+/// Whether the device has a link. One without the STATUS feature always has
+/// (5.1.4.2).
+pub fn link_up(unit: usize) -> bool {
+    state(unit).is_some_and(|state| {
+        state.guest_features & FEATURE_STATUS == 0
+            || reg_read_u16(state.bar0_virt, state.config + CONFIG_STATUS) & STATUS_LINK_UP != 0
+    })
+}
+
+/// Whether nothing tells of a change of the link: the device has an interrupt for its
+/// receive queue alone (`setup_net_pci_msi`).
+pub fn link_is_silent(unit: usize) -> bool {
+    state(unit).is_some_and(|state| state.guest_features & FEATURE_STATUS != 0)
 }
 
 /// Get the MSI interrupt count (for diagnostics).
@@ -1151,34 +1088,34 @@ pub fn msi_interrupt_count() -> u32 {
 /// The interrupt handler can call this while another processor ends a drain. Either
 /// write may be the last: interrupts are off only between a request for none and the
 /// drain that its caller starts next, which asks for them again.
-fn set_rx_interrupts(wanted: bool) {
+fn set_rx_interrupts(unit: usize, wanted: bool) {
     let flags = if wanted { 0 } else { AVAIL_F_NO_INTERRUPT };
     // SAFETY: the queue is static, and this refers to its atomic flags alone.
-    unsafe { (*(&raw const PCI_RX_QUEUE)).avail.flags.store(flags, Ordering::Relaxed) };
+    unsafe { (*rx_queue(unit)).avail.flags.store(flags, Ordering::Relaxed) };
 }
 
-/// The device's interrupt: hold off more for receive, and leave the frames to NetRx.
-/// `reenable_and_check_race` asks for them again once the ring is drained.
-pub fn handle_interrupt() {
-    // SAFETY: init sets the state before it enables the interrupt, and `bar0_virt` stays.
-    let Some(bar0_virt) = (unsafe { (*(&raw const NET_PCI_STATE)).as_ref().map(|s| s.bar0_virt) }) else {
-        return;
-    };
+/// The interrupt `irq`, when it is of a device: hold off more for receive, and leave
+/// the frames to NetRx. `reenable_and_check_race` asks for them again once the ring is
+/// drained.
+pub fn handle_interrupt(irq: u32) {
+    let Some(unit) = UNITS.iter().position(|unit| unit.irq.load(Ordering::Relaxed) == irq) else { return };
+    let Some(&NetPciState { bar0_virt, .. }) = state(unit) else { return };
     NET_PCI_MSI_COUNT.fetch_add(1, Ordering::Relaxed);
     crate::tracing::providers::net_rx::count_msi();
     // Reading the ISR status clears it and ends the interrupt (Virtio 1.1, 4.1.4.5).
     let _ = reg_read_u8(bar0_virt, REG_ISR_STATUS);
-    set_rx_interrupts(false);
+    set_rx_interrupts(unit, false);
     crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
     crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
 fn rx_queue_sample(raced: bool) -> u64 {
+    let unit = 0;
     unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         let used_idx = read_volatile(&(*q).used.idx) as u64;
         let avail_flags = (*q).avail.flags.load(Ordering::Relaxed) as u64;
-        let last_used = PCI_RX_LAST_USED.load(Ordering::Relaxed) as u64;
+        let last_used = UNITS[unit].rx_last_used.load(Ordering::Relaxed) as u64;
 
         used_idx | (last_used << 16) | (avail_flags << 32) | ((raced as u64) << 48)
     }
@@ -1201,49 +1138,45 @@ pub fn record_rx_softirq_exit_snapshot() {
 /// Whether the device has returned a buffer that `receive` has not taken. Beside
 /// another context's drain this can be true for one that is being taken, which
 /// costs a run that finds nothing, but it is never false with one left behind.
-pub fn rx_used_pending() -> bool {
+pub fn rx_used_pending(unit: usize) -> bool {
     // SAFETY: the queue is static, and the device alone writes the index.
-    let used_idx = unsafe { read_volatile(&raw const PCI_RX_QUEUE.used.idx) };
-    used_idx != PCI_RX_LAST_USED.load(Ordering::Relaxed)
+    let used_idx = unsafe { read_volatile(&raw const (*rx_queue(unit)).used.idx) };
+    used_idx != UNITS[unit].rx_last_used.load(Ordering::Relaxed)
 }
 
 /// Ask for receive interrupts again after the ring was drained. A frame that came
 /// before the device saw the request raises none, so the used index is read again
 /// (Virtio 1.2, 2.7.14). True means that one did come: interrupts are held off once
 /// more, and the caller must drain again.
-pub fn reenable_and_check_race() -> bool {
+pub fn reenable_and_check_race(unit: usize) -> bool {
     use crate::tracing::providers::net_rx;
 
-    if NET_PCI_IRQ.load(Ordering::Acquire) == 0 {
+    if get_irq(unit).is_none() {
         return false;
     }
     net_rx::count_rearm_check();
-    set_rx_interrupts(true);
+    set_rx_interrupts(unit, true);
     super::barrier::full();
-    let raced = rx_used_pending();
+    let raced = rx_used_pending(unit);
     if raced {
-        set_rx_interrupts(false);
+        set_rx_interrupts(unit, false);
         net_rx::count_rearm_race();
     } else {
         net_rx::count_rearm_armed();
     }
-    record_rearm_sample(raced);
+    if unit == 0 {
+        record_rearm_sample(raced);
+    }
     raced
 }
 
 /// Diagnostic: dump RX queue state for debugging MSI-X issues.
-pub fn dump_rx_state() {
-    let state = unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        match (*ptr).as_ref() {
-            Some(s) => s,
-            None => return,
-        }
-    };
+pub fn dump_rx_state(unit: usize) {
+    let Some(state) = state(unit) else { return };
 
     let isr = reg_read_u8(state.bar0_virt, REG_ISR_STATUS);
     let (used_idx, avail_idx) = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         (
             read_volatile(&(*q).used.idx),
             read_volatile(&(*q).avail.idx),
@@ -1253,7 +1186,7 @@ pub fn dump_rx_state() {
     crate::serial_println!(
         "[virtio-net-pci] RX diag: used_idx={} last_used={} avail_idx={} isr={:#x} msi_count={}",
         used_idx,
-        PCI_RX_LAST_USED.load(Ordering::Relaxed),
+        UNITS[unit].rx_last_used.load(Ordering::Relaxed),
         avail_idx,
         isr,
         msi_count
@@ -1264,11 +1197,8 @@ pub fn dump_rx_state() {
 ///
 /// Reading the legacy ISR register clears it; this is intentionally only used
 /// from low-frequency diagnostics after traffic has been driven.
-pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
-    let state = unsafe {
-        let ptr = &raw const NET_PCI_STATE;
-        (*ptr).as_ref()?
-    };
+pub fn diag_snapshot(unit: usize) -> Option<NetPciDiagSnapshot> {
+    let state = state(unit)?;
 
     let device_status = reg_read_u8(state.bar0_virt, REG_DEVICE_STATUS);
     let isr_status = reg_read_u8(state.bar0_virt, REG_ISR_STATUS);
@@ -1279,12 +1209,12 @@ pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
     let tx_queue_vector = reg_read_u16(state.bar0_virt, MSIX_QUEUE_VECTOR);
 
     unsafe {
-        let q = &raw const PCI_RX_QUEUE;
+        let q = rx_queue(unit);
         let rx_avail_flags = (*q).avail.flags.load(Ordering::Relaxed);
         let rx_avail_idx = read_volatile(&(*q).avail.idx);
         let rx_used_flags = read_volatile(&(*q).used.flags);
         let rx_used_idx = read_volatile(&(*q).used.idx);
-        let rx_last_used_idx = PCI_RX_LAST_USED.load(Ordering::Relaxed);
+        let rx_last_used_idx = UNITS[unit].rx_last_used.load(Ordering::Relaxed);
         let rx_desc0 = read_volatile(&(*q).desc[0]);
         let rx_desc1 = read_volatile(&(*q).desc[1]);
         let rx_desc2 = read_volatile(&(*q).desc[2]);
@@ -1439,20 +1369,14 @@ fn run_manual_gicv2m_doorbell_test(irq: u32) {
 /// The SPI must NOT be enabled during init because the GICv2m level-triggered
 /// storm would prevent the main thread from making progress. After init drains
 /// all used ring entries, it's safe to enable the SPI for interrupt-driven RX.
-pub fn enable_msi_spi() {
+pub fn enable_msi_spi(unit: usize) {
     use crate::arch_impl::aarch64::gic;
 
-    let irq = NET_PCI_IRQ.load(Ordering::Relaxed);
-    if irq == 0 {
-        return;
-    }
+    let Some(irq) = get_irq(unit) else { return };
 
     // Read ISR to clear any pending device interrupt from init polling
-    let state_ptr = &raw const NET_PCI_STATE;
-    unsafe {
-        if let Some(ref s) = *state_ptr {
-            let _isr = reg_read_u8(s.bar0_virt, REG_ISR_STATUS);
-        }
+    if let Some(state) = state(unit) {
+        let _isr = reg_read_u8(state.bar0_virt, REG_ISR_STATUS);
     }
 
     gic::clear_spi_pending(irq);
@@ -1486,7 +1410,12 @@ pub fn enable_msi_spi() {
     }
 }
 
-/// Whether the PCI net device is initialized
+/// How many devices are set up.
+pub fn count() -> usize {
+    UNITS.iter().take_while(|unit| unit.state.get().is_some()).count()
+}
+
+/// Whether there is one.
 pub fn is_initialized() -> bool {
-    DEVICE_INITIALIZED.load(Ordering::Acquire)
+    state(0).is_some()
 }

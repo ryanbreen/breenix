@@ -9,12 +9,19 @@
 //! once the controller has set its OWN bit, which it does when it has copied
 //! the frame out of memory.
 //!
-//! The interrupt handler only reads and acknowledges ISR and raises NetRx.
-//! Receive and transmit run under the device lock with interrupts masked, so
-//! the handler never finds the lock held by the code it interrupted.
+//! The interrupt handler only reads and acknowledges ISR, raises NetRx, and gives a
+//! change of the link to the port's thread. It takes no lock. Receive and transmit
+//! run under the device lock with interrupts masked.
+//!
+//! Each card that the machine has is a port of its own, with nothing in common with
+//! the others but maybe the interrupt line.
 
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
-use spin::Mutex;
+use core::sync::atomic::Ordering;
+use spin::{Mutex, Once};
+
+use crate::drivers::pci::Device;
+use crate::net::interface::MAX_PORTS;
+use crate::net::ports;
 
 pub const VENDOR_ID: u16 = 0x10ec;
 pub const DEVICE_ID: u16 = 0x8139;
@@ -31,6 +38,7 @@ const IMR: u16 = 0x3c;
 const ISR: u16 = 0x3e;
 const RCR: u16 = 0x44;
 const CONFIG1: u16 = 0x52;
+const MSR: u16 = 0x58;
 
 // Command register.
 const CR_RST: u8 = 0x10;
@@ -44,6 +52,8 @@ const INT_RER: u16 = 0x0002;
 const INT_TOK: u16 = 0x0004;
 const INT_TER: u16 = 0x0008;
 const INT_RXOVW: u16 = 0x0010;
+/// A packet underrun, or a change of the link.
+const INT_LINK: u16 = 0x0020;
 const INT_FOVW: u16 = 0x0040;
 const INT_RX: u16 = INT_ROK | INT_RER | INT_RXOVW | INT_FOVW;
 
@@ -58,6 +68,9 @@ const RCR_RXFTH_NONE: u32 = 7 << 13;
 
 // Transmit status: the controller has copied the frame out (OWN).
 const TSD_OWN: u32 = 1 << 13;
+
+/// Media status: the port has no link.
+const MSR_LINKB: u8 = 1 << 2;
 
 /// Receive frame header status: received OK.
 const RX_ROK: u16 = 0x0001;
@@ -80,14 +93,23 @@ struct Rtl8139 {
 }
 
 // SAFETY: the buffers are kernel frames reached through the direct map, used
-// only under `DEVICE`'s lock.
+// only under its `Unit`'s lock.
 unsafe impl Send for Rtl8139 {}
 
-static DEVICE: Mutex<Option<Rtl8139>> = Mutex::new(None);
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
-static IO_BASE: AtomicU16 = AtomicU16::new(0);
-static IRQ_LINE: AtomicU8 = AtomicU8::new(0);
-static MAC: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
+/// What is used without the lock, by the interrupt handler too.
+struct Shared {
+    io_base: u16,
+    irq_line: u8,
+    mac: [u8; 6],
+}
+
+struct Unit {
+    device: Mutex<Option<Rtl8139>>,
+    /// Set once the card is up.
+    shared: Once<Shared>,
+}
+
+static UNITS: [Unit; MAX_PORTS] = [const { Unit { device: Mutex::new(None), shared: Once::new() } }; MAX_PORTS];
 
 // Port accessors without the `nomem` option the `x86_64` crate's `Port` uses,
 // so the compiler orders them with the loads and stores of the receive ring
@@ -123,15 +145,28 @@ fn outl(port: u16, value: u32) {
     unsafe { core::arch::asm!("out dx, eax", in("dx") port, in("eax") value, options(nostack, preserves_flags)) };
 }
 
-fn with_device<R>(f: impl FnOnce(&mut Rtl8139) -> R) -> Option<R> {
-    x86_64::instructions::interrupts::without_interrupts(|| DEVICE.lock().as_mut().map(f))
+fn with_device<R>(unit: usize, f: impl FnOnce(&mut Rtl8139) -> R) -> Option<R> {
+    let unit = UNITS.get(unit)?;
+    x86_64::instructions::interrupts::without_interrupts(|| unit.device.lock().as_mut().map(f))
 }
 
-
-/// Find the RTL8139 and bring it up.
+/// Find the cards and bring them up. An error is why the first that failed did,
+/// when none is up.
 pub fn init() -> Result<(), &'static str> {
-    let pci_dev = crate::drivers::pci::find_device(VENDOR_ID, DEVICE_ID)
-        .ok_or("RTL8139: no device on the PCI bus")?;
+    let mut failed = None;
+    for pci in crate::drivers::pci::get_devices().into_iter().flatten() {
+        if (pci.vendor_id, pci.device_id) != (VENDOR_ID, DEVICE_ID) {
+            continue;
+        }
+        let Some(unit) = UNITS.get(count()) else { break };
+        if let Err(error) = attach(unit, &pci) {
+            failed = failed.or(Some(error));
+        }
+    }
+    if count() != 0 { Ok(()) } else { Err(failed.unwrap_or("RTL8139: no device on the PCI bus")) }
+}
+
+fn attach(unit: &'static Unit, pci_dev: &Device) -> Result<(), &'static str> {
     if !matches!(pci_dev.interrupt_line, 10 | 11) {
         return Err("RTL8139: interrupt line is not 10 or 11");
     }
@@ -197,7 +232,7 @@ pub fn init() -> Result<(), &'static str> {
 
     pci_dev.enable_bus_master();
     outl(io_base + RBSTART, rx_phys as u32);
-    outw(io_base + IMR, INT_RX | INT_TOK | INT_TER);
+    outw(io_base + IMR, INT_RX | INT_TOK | INT_TER | INT_LINK);
     outw(io_base + ISR, 0xffff);
     outl(
         io_base + RCR,
@@ -205,13 +240,8 @@ pub fn init() -> Result<(), &'static str> {
     );
     outb(io_base + CR, CR_RE | CR_TE);
 
-    for (slot, byte) in MAC.iter().zip(mac) {
-        slot.store(byte, Ordering::Relaxed);
-    }
-    IO_BASE.store(io_base, Ordering::Relaxed);
-    IRQ_LINE.store(pci_dev.interrupt_line, Ordering::Relaxed);
     x86_64::instructions::interrupts::without_interrupts(|| {
-        *DEVICE.lock() = Some(Rtl8139 {
+        *unit.device.lock() = Some(Rtl8139 {
             io_base,
             rx_virt: rx_virt.cast_const(),
             rx_offset: 0,
@@ -220,7 +250,7 @@ pub fn init() -> Result<(), &'static str> {
             tx_next: 0,
         })
     });
-    INITIALIZED.store(true, Ordering::Release);
+    unit.shared.call_once(|| Shared { io_base, irq_line: pci_dev.interrupt_line, mac });
     pci_dev.claim("rtl8139");
 
     log::info!(
@@ -236,32 +266,35 @@ pub fn init() -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn is_initialized() -> bool {
-    INITIALIZED.load(Ordering::Acquire)
+/// How many cards are up.
+pub fn count() -> usize {
+    UNITS.iter().take_while(|unit| unit.shared.get().is_some()).count()
+}
+
+fn shared(unit: usize) -> Option<&'static Shared> {
+    UNITS.get(unit)?.shared.get()
 }
 
 /// The interrupt line the controller was initialized on.
-pub fn irq_line() -> Option<u8> {
-    is_initialized().then(|| IRQ_LINE.load(Ordering::Relaxed))
+pub fn irq_line(unit: usize) -> Option<u8> {
+    shared(unit).map(|shared| shared.irq_line)
 }
 
-pub fn mac_address() -> Option<[u8; 6]> {
-    if !is_initialized() {
-        return None;
-    }
-    let mut mac = [0u8; 6];
-    for (byte, slot) in mac.iter_mut().zip(MAC.iter()) {
-        *byte = slot.load(Ordering::Relaxed);
-    }
-    Some(mac)
+pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
+    shared(unit).map(|shared| shared.mac)
+}
+
+/// Whether the port has a link.
+pub fn link_up(unit: usize) -> bool {
+    shared(unit).is_some_and(|shared| inb(shared.io_base + MSR) & MSR_LINKB == 0)
 }
 
 /// Send one Ethernet frame, padded to the 60-byte minimum.
-pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
+pub fn transmit(unit: usize, data: &[u8]) -> Result<(), &'static str> {
     if data.len() > FRAME_MAX {
         return Err("Packet too large");
     }
-    with_device(|nic| {
+    with_device(unit, |nic| {
         let slot = nic.tx_next;
         let tsd = nic.io_base + TSD0 + 4 * slot as u16;
         // A slot whose previous frame the controller has not copied out yet
@@ -296,8 +329,8 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
 
 /// Copy the next received frame, without its FCS, into `out`. Returns the
 /// frame length, or `None` when the ring is empty.
-pub fn receive(out: &mut [u8]) -> Option<usize> {
-    with_device(|nic| {
+pub fn receive(unit: usize, out: &mut [u8]) -> Option<usize> {
+    with_device(unit, |nic| {
         if inb(nic.io_base + CR) & CR_BUFE != 0 {
             return None;
         }
@@ -337,22 +370,28 @@ pub fn receive(out: &mut [u8]) -> Option<usize> {
     .flatten()
 }
 
-/// Interrupt on line `irq`: acknowledge the controller and raise NetRx when it
-/// has received.
+/// Interrupt on line `irq`: acknowledge the controllers on it, raise NetRx when one
+/// has received, and give a change of its link to its port's thread.
 ///
-/// CRITICAL: hard-IRQ context. Two port accesses, no lock, no logging.
+/// CRITICAL: hard-IRQ context. Two port accesses for a card, no lock, no logging.
 pub fn handle_interrupt(irq: u8) {
-    if !is_initialized() || IRQ_LINE.load(Ordering::Relaxed) != irq {
-        return;
-    }
-    let isr = IO_BASE.load(Ordering::Relaxed) + ISR;
-    let status = inw(isr);
-    if status == 0 {
-        return;
-    }
-    // Write-one-to-clear: acknowledge exactly what was read.
-    outw(isr, status);
-    if status & INT_RX != 0 {
-        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
+    for (number, unit) in UNITS.iter().enumerate() {
+        let Some(shared) = unit.shared.get() else { return };
+        if shared.irq_line != irq {
+            continue;
+        }
+        let isr = shared.io_base + ISR;
+        let status = inw(isr);
+        if status == 0 {
+            continue;
+        }
+        // Write-one-to-clear: acknowledge exactly what was read.
+        outw(isr, status);
+        if status & INT_RX != 0 {
+            crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
+        }
+        if status & INT_LINK != 0 {
+            ports::link_changed(ports::Card::Rtl8139(number as u8));
+        }
     }
 }

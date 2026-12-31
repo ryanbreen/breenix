@@ -4,8 +4,12 @@
 use super::interface::Link;
 
 /// The connection of a packet, which nobody knows without rules.
+#[allow(dead_code)] // Only the firewall reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seen {}
+pub struct Seen {
+    pub state: u32,
+    pub entry: Option<(bool, u32)>,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pass {

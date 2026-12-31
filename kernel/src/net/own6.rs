@@ -1,4 +1,4 @@
-//! `eth0`'s own IPv6 addresses: how one is made from a router's prefix, to last
+//! A port's own IPv6 addresses: how one is made from a router's prefix, to last
 //! (RFC 7217) or for a while (RFC 8981), leased (RFC 8415), or set by hand, its
 //! check for a duplicate (RFC 4862 section 5.4), how long it lives (section 5.5), and which
 //! one a packet is sent from (RFC 6724).

@@ -51,6 +51,7 @@ pub mod notices;
 mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
+pub(crate) mod ports;
 mod router6;
 pub mod rtnetlink;
 pub mod sock_diag;
@@ -75,21 +76,17 @@ pub(crate) use rx_poll::wake_dhcp_worker;
 
 use alloc::{sync::Arc, vec::Vec};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use counters::Mib;
 use firewall::{Goes, Journey, Pass, Stopped};
-#[cfg(target_arch = "x86_64")]
-use crate::drivers::virtio::net_legacy as gather_driver;
-#[cfg(target_arch = "aarch64")]
-use crate::drivers::virtio::net_mmio as gather_driver;
 use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 pub use interface::NetConfig;
+use interface::{Toward, Way, Wish};
 use ipv4::Fields;
 
-// Use E1000 on x86_64, VirtIO net on ARM64 (MMIO for QEMU, PCI for Parallels)
-// On VMware ARM64, e1000 is used (Intel 82574L emulation)
+#[cfg(target_arch = "aarch64")]
 use crate::drivers::e1000;
 #[cfg(target_arch = "aarch64")]
 use crate::drivers::virtio::net_mmio;
@@ -98,8 +95,6 @@ use crate::drivers::virtio::net_pci;
 
 use crate::task::deferred_work::{set_deferred_handler, DeferredKind};
 
-const E1000_CARRIER_WAIT_MS: u32 = 5000;
-const E1000_CARRIER_POLL_MS: u32 = 50;
 
 /// Per-context exclusion for the network tables.
 ///
@@ -209,36 +204,18 @@ macro_rules! net_log {
 
 // Driver abstraction functions
 
-/// Get the MAC address from the network device
-fn get_mac_address() -> Option<[u8; 6]> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        crate::drivers::bcm5720::mac_address().or_else(e1000::mac_address)
-            .or_else(crate::drivers::virtio::net_legacy::mac_address)
-            .or_else(crate::drivers::rtl8139::mac_address)
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        // Try VirtIO MMIO (QEMU), VirtIO PCI (Parallels), then e1000 (VMware)
-        net_mmio::mac_address()
-            .or_else(|| net_pci::mac_address())
-            .or_else(|| e1000::mac_address())
-    }
+/// Whether the port `link` is up (netdevice(7) IFF_UP).
+pub(crate) fn ethernet_up(link: interface::Link) -> bool {
+    ports::is_up(link)
 }
 
-/// Whether `eth0` is up (netdevice(7) IFF_UP): the interface table's flag,
-/// kept where the receive and transmit paths read it without the table's lock.
-static ETHERNET_UP: AtomicBool = AtomicBool::new(true);
-
-pub(crate) fn ethernet_up() -> bool {
-    ETHERNET_UP.load(Ordering::Acquire)
-}
-
-/// Whether packets to `dst` have a hardware address to go to.
-fn resolved(dst: [u8; 4]) -> bool {
+/// Whether packets from `src` to `dst` have a hardware address to go to.
+fn resolved(src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> bool {
     let cfg = config();
-    let hop = cfg.route(dst).and_then(|hop| Some((hop.link?, hop.next_hop(dst))));
-    hop.is_some_and(|(link, next_hop)| neighbor_mac(&cfg, link, &next_hop).is_some())
+    match cfg.way(src, dst, wish) {
+        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(&cfg, link, &hop).is_some(),
+        _ => false,
+    }
 }
 
 /// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
@@ -247,17 +224,13 @@ fn neighbor_mac(cfg: &NetConfig, link: interface::Link, ip: &[u8; 4]) -> Option<
     if cfg.points(link) { Some([0; 6]) } else { arp::lookup(link, ip) }
 }
 
-/// `eth0`'s hardware address, once its device is up.
-pub(crate) fn own_mac() -> Option<[u8; 6]> {
-    get_mac_address()
-}
 
 /// The hardware address that `link`'s frames are from. None for an interface that
 /// has no frames, or is not up.
 pub(crate) fn link_mac(link: interface::Link) -> Option<[u8; 6]> {
     match link {
         interface::Link::Loopback => None,
-        interface::Link::Ethernet => own_mac(),
+        interface::Link::Ethernet(_) => ports::mac(link),
         interface::Link::Tunnel(index) => {
             config().tunnel(index).filter(|tunnel| tunnel.kind == interface::Kind::Tap).map(|tunnel| tunnel.mac)
         }
@@ -272,74 +245,42 @@ pub(crate) fn link_of(index: i32) -> Option<interface::Link> {
 /// Transmit an Ethernet frame of the stack's by `link`.
 fn transmit_frame(link: interface::Link, frame: &[u8]) -> Result<(), &'static str> {
     match link {
-        interface::Link::Ethernet => driver_transmit(frame),
+        interface::Link::Ethernet(_) => send_frame(link, frame, None),
         _ => tunnel::send(link, frame, None),
     }
 }
 
-/// Transmit a raw Ethernet frame; packet sockets see it go.
-fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
-    send_frame(data, None)
+/// Transmit `frame` by the port `link`; the packet socket `sender` built it, and
+/// the others see it go (packet(7)).
+pub(crate) fn packet_transmit(
+    link: interface::Link,
+    frame: &[u8],
+    sender: &crate::socket::object::Socket,
+) -> Result<(), &'static str> {
+    send_frame(link, frame, Some(sender))
 }
 
-/// Transmit `frame`, which the packet socket `sender` built; the others see
-/// it go (packet(7)).
-pub(crate) fn packet_transmit(frame: &[u8], sender: &crate::socket::object::Socket) -> Result<(), &'static str> {
-    send_frame(frame, Some(sender))
-}
-
-fn send_frame(data: &[u8], sender: Option<&crate::socket::object::Socket>) -> Result<(), &'static str> {
-    if !ethernet_up() {
+/// Transmit a raw Ethernet frame by the port `link`; packet sockets see it go.
+fn send_frame(
+    link: interface::Link,
+    data: &[u8],
+    sender: Option<&crate::socket::object::Socket>,
+) -> Result<(), &'static str> {
+    if !ethernet_up(link) {
         return Err("interface down");
     }
-    let sent = device_transmit(data);
-    counters::ETHERNET.sent(data.len(), sent.is_ok());
+    let sent = ports::transmit(link, data);
+    count_sent(link, data.len(), sent.is_ok());
     if sent.is_ok() {
-        crate::socket::packet::tap(data, true, sender);
+        crate::socket::packet::tap(link, data, true, sender);
     }
     sent
 }
 
-fn device_transmit(data: &[u8]) -> Result<(), &'static str> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if crate::drivers::bcm5720::is_initialized() {
-            return crate::drivers::bcm5720::transmit(data);
-        }
-        if crate::drivers::virtio::net_legacy::is_initialized() {
-            return crate::drivers::virtio::net_legacy::transmit(data);
-        }
-        if crate::drivers::rtl8139::is_initialized() {
-            return crate::drivers::rtl8139::transmit(data);
-        }
-        if !e1000::link_up() {
-            return Err("e1000 link down");
-        }
-        e1000::transmit(data)
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if net_pci::is_initialized() {
-            net_pci::transmit(data)
-        } else if e1000::is_initialized() {
-            if !e1000::link_up() {
-                return Err("e1000 link down");
-            }
-            e1000::transmit(data)
-        } else {
-            net_mmio::transmit(data)
-        }
-    }
-}
-
-fn active_tx_driver_is_e1000() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        e1000::is_initialized()
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        !net_pci::is_initialized() && e1000::is_initialized()
+/// Count a frame that a port's device took, or refused.
+fn count_sent(link: interface::Link, bytes: usize, taken: bool) {
+    if let Some(traffic) = ports::traffic(link) {
+        traffic.sent(bytes, taken);
     }
 }
 
@@ -396,7 +337,7 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
 /// while this one is held, but a tunnel device's queue's (`tunnel.rs`).
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 
-/// Make `eth0`'s device receive multicast frames to any group while its
+/// Make each port's device receive multicast frames to any group while its
 /// multicast list (SIOCADDMULTI, netdevice(7)) has a group, a socket is in an
 /// IPv4 group there, IPv6 is on, or a packet socket asks for them, and to no
 /// group otherwise; `takes_frame` then picks. It receives frames for other
@@ -407,21 +348,19 @@ static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new())
 /// pass what they pass. Each caller applies the state
 /// it read and reads again, so concurrent changes end at the list's state.
 pub(crate) fn apply_multicast_filter() {
+    ports::links().for_each(apply_multicast_filter_on);
+}
+
+fn apply_multicast_filter_on(link: interface::Link) {
     let wanted = || {
         let _guard = net_lock_guard();
         let table = INTERFACES.lock();
-        let (groups, promiscuous) = crate::socket::packet::asks();
-        (groups || !table.multicast().is_empty() || inet6::on() || igmp::on(), promiscuous)
+        let (groups, promiscuous) = crate::socket::packet::asks(link);
+        (groups || !table.multicast(link).is_empty() || inet6::is_on(link) || igmp::on(link), promiscuous)
     };
     let (mut all, mut promiscuous) = wanted();
     loop {
-        #[cfg(target_arch = "x86_64")]
-        if crate::drivers::bcm5720::is_initialized() {
-            crate::drivers::bcm5720::set_receive_filter(all, promiscuous);
-        }
-        if e1000::is_initialized() {
-            e1000::set_receive_filter(all, promiscuous);
-        }
+        ports::set_receive_filter(link, all, promiscuous);
         let now = wanted();
         if now == (all, promiscuous) {
             return;
@@ -430,27 +369,30 @@ pub(crate) fn apply_multicast_filter() {
     }
 }
 
-/// Whether `eth0` takes a frame to `mac`: one to a multicast group only while
-/// SIOCADDMULTI, IPv4, or IPv6 has it receive that group.
-pub(crate) fn passes_multicast(mac: &[u8; 6]) -> bool {
-    if link_layer::passes_multicast_list(mac, &[]) || inet6::listens(mac) || igmp::listens(mac) {
+/// Whether the port `link` takes a frame to `mac`: one to a multicast group only
+/// while SIOCADDMULTI, IPv4, or IPv6 has it receive that group.
+pub(crate) fn passes_multicast(link: interface::Link, mac: &[u8; 6]) -> bool {
+    if link_layer::passes_multicast_list(mac, &[]) || inet6::listens(link, mac) || igmp::listens(link, mac) {
         return true;
     }
     let _guard = net_lock_guard();
     let table = INTERFACES.lock();
-    link_layer::passes_multicast_list(mac, table.multicast())
+    link_layer::passes_multicast_list(mac, table.multicast(link))
 }
 
-/// Whether the stack takes a received frame to `mac`: not one for another host,
-/// which the device passes only while a packet socket has it do so.
-fn takes_frame(mac: &[u8; 6]) -> bool {
-    let other = mac[0] & 1 == 0 && crate::socket::packet::promiscuous() && own_mac() != Some(*mac);
-    !other && passes_multicast(mac)
+/// Whether the stack takes a frame to `mac` that the port `link` received: not one
+/// for another host, or for another port of this one, which would take it twice. The
+/// device passes those while a packet socket has it do so, and a virtio one always.
+fn takes_frame(link: interface::Link, mac: &[u8; 6]) -> bool {
+    let other = mac[0] & 1 == 0 && ports::mac(link) != Some(*mac);
+    !other && passes_multicast(link, mac)
 }
 
+/// Give the first port an address that no DHCP server has a say in.
 fn configure_static(config: &StaticConfig) {
     let guard = net_lock_guard();
-    let set = INTERFACES.lock().set_static(config.ip_addr, config.subnet_mask, config.gateway);
+    let link = interface::Link::FIRST;
+    let set = INTERFACES.lock().set_static(link, config.ip_addr, config.subnet_mask, config.gateway);
     drop(guard);
     if let Err(error) = set {
         log::warn!("[net] eth0 did not take its fixed address: errno {error}");
@@ -459,22 +401,22 @@ fn configure_static(config: &StaticConfig) {
     STATIC_NAMESERVER.store(server, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Configure `eth0` from the DHCP client's lease, or take the lease's address
-/// and routes away. False when `lease` is refused, because the client was
+/// Configure the port `link` from its DHCP client's lease, or take the lease's
+/// address and routes away. False when `lease` is refused, because the client was
 /// stopped meanwhile (the administrator released it or set an address) or the
 /// table has no room.
 /// `link_returned` brings back the lease's routes, those deleted by hand too.
-pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
+pub(crate) fn configure_lease(link: interface::Link, lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
     let guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     match lease {
-        Some(_) if dhcp::held() => return false,
+        Some(_) if dhcp::held(link) => return false,
         Some(lease) => {
-            if table.set_lease(lease.configuration(), link_returned).is_err() {
+            if table.set_lease(link, lease.configuration(), link_returned).is_err() {
                 return false;
             }
         }
-        None => table.clear_lease(),
+        None => table.clear_lease(link),
     }
     drop(table);
     drop(guard);
@@ -759,8 +701,6 @@ pub fn loopback_pump_rearm_from_sched() -> u64 {
     LOOPBACK_PUMP_REARM_FROM_SCHED.load(Ordering::Relaxed)
 }
 
-#[cfg(target_arch = "aarch64")]
-static RX_LINEARIZE_DROPS: AtomicU64 = AtomicU64::new(0);
 
 /// Take the queued packets, or first the packets returned for another offer.
 /// Only the context delivering them takes, so the batches leave the queue in
@@ -970,7 +910,10 @@ pub fn dump_loopback_state() {
     #[cfg(target_arch = "aarch64")]
     crate::serial_println!(
         "net: rx_linearize_drops={}",
-        RX_LINEARIZE_DROPS.load(Ordering::Relaxed),
+        ports::links()
+            .filter_map(ports::traffic)
+            .map(|traffic| traffic.rx_dropped.load(Ordering::Relaxed))
+            .sum::<u64>(),
     );
     crate::task::scheduler::emit_wake_attribution_counters();
     if pump_tid != 0 {
@@ -1010,7 +953,7 @@ fn receive_deferred(_softirq: DeferredKind) {
         // empty. A frame that came before they were on again raises none
         // (Virtio 1.2, 2.7.7.1 and 2.7.14), so it needs another run.
         #[cfg(target_arch = "aarch64")]
-        PollOutcome::Drained if pci && net_pci::reenable_and_check_race() => {
+        PollOutcome::Drained if pci && rearm_pci() => {
             crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
         }
         // The context that drains now does so again for this request.
@@ -1042,6 +985,7 @@ pub fn register_net_softirq() {
 #[cfg(target_arch = "x86_64")]
 pub fn init() {
     tcp::provision_packet_frames();
+    ports::find();
     DHCP_POLICY.store(!crate::drivers::fw_cfg::present(), core::sync::atomic::Ordering::Release);
 
     // Register NET_RX softirq handler FIRST - before any network operations
@@ -1055,7 +999,7 @@ pub fn init() {
 
     log::info!("NET: Initializing network stack...");
 
-    if let Some(mac) = get_mac_address() {
+    if let Some(mac) = ports::mac(interface::Link::FIRST) {
         log::info!(
             "NET: MAC address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0],
@@ -1077,21 +1021,22 @@ pub fn init() {
     // Register NET_RX softirq handler FIRST - before any network operations
     // This ensures the handler is ready before virtio-net can raise the softirq
     register_net_softirq();
+    ports::find();
 
     crate::serial_println!("[net] Initializing network stack...");
 
     // Auto-detect platform: PCI net = Parallels, e1000 = VMware, MMIO net = QEMU
-    if net_pci::is_initialized() {
-        crate::serial_println!("[net] Using VirtIO net PCI driver (Parallels)");
-        configure_static(&PARALLELS_CONFIG);
-    } else if e1000::is_initialized() {
+    match ports::card(interface::Link::FIRST) {
+        Some(ports::Card::VirtioPci(_)) => {
+            crate::serial_println!("[net] Using VirtIO net PCI driver (Parallels)");
+            configure_static(&PARALLELS_CONFIG);
+        }
         // Bridged VMware stays unconfigured until DHCP assigns an address.
-        crate::serial_println!("[net] Using Intel e1000 driver (VMware)");
-    } else {
-        configure_static(&DEFAULT_CONFIG);
+        Some(ports::Card::E1000(_)) => crate::serial_println!("[net] Using Intel e1000 driver (VMware)"),
+        _ => configure_static(&DEFAULT_CONFIG),
     }
 
-    if let Some(mac) = get_mac_address() {
+    if let Some(mac) = ports::mac(interface::Link::FIRST) {
         crate::serial_println!(
             "[net] MAC address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0],
@@ -1108,17 +1053,16 @@ pub fn init() {
 
 /// Common initialization logic for both architectures
 fn init_common() {
+    let first = interface::Link::FIRST;
     #[cfg(target_arch = "x86_64")]
-    if uses_dhcp() {
+    if uses_dhcp(first) {
         arp::init();
         net_log!("Network stack initialized; awaiting DHCP after carrier");
         return;
     }
     #[cfg(target_arch = "x86_64")]
     configure_static(&DEFAULT_CONFIG);
-    let mac_available = get_mac_address().is_some();
-
-    if !mac_available {
+    if ports::mac(first).is_none() {
         #[cfg(target_arch = "x86_64")]
         log::warn!("NET: No network device available");
         #[cfg(target_arch = "aarch64")]
@@ -1135,70 +1079,9 @@ fn init_common() {
 
     net_log!("Network stack initialized");
 
-    if active_tx_driver_is_e1000() {
-        // Wait for carrier before the first ARP: STATUS.LU reports the PHY's
-        // link once auto-negotiation resolves, and frames sent before then
-        // are lost (8254x SDM 13.4.2; 82574 datasheet 10.2.2.2, 4.6.3.2).
-        let mut elapsed_ms = 0;
-        while !e1000::link_up() && elapsed_ms < E1000_CARRIER_WAIT_MS {
-            for _ in 0..2_500_000u32 {
-                core::hint::spin_loop();
-            }
-            elapsed_ms += E1000_CARRIER_POLL_MS;
-        }
-
-        if e1000::link_up() {
-            net_log!(
-                "[net] e1000 link up after {}ms -- proceeding with ARP",
-                elapsed_ms
-            );
-        } else {
-            net_log!(
-                "[net] e1000 link did not come up after {}ms -- skipping ARP (carrier-gated)",
-                E1000_CARRIER_WAIT_MS
-            );
-            net_log!("NET: Network initialization complete");
-            return;
-        }
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    let gw = if active_tx_driver_is_e1000() {
-        configure_from_dhcp().unwrap_or([0; 4])
-    } else {
-        gw
-    };
-
-    // Send ARP request for gateway to test network connectivity
-    let gateway = gw;
-    net_log!(
-        "NET: Sending ARP request for gateway {}.{}.{}.{}",
-        gateway[0],
-        gateway[1],
-        gateway[2],
-        gateway[3]
-    );
-    match arp::request(interface::Link::Ethernet, &gateway) {
-        Ok(()) => net_log!("ARP request sent successfully"),
-        Err(e) => net_log!("NET: Failed to send ARP request: {}", e),
-    }
-
-    // ARP resolution completes through interrupt-driven RX after init. Do not
-    // spin-poll here; that hides whether MSI-X/softirq networking works.
-    if arp::lookup(interface::Link::Ethernet, &gateway).is_none() {
-        net_log!("NET: Gateway ARP not resolved during init; will resolve via IRQ path");
-    }
-
-    // Send ICMP echo request (ping) to gateway
-    net_log!(
-        "NET: Sending ICMP echo request to gateway {}.{}.{}.{}",
-        gateway[0],
-        gateway[1],
-        gateway[2],
-        gateway[3]
-    );
-    if let Err(e) = ping(gateway) {
-        net_log!("NET: Failed to send ping: {}", e);
+    if ports::driver_link_up(first) {
+        ports::set_linked(first, true);
+        try_gateway(first);
     }
 
     net_log!("NET: Network initialization complete");
@@ -1209,7 +1092,7 @@ fn init_common() {
     {
         if net_pci::is_initialized() {
             // Enable MSI-X SPI at GIC now that init has completed.
-            net_pci::enable_msi_spi();
+            (0..net_pci::count()).for_each(net_pci::enable_msi_spi);
             let bootstrap_outcome = process_rx_budgeted(64);
             if matches!(
                 bootstrap_outcome,
@@ -1217,9 +1100,8 @@ fn init_common() {
             ) {
                 crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
             }
-        } else {
-            net_mmio::enable_net_irq();
         }
+        net_mmio::enable_net_irq();
 
         // Substep 4 bootstrap plus Substep 6 hardening: synchronously clear
         // virtio RX callback suppression so the next inbound MSI can fire even
@@ -1227,7 +1109,7 @@ fn init_common() {
         // raise remains as a redundant path for any RX state already present.
         if net_pci::is_initialized() {
             for _ in 0..8 {
-                if !net_pci::reenable_and_check_race() {
+                if !rearm_pci() {
                     break;
                 }
                 match process_rx_budgeted(64) {
@@ -1245,37 +1127,45 @@ fn init_common() {
     }
 }
 
-/// VMware's adapter is bridged to the host's network, whose addressing only its
-/// DHCP server knows. Without a valid lease it remains unconfigured.
-#[cfg(target_arch = "aarch64")]
-fn configure_from_dhcp() -> Option<[u8; 4]> {
-    let mac = get_mac_address()?;
-    net_log!("NET: Requesting a DHCP lease");
-    let Some(lease) = dhcp::acquire(mac) else {
-        net_log!("NET: No DHCP lease; interface remains unconfigured");
-        return None;
-    };
-    let [a, b, c, d] = lease.ip_addr;
-    let [m0, m1, m2, m3] = lease.subnet_mask;
-    let [g0, g1, g2, g3] = lease.gateway;
-    let [s0, s1, s2, s3] = lease.server;
-    net_log!(
-        "NET: DHCP lease {}.{}.{}.{} mask {}.{}.{}.{} gateway {}.{}.{}.{} from {}.{}.{}.{}",
-        a, b, c, d, m0, m1, m2, m3, g0, g1, g2, g3, s0, s1, s2, s3
-    );
-    Some(lease.gateway)
+/// Try the way to the gateway of a port with a fixed address, once, when the port
+/// first has a link. An e1000 negotiates for seconds, and what it sends before is
+/// lost (8254x SDM 13.4.2; 82574 datasheet 10.2.2.2 and 4.6.3.2), so without a link
+/// at the start its thread does this (`rx_poll`) and nothing waits.
+pub(super) fn try_gateway(link: interface::Link) {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    let gateway = config().gateway;
+    if link != interface::Link::FIRST || gateway == [0; 4] || TRIED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let [a, b, c, d] = gateway;
+    net_log!("NET: Sending ARP request for gateway {}.{}.{}.{}", a, b, c, d);
+    match arp::request(link, &gateway) {
+        Ok(()) => net_log!("ARP request sent successfully"),
+        Err(e) => net_log!("NET: Failed to send ARP request: {}", e),
+    }
+    // Its answer comes by an interrupt. Do not spin-poll here; that hides whether
+    // MSI-X/softirq networking works.
+    net_log!("NET: Sending ICMP echo request to gateway {}.{}.{}.{}", a, b, c, d);
+    if let Err(e) = ping(gateway) {
+        net_log!("NET: Failed to send ping: {}", e);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 static DHCP_POLICY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// An x86 machine that no launcher of Breenix's started and bridged VMware obtain
-/// their addressing from DHCP.
-pub fn uses_dhcp() -> bool {
+/// Whether the port `link` obtains its addressing from DHCP. The first does on an
+/// x86 machine that no launcher of Breenix's started, and on bridged VMware;
+/// elsewhere it has a fixed address. Every other port does.
+pub fn uses_dhcp(link: interface::Link) -> bool {
+    if link != interface::Link::FIRST {
+        return link.is_port();
+    }
     #[cfg(target_arch = "x86_64")]
     { DHCP_POLICY.load(core::sync::atomic::Ordering::Acquire) }
     #[cfg(target_arch = "aarch64")]
-    { active_tx_driver_is_e1000() }
+    { matches!(ports::card(link), Some(ports::Card::E1000(_))) }
 }
 
 /// Current configuration; DHCP interfaces lose their address at lease expiry.
@@ -1287,14 +1177,25 @@ pub fn config() -> NetConfig {
 
 pub use rx_claim::PollOutcome;
 
+/// Have the PCI cards tell of frames again. True when one has some that came before.
+#[cfg(target_arch = "aarch64")]
+fn rearm_pci() -> bool {
+    (0..net_pci::count()).fold(false, |raced, unit| net_pci::reenable_and_check_race(unit) || raced)
+}
+
 #[cfg(target_arch = "aarch64")]
 fn reclaim_driver_tx_completed() {
-    if net_pci::is_initialized() {
-        let _ = net_pci::reclaim_tx_completed();
-    } else if !e1000::is_initialized() {
-        let _ = net_mmio::reclaim_tx_completed();
+    for unit in 0..net_pci::count() {
+        let _ = net_pci::reclaim_tx_completed(unit);
+    }
+    for unit in 0..net_mmio::count() {
+        let _ = net_mmio::reclaim_tx_completed(unit);
     }
 }
+
+/// The frames taken from one port before the next port's turn: a run of
+/// `receive_deferred` gets to each, however busy the first is.
+const RX_TURN: u32 = RX_FRAMES_PER_RUN / interface::MAX_PORTS as u32;
 
 /// Process incoming packets (called from interrupt handler or polling loop)
 #[cfg(target_arch = "x86_64")]
@@ -1314,22 +1215,36 @@ static X86_RX_DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 static X86_RX_REQUESTED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// The next frame from whichever controller is attached, copied into `buffer`.
+/// Whose turn it is in a drain of the ports.
 #[cfg(target_arch = "x86_64")]
-fn x86_receive(buffer: &mut [u8]) -> Option<usize> {
-    if crate::drivers::bcm5720::is_initialized() {
-        return crate::drivers::bcm5720::receive(buffer);
+struct Turn {
+    port: core::cell::Cell<u8>,
+    left: core::cell::Cell<u32>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Turn {
+    fn link(&self) -> interface::Link {
+        interface::Link::Ethernet(self.port.get())
     }
-    if crate::drivers::virtio::net_legacy::is_initialized() {
-        return crate::drivers::virtio::net_legacy::receive(buffer);
+
+    /// The next frame, copied into `buffer`. None once no port has one.
+    fn receive(&self, buffer: &mut [u8]) -> Option<usize> {
+        let count = ports::count() as u8;
+        let mut empty = 0;
+        while empty < count {
+            if self.left.get() != 0 {
+                if let Some(length) = ports::receive(self.link(), buffer) {
+                    self.left.set(self.left.get() - 1);
+                    return Some(length);
+                }
+                empty += 1;
+            }
+            self.port.set((self.port.get() + 1) % count);
+            self.left.set(RX_TURN);
+        }
+        None
     }
-    if crate::drivers::rtl8139::is_initialized() {
-        return crate::drivers::rtl8139::receive(buffer);
-    }
-    if !e1000::can_receive() {
-        return None;
-    }
-    e1000::receive(buffer).ok()
 }
 
 /// Process incoming packets up to `budget` frames.
@@ -1339,31 +1254,30 @@ fn x86_receive(buffer: &mut [u8]) -> Option<usize> {
 /// to continue draining even when the caller ignores the outcome.
 #[cfg(target_arch = "x86_64")]
 pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
+    let turn = Turn { port: core::cell::Cell::new(0), left: core::cell::Cell::new(RX_TURN) };
     rx_claim::drain(
         &X86_RX_REQUESTED,
         &X86_RX_DRAINING,
         budget,
-        x86_receive,
-        process_packet,
+        |buffer| turn.receive(buffer),
+        |frame| process_packet(turn.link(), frame),
     )
 }
 
 /// Wait between two receive polls of a client awaiting a reply (DHCP).
 ///
-/// On x86 that client runs on a network worker (the BCM5720's, or the e1000's
-/// knetdhcp), whose receive interrupt also delivers replies through the
-/// NetRx softirq, so it sleeps.
+/// That client runs on the port's thread, and the card's receive interrupt also
+/// delivers replies through the NetRx softirq, so it sleeps.
 /// Spinning there held a CPU for the seconds an exchange and the address probe
 /// last. The loop is mostly the receive drain, which runs with bottom halves
 /// off, and a timer tick that lands there does not preempt it: that CPU went
 /// up to 25 ticks without scheduling, and a thread pinned to it barely ran
-/// (#1974). ARM64 takes its lease during network initialization and keeps
-/// polling.
+/// (#1974).
 pub(crate) fn between_rx_polls() {
     #[cfg(target_arch = "x86_64")]
     crate::drivers::bcm5720::sleep_ms(1);
     #[cfg(target_arch = "aarch64")]
-    core::hint::spin_loop();
+    rx_poll::sleep_one_tick();
 }
 
 /// Process incoming packets (ARM64 - polling or interrupt driven)
@@ -1447,69 +1361,13 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 
     reclaim_driver_tx_completed();
 
-    let mut remaining = budget;
-    let mut outcome = PollOutcome::Drained;
-
-    // Try PCI driver first (Parallels), then e1000 (VMware), then MMIO (QEMU)
-    if net_pci::is_initialized() {
-        loop {
-            let mut processed = false;
-            while remaining > 0 {
-                let Some(data) = net_pci::receive() else {
-                    break;
-                };
-                process_packet(data);
-                processed = true;
-                remaining -= 1;
-            }
-            if processed {
-                net_pci::recycle_rx_buffers();
-            }
-            if remaining == 0
-                || (!RX_PENDING_WHILE_PROCESSING.swap(false, Ordering::AcqRel)
-                    && !net_pci::rx_used_pending())
-            {
-                break;
-            }
-        }
-    } else if e1000::is_initialized() {
-        let mut buffer = [0u8; 2048];
-        while remaining > 0 {
-            if !e1000::can_receive() {
-                break;
-            }
-            match e1000::receive(&mut buffer) {
-                Ok(len) => {
-                    process_packet(&buffer[..len]);
-                    remaining -= 1;
-                }
-                Err(_) => break,
-            }
-        }
-    } else {
-        // One receive batch: TCP joins its in-order segments and wakes each
-        // reader once, at `finish`.
-        let mut batch = tcp::RxBatch::new();
-        let mut processed = false;
-        while remaining > 0 {
-            let Some(data) = net_mmio::receive() else {
-                break;
-            };
-            if process_packet_frames(&data, &mut batch).is_err() {
-                RX_LINEARIZE_DROPS.fetch_add(1, Ordering::Relaxed);
-            }
-            processed = true;
-            remaining -= 1;
-        }
-        batch.finish();
-        if processed {
-            net_mmio::recycle_rx_buffers();
-        }
-    }
-
-    if remaining == 0 {
-        outcome = PollOutcome::BudgetExhausted;
-    }
+    // A port alone has the whole budget; several take turns until none has a frame.
+    let count = ports::count();
+    let turn = if count > 1 { RX_TURN } else { u32::MAX };
+    let (remaining, asked) = rx_claim::rounds(&RX_PENDING_WHILE_PROCESSING, count, budget, turn, |port, most| {
+        receive_from(interface::Link::Ethernet(port as u8), most)
+    });
+    let outcome = if remaining == 0 { PollOutcome::BudgetExhausted } else { PollOutcome::Drained };
 
     // Drain deferred TX queue — packets queued during RX processing (e.g., TCP
     // SYN-ACK responses) can now be sent safely since RX processing is complete.
@@ -1521,19 +1379,81 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 
     crate::tracing::providers::net_rx::count_guard_release();
     RX_PROCESSING.store(false, Ordering::SeqCst);
-    if RX_PENDING_WHILE_PROCESSING.load(Ordering::SeqCst) {
+    if asked || RX_PENDING_WHILE_PROCESSING.load(Ordering::SeqCst) {
         crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
     }
     outcome
 }
 
-/// Source MAC of the packet currently being processed (for response routing).
-/// Set during process_packet, used by TCP to route SYN-ACK to the correct MAC.
-static CURRENT_PACKET_SRC_MAC: Mutex<[u8; 6]> = Mutex::new([0; 6]);
+/// Take at most `most` frames from the port `link`. Returns how many there were.
+#[cfg(target_arch = "aarch64")]
+fn receive_from(link: interface::Link, most: u32) -> u32 {
+    let mut taken = 0;
+    match ports::card(link) {
+        Some(ports::Card::VirtioPci(unit)) => loop {
+            let unit = usize::from(unit);
+            let mut processed = false;
+            while taken < most {
+                let Some(data) = net_pci::receive(unit) else {
+                    break;
+                };
+                process_packet(link, data);
+                processed = true;
+                taken += 1;
+            }
+            if processed {
+                net_pci::recycle_rx_buffers(unit);
+            }
+            if taken == most || !net_pci::rx_used_pending(unit) {
+                break;
+            }
+        },
+        Some(ports::Card::E1000(unit)) => {
+            let unit = usize::from(unit);
+            let mut buffer = [0u8; 2048];
+            while taken < most && e1000::can_receive(unit) {
+                let Ok(len) = e1000::receive(unit, &mut buffer) else {
+                    break;
+                };
+                process_packet(link, &buffer[..len]);
+                taken += 1;
+            }
+        }
+        Some(ports::Card::VirtioMmio(unit)) => {
+            let unit = usize::from(unit);
+            // One receive batch: TCP joins its in-order segments and wakes each
+            // reader once, at `finish`.
+            let mut batch = tcp::RxBatch::new();
+            while taken < most {
+                let Some(data) = net_mmio::receive(unit) else {
+                    break;
+                };
+                if process_packet_frames(link, &data, &mut batch).is_err() {
+                    if let Some(traffic) = ports::traffic(link) {
+                        traffic.rx_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                taken += 1;
+            }
+            batch.finish();
+            if taken != 0 {
+                net_mmio::recycle_rx_buffers(unit);
+            }
+        }
+        None => {}
+    }
+    taken
+}
 
-/// Get the source MAC of the current incoming packet.
+/// The port and the source MAC of the packet currently being processed (for
+/// response routing). Set during process_packet, used by TCP to route SYN-ACK to
+/// the correct MAC.
+static CURRENT_PACKET_SRC_MAC: Mutex<Option<(interface::Link, [u8; 6])>> = Mutex::new(None);
+
+/// The port that the current incoming packet came by, and its source MAC. None
+/// for one that came in no port's frame.
 /// Thread-context TCP reads it while the NetRx softirq updates it, so exclude re-entry.
-pub fn current_packet_src_mac() -> [u8; 6] {
+pub fn current_packet_src() -> Option<(interface::Link, [u8; 6])> {
     let _guard = net_lock_guard();
     let current_src_mac = CURRENT_PACKET_SRC_MAC.lock();
     let src_mac = *current_src_mac;
@@ -1541,15 +1461,19 @@ pub fn current_packet_src_mac() -> [u8; 6] {
     src_mac
 }
 
-/// What is received now came in no frame of `eth0`'s.
+/// What is received now came in no port's frame.
 fn no_packet_src_mac() {
     let _guard = net_lock_guard();
-    *CURRENT_PACKET_SRC_MAC.lock() = [0; 6];
+    *CURRENT_PACKET_SRC_MAC.lock() = None;
 }
 
 #[cfg(target_arch = "aarch64")]
-fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -> Result<(), i32> {
-    if !ethernet_up() {
+fn process_packet_frames(
+    link: interface::Link,
+    packet: &net_mmio::RxFrame,
+    batch: &mut tcp::RxBatch,
+) -> Result<(), i32> {
+    if !ethernet_up(link) {
         return Ok(());
     }
     let frames = &packet.frames;
@@ -1562,7 +1486,8 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
     };
     if frame.ethertype == ethernet::ETHERTYPE_IPV4 {
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
-        if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
+        if let Some(mut ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
+            ip.link = link;
             // A fragment goes the way of the other protocols, which joins it. So
             // does a segment that a raw socket may take whole, or has options.
             // And one that the firewall reads more of than lies in one piece.
@@ -1570,23 +1495,23 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
                 && !crate::socket::icmp::any_raw()
                 && firewall::reads(ip.bytes.len(), ip.total_length.into(), || is_local_addr(ip.dst_ip));
             if ip.protocol == ipv4::PROTOCOL_TCP && plain && !ip.is_fragment() {
-                tap_received_frames(frames);
-                if !takes_frame(&frame.dst_mac) {
+                tap_received_frames(link, frames);
+                if !takes_frame(link, &frame.dst_mac) {
                     return Ok(());
                 }
-                begin_frame(&frame, frames.len());
+                begin_frame(link, &frame, frames.len());
                 ipv4::handle_ipv4_frames(&frame, &ip, packet, batch);
                 return Ok(());
             }
         }
     }
     let plain6 = frame.ethertype == ethernet::ETHERTYPE_IPV6 && !crate::socket::icmp6::any_open();
-    if plain6 && takes_frame(&frame.dst_mac) {
+    if plain6 && takes_frame(link, &frame.dst_mac) {
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
-        let ip = ipv6::Ipv6Packet::parse_header(frame.payload, interface::Link::Ethernet);
+        let ip = ipv6::Ipv6Packet::parse_header(frame.payload, link);
         if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
-            tap_received_frames(frames);
-            begin_frame(&frame, frames.len());
+            tap_received_frames(link, frames);
+            begin_frame(link, &frame, frames.len());
             counters::ip6_received(ipv6::HEADER_SIZE + ip.payload_len(), false);
             // Rules that translate see it on the other way (`firewall::reads`).
             if firewall::admits6(&ip, &mut Pass::default(), &mut Journey::default()) != Goes::On {
@@ -1602,13 +1527,13 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
     // Other protocols see TCP's segments before them in arrival order.
     batch.flush();
     if frames.count() == 1 {
-        process_packet(bytes);
+        process_packet(link, bytes);
     } else {
         // Non-TCP protocols still take their packet as one borrowed slice.
         let mut data = packet::try_packet_buffer(frames.len())
             .map_err(|_| crate::syscall::errno::ENOBUFS)?;
         frames.copy_to(&mut data);
-        process_packet(&data);
+        process_packet(link, &data);
     }
     Ok(())
 }
@@ -1616,48 +1541,52 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
 /// Give packet sockets a received TCP frame that lies in several buffers,
 /// joined; without memory for the copy they miss it.
 #[cfg(target_arch = "aarch64")]
-fn tap_received_frames(frames: &packet::Fragments) {
+fn tap_received_frames(link: interface::Link, frames: &packet::Fragments) {
     if !crate::socket::packet::any_open() {
         return;
     }
     if let Ok(mut data) = packet::try_packet_buffer(frames.len()) {
         frames.copy_to(&mut data);
-        crate::socket::packet::tap(&data, false, None);
+        crate::socket::packet::tap(link, &data, false, None);
     }
 }
 
-fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {
+fn begin_frame(link: interface::Link, frame: &ethernet::EthernetFrame, len: usize) {
     crate::random::add_event(crate::random::Event::NetRx, len as u64);
     crate::tracing::providers::net_rx::count_frame();
-    counters::ETHERNET.received(len, &frame.dst_mac);
+    if let Some(traffic) = ports::traffic(link) {
+        traffic.received(len, &frame.dst_mac);
+    }
     let _guard = net_lock_guard();
-    *CURRENT_PACKET_SRC_MAC.lock() = frame.src_mac;
+    *CURRENT_PACKET_SRC_MAC.lock() = Some((link, frame.src_mac));
 }
 
-/// Process a received Ethernet frame
+/// Process an Ethernet frame that the port `link` received
 /// Source-MAC state is also read from thread context, so its NetRx write is guarded.
-fn process_packet(data: &[u8]) {
+fn process_packet(link: interface::Link, data: &[u8]) {
     // An interface that is down drops what arrives.
-    if !ethernet_up() {
+    if !ethernet_up(link) {
         return;
     }
-    crate::socket::packet::tap(data, false, None);
+    crate::socket::packet::tap(link, data, false, None);
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
         // The device does not filter by group: this does.
-        if !takes_frame(&frame.dst_mac) {
+        if !takes_frame(link, &frame.dst_mac) {
             return;
         }
-        begin_frame(&frame, data.len());
+        begin_frame(link, &frame, data.len());
         match frame.ethertype {
             ethernet::ETHERTYPE_ARP => {
                 if let Some(arp_packet) = arp::ArpPacket::parse(frame.payload) {
-                    arp::handle_arp(interface::Link::Ethernet, &frame, &arp_packet);
+                    arp::handle_arp(link, &frame, &arp_packet);
                 }
             }
             ethernet::ETHERTYPE_IPV4 => {
-                if let Some(ip_packet) = ipv4::Ipv4Packet::parse(frame.payload) {
+                if let Some(mut ip_packet) = ipv4::Ipv4Packet::parse(frame.payload) {
+                    ip_packet.link = link;
                     #[cfg(target_arch = "x86_64")]
-                    if ip_packet.protocol == ipv4::PROTOCOL_UDP && ip_packet.dst_ip == config().ip_addr
+                    if ip_packet.protocol == ipv4::PROTOCOL_UDP && dns_probe::asks(link)
+                        && config().owns(ip_packet.dst_ip)
                         && ip_packet.flags_fragment & 0x3fff == 0
                         && ipv4::internet_checksum(ip_packet.header) == 0 {
                         if let Some((header, payload)) = udp::UdpHeader::parse(ip_packet.payload) {
@@ -1672,7 +1601,7 @@ fn process_packet(data: &[u8]) {
                     counters::count(Mib::IpInHdrErrors);
                 }
             }
-            ethernet::ETHERTYPE_IPV6 => inet6::receive(&frame.dst_mac, frame.payload),
+            ethernet::ETHERTYPE_IPV6 => inet6::receive(link, &frame.dst_mac, frame.payload),
             _ => {
                 crate::tracing::providers::net_rx::count_ethertype_other();
                 // Unknown ethertype, ignore
@@ -1690,24 +1619,23 @@ pub enum BatchError {
     Refused,
 }
 
-/// The largest TCP payload one segmentation-offload batch to `dst` carries,
-/// when the route to it leaves through a device that segments TCPv4: a
+/// The largest TCP payload one segmentation-offload batch from `src` to `dst`
+/// carries, when the way there leaves through a device that segments TCPv4: a
 /// virtio-net device with HOST_TSO4. Loopback and broadcast destinations and
 /// the other devices get no batch.
-pub fn tcp_batch_limit(dst: [u8; 4]) -> Option<usize> {
-    // The device first: TCP asks once per full segment, and without the
+pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4], wish: Wish) -> Option<usize> {
+    // The devices first: TCP asks once per full segment, and without the
     // offload this answers without taking the configuration lock.
-    let frame = device_tso_max_frame()?;
-    let cfg = config();
-    if is_broadcast_addr_in(&cfg, dst) || cfg.link_to(dst) != Some(interface::Link::Ethernet) {
+    if !ports::any_gathers() {
         return None;
     }
+    let cfg = config();
+    if is_broadcast_addr_in(&cfg, dst) {
+        return None;
+    }
+    let link = cfg.way(src, dst, wish).map(|way| way.link).filter(|link| gathers(*link))?;
+    let frame = ports::tso_max_frame(link)?;
     Some(frame - ethernet::ETHERNET_HEADER_SIZE - ipv4::IPV4_HEADER_MIN_SIZE - tcp::TCP_HEADER_MIN_SIZE)
-}
-
-/// The largest frame the transmitting device segments in one request.
-fn device_tso_max_frame() -> Option<usize> {
-    gathers().then(gather_driver::tso_max_frame)?
 }
 
 /// Route a TCP head and fragments when the outgoing device can gather them.
@@ -1720,19 +1648,18 @@ pub(super) fn send_tcp_fragments(
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
     let cfg = config();
-    if !gathers() || is_local_addr_in(&cfg, dst) || is_broadcast_addr_in(&cfg, dst) {
+    let Some(Way { link, toward: Toward::Next(next), .. }) = cfg.way(src, dst, marks.wish) else {
+        return Err(BatchError::Unavailable);
+    };
+    if !gathers(link) {
         return Err(BatchError::Unavailable);
     }
-    let hop = cfg
-        .route(dst)
-        .filter(|hop| hop.link == Some(interface::Link::Ethernet))
-        .ok_or(BatchError::Unavailable)?;
-    let dst_mac = arp::lookup(interface::Link::Ethernet, &hop.next_hop(dst)).ok_or(BatchError::Unavailable)?;
-    if uses_dhcp() && !cfg.owns(src) {
+    let dst_mac = arp::lookup(link, &next).ok_or(BatchError::Unavailable)?;
+    if !cfg.is_local(src) {
         return Err(BatchError::Refused);
     }
     let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();
-    if mss.is_none() && total > usize::from(cfg.mtu) {
+    if mss.is_none() && total > usize::from(cfg.mtu_by(link)) {
         return Err(BatchError::Unavailable);
     }
     let total = u16::try_from(total).map_err(|_| BatchError::Unavailable)?;
@@ -1744,7 +1671,7 @@ pub(super) fn send_tcp_fragments(
         marks.into(),
         total,
     );
-    match firewall::lets_out4(head.bytes(), total.into(), interface::Link::Ethernet, None) {
+    match firewall::lets_out4(head.bytes(), total.into(), link, None) {
         Ok(_) => {}
         Err(Stopped::Scattered | Stopped::Changes) => return Err(BatchError::Unavailable),
         // To TCP it is lost on its way.
@@ -1754,7 +1681,7 @@ pub(super) fn send_tcp_fragments(
             return Ok(());
         }
     }
-    let sent = send_gathered(&dst_mac, ethernet::ETHERTYPE_IPV4, head, fragments, mss);
+    let sent = send_gathered(link, &dst_mac, ethernet::ETHERTYPE_IPV4, head, fragments, mss);
     if sent != Err(BatchError::Unavailable) {
         counters::count(Mib::IpOutRequests);
         counters::count(if sent.is_ok() { Mib::IpOutTransmits } else { Mib::IpOutDiscards });
@@ -1762,26 +1689,23 @@ pub(super) fn send_tcp_fragments(
     sent
 }
 
-/// Whether the transmitting device gathers a frame from a head and fragments.
+/// Whether the device of `link` gathers a frame from a head and fragments.
 /// None does while a packet socket is open, which takes sent frames whole.
-fn gathers() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    let gathers = !net_pci::is_initialized() && !e1000::is_initialized();
-    #[cfg(target_arch = "x86_64")]
-    let gathers = !crate::drivers::bcm5720::is_initialized() && gather_driver::gathers();
-    gathers && !crate::socket::packet::any_open()
+fn gathers(link: interface::Link) -> bool {
+    ports::gathers(link) && !crate::socket::packet::any_open()
 }
 
-/// Send a packet in parts to `mac`, with `tso_mss` as one TCPv4 segmentation
-/// request.
+/// Send a packet in parts by the port `link` to `mac`, with `tso_mss` as one
+/// TCPv4 segmentation request.
 fn send_gathered(
+    link: interface::Link,
     mac: &[u8; 6],
     ethertype: u16,
     mut head: packet::Head,
     fragments: &packet::Fragments,
     tso_mss: Option<u16>,
 ) -> Result<(), BatchError> {
-    let src_mac = gather_driver::mac_address().ok_or(BatchError::Unavailable)?;
+    let src_mac = ports::mac(link).ok_or(BatchError::Unavailable)?;
     ethernet::EthernetFrame::write_header(
         head.prepend(ethernet::ETHERNET_HEADER_SIZE),
         &src_mac,
@@ -1789,9 +1713,9 @@ fn send_gathered(
         ethertype,
     );
     let offload = tso_mss.map(|mss| TxOffload::Tcp4 { mss });
-    let sent = gather_driver::transmit_fragments(head.bytes(), fragments, offload);
+    let sent = ports::transmit_fragments(link, head.bytes(), fragments, offload);
     if !matches!(sent, Err(OffloadError::Unsupported(_))) {
-        counters::ETHERNET.sent(head.bytes().len() + fragments.len(), sent.is_ok());
+        count_sent(link, head.bytes().len() + fragments.len(), sent.is_ok());
     }
     sent.map_err(|e| match e {
         OffloadError::Unsupported(_) => BatchError::Unavailable,
@@ -1799,13 +1723,14 @@ fn send_gathered(
     })
 }
 
-/// Send an Ethernet frame
+/// Send an Ethernet frame by the port `link`
 pub fn send_ethernet(
+    link: interface::Link,
     dst_mac: &[u8; 6],
     ethertype: u16,
     payload: &[u8],
 ) -> Result<(), &'static str> {
-    send_ethernet_checked(dst_mac, ethertype, payload, None, false).map_err(|e| match e {
+    send_ethernet_checked(link, dst_mac, ethertype, payload, false).map_err(|e| match e {
         SendError::Invalid(why) | SendError::Device(why) => why,
         SendError::NoBufs => TxError::NoBufs.description(),
     })
@@ -1829,8 +1754,8 @@ fn prepare_frame(
     payload: &[u8],
     foreign: bool,
 ) -> Result<Vec<u8>, SendError> {
-    if link == interface::Link::Ethernet {
-        return prepare_ethernet_frame(mac, ethertype, payload, None, foreign);
+    if link.is_port() {
+        return prepare_ethernet_frame(link, mac, ethertype, payload, foreign);
     }
     if let Some(own) = link_mac(link) {
         return ethernet::EthernetFrame::build(&own, mac, ethertype, payload).map_err(|_| SendError::NoBufs);
@@ -1844,7 +1769,7 @@ fn prepare_frame(
 /// Give `link`'s device what `prepare_frame` made.
 fn give(link: interface::Link, frame: Vec<u8>) -> Result<(), &'static str> {
     match link {
-        interface::Link::Ethernet => driver_transmit(&frame),
+        interface::Link::Ethernet(_) => send_frame(link, &frame, None),
         _ => tunnel::give(link, frame, None),
     }
 }
@@ -1868,24 +1793,17 @@ enum SendError {
     Device(&'static str),
 }
 
-/// Send an Ethernet frame after the checks an IPv4 packet passes, as one
-/// TCPv4 segmentation request of `tso_mss` payload bytes per segment when
-/// that is given.
+/// Send an Ethernet frame by the port `link`, after the checks an IPv4 packet
+/// passes.
 fn send_ethernet_checked(
+    link: interface::Link,
     dst_mac: &[u8; 6],
     ethertype: u16,
     payload: &[u8],
-    tso_mss: Option<u16>,
     foreign: bool,
 ) -> Result<(), SendError> {
-    let frame = prepare_ethernet_frame(dst_mac, ethertype, payload, tso_mss, foreign)?;
-    let sent = match tso_mss {
-        None => driver_transmit(&frame).map_err(SendError::Device),
-        #[cfg(target_arch = "aarch64")]
-        Some(mss) => driver_transmit_tcp4_batch(&frame, mss),
-        #[cfg(target_arch = "x86_64")]
-        Some(_) => Err(SendError::Invalid("No device segments TCP")),
-    };
+    let frame = prepare_ethernet_frame(link, dst_mac, ethertype, payload, foreign)?;
+    let sent = send_frame(link, &frame, None).map_err(SendError::Device);
     if ethertype == ethernet::ETHERTYPE_IPV4 && sent.is_ok() {
         counters::count(Mib::IpOutTransmits);
     }
@@ -1893,57 +1811,38 @@ fn send_ethernet_checked(
 }
 
 fn prepare_ethernet_frame(
+    link: interface::Link,
     dst_mac: &[u8; 6],
     ethertype: u16,
     payload: &[u8],
-    tso_mss: Option<u16>,
     foreign: bool,
 ) -> Result<Vec<u8>, SendError> {
     use SendError::Invalid;
     if ethertype == ethernet::ETHERTYPE_IPV4 && ipv4::Ipv4Packet::parse(payload).is_none() {
         return Err(Invalid("Invalid IPv4 packet"));
     }
-    if uses_dhcp() && ethertype == ethernet::ETHERTYPE_IPV4 && !foreign {
+    if ethertype == ethernet::ETHERTYPE_IPV4 && !foreign && ports::links().any(uses_dhcp) {
         let ip = ipv4::Ipv4Packet::parse(payload).ok_or(Invalid("Invalid IPv4 packet"))?;
         // Queued packets and established sockets cannot retain an expired or
-        // replaced source address. Discovery/DECLINE alone use 0.0.0.0.
-        let discovery = ip.src_ip == [0; 4] && ip.dst_ip == [255; 4]
+        // replaced source address, by whichever port they leave. Discovery and DECLINE
+        // use 0.0.0.0, and so does a report of membership (RFC 3376 section 4.2.13).
+        let discovery = || ip.dst_ip == [255; 4]
             && ip.protocol == ipv4::PROTOCOL_UDP
             && udp::UdpHeader::parse(ip.payload).is_some_and(|(h, _)| h.src_port == 68 && h.dst_port == 67);
-        if !discovery && !config().owns(ip.src_ip) {
+        let nameless = ip.src_ip == [0; 4] && (ip.protocol == igmp::PROTOCOL_IGMP || discovery());
+        if !nameless && !config().owns(ip.src_ip) {
             return Err(Invalid("No DHCP address"));
         }
     }
-    if tso_mss.is_none() && payload.len() > ethernet::ETHERNET_MTU {
+    if payload.len() > ethernet::ETHERNET_MTU {
         return Err(Invalid("Message too large"));
     }
-    let src_mac = get_mac_address().ok_or(Invalid("Network device not initialized"))?;
+    let src_mac = ports::mac(link).ok_or(Invalid("Network device not initialized"))?;
 
     ethernet::EthernetFrame::build(&src_mac, dst_mac, ethertype, payload)
         .map_err(|_| SendError::NoBufs)
 }
 
-/// Give `frame`, an IPv4 TCP batch, to the device that segments it.
-#[cfg(target_arch = "aarch64")]
-fn driver_transmit_tcp4_batch(frame: &[u8], mss: u16) -> Result<(), SendError> {
-    if !ethernet_up() {
-        return Err(SendError::Device("interface down"));
-    }
-    let sent = net_mmio::transmit_offload(frame, TxOffload::Tcp4 { mss });
-    counters::ETHERNET.sent(frame.len(), sent.is_ok());
-    match sent {
-        Ok(()) => Ok(()),
-        Err(OffloadError::Unsupported(why)) => Err(SendError::Invalid(why)),
-        Err(OffloadError::Device(why)) => Err(SendError::Device(why)),
-    }
-}
-
-/// The local address a new flow to `dst` is sent from under `config`:
-/// 127.0.0.1 to the loopback network, as Linux's route lookup chooses, else the
-/// route's.
-pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    config.source(dst)
-}
 
 /// The local address of an inbound packet sent to `dst`: the address it was
 /// sent to when that is this host's, else the interface's.
@@ -1955,36 +1854,23 @@ pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// True when `dst` is on a directly connected network.
-pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.route(dst).is_some_and(interface::Hop::on_link)
+/// The interface that what this host sends from its address `local` to `remote`,
+/// another host, leaves by: the one it wishes while there is no way there, or the first
+/// port.
+pub fn link_toward(local: ip::Ip, remote: ip::Ip, wish: Wish) -> interface::Link {
+    match remote.as_v4() {
+        Some(v4) => {
+            let usual = wish.by.unwrap_or(interface::Link::FIRST);
+            config().way(local.v4_part(), v4, wish).map_or(usual, |way| way.link)
+        }
+        None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), wish),
+    }
 }
 
-/// Whether IP output has a way to `dst`, as connect(2) asks before it commits.
-pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.reaches(dst)
-}
-
-/// The interface that what this host sends to `remote`, another host, leaves by:
-/// `eth0` while there is no way there.
-pub fn link_toward(remote: ip::Ip) -> interface::Link {
-    let link = match remote.as_v4() {
-        Some(v4) => config().link_to(v4),
-        None => inet6::next_hop(&remote.as_v6(), None).map(|(link, _)| link),
-    };
-    link.unwrap_or(interface::Link::Ethernet)
-}
-
-/// Whether a packet to `dst` leaves by `device`: the interface SO_BINDTODEVICE
-/// or IP_PKTINFO names. Without one, it may leave by any.
-pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
-    device.is_none() || config.link_to(dst) == device
-}
-
-/// Send an IPv4 packet from the address `source_ip_in` picks for `dst_ip`.
+/// Send an IPv4 packet from the address that `NetConfig::source` has for `dst_ip`.
 pub fn send_ipv4(dst_ip: [u8; 4], protocol: u8, payload: &[u8]) -> Result<(), &'static str> {
     send_ipv4_from(
-        source_ip_in(&config(), dst_ip),
+        config().source(dst_ip),
         dst_ip,
         protocol,
         ipv4::DEFAULT_TTL,
@@ -2018,6 +1904,8 @@ pub enum TxError {
     MsgSize,
     /// The firewall does not let it out.
     Filtered,
+    /// Its source is not an address of this host's, any more maybe (ip(7)).
+    NoAddress,
 }
 impl TxError {
     pub fn errno(self) -> i32 {
@@ -2026,6 +1914,7 @@ impl TxError {
             Self::NoBufs => 105, // ENOBUFS (Linux).
             Self::MsgSize => crate::syscall::errno::EMSGSIZE,
             Self::Filtered => crate::syscall::errno::EPERM,
+            Self::NoAddress => crate::syscall::errno::EADDRNOTAVAIL,
         }
     }
     fn description(self) -> &'static str {
@@ -2034,6 +1923,7 @@ impl TxError {
             Self::NoBufs => "No buffer space available",
             Self::MsgSize => "Message too large",
             Self::Filtered => "Operation not permitted",
+            Self::NoAddress => "Cannot assign requested address",
         }
     }
 }
@@ -2161,17 +2051,17 @@ fn enqueue(
 
 /// Prepare the SYN+ACK on the receive path. A device refusal leaves the
 /// connection's timer responsible for retransmission; a queue or frame
-/// allocation failure denies admission of the child connection. `mac` sent the
-/// SYN; one that came in no frame of `eth0`'s has 0, and its answer goes the way
-/// of any packet.
+/// allocation failure denies admission of the child connection. `from` are the
+/// port and the hardware address that the SYN came from and its answer goes to.
+/// Without them it goes the way of any packet.
 pub(super) fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
-    mac: [u8; 6],
+    from: Option<(interface::Link, [u8; 6])>,
     marks: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), TxError> {
-    if mac == [0; 6] && !is_local_addr(dst) {
+    if from.is_none() && !is_local_addr(dst) {
         return match ip_output(src, dst, ipv4::PROTOCOL_TCP, marks, payload) {
             Err(TxError::Filtered) => Ok(()),
             sent => sent,
@@ -2180,11 +2070,12 @@ pub(super) fn try_send_syn_ack(
     counters::count(Mib::IpOutRequests);
     let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, marks, payload)?;
     let local = is_local_addr(dst);
-    let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
+    let (link, mac) = from.filter(|_| !local).unwrap_or((interface::Link::Loopback, [0; 6]));
     let pass = match firewall::lets_out4(&packet, packet.len(), link, None) {
         Ok(pass) => pass,
         Err(Stopped::Changes) => {
-            let _ = depart(&config(), &packet, way_out(&config(), dst, &marks.into())?, u16::MAX);
+            let (cfg, fields) = (config(), marks.into());
+            let _ = depart(&cfg, &packet, way_out(&cfg, src, dst, &fields)?, u16::MAX, &fields);
             return Ok(());
         }
         Err(_) => {
@@ -2197,7 +2088,7 @@ pub(super) fn try_send_syn_ack(
         return send_loopback(packet, pass);
     }
     // Reply directly to the sender of the SYN without waiting for ARP.
-    match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None, false) {
+    match send_ethernet_checked(link, &mac, ethernet::ETHERTYPE_IPV4, &packet, false) {
         Err(SendError::NoBufs) => Err(TxError::NoBufs),
         _ => Ok(()),
     }
@@ -2235,11 +2126,12 @@ pub fn ip_output_as<'f>(
 
 /// Send `packet`, whose header its sender wrote (raw(7) IP_HDRINCL), towards
 /// `dst`. No router or host cuts it for the sender: one that is too long for the
-/// way out is EMSGSIZE. `fields` say only which way one to a group goes.
+/// way out is EMSGSIZE. `fields` say only which way it goes.
 pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(), TxError> {
     counted((|| {
         let cfg = config();
-        let out = way_out(&cfg, dst, fields)?;
+        let src = packet.get(12..16).and_then(|src| src.first_chunk()).copied().unwrap_or_default();
+        let out = way_out(&cfg, src, dst, fields)?;
         let mtu = cfg.mtu_by(out.link());
         if packet.len() > usize::from(mtu) {
             return Err(TxError::MsgSize);
@@ -2254,11 +2146,11 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
         };
         let pass = match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu),
+            Err(Stopped::Changes) => return depart(&cfg, &packet, out, mtu, fields),
             Err(_) => return Err(TxError::Filtered),
         };
         packets.push(packet);
-        send_out(&cfg, out, packets, pass, fields.seen.is_some(), |packets| whole(&packets[0]))
+        send_out(&cfg, out, packets, pass, fields.foreign, |packets| whole(&packets[0]))
     })())
 }
 
@@ -2267,7 +2159,7 @@ fn counted(sent: Result<(), TxError>) -> Result<(), TxError> {
     match sent {
         Ok(()) => {}
         Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
-        Err(TxError::NoBufs | TxError::MsgSize | TxError::Filtered) => counters::count(Mib::IpOutDiscards),
+        Err(_) => counters::count(Mib::IpOutDiscards),
     }
     sent
 }
@@ -2312,12 +2204,12 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
     PATH_MTU.lock().lower(dst.into(), mtu, now)
 }
 
-/// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE
+/// The path MTU from `src` to `dst` that a socket is told of (IP_MTU, and the EMSGSIZE
 /// report's ee_info): `lo`'s for a local destination, else the smaller of its
 /// interface's and the learned estimate. PROBE and DONT ignore the estimate.
-pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
+pub fn path_mtu(src: [u8; 4], dst: [u8; 4], wish: Wish, mode: u8) -> u32 {
     let cfg = config();
-    let link = cfg.link_to(dst).unwrap_or(interface::Link::Ethernet);
+    let link = cfg.way(src, dst, wish).map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
     if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
         return cfg.looped_mtu().into();
     }
@@ -2398,31 +2290,26 @@ impl Out {
     }
 }
 
-/// The way out to `dst`, which is a source route's first address when the
-/// packet has one.
-fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
-    let hop = cfg.route(dst);
-    let own = is_local_addr_in(cfg, dst);
-    if let Some(link) = cfg.broadcasts_on(dst).filter(|_| !own) {
-        return Ok(Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false });
-    }
-    let group = ipv4::is_multicast(dst);
-    let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
-    if own || link == Some(interface::Link::Loopback) {
-        return if cfg.loops() { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
-    }
-    let link = link.filter(|link| cfg.is_up(*link)).ok_or(TxError::NoRoute)?;
-    if group {
-        let own = fields.loops && igmp::joined(link, dst);
-        return Ok(Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 });
-    }
-    hop.map(|hop| Out::Next { link, ip: hop.next_hop(dst) }).ok_or(TxError::NoRoute)
+/// The way out from `src` to `dst`, which is a source route's first address when
+/// the packet has one.
+fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
+    let Way { link, toward, .. } = cfg.way(src, dst, fields.wish).ok_or(TxError::NoRoute)?;
+    Ok(match toward {
+        _ if link == interface::Link::Loopback => Out::Loopback,
+        Toward::Here => Out::Loopback,
+        Toward::All => Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false },
+        Toward::Group => {
+            let own = fields.loops && igmp::joined(link, dst);
+            Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 }
+        }
+        Toward::Next(ip) => Out::Next { link, ip },
+    })
 }
 
 /// Send a whole packet of this host, which was to leave by `out`, as the firewall
-/// may translate it: to another host, maybe, and by another way then. It leaves
-/// in packets of at most `most` bytes.
-fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxError> {
+/// may translate it: to another host, maybe, and by another way then, still as `fields`
+/// wish. It leaves in packets of at most `most` bytes.
+fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16, fields: &Fields) -> Result<(), TxError> {
     let (mut pass, mut journey) = (Pass::default(), Journey::default());
     let copy = |packet: &[u8]| {
         let mut copy = Vec::new();
@@ -2437,7 +2324,10 @@ fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxE
     };
     let mut out = out;
     if now[16..20] != packet[16..20] {
-        out = way_out(cfg, [now[16], now[17], now[18], now[19]], &now[8].into())?;
+        let [src, dst] = [12, 16].map(|at| [now[at], now[at + 1], now[at + 2], now[at + 3]]);
+        // What a rule redirects to this host itself is here for each of its interfaces.
+        let wish = if cfg.is_local(dst) { Wish::default() } else { fields.wish };
+        out = way_out(cfg, src, dst, &Fields { ttl: now[8], wish, ..*fields })?;
     }
     match firewall::leaves(&now, packet, false, out.link(), &mut pass, &mut journey) {
         Goes::On => {}
@@ -2534,7 +2424,10 @@ fn route_output(
         leaving = options.leaving(src, dst, |addr| cfg.is_local(addr), since_midnight());
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
-    let out = way_out(&cfg, dst, &fields)?;
+    if !fields.may_be_from(&cfg, src) {
+        return Err(TxError::NoAddress);
+    }
+    let out = way_out(&cfg, src, dst, &fields)?;
     let whole = |flags| {
         let id = ipv4::Ipv4Packet::next_id();
         ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)
@@ -2544,7 +2437,7 @@ fn route_output(
         let packet = whole(fragment::DONT_FRAGMENT)?;
         return match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
             Ok(pass) => send_loopback(packet, pass),
-            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu),
+            Err(Stopped::Changes) => depart(&cfg, &packet, out, mtu, &fields),
             Err(_) => Err(TxError::Filtered),
         };
     }
@@ -2573,18 +2466,22 @@ fn route_output(
         };
         pass = match firewall::lets_out4(packet, total, out.link(), fields.seen) {
             Ok(pass) => pass,
-            Err(Stopped::Changes) => return depart(&cfg, packet, out, most),
+            Err(Stopped::Changes) => return depart(&cfg, packet, out, most, &fields),
             Err(_) => return Err(TxError::Filtered),
         };
     }
-    send_out(&cfg, out, packets, pass, fields.seen.is_some(), |_| whole(fragment::DONT_FRAGMENT))
+    send_out(&cfg, out, packets, pass, fields.foreign, |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)
 #[allow(dead_code)] // Public API
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
+    ping_from(config().source(dst_ip), dst_ip)
+}
+
+/// `ping` from `src`, an address of this host's.
+pub fn ping_from(src: [u8; 4], dst_ip: [u8; 4]) -> Result<(), &'static str> {
     let icmp_packet =
         icmp::IcmpPacket::try_echo_request(1, 1, b"breenix ping").map_err(TxError::description)?;
-    icmp::send(source_ip_in(&config(), dst_ip), dst_ip, ipv4::DEFAULT_TTL, &icmp_packet)
-        .map_err(TxError::description)
+    icmp::send(src, dst_ip, ipv4::DEFAULT_TTL, &icmp_packet).map_err(TxError::description)
 }

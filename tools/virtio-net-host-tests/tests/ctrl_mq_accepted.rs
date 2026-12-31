@@ -18,7 +18,7 @@ fn accepted_queue_pairs_carry_stable_flows() {
     let mut queue_of = BTreeMap::new();
     for round in 0..3 {
         for port in 0..32u16 {
-            net_mmio::transmit(&tcp_frame(40000 + port, 22, 64)).expect("transmit");
+            net_mmio::transmit(0, &tcp_frame(40000 + port, 22, 64)).expect("transmit");
             let q = device::with(|d| d.tx.last().unwrap().queue);
             assert!(q % 2 == 1 && q < 8, "transmit queue {q}");
             let first = *queue_of.entry(port).or_insert(q);
@@ -34,7 +34,7 @@ fn accepted_queue_pairs_carry_stable_flows() {
             assert!(d.deliver(rx, &tcp_frame(22, 40000, 64)));
         }
     });
-    net_mmio::handle_interrupt();
+    net_mmio::handle_interrupt(0);
     assert_eq!(drain().len(), 4);
     device::with(|d| assert!(d.errors.is_empty(), "{:?}", d.errors));
 }

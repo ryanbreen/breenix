@@ -294,9 +294,14 @@ engines, MAC and PHY. `kernel/src/drivers/bcm5720` drives one function per port 
 "BCM5718 Family Programmer's Reference Guide" (5718-PG107-R, which covers the BCM5719 and BCM5720), the PCI
 specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide's section and page for each value.
 
-- **Which ports attach.** At driver initialization the driver reads each function's PHY status and attaches the
-  functions with link at handoff. A function without link is put back as the firmware left it, so the second port
-  can attach later without redesign.
+- **Which ports attach.** Each function attaches, with or without a link at handoff, and is an interface: `eth0` is
+  the first PCI function and `eth1` the second. A thread of each port waits for its first link, and one without a
+  cable makes no other wait. An attach that fails is tried again after 10, 20, 40, and 80 s. After the fifth
+  the port is left alone until the next start, and the log says so. A port for which no thread can be made is
+  stopped, and the log says that too. The memory of a port that has started is given back only
+  once the card has confirmed its reset, and is kept for good if it does not. The thread reads
+  the PHY without the lock that receive and transmit take, since an MDIO transaction takes much longer than a
+  frame. Whether the reset of one function disturbs the link of the other has not been measured.
 - **Reset.** The guide's device reset procedure, including its handshake with the controller's bootcode through
   the firmware mailbox in internal memory: the driver writes the magic value before the core-clock reset and
   waits for the bootcode's answer. The management firmware's routing bits in the EMAC and Mode Control registers
@@ -334,7 +339,8 @@ specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide
   four seconds. Configuration and resolver addresses come from the live lease;
   the staged RAM disk links `/etc/resolv.conf` to `/proc/net/pnp`.
 - **Connectivity.** After acquiring a lease the thread resolves the gateway by ARP,
-  sends ICMP echo requests, and requests an A record from the lease's nameserver.
+  sends ICMP echo requests, and requests an A record from the lease's nameserver, a turn of
+  this at each of its rounds, one a second, so that neither its carrier nor another port waits.
   The `dhcp-gateway` stages report the lease and the actual ARP, echo and DNS replies.
   Probe mode additionally fetches `/breenix/probe.bin`, a known 128 KiB file served
   independently of the firmware payload, over TCP and checks its SHA-256. Its URL

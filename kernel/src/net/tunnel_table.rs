@@ -8,12 +8,11 @@
 //! `tools/net-host-tests/src/tunnel_checks.rs`. One is ours: a device that stays and
 //! has neither owner nor group is root's alone, where Linux gives it to anyone.
 
-use super::{label, text, valid_name, Link, List, Name, Table, IFNAMSIZ};
+use super::{label, text, valid_name, Link, List, Name, Table, IFNAMSIZ, MAX_PORTS};
 use crate::syscall::errno::{EBADFD, EBUSY, EEXIST, EINVAL, ENOBUFS, ENODEV, EPERM};
 
 /// The tunnel devices there can be at once.
 pub const MAX_TUNNELS: usize = 8;
-const FIRST_INDEX: u16 = 3;
 
 // TUNSETIFF's flags.
 pub const IFF_TUN: u16 = 0x0001;
@@ -242,7 +241,7 @@ impl Table {
     fn fresh_index(&self) -> u16 {
         let mut index = self.last_index;
         loop {
-            index = index.checked_add(1).unwrap_or(FIRST_INDEX);
+            index = index.checked_add(1).unwrap_or(self.last_port_index() + 1);
             if self.tunnels().iter().all(|tunnel| tunnel.index != index) {
                 return index;
             }
@@ -264,7 +263,7 @@ impl Table {
             None => return Err(EINVAL),
         };
         // One of these is free: the others' names are fewer.
-        for number in 0..MAX_TUNNELS + 3 {
+        for number in 0..MAX_TUNNELS + MAX_PORTS + 2 {
             let mut digits = [0; 8];
             let digits = decimal(number, &mut digits);
             let len = stem.len() + digits.len() + rest.len();

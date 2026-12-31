@@ -522,10 +522,10 @@ fn has_address(tree: &Tree, cidr: &str) -> bool {
     eth0(tree).and_then(|i| i["addresses"].as_array()).is_some_and(|a| a.iter().any(|x| x == cidr))
 }
 
-/// /proc/breenix/dhcp's `name: value` lines.
+/// /proc/breenix/dhcp's `name: value` lines, those of eth0, which are the first.
 fn dhcp_client() -> Result<std::collections::BTreeMap<String, String>, String> {
     let text = std::fs::read_to_string("/proc/breenix/dhcp").map_err(|e| format!("/proc/breenix/dhcp: {e}"))?;
-    Ok(text.lines().filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
+    Ok(text.lines().take_while(|l| !l.is_empty()).filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
 }
 
 /// /proc/net/pnp, which says whether the boot configured the network by DHCP.

@@ -41,7 +41,7 @@ pub fn wire_output(segment: &[u8]) -> Option<Result<(), &'static str>> {
     let mut frame = [0u8; HEADERS + PAYLOAD];
     frame[12..14].copy_from_slice(&0x800u16.to_be_bytes());
     frame[L2_L3..L2_L3 + segment.len()].copy_from_slice(segment);
-    Some(net_mmio::transmit(&frame[..L2_L3 + segment.len()]))
+    Some(net_mmio::transmit(0, &frame[..L2_L3 + segment.len()]))
 }
 
 pub fn wire_fragments(
@@ -57,7 +57,7 @@ pub fn wire_fragments(
     frame[L2_L3..L2_L3 + head.len()].copy_from_slice(head);
     let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
     Some(
-        net_mmio::transmit_fragments(&frame[..L2_L3 + head.len()], fragments, offload).map_err(
+        net_mmio::transmit_fragments(0, &frame[..L2_L3 + head.len()], fragments, offload).map_err(
             |error| match error {
                 net_mmio::OffloadError::Unsupported(_) => net::BatchError::Unavailable,
                 net_mmio::OffloadError::Device(_) => net::BatchError::Refused,
@@ -114,11 +114,11 @@ fn deliver_to_tcp_at(flow: &Flow, seq: u32, payload: &[u8]) -> usize {
 }
 
 fn receive_dma() -> bool {
-    let frame = net_mmio::receive().expect("RX completion");
+    let frame = net_mmio::receive(0).expect("RX completion");
     let replenished = frame.replenished;
     receive_dma_with_refill(&frame, replenished);
     drop(frame);
-    net_mmio::recycle_rx_buffers();
+    net_mmio::recycle_rx_buffers(0);
     replenished
 }
 
@@ -126,7 +126,7 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
-        link: crate::net::interface::Link::Ethernet,
+        link: crate::net::interface::Link::Ethernet(0),
         payload: &[],
         ttl: 64,
         tos: 0,
@@ -147,7 +147,7 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
 fn send_with_ring_full(flow: &Flow, payload: &[u8; PAYLOAD], stride: usize) -> Vec<u64> {
     let frame = [0u8; 64];
     let mut filled = 0;
-    while net_mmio::transmit(&frame).is_ok() {
+    while net_mmio::transmit(0, &frame).is_ok() {
         filled += 1;
         assert!(filled <= 16);
     }
@@ -169,7 +169,7 @@ fn send_with_ring_full(flow: &Flow, payload: &[u8; PAYLOAD], stride: usize) -> V
     );
     assert_eq!(device::with(|d| d.tx.len()), wire_before);
     device::with(|d| d.complete_tx(1, usize::MAX));
-    assert_ne!(net_mmio::reclaim_tx_completed(), 0);
+    assert_ne!(net_mmio::reclaim_tx_completed(0), 0);
     tcp::drain_deferred_tx();
     drain_device();
     let sent = flow.info().send_max;
@@ -194,7 +194,7 @@ fn send_with_ring_full(flow: &Flow, payload: &[u8; PAYLOAD], stride: usize) -> V
             .collect()
     });
     device::with(|d| d.complete_tx(1, usize::MAX));
-    net_mmio::reclaim_tx_completed();
+    net_mmio::reclaim_tx_completed(0);
     dma_addresses
 }
 
@@ -209,7 +209,7 @@ fn assert_dma_keeps_frame_after_ack(bus: u64) {
         all_free.push(frame);
     }
     device::with(|d| d.complete_tx(1, 1));
-    assert_eq!(net_mmio::reclaim_tx_completed(), 1);
+    assert_eq!(net_mmio::reclaim_tx_completed(0), 1);
     assert_eq!(
         tcp::tcp_send_frame().unwrap().bus(),
         bus,
@@ -308,10 +308,10 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
 
         let mut rx = [0; PAYLOAD];
         deliver_to_tcp(&followup, &payload);
-        let held = net_mmio::receive().unwrap();
+        let held = net_mmio::receive(0).unwrap();
         receive_dma_with_refill(&held, false);
         drop(held);
-        net_mmio::recycle_rx_buffers();
+        net_mmio::recycle_rx_buffers(0);
         assert_eq!(tcp::tcp_recv(&followup.id, &mut rx), Ok(PAYLOAD));
         assert_eq!(rx, payload);
         tcp::tcp_close_connection(&followup.id, true, false).unwrap();
@@ -353,7 +353,7 @@ fn connection_reads_release_fragment_admission() {
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
-        link: crate::net::interface::Link::Ethernet,
+        link: crate::net::interface::Link::Ethernet(0),
         payload: &segment,
         ttl: 64,
         tos: 0,

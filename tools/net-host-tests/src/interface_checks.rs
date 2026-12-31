@@ -2,13 +2,16 @@
 //! and rows expected here are what a Linux container returned for the same
 //! requests, made with a Perl script that packs the structures by hand.
 use super::{config_rows, counters};
-use super::interface::{name, AddressRequest, Lease, Link, NetConfig, Present, RouteRequest, Table, BY_HAND};
-use super::interface::{RTF_GATEWAY, RTF_HOST, RTF_REJECT};
+use super::interface::{
+    name, AddressRequest, Lease, Link, NetConfig, Present, RouteRequest, Table, Toward, Way, Wish, BY_HAND,
+};
+use super::interface::{Asker, IFF_NO_PI, IFF_TUN, RTF_GATEWAY, RTF_HOST, RTF_REJECT};
 use super::netdevice::*;
+use super::only;
 use crate::syscall::errno::*;
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
-const DEVICE: Device = Device { mac: Some(MAC), carrier: true };
+const DEVICE: Devices = only(Device { mac: Some(MAC), carrier: true });
 const LEASE: Lease = Lease {
     ip: [10, 0, 2, 15],
     mask: [255, 255, 255, 0],
@@ -20,7 +23,7 @@ const LEASE: Lease = Lease {
 
 fn leased() -> Table {
     let mut table = Table::new();
-    table.set_lease(LEASE, false).unwrap();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
     table
 }
 
@@ -55,15 +58,16 @@ fn set_flags(table: &mut Table, label: &str, flags: u16) -> Result<Change, i32> 
 }
 
 fn route(dst: [u8; 4], mask: [u8; 4]) -> RouteRequest {
-    RouteRequest { dst, mask, link: Some(Link::Ethernet), ..RouteRequest::default() }
+    RouteRequest { dst, mask, link: Some(Link::Ethernet(0)), ..RouteRequest::default() }
 }
 
 fn via(dst: [u8; 4], mask: [u8; 4], gateway: [u8; 4]) -> RouteRequest {
     RouteRequest { dst, mask, gateway, flags: RTF_GATEWAY, ..RouteRequest::default() }
 }
 
+/// The neighbor that a packet to `dst` goes to.
 fn next_hop(table: &Table, dst: [u8; 4]) -> Option<[u8; 4]> {
-    config(table).route(dst).map(|hop| hop.next_hop(dst))
+    flow(table, dst).map(|(_, next, _)| next)
 }
 
 /// The number at the start of an answer.
@@ -102,7 +106,7 @@ fn interfaces_answer_the_netdevice_requests() {
     assert_eq!(interface_request(table, &DEVICE, SIOCGIFNAME, &mut ifreq), Err(ENODEV));
 
     // Without a network device there is no eth0, by name or in the list.
-    let absent = Device { mac: None, carrier: false };
+    let absent = only(Device { mac: None, carrier: false });
     assert_eq!(link(table, &name("eth0"), &absent), Err(ENODEV));
     assert_eq!(configured(table, &absent).count(), 1);
 
@@ -150,13 +154,13 @@ fn an_alias_brings_and_takes_its_own_network() {
 #[test]
 fn a_destination_names_the_interface_it_leaves_by() {
     let table = &mut leased();
-    let link_to = |table: &Table, dst| table.config(|| 0).link_to(dst);
+    let link_to = |table: &Table, dst| config(table).way([0; 4], dst, None).map(|way| way.link);
     let own = table.config(|| 0).ip_addr;
     for (dst, link) in [
         ([127, 0, 0, 1], Link::Loopback),
         (own, Link::Loopback),
-        ([255; 4], Link::Ethernet),
-        ([203, 0, 113, 1], Link::Ethernet),
+        ([255; 4], Link::Ethernet(0)),
+        ([203, 0, 113, 1], Link::Ethernet(0)),
     ] {
         assert_eq!(link_to(table, dst), Some(link), "{dst:?}");
     }
@@ -189,7 +193,7 @@ fn routes_are_matched_longest_first_and_refused_as_linux_refuses_them() {
     let unreachable = via([192, 88, 99, 0], slash24, [172, 31, 0, 1]);
     assert_eq!(table.add_route(&unreachable), Err(ENETUNREACH));
     // Unless the one who sets it says that the gateway is a neighbor.
-    let on_link = RouteRequest { on_link: true, link: Some(Link::Ethernet), ..unreachable };
+    let on_link = RouteRequest { on_link: true, link: Some(Link::Ethernet(0)), ..unreachable };
     table.add_route(&on_link).unwrap();
     assert_eq!(next_hop(&table, [192, 88, 99, 9]), Some([172, 31, 0, 1]));
     table.delete_route(&on_link).unwrap();
@@ -221,7 +225,7 @@ fn administrative_changes_always_leave_room_for_a_lease() {
         refused = refused.and(table.add_route(&route([203, 0, at, 0], [255, 255, 255, 0])));
     }
     assert_eq!(refused, Err(ENOBUFS));
-    table.set_lease(LEASE, false).unwrap();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
     assert_eq!(config(table).ip_addr, LEASE.ip);
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
@@ -250,7 +254,7 @@ fn aliases_leave_a_lease_its_route_slots_too() {
     }
     assert_eq!(table.add_route(&reject(13)), Err(ENOBUFS));
     set_flags(table, "eth0", IFF_UP).unwrap();
-    table.set_lease(LEASE, false).unwrap();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
     assert_eq!(next_hop(table, [198, 51, 100, 9]), Some([198, 51, 100, 9]));
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
@@ -270,14 +274,14 @@ fn down_drops_the_routes_and_up_restores_the_connected_and_leased_ones() {
     let table = &mut leased();
     let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
     table.add_route(&reject).unwrap();
-    assert_eq!(set_flags(table, "eth0", 0), Ok(Change::Down));
+    assert_eq!(set_flags(table, "eth0", 0), Ok(Change::Down(Link::Ethernet(0))));
     assert_eq!(set_flags(table, "eth0", 0), Ok(Change::None));
-    assert!(!config(table).up);
+    assert!(!config(table).is_up(Link::FIRST));
     assert_eq!(get(table, SIOCGIFADDR, "eth0"), Ok(LEASE.ip));
     assert_eq!(table.routes().len(), 1);
     assert_eq!(table.add_route(&route([203, 0, 113, 0], [255, 255, 255, 0])), Err(ENETDOWN));
 
-    assert_eq!(set_flags(table, "eth0", IFF_UP), Ok(Change::Up));
+    assert_eq!(set_flags(table, "eth0", IFF_UP), Ok(Change::Up(Link::Ethernet(0))));
     assert_eq!(next_hop(table, [10, 0, 2, 9]), Some([10, 0, 2, 9]));
     assert_eq!(next_hop(table, [8, 8, 8, 8]), Some(LEASE.gateway));
     assert_eq!(next_hop(table, [192, 0, 2, 1]), None);
@@ -291,21 +295,21 @@ fn a_lease_expires_renews_and_yields_to_a_static_address() {
     // Past its expiry the address is gone from the packet paths at once.
     let expired = table.config(|| LEASE.expires_at);
     assert!(!expired.is_local(LEASE.ip) && expired.is_local([198, 51, 100, 7]));
-    assert!(expired.route([8, 8, 8, 8]).is_none());
+    assert_eq!(expired.way([0; 4], [8, 8, 8, 8], None), None);
 
     // A renewal leaves a default route the administrator deleted deleted.
     table.delete_route(&via([0; 4], [0; 4], LEASE.gateway)).unwrap();
-    table.set_lease(Lease { expires_at: 2_000, ..LEASE }, false).unwrap();
+    table.set_lease(Link::Ethernet(0), Lease { expires_at: 2_000, ..LEASE }, false).unwrap();
     assert_eq!(next_hop(table, [8, 8, 8, 8]), None);
     assert!(table.config(|| LEASE.expires_at).is_local(LEASE.ip));
 
-    table.clear_lease();
+    table.clear_lease(Link::Ethernet(0));
     assert!(!config(table).is_local(LEASE.ip));
     assert_eq!(config(table).source([8, 8, 8, 8]), [198, 51, 100, 7]);
 
-    table.set_lease(LEASE, false).unwrap();
-    assert_eq!(set(table, SIOCSIFADDR, "eth0", [192, 0, 2, 1]), Ok(Change::OwnAddress));
-    table.clear_lease();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
+    assert_eq!(set(table, SIOCSIFADDR, "eth0", [192, 0, 2, 1]), Ok(Change::OwnAddress(Link::Ethernet(0))));
+    table.clear_lease(Link::Ethernet(0));
     assert_eq!(config(table).ip_addr, [192, 0, 2, 1]);
 }
 
@@ -314,14 +318,14 @@ fn mtu_bounds_and_private_requests() {
     let table = &mut leased();
     let mut mtu = |mtu: i32| ask(table, SIOCSIFMTU, "eth0", &mtu.to_ne_bytes()).map(|a| a.0);
     assert_eq!((mtu(60), mtu(70_000), mtu(-1)), (Err(EINVAL), Err(EINVAL), Err(EINVAL)));
-    assert_eq!(mtu(1400), Ok(Change::Mtu(1400)));
-    assert_eq!(config(table).mtu, 1400);
+    assert_eq!(mtu(1400), Ok(Change::Mtu(Link::Ethernet(0), 1400)));
+    assert_eq!(config(table).mtu_by(Link::FIRST), 1400);
     assert!(privileged(SIOCSIFMTU));
     // A device-private request is DHCP on an interface's name, which the ioctl
     // layer then requires root for, and a tunnel request on any other.
     let names = super::interface::Names::DEFAULT;
     let dhcp = private_request(&names, BREENIX_DHCP_RELEASE, &name("eth0"), false);
-    assert_eq!(dhcp, Ok(Private::Dhcp(Link::Ethernet)));
+    assert_eq!(dhcp, Ok(Private::Dhcp(Link::Ethernet(0))));
     assert!(!privileged(SIOCGIFMTU) && !privileged(SIOCGARP));
     assert!(inet_only(SIOCGIFADDR) && !inet_only(SIOCGIFFLAGS));
 }
@@ -348,7 +352,7 @@ fn loopback_takes_any_mtu_and_loses_the_addresses_without_room() {
         assert_eq!(word(ask(table, SIOCGIFMTU, "lo", &[])), Ok(mtu));
         assert_eq!(addresses(table), (1, true, true));
     }
-    assert_eq!((config(table).looped_mtu(), config(table).mtu), (1500, 1500));
+    assert_eq!((config(table).looped_mtu(), config(table).mtu_by(Link::FIRST)), (1500, 1500));
     set_mtu(table, 1279).unwrap();
     set_mtu(table, 65536).unwrap();
     assert_eq!((config(table).looped_mtu(), addresses(table)), (u16::MAX, (1, true, false)));
@@ -381,7 +385,7 @@ fn the_return_of_loopback_leaves_room_for_a_lease() {
     set_flags(table, "lo", 0).unwrap();
     assert_eq!(set_flags(table, "lo", IFF_UP), Err(ENOBUFS));
     assert!(!there(table) && !table.is_up(Link::Loopback));
-    table.set_lease(LEASE, false).unwrap();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
     assert_eq!((get(table, SIOCGIFADDR, "eth0"), table.addresses().len()), (Ok(LEASE.ip), 8));
     // It comes back once another has gone.
     assert_eq!(set_flags(table, "lo", IFF_UP), Err(ENOBUFS));
@@ -395,7 +399,7 @@ fn the_return_of_loopback_leaves_room_for_a_lease() {
 #[test]
 fn addresses_are_added_beside_the_lease() {
     let table = &mut leased();
-    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet, ip, mask: Some(mask), peer: None, broadcast: None, label: None };
+    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet(0), ip, mask: Some(mask), peer: None, broadcast: None, label: None };
     let slash24 = [255, 255, 255, 0];
     let first = ask([192, 0, 2, 7], slash24);
     table.add_address(&first).unwrap();
@@ -413,15 +417,15 @@ fn addresses_are_added_beside_the_lease() {
     assert_eq!(table.replace_address(&AddressRequest { label: Some(name("eth0:1")), ..first }), Err(EOPNOTSUPP));
     // Another lease takes the old one's place, and nothing else's; and one for
     // an address that was added has it.
-    table.set_lease(Lease { ip: [10, 0, 2, 77], ..LEASE }, false).unwrap();
+    table.set_lease(Link::Ethernet(0), Lease { ip: [10, 0, 2, 77], ..LEASE }, false).unwrap();
     assert_eq!(table.addresses().iter().map(|a| a.ip).collect::<Vec<_>>(), [[127, 0, 0, 1], [10, 0, 2, 77], first.ip]);
-    table.set_lease(Lease { ip: first.ip, mask: slash24, gateway: [192, 0, 2, 1], ..LEASE }, false).unwrap();
+    table.set_lease(Link::Ethernet(0), Lease { ip: first.ip, mask: slash24, gateway: [192, 0, 2, 1], ..LEASE }, false).unwrap();
     assert_eq!(table.addresses().len(), 2);
     // A slot is left for the lease.
-    table.clear_lease();
+    table.clear_lease(Link::Ethernet(0));
     let more = (1..20).take_while(|&n| table.add_address(&ask([198, 51, n, 1], slash24)).is_ok()).count();
     assert_eq!((more, table.addresses().len()), (6, 7));
-    table.set_lease(LEASE, false).unwrap();
+    table.set_lease(Link::Ethernet(0), LEASE, false).unwrap();
     let any = AddressRequest { mask: None, ..ask([198, 51, 1, 1], slash24) };
     assert_eq!(table.delete_address(&any), Ok(false));
     assert_eq!(table.delete_address(&any), Err(EADDRNOTAVAIL));
@@ -560,4 +564,267 @@ fn proc_rows_match_the_observed_bytes() {
         arp,
         "198.51.100.1     0x1         0x6         02:00:00:00:00:01     *        eth0\n"
     );
+}
+
+const FIRST: Link = Link::Ethernet(0);
+const SECOND: Link = Link::Ethernet(1);
+
+/// Two ports with a link, of which `leases` configure each named one in turn.
+fn two_ports(leases: [(Link, Lease); 2]) -> Table {
+    let mut table = Table::new();
+    table.set_ports(2);
+    for (link, lease) in leases {
+        table.set_linked(link, true);
+        table.set_lease(link, lease, false).unwrap();
+    }
+    table
+}
+
+/// The interface, next hop, and own address of a new flow to `dst`.
+fn flow(table: &Table, dst: [u8; 4]) -> Option<(Link, [u8; 4], [u8; 4])> {
+    leads(table, [0; 4], dst, None)
+}
+
+/// The same of a packet from `src`, by `by`.
+fn leads(table: &Table, src: [u8; 4], dst: [u8; 4], by: impl Into<Wish>) -> Option<(Link, [u8; 4], [u8; 4])> {
+    match config(table).way(src, dst, by)? {
+        Way { link, source, toward: Toward::Next(next) } => Some((link, next, source)),
+        Way { link, source, .. } => Some((link, dst, source)),
+    }
+}
+
+/// Each port's default route: its metric.
+fn defaults(table: &Table) -> Vec<(Option<Link>, u32)> {
+    table.routes().iter().filter(|route| route.mask == [0; 4]).map(|route| (route.link, route.metric)).collect()
+}
+
+/// Each port of one machine in one network: what is said to one address is answered
+/// from it, by its port, and the first default route stays.
+#[test]
+fn two_ports_in_one_network_keep_their_addresses_apart() {
+    let (far, near) = ([8, 8, 8, 8], [10, 0, 2, 77]);
+    let (one, two) = (LEASE.ip, [10, 0, 2, 16]);
+    let table = &mut two_ports([(FIRST, LEASE), (SECOND, Lease { ip: two, ..LEASE })]);
+    let gateway = LEASE.gateway;
+    assert_eq!((flow(table, far), flow(table, near)), (Some((FIRST, gateway, one)), Some((FIRST, near, one))));
+    assert_eq!(defaults(table), [(Some(FIRST), 0), (Some(SECOND), 100)]);
+
+    let everybody = [255; 4];
+    for (link, own, other) in [(FIRST, one, two), (SECOND, two, one)] {
+        for (dst, next) in [(near, near), (far, gateway), ([10, 0, 2, 255], [10, 0, 2, 255]), (everybody, everybody)] {
+            // What is from a port's address goes by the port, and what a sender has go by
+            // a port is from its address.
+            assert_eq!(leads(table, own, dst, None), Some((link, next, own)), "{dst:?}");
+            assert_eq!(leads(table, [0; 4], dst, Some(link)), Some((link, next, own)), "{dst:?}");
+        }
+        assert!(config(table).answers_for(link, own) && !config(table).answers_for(link, other));
+        assert_eq!(config(table).asks_from(link, near), own);
+    }
+    // The router is a neighbor on each port.
+    let more = |at: u8, link| RouteRequest { link: Some(link), ..via([203, 0, at, 0], [255, 255, 255, 0], gateway) };
+    for (at, link) in [(1, FIRST), (2, SECOND)] {
+        table.add_route(&more(at, link)).unwrap();
+        assert_eq!(flow(table, [203, 0, at, 9]).unwrap().0, link);
+    }
+
+    // A renewal leaves the order as it is.
+    table.set_lease(SECOND, Lease { ip: two, expires_at: 2_000, ..LEASE }, true).unwrap();
+    table.set_lease(FIRST, Lease { expires_at: 1_500, ..LEASE }, true).unwrap();
+    assert_eq!(flow(table, far), Some((FIRST, gateway, one)));
+    // The first lease ends, and the second one's port does its work.
+    assert_eq!(table.config(|| 1_600).way([0; 4], far, None).map(|way| way.link), Some(SECOND));
+}
+
+/// Each wish of a sender with one, two, and three ports, of which the first two are in
+/// one network: it is met by the port that it names, or not at all.
+#[test]
+fn a_wish_is_met_by_its_own_port_or_not_at_all() {
+    let (far, near, apart) = ([8, 8, 8, 8], [10, 0, 2, 77], [192, 0, 2, 77]);
+    let third = Link::Ethernet(2);
+    let leases = [
+        (FIRST, LEASE),
+        (SECOND, Lease { ip: [10, 0, 2, 16], ..LEASE }),
+        (third, Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE }),
+    ];
+    let any = [0; 4];
+    let only_near = |by| Wish { by, near: true };
+    for ports in 1..=3 {
+        let mut table = Table::new();
+        table.set_ports(ports);
+        for (link, lease) in &leases[..ports] {
+            table.set_linked(*link, true);
+            table.set_lease(*link, *lease, false).unwrap();
+        }
+        let table = &table;
+        for (link, lease) in &leases[..ports] {
+            let (link, own, gateway) = (*link, lease.ip, lease.gateway);
+            // By a port: with its address, by its router, and to what is on its wire.
+            assert_eq!(leads(table, any, far, link), Some((link, gateway, own)), "{ports}");
+            for dst in [[255; 4], [224, 0, 0, 251]] {
+                assert_eq!(leads(table, any, dst, link), Some((link, dst, own)), "{ports}");
+            }
+            // Only to neighbors: no router will do, whichever port or source is named.
+            for (src, by) in [(any, None), (own, None), (any, Some(link)), (own, Some(link))] {
+                assert_eq!(leads(table, src, far, only_near(by)), None, "{ports} {src:?} {by:?}");
+            }
+            let neighbor = if link == third { apart } else { near };
+            assert_eq!(leads(table, any, neighbor, only_near(Some(link))), Some((link, neighbor, own)));
+            assert_eq!(leads(table, own, neighbor, only_near(None)), Some((link, neighbor, own)));
+            // A neighbor of another port is one only by a router.
+            let theirs = if link == third { near } else { apart };
+            assert_eq!(leads(table, any, theirs, link), Some((link, gateway, own)));
+            assert_eq!(leads(table, any, theirs, only_near(Some(link))), None);
+        }
+        // There is no such port.
+        let missing = Link::Ethernet(ports as u8);
+        for dst in [far, near, apart, [255; 4]] {
+            assert_eq!(leads(table, any, dst, missing), None, "{ports}");
+        }
+        // With nothing named, the first port's way, and for a neighbor of the third its own.
+        assert_eq!(leads(table, any, near, only_near(None)), Some((FIRST, near, LEASE.ip)));
+        let own_way = Some((third, apart, [192, 0, 2, 9]));
+        assert_eq!(leads(table, any, apart, only_near(None)), own_way.filter(|_| ports == 3));
+    }
+}
+
+/// Without its cable a port gives way to another port, and to no tunnel device: what
+/// leaves by that would be the tunnel's own packets too.
+#[test]
+fn only_a_port_stands_in_for_one_without_a_link() {
+    let far = [8, 8, 8, 8];
+    let mut table = Table::new();
+    table.set_ports(2);
+    table.set_lease(FIRST, LEASE, false).unwrap();
+    let asker = Asker { file: 1, root: true, user: 0, in_group: &|_| false };
+    let (tunnel, _) = table.attach(&name("tn"), IFF_TUN | IFF_NO_PI, MAC, &asker).unwrap();
+    let address = AddressRequest { link: tunnel, ip: [10, 9, 0, 1], mask: Some([255, 255, 255, 0]), peer: None, broadcast: None, label: None };
+    table.add_address(&address).unwrap();
+    set_flags(&mut table, "tn", IFF_UP).unwrap();
+    table.add_route(&RouteRequest { link: Some(tunnel), metric: Some(500), ..route([0; 4], [0; 4]) }).unwrap();
+    table.set_linked(FIRST, false);
+    table.set_linked(SECOND, true);
+    assert_eq!(flow(&table, far).unwrap().0, FIRST);
+    table.set_lease(SECOND, Lease { ip: [10, 0, 2, 16], ..LEASE }, false).unwrap();
+    assert_eq!(flow(&table, far).unwrap().0, SECOND);
+}
+
+/// A port without a link gives way to one that has one, and gets its place back.
+#[test]
+fn a_flow_leaves_by_the_port_that_has_a_link() {
+    let (far, near) = ([8, 8, 8, 8], [10, 0, 2, 77]);
+    let two = [10, 0, 2, 16];
+    let table = &mut two_ports([(FIRST, LEASE), (SECOND, Lease { ip: two, ..LEASE })]);
+    table.set_linked(FIRST, false);
+    assert_eq!((flow(table, far).unwrap().0, flow(table, near)), (SECOND, Some((SECOND, near, two))));
+    assert_eq!(flow(table, [255; 4]), Some((SECOND, [255; 4], two)));
+    // What began from the first port's address goes on, and the port that is there
+    // does not answer for it.
+    assert_eq!(leads(table, LEASE.ip, far, None).unwrap().0, SECOND);
+    assert!(!config(table).answers_for(SECOND, LEASE.ip));
+    // A sender that names the first port waits for its cable.
+    assert_eq!(leads(table, [0; 4], far, Some(FIRST)).unwrap().0, FIRST);
+    table.set_linked(FIRST, true);
+    assert_eq!(flow(table, far).unwrap().0, FIRST);
+    // With both cables out nothing has changed for a sender.
+    table.set_linked(FIRST, false);
+    table.set_linked(SECOND, false);
+    assert_eq!(flow(table, far).unwrap().0, FIRST);
+}
+
+/// The way of a port without a link does not count, however narrow it is or low its
+/// metric, whether DHCP or somebody set it.
+#[test]
+fn a_port_without_a_link_gives_way_in_another_network_too() {
+    let (far, near) = ([8, 8, 8, 8], [10, 0, 2, 77]);
+    let (ip, gateway, mask) = ([192, 0, 2, 9], [192, 0, 2, 1], [255, 255, 255, 0]);
+    for by_hand in [false, true] {
+        let mut table = Table::new();
+        table.set_ports(2);
+        if by_hand {
+            table.set_static(FIRST, LEASE.ip, LEASE.mask, LEASE.gateway).unwrap();
+            table.set_static(SECOND, ip, mask, gateway).unwrap();
+        } else {
+            table.set_lease(FIRST, LEASE, false).unwrap();
+            table.set_lease(SECOND, Lease { ip, gateway, ..LEASE }, false).unwrap();
+        }
+        assert_eq!(defaults(&table), [(Some(FIRST), 0), (Some(SECOND), 100)]);
+        assert_eq!((flow(&table, near).unwrap().0, flow(&table, far).unwrap().0), (FIRST, FIRST));
+        table.set_linked(FIRST, false);
+        let by_second = Some((SECOND, gateway, ip));
+        assert_eq!((flow(&table, near), flow(&table, far)), (by_second, by_second), "{by_hand}");
+        // A router on the first port is a neighbor all the same, and can be set.
+        table.add_route(&via([203, 0, 113, 0], mask, LEASE.gateway)).unwrap();
+        assert_eq!(flow(&table, [203, 0, 113, 1]), by_second);
+        // Nothing goes around a refusal, and a tunnel is no port.
+        table.add_route(&RouteRequest { flags: RTF_REJECT, link: None, ..route([10, 0, 0, 0], [255, 0, 0, 0]) }).unwrap();
+        assert_eq!(flow(&table, near), None);
+        table.set_linked(FIRST, true);
+        assert_eq!(flow(&table, near), Some((FIRST, near, LEASE.ip)));
+        assert_eq!(flow(&table, [203, 0, 113, 1]), Some((FIRST, LEASE.gateway, LEASE.ip)));
+    }
+}
+
+/// Two networks: each is reached by its port, and the port that got its lease first
+/// has the default route, whatever its number is.
+#[test]
+fn the_first_lease_keeps_the_default_route() {
+    let other = Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE };
+    let table = &mut two_ports([(SECOND, other), (FIRST, LEASE)]);
+    let far = [8, 8, 8, 8];
+    assert_eq!(flow(table, far), Some((SECOND, other.gateway, other.ip)));
+    assert_eq!(flow(table, [10, 0, 2, 7]), Some((FIRST, [10, 0, 2, 7], LEASE.ip)));
+    assert_eq!(flow(table, [192, 0, 2, 7]), Some((SECOND, [192, 0, 2, 7], other.ip)));
+    assert_eq!(leads(table, LEASE.ip, far, None), Some((FIRST, LEASE.gateway, LEASE.ip)));
+    // To the hosts of the other port's network by a port that has no part in it.
+    assert_eq!(leads(table, [0; 4], [10, 0, 2, 255], Some(SECOND)).unwrap().0, SECOND);
+}
+
+/// A port's metric is its own while there is the port: it does not take another's
+/// place, nor lose its own, when its lease ends or changes.
+#[test]
+fn a_port_keeps_its_metric() {
+    let other = Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE };
+    let table = &mut two_ports([(FIRST, LEASE), (SECOND, other)]);
+    let both = [(Some(FIRST), 0), (Some(SECOND), 100)];
+    // The second port's server names another router while the first has no lease.
+    table.clear_lease(FIRST);
+    table.set_lease(SECOND, Lease { gateway: [192, 0, 2, 2], ..other }, false).unwrap();
+    assert_eq!(defaults(table), [(Some(SECOND), 100)]);
+    table.set_lease(FIRST, Lease { ip: [10, 0, 2, 40], ..LEASE }, false).unwrap();
+    assert_eq!(defaults(table), both);
+    // Its server names no router for a while.
+    table.set_lease(FIRST, Lease { gateway: [0; 4], ..LEASE }, false).unwrap();
+    table.set_lease(SECOND, other, true).unwrap();
+    table.set_lease(FIRST, LEASE, false).unwrap();
+    assert_eq!(defaults(table), both);
+    // An address by hand keeps it as well.
+    table.clear_lease(FIRST);
+    table.set_static(FIRST, LEASE.ip, LEASE.mask, LEASE.gateway).unwrap();
+    assert_eq!(defaults(table), both);
+}
+
+#[test]
+fn each_port_is_an_interface_of_its_own() {
+    let table = &mut two_ports([(FIRST, LEASE), (SECOND, Lease { ip: [192, 0, 2, 9], ..LEASE })]);
+    let mac = |last| Some([2, 0, 0, 0, 0, last]);
+    let mut devices = only(Device { mac: mac(1), carrier: true });
+    devices.0[1] = Device { mac: mac(2), carrier: false };
+    let mut ask = |request: u64, label: &str, data: &[u8]| {
+        let mut ifreq = [0; IFREQ_SIZE];
+        ifreq[..16].copy_from_slice(&name(label));
+        ifreq[16..16 + data.len()].copy_from_slice(data);
+        interface_request(table, &devices, request, &mut ifreq).map(|change| (change, ifreq))
+    };
+    let hardware = ask(SIOCGIFHWADDR, "eth1", &[]).unwrap().1;
+    assert_eq!(hardware[18..24], [2, 0, 0, 0, 0, 2]);
+    assert_eq!(ask(SIOCGIFINDEX, "eth1", &[]).unwrap().1[16], 3);
+    let flags = |ifreq: [u8; IFREQ_SIZE]| u16::from_ne_bytes([ifreq[16], ifreq[17]]);
+    // Up, and without a cable not running.
+    assert_eq!(flags(ask(SIOCGIFFLAGS, "eth1", &[]).unwrap().1), 0x1003);
+    assert_eq!(ask(SIOCSIFMTU, "eth1", &1400u32.to_ne_bytes()).unwrap().0, Change::Mtu(SECOND, 1400));
+    assert_eq!(ask(SIOCSIFFLAGS, "eth1", &[0; 2]).unwrap().0, Change::Down(SECOND));
+    assert_eq!(ask(SIOCGIFFLAGS, "eth2", &[]).map(drop), Err(ENODEV));
+    let now = config(table);
+    assert_eq!((now.mtu_by(FIRST), now.mtu_by(SECOND)), (1500, 1400));
+    assert_eq!((now.is_up(FIRST), now.is_up(SECOND)), (true, false));
 }

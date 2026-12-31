@@ -205,6 +205,11 @@ impl Transport {
         [0x52, 0x54, 0, 0x12, 0x34, 0x56][usize::from(offset)]
     }
 
+    /// Its status: a link.
+    pub fn read_config_u16(&self, _: u16) -> u16 {
+        1
+    }
+
     pub fn read_isr(&self) -> u8 {
         1
     }

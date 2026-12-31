@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use super::counters::{self, Mib};
 use super::ethernet::EthernetFrame;
 use super::firewall::{self, Goes, Journey, Pass, Seen};
-use super::interface::Link;
+use super::interface::{Link, NetConfig, Wish};
 use super::ip_options::Options;
 use super::ipv6::Marks;
 use super::{forward, icmp, igmp, parts};
@@ -43,8 +43,7 @@ pub fn never_passes(addr: [u8; 4]) -> bool {
     matches!(addr, [0 | 127 | 224.., ..] | [169, 254, ..] | [192, 0, 0, 170 | 171])
 }
 
-/// What the sender of a packet may choose of its header, and of the way of one
-/// to a group.
+/// What the sender of a packet may choose of its header, and of its way.
 #[derive(Clone, Copy, Debug)]
 pub struct Fields<'a> {
     pub ttl: u8,
@@ -52,18 +51,29 @@ pub struct Fields<'a> {
     /// As IP_OPTIONS has them: a source route's first address is not the
     /// destination yet, and this host is in no record.
     pub options: &'a Options,
-    /// The interface that one to a group leaves by, and the route's without it.
-    pub link: Option<Link>,
+    pub wish: Wish,
     /// Whether this host's members of the group have it too.
     pub loops: bool,
     /// The connection that the firewall sends it about.
     pub seen: Option<Seen>,
+    /// Whether the firewall answers with it a packet that was to another host, in whose
+    /// name it then is: its source need not be this host's.
+    pub foreign: bool,
+}
+
+impl Fields<'_> {
+    /// Whether it may go from `src`. A socket keeps an address that its interface has
+    /// lost: a lease ran out, or it was deleted. Nothing is sent with that by any port.
+    /// Without one yet the source is 0.0.0.0.
+    pub fn may_be_from(&self, cfg: &NetConfig, src: [u8; 4]) -> bool {
+        self.foreign || src == [0; 4] || cfg.is_local(src)
+    }
 }
 
 impl From<Marks> for Fields<'_> {
     fn from(marks: Marks) -> Self {
         let (ttl, tos) = (marks.hop_limit, marks.traffic_class);
-        Self { ttl, tos, options: &Options::NONE, link: None, loops: true, seen: None }
+        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None, foreign: false }
     }
 }
 
@@ -170,7 +180,7 @@ impl<'a> Ipv4Packet<'a> {
             checksum,
             src_ip,
             dst_ip,
-            link: Link::Ethernet,
+            link: Link::FIRST,
             bytes,
             header,
             payload,
@@ -456,7 +466,7 @@ fn on_its_way(
     if options.is_routed() && by != By::Loopback {
         return Err(Mib::IpInDiscards);
     }
-    let at = if to_many { config.address_on(ip.link) } else { ip.dst_ip };
+    let at = if to_many { config.speaks_as(ip.link) } else { ip.dst_ip };
     let options = options.arrived(at, |addr| config.is_local(addr), super::since_midnight());
     // Its records are this host's to fill in, in a copy.
     let mut whole = Vec::new();

@@ -416,7 +416,9 @@ pub(super) fn dhcp_state() -> CaseResult {
     let control = Control::open()?;
     let eth0 = control.wait_for_eth0()?;
     let text = read("/proc/breenix/dhcp")?;
-    let fields: BTreeMap<&str, &str> = text.lines().filter_map(|line| line.split_once(": ")).collect();
+    // The lines of the first port, which end at an empty line.
+    let first = text.lines().take_while(|line| !line.is_empty());
+    let fields: BTreeMap<&str, &str> = first.filter_map(|line| line.split_once(": ")).collect();
     let field = |name: &str| fields.get(name).copied().unwrap_or("");
     check(field("interface") == "eth0" && field("pending_request") == "none", &text)?;
     match field("state") {

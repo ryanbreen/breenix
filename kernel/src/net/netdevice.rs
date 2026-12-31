@@ -5,7 +5,7 @@
 //! `libs/libc` lists them (`SIOC*`, `ifreq`, `ifconf`, `rtentry`, `arpreq`).
 //! `syscall::net_ioctl` copies the structures and checks privilege.
 
-use super::interface::{Address, Kind, Link, Name, Names, RouteRequest, Table, IFNAMSIZ};
+use super::interface::{Address, Kind, Link, Name, Names, RouteRequest, Table, IFNAMSIZ, MAX_PORTS};
 use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
 use crate::syscall::errno::{EADDRNOTAVAIL, EINVAL, ENODEV, EOPNOTSUPP, EPERM};
 
@@ -106,27 +106,39 @@ pub const RTENTRY_SIZE: usize = 120;
 pub const RT_DEV: usize = 88;
 pub const ARPREQ_SIZE: usize = 68;
 
-/// The device behind `eth0`.
+/// The device behind a port.
 #[derive(Clone, Copy)]
 pub struct Device {
-    /// Absent while no network device is attached: there is no `eth0`.
+    /// Absent while no network device is attached: the interface is not there.
     pub mac: Option<[u8; 6]>,
     pub carrier: bool,
+}
+
+/// The devices behind the ports.
+#[derive(Clone, Copy)]
+pub struct Devices(pub [Device; MAX_PORTS]);
+
+impl Devices {
+    /// The device of the port `link`; one that is not there for another interface.
+    pub fn of(&self, link: Link) -> Device {
+        const NONE: Device = Device { mac: None, carrier: false };
+        link.port().and_then(|port| self.0.get(port)).copied().unwrap_or(NONE)
+    }
 }
 
 /// What the rest of the stack must do about a change to the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     None,
-    /// `eth0` went up, or down.
-    Up,
-    Down,
-    /// The administrator set or removed the address DHCP would manage.
-    OwnAddress,
-    /// `eth0`'s multicast list changed; true while it lists any address.
+    /// This port went up, or down.
+    Up(Link),
+    Down(Link),
+    /// The administrator set or removed the address DHCP would manage on this port.
+    OwnAddress(Link),
+    /// A port's multicast list changed; true while it lists any address.
     Multicast(bool),
-    /// `eth0`'s MTU is now this.
-    Mtu(u16),
+    /// This port's MTU is now this.
+    Mtu(Link, u16),
     /// `lo`'s is.
     LoopbackMtu(u32),
     /// This tunnel device went up, or has another MTU or hardware address.
@@ -205,11 +217,11 @@ fn word(bytes: &[u8], at: usize) -> i32 {
 }
 
 /// The flags word of `link`.
-pub fn flags(table: &Table, link: Link, device: &Device) -> u16 {
+pub fn flags(table: &Table, link: Link, devices: &Devices) -> u16 {
     let up = table.is_up(link);
     let (fixed, running) = match link {
         Link::Loopback => (IFF_LOOPBACK, true),
-        Link::Ethernet => (IFF_BROADCAST | IFF_MULTICAST, device.carrier),
+        Link::Ethernet(_) => (IFF_BROADCAST | IFF_MULTICAST, devices.of(link).carrier),
         Link::Tunnel(_) => match table.tunnel(link) {
             Some(tunnel) if tunnel.kind == Kind::Tun => (IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST, tunnel.attached()),
             Some(tunnel) => (IFF_BROADCAST | IFF_MULTICAST, tunnel.attached()),
@@ -220,32 +232,32 @@ pub fn flags(table: &Table, link: Link, device: &Device) -> u16 {
 }
 
 /// The interface `name` names, when the machine has it.
-pub fn link(table: &Table, name: &Name, device: &Device) -> Result<Link, i32> {
-    table.names().of(name).and_then(|link| present(link, device))
+pub fn link(table: &Table, name: &Name, devices: &Devices) -> Result<Link, i32> {
+    table.names().of(name).and_then(|link| present(link, devices))
 }
 
-pub fn present(link: Link, device: &Device) -> Result<Link, i32> {
-    if link == Link::Ethernet && device.mac.is_none() {
+pub fn present(link: Link, devices: &Devices) -> Result<Link, i32> {
+    if link.is_port() && devices.of(link).mac.is_none() {
         return Err(ENODEV);
     }
     Ok(link)
 }
 
 /// The interface a packet socket binds to (packet(7) `sll_ifindex`). Index 0
-/// is the wildcard, any interface; another index must be an interface's, `eth0`'s
+/// is the wildcard, any interface; another index must be an interface's, a port's
 /// while a network device is attached, else ENODEV.
-pub fn bound_link(names: &Names, index: i32, device: &Device) -> Result<Option<Link>, i32> {
+pub fn bound_link(names: &Names, index: i32, devices: &Devices) -> Result<Option<Link>, i32> {
     if index == 0 {
         return Ok(None);
     }
     let link = names.link(index).ok_or(ENODEV)?;
-    present(link, device).map(Some)
+    present(link, devices).map(Some)
 }
 
 /// Carry out a `struct ifreq` request, leaving its answer in `ifreq`.
 pub fn interface_request(
     table: &mut Table,
-    device: &Device,
+    devices: &Devices,
     request: u64,
     ifreq: &mut [u8; IFREQ_SIZE],
 ) -> Result<Change, i32> {
@@ -253,13 +265,13 @@ pub fn interface_request(
     let name: &mut Name = name.try_into().map_err(|_| EINVAL)?;
     if request == SIOCGIFNAME {
         let link = table.names().link(word(data, 0)).ok_or(ENODEV)?;
-        *name = *table.names().get(present(link, device)?);
+        *name = *table.names().get(present(link, devices)?);
         return Ok(Change::None);
     }
     let name = &*name;
-    let link = link(table, name, device)?;
+    let link = link(table, name, devices)?;
     match request {
-        SIOCGIFFLAGS => data[..2].copy_from_slice(&flags(table, link, device).to_ne_bytes()),
+        SIOCGIFFLAGS => data[..2].copy_from_slice(&flags(table, link, devices).to_ne_bytes()),
         SIOCGIFADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.ip)),
         SIOCGIFDSTADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.peer)),
         SIOCGIFBRDADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.broadcast)),
@@ -278,7 +290,7 @@ pub fn interface_request(
             data[..16].fill(0);
             let (family, mac) = match link {
                 Link::Loopback => (ARPHRD_LOOPBACK, [0; 6]),
-                Link::Ethernet => (ARPHRD_ETHER, device.mac.ok_or(ENODEV)?),
+                Link::Ethernet(_) => (ARPHRD_ETHER, devices.of(link).mac.ok_or(ENODEV)?),
                 Link::Tunnel(_) => {
                     let tunnel = table.tunnel(link).ok_or(ENODEV)?;
                     (if tunnel.kind == Kind::Tun { ARPHRD_NONE } else { ARPHRD_ETHER }, tunnel.mac)
@@ -300,8 +312,8 @@ pub fn interface_request(
             if table.is_up(link) != was_up {
                 return Ok(match (link, was_up) {
                     (Link::Loopback, _) => Change::None,
-                    (Link::Ethernet, true) => Change::Down,
-                    (Link::Ethernet, false) => Change::Up,
+                    (Link::Ethernet(_), true) => Change::Down(link),
+                    (Link::Ethernet(_), false) => Change::Up(link),
                     (Link::Tunnel(_), true) => Change::TunnelDown(link),
                     (Link::Tunnel(_), false) => Change::Tunnel(link),
                 });
@@ -309,7 +321,7 @@ pub fn interface_request(
         }
         SIOCSIFADDR => {
             if table.set_address(name, inet(data)?)? {
-                return Ok(Change::OwnAddress);
+                return Ok(Change::OwnAddress(link));
             }
         }
         SIOCSIFDSTADDR => table.set_destination(name, inet(data)?)?,
@@ -329,7 +341,7 @@ pub fn interface_request(
             let mut mac = [0; 6];
             mac.copy_from_slice(&data[2..8]);
             if table.change_multicast(link, mac, request == SIOCADDMULTI)? {
-                return Ok(Change::Multicast(!table.multicast().is_empty()));
+                return Ok(Change::Multicast(!table.multicast(link).is_empty()));
             }
         }
         SIOCSIFMTU => {
@@ -337,7 +349,7 @@ pub fn interface_request(
             table.set_mtu(name, mtu)?;
             return Ok(match link {
                 Link::Loopback => Change::LoopbackMtu(mtu),
-                Link::Ethernet => Change::Mtu(mtu as u16),
+                Link::Ethernet(_) => Change::Mtu(link, mtu as u16),
                 Link::Tunnel(_) => Change::Tunnel(link),
             });
         }
@@ -363,13 +375,13 @@ pub fn interface_request(
 /// The addresses SIOCGIFCONF lists: each interface's in turn.
 pub fn configured<'a>(
     table: &'a Table,
-    device: &Device,
+    devices: &Devices,
 ) -> impl Iterator<Item = &'a Address> + Clone {
-    let ethernet = device.mac.is_some();
+    let devices = *devices;
     table
         .names()
         .links()
-        .filter(move |link| ethernet || *link != Link::Ethernet)
+        .filter(move |link| present(*link, &devices).is_ok())
         .flat_map(|link| table.addresses().iter().filter(move |address| address.link == link))
 }
 

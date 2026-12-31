@@ -26,7 +26,7 @@ pub(super) fn append_receive_counters(output: &mut impl Write) -> core::fmt::Res
     writeln!(output, "tcp_rx_ack_output_failed: {}", stats.ack_output_failed)?;
 
     #[cfg(target_arch = "x86_64")]
-    if let Some(stats) = crate::drivers::bcm5720::receive_counters() {
+    if let Some(stats) = crate::drivers::bcm5720::all_receive_counters() {
         writeln!(output, "bcm5720_msi: {}", stats.msi)?;
         writeln!(output, "bcm5720_rx_no_bd: {}", stats.no_rx_bd)?;
         writeln!(output, "bcm5720_rx_discards: {}", stats.in_discards)?;

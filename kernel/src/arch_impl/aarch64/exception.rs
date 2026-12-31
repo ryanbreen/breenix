@@ -49,7 +49,7 @@ pub fn irq_source_label(source: usize) -> (&'static str, &'static str) {
         "timer"
     } else if id == UART0_IRQ {
         "uart"
-    } else if crate::drivers::virtio::net_mmio::get_irq() == Some(id) {
+    } else if crate::drivers::virtio::net_mmio::unit_of_irq(id).is_some() {
         "virtio-net"
     } else if block {
         "virtio-blk"
@@ -2109,10 +2109,8 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 }
             }
             // VirtIO network interrupt dispatch
-            if let Some(net_irq) = crate::drivers::virtio::net_mmio::get_irq() {
-                if irq_id == net_irq {
-                    crate::drivers::virtio::net_mmio::handle_interrupt();
-                }
+            if let Some(unit) = crate::drivers::virtio::net_mmio::unit_of_irq(irq_id) {
+                crate::drivers::virtio::net_mmio::handle_interrupt(unit);
             }
             // VirtIO block MMIO interrupt dispatch
             for device_index in 0..crate::drivers::virtio::block_mmio::MAX_BLOCK_DEVICES {
@@ -2150,11 +2148,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 }
             }
             // VirtIO network PCI interrupt dispatch (GICv2m MSI)
-            if let Some(net_pci_irq) = crate::drivers::virtio::net_pci::get_irq() {
-                if irq_id == net_pci_irq {
-                    crate::drivers::virtio::net_pci::handle_interrupt();
-                }
-            }
+            crate::drivers::virtio::net_pci::handle_interrupt(irq_id);
             // AHCI storage interrupt dispatch (GICv2m MSI/MSI-X)
             #[cfg(target_arch = "aarch64")]
             if let Some(ahci_irq) = crate::drivers::ahci::get_irq() {

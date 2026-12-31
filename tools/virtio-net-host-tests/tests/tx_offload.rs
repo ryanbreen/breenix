@@ -18,18 +18,18 @@ fn offload_headers_carry_valid_offsets_lengths_and_mss() {
         f::MAC | f::STATUS | f::MRG_RXBUF | f::EVENT_IDX | f::ANY_LAYOUT | f::CSUM | f::HOST_TSO4,
     ));
     net_mmio::init().expect("init");
-    let limit = net_mmio::tso_max_frame().expect("TSO negotiated");
+    let limit = net_mmio::tso_max_frame(0).expect("TSO negotiated");
     assert!(limit >= 14 + 20 + 20 + 3 * 1448, "batch limit {limit}");
 
     // Three segments' worth: GSO_TCPV4, NEEDS_CSUM, 54 header bytes, MSS
     // 1448, checksum from byte 34 stored 16 bytes in, num_buffers 0.
     let batch = tcp_frame(40000, 22, 3 * 1448);
-    net_mmio::transmit_offload(&batch, TxOffload::Tcp4 { mss: 1448 }).expect("batch");
+    net_mmio::transmit_offload(0, &batch, TxOffload::Tcp4 { mss: 1448 }).expect("batch");
     // One segment's worth: the checksum offload alone.
     let single = tcp_frame(40000, 22, 1000);
-    net_mmio::transmit_offload(&single, TxOffload::Tcp4 { mss: 1448 }).expect("single");
+    net_mmio::transmit_offload(0, &single, TxOffload::Tcp4 { mss: 1448 }).expect("single");
     // An ordinary frame.
-    net_mmio::transmit(&single).expect("plain");
+    net_mmio::transmit(0, &single).expect("plain");
 
     device::with(|d| {
         assert_eq!(d.tx.len(), 3);
@@ -46,17 +46,17 @@ fn offload_headers_carry_valid_offsets_lengths_and_mss() {
     // Not IPv4 TCP: refused, and the device gets 0 more transmissions.
     let mut arp = single.clone();
     arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
-    assert!(net_mmio::transmit_offload(&arp, TxOffload::Tcp4 { mss: 1448 }).is_err());
+    assert!(net_mmio::transmit_offload(0, &arp, TxOffload::Tcp4 { mss: 1448 }).is_err());
     let mut udp = single.clone();
     udp[23] = 17;
-    assert!(net_mmio::transmit_offload(&udp, TxOffload::Tcp4 { mss: 1448 }).is_err());
+    assert!(net_mmio::transmit_offload(0, &udp, TxOffload::Tcp4 { mss: 1448 }).is_err());
     // A TCP header length that runs past the frame.
     let mut short = tcp_frame(40000, 22, 0);
     short[46] = 0xf0;
-    assert!(net_mmio::transmit_offload(&short, TxOffload::Tcp4 { mss: 1448 }).is_err());
+    assert!(net_mmio::transmit_offload(0, &short, TxOffload::Tcp4 { mss: 1448 }).is_err());
     // A batch the device cannot take in one request.
-    assert!(net_mmio::transmit_offload(&tcp_frame(1, 2, limit), TxOffload::Tcp4 { mss: 1448 }).is_err());
-    assert!(net_mmio::transmit_offload(&batch, TxOffload::Tcp4 { mss: 0 }).is_err());
+    assert!(net_mmio::transmit_offload(0, &tcp_frame(1, 2, limit), TxOffload::Tcp4 { mss: 1448 }).is_err());
+    assert!(net_mmio::transmit_offload(0, &batch, TxOffload::Tcp4 { mss: 0 }).is_err());
     device::with(|d| {
         assert_eq!(d.tx.len(), 3);
         assert!(d.errors.is_empty(), "{:?}", d.errors);

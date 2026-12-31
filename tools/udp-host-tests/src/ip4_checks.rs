@@ -208,7 +208,7 @@ fn a_group_is_joined_told_of_and_heard() {
     });
     assert_eq!(reports.iter().map(|report| reported(report)).collect::<Vec<_>>(), [[(4, GROUP)], [(4, GROUP)]]);
     assert_eq!(set(&sk, IP_ADD_MEMBERSHIP, &whole), Err(EADDRINUSE));
-    assert!(igmp::listens(&[1, 0, 0x5e, 1, 1, 1]) && !igmp::listens(&[1, 0, 0x5e, 1, 1, 2]));
+    assert!(igmp::listens(Link::FIRST, &[1, 0, 0x5e, 1, 1, 1]) && !igmp::listens(Link::FIRST, &[1, 0, 0x5e, 1, 1, 2]));
     // Every socket bound to receive it has it, whoever joined.
     let hello = || drop(sent(|| assert_eq!(send(&sk, b"x", Some(inet(GROUP, port))), Ok(1))));
     hello();
@@ -232,7 +232,7 @@ fn a_group_is_joined_told_of_and_heard() {
     assert_eq!(answers.iter().map(|report| reported(report)).collect::<Vec<_>>(), [[(2, GROUP)]]);
     let gone = sent(|| drop(sk));
     assert_eq!(reported(&gone[0]), [(3, GROUP)]);
-    assert!(!igmp::joined(Link::Ethernet, GROUP));
+    assert!(!igmp::joined(Link::Ethernet(0), GROUP));
     // A socket is in twenty groups at most.
     let many = endpoint();
     let joins: Vec<_> = sent_with(|| (0..21).map(|n| set(&many, IP_ADD_MEMBERSHIP, &request([239, 9, 9, n], HOST, 0))).collect());

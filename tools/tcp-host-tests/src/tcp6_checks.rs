@@ -57,7 +57,7 @@ fn deliver(peer: (Ip, u16), to: (Ip, u16), seq: u32, ack: u32, flags: TcpFlags, 
     let segment = tcp::build_tcp_packet_with_checksum(
         peer.0, to.0, peer.1, to.1, seq, ack, flags, u16::MAX, data,
     );
-    let ip = Arrived { link: Link::Ethernet, src: peer.0, dst: to.0 };
+    let ip = Arrived { link: Link::Ethernet(0), src: peer.0, dst: to.0 };
     tcp::handle_tcp(ip, segment.as_slice());
     tcp::drain_deferred_tx();
 }
@@ -115,7 +115,8 @@ fn a_connection_to_a_link_local_peer_carries_data_both_ways() {
     let peer = on_link(PEER6, PEER_PORT);
     assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EINPROGRESS));
     let syn = harness::take_sent(port).pop().expect("a SYN");
-    assert_eq!(*MARKS.lock().unwrap(), Some(Marks { hop_limit: 9, traffic_class: 0xb8 }));
+    let wish = Link::Ethernet(0).into();
+    assert_eq!(*MARKS.lock().unwrap(), Some(Marks { hop_limit: 9, traffic_class: 0xb8, wish }));
     let (here, there) = ((LOCAL6.into(), port), (PEER6.into(), PEER_PORT));
     let ack = syn.seq.wrapping_add(1);
     deliver(there, here, 100, ack, TcpFlags::syn_ack(), &[]);
@@ -161,7 +162,7 @@ fn a_connection_starts_within_the_path_and_ipv6_mtu() {
         syn[12] = 0x60;
         let sum = tcp::tcp_checksum(src, dst, &syn);
         syn[16..18].copy_from_slice(&sum.to_be_bytes());
-        tcp::handle_tcp(Arrived { link: Link::Ethernet, src, dst }, syn.as_slice());
+        tcp::handle_tcp(Arrived { link: Link::Ethernet(0), src, dst }, syn.as_slice());
         assert_eq!(harness::take_sent(port)[0].mss, Some(1440));
         smss(port, 6100)
     };
@@ -206,7 +207,7 @@ fn the_mss_leaves_room_for_the_longer_header() {
     assert_eq!(connect(PEER6.into(), LOCAL6.into(), 16010), 1440);
     assert_eq!(connect(PEER_IP.into(), LOCAL_IP.into(), 16011), 1460);
     assert_eq!(connect(LOOPBACK.into(), LOOPBACK.into(), 16012), u32::from(tcp::LOOPBACK_MSS));
-    tcp::limit_mss(1300);
+    tcp::limit_mss(Link::FIRST, 1300);
     let smss = |local: Ip, port, remote: Ip| {
         let id = ConnectionId { local_ip: local, local_port: port, remote_ip: remote, remote_port: PEER_PORT };
         tcp::tcp_sender_info(&id).unwrap().smss
@@ -358,7 +359,7 @@ fn hostile_segments_leave_the_tables_sound() {
                 segment[16..18].copy_from_slice(&sum.to_be_bytes());
             }
         }
-        tcp::handle_tcp(Arrived { link: Link::Ethernet, src, dst }, segment.as_slice());
+        tcp::handle_tcp(Arrived { link: Link::Ethernet(0), src, dst }, segment.as_slice());
         if round % 64 == 0 {
             tcp::drain_deferred_tx();
             harness::take_sent(16061);

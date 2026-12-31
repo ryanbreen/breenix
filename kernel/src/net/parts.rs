@@ -97,7 +97,7 @@ pub fn report_late4(first: Option<Vec<u8>>) {
     counters::count(Mib::IpReasmTimeout);
     counters::count(Mib::IpReasmFails);
     let first = first.as_deref().and_then(Ipv4Packet::parse);
-    if let Some(ip) = first.map(|ip| Ipv4Packet { link: Link::Ethernet, ..ip }) {
+    if let Some(ip) = first.map(|ip| Ipv4Packet { link: Link::FIRST, ..ip }) {
         icmp::send_error(&ip, ip.payload, (icmp::ICMP_TIME_EXCEEDED, icmp::REASSEMBLY_TIME));
     }
 }
