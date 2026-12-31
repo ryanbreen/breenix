@@ -1,0 +1,119 @@
+.TH UNITS\-FILES 5 "December 2026" "Breenix" "File formats"
+.SH NAME
+units-files \- what init does with the unit files of systemd
+.SH DESCRIPTION
+.BR init (8)
+runs services, sockets, timers, and targets that are described as systemd's manual says, in systemd.unit(5),
+systemd.service(5), systemd.exec(5), systemd.kill(5), systemd.socket(5), and systemd.timer(5). This page says where
+Breenix looks, and what is not as it is there.
+.SS Where the files are
+In this order, and the first file of a name counts: /etc/systemd/system, /run/systemd/system,
+/usr/local/lib/systemd/system, and /usr/lib/systemd/system. Each can have NAME.d with files that end in .conf, and
+NAME.wants, NAME.requires, and NAME.upholds with links. A link to /dev/null masks a unit. A template, NAME@.service,
+makes a unit for each NAME@WORD.service.
+.PP
+init reads them once when the system starts, after its first services have begun, and again when root asks it to, or asks
+for the start of a unit that no file described before. What runs goes on. A changed file counts from the next
+daemon\-reload on. Another process does the reading, for up to 5 seconds at the start of the system and 30 seconds later.
+It takes in up to 32,768 units, drop\-ins, and links, and up to 24 MiB in all. If there is more, or if it takes longer,
+init says so in its log and goes on with what it has. A line that init does not know is passed over,
+and one it cannot read makes that unit alone impossible to start. Both are in /var/log/init.log.
+.SS Jobs
+A start that needs two units which conflict is refused, with the names of both. A unit that is only wanted is left out of
+the start instead, and the log says why.
+.PP
+A start that fails is over at once for whoever waits for it, and a unit that requires the service does not start, also
+when Restart tries the service again after its pause. Only a unit that names it in both Requisite and After waits for that
+next try. Whoever stops a service that is ending or waiting for its next start keeps it down. RestartSec=infinity means
+that the service does not start again by itself. Once the system goes down, nothing starts any more. A time of OnCalendar
+that goes by while the machine sleeps counts once, when it wakes.
+.SS The services of init's table
+Those of
+.BR services (5)
+are units too: sshd is sshd.service and ssh.service, and cron is cron.service. A unit can need them and come after them,
+and they start and stop as
+.BR svc (8)
+does it. The table goes before a unit file of the same name.
+.PP
+A start of the system goes to default.target, or else to graphical.target on a desktop and multi\-user.target
+elsewhere. Rescue mode is rescue.target, and reboot.target, poweroff.target, and halt.target end the system. Units stop
+before the services of the table.
+.SS Types
+simple, exec, forking, oneshot, notify, and idle. A service sends the messages of notify to the socket in
+$NOTIFY_SOCKET: READY, STATUS, STOPPING, RELOADING, MAINPID, ERRNO, WATCHDOG, WATCHDOG_USEC, and EXTEND_TIMEOUT_USEC. The
+types dbus and notify\-reload are refused.
+.SS Output
+It goes to /var/log/NAME.log, as that of the other services does, and
+.BR journalctl (1)
+shows it. The services of the connections of one socket have one log together. init reads up to 16 pipes of one unit at
+once, and closes the oldest when there are more.
+.SS Sockets
+A socket with Accept=yes is init's alone. A service that names it in Sockets= does not get it, and the log says so. When
+Accept is another one after a daemon\-reload, init closes the socket and makes it anew right away. As with any start of a
+socket, that fails if the address is still in use, or if the one service of a socket without Accept runs already. A socket
+also closes when a start that it asked for is one more than StartLimitBurst of its service allows, and listens again once
+it is started.
+.PP
+init walks to the folder of a socket, a FIFO, or a link of Symlinks= from the root, and makes and removes nothing there if
+the way leads over a link that somebody other than root could have made, or to a share. It opens no folder of a share.
+.SS Folders
+Each path of BindPaths, TemporaryFileSystem, InaccessiblePaths, ReadOnlyPaths, and ReadWritePaths is followed through its links
+once, inside RootDirectory if there is one. The outer folders are mounted first, so that a folder can be bound into an empty file
+system. Of two rules, the one for the closest folder holds, and for one folder the stricter one. What the unit says of a
+folder goes before what ProtectSystem, ProtectHome, and PrivateTmp say of it. The program does not run if two settings
+want different things in one place, or if a folder would be inside one that the unit must not see.
+.PP
+A condition about a file on a share does not hold if the share gives no answer for 2 seconds, nor for the next 30 seconds.
+.SS Not in force
+init does not act as if these held. A unit that has one starts without it, init says so once in its log, and "show" has it
+in NotInForce:
+.IP \(bu 2
+PrivateDevices, PrivateNetwork, PrivateUsers, PrivatePIDs, ProtectKernelTunables, ProtectKernelLogs,
+ProtectControlGroups, ProtectProc, ProcSubset, DeviceAllow, DevicePolicy, and the settings for IP addresses
+.IP \(bu 2
+all limits for a whole unit: MemoryMax, TasksMax, CPUQuota, and the others of systemd.resource\-control(5)
+.IP \(bu 2
+a line of SystemCallFilter with a group, such as @system\-service. When it allows calls, no such line holds.
+.IP \(bu 2
+ReadOnlyPaths, ReadWritePaths, and InaccessiblePaths for a path that is a file. Those that are folders hold, but /dev, /proc,
+and /sys cannot be made read\-only: a unit that names one of them for that does not start, and in one that names a folder
+around them they stay as they are. Nor can a mounted share, and a unit that would need it does not start.
+.IP \(bu 2
+SyslogIdentifier when it is not the name of the unit, credentials, PAMName, and RequiresMountsFor. All local disks are there
+before the first unit starts.
+.PP
+What does hold: ProtectSystem, ProtectHome, PrivateTmp, PrivateIPC, ProtectHostname, ProtectClock,
+ProtectKernelModules, NoNewPrivileges, CapabilityBoundingSet, AmbientCapabilities, RestrictAddressFamilies,
+RestrictNamespaces, RestrictRealtime, RestrictSUIDSGID, LockPersonality, MemoryDenyWriteExecute,
+SystemCallArchitectures, SystemCallFilter with names of calls, BindPaths and TemporaryFileSystem for folders, the Limit settings,
+User, Group, and RootDirectory. When the kernel refuses one of them, the program does not run.
+.PP
+A unit with DynamicUser=yes or RootImage does not start.
+.SS Not there
+Units for mounts, swap, paths, slices, and scopes, generators, the D\-Bus interface, and units of a user's own. The unit
+of a mount counts as active while something is mounted there.
+.SH FILES
+/var/lib/systemd/timers, the last times of timers with Persistent=yes
+.SH EXAMPLE
+/etc/systemd/system/hello.service runs a program each morning with hello.timer beside it:
+.PP
+.EX
+[Service]
+Type=oneshot
+User=nobody
+ProtectSystem=strict
+ExecStart=/usr/bin/logger "good morning"
+.EE
+.PP
+.EX
+[Timer]
+OnCalendar=07:00
+
+[Install]
+WantedBy=timers.target
+.EE
+.SH SEE ALSO
+.BR services (5),
+.BR units\-control (7),
+.BR systemctl (1),
+.BR init (8)

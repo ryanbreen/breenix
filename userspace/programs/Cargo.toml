@@ -25,7 +25,12 @@ dynamic = ["breenix-suite/dynamic"]
 ui-suite-artifacts = ["libuitest/suite-artifacts"]
 
 [dependencies]
+bu-calls = { path = "../../userland/crates/bu-calls" }
 bu-crypt = { path = "../../userland/crates/bu-crypt" }
+bu-glob = { path = "../../userland/crates/bu-glob" }
+bu-time = { path = "../../userland/crates/bu-time" }
+bu-unit = { path = "../../userland/crates/bu-unit" }
+breenix-units = { path = "../../libs/breenix-units" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
 bu-initctl = { path = "../../userland/crates/bu-initctl" }

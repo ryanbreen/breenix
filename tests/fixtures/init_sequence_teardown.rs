@@ -277,7 +277,7 @@ impl Wake {
         })
     }
 }
-struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool, answers: Vec<()> }
+struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices, publish: bool, sweep_pending: bool, more_ended: bool, answers: Vec<()>, unit_ends: Vec<(i32, i32)> }
 impl Supervisor {
     fn send_answers(&mut self) { self.answers.clear(); }
     fn publish_state(&mut self, _: u64) { if ::std::mem::take(&mut self.changed) { event("publish".into()); } }
@@ -303,7 +303,7 @@ fn supervisor() -> Supervisor {
             log: Some(Log(vec![])), outputs: vec![Output {
                 reader: Reader, lines: Lines(b"last partial line".to_vec()), stream: "stdout", ended: false,
             }],
-        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false, answers: vec![],
+        }).collect(), changed: false, notices: Notices, publish: false, sweep_pending: false, more_ended: false, answers: vec![], unit_ends: vec![],
     }
 }
 #[test]

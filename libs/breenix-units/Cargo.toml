@@ -1,0 +1,13 @@
+[package]
+name = "breenix-units"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "What init does with systemd's unit files, without the system calls"
+
+[dependencies]
+bu-unit = { path = "../../userland/crates/bu-unit" }
+bu-time = { path = "../../userland/crates/bu-time" }
+
+# A workspace of its own: the programs take it by its path, and its tests run on the host.
+[workspace]
