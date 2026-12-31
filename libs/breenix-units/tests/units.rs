@@ -312,8 +312,26 @@ fn services_of_the_table_are_units() {
     assert_eq!(world.ask("restart cron.service", 10), "job crond.service restart done success\nok\n");
     assert_eq!(world.m.asked, ["restart crond"]);
     assert!(world.ask("start sshd.service", 10).contains("masked") || world.state("sshd.service").starts_with("active"));
+    assert!(world.ask("disable runtime=yes -- cron.service", 0).starts_with("failed"));
+    assert!(world.ask("show cron.service", 0).contains("UnitFileState=enabled\n"));
     assert_eq!(world.ask("disable cron.service", 0), "disabled cron.service\nok\n");
     assert!(world.ask("show cron.service", 0).contains("UnitFileState=disabled\n"));
+}
+
+/// A link to a template hangs an instance on the unit: that of the unit, or one with the unit's name.
+#[test]
+fn a_template_is_hung_on_a_template() {
+    let mut world = World::new("hung", &[
+        ("a@.target", "[Unit]"),
+        ("b@.service", "[Service]\nExecStart=/p/stay\n[Install]\nWantedBy=a@.target"),
+        ("graphical.target.wants/b@.service", "-> ../b@.service"),
+        ("a@y.target.wants/b@k.service", "-> ../b@.service"),
+    ]);
+    assert!(world.ask("enable b@.service", 0).starts_with("made"));
+    for (target, services) in [("a@x.target", &["b@x.service"][..]), ("a@y.target", &["b@k.service", "b@y.service"]), ("graphical.target", &["b@graphical.service"])] {
+        world.ask(&format!("start {target}"), 10);
+        for name in services { assert_eq!(world.state(name), "active/running success", "{name}"); }
+    }
 }
 
 #[test]
@@ -328,12 +346,53 @@ fn links_of_unit_files_by_requests() {
     assert!(world.ask("enable b.service", 0).contains("no-install\n"));
     assert!(world.ask("mask b.service", 0).contains("made"));
     assert!(world.ask("start b.service", 0).starts_with("refused b.service masked"));
+    assert!(world.ask("mask rescue.target", 0).contains("made"));
+    assert!(world.ask("set-default rescue.target", 0).starts_with("failed"));
     assert!(world.ask("set-default graphical.target", 0).starts_with("made /etc/systemd/system/default.target"));
     assert!(world.ask("show", 0).contains("DefaultUnit=graphical.target\n"));
+    let files = world.ask("list-unit-files", 0);
+    assert!(files.contains("default.target alias") && files.contains("graphical.target static"), "{files}");
+    assert!(world.ask("show graphical.target", 0).contains("UnitFileState=static\n"));
     assert!(world.ask("disable a.service", 0).contains("removed"));
     assert_eq!(world.state("a.service"), "active/running success");
     assert!(world.ask("fly a.service", 0).starts_with("error no such request"));
     assert!(world.ask("start mode=odd a.service", 0).starts_with("error"));
+}
+
+#[test]
+fn units_are_hung_on_targets_without_a_file() {
+    let mut world = World::new("hang", &[
+        ("a.service", "[Service]\nExecStart=/p/stay"),
+        ("t@.service", "[Service]\nExecStart=/p/stay"),
+        ("/usr/lib/systemd/system/b.service", "[Service]\nExecStart=/p/stay"),
+        ("own.target", "[Unit]"),
+    ]);
+    let made = "made /etc/systemd/system/multi-user.target.wants/a.service /etc/systemd/system/a.service\nmade /etc/systemd/system/multi-user.target.wants/b.service /usr/lib/systemd/system/b.service\nok\n";
+    assert_eq!(world.ask("add-wants -- multi-user.target a.service b.service", 0), made);
+    assert_eq!(world.ask("add-wants -- multi-user.target a.service b.service", 0), "ok\n");
+    assert!(world.ask("add-requires -- graphical.target t@one.service", 0).starts_with("made /etc/systemd/system/graphical.target.requires/t@one.service"));
+    assert!(world.ask("add-wants -- own.target a.service", 0).starts_with("made"));
+    for wrong in ["graphical.target t@.service", "graphical.target a.service no.service", "no.target a.service"] {
+        assert!(world.ask(&format!("add-wants -- {wrong}"), 0).starts_with("failed"), "{wrong}");
+    }
+    assert!(!world.root.join("etc/systemd/system/graphical.target.wants").exists());
+    world.ask("start multi-user.target", 10);
+    for name in ["a.service", "b.service"] { assert_eq!(world.state(name), "active/running success"); }
+}
+
+/// The administrator takes a link of the vendor's away with one of the same name that leads to nothing.
+#[test]
+fn a_link_to_nothing_hides_one_of_a_later_folder() {
+    let vendor = "/usr/lib/systemd/system/multi-user.target.wants";
+    let mut world = World::boot("hide", &[
+        ("a.service", "[Service]\nExecStart=/p/stay"),
+        ("b.service", "[Service]\nExecStart=/p/stay"),
+        (&format!("{vendor}/a.service"), "-> /etc/systemd/system/a.service"),
+        (&format!("{vendor}/b.service"), "-> /etc/systemd/system/b.service"),
+        ("multi-user.target.wants/a.service", "-> /dev/null"),
+    ]);
+    world.go(10);
+    assert_eq!((world.state("a.service"), world.state("b.service")), ("none".into(), "active/running success".into()));
 }
 
 #[test]

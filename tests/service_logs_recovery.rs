@@ -243,6 +243,21 @@ fn a_log_keeps_its_lines_through_a_freeze() {
     assert_eq!(content.matches("x\n").count(), 65);
     assert!(content.ends_with("x\n\n[log] lost lines=5 reason=write-error\nafter\n"), "{}", &content[content.len() - 80..]);
 }
+/// journalctl --rotate gives a log another name. The next line then stands below a time of its own, in the same second too.
+#[test]
+fn a_new_file_has_a_time_of_its_own() {
+    let f = Fixture::new();
+    let mut log = Log::new(&f.0, "kernel", "boot").unwrap();
+    let mark = || f.whole().lines().find(|line| line.starts_with("[time] ")).map(str::to_owned).unwrap();
+    let mut marks = std::collections::BTreeSet::new();
+    for file in 0..5 {
+        log.record(b"line\n");
+        marks.insert(mark());
+        fs::rename(f.0.join("kernel.log"), f.0.join(format!("old.{file}"))).unwrap();
+    }
+    assert_eq!(marks.len(), 5, "{marks:?}");
+    log.record(b"line\n");
+}
 #[test]
 fn an_idle_record_device_asks_for_a_snapshot_once_a_minute() {
     use std::io::Write;

@@ -230,7 +230,7 @@ second while the DHCP client is working toward a lease. An administrator's chang
   of letters, digits, and hyphens.
 
 Each file is published by a scratch file beside it, fsync, rename, and an fsync of its directory. On every boot,
-after `/etc` is reconciled and before the services start, init runs `hostname -F /etc/hostname` when that file
+after `/etc` is reconciled and before the services start, init runs `hostname -b -F /etc/hostname` when that file
 exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and prints one
 `[init] network settings:` line for each. Before ifup it ends the DHCP client of each port that the file marks
 `auto` and gives a static address, since a lease would stand beside that address. Without those files the kernel's own boot configuration stands.

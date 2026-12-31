@@ -11,6 +11,8 @@
 //! What the file says is what ifquery(8) prints, which reads the files that it
 //! names with `source` too.
 //!
+//! The keymap of the consoles, which /etc/vconsole.conf names, comes first.
+//!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -23,6 +25,7 @@ use std::process::{Command, Output};
 #[path = "fixed_address.rs"]
 mod fixed_address;
 
+const KEYMAP_FILE: &str = "/etc/vconsole.conf";
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const INTERFACES_FILE: &str = "/etc/network/interfaces";
 const HOSTNAME: &str = "/bin/hostname";
@@ -105,7 +108,8 @@ pub struct Step {
 /// The steps, in order. `--no-loopback` keeps ifup to the stanzas the file
 /// marks `auto`: the kernel brings up loopback itself.
 pub const STEPS: [Step; 2] = [
-    Step { file: HOSTNAME_FILE, program: HOSTNAME, args: &["-F", HOSTNAME_FILE] },
+    // The file can have comments alone, which is no name: -b takes localhost then.
+    Step { file: HOSTNAME_FILE, program: HOSTNAME, args: &["-b", "-F", HOSTNAME_FILE] },
     Step { file: INTERFACES_FILE, program: IFUP, args: &["-a", "--no-loopback"] },
 ];
 
@@ -161,6 +165,22 @@ fn fixed_ports<'a>(interfaces: &[(String, String)], dhcp: &'a str) -> Vec<&'a st
         })
     };
     dhcp.split("\n\n").filter_map(runs).filter(fixed).collect()
+}
+
+/// Load the keymap that /etc/vconsole.conf names (vconsole.conf(5), KEYMAP), which `localectl set-keymap`
+/// writes. Without the file or the setting, the consoles keep the keymap that the kernel begins with.
+fn load_keymap() {
+    let text = fs::read(KEYMAP_FILE).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let names = text.lines().filter_map(|line| line.trim().strip_prefix("KEYMAP="));
+    let Some(name) = names.last().map(|name| name.trim_matches(['"', '\''])).filter(|name| !name.is_empty()) else {
+        return;
+    };
+    match Command::new("/usr/bin/loadkeys").args(["-q", "--", name]).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => println!("[init] loadkeys {name:?}: {status}"),
+        Err(error) => println!("[init] loadkeys {name:?}: {error}"),
+    }
 }
 
 /// A bond that the file describes: its `bond-slaves`, and its other options that start
@@ -232,6 +252,7 @@ fn make_bond(name: &str, bond: &Bond<'_>) -> bool {
 /// false when a step that ran failed.
 pub fn apply_saved_settings() -> bool {
     let mut ok = true;
+    load_keymap();
     if let Err(error) = keep_ipv6_secret(Path::new(IPV6_SECRET_FILE)) {
         ok = false;
         println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");

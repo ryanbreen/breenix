@@ -194,8 +194,13 @@ fn file_state(manager: &Manager, m: &dyn Machine, unit: &Unit) -> (String, Strin
         return (if m.table(name).is_some_and(|table| table.enabled) { "enabled" } else { "disabled" }.into(), String::new());
     }
     let Some(units) = manager.loader.units() else { return Default::default() };
-    if unit.def.file.is_none() && unit.def.load != Load::Masked { return Default::default(); }
-    let state = units.state(&unit.def.name).map_or(String::new(), |state| state.name().into());
+    let state = match unit.def.file {
+        None if unit.def.load != Load::Masked => {
+            if crate::load::builtin(unit.def.name.as_str()).is_none() { return Default::default(); }
+            "static".into()
+        }
+        _ => units.state(&unit.def.name).map_or(String::new(), |state| state.name().into()),
+    };
     (state, units.presets().rule(&unit.def.name).name().into())
 }
 
@@ -376,7 +381,13 @@ pub fn units(manager: &Manager, root: bool) -> Vec<Vec<String>> {
 pub fn files(manager: &Manager, m: &dyn Machine) -> Vec<Vec<String>> {
     let mut all: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for (name, state, preset) in manager.loader.units().map(|units| units.list(|_| true)).unwrap_or_default() {
-        all.insert(name.to_string(), vec![name.to_string(), state.name().into(), preset.map_or("", |preset| preset.name()).into()]);
+        // What its link names is there, though no file is.
+        let row = if name.as_str() == "default.target" && state.name() == "bad" && manager.loader.is_default_own() {
+            vec![name.to_string(), "alias".into(), String::new()]
+        } else {
+            vec![name.to_string(), state.name().into(), preset.map_or("", |preset| preset.name()).into()]
+        };
+        all.insert(name.to_string(), row);
     }
     for name in m.table_names() {
         let unit = format!("{name}.service");
