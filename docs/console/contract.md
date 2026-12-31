@@ -1223,7 +1223,7 @@ but supplies no motion (the launcher records this limitation beside its
   prompt and checks. Without an argument it uses `/dev/tty1`. It is agetty under its older name, from
   `userland/crates/bu-login`, with agetty's options.
 - **`init console`** starts a getty on tty1 through tty6, each respawned independently with
-  C4's rate limit. **`init shell`** keeps bsh on tty1, as the leader of a session that tty1 controls, and
+  C4's rate limit. The one on tty6 runs sulogin(8) in place of login(1), and asks for root's password alone. **`init shell`** keeps bsh on tty1, as the leader of a session that tty1 controls, and
   starts no process on tty2 to tty6, so `VT_OPENQRY` answers 2. **`init` (default mode)** issues `KDSETMODE(KD_TEXT)` on tty1 as section 7 says.
 - The `getty` cases replace `/etc/passwd` and root's `/etc/shadow` entry on their disposable
   disk copy with per-run random SHA-512-crypt credentials and `/sbin/suite-console` as root's

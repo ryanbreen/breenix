@@ -13,6 +13,10 @@ const FOLDERS: &str = "etc/.breenix-folders";
 const SERVICES: &str = "breenix/services";
 /// The zone of a machine without /etc/localtime (breengel::local_time).
 const ZONE: &str = "desktop-zone";
+/// The rules of pam.d(5). login(1), su(1), sudo(8), and cron(8) go by them once the folder is there, and then a file that
+/// is missing in it keeps everybody out. The other file has the rules of a system without the folder.
+const RULES: &str = "pam.d";
+const RULES_FILE: &str = "pam.conf";
 /// The settings of sshd, under the root, and what an image has there.
 const SSHD: &str = "etc/ssh/sshd_config";
 const SSHD_DEFAULT: &[u8] = include_bytes!("ssh/sshd_config");
@@ -238,6 +242,23 @@ impl Writer<'_> {
         }
         Err(format!("{}: no free scratch name", path.display()))
     }
+    /// Make the folder `name` of /etc with all of its defaults in one step, unless it is there.
+    fn folder(&mut self, etc: &Path, name: &str, files: &BTreeMap<String, (Vec<u8>, u32)>) -> Result<()> {
+        let path = etc.join(name);
+        let defaults: Vec<_> = files.iter().filter_map(|(file, default)| Some((file.strip_prefix(name)?.strip_prefix('/')?, default))).collect();
+        if defaults.is_empty() || exists(&path)? { return Ok(()); }
+        // A run that was interrupted leaves this name, which is this code's alone.
+        let scratch = etc.join(format!(".{name}.reconcile-new"));
+        if exists(&scratch)? { self.change(|| io(fs::remove_dir_all(&scratch), &scratch))?; }
+        self.change(|| io(fs::create_dir(&scratch), &scratch))?;
+        self.change(|| io(fs::set_permissions(&scratch, fs::Permissions::from_mode(0o755)), &scratch))?;
+        for (file, (bytes, mode)) in defaults {
+            let file = self.parents(&scratch, file, true)?;
+            self.write(&file, bytes, *mode)?;
+        }
+        self.change(|| io(fs::rename(&scratch, &path), &path))?;
+        self.change(|| sync(etc))
+    }
     /// Put `bytes` at `path`, replacing what is there.
     fn write(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         let scratch = self.scratch(path, bytes, mode)?;
@@ -358,7 +379,11 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
+    // Who has all rules in the one file would lose them to the folder.
+    let has_rules_file = !exists(&etc.join(RULES))? && exists(&etc.join(RULES_FILE))?;
+    if stage.is_none() && !has_rules_file { writer.folder(&etc, RULES, &files)?; }
     for (name, (bytes, mode)) in &files {
+        if has_rules_file && Path::new(name).starts_with(RULES) { continue; }
         // This image's default was already decided on. A program update can
         // bring a new default into the same generation; that one was not.
         if previous.0 == generation && !machine_owned(name)
@@ -748,6 +773,42 @@ mod tests {
         fn apply(&self, id: &str) { reconcile(&self.0, id, &mut || Ok(())).unwrap(); }
     }
     impl Drop for Tree { fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); } }
+
+    #[test]
+    fn the_rules_of_logins_come_all_at_once_or_not_at_all() {
+        const NAMES: [&str; 3] = ["common-auth", "login", "other"];
+        let tree = |name: &str| {
+            let tree = Tree::new();
+            fs::create_dir(tree.0.join("usr/share/factory/etc/pam.d")).unwrap();
+            for name in NAMES { tree.factory(&format!("pam.d/{name}"), name.as_bytes()); }
+            tree.put("etc/hosts", name.as_bytes());
+            tree
+        };
+        // A power cut before each step.
+        for step in 0.. {
+            let tree = tree("cut");
+            let mut left = step;
+            let done = reconcile(&tree.0, "new", &mut || { left -= 1; if left < 0 { Err("cut".into()) } else { Ok(()) } });
+            let there = NAMES.iter().filter(|name| tree.0.join("etc/pam.d").join(name).exists()).count();
+            assert!(there == 3 || !tree.0.join("etc/pam.d").exists(), "step {step}: {there} files");
+            tree.apply("new");
+            for name in NAMES { assert_eq!(tree.read(&format!("etc/pam.d/{name}")), name.as_bytes()); }
+            assert!(!tree.0.join("etc/.pam.d.reconcile-new").exists());
+            if done.is_ok() { break; }
+        }
+        // What the administrator changed stays, and one file of the administrator's gets the others beside it.
+        let own = tree("own");
+        fs::create_dir(own.0.join("etc/pam.d")).unwrap();
+        own.put("etc/pam.d/login", b"mine");
+        own.apply("new");
+        assert_eq!((own.read("etc/pam.d/login"), own.read("etc/pam.d/login.factory")), (b"mine".to_vec(), b"login".to_vec()));
+        assert_eq!(own.read("etc/pam.d/other"), b"other");
+        // The one file with all rules is not overruled.
+        let file = tree("file");
+        file.put("etc/pam.conf", b"mine");
+        file.apply("new");
+        assert!(!file.0.join("etc/pam.d").exists());
+    }
 
     fn upgrade_tree() -> Tree {
         let tree = Tree::new();

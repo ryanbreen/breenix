@@ -1,0 +1,6 @@
+# sshd(8), only with UsePAM yes. It keeps its own checks.
+@include common-auth
+account    required    pam_nologin.so
+@include common-account
+@include common-login
+@include common-password

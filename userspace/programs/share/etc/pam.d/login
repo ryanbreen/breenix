@@ -1,0 +1,9 @@
+# login(1) at a terminal. Root logs in where /etc/securetty says so.
+auth       requisite   pam_nologin.so
+auth       required    pam_securetty.so
+@include common-auth
+@include common-account
+@include common-login
+session    optional    pam_lastlog2.so
+session    optional    pam_motd.so
+@include common-password

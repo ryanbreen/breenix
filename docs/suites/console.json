@@ -455,7 +455,7 @@
       "cases": [
         {
           "id": "prompt-each-vt",
-          "title": "Each of tty1 to tty6 shows the login prompt, read back from its own screen"
+          "title": "Each of tty1 to tty5 shows the login prompt, and tty6 sulogin's words, read back from its own screen"
         },
         {
           "id": "wrong-password-refused",

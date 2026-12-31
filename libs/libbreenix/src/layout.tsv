@@ -49,6 +49,8 @@ dir etc/nginx/modules-enabled 0755 0 0
 dir etc/nginx/sites-available 0755 0 0
 dir etc/nginx/sites-enabled 0755 0 0
 dir etc/nginx/snippets 0755 0 0
+# etc/pam.d is not here, because a machine that gets it without its files lets nobody in (etc_reconcile.rs).
+dir etc/security 0755 0 0
 dir etc/sudoers.d 0750 0 0
 # What the kernel mounts on before init runs. Names below a mount cannot be made by their path.
 dir dev 0755 0 0
@@ -93,6 +95,7 @@ file etc/cron.d/locate 0644 0 0
 file etc/cron.d/logrotate 0644 0 0
 file etc/cron.d/sendmail 0644 0 0
 file etc/cron.d/sysstat 0644 0 0
+file etc/environment 0644 0 0
 file etc/fstab 0644 0 0
 file etc/hostname 0644 0 0
 file etc/issue 0644 0 0
@@ -104,6 +107,9 @@ file etc/network/interfaces 0644 0 0
 file etc/nginx/nginx.conf 0644 0 0
 file etc/profile 0644 0 0
 file etc/protocols 0644 0 0
+file etc/securetty 0644 0 0
+file etc/security/limits.conf 0644 0 0
+file etc/security/pam_env.conf 0644 0 0
 file etc/services 0644 0 0
 file etc/skel/.bashrc 0644 0 0
 file etc/skel/.profile 0644 0 0

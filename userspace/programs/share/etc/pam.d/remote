@@ -1,0 +1,10 @@
+# login(1) for a client from the network, as telnetd(8) starts it. No root.
+auth       requisite   pam_nologin.so
+auth       required    pam_securetty.so
+@include common-auth
+@include common-account
+session    optional    pam_umask.so
+session    optional    pam_mail.so nopen
+@include common-session
+session    optional    pam_lastlog2.so
+@include common-password

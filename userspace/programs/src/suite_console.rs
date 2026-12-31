@@ -136,7 +136,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("chvt-bad-number", "chvt with an absent terminal number exits 1 with the error", chvt_chvt_bad_number),
     ]),
     category("getty", "A login on each terminal", &[
-        case("prompt-each-vt", "Each of tty1 to tty6 shows the login prompt, read back from its own screen", getty_prompt_each_vt),
+        case("prompt-each-vt", "Each of tty1 to tty5 shows the login prompt, and tty6 sulogin's words, read back from its own screen", getty_prompt_each_vt),
         case("wrong-password-refused", "A wrong password is refused on a numbered terminal", getty_wrong_password_refused),
         case("login-on-vt", "The per-run account logs in on a numbered terminal", getty_login_on_vt),
         case("root-login-on-vt", "Root logs in with its own password on a numbered terminal under the shipped ROOT_LOGIN no", getty_root_login_on_vt),
@@ -1355,11 +1355,20 @@ fn login_vt_as(number: usize, name: &str, password: &str) -> Verdict<String> {
     Ok(text.lines().find(|line| line.starts_with("VTLOGIN ")).ok_or("missing login proof")?.trim().into())
 }
 
+/// What sulogin says while root is locked.
+const NO_ROOT: &str = "Cannot open access to console, the root account is locked.";
+
 fn getty_prompt_each_vt() -> CaseResult {
     measured(|| {
         let _init = start_gettys()?;
         for number in 1..=6 {
-            let text = wait_vt(number, "Breenix login: ")?;
+            // tty6 asks for root's password alone. The image's root has none that opens it.
+            let (prompt, row) = if number == 6 {
+                (NO_ROOT, NO_ROOT)
+            } else {
+                ("Breenix login: ", "Breenix login:")
+            };
+            let text = wait_vt(number, prompt)?;
             // The prompt is drawn on a cleared screen, without getty's log marker.
             require(!text.contains(BEFORE_GETTY), &format!("tty{number}'s login screen kept earlier output"))?;
             require(!text.contains("[getty]"), &format!("tty{number}'s login screen shows getty's log marker"))?;
@@ -1367,7 +1376,7 @@ fn getty_prompt_each_vt() -> CaseResult {
             let check = screen_check()?;
             identical(&check)?;
             require(check.lines().any(|l| l == format!("console foreground: tty{number}")), "wrong foreground")?;
-            require(check.lines().any(|l| l == "console row: Breenix login:"), "displayed prompt missing")?;
+            require(check.lines().any(|l| l.strip_prefix("console row: ") == Some(row)), "displayed prompt missing")?;
         }
         activate(1)
     })
@@ -1405,7 +1414,7 @@ fn getty_root_login_on_vt() -> CaseResult {
         require(defs.lines().any(|l| l.split_whitespace().eq(["ROOT_LOGIN", "no"])), "login.defs does not ship ROOT_LOGIN no")?;
         let account = LoginAccount::root()?;
         let _init = start_gettys()?;
-        let proof = login_vt_as(6, "root", &account.password)?;
+        let proof = login_vt_as(5, "root", &account.password)?;
         require(proof.split_whitespace().any(|w| w == "user=root") && proof.split_whitespace().any(|w| w == "uid=0"),
             &format!("root's session differs: {proof}"))?;
         account.restore()?;

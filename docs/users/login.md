@@ -61,6 +61,31 @@ malformed file refuses every caller, root included, and the message names the fi
 Root repairs the policy with `visudo` from a root login, or through `su`. With a valid policy, a request without a
 matching rule is refused even after password authentication. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_unsafe_policies_refuse_everyone and test_who_may_not -->
 
+## The rules in /etc/pam.d
+
+login, su, runuser, sudo, passwd, chsh, chfn, cron, and atd go by the files in `/etc/pam.d`, one for each, as pam.d(5)
+of Wonderland describes them. The image has a file for each of them, and what the files have in common is in
+`common-auth`, `common-account`, `common-password`, `common-session`, and `common-login`. `other` refuses whatever has no
+file of its own. Limits of a session are in `/etc/security/limits.conf`, its variables in `/etc/environment` and
+`/etc/security/pam_env.conf`, and the terminals of root in `/etc/securetty`.
+
+- **sshd stays with keys.** The shipped `sshd_config` has no `UsePAM`, so a login with a key does not meet these files.
+- **The desktop** checks the password itself, and does not read them either.
+- **An update** brings the whole folder at once to a machine that has none. It replaces the files that nobody has
+  changed, and leaves the others alone with the new one beside them as `NAME.factory`. A machine with `/etc/pam.conf`
+  and no `/etc/pam.d` keeps to its own file.
+- **A mistake** refuses. A service whose file is missing goes by `other`, one whose file cannot be read lets nobody in, and an empty
+  `/etc/pam.d` refuses login, su, and sudo for everybody. The ways in are then ssh with a key, the desktop, and root's
+  password on tty6 or in rescue mode, where sulogin(8) asks for it and reads no rules.
+
+To put the shipped files back, as root:
+
+```sh
+cp /usr/share/factory/etc/pam.d/* /etc/pam.d/
+```
+
+Root needs a password for tty6 and rescue mode: `sudo passwd root` sets the first one.
+
 ## The authentication log
 
 Each login, logout, su, sudo, sshd session and account or password change appends one line to
@@ -159,7 +184,7 @@ session runs. Assigning the seat takes back the five rights its previous owner h
 end of file), the sound stream, and the Mac's clipboard ([shared-clipboard.md](../gui/shared-clipboard.md)).
 For a session, bdm
 checks the account as login does (a strict passwd entry, a shadow line, not expired, and a listed shell), refuses
-root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid>` the account's (0700), and forks
+root, and gives the seat to the account. It makes `/run/bwm` the account's (0700), takes the account's runtime folder as login and sshd do, and forks
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
 account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
 `session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
@@ -186,8 +211,14 @@ faster than one look at the table cannot outlast it; bdm names anything left, wh
 A bdm that starts after an earlier one crashed sends SIGTERM and then SIGKILL to the tag, which finds the old
 session's processes although they are no longer its children. One bdm runs at a time: it holds an exclusive
 `flock` on `/run/bdm.lock`, and a second bdm exits before it takes the seat or signals by the tag. bdm also
-clears any tag it inherited, so a bdm started from inside a session does not end itself. It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
-account has another session. A directory an account owned is first renamed aside in `/run`, which only root may
+clears any tag it inherited, so a bdm started from inside a session does not end itself. It then closes the utmp and wtmp records, and clears `/run/bwm`.
+
+The runtime folder `/run/user/<uid>` is a tmpfs of its own, and `bu_login::runtime` counts who uses it: each session of login, sshd, and
+bdm holds a shared lock on `/run/user-sessions/<uid>`. The one that ends last unmounts the folder, so an ssh session
+keeps it when the desktop ends, and the other way around. When bdm cannot have the folder, the session starts with
+`/run/bwm` in its place.
+
+A directory an account owned is first renamed aside in `/run`, which only root may
 change, and then emptied by a child running as that account for at most 2 seconds.
 
 A bwm that does not run as root composes, lists, and focuses only root's windows and its own account's. It uses an

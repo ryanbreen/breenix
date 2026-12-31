@@ -168,10 +168,23 @@ fn own_login() -> Service {
     Service { name: OWN_LOGIN.into(), command: vec!["/bin/getty".into(), "--noclear".into()], ..console_login() }
 }
 
-/// Whether somebody is signed in, or is typing a password, at the getty that began as process `pid`: it has become
-/// login(1) then. What cannot be told counts as somebody.
+/// Whether somebody is signed in, or is typing a password for login(1), at the getty that began as process `pid`: it has
+/// become login(1) then, or the shell that sulogin(8) starts. What cannot be told counts as somebody.
 fn signed_in(pid: i32) -> bool {
-    !std::fs::read(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim_ascii() == b"getty")
+    !std::fs::read(format!("/proc/{pid}/comm")).is_ok_and(|name| [&b"getty"[..], b"sulogin"].contains(&name.trim_ascii()))
+}
+
+/// What a getty has sulogin(8) for: it asks for root's password and nothing else, so that root gets in whatever the
+/// rules of pam.d(5) say.
+const SULOGIN: &str = "--login-program=/sbin/sulogin";
+
+fn asks_root(service: &Service) -> bool {
+    login_terminal(service).is_some() && service.command.iter().any(|word| word == SULOGIN)
+}
+
+/// Whether sulogin(8) would let root in. An image's root has no password until somebody gives it one.
+fn root_can_sign_in() -> bool {
+    bu_login::session::inspect(Path::new("/"), "root").is_ok_and(|root| root.entry.password_usable() || root.entry.empty())
 }
 
 /// The services of a table at which people sign in, but not in this mode.
@@ -195,10 +208,14 @@ fn console_login() -> Service {
     }
 }
 
-/// The one login of rescue mode: the table's own for the console, but whatever it waits for is not there.
-fn rescue_login(table: Vec<Service>) -> Service {
-    let login = table.into_iter().find(|service| login_terminal(service) == Some(None)).unwrap_or_else(console_login);
-    Service { needs: Vec::new(), restart: services::Restart::Always, give_up: None, ..login }
+/// The one login of rescue mode: init's own if it is there, or else the table's for the console, but whatever it waits
+/// for is not there. It asks for root's password. Where root has none it is the login that it was, for the other accounts.
+fn rescue_login(own: bool, table: Vec<Service>) -> Service {
+    let on_console = |service: &Service| login_terminal(service) == Some(None);
+    let login = if own { own_login() } else { table.into_iter().find(on_console).unwrap_or_else(console_login) };
+    let words = if own { &["/bin/getty", "--noclear", "--skip-login", SULOGIN][..] } else { &["/bin/getty", "--skip-login", SULOGIN] };
+    let command = if root_can_sign_in() { words.iter().map(|word| word.to_string()).collect() } else { login.command.clone() };
+    Service { command, user: "root".into(), needs: Vec::new(), restart: services::Restart::Always, give_up: None, ..login }
 }
 
 /// Descriptors that nothing else gets while they are held.
@@ -1812,9 +1829,9 @@ impl Supervisor {
         };
         let known: Vec<String> = table.iter().map(|service| service.name.clone()).collect();
         if !rescue { self.absent = elsewhere(self.scope, &table); }
-        let own = self.entries.iter().find(|e| e.def.name == OWN_LOGIN).map(|e| e.def.clone());
-        let definitions: Vec<Service> = if rescue { vec![own.unwrap_or_else(|| rescue_login(table))] }
-            else { table.into_iter().filter(|s| in_scope(self.scope, s)).chain(own).collect() };
+        let own = self.entries.iter().any(|e| e.def.name == OWN_LOGIN);
+        let definitions: Vec<Service> = if rescue { vec![rescue_login(own, table)] }
+            else { table.into_iter().filter(|s| in_scope(self.scope, s)).chain(own.then(own_login)).collect() };
         let (mut added, mut changed, mut removed, mut kept) = (0, 0, 0, 0);
         let mut index = 0;
         while index < self.entries.len() {
@@ -1854,6 +1871,10 @@ impl Supervisor {
                 entry.failures.clear();
             }
             entry.def = def;
+            // A prompt that asks for the other kind of login makes way at once, unless somebody has signed in there.
+            if entry.state == State::Running && asks_root(&entry.def) != asks_root(&entry.ran) && !signed_in(entry.pid) {
+                Self::stop(entry, AfterStop::Start, now);
+            }
         }
         // The one way into the system then, whether it is disabled, was stopped, or failed too often.
         for entry in self.entries.iter_mut().filter(|e| rescue && login_terminal(&e.def) == Some(None)) {

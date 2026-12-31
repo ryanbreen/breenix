@@ -1,0 +1,4 @@
+# The jobs of atd(8). Nobody is there to answer.
+@include common-account
+auth       required    pam_permit.so
+@include common-session

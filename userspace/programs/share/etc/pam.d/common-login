@@ -1,0 +1,7 @@
+# What a login gets besides: variables, where the mail is, and the umask of login.defs(5), or else 002
+# for a user with a group of the same name, and 022 for others.
+session    required    pam_env.so
+session    required    pam_env.so envfile=/etc/default/locale
+session    optional    pam_umask.so
+session    optional    pam_mail.so nopen
+@include common-session

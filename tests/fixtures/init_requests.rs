@@ -43,6 +43,8 @@ fn detach_console() {}
 fn to_serial(_: &str) {}
 thread_local! { static SIGNED_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn signed_in(_: i32) -> bool { SIGNED_IN.get() }
+thread_local! { static ROOT_CAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+fn root_can_sign_in() -> bool { ROOT_CAN.get() }
 thread_local! { static STARTED: std::cell::RefCell<Vec<String>> = Default::default(); }
 /// The commands that init started since the last call.
 fn started() -> Vec<String> { STARTED.with(|all| all.take()) }
@@ -468,6 +470,49 @@ fn a_request_that_another_one_overtakes_is_told_so() {
     let _off = ask("shutdown poweroff");
     init.pass();
     assert!(answer(&restart).unwrap().ends_with(OVERTAKEN));
+    done();
+}
+
+/// Rescue mode asks for root's password alone, so that a mistake in the rules of pam.d(5) keeps nobody out of it.
+#[test]
+fn rescue_mode_asks_for_roots_password() {
+    const ASKS_ROOT: &str = "/bin/getty --skip-login --login-program=/sbin/sulogin";
+    ROOT_CAN.set(true);
+    let mut init = system("sulogin", "");
+    let _rescue = ask("runlevel S");
+    init.pass();
+    // Nobody has typed a password at the login on the console, so it makes way.
+    assert_eq!(init.state("getty-console"), Some(State::Stopping));
+    init.end("getty-console");
+    init.pass();
+    assert_eq!((init.state("getty-console"), started()), (Some(State::Running), vec![ASKS_ROOT.to_string()]));
+    // Who has signed in there keeps the shell when the other services come back.
+    SIGNED_IN.set(true);
+    let _back = ask("runlevel 3");
+    init.facts.network_ms = 1;
+    init.pass();
+    assert_eq!(init.state("getty-console"), Some(State::Running));
+    init.end("getty-console");
+    NOW.fetch_add(services::MAX_DELAY_MS, Ordering::Relaxed);
+    init.pass();
+    assert!(started().contains(&"/bin/getty".to_string()));
+    SIGNED_IN.set(false);
+    done();
+    // init's own login does as the table's does, and goes back too.
+    let mut init = system("sulogin-own", "sshd\nweb\ngetty-console\n");
+    assert_eq!(init.own(), Some(State::Running));
+    started();
+    let _rescue = ask("runlevel S");
+    init.pass();
+    init.end(OWN_LOGIN);
+    init.pass();
+    assert_eq!(started(), [ASKS_ROOT.replace("getty", "getty --noclear")]);
+    let _back = ask("runlevel 3");
+    init.pass();
+    init.end(OWN_LOGIN);
+    init.pass();
+    assert_eq!(started(), ["/bin/getty --noclear"]);
+    ROOT_CAN.set(false);
     done();
 }
 

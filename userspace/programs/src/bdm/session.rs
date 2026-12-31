@@ -2,7 +2,7 @@
 //! teardown when the leader exits.
 use super::{environment, pids, records, seat::{self, Seat}, signals, sweep};
 use bu_accounts::Account;
-use bu_login::session::{self as login, LoginDefs};
+use bu_login::{runtime::Runtime, session::{self as login, LoginDefs}};
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
 use libbreenix::process::{self, ForkResult};
@@ -50,15 +50,22 @@ pub fn run(seat: &Seat, greeter: &Account, name: &str, cmd: &str) {
             return;
         }
     };
-    let runtime = environment::runtime_dir(account.uid);
     let ready = seat.assign(name, account.uid, account.gid)
-        .and_then(|()| seat::prepare(&account, &runtime));
+        .and_then(|()| seat::prepare_bwm(&account));
     if let Err(why) = ready {
         println!("[bdm] session {name} not started: {why}");
         give_back(seat, greeter);
         return;
     }
-    let leader = match start(seat, &account, &runtime) {
+    // `/run/user/<uid>`, which login and sshd count the sessions of the account for in the same way: the first
+    // one makes it, and the last one takes it away.
+    let folder = Runtime::begin(&account).unwrap_or_else(|why| {
+        println!("[bdm] session {name} has no {}: {why}", environment::runtime_dir(account.uid));
+        None
+    });
+    // Without it the session still starts, with the other folder that is the account's alone.
+    let runtime = folder.as_ref().and_then(|folder| folder.path().to_str()).unwrap_or(seat::BWM_DIR);
+    let leader = match start(seat, &account, runtime) {
         Ok(pid) => pid,
         Err(why) => {
             println!("[bdm] session {name} not started: {why}");
@@ -81,10 +88,9 @@ pub fn run(seat: &Seat, greeter: &Account, name: &str, cmd: &str) {
     if let Err(why) = seat::clear(seat::BWM_DIR) {
         println!("[bdm] {why}");
     }
-    if !records::other_session(name) {
-        if let Err(why) = seat::clear(&runtime) {
-            println!("[bdm] {why}");
-        }
+    // After the record of the session, which would keep the folder.
+    if let Some(Err(why)) = folder.map(|folder| folder.end()) {
+        println!("[bdm] {}: {why}", environment::runtime_dir(account.uid));
     }
     seat::collect_stale();
     println!("[bdm] session {name} ended");
@@ -103,7 +109,7 @@ fn give_back(seat: &Seat, greeter: &Account) {
 /// its input and its runtime directory's `session.log` on its output, and execs
 /// bsession with the session's environment and no variable of bdm's.
 fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
-    let environment: Vec<CString> = environment::session(login::login_environment(account, None), &account.name, account.uid, &login::system_variables(&account.name))
+    let environment: Vec<CString> = environment::session(login::login_environment(account, None), &account.name, runtime, &login::system_variables(&account.name))
         .into_iter().map(CString::new).collect::<Result<_, _>>().map_err(|_| "a NUL byte in the environment")?;
     let mut envp: Vec<*const u8> = environment.iter().map(|v| v.as_ptr().cast()).collect();
     envp.push(core::ptr::null());

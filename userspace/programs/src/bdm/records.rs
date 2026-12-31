@@ -44,10 +44,3 @@ pub fn ended() {
         eprintln!("[bdm] utmp and wtmp: {why}");
     }
 }
-
-/// Whether the live record shows another session of `name`, on any line.
-pub fn other_session(name: &str) -> bool {
-    std::fs::read(bu_utmp::LIVE).ok()
-        .and_then(|data| bu_utmp::read(&data).ok())
-        .is_some_and(|rows| rows.iter().any(|row| row.active() && row.user == name.as_bytes()))
-}
