@@ -815,7 +815,7 @@ fn set_ipv6(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<(), i32> {
             // 0 leaves the interface to the route again.
             let link = match int_value(val)? {
                 0 => None,
-                index => Some(Link::from_index(index).ok_or(ENODEV)?),
+                index => Some(crate::net::link_of(index).ok_or(ENODEV)?),
             };
             common.with_opts(|o| o.multicast_if = link);
         }

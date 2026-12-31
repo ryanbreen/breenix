@@ -6,7 +6,7 @@
 use super::tests::serial;
 use super::*;
 use crate::errno::*;
-use crate::net::interface::Link;
+use crate::net::interface::{Link, Names};
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload};
 use crate::net::{icmpv6, inet6, nd_timer, ndisc, FRAMES, NOW_MS, OFFLINE};
 use crate::process::privilege::EUID;
@@ -89,7 +89,7 @@ pub(super) fn about_groups(packet: &[u8]) -> bool {
 
 /// What became of the link-local address.
 pub(super) fn status() -> Option<ndisc::Status> {
-    inet6::own()[0].map(|own| own.status)
+    inet6::own(Link::Ethernet)[0].map(|own| own.status)
 }
 
 /// Move the clock on by `ms` and run what is due.
@@ -285,7 +285,7 @@ fn duplicate_address_detection_precedes_the_address() {
     OFFLINE.store(true, Ordering::Relaxed);
     inet6::refresh();
     assert_eq!(status(), None);
-    assert_eq!(inet6::if_inet6("lo", "eth0", true).unwrap(), "00000000000000000000000000000001 01 80 10 80       lo\n");
+    assert_eq!(inet6::if_inet6(&Names::DEFAULT, true).unwrap(), "00000000000000000000000000000001 01 80 10 80       lo\n");
     frames();
     OFFLINE.store(false, Ordering::Relaxed);
     inet6::refresh();
@@ -307,7 +307,7 @@ fn duplicate_address_detection_precedes_the_address() {
     assert_eq!(message[24..26], [14, 1], "RFC 7527's nonce, and no source address option");
     // Our own solicitation looped back carries our nonce, so it is no conflict.
     inet6::receive(to, packet);
-    assert!(inet6::if_inet6("lo", "eth0", true).unwrap().ends_with("fe80000000000000505400fffe123456 02 40 20 c0     eth0\n"));
+    assert!(inet6::if_inet6(&Names::DEFAULT, true).unwrap().ends_with("fe80000000000000505400fffe123456 02 40 20 c0     eth0\n"));
     // Until then an echo reply does not reach it (RFC 4862 5.4).
     let early = socket();
     send(&early, &request(), Some(at(ipv6::LOOPBACK, 0)), None).unwrap();
@@ -315,7 +315,7 @@ fn duplicate_address_detection_precedes_the_address() {
     arrive_icmp(PEER, OWN, 64, echo(129, ident(&early), b"early"));
     assert_eq!(recv(&early, 100, 0).0, Err(EAGAIN));
     after(1000);
-    assert!(inet6::if_inet6("lo", "eth0", false).unwrap().starts_with("fe80000000000000505400fffe123456 02 40 20 80     eth0\n"));
+    assert!(inet6::if_inet6(&Names::DEFAULT, false).unwrap().starts_with("fe80000000000000505400fffe123456 02 40 20 80     eth0\n"));
     // A solicitation from another node probing the same address, or an
     // advertisement of it, fails the detection.
     for conflict in [(ipv6::UNSPECIFIED, 135, vec![14, 1, 9, 9, 9, 9, 9, 9]), (OWN, 136, link_option(2, PEER_MAC))] {
@@ -323,7 +323,7 @@ fn duplicate_address_detection_precedes_the_address() {
         let dst = if conflict.1 == 135 { ipv6::solicited_node(&OWN) } else { ipv6::ALL_NODES };
         arrive_icmp(conflict.0, dst, 255, neighbor(conflict.1, 0x20, OWN, &conflict.2));
         after(5000);
-        assert!(inet6::if_inet6("lo", "eth0", true).unwrap().contains(" 02 40 20 c8     eth0\n"), "IFA_F_DADFAILED");
+        assert!(inet6::if_inet6(&Names::DEFAULT, true).unwrap().contains(" 02 40 20 c8     eth0\n"), "IFA_F_DADFAILED");
         assert_eq!(send(&sk, &request(), Some(at(PEER, ETH)), None), Err(EADDRNOTAVAIL));
     }
     fresh();
@@ -936,6 +936,6 @@ fn a_refused_allocation_is_an_error_and_not_a_panic() {
         }
         resolve_peer();
     }
-    let (text, _) = fail_alloc::fail_nth(0, || inet6::if_inet6("lo", "eth0", true));
+    let (text, _) = fail_alloc::fail_nth(0, || inet6::if_inet6(&Names::DEFAULT, true));
     assert_eq!(text, Err(ENOMEM));
 }

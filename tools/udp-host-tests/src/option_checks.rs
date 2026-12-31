@@ -165,7 +165,7 @@ fn a_links_index_decides_not_a_forged_source_address() {
     // A peer on the network claiming this host's own address.
     arrive(HOST, HOST, 45404, b"forged");
     assert_eq!(recv(&sk, 8, 0).0, Err(errno::EAGAIN));
-    assert_eq!(Link::from_index(1), Some(Link::Loopback));
+    assert_eq!(crate::net::link_of(1), Some(Link::Loopback));
 }
 
 /// wire.py of tools/firewall-suite has Linux say the same, except that it takes a

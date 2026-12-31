@@ -112,7 +112,12 @@ impl Fd {
         self.0 as u64
     }
 
-    fn ioctl(&self, request: u64, ifreq: &mut [u8; 40]) -> i64 {
+    /// The descriptor `fd`, for it to close.
+    pub(super) fn of(fd: i64) -> Self {
+        Self(fd)
+    }
+
+    pub(super) fn ioctl(&self, request: u64, ifreq: &mut [u8; 40]) -> i64 {
         sc(nr::IOCTL, &[self.raw(), request, ifreq.as_mut_ptr() as u64])
     }
 
@@ -170,17 +175,17 @@ impl Fd {
 }
 
 /// A `struct ifreq` naming `name`.
-fn ifreq(name: &str) -> [u8; 40] {
+pub(super) fn ifreq(name: &str) -> [u8; 40] {
     let mut request = [0u8; 40];
     request[..name.len()].copy_from_slice(name.as_bytes());
     request
 }
 
-fn control() -> Result<Fd, String> {
+pub(super) fn control() -> Result<Fd, String> {
     Fd::socket(AF_INET, SOCK_DGRAM, 0)
 }
 
-fn index_of(control: &Fd, name: &str) -> i64 {
+pub(super) fn index_of(control: &Fd, name: &str) -> i64 {
     let mut request = ifreq(name);
     let ret = control.ioctl(SIOCGIFINDEX, &mut request);
     if ret < 0 { ret } else { i64::from(i32::from_ne_bytes([request[16], request[17], request[18], request[19]])) }

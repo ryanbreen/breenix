@@ -567,6 +567,16 @@ impl Routes {
         }
     }
 
+    /// How well the best route to the unicast address `dst` fits it, by which one of
+    /// another interface is compared with it. `connected` is `next_hop`'s.
+    pub fn rank(&self, dst: &Addr, now: u64, connected: Option<u8>) -> Option<(u8, core::cmp::Reverse<u32>)> {
+        let told = self.prefixes(now).filter(|prefix| under(dst, &prefix.addr, prefix.len)).map(|prefix| prefix.len);
+        let on_link = told.chain(connected).map(|len| (len, core::cmp::Reverse(LINK_METRIC)));
+        let manual = self.manual(now).filter(|route| under(dst, &route.dst, route.len)).map(Route::rank);
+        let router = self.routers(now).map(|_| (0, core::cmp::Reverse(ROUTER_METRIC)));
+        on_link.chain(manual).chain(router).max()
+    }
+
     /// Whether packets go through `addr`.
     pub fn is_gateway(&self, addr: &Addr, now: u64) -> bool {
         self.routers(now).any(|router| router.addr == *addr)

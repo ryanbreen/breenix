@@ -5,8 +5,9 @@
 //! `libs/libc` lists them (`SIOC*`, `ifreq`, `ifconf`, `rtentry`, `arpreq`).
 //! `syscall::net_ioctl` copies the structures and checks privilege.
 
-use super::interface::{self, Address, Link, Name, RouteRequest, Table, IFNAMSIZ};
-use crate::syscall::errno::{EINVAL, ENODEV, EOPNOTSUPP, EPERM};
+use super::interface::{Address, Kind, Link, Name, Names, RouteRequest, Table, IFNAMSIZ};
+use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
+use crate::syscall::errno::{EADDRNOTAVAIL, EINVAL, ENODEV, EOPNOTSUPP, EPERM};
 
 pub const SIOCADDRT: u64 = 0x890B;
 pub const SIOCDELRT: u64 = 0x890C;
@@ -58,7 +59,7 @@ pub const SIOCCHGTUNNEL: u64 = SIOCDEVPRIVATE + 3;
 pub enum Private {
     /// A DHCP request on an interface (root only).
     Dhcp(Link),
-    /// A tunnel request: Breenix has no tunnel devices, so this is its answer.
+    /// A tunnel request: Breenix has no devices of those kinds, so this is its answer.
     /// A stub: SIOCADDTUNNEL is EOPNOTSUPP to root (EPERM to a user), and the
     /// others name no device (ENODEV) for anyone, as with no tunnel module.
     Tunnel(i32),
@@ -67,7 +68,7 @@ pub enum Private {
 /// Classify a device-private request on `name` for a caller who is `root` or
 /// not. An interface's name makes it a DHCP request; any other name, a tunnel
 /// request on a device that does not exist.
-pub fn private_request(names: &interface::Names, request: u64, name: &Name, root: bool) -> Result<Private, i32> {
+pub fn private_request(names: &Names, request: u64, name: &Name, root: bool) -> Result<Private, i32> {
     if let Ok(link) = names.of(name) {
         if !(SIOCDEVPRIVATE..=SIOCDEVPRIVATE + 1).contains(&request) {
             return Err(EOPNOTSUPP);
@@ -84,14 +85,13 @@ pub fn private_request(names: &interface::Names, request: u64, name: &Name, root
 pub const IFF_UP: u16 = 0x1;
 pub const IFF_BROADCAST: u16 = 0x2;
 pub const IFF_LOOPBACK: u16 = 0x8;
+pub const IFF_POINTOPOINT: u16 = 0x10;
 pub const IFF_RUNNING: u16 = 0x40;
 pub const IFF_NOARP: u16 = 0x80;
 pub const IFF_PROMISC: u16 = 0x100;
 pub const IFF_ALLMULTI: u16 = 0x200;
 pub const IFF_MULTICAST: u16 = 0x1000;
 
-const ARPHRD_ETHER: u16 = 1;
-const ARPHRD_LOOPBACK: u16 = 772;
 const AF_INET: u16 = 2;
 
 /// arp(7): a completed entry, one that stays until it is deleted, and one
@@ -129,6 +129,10 @@ pub enum Change {
     Mtu(u16),
     /// `lo`'s is.
     LoopbackMtu(u32),
+    /// This tunnel device went up, or has another MTU or hardware address.
+    Tunnel(Link),
+    /// It went down.
+    TunnelDown(Link),
 }
 
 /// True for the requests that change something, which only root may make.
@@ -206,6 +210,11 @@ pub fn flags(table: &Table, link: Link, device: &Device) -> u16 {
     let (fixed, running) = match link {
         Link::Loopback => (IFF_LOOPBACK, true),
         Link::Ethernet => (IFF_BROADCAST | IFF_MULTICAST, device.carrier),
+        Link::Tunnel(_) => match table.tunnel(link) {
+            Some(tunnel) if tunnel.kind == Kind::Tun => (IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST, tunnel.attached()),
+            Some(tunnel) => (IFF_BROADCAST | IFF_MULTICAST, tunnel.attached()),
+            None => (0, false),
+        },
     };
     fixed | if up { IFF_UP } else { 0 } | if up && running { IFF_RUNNING } else { 0 }
 }
@@ -223,13 +232,13 @@ pub fn present(link: Link, device: &Device) -> Result<Link, i32> {
 }
 
 /// The interface a packet socket binds to (packet(7) `sll_ifindex`). Index 0
-/// is the wildcard, any interface; another index must be `lo`'s, or `eth0`'s
+/// is the wildcard, any interface; another index must be an interface's, `eth0`'s
 /// while a network device is attached, else ENODEV.
-pub fn bound_link(index: i32, device: &Device) -> Result<Option<Link>, i32> {
+pub fn bound_link(names: &Names, index: i32, device: &Device) -> Result<Option<Link>, i32> {
     if index == 0 {
         return Ok(None);
     }
-    let link = Link::from_index(index).ok_or(ENODEV)?;
+    let link = names.link(index).ok_or(ENODEV)?;
     present(link, device).map(Some)
 }
 
@@ -243,7 +252,7 @@ pub fn interface_request(
     let (name, data) = ifreq.split_at_mut(IFNAMSIZ);
     let name: &mut Name = name.try_into().map_err(|_| EINVAL)?;
     if request == SIOCGIFNAME {
-        let link = Link::from_index(word(data, 0)).ok_or(ENODEV)?;
+        let link = table.names().link(word(data, 0)).ok_or(ENODEV)?;
         *name = *table.names().get(present(link, device)?);
         return Ok(Change::None);
     }
@@ -251,35 +260,51 @@ pub fn interface_request(
     let link = link(table, name, device)?;
     match request {
         SIOCGIFFLAGS => data[..2].copy_from_slice(&flags(table, link, device).to_ne_bytes()),
-        SIOCGIFADDR | SIOCGIFDSTADDR => {
-            data[..16].copy_from_slice(&sockaddr(table.address(name)?.ip));
-        }
+        SIOCGIFADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.ip)),
+        SIOCGIFDSTADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.peer)),
         SIOCGIFBRDADDR => data[..16].copy_from_slice(&sockaddr(table.address(name)?.broadcast)),
         SIOCGIFNETMASK => data[..16].copy_from_slice(&sockaddr(table.address(name)?.mask)),
         SIOCGIFMTU => data[..4].copy_from_slice(&table.mtu(link).to_ne_bytes()),
         SIOCGIFINDEX => data[..4].copy_from_slice(&link.index().to_ne_bytes()),
         // netdevice(7): the metric reads as 0. Output goes straight to the
-        // device's own ring, so the queue ahead of it has length 0 too.
-        SIOCGIFMETRIC | SIOCGIFTXQLEN => data[..4].fill(0),
+        // device's own ring, so the queue ahead of it has length 0 too; a tunnel
+        // device's program has one.
+        SIOCGIFMETRIC => data[..4].fill(0),
+        SIOCGIFTXQLEN => {
+            let queue = table.tunnel(link).map_or(0, |tunnel| tunnel.kind.queue());
+            data[..4].copy_from_slice(&queue.to_ne_bytes());
+        }
         SIOCGIFHWADDR => {
             data[..16].fill(0);
             let (family, mac) = match link {
                 Link::Loopback => (ARPHRD_LOOPBACK, [0; 6]),
                 Link::Ethernet => (ARPHRD_ETHER, device.mac.ok_or(ENODEV)?),
+                Link::Tunnel(_) => {
+                    let tunnel = table.tunnel(link).ok_or(ENODEV)?;
+                    (if tunnel.kind == Kind::Tun { ARPHRD_NONE } else { ARPHRD_ETHER }, tunnel.mac)
+                }
             };
             data[..2].copy_from_slice(&family.to_ne_bytes());
             data[2..8].copy_from_slice(&mac);
         }
         SIOCSIFFLAGS => {
             let wanted = half(data, 0);
-            // No driver here has these receive modes, so do not accept them.
-            if wanted & (IFF_PROMISC | IFF_ALLMULTI | IFF_NOARP) != 0 {
+            // No driver here has these receive modes, so do not accept them. A TUN
+            // never asks for neighbors.
+            let own = if table.points(link) { IFF_NOARP } else { 0 };
+            if wanted & (IFF_PROMISC | IFF_ALLMULTI | IFF_NOARP) & !own != 0 {
                 return Err(EOPNOTSUPP);
             }
             let was_up = table.is_up(link);
             table.set_up(name, wanted & IFF_UP != 0)?;
-            if link == Link::Ethernet && table.is_up(link) != was_up {
-                return Ok(if was_up { Change::Down } else { Change::Up });
+            if table.is_up(link) != was_up {
+                return Ok(match (link, was_up) {
+                    (Link::Loopback, _) => Change::None,
+                    (Link::Ethernet, true) => Change::Down,
+                    (Link::Ethernet, false) => Change::Up,
+                    (Link::Tunnel(_), true) => Change::TunnelDown(link),
+                    (Link::Tunnel(_), false) => Change::Tunnel(link),
+                });
             }
         }
         SIOCSIFADDR => {
@@ -287,6 +312,7 @@ pub fn interface_request(
                 return Ok(Change::OwnAddress);
             }
         }
+        SIOCSIFDSTADDR => table.set_destination(name, inet(data)?)?,
         SIOCSIFNETMASK => table.set_netmask(name, inet(data)?)?,
         SIOCSIFBRDADDR => table.set_broadcast(name, inet(data)?)?,
         SIOCSIFNAME => {
@@ -312,7 +338,22 @@ pub fn interface_request(
             return Ok(match link {
                 Link::Loopback => Change::LoopbackMtu(mtu),
                 Link::Ethernet => Change::Mtu(mtu as u16),
+                Link::Tunnel(_) => Change::Tunnel(link),
             });
+        }
+        // Only a TAP's is not its hardware's. As Linux answered: EINVAL for another
+        // family than Ethernet's, and EADDRNOTAVAIL for a group's or none.
+        SIOCSIFHWADDR if table.tunnel(link).is_some_and(|tunnel| tunnel.kind == Kind::Tap) => {
+            if half(data, 0) != ARPHRD_ETHER {
+                return Err(EINVAL);
+            }
+            let mut mac = [0; 6];
+            mac.copy_from_slice(&data[2..8]);
+            if mac[0] & 1 != 0 || mac == [0; 6] {
+                return Err(EADDRNOTAVAIL);
+            }
+            table.change_tunnel(link, |tunnel| tunnel.mac = mac)?;
+            return Ok(Change::Tunnel(link));
         }
         _ => return Err(EOPNOTSUPP),
     }
@@ -325,8 +366,9 @@ pub fn configured<'a>(
     device: &Device,
 ) -> impl Iterator<Item = &'a Address> + Clone {
     let ethernet = device.mac.is_some();
-    Link::ALL
-        .into_iter()
+    table
+        .names()
+        .links()
         .filter(move |link| ethernet || *link != Link::Ethernet)
         .flat_map(|link| table.addresses().iter().filter(move |address| address.link == link))
 }

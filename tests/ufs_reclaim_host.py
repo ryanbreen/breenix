@@ -36,6 +36,7 @@ static CLOSE_MEANWHILE: AtomicBool = AtomicBool::new(false);
 mod socket { pub mod object { pub fn drain_release_queue() {
     if crate::CLOSE_MEANWHILE.swap(false, crate::Ordering::Relaxed) { crate::release_deferred(); }
 } } }
+mod net { pub mod tunnel { pub fn drain_abandoned() {} } }
 mod fs {
 pub mod flock { pub fn wake_deferred() {
     assert_ne!(crate::PREEMPT_DEPTH.load(crate::Ordering::Relaxed), 0);

@@ -307,7 +307,7 @@ extern "C" {
 
 const SOON: Duration = Duration::from_secs(1);
 
-fn checksum(data: &[u8]) -> u16 {
+pub(super) fn checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = data.chunks(2).map(|pair| u32::from(pair[0]) << 8 | u32::from(*pair.get(1).unwrap_or(&0))).sum();
     while sum > 0xffff {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -316,7 +316,7 @@ fn checksum(data: &[u8]) -> u16 {
 }
 
 /// An ICMP message: type, code 0, checksum, `word`, and `body`.
-fn message(kind: u8, word: [u8; 4], body: &[u8]) -> Vec<u8> {
+pub(super) fn message(kind: u8, word: [u8; 4], body: &[u8]) -> Vec<u8> {
     let mut data = vec![kind, 0, 0, 0];
     data.extend(word);
     data.extend(body);

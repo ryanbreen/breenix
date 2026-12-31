@@ -1,13 +1,14 @@
 //! `/dev/seat0`, the console seat (`docs/users/design.md`, section 2).
 //!
 //! The display, the first mode set, the compositor claim, the input event
-//! reader and sound admit root, as they did before the seat, and a caller that may
+//! reader, sound, and `/dev/hidraw<N>` admit root, and a caller that may
 //! read and write this node under its current owner and mode. Only root
 //! changes the owner and mode, as for a virtual terminal. `input_abi::seat::ASSIGN`
 //! gives the seat to an account and, in the same call, takes back the rights
 //! non-root processes hold through it: the compositor claim ends, each
 //! non-root display owner is popped, each input reader opened before it
-//! reads end of file, and each `/dev/sound` opened before it falls silent.
+//! reads end of file, each `/dev/sound` opened before it falls silent, and each
+//! `/dev/hidraw<N>` opened before it gives ENODEV.
 //!
 //! A right is checked when it is taken, and checked again once it is held
 //! (`Admission::holds`): an assignment raises the generation before it takes
@@ -130,6 +131,7 @@ fn reassign(uid: Kuid, gid: Kgid, mode: u32) {
     crate::window::ops::seat_revoked();
     revoke_display();
     crate::input::stream::seat_revoked();
+    crate::drivers::hidraw::seat_revoked();
     // Whoever waits for the host's clipboard finds its port ended.
     #[cfg(target_arch = "aarch64")]
     if let Some(waits) = crate::drivers::virtio::serial_mmio::wake() {

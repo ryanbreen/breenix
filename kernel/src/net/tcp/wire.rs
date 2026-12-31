@@ -113,7 +113,8 @@ pub fn local_mss(remote: Ip) -> u16 {
     if is_local(remote) {
         loopback_mss(net::config().loopback_mtu, remote)
     } else {
-        ethernet_mss(net::config().mtu, remote)
+        let link = net::link_toward(remote);
+        link_mss(link, net::config().mtu_by(link), remote)
     }
 }
 
@@ -125,21 +126,21 @@ fn loopback_mss(mtu: u32, remote: Ip) -> u16 {
     LOOPBACK_MSS.min(u16::try_from(room).unwrap_or(u16::MAX))
 }
 
-/// The TCP data one packet to `remote` carries over `eth0` while its MTU is
+/// The TCP data one packet to `remote` carries over `link` while its MTU is
 /// `mtu`, which a router can lower for IPv6.
-fn ethernet_mss(mtu: u16, remote: Ip) -> u16 {
+fn link_mss(link: Link, mtu: u16, remote: Ip) -> u16 {
     let (mtu, header) = if remote.is_v4() {
         (mtu, IPV4_HEADER_MIN_SIZE)
     } else {
-        (mtu.min(inet6::link_mtu()), ipv6::HEADER_SIZE)
+        (mtu.min(inet6::link_mtu(link)), ipv6::HEADER_SIZE)
     };
     ETHERNET_MSS.min(mtu.saturating_sub((header + TCP_HEADER_MIN_SIZE) as u16).max(1))
 }
 
-/// The most a segment to `remote` may carry once `eth0`'s MTU is `mtu`. None
+/// The most a segment to `remote` may carry once `link`'s MTU is `mtu`. None
 /// when it does not go there.
-pub fn mss_limit(mtu: u16, remote: Ip) -> Option<u16> {
-    (!is_local(remote)).then(|| ethernet_mss(mtu, remote))
+pub fn mss_limit(link: Link, mtu: u16, remote: Ip) -> Option<u16> {
+    (!is_local(remote) && net::link_toward(remote) == link).then(|| link_mss(link, mtu, remote))
 }
 
 /// The same for `lo`'s MTU.
@@ -206,7 +207,9 @@ pub fn batch_limit(dst: Ip) -> Option<usize> {
 /// child.
 pub fn send_syn_ack(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
-        let mac = net::current_packet_src_mac();
+        // The SYN's sender is not the next hop where the answer goes another way.
+        let on_ethernet = net::link_toward(dst.into()) == Link::Ethernet;
+        let mac = if on_ethernet { net::current_packet_src_mac() } else { [0; 6] };
         return net::try_send_syn_ack(src, dst, mac, marks, segment).is_ok();
     }
     send(src, dst, marks, segment)

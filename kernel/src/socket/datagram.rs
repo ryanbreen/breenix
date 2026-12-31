@@ -50,11 +50,12 @@ const POLLRDHUP: u16 = 0x2000;
 
 /// The `sin6_scope_id` that goes with `addr` in a packet on `link`: its link's
 /// index where the address needs one, and 0 elsewhere (ipv6(7)). `lo` has no
-/// link-local address, so one in a packet there is this host's own, whose link
-/// is `eth0`'s (RFC 4007 section 8): the source of an answer to `::1`, for one.
+/// link-local address, so one in a packet there is this host's own, of another link
+/// (RFC 4007 section 8): the source of an answer to `::1`, for one.
 pub fn scope_of(addr: &ipv6::Addr, link: Link) -> u32 {
     if ipv6::is_link_local(addr) {
-        Link::Ethernet.index() as u32
+        let own = || crate::net::inet6::link_of(addr).unwrap_or(Link::Ethernet);
+        (if link == Link::Loopback { own() } else { link }).index() as u32
     } else if ipv6::is_multicast(addr) && ipv6::group_scope(addr) <= 2 {
         link.index() as u32
     } else {
@@ -100,6 +101,8 @@ pub struct Arrival {
 #[derive(Clone, Copy)]
 pub struct Note {
     pub link: Link,
+    /// The port of who sent a queued packet, here because there is room for it.
+    port: u16,
     pub dst: Ip,
     /// Of an IPv4 packet: `dst`, or for a broadcast the address of the
     /// interface it arrived on.
@@ -133,11 +136,12 @@ impl Arrival {
         let options = ip.options().unwrap_or(Options::NONE);
         let note = Note {
             link: ip.link,
+            port: 0,
             dst: ip.dst_ip.into(),
             local: match ip.link {
                 _ if !to_many => ip.dst_ip,
                 Link::Loopback => [127, 0, 0, 1],
-                _ => config.ip_addr,
+                link => config.address_on(link),
             },
             ttl: ip.ttl,
             traffic_class: ip.tos,
@@ -150,6 +154,7 @@ impl Arrival {
     pub fn of_v6(ip: &Ipv6Packet) -> Self {
         let note = Note {
             link: ip.link,
+            port: 0,
             dst: ip.dst.into(),
             local: ANY,
             ttl: ip.marks.hop_limit,
@@ -302,7 +307,7 @@ fn give(data: &[u8], msg: &mut RecvMsg) -> Result<usize, i32> {
 }
 
 struct Packet {
-    src: (Ip, u16),
+    src: Ip,
     arrival: Note,
     /// Its bytes, and its options behind them.
     data: Box<[u8]>,
@@ -395,7 +400,7 @@ impl PacketQueue {
         let data = copy(&all)?;
         self.items.try_reserve(1).map_err(|_| Refused::NoMemory)?;
         self.bytes += data.len() + Self::OVERHEAD;
-        self.items.push_back(Item::Packet(Packet { src, arrival: arrival.note, data }));
+        self.items.push_back(Item::Packet(Packet { src: src.0, arrival: Note { port: src.1, ..arrival.note }, data }));
         Ok(())
     }
 
@@ -421,7 +426,7 @@ impl PacketQueue {
             Ok(n) => n,
             Err(errno) => return Some(Err(errno)),
         };
-        msg.from = Some(named(wants.v6, packet.src.0, packet.src.1, packet.arrival.link));
+        msg.from = Some(named(wants.v6, packet.src, packet.arrival.port, packet.arrival.link));
         wants.tell(&packet.arrival, Options::received(options).unwrap_or(Options::NONE), &mut msg.control);
         if msg.flags & MSG_PEEK == 0 {
             self.items.pop_front();
@@ -607,6 +612,7 @@ pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
     };
     let note = Note {
         link: Link::Ethernet,
+        port: 0,
         dst: Ip::ANY_V4,
         local: ANY,
         ttl: 0,
@@ -713,7 +719,7 @@ pub fn source_for(
         chosen = Some(match (set, link) {
             (Some((_, addr)), _) => addr,
             (None, Link::Loopback) => [127, 0, 0, 1],
-            (None, Link::Ethernet) => config.ip_addr,
+            (None, link) => config.address_on(link),
         });
     } else {
         for device in [sk.common.device(), named] {

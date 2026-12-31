@@ -97,7 +97,7 @@ impl super::Controller {
         // HID 1.11 7.2.4: duration 1 requests unchanged reports each 4 ms.
         // These are real interrupt-IN transfers, not synthetic key events.
         let periodic = interface::set_idle_indefinite(interface) | (1u64 << 24);
-        if self.control(index, periodic, None)? != 1 { return Err("periodic HID reports refused"); }
+        if self.control(index, periodic, &[])? != 1 { return Err("periodic HID reports refused"); }
         self.dispatch();
         let index = self.devices.iter().position(|d| d.port == port && d.keyboard.is_some())
             .ok_or("keyboard left during fault test")?;
@@ -133,7 +133,7 @@ impl super::Controller {
             self.service()?;
         }
         let index = self.devices.iter().position(|d| d.port == port).ok_or("keyboard left")?;
-        if self.control(index, interface::set_idle_indefinite(interface), None)? != 1 {
+        if self.control(index, interface::set_idle_indefinite(interface), &[])? != 1 {
             return Err("could not restore change-only reports");
         }
         log::info!("[xhci-fault] {} PASS: refusals={} shorts={} interrupts={} input-report-decoded-and-requeued",

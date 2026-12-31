@@ -272,6 +272,9 @@ pub struct Ndisc {
     key: Option<[u8; 16]>,
     temporary: Temporary,
     trust: Trust,
+    /// The link has one other end and no hardware addresses, so nobody there is asked
+    /// for: `start_bare`.
+    bare: bool,
     /// This host forwards packets, and is in the routers' group.
     router: bool,
     in_routers: bool,
@@ -324,6 +327,7 @@ impl Ndisc {
             key: None,
             temporary: Temporary::Off,
             trust: Trust { accept_ra: 1, autoconf: true },
+            bare: false,
             router: false,
             in_routers: false,
             neighbors: [const { None }; NEIGHBORS],
@@ -354,10 +358,52 @@ impl Ndisc {
         });
     }
 
+    /// Start on a link with one other end and no hardware addresses, a TUN's: each
+    /// address is this host's at once, the other end takes whatever a route sends
+    /// there, and no message of this protocol goes over it. The link-local address
+    /// has a random identifier, as no hardware address can make it.
+    pub fn start_bare(&mut self, random: [u64; 2]) {
+        self.stop();
+        self.bare = true;
+        let [_, _, nonce @ ..] = random[0].to_ne_bytes();
+        let mut addr = ipv6::link_local([0; 6]);
+        addr[8..].copy_from_slice(&random[1].to_ne_bytes());
+        self.own.start(addr, FOREVER, nonce);
+        self.interface = Some(Interface {
+            maker: Maker { key: [0; 16], mac: [0; 6], temporary_key: [0; 16] },
+            base_ms: REACHABLE_MS,
+            reachable_ms: REACHABLE_MS,
+            retrans_ms: RETRANS_MS,
+            spread: 0,
+        });
+        self.settle_bare();
+    }
+
+    /// On such a link nobody else can have an address of this host's.
+    fn settle_bare(&mut self) {
+        if self.bare && self.interface.is_some() {
+            self.own.iter_mut().for_each(|own| own.status = Status::Valid);
+        }
+    }
+
+    pub fn is_bare(&self) -> bool {
+        self.bare
+    }
+
+    /// The interface is gone for good, and the next that has this is another one.
+    pub fn reset(&mut self) {
+        self.stop();
+        self.forget_set();
+        self.groups = Listener::new();
+        self.in_routers = false;
+        self.trust = Trust { accept_ra: 1, autoconf: true };
+    }
+
     /// The link is gone. The addresses, routes, and neighbors set by hand to
     /// stay wait for the next one.
     pub fn stop(&mut self) {
         self.interface = None;
+        self.bare = false;
         self.dhcp.stop();
         self.groups.stop();
         self.follow_lease(0);
@@ -475,6 +521,11 @@ impl Ndisc {
         self.routes.next_hop(dst, now, self.own.connected(dst), |addr| Self::knows(&self.neighbors, addr))
     }
 
+    /// How well this interface's best route to `dst` fits it (`Routes::rank`).
+    pub fn rank(&self, dst: &Addr, now: u64) -> Option<(u8, core::cmp::Reverse<u32>)> {
+        self.routes.rank(dst, now, self.own.connected(dst))
+    }
+
     /// Whether a packet to `dst` has a way out; with `on_link`, one without a
     /// router.
     pub fn reaches(&self, dst: &Addr, on_link: bool, now: u64) -> bool {
@@ -491,7 +542,9 @@ impl Ndisc {
         let [_, _, nonce @ ..] = random[0].to_ne_bytes();
         // The other addresses were probed when the link came.
         let due = if self.interface.is_some() { now } else { FOREVER };
-        self.own.set(new, mode, now, due, nonce)
+        self.own.set(new, mode, now, due, nonce)?;
+        self.settle_bare();
+        Ok(())
     }
 
     /// Take an address away. With one of a lease the lease is given back, as
@@ -599,6 +652,9 @@ impl Ndisc {
     /// Set a neighbor by hand, for good or until it is found to have changed.
     pub fn set_neighbor(&mut self, addr: &Addr, mac: [u8; 6], state: u16, mode: Mode, now: u64) -> Result<(), i32> {
         let Some(interface) = self.interface else { return Err(ENETDOWN) };
+        if self.bare {
+            return Err(EOPNOTSUPP);
+        }
         if ipv6::is_multicast(addr) || *addr == UNSPECIFIED || self.own.find(addr).is_some() {
             return Err(EINVAL);
         }
@@ -685,6 +741,9 @@ impl Ndisc {
         let Some(hop) = self.next_hop(dst, now) else {
             return Sent::Refused;
         };
+        if self.bare {
+            return Sent::Now([0; 6], packets);
+        }
         self.sends += 1;
         let sends = self.sends;
         let known = self.find(&hop).is_some();
@@ -710,6 +769,9 @@ impl Ndisc {
     /// `known`, for a packet that need not be from this host.
     pub fn known_to(&mut self, dst: &Addr, now: u64) -> Option<[u8; 6]> {
         let hop = self.next_hop(dst, now)?;
+        if self.bare {
+            return Some([0; 6]);
+        }
         self.sends += 1;
         let sends = self.sends;
         self.find(&hop)?.used_at(now, sends)
@@ -873,6 +935,9 @@ impl Ndisc {
         self.own.expire(now);
         let settled = self.settled();
         self.groups.follow(self.own.iter().map(|own| (ipv6::solicited_node(&own.addr), own.starts())), now);
+        if self.bare {
+            return None;
+        }
         if let Some(message) = self.groups.poll(if settled { &from } else { &UNSPECIFIED }, now) {
             return Some(Action::Groups(message));
         }
@@ -979,6 +1044,9 @@ impl Ndisc {
     /// When `poll` next has something to do.
     pub fn next_due(&self) -> Option<u64> {
         self.interface.as_ref()?;
+        if self.bare {
+            return self.own.next_due();
+        }
         let neighbors = self.neighbors.iter().flatten().filter_map(Neighbor::due);
         neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).chain(self.dhcp.next_due()).chain(self.groups.next_due()).min()
     }

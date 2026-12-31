@@ -1,6 +1,10 @@
-//! HID pointer interrupt-IN pipes, configured from published USB/HID/xHCI formats.
+//! HID interrupt-IN pipes other than the boot keyboard's, configured from published
+//! USB/HID/xHCI formats: those of pointers, and of the interfaces whose reports go to
+//! programs (`drivers::hidraw`), or both. `raw` has the way out of the latter.
 use super::{spec, Controller, Dma, Ring, Trb};
-use crate::drivers::hid_boot::{interface::PointerInterface, pointer::Layout};
+use crate::drivers::hid_boot::{interface::PointerInterface, pointer::Layout, raw::Shape};
+use crate::drivers::hidraw;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use spin::Mutex;
 
@@ -58,6 +62,20 @@ pub fn describe(text: &mut impl core::fmt::Write) -> core::fmt::Result {
     Ok(())
 }
 
+/// What keeps an interface from being used.
+enum Refused {
+    /// The others of its device can be.
+    Interface(&'static str),
+    /// The device, or the controller with it, did not answer.
+    Device(&'static str),
+}
+
+impl From<&'static str> for Refused {
+    fn from(error: &'static str) -> Self {
+        Self::Interface(error)
+    }
+}
+
 /// The device on `port` is gone: its interfaces leave the list.
 pub(super) fn detached(port: u8) {
     ATTACHED.lock().retain(|p| p.port != port);
@@ -74,6 +92,9 @@ pub(super) struct Pipe {
     stride: usize,
     posted: spec::Posted,
     layout: Option<Layout>,
+    /// The programs' end of the interface, and the endpoint for what they send.
+    pub(super) raw: Option<Arc<hidraw::Device>>,
+    pub(super) out: Option<super::raw::Out>,
     input: Option<crate::input::hardware::Device>,
     buttons: u8,
     errors: u8,
@@ -82,15 +103,19 @@ pub(super) struct Pipe {
 impl Controller {
     pub(super) fn attach_pointers(&mut self, index: usize) -> Result<(), &'static str> {
         let mut interfaces = Vec::new();
-        crate::drivers::hid_boot::interface::pointers(&self.devices[index].config, &mut |p| {
+        let read = crate::drivers::hid_boot::interface::pointers(&self.devices[index].config, &mut |p| {
             interfaces.push(p)
-        })?;
+        });
+        let port = self.devices[index].port;
+        if let Err(error) = read {
+            log::warn!("[usb] port {port}: an interface is not used: {error}");
+        }
         if self.devices[index].keyboard.is_none() {
             if let Some(interface) = interfaces.first() {
                 if self.control(
                     index,
                     spec::set_configuration(interface.configuration),
-                    None,
+                    &[],
                 )? != 1
                 {
                     return Err("pointer SET_CONFIGURATION refused");
@@ -101,9 +126,16 @@ impl Controller {
             }
         }
         for interface in interfaces {
-            // A command error can leave the controller owning device.input.
-            // Do not rewrite that shared DMA context for another interface.
-            self.configure_pointer(index, interface)?;
+            let number = interface.interface;
+            match self.configure_pointer(index, interface) {
+                Ok(()) => {}
+                Err(Refused::Interface(error)) => {
+                    log::warn!("[usb] port {port}: interface {number} is not used: {error}");
+                }
+                // A command without an answer can leave the controller owning device.input.
+                // Do not rewrite that shared DMA context for another interface.
+                Err(Refused::Device(error)) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -112,7 +144,7 @@ impl Controller {
         &mut self,
         index: usize,
         hid: PointerInterface,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Refused> {
         let dci = (hid.endpoint & 15) * 2 + 1;
         if self.devices[index].pointers.iter().any(|p| p.dci == dci) {
             return Ok(());
@@ -128,20 +160,29 @@ impl Controller {
             hid.report_length,
         );
         self.devices.insert(index, device);
-        let descriptor = descriptor?;
+        let descriptor = descriptor.map_err(Refused::Device)?;
+        let shape = Shape::of(&descriptor);
         let layout = match Layout::parse(&descriptor) {
-            Ok(layout) => layout,
-            Err("HID descriptor has no pointer fields") => return Ok(()),
-            Err(error) => return Err(error),
+            Ok(layout) => Some(layout),
+            Err("HID descriptor has no pointer fields") => None,
+            Err(_) if shape.is_for_programs(None) => None,
+            Err(error) => return Err(error.into()),
         };
+        let raw = shape.is_for_programs(layout.as_ref().map(Layout::axes));
+        if layout.is_none() && !raw {
+            return Ok(());
+        }
         let interval = spec::interrupt_interval(self.devices[index].speed, hid.interval)?;
-        let stride = spec::posted_stride(hid.max_packet as u32, 4096)?;
+        // A report longer than a packet comes in several, and ends its TD.
+        let packet = usize::from(hid.max_packet);
+        let request = if raw { shape.input.max(1).next_multiple_of(packet) } else { packet } as u32;
+        let stride = spec::posted_stride(request, 4096)?;
         let ring = Ring::new(self.address64)?;
         let buffer = match Dma::new(4096, self.address64) {
             Ok(buffer) => buffer,
             Err(error) => {
                 ring.memory.release();
-                return Err(error);
+                return Err(error.into());
             }
         };
         let burst = if self.devices[index].speed >= 480_000_000 {
@@ -149,11 +190,14 @@ impl Controller {
         } else {
             0
         };
+        let out = if raw { self.out_endpoint(index, hid.interface) } else { None };
         let device = &self.devices[index];
         for at in (0..33 * self.contexts.stride).step_by(4) {
             device.input.put32(at, 0);
         }
-        device.input.put32(4, 1 | 1 << dci);
+        let out_dci = out.as_ref().map_or(0, |out| out.dci);
+        // Bit 0 is the slot's, and without an endpoint for output it is set once more.
+        device.input.put32(4, 1 | 1 << dci | 1 << out_dci);
         let slot_at = self.contexts.input(0);
         for i in 0..3 {
             device.input.put32(
@@ -161,7 +205,7 @@ impl Controller {
                 device.output.get32(self.contexts.output(0) + i * 4),
             );
         }
-        let entries = (device.input.get32(slot_at) >> 27).max(dci as u32);
+        let entries = (device.input.get32(slot_at) >> 27).max(dci as u32).max(out_dci as u32);
         device.input.put32(
             slot_at,
             (device.input.get32(slot_at) & !(31 << 27)) | entries << 27,
@@ -174,50 +218,49 @@ impl Controller {
         {
             device.input.put32(ep_at + i * 4, *word);
         }
-        let slot = device.slot;
-        let port = device.port;
-        match self.command_code(spec::configure_endpoint(device.input.phys, slot)) {
-            Ok(1) => {}
-            Ok(_) => {
-                ring.memory.release();
-                buffer.release();
-                return Err("pointer Configure Endpoint refused");
-            }
-            Err(error) => {
-                // A timed-out command may still own the ring. Keep it in the
-                // device until teardown disables the slot before freeing DMA.
-                self.devices[index].pointers.push(Pipe {
-                    dci,
-                    interface: None,
-                    endpoint: hid.endpoint,
-                    ring,
-                    buffer,
-                    request: hid.max_packet as u32,
-                    stride,
-                    posted: spec::Posted::new(),
-                    layout: Some(layout),
-                    input: None,
-                    buttons: 0,
-                    errors: 0,
-                });
-                return Err(error);
+        if let Some(out) = &out {
+            let at = self.contexts.input(out.dci as usize);
+            for (i, word) in out.context.iter().enumerate() {
+                device.input.put32(at + i * 4, *word);
             }
         }
+        let slot = device.slot;
+        let port = device.port;
+        let input = device.input.phys;
         self.devices[index].pointers.push(Pipe {
             interface: None,
             dci,
             endpoint: hid.endpoint,
             ring,
             buffer,
-            request: hid.max_packet as u32,
+            request,
             stride,
             posted: spec::Posted::new(),
-            layout: Some(layout),
+            layout,
+            raw: None,
+            out,
             input: None,
             buttons: 0,
             errors: 0,
         });
-        let pipe = self.devices[index].pointers.last_mut().unwrap();
+        // A timed-out command may still own the rings. They stay in the device
+        // until teardown disables the slot before freeing DMA.
+        if self.command_code(spec::configure_endpoint(input, slot)).map_err(Refused::Device)? != 1 {
+            if let Some(pipe) = self.devices[index].pointers.pop() {
+                pipe.release();
+            }
+            return Err("pointer Configure Endpoint refused".into());
+        }
+        let at = self.devices[index].pointers.len() - 1;
+        if self.devices[index].pointers[at].layout.is_none() {
+            self.plug_pipe(index, at, &hid, &descriptor);
+            // Without a node nobody is to have its reports.
+            if self.devices[index].pointers[at].raw.is_some() {
+                self.queue_pointer(index, at);
+            }
+            return Ok(());
+        }
+        let pipe = &mut self.devices[index].pointers[at];
         let mut capabilities = Vec::new();
         pipe.layout
             .as_ref()
@@ -246,9 +289,12 @@ impl Controller {
         )?);
         pipe.interface = Some(hid.interface);
         super::keyboard::register_pointer_replay();
+        if raw {
+            self.plug_pipe(index, at, &hid, &descriptor);
+        }
         // Stay in Report protocol, including wheel/absolute axes and report IDs.
         // Boot mouse protocol's fixed three bytes cannot describe a tablet.
-        self.queue_pointer(index, self.devices[index].pointers.len() - 1);
+        self.queue_pointer(index, at);
         let axes = self.devices[index]
             .pointers
             .last()
@@ -268,6 +314,45 @@ impl Controller {
             received: 0,
         });
         Ok(())
+    }
+
+    /// Give programs the interface of a pipe that is set up. Without room for one more it
+    /// has no node, and a pointer is one all the same.
+    fn plug_pipe(&mut self, index: usize, at: usize, hid: &PointerInterface, descriptor: &[u8]) {
+        match self.plug(index, hid, descriptor) {
+            Ok(raw) => self.devices[index].pointers[at].raw = Some(raw),
+            Err(errno) => log::warn!(
+                "[usb] port {}: no /dev/hidraw node for interface {}: errno {errno}",
+                self.devices[index].port, hid.interface
+            ),
+        }
+    }
+
+    /// An endpoint gives errors again and again. That of an interface that programs have
+    /// is not used any more, and the device's others go on. Without another's the device
+    /// is given up.
+    fn give_up_pipe(&mut self, index: usize, pipe_index: usize, why: &str) {
+        let device = &mut self.devices[index];
+        let (slot, port) = (device.slot, device.port);
+        let pipe = &mut device.pointers[pipe_index];
+        if pipe.raw.is_none() {
+            return self.teardown(index, why);
+        }
+        log::warn!("[usb] port {port}: endpoint {:#x} is not used any more: {why}", pipe.endpoint);
+        pipe.unregister();
+        pipe.posted.abandon();
+        let (dci, out_dci, endpoint) = (pipe.dci, pipe.out_dci(), pipe.endpoint);
+        if pipe.layout.take().is_some() {
+            pipe.buttons = 0;
+            crate::input::pointer::release(port);
+            ATTACHED.lock().retain(|p| p.port != port || p.endpoint != endpoint);
+        }
+        for dci in core::iter::once(dci).chain(out_dci) {
+            // One that is halted already refuses.
+            if let Err(error) = self.command_code(spec::stop_endpoint(slot, dci)) {
+                log::warn!("[usb] slot {slot}: Stop Endpoint {dci}: {error}");
+            }
+        }
     }
 
     /// Post an interrupt-IN TD in each free report slot (`spec::POSTED_TDS`).
@@ -321,7 +406,12 @@ impl Controller {
                     data,
                 );
             }
-            let delivered = self.deliver_pointer(index, pipe_index, data);
+            let pipe = &self.devices[index].pointers[pipe_index];
+            if let Some(raw) = &pipe.raw {
+                raw.received(data);
+            }
+            let delivered =
+                if pipe.layout.is_some() { self.deliver_pointer(index, pipe_index, data) } else { Ok(false) };
             if let Err(error) = delivered {
                 log::warn!("[hid] pointer report refused: {error}");
             }
@@ -337,7 +427,7 @@ impl Controller {
         } else if !matches!(event.code(), 26..=28) {
             pipe.errors += 1;
             if pipe.errors > 3 {
-                self.teardown(index, "pointer interrupt-IN errors");
+                self.give_up_pipe(index, pipe_index, "pointer interrupt-IN errors");
                 return true;
             }
             let (slot, endpoint) = (
@@ -345,7 +435,7 @@ impl Controller {
                 self.devices[index].pointers[pipe_index].endpoint,
             );
             let recovered = self.reset_endpoint(slot, dci).and_then(|()| {
-                if self.control(index, spec::clear_endpoint_halt(endpoint), None)? != 1 {
+                if self.control(index, spec::clear_endpoint_halt(endpoint), &[])? != 1 {
                     return Err("pointer CLEAR_FEATURE refused");
                 }
                 let pipe = &mut self.devices[index].pointers[pipe_index];
@@ -357,7 +447,7 @@ impl Controller {
             if recovered.is_ok() {
                 self.queue_pointer(index, pipe_index);
             } else {
-                self.teardown(index, "pointer interrupt-IN recovery failed");
+                self.give_up_pipe(index, pipe_index, "pointer interrupt-IN recovery failed");
             }
         }
         true
@@ -563,14 +653,25 @@ fn record(port: u8, endpoint: u8, data: &[u8]) {
 }
 
 impl Pipe {
+    pub(super) fn out_dci(&self) -> Option<u8> {
+        self.out.as_ref().map(|out| out.dci)
+    }
+
     pub(super) fn unregister(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            raw.pull_out();
+        }
+        let line = self.out.as_mut().map(|out| &mut out.line);
+        if let Some((_, sent)) = line.and_then(|line| line.ended(line.trbs()?[0])) {
+            sent.finish(Err(crate::syscall::errno::ENODEV));
+        }
         if let Some(input) = self.input.take() {
             crate::input::hardware::unregister(input);
         }
     }
 
     pub(super) fn release(self) -> usize {
-        self.ring.memory.release() + self.buffer.release()
+        self.ring.memory.release() + self.buffer.release() + self.out.map_or(0, super::raw::Out::release)
     }
 }
 

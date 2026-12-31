@@ -3,8 +3,9 @@
 //! (networking/ip-sysctl).
 //!
 //! `ipv4.rs` and `inet6.rs` give a packet here that came in a frame to this host
-//! and is to no address of its own. It leaves by `eth0`, as it came: this host has
-//! no other link. The rules see it on the way (`firewall::crosses`).
+//! and is to no address of its own. It leaves by the interface its route names,
+//! which can be the one it came by. The rules see it on the way
+//! (`firewall::crosses`). Tunnel devices have `eth0`'s settings.
 
 use alloc::vec::Vec;
 
@@ -18,6 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
+use super::interface::Link;
 use super::{arp, inet6, NetConfig, TxError};
 use crate::sync::IrqSpinLock;
 
@@ -178,7 +180,8 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
             options => options,
         }
     };
-    let Some(hop) = cfg.route(to).filter(|_| cfg.up) else {
+    let out = cfg.route(to).and_then(|hop| Some((hop, hop.link?)));
+    let Some((hop, link)) = out.filter(|(_, link)| *link != Link::Loopback && cfg.is_up(*link)) else {
         tell(came, (ICMP_DEST_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;
     };
@@ -187,7 +190,8 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         return Mib::IpInHdrErrors;
     }
     // One that came in fragments may leave in as many.
-    let most = pass.joined.map_or(cfg.mtu, |longest| longest.min(cfg.mtu));
+    let mtu = cfg.mtu_by(link);
+    let most = pass.joined.map_or(mtu, |longest| longest.min(mtu));
     if pass.joined.is_none() && ip.bytes.len() > usize::from(most) && ip.flags_fragment & DONT_FRAGMENT != 0 {
         tell(came, (ICMP_DEST_UNREACHABLE, FRAGMENTATION_NEEDED), most.into(), pass.answer());
         return Mib::IpFragFails;
@@ -201,17 +205,19 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     }
     seal(header);
     if firewall::sees_crossings() {
-        match firewall::crosses(&now, came, false, super::interface::Link::Ethernet, pass, journey) {
+        match firewall::crosses(&now, came, false, (ip.link, link), pass, journey) {
             Goes::On => {}
             Goes::As(new) => now = new,
             Goes::Nowhere => return Mib::IpInDiscards,
         }
     }
     let next_hop = hop.next_hop(to);
-    // The sender can reach the next hop itself, for all are on one link (RFC 1812
+    // The sender can reach the next hop itself when both are on one link (RFC 1812
     // section 5.2.7.2, and RFC 1620). With a translated packet that would not do.
     let near = |addr| cfg.route(addr).is_some_and(|hop| hop.on_link());
     if options.is_none()
+        && ip.link == link
+        && !cfg.points(link)
         && now[12..20] == came[12..20]
         && near(from)
         && from != next_hop
@@ -221,14 +227,14 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         tell(&now, REDIRECT, u32::from_be_bytes(next_hop), pass.answer());
     }
     let Ok(packets) = cut4(now, most) else { return Mib::IpOutDiscards };
-    if let Some(mac) = arp::lookup(&next_hop) {
-        let sent = packets.iter().try_for_each(|packet| super::send_ipv4_to(&mac, packet, true));
+    if let Some(mac) = super::neighbor_mac(cfg, link, &next_hop) {
+        let sent = packets.iter().try_for_each(|packet| super::send_ipv4_to(link, &mac, packet, true));
         return if sent.is_ok() { Mib::IpForwDatagrams } else { Mib::IpOutDiscards };
     }
     // As much as an error returns.
     let quote = quote(came, 576 - 28, pass);
-    let queued = quote.is_some() && arp_pending::enqueue_arp_pending(next_hop, packets, true, quote).is_ok();
-    let _ = arp::request(&next_hop);
+    let queued = quote.is_some() && arp_pending::enqueue_arp_pending(link, next_hop, packets, true, quote).is_ok();
+    let _ = arp::request(link, &next_hop);
     if queued { Mib::IpForwDatagrams } else { Mib::IpOutDiscards }
 }
 
@@ -238,17 +244,16 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
 /// at it (RFC 8200 section 4).
 pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib {
     let came = journey.came(ip.bytes);
-    let link = ip.link;
     let tell = |kind: (u8, u8), word: u32, seen: Option<Seen>| {
-        let from = inet6::source_to(&ip.src);
-        if let (Some(came), Some(from)) = (Ipv6Packet::parse(came, link), from) {
+        let from = inet6::source_to(&ip.src, None);
+        if let (Some(came), Some(from)) = (Ipv6Packet::parse(came, ip.link), from) {
             inet6::tell(&came, &from, kind, word, inet6::Sender::about(seen));
         }
     };
     if ipv6::never_passes(&ip.src) || ipv6::never_passes(&ip.dst) {
         return Mib::IpInAddrErrors;
     }
-    let Some(next_hop) = inet6::next_hop(&ip.dst) else {
+    let Some((link, next_hop)) = inet6::next_hop(&ip.dst, None) else {
         tell((icmpv6::DESTINATION_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;
     };
@@ -256,7 +261,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
         tell((icmpv6::TIME_EXCEEDED, 0), 0, pass.answer());
         return Mib::IpInHdrErrors;
     }
-    let mtu = inet6::link_mtu();
+    let mtu = inet6::link_mtu(link);
     if pass.joined.is_none() && ip.bytes.len() > usize::from(mtu) {
         tell((icmpv6::PACKET_TOO_BIG, 0), mtu.into(), pass.answer());
         return Mib::IpFragFails;
@@ -264,7 +269,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
     let Some(mut now) = copy(ip.bytes) else { return Mib::IpOutDiscards };
     now[7] -= 1;
     if firewall::sees_crossings() {
-        match firewall::crosses(&now, came, true, super::interface::Link::Ethernet, pass, journey) {
+        match firewall::crosses(&now, came, true, (ip.link, link), pass, journey) {
             Goes::On => {}
             Goes::As(new) => now = new,
             Goes::Nowhere => return Mib::IpInDiscards,
@@ -272,12 +277,13 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
     }
     let on_link = next_hop == ip.dst || ipv6::is_link_local(&next_hop);
     if on_link
+        && ip.link == link
         && now[8..40] == came[8..40]
         && ip.src != next_hop
-        && inet6::next_hop(&ip.src) == Some(ip.src)
+        && inet6::next_hop(&ip.src, None) == Some((link, ip.src))
         && may_redirect(ip.src.into(), ip.src[15])
     {
-        inet6::redirect(&ip.src, &next_hop, &ip.dst, &now);
+        inet6::redirect(link, &ip.src, &next_hop, &ip.dst, &now);
     }
     let most = pass.joined.map_or(mtu, |longest| longest.min(mtu)).max(ipv6::MIN_MTU as u16);
     let packets = if now.len() > usize::from(most) {
@@ -286,7 +292,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
         Ok(Packets::one(now))
     };
     let quote = || quote(came, ipv6::MIN_MTU - ipv6::HEADER_SIZE - icmpv6::MESSAGE_HEADER, pass);
-    match packets.and_then(|packets| inet6::pass_on(&ip.dst, packets, quote)) {
+    match packets.and_then(|packets| inet6::pass_on(link, &ip.dst, packets, quote)) {
         Ok(()) => Mib::IpForwDatagrams,
         Err(_) => Mib::IpOutDiscards,
     }

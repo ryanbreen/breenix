@@ -4429,9 +4429,14 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
     })
 }
 
-/// Cut what connections send to fit an interface whose MTU is now `mtu`.
+/// Cut what connections send to fit `eth0`, whose MTU is now `mtu`.
 pub(crate) fn limit_mss(mtu: u16) {
-    limit_connections(|remote| wire::mss_limit(mtu, remote));
+    limit_connections(|remote| wire::mss_limit(Link::Ethernet, mtu, remote));
+}
+
+/// The same for the tunnel device `link`.
+pub(crate) fn limit_tunnel_mss(link: Link, mtu: u16) {
+    limit_connections(|remote| wire::mss_limit(link, mtu, remote));
 }
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.

@@ -12,7 +12,7 @@
 use super::recovery::{self, Attach, DEVICE_RESETS};
 use super::{
     delay, now, spec, wr, Controller, Device, Dma, Ring, Trb, CONSOLE_READY, CONSOLE_START, LEDS,
-    PORT_CHANGES, REPLUG, SECOND, STATE, STATE_READY,
+    PORT_CHANGES, REPLUG, REPORTS, SECOND, STATE, STATE_READY,
 };
 use crate::drivers::hid_boot::{interface, report};
 use alloc::{collections::VecDeque, vec::Vec};
@@ -98,6 +98,8 @@ impl Controller {
             if LEDS.swap(false, Ordering::SeqCst) {
                 self.sync_leds();
             }
+            REPORTS.store(false, Ordering::SeqCst);
+            self.send_reports();
             self.suite_replay();
             #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
             if super::REPLAY.swap(false, Ordering::SeqCst) {
@@ -138,9 +140,8 @@ impl Controller {
         let repeat = self
             .devices
             .iter()
-            .filter_map(|d| d.keyboard.as_ref()?.state.repeat_due())
-            .min();
-        repeat
+            .filter_map(|d| d.keyboard.as_ref()?.state.repeat_due());
+        repeat.chain(self.reports_due()).min()
     }
 
     /// Replay one boot report on the first attached boot keyboard, through the
@@ -215,7 +216,7 @@ impl Controller {
             if event.kind() != 32 {
                 continue;
             }
-            if self.dispatch_pointer(event) {
+            if self.dispatch_pointer(event) || self.report_sent(event) {
                 continue;
             }
             let dci = ((event.control >> 16) & 31) as u8;
@@ -368,7 +369,7 @@ impl Controller {
             ),
             (interface::set_idle_indefinite(boot.interface), "Set_Idle"),
         ] {
-            let code = self.control(index, setup, None)?;
+            let code = self.control(index, setup, &[])?;
             if code != 1 {
                 log::error!("[usb] port {port}: {what} completion code={code}");
                 return Err("boot keyboard request refused");
@@ -420,28 +421,28 @@ impl Controller {
         Ok(())
     }
 
-    /// A control transfer on EP0 with no data stage or one OUT byte. Returns
-    /// its completion code; a request that halted EP0 is recovered and resent
+    /// A control transfer on EP0 with the data `out`, at most 4 KiB, or without
+    /// a data stage. Returns its completion code; a request that halted EP0 is recovered and resent
     /// (`Controller::ep0_transfer`).
     pub(super) fn control(
         &mut self,
         index: usize,
         setup: u64,
-        out: Option<u8>,
+        out: &[u8],
     ) -> Result<u8, &'static str> {
+        self.settle_report(index);
         // The device leaves the list for the transfer so the controller can
         // wait for it. The list is read by `dispatch`, between transfers.
         let mut device = self.devices.remove(index);
         let result = self.ep0_transfer(&mut device, setup, &|device: &mut Device| {
             let mut pointers = Vec::new();
             pointers.try_reserve_exact(3).map_err(|_| "xHCI EP0 pointer allocation")?;
-            match out {
-                None => pointers.push(device.ep0.push(spec::setup_no_data(setup))),
-                Some(byte) => {
-                    device.data.put8(0, byte);
-                    pointers.push(device.ep0.push(spec::setup_data_out(setup)));
-                    pointers.push(device.ep0.push(spec::data_out(device.data.phys, 1)));
-                }
+            if out.is_empty() {
+                pointers.push(device.ep0.push(spec::setup_no_data(setup)));
+            } else {
+                device.data.write(0, out);
+                pointers.push(device.ep0.push(spec::setup_data_out(setup)));
+                pointers.push(device.ep0.push(spec::data_out(device.data.phys, out.len() as u32)));
             }
             pointers.push(device.ep0.push(spec::status_in()));
             Ok(pointers)
@@ -456,7 +457,7 @@ impl Controller {
     fn reset_pipe(&mut self, index: usize, dci: u8, endpoint: u8) -> Result<(), &'static str> {
         let slot = self.devices[index].slot;
         self.reset_endpoint(slot, dci)?;
-        if self.control(index, spec::clear_endpoint_halt(endpoint), None)? != 1 {
+        if self.control(index, spec::clear_endpoint_halt(endpoint), &[])? != 1 {
             return Err("CLEAR_FEATURE(ENDPOINT_HALT) refused");
         }
         let pipe = self.devices[index]
@@ -480,7 +481,7 @@ impl Controller {
             interface::set_led_report(pipe.interface),
             self.keyboard_leds,
         );
-        match self.control(index, setup, Some(leds)) {
+        match self.control(index, setup, &[leds]) {
             Ok(1) => "accepted",
             Ok(_) => "refused",
             Err(_) => "failed",
@@ -678,6 +679,9 @@ impl Controller {
         for pipe in &mut device.pointers {
             pipe.unregister();
         }
+        if let Some((_, sent)) = device.line.trbs().and_then(|[trb, ..]| device.line.ended(trb)) {
+            sent.finish(Err(crate::syscall::errno::ENODEV));
+        }
         if !device.pointers.is_empty() {
             crate::input::pointer::release(device.port);
             super::pointer::detached(device.port);
@@ -712,7 +716,8 @@ impl Controller {
         let slot = device.slot;
         let dcis = core::iter::once(1)
             .chain(device.keyboard.as_ref().map(|p| p.dci))
-            .chain(device.pointers.iter().map(|p| p.dci));
+            .chain(device.pointers.iter().map(|p| p.dci))
+            .chain(device.pointers.iter().filter_map(super::pointer::Pipe::out_dci));
         for dci in dcis {
             match self.command_code(spec::stop_endpoint(slot, dci)) {
                 // Stopped, or not running (halted, stopped or not yet enabled).

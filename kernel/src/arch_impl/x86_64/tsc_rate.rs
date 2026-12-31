@@ -83,6 +83,61 @@ pub fn choose(measured_hz: u64, stated: Option<Stated>) -> Stated {
     }
 }
 
+/// PIT input clock, in Hz, and the ticks between two rising edges of the square wave that
+/// the TSC is timed by: about 50 ms.
+pub const PIT_HZ: u64 = 1_193_182;
+pub const PERIOD_TICKS: u16 = 59660;
+
+/// What was seen between two rising edges that followed one another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Interval {
+    pub cycles: u64,
+    /// The longest time between two polls in it.
+    pub gap: u64,
+    /// What the two edges together are unsure by.
+    pub width: u64,
+}
+
+impl Interval {
+    /// Whether it can hide no edge that was not seen: OUT is low for half a period.
+    fn whole(&self) -> bool {
+        self.gap.saturating_mul(4) < self.cycles
+    }
+
+    /// Whether its edges are known to within an eighth of it.
+    fn sharp(&self) -> bool {
+        self.width.saturating_mul(8) < self.cycles
+    }
+
+    fn hz(&self) -> u64 {
+        (u128::from(self.cycles) * u128::from(PIT_HZ) / u128::from(PERIOD_TICKS)) as u64
+    }
+}
+
+/// The rate of a machine that showed nothing to go by. It is an ordinary processor's.
+pub const ASSUMED: Stated = Stated { hz: 2_500_000_000, source: "no clock" };
+
+/// The rate to go on with when no collection of edges was whole, as on a virtual machine that
+/// the host stops again and again: the best of `seen`, or the rate that the processor states
+/// where that is as near as `seen` can tell. `timer::correct_rate` corrects it.
+pub fn rough(seen: &[Interval], stated: Option<Stated>) -> Stated {
+    let tests: [fn(&Interval) -> bool; 3] = [|i| i.whole() && i.sharp(), Interval::whole, |i| i.cycles != 0];
+    let best = tests.iter().find_map(|test| {
+        // A longer one missed an edge.
+        let shortest = seen.iter().filter(|i| test(i)).map(|i| i.cycles).min()?;
+        seen.iter().filter(|i| test(i) && i.cycles <= shortest + shortest / 2).min_by_key(|i| i.width)
+    });
+    let (Some(best), Some(stated)) = (best, stated) else {
+        return best.map(|best| Stated { hz: best.hz(), source: "pit, roughly" }).or(stated).unwrap_or(ASSUMED);
+    };
+    let unsure = (u128::from(best.width) * 1_000_000 / u128::from(best.cycles)) as u64;
+    if ppm_apart(stated.hz, best.hz()) <= unsure + AGREEMENT_PPM {
+        stated
+    } else {
+        Stated { hz: best.hz(), source: "pit, roughly" }
+    }
+}
+
 /// The ACPI power-management timer's fixed rate, in Hz (ACPI 6.5, 4.8.3.3).
 pub const PM_TIMER_HZ: u64 = 3_579_545;
 
@@ -130,7 +185,8 @@ pub fn pm_span(start: PmReading, about_hz: u64) -> u64 {
 /// it, one of the two is not what it says.
 pub const MOST_CORRECTED_PPM: u64 = 1000;
 
-/// The rate for the clock of a virtual machine whose hypervisor `reported` one. The measured
+/// The rate for the clock of a virtual machine whose hypervisor `reported` one. A rough one
+/// is no more than a guess, and any measurement takes its place (`timer::correct_rate`). The measured
 /// rate takes its place when they are more than twice the measurement's bound apart, because
 /// the reported one is then farther off than the measured one can be.
 pub fn correct(reported: u64, measured: PmRate) -> u64 {

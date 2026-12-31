@@ -2,6 +2,9 @@
 #[allow(dead_code)]
 #[path = "../../../kernel/src/ipc/fd_flags.rs"]
 pub mod fd_flags;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/fs/devfs/entries.rs"]
+pub mod devfs_entries;
 pub mod ipc {
     pub use super::fd_flags;
     pub mod fd {
@@ -32,6 +35,7 @@ pub mod ipc {
 pub mod links;
 pub mod devfs {
     pub use super::links;
+    pub use super::devfs_entries as entries;
     pub fn lookup(_: &str) -> Option<()> {
         None
     }

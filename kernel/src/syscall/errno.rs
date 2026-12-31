@@ -165,6 +165,9 @@ pub const ECONNREFUSED: i32 = 111;
 /// Operation now in progress (used for non-blocking connect)
 pub const EINPROGRESS: i32 = 115;
 
+/// The descriptor is not in a state for the request (a tunnel's without a device).
+pub const EBADFD: i32 = 77;
+
 /// Transport endpoint is already connected
 pub const EISCONN: i32 = 106;
 

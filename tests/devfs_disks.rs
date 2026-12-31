@@ -30,7 +30,7 @@ fn random_read_limits() {
 fn existing_devices() -> Vec<DeviceType> {
     use DeviceType::*;
     let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence, ConsoleSerial,
-        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0, Seat, LoopControl, Sound];
+        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0, Seat, LoopControl, Sound, HostClipboard, Tunnel];
     devices.extend((1..=6).map(Vt));
     devices.extend((0..=6).map(Vcs));
     devices.extend((0..=6).map(Vcsa));
@@ -40,7 +40,7 @@ fn existing_devices() -> Vec<DeviceType> {
 #[test]
 fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
     let mut inodes: std::collections::BTreeSet<u64> = existing_devices().iter().map(|device| device.inode()).collect();
-    inodes.extend([1, 43, 0x1000, 0x1001]); // The directories.
+    inodes.extend([1, 43, 58, 0x1000, 0x1001]); // The directories.
     let mut numbers = std::collections::BTreeSet::new();
     for disk in 0..=u8::MAX {
         for part in 0..=u8::MAX {

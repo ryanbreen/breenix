@@ -8,7 +8,8 @@ pub(super) fn skip_controller() -> bool {
 
 #[cfg(target_arch = "aarch64")]
 pub(super) fn skip_controller() -> bool {
-    crate::platform_config::is_qemu()
+    // QEMU's machine has one only if it is asked for.
+    crate::platform_config::is_qemu() && pci::find_by_class(pci::DeviceClass::SerialBus, 3, 0x30).is_none()
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -21,6 +22,9 @@ pub(super) fn bar(device: &pci::Device) -> Result<(u64, usize), &'static str> {
     let bar = &device.bars[0];
     if bar.is_io || bar.address == 0 {
         return Err("xHCI has no memory BAR");
+    }
+    if crate::platform_config::is_qemu() {
+        return Ok((bar.address, bar.size as usize));
     }
     // Firmware already assigned this aperture. Do not toggle its decoding:
     // the ARM PCI enumerator deliberately leaves USB BARs unsized. Bound our
@@ -82,6 +86,19 @@ pub fn get_irq() -> Option<u32> {
 pub(super) fn enable_interrupt(device: &pci::Device, _handler: fn()) -> Result<u32, &'static str> {
     use crate::{arch_impl::aarch64::gic, platform_config as config};
     use core::sync::atomic::Ordering;
+    if config::is_qemu() {
+        // Its PCI bus reaches the interrupt controller by four lines, which devices
+        // share.
+        if !(1..=4).contains(&device.interrupt_pin) {
+            return Err("xHCI has no interrupt pin");
+        }
+        let irq = crate::gpu::qemu_virt_intx(device.device, device.interrupt_pin);
+        IRQ.store(irq, Ordering::Release);
+        device.enable_intx();
+        gic::configure_spi_level_triggered(irq);
+        gic::enable_spi_on_cpu(irq, 0);
+        return Ok(irq);
+    }
     let msi = device.find_msi_capability();
     let msix = device.find_msix_capability();
     if config::gicv2m_base_phys() == 0 {

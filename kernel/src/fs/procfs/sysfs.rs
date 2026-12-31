@@ -119,6 +119,49 @@ impl Facts for Live {
         }
         Ok(())
     }
+
+    fn interfaces(&self, each: &mut dyn FnMut(&layout::Interface<'_>)) {
+        use crate::net::interface::text;
+        crate::net::rtnetlink::list_links(true, &mut |row| {
+            each(&layout::Interface {
+                index: row.index as u16,
+                name: core::str::from_utf8(text(&row.name)).unwrap_or(""),
+                real: !row.loopback && row.tunnel.is_none(),
+                hardware: row.hardware(),
+                addresses: row.addresses(),
+                flags: row.flags as u16,
+                mtu: row.mtu,
+                queue: row.queue(),
+                carrier: (row.flags & 1 != 0).then_some(row.carrier),
+                state: row.state_name(),
+                statistics: row.statistics.unwrap_or_default(),
+                tunnel: row.tunnel.map(|tunnel| layout::Tunnel {
+                    flags: tunnel.flags(),
+                    owner: tunnel.owner,
+                    group: tunnel.group,
+                }),
+            });
+        });
+    }
+
+    fn hid_devices(&self, each: &mut dyn FnMut(&layout::HidDevice<'_>)) -> Result<(), i32> {
+        use crate::drivers::hidraw;
+        for device in hidraw::devices().iter().flatten() {
+            let about = &device.about;
+            each(&layout::HidDevice {
+                instance: device.instance,
+                major: hidraw::MAJOR,
+                minor: device.number,
+                vendor: about.vendor,
+                product: about.product,
+                name: &about.name,
+                place: &about.place().map_err(|errno| -errno)?,
+                serial: &about.serial,
+                descriptor: &about.descriptor,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The node `path` names.
@@ -149,6 +192,9 @@ pub fn list(path: &str) -> Option<Result<Vec<String>, i32>> {
 }
 
 pub fn read(node: Node) -> Result<Vec<u8>, i32> {
+    if let Some(bytes) = node.bytes(&Live) {
+        return bytes;
+    }
     let mut out = Text::default();
     node.read(&Live, &mut out)?;
     Ok(out.finish().into_bytes())

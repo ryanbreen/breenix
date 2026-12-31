@@ -7,6 +7,7 @@ use crate::net::dhcp::Request;
 use crate::net::ipv6::{self, Addr};
 use crate::net::ndisc::Status;
 use crate::net::own6::{Origin, FOREVER};
+use crate::net::interface::Link;
 use crate::net::{inet6, udp, NOW_MS};
 use std::sync::atomic::Ordering;
 
@@ -100,7 +101,7 @@ fn say(message: &[u8]) {
 }
 
 fn leased() -> Vec<(Addr, u64, u64)> {
-    let own = inet6::own().into_iter().flatten().filter(|own| own.origin == Origin::Leased);
+    let own = inet6::own(Link::Ethernet).into_iter().flatten().filter(|own| own.origin == Origin::Leased);
     own.map(|own| (own.addr, own.preferred_until, own.valid_until)).collect()
 }
 
@@ -161,7 +162,7 @@ fn a_lease_is_taken_renewed_and_lost() {
     assert!(!inet6::is_own(&NEXT), "it is checked first");
     (0..3).for_each(|_| after(1000));
     assert!(inet6::is_own(&NEXT));
-    assert!(!inet6::reaches(&LEASED, true), "who else is on the link is the router's to say");
+    assert!(!inet6::reaches(&LEASED, None, true), "who else is on the link is the router's to say");
     assert_eq!(inet6::servers()[0], Some(NAMES));
     let mut domains = Vec::new();
     inet6::domains(|domain| domains.push(domain.as_str().to_owned()));
@@ -194,7 +195,7 @@ fn a_lease_is_taken_renewed_and_lost() {
         after(1000);
     }
     asked();
-    assert!(leased().is_empty() && !inet6::has(&NEXT) && inet6::servers()[0].is_none());
+    assert!(leased().is_empty() && !inet6::link_of(&NEXT).is_some() && inet6::servers()[0].is_none());
     assert_eq!(state(), "SELECTING");
     wait(1, 30);
 }
@@ -323,7 +324,7 @@ fn a_lease_is_given_back() {
     (0..3).for_each(|_| after(1000));
     assert!(asked().is_empty() && inet6::is_own(&LEASED));
     assert!(inet6::dhcp_request(Request::Release));
-    assert!(!inet6::has(&LEASED), "it is not used from then on");
+    assert!(!inet6::link_of(&LEASED).is_some(), "it is not used from then on");
     let release = asked().pop().unwrap();
     assert_eq!((release.kind, release.get(2), release.addresses()), (8, Some(SERVER), vec![LEASED]));
     assert_eq!((0..60).map(|_| { after(1000); asked().len() }).sum::<usize>(), 3, "four in all");
@@ -335,7 +336,7 @@ fn a_lease_is_given_back() {
 
     lease(3600, 7200);
     after(1000);
-    inet6::remove_address(&LEASED, 128).unwrap();
+    inet6::remove_address(Link::Ethernet, &LEASED, 128).unwrap();
     assert_eq!(asked().pop().unwrap().kind, 8);
     // That holds on the next link too, until the interface is taken down.
     for asks in [false, true] {
@@ -343,14 +344,14 @@ fn a_lease_is_given_back() {
         hear(ROUTER, advert(0, MANAGED, 1800, &[]));
         after(10_000);
         assert_eq!(asked().iter().any(|message| message.kind == 1), asks);
-        inet6::forget_set();
+        inet6::forget_set(Link::Ethernet);
     }
 
     lease(3600, 7200);
     arrive_icmp(PEER, ipv6::ALL_NODES, 255, neighbor(136, 0x20, LEASED, &link_option(2, PEER_MAC)));
     let decline = asked().pop().unwrap();
     assert_eq!((decline.kind, decline.addresses()), (9, vec![LEASED]));
-    assert!(!inet6::has(&LEASED));
+    assert!(!inet6::link_of(&LEASED).is_some());
     say(&decline.answer(7, SERVER, &[]));
     after(9_000);
     assert!(asked().is_empty());
@@ -358,7 +359,7 @@ fn a_lease_is_given_back() {
     // One set by hand on top of a leased one is nobody's to take away.
     lease(3600, 7200);
     (0..3).for_each(|_| after(1000));
-    assert!(inet6::own()[0].is_some_and(|own| own.status == Status::Valid));
+    assert!(inet6::own(Link::Ethernet)[0].is_some_and(|own| own.status == Status::Valid));
     fresh();
     assert!(leased().is_empty(), "the lease went with the link");
 }

@@ -30,7 +30,6 @@ const ATTR_WAYS: usize = 16;
 const MAX_SETS: usize = 4096;
 const MAX_NAME: usize = 255;
 const DETACHED: u64 = 1 << 63;
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 static TOPOLOGY: AtomicU64 = AtomicU64::new(0);
 static RESIDENT: AtomicUsize = AtomicUsize::new(0);
 static RELEASING: AtomicBool = AtomicBool::new(false);
@@ -85,8 +84,7 @@ pub fn invalidation_sites() -> [u64; 4] {
 #[cfg(not(test))]
 #[path = "path_cache_page.rs"]
 mod page;
-// The process-wide sets of a host check belong to no test, so their pages are
-// kept off the heap that a test counts, as the kernel's frames are.
+// Their pages are kept off the heap that a test counts, as the kernel's frames are.
 #[cfg(test)]
 mod page {
     pub(super) struct Page<T>(alloc::boxed::Box<T, std::alloc::System>);
@@ -128,11 +126,11 @@ impl Drop for Allocating {
 /// bytes together). `PathCache::new` still calls this, for a mount made before
 /// the boot's call; after that call it returns at once.
 pub fn init() {
-    initialize();
+    Table::initialized();
 }
 
-fn initialize() {
-    SETS.call_once(|| {
+impl Sets {
+    fn new() -> Self {
         #[cfg(not(test))]
         let bytes = crate::memory::frame_allocator::memory_stats().total_bytes;
         #[cfg(test)]
@@ -142,19 +140,16 @@ fn initialize() {
         let sets = (bytes >> 20).clamp(1, MAX_SETS as u64) as usize;
         let mut attrs = Vec::new();
         let mut names = Vec::new();
-        let slots = if attrs.try_reserve_exact(sets).is_ok() && names.try_reserve_exact(sets).is_ok() {
+        if attrs.try_reserve_exact(sets).is_ok() && names.try_reserve_exact(sets).is_ok() {
             attrs.resize_with(sets, AttrSet::new);
             names.resize_with(sets, NameSet::new);
             // Invalidation needs a stable atomic slot reference without
             // the page lock, including during reclaim.
-            Sets { attrs: attrs.leak(), names: names.leak() }
+            Self { attrs: attrs.leak(), names: names.leak(), next_instance: AtomicU64::new(1) }
         } else {
-            Sets { attrs: &MIN_ATTR_SLOTS, names: &MIN_NAME_SLOTS }
-        };
-        #[cfg(not(test))]
-        crate::memory::kmem::register_shrinker(&SHRINKER);
-        slots
-    });
+            Self { attrs: &MIN_ATTR_SLOTS, names: &MIN_NAME_SLOTS, next_instance: AtomicU64::new(1) }
+        }
+    }
 }
 
 impl Counter {
@@ -181,6 +176,7 @@ pub struct View {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct InodeKey {
+    table: Table,
     mount: u64,
     ino: u64,
 }
@@ -595,18 +591,62 @@ impl AttrSet {
 struct Sets {
     attrs: &'static [AttrSet],
     names: &'static [NameSet],
+    next_instance: AtomicU64,
 }
 
+/// The sets that a cache uses, and its slots for closed files: the kernel has one table.
+#[cfg(not(test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Table;
+
+#[cfg(not(test))]
 static SETS: spin::Once<Sets> = spin::Once::new();
+
+#[cfg(not(test))]
+impl Table {
+    fn initialized() -> Self {
+        SETS.call_once(|| {
+            crate::memory::kmem::register_shrinker(&SHRINKER);
+            Sets::new()
+        });
+        Self
+    }
+
+    fn current() -> Self {
+        Self
+    }
+
+    #[inline(always)]
+    fn sets(self) -> Option<&'static Sets> {
+        SETS.get()
+    }
+
+    #[inline(always)]
+    fn closed(self) -> &'static ClosedSlots {
+        &CLOSED
+    }
+}
+
+/// A host check has a table for each test.
+#[cfg(test)]
+#[path = "../../../../tools/vfs-host-tests/src/path_cache_table.rs"]
+mod table;
+#[cfg(test)]
+use table::Table;
+
 static MIN_ATTR_SLOTS: [AttrSet; 1] = [AttrSet::new()];
 static MIN_NAME_SLOTS: [NameSet; 1] = [NameSet::new()];
 
-fn attr_slots() -> &'static [AttrSet] {
-    SETS.get().map_or(&[], |sets| sets.attrs)
-}
+impl Table {
+    #[inline(always)]
+    fn attr_slots(self) -> &'static [AttrSet] {
+        self.sets().map_or(&[], |sets| sets.attrs)
+    }
 
-fn name_slots() -> &'static [NameSet] {
-    SETS.get().map_or(&[], |sets| sets.names)
+    #[inline(always)]
+    fn name_slots(self) -> &'static [NameSet] {
+        self.sets().map_or(&[], |sets| sets.names)
+    }
 }
 
 fn cache_index(hash: u64, sets: usize, ways: usize) -> (usize, usize) {
@@ -626,7 +666,7 @@ impl InodeKey {
         // high namespace bits and start each mount at a different offset.
         let hash = (self.ino ^ (self.ino >> 32))
             .wrapping_add(self.mount.wrapping_mul(0x9e3779b97f4a7c15));
-        let slots = attr_slots();
+        let slots = self.table.attr_slots();
         let (set, way) = cache_index(hash, slots.len(), ATTR_WAYS);
         (&slots[set], way)
     }
@@ -636,7 +676,7 @@ impl InodeKey {
         for &byte in name {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
-        let slots = name_slots();
+        let slots = self.table.name_slots();
         let (set, bucket) = cache_index(hash ^ (hash >> 32), slots.len(), NAME_INDEX);
         (&slots[set], bucket)
     }
@@ -653,10 +693,13 @@ struct Closed {
 }
 
 pub(crate) const CLOSED_FILES: usize = 128;
-static CLOSED: [SpinLock<Option<Closed>>; CLOSED_FILES] = [const { SpinLock::new(None) }; CLOSED_FILES];
+type ClosedSlots = [SpinLock<Option<Closed>>; CLOSED_FILES];
+const NO_CLOSED: ClosedSlots = [const { SpinLock::new(None) }; CLOSED_FILES];
+#[cfg(not(test))]
+static CLOSED: ClosedSlots = NO_CLOSED;
 
 fn closed_slot(key: InodeKey) -> &'static SpinLock<Option<Closed>> {
-    &CLOSED[(key.ino.wrapping_add(key.mount.wrapping_mul(0x9e3779b97f4a7c15)) as usize) % CLOSED_FILES]
+    &key.table.closed()[(key.ino.wrapping_add(key.mount.wrapping_mul(0x9e3779b97f4a7c15)) as usize) % CLOSED_FILES]
 }
 
 /// A descriptor that could only read `node` is closing, or its last mapping or
@@ -691,9 +734,10 @@ pub(crate) fn forget_closed(node: &VNode) {
 /// an allocation can be under any of these locks, the scheduler's too. So `shrink` keeps
 /// them, and the page daemon calls this after a look that freed nothing.
 pub(crate) fn release_held() -> usize {
-    release_closed(|_| true);
+    let table = Table::current();
+    release_closed(table, |_| true);
     let mut freed = 0;
-    for set in name_slots() {
+    for set in table.name_slots() {
         let mut slot = set.state.lock();
         if slot.holds_directories() {
             freed += release_names(set, &mut slot);
@@ -703,8 +747,8 @@ pub(crate) fn release_held() -> usize {
 }
 
 /// Let go of the closed files that `matches` names.
-fn release_closed(matches: impl Fn(&InodeKey) -> bool) {
-    for slot in &CLOSED {
+fn release_closed(table: Table, matches: impl Fn(&InodeKey) -> bool) {
+    for slot in table.closed() {
         slot.lock().take_if(|closed| matches(&closed.key));
     }
 }
@@ -713,6 +757,7 @@ fn release_closed(matches: impl Fn(&InodeKey) -> bool) {
 /// aliases of the same backend use the same instance; mount crossings are
 /// still resolved by namei against the live table.
 pub struct PathCache {
+    table: Table,
     mount: usize,
     instance: u64,
     revision: AtomicU64,
@@ -722,10 +767,11 @@ pub struct PathCache {
 
 impl PathCache {
     pub(crate) fn new(mount: usize) -> Self {
-        initialize();
+        let table = Table::initialized();
         Self {
+            table,
             mount,
-            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            instance: table.sets().map_or(0, |sets| sets.next_instance.fetch_add(1, Ordering::Relaxed)),
             revision: AtomicU64::new(0),
             keeps: AtomicBool::new(true),
         }
@@ -740,6 +786,7 @@ impl PathCache {
 
     fn key(&self, ino: u64) -> InodeKey {
         InodeKey {
+            table: self.table,
             mount: self.instance,
             ino,
         }
@@ -758,7 +805,7 @@ impl PathCache {
     pub(crate) fn invalidate_view(&self) {
         self.revision.fetch_add(1, Ordering::Release);
         self.keeps.store(false, Ordering::Release);
-        release_closed(|key| key.mount == self.instance);
+        release_closed(self.table, |key| key.mount == self.instance);
         Counter::ViewInvalidation.increment();
     }
 
@@ -910,8 +957,8 @@ impl PathCache {
         }
         self.revision.fetch_or(DETACHED, Ordering::Release);
         Counter::ViewInvalidation.increment();
-        release_closed(|key| key.mount == self.instance);
-        for set in name_slots() {
+        release_closed(self.table, |key| key.mount == self.instance);
+        for set in self.table.name_slots() {
             let mut slot = set.lock(0);
             if let Some(mut ways) = slot.ways() {
                 for way in 0..NAME_WAYS {
@@ -921,7 +968,7 @@ impl PathCache {
                 }
             }
         }
-        for slot in attr_slots() {
+        for slot in self.table.attr_slots() {
             let mut page = slot.attrs.lock();
             for entry in page.iter_mut().flat_map(|page| page.iter_mut()) {
                 if entry
@@ -1106,7 +1153,8 @@ fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
 
 pub(crate) fn shrink(target: usize) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
-    let attr_slots = attr_slots();
+    let table = Table::current();
+    let attr_slots = table.attr_slots();
     let sets = attr_slots.len();
     let steps = target.saturating_add(32).min(2 * sets);
     let start = CURSOR.fetch_add(steps, Ordering::Relaxed);
@@ -1117,7 +1165,7 @@ pub(crate) fn shrink(target: usize) -> usize {
         }
         let index = start.wrapping_add(offset) % (2 * sets);
         if index < sets {
-            let set = &name_slots()[index];
+            let set = &table.name_slots()[index];
             if let Some(mut slot) = set.state.try_lock().filter(|slot| !slot.holds_directories()) {
                 // Its references to files are weak. Detach takes the same lock
                 // before it can drop its filesystem reference.
@@ -1142,11 +1190,12 @@ pub fn release(drain_pins: impl FnOnce() -> bool) -> bool {
         RELEASING.store(false, Ordering::Release);
         return false;
     }
-    release_closed(|_| true);
-    for set in name_slots() {
+    let table = Table::current();
+    release_closed(table, |_| true);
+    for set in table.name_slots() {
         release_names(set, &mut set.state.lock());
     }
-    for set in attr_slots() {
+    for set in table.attr_slots() {
         release_attrs(set, &mut set.attrs.lock());
     }
     let complete = drain_pins();

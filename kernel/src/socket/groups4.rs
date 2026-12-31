@@ -33,12 +33,12 @@ fn word(data: &[u8], at: usize) -> Address {
 fn named(data: &[u8]) -> Option<Link> {
     let (addr, index) = (word(data, 4), i32::from_ne_bytes(word(data, 8)));
     if index != 0 {
-        return Link::from_index(index);
+        return crate::net::link_of(index);
     }
     match addr {
         ANY => None,
         [127, ..] => Some(Link::Loopback),
-        _ => crate::net::is_local_addr(addr).then_some(Link::Ethernet),
+        _ => crate::net::config().link_of(addr),
     }
 }
 

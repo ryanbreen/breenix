@@ -26,10 +26,12 @@ class WatchdogMmio(unittest.TestCase):
                             '-p', 'kernel', '--bin', 'kernel-aarch64', '--target-dir', default_target],
                            cwd=ROOT, check=True)
         symbols = subprocess.check_output([nm, '-n', '-C', str(kernel)], text=True).splitlines()
-        # Probe's accesses are in discover, or in Watchdog::new when LLVM does
-        # not inline it there; each family must carry ordered accesses.
+        # The accesses are in feed and discover, or in Watchdog's own functions
+        # when LLVM does not inline them there; each family must carry ordered accesses.
         families = {
-            'feed': ('kernel::drivers::watchdog_round::feed::',),
+            'feed': ('kernel::drivers::watchdog_round::feed::',
+                     '$LT$kernel..drivers..i6300esb..Watchdog$LT$B$GT$$u20$as$u20$'
+                     'kernel..drivers..watchdog_round..Transport$GT$::'),
             'probe': ('kernel::drivers::i6300esb::probe::discover::',
                       'kernel::drivers::i6300esb::Watchdog$LT$B$GT$::new::'),
         }

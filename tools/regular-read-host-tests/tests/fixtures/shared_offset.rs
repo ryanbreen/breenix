@@ -483,6 +483,13 @@ mod ipc {
     }
 }
 
+/// No descriptor here is a device that takes a packet or a report whole.
+mod net {
+    pub mod tunnel { pub struct File; }
+}
+mod drivers {
+    pub mod hidraw { pub struct File; }
+}
 mod task {
     pub mod scheduler {
         pub fn current_thread_id() -> Option<u64> { Some(1) }

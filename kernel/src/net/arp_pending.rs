@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 // The queue itself, ARP_PENDING_QUEUE, is declared in net/mod.rs beside the
 // other network tables its guard covers.
 use super::firewall::Seen;
+use super::interface::Link;
 use super::ipv4::Ipv4Packet;
 use super::{arp, icmp, nd_timer, TxError};
 
@@ -52,6 +53,7 @@ pub struct Forwarded {
 
 /// An IPv4 datagram waiting for ARP resolution of its next hop.
 pub(super) struct PendingArpDatagram {
+    link: Link,
     next_hop: [u8; 4],
     queued_at_ms: u64,
     /// The datagram, or its fragments in order.
@@ -87,9 +89,10 @@ fn push(queue: &mut Vec<PendingArpDatagram>, datagram: PendingArpDatagram) -> Re
 
 static ARP_PENDING_DROPS: AtomicU64 = AtomicU64::new(0);
 
-/// Hold the packets of one datagram until `next_hop`, which the caller asks for,
+/// Hold the packets of one datagram until `next_hop` on `link`, which the caller asks for,
 /// answers.
 pub(super) fn enqueue_arp_pending(
+    link: Link,
     next_hop: [u8; 4],
     packets: Vec<Vec<u8>>,
     foreign: bool,
@@ -102,7 +105,7 @@ pub(super) fn enqueue_arp_pending(
     let cutoff_ms = now_ms.saturating_sub(ARP_PENDING_TTL_MS);
     queue.retain(|datagram| datagram.queued_at_ms >= cutoff_ms);
     let due = forwarded.is_some().then_some(now_ms + ASK_MS);
-    let datagram = PendingArpDatagram { next_hop, queued_at_ms: now_ms, packets, foreign, forwarded, asked: 1 };
+    let datagram = PendingArpDatagram { link, next_hop, queued_at_ms: now_ms, packets, foreign, forwarded, asked: 1 };
     let pushed = push(&mut queue, datagram);
     drop(queue);
     drop(_guard);
@@ -128,13 +131,13 @@ pub(super) fn run_due() -> Option<u64> {
                     gone = queue.remove(at).forwarded;
                 } else {
                     queue[at].asked += 1;
-                    ask = Some(queue[at].next_hop);
+                    ask = Some((queue[at].link, queue[at].next_hop));
                 }
             }
             queue.iter().filter_map(due).min()
         };
-        if let Some(next_hop) = ask {
-            let _ = arp::request(&next_hop);
+        if let Some((link, next_hop)) = ask {
+            let _ = arp::request(link, &next_hop);
         } else if let Some(Forwarded { quote, seen }) = gone {
             if let Some(ip) = Ipv4Packet::parse_prefix(&quote, usize::MAX) {
                 let from = super::config().source(ip.src_ip);
@@ -146,12 +149,12 @@ pub(super) fn run_due() -> Option<u64> {
     }
 }
 
-/// Send the datagrams queued while `next_hop` was unresolved.
+/// Send the datagrams queued while `next_hop` on `link` was unresolved.
 ///
 /// Called from ARP RX processing after the cache has been updated. The pending
 /// queue is also touched by thread-context TX, so x86_64 disables bottom halves
 /// and aarch64 masks IRQs to avoid same-CPU softirq re-entry deadlocks.
-pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
+pub(crate) fn flush_arp_pending_packets(link: Link, next_hop: &[u8; 4], mac: &[u8; 6]) {
     let now_ms = crate::time::get_monotonic_time();
     let datagrams = {
         let _guard = super::net_lock_guard();
@@ -167,20 +170,20 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
 
     let cutoff_ms = now_ms.saturating_sub(ARP_PENDING_TTL_MS);
     // The interface's MTU may have fallen since a packet was accepted.
-    let mtu = usize::from(super::config().mtu);
+    let mtu = usize::from(super::config().mtu_by(link));
     // Partition in place: RX needs no extra allocation to retain other hops.
     let mut remaining = datagrams;
     remaining.retain(|datagram| {
         if datagram.queued_at_ms < cutoff_ms {
             return false;
         }
-        if datagram.next_hop != *next_hop {
+        if (datagram.link, datagram.next_hop) != (link, *next_hop) {
             return true;
         }
         // The cache now holds this hop's address, so later sends bypass the
         // queue and no later reply is due to replay a packet put back.
         for packet in &datagram.packets {
-            if packet.len() > mtu || super::send_ipv4_to(mac, packet, datagram.foreign).is_err() {
+            if packet.len() > mtu || super::send_ipv4_to(link, mac, packet, datagram.foreign).is_err() {
                 ARP_PENDING_DROPS.fetch_add(1, Ordering::Relaxed);
             }
         }

@@ -1,10 +1,37 @@
 //! Allocation-safe metadata for the devfs directory stream.
 use alloc::vec::Vec;
 
-pub const INPUT_DIRECTORY_INO: u64 = 43;
 pub const SHM_DIRECTORY_INO: u64 = 0x1000;
 pub const MQUEUE_DIRECTORY_INO: u64 = 0x1001;
 pub const SHM_DIRECTORY_MODE: u32 = 0o041777;
+
+/// A directory of /dev that holds one device.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Folder {
+    /// Its own name in /dev, and its path.
+    pub name: &'static str,
+    pub path: &'static str,
+    pub ino: u64,
+    /// Its device's name in /dev, and there.
+    pub device: &'static str,
+    pub entry: &'static str,
+}
+
+pub const FOLDERS: [Folder; 2] = [
+    Folder { name: "input", path: "/dev/input", ino: 43, device: "input/events", entry: "events" },
+    Folder { name: "net", path: "/dev/net", ino: 58, device: "net/tun", entry: "tun" },
+];
+pub const FOLDER_MODE: u32 = 0o040555;
+
+/// The directory at `path`.
+pub fn folder(path: &str) -> Option<&'static Folder> {
+    FOLDERS.iter().find(|folder| folder.path == path)
+}
+
+/// The directory that holds the device `name`.
+pub fn folder_of(name: &str) -> Option<&'static Folder> {
+    FOLDERS.iter().find(|folder| folder.device == name)
+}
 
 /// A node's name without `/dev/`. A disk's or a partition's is built from its
 /// numbers, so it is held here rather than in a static table.
@@ -34,6 +61,10 @@ impl NodeName {
 
     pub fn loop_partition(number: u8, part: u8) -> Self {
         Self::build(format_args!("loop{number}p{part}"))
+    }
+
+    pub fn hidraw(number: u8) -> Self {
+        Self::build(format_args!("hidraw{number}"))
     }
 
     fn build(name: core::fmt::Arguments<'_>) -> Self {
@@ -99,9 +130,10 @@ pub fn entries<N: Into<NodeName>>(devices: impl ExactSizeIterator<Item = (N, u64
     entries.try_reserve_exact(devices.len() + 2).map_err(|_| 12u64)?;
     for (name, ino) in devices {
         let name = name.into();
-        entries.push(if name == "input/events" {
-            DirectoryEntry { name: "input".into(), ino: INPUT_DIRECTORY_INO, kind: 4 }
-        } else { DirectoryEntry { name, ino, kind: 2 } });
+        entries.push(match folder_of(&name) {
+            Some(folder) => DirectoryEntry { name: folder.name.into(), ino: folder.ino, kind: 4 },
+            None => DirectoryEntry { name, ino, kind: 2 },
+        });
     }
     entries.push(DirectoryEntry { name: "shm".into(), ino: SHM_DIRECTORY_INO, kind: 4 });
     entries.push(DirectoryEntry { name: "mqueue".into(), ino: MQUEUE_DIRECTORY_INO, kind: 4 });

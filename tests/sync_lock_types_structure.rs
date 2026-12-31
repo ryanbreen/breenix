@@ -195,7 +195,7 @@ const ALLOWLIST: &[&str] = &[
     "fs/breenfs/node_cache.rs",
     "fs/breenfs/node_events.rs",
     "fs/breenfs/vfs.rs",
-    "fs/devfs/input.rs",
+    "fs/devfs/folder.rs",
     "fs/devfs/mod.rs",
     "fs/devfs/screen_capture.rs",
     "fs/devptsfs/mod.rs",

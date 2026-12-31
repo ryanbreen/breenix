@@ -66,6 +66,9 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             if object.goes_on() {
                 return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
+            if object.as_any().is::<crate::net::tunnel::File>() || object.as_any().is::<crate::drivers::hidraw::File>() {
+                return transfer_result(write_packet_vectors(entry, object.as_ref(), &vectors, length as usize));
+            }
         }
     }
     if length > 0 && length <= crate::ipc::pipe::PIPE_BUF as u64 {
@@ -255,6 +258,15 @@ fn write_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, vectors: &[IoVec]
         return Err(errno::EBADF as u64);
     }
     disk.write_synced(&gather(vectors, 0..disk.write_buffer_size(len), false)?, entry.status_flags())
+}
+
+/// One packet of all the buffers to a tunnel device.
+fn write_packet_vectors(entry: &FileDescriptor, object: &dyn IpcFile, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    if !entry.writable() {
+        return Err(errno::EBADF as u64);
+    }
+    let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
+    object.write_with_status(&gather(vectors, 0..object.write_buffer_size(len), false)?, false, nonblocking)
 }
 
 /// One write of all the buffers to a file that a process serves. A buffer that

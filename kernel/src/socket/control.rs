@@ -132,7 +132,7 @@ impl PktInfo {
         let source = [data[4], data[5], data[6], data[7]];
         let link = match index {
             0 => None,
-            index => Some(Link::from_index(index).ok_or(ENODEV)?),
+            index => Some(crate::net::link_of(index).ok_or(ENODEV)?),
         };
         Ok(Self { link, source: (source != [0; 4]).then_some(source) })
     }
@@ -169,7 +169,7 @@ impl PktInfo6 {
         let source: [u8; 16] = core::array::from_fn(|n| data[n]);
         let link = match index {
             0 => None,
-            index => Some(Link::from_index(index).ok_or(ENODEV)?),
+            index => Some(crate::net::link_of(index).ok_or(ENODEV)?),
         };
         Ok(Self { link, source: (source != [0; 16]).then_some(source) })
     }

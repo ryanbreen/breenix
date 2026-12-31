@@ -48,9 +48,9 @@ impl Name {
         }
     }
 
-    /// The name of a peer the socket already has.
-    pub fn kept(addr: Ip, port: u16) -> Self {
-        let scope_id = if addr.is_v4() { 0 } else { scope_of(&addr.as_v6(), Link::Ethernet) };
+    /// The name of a peer that the socket at `local` already has.
+    pub fn kept(addr: Ip, port: u16, local: Ip) -> Self {
+        let scope_id = if addr.is_v4() { 0 } else { scope_of(&addr.as_v6(), link_by(local)) };
         Self { addr, port, scope_id }
     }
 
@@ -80,7 +80,14 @@ fn agreed(links: &[Option<Link>]) -> Result<Option<Link>, i32> {
 
 /// The link of a nonzero `sin6_scope_id`.
 fn scoped(scope_id: u32) -> Option<Link> {
-    i32::try_from(scope_id).ok().and_then(Link::from_index)
+    i32::try_from(scope_id).ok().and_then(crate::net::link_of)
+}
+
+/// The link of a socket at `local` where its addresses need one: a link-local
+/// address tells its own, and otherwise it is `eth0`.
+pub fn link_by(local: Ip) -> Link {
+    let link = if local.is_v4() { None } else { inet6::link_of(&local.as_v6()) };
+    link.unwrap_or(Link::Ethernet)
 }
 
 /// Where a send goes from and to.
@@ -88,6 +95,8 @@ fn scoped(scope_id: u32) -> Option<Link> {
 pub struct Way {
     pub src: Ip,
     pub dst: Ip,
+    /// The interface an IPv6 packet leaves by, if the send or the socket names it.
+    pub by: Option<Link>,
 }
 
 /// What a send says about its way, beyond the destination.
@@ -115,8 +124,8 @@ pub fn way(
         if local.is_v4() {
             return Err(ENETUNREACH);
         }
-        let src = source_for(sk, &dst.as_v6(), to.scope_id, local.as_v6(), info6(), asked.flags)?;
-        return Ok(Way { src: src.into(), dst });
+        let (src, by) = source_for(sk, &dst.as_v6(), to.scope_id, local.as_v6(), info6(), asked.flags)?;
+        return Ok(Way { src: src.into(), dst, by });
     };
     let mut over = asked.info.copied();
     let mut from = local.as_v4();
@@ -131,10 +140,10 @@ pub fn way(
     }
     let from = from.ok_or(ENETUNREACH)?;
     let src = source_for_v4(config, sk, v4, from, asked.flags, over.as_ref())?;
-    Ok(Way { src: src.into(), dst })
+    Ok(Way { src: src.into(), dst, by: None })
 }
 
-/// The address to send from to `dst`, whose `sin6_scope_id` is `scope_id`,
+/// The address to send from, and the interface if one is named, to `dst`, whose `sin6_scope_id` is `scope_id`,
 /// for a socket at `local` (`::` while unbound) and a send with `flags` and
 /// IPV6_PKTINFO `info`.
 pub fn source_for(
@@ -144,7 +153,7 @@ pub fn source_for(
     local: Addr,
     info: Option<PktInfo6>,
     flags: u32,
-) -> Result<Addr, i32> {
+) -> Result<(Addr, Option<Link>), i32> {
     let group = ipv6::is_multicast(dst);
     if *dst == UNSPECIFIED {
         return Err(ENETUNREACH);
@@ -157,16 +166,15 @@ pub fn source_for(
     if let Some(source) = info.and_then(|info| info.source) {
         let at = match source {
             LOOPBACK => Link::Loopback,
-            _ if inet6::has(&source) => Link::Ethernet,
-            _ => return Err(EINVAL),
+            _ => inet6::link_of(&source).ok_or(EINVAL)?,
         };
         agreed(&[Some(at), info.and_then(|info| info.link)])?;
     }
     let source = info.and_then(|info| info.source).or((local != UNSPECIFIED).then_some(local));
     let named = agreed(&[sk.common.device(), info.and_then(|info| info.link)])?;
     if *dst == LOOPBACK {
-        return match source {
-            _ if named == Some(Link::Ethernet) => Err(ENETUNREACH),
+        let source = match source {
+            _ if named.is_some_and(|named| named != Link::Loopback) => Err(ENETUNREACH),
             // `lo` is down, or its MTU has no room for IPv6.
             None | Some(LOOPBACK) if !crate::net::config().loopback6 => Err(EADDRNOTAVAIL),
             None | Some(LOOPBACK) => Ok(LOOPBACK),
@@ -174,40 +182,46 @@ pub fn source_for(
             Some(source) if ipv6::is_link_local(&source) => Err(ENETUNREACH),
             Some(source) => Ok(source),
         };
+        return Ok((source?, None));
     }
     let named = named
         .or_else(|| group.then(|| sk.common.with_opts(|o| o.multicast_if)).flatten())
-        .or_else(|| source.filter(ipv6::is_link_local).map(|_| Link::Ethernet));
+        .or_else(|| source.filter(ipv6::is_link_local).map(|source| link_by(source.into())));
     let link = if scope_of(dst, Link::Ethernet) == 0 {
-        named.unwrap_or(Link::Ethernet)
+        named
     } else {
-        match (scoped(scope_id), named) {
+        Some(match (scoped(scope_id), named) {
             (None, None) if scope_id == 0 => return Err(EINVAL),
             (None, Some(named)) if scope_id == 0 => named,
             (scoped, named) if named.is_some() && scoped != named => return Err(EINVAL),
             (scoped, _) => scoped.ok_or(ENETUNREACH)?,
-        }
+        })
     };
-    let own = inet6::is_own(dst);
     // Its own addresses are reached by `lo` too, but one of a link by that link.
-    if link != Link::Ethernet && (!own || ipv6::is_link_local(dst)) || !inet6::on() {
+    let near = ipv6::is_link_local(dst);
+    let own = inet6::is_own(dst) && (!near || inet6::link_of(dst) == link);
+    let on = match link {
+        Some(Link::Loopback) => own,
+        Some(link) => inet6::is_on(link),
+        None if group => inet6::is_on(Link::Ethernet),
+        None => true,
+    };
+    if !on || !own && !group && !inet6::reaches(dst, link, on_link_only(sk, flags)) {
         return Err(ENETUNREACH);
     }
-    if !own && !group && !inet6::reaches(dst, on_link_only(sk, flags)) {
-        return Err(ENETUNREACH);
-    }
-    match source {
+    let source = match source {
         Some(LOOPBACK) if own => Ok(LOOPBACK),
         // `::1` stays on this host.
         Some(LOOPBACK) => Err(EINVAL),
         Some(source) if inet6::is_own(&source) => Ok(source),
         Some(_) => Err(EADDRNOTAVAIL),
-        None => inet6::source_to(dst).ok_or(EADDRNOTAVAIL),
-    }
+        None => inet6::source_to(dst, link).ok_or(EADDRNOTAVAIL),
+    };
+    Ok((source?, link))
 }
 
-/// Whether an IPv6 socket may be bound to `addr`: `::`, `::1`, or one of
-/// `eth0`'s addresses, with its link named if it is link-local.
+/// Whether an IPv6 socket may be bound to `addr`: `::`, `::1`, or one of an
+/// interface's addresses, with its link named if it is link-local.
 pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
     if ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) {
         return Err(EINVAL);
@@ -220,11 +234,11 @@ pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
             0 => None,
             index => Some(scoped(index).ok_or(ENODEV)?),
         };
-        agreed(&[scoped, sk.common.device()])?.ok_or(EINVAL)?
+        Some(agreed(&[scoped, sk.common.device()])?.ok_or(EINVAL)?)
     } else {
-        sk.common.device().unwrap_or(Link::Ethernet)
+        sk.common.device()
     };
-    if link == Link::Ethernet && inet6::is_own(addr) {
+    if inet6::is_own(addr) && link.is_none_or(|link| inet6::link_of(addr) == Some(link)) {
         Ok(())
     } else {
         Err(EADDRNOTAVAIL)

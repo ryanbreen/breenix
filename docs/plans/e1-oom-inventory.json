@@ -5472,7 +5472,8 @@
    "error": "ENOMEM",
    "rollback": "before the lock, and before anything is listed",
    "functions": [
-    "list_routes"
+    "list_routes",
+    "list_routes_of"
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the most routes that the tables hold."
@@ -5531,6 +5532,7 @@
    "error": "ENOBUFS on send and counted packet linearization drops",
    "rollback": "Reserve the queue slot or stage the complete frame before publishing or dispatching the packet",
    "functions": [
+    "enqueue",
     "enqueue_looped",
     "loop_frame",
     "process_packet_frames"
@@ -8112,12 +8114,13 @@
     "PacketSock::frame",
     "PacketSock::join",
     "PacketSock::recvmsg",
+    "PacketSock::tunnel_frame",
     "ask",
     "offer",
     "open"
    ],
    "status": "converted",
-   "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies. Looped::tap reserves the frame exactly, and offer the snapshot of the sockets; both skip the frame when refused. PacketSock::join and ask reserve one entry each before either list changes, and fail with ENOBUFS."
+   "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies. Looped::tap reserves the frame exactly, and offer the snapshot of the sockets; both skip the frame when refused. PacketSock::join and ask reserve one entry each before either list changes, and fail with ENOBUFS. PacketSock::tunnel_frame reserves the packet for a TUN device exactly."
   },
   {
    "file": "kernel/src/block/mod.rs",
@@ -8616,6 +8619,101 @@
    ],
    "status": "converted",
    "reason": "The smaller list reserves room for more entries than there are, and without memory for it the table stays as it is."
+  },
+  {
+   "file": "kernel/src/net/mod.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "before the packet reaches a device",
+   "functions": [
+    "prepare_frame"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the packet for a TUN device before the extend copies it."
+  },
+  {
+   "file": "kernel/src/net/tunnel.rs",
+   "owner": "E1-16",
+   "error": "a counted drop, or ENOMEM",
+   "rollback": "before the packet is queued or received",
+   "functions": [
+    "Device::queue",
+    "copy"
+   ],
+   "status": "converted",
+   "reason": "copy reserves its bytes exactly, and queue reserves one entry before the push and drops the packet when refused."
+  },
+  {
+   "file": "kernel/src/drivers/hidraw.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM on open and write; a report lost, as on a wire",
+   "rollback": "before the reader or the report is in a list",
+   "functions": [
+    "Device::received",
+    "copy"
+   ],
+   "status": "converted",
+   "reason": "File::open reserves all the reports that may wait, so received pushes only into that room. copy reserves its bytes exactly."
+  },
+  {
+   "file": "kernel/src/drivers/hidraw/queues.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM on open; a full queue refuses a report",
+   "rollback": "before the reader or the report is in a list",
+   "functions": [
+    "Outgoing::add",
+    "Readers::add"
+   ],
+   "status": "converted",
+   "reason": "Readers::add reserves one entry before the push. Outgoing::new reserves all that may wait, and add refuses more than that."
+  },
+  {
+   "file": "kernel/src/drivers/xhci/raw.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM",
+   "rollback": "before the device has a node",
+   "functions": [
+    "Controller::send_by_ep0",
+    "Controller::send_by_out",
+    "Controller::with_device",
+    "copy",
+    "joined"
+   ],
+   "status": "converted",
+   "reason": "copy and joined reserve their bytes exactly. The pushes of send_by_ep0 and send_by_out are into the transfer rings, a fixed page each. with_device puts the device back into the room that it left."
+  },
+  {
+   "file": "kernel/src/fs/devfs/mod.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the device has a node",
+   "functions": [
+    "add"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures the entry before the push."
+  },
+  {
+   "file": "kernel/src/fs/devfs/folder.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the position moves",
+   "functions": [
+    "Directory::getdents"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the three entries that a folder has."
+  },
+  {
+   "file": "kernel/src/fs/procfs/sysfs_hid.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "the read fails before any of the file reaches the reader",
+   "functions": [
+    "Hid::bytes"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the descriptor before the extend copies it."
   }
  ]
 }

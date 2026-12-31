@@ -23,7 +23,6 @@ use super::datagram::named;
 use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{IPPROTO_TCP, TCP_NODELAY};
 use super::wait::{now_ns, wait_until};
-use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
 use crate::memory::oom::with_memory;
@@ -169,7 +168,7 @@ impl TcpSock {
             TcpSockState::Listening { .. } => return Err(errno::EISCONN),
         };
         let at = bound.map_or_else(|| wildcard(sk), |(at, _)| at);
-        let Way { src: from, dst } = way(sk, to, at.addr)?;
+        let Way { src: from, dst, .. } = way(sk, to, at.addr)?;
         let port = match bound {
             Some((_, port)) => port,
             None => {
@@ -209,7 +208,7 @@ impl TcpSock {
         // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
         let deadline = sk.common.rcv_deadline();
         let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
-        let peer = name(sk, conn.remote_ip, conn.remote_port);
+        let peer = name(sk, conn.remote_ip, conn.remote_port, conn.local_ip);
         // Preserve the options used for this handshake even if the listener
         // changed them while the connection waited in the accept queue.
         let (marks, rcvbuf) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
@@ -778,18 +777,18 @@ impl ProtoOps for TcpSock {
 
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(match self.state() {
-            TcpSockState::Unbound => name(sk, wildcard(sk).addr, 0),
+            TcpSockState::Unbound => name(sk, wildcard(sk).addr, 0, wildcard(sk).addr),
             TcpSockState::Bound { at, port } | TcpSockState::Listening { at, port, .. } => {
-                name(sk, at.addr, port)
+                name(sk, at.addr, port, at.addr)
             }
-            TcpSockState::Connected(conn) => name(sk, conn.local_ip, conn.local_port),
+            TcpSockState::Connected(conn) => name(sk, conn.local_ip, conn.local_port, conn.local_ip),
         })
     }
 
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         match self.state() {
             TcpSockState::Connected(conn) if tcp::tcp_has_peer(&conn) => {
-                Ok(name(sk, conn.remote_ip, conn.remote_port))
+                Ok(name(sk, conn.remote_ip, conn.remote_port, conn.local_ip))
             }
             _ => Err(errno::ENOTCONN),
         }
@@ -872,9 +871,9 @@ impl ProtoOps for TcpSock {
     }
 }
 
-/// The name of `addr`:`port` for a socket of `sk`'s family.
-fn name(sk: &Socket, addr: Ip, port: u16) -> SockAddr {
-    named(sk.family == AF_INET6, addr, port, Link::Ethernet)
+/// The name of `addr`:`port` for a socket of `sk`'s family that is at `local`.
+fn name(sk: &Socket, addr: Ip, port: u16, local: Ip) -> SockAddr {
+    named(sk.family == AF_INET6, addr, port, addr6::link_by(local))
 }
 
 /// Where a connect to `to` goes from and to, for a socket at `local`. For an
@@ -888,7 +887,7 @@ fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.common.with_opts(|o| o.dontroute) && !to.addr.is_any() && far() {
         return Err(errno::ENETUNREACH);
     }
-    Ok(Way { src: local, dst: to.addr })
+    Ok(Way { src: local, dst: to.addr, by: None })
 }
 
 /// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is

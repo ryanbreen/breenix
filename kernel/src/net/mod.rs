@@ -62,6 +62,7 @@ mod rx_poll;
 pub(crate) mod socket_rows;
 pub mod tcp;
 pub(crate) mod tcp_ident;
+pub(crate) mod tunnel;
 pub mod udp;
 
 pub use loopback_pump::{
@@ -72,7 +73,7 @@ pub use nd_timer::init as init_neighbor_discovery;
 pub use rx_poll::init_rx_poll;
 pub(crate) use rx_poll::wake_dhcp_worker;
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -235,12 +236,45 @@ pub(crate) fn ethernet_up() -> bool {
 
 /// Whether packets to `dst` have a hardware address to go to.
 fn resolved(dst: [u8; 4]) -> bool {
-    config().route(dst).is_some_and(|hop| arp::lookup(&hop.next_hop(dst)).is_some())
+    let cfg = config();
+    let hop = cfg.route(dst).and_then(|hop| Some((hop.link?, hop.next_hop(dst))));
+    hop.is_some_and(|(link, next_hop)| neighbor_mac(&cfg, link, &next_hop).is_some())
+}
+
+/// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
+/// end of a TUN has none, and 0 stands for it.
+fn neighbor_mac(cfg: &NetConfig, link: interface::Link, ip: &[u8; 4]) -> Option<[u8; 6]> {
+    if cfg.points(link) { Some([0; 6]) } else { arp::lookup(link, ip) }
 }
 
 /// `eth0`'s hardware address, once its device is up.
 pub(crate) fn own_mac() -> Option<[u8; 6]> {
     get_mac_address()
+}
+
+/// The hardware address that `link`'s frames are from. None for an interface that
+/// has no frames, or is not up.
+pub(crate) fn link_mac(link: interface::Link) -> Option<[u8; 6]> {
+    match link {
+        interface::Link::Loopback => None,
+        interface::Link::Ethernet => own_mac(),
+        interface::Link::Tunnel(index) => {
+            config().tunnel(index).filter(|tunnel| tunnel.kind == interface::Kind::Tap).map(|tunnel| tunnel.mac)
+        }
+    }
+}
+
+/// The interface with this index, as sockets name one.
+pub(crate) fn link_of(index: i32) -> Option<interface::Link> {
+    control::names().link(index)
+}
+
+/// Transmit an Ethernet frame of the stack's by `link`.
+fn transmit_frame(link: interface::Link, frame: &[u8]) -> Result<(), &'static str> {
+    match link {
+        interface::Link::Ethernet => driver_transmit(frame),
+        _ => tunnel::send(link, frame, None),
+    }
 }
 
 /// Transmit a raw Ethernet frame; packet sockets see it go.
@@ -359,7 +393,7 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
 };
 
 /// The interfaces, their addresses, and the routes. No other lock is taken
-/// while this one is held.
+/// while this one is held, but a tunnel device's queue's (`tunnel.rs`).
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 
 /// Make `eth0`'s device receive multicast frames to any group while its
@@ -459,9 +493,12 @@ const MAX_SYSCALL_DRAINS: u64 = 64;
 struct LoopbackPacket {
     /// Raw IP packet data
     data: Vec<u8>,
-    /// The interface it is received on: `lo`, or `eth0` for this host's copy
-    /// of a broadcast it sent there.
+    /// The interface it is received on: `lo`, a tunnel device, or another for
+    /// this host's copy of a broadcast it sent there.
     link: interface::Link,
+    /// The tunnel device that it came in by, whose program wrote it: a TAP's is a whole
+    /// frame.
+    wire: Option<Arc<tunnel::Device>>,
     /// What packet sockets are to see of it, until they have.
     looped: Option<crate::socket::packet::Looped>,
     /// What the firewall has said of it.
@@ -798,12 +835,13 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
             if let Some(looped) = packet.looped.take() {
                 looped.tap(&packet.data);
             }
-            let handled = match ipv4::Ipv4Packet::parse(&packet.data) {
-                Some(mut parsed_ip) => {
+            let handled = match (&packet.wire, ipv4::Ipv4Packet::parse(&packet.data)) {
+                (Some(device), _) => tunnel::receive(device, &packet.data, &mut packet.pass),
+                (None, Some(mut parsed_ip)) => {
                     parsed_ip.link = packet.link;
                     ipv4::handle_loopback_ipv4(&parsed_ip, &mut packet.pass)
                 }
-                None => inet6::handle_local(&packet.data, packet.link, &mut packet.pass),
+                (None, None) => inet6::handle_local(&packet.data, packet.link, &mut packet.pass),
             };
             if handled == ipv4::Handled::Retry {
                 break;
@@ -1140,14 +1178,14 @@ fn init_common() {
         gateway[2],
         gateway[3]
     );
-    match arp::request(&gateway) {
+    match arp::request(interface::Link::Ethernet, &gateway) {
         Ok(()) => net_log!("ARP request sent successfully"),
         Err(e) => net_log!("NET: Failed to send ARP request: {}", e),
     }
 
     // ARP resolution completes through interrupt-driven RX after init. Do not
     // spin-poll here; that hides whether MSI-X/softirq networking works.
-    if arp::lookup(&gateway).is_none() {
+    if arp::lookup(interface::Link::Ethernet, &gateway).is_none() {
         net_log!("NET: Gateway ARP not resolved during init; will resolve via IRQ path");
     }
 
@@ -1503,6 +1541,12 @@ pub fn current_packet_src_mac() -> [u8; 6] {
     src_mac
 }
 
+/// What is received now came in no frame of `eth0`'s.
+fn no_packet_src_mac() {
+    let _guard = net_lock_guard();
+    *CURRENT_PACKET_SRC_MAC.lock() = [0; 6];
+}
+
 #[cfg(target_arch = "aarch64")]
 fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -> Result<(), i32> {
     if !ethernet_up() {
@@ -1607,7 +1651,7 @@ fn process_packet(data: &[u8]) {
         match frame.ethertype {
             ethernet::ETHERTYPE_ARP => {
                 if let Some(arp_packet) = arp::ArpPacket::parse(frame.payload) {
-                    arp::handle_arp(&frame, &arp_packet);
+                    arp::handle_arp(interface::Link::Ethernet, &frame, &arp_packet);
                 }
             }
             ethernet::ETHERTYPE_IPV4 => {
@@ -1655,7 +1699,7 @@ pub fn tcp_batch_limit(dst: [u8; 4]) -> Option<usize> {
     // offload this answers without taking the configuration lock.
     let frame = device_tso_max_frame()?;
     let cfg = config();
-    if is_local_addr_in(&cfg, dst) || is_broadcast_addr_in(&cfg, dst) {
+    if is_broadcast_addr_in(&cfg, dst) || cfg.link_to(dst) != Some(interface::Link::Ethernet) {
         return None;
     }
     Some(frame - ethernet::ETHERNET_HEADER_SIZE - ipv4::IPV4_HEADER_MIN_SIZE - tcp::TCP_HEADER_MIN_SIZE)
@@ -1683,7 +1727,7 @@ pub(super) fn send_tcp_fragments(
         .route(dst)
         .filter(|hop| hop.link == Some(interface::Link::Ethernet))
         .ok_or(BatchError::Unavailable)?;
-    let dst_mac = arp::lookup(&hop.next_hop(dst)).ok_or(BatchError::Unavailable)?;
+    let dst_mac = arp::lookup(interface::Link::Ethernet, &hop.next_hop(dst)).ok_or(BatchError::Unavailable)?;
     if uses_dhcp() && !cfg.owns(src) {
         return Err(BatchError::Refused);
     }
@@ -1767,10 +1811,51 @@ pub fn send_ethernet(
     })
 }
 
-/// Send an IPv4 packet in a frame to `mac`. A `foreign` one is forwarded or
-/// translated, and can be from an address that is not this host's.
-fn send_ipv4_to(mac: &[u8; 6], packet: &[u8], foreign: bool) -> Result<(), TxError> {
-    send_ethernet_checked(mac, ethernet::ETHERTYPE_IPV4, packet, None, foreign).map_err(|_| TxError::NoBufs)
+/// Send an IPv4 packet by `link` to its neighbor `mac`. A `foreign` one is
+/// forwarded or translated, and can be from an address that is not this host's.
+fn send_ipv4_to(link: interface::Link, mac: &[u8; 6], packet: &[u8], foreign: bool) -> Result<(), TxError> {
+    let frame = prepare_frame(link, mac, ethernet::ETHERTYPE_IPV4, packet, foreign).map_err(|_| TxError::NoBufs)?;
+    give(link, frame).map_err(|_| TxError::NoBufs)?;
+    counters::count(Mib::IpOutTransmits);
+    Ok(())
+}
+
+/// What `link`'s device takes for `payload`, a packet to its neighbor `mac`: the
+/// packet itself for a TUN, else a frame.
+fn prepare_frame(
+    link: interface::Link,
+    mac: &[u8; 6],
+    ethertype: u16,
+    payload: &[u8],
+    foreign: bool,
+) -> Result<Vec<u8>, SendError> {
+    if link == interface::Link::Ethernet {
+        return prepare_ethernet_frame(mac, ethertype, payload, None, foreign);
+    }
+    if let Some(own) = link_mac(link) {
+        return ethernet::EthernetFrame::build(&own, mac, ethertype, payload).map_err(|_| SendError::NoBufs);
+    }
+    let mut packet = Vec::new();
+    packet.try_reserve_exact(payload.len()).map_err(|_| SendError::NoBufs)?;
+    packet.extend_from_slice(payload);
+    Ok(packet)
+}
+
+/// Give `link`'s device what `prepare_frame` made.
+fn give(link: interface::Link, frame: Vec<u8>) -> Result<(), &'static str> {
+    match link {
+        interface::Link::Ethernet => driver_transmit(&frame),
+        _ => tunnel::give(link, frame, None),
+    }
+}
+
+/// Send an IPv6 packet by `link` to its neighbor `mac`.
+fn send_ipv6_to(link: interface::Link, mac: &[u8; 6], packet: &[u8]) -> Result<(), &'static str> {
+    let frame = prepare_frame(link, mac, ethernet::ETHERTYPE_IPV6, packet, true).map_err(|error| match error {
+        SendError::Invalid(why) | SendError::Device(why) => why,
+        SendError::NoBufs => TxError::NoBufs.description(),
+    })?;
+    give(link, frame)
 }
 
 /// Why `send_ethernet_checked` did not send the frame.
@@ -1878,6 +1963,16 @@ pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
 /// Whether IP output has a way to `dst`, as connect(2) asks before it commits.
 pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
     config.reaches(dst)
+}
+
+/// The interface that what this host sends to `remote`, another host, leaves by:
+/// `eth0` while there is no way there.
+pub fn link_toward(remote: ip::Ip) -> interface::Link {
+    let link = match remote.as_v4() {
+        Some(v4) => config().link_to(v4),
+        None => inet6::next_hop(&remote.as_v6(), None).map(|(link, _)| link),
+    };
+    link.unwrap_or(interface::Link::Ethernet)
 }
 
 /// Whether a packet to `dst` leaves by `device`: the interface SO_BINDTODEVICE
@@ -2021,6 +2116,22 @@ fn enqueue_looped(
     looped: Option<crate::socket::packet::Looped>,
     pass: Pass,
 ) -> Result<(), TxError> {
+    enqueue(ip_packet, link, None, looped, pass)
+}
+
+/// Queue what the program of the tunnel device `device` wrote, for the stack to receive
+/// once the program's call holds nothing.
+fn enqueue_received(packet: Vec<u8>, device: Arc<tunnel::Device>) -> Result<(), TxError> {
+    enqueue(packet, device.link, Some(device), None, Pass::default())
+}
+
+fn enqueue(
+    ip_packet: Vec<u8>,
+    link: interface::Link,
+    wire: Option<Arc<tunnel::Device>>,
+    looped: Option<crate::socket::packet::Looped>,
+    pass: Pass,
+) -> Result<(), TxError> {
     {
         let _guard = net_lock_guard();
         let mut queue = LOOPBACK_QUEUE.lock();
@@ -2035,6 +2146,7 @@ fn enqueue_looped(
         queue.push(LoopbackPacket {
             data: ip_packet,
             link,
+            wire,
             looped,
             pass,
             queued_at_tick: crate::time::get_ticks(),
@@ -2049,7 +2161,9 @@ fn enqueue_looped(
 
 /// Prepare the SYN+ACK on the receive path. A device refusal leaves the
 /// connection's timer responsible for retransmission; a queue or frame
-/// allocation failure denies admission of the child connection.
+/// allocation failure denies admission of the child connection. `mac` sent the
+/// SYN; one that came in no frame of `eth0`'s has 0, and its answer goes the way
+/// of any packet.
 pub(super) fn try_send_syn_ack(
     src: [u8; 4],
     dst: [u8; 4],
@@ -2057,6 +2171,12 @@ pub(super) fn try_send_syn_ack(
     marks: ipv6::Marks,
     payload: &[u8],
 ) -> Result<(), TxError> {
+    if mac == [0; 6] && !is_local_addr(dst) {
+        return match ip_output(src, dst, ipv4::PROTOCOL_TCP, marks, payload) {
+            Err(TxError::Filtered) => Ok(()),
+            sent => sent,
+        };
+    }
     counters::count(Mib::IpOutRequests);
     let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, marks, payload)?;
     let local = is_local_addr(dst);
@@ -2120,7 +2240,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
     counted((|| {
         let cfg = config();
         let out = way_out(&cfg, dst, fields)?;
-        let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+        let mtu = cfg.mtu_by(out.link());
         if packet.len() > usize::from(mtu) {
             return Err(TxError::MsgSize);
         }
@@ -2138,7 +2258,7 @@ pub fn send_packet(dst: [u8; 4], packet: Vec<u8>, fields: &Fields) -> Result<(),
             Err(_) => return Err(TxError::Filtered),
         };
         packets.push(packet);
-        send_out(out, packets, pass, fields.seen.is_some(), |packets| whole(&packets[0]))
+        send_out(&cfg, out, packets, pass, fields.seen.is_some(), |packets| whole(&packets[0]))
     })())
 }
 
@@ -2193,17 +2313,15 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
 }
 
 /// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE
-/// report's ee_info): `lo`'s for a local destination, else the smaller of
-/// `eth0`'s and the learned estimate. PROBE and DONT ignore the estimate.
+/// report's ee_info): `lo`'s for a local destination, else the smaller of its
+/// interface's and the learned estimate. PROBE and DONT ignore the estimate.
 pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
     let cfg = config();
-    let local = is_local_addr_in(&cfg, dst)
-        || !is_broadcast_addr_in(&cfg, dst)
-            && cfg.route(dst).is_some_and(|hop| hop.link == Some(interface::Link::Loopback));
-    if local {
+    let link = cfg.link_to(dst).unwrap_or(interface::Link::Ethernet);
+    if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
         return cfg.looped_mtu().into();
     }
-    let link = u32::from(cfg.mtu);
+    let link = u32::from(cfg.mtu_by(link));
     if matches!(mode, pmtu::WANT | pmtu::DO) {
         learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into()))
     } else {
@@ -2266,14 +2384,17 @@ enum Out {
     Loopback,
     /// To each host of the link that listens at `mac`, and with `own` to this
     /// one, which does not hear itself. Only to this one with `stays`.
-    Many { mac: [u8; 6], own: bool, stays: bool },
+    Many { link: interface::Link, mac: [u8; 6], own: bool, stays: bool },
     /// To this address on the link.
-    Next([u8; 4]),
+    Next { link: interface::Link, ip: [u8; 4] },
 }
 
 impl Out {
     fn link(self) -> interface::Link {
-        if self == Self::Loopback { interface::Link::Loopback } else { interface::Link::Ethernet }
+        match self {
+            Self::Loopback => interface::Link::Loopback,
+            Self::Many { link, .. } | Self::Next { link, .. } => link,
+        }
     }
 }
 
@@ -2282,22 +2403,20 @@ impl Out {
 fn way_out(cfg: &NetConfig, dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
     let hop = cfg.route(dst);
     let own = is_local_addr_in(cfg, dst);
-    if !own && is_broadcast_addr_in(cfg, dst) && cfg.up {
-        return Ok(Out::Many { mac: ethernet::BROADCAST_MAC, own: true, stays: false });
+    if let Some(link) = cfg.broadcasts_on(dst).filter(|_| !own) {
+        return Ok(Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false });
     }
     let group = ipv4::is_multicast(dst);
     let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
     if own || link == Some(interface::Link::Loopback) {
         return if cfg.loops() { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
     }
-    if !cfg.up {
-        return Err(TxError::NoRoute);
+    let link = link.filter(|link| cfg.is_up(*link)).ok_or(TxError::NoRoute)?;
+    if group {
+        let own = fields.loops && igmp::joined(link, dst);
+        return Ok(Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 });
     }
-    if group && link.is_some() {
-        let own = fields.loops && igmp::joined(interface::Link::Ethernet, dst);
-        return Ok(Out::Many { mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 });
-    }
-    hop.map(|hop| Out::Next(hop.next_hop(dst))).ok_or(TxError::NoRoute)
+    hop.map(|hop| Out::Next { link, ip: hop.next_hop(dst) }).ok_or(TxError::NoRoute)
 }
 
 /// Send a whole packet of this host, which was to leave by `out`, as the firewall
@@ -2332,61 +2451,62 @@ fn depart(cfg: &NetConfig, packet: &[u8], out: Out, most: u16) -> Result<(), TxE
     if now[12] == 127 {
         return Err(TxError::NoRoute);
     }
-    let packets = forward::cut4(copy(&now)?, most.min(cfg.mtu))?;
-    send_out(out, packets, pass, true, |_| Ok(now))
+    let packets = forward::cut4(copy(&now)?, most.min(cfg.mtu_by(out.link())))?;
+    send_out(cfg, out, packets, pass, true, |_| Ok(now))
 }
 
 /// Give `packets`, which the firewall lets out with `pass`, to the way `out`.
 /// `foreign` ones can be from an address that is not this host's. `whole` makes
 /// the datagram they carry in one packet, for this host.
 fn send_out(
+    cfg: &NetConfig,
     out: Out,
     packets: Vec<Vec<u8>>,
     pass: Pass,
     foreign: bool,
     whole: impl FnOnce(&[Vec<u8>]) -> Result<Vec<u8>, TxError>,
 ) -> Result<(), TxError> {
-    let next_hop = match out {
+    let (link, next_hop) = match out {
         Out::Loopback => return packets.into_iter().try_for_each(|packet| send_loopback(packet, pass)),
-        Out::Next(next_hop) => next_hop,
-        Out::Many { mac, own, stays } => {
+        Out::Next { link, ip } => (link, ip),
+        Out::Many { link, mac, own, stays } => {
             // This host receives the datagram whole; the wire takes its packets.
             let whole = if own { Some(whole(&packets)?) } else { None };
             let mut frames = Vec::new();
             frames.try_reserve_exact(packets.len()).map_err(|_| TxError::NoBufs)?;
             for packet in packets.iter().filter(|_| !stays) {
                 frames.push(
-                    prepare_ethernet_frame(&mac, ethernet::ETHERTYPE_IPV4, packet, None, foreign)
+                    prepare_frame(link, &mac, ethernet::ETHERTYPE_IPV4, packet, foreign)
                         .map_err(|_| TxError::NoBufs)?,
                 );
             }
             if let Some(whole) = whole {
-                enqueue_local_packet(whole, interface::Link::Ethernet, pass)?;
+                enqueue_local_packet(whole, link, pass)?;
             }
             // Loopback already accepted this datagram. A device refusal here
             // cannot be reported as send failure without inviting a duplicate.
-            for frame in &frames {
-                if driver_transmit(frame).is_ok() {
+            for frame in frames {
+                if give(link, frame).is_ok() {
                     counters::count(Mib::IpOutTransmits);
                 }
             }
             return Ok(());
         }
     };
-    let mac = if let Some(mac) = arp::lookup(&next_hop) {
+    let mac = if let Some(mac) = neighbor_mac(cfg, link, &next_hop) {
         mac
     } else {
-        if get_mac_address().is_none() {
+        if link_mac(link).is_none() {
             return Err(TxError::NoRoute);
         }
-        let queued = arp_pending::enqueue_arp_pending(next_hop, packets, foreign, None);
+        let queued = arp_pending::enqueue_arp_pending(link, next_hop, packets, foreign, None);
         // The queued packets are accepted even if this initial request
         // encounters device backpressure. A later ARP response flushes them. It is
         // asked for without room for these too, and what comes after them goes out.
-        let _ = arp::request(&next_hop);
+        let _ = arp::request(link, &next_hop);
         return queued;
     };
-    packets.iter().try_for_each(|packet| send_ipv4_to(&mac, packet, foreign))
+    packets.iter().try_for_each(|packet| send_ipv4_to(link, &mac, packet, foreign))
 }
 
 /// The milliseconds since midnight UT, for RFC 791's time stamps.
@@ -2419,7 +2539,7 @@ fn route_output(
         let id = ipv4::Ipv4Packet::next_id();
         ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)
     };
-    let mtu = if out == Out::Loopback { cfg.looped_mtu() } else { cfg.mtu };
+    let mtu = cfg.mtu_by(out.link());
     if out == Out::Loopback && total <= usize::from(mtu) {
         let packet = whole(fragment::DONT_FRAGMENT)?;
         return match firewall::lets_out4(&packet, packet.len(), out.link(), fields.seen) {
@@ -2431,7 +2551,7 @@ fn route_output(
     // A broadcast, or a packet to a group, goes to the link whole: no path lies
     // past it that this host knows of.
     let path = match (mode, out) {
-        (pmtu::WANT | pmtu::DO, Out::Next(_)) => learned_path_mtu(dst).unwrap_or(u16::MAX),
+        (pmtu::WANT | pmtu::DO, Out::Next { .. }) => learned_path_mtu(dst).unwrap_or(u16::MAX),
         _ => u16::MAX,
     };
     let send = pmtu::plan(mode, total, mtu, path);
@@ -2457,7 +2577,7 @@ fn route_output(
             Err(_) => return Err(TxError::Filtered),
         };
     }
-    send_out(out, packets, pass, fields.seen.is_some(), |_| whole(fragment::DONT_FRAGMENT))
+    send_out(&cfg, out, packets, pass, fields.seen.is_some(), |_| whole(fragment::DONT_FRAGMENT))
 }
 
 /// Send an ICMP echo request (ping)

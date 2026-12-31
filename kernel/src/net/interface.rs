@@ -1,5 +1,5 @@
-//! The interface table: `lo` and `eth0`, their IPv4 addresses, and the IPv4
-//! routes through them. Pure state. `net/mod.rs` holds the one table behind
+//! The interface table: `lo`, `eth0`, and the tunnel devices (`tunnel_table.rs`),
+//! their IPv4 addresses, and the IPv4 routes through them. Pure state. `net/mod.rs` holds the one table behind
 //! its lock, `netdevice` applies the netdevice(7) and route(8) requests to it,
 //! and `config_rows` prints it.
 //!
@@ -10,6 +10,10 @@ use crate::syscall::errno::{
     EADDRNOTAVAIL, EBUSY, EEXIST, EINVAL, ENETDOWN, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
     ESRCH,
 };
+
+#[path = "tunnel_table.rs"]
+mod tunnel_table;
+pub use tunnel_table::*;
 
 /// netdevice(7): the size of `ifr_name`, its terminating NUL included.
 pub const IFNAMSIZ: usize = 16;
@@ -59,47 +63,68 @@ const LOCALHOST: [u8; 4] = [127, 0, 0, 1];
 pub enum Link {
     Loopback,
     Ethernet,
+    /// The tunnel device with this index.
+    Tunnel(u16),
 }
 
 impl Link {
-    pub const ALL: [Link; 2] = [Link::Loopback, Link::Ethernet];
-
-    /// The name the interface has at boot. SIOCSIFNAME changes it (`Names`).
-    pub const fn default_name(self) -> &'static str {
-        match self {
-            Link::Loopback => "lo",
-            Link::Ethernet => "eth0",
-        }
-    }
-
     /// netdevice(7)'s interface index, which a rename keeps.
     pub const fn index(self) -> i32 {
         match self {
             Link::Loopback => 1,
             Link::Ethernet => 2,
+            Link::Tunnel(index) => index as i32,
         }
-    }
-
-    pub fn from_index(index: i32) -> Option<Link> {
-        Link::ALL.into_iter().find(|link| link.index() == index)
-    }
-
-    const fn slot(self) -> usize {
-        self.index() as usize - 1
     }
 }
 
-/// The interfaces' names, indexed by `Link`. They start as `Link::default_name`
-/// gives them at each boot; SIOCSIFNAME changes one (netdevice(7)).
+/// The interfaces' names. `lo` and `eth0` have theirs at each boot, and a tunnel
+/// device has what it was made with; SIOCSIFNAME changes one (netdevice(7)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Names([Name; 2]);
+pub struct Names {
+    loopback: Name,
+    ethernet: Name,
+    tunnels: List<(u16, Name), MAX_TUNNELS>,
+}
 
 impl Names {
     pub const DEFAULT: Names =
-        Names([name(Link::Loopback.default_name()), name(Link::Ethernet.default_name())]);
+        Names { loopback: name("lo"), ethernet: name("eth0"), tunnels: List::new((0, [0; IFNAMSIZ])) };
 
+    /// The interfaces there are, in the order of their indexes.
+    pub fn links(&self) -> impl Iterator<Item = Link> + Clone + '_ {
+        let tunnels = self.tunnels.as_slice().iter().map(|(index, _)| Link::Tunnel(*index));
+        [Link::Loopback, Link::Ethernet].into_iter().chain(tunnels)
+    }
+
+    /// The interface with this index.
+    pub fn link(&self, index: i32) -> Option<Link> {
+        self.links().find(|link| link.index() == index)
+    }
+
+    /// Empty for a tunnel device that is gone.
     pub fn get(&self, link: Link) -> &Name {
-        &self.0[link.slot()]
+        const NOBODY: &Name = &[0; IFNAMSIZ];
+        match link {
+            Link::Loopback => &self.loopback,
+            Link::Ethernet => &self.ethernet,
+            Link::Tunnel(index) => {
+                let named = self.tunnels.as_slice().iter().find(|(other, _)| *other == index);
+                named.map_or(NOBODY, |(_, name)| name)
+            }
+        }
+    }
+
+    fn set(&mut self, link: Link, name: Name) {
+        match link {
+            Link::Loopback => self.loopback = name,
+            Link::Ethernet => self.ethernet = name,
+            Link::Tunnel(index) => {
+                for (_, old) in self.tunnels.as_mut_slice().iter_mut().filter(|(other, _)| *other == index) {
+                    *old = name;
+                }
+            }
+        }
     }
 
     /// The name as text; a byte that is not UTF-8 shows as `?`.
@@ -111,23 +136,21 @@ impl Names {
     /// `eth0:1`. ENODEV for any other name.
     pub fn of(&self, name: &Name) -> Result<Link, i32> {
         let base = text(name).split(|&byte| byte == b':').next().unwrap_or(&[]);
-        Link::ALL
-            .into_iter()
+        self.links()
             .find(|link| text(self.get(*link)) == base)
             .ok_or(ENODEV)
     }
 
     /// The interface `name` names by itself, not through a label.
     pub fn exactly(&self, name: &Name) -> Result<Link, i32> {
-        Link::ALL
-            .into_iter()
+        self.links()
             .find(|link| text(self.get(*link)) == text(name))
             .ok_or(ENODEV)
     }
 
     /// The interface whose name is `bytes`, as SO_BINDTODEVICE gives one.
     pub fn named(&self, bytes: &[u8]) -> Option<Link> {
-        Link::ALL.into_iter().find(|link| text(self.get(*link)) == bytes)
+        self.links().find(|link| text(self.get(*link)) == bytes)
     }
 }
 
@@ -135,7 +158,7 @@ impl Names {
 /// answered (`interface_checks.rs`): not empty, `.`, or `..`, and without `/`,
 /// `:`, or white space, which would make it a path or a label. A field with
 /// no NUL holds no name. `%`, which Linux expands to a number, is refused
-/// here, where no code expands it.
+/// here, where only a new tunnel device's is expanded (`tunnel_table.rs`).
 fn valid_name(new: &Name) -> bool {
     let name = text(new);
     new.contains(&0)
@@ -176,6 +199,14 @@ pub struct List<T: Copy, const N: usize> {
     len: usize,
 }
 
+impl<T: Copy + PartialEq, const N: usize> PartialEq for List<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Copy + Eq, const N: usize> Eq for List<T, N> {}
+
 impl<T: Copy, const N: usize> List<T, N> {
     const fn new(fill: T) -> Self {
         Self { items: [fill; N], len: 0 }
@@ -183,6 +214,10 @@ impl<T: Copy, const N: usize> List<T, N> {
 
     pub fn as_slice(&self) -> &[T] {
         &self.items[..self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items[..self.len]
     }
 
     /// Put `item` at `at`, ahead of what is there. ENOBUFS when the list is full.
@@ -223,6 +258,8 @@ pub struct Address {
     /// The interface's name, or an alias such as `eth0:1`.
     pub label: Name,
     pub ip: [u8; 4],
+    /// The other end's address, whose network it is: `ip` without one.
+    pub peer: [u8; 4],
     pub mask: [u8; 4],
     /// 0.0.0.0 when the interface or the prefix has no broadcast address.
     pub broadcast: [u8; 4],
@@ -238,6 +275,7 @@ impl Address {
         link: Link::Loopback,
         label: name("lo"),
         ip: LOCALHOST,
+        peer: LOCALHOST,
         mask: [255, 0, 0, 0],
         broadcast: ANY,
         leased: false,
@@ -254,11 +292,23 @@ impl Address {
         !self.added && !text(&self.label).contains(&b':')
     }
 
-    /// The network `eth0` has a route to because of this address. The stack
-    /// delivers `lo`'s itself, and a /32 holds only the address.
-    pub fn network(&self) -> Option<([u8; 4], [u8; 4])> {
-        let routed = self.link == Link::Ethernet && self.mask != ALL_ONES;
-        routed.then(|| (masked(self.ip, self.mask), self.mask))
+    /// Whether it is the one that `eth0` has of itself, or DHCP gives it.
+    fn is_ethernets(&self) -> bool {
+        self.link == Link::Ethernet && self.own()
+    }
+
+    /// The network that its interface has a route to because of this address. The
+    /// stack delivers `lo`'s itself, and a /32 without another end holds only the
+    /// address.
+    pub fn network(&self) -> Option<(Link, [u8; 4], [u8; 4])> {
+        let alone = self.mask == ALL_ONES && self.peer == self.ip;
+        let routed = self.link != Link::Loopback && self.peer != ANY && !alone;
+        routed.then(|| (self.link, masked(self.peer, self.mask), self.mask))
+    }
+
+    /// What tells it from the others.
+    fn place(&self) -> (Link, [u8; 4], [u8; 4], [u8; 4]) {
+        (self.link, self.ip, self.peer, self.mask)
     }
 }
 
@@ -330,6 +380,7 @@ impl Route {
 /// An address packets are accepted for, and its subnet's broadcast address.
 #[derive(Clone, Copy, Debug)]
 struct Local {
+    link: Link,
     ip: [u8; 4],
     broadcast: [u8; 4],
 }
@@ -376,6 +427,8 @@ pub struct NetConfig {
     /// `lo`'s MTU, and whether it has kept `::1` under it.
     pub loopback_mtu: u32,
     pub loopback6: bool,
+    /// The tunnel devices that are up.
+    tunnels: List<Tunnel, MAX_TUNNELS>,
     locals: List<Local, MAX_ADDRESSES>,
     /// Ordered as a lookup tries them.
     hops: List<Hop, MAX_ROUTES>,
@@ -390,7 +443,8 @@ impl NetConfig {
         loopback_up: true,
         loopback_mtu: LOOPBACK_MTU,
         loopback6: true,
-        locals: List::new(Local { ip: ANY, broadcast: ANY }),
+        tunnels: List::new(Tunnel::NONE),
+        locals: List::new(Local { link: Link::Loopback, ip: ANY, broadcast: ANY }),
         hops: List::new(Hop { dst: ANY, mask: ANY, gateway: ANY, source: ANY, link: None }),
     };
 
@@ -409,6 +463,39 @@ impl NetConfig {
         u16::try_from(self.loopback_mtu).unwrap_or(u16::MAX)
     }
 
+    /// The MTU of `link`, 0 for a tunnel device that is not up.
+    pub fn mtu_by(&self, link: Link) -> u16 {
+        match link {
+            Link::Loopback => self.looped_mtu(),
+            Link::Ethernet => self.mtu,
+            Link::Tunnel(index) => self.tunnel(index).map_or(0, |tunnel| tunnel.mtu as u16),
+        }
+    }
+
+    pub fn is_up(&self, link: Link) -> bool {
+        match link {
+            Link::Loopback => self.loopback_up,
+            Link::Ethernet => self.up,
+            Link::Tunnel(index) => self.tunnel(index).is_some(),
+        }
+    }
+
+    /// The tunnel device with this index, while it is up.
+    pub fn tunnel(&self, index: u16) -> Option<&Tunnel> {
+        self.tunnels.as_slice().iter().find(|tunnel| tunnel.index == index)
+    }
+
+    /// The tunnel devices that are up.
+    pub fn tunnels(&self) -> &[Tunnel] {
+        self.tunnels.as_slice()
+    }
+
+    /// Whether `link` is a TUN that is up: it has one other end, and no neighbors to
+    /// ask for.
+    pub fn points(&self, link: Link) -> bool {
+        matches!(link, Link::Tunnel(index) if self.tunnel(index).is_some_and(|tunnel| tunnel.kind == Kind::Tun))
+    }
+
     /// True when `eth0` has an address.
     pub fn has_address(&self) -> bool {
         self.ip_addr != ANY
@@ -417,6 +504,11 @@ impl NetConfig {
     /// The interface addresses other than the loopback network's.
     pub fn own(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
         self.locals.as_slice().iter().map(|local| local.ip)
+    }
+
+    /// Those of interfaces that are up.
+    pub fn own_up(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
+        self.locals.as_slice().iter().filter(|local| self.is_up(local.link)).map(|local| local.ip)
     }
 
     /// True for an interface address other than the loopback network's.
@@ -445,12 +537,38 @@ impl NetConfig {
             .filter(|hop| hop.link.is_some())
     }
 
+    /// The interface whose address `addr` is.
+    pub fn link_of(&self, addr: [u8; 4]) -> Option<Link> {
+        self.locals.as_slice().iter().find(|local| local.ip == addr).map(|local| local.link)
+    }
+
+    /// True when `link` has an address.
+    pub fn has_address_on(&self, link: Link) -> bool {
+        self.locals.as_slice().iter().any(|local| local.link == link)
+    }
+
+    /// The first address of `link`; `eth0`'s for one without any.
+    pub fn address_on(&self, link: Link) -> [u8; 4] {
+        let local = self.locals.as_slice().iter().find(|local| local.link == link);
+        local.map_or(self.ip_addr, |local| local.ip)
+    }
+
+    /// The interface all of whose hosts `dst` is, while it is up: `eth0`'s hosts
+    /// are all that 255.255.255.255 names.
+    pub fn broadcasts_on(&self, dst: [u8; 4]) -> Option<Link> {
+        if dst == ALL_ONES || dst == LOOPBACK_BROADCAST {
+            return self.up.then_some(Link::Ethernet);
+        }
+        let local = self.locals.as_slice().iter().find(|local| dst != ANY && local.broadcast == dst);
+        local.map(|local| local.link)
+    }
+
     /// The interface a packet to `dst` leaves by, if IP output has a way to it.
     pub fn link_to(&self, dst: [u8; 4]) -> Option<Link> {
         if self.is_local(dst) {
             self.loops().then_some(Link::Loopback)
-        } else if self.up && self.is_broadcast(dst) {
-            Some(Link::Ethernet)
+        } else if let Some(link) = self.broadcasts_on(dst) {
+            Some(link)
         } else {
             self.route(dst).and_then(|hop| hop.link)
         }
@@ -495,6 +613,9 @@ pub struct Lease {
 pub struct AddressRequest {
     pub link: Link,
     pub ip: [u8; 4],
+    /// The other end's address: absent without one, and to delete one whatever
+    /// that is.
+    pub peer: Option<[u8; 4]>,
     /// Absent to delete one whatever its netmask is.
     pub mask: Option<[u8; 4]>,
     /// Absent for the one its network has.
@@ -571,6 +692,9 @@ pub struct Table {
     lease: Option<Lease>,
     config: NetConfig,
     names: Names,
+    tunnels: List<Tunnel, MAX_TUNNELS>,
+    /// The index of the tunnel device made last.
+    last_index: u16,
     /// `eth0`'s link-layer multicast list (netdevice(7) SIOCADDMULTI).
     multicast: List<[u8; 6], MAX_MULTICAST>,
 }
@@ -591,6 +715,8 @@ impl Table {
             lease: None,
             config: NetConfig::EMPTY,
             names: Names::DEFAULT,
+            tunnels: List::new(Tunnel::NONE),
+            last_index: 2,
             multicast: List::new([0; 6]),
         }
     }
@@ -603,7 +729,7 @@ impl Table {
     /// aliases' labels the same start. EPERM is the caller's to check. ENODEV
     /// unless `from` is an interface's own name, EINVAL for a name
     /// `valid_name` refuses or an alias label it would make too long, EBUSY
-    /// while the interface is up (netdevice(7)), and EEXIST for the other
+    /// while the interface is up (netdevice(7)), and EEXIST for another
     /// interface's name. Renaming to the same name is accepted and changes no name.
     pub fn rename(&mut self, from: &Name, to: &Name) -> Result<(), i32> {
         let link = self.names.exactly(from)?;
@@ -611,7 +737,7 @@ impl Table {
             return Err(EINVAL);
         }
         let to = label(to);
-        if self.names.0[link.slot()] == to {
+        if *self.names.get(link) == to {
             return Ok(());
         }
         if self.is_up(link) {
@@ -622,7 +748,7 @@ impl Table {
         }
         let new_len = text(&to).len();
         let mut relabeled = self.addresses;
-        for address in &mut relabeled.items[..relabeled.len] {
+        for address in relabeled.as_mut_slice() {
             if address.link != link {
                 continue;
             }
@@ -638,7 +764,7 @@ impl Table {
             address.label = fresh;
         }
         self.addresses = relabeled;
-        self.names.0[link.slot()] = to;
+        self.names.set(link, to);
         Ok(())
     }
 
@@ -686,6 +812,7 @@ impl Table {
         match link {
             Link::Loopback => self.loopback_up,
             Link::Ethernet => self.up,
+            Link::Tunnel(_) => self.tunnel(link).is_some_and(|tunnel| tunnel.up),
         }
     }
 
@@ -693,7 +820,19 @@ impl Table {
         match link {
             Link::Loopback => self.loopback_mtu,
             Link::Ethernet => self.mtu,
+            Link::Tunnel(_) => self.tunnel(link).map_or(0, |tunnel| tunnel.mtu),
         }
+    }
+
+    /// The netmask of an address set without one: its class's (RFC 791 3.2), or
+    /// on a device with one other end the address alone.
+    fn first_mask(&self, link: Link, ip: [u8; 4]) -> [u8; 4] {
+        if self.points(link) { ALL_ONES } else { class_mask(ip) }
+    }
+
+    /// The broadcast address of the network of `peer`, 0.0.0.0 without one.
+    fn first_broadcast(&self, link: Link, peer: [u8; 4], mask: [u8; 4]) -> [u8; 4] {
+        if self.points(link) || peer == ANY { ANY } else { broadcast_of(link, peer, mask) }
     }
 
     pub fn addresses(&self) -> &[Address] {
@@ -727,7 +866,7 @@ impl Table {
         Ok(&self.addresses.as_slice()[at])
     }
 
-    /// Give `name` the address `ip` with its class's netmask (RFC 791 3.2),
+    /// Give `name` the address `ip` with the netmask it has without one said,
     /// replacing the one it had; 0.0.0.0 removes it. Returns whether `eth0`'s own
     /// address was set, which takes it from DHCP.
     pub fn set_address(&mut self, name: &Name, ip: [u8; 4]) -> Result<bool, i32> {
@@ -762,13 +901,14 @@ impl Table {
         if at.is_none() && !takes_over {
             self.room_beside_a_lease()?;
         }
-        let mask = class_mask(ip);
+        let mask = self.first_mask(link, ip);
         let address = Address {
             link,
             label,
             ip,
+            peer: ip,
             mask,
-            broadcast: broadcast_of(link, ip, mask),
+            broadcast: self.first_broadcast(link, ip, mask),
             leased: false,
             added: false,
         };
@@ -790,8 +930,8 @@ impl Table {
     /// Add an address beside those the interface has, for the network with its
     /// netmask.
     pub fn add_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
-        let AddressRequest { link, ip, mask, broadcast, label } = *request;
-        let mask = mask.unwrap_or(ALL_ONES);
+        let AddressRequest { link, ip, mask, broadcast, label, peer } = *request;
+        let (mask, peer) = (mask.unwrap_or(ALL_ONES), peer.unwrap_or(ip));
         if ip[0] == 0 || ip[0] >= 224 || !contiguous(mask) {
             return Err(EINVAL);
         }
@@ -799,12 +939,12 @@ impl Table {
         if self.names.of(&label)? != link {
             return Err(EINVAL);
         }
-        if self.addresses().iter().any(|old| (old.link, old.ip, old.mask) == (link, ip, mask)) {
+        if self.addresses().iter().any(|old| old.place() == (link, ip, peer, mask)) {
             return Err(EEXIST);
         }
         self.room_beside_a_lease()?;
-        let broadcast = broadcast.unwrap_or(broadcast_of(link, ip, mask));
-        let address = Address { link, label, ip, mask, broadcast, leased: false, added: true };
+        let broadcast = broadcast.unwrap_or(self.first_broadcast(link, peer, mask));
+        let address = Address { link, label, ip, peer, mask, broadcast, leased: false, added: true };
         self.room_for_address(&address, None)?;
         self.addresses.place(self.addresses.len, address)?;
         self.connect(address);
@@ -816,8 +956,9 @@ impl Table {
     /// is left out stays as it is. EOPNOTSUPP for another label: whose address
     /// it is follows from that.
     pub fn replace_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
-        let place = (request.link, request.ip, request.mask.unwrap_or(ALL_ONES));
-        let at = self.addresses().iter().position(|old| (old.link, old.ip, old.mask) == place);
+        let peer = request.peer.unwrap_or(request.ip);
+        let place = (request.link, request.ip, peer, request.mask.unwrap_or(ALL_ONES));
+        let at = self.addresses().iter().position(|old| old.place() == place);
         let address = &mut self.addresses.items[at.ok_or(EADDRNOTAVAIL)?];
         if request.label.is_some_and(|name| label(&name) != address.label) {
             return Err(EOPNOTSUPP);
@@ -833,6 +974,7 @@ impl Table {
         let wanted = |address: &Address| {
             (address.link, address.ip) == (request.link, request.ip)
                 && request.mask.is_none_or(|mask| mask == address.mask)
+                && request.peer.is_none_or(|peer| peer == address.peer)
                 && request.label.is_none_or(|name| label(&name) == address.label)
         };
         let at = self.addresses().iter().position(wanted).ok_or(EADDRNOTAVAIL)?;
@@ -843,7 +985,7 @@ impl Table {
         }
         self.remove_address(at);
         self.refresh();
-        Ok(address.link == Link::Ethernet && address.own())
+        Ok(address.is_ethernets())
     }
 
     pub fn set_netmask(&mut self, name: &Name, mask: [u8; 4]) -> Result<(), i32> {
@@ -856,13 +998,31 @@ impl Table {
         }
         let at = self.position(name).ok_or(EADDRNOTAVAIL)?;
         self.room_for_address(&Address { mask, ..address }, Some(at))?;
-        let derived = address.broadcast == broadcast_of(address.link, address.ip, address.mask);
+        let derived = address.broadcast == self.first_broadcast(address.link, address.peer, address.mask);
         self.addresses.remove(at);
         self.disconnect(address);
         address.mask = mask;
         if derived {
-            address.broadcast = broadcast_of(address.link, address.ip, mask);
+            address.broadcast = self.first_broadcast(address.link, address.peer, mask);
         }
+        self.addresses.place(at, address)?;
+        self.connect(address);
+        self.refresh();
+        Ok(())
+    }
+
+    /// SIOCSIFDSTADDR: the address at the other end of `name`'s, whose network the
+    /// interface then has its route to. With 0.0.0.0 it has none.
+    pub fn set_destination(&mut self, name: &Name, peer: [u8; 4]) -> Result<(), i32> {
+        let mut address = *self.address(name)?;
+        if address.link == Link::Loopback {
+            return Err(EOPNOTSUPP);
+        }
+        let at = self.position(name).ok_or(EADDRNOTAVAIL)?;
+        self.room_for_address(&Address { peer, ..address }, Some(at))?;
+        self.addresses.remove(at);
+        self.disconnect(address);
+        address.peer = peer;
         self.addresses.place(at, address)?;
         self.connect(address);
         self.refresh();
@@ -906,6 +1066,7 @@ impl Table {
                 self.loopback6 = up && self.loopback_mtu >= super::ipv6::MIN_MTU as u32;
             }
             Link::Ethernet => self.up = up,
+            Link::Tunnel(_) => self.tunnel_mut(link).ok_or(ENODEV)?.up = up,
         }
         if up {
             let addresses = self.addresses;
@@ -927,6 +1088,7 @@ impl Table {
         let valid = match link {
             Link::Loopback => mtu <= LOOPBACK_MOST,
             Link::Ethernet => (MIN_MTU..=MAX_MTU).contains(&mtu),
+            Link::Tunnel(_) => self.tunnel(link).is_some_and(|tunnel| (MIN_MTU..=tunnel.kind.most()).contains(&mtu)),
         };
         if !valid {
             return Err(EINVAL);
@@ -944,6 +1106,7 @@ impl Table {
                 }
             }
             Link::Ethernet => self.mtu = mtu,
+            Link::Tunnel(_) => self.tunnel_mut(link).ok_or(ENODEV)?.mtu = mtu,
         }
         self.refresh();
         Ok(())
@@ -1058,6 +1221,7 @@ impl Table {
                     link: Link::Ethernet,
                     label: *self.names.get(Link::Ethernet),
                     ip: lease.ip,
+                    peer: lease.ip,
                     mask: lease.mask,
                     broadcast: broadcast_of(Link::Ethernet, lease.ip, lease.mask),
                     leased: true,
@@ -1143,8 +1307,7 @@ impl Table {
     }
 
     fn own_address(&self) -> Option<usize> {
-        let own = |address: &Address| address.link == Link::Ethernet && address.own();
-        self.addresses().iter().position(own)
+        self.addresses().iter().position(Address::is_ethernets)
     }
 
     fn has_own_address(&self) -> bool {
@@ -1169,7 +1332,7 @@ impl Table {
     /// Whether the route to the network of `address`, in place of the one at
     /// `replacing`, fits. `eth0`'s own address has a slot kept for it.
     fn room_for_address(&self, address: &Address, replacing: Option<usize>) -> Result<(), i32> {
-        if address.own() || address.network().is_none() {
+        if address.is_ethernets() || address.network().is_none() {
             return Ok(());
         }
         self.room_for_route(replacing)
@@ -1182,12 +1345,13 @@ impl Table {
         let connected = |route: &Route| {
             route.gateway == ANY
                 && route.metric == 0
-                && route.link == Some(Link::Ethernet)
-                && self.addresses().iter().any(|a| a.network() == Some((route.dst, route.mask)))
+                && route.link.is_some_and(|link| {
+                    self.addresses().iter().any(|a| a.network() == Some((link, route.dst, route.mask)))
+                })
         };
         let by_hand = self.routes().iter().filter(|route| !route.leased && !connected(route));
         let aliases = self.addresses().iter().enumerate().filter(|(at, address)| {
-            !address.own() && address.network().is_some() && Some(*at) != replacing
+            !address.is_ethernets() && address.network().is_some() && Some(*at) != replacing
         });
         if by_hand.count() + aliases.count() + 1 > MAX_ROUTES - LEASE_ROUTES {
             return Err(ENOBUFS);
@@ -1203,37 +1367,36 @@ impl Table {
     /// Add the route to `address`'s own network, unless the interface is down
     /// or another address brought it, as far as there is room.
     fn connect(&mut self, address: Address) {
-        let Some((dst, mask)) = address.network().filter(|_| self.up) else {
+        let Some((link, dst, mask)) = address.network().filter(|_| self.is_up(address.link)) else {
             return;
         };
-        if self.connected(dst, mask).is_none() {
+        if self.connected(link, dst, mask).is_none() {
             let _ = self.insert_route(Route {
                 dst,
                 mask,
-                link: Some(Link::Ethernet),
+                link: Some(link),
                 leased: address.leased,
                 ..Route::EMPTY
             });
         }
     }
 
-    fn connected(&self, dst: [u8; 4], mask: [u8; 4]) -> Option<usize> {
+    fn connected(&self, link: Link, dst: [u8; 4], mask: [u8; 4]) -> Option<usize> {
         self.routes().iter().position(|route| {
-            (route.dst, route.mask, route.gateway, route.metric) == (dst, mask, ANY, 0)
-                && route.link == Some(Link::Ethernet)
+            (route.dst, route.mask, route.gateway, route.metric) == (dst, mask, ANY, 0) && route.link == Some(link)
         })
     }
 
     /// Undo `connect` for an address already out of the table, unless another
     /// address is on the same network.
     fn disconnect(&mut self, address: Address) {
-        let Some((dst, mask)) = address.network() else {
+        let Some((link, dst, mask)) = address.network() else {
             return;
         };
-        let Some(at) = self.connected(dst, mask) else {
+        let Some(at) = self.connected(link, dst, mask) else {
             return;
         };
-        let other = self.addresses().iter().find(|other| other.network() == Some((dst, mask)));
+        let other = self.addresses().iter().find(|other| other.network() == address.network());
         match other.map(|other| other.leased) {
             Some(leased) => self.routes.items[at].leased = leased,
             None => {
@@ -1242,15 +1405,13 @@ impl Table {
         }
     }
 
-    /// Remove an address and the route to its network. `eth0`'s last address
-    /// takes the rest of its routes along.
+    /// Remove an address and the route to its network. An interface's last address
+    /// takes the rest of its routes along; `lo` keeps those.
     fn remove_address(&mut self, at: usize) {
         let address = self.addresses.remove(at);
         self.disconnect(address);
-        if address.link == Link::Ethernet
-            && !self.addresses().iter().any(|other| other.link == Link::Ethernet)
-        {
-            self.routes.retain(|route| route.link != Some(Link::Ethernet));
+        if address.link != Link::Loopback && !self.addresses().iter().any(|other| other.link == address.link) {
+            self.routes.retain(|route| route.link != Some(address.link));
         }
     }
 
@@ -1269,15 +1430,25 @@ impl Table {
             loopback6: self.loopback6,
             ..NetConfig::EMPTY
         };
+        for tunnel in self.tunnels.as_slice().iter().filter(|tunnel| tunnel.up) {
+            let _ = config.tunnels.place(config.tunnels.len, *tunnel);
+        }
         let visible = |address: &&Address| leased || !address.leased;
         for address in self.addresses().iter().filter(visible) {
             if address.link == Link::Ethernet && config.ip_addr == ANY {
                 config.ip_addr = address.ip;
             }
             if address.ip[0] != 127 {
-                let broadcast = if self.up { address.broadcast } else { ANY };
+                let broadcast = match address.broadcast {
+                    _ if !self.is_up(address.link) => ANY,
+                    // It says that it has none, and as on Linux takes what is to all.
+                    ANY if self.points(address.link) && address.peer != ANY => {
+                        broadcast_of(address.link, address.peer, address.mask)
+                    }
+                    broadcast => broadcast,
+                };
                 let at = config.locals.len;
-                let _ = config.locals.place(at, Local { ip: address.ip, broadcast });
+                let _ = config.locals.place(at, Local { link: address.link, ip: address.ip, broadcast });
             }
         }
         for route in self.routes().iter().filter(|route| leased || !route.leased) {
@@ -1292,7 +1463,7 @@ impl Table {
                 .filter(|address| Some(address.link) == route.link);
             let first = on_link.clone().next();
             let source = on_link
-                .find(|address| in_subnet(via, masked(address.ip, address.mask), address.mask))
+                .find(|address| in_subnet(via, masked(address.peer, address.mask), address.mask))
                 .or(first)
                 .map_or(ANY, |address| address.ip);
             let at = config.hops.len;
