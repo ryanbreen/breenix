@@ -4392,6 +4392,17 @@ const OPAQUE_THREAD_STATE_STORES: &[(&str, &str, usize)] = &[
     // A TCP socket's own state machine (`TcpSockState`), whose every change is
     // this one store; no thread's state is involved. The value is a parameter.
     ("kernel/src/socket/tcp.rs", "impl Inner::fn enter", 1),
+    // What is known of a neighbor's hardware address (`neighbors::State`), set
+    // by hand for IPv4 and IPv6. The receiver is a local that points into the
+    // table of neighbors.
+    ("kernel/src/net/arp.rs", "fn set", 1),
+    ("kernel/src/net/ndisc.rs", "impl Ndisc::fn set_neighbor", 1),
+    // The trial of an Ethernet port's new setting (`mii::State`). Each store is
+    // the next state that its one transition function gives back. The type is an
+    // enum, and the field resolver follows structs alone.
+    ("kernel/src/net/mii.rs", "impl Keeper::fn change", 3),
+    ("kernel/src/net/mii.rs", "impl Keeper::fn link", 1),
+    ("kernel/src/net/mii.rs", "impl Keeper::fn turn", 1),
     // The #647 departure probe restores the state it snapshotted rather than
     // naming a variant, so its restore is an opaque store by construction. It is
     // the census's first non-fixture row: the probe is boot-test wiring, which
