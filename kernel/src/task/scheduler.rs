@@ -3804,8 +3804,13 @@ impl Scheduler {
         // later pass finds nothing left.
         let keep_ticks = || {
             #[cfg(target_arch = "aarch64")]
-            tickless::hold();
+            {
+                tickless::hold();
+                leave_to_reclaim();
+            }
         };
+        #[cfg(target_arch = "aarch64")]
+        TO_RECLAIM.swap(false, Ordering::AcqRel);
         let mut freed = alloc::vec::Vec::new();
         if freed.try_reserve(self.unpinned_free.len()).is_err() {
             keep_ticks();
@@ -8909,7 +8914,25 @@ fn reclaim_terminated_threads_from_idle_pass() {
     crate::per_cpu::preemption_release();
 }
 
+/// ARM64: a thread has ended, or a pass left one. A pass takes this before it looks, so
+/// one that ends meanwhile has the next pass look again.
+#[cfg(target_arch = "aarch64")]
+static TO_RECLAIM: AtomicBool = AtomicBool::new(false);
+
+/// ARM64: have the next pass of `reclaim_terminated_threads` look.
+#[cfg(target_arch = "aarch64")]
+pub fn leave_to_reclaim() {
+    TO_RECLAIM.store(true, Ordering::Release);
+}
+
 pub fn reclaim_terminated_threads() {
+    // Each pass of an idle CPU comes here, and each switch by a thread. The whole
+    // scheduler's lock, which every other CPU's switches and wakes wait for, is for when
+    // there is something to reclaim.
+    #[cfg(target_arch = "aarch64")]
+    if !TO_RECLAIM.load(Ordering::Acquire) {
+        return;
+    }
     // Between the harvest and the release, the harvested threads are held only
     // on this caller's stack, so the caller keeps its CPU until it has freed
     // them. x86 resumes idle at its entry point after a dispatch, abandoning the
