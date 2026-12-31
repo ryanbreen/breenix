@@ -23,7 +23,7 @@ use super::router6::{self, Hop};
 use super::{arp, bond, control, inet6, ndisc, notices, ports, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
-    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
+    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, ENOMEM, EOPNOTSUPP,
 };
 
 /// The flag of a link whose carrier is there, which 16 bits do not hold.
@@ -224,14 +224,18 @@ fn refusal((errno, why): bonding::Refused) -> Refusal {
 }
 
 /// The options that `ask` has for a bond, in its order.
-fn bond_options(ask: &LinkRequest) -> Vec<bonding::Change> {
-    ask.options.iter().flatten().copied().collect()
+fn bond_options(ask: &LinkRequest) -> Result<Vec<bonding::Change>, i32> {
+    let options = ask.options.iter().flatten().copied();
+    let mut list = Vec::new();
+    list.try_reserve_exact(options.clone().count()).map_err(|_| ENOMEM)?;
+    list.extend(options);
+    Ok(list)
 }
 
 /// Make the bond that `ask` describes, and set what else it asks for.
 fn make_bond(ask: &LinkRequest) -> Result<(), Refusal> {
     let name = ask.name.unwrap_or([0; interface::IFNAMSIZ]);
-    let link = bond::make(&name, &bond_options(ask)).map_err(refusal)?;
+    let link = bond::make(&name, &bond_options(ask)?).map_err(refusal)?;
     // There is none that is half as it was asked for.
     set(&LinkRequest { index: link.index(), name: None, sort: Sort::Any, ..*ask }, link).inspect_err(|_| {
         let _ = bond::remove(link);
@@ -257,7 +261,7 @@ fn set_link(request: &Request) -> Result<(), Refusal> {
 fn set(ask: &LinkRequest, link: Link) -> Result<(), Refusal> {
     match ask.sort {
         Sort::Any => {}
-        Sort::Bond => bond::change(link, &bond_options(ask)).map_err(refusal)?,
+        Sort::Bond => bond::change(link, &bond_options(ask)?).map_err(refusal)?,
         _ => return Err(unsupported("Only a bond's options can be set here")),
     }
     let devices = control::devices();

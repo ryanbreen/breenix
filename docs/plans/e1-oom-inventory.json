@@ -698,6 +698,17 @@
    ]
   },
   {
+   "file": "kernel/src/drivers/bcm5720/mod.rs",
+   "owner": "E1-19",
+   "error": "an error from the port's start",
+   "rollback": "before the controller is told of a page; the pages that it has got go back",
+   "functions": [
+    "DmaPage::several"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures one entry for each page before the pushes."
+  },
+  {
    "file": "kernel/src/drivers/block_wait.rs",
    "owner": "E1-18",
    "error": "no allocation: Waiters::push links a waiter pinned on the writer's stack into the intrusive admission list",
@@ -850,6 +861,17 @@
    ],
    "status": "converted",
    "reason": "DEV-71: the driver checks the reported buffer count against the existing packet staging limit because every negotiated frame fits that limit. Fragment staging needs no heap allocation."
+  },
+  {
+   "file": "kernel/src/drivers/virtio/net_mmio.rs",
+   "owner": "E1-16",
+   "error": "an error from the driver's start",
+   "rollback": "The device is told that the driver has failed before any queue is made",
+   "functions": [
+    "init_device"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures one entry for each queue pair before the extend."
   },
   {
    "file": "kernel/src/drivers/virtio/pci_transport.rs",
@@ -5396,6 +5418,17 @@
    "reason": "No heap allocation: Message::push copies into the message's own array, which has room for the longest message made here."
   },
   {
+   "file": "kernel/src/net/dhcp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "The read fails before any of the file reaches the reader",
+   "functions": [
+    "show"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures 512 bytes for each port before its thirteen lines, which are shorter than that at their longest."
+  },
+  {
    "file": "kernel/src/net/arp.rs",
    "owner": "E1-16",
    "error": "ENOMEM",
@@ -5427,6 +5460,18 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the header, payload and padding before the resize, extend and padding pushes fill it. ARP no longer calls it: arp_frame builds its 60-byte frames on the stack."
+  },
+  {
+   "file": "kernel/src/net/ethtool.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before anything is copied to the caller",
+   "functions": [
+    "Record::new",
+    "record"
+   ],
+   "status": "converted",
+   "reason": "Record::new reserves the length of its parts exactly before the extends. record reserves the names, or the counters, that it adds behind those."
   },
   {
    "file": "kernel/src/net/icmp.rs",
@@ -5597,6 +5642,17 @@
    ],
    "status": "converted",
    "reason": "Each push follows a try_reserve of one row, and the first refusal ends the pushes."
+  },
+  {
+   "file": "kernel/src/net/rtnetlink.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the bond is made or changed",
+   "functions": [
+    "bond_options"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures one entry for each option of the request before the extend. It was a collect, whose growth had no refusal."
   },
   {
    "file": "kernel/src/net/socket_rows.rs",
@@ -8541,6 +8597,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the most neighbors that a link has, and extend takes no more than those."
+  },
+  {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "The read fails before any of the file reaches the reader",
+   "functions": [
+    "proc_dhcp6"
+   ],
+   "status": "converted",
+   "reason": "try_reserve secures the longest text of a port, 80 bytes for each of its lines, before the first of them."
   },
   {
    "file": "kernel/src/net/mod.rs",
