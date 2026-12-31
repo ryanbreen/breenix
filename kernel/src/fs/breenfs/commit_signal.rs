@@ -21,6 +21,19 @@ pub struct CommitSignal {
 #[cfg(test)]
 std::thread_local! {
     static INTERRUPTS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    static ENDS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+/// Host checks: whether a signal that ends the process is pending for this thread.
+#[cfg(test)]
+pub fn set_process_ends(ends: bool) {
+    ENDS.with(|slot| slot.set(ends));
+}
+/// Whether a signal that ends the calling process is pending. Called with no lock held.
+pub fn process_ends() -> bool {
+    #[cfg(test)]
+    return ENDS.with(core::cell::Cell::get);
+    #[cfg(not(test))]
+    crate::syscall::ending_signal_pending()
 }
 /// Host checks: end this thread's next `count` commit waits with EINTR.
 #[cfg(test)]

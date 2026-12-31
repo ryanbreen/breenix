@@ -42,14 +42,20 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// `min` = min(max(128, frames / 1024), frames / 16), `low` = 5/4 and
-    /// `high` = 3/2 of it. The frames / 16 term keeps a small zone usable.
+    /// `min` = min(max(128, frames / 1024), frames / 16). The frames / 16 term
+    /// keeps a small zone usable. `low` and `high` lie one and two steps above
+    /// `min`; a step is max(min / 4, frames / 512), 8 MiB of a 4 GiB zone. The
+    /// page daemon is called at `low`, and the writer of a large file takes the
+    /// frames down to `min` while the daemon starts.
     pub fn for_frames(frames: u64) -> Self {
-        Self::from_min((frames / 1024).max(128).min(frames / 16))
+        Self::with_aside(frames, 0)
     }
 
-    fn from_min(min: u64) -> Self {
-        Self { min, low: min * 5 / 4, high: min * 3 / 2 }
+    fn with_aside(frames: u64, aside: u64) -> Self {
+        let least = (frames / 1024).max(128).min(frames / 16);
+        let min = least + aside;
+        let step = (least / 4).max(frames / 512);
+        Self { min, low: min + step, high: min + 2 * step }
     }
 }
 
@@ -67,8 +73,10 @@ pub struct Zone {
     reserve: u64,
     /// The part of `min` that only `Paging` requests may take (`set_aside`).
     aside: u64,
-    /// Set when free frames cross below `low`, cleared at `high` (5.3); E3's
-    /// page daemon will wait on it.
+    /// Set when free frames cross below `low`, cleared at `high` (5.3), both
+    /// counted without the fallback reserve: a request that falls back is
+    /// refused at `min` plus the reserve, and the page daemon, which waits on
+    /// this, has to run before that.
     pressure: bool,
 }
 
@@ -90,7 +98,7 @@ impl Zone {
     pub fn set_aside(&mut self, frames: u64) -> u64 {
         let present = self.buddy.present_frames();
         self.aside = frames.min(present / 16);
-        self.marks = Watermarks::from_min(Watermarks::for_frames(present).min + self.aside);
+        self.marks = Watermarks::with_aside(present, self.aside);
         self.note_level();
         self.aside
     }
@@ -136,7 +144,7 @@ impl Zone {
     }
 
     fn note_level(&mut self) {
-        let free = self.buddy.free_frames();
+        let free = self.buddy.free_frames().saturating_sub(self.reserve);
         if free < self.marks.low {
             self.pressure = true;
         } else if free >= self.marks.high {

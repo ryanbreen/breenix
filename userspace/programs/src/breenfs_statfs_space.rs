@@ -7,7 +7,8 @@
 //! reserve, or 4 * H on a volume holding one ROOT, where the free blocks that
 //! hold no COW node do not count either (docs/fs/breenfs-design.md 2.8). Each
 //! subtraction here is checked: a count below its reserve, hold, or charge is
-//! a failure, not a clamped count.
+//! a failure, not a clamped count. What the next small change needs beside its data
+//! comes off too, down to 0.
 
 /// The state row's inputs to statfs's available count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +20,9 @@ pub struct SpaceInputs {
     pub charged: u64,
     /// The cleanup service's part of `charged`, counted apart from it.
     pub service: u64,
+    /// What the next small change reserves beside its data, and what the two
+    /// commits take of the PENDING that they bring back.
+    pub beside: u64,
     /// The open transaction's FREE blocks, its FREE COW units and the hold H,
     /// on a volume holding one ROOT.
     pub single_root: Option<SingleRoot>,
@@ -58,6 +62,7 @@ impl SpaceInputs {
             reserve: field("reserve_blocks=")?,
             charged: field("charged_blocks=")?,
             service: field("service_blocks=")?,
+            beside: field("beside_blocks=")?,
             single_root,
         })
     }
@@ -86,6 +91,7 @@ impl SpaceInputs {
         (self.free + self.pending).checked_sub(kept)
             .and_then(|left| left.checked_sub(self.charged))
             .and_then(|left| left.checked_sub(pieces))
+            .map(|left| left.saturating_sub(self.beside))
             .ok_or_else(|| format!("free blocks are below the room kept back and charge: {self:?}"))
     }
 }

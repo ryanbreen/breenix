@@ -16,9 +16,10 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 const PAGE: usize = 4096;
 
-/// Frames a reclaim asks for beyond the shortfall: the floor of the per-CPU
-/// batch (5.4), since no per-CPU cache exists before E1-8.
-pub const RECLAIM_BATCH_FRAMES: usize = 8;
+/// Frames a reclaim asks for beyond the shortfall: the most of a per-CPU batch
+/// (5.4). Each reclaim first drains every CPU's magazines and page caches, which
+/// costs more than the frames of a small batch are worth.
+pub const RECLAIM_BATCH_FRAMES: usize = 64;
 
 /// What an allocation may do to meet a request (the table in 6.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

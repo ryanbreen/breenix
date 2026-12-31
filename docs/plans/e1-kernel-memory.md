@@ -686,8 +686,7 @@ source (`main_aarch64.rs:878-899`), and into `/proc/breenix/kmem` once it exists
 
 - Each zone has `min`, `low` and `high`:
   - `min` = min(max(128 frames, zone frames / 1024), zone frames / 16);
-  - `low` = 5/4 of `min`;
-  - `high` = 3/2 of `min`.
+  - `low` = `min` plus one step, and `high` = `min` plus two; a step is max(`min` / 4, zone frames / 512).
   They are computed from the zone's size at boot, with no upper constant. The zone / 16 term keeps a small
   zone usable: without it, a 1 MiB `DMA32` zone (256 frames) would hold half of itself as `min`. With it,
   `min` is 16 frames, and `high` stays under 1/10 of the zone for each zone size.
@@ -696,8 +695,9 @@ source (`main_aarch64.rs:878-899`), and into `/proc/breenix/kmem` once it exists
   reserve) before failing.
 - A thread that moves pages between memory and swap, or commits a BreenFS mount, may use all of `min`, once,
   after its ordinary attempt was refused (`Ctx::Paging`, docs/devices/swap.md).
-- Crossing `low` sets the zone's pressure flag, which E3's page daemon will wait on. In E1 the slow path
-  reads it.
+- Crossing `low` sets the zone's pressure flag, which E3's page daemon waits on, and reaching `high` clears
+  it. Both count the free frames without `DMA32`'s fallback reserve (5.2): a request that falls back is
+  refused at `min` plus the reserve, so the daemon has to be called above that.
 
 ### 5.4 Per-CPU page caches
 
@@ -1045,8 +1045,9 @@ The slow path is entered when a zone would go below `min`, or when a layer canno
    - their span arenas' retained empty span (6.4), which is unmapped onto the pending-flush list.
 3. Return depot surplus to slabs and empty slabs to the page layer (the slab shrinker, first in 7.3), so
    that magazine rounds drained in step 2 become free frames.
-4. Run the remaining registered shrinkers in cost order (7.3), asking for the shortfall plus `batch`. Stop
-   as soon as the target is met.
+4. Run the remaining registered shrinkers in cost order (7.3), asking for the shortfall plus 64 frames
+   (`RECLAIM_BATCH_FRAMES`), so that steps 1 and 2 are not paid for again a few frames later. Stop as soon
+   as the target is met.
 5. Retry the allocation once.
 6. Return `AllocError`.
 
@@ -1744,8 +1745,8 @@ E1-4 implementation decisions (DEV-39(2)):
   E1-4 code path can drain or flush.
 - `AllocError` is `HeapExhausted` or `Refused`. The fixed heap is E1-4's only failing layer; `NoFrames { zone, order }`
   and `NoVa { window }` arrive with E1-8's zones and E1-5's windows, and E1-9 retires `HeapExhausted`.
-- The reclaim target is the request's frames plus 8, the floor of 5.4's batch, because no per-CPU batch exists
-  before E1-8.
+- The reclaim target was the request's frames plus 8, the floor of 5.4's batch, because no per-CPU batch
+  existed before E1-8. It is now the request's frames plus 64 (7.2).
 - The OOM record runs on both architectures with the cause, context, reserve, reclaim and frame counts. Zone, order
   and watermark fields wait for E1-8's zones. The `OOM_FRAME` caller walk stays x86-only, because the ARM64 kernel is
   not built with forced frame pointers.

@@ -46,15 +46,46 @@ pub fn single_root_available(image: Vec<u8>, outstanding: u64) -> u64 {
     free.saturating_sub(reserve).saturating_sub(outstanding).min(unit_blocks)
 }
 
-/// `f_bavail` with no grant outstanding: what two commits bring back counts,
-/// and FREE blocks that hold no unit do not.
-pub fn single_root_bavail(image: Vec<u8>) -> u64 {
+/// The blocks that the next small change reserves beside its data (2.8): in
+/// both trees, for the first bytes of an empty file or for a new name.
+pub fn small_change(image: Vec<u8>) -> u64 {
     let device = Image(image);
-    let (free, _, units, hold) = space(&device);
     let sb = recover::recover(&device, false).unwrap();
-    let pending: u64 = recover::space_items(&DeviceStore(&device), &sb).unwrap().into_iter()
+    let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+    let height = u64::from(files.root_pointer().level);
+    let (space_height, space_nodes) = files.space_geometry();
+    let (bytes, name) = (6 * height + 10, 10 * height + 3);
+    4 * (bytes.max(name) + 2 * space_nodes + space_height)
+}
+
+/// The PENDING blocks of `image`, and those of them that are not offered (2.8): what
+/// is left of each range beside its whole nodes, and what the two commits which bring
+/// them back take for their own copies of SPACE.
+pub fn pending(image: Vec<u8>) -> (u64, u64) {
+    let device = Image(image);
+    let sb = recover::recover(&device, false).unwrap();
+    let (height, nodes) = Files::new(DeviceStore(&device), &sb, 1, false).unwrap().space_geometry();
+    let ranges: Vec<u64> = recover::space_items(&DeviceStore(&device), &sb).unwrap().into_iter()
         .filter(|(key, _)| key.item_type == format::PENDING)
         .map(|(_, bytes)| Pending::decode(&bytes).unwrap().length)
-        .sum();
+        .collect();
+    let changes = 4 * ranges.len() as u64 + 2 * 4;
+    let copies = (changes * (height + 1)).min(2 * (2 * nodes + height));
+    let blocks: u64 = ranges.iter().sum();
+    let in_nodes: u64 = ranges.iter().map(|length| length / 4 * 4).sum();
+    (blocks, blocks - in_nodes + in_nodes.min(4 * copies))
+}
+
+/// `f_bavail` with no grant outstanding.
+pub fn single_root_bavail(image: Vec<u8>) -> u64 {
+    let taken = pending(image.clone()).1;
+    single_root_room(image.clone()).saturating_sub(small_change(image) + taken)
+}
+
+/// The room for data and what it needs beside it: what two commits bring back
+/// counts, and FREE blocks that hold no unit do not.
+pub fn single_root_room(image: Vec<u8>) -> u64 {
+    let pending = pending(image.clone()).0;
+    let (free, _, units, hold) = space(&Image(image));
     (free + pending).saturating_sub(4 * hold).saturating_sub(free - 4 * units)
 }

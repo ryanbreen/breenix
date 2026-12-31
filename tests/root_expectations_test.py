@@ -136,19 +136,23 @@ fn main() {{
     assert!(!breenfs.cookies_match(&[1, 2, 3, 4, 6], 4096, 3));
     assert!(!breenfs.cookies_match(&[0, 2, 3], 4096, 1));
     // Design 2.8: total/200, clamped to 16 MiB..1 GiB, plus outstanding grants.
-    let available = |free, total, charged| SpaceInputs {{
+    let available_less = |beside, free, total, charged| SpaceInputs {{
         durable_generation: 1,
         free,
         pending: 0,
         reserve: breenfs.reserve_blocks(total),
         charged,
         service: 0,
+        beside,
         single_root: None,
     }}.available();
+    let available = |free, total, charged| available_less(0, free, total, charged);
     assert_eq!(available(8000, 16384, 17), Ok(3887));
     assert_eq!(available(100000, 10000000, 7), Ok(49993));
     assert_eq!(available(1000000, 100000000, 0), Ok(737856));
     assert!(available(4095, 16384, 0).is_err());
+    assert_eq!(available_less(100, 8000, 16384, 17), Ok(3787));
+    assert_eq!(available_less(100, 4150, 16384, 17), Ok(0));
     assert!(breenfs.inode_capacity(0, 0));
     assert!(!breenfs.inode_capacity(100, 90));
     // Design 2.1: filesystem identity, also required for a contained FIFO.

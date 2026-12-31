@@ -566,6 +566,54 @@ fn ordinary_requests_stop_at_min_atomic_ones_at_half_and_paging_ones_at_none() {
     assert_eq!(world.zones.zone(DMA32).free_frames(), 0);
 }
 
+/// Defect: a request that falls back to `DMA32` is refused at `min` plus the
+/// reserve, and the zone came under pressure at 5/4 of `min`, below that. The page
+/// daemon never ran, and the writer of a large file freed each page by itself.
+#[test]
+fn a_zone_is_under_pressure_before_it_refuses_a_request_that_falls_back() {
+    let world = World::new(&[(GIB, GIB + 64 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 4096, Mobility::Movable);
+    world.seed(NORMAL, BASE + 4096, BASE + 8192, Mobility::Movable);
+    world.seal(1 << 18);
+    let zone = world.zones.zone(DMA32);
+    let (marks, reserve) = (zone.marks(), zone.reserve_frames());
+    drop(zone);
+    assert!(marks.min + reserve > marks.high, "the reserve is above the watermarks");
+    let mut called = None;
+    let mut taken = Vec::new();
+    while let Ok((pfn, id)) = zone::alloc_block(&world.map, &world.zones, Want::Any, 0, Mobility::Movable, Ctx::Normal) {
+        if id == DMA32 {
+            taken.push(pfn);
+        }
+        let zone = world.zones.zone(DMA32);
+        if zone.pressure() && called.is_none() {
+            called = Some(zone.free_frames());
+        }
+    }
+    assert_eq!(called, Some(marks.low + reserve - 1), "the free frames at which the daemon is called");
+    // It is content where requests that fall back have room again.
+    let mut free = world.zones.zone(DMA32).free_frames();
+    for pfn in taken {
+        let mut zone = world.zones.zone(DMA32);
+        if !zone.pressure() {
+            break;
+        }
+        zone.free(&world.map, pfn, 0);
+        free = zone.free_frames();
+    }
+    assert_eq!(free, marks.high + reserve);
+}
+
+/// Between the page daemon's call and the first refusal lies a 512th of the zone
+/// at least: 8 MiB of 4 GiB, a few milliseconds of a fast writer. It was 1 MiB.
+#[test]
+fn the_page_daemon_has_a_part_of_the_zone_to_start_in() {
+    for frames in [256, 16_384, 1 << 20, 1 << 24] {
+        let marks = Watermarks::for_frames(frames);
+        assert!(marks.low - marks.min >= frames / 512 && marks.high - marks.low >= frames / 512, "{frames}: {marks:?}");
+    }
+}
+
 /// The zones as `frame_allocator::only_aside_is_left` sees them.
 fn levels(world: &World) -> [zone::Level; 2] {
     [DMA32, NORMAL].map(|id| {

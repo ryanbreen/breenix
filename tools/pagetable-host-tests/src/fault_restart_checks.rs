@@ -620,6 +620,9 @@ struct Shortage {
     nobody_left: Cell<u64>,
     /// What is free when the fault finds that it is not enough goes to others.
     taken: bool,
+    /// The frames that come free after so many pauses.
+    coming: Cell<(u32, u64)>,
+    clock: Cell<u64>,
 }
 
 impl Shortage {
@@ -676,12 +679,24 @@ impl oom_score::Turn for &Shortage {
     fn endings(&mut self) -> u64 {
         self.endings.get()
     }
+    fn now(&mut self) -> u64 {
+        self.clock.get()
+    }
     fn is_coming(&mut self) -> bool {
+        self.coming.get().0 != 0
+    }
+    fn came_free(&mut self) -> bool {
         false
     }
-    fn wait(&mut self) -> bool {
+    fn pause(&mut self) {
         self.waits.set(self.waits.get() + 1);
-        false
+        let (pauses, frames) = self.coming.get();
+        // A turn that waits for nothing in particular waits for as long as it may.
+        self.clock.set(self.clock.get() + if pauses == 0 { oom_score::SOON_NS } else { 2_000_000 });
+        self.coming.set((pauses.saturating_sub(1), frames));
+        if pauses == 1 {
+            self.free.set(self.free.get() + frames);
+        }
     }
     fn end_one(&mut self) -> bool {
         let Some(gone) = self.others.borrow_mut().pop() else {
@@ -708,6 +723,24 @@ fn a_fault_that_needs_more_than_what_is_free_has_a_process_ended() {
             assert_eq!(memory.fault(vital, need, |_| {}), (Resolution::Resolved, INSISTS), "need={need} vital={vital}");
             assert_eq!((memory.others.take(), memory.waits.get()), (vec![100], 0), "need={need} vital={vital}");
         }
+    }
+}
+
+/// Defect: a fault that needed a page and a page table insisted while reclaim held
+/// pages that no list showed, and its turn ended a process without a look at them. The
+/// turn waits for these, but not for long.
+#[test]
+fn a_turn_for_a_fault_that_insists_waits_for_memory_that_is_coming() {
+    for (pauses, left) in [(3, 1), (1000, 0)] {
+        let memory = Shortage::new(1, &[100]);
+        let begins = |asked| {
+            if asked == INSISTS {
+                memory.coming.set((pauses, 1));
+            }
+        };
+        let (end, asked) = memory.fault(false, 2, begins);
+        assert_eq!((end, asked, memory.others.borrow().len()), (Resolution::Resolved, INSISTS, left), "{pauses} pauses");
+        assert_eq!(memory.waits.get(), pauses.min(100), "{pauses} pauses");
     }
 }
 

@@ -86,6 +86,11 @@ fn write(fs: &dyn FileSystem, node: &VNode, bytes: &[u8]) {
     fs.write(node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, bytes).unwrap();
 }
 
+/// What statfs does not offer of the room on `image` for data (design 2.8).
+fn beside(image: Vec<u8>) -> u64 {
+    crate::single_root_bavail::small_change(image.clone()) + crate::single_root_bavail::pending(image).1
+}
+
 #[test]
 fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
     for (name, flags, contents) in [
@@ -103,14 +108,15 @@ fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
 
         let stats = fs.statfs().unwrap();
         assert_eq!((stats.blocks, stats.block_size), (16_384, 4_096));
-        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096 - beside(recorder.durable_image()));
         // With a second ROOT installed, foreground writes retain the same
         // exact block admission after a cold writable mount too.
-        let writable = mount(cold(&recorder));
+        let written = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
+        let writable = mount(Arc::new(Device(written.clone())));
         write(writable.as_ref(), &writable.open(file).unwrap(), b"later");
         writable.sync().unwrap();
         let stats = writable.statfs().unwrap();
-        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096 - beside(written.durable_image()));
         writable.shutdown("suite-geometry", u64::MAX).unwrap();
         let selected = named(cold(&recorder), name, flags == 0).unwrap();
         let mut bytes = vec![0; contents.len()];

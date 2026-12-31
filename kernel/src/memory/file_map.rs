@@ -1677,8 +1677,10 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
 
 /// Take custody of the pages of `batch`, which this hold of the lists' lock
 /// isolated, for `settle_isolated` to judge without the lock. A page whose
-/// frame gives no reference goes straight back to a list.
+/// frame gives no reference goes straight back to a list. Each scan isolates its
+/// pages through here, so memory that is short knows of them (`Leaving`).
 fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolated>]) {
+    super::oom_score::LEAVING.take(batch.len());
     for (&pfn, slot) in batch.iter().zip(held) {
         *slot = Isolated::hold(frame_of(pfn)).ok();
         if slot.is_none() {
@@ -1733,6 +1735,8 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PE
     // The frames go now that no list links them, and with them any cache that
     // lost its other owners meanwhile: its drop takes the lists' lock.
     drop(held);
+    // An allocation can be here, with any lock held, so this wakes nobody.
+    super::oom_score::LEAVING.settle(batch.len());
     (freed, kept)
 }
 
@@ -1904,18 +1908,23 @@ pub(crate) fn wake_page_daemon() {
     PAGE_DAEMON_NUDGE.raise();
 }
 
-/// Whether the page daemon's last look freed nothing, and it has not looked again.
+/// Whether the page daemon's last look found no page to free, and it has not looked
+/// again. By then it has let go of what only the path cache held (`PageDaemon::round`).
 static PAGE_DAEMON_STALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the page daemon has yet to come to such a look.
+pub(crate) fn page_daemon_looks() -> bool {
+    PAGE_DAEMON.get().is_some() && !PAGE_DAEMON_STALLED.load(Ordering::Acquire)
+}
 
 /// Whether clean file pages, or dirty ones once they are written, can still give
 /// memory back. The daemon looks again after `DAEMON_PERIOD_NS` in any case.
 pub(crate) fn may_reclaim() -> bool {
-    PAGE_DAEMON.get().is_some()
-        && (!PAGE_DAEMON_STALLED.load(Ordering::Relaxed) || writeback_pages() != 0)
+    page_daemon_looks() || PAGE_DAEMON.get().is_some() && writeback_pages() != 0
 }
 
 /// The least time between two looks of the page daemon while its passes free
-/// nothing.
+/// nothing. After a pass that freed pages, the next pressure is answered at once.
 const DAEMON_PERIOD_NS: u64 = 200_000_000;
 
 /// Register the page cache's shrinker and start the page daemon, once,
@@ -1929,12 +1938,12 @@ pub(crate) fn start_page_daemon() {
     let _ = PAGE_DAEMON.start(|| service(page_daemon, "pagedaemon"));
 }
 
-/// For each zone, the frames that bring it back to its `high` watermark
-/// (E1 5.3) while it is under pressure, and 0 otherwise.
+/// For each zone, the frames that bring it back to its `high` watermark and
+/// its fallback reserve (E1 5.3) while it is under pressure, and 0 otherwise.
 fn pressure_wants() -> [usize; super::zone::ZONES] {
     super::frame_allocator::zone_stats().map(|zone| {
         if zone.pressure {
-            zone.high.saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
+            (zone.high + zone.reserve).saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
         } else {
             0
         }
@@ -1943,9 +1952,9 @@ fn pressure_wants() -> [usize; super::zone::ZONES] {
 
 /// The page daemon's state between its rounds (12.4).
 pub(crate) struct PageDaemon {
-    /// The last round's pass freed 0 pages: pressure alone does not end the
-    /// next round's wait early, or the daemon would run pass after pass
-    /// while 0 pages are reclaimable.
+    /// The last round's pass freed 0 pages, or only a refusal called for the
+    /// round: the next round's wait lasts its period, or the daemon would run
+    /// pass after pass while 0 pages are reclaimable.
     stalled: bool,
 }
 
@@ -1954,28 +1963,37 @@ impl PageDaemon {
         Self { stalled: false }
     }
 
-    /// One round: `wait(early)` sleeps, one period at most under pressure, ending early once
-    /// `early()` holds, which it does not after a round that freed 0 pages;
+    /// One round: `wait(early, stalled)` sleeps, one period at least when
+    /// `stalled`, and otherwise until a zone comes under pressure, not at all
+    /// if `early()` holds, which it does not after a round that freed 0 pages;
     /// then each zone under pressure in `wants()` (each zone's want, 0 for
     /// a zone not under pressure) gets a pass of its own, by its own want,
     /// through `pass(zones, want)`, which returns the pages it freed: a
-    /// page freed in another zone does not lift a zone's pressure. Returns
-    /// `None` when no zone was under pressure, and the pages freed
-    /// otherwise.
+    /// page freed in another zone does not lift a zone's pressure. When the passes
+    /// freed 0 pages, `release()` lets go of what only the path cache holds. That is
+    /// no pass that freed pages, whatever came of it: lookups fill the cache again at
+    /// once, and the daemon would empty it round after round. So it runs once in a
+    /// period at most. Returns `None` when no zone was under pressure, and the
+    /// pages that the passes freed otherwise.
     /// claim-lint:ok: `None` is the Option variant PageDaemon::round returns, checked by tools/breenfs-host-tests/src/file_cache.rs the_page_daemon_reclaims_each_pressured_zone_alone.
     pub(crate) fn round<const N: usize>(
         &mut self,
         wants: impl Fn() -> [usize; N],
-        wait: impl FnOnce(&dyn Fn() -> bool),
+        refused: impl FnOnce() -> bool,
+        wait: impl FnOnce(&dyn Fn() -> bool, bool),
         mut pass: impl FnMut(core::ops::Range<usize>, usize) -> usize,
+        release: impl FnOnce(),
     ) -> Option<usize> {
         let stalled = self.stalled;
-        wait(&|| !stalled && wants().iter().any(|&want| want != 0));
+        wait(&|| !stalled && wants().iter().any(|&want| want != 0), stalled);
         let mut freed = None;
         for (zone, want) in wants().into_iter().enumerate().filter(|&(_, want)| want != 0) {
             *freed.get_or_insert(0) += pass(zone..zone + 1, want);
         }
-        self.stalled = freed == Some(0);
+        if freed == Some(0) {
+            release();
+        }
+        self.stalled = freed.map_or_else(refused, |freed| freed == 0);
         freed
     }
 }
@@ -1994,7 +2012,8 @@ fn page_daemon() {
     loop {
         let ran = daemon.round(
             pressure_wants,
-            |early| {
+            || super::frame_allocator::refusals() != reported.seen,
+            |early, stalled| {
                 sleeper.lower();
                 if early() {
                     return;
@@ -2004,7 +2023,7 @@ fn page_daemon() {
                 let due = super::frame_allocator::refusals() != reported.seen
                     || pressure_wants().iter().any(|&want| want != 0);
                 let next = now_ns().saturating_add(DAEMON_PERIOD_NS);
-                sleeper.rest(next, due.then_some(next));
+                sleeper.rest(if stalled { next } else { 0 }, due.then_some(next));
             },
             |zones, mut want| {
                 let share = want * usize::from(super::swap::swappiness()) / 200;
@@ -2017,8 +2036,14 @@ fn page_daemon() {
                 }
                 freed
             },
+            || {
+                if crate::fs::vfs::path_cache::release_held() != 0 {
+                    super::oom::note_freed();
+                }
+            },
         );
-        PAGE_DAEMON_STALLED.store(ran == Some(0), Ordering::Relaxed);
+        // Whoever sees this finds the frames that the round freed.
+        PAGE_DAEMON_STALLED.store(ran == Some(0), Ordering::Release);
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
             // What clean pages did not give, `swapd` looks for in the same zones.
@@ -5521,14 +5546,6 @@ static READAHEAD: SpinLock<ReadaheadQueue> = SpinLock::new(ReadaheadQueue::new()
 
 fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
     f(&mut READAHEAD.lock())
-}
-
-/// Whether nobody holds the list's lock now, and so the caller does not: a
-/// shrinker may then drop a node whose windows are on the list. Another
-/// processor that takes the lock next holds it for a few steps and waits for
-/// no lock of a shrinker's caller.
-pub(crate) fn readahead_list_is_free() -> bool {
-    READAHEAD.try_lock().is_some()
 }
 
 /// The worker parks here while its queue is empty.
