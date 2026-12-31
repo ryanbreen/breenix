@@ -178,6 +178,8 @@ mod damage;
 #[cfg(test)]
 mod dhcp6_checks;
 #[cfg(test)]
+mod ethtool_checks;
+#[cfg(test)]
 mod fragment6_checks;
 #[cfg(test)]
 mod fragment_checks;

@@ -117,7 +117,7 @@ impl Function {
     }
 
     pub(super) fn phy_negotiated_at_handoff(&self) -> Result<bool, &'static str> {
-        Ok(self.phy_autoneg_active()? && self.phy_resolved()?.is_some())
+        Ok(self.phy_autoneg_active()? && self.phy_resolved(None)?.is_some())
     }
 
     /// The warm-reset mailbox preserves PHY configuration (Section 10,
@@ -128,7 +128,7 @@ impl Function {
     /// PHY without a usable handoff (Section 10, pp. 207-211).
     pub(super) fn phy_configure(&self, negotiated_at_handoff: bool) -> Result<Setup, &'static str> {
         if self.phy_autoneg_active()?
-            && (negotiated_at_handoff || self.phy_resolved()?.is_some())
+            && (negotiated_at_handoff || self.phy_resolved(None)?.is_some())
         {
             return Ok(Setup::Preserved);
         }
@@ -174,11 +174,16 @@ impl Function {
         Ok(Setup::Restarted)
     }
 
-    /// What autonegotiation resolved, once the link is up and negotiation has
-    /// completed; an empty result while either is still pending.
-    pub(super) fn phy_resolved(&self) -> Result<Option<Resolved>, &'static str> {
+    /// What autonegotiation resolved, once the link is up and negotiation has completed;
+    /// an empty result while either is still pending. With a link that an administrator
+    /// `set` without negotiation, that. No reading of the control register says so, since
+    /// one can be wrong.
+    pub(super) fn phy_resolved(&self, set: Option<Resolved>) -> Result<Option<Resolved>, &'static str> {
         self.phy_read(MII_BMSR)?;
         let status = self.phy_read(MII_BMSR)?;
+        if set.is_some() {
+            return Ok(set.filter(|_| status & BMSR_LINK != 0));
+        }
         if status & BMSR_LINK == 0 || status & BMSR_AUTONEG_COMPLETE == 0 {
             return Ok(None);
         }

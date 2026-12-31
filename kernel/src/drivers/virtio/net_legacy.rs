@@ -365,6 +365,11 @@ pub fn link_is_silent(unit: usize) -> bool {
     })
 }
 
+/// How many frames the receive queue and the transmit queue hold.
+pub fn rings(unit: usize) -> Option<(u32, u32)> {
+    with_queues(unit, |_, queues| (queues.rx_buffers.len() as u32, queues.tx_buffers.len() as u32))
+}
+
 /// Whether `transmit_fragments` takes frames.
 pub fn gathers(unit: usize) -> bool {
     shared(unit).is_some_and(|shared| shared.gathers)

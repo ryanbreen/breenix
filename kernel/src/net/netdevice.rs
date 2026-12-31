@@ -34,6 +34,8 @@ pub const SIOCADDMULTI: u64 = 0x8931;
 pub const SIOCDELMULTI: u64 = 0x8932;
 pub const SIOCGIFINDEX: u64 = 0x8933;
 pub const SIOCGIFTXQLEN: u64 = 0x8942;
+/// ethtool(8)'s calls (`ethtool::Call`).
+pub const SIOCETHTOOL: u64 = 0x8946;
 pub const SIOCDARP: u64 = 0x8953;
 pub const SIOCGARP: u64 = 0x8954;
 pub const SIOCSARP: u64 = 0x8955;
