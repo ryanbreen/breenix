@@ -317,6 +317,12 @@ struct NameSlot {
     page: Option<Page<NamePage>>,
 }
 
+impl NameSlot {
+    fn holds_directories(&self) -> bool {
+        self.directory_ways != [VACANT_WAY; 2]
+    }
+}
+
 struct NamePage {
     bindings: [Option<Binding>; NAME_WAYS],
 }
@@ -678,6 +684,22 @@ pub(crate) fn forget_closed(node: &VNode) {
     if let Some(cache) = node.filesystem.pathname_cache(node.ino) {
         cache.forget_closed(node.ino);
     }
+}
+
+/// Let go of all files and directories that only the cache holds. Returns the pages
+/// that came free. One that goes can take its filesystem's locks and wake a thread, and
+/// an allocation can be under any of these locks, the scheduler's too. So `shrink` keeps
+/// them, and the page daemon calls this after a pass that freed nothing.
+pub(crate) fn release_held() -> usize {
+    release_closed(|_| true);
+    let mut freed = 0;
+    for set in name_slots() {
+        let mut slot = set.state.lock();
+        if slot.holds_directories() {
+            freed += release_names(set, &mut slot);
+        }
+    }
+    freed
 }
 
 /// Let go of the closed files that `matches` names.
@@ -1055,6 +1077,7 @@ static SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::
 /// Release all that is not in use (/proc/sys/vm/drop_caches).
 #[cfg(not(test))]
 pub fn forget() {
+    release_held();
     shrink(usize::MAX);
 }
 
@@ -1083,16 +1106,6 @@ fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
 
 pub(crate) fn shrink(target: usize) -> usize {
     static CURSOR: AtomicUsize = AtomicUsize::new(0);
-    for slot in &CLOSED {
-        // The release of a file that readahead filled takes the lock of the
-        // readahead list, which this processor may hold while it allocates.
-        if let Some(mut slot) = slot.try_lock() {
-            slot.take_if(|closed| {
-                !closed.node.readahead_windows.load(Ordering::Acquire)
-                    || crate::memory::file_map::readahead_list_is_free()
-            });
-        }
-    }
     let attr_slots = attr_slots();
     let sets = attr_slots.len();
     let steps = target.saturating_add(32).min(2 * sets);
@@ -1105,9 +1118,8 @@ pub(crate) fn shrink(target: usize) -> usize {
         let index = start.wrapping_add(offset) % (2 * sets);
         if index < sets {
             let set = &name_slots()[index];
-            if let Some(mut slot) = set.state.try_lock() {
-                // Held file references are weak and cached directories
-                // keep no dirty file pages. Detach takes the same lock
+            if let Some(mut slot) = set.state.try_lock().filter(|slot| !slot.holds_directories()) {
+                // Its references to files are weak. Detach takes the same lock
                 // before it can drop its filesystem reference.
                 freed += release_names(set, &mut slot);
             }

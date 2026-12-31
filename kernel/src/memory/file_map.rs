@@ -2018,7 +2018,10 @@ fn page_daemon() {
                 if share != 0 && super::swap::ask(share, 1 << zones.start).is_some() {
                     want = (want - share).max(PAGES_PER_HOLD);
                 }
-                let freed = page_daemon_pass_in(zones, want).freed;
+                let mut freed = page_daemon_pass_in(zones, want).freed;
+                if freed == 0 {
+                    freed = crate::fs::vfs::path_cache::release_held();
+                }
                 if freed != 0 {
                     super::oom::note_freed();
                 }
@@ -5528,14 +5531,6 @@ static READAHEAD: SpinLock<ReadaheadQueue> = SpinLock::new(ReadaheadQueue::new()
 
 fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
     f(&mut READAHEAD.lock())
-}
-
-/// Whether nobody holds the list's lock now, and so the caller does not: a
-/// shrinker may then drop a node whose windows are on the list. Another
-/// processor that takes the lock next holds it for a few steps and waits for
-/// no lock of a shrinker's caller.
-pub(crate) fn readahead_list_is_free() -> bool {
-    READAHEAD.try_lock().is_some()
 }
 
 /// The worker parks here while its queue is empty.

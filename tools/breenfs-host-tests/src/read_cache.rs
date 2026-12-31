@@ -281,8 +281,8 @@ fn a_reads_access_time_outlives_a_checkpoint_and_the_unmount() {
 /// become an orphan, which a full volume has no room for. One that is open does.
 #[test]
 fn a_kept_file_is_closed_for_the_edit_that_takes_its_name() {
-    use crate::fs::vfs::path_cache::{keep_closed, shrink, CLOSED_FILES};
-    use crate::memory::file_map::{in_readahead_list, readahead_resident};
+    use crate::fs::vfs::path_cache::{keep_closed, release_held, shrink, CLOSED_FILES};
+    use crate::memory::file_map::readahead_resident;
     let (_disk, fs, node, _, _) = mounted(0x78, 3_407_008, &[(0, 1)]);
     let create = |name: &str| fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
     let many: Vec<_> = (0..5 * RETAIN_OPEN_STEPS).map(|at| create(&format!("many-{at}"))).collect();
@@ -333,7 +333,8 @@ fn a_kept_file_is_closed_for_the_edit_that_takes_its_name() {
     }
 
     // One that readahead filled since it was kept goes when memory runs short,
-    // with its windows, unless the shortage is that of the readahead list.
+    // with its windows. That takes locks and can wake a thread, so an allocation's
+    // own reclaim leaves it to the page daemon.
     fs.getattr(node.ino).unwrap();
     keep_closed(&node);
     assert!(advise_willneed(&node, 0, 1) > 0);
@@ -342,9 +343,9 @@ fn a_kept_file_is_closed_for_the_edit_that_takes_its_name() {
     drop(node);
     let windows = readahead_resident();
     assert_ne!(windows, Default::default(), "no window is left");
-    in_readahead_list(|| { shrink(0); });
+    shrink(usize::MAX);
     assert!(closed.upgrade().is_some() && readahead_resident() == windows);
-    shrink(0);
+    release_held();
     assert!(closed.upgrade().is_none(), "a file that readahead filled outlives a shortage of memory");
     assert_eq!(readahead_resident(), Default::default());
 }
