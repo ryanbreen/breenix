@@ -230,3 +230,16 @@ fn carrier_without_completed_negotiation_is_not_ready() {
         Some(&(MII_BMCR, BMCR_AUTONEG_ENABLE | BMCR_RESTART_AUTONEG))
     );
 }
+
+/// An administrator set the speed, and the partner negotiates nothing.
+#[test]
+fn a_set_speed_is_the_links_without_negotiation() {
+    for (control, speed) in [(BMCR_100, (100, false)), (BMCR_100 | BMCR_FULL_DUPLEX, (100, true)), (BMCR_FULL_DUPLEX, (10, true))] {
+        let f = Function::new(control);
+        f.model.borrow_mut().registers[MII_BMSR as usize] = BMSR_LINK;
+        let link = f.phy_resolved().unwrap().unwrap();
+        assert_eq!((link.mbps, link.full_duplex), speed);
+        f.model.borrow_mut().registers[MII_BMSR as usize] = 0;
+        assert!(f.phy_resolved().unwrap().is_none());
+    }
+}

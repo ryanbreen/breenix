@@ -108,8 +108,8 @@ its partner says. Limits:
 - The files in sysfs are read only. rtnetlink(7) changes the options.
 - ARP monitoring, `fail_over_mac`, the modes `balance-tlb` and `balance-alb`, and a queue of its own
   for a port are not there, and are refused in words.
-- The cards' drivers do not say how fast a link is, so ports of different speeds count as one group, and
-  `ad_select bandwidth` counts ports.
+- The bond does not ask how fast its ports are, so ports of different speeds count as one group, and
+  `ad_select bandwidth` counts ports. `ethtool bond0` shows the speed of the ports in use together.
 - The change of a link is acted on when the driver tells of it. `miimon`, 100 without a word, is how
   often the BCM5720's driver looks, and what `updelay` and `downdelay` are rounded to.
 
@@ -466,6 +466,29 @@ timer. `ip monitor` shows them. The kernel compares what there is with what ther
 was after something changed, so what came and went at once is not told of, and a
 router that only renews its route is not either. While nobody listens, nothing is
 compared.
+
+## What a card says of itself
+
+ethtool(8) asks the drivers by the family `ethtool` of generic netlink (protocol 16 of
+netlink(7), `kernel/src/net/genetlink.rs`), and by SIOCETHTOOL for what it still asks that
+way. The messages have the numbers and layouts of the kernel's netlink specifications.
+Anyone may ask. A change takes the right to administer the network.
+
+| What | Who knows it |
+| --- | --- |
+| Whether there is a link | every interface |
+| Features | every interface. Segmentation by the card can be left unused where the card offers it, and nothing else can change |
+| The modes and the partner's, negotiation, speed, and duplex, to read and to set | `bcm5720`, `e1000`, and `rtl8139`, from the PHY's registers (`mii.rs`) |
+| Speed and duplex, to read | the bond |
+| The driver's name, where the device is, its permanent address, and its counters | each card |
+| `eth-mac`, the standard counters of IEEE 802.3 | each card, as far as the stack counts them |
+| The lengths of the rings, to read | `virtio-net`, `bcm5720`, and `e1000` |
+
+What a driver does not know is `EOPNOTSUPP`, and a VirtIO card has neither modes nor a
+speed. There are no requests for pauses, coalescing, channels, time stamps, Wake-on-LAN,
+or registers. The speed of 1000 Mb/s takes negotiation (IEEE 802.3, 40.5.1), so it is
+refused without. A setting lasts until the machine stops. The group `monitor` is told of
+each change that is made this way.
 
 ## Many connections and sockets
 

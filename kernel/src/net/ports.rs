@@ -5,12 +5,14 @@
 //! (`bond.rs`), which is one more port behind them.
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use spin::Once;
 
 use super::bond;
 use super::counters::Interface;
+use super::ethtool::{self, Driver, Features, Settings};
 use super::interface::{Link, CARDS, MAX_PORTS};
+use super::mii;
 use super::packet::Fragments;
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net_legacy as virtio;
@@ -51,8 +53,14 @@ struct Port {
     linked: AtomicBool,
     /// It belongs to the bond.
     bonded: AtomicBool,
+    /// The features of `CHANGE` that an administrator wants used.
+    wanted: AtomicU32,
     traffic: Interface,
 }
+
+/// The features that can be left unused. A device cuts segments only with their
+/// checksums.
+const CHANGE: u32 = ethtool::CHECKSUMS | ethtool::SEGMENTS;
 
 /// How many ports there are, and whether one of them gathers a frame from a head and
 /// fragments: found once, and asked for each packet.
@@ -65,6 +73,7 @@ static PORTS: [Port; MAX_PORTS] = [const {
         up: AtomicBool::new(true),
         linked: AtomicBool::new(false),
         bonded: AtomicBool::new(false),
+        wanted: AtomicU32::new(CHANGE),
         traffic: Interface::new(),
     }
 }; MAX_PORTS];
@@ -298,8 +307,13 @@ pub(super) fn gathers(link: Link) -> bool {
     if card(link) == Some(Card::Bond) { bond::gathers() } else { gathering(link).is_some() }
 }
 
-/// The largest frame the port segments in one request.
+/// The largest frame the port segments in one request, unless it is not to.
 pub(super) fn tso_max_frame(link: Link) -> Option<usize> {
+    if port(link)?.wanted.load(Ordering::Relaxed) == CHANGE { segments(link) } else { None }
+}
+
+/// The same, whatever is wanted.
+fn segments(link: Link) -> Option<usize> {
     if card(link) == Some(Card::Bond) {
         return bond::tso_max_frame();
     }
@@ -344,4 +358,114 @@ pub(super) fn receive(link: Link, buffer: &mut [u8]) -> Option<usize> {
         // What its ports receive is its own.
         Card::Bond => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// What the drivers know, for ethtool(8)
+
+/// The address of a card itself.
+pub fn own_mac(link: Link) -> Option<[u8; 6]> {
+    if card(link)? == Card::Bond { None } else { mac(link) }
+}
+
+/// Run `f` on the PHY of a card that has one. Thread context.
+pub fn with_phy<R>(link: Link, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
+    match card(link)? {
+        #[cfg(target_arch = "x86_64")]
+        Card::Bcm5720(slot) => bcm5720::with_phy(slot.into(), f),
+        #[cfg(target_arch = "x86_64")]
+        Card::Rtl8139(unit) => rtl8139::with_phy(unit.into(), f),
+        Card::E1000(unit) => e1000::with_phy(unit.into(), f),
+        _ => None,
+    }
+}
+
+/// The settings of a port's link. None for what is no port, and for a card whose thread
+/// has not started it.
+pub(super) fn settings(link: Link) -> Result<Option<Settings>, &'static str> {
+    if let Some(phy) = with_phy(link, mii::look) {
+        return phy.map(|phy| Some(Settings::Copper(phy)));
+    }
+    Ok(match card(link) {
+        Some(Card::Bond) => Some(Settings::Plain(bond::speed())),
+        #[cfg(target_arch = "aarch64")]
+        Some(Card::VirtioPci(_) | Card::VirtioMmio(_)) => Some(Settings::Plain(None)),
+        #[cfg(target_arch = "x86_64")]
+        Some(Card::VirtioPci(_)) => Some(Settings::Plain(None)),
+        _ => None,
+    })
+}
+
+/// How many entries the rings of a port have, for receiving and for sending.
+pub(super) fn rings(link: Link) -> Option<(u32, u32)> {
+    match card(link)? {
+        #[cfg(target_arch = "x86_64")]
+        Card::Bcm5720(_) => Some(bcm5720::RINGS),
+        #[cfg(target_arch = "x86_64")]
+        Card::VirtioPci(unit) => virtio::rings(unit.into()),
+        #[cfg(target_arch = "aarch64")]
+        Card::VirtioPci(unit) => net_pci::rings(unit.into()),
+        #[cfg(target_arch = "aarch64")]
+        Card::VirtioMmio(unit) => virtio::rings(unit.into()),
+        Card::E1000(_) => Some(e1000::RINGS),
+        // Its received frames lie one behind the other in one buffer.
+        #[cfg(target_arch = "x86_64")]
+        Card::Rtl8139(_) => None,
+        Card::Bond => None,
+    }
+}
+
+pub(super) fn features(link: Link) -> Features {
+    let Some(port) = port(link) else { return Features::default() };
+    let gathers = if gathers(link) { ethtool::GATHERS } else { 0 };
+    let can = if segments(link).is_some() { CHANGE } else { 0 };
+    let wanted = port.wanted.load(Ordering::Relaxed) & can;
+    // The device makes checksums for the segments that it cuts, and for nothing else.
+    let used = if wanted == CHANGE { CHANGE } else { 0 };
+    Features { can, wanted: gathers | wanted, active: gathers | used }
+}
+
+/// Have the features of `wanted` used, and not the others that `features` says can
+/// change.
+pub(super) fn want(link: Link, wanted: u32) {
+    if let Some(port) = port(link) {
+        port.wanted.store(wanted & CHANGE, Ordering::Relaxed);
+    }
+}
+
+/// The driver of a port, and where its device is. None for what has no device.
+pub(super) fn driver(link: Link) -> Option<Driver> {
+    let (name, unit) = match card(link)? {
+        #[cfg(target_arch = "x86_64")]
+        Card::Bcm5720(slot) => ("bcm5720", slot),
+        #[cfg(target_arch = "x86_64")]
+        Card::Rtl8139(unit) => ("rtl8139", unit),
+        Card::VirtioPci(unit) => ("virtio-net", unit),
+        #[cfg(target_arch = "aarch64")]
+        Card::VirtioMmio(unit) => {
+            let base = virtio::base(unit.into())?;
+            return Some(Driver { name: "virtio-net", at: text(format_args!("{base:x}.virtio_mmio")) });
+        }
+        Card::E1000(unit) => ("e1000", unit),
+        Card::Bond => return None,
+    };
+    let at = crate::drivers::pci::address_of(name, unit.into())
+        .map_or([0; ethtool::TEXT], |(bus, device, function)| text(format_args!("0000:{bus:02x}:{device:02x}.{function}")));
+    Some(Driver { name, at })
+}
+
+/// `words`, as far as they fit before a NUL.
+fn text(words: fmt::Arguments<'_>) -> [u8; ethtool::TEXT] {
+    struct Text([u8; ethtool::TEXT], usize);
+    impl fmt::Write for Text {
+        fn write_str(&mut self, part: &str) -> fmt::Result {
+            let end = self.1 + part.len();
+            self.0[..ethtool::TEXT - 1].get_mut(self.1..end).ok_or(fmt::Error)?.copy_from_slice(part.as_bytes());
+            self.1 = end;
+            Ok(())
+        }
+    }
+    let mut text = Text([0; ethtool::TEXT], 0);
+    let _ = fmt::write(&mut text, words);
+    text.0
 }

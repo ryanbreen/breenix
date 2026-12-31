@@ -995,6 +995,15 @@ pub(crate) fn inventory<T>(f: impl FnOnce(&[Device]) -> T) -> T {
     f(PCI_DEVICES.lock().as_deref().unwrap_or_default())
 }
 
+/// The bus, the device, and the function of the one with the number `unit` among those
+/// that `driver` has.
+pub(crate) fn address_of(driver: &str, unit: usize) -> Option<(u8, u8, u8)> {
+    inventory(|devices| {
+        let one = devices.iter().filter(|device| device.driver == Some(driver)).nth(unit)?;
+        Some((one.bus, one.device, one.function))
+    })
+}
+
 pub(crate) fn claim(bus: u8, dev: u8, func: u8, driver: &'static str) {
     if let Some(d) = PCI_DEVICES.lock().iter_mut().flatten()
         .find(|d| (d.bus,d.device,d.function) == (bus,dev,func)) {

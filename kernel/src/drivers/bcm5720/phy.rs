@@ -174,11 +174,18 @@ impl Function {
         Ok(Setup::Restarted)
     }
 
-    /// What autonegotiation resolved, once the link is up and negotiation has
-    /// completed; an empty result while either is still pending.
+    /// What autonegotiation resolved, or what is set without it, once the link is up
+    /// and negotiation has completed; an empty result while either is still pending.
     pub(super) fn phy_resolved(&self) -> Result<Option<Resolved>, &'static str> {
         self.phy_read(MII_BMSR)?;
         let status = self.phy_read(MII_BMSR)?;
+        let control = self.phy_read(MII_BMCR)?;
+        if control & BMCR_AUTONEG_ENABLE == 0 {
+            // An administrator set the speed, which is never 1000 Mb/s then (40.5.1).
+            let mbps = if control & BMCR_100 != 0 { 100 } else { 10 };
+            let link = Resolved { mbps, full_duplex: control & BMCR_FULL_DUPLEX != 0 };
+            return Ok(Some(link).filter(|_| status & BMSR_LINK != 0));
+        }
         if status & BMSR_LINK == 0 || status & BMSR_AUTONEG_COMPLETE == 0 {
             return Ok(None);
         }

@@ -1,12 +1,13 @@
 //! netlink(7) sockets: AF_NETLINK, SOCK_RAW and SOCK_DGRAM alike, for the
 //! protocols NETLINK_ROUTE (rtnetlink(7)), NETLINK_SOCK_DIAG (sock_diag(7)),
-//! whose groups have nothing to tell here, and NETLINK_NETFILTER, of which
-//! nftables is here.
+//! whose groups have nothing to tell here, NETLINK_NETFILTER, of which
+//! nftables is here, and NETLINK_GENERIC, whose one family is ethtool's.
 //!
 //! A send carries its requests out in the sender's thread and queues the
-//! answers (`net::rtnetlink`, `net::sock_diag`, `net::firewall`), one datagram
-//! for each receive. The firewall's lists are made as they are read. A socket in
-//! a group is told of changes as well (`net::notices`, `net::firewall`). When a
+//! answers (`net::rtnetlink`, `net::sock_diag`, `net::genetlink`,
+//! `net::firewall`), one datagram for each receive. The firewall's lists are made
+//! as they are read. A socket in a group is told of changes as well
+//! (`net::notices`, `net::genetlink`, `net::firewall`). When a
 //! socket has no room for what comes, it loses that, and says so with ENOBUFS
 //! unless NETLINK_NO_ENOBUFS is set, as netlink(7) has it.
 //!
@@ -25,7 +26,7 @@ use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{NETLINK_LIST_MEMBERSHIPS, SOL_NETLINK};
 use super::wait::wait_until;
 use crate::net::netlink::{Options, GROUPS};
-use crate::net::{firewall, notices, rtnetlink, sock_diag};
+use crate::net::{firewall, genetlink, notices, rtnetlink, sock_diag};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
@@ -38,6 +39,7 @@ pub const AF_NETLINK: u16 = 16;
 pub const NETLINK_ROUTE: u16 = 0;
 const NETLINK_SOCK_DIAG: u16 = 4;
 const NETLINK_NETFILTER: u16 = 12;
+pub const NETLINK_GENERIC: u16 = 16;
 /// The group that nftables tells of changes (NFNLGRP_NFTABLES).
 const NFTABLES: u32 = 7;
 // send(2) and recv(2).
@@ -93,7 +95,7 @@ impl State {
 
 /// Whether this host has the netlink protocol of this number.
 pub fn has_protocol(protocol: i32) -> bool {
-    matches!(u16::try_from(protocol), Ok(NETLINK_ROUTE | NETLINK_SOCK_DIAG | NETLINK_NETFILTER))
+    matches!(u16::try_from(protocol), Ok(NETLINK_ROUTE | NETLINK_SOCK_DIAG | NETLINK_NETFILTER | NETLINK_GENERIC))
 }
 
 pub struct NetlinkSock {
@@ -160,8 +162,11 @@ impl Listeners {
 
 /// One more socket of `protocol` is in a group.
 fn listen(protocol: u16) -> Result<(), i32> {
-    if protocol != NETLINK_NETFILTER {
-        return notices::listen();
+    match protocol {
+        NETLINK_NETFILTER => {}
+        // Whoever changes something there tells of it.
+        NETLINK_GENERIC => return Ok(()),
+        _ => return notices::listen(),
     }
     // The rules are nobody else's to see (netlink(7)).
     require(Operation::NetAdmin).map_err(|_| EPERM)?;
@@ -171,7 +176,11 @@ fn listen(protocol: u16) -> Result<(), i32> {
 
 /// One less.
 fn unlisten(protocol: u16) {
-    if protocol == NETLINK_NETFILTER { firewall::unlisten() } else { notices::unlisten() }
+    match protocol {
+        NETLINK_NETFILTER => firewall::unlisten(),
+        NETLINK_GENERIC => {}
+        _ => notices::unlisten(),
+    }
 }
 
 /// Tell the firewall's listeners of a change, or that it is lost.
@@ -332,7 +341,11 @@ impl ProtoOps for NetlinkSock {
             return Ok(msg.data.len());
         }
         let limit = sk.common.rcvbuf();
-        let answer = if sk.protocol == NETLINK_SOCK_DIAG { sock_diag::answer } else { rtnetlink::answer };
+        let answer = match sk.protocol {
+            NETLINK_SOCK_DIAG => sock_diag::answer,
+            NETLINK_GENERIC => genetlink::answer,
+            _ => rtnetlink::answer,
+        };
         let queued = answer(msg.data, port, options, limit).and_then(|answers| {
             let bytes = answers.iter().map(Vec::len).sum();
             self.queue(answers.into_iter(), bytes, 0, limit)

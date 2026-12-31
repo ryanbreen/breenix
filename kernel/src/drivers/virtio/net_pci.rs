@@ -1071,6 +1071,11 @@ pub fn link_up(unit: usize) -> bool {
     })
 }
 
+/// How many frames the receive queue and the transmit queue hold.
+pub fn rings(unit: usize) -> Option<(u32, u32)> {
+    state(unit).map(|_| (RX_BUFFERS as u32, PCI_TX_POOL_SIZE as u32))
+}
+
 /// Whether nothing tells of a change of the link: the device has an interrupt for its
 /// receive queue alone (`setup_net_pci_msi`).
 pub fn link_is_silent(unit: usize) -> bool {

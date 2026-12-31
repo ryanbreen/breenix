@@ -36,7 +36,7 @@ const HEADER: usize = 16;
 const PORT: u32 = 0x8000_0001;
 
 /// A message with a fixed part and attributes, as a program sends it.
-fn message(kind: u16, flags: u16, fixed: &[u8], attributes: &[(u16, &[u8])]) -> Vec<u8> {
+pub fn message(kind: u16, flags: u16, fixed: &[u8], attributes: &[(u16, &[u8])]) -> Vec<u8> {
     let mut all = vec![0; 4];
     all.extend(kind.to_ne_bytes());
     all.extend(flags.to_ne_bytes());
@@ -58,7 +58,7 @@ fn addr(text: &str) -> Addr {
     text.parse::<std::net::Ipv6Addr>().unwrap().octets()
 }
 
-fn only(data: &[u8]) -> Request<'_> {
+pub fn only(data: &[u8]) -> Request<'_> {
     let mut requests = requests(data);
     let request = requests.next().unwrap();
     assert!(requests.next().is_none());
@@ -91,6 +91,17 @@ fn read(data: &[u8]) {
     }
 }
 
+/// The same numbers in each run.
+pub fn random() -> impl FnMut() -> u64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    }
+}
+
 #[test]
 fn cut_long_and_random_requests_are_read_without_harm() {
     let six = addr("2001:db8::5");
@@ -111,13 +122,7 @@ fn cut_long_and_random_requests_are_read_without_harm() {
             read(&cut);
         }
     }
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut random = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut random = random();
     for _ in 0..200_000 {
         let mut message = whole[random() as usize % whole.len()].clone();
         for _ in 0..random() % 6 {

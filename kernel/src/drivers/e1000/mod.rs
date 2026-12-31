@@ -48,6 +48,7 @@ use crate::arch_impl::aarch64::timer as counter;
 #[cfg(target_arch = "x86_64")]
 use crate::arch_impl::x86_64::timer as counter;
 use crate::drivers::pci::{self, Device, INTEL_VENDOR_ID};
+use crate::net::mii;
 use nic::{Model, Nic, Registers, Rings};
 
 /// Intel 82540EM device ID (SDM 5.2, Table 5-1).
@@ -570,6 +571,32 @@ pub fn set_receive_filter(number: usize, all: bool, promiscuous: bool) {
         let _ = unit.with(|driver| nic::set_receive_filter(&mut driver.hw, all, promiscuous));
     }
 }
+
+/// The PHY of a unit.
+struct Phy<'a>(&'a mut Driver);
+
+impl mii::Registers for Phy<'_> {
+    /// QEMU's card says in its status that it has an extended one, and refuses to read
+    /// it. Each card here does 1000BASE-T at full duplex.
+    fn read(&mut self, register: u8) -> Result<u16, &'static str> {
+        match nic::phy_read(&mut self.0.hw, self.0.nic.model(), register) {
+            Err(nic::InitError::PhyAccessError) if register == mii::EXTENDED_STATUS => Ok(mii::EXTENDED_T1000_FULL),
+            read => read.map_err(nic::InitError::as_str),
+        }
+    }
+
+    fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
+        nic::phy_write(&mut self.0.hw, self.0.nic.model(), register, value).map_err(nic::InitError::as_str)
+    }
+}
+
+/// Run `f` on the PHY.
+pub fn with_phy<R>(number: usize, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
+    unit(number)?.with(|driver| f(&mut Phy(driver))).ok()
+}
+
+/// How many entries the rings for receiving and for sending have.
+pub const RINGS: (u32, u32) = (nic::RX_RING as u32, nic::TX_RING as u32);
 
 pub fn link_up(number: usize) -> bool {
     match unit(number).and_then(Unit::window) {

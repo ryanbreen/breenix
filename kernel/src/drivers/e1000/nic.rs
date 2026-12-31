@@ -335,6 +335,7 @@ pub fn needs_receive_work(causes: u32) -> bool {
 
 /// The software side of both rings once the device is running.
 pub struct Nic {
+    model: Model,
     mac: [u8; 6],
     /// Next receive descriptor the device fills.
     rx_next: usize,
@@ -358,12 +359,17 @@ impl Nic {
         initialize_receive(hw);
         initialize_transmit(hw, model);
         Ok(Self {
+            model,
             mac,
             rx_next: 0,
             rx_discarding: false,
             tx_tail: 0,
             tx_clean: 0,
         })
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
     }
 
     pub fn mac(&self) -> [u8; 6] {
@@ -656,6 +662,19 @@ fn setup_phy<R: Registers>(regs: &mut R, model: Model) -> Result<(), InitError> 
         let control = (control | PHY_CONTROL_AN_ENABLE | PHY_CONTROL_RESTART_AN) & !BLOCKING;
         mdi_write(regs, PHY_CONTROL, control)
     })
+}
+
+/// A register of the PHY.
+pub fn phy_read<R: Registers>(regs: &mut R, model: Model, register: u8) -> Result<u16, InitError> {
+    with_software_ownership(regs, model, InitError::MdioOwnershipTimeout, |regs| mdi_read(regs, register.into()))
+}
+
+/// Write one. The speed, the duplex, and whether it negotiates are taken up at a restart
+/// of negotiation or at a reset, which keeps them (DS 10.2.11.1).
+pub fn phy_write<R: Registers>(regs: &mut R, model: Model, register: u8, value: u16) -> Result<(), InitError> {
+    let waits = u32::from(register) == PHY_CONTROL && value & PHY_CONTROL_RESTART_AN == 0;
+    let value = if waits { value | PHY_CONTROL_RESET } else { value };
+    with_software_ownership(regs, model, InitError::MdioOwnershipTimeout, |regs| mdi_write(regs, register.into(), value))
 }
 
 /// One MDI cycle to the internal PHY: the command is written with Ready and
