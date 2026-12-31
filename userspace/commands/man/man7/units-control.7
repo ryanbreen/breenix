@@ -1,0 +1,90 @@
+.TH UNITS\-CONTROL 7 "December 2026" "Breenix" "Miscellaneous"
+.SH NAME
+units-control \- how programs ask init about units
+.SH DESCRIPTION
+.BR init (8)
+answers on the stream socket /run/breenix/units.sock. A program sends one line of at most 4096 bytes and reads until
+init closes the connection. It has to keep its own end open for as long as it wants the answer. The last line of an
+answer is ok, or error and a text.
+.PP
+A request is a verb, options as KEY=VALUE, and names, with blanks between them. A name with a = comes after the word
+\-\-. A word with a blank, a quote, or a semicolon stands in double quotes, in which \e" is a quote and \e\e a
+backslash. Answers quote words in the same way. Names of units are whole: sshd.service, and not sshd.
+.PP
+Anybody may ask questions. Only root may ask for a change, and init sees who asks by the credentials of the connection.
+Eight questions of users are answered at once, and others wait for up to ten seconds. Users can have 48 connections, and
+root as many.
+.SS Changes of what runs
+.TP
+.B start, stop, restart, try\-restart, reload, reload\-or\-restart, try\-reload\-or\-restart, isolate
+With names. mode= is replace, fail, isolate, or ignore\-dependencies. The answer comes when all jobs are over, or with
+wait=no as soon as they are there. It has a line for each name:
+.IP
+.EX
+refused UNIT CODE TEXT
+job UNIT KIND RESULT OUTCOME
+.EE
+.IP
+CODE is name, not\-found, masked, bad\-setting, cycle, limit, or another word. KIND is what the job came to, RESULT is
+done, failed, dependency, timeout, canceled, assert, unsupported, or invalid, and OUTCOME is the Result of the unit, such
+as success, exit\-code, or signal.
+.TP
+.B kill
+With names. whom= is main, control, or all, and signal= is a name or a number.
+.TP
+.B reset\-failed, cancel
+With names of units, or numbers of jobs, or for all without one.
+.TP
+.B daemon\-reload
+Read the unit files again.
+.SS Changes of files
+.TP
+.B enable, disable, reenable, preset, preset\-all, mask, unmask, link, revert, set\-default, add\-wants, add\-requires
+With names, and for the last two the target before them. runtime=yes makes the change below /run, force=yes replaces links
+that are there, and presets= is full, enable\-only, or disable\-only. init reads the files again by itself. Lines of the answer:
+.IP
+.EX
+made LINK TARGET
+removed PATH
+masked PATH
+auxiliary NAME
+absent PATH NAME
+failed TEXT
+enabled NAME
+disabled NAME
+no\-install
+.EE
+.IP
+The lines enabled and disabled are about a service of init's table, and no\-install says that a file has no [Install] section.
+.SS Questions
+.TP
+.B show
+Lines KEY=VALUE for each unit that is named, with an empty line between two units, or about init itself without a name.
+The keys are those of systemd, and also TableState, the word of
+.BR svc (8),
+and NotInForce,
+.BR units\-files (5).
+.TP
+.B list\-units
+A row for each unit that init has: its name, whether it is loaded, its state, the state within its type, its job, and its
+description.
+.TP
+.B list\-unit\-files
+Name, state, and preset.
+.TP
+.B list\-jobs
+Number, unit, kind, and running or waiting.
+.TP
+.B list\-timers
+Next time and last time in microseconds since 1970, or 0, timer, and unit.
+.TP
+.B list\-sockets
+Address, type, socket, and unit.
+.SH EXAMPLE
+.EX
+echo 'show cron.service' | nc \-U /run/breenix/units.sock
+.EE
+.SH SEE ALSO
+.BR systemctl (1),
+.BR svc (8),
+.BR units\-files (5)

@@ -35,6 +35,8 @@
 //! until they are there, and the answers say so. Every request gets one answer, as soon as it is
 //! known that it waits for more than time, and only a few can wait for theirs.
 //!
+//! The units of systemd's files run beside the table's services, which are units too (`init_units.rs`).
+//!
 //! There is always a way to sign in. While no getty, sshd, or bdm runs or is about to, whatever the
 //! reason, init has a login of its own on the console (`keep_a_login`).
 
@@ -51,6 +53,11 @@ use libbreenix::services::{self, AfterExit, Need, Service, Status, OVERTAKEN};
 use libbreenix::signal;
 
 use super::init_wake::Wake;
+
+#[path = "init_unit_child.rs"]
+mod child;
+#[path = "init_units.rs"]
+mod units;
 
 /// The desktop's one service: bdm, the display manager, which runs the login screen
 /// (bwm and bgreet as `greeter`) and each session. Its output carries bwm's receipts.
@@ -505,6 +512,10 @@ pub struct Supervisor {
     shutdown_record: bool,
     shutdown: Option<(u64, u8, u64)>,
     shutdown_restart: Vec<String>,
+    /// The units of unit files. Only the system's init has them.
+    units: Option<Box<units::Units>>,
+    /// The children that ended and are no service's, with their status, for `units`.
+    unit_ends: Vec<(i32, i32)>,
 }
 
 fn exit_text(status: i32) -> String {
@@ -687,6 +698,8 @@ impl Supervisor {
             shutdown_record: true,
             shutdown: None,
             shutdown_restart: Vec::new(),
+            units: publish.then(|| Box::new(units::Units::new())),
+            unit_ends: Vec::new(),
         };
         if publish {
             if let Err(error) = bu_initctl::records().level(0, supervisor.level) {
@@ -718,7 +731,9 @@ impl Supervisor {
         loop {
             if let Some(wake) = &mut wake { wake.lower(); }
             self.tick();
-            self.pause(wake.as_mut());
+            // Each step of a unit's start waits for a pass, and a boot has many.
+            if self.units.as_ref().is_some_and(|units| units.is_busy()) { let _ = libbreenix::time::sleep_ms(2); }
+            else { self.pause(wake.as_mut()); }
             // A look at the clock alone takes no pass.
             loop {
                 if let Some(watch) = &mut watch { watch.look(); }
@@ -757,6 +772,7 @@ impl Supervisor {
             .chain(self.names.iter().filter_map(|names| names.descriptor()))
             .chain(self.connections.iter().map(|connection| connection.stream.as_raw_fd()))
             .chain(outputs)
+            .chain(self.units.iter().flat_map(|units| units.readable()))
     }
 
     /// When the next pass has something to do that no event tells of: 0 for a pass at
@@ -803,6 +819,7 @@ impl Supervisor {
         for connection in &self.connections { by(connection.opened_ms + REQUEST_MS); }
         if let Some((again_ms, _)) = &self.unrecorded { by(*again_ms); }
         if let Some(names) = &self.names { by(names.next_ms()); }
+        if let Some(at) = self.units.as_ref().and_then(|units| units.next_ms()) { by(at); }
         next
     }
 
@@ -821,9 +838,7 @@ impl Supervisor {
         self.looked_ms = now;
         self.enforce_stops(now);
         self.end_sessions(now);
-        if self.shutdown.is_some() {
-            self.shutdown_tick(now);
-        } else {
+        if self.shutdown.is_none() {
             if let Some(text) = self.names.as_mut().and_then(|names| names.look(now)) { self.notices.say(&text); }
             if self.level != b'S' { self.recover_desktop(now); }
             self.conditions(now);
@@ -831,6 +846,13 @@ impl Supervisor {
             self.mark_stable(now);
             self.keep_a_login(now);
         }
+        // Units stop before the services that they may need.
+        let stopped = self.units.take().is_none_or(|mut units| {
+            let stopped = units.pass(self);
+            self.units = Some(units);
+            stopped
+        });
+        if stopped && self.shutdown.is_some() { self.shutdown_tick(now); }
         self.moved = self.changed;
         self.publish_state(now);
         self.answer_waiting();
@@ -1423,6 +1445,7 @@ impl Supervisor {
                     for ended in self.entries.iter_mut().filter_map(|e| e.ended.as_mut()) {
                         if ended.told.contains(&pid) { ended.look_ms = now; }
                     }
+                    if self.publish { self.unit_ends.push((pid, status)); }
                     continue;
                 };
                 service = true;
