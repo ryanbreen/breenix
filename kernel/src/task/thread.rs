@@ -2532,6 +2532,9 @@ impl Thread {
             }
         }
         self.state = ThreadState::Terminated;
+        // After the state, which a pass that takes this reads.
+        #[cfg(target_arch = "aarch64")]
+        crate::task::scheduler::leave_to_reclaim();
     }
 
     /// Create a new thread with a specific ID (used for fork) - x86_64 only

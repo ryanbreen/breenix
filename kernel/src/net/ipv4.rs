@@ -56,8 +56,8 @@ pub struct Fields<'a> {
     pub loops: bool,
     /// The connection that the firewall sends it about.
     pub seen: Option<Seen>,
-    /// Whether the firewall answers with it a packet that was to another host, in whose
-    /// name it then is: its source need not be this host's.
+    /// Whether its source need not be this host's: the socket has IP_TRANSPARENT, or the
+    /// firewall answers with it a packet that was to another host, in whose name it then is.
     pub foreign: bool,
 }
 
@@ -73,7 +73,7 @@ impl Fields<'_> {
 impl From<Marks> for Fields<'_> {
     fn from(marks: Marks) -> Self {
         let (ttl, tos) = (marks.hop_limit, marks.traffic_class);
-        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None, foreign: false }
+        Self { ttl, tos, options: &Options::NONE, wish: marks.wish, loops: true, seen: None, foreign: marks.wish.foreign }
     }
 }
 

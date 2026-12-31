@@ -7,6 +7,7 @@
 //! IPV6_MULTICAST_LOOP, IPV6_MTU_DISCOVER, and IPV6_MTU, and RFC 3542's
 //! IPV6_PKTINFO, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG, IPV6_RECVPATHMTU,
 //! and IPV6_PATHMTU for IPv6 ones, with IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP.
+//! IP_TRANSPARENT and IPV6_TRANSPARENT are one option by two names.
 //! A raw IPv6 socket has IPV6_CHECKSUM and ICMP6_FILTER itself (`icmp6.rs`).
 //! TCP keeps the options about fragments but sizes its segments to its own path
 //! MTU, with Don't Fragment set on each IPv4 segment.
@@ -100,6 +101,8 @@ pub const IP_PKTINFO: i32 = 8;
 pub const IP_RECVERR: i32 = 11;
 pub const IP_RECVTTL: i32 = 12;
 pub const IP_RECVTOS: i32 = 13;
+/// The socket's own address can be another host's (ip(7)).
+pub const IP_TRANSPARENT: i32 = 19;
 pub const IP_MULTICAST_IF: i32 = 32;
 pub const IP_MULTICAST_TTL: i32 = 33;
 pub const IP_MULTICAST_LOOP: i32 = 34;
@@ -145,6 +148,7 @@ pub const IPV6_DONTFRAG: i32 = 62;
 pub const IPV6_RECVTCLASS: i32 = 66;
 /// The traffic class of the socket's packets, and the control message for one.
 pub const IPV6_TCLASS: i32 = 67;
+pub const IPV6_TRANSPARENT: i32 = 75;
 pub const IPPROTO_ICMPV6: i32 = 58;
 /// RFC 3542 section 3.2.
 pub const ICMP6_FILTER: i32 = 1;
@@ -228,6 +232,9 @@ pub struct SockOpts {
     pub debug: bool,
     /// SO_DONTROUTE: the socket sends only to the hosts of its own links.
     pub dontroute: bool,
+    /// IP_TRANSPARENT and IPV6_TRANSPARENT: the address it is bound to need not be
+    /// this host's.
+    pub transparent: bool,
     pub priority: i32,
     pub mark: u32,
     pub stamp: Option<Stamp>,
@@ -319,6 +326,7 @@ impl SockOpts {
             device: None,
             debug: false,
             dontroute: false,
+            transparent: false,
             priority: 0,
             mark: 0,
             stamp: None,
@@ -359,7 +367,7 @@ impl SockOpts {
     /// address, can name an interface when these options do not.
     pub fn wish(&self) -> Wish {
         let by = self.device.or_else(|| self.sticky.and_then(|info| info.link));
-        Wish { by, near: self.dontroute }
+        Wish { by, near: self.dontroute, foreign: self.transparent }
     }
 
     /// How the socket's IPv6 packets meet an MTU too small for them.
@@ -518,7 +526,7 @@ fn is_small(name: i32) -> bool {
     matches!(
         name,
         IP_TOS | IP_TTL | IP_HDRINCL | IP_RECVOPTS | IP_RETOPTS | IP_PKTINFO | IP_MTU_DISCOVER | IP_RECVERR
-            | IP_RECVTTL | IP_RECVTOS | IP_MTU | IP_MULTICAST_TTL | IP_MULTICAST_LOOP | IP_MULTICAST_ALL
+            | IP_RECVTTL | IP_RECVTOS | IP_MTU | IP_TRANSPARENT | IP_MULTICAST_TTL | IP_MULTICAST_LOOP | IP_MULTICAST_ALL
     )
 }
 
@@ -718,6 +726,16 @@ fn store(sk: &Arc<Socket>, level: i32, name: i32, val: &[u8]) -> Result<bool, i3
     }
 }
 
+/// Turn IP_TRANSPARENT or IPV6_TRANSPARENT on, which takes CAP_NET_ADMIN or CAP_NET_RAW,
+/// or off, which takes neither, as on Linux.
+fn set_transparent(sk: &Socket, on: bool) -> Result<(), i32> {
+    if on {
+        require(Operation::NetAdmin).or_else(|_| require(Operation::RawSocket)).map_err(|_| EPERM)?;
+    }
+    sk.common.with_opts(|o| o.transparent = on);
+    Ok(())
+}
+
 /// Store one of ip(7)'s options: false for one that the protocol may have. As
 /// Linux has it, a connection has no groups to be in or to send to.
 fn set_ipv4(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<bool, i32> {
@@ -738,6 +756,7 @@ fn set_ipv4(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<bool, i32> {
             let mode = pmtudisc_value(val)?;
             common.with_opts(|o| o.pmtudisc = mode);
         }
+        IP_TRANSPARENT => set_transparent(sk, int_or_byte(val)? != 0)?,
         // IP_MTU only reads (IP_MTU(2const)); Linux answered ENOPROTOOPT.
         IP_MTU => return Err(ENOPROTOOPT),
         IP_OPTIONS if datagram => {
@@ -887,6 +906,7 @@ fn set_ipv6(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<(), i32> {
             let on = on()?;
             paths6::follow(sk, on)?;
         }
+        IPV6_TRANSPARENT => set_transparent(sk, on()?)?,
         IPV6_JOIN_GROUP => common.groups6.join(val)?,
         IPV6_LEAVE_GROUP => common.groups6.leave(val)?,
         _ => return sk.ops().setsockopt(sk, IPPROTO_IPV6, name, val),
@@ -912,6 +932,7 @@ fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
             IPV6_RECVPKTINFO => i32::from(o.pktinfo6),
             IPV6_RECVHOPLIMIT => i32::from(o.recvhops),
             IPV6_RECVPATHMTU => i32::from(o.recvpathmtu),
+            IPV6_TRANSPARENT => i32::from(o.transparent),
             _ => return Err(ENOPROTOOPT),
         })
     })
@@ -1098,6 +1119,7 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
             IP_MULTICAST_LOOP => Some(o.multicast_loop4.into()),
             IP_MULTICAST_ALL => Some(o.multicast_all4.into()),
             IP_RECVERR => Some(o.recverr.into()),
+            IP_TRANSPARENT => Some(o.transparent.into()),
             IP_PKTINFO if datagram => Some(o.pktinfo.into()),
             IP_RECVTTL if datagram => Some(o.recvttl.into()),
             IP_RECVTOS if datagram => Some(o.recvtos.into()),

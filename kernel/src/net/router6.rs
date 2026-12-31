@@ -341,6 +341,11 @@ impl Routes {
         self.manual.iter().flatten().filter(move |route| now < route.until)
     }
 
+    /// Whether a route leads to the router `addr`.
+    pub fn leads_by(&self, addr: &Addr, now: u64) -> bool {
+        self.routers(now).any(|router| router.addr == *addr) || self.manual(now).any(|route| route.to == Hop::Via(*addr))
+    }
+
     /// When each route ends.
     pub fn ends(&self) -> impl Iterator<Item = u64> + '_ {
         let routers = self.routers.iter().flatten().map(|router| router.until);

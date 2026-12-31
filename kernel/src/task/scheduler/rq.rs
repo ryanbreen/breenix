@@ -924,6 +924,12 @@ fn wake_target(source: &mut Held, tid: u64) -> Target {
         }
         PINNED_HOLD_PEN_MIGRATED.fetch_add(1, Ordering::Relaxed);
     }
+    // The loopback pump is for a packet that this CPU has just queued, and mostly delivers
+    // itself before the pump runs: here it takes a turn after that, and elsewhere another CPU
+    // would be woken to find nothing.
+    if tid == crate::net::loopback_pump_tid() {
+        return Target::Cpu(me, false);
+    }
     Target::Cpu(least_loaded(me), false)
 }
 

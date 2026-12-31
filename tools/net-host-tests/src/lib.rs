@@ -3,6 +3,7 @@
 //! and TCP's initial sequence numbers (RFC 6528) and ephemeral ports (RFC 6056),
 //! with the key setup and port draw connection setup runs.
 #![cfg(test)]
+#![feature(allocator_api)]
 
 #[path = "../../../kernel/src/drivers/virtio/net_tx_queue.rs"]
 pub mod net_tx_queue;

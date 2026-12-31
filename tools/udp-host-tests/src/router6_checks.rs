@@ -22,7 +22,7 @@ const FAR: Addr = [0x20, 1, 0x0d, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
 const ON_LINK: u8 = 0x80;
 const AUTONOMOUS: u8 = 0x40;
 const HOUR: u32 = 3600;
-pub(super) const NEAR: Wish = Wish { by: None, near: true };
+pub(super) const NEAR: Wish = Wish { by: None, near: true, foreign: false };
 
 /// `prefix` with `last` as its last byte.
 fn host(prefix: Addr, last: u8) -> Addr {
@@ -372,7 +372,10 @@ fn neighbors_are_set_and_removed_by_hand() {
     assert_eq!(inet6::set_neighbor(Link::Ethernet(0), &OWN, mac, ndisc::NUD_PERMANENT, ADD), Err(EINVAL));
     arrive_icmp(PEER, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, PEER_MAC)));
     assert_eq!(sent_to(PEER).unwrap().1, mac);
+    assert_eq!(inet6::set_neighbor(Link::Ethernet(0), &PEER, [0; 6], ndisc::NUD_PERMANENT, CHANGE), Err(EINVAL));
     let listed = inet6::neighbors(Link::Ethernet(0)).unwrap()[0];
+    assert_eq!(inet6::neighbor(Link::Ethernet(0), &PEER), Some(listed));
+    assert_eq!(inet6::neighbor(Link::Ethernet(0), &SECOND), None);
     assert_eq!((listed.addr, listed.mac, listed.state), (PEER, Some(mac), ndisc::NUD_PERMANENT));
     // Half of the table is left to learn in.
     let other = |n: usize| host([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], n as u8);
@@ -913,7 +916,7 @@ fn each_port_has_addresses_and_routers_of_its_own() {
 
     // By the port that is named, with its router and its address, and by none when only
     // a neighbor will do.
-    let by = |link| Wish { by: Some(link), near: false };
+    let by = |link| Wish::from(Some(link));
     for (link, own) in [(Link::FIRST, one), (port, two)] {
         assert_eq!((inet6::way(None, &FAR, link), inet6::source_to(&FAR, link)), (link, Some(own)));
         let near = Wish { near: true, ..by(link) };

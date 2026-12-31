@@ -224,7 +224,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         tell(&now, REDIRECT, u32::from_be_bytes(next_hop), pass.answer());
     }
     let Ok(packets) = cut4(now, most) else { return Mib::IpOutDiscards };
-    if let Some(mac) = super::neighbor_mac(link, &next_hop) {
+    if let Some(mac) = super::neighbor_mac(link, &next_hop, false) {
         let sent = packets.iter().try_for_each(|packet| super::send_ipv4_to(link, &mac, packet, true));
         return if sent.is_ok() { Mib::IpForwDatagrams } else { Mib::IpOutDiscards };
     }

@@ -476,7 +476,7 @@ impl Hop {
     }
 }
 
-/// What the sender of a packet wishes of its way, beside its source.
+/// What the sender of a packet wishes of its way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wish {
     /// The interface that it leaves by: the one that its socket is bound to or that the
@@ -484,11 +484,13 @@ pub struct Wish {
     pub by: Option<Link>,
     /// Only to a host that no router leads to (MSG_DONTROUTE).
     pub near: bool,
+    /// Its source need not be this host's (IP_TRANSPARENT).
+    pub foreign: bool,
 }
 
 impl From<Option<Link>> for Wish {
     fn from(by: Option<Link>) -> Self {
-        Self { by, near: false }
+        Self { by, ..Self::default() }
     }
 }
 
@@ -677,7 +679,7 @@ impl NetConfig {
         self.way_as(src, dst, wish.into())
     }
 
-    fn way_as(&self, src: [u8; 4], dst: [u8; 4], Wish { by, near }: Wish) -> Option<Way> {
+    fn way_as(&self, src: [u8; 4], dst: [u8; 4], Wish { by, near, .. }: Wish) -> Option<Way> {
         let from = |own: [u8; 4]| if src == ANY { own } else { src };
         if self.is_local(dst) {
             let here = self.loops() && by.is_none_or(|by| by == Link::Loopback);
@@ -770,6 +772,11 @@ impl NetConfig {
             return dst;
         }
         self.way(ANY, dst, Some(link)).map_or_else(|| self.speaks_as(link), |way| way.source)
+    }
+
+    /// Whether a route leads by `link` to the router `addr`.
+    pub fn leads_by(&self, link: Link, addr: [u8; 4]) -> bool {
+        self.hops.as_slice().iter().any(|hop| hop.link() == Some(link) && !hop.is_near() && hop.gateway == addr)
     }
 
     /// Whether `link` answers for `addr`, an address of this host's, when a neighbor

@@ -481,7 +481,8 @@ impl ProtoOps for IcmpSock {
         }
         let config = crate::net::config();
         let many = self.raw && (is_multicast(addr_ip) || config.is_broadcast(addr_ip));
-        if addr_ip != ANY && !many && !config.is_local(addr_ip) {
+        let foreign = !is_multicast(addr_ip) && !config.is_broadcast(addr_ip) && sk.common.with_opts(|o| o.transparent);
+        if addr_ip != ANY && !many && !foreign && !config.is_local(addr_ip) {
             return Err(EADDRNOTAVAIL);
         }
         if !self.raw {

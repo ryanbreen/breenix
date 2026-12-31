@@ -163,7 +163,8 @@ pub fn loopback_mss_limit(mtu: u32, local: Ip, remote: Ip, wish: Wish) -> Option
 /// The address to connect to `remote` from: `from`, or while that is
 /// `0.0.0.0` the one IP chooses. A socket chooses an IPv6 one itself, because
 /// the choice can depend on its options. ENETUNREACH without such a way there as
-/// `wish` has it, and EADDRNOTAVAIL when `from` is no address of this host's any more.
+/// `wish` has it, and EADDRNOTAVAIL when `from` is no address of this host's any more,
+/// if it has to be one.
 pub fn source(from: Ip, remote: Ip, wish: Wish) -> Result<Ip, i32> {
     let Some(v4) = remote.as_v4() else {
         // TCP does not speak to groups (RFC 9293 section 3.9.2.3).
@@ -178,7 +179,7 @@ pub fn source(from: Ip, remote: Ip, wish: Wish) -> Result<Ip, i32> {
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
     // to, any 127.x.x.x, which is this connection's remote address.
     net::with_config(|config| {
-        if from != [0; 4] && !config.is_local(from) {
+        if from != [0; 4] && !wish.foreign && !config.is_local(from) {
             return Err(EADDRNOTAVAIL);
         }
         config.way(from, v4, wish).map(|way| way.source.into()).ok_or(ENETUNREACH)

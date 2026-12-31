@@ -5528,7 +5528,7 @@
     "entries"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the most neighbors that a link has, and extend takes no more than those."
+   "reason": "The list has room for all that there are before extend copies them: neighbors::list takes the memory between two looks, and in the end for the most that a link has."
   },
   {
    "file": "kernel/src/net/domain.rs",
@@ -8687,7 +8687,7 @@
     "neighbors"
    ],
    "status": "converted",
-   "reason": "try_reserve_exact secures the most neighbors that a link has, and extend takes no more than those."
+   "reason": "The list has room for all that there are before extend copies them: neighbors::list takes the memory between two looks, and in the end for the most that a link has."
   },
   {
    "file": "kernel/src/net/inet6.rs",
@@ -8799,6 +8799,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the packet for a TUN device before the extend copies it."
+  },
+  {
+   "file": "kernel/src/net/neighbors.rs",
+   "owner": "E1-16",
+   "error": "none",
+   "rollback": "The neighbor takes the place of another one, or is not remembered",
+   "functions": [
+    "Neighbors::entry"
+   ],
+   "status": "converted",
+   "reason": "free has reserved the entry of the list and the box before the insert. The other insert fills a slot of an array."
   },
   {
    "file": "kernel/src/net/neighbors.rs",

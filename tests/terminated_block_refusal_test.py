@@ -121,7 +121,7 @@ const MAX_CPUS: usize = 4;
 
 mod time { pub fn get_cpu_ticks() -> u64 { 0 } }
 mod lockup { pub fn site_pc() -> u64 { 0 } }
-mod task { pub mod scheduler { pub fn note_thread_terminated(_: &crate::Thread) {} } }
+mod task { pub mod scheduler { pub fn note_thread_terminated(_: &crate::Thread) {} pub fn leave_to_reclaim() {} } }
 
 pub struct TimerPopRecord { deadline_ns: u64 }
 impl TimerPopRecord { fn armed(deadline_ns: u64) -> Self { Self { deadline_ns } } }

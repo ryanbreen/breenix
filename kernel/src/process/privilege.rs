@@ -32,11 +32,12 @@ pub enum Operation {
     LowPort,
     /// Changing an interface, a route, or the ARP cache (netdevice(7), arp(7)),
     /// asking for a DHCP release or renewal, or giving a socket SO_DEBUG, SO_MARK,
-    /// or a high SO_PRIORITY (socket(7)).
+    /// a high SO_PRIORITY (socket(7)), or IP_TRANSPARENT (ip(7)).
     NetAdmin,
     /// Opening a raw or a packet socket, which sends any message of its protocol
     /// and sees those this host receives (raw(7), packet(7)), or giving a
-    /// socket IP options that an ordinary user may not send (ip(7)).
+    /// socket IP options that an ordinary user may not send, or IP_TRANSPARENT
+    /// (ip(7)).
     RawSocket,
     /// Changing which interface a socket uses (socket(7) SO_BINDTODEVICE).
     BindToDevice,

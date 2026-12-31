@@ -188,6 +188,14 @@ mod time {
     }
 }
 
+/// None of the threads here is the loopback pump.
+#[cfg(test)]
+mod net {
+    pub fn loopback_pump_tid() -> u64 {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tracing {
     pub fn trace_timestamp() -> u64 {
