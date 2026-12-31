@@ -166,6 +166,7 @@ fn a_stop_ends_with_kill() {
         ("told.service", "[Unit]\n[Service]\nType=oneshot\nExecStart=/p/run 1"),
     ]);
     world.write("long.service.d/x.conf", "[Unit]\nOnFailure=told.service");
+    world.reload();
     world.ask("start deaf.service watch.service bound.service", 100);
     assert_eq!(world.ask("stop deaf.service", 1000), "waits\n");
     world.go(1100);
@@ -390,7 +391,7 @@ fn damaged_files_at_random() {
         let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
         let mut world = World::new("damage", &files);
         for name in names { world.write(&format!("multi-user.target.wants/{name}"), &format!("-> ../{name}")); }
-        world.units.loader.scan();
+        world.reload();
         world.m.forgiving = true;
         world.units.begin(&mut world.m);
         world.go(3000);
@@ -413,7 +414,7 @@ fn thousands_of_units() {
         world.write(&format!("u{n}.service"), &format!("[Unit]\nAfter=u{}.service\n[Service]\nType=oneshot\nExecStart=/p/run 0", n / 2));
         world.write(&format!("multi-user.target.wants/u{n}.service"), &format!("-> ../u{n}.service"));
     }
-    world.units.loader.scan();
+    world.reload();
     let began = std::time::Instant::now();
     world.units.begin(&mut world.m);
     world.go(10_000);

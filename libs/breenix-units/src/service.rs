@@ -104,6 +104,10 @@ impl Run {
     pub(crate) fn waits_to_restart(&self) -> bool {
         self.phase == Phase::AutoRestart
     }
+    /// It waits for its next start, and no time and no job brings that any more.
+    pub(crate) fn lost_restart(&self) -> bool {
+        self.waits_to_restart() && self.restart_at.is_none()
+    }
     pub(crate) fn reloaded(&self) -> bool {
         self.reload_result == Outcome::Success
     }
@@ -187,6 +191,15 @@ impl Manager {
         self.units.get_mut(name).map(|unit| &mut unit.run)
     }
 
+    /// The unit as the log names it.
+    pub(crate) fn title_of(&self, name: &str) -> String {
+        self.units.get(name).map_or_else(|| name.to_string(), |unit| unit.title(name))
+    }
+
+    fn has_control(&self, name: &str) -> bool {
+        self.units.get(name).is_some_and(|unit| unit.run.control.is_some())
+    }
+
     pub(crate) fn start_service(&mut self, m: &mut dyn Machine, name: &str) {
         self.last_tag += 1;
         let (tag, now) = (self.last_tag, m.now());
@@ -243,7 +256,7 @@ impl Manager {
     }
 
     fn launch(&mut self, m: &mut dyn Machine, name: &str, step: Step, index: usize) {
-        let sockets = if step == Step::Start { self.sockets_for(name) } else { Vec::new() };
+        let sockets = if step == Step::Start { self.sockets_for(m, name) } else { Vec::new() };
         let Some(unit) = self.units.get(name) else { return };
         let def = unit.run.def.clone().unwrap_or_else(|| unit.def.clone());
         let Some(service) = def.service() else { return };
@@ -325,10 +338,10 @@ impl Manager {
         let (first, main, exit) = (!run.phase.active().is_up(), run.main, run.main_process.exit);
         // What was forked can be there although nobody knows which process is the main one.
         let lives = main.is_some() || service.is() == ServiceType::Forking && m.any_left(run.tag);
-        let title = self.units[name].title(name);
+        let (since, ignored) = (run.started, run.main_ignored);
+        let title = self.title_of(name);
         if lives {
             let limit = service.run_limit;
-            let since = self.units[name].run.started;
             let left = if limit == INFINITY { INFINITY } else { limit.saturating_sub(now.saturating_sub(since)) };
             self.enter_phase(m, name, Phase::Running, left);
             if let Some(run) = self.run(name) {
@@ -339,7 +352,7 @@ impl Manager {
             if first { m.log(name, &format!("Started {title}.")); }
             return;
         }
-        let failed = exit.is_some_and(|exit| !is_clean(service, exit) && !self.units[name].run.main_ignored);
+        let failed = exit.is_some_and(|exit| !is_clean(service, exit) && !ignored);
         let oneshot = service.is() == ServiceType::Oneshot;
         if first && !failed { m.log(name, &format!("{} {title}.", if oneshot { "Finished" } else { "Started" })); }
         if service.remain && !failed { return self.enter_phase(m, name, Phase::Exited, INFINITY); }
@@ -352,7 +365,7 @@ impl Manager {
     /// Have the processes end that are left, and go on when there are none.
     fn enter_signal(&mut self, m: &mut dyn Machine, name: &str, phase: Phase, result: Outcome) {
         let now = m.now();
-        let restarts = self.units.get(name).and_then(|unit| unit.job).is_some_and(|job| self.jobs[&job].kind == crate::manager::Kind::Restart);
+        let restarts = self.job_of(name).is_some_and(|(_, job)| job.kind == crate::manager::Kind::Restart);
         let Some(unit) = self.units.get_mut(name) else { return };
         if unit.result == Outcome::Success { unit.result = result; }
         let def = unit.run.def.clone().unwrap_or_else(|| unit.def.clone());
@@ -403,7 +416,7 @@ impl Manager {
 
     fn enter_dead(&mut self, m: &mut dyn Machine, name: &str) {
         let now = m.now();
-        let job = self.units.get(name).and_then(|unit| unit.job).map(|job| self.jobs[&job].kind);
+        let job = self.job_of(name).map(|(_, job)| job.kind);
         let Some(unit) = self.units.get_mut(name) else { return };
         let def = unit.run.def.clone().unwrap_or_else(|| unit.def.clone());
         let Some(service) = def.service() else { return };
@@ -416,7 +429,9 @@ impl Manager {
             m.log(name, &format!("{name}: Unit processes remain running after unit stopped."));
         }
         if run.asked_to_stop { m.log(name, &format!("Stopped {title}.")); }
-        let again = !run.asked_to_stop && !self.stopping && unit.from_socket.is_none() && restarts(service, result, run.main_process.exit);
+        let at = now.saturating_add(service.restart_delay);
+        // A pause without an end is no restart.
+        let again = !run.asked_to_stop && !self.stopping && at != INFINITY && unit.from_socket.is_none() && restarts(service, result, run.main_process.exit);
         let kept = match service.exec.preserve { Preserve::Yes => true, Preserve::Restart => again || job.is_some_and(|kind| kind != crate::manager::Kind::Stop), Preserve::No => false };
         let folders: Vec<String> = if kept { Vec::new() } else { service.exec.folders[0].iter().map(|folder| format!("/run/{folder}")).collect() };
         let private = service.exec.protection.private_tmp.then_some(unit.invocation.as_str());
@@ -427,7 +442,7 @@ impl Manager {
         let result = unit.result;
         if again {
             unit.run.phase = Phase::AutoRestart;
-            unit.run.restart_at = Some(now.saturating_add(service.restart_delay)).filter(|&at| at != INFINITY);
+            unit.run.restart_at = Some(at);
             return self.set_active(m, name, Active::Activating);
         }
         unit.run.phase = if result == Outcome::Success { Phase::Dead } else { Phase::Failed };
@@ -503,7 +518,7 @@ impl Manager {
             },
             // The commands beside the main process go on, and what this end means comes after them.
             Phase::StartPost if clean => {}
-            Phase::Reload if clean && self.units[name].run.control.is_some() => {}
+            Phase::Reload if clean && self.has_control(name) => {}
             Phase::StartPost => self.enter_signal(m, name, Phase::StopSigterm, result),
             Phase::Running | Phase::Reload => {
                 if service.remain && clean { return self.enter_phase(m, name, Phase::Exited, INFINITY); }
@@ -520,7 +535,7 @@ impl Manager {
     }
 
     fn control_ended(&mut self, m: &mut dyn Machine, name: &str, service: &Service, exit: Exit) {
-        let run = &self.units[name].run;
+        let Some(run) = self.run(name) else { return };
         let (phase, index) = (run.phase, run.index);
         if phase.is_signal() { return self.look(m, name); }
         let step = match phase {
@@ -556,7 +571,7 @@ impl Manager {
 
     /// The first process of a service that forks has ended: find the main one.
     fn forked(&mut self, m: &mut dyn Machine, name: &str, service: &Service, late: bool) {
-        let tag = self.units[name].run.tag;
+        let Some(tag) = self.run(name).map(|run| run.tag) else { return };
         let now = m.now();
         let main = match &service.pid_file {
             Some(path) => m.read_pid(path).filter(|&pid| m.has_tag(pid, tag)),
@@ -630,7 +645,7 @@ impl Manager {
     }
 
     fn timed_out(&mut self, m: &mut dyn Machine, name: &str, service: &Service, phase: Phase) {
-        let word = self.units[name].run.sub();
+        let word = self.run(name).map_or("", |run| run.sub());
         match phase {
             Phase::Condition | Phase::StartPre | Phase::Start | Phase::StartPost => {
                 m.log(name, &format!("{name}: {word} operation timed out. Terminating."));
@@ -714,7 +729,7 @@ impl Manager {
                 "ERRNO" => if let (Some(run), Ok(error)) = (self.run(&name), value.parse()) { run.error = error; },
                 "WATCHDOG" => match value {
                     "1" => if let Some(run) = self.run(&name) { if run.watchdog.is_some() { run.watchdog = Some(now); } },
-                    "trigger" if self.units[&name].run.watchdog.is_some() => {
+                    "trigger" if self.run(&name).is_some_and(|run| run.watchdog.is_some()) => {
                         m.log(&name, &format!("{name}: Watchdog request received from the service."));
                         self.enter_signal(m, &name, Phase::StopSigterm, Outcome::Watchdog);
                     }
@@ -727,7 +742,7 @@ impl Manager {
                 _ => {}
             }
         }
-        let phase = self.units[&name].run.phase;
+        let Some(phase) = self.run(&name).map(|run| run.phase) else { return };
         if has("STOPPING=1") {
             // It ends on its own, and has the time of a stop for that.
             if matches!(phase, Phase::Running | Phase::Reload) {
@@ -738,7 +753,7 @@ impl Manager {
             if let Some(run) = self.run(&name) { run.reloads_itself = false; }
             match phase {
                 Phase::Start if service.is() == ServiceType::Notify => self.enter_step(m, &name, Step::StartPost),
-                Phase::Reload if self.units[&name].run.control.is_none() => self.enter_running(m, &name),
+                Phase::Reload if !self.has_control(&name) => self.enter_running(m, &name),
                 _ => {}
             }
         } else if has("RELOADING=1") {
@@ -776,14 +791,20 @@ impl Manager {
         (unit.run.tag > 0 && !unit.active.is_down()).then_some(unit.run.tag)
     }
 
-    /// The listening sockets that a service gets, in the order of the names of their units.
-    fn sockets_for(&self, name: &str) -> Vec<(i32, String)> {
+    /// The listening sockets that a service gets, in the order of the names of their units. One from which init itself
+    /// takes the connections is never among them: whoever has it too could take a connection away from init, or make
+    /// it wait for one. From all others init reads nothing, and only sees whether something is there.
+    fn sockets_for(&self, m: &mut dyn Machine, name: &str) -> Vec<(i32, String)> {
         let Some(unit) = self.units.get(name) else { return Vec::new() };
         let named = unit.def.service().map(|service| service.sockets.clone()).unwrap_or_default();
         let units: std::collections::BTreeSet<&str> = unit.links(Dep::TriggeredBy).chain(&named).map(|name| self.name_of(name)).collect();
         units.into_iter().filter_map(|name| {
             let unit = self.units.get(name)?;
             let Body::Socket(socket) = &unit.def.body else { return None };
+            if socket.accept {
+                m.log(self.name_of(name), &format!("{name}: not passed on, because init takes its connections (Accept=yes)"));
+                return None;
+            }
             let title = socket.name.clone().unwrap_or_else(|| name.to_string());
             Some(unit.socket.descriptors.iter().map(move |&(descriptor, _)| (descriptor, title.clone())).collect::<Vec<_>>())
         }).flatten().collect()

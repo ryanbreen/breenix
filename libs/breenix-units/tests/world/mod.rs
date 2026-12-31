@@ -7,7 +7,7 @@ use std::{
 };
 
 use breenix_units::{
-    load::Loader,
+    load::{look, Found, Loader},
     manager::{Connection, Exit, Launch, Level, Machine, Manager, Table},
     span::{MS, SECOND},
     unit::{Condition, Socket},
@@ -136,6 +136,7 @@ pub struct World {
     pub m: Machinery,
     pub units: Manager,
     pub root: PathBuf,
+    pub root_asks: bool,
 }
 
 impl Drop for World {
@@ -152,8 +153,8 @@ impl World {
         fs::create_dir_all(&root).unwrap();
         for (name, text) in files { write(&root, name, text); }
         let m = Machinery { now: 5 * SECOND, ..Machinery::default() };
-        let units = Manager::new(Loader::new(&root, "multi-user.target"));
-        Self { m, units, root }
+        let units = Manager::new(Loader::new(&root, "multi-user.target", found(&root)));
+        Self { m, units, root, root_asks: true }
     }
 
     pub fn boot(test: &str, files: &[(&str, &str)]) -> Self {
@@ -165,6 +166,10 @@ impl World {
 
     pub fn write(&self, name: &str, text: &str) {
         write(&self.root, name, text);
+    }
+
+    pub fn reload(&mut self) {
+        self.units.reload(&mut self.m, found(&self.root));
     }
 
     /// Let so many milliseconds go by.
@@ -206,8 +211,11 @@ impl World {
     pub fn ask(&mut self, line: &str, ms: u64) -> String {
         use breenix_units::request::{begin, work, Request, Task};
         let request = match Request::parse(line) { Ok(request) => request, Err(why) => return format!("error {why}\n") };
+        let unknown = request.unknown(&self.units, &self.m);
+        if !unknown.is_empty() { self.units.find(&mut self.m, found(&self.root), &unknown); }
         match begin(&mut self.units, &mut self.m, request) {
             Task::Told(text) => { self.go(ms); text }
+            Task::Reload => { self.reload(); "ok\n".into() }
             Task::Jobs(number, head) => {
                 self.go(ms);
                 match self.units.finished.iter().position(|(done, _)| *done == number) {
@@ -217,8 +225,8 @@ impl World {
             }
             Task::Work(head, request) => {
                 let mut out = head.into_bytes();
-                if work(&mut self.units, &mut self.m, &request, "1", &mut out).unwrap() {
-                    self.units.reload(&mut self.m);
+                if work(&mut self.units, &mut self.m, &request, self.root_asks, "1", &mut out).unwrap() {
+                    self.reload();
                     out.extend(b"ok\n");
                 }
                 String::from_utf8(out).unwrap()
@@ -234,6 +242,13 @@ impl World {
     pub fn ran(&self) -> Vec<&str> {
         self.m.runs.iter().map(|(_, _, words)| words.as_str()).collect()
     }
+}
+
+/// A look at the folders as init gets it from another process.
+fn found(root: &std::path::Path) -> Found {
+    let bytes = look(root).to_bytes();
+    assert!(Found::from_bytes(&bytes[..bytes.len() - 1]).is_none());
+    Found::from_bytes(&bytes).unwrap()
 }
 
 fn write(root: &std::path::Path, name: &str, text: &str) {

@@ -6,7 +6,7 @@
 //! the program cannot run, `N` and a setting that does not hold on this machine, and `W` and a text for the log. The
 //! pipe closes when the program begins.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fmt::Display;
 use std::io::Read;
@@ -22,6 +22,7 @@ use libbreenix::process;
 use libbreenix::signal::{self, Sigaction};
 use libbreenix::ssh::account::{self, Account};
 
+use super::view::{View, What};
 
 /// Where a program without a `/` in its name is looked for, and the first `PATH` of each.
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -379,11 +380,12 @@ impl Child<'_> {
         if has.hostname { call("unshare", &[new_names]).or_exit(226, "ProtectHostname=")?; }
         if has.private_ipc { call("unshare", &[new_ipc]).or_exit(226, "PrivateIPC=")?; }
         let mounts = has.private_tmp || has.system != System::No || has.home != Home::No || has.modules
-            || !(has.read_only.is_empty() && has.read_write.is_empty() && has.inaccessible.is_empty() && has.binds.is_empty() && has.empty.is_empty());
+            || !(has.read_only.is_empty() && has.read_write.is_empty() && has.inaccessible.is_empty() && has.binds.is_empty() && has.empty.is_empty())
+            || root.is_some() && folders.iter().any(|folders| !folders.is_empty());
         if mounts {
             call("unshare", &[new_mounts]).or_exit(226, "a view of the files")?;
             mount("none", "/", "", MS_REC | MS_PRIVATE, "").or_exit(226, "a view of the files")?;
-            self.view(root.unwrap_or(""), has, folders)?;
+            self.view(root.unwrap_or("/"), has, folders)?;
         }
         if let Some(root) = root {
             let path = text(root).or_exit(210, "RootDirectory=")?;
@@ -393,108 +395,49 @@ impl Child<'_> {
         Ok(())
     }
 
+    /// Fill the table of `init_unit_view`: first what the unit names itself, and then what `ProtectSystem=` and the
+    /// others say of folders that the unit does not name.
     fn view(&self, root: &str, has: &Protection, folders: &[Vec<String>; 5]) -> Result<(), Wrong> {
-        let inside = |path: &str| if root.is_empty() { path.to_string() } else { format!("{root}{path}").trim_end_matches('/').to_string() };
-        let is_folder = |path: &str| std::fs::metadata(path).map(|file| file.is_dir());
-        // Whether nothing can be written, by folder. The one that is named most closely counts.
-        let mut rules: BTreeMap<String, bool> = BTreeMap::new();
-        let mut hidden: BTreeSet<String> = BTreeSet::new();
-        let make = |path: &str| std::fs::create_dir_all(path).or_exit(226, path);
-
+        let wrong = |why: String| Wrong(226, why);
+        let mut view = View::new(root).map_err(wrong)?;
         for (from, to, optional, read_only) in &has.binds {
-            let to = inside(to);
-            match is_folder(from) {
-                Err(_) if *optional => continue,
-                Err(why) => return Err(Wrong(226, format!("BindPaths={from}: {why}"))),
-                Ok(false) => return Err(Wrong(226, format!("BindPaths={from}: only a folder can be bound here"))),
-                Ok(true) => {}
-            }
-            make(&to)?;
-            mount(from, &to, "", MS_BIND | MS_REC, "").or_exit(226, format!("BindPaths={from}"))?;
-            if *read_only { rules.insert(to, true); }
+            let Some(source) = view.source("BindPaths=", from, *optional).map_err(wrong)? else { continue };
+            view.set(&format!("BindPaths={from}"), to, source, *read_only, false).map_err(wrong)?;
         }
-        let empty = |path: &str| -> Result<(), Wrong> {
-            make(path)?;
-            mount("tmpfs", path, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755").or_exit(226, path)
-        };
-        for (path, read_only) in &has.empty {
-            let path = inside(path);
-            empty(&path)?;
-            if *read_only { rules.insert(path, true); }
+        for (path, read_only) in &has.empty { view.set("TemporaryFileSystem=", path, What::Empty, *read_only, false).map_err(wrong)?; }
+        for (path, optional) in &has.inaccessible { view.set("InaccessiblePaths=", path, What::Nothing, true, *optional).map_err(wrong)?; }
+        for (path, optional) in &has.read_write { view.set("ReadWritePaths=", path, What::Same, false, *optional).map_err(wrong)?; }
+        for (path, optional) in &has.read_only { view.set("ReadOnlyPaths=", path, What::Same, true, *optional).map_err(wrong)?; }
+        // They are where init made them, whatever the unit has around them. A mount of its own right there goes first.
+        for (path, (key, _, _)) in folders.iter().zip(FOLDERS).flat_map(|(paths, row)| paths.iter().map(move |path| (path, row))) {
+            let key = format!("{key}=");
+            if let Some(source) = view.source(&key, path, false).map_err(wrong)? { view.add(&key, path, source, false, false).map_err(wrong)?; }
         }
+
         if has.private_tmp {
             let invocation = self.launch.environment.iter().find(|(name, _)| name == "INVOCATION_ID").map_or("", |(_, value)| value);
             for base in PRIVATE {
                 let own = private_folder(base, invocation).or_exit(226, format!("PrivateTmp=: {base}"))?;
-                let to = inside(base);
-                make(&to)?;
-                mount(&own, &to, "", MS_BIND, "").or_exit(226, "PrivateTmp=")?;
-                rules.insert(to, false);
+                if let Some(source) = view.source("PrivateTmp=", &own, false).map_err(wrong)? { view.add("PrivateTmp=", base, source, false, true).map_err(wrong)?; }
             }
         }
-        for home in ["/home", "/root", "/run/user"].map(inside) {
-            if !is_folder(&home).unwrap_or(false) { continue; }
-            match has.home {
-                Home::No => {}
-                Home::Yes => { hidden.insert(home); }
-                Home::ReadOnly => { rules.insert(home, true); }
-                Home::Tmpfs => { empty(&home)?; rules.insert(home, true); }
-            }
+        for home in ["/home", "/root", "/run/user"] {
+            let (what, read_only) = match has.home { Home::No => continue, Home::Yes => (What::Nothing, true), Home::ReadOnly => (What::Same, true), Home::Tmpfs => (What::Empty, true) };
+            view.add("ProtectHome=", home, what, read_only, true).map_err(wrong)?;
         }
-        if has.modules { hidden.extend([inside("/usr/lib/modules"), inside("/lib/modules")].into_iter().filter(|path| is_folder(path).unwrap_or(false))); }
+        if has.modules { for path in ["/usr/lib/modules", "/lib/modules"] { view.add("ProtectKernelModules=", path, What::Nothing, true, true).map_err(wrong)?; } }
         let system: &[&str] = match has.system {
             System::No => &[],
             System::Yes => &["/usr", "/bin", "/sbin", "/lib", "/boot", "/efi"],
             System::Full => &["/usr", "/bin", "/sbin", "/lib", "/boot", "/efi", "/etc"],
             System::Strict => &["/"],
         };
-        for path in system {
-            // A link to a folder that is protected needs no rule of its own.
-            let path = if *path == "/" { root_of(root) } else { inside(path) };
-            if std::fs::symlink_metadata(&path).is_ok_and(|file| file.is_dir()) { rules.entry(path).or_insert(true); }
-        }
-        if has.system == System::Strict {
-            for path in ["/dev", "/proc", "/sys"].map(inside) { if is_folder(&path).unwrap_or(false) { rules.entry(path).or_insert(false); } }
-        }
-        for (key, list, read_only) in [("ReadOnlyPaths", &has.read_only, true), ("ReadWritePaths", &has.read_write, false)] {
-            for (path, optional) in list {
-                let path = if path == "/" { root_of(root) } else { inside(path) };
-                match is_folder(&path) {
-                    Ok(true) => { rules.insert(path, read_only); }
-                    // The kernel binds folders only. A file has the rule of its folder.
-                    Ok(false) => if ruled(&rules, &path).unwrap_or(false) != read_only { self.tell('N', key); },
-                    Err(_) if *optional => {}
-                    Err(why) => return Err(Wrong(226, format!("{key}={path}: {why}"))),
-                }
-            }
-        }
-        for path in folders.iter().flatten() { rules.insert(inside(path), false); }
-        for (path, optional) in &has.inaccessible {
-            let path = inside(path);
-            match is_folder(&path) {
-                Ok(true) => { hidden.insert(path); }
-                Ok(false) => self.tell('N', "InaccessiblePaths"),
-                Err(_) if *optional => {}
-                Err(why) => return Err(Wrong(226, format!("InaccessiblePaths={path}: {why}"))),
-            }
-        }
+        for path in system { view.add("ProtectSystem=", path, What::Same, true, true).map_err(wrong)?; }
+        if has.system == System::Strict { for path in ["/dev", "/proc", "/sys"] { view.add("ProtectSystem=", path, What::Same, false, true).map_err(wrong)?; } }
 
-        // Each folder with a rule is a mount of its own, whose flags can differ from those of the folder around it.
-        for path in rules.keys().filter(|path| path.as_str() != "/") {
-            if is_folder(path).unwrap_or(false) { mount(path, path, "", MS_BIND | MS_REC, "").or_exit(226, path)?; }
-        }
-        if rules.values().any(|read_only| *read_only) {
-            for (point, flags) in mounts().or_exit(226, "mounts")? {
-                if flags & MS_RDONLY != 0 || ruled(&rules, &point) != Some(true) { continue; }
-                mount("none", &point, "", MS_REMOUNT | MS_BIND | MS_RDONLY | flags, "").or_exit(226, &point)?;
-            }
-            // The rules have to hold, or the program does not run.
-            let writable = mounts().or_exit(226, "mounts")?.into_iter().find(|(point, flags)| flags & MS_RDONLY == 0 && ruled(&rules, point) == Some(true));
-            if let Some((point, _)) = writable { return Err(Wrong(226, format!("{point} can still be written"))); }
-        }
-        for path in &hidden { mount(NOTHING, path, "", MS_BIND, "").or_exit(226, path)?; }
-        Ok(())
+        view.mount(&mut |key| self.tell('N', key.trim_end_matches('='))).map_err(wrong)
     }
+
 
     // The filter of system calls
 
@@ -631,47 +574,17 @@ fn ambient(set: u64, only: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-const MS_RDONLY: u64 = 1;
-const MS_NOSUID: u64 = 2;
-const MS_NODEV: u64 = 4;
-const MS_REMOUNT: u64 = 0x20;
-const MS_BIND: u64 = 0x1000;
-const MS_REC: u64 = 0x4000;
+pub const MS_RDONLY: u64 = 1;
+pub const MS_NOSUID: u64 = 2;
+pub const MS_NODEV: u64 = 4;
+pub const MS_REMOUNT: u64 = 0x20;
+pub const MS_BIND: u64 = 0x1000;
+pub const MS_REC: u64 = 0x4000;
 const MS_PRIVATE: u64 = 0x4_0000;
 
-fn mount(from: &str, to: &str, kind: &str, flags: u64, data: &str) -> std::io::Result<()> {
+pub fn mount(from: &str, to: &str, kind: &str, flags: u64, data: &str) -> std::io::Result<()> {
     let (from, to, kind, data) = (text(from)?, text(to)?, text(kind)?, text(data)?);
     call("mount", &[at(&from), at(&to), at(&kind), flags, at(&data)]).map(|_| ())
-}
-
-fn root_of(root: &str) -> String {
-    if root.is_empty() { "/".into() } else { root.trim_end_matches('/').into() }
-}
-
-/// What the closest folder around `path` says.
-fn ruled(rules: &BTreeMap<String, bool>, path: &str) -> Option<bool> {
-    let mut near = Some(Path::new(path));
-    while let Some(path) = near {
-        if let Some(read_only) = path.to_str().and_then(|path| rules.get(path)) { return Some(*read_only); }
-        near = path.parent();
-    }
-    None
-}
-
-/// The folders where mounts are, with the flags of the one on top.
-fn mounts() -> std::io::Result<BTreeMap<String, u64>> {
-    let table = std::fs::read("/proc/self/mounts")?;
-    let mut all = BTreeMap::new();
-    for line in String::from_utf8_lossy(&table).lines() {
-        let words: Vec<&str> = line.split(' ').collect();
-        let [_, point, _, options, ..] = words[..] else { continue };
-        let flags = options.split(',').map(|option| match option {
-            "ro" => MS_RDONLY, "nosuid" => MS_NOSUID, "nodev" => MS_NODEV, "noexec" => 8, "noatime" => 0x400, "nodiratime" => 0x800, "relatime" => 0x20_0000, _ => 0,
-        }).fold(0, |all, flag| all | flag);
-        let point = point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
-        all.insert(point, flags);
-    }
-    Ok(all)
 }
 
 /// The two folders that `PrivateTmp=` replaces.

@@ -1,10 +1,16 @@
 //! Where units come from: the folders of systemd.unit(5) by the crate bu-unit, the links that hang one unit on
 //! another, and the targets that init itself has.
+//!
+//! init itself opens none of these files: a folder can be on a disk or a share that does not answer. `look` reads
+//! all of them, in a process of its own, and what it `Found` goes to init as bytes. From then on a unit is made from
+//! what was found, until the next look.
 use std::{
-    collections::HashMap,
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap},
+    ffi::OsStr,
     fs,
     io::Read,
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -22,6 +28,8 @@ pub const FOLDERS: [&str; 4] = ["/etc/systemd/system", "/run/systemd/system", "/
 const FILE: u64 = 1 << 20;
 /// The most drop-ins of one unit.
 const DROPINS: usize = 64;
+/// All files together. Those of a whole distribution are far below one of these megabytes.
+const ALL: usize = 16 << 20;
 
 /// The targets that are there without a file: the name, and what a file of it would say. A file of the same name
 /// goes before it.
@@ -79,20 +87,49 @@ pub fn builtins() -> impl Iterator<Item = &'static str> {
     TARGETS.iter().map(|(name, _)| *name)
 }
 
-pub struct Loader {
-    root: PathBuf,
-    units: Option<Units>,
-    /// What the folders `NAME.wants` and the others hang on a unit.
-    hooks: HashMap<String, Vec<(Dep, String)>>,
-    /// The target that default.target is when no link says it.
-    pub default: &'static str,
-    usual: &'static str,
-    /// The folders have a unit, or something that changes one.
-    pub any: bool,
+/// The folders `NAME.wants` and the others hang units on another one.
+const HOOKS: [(&str, Dep); 3] = [(".wants", Dep::Wants), (".requires", Dep::Requires), (".upholds", Dep::Upholds)];
+
+/// The file behind a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum File {
+    There(PathBuf),
+    Masked,
+    Missing,
+    Wrong(String),
 }
 
-/// The bytes of a file that is one, and how to know it again.
-pub fn read(path: &Path) -> Result<(Vec<u8>, u64, u64), String> {
+/// The text of a file, and how to know it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Text {
+    bytes: Vec<u8>,
+    changed: u64,
+    length: u64,
+    /// Everybody can read it.
+    open: bool,
+}
+
+/// What a look at the folders of unit files has found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Each name that a folder has: its file, and what adds to that.
+    names: HashMap<String, (File, Vec<PathBuf>)>,
+    texts: HashMap<PathBuf, Result<Text, String>>,
+    /// What the folders `NAME.wants` and the others hang on a unit.
+    hooks: HashMap<String, Vec<(Dep, String)>>,
+    /// The target of init's own that default.target is a link to.
+    default: Option<String>,
+}
+
+pub struct Loader {
+    root: PathBuf,
+    found: Found,
+    usual: &'static str,
+    /// The folders as they are now, for who may wait for them.
+    now: OnceCell<Option<Units>>,
+}
+
+fn read(root: &Path, path: &Path) -> Result<Text, String> {
     let wrong = |e: std::io::Error| format!("{}: {e}", path.display());
     // Opening something else, as a pipe, could wait for somebody.
     let data = fs::metadata(path).map_err(wrong)?;
@@ -100,70 +137,232 @@ pub fn read(path: &Path) -> Result<(Vec<u8>, u64, u64), String> {
     let mut bytes = Vec::new();
     fs::File::open(path).and_then(|file| file.take(FILE + 1).read_to_end(&mut bytes)).map_err(wrong)?;
     if bytes.len() as u64 > FILE { return Err(format!("{}: larger than {FILE} bytes", path.display())); }
-    Ok((bytes, stamp(&data), data.len()))
+    Ok(Text { bytes, changed: stamp(&data), length: data.len(), open: data.mode() & 0o004 != 0 && is_reached(root, path) })
+}
+
+/// Whether everybody can enter each folder from the root to a file, by its name and by where its links lead.
+fn is_reached(root: &Path, path: &Path) -> bool {
+    let enters = |root: &Path, path: &Path| {
+        path.ancestors().skip(1).take_while(|folder| folder.starts_with(root)).all(|folder| fs::metadata(folder).is_ok_and(|folder| folder.mode() & 0o001 != 0))
+    };
+    enters(root, path) && fs::canonicalize(root).is_ok_and(|root| fs::canonicalize(path).is_ok_and(|path| enters(&root, &path)))
 }
 
 fn stamp(data: &fs::Metadata) -> u64 {
     (data.mtime() as u64).wrapping_mul(1_000_000_000).wrapping_add(data.mtime_nsec() as u64)
 }
 
-impl Loader {
-    pub fn new(root: &Path, default: &'static str) -> Self {
-        let mut loader = Self { root: root.into(), units: None, hooks: HashMap::new(), default, usual: default, any: false };
-        loader.scan();
-        loader
+fn units_below(root: &Path) -> Option<Units> {
+    Units::new((root != Path::new("/")).then_some(root), Scope::System).ok()
+}
+
+/// Read all unit files of the system below `root`. This takes as long as the disk does.
+pub fn look(root: &Path) -> Found {
+    let mut found = Found::default();
+    // A link to one of init's own targets leads nowhere, and still says which one.
+    let link = FOLDERS.iter().find_map(|folder| fs::read_link(root.join(&folder[1..]).join("default.target")).ok());
+    let chosen = link.as_deref().and_then(Path::file_name).and_then(|name| TARGETS.iter().find(|(known, _)| name == *known));
+    found.default = chosen.map(|(name, _)| name.to_string());
+    let mut names = BTreeSet::new();
+    for folder in FOLDERS {
+        for entry in fs::read_dir(root.join(&folder[1..])).into_iter().flatten().flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some((unit, dep)) = HOOKS.into_iter().find_map(|(end, dep)| Some((name.strip_suffix(end)?, dep))) else {
+                names.extend(Name::new(name.strip_suffix(".d").unwrap_or(&name)));
+                continue;
+            };
+            for link in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                // A link that leads to nothing on purpose takes one of the vendor's away.
+                let masked = fs::read_link(link.path()).is_ok_and(|to| to == Path::new("/dev/null"));
+                let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some_and(|name| !name.is_template()));
+                if let Some(name) = name.filter(|_| !masked) { found.hooks.entry(unit.into()).or_default().push((dep, name)); }
+            }
+        }
+    }
+    // Most machines have no unit files, and then nothing else is looked for.
+    let Some(units) = Some(names).filter(|names| !names.is_empty()).and_then(|names| Some((units_below(root)?, names))) else { return found };
+    let (units, names) = units;
+    let mut size = 0;
+    for name in names {
+        let file = match units.files(&name) {
+            Ok(files) => files.into_iter().next().map_or(File::Missing, File::There),
+            Err(Problem::Masked(_)) => File::Masked,
+            Err(Problem::Missing(_)) => File::Missing,
+            Err(problem) => File::Wrong(problem.to_string()),
+        };
+        let mut dropins: Vec<PathBuf> = units.dropins(&name).iter().map(|path| below(root, path)).collect();
+        dropins.truncate(DROPINS);
+        let own = match &file { File::There(path) => Some(path), _ => None };
+        for path in own.into_iter().chain(&dropins) {
+            if found.texts.contains_key(path) { continue; }
+            let text = if size > ALL { Err(format!("{}: the unit files are more than {ALL} bytes together", path.display())) } else { read(root, path) };
+            size += text.as_ref().map_or(0, |text| text.bytes.len());
+            found.texts.insert(path.clone(), text);
+        }
+        found.names.insert(name.to_string(), (file, dropins));
+    }
+    found
+}
+
+/// A path of the system as this process sees it.
+fn below(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+/// Byte strings one after the other, each with its length before it.
+struct Words<'a>(&'a [u8]);
+
+impl<'a> Words<'a> {
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let (length, rest) = self.0.split_first_chunk::<4>()?;
+        let word;
+        (word, self.0) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+        Some(word)
+    }
+    fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.next()?.to_vec()).ok()
+    }
+    fn path(&mut self) -> Option<PathBuf> {
+        Some(OsStr::from_bytes(self.next()?).into())
+    }
+    fn number(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.next()?.try_into().ok()?))
+    }
+}
+
+fn put(out: &mut Vec<u8>, word: &[u8]) {
+    out.extend((word.len() as u32).to_le_bytes());
+    out.extend(word);
+}
+
+impl Found {
+    /// The folders have a unit, or something that changes one.
+    pub fn any(&self) -> bool {
+        !self.names.is_empty() || !self.hooks.is_empty()
     }
 
-    /// Look at the folders again.
-    pub fn scan(&mut self) {
-        let root = (self.root != Path::new("/")).then_some(self.root.as_path());
-        self.units = Units::new(root, Scope::System).ok();
-        self.hooks.clear();
-        self.any = false;
-        // A link to one of init's own targets leads nowhere, and still says which one.
-        let link = FOLDERS.iter().find_map(|folder| fs::read_link(self.root.join(&folder[1..]).join("default.target")).ok());
-        let chosen = link.as_deref().and_then(Path::file_name).and_then(|name| TARGETS.iter().find(|(known, _)| name == *known));
-        self.default = chosen.map_or(self.usual, |(name, _)| name);
-        for folder in FOLDERS {
-            let folder = self.root.join(&folder[1..]);
-            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                let Ok(name) = entry.file_name().into_string() else { continue };
-                let hook = [(".wants", Dep::Wants), (".requires", Dep::Requires), (".upholds", Dep::Upholds)].into_iter()
-                    .find_map(|(end, dep)| Some((name.strip_suffix(end)?, dep)));
-                let Some((unit, dep)) = hook else {
-                    self.any |= Name::new(name.strip_suffix(".d").unwrap_or(&name)).is_some();
-                    continue;
-                };
-                for link in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
-                    // A link that leads to nothing on purpose takes one of the vendor's away.
-                    let masked = fs::read_link(link.path()).is_ok_and(|to| to == Path::new("/dev/null"));
-                    let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some_and(|name| !name.is_template()));
-                    let Some(name) = name.filter(|_| !masked) else { continue };
-                    self.any = true;
-                    self.hooks.entry(unit.into()).or_default().push((dep, name));
+    /// As one process tells it to another.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let number = |out: &mut Vec<u8>, number: u64| put(out, &number.to_le_bytes());
+        if let Some(name) = &self.default { put(&mut out, b"default"); put(&mut out, name.as_bytes()); }
+        for (unit, hooks) in &self.hooks {
+            for (dep, name) in hooks {
+                put(&mut out, b"hook");
+                put(&mut out, unit.as_bytes());
+                number(&mut out, HOOKS.iter().position(|(_, known)| known == dep).unwrap_or(0) as u64);
+                put(&mut out, name.as_bytes());
+            }
+        }
+        for (name, (file, dropins)) in &self.names {
+            put(&mut out, b"name");
+            put(&mut out, name.as_bytes());
+            let (kind, what): (&[u8], &[u8]) = match file {
+                File::There(path) => (b"there", path.as_os_str().as_bytes()),
+                File::Masked => (b"masked", b""),
+                File::Missing => (b"missing", b""),
+                File::Wrong(why) => (b"wrong", why.as_bytes()),
+            };
+            put(&mut out, kind);
+            put(&mut out, what);
+            number(&mut out, dropins.len() as u64);
+            for path in dropins { put(&mut out, path.as_os_str().as_bytes()); }
+        }
+        for (path, text) in &self.texts {
+            put(&mut out, if text.is_ok() { b"text" } else { b"none" });
+            put(&mut out, path.as_os_str().as_bytes());
+            match text {
+                Ok(text) => {
+                    for word in [text.changed, text.length, text.open.into()] { number(&mut out, word); }
+                    put(&mut out, &text.bytes);
                 }
+                Err(why) => put(&mut out, why.as_bytes()),
+            }
+        }
+        put(&mut out, b"end");
+        out
+    }
+
+    /// The other end of `to_bytes`. None for what is not whole.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (mut found, mut words) = (Self::default(), Words(bytes));
+        loop {
+            match words.next()? {
+                b"default" => found.default = Some(words.text()?),
+                b"hook" => {
+                    let unit = words.text()?;
+                    let (_, dep) = *HOOKS.get(words.number()? as usize)?;
+                    found.hooks.entry(unit).or_default().push((dep, words.text()?));
+                }
+                b"name" => {
+                    let name = words.text()?;
+                    let file = match words.next()? {
+                        b"there" => File::There(words.path()?),
+                        b"wrong" => File::Wrong(words.text()?),
+                        kind => { words.next()?; if kind == b"masked" { File::Masked } else { File::Missing } }
+                    };
+                    let dropins = (0..words.number()?).map(|_| words.path()).collect::<Option<_>>()?;
+                    found.names.insert(name, (file, dropins));
+                }
+                b"text" => {
+                    let path = words.path()?;
+                    let (changed, length, open) = (words.number()?, words.number()?, words.number()? != 0);
+                    found.texts.insert(path, Ok(Text { bytes: words.next()?.to_vec(), changed, length, open }));
+                }
+                b"none" => { found.texts.insert(words.path()?, Err(words.text()?)); }
+                b"end" => return Some(found),
+                _ => return None,
             }
         }
     }
 
+    /// The file of a name, or that of its template, and what adds to it.
+    fn of(&self, name: &Name) -> Option<&(File, Vec<PathBuf>)> {
+        self.names.get(name.as_str()).or_else(|| self.names.get(name.template()?.as_str()))
+    }
+}
+
+impl Loader {
+    pub fn new(root: &Path, usual: &'static str, found: Found) -> Self {
+        Self { root: root.into(), found, usual, now: OnceCell::new() }
+    }
+
+    /// Go by another look from now on.
+    pub fn renew(&mut self, found: Found) {
+        self.found = found;
+        self.now = OnceCell::new();
+    }
+
+    /// The folders as they are now, for a process that may wait.
+    pub fn look(&self) -> Found {
+        look(&self.root)
+    }
+
+    pub fn any(&self) -> bool {
+        self.found.any()
+    }
+
+    /// The target that default.target is when no file says it.
+    pub fn default(&self) -> &str {
+        self.found.default.as_deref().unwrap_or(self.usual)
+    }
+
     /// A path of the system as init sees it.
     pub fn below(&self, path: &Path) -> PathBuf {
-        self.root.join(path.strip_prefix("/").unwrap_or(path))
+        below(&self.root, path)
     }
 
+    /// The folders as they are at this moment, for a process that may wait.
     pub fn units(&self) -> Option<&Units> {
-        self.units.as_ref()
+        self.now.get_or_init(|| units_below(&self.root)).as_ref()
     }
 
-    /// Whether the name is masked. This reads no file.
     pub fn is_masked(&self, name: &str) -> bool {
-        let files = || self.units.as_ref()?.files(&Name::new(name)?).err();
-        self.any && matches!(files(), Some(Problem::Masked(_)))
+        Name::new(name).is_some_and(|name| matches!(self.found.of(&name), Some((File::Masked, _))))
     }
 
     pub fn has_file(&self, name: &str) -> bool {
-        let file = || self.units.as_ref()?.files(&Name::new(name)?).ok();
-        self.any && file().is_some()
+        Name::new(name).is_some_and(|name| matches!(self.found.of(&name), Some((File::There(_), _))))
     }
 
     /// Whether a unit has a file, or is one of init's own targets.
@@ -173,24 +372,23 @@ impl Loader {
 
     /// The unit of a name, with its real name. The log gets what is wrong with its files.
     pub fn load(&self, asked: &Name, facts: Facts, log: &mut dyn FnMut(String)) -> Definition {
-        // Most machines have no unit files, and then no folder needs a look for each unit.
-        let files = self.units.as_ref().filter(|_| self.any).map(|units| units.files(asked));
-        let (mut found, files) = match files {
-            Some(Ok(mut files)) => {
-                let main = files.remove(0);
-                let name = self.real_name(asked, &main);
+        let (mut found, files) = match self.found.of(asked).map(|(file, _)| file) {
+            Some(File::There(main)) => {
+                let name = self.real_name(asked, main);
                 if name.kind() != asked.kind() {
                     return Definition::new(asked, Load::Error(format!("{asked} is a link to a unit of another type, {name}")));
                 }
-                if name != *asked { files = self.dropins(&name); }
+                // The link of a template leads an instance to one that can have a file of its own.
+                let own = self.found.names.get(name.as_str()).and_then(|(file, _)| match file { File::There(path) => Some(path), _ => None });
+                let main = own.unwrap_or(main);
                 let mut found = Definition::new(&name, Load::Loaded);
-                self.take(&mut found, &main, facts, log);
-                found.file = Some(main);
-                (found, files)
+                self.take(&mut found, main, facts, log);
+                found.file = Some(main.clone());
+                (found, self.dropins(&name))
             }
-            Some(Err(Problem::Masked(_))) => return Definition::new(asked, Load::Masked),
-            Some(Err(Problem::Missing(_))) | None => {
-                let default = (asked.as_str() == "default.target").then_some(self.default);
+            Some(File::Masked) => return Definition::new(asked, Load::Masked),
+            Some(File::Missing) | None => {
+                let default = (asked.as_str() == "default.target").then_some(self.default());
                 let other = default.or_else(|| ALIASES.iter().find(|(name, _)| *name == asked.as_str()).map(|(_, to)| *to));
                 if let Some(other) = other.and_then(Name::new) {
                     let mut found = self.load(&other, facts, log);
@@ -203,9 +401,9 @@ impl Loader {
                 found.read(Path::new(asked.as_str()), text.as_bytes(), facts, log);
                 (found, self.dropins(asked))
             }
-            Some(Err(problem)) => return Definition::new(asked, Load::Error(problem.to_string())),
+            Some(File::Wrong(why)) => return Definition::new(asked, Load::Error(why.clone())),
         };
-        for path in files.into_iter().take(DROPINS) {
+        for path in files {
             self.take(&mut found, &path, facts, log);
             found.dropins.push(path);
         }
@@ -216,12 +414,11 @@ impl Loader {
     }
 
     fn dropins(&self, name: &Name) -> Vec<PathBuf> {
-        let found = self.units.as_ref().filter(|_| self.any).map_or_else(Vec::new, |units| units.dropins(name));
-        found.iter().map(|path| self.below(path)).collect()
+        self.found.of(name).map_or_else(Vec::new, |(_, dropins)| dropins.clone())
     }
 
     fn hook(&self, found: &mut Definition, name: &Name) {
-        for (dep, other) in self.hooks.get(name.as_str()).into_iter().flatten() { found.depend(*dep, other); }
+        for (dep, other) in self.found.hooks.get(name.as_str()).into_iter().flatten() { found.depend(*dep, other); }
     }
 
     /// An alias has a file with another name in one of the folders. The file of a template is that of each instance,
@@ -234,25 +431,29 @@ impl Loader {
     }
 
     fn take(&self, found: &mut Definition, path: &Path, facts: Facts, log: &mut dyn FnMut(String)) {
-        match read(path) {
-            Ok((text, changed, length)) => {
-                found.stamps.push((path.into(), changed, length));
+        let absent = || Err(format!("{}: not read", path.display()));
+        match self.found.texts.get(path).cloned().unwrap_or_else(absent) {
+            Ok(text) => {
+                found.stamps.push((path.into(), text.changed, text.length));
+                found.open &= text.open;
                 if found.file.is_none() { found.file = Some(path.into()); }
-                found.read(path, &text, facts, log);
+                found.read(path, &text.bytes, facts, log);
             }
             Err(why) => {
                 log(why.clone());
                 // Without its drop-in a unit would do something else than its files say.
-                found.load = Load::Error(why);
+                (found.load, found.open) = (Load::Error(why), false);
             }
         }
     }
 
-    /// Whether the files of a unit are other ones now, so that systemctl(1) says to reload.
+    /// Whether the files of a unit are other ones now, so that systemctl(1) says to reload. For a process that may wait.
     pub fn is_stale(&self, known: &Definition) -> bool {
         let changed = |(path, at, length): &(PathBuf, u64, u64)| {
             !fs::metadata(path).is_ok_and(|data| (stamp(&data), data.len()) == (*at, *length))
         };
-        known.stamps.iter().any(changed) || known.load != Load::Masked && self.dropins(&known.name) != known.dropins
+        let mut dropins: Vec<PathBuf> = self.units().map_or_else(Vec::new, |units| units.dropins(&known.name).iter().map(|path| self.below(path)).collect());
+        dropins.truncate(DROPINS);
+        known.stamps.iter().any(changed) || known.load != Load::Masked && dropins != known.dropins
     }
 }

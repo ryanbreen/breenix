@@ -52,8 +52,27 @@ impl Shown<'_> {
     }
 }
 
-/// All properties of a unit, which has to be known.
-pub fn unit(manager: &Manager, m: &mut dyn Machine, name: &str) -> Properties {
+/// What everybody may see of a unit whose files not everybody can read: how it is, and nothing that they say.
+const STATE: [&str; 39] = [
+    "Id", "Names", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "UnitFileState", "UnitFilePreset", "NeedDaemonReload",
+    "Job", "InvocationID", "Processes", "ConditionResult", "AssertResult", "Transient", "Result", "ReloadResult", "NRestarts", "MainPID", "ControlPID",
+    "StatusText", "StatusErrno", "ExecMainPID", "ExecMainCode", "ExecMainStatus", "NConnections", "NAccepted", "NRefused", "StateChangeTimestamp",
+    "InactiveExitTimestamp", "ActiveEnterTimestamp", "ActiveExitTimestamp", "InactiveEnterTimestamp", "ConditionTimestamp", "ExecMainStartTimestamp",
+    "ExecMainExitTimestamp", "TableState", "Type",
+];
+
+/// All properties of a unit, which has to be known. `NotShown=` names those that only root may see.
+pub fn unit(manager: &Manager, m: &mut dyn Machine, name: &str, root: bool) -> Properties {
+    let all = everything(manager, m, name);
+    if root || manager.unit(name).is_none_or(|unit| unit.def.open) { return all; }
+    let (mut shown, hidden): (Properties, Properties) = all.into_iter().partition(|(key, _)| STATE.contains(&key.strip_suffix("Monotonic").unwrap_or(key)));
+    let mut names: Vec<String> = hidden.into_iter().map(|(key, _)| key).collect();
+    names.dedup();
+    shown.push(("NotShown".into(), names.join(" ")));
+    shown
+}
+
+fn everything(manager: &Manager, m: &mut dyn Machine, name: &str) -> Properties {
     let name = manager.name_of(name);
     let Some(unit) = manager.units.get(name) else { return Vec::new() };
     let mut to = Shown { m, out: Vec::new() };
@@ -335,7 +354,7 @@ pub fn manager(manager: &Manager, m: &mut dyn Machine, version: &str) -> Propert
     to.put("NFailedUnits", manager.units.values().filter(|unit| unit.active == crate::manager::Active::Failed).count().to_string());
     to.put("NJobs", manager.jobs.len().to_string());
     to.put("SystemState", manager.system_state());
-    to.put("DefaultUnit", manager.unit("default.target").map_or(manager.loader.default, |unit| unit.def.name.as_str()));
+    to.put("DefaultUnit", manager.unit("default.target").map_or(manager.loader.default(), |unit| unit.def.name.as_str()));
     to.put("UnitPath", crate::load::FOLDERS.join(" "));
     let started = to.m.wall() - to.m.now() as i64;
     to.moment("UserspaceTimestamp", (0, started));
@@ -343,11 +362,13 @@ pub fn manager(manager: &Manager, m: &mut dyn Machine, version: &str) -> Propert
     to.out
 }
 
-/// One row for each unit: its name, how it was loaded, its two states, and its description.
-pub fn units(manager: &Manager) -> Vec<Vec<String>> {
+/// One row for each unit: its name, how it was loaded, its two states, and its description. That is the name again
+/// when a file has it that the one who asks may not read.
+pub fn units(manager: &Manager, root: bool) -> Vec<Vec<String>> {
     manager.units.iter().map(|(name, unit)| {
         let job = unit.job.and_then(|job| manager.jobs.get(&job)).map_or("", |job| job.kind.name());
-        vec![name.clone(), unit.def.load.name().into(), unit.active.name().into(), unit.sub().into(), job.into(), unit.description().into()]
+        let description = if root || unit.def.open { unit.description() } else { name };
+        vec![name.clone(), unit.def.load.name().into(), unit.active.name().into(), unit.sub().into(), job.into(), description.into()]
     }).collect()
 }
 
@@ -385,14 +406,16 @@ pub fn timers(manager: &Manager, m: &dyn Machine) -> Vec<Vec<String>> {
     }).collect()
 }
 
-/// One row for each address: the address, its type, the socket unit, and the unit that it starts.
-pub fn sockets(manager: &Manager) -> Vec<Vec<String>> {
+/// One row for each address: the address, its type, the socket unit, and the unit that it starts. A socket unit whose
+/// file the one who asks may not read has `-` for its addresses.
+pub fn sockets(manager: &Manager, root: bool) -> Vec<Vec<String>> {
     manager.triggering("socket").flat_map(|(name, unit)| {
         let Body::Socket(socket) = &unit.def.body else { return Vec::new() };
         let target = socket.service.clone().unwrap_or_else(|| {
             let runs: Vec<&String> = manager.units.iter().filter(|(_, unit)| unit.from_socket.as_ref() == Some(name)).map(|(name, _)| name).collect();
             joined(runs)
         });
-        socket.listen.iter().map(|(kind, address)| vec![address.to_string(), kind.name().into(), name.clone(), target.clone()]).collect()
+        let shown = |address: String| if root || unit.def.open { address } else { "-".into() };
+        socket.listen.iter().map(|(kind, address)| vec![shown(address.to_string()), kind.name().into(), name.clone(), target.clone()]).collect()
     }).collect()
 }

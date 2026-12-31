@@ -25,7 +25,7 @@ refused UNIT CODE TEXT
 job UNIT KIND RESULT OUTCOME
 .EE
 .IP
-CODE is name, not\-found, masked, bad\-setting, cycle, limit, or another word. KIND is what the job came to, RESULT is
+CODE is name, not\-found, masked, bad\-setting, conflict, cycle, limit, stopping, or another word. KIND is what the job came to, RESULT is
 done, failed, dependency, timeout, canceled, assert, unsupported, or invalid, and OUTCOME is the Result of the unit, such
 as success, exit\-code, or signal.
 .TP
@@ -36,7 +36,8 @@ With names. whom= is main, control, or all, and signal= is a name or a number.
 With names of units, or numbers of jobs, or for all without one.
 .TP
 .B daemon\-reload
-Read the unit files again.
+Read the unit files again. The answer is ok once init goes by them, and error if they could not be read, after which init
+goes by what it read before.
 .SS Changes of files
 .TP
 .B enable, disable, reenable, preset, preset\-all, mask, unmask, link, revert, set\-default, add\-wants, add\-requires
@@ -64,10 +65,13 @@ The keys are those of systemd, and also TableState, the word of
 .BR svc (8),
 and NotInForce,
 .BR units\-files (5).
+.IP
+Of a unit with a file that not everybody can read, only root sees what the file says: its commands, its variables, its
+description, and its other settings. Others see its state, and NotShown has the names of the keys that are left out.
 .TP
 .B list\-units
 A row for each unit that init has: its name, whether it is loaded, its state, the state within its type, its job, and its
-description.
+description, or its name again if the file is not for everybody.
 .TP
 .B list\-unit\-files
 Name, state, and preset.
@@ -79,7 +83,7 @@ Number, unit, kind, and running or waiting.
 Next time and last time in microseconds since 1970, or 0, timer, and unit.
 .TP
 .B list\-sockets
-Address, type, socket, and unit.
+Address, type, socket, and unit. The address is \- if the file is not for everybody.
 .SH EXAMPLE
 .EX
 echo 'show cron.service' | nc \-U /run/breenix/units.sock

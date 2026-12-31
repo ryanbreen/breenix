@@ -7,6 +7,10 @@
 //! process, or by its time. Jobs that wait for each other in a circle are found when they are asked for, and one that
 //! nothing requires is left out. Should some wait for each other all the same, because they were asked for one after
 //! the other, the oldest goes on, and the log says so.
+//!
+//! What a request does is found in rounds (`plan`). In one round a unit only gets more to do, never less, and each
+//! round but the last leaves out one job more for good, so that the search ends whatever the files say. However a job
+//! ends, `follow_ends` is where the timers, the sockets, and the restarts that wait for it hear of it.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     rc::Rc,
@@ -17,7 +21,7 @@ use bu_unit::Name;
 
 use crate::{
     command::Command,
-    load::Loader,
+    load::{Found, Loader},
     service::Run,
     span::{INFINITY, SECOND},
     trigger::{SocketRun, TimerRun},
@@ -241,6 +245,15 @@ impl Kind {
     fn starts(self) -> bool {
         matches!(self, Kind::Start | Kind::Verify | Kind::Reload)
     }
+    /// It has to run a unit that may be down.
+    fn begins(self) -> bool {
+        matches!(self, Kind::Start | Kind::Restart)
+    }
+    /// The one of two jobs for a unit that has to be up which does what both do.
+    fn and(self, other: Self) -> Self {
+        let order = [Kind::Restart, Kind::Start, Kind::Reload, Kind::Verify];
+        order.into_iter().find(|&kind| self == kind || other == kind).unwrap_or(self)
+    }
 }
 
 /// How a job ended, in the words of systemctl(1).
@@ -350,11 +363,15 @@ struct Wait {
     lines: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
 struct Planned {
     kind: Kind,
     /// The request cannot do without it.
     needed: bool,
 }
+
+/// What a request leaves out: a unit, and whether it is its stop.
+type Left = (String, bool);
 
 /// Why a request does nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,8 +386,8 @@ fn refuse<T>(code: &'static str, text: String) -> Result<T, Refusal> {
 }
 
 enum Trouble {
-    /// Plan again without this unit.
-    Without(String),
+    /// Plan again without these, each with a line for the log or an empty one.
+    Without(Vec<(Left, String)>),
     Refused(Refusal),
 }
 
@@ -386,6 +403,8 @@ pub struct Manager {
     last_request: u32,
     /// Units whose state has changed, with the state before.
     changes: VecDeque<(String, Active)>,
+    /// Units whose job has ended, and how.
+    ended: VecDeque<(String, Done)>,
     /// Which unit has a process, and whether it is the main one.
     pub(crate) processes: HashMap<i32, (String, bool)>,
     pub(crate) last_tag: u64,
@@ -406,7 +425,7 @@ impl Manager {
     pub fn new(loader: Loader) -> Self {
         Self {
             loader, units: BTreeMap::new(), aliases: HashMap::new(), jobs: BTreeMap::new(), last_job: 0, waits: Vec::new(),
-            finished: Vec::new(), last_request: 0, changes: VecDeque::new(), processes: HashMap::new(), last_tag: TAGS, ready: false,
+            finished: Vec::new(), last_request: 0, changes: VecDeque::new(), ended: VecDeque::new(), processes: HashMap::new(), last_tag: TAGS, ready: false,
             stopping: false, more: false, offset: 0, named: HashMap::new(),
         }
     }
@@ -435,6 +454,18 @@ impl Manager {
         self.units.get(self.name_of(name))
     }
 
+    pub(crate) fn job_of(&self, name: &str) -> Option<(u32, &Job)> {
+        let number = self.units.get(name)?.job?;
+        Some((number, self.jobs.get(&number)?))
+    }
+
+    /// A name that nothing here knows. It can be that of a file which came after the last look at the folders.
+    pub fn is_unknown(&self, m: &dyn Machine, name: &str) -> bool {
+        let table = || name.strip_suffix(".service").is_some_and(|name| m.table(name).is_some() || m.table_alias(name).is_some());
+        !self.unit(name).is_some_and(|unit| unit.def.load != Load::Missing) && !self.loader.has(name) && !self.loader.is_masked(name)
+            && Name::new(name).is_some() && !table()
+    }
+
     /// Have a unit and all that it names in mind, and give its real name.
     pub fn have(&mut self, m: &mut dyn Machine, name: &str) -> Result<String, Refusal> {
         if let Some(name) = self.aliases.get(name) { return Ok(name.clone()); }
@@ -459,6 +490,7 @@ impl Manager {
                 // Another name of a unit that is there: its folders can hang more on it.
                 let old = Rc::make_mut(&mut unit.def);
                 old.names.extend(def.names.iter().cloned());
+                old.open &= def.open;
                 for (dep, names) in &def.deps { old.deps.entry(*dep).or_default().extend(names.iter().cloned()); }
             } else {
                 let mut unit = Unit::new(def.clone());
@@ -548,9 +580,9 @@ impl Manager {
         }
     }
 
-    /// Read all files again. What runs goes on, and what a unit has done stays known.
-    pub fn reload(&mut self, m: &mut dyn Machine) {
-        self.loader.scan();
+    /// Go by other files. What runs goes on, and what a unit has done stays known.
+    pub fn reload(&mut self, m: &mut dyn Machine, found: Found) {
+        self.loader.renew(found);
         let old = std::mem::take(&mut self.units);
         self.aliases.clear();
         let _ = self.have(m, "default.target");
@@ -559,6 +591,7 @@ impl Manager {
                 let _ = self.have(m, name);
             }
         }
+        let mut without_files = Vec::new();
         for (name, mut unit) in old {
             let idle = unit.active.is_down() && unit.job.is_none() && unit.result == Outcome::Success;
             if !self.units.contains_key(&name) {
@@ -573,14 +606,39 @@ impl Manager {
                 // The files are gone or wrong. How the unit stops is known from before.
                 let mut kept = (*unit.def).clone();
                 if same { kept.load = new.def.load.clone(); }
+                without_files.push((name.clone(), kept.deps(Dep::Triggers).cloned().collect::<Vec<_>>()));
                 new.def = Rc::new(kept);
             }
             unit.def = new.def.clone();
             unit.links = std::mem::take(&mut new.links);
             *new = unit;
         }
-        self.jobs.retain(|_, job| self.units.contains_key(&job.unit));
-        for name in self.units.keys().cloned().collect::<Vec<_>>() { self.rearm(m, &name); }
+        // A timer or a socket goes on without its file, and has to hear of the unit that it starts.
+        for (name, targets) in without_files {
+            for target in targets { if let Ok(target) = self.have(m, &target) { self.tie(&name, Dep::Triggers, &target); } }
+        }
+        let lost: Vec<u32> = self.jobs.iter().filter(|(_, job)| !self.units.contains_key(&job.unit)).map(|(&number, _)| number).collect();
+        for number in lost { self.finish(m, number, Done::Canceled); }
+        for name in self.units.keys().cloned().collect::<Vec<_>>() {
+            self.rearm(m, &name);
+            // What a timer or a socket waits for can be another unit now, or none.
+            self.ended.push_back((name, Done::Done));
+        }
+    }
+
+    /// Go by another look at the folders for these names, which had no file before. All other units stay as they are.
+    pub fn find(&mut self, m: &mut dyn Machine, found: Found, names: &[String]) {
+        self.loader.renew(found);
+        for name in names {
+            // One that others name is there already, without anything that a file would say.
+            let Some(parsed) = Name::new(name).filter(|name| self.units.get(name.as_str()).is_some_and(|unit| unit.def.load == Load::Missing)) else { continue };
+            let def = self.define(m, &parsed);
+            if def.load == Load::Missing || def.name != parsed { continue; }
+            for other in def.deps.values().flatten() { let _ = self.have(m, other); }
+            for known in &def.names { self.aliases.entry(known.clone()).or_insert_with(|| name.clone()); }
+            if let Some(unit) = self.units.get_mut(name) { unit.def = Rc::new(def); }
+            self.link(name);
+        }
     }
 
     /// Ask for a change. The number is that of a request in `finished`, once all its jobs have ended.
@@ -596,6 +654,12 @@ impl Manager {
         (number, refused)
     }
 
+    /// Nobody waits for the end of this request any more.
+    pub fn drop_request(&mut self, number: u32) {
+        self.waits.retain(|wait| wait.number != number);
+        for job in self.jobs.values_mut() { job.askers.retain(|asker| *asker != number); }
+    }
+
     /// One job of a request has ended, or all of them were asked for.
     fn told(&mut self, number: u32, line: Option<String>) {
         let Some(at) = self.waits.iter().position(|wait| wait.number == number) else { return };
@@ -609,8 +673,9 @@ impl Manager {
     }
 
     pub(crate) fn ask(&mut self, m: &mut dyn Machine, name: &str, kind: Kind, mode: Mode, asker: Option<u32>) -> Result<(), Refusal> {
+        if self.stopping && kind != Kind::Stop { return refuse("stopping", format!("{name}: the system is going down, and nothing starts any more")); }
         let name = self.have(m, name)?;
-        let unit = &self.units[&name];
+        let Some(unit) = self.units.get(&name) else { return refuse("not-loaded", format!("Unit {name} not loaded.")) };
         let def = unit.def.clone();
         if asker.is_some() {
             let refused = match kind { Kind::Stop => def.refuse_stop, Kind::Start | Kind::Restart => def.refuse_start, _ => false };
@@ -642,7 +707,9 @@ impl Manager {
         if self.units.get(name).is_some_and(gone) { self.remove(name); }
     }
 
+    /// A unit with a job stays: its end comes first.
     pub(crate) fn remove(&mut self, name: &str) {
+        if self.units.get(name).is_some_and(|unit| unit.job.is_some()) { return; }
         let Some(unit) = self.units.remove(name) else { return };
         for known in &unit.def.names { self.aliases.remove(known); }
         for (dep, others) in &unit.links {
@@ -656,119 +723,158 @@ impl Manager {
 
     /// Every unit that has to start or stop for this one, without a circle.
     fn plan(&mut self, m: &mut dyn Machine, anchor: &str, kind: Kind, mode: Mode) -> Result<BTreeMap<String, Planned>, Refusal> {
-        let mut without = BTreeSet::new();
+        let mut without: BTreeSet<Left> = BTreeSet::new();
         for _ in 0..TRIES {
-            let trouble = match self.collect(anchor, kind, mode, &without) {
-                Ok(plan) => match self.circle(&plan, anchor) {
-                    None => return Ok(plan),
-                    Some(circle) => {
-                        let first = &circle[0];
-                        for (n, name) in circle.iter().enumerate().skip(1).chain([(0, first)]) {
-                            let what = if n == 1 { "Found ordering cycle on" } else { "Found dependency on" };
-                            m.log(first, &format!("{first}: {what} {name}/{}", plan[name].kind.name()));
-                        }
-                        let victim = circle.iter().find(|name| !plan[*name].needed && name.as_str() != anchor);
-                        let Some(victim) = victim else {
-                            m.log(first, &format!("{first}: Unable to break cycle starting with {first}/{}", plan[first].kind.name()));
-                            return refuse("cycle", "Transaction order is cyclic. See system logs for details.".into());
-                        };
-                        m.log(victim, &format!("{first}: Job {victim}/{} deleted to break ordering cycle", plan[victim].kind.name()));
-                        Trouble::Without(victim.clone())
+            let left = match self.collect(anchor, kind, mode, &without) {
+                Err(Trouble::Refused(why)) => return Err(why),
+                Err(Trouble::Without(left)) => left,
+                Ok(plan) => {
+                    let Some(circle) = self.circle(&plan, anchor) else { return Ok(plan) };
+                    let word = |name: &str| plan.get(name).map_or("", |planned| planned.kind.name());
+                    let first = circle.first().map_or(anchor, String::as_str);
+                    for (n, name) in circle.iter().map(String::as_str).enumerate().skip(1).chain([(0, first)]) {
+                        let what = if n == 1 { "Found ordering cycle on" } else { "Found dependency on" };
+                        m.log(first, &format!("{first}: {what} {name}/{}", word(name)));
                     }
-                },
-                Err(trouble) => trouble,
+                    let victim = circle.iter().find_map(|name| plan.get(name).filter(|planned| !planned.needed && name != anchor).map(|planned| (name, planned.kind)));
+                    let Some((victim, kind)) = victim else {
+                        m.log(first, &format!("{first}: Unable to break cycle starting with {first}/{}", word(first)));
+                        return refuse("cycle", "Transaction order is cyclic. See system logs for details.".into());
+                    };
+                    let line = format!("{first}: Job {victim}/{} deleted to break ordering cycle", kind.name());
+                    vec![((victim.clone(), kind == Kind::Stop), line)]
+                }
             };
-            match trouble {
-                Trouble::Refused(why) => return Err(why),
-                Trouble::Without(name) => without.insert(name),
-            };
+            let before = without.len();
+            for (left, line) in left {
+                if without.contains(&left) { continue; }
+                if !line.is_empty() { m.log(&left.0, &line); }
+                without.insert(left);
+            }
+            // Each round leaves out one more, or there would be no end to them.
+            if without.len() == before { return refuse("conflict", format!("{anchor}: the units that it needs contradict each other")); }
         }
         refuse("limit", format!("more than {TRIES} units would have to be left out"))
     }
 
-    fn collect(&self, anchor: &str, kind: Kind, mode: Mode, without: &BTreeSet<String>) -> Result<BTreeMap<String, Planned>, Trouble> {
-        let mut plan: BTreeMap<String, Planned> = BTreeMap::new();
-        let mut left = VecDeque::from([(anchor.to_string(), kind, true)]);
+    /// One round of `plan`. First come all jobs of units that have to be up, then the conflicts between those, and then
+    /// all stops. A unit has one job at the end, and none that was left out before.
+    fn collect(&self, anchor: &str, kind: Kind, mode: Mode, without: &BTreeSet<Left>) -> Result<BTreeMap<String, Planned>, Trouble> {
+        let refused = |code: &'static str, text: String| Err(Trouble::Refused(Refusal { code, text }));
+        let many = || refused("limit", format!("more than {JOBS} units would start or stop"));
+        let contradiction = |name: &str, why: String| refused("conflict", format!("Transaction contains conflicting jobs 'stop' and 'start' for {name}: {why}."));
+        let up = |name: &str| self.units.get(name).is_some_and(|unit| !unit.active.is_down() || self.job_of(name).is_some_and(|(_, job)| job.kind != Kind::Stop));
+        let links = |name: &str, dep: Dep| self.units.get(name).and_then(|unit| unit.links.get(&dep)).into_iter().flatten();
+
+        let mut starts: BTreeMap<String, Planned> = BTreeMap::new();
+        let mut left = VecDeque::new();
+        if kind != Kind::Stop { left.push_back((anchor.to_string(), kind, true)); }
         while let Some((name, kind, needed)) = left.pop_front() {
-            let Some(unit) = self.units.get(&name) else { continue };
-            // What cannot be done ends the request, or only leaves out who asked for this unit.
-            let fail = |code: &'static str, text: String| {
-                if needed { Trouble::Refused(Refusal { code, text }) } else { Trouble::Without(name.clone()) }
+            if !self.units.contains_key(&name) || without.contains(&(name.clone(), false)) { continue; }
+            let known = starts.get(&name).copied();
+            let (kind, needed) = known.map_or((kind, needed), |known| (known.kind.and(kind), known.needed || needed));
+            if known.is_some_and(|known| (known.kind, known.needed) == (kind, needed)) { continue; }
+            if starts.len() >= JOBS { return many(); }
+            starts.insert(name.clone(), Planned { kind, needed });
+            if mode == Mode::Ignore { continue; }
+            let mut pull = |dep: Dep, kind: Kind, needed: bool, when: &dyn Fn(&str) -> bool| {
+                left.extend(links(&name, dep).filter(|other| when(other)).map(|other| (other.clone(), kind, needed)));
             };
-            if without.contains(&name) {
-                if needed { return Err(fail("cycle", format!("Unit {name} had to be left out."))); }
+            if kind.begins() {
+                for dep in [Dep::Requires, Dep::BindsTo] { pull(dep, Kind::Start, needed, &|_| true); }
+                pull(Dep::Requisite, Kind::Verify, needed, &|_| true);
+                for dep in [Dep::Wants, Dep::Upholds] { pull(dep, Kind::Start, false, &|_| true); }
+            }
+            if kind == Kind::Restart {
+                for dep in [Dep::RequiredBy, Dep::RequisiteOf, Dep::BoundBy, Dep::ConsistsOf] { pull(dep, Kind::Restart, needed, &up); }
+            }
+            if kind == Kind::Reload { pull(Dep::ReloadsTo, kind, false, &|name| self.units.get(name).is_some_and(|unit| unit.active.is_up())); }
+        }
+
+        // What cannot start ends the request, or only leaves out who asked for it.
+        let mut out: Vec<(Left, String)> = Vec::new();
+        let mine = starts.get_key_value(anchor);
+        for (name, planned) in mine.into_iter().chain(starts.iter().filter(|(name, _)| *name != anchor)) {
+            let Some(unit) = self.units.get(name).filter(|_| planned.kind.begins()) else { continue };
+            let is_up = unit.active.is_up();
+            let wrong = match &unit.def.load {
+                _ if is_up => None,
+                Load::Loaded => None,
+                Load::Missing => Some(("not-found", format!("Unit {name} not found."))),
+                Load::Masked => Some(("masked", format!("Unit {name} is masked."))),
+                Load::Bad(_) => Some(("bad-setting", format!("Unit {name} has a bad unit file setting."))),
+                Load::Error(why) => Some(("error", format!("Unit {name} failed to load properly: {why}"))),
+            };
+            let gone = || [Dep::Requires, Dep::BindsTo].into_iter().filter(|_| !is_up || planned.kind == Kind::Restart).flat_map(|dep| links(name, dep))
+                .find(|other| without.contains(&((*other).clone(), false)) && !self.units.get(*other).is_some_and(|other| other.active.is_up()));
+            let wrong = wrong.or_else(|| gone().map(|gone| ("cycle", format!("Unit {gone} had to be left out, and {name} requires it."))));
+            let Some((code, text)) = wrong else { continue };
+            if planned.needed { return refused(code, text); }
+            out.push(((name.clone(), false), String::new()));
+        }
+        if !out.is_empty() { return Err(Trouble::Without(out)); }
+
+        // Of two that conflict and both have to start, one stays down: the one that is not needed, or else the one that
+        // the other names.
+        for (name, planned) in starts.iter().filter(|(_, planned)| planned.kind.begins() && mode != Mode::Ignore) {
+            for other in links(name, Dep::Conflicts) {
+                let Some(theirs) = starts.get(other).filter(|theirs| theirs.kind != Kind::Verify || up(other)) else { continue };
+                if out.iter().any(|((lost, _), _)| lost == name || lost == other) { continue; }
+                let (lost, stays) = match (planned.needed, theirs.needed) {
+                    (true, true) => return contradiction(other, format!("{anchor} needs both {name} and {other}, and the two conflict")),
+                    (false, true) => (name, other),
+                    _ => (other, name),
+                };
+                out.push(((lost.clone(), false), format!("{lost}: left out of the start of {anchor}, because {name} conflicts with {other}, and {stays} starts")));
+            }
+        }
+        if !out.is_empty() { return Err(Trouble::Without(out)); }
+
+        // Each stop with who starts and makes it necessary, and with the first unit that this one makes stop.
+        let mut stops: BTreeMap<String, Planned> = BTreeMap::new();
+        let mut left: VecDeque<(String, bool, Option<&str>, String)> = VecDeque::new();
+        if kind == Kind::Stop { left.push_back((anchor.to_string(), true, None, anchor.to_string())); }
+        for (name, planned) in starts.iter().filter(|(_, planned)| planned.kind.begins() && mode != Mode::Ignore) {
+            for (dep, needed) in [(Dep::Conflicts, planned.needed), (Dep::ConflictedBy, false)] {
+                left.extend(links(name, dep).filter(|other| up(other)).map(|other| (other.clone(), needed, Some(name.as_str()), other.clone())));
+            }
+        }
+        while let Some((name, needed, cause, first)) = left.pop_front() {
+            if !self.units.contains_key(&name) || without.contains(&(name.clone(), true)) { continue; }
+            if let Some(start) = starts.get(&name) {
+                let by = cause.unwrap_or(anchor);
+                let why = format!("{by} stops {first}, and {name} would stop with it");
+                out.push(match (needed, start.needed) {
+                    (true, true) => return contradiction(&name, format!("{anchor} needs both {by} and {name}, but {why}")),
+                    (_, false) => ((name.clone(), false), format!("{name}: left out of the start of {anchor}, because {why}")),
+                    // The stop is only a wish: who makes it goes, or the stop itself does.
+                    (false, true) if starts.get(by).is_some_and(|by| !by.needed) => ((by.to_string(), false), format!("{by}: left out of the start of {anchor}, because {why}")),
+                    (false, true) => ((first.clone(), true), format!("{first}: does not stop with the start of {anchor}, because {why}")),
+                });
                 continue;
             }
-            if matches!(kind, Kind::Start | Kind::Restart) && !unit.active.is_up() {
-                match &unit.def.load {
-                    Load::Loaded => {}
-                    Load::Missing => return Err(fail("not-found", format!("Unit {name} not found."))),
-                    Load::Masked => return Err(fail("masked", format!("Unit {name} is masked."))),
-                    Load::Bad(_) => return Err(fail("bad-setting", format!("Unit {name} has a bad unit file setting."))),
-                    Load::Error(why) => return Err(fail("error", format!("Unit {name} failed to load properly: {why}"))),
-                }
-            }
-            let known = plan.get(&name).map(|old| (old.kind, old.needed));
-            let kind = match known {
-                None => kind,
-                Some((old, was)) => {
-                    let merged = match (old, kind) {
-                        (a, b) if a == b => a,
-                        (Kind::Stop, _) | (_, Kind::Stop) => {
-                            if was && needed {
-                                let text = format!("Transaction contains conflicting jobs 'stop' and 'start' for {name}. Probably contradicting requirement dependencies configured.");
-                                return Err(Trouble::Refused(Refusal { code: "conflict", text }));
-                            }
-                            if was { old } else { kind }
-                        }
-                        (Kind::Restart, _) | (_, Kind::Restart) => Kind::Restart,
-                        (Kind::Start, _) | (_, Kind::Start) => Kind::Start,
-                        (Kind::Reload, _) | (_, Kind::Reload) => Kind::Reload,
-                        _ => Kind::Verify,
-                    };
-                    // It was looked at before with the same job, and nothing about it is new.
-                    if merged == old && (was || !needed) { continue; }
-                    merged
-                }
-            };
-            if plan.len() >= JOBS { return Err(Trouble::Refused(Refusal { code: "limit", text: format!("more than {JOBS} units would start or stop") })); }
-            plan.insert(name.clone(), Planned { kind, needed: needed || known.is_some_and(|(_, was)| was) });
+            if stops.get(&name).is_some_and(|known| known.needed || !needed) { continue; }
+            if starts.len() + stops.len() >= JOBS { return many(); }
+            stops.insert(name.clone(), Planned { kind: Kind::Stop, needed });
             if mode == Mode::Ignore { continue; }
-            let mut pull = |dep: Dep, kind: Kind, needed: bool, when: &dyn Fn(&Unit) -> bool| {
-                for other in unit.links.get(&dep).into_iter().flatten() {
-                    if self.units.get(other).is_some_and(when) { left.push_back((other.clone(), kind, needed)); }
-                }
-            };
-            let always = |_: &Unit| true;
-            let up = |unit: &Unit| !unit.active.is_down() || unit.job.is_some_and(|job| self.jobs[&job].kind != Kind::Stop);
-            if matches!(kind, Kind::Start | Kind::Restart) {
-                if let Some(gone) = [Dep::Requires, Dep::BindsTo].iter().flat_map(|dep| unit.links.get(dep).into_iter().flatten()).find(|other| without.contains(*other)) {
-                    return Err(fail("cycle", format!("Unit {gone} had to be left out, and {name} requires it.")));
-                }
-                pull(Dep::Requires, Kind::Start, needed, &always);
-                pull(Dep::BindsTo, Kind::Start, needed, &always);
-                pull(Dep::Requisite, Kind::Verify, needed, &always);
-                pull(Dep::Wants, Kind::Start, false, &always);
-                pull(Dep::Upholds, Kind::Start, false, &always);
-                pull(Dep::Conflicts, Kind::Stop, needed, &up);
-                pull(Dep::ConflictedBy, Kind::Stop, false, &up);
+            for dep in [Dep::RequiredBy, Dep::RequisiteOf, Dep::BoundBy, Dep::ConsistsOf, Dep::StopsTo] {
+                left.extend(links(&name, dep).filter(|other| up(other)).map(|other| (other.clone(), needed, cause, first.clone())));
             }
-            if matches!(kind, Kind::Stop | Kind::Restart) {
-                let kind = if kind == Kind::Stop { Kind::Stop } else { Kind::Restart };
-                for dep in [Dep::RequiredBy, Dep::RequisiteOf, Dep::BoundBy, Dep::ConsistsOf] { pull(dep, kind, needed, &up); }
-                if kind == Kind::Stop { pull(Dep::StopsTo, kind, needed, &up); }
-            }
-            if kind == Kind::Reload { pull(Dep::ReloadsTo, kind, false, &|unit: &Unit| unit.active.is_up()); }
         }
+        if !out.is_empty() { return Err(Trouble::Without(out)); }
+
         if mode == Mode::Isolate {
             for (name, unit) in &self.units {
                 let stays = unit.def.ignore_on_isolate || matches!(unit.def.body, Body::Table(_) | Body::Other) || unit.active.is_down() && unit.job.is_none();
-                if !stays && !plan.contains_key(name) { plan.insert(name.clone(), Planned { kind: Kind::Stop, needed: false }); }
+                if stays || starts.contains_key(name) || without.contains(&(name.clone(), true)) { continue; }
+                stops.entry(name.clone()).or_insert(Planned { kind: Kind::Stop, needed: false });
             }
         }
+        let mut plan = starts;
+        plan.append(&mut stops);
         // What is so already needs no job.
         plan.retain(|name, planned| {
-            let unit = &self.units[name];
+            let Some(unit) = self.units.get(name) else { return false };
             let so = match planned.kind { Kind::Start | Kind::Verify => unit.active.is_up(), Kind::Stop => unit.active.is_down() && !unit.run.waits_to_restart(), _ => false };
             name == anchor || unit.job.is_some() || !so
         });
@@ -790,7 +896,7 @@ impl Manager {
     /// The names of a circle of jobs that would wait for each other.
     fn circle(&self, plan: &BTreeMap<String, Planned>, anchor: &str) -> Option<Vec<String>> {
         let ahead = |name: &str| -> Vec<&String> {
-            let (kind, Some(links)) = (plan[name].kind, self.units.get(name).map(|unit| &unit.links)) else { return Vec::new() };
+            let (Some(kind), Some(links)) = (plan.get(name).map(|planned| planned.kind), self.units.get(name).map(|unit| &unit.links)) else { return Vec::new() };
             let near = [Dep::After, Dep::Before].iter().flat_map(|dep| links.get(dep).into_iter().flatten());
             near.filter(|other| plan.get(*other).is_some_and(|planned| self.waits_for(name, kind, other, planned.kind))).collect()
         };
@@ -827,26 +933,26 @@ impl Manager {
         let clash = |old: Kind, new: Kind| (old == Kind::Stop) != (new == Kind::Stop) || old.starts() && new == Kind::Restart;
         if mode == Mode::Fail {
             let taken = plan.iter().find_map(|(name, planned)| {
-                let job = &self.jobs[&self.units[name].job?];
-                clash(job.kind, planned.kind).then(|| (name, job.kind, planned.kind))
+                let (_, job) = self.job_of(name)?;
+                clash(job.kind, planned.kind).then_some((name, job.kind, planned.kind))
             });
             if let Some((name, old, new)) = taken {
                 return refuse("destructive", format!("Transaction for {anchor}/{} is destructive ({name} has '{}' job queued, but '{}' is included in transaction).",
-                    plan[anchor].kind.name(), old.name(), new.name()));
+                    plan.get(anchor).map_or("", |planned| planned.kind.name()), old.name(), new.name()));
             }
+        }
+        // All old ones go before a new one comes: the end of one can end those of the units that require it.
+        for (name, planned) in &plan {
+            if let Some(number) = self.job_of(name).filter(|(_, job)| clash(job.kind, planned.kind)).map(|(number, _)| number) { self.finish(m, number, Done::Canceled); }
         }
         for (name, planned) in plan {
             let mine = name == anchor;
-            if let Some(number) = self.units[&name].job {
-                if clash(self.jobs[&number].kind, planned.kind) {
-                    self.finish(m, number, Done::Canceled);
-                } else {
-                    if let Some(asker) = asker.filter(|_| mine) {
-                        if let Some(job) = self.jobs.get_mut(&number) { job.askers.push(asker); }
-                        if let Some(wait) = self.waits.iter_mut().find(|wait| wait.number == asker) { wait.left += 1; }
-                    }
-                    continue;
+            if let Some((number, _)) = self.job_of(&name) {
+                if let Some(asker) = asker.filter(|_| mine) {
+                    if let Some(job) = self.jobs.get_mut(&number) { job.askers.push(asker); }
+                    if let Some(wait) = self.waits.iter_mut().find(|wait| wait.number == asker) { wait.left += 1; }
                 }
+                continue;
             }
             self.last_job = self.last_job.checked_add(1).unwrap_or(1);
             let askers: Vec<u32> = asker.filter(|_| mine).into_iter().collect();
@@ -869,6 +975,7 @@ impl Manager {
         for _ in 0..STEPS {
             let mut moved = false;
             for _ in 0..self.changes.len() { moved |= self.follow_changes(m); }
+            for _ in 0..self.ended.len() { moved |= self.follow_ends(m); }
             moved |= self.pass_services(m);
             moved |= self.pass_triggers(m);
             moved |= self.run_jobs(m);
@@ -879,27 +986,30 @@ impl Manager {
 
     /// When the next pass has something to do that no process and no descriptor tells of, in microseconds.
     pub fn next(&self, m: &dyn Machine) -> Option<u64> {
-        if self.more || !self.changes.is_empty() { return Some(0); }
+        if self.more || !self.changes.is_empty() || !self.ended.is_empty() { return Some(0); }
         let mut next: Option<u64> = None;
         let mut by = |at: u64| if at != INFINITY { next = Some(next.map_or(at, |next| next.min(at))); };
         for unit in self.units.values() {
             if let Some(at) = unit.run.next() { by(at); }
-            if let Some(at) = unit.timer.next(m) { by(at); }
+            if let Some(at) = unit.timer.next(m).filter(|_| !self.stopping) { by(at); }
         }
         for job in self.jobs.values() {
-            by(job.since.saturating_add(self.units[&job.unit].def.job_timeout));
-            if self.is_held(job) || self.units[&job.unit].is_idle() { by(m.now() + SECOND / 4); }
+            let Some(unit) = self.units.get(&job.unit) else { return Some(0) };
+            by(job.since.saturating_add(unit.def.job_timeout));
+            if self.is_held(job) || unit.is_idle() { by(m.now() + SECOND / 4); }
         }
         next
+    }
+
+    fn is_for_idle(&self, job: &Job) -> bool {
+        self.units.get(&job.unit).is_some_and(Unit::is_idle)
     }
 
     /// It waits for something of the machine, which comes or not without any job.
     fn is_held(&self, job: &Job) -> bool {
         if job.running || job.kind != Kind::Start { return false; }
-        let unit = &self.units[&job.unit];
-        job.unit == "network-online.target" || unit.is_coming() || self.table_ahead(&unit.links)
+        self.units.get(&job.unit).is_some_and(|unit| job.unit == "network-online.target" || unit.is_coming() || self.table_ahead(&unit.links))
     }
-
 
     /// A service of the table that is to come first has not started yet.
     fn table_ahead(&self, links: &Deps) -> bool {
@@ -930,7 +1040,13 @@ impl Manager {
         let now = m.now();
         for number in self.jobs.keys().copied().collect::<Vec<_>>() {
             let Some(job) = self.jobs.get(&number) else { continue };
-            if now >= job.since.saturating_add(self.units[&job.unit].def.job_timeout) {
+            let Some(unit) = self.units.get(&job.unit) else {
+                m.log("", &format!("{}: job {number} has no unit any more, and ends", job.unit));
+                self.finish(m, number, Done::Canceled);
+                moved = true;
+                continue;
+            };
+            if now >= job.since.saturating_add(unit.def.job_timeout) {
                 m.log(&job.unit.clone(), &format!("{}: Job {}/{} timed out.", job.unit, job.unit, job.kind.name()));
                 self.finish(m, number, Done::Timeout);
                 moved = true;
@@ -954,12 +1070,18 @@ impl Manager {
         if stuck {
             let settled = self.changes.is_empty() && self.units.values().all(|unit| !matches!(unit.active, Active::Activating | Active::Deactivating) || unit.run.waits_to_restart());
             // Others can wait for a service that only waits for them all. That is no circle.
-            let idle = self.jobs.iter().find(|(&number, job)| !job.forced && self.units[&job.unit].is_idle() && !self.is_behind(job, number)).map(|(&number, _)| number);
+            let idle = self.jobs.iter().find(|(&number, job)| !job.forced && self.is_for_idle(job) && !self.is_behind(job, number)).map(|(&number, _)| number);
             if let Some(job) = idle.filter(|_| settled).and_then(|number| self.jobs.get_mut(&number)) {
                 job.forced = true;
                 return true;
             }
-            if let Some((_, job)) = self.jobs.iter_mut().find(|(_, job)| !job.forced).filter(|_| settled) {
+        }
+        // The jobs of several requests can wait for each other, whatever else runs meanwhile.
+        if !moved {
+            let waiting = self.jobs.values().filter(|job| !job.running && !job.forced && !job.ignore);
+            let waiting = waiting.map(|job| (job.unit.clone(), Planned { kind: job.kind, needed: false })).collect();
+            let oldest = self.circle(&waiting, "").and_then(|circle| circle.iter().filter_map(|name| self.units.get(name)?.job).min());
+            if let Some(job) = oldest.and_then(|number| self.jobs.get_mut(&number)) {
                 job.forced = true;
                 m.log(&job.unit.clone(), &format!("{}: jobs wait for each other in a circle; {}/{} goes on first", job.unit, job.unit, job.kind.name()));
                 return true;
@@ -970,32 +1092,31 @@ impl Manager {
 
     /// Whether the job of another unit has to be over first.
     fn is_behind(&self, job: &Job, number: u32) -> bool {
-        let unit = &self.units[&job.unit];
+        let Some(unit) = self.units.get(&job.unit) else { return false };
         let kind = if job.kind == Kind::Restart { Kind::Stop } else { job.kind };
         let near = [Dep::After, Dep::Before].iter().flat_map(|dep| unit.links.get(dep).into_iter().flatten());
         for other in near {
-            let Some(other_unit) = self.units.get(other) else { continue };
-            let Some(theirs) = other_unit.job.filter(|&theirs| theirs != number).map(|theirs| &self.jobs[&theirs]) else { continue };
+            let Some((_, theirs)) = self.job_of(other).filter(|(theirs, _)| *theirs != number) else { continue };
             if self.waits_for(&job.unit, kind, other, theirs.kind) { return true; }
         }
         false
     }
 
     fn is_blocked(&self, job: &Job, number: u32, m: &mut dyn Machine) -> bool {
-        let unit = &self.units[&job.unit];
+        let Some(unit) = self.units.get(&job.unit) else { return false };
         if job.ignore { return false; }
         if self.is_behind(job, number) { return true; }
         if job.kind != Kind::Start { return false; }
         if unit.is_coming() || self.table_ahead(&unit.links) { return true; }
         if job.unit == "network-online.target" { return !m.online() && m.now() < job.since + ONLINE; }
         // The others first, but not for longer than this.
-        unit.is_idle() && m.now() < job.since + 5 * SECOND && self.jobs.iter().any(|(&other, job)| other != number && !self.units[&job.unit].is_idle())
+        unit.is_idle() && m.now() < job.since + 5 * SECOND && self.jobs.iter().any(|(&other, job)| other != number && !self.is_for_idle(job))
     }
 
     /// Begin a job, or end one that has nothing to do. False if it has to wait for the state that its unit is in.
     fn run_job(&mut self, m: &mut dyn Machine, number: u32) -> bool {
-        let job = self.jobs[&number].clone();
-        let unit = &self.units[&job.unit];
+        let Some(job) = self.jobs.get(&number).cloned() else { return false };
+        let Some(unit) = self.units.get(&job.unit) else { return false };
         let def = unit.def.clone();
         let active = unit.active;
         let name = job.unit.as_str();
@@ -1078,12 +1199,8 @@ impl Manager {
         if unit.starts_too_often(now) {
             m.log(name, &format!("{name}: Start request repeated too quickly."));
             let result = if unit.result == Outcome::Success { Outcome::StartLimit } else { unit.result };
-            let sockets: Vec<String> = unit.links(Dep::TriggeredBy).cloned().collect();
             if let Some(unit) = self.units.get_mut(name) { unit.limited = true; }
-            self.fail(m, name, result);
-            // It was down before, so that no change tells them.
-            for socket in sockets { self.triggered_changed(m, &socket, name); }
-            return;
+            return self.fail(m, name, result);
         }
         let stamp = (now, m.wall());
         let asserts = all_hold(m, &def.asserts);
@@ -1116,7 +1233,7 @@ impl Manager {
             _ => {
                 let level = match name { "reboot.target" => Some(Level::Reboot), "poweroff.target" => Some(Level::PowerOff), "halt.target" => Some(Level::Halt), "rescue.target" => Some(Level::Rescue), _ => None };
                 self.set_active(m, name, Active::Active);
-                if self.loader.any { m.log(name, &format!("Reached target {name}.")); }
+                if self.loader.any() { m.log(name, &format!("Reached target {name}.")); }
                 if let Some(level) = level { m.level(level); }
             }
         }
@@ -1130,7 +1247,7 @@ impl Manager {
             Body::Socket(_) => self.stop_socket(m, name),
             Body::Target => {
                 self.set_active(m, name, Active::Inactive);
-                if self.loader.any { m.log(name, &format!("Stopped target {name}.")); }
+                if self.loader.any() { m.log(name, &format!("Stopped target {name}.")); }
                 if name == "rescue.target" && !self.stopping { m.level(Level::Usual); }
             }
             _ => {}
@@ -1163,8 +1280,7 @@ impl Manager {
     /// End the job of a unit when the unit is where the job wants it, or cannot get there.
     pub(crate) fn settle(&mut self, m: &mut dyn Machine, name: &str) {
         let Some(unit) = self.units.get(name) else { return };
-        let Some(number) = unit.job else { return };
-        let job = &self.jobs[&number];
+        let Some((number, job)) = self.job_of(name) else { return };
         if !job.running || job.asked.is_some() { return; }
         let waits = unit.run.waits_to_restart();
         let done = match (job.kind, unit.active) {
@@ -1195,11 +1311,8 @@ impl Manager {
         while let Some((number, done)) = left.pop_front() {
             let Some(job) = self.jobs.remove(&number) else { continue };
             let name = job.unit.as_str();
-            if let Some(unit) = self.units.get_mut(name) {
-                unit.job = None;
-                // One for a connection that did not even begin has no change that has it go.
-                if unit.from_socket.is_some() && unit.active.is_down() { self.changes.push_back((name.into(), unit.active)); }
-            }
+            if let Some(unit) = self.units.get_mut(name).filter(|unit| unit.job == Some(number)) { unit.job = None; }
+            self.ended.push_back((name.into(), done));
             match (job.kind, done) {
                 (Kind::Start, Done::Failed | Done::Timeout) => m.log(name, &format!("Failed to start {name}.")),
                 (Kind::Reload, Done::Failed) => m.log(name, &format!("Reload failed for {name}.")),
@@ -1218,6 +1331,29 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// Do what follows from the end of a job, whatever its end was. A unit that is still down has no new state that
+    /// would tell anybody: its timers and sockets, its own restart, and what a connection was to have.
+    fn follow_ends(&mut self, m: &mut dyn Machine) -> bool {
+        let Some((name, done)) = self.ended.pop_front() else { return false };
+        // Another job is there already, and its end will be told.
+        let Some(unit) = self.units.get(&name).filter(|unit| unit.job.is_none()) else { return true };
+        if unit.run.lost_restart() {
+            // The start that was to end the wait came to nothing.
+            let bad = unit.result != Outcome::Success && !matches!(done, Done::Done | Done::Canceled);
+            if bad { let result = unit.result; self.fail(m, &name, result); } else { self.forget_restart(m, &name); }
+        }
+        self.tell_triggers(m, &name);
+        self.collect_instances(m, &name);
+        true
+    }
+
+    /// Timers and sockets wait again once their unit is down.
+    fn tell_triggers(&mut self, m: &mut dyn Machine, name: &str) {
+        if self.stopping { return; }
+        let triggers: Vec<String> = self.units.get(name).into_iter().flat_map(|unit| unit.links(Dep::TriggeredBy)).cloned().collect();
+        for other in triggers { self.triggered_changed(m, &other, name); }
     }
 
     /// Do what follows from new states: for units that hang on others, and for timers and sockets.
@@ -1250,7 +1386,7 @@ impl Manager {
             let next = if failed || went_well { others(dep) } else { BTreeSet::new() };
             if !next.is_empty() { m.log(&name, &format!("{name}: Triggering {word}= dependencies.")); }
             for other in next {
-                let cause = self.units[&name].monitor(&name);
+                let cause = self.units.get(&name).map_or_else(Vec::new, |unit| unit.monitor(&name));
                 if let Err(why) = self.ask(m, &other, Kind::Start, Mode::Replace, None) {
                     m.log(&name, &format!("{name}: Failed to enqueue {word}= job, ignoring: {}", why.text));
                 } else if let Some(unit) = self.units.get_mut(&other) {
@@ -1258,7 +1394,7 @@ impl Manager {
                 }
             }
         }
-        for other in others(Dep::TriggeredBy) { self.triggered_changed(m, &other, &name); }
+        self.tell_triggers(m, &name);
         self.collect_instances(m, &name);
         true
     }
@@ -1277,7 +1413,7 @@ impl Manager {
         match unit.active {
             Active::Inactive => self.remove(name),
             Active::Failed => {
-                let mut failed: Vec<(u64, String)> = self.units.iter().filter(|(_, unit)| unit.from_socket.is_some() && unit.active == Active::Failed)
+                let mut failed: Vec<(u64, String)> = self.units.iter().filter(|(_, unit)| unit.from_socket.is_some() && unit.active == Active::Failed && unit.job.is_none())
                     .map(|(name, unit)| (unit.times.change.0, name.clone())).collect();
                 failed.sort();
                 let gone = failed.len().saturating_sub(FAILED_INSTANCES);
@@ -1307,13 +1443,15 @@ impl Manager {
         }
     }
 
-    /// Stop everything, in order, for a shutdown.
+    /// Stop everything, in order, for a shutdown. From here on nothing starts: `ask` refuses it, no timer elapses, no
+    /// socket takes anything, and no service waits for its next start.
     pub fn stop_all(&mut self, m: &mut dyn Machine) {
         self.stopping = true;
         for number in self.jobs.keys().copied().collect::<Vec<_>>() { self.finish(m, number, Done::Canceled); }
+        for name in self.units.iter().filter(|(_, unit)| unit.run.waits_to_restart()).map(|(name, _)| name.clone()).collect::<Vec<_>>() { self.forget_restart(m, &name); }
         self.changes.clear();
         let up: Vec<String> = self.units.iter()
-            .filter(|(_, unit)| !matches!(unit.def.body, Body::Table(_) | Body::Other | Body::Target) && (!unit.active.is_down() || unit.run.waits_to_restart()))
+            .filter(|(_, unit)| !matches!(unit.def.body, Body::Table(_) | Body::Other | Body::Target) && !unit.active.is_down())
             .map(|(name, _)| name.clone()).collect();
         let plan = up.into_iter().map(|name| (name, Planned { kind: Kind::Stop, needed: false })).collect();
         // Two orders that make a circle: the guard in `run_jobs` lets one of them go on.
@@ -1332,7 +1470,7 @@ impl Manager {
         }
         let wanted: Vec<String> = self.units.iter().filter(|(_, unit)| matches!(unit.def.body, Body::Target) && unit.active.is_up()).map(|(name, _)| name.clone()).collect();
         for name in wanted {
-            let others: Vec<String> = [Dep::Wants, Dep::Requires].iter().flat_map(|dep| self.units[&name].links(*dep)).cloned().collect();
+            let others: Vec<String> = self.units.get(&name).into_iter().flat_map(|unit| unit.links(Dep::Wants).chain(unit.links(Dep::Requires))).cloned().collect();
             for other in others {
                 let _ = self.ask(m, &other, Kind::Start, Mode::Replace, None);
             }

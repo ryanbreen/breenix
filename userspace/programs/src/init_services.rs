@@ -56,6 +56,10 @@ use super::init_wake::Wake;
 
 #[path = "init_unit_child.rs"]
 mod child;
+#[path = "init_unit_folder.rs"]
+mod folder;
+#[path = "init_unit_view.rs"]
+mod view;
 #[path = "init_units.rs"]
 mod units;
 
@@ -736,7 +740,8 @@ impl Supervisor {
             else { self.pause(wake.as_mut()); }
             // A look at the clock alone takes no pass.
             loop {
-                if let Some(watch) = &mut watch { watch.look(); }
+                let slept = watch.as_mut().and_then(|watch| watch.look());
+                if let (Some(slept), Some(units)) = (slept, &mut self.units) { units.slept(slept); }
                 let Some(wake) = &mut wake else { break };
                 let next = self.next_pass().map(|at| at.saturating_sub(now_ms()));
                 if next == Some(0) { break; }

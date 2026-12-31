@@ -5,12 +5,13 @@
 //! says what a unit file can ask for here, and units-control(7) how to ask init about units.
 //!
 //! init never waits for a unit. A new process does the slow parts of its start itself (`init_unit_child`). Requests
-//! that read or write files have a process of their own, which ends after `WORK_SECONDS`. Whatever a process, a
-//! message, or a request can make init keep has a limit. The first look at the unit files comes after the table's
-//! services had their first start, so that a machine without unit files starts as fast as one without this code.
+//! that read or write files have a process of their own, which ends after `WORK_SECONDS`, and so has each look at the
+//! folders of unit files (`Look`). What a service gets of init's is nothing from which init itself takes connections,
+//! so that nobody but init decides whether a call waits. Whatever a process, a message, or a request can make init
+//! keep has a limit. The first look at the unit files begins after the table's services had their first start.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
@@ -18,7 +19,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::rc::Rc;
 
-use breenix_units::load::Loader;
+use breenix_units::load::{self, Found, Loader};
 use breenix_units::manager::{Connection as Taken, Exit, Kind, Launch, Level, Machine, Manager, Mode, Table};
 use breenix_units::request::{self, Request, Task, LINE};
 use breenix_units::unit::{Address, Condition, Listen, Socket, Stream};
@@ -31,6 +32,7 @@ use libbreenix::service_logs::{Lines, Log};
 use libbreenix::signal;
 
 use super::child::{self, call, text};
+use super::folder::Place;
 use super::{Connection, Scope, State, Supervisor, REQUESTS, REQUEST_MS, STATE_RETRY_MS};
 
 /// Where init answers systemctl(1), and where services send what sd_notify(3) has for them.
@@ -43,6 +45,9 @@ const QUESTIONS: usize = 8;
 const TURN_MS: u64 = 10_000;
 /// So long a process that answers a request may live, with one that takes the answer slowly.
 const WORK_SECONDS: u64 = 30;
+/// So long init waits for the first look at the unit files, and for each later one.
+const FIRST_MS: u64 = 5_000;
+const LATER_MS: u64 = 30_000;
 /// It ends with this status when init has to read its unit files again.
 const CHANGED: i32 = 10;
 /// So long units may take to stop before a shutdown goes on without them.
@@ -52,14 +57,20 @@ const MESSAGES: usize = 256;
 const MESSAGE: usize = 8192;
 /// What a new process may say about its start.
 const REPORT: usize = 65_536;
+/// So many outputs of one unit are read at once. All units together have half of init's descriptors, up to `OUTPUTS`.
+const READERS: usize = 16;
+const OUTPUTS: usize = 2048;
+/// So many questions to the table can wait for their answers.
+const ASKED: usize = 256;
 /// The logs of units that do nothing are forgotten when there are more than these.
 const LOGS: usize = 256;
 /// So long a service of the table can be waited for that has not started yet.
 const COMING_MS: u64 = 90_000;
 /// The time zone can become another one while the machine runs.
 const ZONE_MS: u64 = 60_000;
-/// A look at a file of a mounted share may take so long.
-const LOOK_MS: u64 = 5_000;
+/// A look at a file of a mounted share may take so long. One that did not answer is left alone for a while.
+const LOOK_MS: u64 = 2_000;
+const SILENT_MS: u64 = 30_000;
 
 /// Names that programs know a service of the table by. The first one that the table has is the service.
 const SAME: [&[&str]; 6] = [
@@ -77,6 +88,7 @@ struct Launched {
 
 /// The output of a process of a unit.
 struct Output {
+    unit: String,
     reader: std::fs::File,
     stream: &'static str,
     lines: Lines,
@@ -99,6 +111,23 @@ struct Waiting {
     head: String,
 }
 
+/// A process that reads all unit files, and what goes on after it.
+struct Look {
+    pid: i32,
+    reader: std::fs::File,
+    bytes: Vec<u8>,
+    until_ms: u64,
+    after: Vec<After>,
+}
+
+/// What waits for a look at the unit files that begins after it was asked for.
+enum After {
+    /// Go by them from now on. This one hears of it with this line, after what a worker has said.
+    Reload(UnixStream, &'static str),
+    /// A request of root's with names that had no file before.
+    Begin(Request, UnixStream, Vec<String>),
+}
+
 /// All but the units themselves.
 struct Side {
     listener: Option<UnixListener>,
@@ -107,12 +136,16 @@ struct Side {
     connections: Vec<Connection>,
     workers: Vec<Worker>,
     waiting: Vec<Waiting>,
+    /// There is one look at a time. What comes meanwhile needs the next one.
+    look: Option<Look>,
+    wanted: Vec<After>,
     launched: Vec<Launched>,
     outputs: Vec<Output>,
+    most_outputs: usize,
     logs: HashMap<String, Log>,
     notify: Option<OwnedFd>,
     /// Requests to the table that have no answer yet.
-    asked: HashMap<u32, UnixStream>,
+    asked: BTreeMap<u32, UnixStream>,
     last_asked: u32,
     zone: Rc<Zone>,
     zone_ms: u64,
@@ -120,8 +153,8 @@ struct Side {
     level: u8,
     /// The mounts, by folder with their types, while a pass goes on.
     mounts: RefCell<Option<Rc<Vec<(String, String)>>>>,
-    /// A share did not answer in this pass, and is not asked again in it.
-    silent_share: Cell<bool>,
+    /// A share did not answer, and is not asked again before this.
+    silent_share_ms: Cell<u64>,
     tags: HashMap<i32, u64>,
     removed: u32,
     /// This is a process that only answers, so it writes no log.
@@ -139,10 +172,15 @@ pub(super) struct Units {
 
 impl Units {
     pub fn new() -> Self {
+        let mut limit = [0u64; 2];
+        // RLIMIT_NOFILE.
+        let known = call("prlimit64", &[0, 7, 0, limit.as_mut_ptr() as u64]).is_ok();
         let side = Side {
             listener: None, socket: (0, 0), listen_again_ms: 0, connections: Vec::new(), workers: Vec::new(), waiting: Vec::new(),
-            launched: Vec::new(), outputs: Vec::new(), logs: HashMap::new(), notify: None, asked: HashMap::new(), last_asked: 0,
-            zone: Rc::new(Zone::utc()), zone_ms: 0, level: b'3', mounts: RefCell::new(None), silent_share: Cell::new(false), tags: HashMap::new(), removed: 0, silent: false,
+            look: None, wanted: Vec::new(), launched: Vec::new(), outputs: Vec::new(),
+            most_outputs: if known { (limit[0] / 2).min(OUTPUTS as u64) as usize } else { OUTPUTS / 4 },
+            logs: HashMap::new(), notify: None, asked: BTreeMap::new(), last_asked: 0,
+            zone: Rc::new(Zone::utc()), zone_ms: 0, level: b'3', mounts: RefCell::new(None), silent_share_ms: Cell::new(0), tags: HashMap::new(), removed: 0, silent: false,
         };
         Self { manager: None, side, due: false, rescue: false, next_ms: Some(0) }
     }
@@ -153,6 +191,7 @@ impl Units {
         side.listener.iter().map(|listener| listener.as_raw_fd())
             .chain(side.connections.iter().map(|connection| connection.stream.as_raw_fd()))
             .chain(side.notify.iter().map(|socket| socket.as_raw_fd()))
+            .chain(side.look.iter().map(|look| look.reader.as_raw_fd()))
             .chain(side.launched.iter().map(|launched| launched.reader.as_raw_fd()))
             .chain(side.outputs.iter().map(|output| output.reader.as_raw_fd()))
             .chain(self.manager.iter().flat_map(Manager::listening))
@@ -163,24 +202,37 @@ impl Units {
         self.next_ms
     }
 
-    /// A unit starts or stops, which goes on with each process that ends.
+    /// A unit starts or stops, which goes on with each process that ends, or the unit files are read.
     pub fn is_busy(&self) -> bool {
-        self.manager.as_ref().is_some_and(|manager| !manager.jobs.is_empty())
+        self.side.look.is_some() || self.manager.as_ref().is_some_and(|manager| !manager.jobs.is_empty())
+    }
+
+    /// The machine slept for so many nanoseconds, by which the clock on the wall was set forward just now.
+    pub fn slept(&mut self, span: u64) {
+        if let Some(manager) = &mut self.manager { manager.slept(span / 1000); }
+        // A time of the calendar can have come meanwhile.
+        self.next_ms = Some(0);
     }
 
     /// One pass. Whether a shutdown can go on, as far as units go.
     pub fn pass(&mut self, init: &mut Supervisor) -> bool {
         let now = super::now_ms();
         self.side.mounts.take();
-        self.side.silent_share.set(false);
         self.side.tags.clear();
         let ended: Vec<(i32, i32)> = std::mem::take(&mut init.unit_ends);
         let shutdown = init.shutdown;
-        if self.manager.is_none() {
-            // The table's services go first.
-            if shutdown.is_some() || !std::mem::replace(&mut self.due, true) { return true; }
-        }
+        // The table's services go first.
+        if self.manager.is_none() && (shutdown.is_some() || !std::mem::replace(&mut self.due, true)) { return true; }
         self.side.listen(init, now);
+        if self.manager.is_none() && self.side.look.is_none() {
+            self.side.begin_look(init, now + FIRST_MS);
+        }
+        let mut looked = self.side.end_look(init, now);
+        if self.manager.is_none() && looked.is_none() {
+            // Requests wait in the socket.
+            self.next_ms = self.side.look.as_ref().map(|look| look.until_ms);
+            return true;
+        }
         if now >= self.side.zone_ms {
             self.side.zone_ms = now + ZONE_MS;
             if let Ok(zone) = Zone::load(None) { self.side.zone = Rc::new(zone); }
@@ -189,7 +241,8 @@ impl Units {
         let mut h = Host { init, side };
         let manager = manager.get_or_insert_with(|| {
             let usual = if h.init.scope == Scope::Desktop { "graphical.target" } else { "multi-user.target" };
-            let mut manager = Manager::new(Loader::new(Path::new("/"), usual));
+            let (found, _) = looked.take().unwrap_or_default();
+            let mut manager = Manager::new(Loader::new(Path::new("/"), usual, found.unwrap_or_default()));
             manager.begin(&mut h);
             manager
         });
@@ -198,6 +251,7 @@ impl Units {
         h.reports(manager);
         h.drain();
         for (pid, status) in ended { h.end(manager, pid, status); }
+        if let Some((found, after)) = looked { h.go_on(manager, found, after); }
 
         let stopped = match shutdown {
             None => {
@@ -223,16 +277,110 @@ impl Units {
         };
         if h.serve(manager, now) && shutdown.is_none() { manager.pass(&mut h); }
         h.answer(manager);
+        let goes_on = shutdown.is_none_or(|(_, phase, _)| phase == 0);
+        if goes_on && h.side.look.is_none() && !h.side.wanted.is_empty() { h.side.begin_look(h.init, now + LATER_MS); }
 
         let soon = h.side.logs.values().any(Log::waits);
         let units = if shutdown.is_some_and(|(_, phase, _)| phase > 0) { None } else { manager.next(&h).map(|at| at.div_ceil(1000)) };
         let lines = self.side.connections.iter().map(until).min();
-        self.next_ms = [units, lines, soon.then_some(0), self.side.listener.is_none().then_some(self.side.listen_again_ms)].into_iter().flatten().min();
+        let look = self.side.look.as_ref().map(|look| look.until_ms);
+        self.next_ms = [units, lines, look, soon.then_some(0), self.side.listener.is_none().then_some(self.side.listen_again_ms)].into_iter().flatten().min();
         stopped
     }
 }
 
 impl Side {
+    /// Have another process read all unit files, for what waits in `wanted`.
+    fn begin_look(&mut self, init: &mut Supervisor, until_ms: u64) {
+        let begun = pipe().and_then(|(reader, tell)| match process::fork() {
+            Ok(ForkResult::Child) => {
+                helper(WORK_SECONDS);
+                let tell = only(tell.as_raw_fd());
+                // Nobody hears of it if init has given up on this look.
+                let _ = std::io::Write::write_all(&mut { tell }, &load::look(Path::new("/")).to_bytes());
+                process::exit(0)
+            }
+            Ok(ForkResult::Parent(pid)) => Ok((pid.raw() as i32, reader)),
+            Err(why) => Err(format!("fork: {why:?}")),
+        });
+        let after = std::mem::take(&mut self.wanted);
+        self.look = match begun {
+            Ok((pid, reader)) => Some(Look { pid, reader, bytes: Vec::new(), until_ms, after }),
+            Err(why) => {
+                init.notices.say(&format!("[init] unit files: {why}"));
+                // The end of this file is that of a look without a result.
+                std::fs::File::open("/dev/null").ok().map(|reader| Look { pid: 0, reader, bytes: Vec::new(), until_ms, after })
+            }
+        };
+    }
+
+    /// What a look has found, once it is over, and what goes on now. Without a result init keeps what it had.
+    fn end_look(&mut self, init: &mut Supervisor, now: u64) -> Option<(Option<Found>, Vec<After>)> {
+        let look = self.look.as_mut()?;
+        let mut bytes = vec![0u8; 65_536];
+        let open = loop {
+            match look.reader.read(&mut bytes) {
+                Ok(0) => break false,
+                Ok(n) => look.bytes.extend_from_slice(&bytes[..n]),
+                Err(why) if why.kind() == ErrorKind::Interrupted => {}
+                Err(why) => break why.kind() == ErrorKind::WouldBlock,
+            }
+        };
+        if open && now < look.until_ms { return None; }
+        let Look { pid, bytes, after, .. } = self.look.take()?;
+        // It has not ended, so that no other process has its number.
+        if open { let _ = signal::kill(pid, 9); }
+        let found = Found::from_bytes(&bytes).filter(|_| !open);
+        if found.is_none() {
+            init.notices.say(&format!("[init] the unit files could not be read{}; going on without them", if open { " in time" } else { "" }));
+        }
+        Some((found, after))
+    }
+
+    /// Whether a path is on a mounted share, which may be slow or gone.
+    fn is_shared(&self, path: &str) -> bool {
+        self.mounts().iter().any(|(point, kind)| kind == "ufs" && Path::new(path).starts_with(point))
+    }
+
+    fn mounts(&self) -> Rc<Vec<(String, String)>> {
+        self.mounts.borrow_mut().get_or_insert_with(|| {
+            let table = std::fs::read("/proc/self/mounts").unwrap_or_default();
+            let table = String::from_utf8_lossy(&table).into_owned();
+            Rc::new(table.lines().filter_map(|line| {
+                let mut words = line.split(' ').skip(1);
+                let point = words.next()?.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
+                Some((point, words.next()?.to_string()))
+            }).collect())
+        }).clone()
+    }
+
+    /// Read the outputs of a new process of `unit`. A unit that has too many, or the one with the most when all have
+    /// too many, loses the oldest.
+    fn read_from(&mut self, init: &mut Supervisor, unit: &str, outputs: Vec<Output>) {
+        self.outputs.extend(outputs);
+        let count = |all: &[Output], unit: &str| all.iter().filter(|output| output.unit == unit).count();
+        loop {
+            let full = if count(&self.outputs, unit) > READERS {
+                unit.to_string()
+            } else if self.outputs.len() > self.most_outputs {
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for output in &self.outputs { *counts.entry(&output.unit).or_default() += 1; }
+                let Some((unit, _)) = counts.into_iter().max_by_key(|(_, count)| *count) else { return };
+                unit.to_string()
+            } else {
+                return;
+            };
+            let Some(at) = self.outputs.iter().position(|output| output.unit == full) else { return };
+            let mut oldest = self.outputs.remove(at);
+            let line = format!("[init] {full}: too many of its processes write to the log; the oldest {} is closed", oldest.stream);
+            init.notices.say(&line);
+            if let Some(log) = self.logs.get_mut(&oldest.log) {
+                oldest.lines.finish(oldest.stream, log);
+                log.record(format!("{line}\n").as_bytes());
+            }
+        }
+    }
+
     /// Have the control socket under its name.
     fn listen(&mut self, init: &mut Supervisor, now: u64) {
         let named = std::fs::symlink_metadata(CONTROL).is_ok_and(|file| (file.dev(), file.ino()) == self.socket);
@@ -354,15 +502,37 @@ impl Host<'_> {
             return;
         };
         let worker = self.side.workers.swap_remove(at);
-        let Some(mut stream) = worker.stream else { return };
-        let last: &[u8] = match exit_of(status) {
+        let Some(stream) = worker.stream else { return };
+        let last = match exit_of(status) {
             Exit::Code(0) => return,
-            Exit::Code(CHANGED) => b"ok\n",
-            _ => b"error the change took too long or failed, and part of it may be done\n",
+            Exit::Code(CHANGED) => "ok\n",
+            _ => "error the change took too long or failed, and part of it may be done\n",
         };
-        manager.reload(self);
         // The worker shared its state with this descriptor.
-        if stream.set_nonblocking(true).is_ok() { let _ = stream.write_all(last); }
+        if stream.set_nonblocking(true).is_ok() { self.side.wanted.push(After::Reload(stream, last)); }
+    }
+
+    /// Do what waited for a look at the unit files.
+    fn go_on(&mut self, manager: &mut Manager, found: Option<Found>, after: Vec<After>) {
+        let is_found = found.is_some();
+        if let Some(found) = found {
+            if after.iter().any(|after| matches!(after, After::Reload(..))) {
+                manager.reload(self, found);
+            } else {
+                let names: Vec<String> = after.iter().flat_map(|after| match after { After::Begin(_, _, names) => &names[..], After::Reload(..) => &[] }).cloned().collect();
+                manager.find(self, found, &names);
+            }
+        }
+        for after in after {
+            match after {
+                After::Reload(mut stream, last) => {
+                    let last = if is_found { last } else { "error the unit files could not be read, and init goes by what it read before\n" };
+                    let _ = stream.write_all(last.as_bytes());
+                }
+                After::Begin(_, mut stream, _) if self.init.shutdown.is_some() => { let _ = stream.write_all(b"error shutdown is in progress\n"); }
+                After::Begin(asked, stream, _) => self.begin(manager, asked, stream, true),
+            }
+        }
     }
 
     /// Put what units write into their logs.
@@ -415,9 +585,14 @@ impl Host<'_> {
     /// Take requests and begin them. True if one of them may have changed something.
     fn serve(&mut self, manager: &mut Manager, now: u64) -> bool {
         // Who does not wait any more needs no answer.
-        self.side.waiting.retain_mut(|waiting| !matches!(waiting.stream.read(&mut [0u8; 16]), Ok(0)));
+        self.side.waiting.retain_mut(|waiting| {
+            let gone = matches!(waiting.stream.read(&mut [0u8; 16]), Ok(0));
+            if gone { manager.drop_request(waiting.number); }
+            !gone
+        });
         let count = |side: &Side, root: bool| {
-            side.connections.iter().filter(|connection| (connection.uid == 0) == root).count() + if root { side.waiting.len() } else { 0 }
+            let later = || side.waiting.len() + side.wanted.len() + side.look.as_ref().map_or(0, |look| look.after.len());
+            side.connections.iter().filter(|connection| (connection.uid == 0) == root).count() + if root { later() } else { 0 }
         };
         if let (Some(listener), Ok(_spare)) = (self.side.listener.take(), super::spare_descriptors()) {
             for _ in 0..REQUESTS {
@@ -466,7 +641,9 @@ impl Host<'_> {
                 Ok(asked) if self.init.shutdown.is_some() && !asked.is_question() => { let _ = stream.write_all(b"error shutdown is in progress\n"); }
                 Ok(asked) => {
                     changed |= !asked.is_question();
-                    self.begin(manager, asked, stream, uid == 0);
+                    let unknown = asked.unknown(manager, self);
+                    if unknown.is_empty() { self.begin(manager, asked, stream, uid == 0); }
+                    else { self.side.wanted.push(After::Begin(asked, stream, unknown)); }
                 }
             }
         }
@@ -477,8 +654,9 @@ impl Host<'_> {
         match request::begin(manager, self, asked) {
             Task::Told(answer) => { let _ = stream.write_all(answer.as_bytes()); }
             Task::Jobs(number, head) => self.side.waiting.push(Waiting { number, stream, head }),
+            Task::Reload => self.side.wanted.push(After::Reload(stream, "ok\n")),
             Task::Work(head, asked) => match process::fork() {
-                Ok(ForkResult::Child) => self.work(manager, &asked, &head, stream),
+                Ok(ForkResult::Child) => self.work(manager, &asked, root, &head, stream),
                 Ok(ForkResult::Parent(pid)) => {
                     let stream = Some(stream).filter(|_| !asked.is_question());
                     self.side.workers.push(Worker { pid: pid.raw() as i32, root, stream });
@@ -489,17 +667,13 @@ impl Host<'_> {
     }
 
     /// Answer in a process of its own.
-    fn work(&mut self, manager: &mut Manager, asked: &Request, head: &str, stream: UnixStream) -> ! {
+    fn work(&mut self, manager: &mut Manager, asked: &Request, root: bool, head: &str, stream: UnixStream) -> ! {
         helper(WORK_SECONDS);
         // Nothing of init's stays open here because somebody reads slowly.
-        if stream.as_raw_fd() != 3 { let _ = call("dup3", &[stream.as_raw_fd() as u64, 3, 0]); }
-        let _ = call("close_range", &[4, u32::MAX.into(), 0]);
-        let _ = call("fcntl", &[3, 4, 0]);
+        let mut out = std::io::BufWriter::new(only(stream.as_raw_fd()));
         self.side.silent = true;
-        // SAFETY: descriptor 3 is the connection now, and nothing else here uses it.
-        let mut out = std::io::BufWriter::new(unsafe { std::fs::File::from_raw_fd(3) });
         let version = format!("Breenix {}", kernel_release());
-        let result = out.write_all(head.as_bytes()).and_then(|()| request::work(manager, self, asked, &version, &mut out));
+        let result = out.write_all(head.as_bytes()).and_then(|()| request::work(manager, self, asked, root, &version, &mut out));
         let changed = result.is_ok_and(|changed| changed) | matches!(asked, Request::Files { .. });
         let _ = out.flush();
         process::exit(if changed { CHANGED } else { 0 })
@@ -517,23 +691,11 @@ impl Host<'_> {
 
     // Files
 
-    fn mounts(&self) -> Rc<Vec<(String, String)>> {
-        self.side.mounts.borrow_mut().get_or_insert_with(|| {
-            let table = std::fs::read("/proc/self/mounts").unwrap_or_default();
-            let table = String::from_utf8_lossy(&table).into_owned();
-            Rc::new(table.lines().filter_map(|line| {
-                let mut words = line.split(' ').skip(1);
-                let point = words.next()?.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
-                Some((point, words.next()?.to_string()))
-            }).collect())
-        }).clone()
-    }
 
     /// Ask something about a path. A share can be slow or gone, so that another process asks there.
     fn look(&self, path: &str, ask: &dyn Fn() -> bool) -> bool {
-        let shares = self.mounts().iter().any(|(point, kind)| kind == "ufs" && Path::new(path).starts_with(point));
-        if !shares { return ask(); }
-        if self.side.silent_share.get() { return false; }
+        if !self.side.is_shared(path) { return ask(); }
+        if super::now_ms() < self.side.silent_share_ms.get() { return false; }
         let Ok((read, write)) = io::pipe2(io::status_flags::O_CLOEXEC) else { return false };
         let (read, write) = (libbreenix::types::OwnedFd::new(read), libbreenix::types::OwnedFd::new(write));
         match process::fork() {
@@ -555,7 +717,7 @@ impl Host<'_> {
                         _ => {}
                     }
                 };
-                self.side.silent_share.set(!answered);
+                if !answered { self.side.silent_share_ms.set(super::now_ms() + SILENT_MS); }
                 answered && matches!(io::read(read.fd(), &mut [0u8; 1]), Ok(1))
             }
             Err(_) => false,
@@ -573,7 +735,7 @@ impl Host<'_> {
             "PathExistsGlob" => self.look(value, &|| any_path(value)),
             "PathIsDirectory" => look(&Path::is_dir),
             "PathIsSymbolicLink" => look(&Path::is_symlink),
-            "PathIsMountPoint" => self.mounts().iter().any(|(point, _)| point == value),
+            "PathIsMountPoint" => self.side.mounts().iter().any(|(point, _)| point == value),
             "PathIsReadWrite" => look(&|path| path.exists() && !read_only(path)),
             "DirectoryNotEmpty" => look(&|path| std::fs::read_dir(path).is_ok_and(|mut all| all.next().is_some())),
             "FileNotEmpty" => look(&|path| std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0)),
@@ -695,6 +857,15 @@ fn helper(seconds: u64) {
     let _ = call("setitimer", &[0, timer.as_ptr() as u64, 0]);
 }
 
+/// Keep only this descriptor and the first three, and have writes to it wait.
+fn only(descriptor: i32) -> std::fs::File {
+    if descriptor != 3 { let _ = call("dup3", &[descriptor as u64, 3, 0]); }
+    let _ = call("close_range", &[4, u32::MAX.into(), 0]);
+    let _ = call("fcntl", &[3, 4, 0]);
+    // SAFETY: descriptor 3 is open, and whoever had it before never comes back here.
+    unsafe { std::fs::File::from_raw_fd(3) }
+}
+
 /// Copy a line to the console, unless that would wait.
 fn to_console(line: &[u8]) {
     let Ok(path) = text("/dev/console") else { return };
@@ -792,25 +963,21 @@ fn listen_on(socket: &Socket, kind: Listen, address: &Address) -> Result<OwnedFd
     let gid = owner(&socket.group, &child::group)?.or_else(|| account(socket.user.as_deref()?).map(|account| account.gid));
     let (uid, gid) = (uid.unwrap_or(0), gid.unwrap_or(0));
     let wrong = |why: std::io::Error| why.to_string();
-    if let Address::Path(path) = address {
-        if let Some(folder) = Path::new(path).parent().filter(|folder| !folder.exists()) {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().recursive(true).mode(socket.folder_mode).create(folder).map_err(wrong)?;
-        }
-        if kind == Listen::Fifo { return fifo(path, socket.mode, uid, gid).map_err(wrong); }
-    }
+    let place = match address { Address::Path(path) => Some(Place::find(path, Some(socket.folder_mode)).map_err(wrong)?), _ => None };
+    if let (Some(place), Listen::Fifo) = (&place, kind) { return fifo(place, socket.mode, uid, gid).map_err(wrong); }
     let kind_number = match kind { Listen::Stream => 1, Listen::Datagram => 2, Listen::Packet => 5, Listen::Fifo => return Err("a FIFO needs a path".into()) };
     let made = match address {
-        Address::Path(path) => {
+        Address::Path(_) => {
+            let Some(place) = place else { return Err("no path".into()) };
             let made = new_socket(1, kind_number).map_err(wrong)?;
             if socket.credentials { option(&made, 1, 16, 1).map_err(wrong)?; }
-            if std::fs::symlink_metadata(path).is_ok_and(|file| std::os::unix::fs::FileTypeExt::is_socket(&file.file_type())) { let _ = std::fs::remove_file(path); }
+            place.remove();
             // The file has its mode from its first moment on.
             let old = call("umask", &[u64::from(!socket.mode & 0o777)]).map_err(wrong)?;
-            let bound = unix_address(path.as_bytes()).and_then(|address| bind(&made, &address));
+            let bound = unix_address(&place.path()).and_then(|address| bind(&made, &address));
             let _ = call("umask", &[old]);
             bound.map_err(wrong)?;
-            if (uid, gid) != (0, 0) { std::os::unix::fs::lchown(path, Some(uid), Some(gid)).map_err(wrong)?; }
+            if (uid, gid) != (0, 0) { place.give_socket(uid, gid).map_err(wrong)?; }
             made
         }
         Address::Abstract(name) => {
@@ -839,10 +1006,10 @@ fn listen_on(socket: &Socket, kind: Listen, address: &Address) -> Result<OwnedFd
     Ok(made)
 }
 
-fn fifo(path: &str, mode: u32, uid: u32, gid: u32) -> std::io::Result<OwnedFd> {
-    let name = text(path)?;
-    let made = call("mknodat", &[-100i64 as u64, name.as_ptr() as u64, 0o010_600, 0]);
-    let opened = call("openat", &[-100i64 as u64, name.as_ptr() as u64, 0o2_004_002 | u64::from(libbreenix::fs::O_NOFOLLOW), 0]);
+fn fifo(place: &Place, mode: u32, uid: u32, gid: u32) -> std::io::Result<OwnedFd> {
+    let [folder, name] = place.at();
+    let made = call("mknodat", &[folder, name, 0o010_600, 0]);
+    let opened = call("openat", &[folder, name, 0o2_004_002 | u64::from(libbreenix::fs::O_NOFOLLOW), 0]);
     // SAFETY: the call has just made this descriptor.
     let fifo = unsafe { std::fs::File::from_raw_fd(opened? as i32) };
     let there = fifo.metadata()?;
@@ -915,7 +1082,7 @@ impl Machine for Host<'_> {
             let Stream::Log(console) = stream else { continue };
             let (reader, writer) = pipe()?;
             *end = Some(writer);
-            outputs.push(Output { reader, stream: title, lines: Lines::new(), log: name.clone(), console: *console });
+            outputs.push(Output { unit: launch.unit.into(), reader, stream: title, lines: Lines::new(), log: name.clone(), console: *console });
         }
         // `inherit` is the same descriptor as the one before it.
         if exec.error.is_none() { ends[1] = None; outputs.truncate(1); }
@@ -929,7 +1096,12 @@ impl Machine for Host<'_> {
             ForkResult::Child => child::run(&launch, child::Given { tell, logs: ends, notify: NOTIFY }),
             ForkResult::Parent(pid) => {
                 let pid = pid.raw() as i32;
-                self.side.outputs.extend(outputs);
+                self.side.read_from(self.init, launch.unit, outputs);
+                // One that never came to its program, and that no signal ended.
+                while self.side.launched.iter().filter(|launched| launched.unit == launch.unit).count() >= READERS {
+                    let Some(at) = self.side.launched.iter().position(|launched| launched.unit == launch.unit) else { break };
+                    self.side.launched.remove(at);
+                }
                 self.side.launched.push(Launched { pid, unit: launch.unit.into(), reader, report: Vec::new() });
                 Ok(pid)
             }
@@ -958,7 +1130,7 @@ impl Machine for Host<'_> {
     fn read_pid(&mut self, path: &str) -> Option<i32> {
         let mut found = None;
         // Shares are no place for these, and a slow one must not hold init up.
-        if !self.mounts().iter().any(|(point, kind)| kind == "ufs" && Path::new(path).starts_with(point)) {
+        if !self.side.is_shared(path) {
             found = child::read_small(path).ok()?.trim().parse().ok().filter(|&pid| pid > 1);
         }
         // It can be a new process that has the number since this pass began.
@@ -967,7 +1139,7 @@ impl Machine for Host<'_> {
     }
 
     fn remove(&mut self, folders: &[String], file: Option<&str>, private: Option<&str>) {
-        if let Some(file) = file.filter(|file| is_fixed(Path::new(file))) { let _ = std::fs::remove_file(file); }
+        if let Some(file) = file.filter(|file| !self.side.is_shared(file) && is_fixed(Path::new(file))) { let _ = std::fs::remove_file(file); }
         let mut gone = Vec::new();
         for folder in folders.iter().filter(|folder| is_fixed(Path::new(folder))) {
             // The name is free at once, and what is in the folder goes in its own time.
@@ -987,11 +1159,14 @@ impl Machine for Host<'_> {
 
     fn listen(&mut self, _: &str, socket: &Socket) -> Result<Vec<i32>, String> {
         let mut all: Vec<OwnedFd> = Vec::new();
+        let shared = |path: &&String| self.side.is_shared(path);
+        let paths = socket.listen.iter().filter_map(|(_, address)| match address { Address::Path(path) => Some(path), _ => None });
+        if let Some(path) = paths.chain(&socket.links).find(shared) { return Err(format!("{path} is on a share, where no socket can be")); }
         for (kind, address) in &socket.listen { all.push(listen_on(socket, *kind, address).map_err(|why| format!("{address}: {why}"))?); }
         let first = socket.listen.iter().find_map(|(_, address)| match address { Address::Path(path) => Some(path), _ => None });
-        for link in first.iter().flat_map(|_| &socket.links) {
-            if std::fs::symlink_metadata(link).is_ok_and(|file| file.is_symlink()) { let _ = std::fs::remove_file(link); }
-            if let Some(Err(why)) = first.map(|path| std::os::unix::fs::symlink(path, link)) { self.log("", &format!("{link}: {why}")); }
+        for (path, link) in first.iter().flat_map(|path| socket.links.iter().map(move |link| (path, link))) {
+            let made = Place::find(link, Some(socket.folder_mode)).and_then(|place| place.link_to(path));
+            if let Err(why) = made { self.log("", &format!("{link}: {why}")); }
         }
         // From here on the manager knows them by their numbers.
         Ok(all.into_iter().map(std::os::fd::IntoRawFd::into_raw_fd).collect())
@@ -1023,8 +1198,9 @@ impl Machine for Host<'_> {
         for descriptor in descriptors { let _ = call("close", &[*descriptor as u64]); }
     }
     fn unlink(&mut self, socket: &Socket) {
-        for (_, address) in &socket.listen { if let Address::Path(path) = address { let _ = std::fs::remove_file(path); } }
-        for link in &socket.links { let _ = std::fs::remove_file(link); }
+        let find = |path: &str| Place::find(path, None).ok().filter(|_| !self.side.is_shared(path));
+        for (_, address) in &socket.listen { if let Address::Path(path) = address { if let Some(place) = find(path) { place.remove(); } } }
+        for link in &socket.links { if let Some(place) = find(link) { place.remove_link(); } }
     }
 
     fn table(&self, name: &str) -> Option<Table> {
@@ -1050,6 +1226,8 @@ impl Machine for Host<'_> {
         self.side.last_asked = self.side.last_asked.wrapping_add(1);
         let number = self.side.last_asked;
         if let Some(own) = self.request(&format!("{verb} {name}")) { self.side.asked.insert(number, own); }
+        // Those of jobs that are over have nobody who takes the answer.
+        while self.side.asked.len() > ASKED { self.side.asked.pop_first(); }
         number
     }
     fn answer(&mut self, number: u32) -> Option<Result<(), String>> {
@@ -1101,10 +1279,15 @@ impl Machine for Host<'_> {
     }
     fn present(&self, name: &Name) -> bool {
         let path = || String::from_utf8(bu_unit::unescape(name.stem())?).ok().map(|path| format!("/{}", path.trim_matches('/')));
+        // Anybody may ask whether a device is there, but not whether some other file is.
+        let is_device = |path: &str| path.starts_with("/dev/") && !path.split('/').any(|part| part == "..") && std::fs::metadata(path).is_ok_and(|there| {
+            use std::os::unix::fs::FileTypeExt;
+            there.file_type().is_block_device() || there.file_type().is_char_device()
+        });
         match name.kind() {
             "mount" if name.stem() == "-" => true,
-            "mount" => path().is_some_and(|path| self.mounts().iter().any(|(point, _)| *point == path)),
-            "device" => path().is_some_and(|path| path.starts_with("/dev/") && Path::new(&path).exists()),
+            "mount" => path().is_some_and(|path| self.side.mounts().iter().any(|(point, _)| *point == path)),
+            "device" => path().is_some_and(|path| is_device(&path)),
             "slice" => true,
             _ => false,
         }

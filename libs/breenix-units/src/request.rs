@@ -2,9 +2,13 @@
 //!
 //! A request is one line: a verb, options as `KEY=VALUE`, and names. The last line of an answer is `ok`, or `error`
 //! with a text. Words with a blank or a quote stand in double quotes.
-use std::io::{self, Write};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
-use bu_unit::{Change, How, Mode as Presets, Outcome};
+use bu_unit::{Change, How, Mode as Presets, Outcome, Problem};
 
 use crate::{
     command, load,
@@ -74,6 +78,8 @@ pub enum Task {
     /// Lines to begin with. The rest is for `work`, which reads and writes files, so that init has another process
     /// do it.
     Work(String, Request),
+    /// `ok` comes when all unit files were read again, which another process does too.
+    Reload,
 }
 
 pub fn quoted(word: &str) -> String {
@@ -195,6 +201,12 @@ impl Request {
         match options.first() { Some((key, _)) => Err(format!("{verb} has no option {key}=")), None => Ok(request) }
     }
 
+    /// The names of units to start that only another look at the folders can find.
+    pub fn unknown(&self, manager: &Manager, m: &dyn Machine) -> Vec<String> {
+        let Self::Change { verb: Verb::Start | Verb::Restart | Verb::ReloadOrRestart, names, .. } = self else { return Vec::new() };
+        names.iter().filter(|name| manager.is_unknown(m, name)).cloned().collect()
+    }
+
     /// Whether it changes nothing, so that every user may ask it.
     pub fn is_question(&self) -> bool {
         matches!(self, Self::Show(_) | Self::List(_))
@@ -227,7 +239,9 @@ pub fn begin(manager: &mut Manager, m: &mut dyn Machine, request: Request) -> Ta
             }
             let (number, refused) = manager.request(m, &wanted, mode);
             for (name, why) in refused { head += &row(&["refused", &name, why.code, &why.text]); }
-            if wait { Task::Jobs(number, head) } else { Task::Told(head + "ok\n") }
+            if wait { return Task::Jobs(number, head); }
+            manager.drop_request(number);
+            Task::Told(head + "ok\n")
         }
         Request::Kill { whom, signal, names } => {
             let mut head = String::new();
@@ -253,10 +267,7 @@ pub fn begin(manager: &mut Manager, m: &mut dyn Machine, request: Request) -> Ta
             }
             Task::Told(head + "ok\n")
         }
-        Request::DaemonReload => {
-            manager.reload(m);
-            Task::Told("ok\n".into())
-        }
+        Request::DaemonReload => Task::Reload,
         Request::Files { verb, runtime, force, presets, mut names } => {
             // Whether a service of the table starts with the system is in the table.
             let mut head = String::new();
@@ -278,8 +289,9 @@ pub fn begin(manager: &mut Manager, m: &mut dyn Machine, request: Request) -> Ta
 }
 
 /// The part of a request that reads or writes files, with the end of its answer. True if init has to read its unit
-/// files again, and says `ok` itself after that.
-pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, version: &str, out: &mut dyn Write) -> io::Result<bool> {
+/// files again, and says `ok` itself after that. Who is not `root` does not see the text of files that not everybody
+/// can read.
+pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, root: bool, version: &str, out: &mut dyn Write) -> io::Result<bool> {
     if matches!(request, Request::List(List::Units)) {
         // The services of the table are units too, although nothing names most of them.
         for name in m.table_names() { let _ = manager.have(m, &format!("{name}.service")); }
@@ -289,21 +301,22 @@ pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, versi
             for (key, value) in show::manager(manager, m, version) { property(out, &key, &value)?; }
         }
         Request::Show(names) => {
+            if names.iter().any(|name| manager.is_unknown(m, name)) { manager.find(m, manager.loader.look(), names); }
             for (index, name) in names.iter().enumerate() {
                 if index > 0 { out.write_all(b"\n")?; }
                 match manager.have(m, name) {
-                    Ok(real) => for (key, value) in show::unit(manager, m, &real) { property(out, &key, &value)?; },
+                    Ok(real) => for (key, value) in show::unit(manager, m, &real, root) { property(out, &key, &value)?; },
                     Err(why) => out.write_all(row(&["refused", name, why.code, &why.text]).as_bytes())?,
                 }
             }
         }
         Request::List(list) => {
             let rows = match list {
-                List::Units => show::units(manager),
+                List::Units => show::units(manager, root),
                 List::Files => show::files(manager, m),
                 List::Jobs => show::jobs(manager),
                 List::Timers => show::timers(manager, m),
-                List::Sockets => show::sockets(manager),
+                List::Sockets => show::sockets(manager, root),
             };
             for words in rows { out.write_all(row(&words).as_bytes())?; }
         }
@@ -324,13 +337,17 @@ pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, versi
                 Files::Unmask => units.unmask(&words, how),
                 Files::Link => units.link_files(&words, how),
                 Files::Revert => units.revert(&words),
-                Files::SetDefault if load::builtin(words[0]).is_some() && !manager.loader.has_file(words[0]) => {
-                    let link = std::path::Path::new(load::FOLDERS[0]).join("default.target");
-                    return own_default(&manager.loader, &link, words[0], out).map(|()| true);
-                }
-                Files::SetDefault => units.set_default(words[0]),
-                Files::AddWants => units.depend(words[0], &words[1..], "wants", how),
-                Files::AddRequires => units.depend(words[0], &words[1..], "requires", how),
+                Files::SetDefault => match words.first().copied().unwrap_or("") {
+                    word if load::builtin(word).is_some() && !bu_unit::Name::new(word).is_some_and(|name| units.files(&name).is_ok()) => {
+                        out.write_all(own_default(&manager.loader, word).as_bytes())?;
+                        return Ok(true);
+                    }
+                    word => units.set_default(word),
+                },
+                Files::AddWants | Files::AddRequires => match words.split_first() {
+                    Some((target, words)) => units.depend(target, words, if *verb == Files::AddWants { "wants" } else { "requires" }, how),
+                    None => Outcome::default(),
+                },
             };
             changes(&outcome, out)?;
             // It matters only to who wanted to have it started from now on.
@@ -347,20 +364,33 @@ fn property(out: &mut dyn Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(out, "{key}={}", value.replace('\n', " "))
 }
 
-/// default.target as a link to one of init's own targets, where a file of that target would be.
-fn own_default(loader: &load::Loader, link: &std::path::Path, target: &str, out: &mut dyn Write) -> io::Result<()> {
-    let to = std::path::Path::new(load::FOLDERS[3]).join(target);
-    let place = loader.below(link);
-    let new = place.with_file_name(".default.target.new");
-    let made = std::fs::create_dir_all(place.parent().unwrap_or(&place)).and_then(|()| {
-        let _ = std::fs::remove_file(&new);
-        std::os::unix::fs::symlink(&to, &new)?;
-        std::fs::rename(&new, &place)
-    });
-    out.write_all(match made {
-        Ok(()) => row(&["made", &link.to_string_lossy(), &to.to_string_lossy()]),
-        Err(why) => row(&["failed", &format!("{}: {why}", link.display())]),
-    }.as_bytes())
+/// default.target as a link to one of init's own targets, where a file of that target would be. As with every other
+/// link of a unit, only a link gives way to it, and never a file that somebody wrote.
+fn own_default(loader: &load::Loader, target: &str) -> String {
+    let link = Path::new(load::FOLDERS[0]).join("default.target");
+    let to = Path::new(load::FOLDERS[3]).join(target);
+    let place = loader.below(&link);
+    let make = || -> Result<bool, Problem> {
+        let wrong = |why: io::Error| Problem::Io(Some(link.clone()), why);
+        fs::create_dir_all(place.parent().unwrap_or(&place)).map_err(wrong)?;
+        match std::os::unix::fs::symlink(&to, &place) {
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| true).map_err(wrong),
+        }
+        match fs::read_link(&place) {
+            // Not a link.
+            Err(why) if why.kind() == io::ErrorKind::InvalidInput => return Err(Problem::Exists(link.clone(), None)),
+            there => if there.map_err(wrong)? == to { return Ok(false); },
+        }
+        let new = place.with_file_name(format!(".default.target.{}", std::process::id()));
+        std::os::unix::fs::symlink(&to, &new).map_err(wrong)?;
+        fs::rename(&new, &place).map(|()| true).map_err(|why| { let _ = fs::remove_file(&new); wrong(why) })
+    };
+    match make() {
+        Ok(true) => row(&["made", &link.to_string_lossy(), &to.to_string_lossy()]),
+        Ok(false) => String::new(),
+        Err(why) => row(&["failed", &why.to_string()]),
+    }
 }
 
 fn changes(outcome: &Outcome, out: &mut dyn Write) -> io::Result<()> {

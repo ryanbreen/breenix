@@ -519,6 +519,8 @@ pub struct Definition {
     pub dropins: Vec<PathBuf>,
     /// Which files these were: when each was changed, and how long it is.
     pub stamps: Vec<(PathBuf, u64, u64)>,
+    /// Everybody can read all of these files.
+    pub open: bool,
     pub description: String,
     pub documentation: Vec<String>,
     pub deps: Deps,
@@ -705,7 +707,7 @@ impl Definition {
             _ => Body::Other,
         };
         Self {
-            names: BTreeSet::from([name.to_string()]), name: name.clone(), load, file: None, dropins: Vec::new(), stamps: Vec::new(),
+            names: BTreeSet::from([name.to_string()]), name: name.clone(), load, file: None, dropins: Vec::new(), stamps: Vec::new(), open: true,
             description: String::new(), documentation: Vec::new(), deps: Deps::new(), default_deps: true, refuse_start: false,
             refuse_stop: false, allow_isolate: false, ignore_on_isolate: false, unneeded: false, limit_interval: 10 * SECOND, limit_burst: 5,
             job_timeout: INFINITY, conditions: Vec::new(), asserts: Vec::new(), not_in_force: Vec::new(), body,

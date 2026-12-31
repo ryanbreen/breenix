@@ -6,13 +6,15 @@ use bu_unit::{escape, Name};
 use crate::{
     manager::{Active, Kind, Machine, Manager, Mode, Outcome, Refusal},
     span::{INFINITY, SECOND},
-    unit::{Body, Dep, Listen, Load, Trigger},
+    unit::{Body, Listen, Load, Trigger},
 };
 
 /// A clock on the wall can be set. A timer of the calendar looks at it so often.
 const CLOCK: u64 = 30 * SECOND;
 /// The most connections that one pass takes from a socket.
 const ACCEPTS: usize = 16;
+/// The most starts by one socket that count for its limit.
+const TRIGGERS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Wait {
@@ -95,7 +97,7 @@ impl Manager {
         }
         self.arm(m, name);
         self.set_active(m, name, Active::Active);
-        m.log(name, &format!("Started {}.", self.units[name].title(name)));
+        m.log(name, &format!("Started {}.", self.title_of(name)));
         self.settle(m, name);
     }
 
@@ -103,7 +105,7 @@ impl Manager {
         if let Some(unit) = self.units.get_mut(name) { unit.timer = TimerRun { last: unit.timer.last, ..TimerRun::default() }; }
         m.log(name, &format!("{name}: Deactivated successfully."));
         self.set_active(m, name, Active::Inactive);
-        m.log(name, &format!("Stopped {}.", self.units[name].title(name)));
+        m.log(name, &format!("Stopped {}.", self.title_of(name)));
     }
 
     /// Find the next times after the files were read again.
@@ -117,7 +119,7 @@ impl Manager {
         let Body::Timer(timer) = &def.body else { return };
         let (now, wall, zone) = (m.now(), m.wall(), m.zone());
         let of_unit = timer.unit.as_deref().and_then(|unit| self.unit(unit)).map(|unit| unit.times).unwrap_or_default();
-        let run = &self.units[name].timer;
+        let Some(run) = self.units.get(name).map(|unit| &unit.timer) else { return };
         let (began, last, elapsed) = (run.began, run.last, run.elapsed);
         let (mut monotonic, mut real): (Option<u64>, Option<i64>) = (None, None);
         let mut each = Vec::new();
@@ -185,13 +187,15 @@ impl Manager {
         if result.is_err() { self.arm(m, name); }
     }
 
-    /// The unit of a timer or of a socket has another state.
+    /// The unit of a timer or of a socket has another state, or its job is over.
     pub(crate) fn triggered_changed(&mut self, m: &mut dyn Machine, name: &str, triggered: &str) {
         let Some(unit) = self.units.get(name) else { return };
         let Some(state) = self.units.get(triggered) else { return };
-        let (down, limited) = (state.active.is_down(), state.limited);
-        if unit.timer.wait == Wait::Running && down && state.job.is_none() { return self.arm(m, name); }
-        if down && !unit.socket.descriptors.is_empty() && unit.active == Active::Active {
+        // With a job it is not at rest yet, and the end of that is told too.
+        if !state.active.is_down() || state.job.is_some() { return; }
+        let limited = state.limited;
+        if unit.timer.wait == Wait::Running { return self.arm(m, name); }
+        if !unit.socket.descriptors.is_empty() && unit.active == Active::Active {
             // Whatever comes in would only ask for one more start.
             if limited { return self.drop_socket(m, name, Some(Outcome::ServiceStartLimit)); }
             if let Some(unit) = self.units.get_mut(name) { unit.socket.busy = false; }
@@ -206,7 +210,14 @@ impl Manager {
         known
     }
 
+    /// The machine slept for so many microseconds, and the clock on the wall went forward by them. That is no clock
+    /// that somebody set: a time of the calendar that went by meanwhile counts, once.
+    pub fn slept(&mut self, span: u64) {
+        self.offset += span as i64;
+    }
+
     pub(crate) fn pass_triggers(&mut self, m: &mut dyn Machine) -> bool {
+        if self.stopping { return false; }
         let (now, wall) = (m.now(), m.wall());
         // Somebody set the clock: what was found by the old time is wrong, and so is when the timers started.
         let offset = wall - now as i64;
@@ -223,12 +234,7 @@ impl Manager {
         }
         let due: Vec<String> = self.units.iter().filter(|(_, unit)| unit.timer.is_due(now, wall)).map(|(name, _)| name.clone()).collect();
         for name in &due { self.elapse(m, name); }
-        // A timer whose unit had nothing to do sees no change of it.
-        let settled: Vec<String> = self.units.iter().filter(|(_, unit)| unit.timer.wait == Wait::Running).filter(|(_, unit)| {
-            unit.links(Dep::Triggers).filter_map(|target| self.units.get(target)).all(|target| target.active.is_down() && target.job.is_none())
-        }).map(|(name, _)| name.clone()).collect();
-        for name in &settled { self.arm(m, name); }
-        !due.is_empty() || !settled.is_empty()
+        !due.is_empty()
     }
 
     // Sockets
@@ -255,7 +261,7 @@ impl Manager {
                     unit.socket = SocketRun { descriptors: descriptors.into_iter().zip(socket.listen.iter().map(|(kind, _)| *kind)).collect(), ..SocketRun::default() };
                 }
                 self.set_active(m, name, Active::Active);
-                m.log(name, &format!("Listening on {}.", self.units[name].title(name)));
+                m.log(name, &format!("Listening on {}.", self.title_of(name)));
             }
             Err(why) => {
                 m.log(name, &format!("{name}: Failed to listen on sockets: {why}"));
@@ -266,7 +272,7 @@ impl Manager {
 
     pub(crate) fn stop_socket(&mut self, m: &mut dyn Machine, name: &str) {
         self.drop_socket(m, name, None);
-        m.log(name, &format!("Closed {}.", self.units[name].title(name)));
+        m.log(name, &format!("Closed {}.", self.title_of(name)));
     }
 
     fn drop_socket(&mut self, m: &mut dyn Machine, name: &str, failed: Option<Outcome>) {
@@ -285,6 +291,7 @@ impl Manager {
 
     /// Something has come in on a listening descriptor.
     pub fn incoming(&mut self, m: &mut dyn Machine, descriptor: i32) {
+        if self.stopping { return; }
         let is_it = |unit: &crate::manager::Unit| !unit.socket.busy && unit.socket.descriptors.iter().any(|(known, _)| *known == descriptor);
         let Some((name, def)) = self.units.iter().find(|(_, unit)| is_it(unit)).map(|(name, unit)| (name.clone(), unit.def.clone())) else { return };
         let Body::Socket(socket) = &def.body else { return };
@@ -295,7 +302,7 @@ impl Manager {
             } else {
                 None
             };
-            let burst = socket.limit_burst.unwrap_or(if socket.accept { 200 } else { 20 }) as usize;
+            let burst = (socket.limit_burst.unwrap_or(if socket.accept { 200 } else { 20 }) as usize).min(TRIGGERS);
             let Some(unit) = self.units.get_mut(&name) else { return };
             let run = &mut unit.socket;
             run.triggers.retain(|&at| now.saturating_sub(at) < socket.limit_interval);
@@ -304,7 +311,7 @@ impl Manager {
                 m.log(&name, &format!("{name}: Trigger limit hit, refusing further activation."));
                 return self.drop_socket(m, &name, Some(Outcome::TriggerLimit));
             }
-            run.triggers.push_back(now);
+            if burst > 0 { run.triggers.push_back(now); }
             let Some(taken) = taken else {
                 run.busy = true;
                 let Some(target) = &socket.service else { return };
