@@ -3,33 +3,66 @@
 
 use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP};
 use crate::net::ethtool::*;
-use crate::net::mii::{self, Modes, Phy, Registers};
+use crate::net::mii::{self, Change, Keeper, Modes, Phy, Registers, Turn};
 use crate::net::netlink::{requests_by, Answer, Refusal};
 use crate::netlink_checks::{message, only, random};
 
 /// A gigabit PHY whose partner advertises 10 and 100 Mb/s, and 1000 at full duplex.
-struct Card([u16; 16], Vec<(u8, u16)>);
+#[derive(Default)]
+struct Card {
+    registers: [u16; 16],
+    writes: Vec<(u8, u16)>,
+    /// The next reading of this register is this, and wrong.
+    wrong: Option<(u8, u16)>,
+    /// It does not answer.
+    silent: bool,
+    /// So many writes of this register fail.
+    refuses: Option<(u8, u32)>,
+    reads: u32,
+}
 
 impl Card {
     fn new() -> Self {
-        let mut registers = [0; 16];
+        let mut card = Self::default();
         for (at, value) in [(0, 0x1140), (1, 0x796d), (4, 0x0de1), (5, 0x45e1), (9, 0x0200), (10, 0x3800), (15, 0x3000)] {
-            registers[at] = value;
+            card.registers[at] = value;
         }
-        Self(registers, Vec::new())
+        card
     }
 }
 
 impl Registers for Card {
     fn read(&mut self, register: u8) -> Result<u16, &'static str> {
-        Ok(self.0[usize::from(register)])
+        self.reads += 1;
+        if self.silent {
+            return Err("silent");
+        }
+        if let Some((_, value)) = self.wrong.take_if(|(wrong, _)| *wrong == register) {
+            return Ok(value);
+        }
+        Ok(self.registers[usize::from(register)])
     }
 
     fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
-        self.1.push((register, value));
-        self.0[usize::from(register)] = value;
+        if self.silent {
+            return Err("silent");
+        }
+        if let Some((_, left)) = self.refuses.as_mut().filter(|(refused, left)| *refused == register && *left > 0) {
+            *left -= 1;
+            return Err("refused");
+        }
+        self.writes.push((register, value));
+        // A restart of negotiation is over at once.
+        self.registers[usize::from(register)] = if register == 0 { value & !(1 << 9) } else { value };
         Ok(())
     }
+}
+
+/// How long the keeper of the checks waits for a link.
+const PATIENCE: u64 = 5_000;
+
+fn look(card: &mut Card) -> Phy {
+    Keeper::new(PATIENCE).look(card).unwrap()
 }
 
 fn attribute(kind: u16, data: &[u8]) -> Vec<u8> {
@@ -88,32 +121,143 @@ const PORT: Modes = mii::TWISTED_PAIR | mii::NEGOTIATES;
 #[test]
 fn a_phy_says_what_its_registers_say_and_does_what_it_is_told() {
     let mut card = Card::new();
-    let phy = mii::look(&mut card).unwrap();
+    let mut keeper = Keeper::new(PATIENCE);
+    let phy = keeper.look(&mut card).unwrap();
     assert_eq!(phy.can, FAST | mii::T1000_FULL | mii::T1000_HALF | PORT);
     assert_eq!(phy.advertised, FAST | mii::T1000_FULL | mii::PAUSE | mii::ASYMMETRIC_PAUSE | PORT);
     assert_eq!(phy.partner, Some(FAST | mii::T1000_FULL | mii::PAUSE | mii::NEGOTIATES));
     assert_eq!((phy.negotiates, phy.speed), (true, Some((1000, true))));
 
     // What else the registers have stays: the selector of 802.3, and the rest of 9.
-    mii::advertise(&mut card, mii::T100_FULL | PORT).unwrap();
-    assert_eq!(card.1, [(4, 0x0101), (9, 0), (0, 0x1340)]);
-    assert_eq!(mii::look(&mut card).unwrap().speed, Some((100, true)));
+    keeper.change(&mut card, Change::Advertise(mii::T100_FULL | PORT), true, 0).unwrap();
+    assert_eq!(card.writes, [(4, 0x0101), (9, 0), (0, 0x1340)]);
+    assert_eq!(keeper.look(&mut card).unwrap().speed, Some((100, true)));
 
-    card.1.clear();
-    card.0[0] |= 1 << 11;
-    mii::force(&mut card, true, false).unwrap();
-    assert_eq!(card.1, [(0, 0x2000)], "powered, at 100 Mb/s and half duplex");
-    let set = mii::look(&mut card).unwrap();
+    card.writes.clear();
+    card.registers[0] |= 1 << 11;
+    keeper.change(&mut card, Change::Force { fast: true, full: false }, true, 0).unwrap();
+    assert_eq!(card.writes, [(0, 0x2000)], "powered, at 100 Mb/s and half duplex");
+    let set = keeper.look(&mut card).unwrap();
     assert_eq!((set.negotiates, set.speed, set.partner), (false, Some((100, false)), None));
 
     // While they negotiate there is no speed.
     let mut card = Card::new();
-    card.0[1] &= !(1 << 5);
-    let phy = mii::look(&mut card).unwrap();
+    card.registers[1] &= !(1 << 5);
+    let mut keeper = Keeper::new(PATIENCE);
+    let phy = keeper.look(&mut card).unwrap();
     assert_eq!((phy.speed, phy.partner), (None, None));
 }
 
-fn told(phy: &Phy, more: &[(u16, &[u8])]) -> Result<Order, i32> {
+/// A partner that never links again after the change at 1000, and the keeper's turns.
+fn lost(card: &mut Card, change: Change) -> Keeper {
+    let mut keeper = Keeper::new(PATIENCE);
+    keeper.look(card).unwrap();
+    keeper.change(card, change, true, 1000).unwrap();
+    keeper
+}
+
+const FORCED: Change = Change::Force { fast: true, full: true };
+
+#[test]
+fn a_change_that_costs_the_link_is_taken_back() {
+    for change in [FORCED, Change::Advertise(mii::T10_HALF | PORT), Change::Restart] {
+        let mut card = Card::new();
+        let mut keeper = lost(&mut card, change);
+        assert_eq!(keeper.set().is_some(), change == FORCED);
+        // Another one before the time is up goes back to what had a link, too.
+        keeper.change(&mut card, Change::Force { fast: false, full: false }, false, 3000).unwrap();
+        assert_eq!(keeper.turn(&mut card, false, true, 7999), Turn::Nothing);
+        assert_eq!(keeper.due(), Some(8000), "{change:?}");
+        card.writes.clear();
+        assert_eq!(keeper.turn(&mut card, false, false, 8000), Turn::PutBack);
+        assert_eq!(card.writes, [(4, 0x0de1), (9, 0x0200), (0, 0x1340)], "{change:?}");
+        assert_eq!((keeper.set(), keeper.settled()), (None, Some(look(&mut Card::new()))));
+        assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
+    }
+    // One whose link comes stays, and so does one on a port that had none.
+    let mut card = Card::new();
+    let mut keeper = lost(&mut card, FORCED);
+    assert_eq!(keeper.turn(&mut card, true, false, 6000), Turn::Nothing);
+    assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
+    keeper.change(&mut card, Change::Force { fast: false, full: true }, false, 0).unwrap();
+    assert_eq!(keeper.turn(&mut card, false, true, u64::MAX), Turn::Nothing);
+    assert_eq!(keeper.set(), Some((10, true)));
+    // One that was set goes back to that, without negotiation.
+    keeper.change(&mut card, Change::Restart, true, 0).unwrap();
+    assert_eq!(keeper.turn(&mut card, false, false, PATIENCE), Turn::PutBack);
+    assert_eq!((keeper.set(), card.registers[0] & 0x3140), (Some((10, true)), 0x0100));
+}
+
+#[test]
+fn a_change_that_fails_leaves_the_phy_as_it_was() {
+    let less = Change::Advertise(mii::T100_FULL | PORT);
+    // The page is written and the rest is refused: negotiation does not start again.
+    let mut card = Card { refuses: Some((9, 1)), ..Card::new() };
+    let mut keeper = Keeper::new(PATIENCE);
+    assert_eq!(keeper.change(&mut card, less, true, 0), Err("refused"));
+    assert_eq!((card.registers, card.writes.last()), (Card::new().registers, Some(&(9, 0x0200))));
+    assert_eq!(keeper.turn(&mut card, true, false, 0), Turn::Nothing);
+    // The speed is refused, and then the first try to go back.
+    let mut card = Card { refuses: Some((0, 2)), ..Card::new() };
+    assert_eq!(keeper.change(&mut card, FORCED, true, 0), Err("refused"));
+    assert_eq!((card.registers, keeper.set()), (Card::new().registers, None));
+    // The thread does what the change could not, with a link too.
+    let mut card = Card { refuses: Some((0, 4)), ..Card::new() };
+    assert_eq!(keeper.change(&mut card, less, true, 0), Err("refused"));
+    assert_eq!(keeper.due(), Some(0));
+    card.writes.clear();
+    assert_eq!(keeper.turn(&mut card, true, false, 0), Turn::PutBack);
+    assert_eq!(card.registers, Card::new().registers);
+}
+
+#[test]
+fn a_wrong_reading_changes_nothing() {
+    let phy = look(&mut Card::new());
+    for (register, value) in [(0, 0), (1, 0x7969), (4, 0), (5, 0xffff), (9, 0), (10, 0), (15, 0)] {
+        let mut card = Card { wrong: Some((register, value)), ..Card::new() };
+        assert_eq!(look(&mut card), phy, "register {register}");
+        // Nor what is written, which keeps the bits that are nobody's to change.
+        let mut card = Card { wrong: Some((register, value)), ..Card::new() };
+        Keeper::new(PATIENCE).change(&mut card, Change::Advertise(mii::T100_FULL | PORT), true, 0).unwrap();
+        assert_eq!(card.writes, [(4, 0x0101), (9, 0), (0, 0x1340)], "register {register}");
+    }
+    // The port was not set to a speed here, so one that says so is not believed.
+    let mut card = Card::new();
+    let mut keeper = Keeper::new(PATIENCE);
+    keeper.look(&mut card).unwrap();
+    card.registers[0] = 0;
+    keeper.turn(&mut card, true, true, 0);
+    assert_eq!((keeper.settled(), keeper.set()), (Some(phy), None));
+    assert!(keeper.due().is_some(), "it is read again");
+    card.registers[0] = 0x1140;
+    keeper.turn(&mut card, true, false, keeper.due().unwrap());
+    assert_eq!(keeper.due(), None);
+}
+
+#[test]
+fn a_silent_phy_is_asked_less_and_less() {
+    let mut card = Card { silent: true, ..Card::new() };
+    let mut keeper = Keeper::new(PATIENCE);
+    assert_eq!(keeper.change(&mut card, FORCED, true, 0), Err("silent"));
+    assert_eq!((keeper.settled(), keeper.set()), (None, None));
+    let (mut now, mut doubt, mut turns) = (0, true, 0);
+    while now < 3600 * 1_000_000_000 {
+        assert_eq!(keeper.turn(&mut card, false, doubt, now), Turn::Nothing);
+        (now, doubt, turns) = (keeper.due().unwrap(), false, turns + 1);
+    }
+    assert!((50..100).contains(&turns), "{turns} times in an hour");
+    // One that falls silent after a change is asked for the old settings until it takes them.
+    let mut card = Card::new();
+    let mut keeper = lost(&mut card, FORCED);
+    card.silent = true;
+    assert_eq!(keeper.turn(&mut card, false, false, 6000), Turn::Stuck("silent"));
+    assert_eq!(keeper.turn(&mut card, false, false, 11_000), Turn::Nothing);
+    card.silent = false;
+    assert_eq!(keeper.turn(&mut card, false, false, 16_000), Turn::PutBack);
+    assert_eq!(card.registers, Card::new().registers);
+}
+
+fn told(phy: &Phy, more: &[(u16, &[u8])]) -> Result<Option<Change>, i32> {
     let data = asks(SET_LINK_MODES, 0, more);
     let ask = Ask::read(&only(&data)).unwrap();
     order(&ask, phy).map_err(|refusal| refusal.errno)
@@ -143,22 +287,22 @@ fn listed(bits: &[(&[u8], bool)]) -> Vec<u8> {
 
 #[test]
 fn settings_that_are_asked_for_become_orders() {
-    let phy = mii::look(&mut Card::new()).unwrap();
+    let phy = look(&mut Card::new());
     let speed = |mbps: u32| mbps.to_ne_bytes();
     let rest = mii::PAUSE | mii::ASYMMETRIC_PAUSE | PORT;
-    assert_eq!(told(&phy, &[]), Ok(Order::Nothing));
-    assert_eq!(told(&phy, &[(2, &[1])]), Ok(Order::Nothing));
-    assert_eq!(told(&phy, &[(5, &speed(100))]), Ok(Order::Advertise(mii::T100_HALF | mii::T100_FULL | rest)));
-    assert_eq!(told(&phy, &[(5, &speed(1000)), (6, &[1])]), Ok(Order::Advertise(mii::T1000_FULL | rest)));
-    assert_eq!(told(&phy, &[(2, &[0]), (5, &speed(100)), (6, &[1])]), Ok(Order::Force { fast: true, full: true }));
-    assert_eq!(told(&phy, &[(2, &[0]), (5, &speed(10))]), Ok(Order::Force { fast: false, full: true }));
+    assert_eq!(told(&phy, &[]), Ok(None));
+    assert_eq!(told(&phy, &[(2, &[1])]), Ok(None));
+    assert_eq!(told(&phy, &[(5, &speed(100))]), Ok(Some(Change::Advertise(mii::T100_HALF | mii::T100_FULL | rest))));
+    assert_eq!(told(&phy, &[(5, &speed(1000)), (6, &[1])]), Ok(Some(Change::Advertise(mii::T1000_FULL | rest))));
+    assert_eq!(told(&phy, &[(2, &[0]), (5, &speed(100)), (6, &[1])]), Ok(Some(Change::Force { fast: true, full: true })));
+    assert_eq!(told(&phy, &[(2, &[0]), (5, &speed(10))]), Ok(Some(Change::Force { fast: false, full: true })));
 
     // The same modes by words and by names.
     let without = phy.advertised & !mii::T1000_FULL;
     for set in [compact(32, 0, Some(1 << 5)), listed(&[(b"1000baseT/Full\0", false)])] {
-        assert_eq!(told(&phy, &[(3, &set)]), Ok(Order::Advertise(without)));
+        assert_eq!(told(&phy, &[(3, &set)]), Ok(Some(Change::Advertise(without))));
     }
-    assert_eq!(told(&phy, &[(3, &compact(15, 0x3, None))]), Ok(Order::Advertise(0x3 | PORT)));
+    assert_eq!(told(&phy, &[(3, &compact(15, 0x3, None))]), Ok(Some(Change::Advertise(0x3 | PORT))));
 
     for (more, errno) in [
         (&[(5, &speed(1000)[..]), (2, &[0])][..], EINVAL),
@@ -179,15 +323,16 @@ fn settings_that_are_asked_for_become_orders() {
     }
     // One that is set negotiates again with all that it has.
     let mut card = Card::new();
-    mii::force(&mut card, true, true).unwrap();
-    let set = mii::look(&mut card).unwrap();
-    assert_eq!(told(&set, &[(2, &[1])]), Ok(Order::Advertise(phy.can)));
-    assert_eq!(told(&set, &[(5, &speed(100))]), Ok(Order::Nothing));
+    let mut keeper = Keeper::new(PATIENCE);
+    keeper.change(&mut card, Change::Force { fast: true, full: true }, true, 0).unwrap();
+    let set = keeper.look(&mut card).unwrap();
+    assert_eq!(told(&set, &[(2, &[1])]), Ok(Some(Change::Advertise(phy.can))));
+    assert_eq!(told(&set, &[(5, &speed(100))]), Ok(None));
 }
 
 #[test]
 fn answers_have_what_is_known_and_refuse_the_rest() {
-    let copper = port(Some(Settings::Copper(mii::look(&mut Card::new()).unwrap())));
+    let copper = port(Some(Settings::Copper(look(&mut Card::new()))));
     let get = |command, flags, more: &[(u16, &[u8])], port: &Port| answer(&asks(command, flags, more), |ask, to| tell(ask, port, to));
     let modes = get(GET_LINK_MODES, 1, &[], &copper).unwrap();
     assert_eq!((words(&modes, &[1, 1]), find(&modes, &[1, 2])), (vec![2], Some(&b"eth0\0"[..])));
@@ -236,6 +381,26 @@ fn features_change_where_they_can_and_say_what_became_of_them() {
 }
 
 #[test]
+fn a_feature_that_cannot_change_now_stays_as_it_was_wanted() {
+    let segments = CHECKSUMS | SEGMENTS;
+    let none = Features { can: 0, wanted: GATHERS, active: GATHERS };
+    assert_eq!(none.want(segments, segments), segments);
+    assert_eq!(none.want(0, segments), 0);
+    let both = Features { can: segments, ..none };
+    assert_eq!((both.want(segments, GATHERS), both.want(0, segments)), (0, segments));
+}
+
+#[test]
+fn a_set_of_names_is_told_once() {
+    let one = attribute(1, &attribute(1, &4u32.to_ne_bytes()));
+    let names = |sets: usize| {
+        let data = asks(GET_STRINGS, 0, &[(2, &one.repeat(sets))]);
+        answer(&data, |ask, to| strings(ask, None, to)).unwrap()
+    };
+    assert_eq!(names(5000), names(1));
+}
+
+#[test]
 fn the_family_is_found_by_its_name_and_by_its_number() {
     let list = |fixed, more: &[(u16, &[u8])]| answer(&message(CONTROLLER, 1, &[fixed, 1, 0, 0], more), |ask, to| families(ask, to));
     for more in [(2, &b"ethtool\0"[..]), (1, &FAMILY.to_ne_bytes())] {
@@ -251,7 +416,7 @@ fn the_family_is_found_by_its_name_and_by_its_number() {
 
 #[test]
 fn cut_and_random_requests_are_read_without_harm() {
-    let phy = mii::look(&mut Card::new()).unwrap();
+    let phy = look(&mut Card::new());
     let port = port(Some(Settings::Copper(phy)));
     let set = listed(&[(b"Autoneg\0", true), (b"TP\0", false)]);
     let sets = attribute(1, &attribute(1, &4u32.to_ne_bytes()));

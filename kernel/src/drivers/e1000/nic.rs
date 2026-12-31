@@ -335,7 +335,6 @@ pub fn needs_receive_work(causes: u32) -> bool {
 
 /// The software side of both rings once the device is running.
 pub struct Nic {
-    model: Model,
     mac: [u8; 6],
     /// Next receive descriptor the device fills.
     rx_next: usize,
@@ -359,17 +358,12 @@ impl Nic {
         initialize_receive(hw);
         initialize_transmit(hw, model);
         Ok(Self {
-            model,
             mac,
             rx_next: 0,
             rx_discarding: false,
             tx_tail: 0,
             tx_clean: 0,
         })
-    }
-
-    pub fn model(&self) -> Model {
-        self.model
     }
 
     pub fn mac(&self) -> [u8; 6] {
@@ -674,8 +668,21 @@ pub fn phy_read<R: Registers>(regs: &mut R, model: Model, register: u8) -> Resul
 pub fn phy_write<R: Registers>(regs: &mut R, model: Model, register: u8, value: u16) -> Result<(), InitError> {
     let waits = u32::from(register) == PHY_CONTROL && value & PHY_CONTROL_RESTART_AN == 0;
     let value = if waits { value | PHY_CONTROL_RESET } else { value };
-    with_software_ownership(regs, model, InitError::MdioOwnershipTimeout, |regs| mdi_write(regs, register.into(), value))
+    with_software_ownership(regs, model, InitError::MdioOwnershipTimeout, |regs| {
+        mdi_write(regs, register.into(), value)?;
+        // The registers can be anything until the reset is done.
+        for _ in 0..if waits { PHY_RESET_MS } else { 0 } {
+            if mdi_read(regs, PHY_CONTROL)? & PHY_CONTROL_RESET == 0 {
+                return Ok(());
+            }
+            regs.delay_us(1000);
+        }
+        if waits { Err(InitError::PhyAccessTimeout) } else { Ok(()) }
+    })
 }
+
+/// How long a reset of the PHY may take.
+const PHY_RESET_MS: u32 = 100;
 
 /// One MDI cycle to the internal PHY: the command is written with Ready and
 /// Error clear, then Ready is polled (SDM 13.4.7; DS 10.2.2.7). Returns the

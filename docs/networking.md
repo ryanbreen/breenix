@@ -490,6 +490,19 @@ or registers. The speed of 1000 Mb/s takes negotiation (IEEE 802.3, 40.5.1), so 
 refused without. A setting lasts until the machine stops. The group `monitor` is told of
 each change that is made this way.
 
+A question never reaches a card's PHY. The port's own thread reads the registers when the
+link changes, after a setting, and once at the start, and it keeps the last reading that
+made sense: a register that reads as all zeros or all ones, or that says something other than
+what was set here, is read again after 1 s, and then less and less often, up to every 64 s.
+Netlink, the ioctl, and the bond take a copy of that reading, without the driver's lock.
+A port counts as one that does not negotiate only when an administrator set it so.
+
+`-s` and `-r` write the registers and read them back. When a step fails, the command gets
+the error, and the old values are in place again. A port that had a link before the change
+and has none 10 s after it gets its old setting back and starts negotiation again. The
+kernel's log says so, and the group `monitor` is told. The command does not wait for that.
+A port that had no link before keeps the new setting.
+
 ## Many connections and sockets
 
 A connection, a port, a listener, and a UDP socket are each found by a key, and what

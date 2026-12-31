@@ -5,14 +5,15 @@
 //! (`bond.rs`), which is one more port behind them.
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Once;
 
 use super::bond;
 use super::counters::Interface;
 use super::ethtool::{self, Driver, Features, Settings};
 use super::interface::{Link, CARDS, MAX_PORTS};
-use super::mii;
+use super::mii::{self, Change, Keeper, Phy, Speed, Turn};
+use super::netlink::Refusal;
 use super::packet::Fragments;
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net_legacy as virtio;
@@ -24,6 +25,8 @@ use crate::drivers::virtio::net_pci;
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::{bcm5720, rtl8139};
 use crate::drivers::e1000;
+use crate::sync::{IrqSpinLock, SleepLock};
+use crate::task::nudge;
 
 /// A port, as its driver counts its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +254,7 @@ fn note_link(link: Link, linked: bool) -> bool {
 /// port's thread.
 pub fn set_linked(link: Link, linked: bool) {
     if self::linked(link) != linked && note_link(link, linked) {
+        doubt(link);
         crate::serial_println!(
             "[net] {}: link {}",
             Label(link),
@@ -264,6 +268,7 @@ pub fn set_linked(link: Link, linked: bool) {
 /// An interrupt says that the link of `card` may have changed. Its thread looks.
 pub fn link_changed(card: Card) {
     if let Some(link) = of(card) {
+        doubt(link);
         super::wake_dhcp_worker(link);
     }
 }
@@ -368,8 +373,102 @@ pub fn own_mac(link: Link) -> Option<[u8; 6]> {
     if card(link)? == Card::Bond { None } else { mac(link) }
 }
 
-/// Run `f` on the PHY of a card that has one. Thread context.
-pub fn with_phy<R>(link: Link, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
+/// The PHY of a port's card.
+struct Copper {
+    /// Held for each use of the PHY but the BCM5720's own, whose thread also reads the
+    /// status. It sleeps, since a PHY takes a while to answer.
+    keeper: SleepLock<Keeper>,
+    /// What the keeper knows, for who only asks, who never waits for the PHY: its last
+    /// reading that settled, and the speed that the port is set to without negotiation.
+    known: IrqSpinLock<(Option<Phy>, Option<Speed>)>,
+    /// The link may be another than at that reading.
+    doubt: AtomicBool,
+    /// When the port's thread has something to do for the PHY, or `NEVER`.
+    due: AtomicU64,
+}
+
+const NEVER: u64 = u64::MAX;
+
+static COPPER: [Copper; CARDS] = [const {
+    Copper {
+        keeper: SleepLock::new(Keeper::new(mii::PATIENCE_NS)),
+        known: IrqSpinLock::new((None, None)),
+        doubt: AtomicBool::new(true),
+        due: AtomicU64::new(NEVER),
+    }
+}; CARDS];
+
+fn copper(link: Link) -> Option<&'static Copper> {
+    COPPER.get(link.port()?)
+}
+
+/// The link of a port may have changed: its thread looks at the PHY again.
+pub fn doubt(link: Link) {
+    if let Some(copper) = copper(link) {
+        copper.doubt.store(true, Ordering::Release);
+    }
+}
+
+/// The speed that an administrator set a port to, without negotiation.
+#[cfg(target_arch = "x86_64")]
+pub fn set_speed(link: Link) -> Option<Speed> {
+    copper(link)?.known.lock().1
+}
+
+/// Run `f` on the PHY of a card that has one, and on what is kept of it.
+fn with_keeper<R>(link: Link, f: impl FnOnce(&mut Keeper, &mut dyn mii::Registers) -> R) -> Option<R> {
+    let copper = copper(link)?;
+    let mut keeper = copper.keeper.lock();
+    with_phy(link, |phy| {
+        let done = f(&mut keeper, phy);
+        *copper.known.lock() = (keeper.settled(), keeper.set());
+        copper.due.store(keeper.due().unwrap_or(NEVER), Ordering::Release);
+        done
+    })
+}
+
+/// Have the PHY of a port do what `order` says of what it does now. True when that is
+/// something. `failed` words what a PHY does wrong. None for a port without a PHY.
+pub(super) fn change_phy(
+    link: Link,
+    order: impl FnOnce(&Phy) -> Result<Option<Change>, Refusal>,
+    failed: impl Fn(&'static str) -> Refusal,
+) -> Option<Result<bool, Refusal>> {
+    let done = with_keeper(link, |keeper, phy| {
+        let now = keeper.look(phy).map_err(&failed)?;
+        let Some(change) = order(&now)? else { return Ok(false) };
+        keeper.change(phy, change, linked(link), nudge::now_ns()).map_err(&failed)?;
+        Ok(true)
+    });
+    // The thread sees to it that the link comes back.
+    super::wake_dhcp_worker(link);
+    done
+}
+
+/// Give the PHY of a port a turn: look at it where the link may have changed, and take
+/// back a change that cost the link. Returns when the next is due. From the port's
+/// thread.
+pub fn tend(link: Link) -> Option<u64> {
+    let copper = copper(link)?;
+    let now = nudge::now_ns();
+    let doubt = copper.doubt.swap(false, Ordering::AcqRel);
+    if doubt || copper.due.load(Ordering::Acquire) <= now {
+        match with_keeper(link, |keeper, phy| keeper.turn(phy, linked(link), doubt, now))? {
+            Turn::Nothing => {}
+            Turn::PutBack => {
+                crate::serial_println!("[net] {}: a change of its settings brought no link, so those before it are back", Label(link));
+                super::genetlink::put_back(link);
+            }
+            Turn::Stuck(error) => {
+                crate::serial_println!("[net] {}: its settings before a change do not go back: {error}", Label(link));
+            }
+        }
+    }
+    Some(copper.due.load(Ordering::Acquire)).filter(|due| *due != NEVER)
+}
+
+/// Run `f` on the PHY of a card that has one, whose keeper the caller holds.
+fn with_phy<R>(link: Link, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
     match card(link)? {
         #[cfg(target_arch = "x86_64")]
         Card::Bcm5720(slot) => bcm5720::with_phy(slot.into(), f),
@@ -380,20 +479,17 @@ pub fn with_phy<R>(link: Link, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> 
     }
 }
 
-/// The settings of a port's link. None for what is no port, and for a card whose thread
-/// has not started it.
-pub(super) fn settings(link: Link) -> Result<Option<Settings>, &'static str> {
-    if let Some(phy) = with_phy(link, mii::look) {
-        return phy.map(|phy| Some(Settings::Copper(phy)));
-    }
-    Ok(match card(link) {
-        Some(Card::Bond) => Some(Settings::Plain(bond::speed())),
+/// The settings of a port's link, as its thread last read them. None for what is no port,
+/// and for a card whose thread has not started it.
+pub(super) fn settings(link: Link) -> Option<Settings> {
+    match card(link)? {
+        Card::Bond => Some(Settings::Plain(bond::speed())),
         #[cfg(target_arch = "aarch64")]
-        Some(Card::VirtioPci(_) | Card::VirtioMmio(_)) => Some(Settings::Plain(None)),
+        Card::VirtioPci(_) | Card::VirtioMmio(_) => Some(Settings::Plain(None)),
         #[cfg(target_arch = "x86_64")]
-        Some(Card::VirtioPci(_)) => Some(Settings::Plain(None)),
-        _ => None,
-    })
+        Card::VirtioPci(_) => Some(Settings::Plain(None)),
+        _ => copper(link)?.known.lock().0.map(Settings::Copper),
+    }
 }
 
 /// How many entries the rings of a port have, for receiving and for sending.
@@ -425,11 +521,11 @@ pub(super) fn features(link: Link) -> Features {
     Features { can, wanted: gathers | wanted, active: gathers | used }
 }
 
-/// Have the features of `wanted` used, and not the others that `features` says can
-/// change.
-pub(super) fn want(link: Link, wanted: u32) {
+/// Have the features of `asked` used, and not the others that can change, as `features`
+/// said before. From who holds the lock of changes.
+pub(super) fn want(link: Link, asked: u32, before: &Features) {
     if let Some(port) = port(link) {
-        port.wanted.store(wanted & CHANGE, Ordering::Relaxed);
+        port.wanted.store(before.want(port.wanted.load(Ordering::Relaxed), asked), Ordering::Relaxed);
     }
 }
 

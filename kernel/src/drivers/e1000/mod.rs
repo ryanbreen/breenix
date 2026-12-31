@@ -38,9 +38,7 @@
 mod nic;
 mod regs;
 
-#[cfg(target_arch = "x86_64")]
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{compiler_fence, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 #[cfg(target_arch = "aarch64")]
@@ -78,8 +76,7 @@ struct Unit {
     /// The mapped register window, published once the function is running; the
     /// interrupt entry and `link_up` use it without taking `driver`.
     registers: AtomicUsize,
-    /// The model, for the interrupt entry.
-    #[cfg(target_arch = "x86_64")]
+    /// The model, for the interrupt entry and for the PHY.
     is_82574: AtomicBool,
     /// The station address, bytes 0-5 in bits 0-47.
     address: AtomicU64,
@@ -89,7 +86,6 @@ static UNITS: [Unit; MAX_UNITS] = [const {
     Unit {
         driver: Mutex::new(None),
         registers: AtomicUsize::new(0),
-        #[cfg(target_arch = "x86_64")]
         is_82574: AtomicBool::new(false),
         address: AtomicU64::new(0),
     }
@@ -418,7 +414,6 @@ fn functions() -> impl Iterator<Item = (Device, Model)> {
 }
 
 impl Unit {
-    #[cfg(target_arch = "x86_64")]
     fn model(&self) -> Model {
         if self.is_82574.load(Ordering::Acquire) {
             Model::Pcie82574
@@ -500,7 +495,6 @@ fn attach(device: Device, model: Model) -> Result<(), &'static str> {
     let mut address = [0u8; 8];
     address[..6].copy_from_slice(&mac);
     unit.address.store(u64::from_le_bytes(address), Ordering::Release);
-    #[cfg(target_arch = "x86_64")]
     unit.is_82574.store(model == Model::Pcie82574, Ordering::Release);
     device.claim("e1000");
     {
@@ -572,27 +566,30 @@ pub fn set_receive_filter(number: usize, all: bool, promiscuous: bool) {
     }
 }
 
-/// The PHY of a unit.
-struct Phy<'a>(&'a mut Driver);
+/// The PHY of a unit, reached through the register window. It takes a while to answer,
+/// so nobody waits for it with the driver's lock.
+struct Phy(Window, Model);
 
-impl mii::Registers for Phy<'_> {
+impl mii::Registers for Phy {
     /// QEMU's card says in its status that it has an extended one, and refuses to read
     /// it. Each card here does 1000BASE-T at full duplex.
     fn read(&mut self, register: u8) -> Result<u16, &'static str> {
-        match nic::phy_read(&mut self.0.hw, self.0.nic.model(), register) {
+        match nic::phy_read(&mut self.0, self.1, register) {
             Err(nic::InitError::PhyAccessError) if register == mii::EXTENDED_STATUS => Ok(mii::EXTENDED_T1000_FULL),
             read => read.map_err(nic::InitError::as_str),
         }
     }
 
     fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
-        nic::phy_write(&mut self.0.hw, self.0.nic.model(), register, value).map_err(nic::InitError::as_str)
+        nic::phy_write(&mut self.0, self.1, register, value).map_err(nic::InitError::as_str)
     }
 }
 
-/// Run `f` on the PHY.
+/// Run `f` on the PHY, for one caller at a time (`ports::with_keeper`). Once the card
+/// runs, nothing else here uses the MDI and its semaphore.
 pub fn with_phy<R>(number: usize, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
-    unit(number)?.with(|driver| f(&mut Phy(driver))).ok()
+    let unit = unit(number)?;
+    Some(f(&mut Phy(unit.window()?, unit.model())))
 }
 
 /// How many entries the rings for receiving and for sending have.

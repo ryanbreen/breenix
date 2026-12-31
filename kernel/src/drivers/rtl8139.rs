@@ -297,6 +297,11 @@ impl mii::Registers for Phy {
         Ok(inw(self.0 + phy_register(register).ok_or("RTL8139: no such PHY register")?))
     }
 
+    /// The card negotiates or not as its EEPROM has it.
+    fn negotiated_at_first(&self) -> bool {
+        false
+    }
+
     fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
         let register = self.0 + phy_register(register).ok_or("RTL8139: no such PHY register")?;
         outb(self.0 + CR9346, CR9346_UNLOCKED);
@@ -312,9 +317,10 @@ fn phy_register(register: u8) -> Option<u16> {
     [(0, 0x62), (1, 0x64), (4, 0x66), (5, 0x68)].into_iter().find(|(number, _)| *number == register).map(|(_, at)| at)
 }
 
-/// Run `f` on the PHY.
+/// Run `f` on the PHY, for one caller at a time (`ports::with_keeper`). Nothing else here
+/// uses its registers or the lock of the configuration.
 pub fn with_phy<R>(unit: usize, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
-    with_device(unit, |nic| f(&mut Phy(nic.io_base)))
+    shared(unit).map(|shared| f(&mut Phy(shared.io_base)))
 }
 
 /// Whether the port has a link.

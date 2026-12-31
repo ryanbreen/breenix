@@ -104,10 +104,11 @@ fn port_worker(link: Link) {
                 post_deferred(DeferredKind::NetRx);
             }
             take_turn(link);
+            ports::tend(link);
             sleep_one_tick();
             continue;
         }
-        let next = take_turn(link);
+        let next = [take_turn(link), ports::tend(link)].into_iter().flatten().min();
         let next = match ports::card(link) {
             Some(Card::VirtioPci(unit)) if net_pci::link_is_silent(unit.into()) => {
                 let look = nudge::now_ns().saturating_add(LINK_NS);

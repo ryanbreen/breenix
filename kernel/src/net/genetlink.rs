@@ -6,15 +6,16 @@
 
 use alloc::vec::Vec;
 
-use super::ethtool::{self, Ask, Call, Counts, Features, Order, Port, Record};
+use super::ethtool::{self, Ask, Call, Counts, Features, Port, Record};
 use super::interface::{Link, Name};
 use super::netlink::{requests_by, Answer, LinkRow, Options, Refusal};
-use super::{control, mii, netdevice, ports, rtnetlink};
+use super::mii::{Change, Phy};
+use super::{control, netdevice, ports, rtnetlink};
 use crate::fs::procfs::sysctl::RELEASE;
 use crate::process::privilege::{require, Operation};
 use crate::socket::netlink::{Listeners, NETLINK_GENERIC};
 use crate::sync::SleepLock;
-use crate::syscall::errno::{EINVAL, EIO, ENODEV, ENOENT, EOPNOTSUPP, EPERM};
+use crate::syscall::errno::{EINVAL, EIO, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP, EPERM};
 
 /// Held by who changes something.
 static CHANGES: SleepLock<()> = SleepLock::new(());
@@ -49,9 +50,8 @@ fn carry_out(ask: &Ask, answer: &mut Answer) -> Result<(), Refusal> {
             } else {
                 set_link_modes(ask, link)?
             };
-            if let (true, Ok(listeners)) = (changed, Listeners::of(NETLINK_GENERIC)) {
-                let notice = port(link, ask.command).and_then(|port| ethtool::notice(ask.command, &port));
-                listeners.tell(ethtool::MONITOR, &notice);
+            if changed {
+                tell_monitor(link, ask.command);
             }
             Ok(())
         }
@@ -59,12 +59,24 @@ fn carry_out(ask: &Ask, answer: &mut Answer) -> Result<(), Refusal> {
         _ if ask.request.dumps() && !named => {
             // What one does not know, it leaves out.
             each(&mut |link, row| {
-                let _ = known(link, row, ask.command).map_err(Refusal::from).and_then(|port| tell(ask, &port, answer));
+                let _ = tell(ask, &known(link, row), answer);
             });
             Ok(())
         }
-        _ => tell(ask, &port(asked(ask)?, ask.command)?, answer),
+        _ => tell(ask, &port(asked(ask)?)?, answer),
     }
+}
+
+/// Tell the group of what `command` changed of `link`, or that a notice is lost.
+fn tell_monitor(link: Link, command: u8) {
+    let Ok(listeners) = Listeners::of(NETLINK_GENERIC) else { return };
+    let notice = port(link).and_then(|port| ethtool::notice(command, &port));
+    listeners.tell(ethtool::MONITOR, &notice.map_err(|_| ENOBUFS));
+}
+
+/// The port's thread put the settings of its link back.
+pub(super) fn put_back(link: Link) {
+    tell_monitor(link, ethtool::SET_LINK_MODES);
 }
 
 fn tell(ask: &Ask, port: &Port, answer: &mut Answer) -> Result<(), Refusal> {
@@ -102,34 +114,31 @@ fn each(f: &mut dyn FnMut(Link, &LinkRow)) {
     });
 }
 
-/// What is known of `link`, as far as `command` asks for it.
-fn port(link: Link, command: u8) -> Result<Port, i32> {
+/// What is known of `link`.
+fn port(link: Link) -> Result<Port, i32> {
     let mut found = Err(ENODEV);
     each(&mut |other, row| {
         if other == link {
-            found = known(link, row, command);
+            found = Ok(known(link, row));
         }
     });
     found
 }
 
-fn known(link: Link, row: &LinkRow, command: u8) -> Result<Port, i32> {
-    let about_link = matches!(command, ethtool::GET_LINK_INFO | ethtool::GET_LINK_MODES | ethtool::SET_LINK_MODES);
-    // A PHY takes a while to answer.
-    let settings = if about_link { ports::settings(link).map_err(|_| EIO)? } else { None };
+fn known(link: Link, row: &LinkRow) -> Port {
     let mut features = ports::features(link);
     if row.loopback {
         features = Features { wanted: ethtool::LOOPS, active: ethtool::LOOPS, ..features };
     }
-    Ok(Port {
+    Port {
         index: row.index,
         name: row.name,
         linked: row.carrier,
-        settings,
+        settings: ports::settings(link),
         features,
         rings: ports::rings(link),
         counts: row.statistics.filter(|_| ports::driver(link).is_some()).map(counts),
-    })
+    }
 }
 
 /// The driver's counters from those of `struct rtnl_link_stats64`.
@@ -142,28 +151,24 @@ fn counts(all: [u64; 18]) -> Counts {
 fn set_features(ask: &Ask, link: Link, answer: &mut Answer) -> Result<bool, Refusal> {
     let before = ports::features(link);
     let asked = ethtool::features(ask, &before)?;
-    ports::want(link, asked.0 & before.can);
-    let port = port(link, ask.command)?;
+    ports::want(link, asked.0, &before);
+    let port = port(link)?;
     if ask.wants_reply() {
         ethtool::features_set(ask, &port, asked, &before, answer);
     }
     Ok(port.features != before)
 }
 
-/// Whether the PHY has something to do.
+/// Whether the PHY had something to do.
 fn set_link_modes(ask: &Ask, link: Link) -> Result<bool, Refusal> {
-    let failed = |_| Refusal { errno: EIO, why: "The PHY does not answer" };
-    ports::with_phy(link, |phy| {
-        let now = mii::look(phy).map_err(failed)?;
-        let order = ethtool::order(ask, &now)?;
-        match order {
-            Order::Nothing => {}
-            Order::Advertise(modes) => mii::advertise(phy, modes).map_err(failed)?,
-            Order::Force { fast, full } => mii::force(phy, fast, full).map_err(failed)?,
-        }
-        Ok(order != Order::Nothing)
-    })
-    .unwrap_or(Err(EOPNOTSUPP.into()))
+    change_link(link, |phy| ethtool::order(ask, phy))
+}
+
+/// Have the PHY of `link` do what `order` says, which knows what it does now. True when
+/// that is something.
+fn change_link(link: Link, order: impl FnOnce(&Phy) -> Result<Option<Change>, Refusal>) -> Result<bool, Refusal> {
+    ports::change_phy(link, order, |_| Refusal { errno: EIO, why: "The PHY did not take it" })
+        .unwrap_or(Err(EOPNOTSUPP.into()))
 }
 
 /// Whether there is an interface with this name.
@@ -177,13 +182,8 @@ pub fn call(name: &Name, call: Call) -> Result<Record, i32> {
     if call == Call::Restart {
         require(Operation::NetAdmin).map_err(|_| EPERM)?;
         let _one = CHANGES.lock();
-        ports::with_phy(link, |phy| {
-            if !mii::look(phy).map_err(|_| EIO)?.negotiates {
-                return Err(EINVAL);
-            }
-            mii::restart(phy).map_err(|_| EIO)
-        })
-        .unwrap_or(Err(EOPNOTSUPP))?;
+        let restart = |phy: &Phy| if phy.negotiates { Ok(Some(Change::Restart)) } else { Err(EINVAL.into()) };
+        change_link(link, restart).map_err(|refusal| refusal.errno)?;
     }
-    ethtool::record(call, &port(link, 0)?, ports::driver(link).as_ref(), ports::own_mac(link), RELEASE)
+    ethtool::record(call, &port(link)?, ports::driver(link).as_ref(), ports::own_mac(link), RELEASE)
 }

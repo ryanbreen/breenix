@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 
 use super::interface::{self, Name};
-use super::mii::{self, Modes, Phy, SPEEDS};
+use super::mii::{self, Change, Modes, Phy, SPEEDS};
 use super::netlink::{malformed, unsupported, Answer, Attributes, Refusal, Request, To, Writer};
 use crate::syscall::errno::{EFAULT, EINVAL, ENOENT, ENOMEM, EOPNOTSUPP};
 
@@ -195,6 +195,14 @@ pub struct Features {
     pub active: u32,
 }
 
+impl Features {
+    /// What is wanted of a port once `asked` is, where it was `stored`. What cannot
+    /// change now stays as it was wanted: a bond's ports may be back tomorrow.
+    pub fn want(&self, stored: u32, asked: u32) -> u32 {
+        stored & !self.can | asked & self.can
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Requests
 
@@ -353,25 +361,15 @@ impl Bits {
     }
 }
 
-/// What a PHY is to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order {
-    /// Nothing that it does not do already.
-    Nothing,
-    Advertise(Modes),
-    /// Stay at 100 Mb/s, or at 10, with full duplex or half.
-    Force { fast: bool, full: bool },
-}
-
 const NEGOTIATE: u16 = 2;
 const OURS: u16 = 3;
 const PARTNER: u16 = 4;
 const SPEED: u16 = 5;
 const DUPLEX: u16 = 6;
 
-/// What SET_LINK_MODES asks of `phy`. A speed or a duplex that is negotiated has the
-/// port advertise the modes with that alone.
-pub fn order(ask: &Ask, phy: &Phy) -> Result<Order, Refusal> {
+/// What SET_LINK_MODES asks of `phy`, and None for what it does already. A speed or a
+/// duplex that is negotiated has the port advertise the modes with that alone.
+pub fn order(ask: &Ask, phy: &Phy) -> Result<Option<Change>, Refusal> {
     const TIMED: Modes = mii::T1000_FULL * 2 - 1;
     let set = ask.attributes;
     set.only(&[TO, NEGOTIATE, OURS, SPEED, DUPLEX], "The lanes and the clock of a link are not set here")?;
@@ -405,7 +403,7 @@ pub fn order(ask: &Ask, phy: &Phy) -> Result<Order, Refusal> {
         }
         let modes = modes | mii::TWISTED_PAIR | mii::NEGOTIATES;
         let same = phy.negotiates && modes == phy.advertised;
-        return Ok(if same { Order::Nothing } else { Order::Advertise(modes) });
+        return Ok((!same).then_some(Change::Advertise(modes)));
     }
     if ours.is_some() {
         return Err(malformed("Only a port that negotiates advertises modes"));
@@ -420,7 +418,7 @@ pub fn order(ask: &Ask, phy: &Phy) -> Result<Order, Refusal> {
         return Err(malformed("The port has no such mode"));
     }
     let same = !phy.negotiates && phy.speed == Some((mbps, full));
-    Ok(if same { Order::Nothing } else { Order::Force { fast: mbps == 100, full } })
+    Ok((!same).then_some(Change::Force { fast: mbps == 100, full }))
 }
 
 /// The features that SET_FEATURES asks for beside those that `now` has, and all that it
@@ -661,13 +659,16 @@ pub fn strings(ask: &Ask, port: Option<&Port>, answer: &mut Answer) -> Result<()
     let sets = ask.attributes.nest(SETS)?.ok_or(malformed("The sets are missing"))?;
     let counts = ask.attributes.get(COUNTS_ALONE).is_some();
     let read = |data| Attributes::after(data, 0)?.1.number(1)?.ok_or(malformed("A set has no number"));
-    // One that is refused ends it all.
+    // One that is refused ends it all. Each is told once.
+    let mut asked = 0u32;
     for (_, set) in sets.iter() {
-        names(read(set)?, port)?;
+        let set = read(set)?;
+        names(set, port)?;
+        asked |= 1 << set;
     }
     let write = |m: &mut Writer| {
         m.nested(SETS, |m| {
-            for set in sets.iter().filter_map(|(_, set)| read(set).ok()) {
+            for set in (0..32).filter(|set| asked >> set & 1 != 0) {
                 let Ok(names) = names(set, port) else { continue };
                 m.nested(1, |m| {
                     m.number(1, set);

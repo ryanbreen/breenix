@@ -188,7 +188,7 @@ pub(super) fn transmit(frame: &[u8]) -> Result<(), &'static str> {
 pub(super) fn speed() -> Option<(u32, bool)> {
     let plan = plan();
     let speeds = plan.ports().iter().map(|port| match ports::settings(Link::Ethernet(*port)) {
-        Ok(Some(Settings::Copper(phy))) => phy.speed,
+        Some(Settings::Copper(phy)) => phy.speed,
         _ => None,
     });
     let add = |(sum, every): (u32, bool), (mbps, full): (u32, bool)| {

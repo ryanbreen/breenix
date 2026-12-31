@@ -1041,10 +1041,10 @@ fn interrupt_causes_are_unmasked_acknowledged_and_handed_over() {
 #[test]
 fn a_set_speed_reaches_the_phy() {
     for model in MODELS {
-        let (mut device, nic) = started(model);
+        let (mut device, _) = started(model);
         for control in [1 << 13 | 1 << 8, PHY_AN_ENABLE | PHY_RESTART_AN] {
-            nic::phy_write(&mut device, nic.model(), 0, control).unwrap();
-            let now = nic::phy_read(&mut device, nic.model(), 0).unwrap();
+            nic::phy_write(&mut device, model, 0, control).unwrap();
+            let now = nic::phy_read(&mut device, model, 0).unwrap();
             assert_eq!(now, control & !PHY_RESTART_AN, "{model:?}");
         }
         assert!(device.violations.is_empty(), "{model:?}: {:?}", device.violations);
