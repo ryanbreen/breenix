@@ -373,7 +373,7 @@ pub(crate) fn with_waiting_reclaim<T>(
     mut attempt: impl FnMut(bool, Ctx) -> Result<T, AllocError>,
 ) -> Result<T, AllocError> {
     use crate::task::park;
-    // Interrupts can be off here: a wait queue grows with them masked.
+    // Interrupts can be off here.
     let paging = park::paging() && lowered(ctx).may_shrink();
     if paging && only_aside_is_left(limit, frames as u64) {
         if let Ok(found) = park::from_the_set_aside(|| attempt(false, Ctx::Paging)) {

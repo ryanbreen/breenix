@@ -9,7 +9,7 @@
 
 use super::address_space::AddressSpace;
 use super::anon_map;
-use super::oom_score::{self, Requests, Row, Tried, LEAVING};
+use super::oom_score::{self, Requests, Row, Tried, LEAVING, SOON_NS};
 use super::refused_call::{Memory, Then, Waited};
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::signal::constants::SIGKILL;
@@ -47,8 +47,8 @@ const ASKED_LATELY_NS: u64 = 50_000_000;
 
 /// The waiters that need no memory to wait with. Others look again after a pause.
 const WAITERS: usize = 64;
-/// How long memory that is on its way has to come free.
-const SOON_NS: u64 = 200_000_000;
+/// How often a call that waits looks at what nobody is woken for (`Leaving`).
+const LOOK_NS: u64 = 2_000_000;
 /// How long a process that is being ended has to give its memory back before
 /// the next one is chosen.
 const MOST_TO_END_NS: u64 = 5_000_000_000;
@@ -76,23 +76,25 @@ pub(crate) fn note_freed() {
     }
 }
 
-/// Frames came free that one waits for (`Leaving::settle`). The caller can hold any
-/// lock.
-pub(crate) fn note_settled() {
-    if let Some(freed) = FREED.get() {
-        freed.advance_deferred();
-    }
-}
-
 /// The address space `space` is gone, with its frames. The caller can hold any
-/// lock.
+/// lock that the scheduler path takes. Reclaim frees no address space, so none is an
+/// allocation's.
 pub(crate) fn note_gone(space: u64) {
     if ENDING.load(Ordering::SeqCst) == space {
         // Before `oomd` goes on: its next turn has to see it.
         ENDINGS.fetch_add(1, Ordering::SeqCst);
         let _ = ENDING.compare_exchange(space, 0, Ordering::SeqCst, Ordering::Relaxed);
     }
-    note_settled();
+    if let Some(freed) = FREED.get() {
+        freed.advance_deferred();
+    }
+}
+
+/// Whether a request for one frame finds one.
+fn finds_a_frame() -> bool {
+    let Some(frame) = anon_map::user_frame() else { return false };
+    let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+    true
 }
 
 /// Sleep until memory came free since `seen`, but not past `until`. Whether it
@@ -304,13 +306,23 @@ impl Memory for ForCall {
             }
         }
         // After a pass that freed nothing too: a process can be on its way out.
-        match self.0.wait_past_unless_signaled(seen, start + if coming { SOON_NS } else { ASKED_SOON_NS }) {
-            ProgressEnd::Advanced | ProgressEnd::Woken => Waited::Slept,
-            ProgressEnd::Interrupted(error) => Waited::Interrupted(error),
-            ProgressEnd::Killed | ProgressEnd::NotSleepable => Waited::Not,
-            ProgressEnd::NoMemory => {
-                park::retry_pause();
-                Waited::Slept
+        let until = start + if coming { SOON_NS } else { ASKED_SOON_NS };
+        loop {
+            let leaving = LEAVING.any();
+            match self.0.wait_past_unless_signaled(seen, until.min(now() + LOOK_NS)) {
+                ProgressEnd::Advanced | ProgressEnd::Woken => {}
+                ProgressEnd::Interrupted(error) => return Waited::Interrupted(error),
+                ProgressEnd::Killed | ProgressEnd::NotSleepable => return Waited::Not,
+                ProgressEnd::NoMemory => park::retry_pause(),
+            }
+            if self.0.seq() != seen || now() >= until {
+                return Waited::Slept;
+            }
+            if leaving && finds_a_frame() {
+                // For `Call::go_on`, and for others that wait. This thread may
+                // sleep, so it holds no lock that a wake takes.
+                note_freed();
+                return Waited::Slept;
             }
         }
     }
@@ -408,10 +420,12 @@ struct Turn {
 }
 
 impl oom_score::Turn for Turn {
+    fn now(&mut self) -> u64 {
+        now()
+    }
+
     fn finds_a_frame(&mut self) -> bool {
-        let Some(frame) = anon_map::user_frame() else { return false };
-        let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-        true
+        finds_a_frame()
     }
 
     fn free(&mut self) -> u64 {
@@ -424,14 +438,19 @@ impl oom_score::Turn for Turn {
 
     fn is_coming(&mut self) -> bool {
         // A process that is gone can still have its frames, `swapd` can be at
-        // work, and reclaim can have pages that no list shows.
+        // work, and reclaim can have pages that no list shows. These come last: a
+        // page that took the last slot of swap was counted before.
         let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
-        let leaving = LEAVING.any();
-        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some() || leaving
+        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some() || LEAVING.any()
     }
 
-    fn wait(&mut self) -> bool {
-        wait_for_freed(self.freed, now() + SOON_NS)
+    fn came_free(&mut self) -> bool {
+        self.freed.0.seq() != self.freed.1
+    }
+
+    fn pause(&mut self) {
+        // On the thread's own timer: this needs no memory.
+        park::retry_pause();
     }
 
     fn end_one(&mut self) -> bool {

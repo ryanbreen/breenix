@@ -6,12 +6,26 @@ use std::cell::Cell;
 
 std::thread_local! {
     static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    static RECLAIM: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
+
+/// Have the next allocation of this thread that is refused run `call` first, as the
+/// kernel's allocator reclaims memory. `call` itself may allocate.
+pub fn reclaim_with(call: impl FnOnce() + 'static) {
+    RECLAIM.set(Some(Box::new(call)));
 }
 
 fn allowed() -> bool {
     LEFT.try_with(|left| match left.get() {
         None => true,
-        Some(0) => false,
+        Some(0) => {
+            if let Some(call) = RECLAIM.try_with(Cell::take).ok().flatten() {
+                LEFT.set(None);
+                call();
+                LEFT.set(Some(0));
+            }
+            false
+        }
         Some(n) => {
             left.set(Some(n - 1));
             true

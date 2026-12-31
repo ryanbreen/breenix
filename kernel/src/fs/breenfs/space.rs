@@ -354,6 +354,11 @@ enum FreeUndo {
     Take(u64),
 }
 
+/// The COW nodes that a range holds, and so what it counts for in FREE.
+fn node_units(length: u64) -> u64 {
+    length / NODE_BLOCKS
+}
+
 /// The FREE items of a space tree, by start and by length. Insertion coalesces
 /// with the immediate neighbors only, exactly as `add_free` does on disk, and
 /// removal splits one range as `claim` does, so the index and the FREE items
@@ -432,7 +437,7 @@ impl FreeIndex {
         self.by_start.put(start, length)?;
         self.by_length.try_insert((length, start))?;
         self.blocks += length;
-        self.node_units += length / NODE_BLOCKS;
+        self.node_units += node_units(length);
         if let Some(undo) = &mut self.undo { undo.push(FreeUndo::Take(start)); }
         Ok(())
     }
@@ -440,7 +445,7 @@ impl FreeIndex {
         let length = self.by_start.remove(&start)?;
         self.by_length.remove(&(length, start));
         self.blocks -= length;
-        self.node_units -= length / NODE_BLOCKS;
+        self.node_units -= node_units(length);
         if let Some(undo) = &mut self.undo { undo.push(FreeUndo::Put(start, length)); }
         Some(length)
     }
@@ -750,6 +755,8 @@ pub fn best_releases<E>(
 #[derive(Clone, Copy, Default)]
 pub struct PendingSummary {
     blocks: u128,
+    /// The nodes that these ranges hold, each by itself.
+    units: u64,
     /// The ranges they are stored as.
     runs: u64,
     oldest: u64,
@@ -765,12 +772,16 @@ impl PendingSummary {
                 continue;
             }
             let (_, length, generation) = pending_record(*key, bytes)?;
-            summary.include(length, 1, generation);
+            summary.include_run(length, generation);
         }
         Ok(summary)
     }
-    pub(super) fn include(&mut self, length: u64, runs: u64, generation: u64) {
-        self.blocks += u128::from(length);
+    fn include_run(&mut self, length: u64, generation: u64) {
+        self.include(length, node_units(length), 1, generation);
+    }
+    fn include(&mut self, blocks: u64, units: u64, runs: u64, generation: u64) {
+        self.blocks += u128::from(blocks);
+        self.units += units;
         self.runs += runs;
         self.oldest = if self.oldest == 0 { generation } else { self.oldest.min(generation) };
         self.newest = self.newest.max(generation);
@@ -786,6 +797,12 @@ impl PendingSummary {
     /// may not, and then none is promised.
     pub fn returning(self, bound: u64) -> u64 {
         if self.newest > bound { 0 } else { u64::try_from(self.blocks).unwrap_or(0) }
+    }
+    /// Those of them that come back as whole nodes. A promotion counts each range
+    /// with the same function (`FreeIndex::put`), and one that joins another range
+    /// holds as many nodes at least.
+    pub fn returning_in_nodes(self, bound: u64) -> u64 {
+        if self.newest > bound { 0 } else { NODE_BLOCKS * self.units }
     }
     /// The most blocks that those two commits take for their own copies of the SPACE
     /// tree, of `height` and `nodes` (design 2.8): each copies a path for each change,
@@ -812,7 +829,7 @@ pub fn pending_promotion_generation<S: NodeStore>(
     btree::visit_range(store, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes| {
         preemption_point();
         let (_, length, generation) = pending_record(key, bytes)?;
-        summary.include(length, 1, generation);
+        summary.include_run(length, generation);
         Ok::<_, Error>(true)
     })?;
     summary.promotion_generation()
@@ -831,7 +848,7 @@ pub fn open<S: NodeStore>(store: &S, root: BlockPtr) -> Result<(FreeIndex, Quara
             free.push(start, length)?;
         } else {
             let (_, length, generation) = pending_record(key, bytes)?;
-            found.include(length, 1, generation);
+            found.include_run(length, generation);
         }
         Ok::<_, Error>(true)
     })?;
@@ -846,11 +863,13 @@ pub fn open<S: NodeStore>(store: &S, root: BlockPtr) -> Result<(FreeIndex, Quara
 #[derive(Default)]
 pub struct Released {
     blocks: u64,
+    /// The nodes that the runs hold (`node_units`).
+    units: u64,
     runs: OrderedMap<u64, u64>,
 }
 impl Released {
     pub fn try_clone(&self) -> Result<Self, NoMemory> {
-        Ok(Self { blocks: self.blocks, runs: self.runs.try_clone()? })
+        Ok(Self { blocks: self.blocks, units: self.units, runs: self.runs.try_clone()? })
     }
     /// Write staged releases of `generation` as PENDING runs, each merged
     /// with the stored run it adjoins: at most two item edits per staged run.
@@ -885,14 +904,17 @@ impl Released {
                     return Err(Error::Invalid);
                 }
                 last = end(stop, right)?;
+                self.units -= node_units(right);
             }
-            if let Some((s, _)) = left.filter(|&(s, l)| s + l == start) {
+            if let Some((s, l)) = left.filter(|&(s, l)| s + l == start) {
                 self.runs.remove(&s);
                 first = s;
+                self.units -= node_units(l);
             }
             let run = Pending { length: last - first, released_generation: generation };
             btree::insert(store, root, pending_key(first), &run.encode())?;
             self.runs.put(first, last - first)?;
+            self.units += node_units(last - first);
             self.blocks = self.blocks.checked_add(length).ok_or(Error::Invalid)?;
         }
         Ok(())
@@ -915,7 +937,7 @@ impl Quarantine {
     pub fn summary(&self) -> PendingSummary {
         let mut summary = self.found.unwrap_or_default();
         for (&generation, released) in &self.released {
-            summary.include(released.blocks, released.runs.len() as u64, generation);
+            summary.include(released.blocks, released.units, released.runs.len() as u64, generation);
         }
         summary
     }
@@ -979,7 +1001,7 @@ impl Quarantine {
                 if released <= found_limit {
                     staged.insert(start, length)?;
                 } else if released <= found.newest {
-                    waiting.include(length, 1, released);
+                    waiting.include_run(length, released);
                 }
                 Ok::<_, Error>(true)
             })?;

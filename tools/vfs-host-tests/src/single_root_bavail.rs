@@ -58,8 +58,9 @@ pub fn small_change(image: Vec<u8>) -> u64 {
     4 * (bytes.max(name) + 2 * space_nodes + space_height)
 }
 
-/// The PENDING blocks of `image`, and those of them that the two commits which
-/// bring them back take for their own copies of SPACE (2.8).
+/// The PENDING blocks of `image`, and those of them that are not offered (2.8): what
+/// is left of each range beside its whole nodes, and what the two commits which bring
+/// them back take for their own copies of SPACE.
 pub fn pending(image: Vec<u8>) -> (u64, u64) {
     let device = Image(image);
     let sb = recover::recover(&device, false).unwrap();
@@ -71,7 +72,8 @@ pub fn pending(image: Vec<u8>) -> (u64, u64) {
     let changes = 4 * ranges.len() as u64 + 2 * 4;
     let copies = (changes * (height + 1)).min(2 * (2 * nodes + height));
     let blocks: u64 = ranges.iter().sum();
-    (blocks, blocks.min(4 * copies))
+    let in_nodes: u64 = ranges.iter().map(|length| length / 4 * 4).sum();
+    (blocks, blocks - in_nodes + in_nodes.min(4 * copies))
 }
 
 /// `f_bavail` with no grant outstanding.

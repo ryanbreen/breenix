@@ -371,10 +371,6 @@ pub const FREED_BYTE: u8 = 0xf5;
 /// and kept instead of returned, so a copy from a freed frame reads that
 /// byte rather than memory the host may have reused.
 pub fn quarantine_frames(on: bool) { QUARANTINE.with(|slot| slot.set(on)); }
-/// How often reclaim woke who waits for the pages of a scan.
-pub static SETTLED: AtomicU64 = AtomicU64::new(0);
-/// Stands for the kernel's, which has `oom::note_settled` wake them.
-fn note_settled() { SETTLED.fetch_add(1, Ordering::SeqCst); }
 /// Whether host frame `pfn` is free. Its thread quarantines what it frees, so no
 /// other owner has it since.
 pub fn is_free(pfn: u64) -> bool { frame_refs(frame_of(pfn)) == 0 }

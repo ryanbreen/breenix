@@ -9,7 +9,7 @@ use super::super::commit::DeviceStore;
 use crate::memory::oom_score;
 use crate::memory::file_map::{
     activate_inactive, advise_dontneed, bind, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
-    is_free, page_daemon_pass, populate, set_lru_pool, walk_for_allocation, SETTLED,
+    is_free, page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
     quarantine_frames, reclaim, MmapFlags, PageDaemon, ProcessId, ProcessPageTable, Protection, RangeEnd, VirtAddr, Vma,
     EVICT_BUDGET, FREED_BYTE, PAGES_PER_HOLD,
 };
@@ -410,8 +410,8 @@ fn a_cache_dropped_during_an_isolation_is_freed_after_it() {
 /// free.
 struct Short<'a> {
     wanted: &'a [u64],
-    seen: u64,
-    /// How long `wait` waits at most.
+    began: std::time::Instant,
+    /// How long the turn waits at most, in place of `SOON_NS`.
     patience: std::time::Duration,
     /// Says when a wait begins, or that a process was ended.
     says: &'a std::sync::mpsc::Sender<bool>,
@@ -426,14 +426,13 @@ impl oom_score::Turn for Short<'_> {
     fn free(&mut self) -> u64 { 0 }
     fn endings(&mut self) -> u64 { 0 }
     fn is_coming(&mut self) -> bool { oom_score::LEAVING.any() }
-    fn wait(&mut self) -> bool {
+    fn came_free(&mut self) -> bool { false }
+    fn now(&mut self) -> u64 {
+        (self.began.elapsed().as_secs_f64() / self.patience.as_secs_f64() * oom_score::SOON_NS as f64) as u64
+    }
+    fn pause(&mut self) {
         let _ = self.says.send(false);
-        let end = std::time::Instant::now() + self.patience;
-        while SETTLED.load(Ordering::SeqCst) == self.seen {
-            if std::time::Instant::now() >= end { return false; }
-            std::thread::sleep(std::time::Duration::from_micros(50));
-        }
-        true
+        std::thread::sleep(std::time::Duration::from_micros(50));
     }
     fn end_one(&mut self) -> bool {
         self.ended = true;
@@ -443,9 +442,8 @@ impl oom_score::Turn for Short<'_> {
 }
 
 /// Reclaim a file's four pages, `dirty` or not, and have another thread run
-/// production's turns for a fault that finds no frame, from when the scan has
-/// judged the pages and let go of the lists' lock until it finds a frame or ends
-/// a process. The scan goes on when that thread waits, or, if it is `stuck`, when
+/// production's turn for a fault that finds no frame, from when the scan has
+/// judged the pages and let go of the lists' lock. The scan goes on when that thread waits, or, if it is `stuck`, when
 /// it ended a process. Returns whether the thread ended one, and found a frame.
 fn short_during_a_scan(id: usize, dirty: bool, stuck: bool) -> (bool, bool) {
     let (fs, made) = files(id, &[b"last"], &[4]);
@@ -460,11 +458,9 @@ fn short_during_a_scan(id: usize, dirty: bool, stuck: bool) -> (bool, bool) {
     let (says, heard) = std::sync::mpsc::channel();
     let asker = std::thread::spawn(move || {
         begin.recv().unwrap();
-        loop {
-            let mut short = Short { wanted: &wanted, seen: SETTLED.load(Ordering::SeqCst), patience, says: &says, found: false, ended: false };
-            oom_score::turn(&mut short, None);
-            if short.found || short.ended { return (short.ended, short.found); }
-        }
+        let mut short = Short { wanted: &wanted, began: std::time::Instant::now(), patience, says: &says, found: false, ended: false };
+        oom_score::turn(&mut short, None);
+        (short.ended, short.found)
     });
     let judged = node.clone();
     let mut begun = false;

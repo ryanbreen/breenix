@@ -1733,16 +1733,9 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PE
     // The frames go now that no list links them, and with them any cache that
     // lost its other owners meanwhile: its drop takes the lists' lock.
     drop(held);
-    if super::oom_score::LEAVING.settle(batch.len(), freed) {
-        note_settled();
-    }
+    // An allocation can be here, with any lock held, so this wakes nobody.
+    super::oom_score::LEAVING.settle(batch.len());
     (freed, kept)
-}
-
-/// Wake who waits for the pages of a scan.
-#[cold]
-fn note_settled() {
-    super::oom::note_settled();
 }
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the

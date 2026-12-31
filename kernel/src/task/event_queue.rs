@@ -16,7 +16,9 @@
 //!
 //! A queue is a list of thread IDs, oldest first, under one lock that masks
 //! local interrupts while held, and a counter of wakes owed by interrupt
-//! handlers that found the lock busy.
+//! handlers that found the lock busy. No memory is asked for or given back
+//! under that lock: an allocation can reclaim memory, and what that gives back
+//! can wake threads, of the same queue too.
 //!
 //! - A waiter registers and publishes itself blocked under the queue lock, and
 //!   for a checked wait evaluates its condition in the same critical section.
@@ -125,6 +127,9 @@ struct Locked<'a, H: Hooks> {
     queue: &'a EventQueue,
     hooks: &'a H,
     held: Option<(MutexGuard<'a, Vec<u64>>, H::Irq)>,
+    /// The buffer that the list outgrew. It is freed after the lock's release, as
+    /// a field goes after `drop`.
+    outgrown: Vec<u64>,
 }
 
 impl<H: Hooks> Locked<'_, H> {
@@ -171,13 +176,38 @@ impl EventQueue {
     fn lock<'a, H: Hooks>(&'a self, hooks: &'a H) -> Locked<'a, H> {
         let irq = hooks.mask_irqs();
         let list = self.waiters.lock();
-        Locked { queue: self, hooks, held: Some((list, irq)) }
+        Locked { queue: self, hooks, held: Some((list, irq)), outgrown: Vec::new() }
+    }
+
+    /// Lock the list with room for `additional` more registrations, which then
+    /// do not allocate. A larger buffer is made with the lock free (module doc).
+    /// Without memory for one, the list is as it is.
+    fn lock_with_room<'a, H: Hooks>(&'a self, hooks: &'a H, additional: usize) -> Locked<'a, H> {
+        let mut larger = Vec::new();
+        loop {
+            let mut locked = self.lock(hooks);
+            let list = locked.list();
+            let wanted = list.len().saturating_add(additional);
+            if wanted <= list.capacity() {
+                return locked;
+            }
+            if wanted <= larger.capacity() {
+                larger.extend_from_slice(list);
+                locked.outgrown = core::mem::replace(list, larger);
+                return locked;
+            }
+            let room = wanted.max(2 * list.len()).max(4);
+            drop(locked);
+            if larger.try_reserve_exact(room).is_err() {
+                return self.lock(hooks);
+            }
+        }
     }
 
     fn try_lock<'a, H: Hooks>(&'a self, hooks: &'a H) -> Option<Locked<'a, H>> {
         let irq = hooks.mask_irqs();
         match self.waiters.try_lock() {
-            Some(list) => Some(Locked { queue: self, hooks, held: Some((list, irq)) }),
+            Some(list) => Some(Locked { queue: self, hooks, held: Some((list, irq)), outgrown: Vec::new() }),
             None => {
                 hooks.restore_irqs(irq);
                 None
@@ -219,12 +249,14 @@ impl EventQueue {
 
     /// Register `tid` if it is not registered yet. `Ok(true)` when this call
     /// added it, `Ok(false)` when it was already there, `Err(())` when there
-    /// was no memory for the entry; the list is then unchanged.
+    /// was no memory for the entry (`lock_with_room`); the list is then unchanged.
     fn register(list: &mut Vec<u64>, tid: u64) -> Result<bool, ()> {
         if list.contains(&tid) {
             return Ok(false);
         }
-        list.try_reserve(1).map_err(|_| ())?;
+        if list.len() == list.capacity() {
+            return Err(());
+        }
         list.push(tid);
         Ok(true)
     }
@@ -244,7 +276,7 @@ impl EventQueue {
     /// entry, or permission to sleep, it returns no TID and is not registered.
     pub fn prepare<H: Hooks>(&self, hooks: &H, deadline_ns: Option<u64>) -> Option<u64> {
         let tid = hooks.current_tid()?;
-        let mut locked = self.lock(hooks);
+        let mut locked = self.lock_with_room(hooks, 1);
         Self::register(locked.list(), tid).ok()?;
         if hooks.publish_blocked(tid, deadline_ns, self.id()) {
             Some(tid)
@@ -259,8 +291,9 @@ impl EventQueue {
     /// and the list keeps its capacity as threads unregister. False when the
     /// list cannot grow.
     pub fn try_reserve<H: Hooks>(&self, hooks: &H, additional: usize) -> bool {
-        let mut locked = self.lock(hooks);
-        locked.list().try_reserve(additional).is_ok()
+        let mut locked = self.lock_with_room(hooks, additional);
+        let list = locked.list();
+        list.capacity() - list.len() >= additional
     }
 
     /// Evaluate `cond`, register the current thread and publish it blocked, in
@@ -275,7 +308,7 @@ impl EventQueue {
         let Some(tid) = hooks.current_tid() else {
             return PrepareOutcome::PublishFailed;
         };
-        let mut locked = self.lock(hooks);
+        let mut locked = self.lock_with_room(hooks, 1);
         self.in_use.store(true, Ordering::Relaxed);
         fence(Ordering::SeqCst);
         if !cond() {
@@ -387,7 +420,7 @@ impl EventQueue {
     /// Register `tid` without publishing it (multi-queue waits). True when it
     /// is registered afterwards; false when there was no memory.
     pub fn add<H: Hooks>(&self, hooks: &H, tid: u64) -> bool {
-        let mut locked = self.lock(hooks);
+        let mut locked = self.lock_with_room(hooks, 1);
         Self::register(locked.list(), tid).is_ok()
     }
 

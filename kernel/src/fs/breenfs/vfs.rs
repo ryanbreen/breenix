@@ -2003,10 +2003,11 @@ impl IntoIterator for Grants {
 type FilesView<W> = Files<'static, CachedNodeStore<'static, W>>;
 // The replaced scratch view, installed N's pages and the replay's seed.
 type StaleViews<W> = (FilesView<W>, Option<Arc<FrozenPages>>, Option<FilesView<W>>);
-/// The generations for which a request without room waits for the end of a scratch
-/// view. A change that is made on one is made again on the trees that the publication
+/// The commits after its first refusal for which a request without room waits for the
+/// end of a frozen generation or of a scratch view, whatever it waited for in them. A
+/// change that is made on such a view is made again on the trees that the publication
 /// leaves, and reserves several times what it takes there. Other writers can
-/// begin the next view each time.
+/// begin the next one each time.
 const SCRATCH_WAITS: u64 = 8;
 /// Replayed changes plus refreshed inodes per holder of the exclusion after an
 /// install (x11c M2). A holder's own call records at most a few changes, so
@@ -4947,9 +4948,15 @@ impl<W: Wait> MountState<W> {
     }
     /// What `room` does not offer for data: what the next small change reserves
     /// beside it, and what the two commits take of the blocks that they give back.
+    /// On a volume with one ROOT, where room is counted in nodes, these blocks count as
+    /// the nodes that they make.
     fn room_beside(&self, bound: u64) -> u64 {
         let (height, nodes) = self.files.files.space_geometry();
-        let taken = self.durable_pending.map_or(0, |pending| pending.returning(bound).min(pending.commits_take(height, nodes)));
+        let taken = self.durable_pending.map_or(0, |pending| {
+            let blocks = pending.returning(bound);
+            let usable = if self.single_root(Operation::Allocate).is_some() { pending.returning_in_nodes(bound) } else { blocks };
+            blocks - usable + usable.min(pending.commits_take(height, nodes))
+        });
         self.small_change() + taken
     }
     /// `reserve_data` for a write. When there is no room for new data, a
@@ -8598,7 +8605,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// that the volume is full, ENOSPC, at the price a request has on the
     /// installed trees (`SCRATCH_WAITS`), unless a cut in batches still gives
     /// some back, or this change gives back what it takes and others like it
-    /// hold the room and go on ending.
+    /// hold the room and go on ending. A signal that ends the process ends the
+    /// wait at the next commit.
     /// Reserve and validate again under the new lock: publication can change
     /// COW estimates, and another caller can change names, ownership or
     /// append offsets while the lock is dropped (E24 ledger 379(2), 509(n)).
@@ -8613,6 +8621,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut admission = measurement::Admission::new();
         let create = matches!(cost, CostOp::Create);
         let mut readmit = || {
+            if super::commit_signal::process_ends() {
+                return Err(Errno(EINTR));
+            }
             if create {
                 // The entry lock already gave this create its replay share.
                 // Both the scratch view and the materialized view admit edits.
@@ -8630,8 +8641,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // The generation this caller waits for, and whether that one makes
         // FREE what was PENDING rather than publishes what was open.
         let mut limit: Option<(u64, bool)> = None;
-        // The generation from which a refusal on a scratch view decides too.
-        let mut scratch_end = None;
+        // The generation from which a refusal decides whatever is under way.
+        let mut views_end = None;
         // The room, and the grants that had ended, when it last had to wait.
         let (mut held, mut ended) = (0, 0);
         loop {
@@ -8687,7 +8698,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 && self.inner.stopping.thread.load(Ordering::Acquire) == thread_token() {
                 return Err(Errno(ENOSPC));
             }
-            if limit.is_none() && state.pending.is_some() {
+            let generation = state.durable.generation;
+            let waits_for_view = generation < *views_end.get_or_insert(generation.saturating_add(SCRATCH_WAITS));
+            if limit.is_none() && state.pending.is_some() && waits_for_view {
                 // A frozen generation's releases and grants settle only at its
                 // install. Wait for it before fixing this refusal's bound.
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
@@ -8708,13 +8721,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             let last = {
                 let _reservation = self.inner.costs.span(cost, CostPhase::Reservation);
-                let generation = state.durable.generation;
                 let next = generation.checked_add(1).ok_or(Errno(ENOSPC))?;
                 match limit {
                     Some((last, _)) if generation < last => last,
                     // Not the price that decides.
-                    _ if state.files.log.is_some()
-                        && generation < *scratch_end.get_or_insert(generation.saturating_add(SCRATCH_WAITS)) => next,
+                    _ if state.files.log.is_some() && waits_for_view => next,
                     // The open generation holds grants, and deletes whose
                     // blocks no commit counts yet (#3064).
                     None if !state.fresh || !state.grants.is_empty() => {

@@ -398,17 +398,19 @@ hold a node stay whole.
 
 **Who waits.** An operation without room waits for what is on its way back: for the generation that is being published,
 for the open one, once, because deletes in it are not PENDING yet, and then, if PENDING covers what is short, for the
-commit that makes it FREE. After that the volume is full, and the answer is ENOSPC. There are two exceptions: a cut that goes on
-in batches still gives room back, and a change in place waits on while others like it hold the room and go on
-ending. A write of several pages that does not fit as a whole takes the part that fits, and the write returns its length.
-The part ends where a node could begin, because room is counted in ranges that hold a node. A file written into the room
+commit that makes it FREE. After that the volume is full, and the answer is ENOSPC. Other writers can have the next
+generation published each time that it looks again, so from its first refusal it waits for eight commits at most before
+it makes that decision on what it finds. There are two exceptions: a cut that goes on in batches still gives room back,
+and a change in place waits on while others like it hold the room and go on ending. A signal that ends the process ends
+each of these waits. A write of several pages that does not fit as a whole takes the part that fits, and the write
+returns its length. The part ends where a node could begin, because room is counted in ranges that hold a node. A file written into the room
 of another of its size, on a volume that is full, can fall short by a few of those: the trees grow and shrink by nodes.
 
 **What statfs says.** `f_bfree` is FREE plus the PENDING that the next two commits free, or without PENDING while a
 reader keeps an older generation. `f_bavail` is that less K, the outstanding reservations, the free ranges too
-small for a node, what those two commits take of the PENDING for their own copies of the SPACE tree, and what the next
-small change reserves beside its data: the worst case, in both trees, for the first bytes of an empty file or for a new
-name. So as long as it is above 0, a new name or the first 4 KiB of an empty file fits. A request that the scratch view
+small for a node, the same part of each PENDING range (on a volume with one root, where room is counted in nodes), what
+those two commits take of the PENDING for their own copies of the SPACE tree, and what the next small change reserves
+beside its data: the worst case, in both trees, for the first bytes of an empty file or for a new name. So as long as it is above 0, a new name or the first 4 KiB of an empty file fits. A request that the scratch view
 of a publication refuses is decided on the trees that the publication leaves, where it reserves less. A write of several
 pages reserves more than a small one, so `f_bavail` can be a little above 0 when one is refused. When the open
 generation deleted a mebibyte or more, or a cut goes on in batches, statfs publishes first, so a delete shows at once.
