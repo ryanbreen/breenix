@@ -482,7 +482,7 @@ impl Port {
         // With a netmask of 32 bits no other host is on this wire, and a gateway that
         // answers for every address would look like one that has ours.
         if lease.subnet_mask != [255; 4] && !self.probe(mac, lease.ip_addr) {
-            if self.held() {
+            if self.held() || self.on_trial() {
                 return None;
             }
             self.event("lease refused: address probe failed; DECLINE", lease);
@@ -495,7 +495,7 @@ impl Port {
             let _ = self.send_message(&message, [0; 4], [255; 4]);
             self.xid.fetch_add(1, Ordering::Relaxed);
             // RFC 2131: wait at least ten seconds after DECLINE before restarting.
-            wait_until(now().saturating_add(10_000_000_000));
+            self.wait_until(now().saturating_add(10_000_000_000));
             return None;
         }
         if now() >= lease.expires_at {
@@ -531,12 +531,22 @@ impl Port {
         Some(())
     }
 
+    /// Whether a new setting of the port has still to bring a link (`mii.rs`). What the
+    /// client asks then is lost with the old one, and its waits would keep the port's thread
+    /// from looking at the new one. So they end, and its turns wait.
+    fn on_trial(self) -> bool {
+        super::ports::on_trial(self.link)
+    }
+
     /// RFC 2131 sections 3.7, 4.4.2 and 4.4.5: carrier loss keeps an unexpired
     /// lease; return requests the cached address in INIT-REBOOT. T1 renews unicast,
     /// T2 rebinds broadcast. Only NAK or expiry invalidates a held address.
     fn maintain(self, mac: [u8; 6], carrier: bool) {
         // An interface taken down is handled as one whose cable is out.
         let carrier = carrier && super::ethernet_up(self.link);
+        if carrier && self.on_trial() {
+            return;
+        }
         let control = self.control.load(Ordering::Acquire);
         let request = control & REQUESTED;
         if request == 0 {
@@ -629,9 +639,11 @@ impl Port {
         }
         let Some(current) = current else {
             let lease = self.acquire(mac);
-            let next = lease
-                .map(|l| l.renew_at)
-                .unwrap_or_else(|| now().saturating_add(10_000_000_000));
+            let next = match lease {
+                Some(lease) => lease.renew_at,
+                None if self.on_trial() => 0,
+                None => now().saturating_add(10_000_000_000),
+            };
             self.next_attempt.store(next, Ordering::Release);
             return if lease.is_some() { Outcome::Acquired } else { Outcome::Unanswered };
         };
@@ -829,10 +841,10 @@ impl Port {
         // RFC 5227: random initial delay, three probes 1-2 seconds apart, then
         // two seconds before using the address. No source address is claimed yet.
         let mut random = self.xid.load(Ordering::Relaxed);
-        wait_until(now().saturating_add(u64::from(random % 1_000_000_000)));
+        self.wait_until(now().saturating_add(u64::from(random % 1_000_000_000)));
         let mut sent = true;
         for _ in 0..3 {
-            if self.held() || self.conflict.load(Ordering::Acquire) {
+            if self.held() || self.on_trial() || self.conflict.load(Ordering::Acquire) {
                 break;
             }
             let packet =
@@ -843,17 +855,24 @@ impl Port {
                 break;
             }
             random = random.wrapping_mul(1664525).wrapping_add(1013904223);
-            wait_until(now().saturating_add(1_000_000_000 + u64::from(random % 1_000_000_000)));
+            self.wait_until(now().saturating_add(1_000_000_000 + u64::from(random % 1_000_000_000)));
         }
-        wait_until(now().saturating_add(2_000_000_000));
+        self.wait_until(now().saturating_add(2_000_000_000));
         self.probing.store(false, Ordering::Release);
-        sent && !self.held() && !self.conflict.load(Ordering::Acquire)
+        sent && !self.held() && !self.on_trial() && !self.conflict.load(Ordering::Acquire)
+    }
+
+    fn wait_until(self, deadline: u64) {
+        while now() < deadline && !self.on_trial() {
+            let _ = super::process_rx_budgeted(64);
+            super::between_rx_polls();
+        }
     }
 
     /// Broadcast one message and poll the receive ring until the awaited reply
     /// (or, for a REQUEST, a NAK) arrives or `timeout_ms` passes. A retransmission
     /// keeps a reply that arrived for an earlier copy after that copy's wait. A client
-    /// that was stopped meanwhile sends nothing more.
+    /// that was stopped meanwhile, or whose port has a setting on trial, sends nothing more.
     fn exchange(
         self,
         mac: [u8; 6],
@@ -862,7 +881,7 @@ impl Port {
         awaited: u8,
         timeout_ms: u64,
     ) -> Option<Reply> {
-        if self.held() {
+        if self.held() || self.on_trial() {
             return None;
         }
         if self.awaited.swap(awaited, Ordering::AcqRel) != awaited {
@@ -882,7 +901,7 @@ impl Port {
         let deadline = now().saturating_add(timeout_ms * 1_000_000);
         loop {
             let _ = super::process_rx_budgeted(64);
-            if now() >= deadline {
+            if now() >= deadline || self.on_trial() {
                 return None;
             }
             if let Some(reply) = self.take_reply() {
@@ -1056,13 +1075,6 @@ pub fn observe_arp(link: Link, sender_mac: [u8; 6], sender_ip: [u8; 4], target_i
     let ip = port.probe_ip.load(Ordering::Relaxed).to_be_bytes();
     if sender_ip == ip || (sender_ip == [0; 4] && target_ip == ip) {
         port.conflict.store(true, Ordering::Release);
-    }
-}
-
-fn wait_until(deadline: u64) {
-    while now() < deadline {
-        let _ = super::process_rx_budgeted(64);
-        super::between_rx_polls();
     }
 }
 

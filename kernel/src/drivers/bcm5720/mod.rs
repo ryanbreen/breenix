@@ -62,7 +62,8 @@ use crate::drivers::pci::{
 };
 use crate::memory::dma::DmaBuffer;
 use crate::net::interface::Link;
-use crate::net::{dhcp, dns_probe, ports};
+use crate::net::{dhcp, dns_probe, mii, ports};
+use crate::sync::SleepLock;
 use regs::*;
 
 pub const BROADCOM_VENDOR_ID: u16 = 0x14e4;
@@ -125,7 +126,15 @@ struct Slot {
     all_multicast: AtomicBool,
     /// Whether it receives the frames for other hosts, kept likewise.
     promiscuous: AtomicBool,
+    /// Its function, once its thread has it, for who asks for the PHY.
+    function: Once<Function>,
+    /// Somebody else than its thread read the PHY's status since the thread looked.
+    phy_read: AtomicBool,
 }
+
+/// Held for each use of a PHY from when its port's thread has it: a transaction must not
+/// begin during another (p. 212).
+static MDIO: SleepLock<()> = SleepLock::new(());
 
 enum Waiting {
     Attached(Port),
@@ -152,6 +161,8 @@ static SLOTS: [Slot; MAX_PORTS] = [const {
         interrupts: AtomicU64::new(0),
         all_multicast: AtomicBool::new(false),
         promiscuous: AtomicBool::new(false),
+        function: Once::new(),
+        phy_read: AtomicBool::new(false),
     }
 }; MAX_PORTS];
 
@@ -1043,7 +1054,10 @@ impl Port {
 
     /// From the port's thread, whose carrier is unsettled afterwards.
     fn report_failure(slot: usize, f: &Function, reason: &str) {
-        let phy = f.phy_status();
+        let phy = {
+            let _one = MDIO.lock();
+            f.phy_status()
+        };
         // Take the snapshot under the port and bottom-half guards.
         // Release both guards before using the logger.
         let snapshot = with_port(slot, |port| (
@@ -1105,6 +1119,13 @@ impl Port {
         }
     }
 
+    /// The speed that the link has, by negotiation or as it is set without.
+    fn resolved(mut f: &Function, interface: Link) -> Result<Option<phy::Resolved>, &'static str> {
+        let _one = MDIO.lock();
+        let set = ports::set_speed(interface, &mut f)?;
+        f.phy_resolved(set.map(|(mbps, full_duplex)| phy::Resolved { mbps, full_duplex }))
+    }
+
     /// Wait for the first link. A port without a cable has none, maybe for good,
     /// and then asks once a second.
     fn first_link(&self, interface: Link) -> phy::Resolved {
@@ -1113,7 +1134,8 @@ impl Port {
         let mut waited = false;
         let mut failures = 0;
         loop {
-            match self.f.phy_resolved() {
+            let resolved = Self::resolved(&self.f, interface);
+            match resolved {
                 Ok(Some(link)) => return link,
                 Ok(None) => {}
                 Err(error) => {
@@ -1125,6 +1147,7 @@ impl Port {
             }
             if !waited && now_ms() - configured_ms > LINK_TIMEOUT_MS {
                 waited = true;
+                let _one = MDIO.lock();
                 let control = self.f.phy_read(MII_BMCR);
                 let latched_status = self.f.phy_read(MII_BMSR);
                 let current_status = self.f.phy_read(MII_BMSR);
@@ -1134,6 +1157,7 @@ impl Port {
                     self.negotiated_at_handoff
                 );
             }
+            ports::tend(interface);
             Self::wait(interface, self.mac, if waited { 1000 } else { 20 });
         }
     }
@@ -1149,6 +1173,7 @@ impl Port {
         let mut port = Self::started(waiting, slot, interface, mac);
         // The thread's own, for the PHY and for what follows its link.
         let f = port.f.clone();
+        SLOTS[slot].function.call_once(|| f.clone());
         let first = port.first_link(interface);
         f.set_link(first);
         log::info!(
@@ -1209,6 +1234,12 @@ impl Port {
             let (sample, low) = Self::look(&f);
             let previous_failures = carrier.failures;
             carrier.sample(sample);
+            if !matches!(sample, Ok(carrier::Sample::Up { dropped: false } | carrier::Sample::Down)) {
+                ports::doubt(interface);
+            }
+            if SLOTS[slot].phy_read.swap(false, Ordering::AcqRel) {
+                carrier.unsettle();
+            }
             match sample {
                 Err(error) => {
                     crate::tracing::providers::net_rx::BCM5720_PHY_READ_FAILED.increment();
@@ -1235,7 +1266,7 @@ impl Port {
                 log::warn!("[bcm5720] carrier down: address={address} after {} samples; readings {low:x?}", carrier::DOWN_SAMPLES);
             } else if carrier.unsettled() {
                 // The link was away, maybe for a moment, and can have another speed.
-                if let Ok(Some(link)) = f.phy_resolved() {
+                if let Ok(Some(link)) = Self::resolved(&f, interface) {
                     f.set_link(link);
                     carrier.settle();
                     if !core::mem::replace(&mut running, true) {
@@ -1248,6 +1279,10 @@ impl Port {
             // confirm each other; how long a drop is to last there is its `downdelay`.
             let monitor = crate::net::bond::monitor(interface);
             ports::set_linked(interface, running && (monitor.is_none() || sample != Ok(carrier::Sample::Down)));
+            // A PHY that does not answer is asked once a turn, and not for more.
+            if sample.is_ok() {
+                ports::tend(interface);
+            }
             // The bond's client asks for its ports. An administrator can have stopped this
             // one before the cable came.
             if !ports::is_bonded(interface) {
@@ -1289,7 +1324,10 @@ impl Port {
             if core::mem::replace(&mut again, true) {
                 sleep_ms(carrier::CONFIRM_MS);
             }
-            let status = f.phy_status()?;
+            let status = {
+                let _one = MDIO.lock();
+                f.phy_status()?
+            };
             if !status.link() && low.is_none() {
                 low = Some(Low { phy: status, mac: f.read32(TX_MAC_STATUS) });
             }
@@ -1377,6 +1415,31 @@ pub fn set_receive_filter(slot: usize, all: bool, promiscuous: bool) {
     SLOTS[slot].all_multicast.store(all, Ordering::Release);
     SLOTS[slot].promiscuous.store(promiscuous, Ordering::Release);
     with_port(slot, |port| port.write_receive_filter());
+}
+
+/// How many entries the rings for receiving and for sending have.
+pub const RINGS: (u32, u32) = (STD_RING_ENTRIES, SEND_RING_ENTRIES);
+
+impl mii::Registers for &Function {
+    fn read(&mut self, register: u8) -> Result<u16, &'static str> {
+        self.phy_read(register)
+    }
+
+    fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
+        self.phy_write(register, value)
+    }
+}
+
+/// Run `f` on the PHY, from when the port's thread has started the port. Thread context.
+/// The thread reads the speed again afterwards. `ports::with_keeper` calls it, and the
+/// thread alone reads the status beside that.
+pub fn with_phy<R>(slot: usize, f: impl FnOnce(&mut dyn mii::Registers) -> R) -> Option<R> {
+    let slot = SLOTS.get(slot)?;
+    let mut function = slot.function.get()?;
+    let _one = MDIO.lock();
+    let done = f(&mut function);
+    slot.phy_read.store(true, Ordering::Release);
+    Some(done)
 }
 
 pub fn mac_address(slot: usize) -> Option<[u8; 6]> {

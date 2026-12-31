@@ -362,6 +362,14 @@ pub mod rtnetlink {
 pub mod sock_diag {
     pub use super::rtnetlink::answer;
 }
+pub mod genetlink {
+    pub use super::rtnetlink::answer;
+}
+#[allow(dead_code)] // Only the messages are used.
+#[path = "../../../kernel/src/net/ethtool.rs"]
+pub mod ethtool;
+#[path = "../../../kernel/src/net/mii.rs"]
+pub mod mii;
 /// The MTU SIOCSIFMTU set.
 pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);
 /// Set while `lo` is down.

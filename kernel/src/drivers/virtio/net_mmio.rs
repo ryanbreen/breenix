@@ -1306,6 +1306,18 @@ pub fn negotiated_features(unit: usize) -> Option<u64> {
     device(unit).map(|d| d.neg.features)
 }
 
+/// How many entries a receive queue and a transmit queue have.
+pub fn rings(unit: usize) -> Option<(u32, u32)> {
+    let pair = device(unit)?.pairs.first()?;
+    let (receive, send) = (pair.rx.lock().ring.size, pair.tx.lock().queue.size());
+    Some((receive.into(), send.into()))
+}
+
+/// Where the device's registers are.
+pub fn base(unit: usize) -> Option<u64> {
+    device(unit).map(|device| device.base)
+}
+
 /// Get the MAC address
 pub fn mac_address(unit: usize) -> Option<[u8; 6]> {
     device(unit).map(|d| d.mac)
