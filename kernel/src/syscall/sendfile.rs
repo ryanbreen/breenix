@@ -262,27 +262,29 @@ fn send(
 ) -> Result<u64, u64> {
     match (&output.kind, position) {
         (FdKind::Socket(socket), _) => {
-            let mut len = len;
+            let (mut gone, mut len) = (0, len);
             // A datagram socket would send an empty datagram for no bytes.
-            while len != 0 {
+            while gone < len {
                 let mut left = None;
-                let sent = super::socket::socket_send_from(socket, len as usize, nonblock, |at, piece| {
-                    let filled = source.read(at as u64, piece)?;
+                let sent = super::socket::socket_send_from(socket, (len - gone) as usize, nonblock, |at, piece| {
+                    let at = gone + at as u64;
+                    let filled = source.read(at, piece)?;
                     if filled == piece.len() {
                         return Ok(());
                     }
-                    left = Some((at + filled) as u64);
+                    left = Some(at + filled as u64);
                     Err(EIO)
                 });
+                // When the file became shorter, what is left of it goes, which is less each time.
                 match (sent, left) {
-                    (Ok(sent), _) => return Ok(sent as u64),
-                    // The file became shorter before a byte went: send what is
-                    // left of it, which is less each time.
+                    (Ok(sent), None) => return Ok(gone + sent as u64),
+                    (Ok(sent), Some(left)) => (gone, len) = (gone + sent as u64, left),
                     (Err(EIO), Some(left)) => len = left,
+                    (Err(_), _) if gone != 0 => break,
                     (Err(error), _) => return Err(error as u64),
                 }
             }
-            Ok(0)
+            Ok(gone)
         }
         (FdKind::RegularFile(file), Some(position)) => {
             let status = output.status_flags();

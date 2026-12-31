@@ -69,6 +69,24 @@ impl From<ipv6::Addr> for Ip {
     }
 }
 
+/// Whether `message`, of `protocol`, answers what another host sent, so that others decide
+/// how many there are and to whom: ICMP's errors and replies, and TCP's resets and answers
+/// to a SYN. Nothing is told of one that is lost.
+pub fn is_answer(protocol: u8, message: &[u8]) -> bool {
+    const ICMP: u8 = 1;
+    const TCP: u8 = 6;
+    const ICMPV6: u8 = 58;
+    const SYN_ACK: u8 = 0x12;
+    const RST: u8 = 0x04;
+    match protocol {
+        ICMP => message.first().is_some_and(|kind| matches!(kind, 0 | 3..=5 | 11 | 12 | 14)),
+        // The errors are the lower half (RFC 4443 section 2.1), and 129 is an echo reply.
+        ICMPV6 => message.first().is_some_and(|kind| matches!(kind, 0..=127 | 129)),
+        TCP => message.get(13).is_some_and(|flags| flags & RST != 0 || flags & SYN_ACK == SYN_ACK),
+        _ => false,
+    }
+}
+
 impl core::fmt::Debug for Ip {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::net::Ipv6Addr::from(self.as_v6()).fmt(f)

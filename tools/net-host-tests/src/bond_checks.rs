@@ -447,6 +447,22 @@ fn frame4(protocol: u8, ports: [u16; 2], fragment: u16) -> Vec<u8> {
     frame
 }
 
+/// Defect: /proc/net/bonding/ said that nobody knows the speed of a port.
+#[test]
+fn the_text_has_the_speed_of_each_port_and_of_the_bond() {
+    let bond = bond(MACS[0], 1, &[]);
+    let speed = |port| match port {
+        None => Some((1000, true)),
+        Some(0) => Some((100, false)),
+        Some(_) => None,
+    };
+    let mut text = String::new();
+    bond.show(&mut text, true, &|_| interface::name("eth0"), &speed).unwrap();
+    let lines: Vec<_> = text.lines().filter(|line| line.starts_with("Speed") || line.starts_with("Duplex")).collect();
+    let [whole, first, second] = [["Speed: 1000 Mbps", "Duplex: full"], ["Speed: 100 Mbps", "Duplex: half"], ["Speed: Unknown", "Duplex: Unknown"]];
+    assert_eq!(lines, [whole, first, second].concat());
+}
+
 #[test]
 fn a_connection_keeps_to_its_port() {
     const XOR: u32 = 2;

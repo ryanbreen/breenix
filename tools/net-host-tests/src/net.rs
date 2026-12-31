@@ -117,18 +117,20 @@ pub fn net_lock_guard() {}
 #[path = "../../../kernel/src/net/arp_pending.rs"]
 mod arp_pending;
 pub(crate) use arp_pending::flush_arp_pending_packets;
-static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpDatagram>> =
-    spin::Mutex::new(Vec::new());
+#[allow(dead_code)] // `ndisc.rs` uses the rest.
+#[path = "../../../kernel/src/net/neighbors.rs"]
+mod neighbors;
 
 #[path = "arp_pending_checks.rs"]
 mod arp_pending_checks;
 
 mod firewall {
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Seen {}
 }
 /// As much of a packet as an error about it is told by.
 mod ipv4 {
+    pub const PROTOCOL_TCP: u8 = 6;
     pub struct Ipv4Packet {
         pub src_ip: [u8; 4],
     }
@@ -138,7 +140,7 @@ mod ipv4 {
         }
     }
 }
-/// The errors that senders of forwarded packets are told of.
+/// The errors that senders of waiting packets are told of.
 mod icmp {
     pub const ICMP_DEST_UNREACHABLE: u8 = 3;
     pub const HOST_UNREACHABLE: u8 = 1;
@@ -150,12 +152,16 @@ mod icmp {
 mod nd_timer {
     pub fn note(_: Option<u64>) {}
 }
+pub fn monotonic_ns() -> u64 {
+    crate::time::get_monotonic_time() * 1_000_000
+}
 pub fn send_ipv4_to(_: interface::Link, mac: &[u8; 6], packet: &[u8], _foreign: bool) -> Result<(), &'static str> {
     send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum TxError {
+    NoHost,
     NoBufs,
 }
 
@@ -163,18 +169,8 @@ pub enum TxError {
 pub static LOOPBACK_QUEUE_BYTES: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
-std::thread_local! {
-    /// Run once inside the next `send_ethernet`, as another context sending
-    /// meanwhile would.
-    pub static DURING_SEND: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        core::cell::RefCell::new(None);
-}
-
 /// Build the frame on the heap and hand it to the device, as the kernel does.
 pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(), &'static str> {
-    if let Some(during) = DURING_SEND.with(|hook| hook.borrow_mut().take()) {
-        during();
-    }
     let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
         .map_err(|_| "No buffer space available")?;
     transmit_frame(interface::Link::Ethernet(0), &frame)

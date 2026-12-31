@@ -167,7 +167,7 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
                 return Err(ENODEV);
             }
             let entry = arp::entry(link, &ask.ip).ok_or(ENXIO)?;
-            netdevice::arp_answer(arpreq, entry.mac, entry.flags());
+            netdevice::arp_answer(arpreq, entry.mac.ok_or(ENXIO)?, entry.flags());
             Ok(())
         }
         netdevice::SIOCDARP => {
@@ -345,8 +345,10 @@ pub fn proc_net_route() -> Result<String, i32> {
 pub fn proc_net_arp() -> Result<String, i32> {
     let mut out = text(config_rows::ARP)?;
     let names = names();
-    for entry in arp::entries().iter().flatten() {
-        config_rows::arp_row(&mut out, entry.ip, entry.mac, entry.flags(), names.text(entry.link))?;
+    for link in names.links() {
+        for entry in arp::entries(link)? {
+            config_rows::arp_row(&mut out, entry.ip, entry.mac.unwrap_or_default(), entry.flags(), names.text(link))?;
+        }
     }
     Ok(out)
 }

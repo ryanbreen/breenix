@@ -28,6 +28,9 @@ impl NetConfig {
     pub fn is_local(&self, addr: [u8; 4]) -> bool {
         addr[0] == 127 || addr == self.ip_addr
     }
+    pub fn is_broadcast(&self, addr: [u8; 4]) -> bool {
+        is_broadcast_addr(addr)
+    }
     pub fn speaks_as(&self, _: interface::Link) -> [u8; 4] {
         self.ip_addr
     }
@@ -37,6 +40,9 @@ pub fn config() -> NetConfig {
         ip_addr: [10, 0, 2, 15],
         gateway: [10, 0, 2, 2],
     }
+}
+pub fn with_config<R>(ask: impl FnOnce(&NetConfig) -> R) -> R {
+    ask(&config())
 }
 pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_local(addr)

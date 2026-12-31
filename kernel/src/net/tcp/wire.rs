@@ -108,24 +108,24 @@ pub fn pseudo_header(src: Ip, dst: Ip, len: usize) -> u64 {
 /// Whether what goes from `local` to `remote` stays on this host.
 fn is_local(local: Ip, remote: Ip, wish: Wish) -> bool {
     match remote.as_v4() {
-        Some(v4) => net::is_local_addr_in(&net::config(), v4),
+        Some(v4) => net::with_config(|config| config.is_local(v4)),
         None => inet6::here(Some(&local.as_v6()), &remote.as_v6(), wish).is_some(),
     }
 }
 
 /// The local address of a segment sent to `dst`, which IP took for this host.
 pub fn local_of(dst: Ip) -> Ip {
-    dst.as_v4().map_or(dst, |v4| net::local_ip_of_inbound(&net::config(), v4).into())
+    dst.as_v4().map_or(dst, |v4| net::with_config(|config| net::local_ip_of_inbound(config, v4)).into())
 }
 
 /// The MSS this host offers for a connection of `local` with `remote`, which the
 /// path does not change (RFC 8201 section 5.4).
 pub fn local_mss(local: Ip, remote: Ip, wish: Wish) -> u16 {
     if is_local(local, remote, wish) {
-        loopback_mss(net::config().loopback_mtu, remote)
+        loopback_mss(net::with_config(|config| config.loopback_mtu), remote)
     } else {
         let link = net::link_toward(local, remote, wish);
-        link_mss(link, net::config().mtu_by(link), remote)
+        link_mss(link, net::with_config(|config| config.mtu_by(link)), remote)
     }
 }
 
@@ -177,11 +177,12 @@ pub fn source(from: Ip, remote: Ip, wish: Wish) -> Result<Ip, i32> {
     // A connection to the loopback network is made from 127.0.0.1, so its
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
     // to, any 127.x.x.x, which is this connection's remote address.
-    let config = net::config();
-    if from != [0; 4] && !net::is_local_addr_in(&config, from) {
-        return Err(EADDRNOTAVAIL);
-    }
-    config.way(from, v4, wish).map(|way| way.source.into()).ok_or(ENETUNREACH)
+    net::with_config(|config| {
+        if from != [0; 4] && !config.is_local(from) {
+            return Err(EADDRNOTAVAIL);
+        }
+        config.way(from, v4, wish).map(|way| way.source.into()).ok_or(ENETUNREACH)
+    })
 }
 
 /// Hand IP a contiguous segment. False when it refused it.
@@ -195,6 +196,13 @@ pub fn send(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
 /// Whether the device on the way to `dst` has no room for a segment with these `ports`.
 pub fn is_full(src: Ip, dst: Ip, ports: [u8; 4], wish: Wish) -> bool {
     net::is_full(src, dst, ports, wish) && !is_local(src, dst, wish)
+}
+
+/// No answer comes from `dst`: look whether the way to it is still the right one.
+pub fn doubt(src: Ip, dst: Ip, wish: Wish) {
+    if !is_local(src, dst, wish) {
+        net::doubt(src, dst, wish);
+    }
 }
 
 /// Hand the way out to `dst` a head and fragments, when it can gather them.
@@ -227,7 +235,7 @@ pub fn batch_limit(src: Ip, dst: Ip, wish: Wish) -> Option<usize> {
 pub fn send_syn_ack(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         // The SYN's sender is not the next hop where the answer goes another way.
-        let way = net::config().way(src, dst, marks.wish);
+        let way = net::with_config(|config| config.way(src, dst, marks.wish));
         let from = net::current_packet_src().filter(|(link, _)| way.is_none_or(|way| way.link == *link));
         return net::try_send_syn_ack(src, dst, from, marks, segment).is_ok();
     }

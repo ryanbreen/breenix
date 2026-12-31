@@ -282,6 +282,7 @@ pub fn tcp_batch_limit(_: [u8; 4], _: [u8; 4], _: interface::Wish) -> Option<usi
 pub fn is_full(_: ip::Ip, _: ip::Ip, _: [u8; 4], _: interface::Wish) -> bool {
     false
 }
+pub fn doubt(_: ip::Ip, _: ip::Ip, _: interface::Wish) {}
 pub fn send_tcp_fragments(
     _: [u8; 4],
     _: [u8; 4],
@@ -307,7 +308,13 @@ pub struct Config {
 pub fn config() -> Config {
     Config { ip_addr: LOCAL, mtu: 1500, loopback_mtu: 65536 }
 }
+pub fn with_config<R>(ask: impl FnOnce(&Config) -> R) -> R {
+    ask(&config())
+}
 impl Config {
+    pub fn is_local(&self, addr: [u8; 4]) -> bool {
+        addr == self.ip_addr
+    }
     pub fn mtu_by(&self, _: interface::Link) -> u16 {
         self.mtu
     }
@@ -318,9 +325,6 @@ impl Config {
 }
 pub fn link_toward(_: ip::Ip, _: ip::Ip, _: interface::Wish) -> interface::Link {
     interface::Link::Ethernet(0)
-}
-pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
-    addr == config.ip_addr
 }
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst

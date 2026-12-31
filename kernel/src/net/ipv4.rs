@@ -370,19 +370,16 @@ fn handle_ipv4_packet(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnO
 /// reason it is discarded.
 fn deliver(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnOnce()) -> Result<Handled, Mib> {
     let local_delivery = by == By::Loopback;
-    let config = super::config();
     // What no other host can have sent: to or from 127/8, or from a group or
     // everybody (RFC 1122 section 3.2.1.3), or from this host, which hears itself
     // by loopback alone. One without an address yet asks all others.
-    let forged = match ip.src_ip {
+    let forged = || match ip.src_ip {
         [0, 0, 0, 0] => ip.dst_ip != [255; 4] && !is_multicast(ip.dst_ip),
         from => {
-            is_multicast(from)
-                || super::is_local_addr_in(&config, from)
-                || super::is_broadcast_addr_in(&config, from)
+            is_multicast(from) || super::with_config(|config| config.is_local(from) || config.is_broadcast(from))
         }
     };
-    if !local_delivery && (forged || ip.dst_ip[0] == 127) {
+    if !local_delivery && (ip.dst_ip[0] == 127 || forged()) {
         return Err(Mib::IpInAddrErrors);
     }
     // Reject corrupt headers before DHCP can configure an address.
@@ -410,11 +407,11 @@ fn deliver(ip: &Ipv4Packet, by: By, pass: &mut Pass, on_tcp: impl FnOnce()) -> R
                     return Err(Mib::IpInAddrErrors);
                 }
                 let ip = Ipv4Packet { link, ..ip };
-                return lost(on_its_way(&config, &ip, by, pass, &mut journey, || super::tcp::handle_tcp(&ip, ip.payload)));
+                return lost(on_its_way(&ip, by, pass, &mut journey, || super::tcp::handle_tcp(&ip, ip.payload)));
             }
         }
     }
-    on_its_way(&config, ip, by, pass, &mut journey, on_tcp)
+    on_its_way(ip, by, pass, &mut journey, on_tcp)
 }
 
 /// A packet that is not as it came cannot be offered again as it came: one whose
@@ -433,25 +430,24 @@ fn join(ip: &Ipv4Packet, by: By, pass: &mut Pass) -> Result<Handled, Mib> {
 
 /// `deliver`, for a packet whose destination is settled.
 fn on_its_way(
-    config: &super::NetConfig,
     ip: &Ipv4Packet,
     by: By,
     pass: &mut Pass,
     journey: &mut Journey,
     on_tcp: impl FnOnce(),
 ) -> Result<Handled, Mib> {
-    let to_many = super::is_broadcast_addr_in(config, ip.dst_ip)
-        || is_multicast(ip.dst_ip) && igmp::joined(ip.link, ip.dst_ip);
+    let (own, everybody) = super::with_config(|config| (config.is_local(ip.dst_ip), config.is_broadcast(ip.dst_ip)));
+    let to_many = everybody || is_multicast(ip.dst_ip) && igmp::joined(ip.link, ip.dst_ip);
 
     // Check if this packet is for us (accept our IP or loopback addresses)
-    if !super::is_local_addr_in(config, ip.dst_ip) && !to_many {
+    if !own && !to_many {
         if by != By::Frame || !firewall::forwards(false) {
             return Err(Mib::IpInAddrErrors);
         }
         if ip.is_fragment() && firewall::joins() {
             return join(ip, by, pass);
         }
-        return Err(forward::forward4(config, ip, pass, journey));
+        return Err(forward::forward4(&super::config(), ip, pass, journey));
     }
 
     if ip.is_fragment() {
@@ -466,8 +462,8 @@ fn on_its_way(
     if options.is_routed() && by != By::Loopback {
         return Err(Mib::IpInDiscards);
     }
-    let at = if to_many { config.speaks_as(ip.link) } else { ip.dst_ip };
-    let options = options.arrived(at, |addr| config.is_local(addr), super::since_midnight());
+    let at = if to_many { super::with_config(|config| config.speaks_as(ip.link)) } else { ip.dst_ip };
+    let options = options.arrived(at, super::is_local_addr, super::since_midnight());
     // Its records are this host's to fill in, in a copy.
     let mut whole = Vec::new();
     whole.try_reserve_exact(ip.bytes.len()).map_err(|_| Mib::IpInDiscards)?;

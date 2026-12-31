@@ -19,7 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::{arp, inet6, NetConfig, Toward, TxError, Way};
+use super::{inet6, NetConfig, Toward, TxError, Way};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -224,14 +224,13 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         tell(&now, REDIRECT, u32::from_be_bytes(next_hop), pass.answer());
     }
     let Ok(packets) = cut4(now, most) else { return Mib::IpOutDiscards };
-    if let Some(mac) = super::neighbor_mac(cfg, link, &next_hop) {
+    if let Some(mac) = super::neighbor_mac(link, &next_hop) {
         let sent = packets.iter().try_for_each(|packet| super::send_ipv4_to(link, &mac, packet, true));
         return if sent.is_ok() { Mib::IpForwDatagrams } else { Mib::IpOutDiscards };
     }
     // As much as an error returns.
     let quote = quote(came, 576 - 28, pass);
     let queued = quote.is_some() && arp_pending::enqueue_arp_pending(link, next_hop, packets, true, quote).is_ok();
-    let _ = arp::request(link, &next_hop);
     if queued { Mib::IpForwDatagrams } else { Mib::IpOutDiscards }
 }
 

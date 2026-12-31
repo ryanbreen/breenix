@@ -23,7 +23,7 @@ use super::router6::{self, Hop};
 use super::{arp, bond, control, inet6, ndisc, notices, ports, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
-    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
+    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, ENOMEM, EOPNOTSUPP,
 };
 
 /// The flag of a link whose carrier is there, which 16 bits do not hold.
@@ -127,7 +127,7 @@ pub fn everything() -> Result<Vec<Row>, i32> {
     list_links(false, &mut |row| add(Row::Link(row)));
     list_addresses(0, 0, 0, &mut |row| add(Row::Address(row)));
     list_routes(0, 0, &mut |row| add(Row::Route(row)))?;
-    list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) });
+    list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) })?;
     if failed { Err(ENOBUFS) } else { Ok(rows) }
 }
 
@@ -224,14 +224,18 @@ fn refusal((errno, why): bonding::Refused) -> Refusal {
 }
 
 /// The options that `ask` has for a bond, in its order.
-fn bond_options(ask: &LinkRequest) -> Vec<bonding::Change> {
-    ask.options.iter().flatten().copied().collect()
+fn bond_options(ask: &LinkRequest) -> Result<Vec<bonding::Change>, i32> {
+    let options = ask.options.iter().flatten().copied();
+    let mut list = Vec::new();
+    list.try_reserve_exact(options.clone().count()).map_err(|_| ENOMEM)?;
+    list.extend(options);
+    Ok(list)
 }
 
 /// Make the bond that `ask` describes, and set what else it asks for.
 fn make_bond(ask: &LinkRequest) -> Result<(), Refusal> {
     let name = ask.name.unwrap_or([0; interface::IFNAMSIZ]);
-    let link = bond::make(&name, &bond_options(ask)).map_err(refusal)?;
+    let link = bond::make(&name, &bond_options(ask)?).map_err(refusal)?;
     // There is none that is half as it was asked for.
     set(&LinkRequest { index: link.index(), name: None, sort: Sort::Any, ..*ask }, link).inspect_err(|_| {
         let _ = bond::remove(link);
@@ -257,7 +261,7 @@ fn set_link(request: &Request) -> Result<(), Refusal> {
 fn set(ask: &LinkRequest, link: Link) -> Result<(), Refusal> {
     match ask.sort {
         Sort::Any => {}
-        Sort::Bond => bond::change(link, &bond_options(ask)).map_err(refusal)?,
+        Sort::Bond => bond::change(link, &bond_options(ask)?).map_err(refusal)?,
         _ => return Err(unsupported("Only a bond's options can be set here")),
     }
     let devices = control::devices();
@@ -751,22 +755,24 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
             row.write(answer, request);
             found = true;
         }
-    });
+    })?;
     if one.is_some() && !found { Err(ENOENT.into()) } else { Ok(()) }
 }
 
 /// The neighbors of `family`, 0 for each.
-fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
-    let four = arp::entries().into_iter().flatten().map(|entry| NeighborRow {
-        index: entry.link.index(),
-        ip: entry.ip.into(),
-        mac: Some(entry.mac),
-        state: if entry.flags() & netdevice::ATF_PERM != 0 { ndisc::NUD_PERMANENT } else { ndisc::NUD_REACHABLE },
-        router: false,
-    });
-    four.filter(|_| family != AF_INET6).for_each(&mut *each);
+fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) -> Result<(), i32> {
+    for link in control::names().links().filter(|_| family != AF_INET6) {
+        let four = arp::entries(link)?.into_iter().map(|entry| NeighborRow {
+            index: link.index(),
+            ip: entry.ip.into(),
+            mac: entry.mac,
+            state: ndisc::nud(entry.state),
+            router: false,
+        });
+        four.for_each(&mut *each);
+    }
     for link in control::names().links().filter(|link| family != AF_INET && *link != Link::Loopback) {
-        let six = inet6::neighbors(link).into_iter().flatten().map(|entry| NeighborRow {
+        let six = inet6::neighbors(link)?.into_iter().map(|entry| NeighborRow {
             index: link.index(),
             ip: entry.addr.into(),
             mac: entry.mac,
@@ -775,6 +781,7 @@ fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
         });
         six.for_each(&mut *each);
     }
+    Ok(())
 }
 
 fn new_neighbor(request: &Request) -> Result<(), Refusal> {
