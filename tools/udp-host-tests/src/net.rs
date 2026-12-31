@@ -18,6 +18,12 @@ pub mod firewall;
 pub mod answers;
 #[path = "../../test-support/no_forward.rs"]
 pub mod forward;
+/// IPv4's neighbors are net-host-tests'.
+pub mod arp {
+    pub fn run_due() -> Option<u64> {
+        None
+    }
+}
 #[path = "../../test-support/no_arp_pending.rs"]
 pub mod arp_pending;
 impl TxError {

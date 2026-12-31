@@ -438,6 +438,29 @@ fn a_neighbor_is_resolved_then_confirmed_then_forgotten() {
     assert_eq!((sent.len(), sent[0].0), (1, [0x33, 0x33, 0xff, 0, 0, 9]));
 }
 
+/// Defect: TCP waited out the time for which a neighbor counts as reachable, and for its
+/// check, when the neighbor had got another hardware address.
+#[test]
+fn a_neighbor_that_tcp_gets_no_answer_through_is_asked_at_once() {
+    let _serial = serial();
+    fresh();
+    let sk = socket();
+    send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
+    resolve_peer();
+    frames();
+    for ask in [1, 0] {
+        inet6::doubt(&OWN, &PEER, None.into());
+        after(0);
+        let sent = frames();
+        assert_eq!(sent.len(), ask);
+        assert!(sent.iter().all(|sent| (sent.0, sent.1[40]) == (PEER_MAC, 135)));
+    }
+    let new = [2, 0, 0, 0, 0, 0x66];
+    arrive_icmp(PEER, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, new)));
+    send(&sk, &numbered(9), Some(at(PEER, ETH)), None).unwrap();
+    assert_eq!(numbers(&frames(), new), [9]);
+}
+
 #[test]
 fn a_flood_of_neighbors_does_not_displace_one_in_use() {
     let _serial = serial();

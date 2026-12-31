@@ -345,14 +345,15 @@ const DEFER_AGAIN_MS: u64 = 1_000;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
 const RTO_INITIAL_MS: u64 = 1_000;
-/// The floor of a computed timeout: RFC 6298 2.4's one second.
-const RTO_MIN_MS: u64 = 1_000;
+/// The least that a timeout goes beyond the smoothed round trip. RFC 6298 2.4 rounds all of
+/// it up to a second. Linux documents 200 ms (ip-sysctl's `tcp_rto_min_us`), which is about
+/// as long as a peer holds an acknowledgement back.
+const RTO_MIN_MS: u64 = 200;
 /// The timeout data transmission starts with when the handshake's own timer
 /// expired (RFC 6298 5.7).
 const RTO_AFTER_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
 /// RFC 6298 2.5 allows a ceiling of 60 seconds or more.
 const RTO_MAX_MS: u64 = 120_000;
-const RTO_GRANULARITY_MS: u64 = 1;
 /// The timeouts in a row that may pass before a connection, or one still
 /// opening, is given up (R2 of RFC 9293 3.8.3).
 pub(crate) const MAX_RETRIES: u32 = 15;
@@ -2415,8 +2416,8 @@ impl TcpConnection {
 
     /// Ask for a tail loss probe in two round trips (RFC 8985 section 7.2). When
     /// the last segments of a flight are lost, nothing arrives behind them to
-    /// say so, and without it they wait for the retransmission timer, at least
-    /// a second.
+    /// say so, and without it they wait for the retransmission timer. Where that would be
+    /// over first, the probe goes at that time and in its place.
     fn arm_probe(&mut self) {
         let wanted = self.sack_permitted
             && self.srtt_ms >= PROBE_FROM_MS
@@ -2428,7 +2429,8 @@ impl TcpConnection {
             && self.retries == 0;
         self.probe_deadline_ms = wanted.then(|| {
             let lone = self.data_in_flight() <= usize::from(self.mss);
-            now_ms() + 2 * self.srtt_ms + if lone { PROBE_LONE_MS } else { 0 }
+            let timeout = if self.rtx_deadline_ms == 0 { now_ms() + self.rto_ms } else { self.rtx_deadline_ms };
+            (now_ms() + 2 * self.srtt_ms + if lone { PROBE_LONE_MS } else { 0 }).min(timeout)
         });
     }
 
@@ -2720,8 +2722,7 @@ impl TcpConnection {
             self.rttvar_ms = (3 * self.rttvar_ms + delta) / 4;
             self.srtt_ms = ((7 * self.srtt_ms + rtt) / 8).max(1);
         }
-        self.rto_ms = (self.srtt_ms + (4 * self.rttvar_ms).max(RTO_GRANULARITY_MS))
-            .clamp(RTO_MIN_MS, RTO_MAX_MS);
+        self.rto_ms = (self.srtt_ms + (4 * self.rttvar_ms).max(RTO_MIN_MS)).min(RTO_MAX_MS);
     }
 
     /// True while something sent awaits its acknowledgement, the peer's window
@@ -2757,14 +2758,15 @@ impl TcpConnection {
     /// Run the timers that are due. `tx_available` keeps whether the send pool has
     /// frames, once somebody has asked.
     fn run_due(&mut self, now: u64, tx_available: &mut Option<bool>) {
+        // A probe starts the retransmission timer again (RFC 8985 section 7.3).
+        if self.probe_deadline_ms.is_some_and(|deadline| now >= deadline) && !self.send_probe() {
+            self.probe_deadline_ms = Some(self.quarter_round_trip());
+        }
         if self.rtx_deadline_ms != 0 && now >= self.rtx_deadline_ms {
             self.retransmit_timeout(now);
         }
         if self.late_deadline_ms.is_some_and(|deadline| now >= deadline) {
             self.count_late_as_lost();
-        }
-        if self.probe_deadline_ms.is_some_and(|deadline| now >= deadline) && !self.send_probe() {
-            self.probe_deadline_ms = Some(self.quarter_round_trip());
         }
         if self.ack_deadline_ms.is_some_and(|deadline| now >= deadline) {
             self.ack_deadline_ms = None;
@@ -2809,7 +2811,10 @@ impl TcpConnection {
             TIMEOUT_ABORTS.fetch_add(1, Ordering::Relaxed);
             self.error = Some(ETIMEDOUT);
             self.close_now();
-        } else if handshake {
+            return;
+        }
+        wire::doubt(self.id.local_ip, self.id.remote_ip, self.marks.wish);
+        if handshake {
             self.resend_syn(now);
         } else if self.send_window == 0 && !self.tx_buffer.is_empty() {
             self.probe_window(now);

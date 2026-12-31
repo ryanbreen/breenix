@@ -760,7 +760,13 @@ fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
         index: entry.link.index(),
         ip: entry.ip.into(),
         mac: Some(entry.mac),
-        state: if entry.flags() & netdevice::ATF_PERM != 0 { ndisc::NUD_PERMANENT } else { ndisc::NUD_REACHABLE },
+        state: match entry.state() {
+            arp::State::Reachable { .. } => ndisc::NUD_REACHABLE,
+            arp::State::Stale => ndisc::NUD_STALE,
+            arp::State::Delay { .. } => ndisc::NUD_DELAY,
+            arp::State::Probe { .. } => ndisc::NUD_PROBE,
+            arp::State::Permanent => ndisc::NUD_PERMANENT,
+        },
         router: false,
     });
     four.filter(|_| family != AF_INET6).for_each(&mut *each);

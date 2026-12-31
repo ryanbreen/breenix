@@ -197,6 +197,13 @@ pub fn is_full(src: Ip, dst: Ip, ports: [u8; 4], wish: Wish) -> bool {
     net::is_full(src, dst, ports, wish) && !is_local(src, dst, wish)
 }
 
+/// No answer comes from `dst`: look whether the way to it is still the right one.
+pub fn doubt(src: Ip, dst: Ip, wish: Wish) {
+    if !is_local(src, dst, wish) {
+        net::doubt(src, dst, wish);
+    }
+}
+
 /// Hand the way out to `dst` a head and fragments, when it can gather them.
 pub fn send_fragments(
     src: Ip,

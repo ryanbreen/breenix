@@ -150,6 +150,9 @@ mod icmp {
 mod nd_timer {
     pub fn note(_: Option<u64>) {}
 }
+pub fn monotonic_ns() -> u64 {
+    crate::time::get_monotonic_time() * 1_000_000
+}
 pub fn send_ipv4_to(_: interface::Link, mac: &[u8; 6], packet: &[u8], _foreign: bool) -> Result<(), &'static str> {
     send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet)
 }

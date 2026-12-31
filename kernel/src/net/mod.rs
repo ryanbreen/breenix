@@ -221,6 +221,17 @@ fn resolved(src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> bool {
     }
 }
 
+/// TCP's packets from `src` to `dst`, another host, seem to get lost. The neighbor on their
+/// way may have another hardware address by now, so it is asked (RFC 1122 section 2.3.2.1).
+pub(super) fn doubt(src: ip::Ip, dst: ip::Ip, wish: Wish) {
+    let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) else {
+        return inet6::doubt(&src.as_v6(), &dst.as_v6(), wish);
+    };
+    if let Some(Way { link, toward: Toward::Next(hop), .. }) = config().way(src, dst, wish) {
+        arp::doubt(link, &hop);
+    }
+}
+
 /// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
 /// end of a TUN has none, and 0 stands for it.
 fn neighbor_mac(cfg: &NetConfig, link: interface::Link, ip: &[u8; 4]) -> Option<[u8; 6]> {

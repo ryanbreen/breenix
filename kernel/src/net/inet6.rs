@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering
 
 use super::config_rows::{self, Inet6Row};
 use super::counters::{self, Mib};
+use super::arp;
 use super::arp_pending::{self, Forwarded};
 use super::firewall::{self, Goes, Journey, Pass, Seen, Stopped};
 use super::fragment6::{self, Fragment, Packets};
@@ -616,7 +617,8 @@ pub fn run_due() -> Option<u64> {
                 first.iter().for_each(|first| report_late(first));
             }
             None => {
-                let others = igmp::run_due().into_iter().chain(arp_pending::run_due()).chain(bond::run_due());
+                let others = igmp::run_due().into_iter().chain(arp_pending::run_due()).chain(arp::run_due());
+                let others = others.chain(bond::run_due());
                 return next.into_iter().chain(late).chain(others).min();
             }
         }
@@ -948,6 +950,17 @@ pub fn pass_on(
     }
     packets.forwarded = Some(quote().ok_or(TxError::NoBufs)?);
     send_on(link, dst, packets, false)
+}
+
+/// Packets from `src` to `dst` seem to get lost: ask the neighbor on their way whether it
+/// is still there.
+pub fn doubt(src: &Addr, dst: &Addr, wish: Wish) {
+    let now = now_ms();
+    let due = with_link(way(Some(src), dst, wish), |nd| {
+        nd.doubt(dst, now);
+        nd.next_due()
+    });
+    nd_timer::note(due.flatten());
 }
 
 /// Send `packets`, which need not be from this host, by `link`, for a socket

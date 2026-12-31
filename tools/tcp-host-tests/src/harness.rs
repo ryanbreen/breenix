@@ -23,6 +23,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 static CLOCK_MS: AtomicU64 = AtomicU64::new(0);
 static REFUSE: AtomicBool = AtomicBool::new(false);
 static FULL: AtomicBool = AtomicBool::new(false);
+/// How often TCP doubted the way to a peer.
+pub static DOUBTS: AtomicU64 = AtomicU64::new(0);
 static WIRE: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
 /// The largest TCP payload the route's device segments in one batch, if
 /// the route has segmentation offload (by default it has not).

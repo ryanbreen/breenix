@@ -777,6 +777,16 @@ impl Ndisc {
         self.find(&hop)?.used_at(now, sends)
     }
 
+    /// Packets to `dst` seem to get lost: ask the neighbor that they go to now.
+    pub fn doubt(&mut self, dst: &Addr, now: u64) {
+        let hop = self.next_hop(dst, now);
+        if let Some(neighbor) = hop.and_then(|hop| self.find(&hop)) {
+            if matches!(neighbor.state, State::Reachable { .. } | State::Stale | State::Delay { .. }) {
+                neighbor.state = State::Probe { sent: 0, due: now };
+            }
+        }
+    }
+
     /// Handle `message`, a router's advertisement in `ip`. `random` makes the
     /// probes of new addresses.
     pub fn router_advertised(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64, random: [u64; 2]) {

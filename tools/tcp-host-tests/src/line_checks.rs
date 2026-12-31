@@ -7,6 +7,7 @@
 use crate::harness::{self, Flow};
 use crate::net::tcp;
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 struct Line {
@@ -297,7 +298,7 @@ fn deliver_without(port: u16, lens: &[usize], lost: &[usize], refuse: bool) -> u
 }
 
 /// Whichever segments of a flight are lost, and however short some are, their
-/// repairs do not wait for the retransmission timer, a second or more, as long
+/// repairs do not wait for the retransmission timer, 200 ms or more, as long
 /// as one of them arrived. Nor do they when IP output refuses them at first.
 #[test]
 fn no_losses_of_a_flight_wait_for_the_retransmission_timer() {
@@ -335,6 +336,35 @@ fn a_short_answer_never_waits_for_the_retransmission_timer() {
         assert!(run.dropped > 1 || run.timeouts == 0 && run.ms < 400, "seed {seed}: {run:?}");
     }
     assert!(lost > 20, "{lost} of 100 lost a segment");
+}
+
+/// Defect: the timeout came before the probe where a flight of one segment allows for a
+/// delayed acknowledgement, and set the congestion window back to one segment.
+#[test]
+fn a_probe_goes_no_later_than_the_timeout_and_in_its_place() {
+    let _serial = harness::lock(16_000_000);
+    let (flow, _) = Flow::connect_over(42_501, 30, true);
+    flow.write(100);
+    harness::advance(30);
+    flow.ack(flow.data_start.wrapping_add(100));
+    flow.sent();
+    flow.write(100);
+    let first = flow.sent();
+    let before = flow.info();
+    harness::set_clock(before.rtx_deadline_ms);
+    tcp::run_timers();
+    assert_eq!(flow.sent()[0].seq, first[0].seq);
+    let after = flow.info();
+    assert_eq!((after.rto_ms, after.cwnd), (before.rto_ms, before.cwnd));
+    assert_eq!(after.rtx_deadline_ms, before.rtx_deadline_ms + before.rto_ms);
+    // Nobody answers that either, so the neighbor on the way is asked.
+    let doubts = harness::DOUBTS.load(Ordering::SeqCst);
+    harness::set_clock(after.rtx_deadline_ms);
+    tcp::run_timers();
+    assert_eq!(flow.info().rto_ms, 2 * before.rto_ms);
+    assert!(harness::DOUBTS.load(Ordering::SeqCst) > doubts);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    flow.sent();
 }
 
 /// All connections together may grow by two megabytes, and what one gave back
