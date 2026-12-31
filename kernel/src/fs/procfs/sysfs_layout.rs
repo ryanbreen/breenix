@@ -37,6 +37,7 @@
 //!   a sleep state has no `power/wakeup` file; Breenix has no sleep states.
 //! - The block devices: `sysfs_block.rs`. The network interfaces: `sysfs_net.rs`.
 //!   The HID devices that programs read themselves: `sysfs_hid.rs`.
+//!   The devices on the USB: `sysfs_usb.rs`.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
@@ -62,6 +63,9 @@ pub use net::{Bond, Interface, Net, Tunnel};
 #[path = "sysfs_hid.rs"]
 mod hid;
 pub use hid::{Device as HidDevice, Hid};
+#[path = "sysfs_usb.rs"]
+mod usb;
+pub use usb::{Device as UsbDevice, Usb};
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
@@ -158,6 +162,7 @@ pub enum Node {
     Storage(Storage),
     Net(Net),
     Hid(Hid),
+    Usb(Usb),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -230,6 +235,8 @@ pub trait Facts {
     fn interfaces(&self, each: &mut dyn FnMut(&Interface<'_>));
     /// Each HID device that has a `/dev/hidrawN`.
     fn hid_devices(&self, each: &mut dyn FnMut(&HidDevice<'_>)) -> Result<(), i32>;
+    /// Each device on the USB.
+    fn usb_devices(&self, each: &mut dyn FnMut(&UsbDevice<'_>)) -> Result<(), i32>;
 }
 
 const CPU_LISTS: [(&str, CpuList); 5] = [
@@ -336,12 +343,14 @@ impl Node {
         ) || matches!(self, Self::Storage(storage) if storage.directory())
             || matches!(self, Self::Net(net) if net.directory())
             || matches!(self, Self::Hid(hid) if hid.directory())
+            || matches!(self, Self::Usb(usb) if usb.directory())
     }
 
     pub fn link(self) -> bool {
         matches!(self, Self::Storage(storage) if storage.link())
             || matches!(self, Self::Net(net) if net.link())
             || matches!(self, Self::Hid(hid) if hid.link())
+            || matches!(self, Self::Usb(usb) if usb.link())
     }
 
     /// Where a link leads, from the directory it is in.
@@ -350,6 +359,7 @@ impl Node {
             Self::Storage(storage) => storage.target(facts),
             Self::Net(net) => net.target(facts),
             Self::Hid(hid) => hid.target(facts),
+            Self::Usb(usb) => usb.target(facts),
             _ => Err(ENOENT),
         }
     }
@@ -403,6 +413,7 @@ impl Node {
             Self::Storage(storage) => storage.inode(),
             Self::Net(net) => net.inode(),
             Self::Hid(hid) => hid.inode(),
+            Self::Usb(usb) => usb.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
@@ -433,6 +444,9 @@ impl Node {
             (Class, "hidraw") => Some(Hid(hid::Hid::Class)),
             (Devices, "hid") => Some(Hid(hid::Hid::Devices)),
             (Hid(hid), _) => hid.child(name, facts).map(Hid),
+            (Root, "bus") => Some(Usb(usb::Usb::Buses)),
+            (Devices, "usb") => Some(Usb(usb::Usb::Devices)),
+            (Usb(usb), _) => usb.child(name, facts).map(Usb),
             (Class, "watchdog") => Some(WatchdogClass),
             (WatchdogClass, "watchdog0") => Some(Watchdog),
             (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
@@ -483,7 +497,7 @@ impl Node {
         };
         match self {
             Node::Root => {
-                for name in ["devices", "kernel", "class", "block", "dev"] {
+                for name in ["devices", "kernel", "class", "block", "dev", "bus"] {
                     push(format_args!("{name}"))?;
                 }
             }
@@ -516,10 +530,12 @@ impl Node {
                 push(format_args!("net"))?;
                 push(format_args!("virtual"))?;
                 push(format_args!("hid"))?;
+                push(format_args!("usb"))?;
             }
             Node::Storage(storage) => storage.list(facts, &mut push)?,
             Node::Net(net) => net.list(facts, &mut push)?,
             Node::Hid(hid) => hid.list(facts, &mut push)?,
+            Node::Usb(usb) => usb.list(facts, &mut push)?,
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
@@ -592,7 +608,11 @@ impl Node {
 
     /// The contents of a file that is no text. The others have `read`.
     pub fn bytes(self, facts: &dyn Facts) -> Option<Result<Vec<u8>, i32>> {
-        if let Self::Hid(hid) = self { hid.bytes(facts) } else { None }
+        match self {
+            Self::Hid(hid) => hid.bytes(facts),
+            Self::Usb(usb) => usb.bytes(facts),
+            _ => None,
+        }
     }
 
     /// A file's contents; EISDIR for a directory.
@@ -631,6 +651,7 @@ impl Node {
             Node::Storage(storage) => storage.read(facts, out),
             Node::Net(net) => net.read(facts, out),
             Node::Hid(hid) => hid.read(facts, out),
+            Node::Usb(usb) => usb.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
             // The one clock that the time of day and the monotonic time are read from.
             Node::Clock(_) => line(out, format_args!("{CLOCK}")),

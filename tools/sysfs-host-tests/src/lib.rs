@@ -14,6 +14,7 @@ mod sysfs_layout;
 mod block;
 mod hid;
 mod net;
+mod usb;
 
 use sysfs_layout::{
     huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, RtcFacts, WatchdogFacts, BLOCK_SIZE,
@@ -63,6 +64,10 @@ impl Facts for Fixture {
     }
     fn hid_devices(&self, each: &mut dyn FnMut(&sysfs_layout::HidDevice<'_>)) -> Result<(), i32> {
         hid::devices().iter().for_each(each);
+        Ok(())
+    }
+    fn usb_devices(&self, each: &mut dyn FnMut(&sysfs_layout::UsbDevice<'_>)) -> Result<(), i32> {
+        usb::devices().iter().for_each(each);
         Ok(())
     }
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize)) {
@@ -153,7 +158,7 @@ fn k62_rtc_class_without_a_time_an_alarm_or_a_clock() {
 #[test]
 fn k63_watchdog_class_files() {
     let mut facts = machine();
-    assert_eq!(list("/sys", &facts), ["devices", "kernel", "class", "block", "dev"]);
+    assert_eq!(list("/sys", &facts), ["devices", "kernel", "class", "block", "dev", "bus"]);
     assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc", "block", "net", "hidraw"]);
     assert_eq!(list("/sys/class/watchdog", &facts), ["watchdog0"]);
     let dir = "/sys/class/watchdog/watchdog0";

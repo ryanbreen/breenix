@@ -16,6 +16,7 @@ pub enum Node {
     DevBus,
     UsbRoot,
     Controller,
+    /// A USB device's node, which `drivers::usbfs` opens.
     Descriptors(u8),
 }
 
@@ -78,13 +79,6 @@ impl Node {
                     device.describe(&mut out, index + 1).map_err(oom)?;
                 }
                 Ok(out.finish().into_bytes())
-            }
-            Self::Descriptors(n) => {
-                let device = xhci::usb_device(n).ok_or(-19)?;
-                let mut raw = Vec::new();
-                raw.try_reserve_exact(device.raw.len()).map_err(oom)?;
-                raw.extend_from_slice(&device.raw);
-                Ok(raw)
             }
             _ => Err(-21),
         }
