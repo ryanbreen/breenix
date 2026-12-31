@@ -36,7 +36,9 @@ impl IpcFile for Directory {
         let device = super::lookup(self.folder.device).map_or(0, |device| device.device_type.inode());
         let entries = [(self.folder.ino, 4u8, "."), (1, 4, ".."), (device, 2, self.folder.entry)];
         let mut position = self.position.lock();
+        // An entry takes 19 bytes and its name, whose longest is `events`, rounded up to 8.
         let mut bytes = alloc::vec::Vec::new();
+        bytes.try_reserve_exact(entries.len() * 32).map_err(|_| ENOMEM as u64)?;
         let mut next = *position;
         for &(ino, kind, name) in entries.iter().skip(*position) {
             let size = (19 + name.len() + 1 + 7) & !7;

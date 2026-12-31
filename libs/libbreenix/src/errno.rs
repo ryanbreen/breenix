@@ -136,6 +136,8 @@ pub enum Errno {
     ERESTART = 85,
     /// Value too large for its type
     EOVERFLOW = 75,
+    /// The descriptor is not in a state for the call
+    EBADFD = 77,
     /// Too many users
     EUSERS = 87,
     /// Not a socket
@@ -238,6 +240,7 @@ impl Errno {
             64 => Errno::ENONET,
             71 => Errno::EPROTO,
             75 => Errno::EOVERFLOW,
+            77 => Errno::EBADFD,
             85 => Errno::ERESTART,
             87 => Errno::EUSERS,
             88 => Errno::ENOTSOCK,

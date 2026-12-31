@@ -147,7 +147,7 @@ impl Hid {
                 render(format_args!("../../devices/hid/{}/hidraw/{}", directory(device)?, node(device)?))
             }),
             Self::Parent(_) => render(format_args!("../..")),
-            Self::Subsystem(_) => render(format_args!("../../../../../class/hidraw")),
+            Self::Subsystem(_) => render(format_args!("../../../{}class/hidraw", "../../")),
             _ => Err(ENOENT),
         }
     }

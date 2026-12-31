@@ -623,7 +623,7 @@ impl Table {
 
 /// A host check has a table for each test.
 #[cfg(test)]
-#[path = "../../../../tools/test-support/path_cache_table.rs"]
+#[path = "../../../../tools/vfs-host-tests/src/path_cache_table.rs"]
 mod table;
 #[cfg(test)]
 use table::Table;
