@@ -1730,7 +1730,7 @@ pub(super) fn send_tcp_fragments(
         return Err(BatchError::Unavailable);
     }
     let dst_mac = arp::lookup(link, &next, true).ok_or(BatchError::Unavailable)?;
-    if !own {
+    if !own && !marks.wish.foreign {
         return Err(BatchError::Refused);
     }
     let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();

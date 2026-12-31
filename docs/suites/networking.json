@@ -525,6 +525,10 @@
           "title": "SO_BROADCAST starts 0 and reads back set"
         },
         {
+          "id": "ip-transparent",
+          "title": "With IP_TRANSPARENT a socket binds to another host's address and sends and connects from it"
+        },
+        {
           "id": "enoprotoopt-get",
           "title": "getsockopt of an unknown option fails with ENOPROTOOPT"
         },

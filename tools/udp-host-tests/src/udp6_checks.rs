@@ -11,6 +11,7 @@ use crate::net::ip::{Bound, Ip};
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload, LOOPBACK, UNSPECIFIED};
 use crate::net::udp::try_build_udp6_packet;
 use crate::net::{icmpv6, inet6};
+use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::control::{Control6, PktInfo6};
 use crate::socket::object::{RecvMsg, SendMsg, Socket, SocketProto};
@@ -117,6 +118,38 @@ fn datagrams_cross_this_host_with_their_ancillary_data() {
     }
     assert_eq!((int(256), int(-2), Control6::byte(&[0; 3])), (Err(EINVAL), Err(EINVAL), Err(EINVAL)));
     assert!(frames().is_empty(), "nothing left the host");
+}
+
+/// IPV6_TRANSPARENT: a socket at another host's address sends from it, to this host too.
+/// A link-local address stays the link's own.
+#[test]
+fn a_transparent_socket_may_be_at_another_hosts_address() {
+    let _serial = serial();
+    fresh();
+    known_peer();
+    let other = [0x20, 1, 0xd, 0xb8, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let sk = udp6();
+    let bind = |addr, scope_id| sk.ops().bind(&sk, &at(addr, 0, scope_id));
+    EUID.set(1000);
+    let refused = set(&sk, IPV6_TRANSPARENT, 1);
+    EUID.set(0);
+    assert_eq!((refused, bind(other, 0)), (Err(EPERM), Err(EADDRNOTAVAIL)));
+    set(&sk, IPV6_TRANSPARENT, 1).unwrap();
+    assert_eq!(get(&sk, IPV6_TRANSPARENT), Ok(1));
+    assert_eq!((bind(PEER, ETH), bind(ipv6::ALL_NODES, ETH)), (Err(EADDRNOTAVAIL), Err(EINVAL)));
+    bind(other, 0).unwrap();
+    for (dst, group) in [(PEER, false), (ipv6::ALL_NODES, true)] {
+        assert_eq!(send(&sk, b"x", Some(at(dst, 700, ETH))), Ok(1));
+        let sent = frames();
+        assert_eq!((sent.len(), Ipv6Packet::parse(&sent[0].1, Link::Ethernet(0)).unwrap().src), (1, other), "{group}");
+    }
+    let (here, port) = bound(LOOPBACK, 0);
+    assert_eq!(send(&sk, b"here", Some(at(LOOPBACK, port, 0))), Ok(4));
+    let SockAddr::Inet6 { addr, .. } = received(&here).from.unwrap() else { panic!() };
+    assert_eq!(addr, other);
+    // Without it, the address is one that this host does not have.
+    set(&sk, IPV6_TRANSPARENT, 0).unwrap();
+    assert_eq!(send(&sk, b"x", Some(at(PEER, 700, ETH))), Err(EADDRNOTAVAIL));
 }
 
 #[test]

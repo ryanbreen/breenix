@@ -8,7 +8,7 @@
 
 use super::addr::SockAddr;
 use super::control::{Control6, PktInfo, PktInfo6};
-use super::datagram::{on_link_only, scope_of, source_for as source_for_v4};
+use super::datagram::{scope_of, source_for as source_for_v4, wish_by};
 use super::object::Socket;
 use super::opts::MULTICAST_HOPS_DEFAULT;
 use crate::net::inet6;
@@ -208,7 +208,7 @@ pub fn source_for(
             (scoped, _) => scoped.ok_or(ENETUNREACH)?,
         })
     };
-    let wish = Wish { by: link, near: on_link_only(sk, flags) };
+    let wish = wish_by(sk, link, flags);
     // Its own addresses are reached by `lo` too, but one of a link by that link.
     let own = inet6::here(source.as_ref(), dst, wish).is_some();
     let on = match link {
@@ -224,7 +224,7 @@ pub fn source_for(
         Some(LOOPBACK) if own => Ok(LOOPBACK),
         // `::1` stays on this host.
         Some(LOOPBACK) => Err(EINVAL),
-        Some(source) if inet6::is_own(&source) => Ok(source),
+        Some(source) if wish.foreign || inet6::is_own(&source) => Ok(source),
         Some(_) => Err(EADDRNOTAVAIL),
         None => inet6::source_to(dst, wish).ok_or(EADDRNOTAVAIL),
     };
@@ -232,7 +232,8 @@ pub fn source_for(
 }
 
 /// Whether an IPv6 socket may be bound to `addr`: `::`, `::1`, or one of an
-/// interface's addresses, with its link named if it is link-local.
+/// interface's addresses, with its link named if it is link-local. With IPV6_TRANSPARENT
+/// it is any address that is not link-local.
 pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
     if ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) {
         return Err(EINVAL);
@@ -249,6 +250,9 @@ pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
     } else {
         sk.common.device()
     };
+    if !ipv6::is_link_local(addr) && *addr != LOOPBACK && sk.common.with_opts(|o| o.transparent) {
+        return Ok(());
+    }
     let at = inet6::here(None, addr, link);
     if at.is_some() && link.is_none_or(|link| at == Some(link)) { Ok(()) } else { Err(EADDRNOTAVAIL) }
 }
@@ -263,9 +267,10 @@ pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
         return Err(EINVAL);
     }
     let config = crate::net::config();
+    let many = is_multicast(v4) || crate::net::is_broadcast_addr_in(&config, v4);
     let known = name.addr.is_any()
         || crate::net::is_local_addr_in(&config, v4)
-        || sk.kind == SOCK_DGRAM && (is_multicast(v4) || crate::net::is_broadcast_addr_in(&config, v4));
+        || if many { sk.kind == SOCK_DGRAM } else { sk.common.with_opts(|o| o.transparent) };
     if known { Ok(()) } else { Err(EADDRNOTAVAIL) }
 }
 

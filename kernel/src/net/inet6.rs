@@ -1127,7 +1127,7 @@ fn route_unchanged(
     if ipv6::is_multicast(dst) {
         let member = with_link(link, |nd| (nd.own().usable(src), member(nd, dst)));
         let (usable, member) = member.ok_or(TxError::NoRoute)?;
-        if !usable && !is_own(src) {
+        if !usable && !marks.wish.foreign && !is_own(src) {
             return Err(TxError::NoRoute.into());
         }
         let mut packets = packets()?;
@@ -1150,8 +1150,9 @@ fn route_unchanged(
     let (mut packets, now) = (packets()?, now_ms());
     filter(&mut packets)?;
     let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_)) && !super::ip::is_answer(next, message);
-    // The firewall resets a connection in the name of whom it is with.
-    let foreign = matches!(sender, Sender::Firewall(_));
+    // The firewall resets a connection in the name of whom it is with, and a socket with
+    // IPV6_TRANSPARENT sends in any host's.
+    let foreign = marks.wish.foreign || matches!(sender, Sender::Firewall(_));
     // An address is this host's on each of its links.
     let others = only().is_none() && !ipv6::is_link_local(src) && is_own(src);
     let sent = with_link(link, |nd| {

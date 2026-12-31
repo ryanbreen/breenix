@@ -356,6 +356,45 @@ fn a_socket_may_be_kept_to_its_links() {
     assert_eq!(refused, [Err(EPERM), Err(EPERM), Err(EACCES), Ok(())]);
 }
 
+/// IP_TRANSPARENT: a socket at another host's address sends from it, to this host too.
+#[test]
+fn a_transparent_socket_may_be_at_another_hosts_address() {
+    let _serial = serial();
+    let other = [198, 51, 100, 77];
+    let on = 1i32.to_ne_bytes();
+    let bind = |sk: &Arc<Socket>, addr| sk.ops().bind(sk, &inet(addr, 0));
+    let sk = endpoint();
+    EUID.set(1000);
+    let refused = [set(&sk, IP_TRANSPARENT, &on), set(&sk, IP_TRANSPARENT, &[1]), set(&sk, IP_TRANSPARENT, &[])];
+    let off = set(&sk, IP_TRANSPARENT, &[0; 4]);
+    EUID.set(0);
+    assert_eq!((refused, off), ([Err(EPERM), Err(EPERM), Err(EINVAL)], Ok(())));
+    assert_eq!(get(&sk, IP_TRANSPARENT).unwrap(), 0i32.to_ne_bytes());
+    assert_eq!(bind(&sk, other), Err(EADDRNOTAVAIL));
+
+    set(&sk, IP_TRANSPARENT, &on).unwrap();
+    assert_eq!(get(&sk, IP_TRANSPARENT).unwrap(), on);
+    bind(&sk, other).unwrap();
+    let SockAddr::Inet { addr, port } = sk.ops().local_name(&sk) else { panic!() };
+    assert_eq!(addr, other);
+    let out = sent(|| assert_eq!(send(&sk, b"x", Some(inet(FAR, 9))), Ok(1)));
+    assert_eq!(Ipv4Packet::parse(&out[0]).unwrap().src_ip, other);
+    let here = endpoint();
+    bind(&here, LO).unwrap();
+    assert_eq!(send(&sk, b"here", Some(here.ops().local_name(&here))), Ok(4));
+    let (n, msg) = recv(&here, 2000, 0);
+    assert_eq!((n, msg.from), (Ok(4), Some(inet(other, port))));
+
+    // Without it, the address is one that this host does not have.
+    set(&sk, IP_TRANSPARENT, &[0]).unwrap();
+    assert_eq!(send(&sk, b"x", Some(inet(FAR, 9))), Err(EADDRNOTAVAIL));
+
+    let raw = icmp::open(SOCK_RAW, 1).unwrap();
+    assert_eq!(bind(&raw, other), Err(EADDRNOTAVAIL));
+    set(&raw, IP_TRANSPARENT, &on).unwrap();
+    assert_eq!(bind(&raw, other), Ok(()));
+}
+
 /// 127.255.255.255 is a broadcast address too: a socket asks for the right to send
 /// there, a socket bound to one address does not hear it, and no echo is answered.
 #[test]

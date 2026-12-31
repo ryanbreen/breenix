@@ -48,6 +48,7 @@ mod nr {
     pub const WAIT4: u64 = 61;
     pub const KILL: u64 = 62;
     pub const GETUID: u64 = 102;
+    pub const SETRESUID: u64 = 117;
     pub const GETGID: u64 = 104;
     pub const CLOCK_GETTIME: u64 = 228;
     pub const EXIT_GROUP: u64 = 231;
@@ -100,6 +101,7 @@ mod nr {
     pub const WAIT4: u64 = 260;
     pub const KILL: u64 = 129;
     pub const GETUID: u64 = 174;
+    pub const SETRESUID: u64 = 147;
     pub const GETGID: u64 = 176;
     pub const CLOCK_GETTIME: u64 = 113;
     pub const EXIT_GROUP: u64 = 94;
@@ -145,6 +147,7 @@ mod nr {
     pub const EPOLL_CREATE1: u64 = 20;
 }
 
+const EPERM: i64 = 1;
 const EINTR: i64 = 4;
 const EAGAIN: i64 = 11;
 const EACCES: i64 = 13;
@@ -177,6 +180,9 @@ const SOCK_DGRAM: i32 = 2;
 const SOCK_SEQPACKET: i32 = 5;
 const SOCK_NONBLOCK: i32 = 0o4000;
 const SOCK_CLOEXEC: i32 = 0o2000000;
+const SOCK_RAW: i32 = 3;
+const IPPROTO_IP: i32 = 0;
+const IP_TRANSPARENT: i32 = 19;
 const IPPROTO_TCP: i32 = 6;
 const IPPROTO_UDP: i32 = 17;
 
@@ -2224,6 +2230,50 @@ fn opt_so_broadcast() -> CaseResult {
     check(before == 0 && after != 0, &format!("SO_BROADCAST read {before} before it was set and {after} after"))
 }
 
+/// ip(7): the socket is at another host's address, and what it sends is from there.
+fn opt_ip_transparent() -> CaseResult {
+    let on = |s: &Fd| set_on(s, IPPROTO_IP, IP_TRANSPARENT, "IP_TRANSPARENT");
+    let from_there = |got: u32, what: &str| check(got == TEST_NET, &format!("{what} is from {}, expected {}", ip(got), ip(TEST_NET)));
+    let s = udp()?;
+    let v = get_int(&s, IPPROTO_IP, IP_TRANSPARENT, "IP_TRANSPARENT")?;
+    check(v == 0, &format!("IP_TRANSPARENT of a new socket is {v}, expected 0"))?;
+    want("bind to 192.0.2.1 without it", bind_in(&s, TEST_NET, port(0))?, EADDRNOTAVAIL)?;
+    on(&s)?;
+    let v = get_int(&s, IPPROTO_IP, IP_TRANSPARENT, "IP_TRANSPARENT")?;
+    check(v == 1, &format!("IP_TRANSPARENT set to 1 reads back {v}"))?;
+    zero("bind to 192.0.2.1 with it", bind_in(&s, TEST_NET, port(0))?)?;
+    let here = udp_at(port(1))?;
+    send_dgram(&s, b"hello", port(1))?;
+    let (_, got, from) = recvfrom_wait(&here, 64, "the receiver")?;
+    check(got == b"hello", "the datagram is not the one that was sent")?;
+    from_there(from.addr(), "the datagram")?;
+
+    // The answer to its SYN goes to that address's host, so the connection stays half
+    // open. A raw socket sees the SYN.
+    let raw = Fd(ok("socket(AF_INET, SOCK_RAW, IPPROTO_TCP)", socket(AF_INET, SOCK_RAW, IPPROTO_TCP)?)? as i32);
+    let _l = listener(port(2))?;
+    let s = sock(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, "AF_INET, SOCK_STREAM|SOCK_NONBLOCK")?;
+    on(&s)?;
+    zero("bind of a TCP socket to 192.0.2.1", bind_in(&s, TEST_NET, port(3))?)?;
+    want("a nonblocking connect from 192.0.2.1", connect_in(&s, LOOPBACK, port(2))?, EINPROGRESS)?;
+    is_in("getsockname after the connect", &name_of(&s, false)?, TEST_NET, Some(port(3)))?;
+    loop {
+        let (n, packet, from) = recvfrom_wait(&raw, 128, "the raw socket")?;
+        if n >= 40 && packet[20..22] == port(3).to_be_bytes() {
+            check(packet[33] & 0x3f == 2, &format!("the first segment has the flags {:#04x}, expected SYN", packet[33]))?;
+            from_there(from.addr(), "the SYN")?;
+            break;
+        }
+    }
+
+    let mut child = spawn(|| {
+        ok("setresuid", sc(nr::SETRESUID, &[1000, 1000, 1000]))?;
+        let s = udp()?;
+        want("setsockopt(IP_TRANSPARENT, 1) of an ordinary user", set_int(&s, IPPROTO_IP, IP_TRANSPARENT, 1)?, EPERM)
+    })?;
+    child.finish(ARRIVE_MS, "the ordinary user")
+}
+
 fn opt_enoprotoopt_get() -> CaseResult {
     let s = tcp()?;
     let mut v = 0i32;
@@ -3364,6 +3414,7 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("tcp-nodelay-udp", "TCP_NODELAY on a UDP socket fails with ENOPROTOOPT", opt_tcp_nodelay_udp),
         case("so-keepalive", "SO_KEEPALIVE reads back set", opt_so_keepalive),
         case("so-broadcast", "SO_BROADCAST starts 0 and reads back set", opt_so_broadcast),
+        case("ip-transparent", "With IP_TRANSPARENT a socket binds to another host's address and sends and connects from it", opt_ip_transparent),
         case("enoprotoopt-get", "getsockopt of an unknown option fails with ENOPROTOOPT", opt_enoprotoopt_get),
         case("enoprotoopt-set", "setsockopt of an unknown option fails with ENOPROTOOPT", opt_enoprotoopt_set),
         case("enotsock", "getsockopt on a descriptor that is not a socket fails with ENOTSOCK", opt_enotsock),

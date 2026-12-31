@@ -33,8 +33,13 @@ value, `interface::Wish`. The socket makes it, and it goes with the datagram or 
 to the driver: the size of a segment, the first SYN, and a packet that the firewall has
 translated are all looked up with that one. Nothing is sent from an address that the machine no
 longer has, whether its lease ran out or it was deleted. A send from it gets `EADDRNOTAVAIL`, and an
-established TCP connection ends with `ETIMEDOUT` once its retries are over. The firewall alone sends in
-another host's name: `reject with tcp reset` answers as the host that the segment was to.
+established TCP connection ends with `ETIMEDOUT` once its retries are over. Two things send in another
+host's name. The firewall's `reject with tcp reset` answers as the host that the segment was to. A
+socket with `IP_TRANSPARENT` or `IPV6_TRANSPARENT`, which are one option and take root,
+`CAP_NET_ADMIN`, or `CAP_NET_RAW`, binds to any address that is not a group's, a broadcast's, or a
+foreign link-local one, and connects and sends from it. The option changes nothing about what this
+host receives. An answer to such an address goes where the network's routes lead, and this host
+takes it only if the address is its own.
 
 When two ports have a lease, both have the routes of their leases. The first one that gets
 a default route has the metric 0, and the next one 100. A port keeps its metric while the machine

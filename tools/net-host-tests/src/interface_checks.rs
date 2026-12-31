@@ -647,7 +647,7 @@ fn a_wish_is_met_by_its_own_port_or_not_at_all() {
         (third, Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE }),
     ];
     let any = [0; 4];
-    let only_near = |by| Wish { by, near: true };
+    let only_near = |by| Wish { by, near: true, foreign: false };
     for ports in 1..=3 {
         let mut table = Table::new();
         table.set_ports(ports);
