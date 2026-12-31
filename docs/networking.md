@@ -500,8 +500,8 @@ first: nothing was lost. So is one that says that the segment came twice (RFC 28
 window goes back to what it was, and the time since the first sending counts as a round trip,
 so after a few of these the timeout is long enough. Against a peer without SACK that keeps
 an acknowledgment for half a second, but answers what comes twice at once, neither shows. There the
-window shrinks for the first two or three segments, and the timeout, which doubles each time,
-then is long enough.
+first two segments go twice and the window shrinks to about two segments, until the timeout,
+which doubles each time, is long enough.
 
 ## What a card says of itself
 
