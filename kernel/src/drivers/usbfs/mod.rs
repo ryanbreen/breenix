@@ -594,6 +594,8 @@ impl File {
                 let control = matches!(request.work, Work::Control(_));
                 if end.actual != 0 { Ok(End { errno: 0, ..end }) } else { Err(if control { EINTR } else { errno }) }
             }
+            // The seat went to another meanwhile, and the file with it.
+            None if end.errno == ENOENT => self.there().map(|()| end),
             _ => Ok(end),
         }
     }
