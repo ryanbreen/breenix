@@ -182,9 +182,24 @@ fn asks_root(service: &Service) -> bool {
     login_terminal(service).is_some() && service.command.iter().any(|word| word == SULOGIN)
 }
 
-/// Whether sulogin(8) would let root in. An image's root has no password until somebody gives it one.
-fn root_can_sign_in() -> bool {
-    bu_login::session::inspect(Path::new("/"), "root").is_ok_and(|root| root.entry.password_usable() || root.entry.empty())
+/// Whether root has a password that can be typed, and whether the field for it is empty. An image's root is locked,
+/// which is neither.
+fn root_password() -> (bool, bool) {
+    bu_login::session::inspect(Path::new("/"), "root").map_or((false, false), |root| (root.entry.password_usable(), root.entry.empty()))
+}
+
+/// Whether sulogin(8) is to ask for root. It takes Enter for an empty password, which is right in rescue mode only.
+fn root_can_sign_in(rescue: bool) -> bool {
+    let (set, empty) = root_password();
+    set || rescue && empty
+}
+
+/// What runs when `service` starts now: a getty that asks for root's password has login(1) instead while root has none
+/// to ask for. That lets the other accounts in, and refuses an empty password.
+fn as_it_starts(service: &Service, rescue: bool) -> Service {
+    let mut service = service.clone();
+    if asks_root(&service) && !root_can_sign_in(rescue) { service.command.retain(|word| word != SULOGIN && word != "--skip-login"); }
+    service
 }
 
 /// The services of a table at which people sign in, but not in this mode.
@@ -214,7 +229,7 @@ fn rescue_login(own: bool, table: Vec<Service>) -> Service {
     let on_console = |service: &Service| login_terminal(service) == Some(None);
     let login = if own { own_login() } else { table.into_iter().find(on_console).unwrap_or_else(console_login) };
     let words = if own { &["/bin/getty", "--noclear", "--skip-login", SULOGIN][..] } else { &["/bin/getty", "--skip-login", SULOGIN] };
-    let command = if root_can_sign_in() { words.iter().map(|word| word.to_string()).collect() } else { login.command.clone() };
+    let command = if root_can_sign_in(true) { words.iter().map(|word| word.to_string()).collect() } else { login.command.clone() };
     Service { command, user: "root".into(), needs: Vec::new(), restart: services::Restart::Always, give_up: None, ..login }
 }
 
@@ -1296,7 +1311,7 @@ impl Supervisor {
 
     fn start(&mut self, index: usize, now: u64) {
         let entry = &mut self.entries[index];
-        entry.ran = entry.def.clone();
+        entry.ran = as_it_starts(&entry.def, self.level == b'S');
         if self.publish && entry.log.is_none() {
             entry.log = Some(Log::new(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 .unwrap_or_else(|e| {
@@ -1319,7 +1334,7 @@ impl Supervisor {
                     Some(Some(tty)) => notices.say(&format!("[init] getty on {}", tty)),
                     None => {},
                 }
-                launch(&entry.def, &account, self.publish)
+                launch(&entry.ran, &account, self.publish)
             });
         self.changed = true;
         match result {
@@ -1872,7 +1887,7 @@ impl Supervisor {
             }
             entry.def = def;
             // A prompt that asks for the other kind of login makes way at once, unless somebody has signed in there.
-            if entry.state == State::Running && asks_root(&entry.def) != asks_root(&entry.ran) && !signed_in(entry.pid) {
+            if entry.state == State::Running && asks_root(&as_it_starts(&entry.def, rescue)) != asks_root(&entry.ran) && !signed_in(entry.pid) {
                 Self::stop(entry, AfterStop::Start, now);
             }
         }

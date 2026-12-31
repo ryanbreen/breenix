@@ -7,7 +7,8 @@ etc-reconcile \- bring the defaults of an image into /etc
 After an update, install the new defaults of files in /etc that nobody has changed, and keep those
 that somebody has, with a line for each. The new default of such a file goes beside it, with .factory
 after its name. Missing directories of /etc are made.
-/etc/pam.d comes whole or not at all where it is missing, because half of it would refuse logins. Nothing is removed: a file stays when the image no
+/etc/pam.d comes whole or not at all where it is missing, because half of it would refuse logins. While a rule file of the
+image is missing, empty, or unreadable, /etc/pam.d stays as it is, and a line says so. Nothing is removed: a file stays when the image no
 longer has a default for it. init does the same at each boot.
 .SH FILES
 /usr/share/factory/etc, the defaults of this image

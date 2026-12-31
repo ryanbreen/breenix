@@ -1,4 +1,4 @@
-# kind path mode uid gid (relative to the root), link path target, or group name gid
+# kind path mode uid gid (relative to the root), link path target, group name gid, or rule name
 # The groups that own something below. A machine that lacks one gets it, too.
 group daemon 1
 group adm 4
@@ -49,7 +49,7 @@ dir etc/nginx/modules-enabled 0755 0 0
 dir etc/nginx/sites-available 0755 0 0
 dir etc/nginx/sites-enabled 0755 0 0
 dir etc/nginx/snippets 0755 0 0
-# etc/pam.d is not here, because a machine that gets it without its files lets nobody in (etc_reconcile.rs).
+# etc/pam.d is not here, because a machine that gets it without its files (the rule rows) lets nobody in.
 dir etc/security 0755 0 0
 dir etc/sudoers.d 0750 0 0
 # What the kernel mounts on before init runs. Names below a mount cannot be made by their path.
@@ -116,6 +116,28 @@ file etc/skel/.profile 0644 0 0
 file etc/subgid 0644 0 0
 file etc/subuid 0644 0 0
 file etc/ssh/sshd_config 0644 0 0
+# The rules of logins, pam.d(5), root's with mode 0644 in etc/pam.d. A machine gets all of them or none
+# (etc_reconcile.rs).
+rule atd
+rule chfn
+rule chsh
+rule common-account
+rule common-auth
+rule common-login
+rule common-password
+rule common-session
+rule cron
+rule login
+rule other
+rule passwd
+rule remote
+rule runuser
+rule runuser-l
+rule sshd
+rule su
+rule su-l
+rule sudo
+rule sudo-i
 file usr/bin/cargo 0755 0 0
 file usr/bin/cargo-clippy 0755 0 0
 file usr/bin/cargo-fmt 0755 0 0

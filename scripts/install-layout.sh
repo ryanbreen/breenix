@@ -341,8 +341,8 @@ while read -r kind path mode uid gid; do
         dir|file) printf '%s\0' "$mode" "$root/$path" ;;
     esac
 done < "$table" | xargs -0 -n 2 -P 6 chmod
-# The rules of logins, pam.d(5). layout.tsv says why the table does not have them.
-for path in etc/pam.d etc/pam.d/*; do
+# The rules of logins, pam.d(5).
+for path in etc/pam.d $(awk '$1 == "rule" { print "etc/pam.d/" $2 }' "$table"); do
     if [ -d "$root/$path" ]; then mode=0755; elif [ -e "$root/$path" ]; then mode=0644; else continue; fi
     set_owner 0:0 "$root/$path"
     chmod "$mode" "$root/$path"

@@ -10,7 +10,8 @@ Use Q or q to reread the Breenix service table.
 .PP
 Level 0 halts and level 6 restarts.
 Levels 1, S, and s select maintenance with only the console login service.
-It asks for root's password as sulogin(8) does, when root has one.
+It asks for root's password as sulogin(8) does, when root is not locked.
+So does tty6 in the other levels, when root has a password that is not empty.
 Levels 2 through 5 share the multi-user service table of the boot mode.
 The initial service level is 5 on a supervised desktop and 3 otherwise.
 .PP

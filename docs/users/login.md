@@ -69,16 +69,20 @@ of Wonderland describes them. The image has a file for each of them, and what th
 file of its own. Limits of a session are in `/etc/security/limits.conf`, and its variables in `/etc/environment` and
 `/etc/security/pam_env.conf`. Root logs in on the terminals that `/etc/securetty` names, and `ROOT_LOGIN` in
 `/etc/login.defs` counts only without these rules: who had set it to yes, for root over telnet, adds `pts/0` and so on
-to `/etc/securetty`.
+to `/etc/securetty`. A machine without `/etc/securetty` lets root in on every terminal, as pam_securetty(8) describes it, so an
+update writes that file before the rules.
 
 - **sshd stays with keys.** The shipped `sshd_config` has no `UsePAM`, so a login with a key does not meet these files.
 - **The desktop** checks the password itself, and does not read them either.
-- **An update** brings the whole folder at once to a machine that has none. It replaces the files that nobody has
+- **An update** brings the whole folder at once to a machine that has none, and brings nothing of it while a file of the
+  image's own set in `/usr/share/factory/etc/pam.d` is missing, empty, or unreadable: the console and `etc-reconcile` say so. It replaces the files that nobody has
   changed, and leaves the others alone with the new one beside them as `NAME.factory`. A machine with `/etc/pam.conf`
   and no `/etc/pam.d` keeps to its own file.
 - **A mistake** refuses. A service whose file is missing goes by `other`, one whose file cannot be read lets nobody in, and an empty
   `/etc/pam.d` refuses login, su, and sudo for everybody. The ways in are then ssh with a key, the desktop, and root's
   password on tty6 or in rescue mode, where sulogin(8) asks for it and reads no rules.
+- **tty6** has the login prompt of the other terminals while root is locked or its password is empty, and login refuses an
+  empty password with "Login incorrect". Each start of the prompt looks again. In rescue mode Enter is enough for an empty one.
 
 To put the shipped files back, as root:
 
@@ -86,7 +90,8 @@ To put the shipped files back, as root:
 cp /usr/share/factory/etc/pam.d/* /etc/pam.d/
 ```
 
-Root needs a password for tty6 and rescue mode: `sudo passwd root` sets the first one.
+Root needs a password for tty6 and rescue mode: `sudo passwd root` sets the first one, and `sudo svc restart getty-tty6` has
+tty6 ask for it at once.
 
 ## The authentication log
 

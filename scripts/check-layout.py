@@ -31,6 +31,8 @@ def check(image, table, dev_base=False):
         rows.extend(Path(__file__).with_name('devbox').joinpath('layout.tsv').read_text().splitlines())
     for line in rows:
         row = line.split()
+        if row[:1] == ['rule']:
+            row = ['file', 'etc/pam.d/' + row[1], '0644', '0', '0']
         if len(row) == 5 and row[0] == 'bin' and '*' not in row[1]:
             allowed['/' + row[2] + '/' + row[1]] = (int(row[3], 8), 0, int(row[4]))
         if len(row) == 3 and row[0] == 'link':

@@ -58,7 +58,8 @@ command = /bin/getty tty4
 command = /bin/getty tty5
 
 # This one asks for root's password and nothing else, so that root gets in there also
-# when a mistake in /etc/pam.d keeps everybody out of the others.
+# when a mistake in /etc/pam.d keeps everybody out of the others. While root has no
+# password, init starts it as the others.
 [getty-tty6]
 command = /bin/getty --skip-login --login-program=/sbin/sulogin tty6
 
