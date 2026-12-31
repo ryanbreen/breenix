@@ -173,7 +173,7 @@ pub fn ext4_told_read_only() -> CaseResult {
     let mount = disk.path("mount");
     works(&format!("mkfs.ext4 -q -O mmp {}", disk.device))?;
     let said = works(&format!("mount -o rw {} {mount}", disk.device))?;
-    check(["source write-protected, mounted read-only", "mmp", "mkfs.breenfs"].iter().all(|word| said.contains(word)),
+    check(["source write-protected, mounted read-only", "tune2fs -O ^mmp"].iter().all(|word| said.contains(word)),
         &format!("mount said {said:?}"))?;
     let refused = fs::write(format!("{mount}/letter"), "").map_err(|e| e.raw_os_error());
     check(refused == Err(Some(30)), &format!("a write gave {refused:?}"))
