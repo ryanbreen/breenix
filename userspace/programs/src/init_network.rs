@@ -18,7 +18,7 @@ use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[path = "fixed_address.rs"]
 mod fixed_address;
@@ -111,16 +111,24 @@ pub const STEPS: [Step; 2] = [
 
 /// What ifquery(8) prints for `args`.
 fn asked(args: &[&str]) -> io::Result<String> {
-    let output = Command::new(IFQUERY).args(args).output()?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    answer(&Command::new(IFQUERY).args(args).output()?)
+}
+
+/// What `output` answers. The list of names fails for a name after `auto` that nothing
+/// describes, and has the others all the same.
+fn answer(output: &Output) -> io::Result<String> {
+    let (printed, wrong) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        if printed.is_empty() {
+            return Err(io::Error::other(wrong.trim().to_owned()));
+        }
+        println!("[init] network settings: {INTERFACES_FILE}: {}", wrong.trim());
     }
-    Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    Ok(printed.into_owned())
 }
 
 /// The interfaces that are configured at boot, each with its options as `ask`, ifquery(8),
-/// prints them. One that it cannot tell of, such as a name after `auto` that nothing
-/// describes, is passed over and takes no other along.
+/// prints them. One that it cannot tell of is passed over and takes no other along.
 fn interfaces(ask: impl Fn(&[&str]) -> io::Result<String>) -> io::Result<Vec<(String, String)>> {
     let mut all = Vec::new();
     for name in ask(&["--list"])?.lines().filter(|name| *name != "lo") {

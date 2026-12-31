@@ -91,7 +91,15 @@ mod init_network {
         let interfaces: Vec<_> = interfaces.iter().map(|(name, printed)| (name.to_string(), printed.to_string())).collect();
         fixed_ports(&interfaces, dhcp).into_iter().map(String::from).collect()
     }
-    pub fn read(ask: impl Fn(&[&str]) -> io::Result<String>) -> Vec<(String, String)> { interfaces(ask).unwrap() }
+    /// The interfaces, by what ifquery(8) prints, says is wrong, and ends with for each question.
+    pub fn read(ask: impl Fn(&[&str]) -> (&'static str, &'static str, i32)) -> io::Result<Vec<(String, String)>> {
+        use std::os::unix::process::ExitStatusExt;
+        interfaces(|args| {
+            let (printed, wrong, status) = ask(args);
+            let status = std::process::ExitStatus::from_raw(status << 8);
+            answer(&Output { status, stdout: printed.into(), stderr: wrong.into() })
+        })
+    }
     pub fn bond_of(printed: &str) -> Option<String> {
         bond(printed).map(|bond| format!("{}: {}; {:?}", bond.ports.join(" "), bond.options.join(" "), bond.primary))
     }
@@ -160,11 +168,12 @@ fn a_port_with_a_saved_address_has_its_dhcp_client_ended() {
 #[test]
 fn a_name_that_nothing_describes_takes_no_other_along() {
     let read = init_network::read(|args| match args {
-        ["--list"] => Ok("lo\neth1\nbond0\n".into()),
-        ["bond0"] => Ok("bond-slaves: eth0 eth1\n".into()),
-        _ => Err(std::io::Error::other("unknown interface")),
+        ["--list"] => ("lo\neth1\nbond0\n", "ifquery: unknown interface nosuch\n", 1),
+        ["bond0"] => ("bond-slaves: eth0 eth1\n", "", 0),
+        _ => ("", "ifquery: unknown interface eth1\n", 1),
     });
-    assert_eq!(read, [("bond0".to_string(), "bond-slaves: eth0 eth1\n".to_string())]);
+    assert_eq!(read.unwrap(), [("bond0".to_string(), "bond-slaves: eth0 eth1\n".to_string())]);
+    assert!(init_network::read(|_| ("", "ifquery: cannot read it\n", 1)).is_err());
 }
 
 #[test]
