@@ -11,6 +11,11 @@
 //! clause 28's 1200-1500 ms break_link_timer during autonegotiation restart.
 //! This filters that transient, not an arbitrarily long negotiation. Up is
 //! immediate; an unknown sample breaks the consecutive-down run.
+//!
+//! A link that was away for a moment may have another speed, which the MAC has to
+//! follow. What the PHY resolved can be read only once negotiation has ended, so
+//! the speed counts as unsettled from any sign of a drop until it has been read. A
+//! reading that failed is such a sign: it can have cleared the latch.
 
 pub const DOWN_SAMPLES: u8 = 3;
 /// How many further readings a reading without a link needs, and the time
@@ -56,24 +61,30 @@ pub struct Carrier {
     pub up: bool,
     pub failures: u64,
     down: u8,
+    /// Whether the MAC is set for the speed that the link has.
+    settled: bool,
 }
 
 impl Carrier {
+    /// The link is up. Its speed is still to be read, or to be read again.
     pub const fn linked() -> Self {
         Self {
             up: true,
             failures: 0,
             down: 0,
+            settled: false,
         }
     }
 
-    pub fn sample(&mut self, sample: Result<bool, &'static str>) {
+    pub fn sample(&mut self, sample: Result<Sample, &'static str>) {
+        self.settled &= sample == Ok(Sample::Up { dropped: false });
         match sample {
             Err(_) => {
                 self.failures = self.failures.saturating_add(1);
                 self.down = 0;
             }
-            Ok(up) => {
+            Ok(sample) => {
+                let up = sample != Sample::Down;
                 self.failures = 0;
                 self.down = if up { 0 } else { self.down.saturating_add(1) };
                 if up || self.down >= DOWN_SAMPLES {
@@ -81,5 +92,20 @@ impl Carrier {
                 }
             }
         }
+    }
+
+    /// Whether the speed of the link has to be read.
+    pub fn unsettled(&self) -> bool {
+        self.up && !self.settled
+    }
+
+    /// The speed was read, and the MAC follows it.
+    pub fn settle(&mut self) {
+        self.settled = true;
+    }
+
+    /// Somebody else read the PHY's status, and with it maybe the sign of a drop.
+    pub fn unsettle(&mut self) {
+        self.settled = false;
     }
 }

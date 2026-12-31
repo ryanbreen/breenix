@@ -78,24 +78,13 @@ pub fn is_broadcast_addr_in(cfg: &interface::NetConfig, addr: [u8; 4]) -> bool {
 pub fn source_ip_in(config: &interface::NetConfig, dst: [u8; 4]) -> [u8; 4] {
     config.source(dst)
 }
-pub fn on_link_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
-    config.route(dst).is_some_and(interface::Hop::on_link)
+/// The device takes whole frames only.
+pub fn gathers(_: interface::Link) -> bool {
+    false
 }
-pub fn reaches_in(config: &interface::NetConfig, dst: [u8; 4]) -> bool {
-    config.reaches(dst)
-}
-pub fn leaves_by_in(
-    config: &interface::NetConfig,
-    dst: [u8; 4],
-    device: Option<interface::Link>,
-) -> bool {
-    device.is_none_or(|device| config.leaves_by(dst, device))
-}
-pub fn source_ip_by(config: &interface::NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> [u8; 4] {
-    device.and_then(|device| config.source_by(dst, device)).unwrap_or_else(|| config.source(dst))
-}
-/// Set while there is a second port, which has a link.
+/// Set while there is a second port, and while that has a link.
 pub static SECOND_PORT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static SECOND_LINKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// The frames IPv6 sent by it, as `FRAMES` has the first port's.
 pub static SECOND_FRAMES: std::sync::Mutex<Vec<([u8; 6], Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
 pub mod ports {
@@ -108,16 +97,13 @@ pub mod ports {
         (0..count() as u8).map(Link::Ethernet)
     }
     pub fn linked(link: Link) -> bool {
-        link != Link::FIRST || !super::OFFLINE.load(Ordering::Relaxed)
+        if link == Link::FIRST { !super::OFFLINE.load(Ordering::Relaxed) } else { super::SECOND_LINKED.load(Ordering::Relaxed) }
     }
     pub fn mac(link: Link) -> Option<[u8; 6]> {
         match link {
             Link::Ethernet(0) => linked(link).then_some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
             _ => Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x57]),
         }
-    }
-    pub fn gathers(_: Link) -> bool {
-        false
     }
 }
 #[path = "../../../kernel/src/net/counters.rs"]
@@ -442,11 +428,12 @@ pub(crate) fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     PATH_MTU.lock().unwrap().get(dst.into(), monotonic_ns())
 }
 /// The kernel's `path_mtu`, for one interface table.
-pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
+pub fn path_mtu(src: [u8; 4], dst: [u8; 4], by: Option<interface::Link>, mode: u8) -> u32 {
     if is_local_addr(dst) {
         return interface::LOOPBACK_MTU;
     }
-    let link = u32::from(config().mtu_by(interface::Link::FIRST));
+    let config = config();
+    let link = u32::from(config.mtu_by(config.way(src, dst, by).map_or(interface::Link::FIRST, |way| way.link)));
     match mode {
         pmtu::WANT | pmtu::DO => learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into())),
         _ => link,
@@ -474,13 +461,13 @@ pub fn ip_output_as<'f>(
     let fields = ipv4::Fields { options: &leaving, ..fields };
     let packet = ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, data, id, flags)?;
     let group = ipv4::is_multicast(dst);
-    let link = link.or(config().link_to(dst));
+    let link = config().way(src, dst, link).map(|way| way.link);
     if !is_local_addr(dst) && !is_broadcast_addr(dst) && link.is_none() {
         return Err(TxError::NoRoute);
     }
     let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE + leaving.len();
     let refused = matches!(
-        pmtu::plan(mode, total, config().mtu_by(interface::Link::FIRST), path_mtu(dst, mode).min(u32::from(u16::MAX)) as u16),
+        pmtu::plan(mode, total, config().mtu_by(interface::Link::FIRST), path_mtu(src, dst, link, mode).min(u32::from(u16::MAX)) as u16),
         pmtu::Send::TooBig(_)
     );
     if !is_local_addr(dst) && refused {

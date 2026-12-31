@@ -43,24 +43,28 @@ pub struct IpFields {
     pub traffic_class: u8,
     /// IPV6_MTU_DISCOVER and IPV6_MTU.
     pub fit: Fit,
+    /// SO_BINDTODEVICE, or the interface that the peer's address names.
+    pub by: Option<Link>,
 }
 
 impl IpFields {
-    /// What goes in the header of a packet to `remote`.
-    pub fn to(&self, remote: Ip) -> Marks {
+    /// What goes with a packet from `local` to `remote`.
+    pub fn to(&self, local: Ip, remote: Ip) -> Marks {
+        let by = self.by;
         if remote.is_v4() {
-            return Marks { hop_limit: self.ttl, traffic_class: self.tos };
+            return Marks { hop_limit: self.ttl, traffic_class: self.tos, by };
         }
-        Marks {
-            hop_limit: self.hops.unwrap_or_else(inet6::hop_limit),
-            traffic_class: self.traffic_class,
-        }
+        let usual = || inet6::hop_limit(inet6::way(Some(&local.as_v6()), &remote.as_v6(), by));
+        Marks { hop_limit: self.hops.unwrap_or_else(usual), traffic_class: self.traffic_class, by }
     }
 
-    /// The most data a segment to `remote` may carry on the path as it is known
-    /// (RFC 8201 section 5.4). An IPv4 connection learns that of its path itself.
-    pub fn path_mss(&self, remote: Ip) -> u16 {
-        if remote.is_v4() { u16::MAX } else { data_in(inet6::path_mtu(&remote.as_v6(), self.fit)) }
+    /// The most data a segment from `local` to `remote` may carry on the path as it is
+    /// known (RFC 8201 section 5.4). An IPv4 connection learns that of its path itself.
+    pub fn path_mss(&self, local: Ip, remote: Ip) -> u16 {
+        if remote.is_v4() {
+            return u16::MAX;
+        }
+        data_in(inet6::path_mtu(Some(&local.as_v6()), &remote.as_v6(), self.by, self.fit))
     }
 
     /// The most data IPV6_MTU lets a segment to `remote` carry.
@@ -71,8 +75,14 @@ impl IpFields {
 
 impl From<u8> for IpFields {
     fn from(ttl: u8) -> Self {
-        Self { ttl, tos: 0, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT }
+        Self { ttl, tos: 0, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT, by: None }
     }
+}
+
+/// `link`, where the peer's address `remote` is of one interface alone, so that a
+/// connection stays on the one that it came by.
+pub fn zone(remote: Ip, link: Option<Link>) -> Option<Link> {
+    link.filter(|_| !remote.is_v4() && ipv6::is_link_local(&remote.as_v6()))
 }
 
 /// The TCP data in an IPv6 packet of `mtu` bytes.
@@ -95,10 +105,11 @@ pub fn pseudo_header(src: Ip, dst: Ip, len: usize) -> u64 {
     super::checksum_words(sum, &dst.as_v6()) + u64::from(PROTOCOL_TCP) + (len as u64 & 0xffff)
 }
 
-fn is_local(addr: Ip) -> bool {
-    match addr.as_v4() {
+/// Whether what goes from `local` to `remote` stays on this host.
+fn is_local(local: Ip, remote: Ip) -> bool {
+    match remote.as_v4() {
         Some(v4) => net::is_local_addr_in(&net::config(), v4),
-        None => addr.as_v6() == ipv6::LOOPBACK || inet6::is_own(&addr.as_v6()),
+        None => inet6::here(Some(&local.as_v6()), &remote.as_v6(), None).is_some(),
     }
 }
 
@@ -110,7 +121,7 @@ pub fn local_of(dst: Ip) -> Ip {
 /// The MSS this host offers for a connection of `local` with `remote`, which the
 /// path does not change (RFC 8201 section 5.4).
 pub fn local_mss(local: Ip, remote: Ip) -> u16 {
-    if is_local(remote) {
+    if is_local(local, remote) {
         loopback_mss(net::config().loopback_mtu, remote)
     } else {
         let link = net::link_toward(local, remote);
@@ -140,12 +151,12 @@ fn link_mss(link: Link, mtu: u16, remote: Ip) -> u16 {
 /// The most a segment of `local` to `remote` may carry once `link`'s MTU is `mtu`.
 /// None when it does not go there.
 pub fn mss_limit(link: Link, mtu: u16, local: Ip, remote: Ip) -> Option<u16> {
-    (!is_local(remote) && net::link_toward(local, remote) == link).then(|| link_mss(link, mtu, remote))
+    (!is_local(local, remote) && net::link_toward(local, remote) == link).then(|| link_mss(link, mtu, remote))
 }
 
 /// The same for `lo`'s MTU.
-pub fn loopback_mss_limit(mtu: u32, remote: Ip) -> Option<u16> {
-    is_local(remote).then(|| loopback_mss(mtu, remote))
+pub fn loopback_mss_limit(mtu: u32, local: Ip, remote: Ip) -> Option<u16> {
+    is_local(local, remote).then(|| loopback_mss(mtu, remote))
 }
 
 /// The address to connect to `remote` from: `from`, or while that is
@@ -161,14 +172,11 @@ pub fn source(from: Ip, remote: Ip, device: Option<Link>) -> Result<Ip, i32> {
             _ => Ok(from),
         };
     };
-    let config = net::config();
-    if !net::reaches_in(&config, v4) || !net::leaves_by_in(&config, v4, device) {
-        return Err(ENETUNREACH);
-    }
+    let from = if from.is_any() { [0; 4] } else { from.v4_part() };
     // A connection to the loopback network is made from 127.0.0.1, so its
     // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
     // to, any 127.x.x.x, which is this connection's remote address.
-    Ok(if from.is_any() { net::source_ip_by(&config, v4, device).into() } else { from })
+    net::config().way(from, v4, device).map(|way| way.source.into()).ok_or(ENETUNREACH)
 }
 
 /// Hand IP a contiguous segment. False when it refused it.
@@ -209,8 +217,8 @@ pub fn batch_limit(src: Ip, dst: Ip) -> Option<usize> {
 pub fn send_syn_ack(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         // The SYN's sender is not the next hop where the answer goes another way.
-        let way = net::link_from(src, dst);
-        let from = net::current_packet_src().filter(|(link, _)| way.is_none_or(|way| way == *link));
+        let way = net::config().way(src, dst, marks.by);
+        let from = net::current_packet_src().filter(|(link, _)| way.is_none_or(|way| way.link == *link));
         return net::try_send_syn_ack(src, dst, from, marks, segment).is_ok();
     }
     send(src, dst, marks, segment)

@@ -83,6 +83,7 @@ use counters::Mib;
 use firewall::{Goes, Journey, Pass, Stopped};
 use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 pub use interface::NetConfig;
+use interface::{Toward, Way};
 use ipv4::Fields;
 
 #[cfg(target_arch = "aarch64")]
@@ -94,8 +95,6 @@ use crate::drivers::virtio::net_pci;
 
 use crate::task::deferred_work::{set_deferred_handler, DeferredKind};
 
-const E1000_CARRIER_WAIT_MS: u32 = 5000;
-const E1000_CARRIER_POLL_MS: u32 = 50;
 
 /// Per-context exclusion for the network tables.
 ///
@@ -213,8 +212,10 @@ pub(crate) fn ethernet_up(link: interface::Link) -> bool {
 /// Whether packets from `src` to `dst` have a hardware address to go to.
 fn resolved(src: [u8; 4], dst: [u8; 4]) -> bool {
     let cfg = config();
-    let hop = cfg.route_from(src, dst).and_then(|hop| Some((hop.link?, hop.next_hop(dst))));
-    hop.is_some_and(|(link, next_hop)| neighbor_mac(&cfg, link, &next_hop).is_some())
+    match cfg.way(src, dst, None) {
+        Some(Way { link, toward: Toward::Next(hop), .. }) => neighbor_mac(&cfg, link, &hop).is_some(),
+        _ => false,
+    }
 }
 
 /// The hardware address of `ip`, a neighbor on `link`, once it is known. The other
@@ -281,11 +282,6 @@ fn count_sent(link: interface::Link, bytes: usize, taken: bool) {
     if let Some(traffic) = ports::traffic(link) {
         traffic.sent(bytes, taken);
     }
-}
-
-/// Whether the first port is an e1000's.
-fn first_is_e1000() -> bool {
-    matches!(ports::card(interface::Link::FIRST), Some(ports::Card::E1000(_)))
 }
 
 /// The addressing of an interface that does not use DHCP.
@@ -385,10 +381,10 @@ pub(crate) fn passes_multicast(link: interface::Link, mac: &[u8; 6]) -> bool {
 }
 
 /// Whether the stack takes a frame to `mac` that the port `link` received: not one
-/// for another host, which the device passes only while a packet socket has it do
-/// so.
+/// for another host, or for another port of this one, which would take it twice. The
+/// device passes those while a packet socket has it do so, and a virtio one always.
 fn takes_frame(link: interface::Link, mac: &[u8; 6]) -> bool {
-    let other = mac[0] & 1 == 0 && crate::socket::packet::promiscuous(link) && ports::mac(link) != Some(*mac);
+    let other = mac[0] & 1 == 0 && ports::mac(link) != Some(*mac);
     !other && passes_multicast(link, mac)
 }
 
@@ -957,7 +953,7 @@ fn receive_deferred(_softirq: DeferredKind) {
         // empty. A frame that came before they were on again raises none
         // (Virtio 1.2, 2.7.7.1 and 2.7.14), so it needs another run.
         #[cfg(target_arch = "aarch64")]
-        PollOutcome::Drained if pci && net_pci::reenable_and_check_race() => {
+        PollOutcome::Drained if pci && rearm_pci() => {
             crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
         }
         // The context that drains now does so again for this request.
@@ -1031,7 +1027,7 @@ pub fn init() {
 
     // Auto-detect platform: PCI net = Parallels, e1000 = VMware, MMIO net = QEMU
     match ports::card(interface::Link::FIRST) {
-        Some(ports::Card::VirtioPci) => {
+        Some(ports::Card::VirtioPci(_)) => {
             crate::serial_println!("[net] Using VirtIO net PCI driver (Parallels)");
             configure_static(&PARALLELS_CONFIG);
         }
@@ -1066,9 +1062,7 @@ fn init_common() {
     }
     #[cfg(target_arch = "x86_64")]
     configure_static(&DEFAULT_CONFIG);
-    let mac_available = ports::mac(first).is_some();
-
-    if !mac_available {
+    if ports::mac(first).is_none() {
         #[cfg(target_arch = "x86_64")]
         log::warn!("NET: No network device available");
         #[cfg(target_arch = "aarch64")]
@@ -1085,71 +1079,9 @@ fn init_common() {
 
     net_log!("Network stack initialized");
 
-    if first_is_e1000() {
-        // Wait for carrier before the first ARP: STATUS.LU reports the PHY's
-        // link once auto-negotiation resolves, and frames sent before then
-        // are lost (8254x SDM 13.4.2; 82574 datasheet 10.2.2.2, 4.6.3.2).
-        let mut elapsed_ms = 0;
-        while !ports::driver_link_up(first) && elapsed_ms < E1000_CARRIER_WAIT_MS {
-            for _ in 0..2_500_000u32 {
-                core::hint::spin_loop();
-            }
-            elapsed_ms += E1000_CARRIER_POLL_MS;
-        }
-
-        if ports::driver_link_up(first) {
-            ports::set_linked(first, true);
-            net_log!(
-                "[net] e1000 link up after {}ms -- proceeding with ARP",
-                elapsed_ms
-            );
-        } else {
-            net_log!(
-                "[net] e1000 link did not come up after {}ms -- skipping ARP (carrier-gated)",
-                E1000_CARRIER_WAIT_MS
-            );
-            net_log!("NET: Network initialization complete");
-            return;
-        }
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    let gw = if first_is_e1000() {
-        configure_from_dhcp().unwrap_or([0; 4])
-    } else {
-        gw
-    };
-
-    // Send ARP request for gateway to test network connectivity
-    let gateway = gw;
-    net_log!(
-        "NET: Sending ARP request for gateway {}.{}.{}.{}",
-        gateway[0],
-        gateway[1],
-        gateway[2],
-        gateway[3]
-    );
-    match arp::request(first, &gateway) {
-        Ok(()) => net_log!("ARP request sent successfully"),
-        Err(e) => net_log!("NET: Failed to send ARP request: {}", e),
-    }
-
-    // ARP resolution completes through interrupt-driven RX after init. Do not
-    // spin-poll here; that hides whether MSI-X/softirq networking works.
-    if arp::lookup(first, &gateway).is_none() {
-        net_log!("NET: Gateway ARP not resolved during init; will resolve via IRQ path");
-    }
-
-    // Send ICMP echo request (ping) to gateway
-    net_log!(
-        "NET: Sending ICMP echo request to gateway {}.{}.{}.{}",
-        gateway[0],
-        gateway[1],
-        gateway[2],
-        gateway[3]
-    );
-    if let Err(e) = ping(gateway) {
-        net_log!("NET: Failed to send ping: {}", e);
+    if ports::driver_link_up(first) {
+        ports::set_linked(first, true);
+        try_gateway(first);
     }
 
     net_log!("NET: Network initialization complete");
@@ -1160,7 +1092,7 @@ fn init_common() {
     {
         if net_pci::is_initialized() {
             // Enable MSI-X SPI at GIC now that init has completed.
-            net_pci::enable_msi_spi();
+            (0..net_pci::count()).for_each(net_pci::enable_msi_spi);
             let bootstrap_outcome = process_rx_budgeted(64);
             if matches!(
                 bootstrap_outcome,
@@ -1177,7 +1109,7 @@ fn init_common() {
         // raise remains as a redundant path for any RX state already present.
         if net_pci::is_initialized() {
             for _ in 0..8 {
-                if !net_pci::reenable_and_check_race() {
+                if !rearm_pci() {
                     break;
                 }
                 match process_rx_budgeted(64) {
@@ -1195,26 +1127,29 @@ fn init_common() {
     }
 }
 
-/// VMware's adapter is bridged to the host's network, whose addressing only its
-/// DHCP server knows. Without a valid lease it remains unconfigured.
-#[cfg(target_arch = "aarch64")]
-fn configure_from_dhcp() -> Option<[u8; 4]> {
-    let first = interface::Link::FIRST;
-    let mac = ports::mac(first)?;
-    net_log!("NET: Requesting a DHCP lease");
-    let Some(lease) = dhcp::acquire(first, mac) else {
-        net_log!("NET: No DHCP lease; interface remains unconfigured");
-        return None;
-    };
-    let [a, b, c, d] = lease.ip_addr;
-    let [m0, m1, m2, m3] = lease.subnet_mask;
-    let [g0, g1, g2, g3] = lease.gateway;
-    let [s0, s1, s2, s3] = lease.server;
-    net_log!(
-        "NET: DHCP lease {}.{}.{}.{} mask {}.{}.{}.{} gateway {}.{}.{}.{} from {}.{}.{}.{}",
-        a, b, c, d, m0, m1, m2, m3, g0, g1, g2, g3, s0, s1, s2, s3
-    );
-    Some(lease.gateway)
+/// Try the way to the gateway of a port with a fixed address, once, when the port
+/// first has a link. An e1000 negotiates for seconds, and what it sends before is
+/// lost (8254x SDM 13.4.2; 82574 datasheet 10.2.2.2 and 4.6.3.2), so without a link
+/// at the start its thread does this (`rx_poll`) and nothing waits.
+pub(super) fn try_gateway(link: interface::Link) {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    let gateway = config().gateway;
+    if link != interface::Link::FIRST || gateway == [0; 4] || TRIED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let [a, b, c, d] = gateway;
+    net_log!("NET: Sending ARP request for gateway {}.{}.{}.{}", a, b, c, d);
+    match arp::request(link, &gateway) {
+        Ok(()) => net_log!("ARP request sent successfully"),
+        Err(e) => net_log!("NET: Failed to send ARP request: {}", e),
+    }
+    // Its answer comes by an interrupt. Do not spin-poll here; that hides whether
+    // MSI-X/softirq networking works.
+    net_log!("NET: Sending ICMP echo request to gateway {}.{}.{}.{}", a, b, c, d);
+    if let Err(e) = ping(gateway) {
+        net_log!("NET: Failed to send ping: {}", e);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1230,7 +1165,7 @@ pub fn uses_dhcp(link: interface::Link) -> bool {
     #[cfg(target_arch = "x86_64")]
     { DHCP_POLICY.load(core::sync::atomic::Ordering::Acquire) }
     #[cfg(target_arch = "aarch64")]
-    { first_is_e1000() }
+    { matches!(ports::card(link), Some(ports::Card::E1000(_))) }
 }
 
 /// Current configuration; DHCP interfaces lose their address at lease expiry.
@@ -1242,10 +1177,16 @@ pub fn config() -> NetConfig {
 
 pub use rx_claim::PollOutcome;
 
+/// Have the PCI cards tell of frames again. True when one has some that came before.
+#[cfg(target_arch = "aarch64")]
+fn rearm_pci() -> bool {
+    (0..net_pci::count()).fold(false, |raced, unit| net_pci::reenable_and_check_race(unit) || raced)
+}
+
 #[cfg(target_arch = "aarch64")]
 fn reclaim_driver_tx_completed() {
-    if net_pci::is_initialized() {
-        let _ = net_pci::reclaim_tx_completed();
+    for unit in 0..net_pci::count() {
+        let _ = net_pci::reclaim_tx_completed(unit);
     }
     for unit in 0..net_mmio::count() {
         let _ = net_mmio::reclaim_tx_completed(unit);
@@ -1331,17 +1272,12 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 /// last. The loop is mostly the receive drain, which runs with bottom halves
 /// off, and a timer tick that lands there does not preempt it: that CPU went
 /// up to 25 ticks without scheduling, and a thread pinned to it barely ran
-/// (#1974). VMware's ARM64 guest takes its lease during network initialization,
-/// before there are threads, and keeps polling there.
+/// (#1974).
 pub(crate) fn between_rx_polls() {
     #[cfg(target_arch = "x86_64")]
     crate::drivers::bcm5720::sleep_ms(1);
     #[cfg(target_arch = "aarch64")]
-    if rx_poll::started() {
-        rx_poll::sleep_one_tick();
-    } else {
-        core::hint::spin_loop();
-    }
+    rx_poll::sleep_one_tick();
 }
 
 /// Process incoming packets (ARM64 - polling or interrupt driven)
@@ -1466,10 +1402,11 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 fn receive_from(link: interface::Link, most: u32) -> u32 {
     let mut taken = 0;
     match ports::card(link) {
-        Some(ports::Card::VirtioPci) => loop {
+        Some(ports::Card::VirtioPci(unit)) => loop {
+            let unit = usize::from(unit);
             let mut processed = false;
             while taken < most {
-                let Some(data) = net_pci::receive() else {
+                let Some(data) = net_pci::receive(unit) else {
                     break;
                 };
                 process_packet(link, data);
@@ -1477,11 +1414,11 @@ fn receive_from(link: interface::Link, most: u32) -> u32 {
                 taken += 1;
             }
             if processed {
-                net_pci::recycle_rx_buffers();
+                net_pci::recycle_rx_buffers(unit);
             }
             if taken == most
                 || (!RX_PENDING_WHILE_PROCESSING.swap(false, Ordering::AcqRel)
-                    && !net_pci::rx_used_pending())
+                    && !net_pci::rx_used_pending(unit))
             {
                 break;
             }
@@ -1663,7 +1600,8 @@ fn process_packet(link: interface::Link, data: &[u8]) {
                 if let Some(mut ip_packet) = ipv4::Ipv4Packet::parse(frame.payload) {
                     ip_packet.link = link;
                     #[cfg(target_arch = "x86_64")]
-                    if ip_packet.protocol == ipv4::PROTOCOL_UDP && config().owns(ip_packet.dst_ip)
+                    if ip_packet.protocol == ipv4::PROTOCOL_UDP && dns_probe::asks(link)
+                        && config().owns(ip_packet.dst_ip)
                         && ip_packet.flags_fragment & 0x3fff == 0
                         && ipv4::internet_checksum(ip_packet.header) == 0 {
                         if let Some((header, payload)) = udp::UdpHeader::parse(ip_packet.payload) {
@@ -1703,14 +1641,14 @@ pub enum BatchError {
 pub fn tcp_batch_limit(src: [u8; 4], dst: [u8; 4]) -> Option<usize> {
     // The devices first: TCP asks once per full segment, and without the
     // offload this answers without taking the configuration lock.
-    if !ports::links().any(gathers) {
+    if !ports::any_gathers() {
         return None;
     }
     let cfg = config();
     if is_broadcast_addr_in(&cfg, dst) {
         return None;
     }
-    let link = cfg.link_from(src, dst).filter(|link| gathers(*link))?;
+    let link = cfg.way(src, dst, None).map(|way| way.link).filter(|link| gathers(*link))?;
     let frame = ports::tso_max_frame(link)?;
     Some(frame - ethernet::ETHERNET_HEADER_SIZE - ipv4::IPV4_HEADER_MIN_SIZE - tcp::TCP_HEADER_MIN_SIZE)
 }
@@ -1725,12 +1663,10 @@ pub(super) fn send_tcp_fragments(
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
     let cfg = config();
-    if is_local_addr_in(&cfg, dst) || is_broadcast_addr_in(&cfg, dst) {
+    let Some(Way { link, toward: Toward::Next(next), .. }) = cfg.way(src, dst, marks.by) else {
         return Err(BatchError::Unavailable);
-    }
-    let hop = cfg.route_from(src, dst).ok_or(BatchError::Unavailable)?;
-    let link = hop.link.filter(|link| gathers(*link)).ok_or(BatchError::Unavailable)?;
-    let dst_mac = arp::lookup(link, &hop.next_hop(dst)).ok_or(BatchError::Unavailable)?;
+    };
+    let dst_mac = arp::lookup(link, &next).filter(|_| gathers(link)).ok_or(BatchError::Unavailable)?;
     if uses_dhcp(link) && !cfg.owns(src) {
         return Err(BatchError::Refused);
     }
@@ -1918,13 +1854,6 @@ fn prepare_ethernet_frame(
 }
 
 
-/// The local address a new flow to `dst` is sent from under `config`:
-/// 127.0.0.1 to the loopback network, as Linux's route lookup chooses, else the
-/// route's.
-pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    config.source(dst)
-}
-
 /// The local address of an inbound packet sent to `dst`: the address it was
 /// sent to when that is this host's, else the interface's.
 pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
@@ -1935,46 +1864,19 @@ pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// True when `dst` is on a directly connected network.
-pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.route(dst).is_some_and(interface::Hop::on_link)
-}
-
-/// Whether IP output has a way to `dst`, as connect(2) asks before it commits.
-pub fn reaches_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.reaches(dst)
-}
-
 /// The interface that what this host sends from its address `local` to `remote`,
 /// another host, leaves by: the first port while there is no way there.
 pub fn link_toward(local: ip::Ip, remote: ip::Ip) -> interface::Link {
     match remote.as_v4() {
-        Some(v4) => config().link_from(local.v4_part(), v4).unwrap_or(interface::Link::FIRST),
+        Some(v4) => config().way(local.v4_part(), v4, None).map_or(interface::Link::FIRST, |way| way.link),
         None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), None),
     }
 }
 
-/// The interface that what is from `src`, an address of this host's, to `dst`
-/// leaves by.
-pub fn link_from(src: [u8; 4], dst: [u8; 4]) -> Option<interface::Link> {
-    config().link_from(src, dst)
-}
-
-/// Whether a packet to `dst` leaves by `device`: the interface SO_BINDTODEVICE
-/// or IP_PKTINFO names. Without one, it may leave by any.
-pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
-    device.is_none_or(|device| config.leaves_by(dst, device))
-}
-
-/// `source_ip_in` for a packet that leaves by `device`, if that is named.
-pub fn source_ip_by(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> [u8; 4] {
-    device.and_then(|device| config.source_by(dst, device)).unwrap_or_else(|| source_ip_in(config, dst))
-}
-
-/// Send an IPv4 packet from the address `source_ip_in` picks for `dst_ip`.
+/// Send an IPv4 packet from the address that `NetConfig::source` has for `dst_ip`.
 pub fn send_ipv4(dst_ip: [u8; 4], protocol: u8, payload: &[u8]) -> Result<(), &'static str> {
     send_ipv4_from(
-        source_ip_in(&config(), dst_ip),
+        config().source(dst_ip),
         dst_ip,
         protocol,
         ipv4::DEFAULT_TTL,
@@ -2303,12 +2205,13 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
     PATH_MTU.lock().lower(dst.into(), mtu, now)
 }
 
-/// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE
-/// report's ee_info): `lo`'s for a local destination, else the smaller of its
-/// interface's and the learned estimate. PROBE and DONT ignore the estimate.
-pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
+/// The path MTU from `src` to `dst`, by `by` if that is named, that a socket is told of
+/// (IP_MTU, and the EMSGSIZE report's ee_info): `lo`'s for a local destination, else the
+/// smaller of its interface's and the learned estimate. PROBE and DONT ignore the
+/// estimate.
+pub fn path_mtu(src: [u8; 4], dst: [u8; 4], by: Option<interface::Link>, mode: u8) -> u32 {
     let cfg = config();
-    let link = cfg.link_to(dst).unwrap_or(interface::Link::FIRST);
+    let link = cfg.way(src, dst, by).map_or(interface::Link::FIRST, |way| way.link);
     if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
         return cfg.looped_mtu().into();
     }
@@ -2392,22 +2295,17 @@ impl Out {
 /// The way out from `src` to `dst`, which is a source route's first address when
 /// the packet has one.
 fn way_out(cfg: &NetConfig, src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<Out, TxError> {
-    let hop = cfg.route_from(src, dst);
-    let own = is_local_addr_in(cfg, dst);
-    if let Some(link) = cfg.broadcasts_from(src, dst).filter(|_| !own) {
-        return Ok(Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false });
-    }
-    let group = ipv4::is_multicast(dst);
-    let link = fields.link.filter(|_| group).or(hop.and_then(|hop| hop.link));
-    if own || link == Some(interface::Link::Loopback) {
-        return if cfg.loops() { Ok(Out::Loopback) } else { Err(TxError::NoRoute) };
-    }
-    let link = link.filter(|link| cfg.is_up(*link)).ok_or(TxError::NoRoute)?;
-    if group {
-        let own = fields.loops && igmp::joined(link, dst);
-        return Ok(Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 });
-    }
-    hop.map(|hop| Out::Next { link, ip: hop.next_hop(dst) }).ok_or(TxError::NoRoute)
+    let Way { link, toward, .. } = cfg.way(src, dst, fields.link).ok_or(TxError::NoRoute)?;
+    Ok(match toward {
+        _ if link == interface::Link::Loopback => Out::Loopback,
+        Toward::Here => Out::Loopback,
+        Toward::All => Out::Many { link, mac: ethernet::BROADCAST_MAC, own: true, stays: false },
+        Toward::Group => {
+            let own = fields.loops && igmp::joined(link, dst);
+            Out::Many { link, mac: igmp::group_mac(dst), own, stays: fields.ttl == 0 }
+        }
+        Toward::Next(ip) => Out::Next { link, ip },
+    })
 }
 
 /// Send a whole packet of this host, which was to leave by `out`, as the firewall
@@ -2575,7 +2473,7 @@ fn route_output(
 /// Send an ICMP echo request (ping)
 #[allow(dead_code)] // Public API
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
-    ping_from(source_ip_in(&config(), dst_ip), dst_ip)
+    ping_from(config().source(dst_ip), dst_ip)
 }
 
 /// `ping` from `src`, an address of this host's.

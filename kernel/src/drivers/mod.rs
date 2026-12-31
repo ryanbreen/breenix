@@ -112,7 +112,7 @@ pub fn init() -> usize {
     if e1000::is_initialized()
         || bcm5720::count() != 0
         || virtio::net_legacy::count() != 0
-        || rtl8139::is_initialized()
+        || rtl8139::count() != 0
     {
         log::info!("[devices] network initialized: driver attached");
     }
@@ -122,7 +122,7 @@ pub fn init() -> usize {
     device_count
 }
 
-/// Attach the VirtIO network devices and the RTL8139, and unmask the interrupt
+/// Attach the VirtIO network devices and the RTL8139s, and unmask the interrupt
 /// lines they use.
 #[cfg(target_arch = "x86_64")]
 fn init_other_network_devices() {
@@ -131,7 +131,7 @@ fn init_other_network_devices() {
         Err(reason) => log::info!("VirtIO network driver not attached: {reason}"),
     }
     match rtl8139::init() {
-        Ok(()) => enable_network_intx(rtl8139::irq_line()),
+        Ok(()) => (0..rtl8139::count()).for_each(|unit| enable_network_intx(rtl8139::irq_line(unit))),
         Err(reason) => log::info!("RTL8139 driver not attached: {reason}"),
     }
 }

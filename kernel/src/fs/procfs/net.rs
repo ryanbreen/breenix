@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::net::interface::{Link, MAX_PORTS};
+use crate::net::ports;
 
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
@@ -27,34 +28,42 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
     // 256 bytes, and a resolver with an IPv6 address and its link in 80.
     let room = 256 * (1 + MAX_PORTS) + 80 * servers.len() + crate::net::inet6::SEARCH_LINE + 1;
     text.try_reserve_exact(room).map_err(|_| -12)?;
-    // The first port says how the machine is configured. A server that two leases
-    // name is there once.
+    // A machine has the addresses set by hand that it needs once a port with a link
+    // does, or when nothing asks for a lease. A server that two leases name is there
+    // once.
     let dhcp = |link| crate::net::dhcp::lease(link).is_some() || crate::net::dhcp::configuration_required(link);
-    let fixed = !dhcp(Link::FIRST);
+    let fixed = !dhcp(Link::FIRST) && !ports::links().any(dhcp)
+        || ports::links().any(|link| ports::linked(link) && !dhcp(link));
     text.push_str(if fixed { "#MANUAL\n" } else { "#PROTO: DHCP\n" });
-    let mut row = |kind: &str, [a, b, c, d]: [u8; 4]| {
+    let row = |text: &mut String, kind: &str, [a, b, c, d]: [u8; 4]| {
         let start = text.len();
         let _ = writeln!(text, "{kind} {a}.{b}.{c}.{d}");
         if text[..start].lines().any(|line| line == text[start..].trim_end()) {
             text.truncate(start);
         }
     };
-    if let Some(server) = crate::net::static_nameserver().filter(|_| fixed) {
-        row("nameserver", server);
-    }
-    for lease in crate::net::ports::links().filter_map(crate::net::dhcp::lease) {
-        lease.nameservers.into_iter().flatten().for_each(|server| row("nameserver", server));
-        lease.ntp_servers.into_iter().flatten().for_each(|server| row("ntpserver", server));
-        row("bootserver", lease.server);
-    }
-    // Behind the lease's, as RFC 8106 section 5.3.1 has it: resolv.conf(5)
-    // takes three. A link-local one needs its link (RFC 4007 section 11).
-    for (server, link) in servers.into_iter().flatten() {
-        let _ = write!(text, "nameserver {}", core::net::Ipv6Addr::from(server));
-        if crate::net::ipv6::is_link_local(&server) {
-            let _ = write!(text, "%{}", crate::net::control::names().text(link));
+    // resolv.conf(5) takes three name servers, so those that a port without a link
+    // named come last. The one set at boot belongs to the first port.
+    let by_hand = crate::net::static_nameserver().filter(|_| !dhcp(Link::FIRST));
+    for linked in [true, false] {
+        if let Some(server) = by_hand.filter(|_| ports::linked(Link::FIRST) == linked) {
+            row(&mut text, "nameserver", server);
         }
-        text.push('\n');
+        let ports = ports::links().filter(|link| ports::linked(*link) == linked);
+        for lease in ports.filter_map(crate::net::dhcp::lease) {
+            lease.nameservers.into_iter().flatten().for_each(|server| row(&mut text, "nameserver", server));
+            lease.ntp_servers.into_iter().flatten().for_each(|server| row(&mut text, "ntpserver", server));
+            row(&mut text, "bootserver", lease.server);
+        }
+        // Behind the leases', as RFC 8106 section 5.3.1 has it. A link-local one
+        // needs its link (RFC 4007 section 11).
+        for (server, link) in servers.iter().flatten().filter(|(_, link)| ports::linked(*link) == linked) {
+            let _ = write!(text, "nameserver {}", core::net::Ipv6Addr::from(*server));
+            if crate::net::ipv6::is_link_local(server) {
+                let _ = write!(text, "%{}", crate::net::control::names().text(*link));
+            }
+            text.push('\n');
+        }
     }
     crate::net::inet6::search(&mut text);
     Ok(text)

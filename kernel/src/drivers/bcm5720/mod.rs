@@ -12,7 +12,11 @@
 //! interface of its own (`net::ports`), in the order of the PCI functions, with
 //! or without a cable. The first whose PHY reports link at handoff attaches at
 //! driver initialization, with interrupts off; the others attach in their
-//! network threads, so that no boot waits for them.
+//! network threads, so that no boot waits for them. What fails there is tried again.
+//!
+//! No port waits for another: each has its thread, its lock, and its registers. The
+//! thread alone uses the PHY, without the lock, since an MDIO transaction takes much
+//! longer than a frame and the receive drain, which serves every port, takes the lock.
 //!
 //! Attaching a function:
 //! the guide's "Device Reset Procedure" (Section 7, p. 147), including its
@@ -54,8 +58,9 @@ use crate::drivers::pci::{
     self, pci_read_config_dword, pci_read_config_word, pci_write_config_dword,
     pci_write_config_word, Device,
 };
+use crate::memory::dma::DmaBuffer;
 use crate::net::interface::Link;
-use crate::net::{dhcp, ports};
+use crate::net::{dhcp, dns_probe, ports};
 use regs::*;
 
 pub const BROADCOM_VENDOR_ID: u16 = 0x14e4;
@@ -94,6 +99,8 @@ const PCI_CAP_EXPRESS: u8 = 0x10;
 /// (Section 7, "Device Reset Procedure", step 11, p. 147).
 const BOOTCODE_TIMEOUT_MS: u64 = 10_000;
 const LINK_TIMEOUT_MS: u64 = 15_000;
+/// The wait before a port is attached again, which doubles up to 32 times this.
+const RETRY_MS: u64 = 10_000;
 #[cfg(not(feature = "testing"))]
 const CENSUS_TIMEOUT_MS: u64 = 60_000;
 /// One port, in the order in which the functions were found.
@@ -206,9 +213,21 @@ impl fmt::Display for Bdf {
 
 /// One zeroed, physically contiguous page reachable through the physical
 /// memory map. x86 DMA is cache-coherent, so the cacheable mapping is used.
+///
+/// A port keeps its pages for the rest of the boot. One is dropped only when a port
+/// is not attached, before the controller has been given its address.
 struct DmaPage {
     phys: u64,
     virt: usize,
+    buffer: Option<DmaBuffer>,
+}
+
+impl Drop for DmaPage {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.buffer.take() {
+            buffer.free();
+        }
+    }
 }
 
 impl DmaPage {
@@ -217,9 +236,17 @@ impl DmaPage {
         // and low words of each ring and buffer address (`high`, `low`), so
         // the page may be anywhere.
         let page = crate::memory::dma::alloc(PAGE, crate::memory::dma::Limit::Any).ok_or("out of DMA frames")?;
-        let phys = page.bus();
-        let (virt, _) = page.leak();
-        Ok(Self { phys, virt: virt as usize })
+        Ok(Self { phys: page.bus(), virt: page.virt() as usize, buffer: Some(page) })
+    }
+
+    /// `count` pages.
+    fn several(count: usize) -> Result<Vec<Self>, &'static str> {
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(count).map_err(|_| "out of memory")?;
+        for _ in 0..count {
+            pages.push(Self::allocate()?);
+        }
+        Ok(pages)
     }
 
     fn word(&self, index: usize) -> u32 {
@@ -242,6 +269,7 @@ impl DmaPage {
 }
 
 /// One PCI function's registers, internal memory window and PHY.
+#[derive(Clone)]
 struct Function {
     device: Device,
     regs: usize,
@@ -418,6 +446,23 @@ impl Function {
         }
         Ok(mac)
     }
+
+    /// The configuration the link resolved to: GMII at 1000 Mb/s, MII below,
+    /// and half duplex where negotiated (Section 10, "Configuring the Ethernet
+    /// Controller for GMII and MII Modes", p. 204). After initialization nothing
+    /// else writes this register.
+    fn set_link(&self, link: phy::Resolved) {
+        let mut emac = self.read32(EMAC_MODE) & !(EMAC_MODE_PORT_MODE_MASK | EMAC_MODE_HALF_DUPLEX);
+        emac |= if link.mbps == 1000 {
+            EMAC_MODE_PORT_MODE_GMII
+        } else {
+            EMAC_MODE_PORT_MODE_MII
+        };
+        if !link.full_duplex {
+            emac |= EMAC_MODE_HALF_DUPLEX;
+        }
+        self.write32(EMAC_MODE, emac);
+    }
 }
 
 /// An attached port: its function, its rings and buffers in host memory, and
@@ -439,8 +484,8 @@ struct Port {
     send_producer: u32,
     std_producer: u32,
     return_consumer: u32,
-    phy_configured_ms: u64,
-    phy_setup: phy::Setup,
+    /// When the PHY was configured, and how. Neither before `start` has done so.
+    phy_configured: Option<(u64, phy::Setup)>,
     negotiated_at_handoff: bool,
     /// The Receive BD Initiator Mode register before initialization set it.
     rbdi_at_init: u32,
@@ -451,7 +496,8 @@ struct Port {
 }
 
 impl Port {
-    fn attach(f: Function, slot: usize) -> Result<Self, &'static str> {
+    /// Reset the function, and give it its rings. `start` has it run.
+    fn attach(f: &Function, slot: usize) -> Result<Self, &'static str> {
         let asic = f.config_read(PCI_MISC_HOST_CONTROL) >> 16;
         let phy_id = f.phy_id()?;
         log::info!(
@@ -469,60 +515,57 @@ impl Port {
         log::info!("[bcm5720] reset complete: the bootcode answered in {bootcode_ms} ms");
         let mac = f.mac_address()?;
 
-        let mut rx_buffers = Vec::new();
-        rx_buffers
-            .try_reserve_exact(RX_BUFFERS)
-            .map_err(|_| "out of memory")?;
-        for _ in 0..RX_BUFFERS {
-            rx_buffers.push(DmaPage::allocate()?);
-        }
-        let mut tx_buffers = Vec::new();
-        tx_buffers.try_reserve_exact(SEND_RING_ENTRIES as usize).map_err(|_| "out of memory")?;
-        for _ in 0..SEND_RING_ENTRIES {
-            tx_buffers.push(DmaPage::allocate()?);
-        }
-        let vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot], "bcm5720")?;
         let mut port = Self {
-            f,
+            f: f.clone(),
             slot,
-            vector,
+            vector: 0,
             mac,
             status: DmaPage::allocate()?,
             send_ring: DmaPage::allocate()?,
             std_ring: DmaPage::allocate()?,
             return_ring: DmaPage::allocate()?,
-            rx_buffers,
-            tx_buffers,
+            rx_buffers: DmaPage::several(RX_BUFFERS)?,
+            tx_buffers: DmaPage::several(SEND_RING_ENTRIES as usize)?,
             tx_reported: false,
             rx_reported: false,
             rx_irq_baseline: 0,
             send_producer: 0,
             std_producer: 0,
             return_consumer: 0,
-            phy_configured_ms: 0,
-            phy_setup: phy::Setup::Preserved,
+            phy_configured: None,
             negotiated_at_handoff,
             rbdi_at_init: 0,
             rx_errored: 0,
             tx_ring_full: 0,
             rx_last_error_flags: 0,
         };
+        // The last that can fail: from here on the controller has the pages.
+        port.vector = crate::arch_impl::x86_64::msi::enable(&f.device, HANDLERS[slot], "bcm5720")?;
         port.initialize();
-        port.phy_setup = port.f.phy_configure(negotiated_at_handoff)?;
-        port.phy_configured_ms = now_ms();
-        port.post_receive_buffers();
-        SLOTS[slot].irq_regs.store(port.f.regs, Ordering::Release);
-        port.enable_interrupts();
+        Ok(port)
+    }
+
+    /// Configure the PHY and let the port receive. After a failure it can be called
+    /// again.
+    fn start(&mut self) -> Result<(), &'static str> {
+        if self.phy_configured.is_some() {
+            return Ok(());
+        }
+        let setup = self.f.phy_configure(self.negotiated_at_handoff)?;
+        self.phy_configured = Some((now_ms(), setup));
+        self.post_receive_buffers();
+        SLOTS[self.slot].irq_regs.store(self.f.regs, Ordering::Release);
+        self.enable_interrupts();
         log::info!(
             "[bcm5720] {}: MSI vector {:#x}; send ring {}, standard receive ring {}, return ring {}; receive BD initiator found {:#x}; PHY configured",
-            port.f.bdf(),
-            vector,
+            self.f.bdf(),
+            self.vector,
             SEND_RING_ENTRIES,
             STD_RING_ENTRIES,
             RETURN_RING_ENTRIES,
-            port.rbdi_at_init
+            self.rbdi_at_init
         );
-        Ok(port)
+        Ok(())
     }
 
     /// The guide's Initialization Procedure (Section 7, pp. 140-147), step by
@@ -798,23 +841,6 @@ impl Port {
         self.f.write32(MBOX_STD_PRODUCER, self.std_producer);
     }
 
-    /// The configuration the link resolved to: GMII at 1000 Mb/s, MII below,
-    /// and half duplex where negotiated (Section 10, "Configuring the Ethernet
-    /// Controller for GMII and MII Modes", p. 204).
-    fn set_link(&self, link: phy::Resolved) {
-        let mut emac =
-            self.f.read32(EMAC_MODE) & !(EMAC_MODE_PORT_MODE_MASK | EMAC_MODE_HALF_DUPLEX);
-        emac |= if link.mbps == 1000 {
-            EMAC_MODE_PORT_MODE_GMII
-        } else {
-            EMAC_MODE_PORT_MODE_MII
-        };
-        if !link.full_duplex {
-            emac |= EMAC_MODE_HALF_DUPLEX;
-        }
-        self.f.write32(EMAC_MODE, emac);
-    }
-
     /// Queue one frame on the send ring (Section 4, Table 8, p. 76, in the word
     /// order of Table 67) and ring the producer mailbox. The descriptor asks
     /// for an immediate status block update.
@@ -951,7 +977,9 @@ impl Port {
         self.f.write32(RX_MAC_MODE, mode | promiscuous);
     }
 
-    fn report_failure(slot: usize, reason: &str) {
+    /// From the port's thread, whose carrier is unsettled afterwards.
+    fn report_failure(slot: usize, f: &Function, reason: &str) {
+        let phy = f.phy_status();
         // Take the snapshot under the port and bottom-half guards.
         // Release both guards before using the logger.
         let snapshot = with_port(slot, |port| (
@@ -961,18 +989,60 @@ impl Port {
             port.std_producer, port.rx_errored, port.rx_last_error_flags,
             port.f.read32(STAT_IN_OCTETS), port.f.read32(STAT_IN_DISCARDS),
             port.f.read32(RX_BD_INITIATOR_MODE), port.f.read32(RX_MAC_MODE),
-            port.f.phy_status(),
         ));
         if let Some((irqs, status, indices, mailbox, return_producer, consumer, producer, errors, flags,
-                     octets, discards, rbdi, rx_mode, phy)) = snapshot {
+                     octets, discards, rbdi, rx_mode)) = snapshot {
             log::warn!("[bcm5720] {reason} failure: slot={slot} MSI={irqs} status={status:#x} indices={indices:#x} mailbox={mailbox:#x} return_producer={return_producer} return={consumer} posted={producer} errors={errors} flags={flags:#x} rx_octets={octets} discards={discards} rbdi={rbdi:#x} rx_mode={rx_mode:#x} phy={phy:x?}");
+        }
+    }
+
+    /// Wait `ms` before the port is in service. What an administrator asks of its
+    /// DHCP client stands when the cable comes.
+    fn wait(interface: Link, mac: [u8; 6], ms: u64) {
+        let end = now_ms() + ms;
+        loop {
+            dhcp::maintain(interface, mac, false);
+            let left = end.saturating_sub(now_ms());
+            if left == 0 {
+                return;
+            }
+            sleep_ms(left.min(1000));
+        }
+    }
+
+    /// The port of `waiting`, started. A step that fails is tried again, less and
+    /// less often: the port is an interface, which a passing failure must not leave
+    /// without a driver.
+    fn started(mut waiting: Waiting, slot: usize, interface: Link, mac: [u8; 6]) -> Self {
+        let mut failures = 0;
+        loop {
+            let attached = match waiting {
+                Waiting::Attached(port) => Ok(port),
+                Waiting::Found(function) => Self::attach(&function, slot).map_err(|error| (function, error)),
+            };
+            let error;
+            (waiting, error) = match attached {
+                Ok(mut port) => match port.start() {
+                    Ok(()) => return port,
+                    Err(error) => (Waiting::Attached(port), error),
+                },
+                Err((function, error)) => (Waiting::Found(function), error),
+            };
+            let again = RETRY_MS << failures.min(5);
+            failures += 1;
+            log::warn!(
+                "[bcm5720] port {slot}: attach failed, {failures} times: {error}; again in {} s",
+                again / 1000
+            );
+            Self::wait(interface, mac, again);
         }
     }
 
     /// Wait for the first link. A port without a cable has none, maybe for good,
     /// and then asks once a second.
-    fn first_link(&self) -> phy::Resolved {
+    fn first_link(&self, interface: Link) -> phy::Resolved {
         let bdf = self.f.bdf();
+        let (configured_ms, setup) = self.phy_configured.as_ref().map_or((0, None), |(at, setup)| (*at, Some(setup)));
         let mut waited = false;
         let mut failures = 0;
         loop {
@@ -986,46 +1056,37 @@ impl Port {
                     }
                 }
             }
-            if !waited && now_ms() - self.phy_configured_ms > LINK_TIMEOUT_MS {
+            if !waited && now_ms() - configured_ms > LINK_TIMEOUT_MS {
                 waited = true;
                 let control = self.f.phy_read(MII_BMCR);
                 let latched_status = self.f.phy_read(MII_BMSR);
                 let current_status = self.f.phy_read(MII_BMSR);
                 let auxiliary = self.f.phy_read(MII_AUX_STATUS);
                 log::info!(
-                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration, and still looking: setup={:?} handoff={} BMCR={control:04x?} BMSR={latched_status:04x?}/{current_status:04x?} AUX={auxiliary:04x?}",
-                    self.phy_setup, self.negotiated_at_handoff
+                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration, and still looking: setup={setup:?} handoff={} BMCR={control:04x?} BMSR={latched_status:04x?}/{current_status:04x?} AUX={auxiliary:04x?}",
+                    self.negotiated_at_handoff
                 );
             }
-            sleep_ms(if waited { 1000 } else { 20 });
+            Self::wait(interface, self.mac, if waited { 1000 } else { 20 });
         }
     }
 
     /// Bring the port of `slot` into service, and maintain its DHCP
     /// configuration.
     fn run(slot: usize, waiting: Waiting) {
-        let mut port = match waiting {
-            Waiting::Attached(port) => port,
-            Waiting::Found(function) => {
-                let bdf = function.bdf();
-                match Self::attach(function, slot) {
-                    Ok(port) => port,
-                    Err(error) => {
-                        log::warn!("[bcm5720] {bdf}: attach failed: {error}");
-                        return;
-                    }
-                }
-            }
-        };
-        let interface = ports::of(ports::Card::Bcm5720(slot as u8));
-        let first = port.first_link();
-        port.set_link(first);
+        let Some(interface) = ports::of(ports::Card::Bcm5720(slot as u8)) else { return };
+        let Some(mac) = mac_address(slot) else { return };
+        let mut port = Self::started(waiting, slot, interface, mac);
+        // The thread's own, for the PHY and for what follows its link.
+        let f = port.f.clone();
+        let first = port.first_link(interface);
+        f.set_link(first);
         log::info!(
             "[bcm5720] link up {} Mb/s {} duplex, {} ms after PHY configuration, {}",
             first.mbps,
             if first.full_duplex { "full" } else { "half" },
-            now_ms() - port.phy_configured_ms,
-            port.f.bdf()
+            now_ms() - port.phy_configured.as_ref().map_or(0, |(at, _)| *at),
+            f.bdf()
         );
 
         // Only production starts the tick census. Where it runs (no fw_cfg),
@@ -1041,7 +1102,6 @@ impl Port {
             }
         }
 
-        let mac = port.mac;
         let _ = port.f.read32(STAT_OUT_BROADCAST);
         // Frames queued during link negotiation and the census already own
         // receive buffers, even when no interrupt has been recorded yet.
@@ -1066,26 +1126,19 @@ impl Port {
         }
         crate::net::register_net_softirq();
         crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
-        let Some(interface) = interface else { return };
         ports::set_linked(interface, true);
-        let mut connectivity_reported = false;
-        if let Some(lease) = dhcp::acquire(interface, mac) {
-            connectivity_reported = true;
-            Self::report_lease(slot, interface, lease);
-        } else {
-            log::warn!("[dhcp] no lease acquired; interface remains unconfigured");
-            Self::report_failure(slot, "DHCP");
-        }
         let mut carrier = carrier::Carrier::linked();
         let mut running = true;
         let mut unconfirmed = 0u64;
+        let mut asked = false;
+        let mut leased = false;
+        let mut probe = None;
         let address = Address(interface);
         log::info!("[bcm5720] carrier up; address={address} down debounce={} successful samples", carrier::DOWN_SAMPLES);
         loop {
-            let (sample, low) = Self::look(slot);
+            let (sample, low) = Self::look(&f);
             let previous_failures = carrier.failures;
-            carrier.sample(sample.map(|sample| sample != carrier::Sample::Down));
-            // The MDIO and port/BH guards are gone before logging in this worker.
+            carrier.sample(sample);
             match sample {
                 Err(error) => {
                     crate::tracing::providers::net_rx::BCM5720_PHY_READ_FAILED.increment();
@@ -1110,24 +1163,39 @@ impl Port {
             if running && !carrier.up {
                 running = false;
                 log::warn!("[bcm5720] carrier down: address={address} after {} samples; readings {low:x?}", carrier::DOWN_SAMPLES);
-            } else if carrier.up && (!running || sample == Ok(carrier::Sample::Up { dropped: true })) {
-                // The link came back, maybe with another speed.
-                let resolved = with_port(slot, |port| {
-                    let resolved = port.f.phy_resolved().ok().flatten();
-                    resolved.inspect(|link| port.set_link(*link))
-                }).flatten();
-                if let (false, Some(link)) = (running, resolved) {
-                    running = true;
-                    log::info!("[bcm5720] carrier up again: address={address} {} Mb/s {} duplex",
-                        link.mbps, if link.full_duplex { "full" } else { "half" });
+            } else if carrier.unsettled() {
+                // The link was away, maybe for a moment, and can have another speed.
+                if let Ok(Some(link)) = f.phy_resolved() {
+                    f.set_link(link);
+                    carrier.settle();
+                    if !core::mem::replace(&mut running, true) {
+                        log::info!("[bcm5720] carrier up again: address={address} {} Mb/s {} duplex",
+                            link.mbps, if link.full_duplex { "full" } else { "half" });
+                    }
                 }
             }
             ports::set_linked(interface, running);
+            // An administrator can have stopped the client before the cable came.
             dhcp::maintain(interface, mac, running);
-            if !connectivity_reported {
-                if let Some(lease) = dhcp::lease(interface) {
-                    connectivity_reported = true;
-                    Self::report_lease(slot, interface, lease);
+            let lease = dhcp::lease(interface);
+            if !core::mem::replace(&mut asked, true) && lease.is_none() && !dhcp::held(interface) {
+                log::warn!("[dhcp] no lease acquired; interface remains unconfigured");
+                Self::report_failure(slot, &f, "DHCP");
+                carrier.unsettle();
+            }
+            if let Some(lease) = lease.filter(|_| !leased) {
+                leased = true;
+                Self::report_lease(slot, interface, lease);
+                probe = dns_probe::Probe::new(interface, lease);
+                if probe.is_none() {
+                    log::warn!("[bcm5720] the lease has no name server to ask");
+                }
+            }
+            if let Some(works) = probe.as_mut().and_then(dns_probe::Probe::turn) {
+                probe = None;
+                if !works {
+                    Self::report_failure(slot, &f, "connectivity");
+                    carrier.unsettle();
                 }
             }
             sleep_ms(1000);
@@ -1135,25 +1203,23 @@ impl Port {
     }
 
     /// Look at the link: a sample, and the first reading without a link.
-    fn look(slot: usize) -> (Result<carrier::Sample, &'static str>, Option<Low>) {
+    fn look(f: &Function) -> (Result<carrier::Sample, &'static str>, Option<Low>) {
         let mut low = None;
         let mut again = false;
         let sample = carrier::look(|| {
             if core::mem::replace(&mut again, true) {
                 sleep_ms(carrier::CONFIRM_MS);
             }
-            let (status, mac) = with_port(slot, |port| (port.f.phy_status(), port.f.read32(TX_MAC_STATUS)))
-                .ok_or("port not in service")?;
-            let status = status?;
+            let status = f.phy_status()?;
             if !status.link() && low.is_none() {
-                low = Some(Low { phy: status, mac });
+                low = Some(Low { phy: status, mac: f.read32(TX_MAC_STATUS) });
             }
             Ok(carrier::Reading { up: status.link(), dropped: status.dropped() })
         });
         (sample, low)
     }
 
-    /// Say that the port has its first lease, and try the network with it.
+    /// Say that the port has its first lease.
     fn report_lease(slot: usize, interface: Link, lease: dhcp::Lease) {
         log::info!("[bcm5720] reply received: DHCP server acknowledged the requested lease");
         log::info!("[dhcp] lease acquired");
@@ -1165,10 +1231,6 @@ impl Port {
         match crate::net::arp::request(interface, &lease.gateway) {
             Ok(()) => log::info!("ARP request sent successfully"),
             Err(error) => log::warn!("[bcm5720] gateway ARP request failed: {error}"),
-        }
-        let _ = crate::net::ping_from(lease.ip_addr, lease.gateway);
-        if !crate::net::dns_probe::run(interface, lease) {
-            Self::report_failure(slot, "connectivity");
         }
     }
 }
@@ -1282,11 +1344,17 @@ pub fn init() -> usize {
         pci::claim(bdf.0, bdf.1, bdf.2, "bcm5720");
         let linked = function.phy_status().map(|status| status.link());
         let waiting = if !attached && linked == Ok(true) {
-            match Port::attach(function, number) {
-                Ok(port) => Waiting::Attached(port),
+            // What fails here is tried again by the port's thread.
+            match Port::attach(&function, number) {
+                Ok(mut port) => {
+                    if let Err(error) = port.start() {
+                        log::warn!("[bcm5720] {bdf}: not started yet: {error}");
+                    }
+                    Waiting::Attached(port)
+                }
                 Err(error) => {
-                    log::warn!("[bcm5720] {bdf}: attach failed: {error}");
-                    continue;
+                    log::warn!("[bcm5720] {bdf}: not attached yet: {error}");
+                    Waiting::Found(function)
                 }
             }
         } else {

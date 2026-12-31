@@ -27,6 +27,7 @@ use super::opts::{ICMP6_FILTER, IPPROTO_ICMPV6, IPPROTO_IPV6, IPV6_CHECKSUM, SOL
 use super::wait::wait_until;
 use crate::net::icmpv6::{self, Quote, ECHO_REPLY, ECHO_REQUEST, MESSAGE_HEADER};
 use crate::net::inet6::{self, Sender};
+use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
 use crate::process::privilege::{require, Operation};
@@ -247,7 +248,7 @@ impl Icmp6Sock {
     /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
     /// that is for this socket, which is `sk`.
     pub(super) fn path_changed(&self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
-        self.with_state(|s| s.peer.is_none_or(|(addr, _)| to.0 == addr.into()) && s.rx.push_path(sk, to, mtu))
+        self.with_state(|s| s.peer.is_none_or(|(addr, _)| to.0 == addr.into()) && s.rx.push_path(sk, to, Link::FIRST, mtu))
     }
 
     /// The echo request a datagram socket sends for `data`: its identifier and
@@ -397,12 +398,12 @@ impl ProtoOps for Icmp6Sock {
             }
             None => msg.data,
         };
-        let marks = marks(sk, dst.into(), &msg.control6);
-        let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit(), by });
+        let marks = marks(sk, dst.into(), &msg.control6, by);
+        let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
         let sent = inet6::output(&src, &dst, next, marks, message, sender)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
-            too_big(sk, (dst.into(), 0), |report| {
+            too_big(sk, (src.into(), by), (dst.into(), 0), |report| {
                 self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             });
         }

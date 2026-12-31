@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use super::interface::{self, Link, Names, Present, Table};
+use super::interface::{self, Link, Names, Present, Table, Toward};
 use super::link_layer::ARPHRD_ETHER;
 use super::ip::Ip;
 use super::ipv6;
@@ -539,33 +539,32 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     let by = ask.index.filter(|index| *index != 0).map(link).transpose()?;
     let ours = |ip: &Ip| match ip.as_v4() {
         Some(ip) => super::config().is_local(ip),
-        None => ip.as_v6() == ipv6::LOOPBACK || inet6::is_own(&ip.as_v6()),
+        None => inet6::here(None, &ip.as_v6(), by).is_some(),
     };
     if ask.source.is_some_and(|source| !ours(&source)) {
         return Err(Refusal { errno: EINVAL, why: "The source is no address of this host's" });
     }
     let (kind, link, hop, source) = match ask.to.as_v4() {
         Some(to) => {
-            let config = super::config();
-            let usual = by.and_then(|by| config.source_by(to, by)).unwrap_or_else(|| config.source(to));
-            let from = ask.source.map_or(usual, |source| source.v4_part());
-            let link = config.link_from(from, to).ok_or(ENETUNREACH)?;
-            let hop = config.route_from(from, to).map_or(to, |hop| hop.next_hop(to));
-            let kind = match link {
-                _ if config.is_broadcast(to) => RTN_BROADCAST,
-                Link::Loopback => RTN_LOCAL,
-                Link::Ethernet(_) | Link::Tunnel(_) => RTN_UNICAST,
+            let from = ask.source.map_or([0; 4], |source| source.v4_part());
+            let way = super::config().way(from, to, by).ok_or(ENETUNREACH)?;
+            let (kind, hop) = match way.toward {
+                Toward::Here => (RTN_LOCAL, to),
+                Toward::All => (RTN_BROADCAST, to),
+                Toward::Group => (RTN_MULTICAST, to),
+                Toward::Next(hop) => (RTN_UNICAST, hop),
             };
-            (kind, link, Ip::from(if kind == RTN_UNICAST { hop } else { to }), Ip::from(usual))
+            (kind, way.link, Ip::from(hop), Ip::from(way.source))
         }
         None if ours(&ask.to) => (RTN_LOCAL, Link::Loopback, ask.to, ask.to),
         None => {
-            let to = ask.to.as_v6();
-            let source = inet6::source_to(&to, by).ok_or(ENETUNREACH)?;
+            let (to, from) = (ask.to.as_v6(), ask.source.map(|source| source.as_v6()));
+            let link = inet6::way(from.as_ref(), &to, by);
+            let source = from.or_else(|| inet6::source_to(&to, by)).ok_or(ENETUNREACH)?;
             if ipv6::is_multicast(&to) {
-                (RTN_MULTICAST, by.unwrap_or_else(inet6::usual), ask.to, source.into())
+                (RTN_MULTICAST, link, ask.to, source.into())
             } else {
-                let (link, hop) = inet6::next_hop(&to, by).ok_or(ENETUNREACH)?;
+                let (link, hop) = inet6::next_hop(&to, Some(link)).ok_or(ENETUNREACH)?;
                 (RTN_UNICAST, link, hop.into(), source.into())
             }
         }

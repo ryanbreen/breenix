@@ -28,7 +28,7 @@ use super::addr::SockAddr;
 use super::addr6::marks;
 use super::control::PktInfo;
 use super::datagram::{
-    forgets_errors, group_link, hears, poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue,
+    forgets_errors, hears, poll_bits, source_for, takes_from, too_big, way_out, Arrival, ErrorQueue,
     PacketQueue, Report, Sending, Wants, MSG_ERRQUEUE,
 };
 use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
@@ -508,7 +508,7 @@ impl ProtoOps for IcmpSock {
                 let dst = destination(*addr);
                 let config = crate::net::config();
                 // `source_for` finds one to a group its interface.
-                if !is_multicast(dst) && !crate::net::reaches_in(&config, dst) {
+                if !is_multicast(dst) && config.way(ANY, dst, sk.common.device()).is_none() {
                     return Err(ENETUNREACH);
                 }
                 let local = self.with_state(|s| s.local);
@@ -560,8 +560,8 @@ impl ProtoOps for IcmpSock {
             request = self.echo_request(msg.data)?;
             &request
         };
-        let marks = marks(sk, dst.into(), &msg.control6);
-        let sending = Sending::of(sk, marks, group_link(sk, info.and_then(|info| info.link)));
+        let by = way_out(sk, dst, info.and_then(|info| info.link));
+        let sending = Sending::of(sk, marks(sk, dst.into(), &msg.control6, by));
         let sent = if whole {
             crate::net::send_packet(dst, completed(message, src)?, &sending.fields())
         } else if is_icmp(sk) {
@@ -571,7 +571,7 @@ impl ProtoOps for IcmpSock {
         };
         let sent = sent.map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
-            too_big(sk, (dst.into(), 0), |report| {
+            too_big(sk, (src.into(), by), (dst.into(), 0), |report| {
                 self.with_state(|s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             });
         }

@@ -139,7 +139,8 @@ fn link_with(has: impl Fn(&Ndisc) -> bool) -> Option<Link> {
 /// if its sender chose one. A link-local address and a group are on each link, so
 /// the source tells which; for another one it is the best route's. Of ports whose
 /// routes have the same prefix it is the one that `src` is of (RFC 1122 section
-/// 3.3.4.2's strong model, which `interface::NetConfig` has for IPv4).
+/// 3.3.4.2's strong model). A port without a link has no IPv6 and does not count. This
+/// is `interface::NetConfig::way` for IPv6, with `here` and `source_to`.
 pub fn way(src: Option<&Addr>, dst: &Addr, by: Option<Link>) -> Link {
     if let Some(link) = by.filter(|link| *link != Link::Loopback) {
         return link;
@@ -169,6 +170,21 @@ pub fn way(src: Option<&Addr>, dst: &Addr, by: Option<Link>) -> Link {
 /// The interface whose address `addr` is, tentative or not.
 pub fn link_of(addr: &Addr) -> Option<Link> {
     link_with(|nd| nd.own().find(addr).is_some())
+}
+
+/// The interface whose address `dst` is, when a packet from `src` to it stays on this
+/// host, `::1` being `lo`'s. A link-local address is this host's on its own link alone,
+/// and another host can have it on another one (RFC 4007 section 6): what tells the link
+/// is what tells `way`.
+pub fn here(src: Option<&Addr>, dst: &Addr, by: Option<Link>) -> Option<Link> {
+    if *dst == ipv6::LOOPBACK {
+        return Some(Link::Loopback);
+    }
+    if !ipv6::is_link_local(dst) || only().is_some() {
+        return link_with(|nd| nd.own().usable(dst));
+    }
+    let link = way(src, dst, by);
+    (with_link(link, |nd| nd.own().usable(dst)) == Some(true)).then_some(link)
 }
 
 /// The addresses in use, in `list`, which can be too short for all of them.
@@ -255,26 +271,36 @@ impl Fit {
     const WHOLE: Self = Self { mode: pmtu::PROBE, most: u32::MAX };
 }
 
-/// The most a packet to `dst` may have, sent as `fit` says.
-pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
-    path_mtu_by(way(None, dst, None), dst, fit)
+/// The most a packet from `src` to `dst` may have, by the interface `by` if that is
+/// named, sent as `fit` says.
+pub fn path_mtu(src: Option<&Addr>, dst: &Addr, by: Option<Link>, fit: Fit) -> u32 {
+    let out = if here(src, dst, by).is_some() { None } else { Some(way(src, dst, by)) };
+    path_mtu_by(out, dst, fit)
 }
 
-/// `path_mtu`, for one that leaves by `link` if it is to another host.
-fn path_mtu_by(link: Link, dst: &Addr, fit: Fit) -> u32 {
-    let path = if *dst == ipv6::LOOPBACK || is_own(dst) {
-        // This host's other addresses stay when `lo` has no room for IPv6.
-        super::config().loopback_mtu.max(ipv6::MIN_MTU as u32)
-    } else {
+/// `path_mtu`, for one that leaves by `link`, or stays on this host without one.
+fn path_mtu_by(link: Option<Link>, dst: &Addr, fit: Fit) -> u32 {
+    let path = if let Some(link) = link {
         let learned = if fit.mode == pmtu::PROBE { None } else { super::learned_path_mtu(*dst) };
         learned.unwrap_or(u16::MAX).min(link_mtu(link)).into()
+    } else {
+        // This host's other addresses stay when `lo` has no room for IPv6.
+        super::config().loopback_mtu.max(ipv6::MIN_MTU as u32)
     };
     path.min(fit.most)
 }
 
-/// The hop limit of a packet whose sender did not choose one.
-pub fn hop_limit() -> u8 {
-    ports::links().find_map(|link| with_link(link, |nd| nd.routes().hop_limit).flatten()).unwrap_or(HOP_LIMIT)
+/// The hop limit of a packet by `link` whose sender did not choose one: what a router
+/// there says (RFC 4861 section 6.3.2).
+pub fn hop_limit(link: Link) -> u8 {
+    with_link(link, |nd| nd.routes().hop_limit).flatten().unwrap_or(HOP_LIMIT)
+}
+
+/// What goes with an answer to `ip`: to a link-local address by the interface that `ip`
+/// came by.
+pub fn answering(ip: &Ipv6Packet) -> Marks {
+    let by = Some(ip.link).filter(|_| ipv6::is_link_local(&ip.src));
+    Marks { by, ..hop_limit(way(Some(&ip.dst), &ip.src, by)).into() }
 }
 
 /// What is kept of a DHCPv6 server's and the routers' words on DNS, for each port.
@@ -612,10 +638,11 @@ fn carry_out(link: Link, action: Action) {
         // As a socket's, and as one that is lost when it cannot be sent: the
         // client sends it again.
         Action::Dhcp { src, message } => {
-            let (group, sender) = (&dhcp6::SERVERS_GROUP, Sender::Socket { loop_back: false, fit: Fit::CUT, by: Some(link) });
+            let (group, sender) = (&dhcp6::SERVERS_GROUP, Sender::Socket { loop_back: false, fit: Fit::CUT });
+            let marks = Marks { by: Some(link), ..hop_limit(link).into() };
             let ports = (dhcp6::CLIENT_PORT, dhcp6::SERVER_PORT);
             if let Ok(datagram) = udp::try_build_udp6_packet(&src, group, ports.0, ports.1, message.bytes()) {
-                if output(&src, group, ipv6::UDP, hop_limit().into(), &datagram, sender).is_ok() {
+                if output(&src, group, ipv6::UDP, marks, &datagram, sender).is_ok() {
                     counters::count6(Mib::UdpOutDatagrams);
                 }
             }
@@ -640,7 +667,7 @@ fn carry_out(link: Link, action: Action) {
             for packets in waiting.iter().flatten() {
                 if let Some(Forwarded { quote, seen }) = &packets.forwarded {
                     let ip = Ipv6Packet::parse_header(quote, link);
-                    if let Some((ip, from)) = ip.and_then(|ip| Some((ip, source_to(&ip.src, None)?))) {
+                    if let Some((ip, from)) = ip.and_then(|ip| Some((ip, source_to(&ip.src, answering(&ip).by)?))) {
                         let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
                         tell(&ip, &from, kind, 0, Sender::about(*seen));
                     }
@@ -748,9 +775,8 @@ pub enum Sender {
     /// This host, which answers another.
     Host,
     /// A socket's datagram. With `loop_back`, a group this host is in gets a
-    /// copy here too (IPV6_MULTICAST_LOOP). It leaves by the interface `by`, if the
-    /// socket chose one.
-    Socket { loop_back: bool, fit: Fit, by: Option<Link> },
+    /// copy here too (IPV6_MULTICAST_LOOP).
+    Socket { loop_back: bool, fit: Fit },
     /// TCP.
     Tcp,
     /// The firewall, which tells the sender of a packet of this connection that
@@ -770,10 +796,6 @@ impl Sender {
             Self::Socket { fit, .. } => fit,
             Self::Tcp => Fit::WHOLE,
         }
-    }
-
-    fn by(self) -> Option<Link> {
-        if let Self::Socket { by, .. } = self { by } else { None }
     }
 }
 
@@ -831,7 +853,9 @@ fn route_output(
     match route_unchanged(src, dst, next, marks, message, sender) {
         Ok(()) => Ok(()),
         Err(Halt::Lost(error)) => Err(error),
-        Err(Halt::Changes(packet)) => depart(&packet, path_mtu(dst, sender.fit()), sender.by()),
+        Err(Halt::Changes(packet)) => {
+            depart(&packet, path_mtu(Some(src), dst, marks.by, sender.fit()), marks.by)
+        }
     }
 }
 
@@ -842,8 +866,8 @@ fn depart(packet: &[u8], most: u32, by: Option<Link>) -> Result<(), TxError> {
     let (mut pass, mut journey) = (Pass::default(), Journey::default());
     let leads = |packet: &[u8]| {
         let [src, dst]: [Addr; 2] = [8, 24].map(|at| core::array::from_fn(|n| packet[at + n]));
-        let looped = dst == ipv6::LOOPBACK || is_own(&dst);
-        (dst, looped, if looped { Link::Loopback } else { way(Some(&src), &dst, by) })
+        let looped = here(Some(&src), &dst, by);
+        (dst, looped, if looped.is_some() { Link::Loopback } else { way(Some(&src), &dst, by) })
     };
     let copy;
     let now = match firewall::departs(packet, true, leads(packet).2, &mut pass, &mut journey) {
@@ -865,14 +889,13 @@ fn depart(packet: &[u8], most: u32, by: Option<Link>) -> Result<(), TxError> {
         Goes::As(new) => new,
         Goes::Nowhere => return Err(TxError::Filtered),
     };
-    if looped {
-        let to_loopback = dst == ipv6::LOOPBACK;
+    if let Some(own) = looped {
         let config = super::config();
-        if !(if to_loopback { config.loops6() } else { config.loopback_up }) {
+        if !(if own == Link::Loopback { config.loops6() } else { config.loopback_up }) {
             return Err(TxError::NoRoute);
         }
         let len = now.len();
-        super::send_looped(now, link_of(&dst).unwrap_or(Link::Loopback), pass)?;
+        super::send_looped(now, own, pass)?;
         counters::ip6_sent(len, false);
         return Ok(());
     }
@@ -959,7 +982,8 @@ pub fn redirect(link: Link, to: &Addr, target: &Addr, dst: &Addr, packet: &[u8])
     message.extend_from_slice(&packet[..quoted]);
     icmpv6::seal(&from, to, &mut message);
     const ON_THE_LINK: u8 = 255;
-    let _ = output(&from, to, ipv6::ICMPV6, ON_THE_LINK.into(), &message, Sender::Host);
+    let marks = Marks { by: Some(link), ..ON_THE_LINK.into() };
+    let _ = output(&from, to, ipv6::ICMPV6, marks, &message, Sender::Host);
 }
 
 fn route_unchanged(
@@ -970,14 +994,10 @@ fn route_unchanged(
     message: &[u8],
     sender: Sender,
 ) -> Result<(), Halt> {
-    let to_self = *dst == ipv6::LOOPBACK || is_own(dst);
-    let link = match to_self {
-        true if *dst == ipv6::LOOPBACK => Link::Loopback,
-        true => link_of(dst).unwrap_or_else(usual),
-        false => way(Some(src), dst, sender.by()),
-    };
+    let own = here(Some(src), dst, marks.by);
+    let (to_self, link) = (own.is_some(), own.unwrap_or_else(|| way(Some(src), dst, marks.by)));
     let fit = sender.fit();
-    let mtu = path_mtu_by(link, dst, fit) as usize;
+    let mtu = path_mtu_by(Some(link).filter(|_| !to_self), dst, fit) as usize;
     let whole = ipv6::HEADER_SIZE + message.len() <= mtu;
     if !whole && matches!(fit.mode, pmtu::DO | pmtu::PROBE) {
         counters::count6(Mib::IpFragFails);
@@ -1081,11 +1101,11 @@ pub fn send_tcp_fragments(
     fragments: &Fragments,
 ) -> Result<(), BatchError> {
     let len = head.bytes().len() + fragments.len();
-    if *dst == ipv6::LOOPBACK || is_own(dst) {
+    if here(Some(src), dst, marks.by).is_some() {
         return Err(BatchError::Unavailable);
     }
-    let link = way(Some(src), dst, None);
-    if !ports::gathers(link) || ipv6::HEADER_SIZE + len > usize::from(link_mtu(link)) {
+    let link = way(Some(src), dst, marks.by);
+    if !super::gathers(link) || ipv6::HEADER_SIZE + len > usize::from(link_mtu(link)) {
         return Err(BatchError::Unavailable);
     }
     let len = u16::try_from(len).map_err(|_| BatchError::Unavailable)?;
@@ -1443,7 +1463,7 @@ fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool, watchers: &Wat
                 // packet (RFC 3542 section 11.3).
                 let tell = |port| {
                     if shorter {
-                        paths6::tell((quote.dst.into(), port), path_mtu(&quote.dst, Fit::CUT));
+                        paths6::tell((quote.dst.into(), port), path_mtu(Some(&quote.src), &quote.dst, None, Fit::CUT));
                     }
                 };
                 if let Some((local_port, remote_port, seq)) = quote.tcp() {
@@ -1521,7 +1541,7 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
     reply.extend_from_slice(message);
     reply[0] = icmpv6::ECHO_REPLY;
     icmpv6::seal(&src, &ip.src, &mut reply);
-    let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &reply, Sender::Host);
+    let _ = output(&src, &ip.src, ipv6::ICMPV6, answering(ip), &reply, Sender::Host);
 }
 
 /// Tell `ip`'s sender that this host could not process it, unless it went to a
@@ -1566,7 +1586,7 @@ fn send_error_from(ip: &Ipv6Packet, from: &Addr, kind: (u8, u8), word: u32, send
         }
     }
     if let Ok(error) = icmpv6::error(from, &ip.src, kind, word, ip.bytes) {
-        let _ = output(from, &ip.src, ipv6::ICMPV6, hop_limit().into(), &error, sender);
+        let _ = output(from, &ip.src, ipv6::ICMPV6, answering(ip), &error, sender);
     }
 }
 

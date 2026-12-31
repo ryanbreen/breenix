@@ -97,17 +97,17 @@ pub fn answer6(ip: &Ipv6Packet, reject: Reject, seen: Option<Seen>) {
             };
             let len = ipv6::HEADER_SIZE + ip.payload_len() - (ip.bytes.len() - segment.len());
             if let Some(reset) = reset(segment, len, ip.src.into(), ip.dst.into()) {
-                let marks = inet6::hop_limit().into();
-                let _ = inet6::output(&ip.dst, &ip.src, ipv6::TCP, marks, &reset, sender);
+                let _ = inet6::output(&ip.dst, &ip.src, ipv6::TCP, inet6::answering(ip), &reset, sender);
             }
             return;
         }
         Reject::Unreachable(code) => code,
         Reject::Either(code) => [0, 4, 3, 1][usize::from(code & 3)],
     };
-    let own = |addr: &ipv6::Addr| *addr == ipv6::LOOPBACK || inet6::is_own(addr);
+    let own = |addr: &ipv6::Addr| inet6::here(None, addr, Some(ip.link)).is_some();
     let here = [ip.dst, ip.src].into_iter().find(own);
-    let Some(from) = here.or_else(|| inet6::source_to(&ip.src, None)) else { return };
+    let by = Some(ip.link).filter(|_| ipv6::is_link_local(&ip.src));
+    let Some(from) = here.or_else(|| inet6::source_to(&ip.src, by)) else { return };
     // What this host sent itself is answered however often it comes.
     let link = if own(&ip.src) { Link::Loopback } else { ip.link };
     inet6::tell(&Ipv6Packet { link, ..*ip }, &from, (icmpv6::DESTINATION_UNREACHABLE, code), 0, sender);

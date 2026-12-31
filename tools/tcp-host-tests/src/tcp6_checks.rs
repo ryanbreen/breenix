@@ -115,7 +115,8 @@ fn a_connection_to_a_link_local_peer_carries_data_both_ways() {
     let peer = on_link(PEER6, PEER_PORT);
     assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EINPROGRESS));
     let syn = harness::take_sent(port).pop().expect("a SYN");
-    assert_eq!(*MARKS.lock().unwrap(), Some(Marks { hop_limit: 9, traffic_class: 0xb8 }));
+    let by = Some(Link::Ethernet(0));
+    assert_eq!(*MARKS.lock().unwrap(), Some(Marks { hop_limit: 9, traffic_class: 0xb8, by }));
     let (here, there) = ((LOCAL6.into(), port), (PEER6.into(), PEER_PORT));
     let ack = syn.seq.wrapping_add(1);
     deliver(there, here, 100, ack, TcpFlags::syn_ack(), &[]);

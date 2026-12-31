@@ -4,11 +4,13 @@
 //! its lock, `netdevice` applies the netdevice(7) and route(8) requests to it,
 //! and `config_rows` prints it.
 //!
-//! Two ports can be in one network, or each have a default route. The first that
-//! got its route keeps it: another's goes behind. A port without a link loses its
-//! place to one that has a link and leads to the same destination, and what is from
-//! a port's own address leaves by that port if it leads there too (RFC 1122 section
-//! 3.3.4.2, the strong model). With one port none of this makes a difference.
+//! `NetConfig::way` alone says by which interface, from which address, and to which
+//! neighbor a packet leaves. Two ports can be in one network, or each have a default
+//! route. The first that got its route keeps it: another's goes behind. A port without
+//! a link does not count while one with a link leads to the destination, and what is
+//! from a port's own address leaves by that port if it leads there as well as the best
+//! does (RFC 1122 section 3.3.4.2, the strong model). With one port none of this makes
+//! a difference.
 //!
 //! Errors are the errnos Linux returned for the same request, observed in a
 //! container and recorded in `tools/net-host-tests/src/interface_checks.rs`.
@@ -237,7 +239,7 @@ fn label(name: &Name) -> Name {
 #[derive(Clone, Copy, Debug)]
 pub struct List<T: Copy, const N: usize> {
     items: [T; N],
-    len: usize,
+    len: u8,
 }
 
 impl<T: Copy + PartialEq, const N: usize> PartialEq for List<T, N> {
@@ -250,45 +252,52 @@ impl<T: Copy + Eq, const N: usize> Eq for List<T, N> {}
 
 impl<T: Copy, const N: usize> List<T, N> {
     const fn new(fill: T) -> Self {
+        const { assert!(N <= u8::MAX as usize) };
         Self { items: [fill; N], len: 0 }
     }
 
+    fn len(&self) -> usize {
+        self.len.into()
+    }
+
     pub fn as_slice(&self) -> &[T] {
-        &self.items[..self.len]
+        &self.items[..self.len()]
     }
 
     fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.items[..self.len]
+        let len = self.len();
+        &mut self.items[..len]
     }
 
     /// Put `item` at `at`, ahead of what is there. ENOBUFS when the list is full.
     fn place(&mut self, at: usize, item: T) -> Result<(), i32> {
-        if self.len >= N {
+        let len = self.len();
+        if len >= N {
             return Err(ENOBUFS);
         }
-        self.items.copy_within(at..self.len, at + 1);
+        self.items.copy_within(at..len, at + 1);
         self.items[at] = item;
         self.len += 1;
         Ok(())
     }
 
     fn remove(&mut self, at: usize) -> T {
-        let item = self.items[at];
-        self.items.copy_within(at + 1..self.len, at);
+        let (item, len) = (self.items[at], self.len());
+        self.items.copy_within(at + 1..len, at);
         self.len -= 1;
         item
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         let mut kept = 0;
-        for at in 0..self.len {
+        for at in 0..self.len() {
             let item = self.items[at];
             if keep(&item) {
                 self.items[kept] = item;
                 kept += 1;
             }
         }
-        self.len = kept;
+        self.len = kept as u8;
     }
 }
 
@@ -426,31 +435,71 @@ struct Local {
     broadcast: [u8; 4],
 }
 
-/// A route as output uses it.
+/// A route as output uses it, without padding since there are many in each copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Hop {
+#[repr(packed)]
+struct Hop {
     dst: [u8; 4],
-    mask: [u8; 4],
+    /// How many bits of it count.
+    bits: u8,
     gateway: [u8; 4],
     /// The address a new flow through this route is sent from.
-    pub source: [u8; 4],
-    pub link: Option<Link>,
+    source: [u8; 4],
+    link: Option<Link>,
 }
 
 impl Hop {
-    /// The address to resolve for a packet to `dst` sent through this route.
-    pub fn next_hop(&self, dst: [u8; 4]) -> [u8; 4] {
-        if self.gateway == ANY {
-            dst
-        } else {
-            self.gateway
-        }
+    fn leads_to(&self, dst: [u8; 4]) -> bool {
+        let differs = u32::from_be_bytes(self.dst) ^ u32::from_be_bytes(dst);
+        u64::from(differs) >> (32 - self.bits) == 0
     }
 
-    /// True when the destination is on the interface's own network.
-    pub fn on_link(&self) -> bool {
+    fn link(&self) -> Option<Link> {
+        self.link
+    }
+
+    /// Whether the destination is on the interface's own network.
+    fn is_near(&self) -> bool {
         self.gateway == ANY
     }
+}
+
+/// Whom a packet goes to on the interface of its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    /// This host itself.
+    Here,
+    /// Each host of the link.
+    All,
+    /// The hosts of the link that are in the group.
+    Group,
+    /// This neighbor: the destination, or a router.
+    Next([u8; 4]),
+}
+
+/// How a packet leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub link: Link,
+    /// The address it is from: the one that the sender has, or else the one to take.
+    pub source: [u8; 4],
+    pub toward: Toward,
+}
+
+impl Way {
+    /// Whether a packet to `dst` gets there without a router.
+    pub fn is_near(&self, dst: [u8; 4]) -> bool {
+        !matches!(self.toward, Toward::Next(hop) if hop != dst)
+    }
+}
+
+/// What the packet paths need of a tunnel device.
+#[derive(Clone, Copy, Debug)]
+pub struct TunnelNow {
+    pub index: u16,
+    pub kind: Kind,
+    pub mac: [u8; 6],
+    pub mtu: u16,
 }
 
 /// What the packet paths need of a card's port.
@@ -461,7 +510,7 @@ struct PortNow {
     mtu: u16,
 }
 
-/// What the packet paths need of the table, copied out of its lock.
+/// What the packet paths need of the table, copied out of its lock for each packet.
 #[derive(Clone, Copy, Debug)]
 pub struct NetConfig {
     /// The first address of a card's port; 0.0.0.0 until one has any.
@@ -477,7 +526,7 @@ pub struct NetConfig {
     pub loopback_mtu: u32,
     pub loopback6: bool,
     /// The tunnel devices that are up.
-    tunnels: List<Tunnel, MAX_TUNNELS>,
+    tunnels: List<TunnelNow, MAX_TUNNELS>,
     locals: List<Local, MAX_ADDRESSES>,
     /// Ordered as a lookup tries them.
     hops: List<Hop, MAX_ROUTES>,
@@ -492,9 +541,9 @@ impl NetConfig {
         loopback_up: true,
         loopback_mtu: LOOPBACK_MTU,
         loopback6: true,
-        tunnels: List::new(Tunnel::NONE),
+        tunnels: List::new(TunnelNow { index: 0, kind: Kind::Tun, mac: [0; 6], mtu: 0 }),
         locals: List::new(Local { link: Link::Loopback, ip: ANY, broadcast: ANY }),
-        hops: List::new(Hop { dst: ANY, mask: ANY, gateway: ANY, source: ANY, link: None }),
+        hops: List::new(Hop { dst: ANY, bits: 0, gateway: ANY, source: ANY, link: None }),
     };
 
     /// Whether IPv4 goes over `lo`.
@@ -517,7 +566,7 @@ impl NetConfig {
         match link {
             Link::Loopback => self.looped_mtu(),
             Link::Ethernet(port) => self.port(port).map_or(0, |port| port.mtu),
-            Link::Tunnel(index) => self.tunnel(index).map_or(0, |tunnel| tunnel.mtu as u16),
+            Link::Tunnel(index) => self.tunnel(index).map_or(0, |tunnel| tunnel.mtu),
         }
     }
 
@@ -543,21 +592,9 @@ impl NetConfig {
         if let Link::Ethernet(port) = link { self.port(port).is_some_and(|port| port.linked) } else { true }
     }
 
-    /// The port for what no address or route says a way for: the first that is up and
-    /// has a link, or else the first that is up.
-    pub fn first_port(&self) -> Option<Link> {
-        let up = || self.ports().filter(|link| self.is_up(*link));
-        up().find(|link| self.is_linked(*link)).or_else(|| up().next())
-    }
-
     /// The tunnel device with this index, while it is up.
-    pub fn tunnel(&self, index: u16) -> Option<&Tunnel> {
+    pub fn tunnel(&self, index: u16) -> Option<&TunnelNow> {
         self.tunnels.as_slice().iter().find(|tunnel| tunnel.index == index)
-    }
-
-    /// The tunnel devices that are up.
-    pub fn tunnels(&self) -> &[Tunnel] {
-        self.tunnels.as_slice()
     }
 
     /// Whether `link` is a TUN that is up: it has one other end, and no neighbors to
@@ -597,30 +634,74 @@ impl NetConfig {
                 && self.locals.as_slice().iter().any(|local| local.broadcast == addr)
     }
 
-    /// The route to `dst`, if a route matches and does not refuse it: the
-    /// longest matching prefix, the lowest metric within it.
-    pub fn route(&self, dst: [u8; 4]) -> Option<&Hop> {
-        self.route_from(ANY, dst)
+    /// How a packet from `src` to `dst` leaves, if it can. `src` is 0.0.0.0 while its
+    /// sender has no address, and `by` the interface that the sender names, if it does.
+    pub fn way(&self, src: [u8; 4], dst: [u8; 4], by: Option<Link>) -> Option<Way> {
+        let from = |own: [u8; 4]| if src == ANY { own } else { src };
+        if self.is_local(dst) {
+            let here = self.loops() && by.is_none_or(|by| by == Link::Loopback);
+            let own = if dst[0] == 127 { LOCALHOST } else { dst };
+            return here.then(|| Way { link: Link::Loopback, source: from(own), toward: Toward::Here });
+        }
+        if let Some((link, own)) = self.everybody(src, dst, by) {
+            return Some(Way { link, source: from(own), toward: Toward::All });
+        }
+        if dst[0] & 0xf0 == 0xe0 {
+            let link = by.or_else(|| self.hop(src, dst, None, false)?.link).filter(|link| self.is_up(*link))?;
+            if link == Link::Loopback && !self.loops() {
+                return None;
+            }
+            let own = if link == Link::Loopback { LOCALHOST } else { self.speaks_as(link) };
+            return Some(Way { link, source: from(own), toward: Toward::Group });
+        }
+        let hop = self.hop(src, dst, by, false)?;
+        let next = if hop.is_near() { dst } else { hop.gateway };
+        Some(Way { link: hop.link?, source: from(hop.source), toward: Toward::Next(next) })
     }
 
-    /// The route of a packet from `src` to `dst`. When it goes by a card's port and
-    /// other ports have routes with the same prefix, it takes one with a link if there
-    /// is any, and among those the one of the port whose address `src` is.
-    pub fn route_from(&self, src: [u8; 4], dst: [u8; 4]) -> Option<&Hop> {
-        let mut matching = self.hops.as_slice().iter().filter(|hop| in_subnet(dst, hop.dst, hop.mask));
+    /// The route of such a packet, among those of `by` if that is named, and of the
+    /// `near` ones, which need no router, if only they will do: the one with the longest
+    /// prefix, and the lowest metric within it. One by a port without a link does not
+    /// count while there is another. With the same prefix the port whose address `src`
+    /// is goes first.
+    fn hop(&self, src: [u8; 4], dst: [u8; 4], by: Option<Link>, near: bool) -> Option<&Hop> {
+        // A route that refuses its destination has no interface, and refuses it by each.
+        let named = |hop: &Hop| by.is_none() || hop.link().is_none_or(|link| by == Some(link));
+        let mut matching =
+            self.hops.as_slice().iter().filter(|hop| hop.leads_to(dst) && named(hop) && (!near || hop.is_near()));
+        let mut rest = matching.clone();
         let mut best = matching.next()?;
-        let link = best.link?;
-        if self.port_count > 1 && link.is_port() {
-            let own = self.link_of(src);
-            let worth = |link: Link| (self.is_linked(link), own == Some(link));
-            let (mask, mut most) = (best.mask, worth(link));
-            for hop in matching.take_while(|hop| hop.mask == mask) {
-                if let Some(worth) = hop.link.filter(|link| link.is_port()).map(worth).filter(|worth| *worth > most) {
-                    (best, most) = (hop, worth);
-                }
-            }
+        if self.port_count == 1 || by.is_some() || !best.link?.is_port() {
+            return Some(best);
         }
-        Some(best)
+        let cut = |hop: &Hop| hop.link.is_some_and(|link| !self.is_linked(link));
+        if cut(best) {
+            best = matching.find(|hop| !cut(hop)).unwrap_or(best);
+        }
+        let link = best.link?;
+        let own = self.link_of(src).filter(|own| own.is_port() && link.is_port() && *own != link);
+        let as_good = |hop: &&Hop| hop.bits == best.bits && hop.link() == own && cut(hop) == cut(best);
+        Some(own.and_then(|_| rest.find(as_good)).unwrap_or(best))
+    }
+
+    /// The interface all of whose hosts `dst` is, for such a packet, and this host's
+    /// address there. 255.255.255.255 names the hosts of one port, or of `by`.
+    fn everybody(&self, src: [u8; 4], dst: [u8; 4], by: Option<Link>) -> Option<(Link, [u8; 4])> {
+        let named = |link: Link| by.is_none_or(|by| by == link);
+        // The first of the most worth.
+        let most = |best: Option<((bool, bool), Link, [u8; 4])>, (link, ip): (Link, [u8; 4])| {
+            let worth = (self.is_linked(link), link.is_port() && src != ANY && self.link_of(src) == Some(link));
+            Some(best.filter(|best| best.0 >= worth).unwrap_or((worth, link, ip)))
+        };
+        let best = if dst == ALL_ONES {
+            let tunnel = by.filter(|by| matches!(by, Link::Tunnel(_)));
+            let up = self.ports().chain(tunnel).filter(|link| named(*link) && self.is_up(*link));
+            up.map(|link| (link, self.speaks_as(link))).fold(None, most)
+        } else {
+            let locals = self.locals.as_slice().iter().filter(|local| dst != ANY && local.broadcast == dst);
+            locals.filter(|local| named(local.link)).map(|local| (local.link, local.ip)).fold(None, most)
+        };
+        best.map(|(_, link, ip)| (link, ip))
     }
 
     /// The interface whose address `addr` is.
@@ -628,26 +709,23 @@ impl NetConfig {
         self.locals.as_slice().iter().find(|local| local.ip == addr).map(|local| local.link)
     }
 
-    /// True when `link` has an address.
-    pub fn has_address_on(&self, link: Link) -> bool {
-        self.locals.as_slice().iter().any(|local| local.link == link)
+    /// The first address of `link`.
+    pub fn address_on(&self, link: Link) -> Option<[u8; 4]> {
+        self.locals.as_slice().iter().find(|local| local.link == link).map(|local| local.ip)
     }
 
-    /// The first address of `link`; a port's for one without any.
-    pub fn address_on(&self, link: Link) -> [u8; 4] {
-        let local = self.locals.as_slice().iter().find(|local| local.link == link);
-        local.map_or(self.ip_addr, |local| local.ip)
+    /// The same, and a port's for an interface without any, as on Linux.
+    pub fn speaks_as(&self, link: Link) -> [u8; 4] {
+        self.address_on(link).unwrap_or(self.ip_addr)
     }
 
-    /// The address to ask the neighbors on `link` for `dst` from: the one of the
-    /// route there, or the first of `link`'s when that goes by another interface.
-    pub fn source_on(&self, link: Link, dst: [u8; 4]) -> [u8; 4] {
-        let here = |hop: &&Hop| hop.link == Some(link) && in_subnet(dst, hop.dst, hop.mask);
-        match self.hops.as_slice().iter().find(here) {
-            Some(hop) if self.port_count > 1 && !self.owns(dst) => hop.source,
-            _ if self.port_count > 1 && self.has_address_on(link) => self.address_on(link),
-            _ => self.source(dst),
+    /// The address to ask the neighbors on `link` for `dst` from: `dst` itself when it is
+    /// this host's, which tells them of it.
+    pub fn asks_from(&self, link: Link, dst: [u8; 4]) -> [u8; 4] {
+        if self.owns(dst) {
+            return dst;
         }
+        self.way(ANY, dst, Some(link)).map_or_else(|| self.speaks_as(link), |way| way.source)
     }
 
     /// Whether `link` answers for `addr`, an address of this host's, when a neighbor
@@ -658,68 +736,10 @@ impl NetConfig {
         self.locals.as_slice().iter().any(own)
     }
 
-    /// The interface all of whose hosts `dst` is, while it is up. 255.255.255.255
-    /// names those of one port (`first_port`).
-    pub fn broadcasts_on(&self, dst: [u8; 4]) -> Option<Link> {
-        self.broadcasts_from(ANY, dst)
-    }
-
-    /// The same for a packet from `src`, which picks among ports in one network.
-    pub fn broadcasts_from(&self, src: [u8; 4], dst: [u8; 4]) -> Option<Link> {
-        if dst == ALL_ONES || dst == LOOPBACK_BROADCAST {
-            return self.link_of(src).filter(|link| link.is_port() && self.is_up(*link)).or_else(|| self.first_port());
-        }
-        let mut locals = self.locals.as_slice().iter().filter(|local| dst != ANY && local.broadcast == dst);
-        let worth = |local: &&Local| (self.is_linked(local.link), local.link.is_port() && local.ip == src);
-        let first = locals.next()?;
-        let best = locals.fold(first, |best, local| if worth(&local) > worth(&best) { local } else { best });
-        Some(best.link)
-    }
-
-    /// The interface a packet to `dst` leaves by, if IP output has a way to it.
-    pub fn link_to(&self, dst: [u8; 4]) -> Option<Link> {
-        self.link_from(ANY, dst)
-    }
-
-    /// The same for one from `src`.
-    pub fn link_from(&self, src: [u8; 4], dst: [u8; 4]) -> Option<Link> {
-        if self.is_local(dst) {
-            self.loops().then_some(Link::Loopback)
-        } else if let Some(link) = self.broadcasts_from(src, dst) {
-            Some(link)
-        } else {
-            self.route_from(src, dst).and_then(|hop| hop.link)
-        }
-    }
-
-    /// Whether what a sender has leave by `device` gets to `dst`: by the best route, or
-    /// by one of a port that has as good a one.
-    pub fn leaves_by(&self, dst: [u8; 4], device: Link) -> bool {
-        self.link_to(dst) == Some(device) || self.source_by(dst, device).is_some()
-    }
-
-    /// The address that has a packet to `dst` leave by the port `device`, when it would
-    /// not by itself.
-    pub fn source_by(&self, dst: [u8; 4], device: Link) -> Option<[u8; 4]> {
-        let from = Some(self.address_on(device)).filter(|_| device.is_port() && self.link_to(dst) != Some(device))?;
-        (self.link_from(from, dst) == Some(device)).then_some(from)
-    }
-
-    /// Whether IP output has a way to `dst`, broadcast included.
-    pub fn reaches(&self, dst: [u8; 4]) -> bool {
-        self.link_to(dst).is_some()
-    }
-
-    /// The address a new flow to `dst` is sent from: 127.0.0.1 to the loopback
-    /// network, `dst` itself when it is this host's, else its route's.
+    /// The address of this host's that `dst` is told of from: the one of the way there,
+    /// or while there is none a port's.
     pub fn source(&self, dst: [u8; 4]) -> [u8; 4] {
-        if dst[0] == 127 {
-            LOCALHOST
-        } else if self.owns(dst) {
-            dst
-        } else {
-            self.route(dst).map_or(self.ip_addr, |hop| hop.source)
-        }
+        self.way(ANY, dst, None).map_or(self.ip_addr, |way| way.source)
     }
 }
 
@@ -819,15 +839,15 @@ struct Port {
     linked: bool,
     mtu: u32,
     lease: Option<Lease>,
-    /// The metric of the lease's routes.
-    metric: u32,
+    /// The metric of its default routes, which it keeps from its first one on.
+    metric: Option<u32>,
     /// The link-layer multicast list (netdevice(7) SIOCADDMULTI).
     multicast: List<[u8; 6], MAX_MULTICAST>,
 }
 
 impl Port {
     const NEW: Port =
-        Port { up: true, linked: true, mtu: MAX_MTU, lease: None, metric: 0, multicast: List::new([0; 6]) };
+        Port { up: true, linked: true, mtu: MAX_MTU, lease: None, metric: None, multicast: List::new([0; 6]) };
 }
 
 pub struct Table {
@@ -840,6 +860,8 @@ pub struct Table {
     /// Ordered by `Route::rank`, the newest first among equals.
     routes: List<Route, MAX_ROUTES>,
     config: NetConfig,
+    /// When the first lease ends, in monotonic nanoseconds: `u64::MAX` for never.
+    ends: u64,
     names: Names,
     tunnels: List<Tunnel, MAX_TUNNELS>,
     /// The index of the tunnel device made last, or of the last port.
@@ -859,6 +881,7 @@ impl Table {
             addresses,
             routes: List::new(Route::EMPTY),
             config: NetConfig::EMPTY,
+            ends: u64::MAX,
             names: Names::DEFAULT,
             tunnels: List::new(Tunnel::NONE),
             last_index: 2,
@@ -954,9 +977,9 @@ impl Table {
         let at = list.as_slice().iter().position(|listed| *listed == mac);
         match (add, at) {
             (true, Some(_)) => Ok(false),
-            (true, None) if list.len >= MAX_MULTICAST => Err(ENOBUFS),
+            (true, None) if list.len() >= MAX_MULTICAST => Err(ENOBUFS),
             (true, None) => {
-                list.place(list.len, mac)?;
+                list.place(list.len(), mac)?;
                 Ok(true)
             }
             (false, Some(at)) => {
@@ -970,11 +993,13 @@ impl Table {
     /// The packet paths' view. A lease stops counting at its expiry even when
     /// the DHCP worker has not removed it yet; `now` is read only for a lease.
     pub fn config(&self, now: impl FnOnce() -> u64) -> NetConfig {
-        let ends = self.ports.iter().filter_map(|port| port.lease).map(|lease| lease.expires_at);
-        match ends.min().filter(|end| *end != u64::MAX).map(|end| (end, now())) {
-            Some((end, now)) if now >= end => self.snapshot(now),
-            _ => self.config,
+        if self.ends != u64::MAX {
+            let now = now();
+            if now >= self.ends {
+                return self.snapshot(now);
+            }
         }
+        self.config
     }
 
     pub fn is_up(&self, link: Link) -> bool {
@@ -1088,7 +1113,7 @@ impl Table {
                 at
             }
             None if takes_over => self.front_of(link),
-            None => self.addresses.len,
+            None => self.addresses.len(),
         };
         self.addresses.place(slot, address)?;
         self.connect(address);
@@ -1115,7 +1140,7 @@ impl Table {
         let broadcast = broadcast.unwrap_or(self.first_broadcast(link, peer, mask));
         let address = Address { link, label, ip, peer, mask, broadcast, leased: false, added: true };
         self.room_for_address(&address, None)?;
-        self.addresses.place(self.addresses.len, address)?;
+        self.addresses.place(self.addresses.len(), address)?;
         self.connect(address);
         self.refresh();
         Ok(())
@@ -1229,7 +1254,7 @@ impl Table {
                 let gone = !self.addresses().iter().any(|address| address.ip == LOCALHOST);
                 if up && gone && self.loopback_mtu >= MIN_MTU {
                     self.room_beside_a_lease()?;
-                    self.addresses.place(self.addresses.len, Address::LOOPBACK)?;
+                    self.addresses.place(self.addresses.len(), Address::LOOPBACK)?;
                 }
                 self.loopback_up = up;
                 self.loopback6 = up && self.loopback_mtu >= super::ipv6::MIN_MTU as u32;
@@ -1307,7 +1332,8 @@ impl Table {
                 let link = if request.on_link {
                     request.link.ok_or(ENODEV)?
                 } else {
-                    let hop = self.config.route(gateway).filter(|hop| hop.on_link());
+                    // A neighbor is one though its port has no link now.
+                    let hop = self.config.hop(ANY, gateway, request.link, true);
                     hop.and_then(|hop| hop.link).ok_or(ENETUNREACH)?
                 };
                 if request.link.is_some_and(|wanted| wanted != link) {
@@ -1369,15 +1395,15 @@ impl Table {
     pub fn set_lease(&mut self, link: Link, lease: Lease, reinstall: bool) -> Result<(), i32> {
         let behind = self.behind_other_ports(link);
         let port = self.port_mut(link).ok_or(ENODEV)?;
-        // A port that had a lease keeps its place among the others.
-        if port.lease.is_none() {
-            port.metric = behind;
+        if lease.gateway != ANY {
+            port.metric.get_or_insert(behind);
         }
         let held = port.lease.filter(|old| {
             Lease { expires_at: lease.expires_at, ..*old } == lease
         });
         port.lease = Some(lease);
         if held.is_some() && !reinstall {
+            self.ends = self.first_end();
             return Ok(());
         }
         // Held and reinstalled, the address stays, so routes added by hand do.
@@ -1419,22 +1445,27 @@ impl Table {
         Ok(())
     }
 
-    /// The metric with which a default route of `link` goes behind those of the other
-    /// ports, 0 without any.
+    /// The metric with which a default route of `link` goes behind those that the other
+    /// ports have and have had, 0 without any.
     fn behind_other_ports(&self, link: Link) -> u32 {
         let theirs = |route: &&Route| route.mask == ANY && route.link.is_some_and(|by| by.is_port() && by != link);
-        let last = self.routes().iter().filter(theirs).map(|route| route.metric).max();
+        let set = self.routes().iter().filter(theirs).map(|route| route.metric);
+        let others = self.ports.iter().enumerate().filter(|(at, _)| Some(*at) != link.port());
+        let last = set.chain(others.filter_map(|(_, port)| port.metric)).max();
         last.map_or(0, |metric| metric.saturating_add(BEHIND))
+    }
+
+    fn first_end(&self) -> u64 {
+        self.ports.iter().filter_map(|port| Some(port.lease?.expires_at)).min().unwrap_or(u64::MAX)
     }
 
     /// Add the default route of `link`'s lease, if it has one, and its other routes,
     /// as far as there is room, unless the port is down.
     fn add_lease_routes(&mut self, link: Link) {
-        let Some((lease, metric)) =
-            self.port(link).filter(|port| port.up).and_then(|port| Some((port.lease?, port.metric)))
-        else {
-            return;
-        };
+        let Some(port) = self.port(link).filter(|port| port.up) else { return };
+        let Some(lease) = port.lease else { return };
+        // Without a default route the others go behind those of the other ports too.
+        let metric = port.metric.unwrap_or_else(|| self.behind_other_ports(link));
         let default = (lease.gateway != ANY).then_some(LeaseRoute { dst: ANY, mask: ANY, gateway: lease.gateway });
         for route in [default].into_iter().chain(lease.routes).flatten() {
             let _ = self.insert_route(Route {
@@ -1503,7 +1534,7 @@ impl Table {
     fn room_beside_a_lease(&self) -> Result<(), i32> {
         let ports = (0..MAX_PORTS as u8).map(Link::Ethernet);
         let missing = ports.filter(|link| self.own_address(*link).is_none()).count();
-        if self.addresses.len + missing >= MAX_ADDRESSES {
+        if self.addresses.len() + missing >= MAX_ADDRESSES {
             return Err(ENOBUFS);
         }
         Ok(())
@@ -1512,7 +1543,7 @@ impl Table {
     /// Where the own address of the port `link` goes: ahead of its aliases.
     fn front_of(&self, link: Link) -> usize {
         let first = self.addresses().iter().position(|address| address.link == link);
-        first.unwrap_or(self.addresses.len)
+        first.unwrap_or(self.addresses.len())
     }
 
     /// Whether the route to the network of `address`, in place of the one at
@@ -1547,7 +1578,7 @@ impl Table {
 
     fn insert_route(&mut self, route: Route) -> Result<(), i32> {
         let at = self.routes().iter().position(|old| old.rank() >= route.rank());
-        self.routes.place(at.unwrap_or(self.routes.len), route)
+        self.routes.place(at.unwrap_or(self.routes.len()), route)
     }
 
     /// Add the route to `address`'s own network, unless the interface is down
@@ -1604,6 +1635,7 @@ impl Table {
 
     fn refresh(&mut self) {
         self.config = self.snapshot(0);
+        self.ends = self.first_end();
     }
 
     /// The packet paths' view, without what leases brought that are over at `now`. Its
@@ -1621,8 +1653,9 @@ impl Table {
             loopback6: self.loopback6,
             ..NetConfig::EMPTY
         };
-        for tunnel in self.tunnels.as_slice().iter().filter(|tunnel| tunnel.up) {
-            let _ = config.tunnels.place(config.tunnels.len, *tunnel);
+        for &Tunnel { index, kind, mac, mtu, .. } in self.tunnels.as_slice().iter().filter(|tunnel| tunnel.up) {
+            let tunnel = TunnelNow { index, kind, mac, mtu: mtu as u16 };
+            let _ = config.tunnels.place(config.tunnels.len(), tunnel);
         }
         let visible = |address: &&Address| !(address.leased && over(Some(address.link)));
         for address in self.addresses().iter().filter(visible) {
@@ -1638,7 +1671,7 @@ impl Table {
                     }
                     broadcast => broadcast,
                 };
-                let at = config.locals.len;
+                let at = config.locals.len();
                 let _ = config.locals.place(at, Local { link: address.link, ip: address.ip, broadcast });
             }
         }
@@ -1657,12 +1690,12 @@ impl Table {
                 .find(|address| in_subnet(via, masked(address.peer, address.mask), address.mask))
                 .or(first)
                 .map_or(ANY, |address| address.ip);
-            let at = config.hops.len;
+            let at = config.hops.len();
             let _ = config.hops.place(
                 at,
                 Hop {
                     dst: route.dst,
-                    mask: route.mask,
+                    bits: u32::from_be_bytes(route.mask).count_ones() as u8,
                     gateway: route.gateway,
                     source,
                     link: route.link,

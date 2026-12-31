@@ -85,7 +85,7 @@ fn made() -> Vec<Own> {
 fn sent_to(dst: Addr) -> Option<(Addr, [u8; 6])> {
     let src = inet6::source_to(&dst, None)?;
     frames();
-    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT, by: None };
+    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT };
     inet6::output(&src, &dst, ipv6::UDP, Marks::from(64), &[0; 8], sender).ok()?;
     let sent = frames();
     assert_eq!(sent.len(), 1);
@@ -751,13 +751,13 @@ fn a_router_sets_the_mtu_and_the_hop_limit() {
         let mut option = vec![5, 1, 0, 0];
         option.extend_from_slice(&mtu.to_be_bytes());
         hear(ROUTER, advert(0, 0, 1800, &[&option]));
-        inet6::path_mtu(&FAR, inet6::Fit::CUT)
+        inet6::path_mtu(None, &FAR, None, inet6::Fit::CUT)
     };
     assert_eq!([1400, 1279, 9000].map(mtu), [1400, 1400, 1500]);
-    assert_eq!(inet6::hop_limit(), 64);
+    assert_eq!(inet6::hop_limit(Link::FIRST), 64);
     hear(ROUTER, advert(32, 0, 1800, &[]));
     hear(ROUTER, advert(0, 0, 1800, &[]));
-    assert_eq!(inet6::hop_limit(), 32, "0 leaves it");
+    assert_eq!(inet6::hop_limit(Link::FIRST), 32, "0 leaves it");
 }
 
 /// Cut, wrong, and random advertisements change nothing.
@@ -771,7 +771,7 @@ fn a_hostile_advertisement_changes_nothing() {
         let servers = inet6::servers().iter().all(Option::is_none);
         inet6::domains(|_| panic!("{why}"));
         assert!(made().is_empty() && servers && !inet6::reaches(&FAR, None, false), "{why}");
-        assert_eq!(inet6::hop_limit(), 64, "{why}");
+        assert_eq!(inet6::hop_limit(Link::FIRST), 64, "{why}");
     };
     arrive_icmp(ROUTER, ipv6::ALL_NODES, 254, good.clone());
     arrive_icmp(FAR, ipv6::ALL_NODES, 255, good.clone());
@@ -865,13 +865,15 @@ fn each_port_has_addresses_and_routers_of_its_own() {
     fresh();
     usual();
     crate::net::SECOND_PORT.store(true, Ordering::Relaxed);
+    crate::net::SECOND_LINKED.store(true, Ordering::Relaxed);
     inet6::refresh();
     (0..4).for_each(|_| after(1000));
     let other = prefix(OTHER, 64, ON_LINK | AUTONOMOUS, 24 * HOUR, 4 * HOUR);
-    let message = sealed(SECOND, ipv6::ALL_NODES, advert(0, 0, 1800, &[&link_option(1, SECOND_MAC), &other]));
+    let message = sealed(SECOND, ipv6::ALL_NODES, advert(33, 0, 1800, &[&link_option(1, SECOND_MAC), &other]));
     let packet = ipv6::build(&SECOND, &ipv6::ALL_NODES, ipv6::ICMPV6, 255, &message).unwrap();
     inet6::receive(port, &ipv6::group_mac(&ipv6::ALL_NODES), &packet);
     (0..3).for_each(|_| after(1000));
+    assert_eq!([Link::FIRST, port].map(inet6::hop_limit), [64, 33]);
 
     let one = made()[0].addr;
     let two = inet6::own(port).into_iter().flatten().nth(1).expect("an address of the second port").addr;
@@ -884,12 +886,25 @@ fn each_port_has_addresses_and_routers_of_its_own() {
     assert_eq!(inet6::source_to(&host(OTHER, 9), None), Some(two));
     // The frame goes to the router of the port, by the port.
     crate::net::SECOND_FRAMES.lock().unwrap().clear();
-    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT, by: None };
+    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT };
     inet6::output(&two, &FAR, ipv6::UDP, Marks::from(64), &[0; 8], sender).unwrap();
     assert_eq!(crate::net::SECOND_FRAMES.lock().unwrap().iter().map(|frame| frame.0).collect::<Vec<_>>(), [SECOND_MAC]);
+
+    // Another host has on the second link the link-local address that this one has on
+    // the first: what names the port goes there.
+    let [ours, own] = [Link::FIRST, port].map(|link| inet6::own(link)[0].unwrap().addr);
+    assert_eq!([Some(Link::FIRST), Some(port)].map(|by| inet6::here(None, &ours, by)), [Some(Link::FIRST), None]);
+    crate::net::SECOND_FRAMES.lock().unwrap().clear();
+    let marks = Marks { by: Some(port), ..Marks::from(64) };
+    inet6::output(&own, &ours, ipv6::UDP, marks, &[0; 8], sender).unwrap();
+    let asked: Vec<_> = crate::net::SECOND_FRAMES.lock().unwrap().iter().map(|frame| frame.0).collect();
+    assert_eq!(asked, [ipv6::group_mac(&ipv6::solicited_node(&ours))]);
 
     OFFLINE.store(true, Ordering::Relaxed);
     inet6::refresh();
     assert_eq!((way(None, &FAR), inet6::source_to(&FAR, None)), (port, Some(two)));
+    // The checks after this one have one port.
+    crate::net::SECOND_LINKED.store(false, Ordering::Relaxed);
+    inet6::refresh();
     crate::net::SECOND_PORT.store(false, Ordering::Relaxed);
 }

@@ -43,8 +43,7 @@ pub fn never_passes(addr: [u8; 4]) -> bool {
     matches!(addr, [0 | 127 | 224.., ..] | [169, 254, ..] | [192, 0, 0, 170 | 171])
 }
 
-/// What the sender of a packet may choose of its header, and of the way of one
-/// to a group.
+/// What the sender of a packet may choose of its header, and of its way.
 #[derive(Clone, Copy, Debug)]
 pub struct Fields<'a> {
     pub ttl: u8,
@@ -52,7 +51,7 @@ pub struct Fields<'a> {
     /// As IP_OPTIONS has them: a source route's first address is not the
     /// destination yet, and this host is in no record.
     pub options: &'a Options,
-    /// The interface that one to a group leaves by, and the route's without it.
+    /// The interface that it leaves by, if its sender names one.
     pub link: Option<Link>,
     /// Whether this host's members of the group have it too.
     pub loops: bool,
@@ -63,7 +62,7 @@ pub struct Fields<'a> {
 impl From<Marks> for Fields<'_> {
     fn from(marks: Marks) -> Self {
         let (ttl, tos) = (marks.hop_limit, marks.traffic_class);
-        Self { ttl, tos, options: &Options::NONE, link: None, loops: true, seen: None }
+        Self { ttl, tos, options: &Options::NONE, link: marks.by, loops: true, seen: None }
     }
 }
 
@@ -456,7 +455,7 @@ fn on_its_way(
     if options.is_routed() && by != By::Loopback {
         return Err(Mib::IpInDiscards);
     }
-    let at = if to_many { config.address_on(ip.link) } else { ip.dst_ip };
+    let at = if to_many { config.speaks_as(ip.link) } else { ip.dst_ip };
     let options = options.arrived(at, |addr| config.is_local(addr), super::since_midnight());
     // Its records are this host's to fill in, in a copy.
     let mut whole = Vec::new();

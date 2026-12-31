@@ -28,7 +28,7 @@ impl NetConfig {
     pub fn is_local(&self, addr: [u8; 4]) -> bool {
         addr[0] == 127 || addr == self.ip_addr
     }
-    pub fn address_on(&self, _: interface::Link) -> [u8; 4] {
+    pub fn speaks_as(&self, _: interface::Link) -> [u8; 4] {
         self.ip_addr
     }
 }

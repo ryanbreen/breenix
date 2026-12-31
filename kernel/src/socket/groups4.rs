@@ -53,7 +53,11 @@ fn wanted(data: &[u8], unknown: i32, no_group: i32) -> Result<(Link, Address), i
         return Err(no_group);
     }
     let routed = word(data, 4) == ANY && word(data, 8) == ANY;
-    let link = if routed { crate::net::config().link_to(group) } else { named(data) };
+    let link = if routed {
+        crate::net::config().way(ANY, group, None).map(|way| way.link)
+    } else {
+        named(data)
+    };
     Ok((link.ok_or(unknown)?, group))
 }
 

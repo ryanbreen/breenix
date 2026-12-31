@@ -6,8 +6,8 @@
 //! The cards tell of a change of their link by an interrupt (`ports::link_changed`),
 //! so the thread sleeps until one comes, until the client's next deadline
 //! (`dhcp::next_turn`), or until a request or a change of the interface. One port
-//! waits for no other: each has its own thread. A VirtIO card with messages tells
-//! this driver only of its frames, so its link is read once a second.
+//! waits for no other: each has its own thread. A VirtIO card on the PCI bus with
+//! messages tells this driver only of its frames, so its link is read once a second.
 //!
 //! ARM64's e1000 is polled: VMware's ARM64 platform has no GICv2m frame, and
 //! Breenix drives neither a GICv3 ITS nor legacy INTx routing, so the card there
@@ -23,7 +23,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use super::interface::{Link, MAX_PORTS};
 use super::ports::{self, Card};
 #[cfg(target_arch = "x86_64")]
-use crate::drivers::virtio::net_legacy;
+use crate::drivers::virtio::net_legacy as net_pci;
+#[cfg(target_arch = "aarch64")]
+use crate::drivers::virtio::net_pci;
 use crate::task::kthread;
 use crate::task::nudge::{self, Nudge};
 #[cfg(target_arch = "aarch64")]
@@ -36,19 +38,12 @@ use crate::task::scheduler;
 /// The least time between two turns of a port's thread.
 const TURN_NS: u64 = 100_000_000;
 /// How often a link is read that no interrupt tells of.
-#[cfg(target_arch = "x86_64")]
 const LINK_NS: u64 = 1_000_000_000;
 
 static WORKERS: [Nudge; MAX_PORTS] = [const { Nudge::new() }; MAX_PORTS];
 const NAMES: [&str; MAX_PORTS] = ["knet0", "knet1", "knet2", "knet3"];
 
 static STARTED: AtomicBool = AtomicBool::new(false);
-
-/// Whether the threads run, so that one can sleep between two looks at a ring.
-#[cfg(target_arch = "aarch64")]
-pub(super) fn started() -> bool {
-    STARTED.load(Ordering::Acquire)
-}
 
 /// Give the thread of `link` a turn: there is a request for its DHCP client, or its
 /// link changed. Interrupt handlers do. The threads that poll their card (ARM64's
@@ -92,9 +87,8 @@ fn port_worker(link: Link) {
             continue;
         }
         let next = take_turn(link);
-        #[cfg(target_arch = "x86_64")]
         let next = match ports::card(link) {
-            Some(Card::VirtioPci(unit)) if net_legacy::link_is_silent(unit.into()) => {
+            Some(Card::VirtioPci(unit)) if net_pci::link_is_silent(unit.into()) => {
                 let look = nudge::now_ns().saturating_add(LINK_NS);
                 Some(next.map_or(look, |next| next.min(look)))
             }
@@ -110,6 +104,9 @@ fn take_turn(link: Link) -> Option<u64> {
     let linked = ports::driver_link_up(link);
     ports::set_linked(link, linked);
     if !super::uses_dhcp(link) {
+        if linked {
+            super::try_gateway(link);
+        }
         return None;
     }
     super::dhcp::maintain(link, ports::mac(link)?, linked);

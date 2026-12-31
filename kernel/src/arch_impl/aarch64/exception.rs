@@ -2148,11 +2148,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 }
             }
             // VirtIO network PCI interrupt dispatch (GICv2m MSI)
-            if let Some(net_pci_irq) = crate::drivers::virtio::net_pci::get_irq() {
-                if irq_id == net_pci_irq {
-                    crate::drivers::virtio::net_pci::handle_interrupt();
-                }
-            }
+            crate::drivers::virtio::net_pci::handle_interrupt(irq_id);
             // AHCI storage interrupt dispatch (GICv2m MSI/MSI-X)
             #[cfg(target_arch = "aarch64")]
             if let Some(ahci_irq) = crate::drivers::ahci::get_irq() {

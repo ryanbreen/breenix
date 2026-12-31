@@ -168,7 +168,7 @@ impl TcpSock {
             TcpSockState::Listening { .. } => return Err(errno::EISCONN),
         };
         let at = bound.map_or_else(|| wildcard(sk), |(at, _)| at);
-        let Way { src: from, dst, .. } = way(sk, to, at.addr)?;
+        let Way { src: from, dst, by } = way(sk, to, at.addr)?;
         let port = match bound {
             Some((_, port)) => port,
             None => {
@@ -183,7 +183,7 @@ impl TcpSock {
         // The connection takes over the binding, or the socket keeps it.
         let ends = Ends { at, port, from, remote: (dst, to.port) };
         let opened =
-            tcp::tcp_connect_socket(ends, pid, fields(sk), rcvbuf, inner.claim_now(sk));
+            tcp::tcp_connect_socket(ends, pid, IpFields { by, ..fields(sk) }, rcvbuf, inner.claim_now(sk));
         let conn = match opened {
             Ok(conn) => conn,
             Err(error) => {
@@ -556,6 +556,7 @@ fn fields(sk: &Socket) -> IpFields {
         hops: o.hops,
         traffic_class: o.traffic_class & !ECN,
         fit: o.fit(),
+        by: o.device,
     })
 }
 
@@ -882,12 +883,12 @@ fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.family == AF_INET6 {
         return addr6::way(&crate::net::config(), sk, to, local, &Asked::default());
     }
-    let (config, dst) = (crate::net::config(), to.addr.v4_part());
-    let far = || !config.is_local(dst) && !crate::net::on_link_in(&config, dst);
-    if sk.common.with_opts(|o| o.dontroute) && !to.addr.is_any() && far() {
+    let (dst, by) = (to.addr.v4_part(), sk.common.device());
+    let near = || crate::net::config().way([0; 4], dst, by).is_some_and(|way| way.is_near(dst));
+    if sk.common.with_opts(|o| o.dontroute) && !to.addr.is_any() && !near() {
         return Err(errno::ENETUNREACH);
     }
-    Ok(Way { src: local, dst: to.addr, by: None })
+    Ok(Way { src: local, dst: to.addr, by })
 }
 
 /// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is

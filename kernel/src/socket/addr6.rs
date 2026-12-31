@@ -198,10 +198,9 @@ pub fn source_for(
         })
     };
     // Its own addresses are reached by `lo` too, but one of a link by that link.
-    let near = ipv6::is_link_local(dst);
-    let own = inet6::is_own(dst) && (!near || inet6::link_of(dst) == link);
+    let own = inet6::here(source.as_ref(), dst, link).is_some();
     let on = match link {
-        Some(Link::Loopback) => own,
+        Some(Link::Loopback) => own && !ipv6::is_link_local(dst),
         Some(link) => inet6::is_on(link),
         None if group => inet6::on(),
         None => true,
@@ -238,11 +237,8 @@ pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
     } else {
         sk.common.device()
     };
-    if inet6::is_own(addr) && link.is_none_or(|link| inet6::link_of(addr) == Some(link)) {
-        Ok(())
-    } else {
-        Err(EADDRNOTAVAIL)
-    }
+    let at = inet6::here(None, addr, link);
+    if at.is_some() && link.is_none_or(|link| at == Some(link)) { Ok(()) } else { Err(EADDRNOTAVAIL) }
 }
 
 /// Whether a TCP or UDP socket may be bound to `name`. An IPV6_V6ONLY socket
@@ -263,24 +259,27 @@ pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
 
 const SOCK_DGRAM: u16 = 2;
 
-/// The hop limit and the traffic class of a packet to `dst`: what the send
-/// asked for, and otherwise what the socket's options say. An IPv4 packet has a
-/// time to live and a type of service in their place.
-pub fn marks(sk: &Socket, dst: Ip, control: &Control6) -> Marks {
+/// The hop limit and the traffic class of a packet to `dst` by the interface `by`, if
+/// one is named: what the send asked for, and otherwise what the socket's options say.
+/// An IPv4 packet has a time to live and a type of service in their place.
+pub fn marks(sk: &Socket, dst: Ip, control: &Control6, by: Option<Link>) -> Marks {
     sk.common.with_opts(|o| {
         if dst.is_v4() {
             let ttl = if is_multicast(dst.v4_part()) { o.multicast_ttl4 } else { o.ttl };
             return Marks {
                 hop_limit: control.ttl.unwrap_or(ttl),
                 traffic_class: control.tos.unwrap_or(o.tos),
+                by,
             };
         }
         let group = ipv6::is_multicast(&dst.as_v6());
         let hops = if group { Some(o.multicast_hops) } else { o.hops };
-        let default = || if group { MULTICAST_HOPS_DEFAULT } else { inet6::hop_limit() };
+        let link = || inet6::way(None, &dst.as_v6(), by);
+        let default = || if group { MULTICAST_HOPS_DEFAULT } else { inet6::hop_limit(link()) };
         Marks {
             hop_limit: control.hop_limit.unwrap_or(hops).unwrap_or_else(default),
             traffic_class: control.traffic_class.unwrap_or(Some(o.traffic_class)).unwrap_or(0),
+            by,
         }
     })
 }

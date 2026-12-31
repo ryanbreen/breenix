@@ -435,6 +435,15 @@ pub fn flag_value(val: &[u8]) -> bool {
     val.iter().any(|&byte| byte != 0)
 }
 
+/// The address that a connected socket sends from.
+fn own_address(sk: &Socket) -> Result<Ip, i32> {
+    match sk.ops().try_local_name(sk)? {
+        SockAddr::Inet { addr, .. } => Ok(addr.into()),
+        SockAddr::Inet6 { addr, .. } => Ok(addr.into()),
+        _ => Err(ENOTCONN),
+    }
+}
+
 /// SO_BINDTODEVICE's value: a name up to its first NUL, where an empty one
 /// means "any". ENODEV for an unknown name.
 fn device_value(val: &[u8]) -> Result<Option<Link>, i32> {
@@ -880,7 +889,9 @@ fn set_ipv6(sk: &Arc<Socket>, name: i32, val: &[u8]) -> Result<(), i32> {
 fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
     sk.common.with_opts(|o| {
         Ok(match name {
-            IPV6_UNICAST_HOPS => o.hops.unwrap_or_else(inet6::hop_limit).into(),
+            IPV6_UNICAST_HOPS => {
+                o.hops.unwrap_or_else(|| inet6::hop_limit(o.device.unwrap_or_else(inet6::usual))).into()
+            }
             IPV6_TCLASS => i32::from(o.traffic_class),
             IPV6_RECVTCLASS => i32::from(o.recvtclass),
             IPV6_MULTICAST_HOPS => i32::from(o.multicast_hops),
@@ -1028,14 +1039,15 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
             let SockAddr::Inet6 { addr, port, .. } = sk.ops().peer_name(sk)? else {
                 return Err(ENOTCONN);
             };
-            let (mode, mode4) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc));
+            let (mode, mode4, by) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc, o.device));
+            let local = own_address(sk)?;
             let mtu = match Ip::from(addr).as_v4() {
-                Some(v4) => crate::net::path_mtu(v4, mode4),
-                None => inet6::path_mtu(&addr, Fit { mode, most: u32::MAX }),
+                Some(v4) => crate::net::path_mtu(local.v4_part(), v4, by, mode4),
+                None => inet6::path_mtu(Some(&local.as_v6()), &addr, by, Fit { mode, most: u32::MAX }),
             };
             match name {
                 IPV6_MTU => out.put_int(mtu as i32),
-                _ => out.put(&mtu_info(&addr, port, mtu)),
+                _ => out.put(&mtu_info(&addr, port, inet6::way(Some(&local.as_v6()), &addr, by), mtu)),
             }
             return Ok(());
         }
@@ -1064,8 +1076,8 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
             _ => None,
         };
         let addr = peer.ok_or(ENOTCONN)?;
-        let mode = sk.common.with_opts(|o| o.pmtudisc);
-        out.put_int(crate::net::path_mtu(addr, mode) as i32);
+        let (mode, by) = sk.common.with_opts(|o| (o.pmtudisc, o.device));
+        out.put_int(crate::net::path_mtu(own_address(sk)?.v4_part(), addr, by, mode) as i32);
         return Ok(());
     }
     if ipv4 {

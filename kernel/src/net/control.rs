@@ -130,7 +130,9 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
     let link = if named {
         link_named(&ask.device, &devices())?
     } else {
-        super::config().route(ask.ip).and_then(|hop| hop.link).unwrap_or(Link::FIRST)
+        let way = super::config().way([0; 4], ask.ip, None);
+        let way = way.filter(|way| matches!(way.toward, interface::Toward::Next(_)));
+        way.map_or(Link::FIRST, |way| way.link)
     };
     match request {
         netdevice::SIOCGARP => {
@@ -169,8 +171,8 @@ pub fn set_neighbor(link: Link, ip: &[u8; 4], mac: &[u8; 6], permanent: bool) ->
     if config.points(link) {
         return Err(EOPNOTSUPP);
     }
-    let there = |hop: &interface::Hop| hop.on_link() && hop.link == Some(link);
-    if !config.route(*ip).is_some_and(there) || config.is_local(*ip) {
+    let way = config.way([0; 4], *ip, Some(link));
+    if way.is_none_or(|way| way.toward != interface::Toward::Next(*ip)) {
         return Err(ENETUNREACH);
     }
     arp::set(link, ip, mac, permanent)?;

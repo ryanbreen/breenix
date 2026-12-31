@@ -19,6 +19,7 @@ use super::opts::{
     SOL_SOCKET, SO_TIMESTAMP, SO_TIMESTAMPNS, Stamp,
 };
 use crate::net::icmp::Cause;
+use crate::net::inet6;
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::Ip;
 use crate::net::ip_options::Options;
@@ -75,13 +76,12 @@ pub fn named(v6: bool, addr: Ip, port: u16, link: Link) -> SockAddr {
 }
 
 /// RFC 3542 section 11's struct ip6_mtuinfo: a struct sockaddr_in6 and the MTU
-/// of the path to it.
-pub fn mtu_info(addr: &ipv6::Addr, port: u16, mtu: u32) -> [u8; 32] {
+/// of the path to it, which begins at `link`.
+pub fn mtu_info(addr: &ipv6::Addr, port: u16, link: Link, mtu: u32) -> [u8; 32] {
     let mut info = [0; 32];
     info[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
     info[2..4].copy_from_slice(&port.to_be_bytes());
     info[8..24].copy_from_slice(addr);
-    let link = crate::net::inet6::way(None, addr, None);
     info[24..28].copy_from_slice(&scope_of(addr, link).to_ne_bytes());
     info[28..].copy_from_slice(&mtu.to_ne_bytes());
     info
@@ -142,7 +142,7 @@ impl Arrival {
             local: match ip.link {
                 _ if !to_many => ip.dst_ip,
                 Link::Loopback => [127, 0, 0, 1],
-                link => config.address_on(link),
+                link => config.speaks_as(link),
             },
             ttl: ip.ttl,
             traffic_class: ip.tos,
@@ -318,8 +318,8 @@ struct Packet {
 enum Item {
     Packet(Packet),
     /// Where a packet did not fit and the path's MTU, for a socket with
-    /// IPV6_RECVPATHMTU.
-    Path { to: (Ip, u16), mtu: u32 },
+    /// IPV6_RECVPATHMTU. `link` is of use for a link-local address alone.
+    Path { to: (Ip, u16), link: Link, mtu: u32 },
 }
 
 /// The most notices of paths that one queue has. The oldest makes room.
@@ -355,10 +355,10 @@ impl PacketQueue {
         (self.paths, self.bytes) = (0, 0);
     }
 
-    /// Queue for `sk` that a packet to `to` did not fit, and what does. It is
+    /// Queue for `sk` that a packet to `to` by `link` did not fit, and what does. It is
     /// the one notice about that address, behind what came before it. False
     /// when the socket did not ask, or there is no memory for it.
-    pub fn push_path(&mut self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
+    pub fn push_path(&mut self, sk: &Socket, to: (Ip, u16), link: Link, mtu: u32) -> bool {
         if to.0.is_v4() || !sk.common.with_opts(|o| o.recvpathmtu) {
             return false;
         }
@@ -374,7 +374,7 @@ impl PacketQueue {
         if self.items.try_reserve(1).is_err() {
             return false;
         }
-        self.items.push_back(Item::Path { to, mtu });
+        self.items.push_back(Item::Path { to, link, mtu });
         self.paths += 1;
         true
     }
@@ -411,8 +411,8 @@ impl PacketQueue {
     pub fn take(&mut self, msg: &mut RecvMsg, wants: Wants) -> Option<Result<usize, i32>> {
         let packet = match self.items.front()? {
             Item::Packet(packet) => packet,
-            &Item::Path { to: (addr, port), mtu } => {
-                msg.control.push(IPPROTO_IPV6, IPV6_PATHMTU, &mtu_info(&addr.as_v6(), port, mtu));
+            &Item::Path { to: (addr, port), link, mtu } => {
+                msg.control.push(IPPROTO_IPV6, IPV6_PATHMTU, &mtu_info(&addr.as_v6(), port, link, mtu));
                 if msg.flags & MSG_PEEK == 0 {
                     self.items.pop_front();
                     self.paths -= 1;
@@ -575,7 +575,7 @@ impl Report<'_> {
         });
         let path = self.offender.is_none()
             && self.cause.errno == EMSGSIZE
-            && rx.push_path(sk, self.to, self.cause.mtu);
+            && rx.push_path(sk, self.to, self.arrival.note.link, self.cause.mtu);
         if recverr {
             // One that does not fit is still the socket's pending error.
             let _ = errors.push(rcvbuf, self);
@@ -602,17 +602,23 @@ pub fn forgets_paths(sk: &Socket, level: i32, name: i32) -> bool {
     (level, name) == (IPPROTO_IPV6, IPV6_RECVPATHMTU) && sk.common.with_opts(|o| !o.recvpathmtu)
 }
 
-/// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER or
-/// IPV6_MTU_DISCOVER mode refuses to fragment it, and it is over the MTU the
-/// report carries: the path's for DO, the interface's for PROBE. `tell` gives
-/// the report of that to the socket.
-pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
-    let mtu = match to.0.as_v4() {
-        Some(dst) => crate::net::path_mtu(dst, sk.common.with_opts(|o| o.pmtudisc)),
-        None => crate::net::inet6::path_mtu(&to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
+/// A send from `src` to `to`, by the interface `by` if that is named, fails with
+/// EMSGSIZE: the socket's IP_MTU_DISCOVER or IPV6_MTU_DISCOVER mode refuses to
+/// fragment it, and it is over the MTU the report carries: the path's for DO, the
+/// interface's for PROBE. `tell` gives the report of that to the socket.
+pub fn too_big(sk: &Socket, (src, by): (Ip, Option<Link>), to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
+    let (link, mtu) = match to.0.as_v4() {
+        Some(dst) => {
+            let mode = sk.common.with_opts(|o| o.pmtudisc);
+            (Link::FIRST, crate::net::path_mtu(src.v4_part(), dst, by, mode))
+        }
+        None => {
+            let (src, dst, fit) = (src.as_v6(), to.0.as_v6(), sk.common.with_opts(|o| o.fit()));
+            (inet6::way(Some(&src), &dst, by), inet6::path_mtu(Some(&src), &dst, by, fit))
+        }
     };
     let note = Note {
-        link: Link::FIRST,
+        link,
         port: 0,
         dst: Ip::ANY_V4,
         local: ANY,
@@ -648,37 +654,34 @@ pub fn on_link_only(sk: &Socket, flags: u32) -> bool {
     flags & MSG_DONTROUTE != 0 || sk.common.with_opts(|o| o.dontroute)
 }
 
-/// The interface that the socket sends to IPv4 groups by, or the send names, if
-/// either does.
-pub fn group_link(sk: &Socket, info: Option<Link>) -> Option<Link> {
+/// The interface that the socket sends to the IPv4 address `dst` by, or that the send
+/// names, if either does.
+pub fn way_out(sk: &Socket, dst: [u8; 4], info: Option<Link>) -> Option<Link> {
     let set = || sk.common.with_opts(|o| o.multicast_if4.map(|(link, _)| link));
-    sk.common.device().or(info).or_else(set)
+    sk.common.device().or(info).or_else(|| if is_multicast(dst) { set() } else { None })
 }
 
 /// What an IPv4 packet leaves a socket with, beyond where it goes.
 pub struct Sending {
     marks: Marks,
     options: Options,
-    link: Option<Link>,
     loops: bool,
     /// IP_MTU_DISCOVER.
     pub mode: u8,
 }
 
 impl Sending {
-    /// `link` is `group_link`'s.
-    pub fn of(sk: &Socket, marks: Marks, link: Option<Link>) -> Self {
+    pub fn of(sk: &Socket, marks: Marks) -> Self {
         sk.common.with_opts(|o| Self {
             marks,
             options: o.options,
-            link,
             loops: o.multicast_loop4,
             mode: o.pmtudisc,
         })
     }
 
     pub fn fields(&self) -> Fields<'_> {
-        Fields { options: &self.options, link: self.link, loops: self.loops, ..self.marks.into() }
+        Fields { options: &self.options, loops: self.loops, ..self.marks.into() }
     }
 }
 
@@ -699,45 +702,33 @@ pub fn source_for(
 ) -> Result<[u8; 4], i32> {
     // With a source route, the way is the one to its first address.
     let dst = sk.common.with_opts(|o| o.options.first_hop(dst));
-    let to_self = crate::net::is_local_addr_in(config, dst);
-    let broadcast = crate::net::is_broadcast_addr_in(config, dst);
     let group = is_multicast(dst);
-    let near = to_self || broadcast || group || crate::net::on_link_in(config, dst);
-    if !near && on_link_only(sk, flags) {
+    let named = info.and_then(|info| info.link);
+    let by = way_out(sk, dst, named);
+    let way = config.way(ANY, dst, by);
+    if on_link_only(sk, flags) && way.is_none_or(|way| !way.is_near(dst)) {
         return Err(ENETUNREACH);
     }
-    if broadcast && !sk.common.broadcast() {
+    if crate::net::is_broadcast_addr_in(config, dst) && !sk.common.broadcast() {
         return Err(EACCES);
     }
-    let named = info.and_then(|info| info.link);
-    let mut chosen = None;
-    if group {
-        let link = group_link(sk, named).or_else(|| config.link_to(dst)).ok_or(ENETUNREACH)?;
-        if named.is_some_and(|named| named != link) {
-            return Err(ENETUNREACH);
-        }
-        let set = sk.common.with_opts(|o| o.multicast_if4).filter(|(at, addr)| *at == link && *addr != ANY);
-        chosen = Some(match (set, link) {
-            (Some((_, addr)), _) => addr,
-            (None, Link::Loopback) => [127, 0, 0, 1],
-            (None, link) => config.address_on(link),
-        });
-    } else {
-        for device in [sk.common.device(), named] {
-            if !crate::net::leaves_by_in(config, dst, device) {
-                return Err(ENETUNREACH);
-            }
-        }
+    // Without a way that somebody named, output says that there is none.
+    if named.is_some() && named != by || way.is_none() && (group || by.is_some()) {
+        return Err(ENETUNREACH);
     }
+    let set = way.filter(|_| group).and_then(|way| {
+        let set = sk.common.with_opts(|o| o.multicast_if4);
+        set.filter(|(at, addr)| *at == way.link && *addr != ANY).map(|(_, addr)| addr)
+    });
     // A socket bound to an address of many hosts sends from its own.
     let own = local != ANY && !is_multicast(local) && !crate::net::is_broadcast_addr_in(config, local);
     let source = match info.and_then(|info| info.source) {
         Some(source) if !crate::net::is_local_addr_in(config, source) => return Err(ENETUNREACH),
         Some(source) => source,
         None if own => local,
-        None => chosen.unwrap_or_else(|| crate::net::source_ip_by(config, dst, sk.common.device().or(named))),
+        None => set.unwrap_or(way.map_or(config.ip_addr, |way| way.source)),
     };
-    if source[0] == 127 && !to_self && !group {
+    if source[0] == 127 && !crate::net::is_local_addr_in(config, dst) && !group {
         return Err(EINVAL);
     }
     Ok(source)

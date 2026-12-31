@@ -26,6 +26,13 @@ The [IEEE Auto-Negotiation timing table](https://ieee802.org/3/1TPCESG/public/Lo
 lists the break interval for 1000BASE-T. A successful up sample takes effect
 immediately.
 
+After each time that the link was away, also for so short a time that only the latched bit tells of
+it, the worker reads the speed and the duplex at each round until negotiation has resolved
+them, and sets the MAC to them.
+
+Before the first cable the worker does what an administrator asks of the port's DHCP client, so
+a client that was stopped then asks for no lease when the cable comes.
+
 The DHCP lifecycle follows [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131.html),
 sections 3.7, 4.1, 4.4.2 and 4.4.5:
 

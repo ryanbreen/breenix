@@ -501,7 +501,7 @@ fn a_report_on_a_fragment_or_a_tcp_segment_finds_its_owner() {
     arrive_icmp(PEER, OWN, 64, unreachable);
     assert_eq!(recv(&sk, 100, MSG_ERRQUEUE).0, Err(EAGAIN));
     too_big(&sent[1].1, 1300);
-    assert_eq!(inet6::path_mtu(&PEER, inet6::Fit::CUT), 1300);
+    assert_eq!(inet6::path_mtu(None, &PEER, None, inet6::Fit::CUT), 1300);
 
     // TCP's connection takes the report, or it says nothing of the path.
     let far = |last: u8| -> Addr { core::array::from_fn(|at| if at == 15 { last } else { PEER[at] }) };
@@ -519,7 +519,7 @@ fn a_report_on_a_fragment_or_a_tcp_segment_finds_its_owner() {
     ] {
         *CONNECTION.lock().unwrap() = connection;
         too_big(&segment(far(last)), mtu);
-        assert_eq!(inet6::path_mtu(&far(last), inet6::Fit::CUT), path, "{last:x}");
+        assert_eq!(inet6::path_mtu(None, &far(last), None, inet6::Fit::CUT), path, "{last:x}");
     }
     *CONNECTION.lock().unwrap() = None;
     forget_paths();

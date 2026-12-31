@@ -22,26 +22,6 @@ pub fn rx_reply_drops() -> u64 {
 /// ICMP type: Echo Reply
 pub const ICMP_ECHO_REPLY: u8 = 0;
 
-#[cfg(target_arch = "x86_64")]
-static GATEWAY_ECHO_RECEIVED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// The gateway of the port that asks: another one's than the default route's, when
-/// that is a further port.
-#[cfg(target_arch = "x86_64")]
-static EXPECTED_GATEWAY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// Await an answer of `gateway`, and forget an earlier one.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn expect_gateway_echo(gateway: [u8; 4]) {
-    EXPECTED_GATEWAY.store(u32::from_be_bytes(gateway), core::sync::atomic::Ordering::Relaxed);
-    GATEWAY_ECHO_RECEIVED.store(false, core::sync::atomic::Ordering::Release);
-}
-
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn gateway_echo_received() -> bool {
-    GATEWAY_ECHO_RECEIVED.load(core::sync::atomic::Ordering::Acquire)
-}
-
 /// ICMP type: Destination Unreachable
 pub const ICMP_DEST_UNREACHABLE: u8 = 3;
 /// Its code for a host that does not answer.
@@ -492,8 +472,8 @@ fn answer(ip: &Ipv4Packet, icmp: &IcmpPacket) {
             // locks in NetRx. The idle/thread writer emits this actual event.
             let ours = icmp.identifier == 1 && icmp.sequence == 1;
             #[cfg(target_arch = "x86_64")]
-            if ours && EXPECTED_GATEWAY.load(core::sync::atomic::Ordering::Relaxed) == u32::from_be_bytes(ip.src_ip) {
-                GATEWAY_ECHO_RECEIVED.store(true, core::sync::atomic::Ordering::Release);
+            if ours {
+                super::dns_probe::echoed(ip.link, ip.src_ip);
             }
             if ours && ip.src_ip == super::config().gateway {
                 static ECHO_REPLY_NOTICE: crate::log_notice::Node = crate::log_notice::Node::new();

@@ -454,7 +454,7 @@ pub fn send_ethernet(link: Link, _: &[u8; 6], protocol: u16, data: &[u8]) -> Res
     send(link, ip.src_ip, ip.dst_ip, ip.payload)
 }
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], _: u8, _: u8, data: &[u8]) -> Result<(), TxError> {
-    let link = config().link_from(src, dst).ok_or(TxError::NoBufs)?;
+    let link = config().way(src, dst, None).ok_or(TxError::NoBufs)?.link;
     send(link, src, dst, data).map_err(|_| TxError::NoBufs)
 }
 pub fn process_rx_budgeted(_: usize) {
@@ -516,7 +516,7 @@ fn status(field: &str) -> String {
 fn release_gives_the_address_back_and_renew_takes_one_again() {
     let _guard = setup();
     assert_eq!((status("state"), status("address")), ("BOUND".into(), "192.0.2.10".into()));
-    assert!(config().route([203, 0, 113, 1]).is_some());
+    assert!(next([203, 0, 113, 1]).is_some());
 
     dhcp::request(ETH0, dhcp::Request::Release);
     assert_eq!(status("pending_request"), "release");
@@ -531,7 +531,7 @@ fn release_gives_the_address_back_and_renew_takes_one_again() {
         assert_eq!((&message[10..12], &message[12..16]), (&[0, 0][..], &ADDRESS[..]));
     }
     assert!(dhcp::lease(ETH0).is_none() && !config().is_local(ADDRESS));
-    assert!(config().route(SERVER).is_none());
+    assert!(next(SERVER).is_none());
     assert_eq!((status("state"), status("last_result")), ("released".into(), "released".into()));
 
     // It stays released, however long that is and whatever the cable does.
@@ -611,6 +611,12 @@ fn a_renew_request_goes_out_ahead_of_t1_and_a_silent_server_keeps_the_schedule()
 
 const BY_HAND: [u8; 4] = [198, 51, 100, 7];
 
+/// The neighbor that a packet to `dst` goes to, and the address it is from.
+fn next(dst: [u8; 4]) -> Option<([u8; 4], [u8; 4])> {
+    let way = config().way([0; 4], dst, None)?;
+    if let interface::Toward::Next(hop) = way.toward { Some((hop, way.source)) } else { None }
+}
+
 /// What net/control.rs does for SIOCSIFADDR on eth0.
 fn set_by_hand(ip: [u8; 4]) {
     {
@@ -626,9 +632,9 @@ fn setting_the_leased_address_by_hand_keeps_it_and_its_routes() {
     let _guard = setup();
     set_by_hand(ADDRESS);
     assert_eq!((config().ip_addr, status("state")), (ADDRESS, "static".into()));
-    assert!(config().route(SERVER).is_some_and(interface::Hop::on_link));
+    assert!(config().way([0; 4], SERVER, None).is_some_and(|way| way.is_near(SERVER)));
     // Linux leaves the routes alone when the address does not change.
-    assert!(config().route([203, 0, 113, 1]).is_some());
+    assert!(next([203, 0, 113, 1]).is_some());
     CLOCK.fetch_add(3_600_000_000_000, Ordering::Relaxed);
     dhcp::maintain(ETH0, MAC, true);
     assert_eq!(config().ip_addr, ADDRESS, "the lease's expiry took it");
@@ -664,7 +670,7 @@ fn cycling_the_interface_between_polls_keeps_the_default_route() {
     dhcp::request(ETH0, dhcp::Request::Renew);
     dhcp::maintain(ETH0, MAC, true);
     assert_eq!(status("last_result"), "renewed");
-    assert!(config().route([203, 0, 113, 1]).is_some());
+    assert!(next([203, 0, 113, 1]).is_some());
 }
 
 /// RFC 2011 ipOutRequests and RFC 2013 udpOutDatagrams count what this host
@@ -724,10 +730,10 @@ fn bringing_the_interface_up_restores_the_default_route_and_checks_the_lease() {
     dhcp::maintain(ETH0, MAC, true);
     INTERFACES.lock().unwrap().set_up(&eth0, true).unwrap();
     ETHERNET_UP.store(true, Ordering::Relaxed);
-    assert!(config().route([203, 0, 113, 1]).is_some());
+    assert!(next([203, 0, 113, 1]).is_some());
     PEER.lock().unwrap().silent = true;
     dhcp::maintain(ETH0, MAC, true);
-    assert!(config().route([203, 0, 113, 1]).is_some());
+    assert!(next([203, 0, 113, 1]).is_some());
     // INIT-REBOOT: a broadcast request for the address it holds.
     assert_eq!(PEER.lock().unwrap().sent.last().unwrap().0, [255; 4]);
 }
@@ -845,17 +851,15 @@ fn a_machine_alone_on_its_network_reaches_all_through_the_gateway() {
     let config = config();
     assert_eq!((config.ip_addr, config.gateway, config.mtu_by(ETH0)), (ADDRESS, [192, 0, 2, 1], 1460));
     // The gateway is outside of the netmask, and on the wire all the same.
-    let gateway = config.route([192, 0, 2, 1]).unwrap();
-    assert!(gateway.on_link());
-    assert_eq!((gateway.next_hop([192, 0, 2, 1]), gateway.source), ([192, 0, 2, 1], ADDRESS));
+    let gateway = next([192, 0, 2, 1]);
+    assert_eq!(gateway, Some(([192, 0, 2, 1], ADDRESS)));
     for far in [[203, 0, 113, 9], [192, 0, 2, 2], [198, 64, 1, 1]] {
-        let hop = config.route(far).unwrap();
-        assert_eq!((hop.next_hop(far), hop.source), ([192, 0, 2, 1], ADDRESS), "{far:?}");
+        assert_eq!(next(far), Some(([192, 0, 2, 1], ADDRESS)), "{far:?}");
     }
     // The last of the routes, 198.51.0.0/12, has bits past its prefix. RFC 3442 has the
     // client clear them, so it is the one to 198.48.0.0/12.
     for near in [[10, 9, 8, 7], [198, 51, 1, 1], [198, 48, 0, 1], [198, 63, 255, 254]] {
-        assert_eq!(config.route(near).unwrap().next_hop(near), [192, 0, 2, 3], "{near:?}");
+        assert_eq!(next(near), Some(([192, 0, 2, 3], ADDRESS)), "{near:?}");
     }
     assert!(!config.is_broadcast([192, 0, 2, 255]) && !config.is_broadcast(ADDRESS));
     {
@@ -911,8 +915,8 @@ fn a_default_route_counts_wherever_it_is_among_the_classless_routes() {
     PEER.lock().unwrap().routes = Some(routes.clone());
     let lease = dhcp::acquire(ETH0, MAC).unwrap();
     assert_eq!(lease.gateway, [192, 0, 2, 9], "not that of the router option");
-    assert_eq!(config().route([203, 0, 113, 1]).unwrap().next_hop([203, 0, 113, 1]), [192, 0, 2, 9]);
-    assert_eq!(config().route([198, 51, 100, 1]).unwrap().next_hop([198, 51, 100, 1]), [192, 0, 2, 3]);
+    assert_eq!(next([203, 0, 113, 1]), Some(([192, 0, 2, 9], ADDRESS)));
+    assert_eq!(next([198, 51, 100, 1]), Some(([192, 0, 2, 3], ADDRESS)));
     // A prefix of 33 bits ends the list, and the router option still says nothing.
     routes[0] = 33;
     PEER.lock().unwrap().routes = Some(routes);
@@ -950,6 +954,11 @@ pub mod net {
     pub mod ports {
         pub fn links() -> impl Iterator<Item = crate::interface::Link> {
             crate::config().ports().collect::<Vec<_>>().into_iter()
+        }
+        /// The port without a cable, if there is one.
+        pub static UNPLUGGED: crate::Mutex<Option<crate::interface::Link>> = crate::Mutex::new(None);
+        pub fn linked(link: crate::interface::Link) -> bool {
+            *UNPLUGGED.lock().unwrap() != Some(link)
         }
     }
     pub static STATIC_NAMESERVER: super::Mutex<Option<[u8; 4]>> = super::Mutex::new(None);
@@ -1339,8 +1348,8 @@ fn each_port_has_a_client_and_a_lease_of_its_own() {
     dhcp::maintain(ETH1, SECOND_MAC, true);
     assert_eq!(dhcp::lease(ETH1).unwrap().ip_addr, SECOND_ADDRESS);
     let far = [203, 0, 113, 1];
-    assert_eq!((config().link_to(far), config().source(far)), (Some(ETH0), ADDRESS));
-    assert_eq!(config().link_from(SECOND_ADDRESS, far), Some(ETH1));
+    assert_eq!(config().way([0; 4], far, None).map(|way| (way.link, way.source)), Some((ETH0, ADDRESS)));
+    assert_eq!(config().way(SECOND_ADDRESS, far, None).map(|way| way.link), Some(ETH1));
     let pnp = proc_net::generate_pnp().unwrap();
     assert_eq!(pnp.matches("bootserver").count(), 1, "{pnp}");
     let text = dhcp::proc_dhcp().unwrap();
@@ -1353,5 +1362,24 @@ fn each_port_has_a_client_and_a_lease_of_its_own() {
     dhcp::request(ETH1, dhcp::Request::Release);
     dhcp::maintain(ETH1, SECOND_MAC, true);
     assert_eq!((config().own().collect::<Vec<_>>(), dhcp::lease(ETH1).is_none()), (vec![ADDRESS], true));
+
+    // With an address set by hand on the first, the network is up once either has what it
+    // needs and a cable, and what a port without one told of comes last.
+    set_by_hand(BY_HAND);
+    dhcp::request(ETH1, dhcp::Request::Renew);
+    *net::STATIC_NAMESERVER.lock().unwrap() = Some([10, 0, 2, 3]);
+    let plugged = proc_net::generate_pnp().unwrap();
+    *net::ports::UNPLUGGED.lock().unwrap() = Some(ETH0);
+    let unplugged = proc_net::generate_pnp().unwrap();
+    dhcp::maintain(ETH1, SECOND_MAC, true);
+    let leased = proc_net::generate_pnp().unwrap();
+    *net::ports::UNPLUGGED.lock().unwrap() = None;
+    *net::STATIC_NAMESERVER.lock().unwrap() = None;
+    dhcp::request(ETH1, dhcp::Request::Release);
+    dhcp::maintain(ETH1, SECOND_MAC, true);
     INTERFACES.lock().unwrap().set_ports(1);
+    assert_eq!(plugged, "#MANUAL\nnameserver 10.0.2.3\n");
+    assert_eq!(unplugged, "#PROTO: DHCP\nnameserver 10.0.2.3\n");
+    assert!(leased.starts_with("#PROTO: DHCP\nnameserver 192.0.2.53\n"), "{leased}");
+    assert!(leased.contains("bootserver ") && leased.ends_with("nameserver 10.0.2.3\n"), "{leased}");
 }

@@ -12,7 +12,7 @@ use spin::Mutex;
 use super::addr::SockAddr;
 use super::addr6::{check_bind, link_by, marks, way, Asked, Name, Way};
 use super::datagram::{
-    forgets_errors, forgets_paths, group_link, hears, named, poll_bits, takes_from, too_big, Arrival,
+    forgets_errors, forgets_paths, hears, named, poll_bits, takes_from, too_big, way_out, Arrival,
     ErrorQueue, PacketQueue, Refused, Report, Sending, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
@@ -54,8 +54,6 @@ struct Header {
     src_port: u16,
     dst_port: u16,
     marks: Marks,
-    /// The interface for one to an IPv4 group, if one is chosen.
-    link: Option<Link>,
 }
 struct UdpCork {
     header: Header,
@@ -245,7 +243,7 @@ impl UdpSock {
     /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
     /// that is for this socket, which is `sk`.
     pub(super) fn path_changed(&self, sk: &Socket, to: (Ip, u16), mtu: u32) -> bool {
-        with_locked_masked(self, |s| s.peer.is_none_or(|(addr, _)| addr == to.0) && s.rx.push_path(sk, to, mtu))
+        with_locked_masked(self, |s| s.peer.is_none_or(|(addr, _)| addr == to.0) && s.rx.push_path(sk, to, Link::FIRST, mtu))
     }
     fn enqueue(
         &self,
@@ -654,12 +652,12 @@ impl ProtoOps for UdpSock {
                 (Some(info), _) => info.link,
                 (None, info) => info.and_then(|info| info.link),
             };
+            let by = way.dst.as_v4().map_or(way.by, |dst| way_out(sk, dst, link));
             let header = Header {
                 way,
                 src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
                 dst_port: to.port,
-                marks: marks(sk, way.dst, &msg.control6),
-                link: group_link(sk, link),
+                marks: marks(sk, way.dst, &msg.control6, by),
             };
             let most = payload_max(way.dst);
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
@@ -728,7 +726,7 @@ impl ProtoOps for UdpSock {
         match result {
             Ok(()) => count(dst, Mib::UdpOutDatagrams),
             Err(ENOBUFS) => count(dst, Mib::UdpSndbufErrors),
-            Err(EMSGSIZE) => too_big(sk, (dst, header.dst_port), |report| {
+            Err(EMSGSIZE) => too_big(sk, (header.way.src, header.marks.by), (dst, header.dst_port), |report| {
                 with_locked_masked(self, |s| report.tell(sk, &mut s.errors, &mut s.rx, s.peer.is_some()))
             }),
             Err(_) => {}
@@ -840,7 +838,8 @@ fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Resul
             return Err(EACCES);
         }
         // `way` finds one to a group its interface.
-        if !name.addr.is_any() && !is_multicast(v4) && !crate::net::reaches_in(config, v4) {
+        let leads = || config.way([0; 4], v4, sk.common.device()).is_some();
+        if !name.addr.is_any() && !is_multicast(v4) && !leads() {
             return Err(ENETUNREACH);
         }
     }
@@ -869,15 +868,15 @@ fn way_from(
 
 /// Give a datagram to IP.
 fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net::TxError> {
-    let Header { way: Way { src, dst, by }, src_port, dst_port, marks, link } = *header;
+    let Header { way: Way { src, dst, .. }, src_port, dst_port, marks } = *header;
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)?;
-        let sending = Sending::of(sk, marks, link);
+        let sending = Sending::of(sk, marks);
         return crate::net::ip_output_as(src, dst, PROTOCOL_UDP, sending.fields(), &packet, sending.mode);
     }
     let (src, dst) = (&src.as_v6(), &dst.as_v6());
     let packet = crate::net::udp::try_build_udp6_packet(src, dst, src_port, dst_port, data)?;
-    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit(), by });
+    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 

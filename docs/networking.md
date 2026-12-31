@@ -10,12 +10,29 @@ Each port of each network card is an interface, up to four, with or without a ca
 `eth0` is the first that is found, `eth1` the next one. A port follows its cable: `ip link`
 says `NO-CARRIER` for one without a link, `/proc/net/dev` counts each for itself, and a port
 that is plugged in later comes up then. Each has a DHCP client of its own where the boot
-gives no address, so a port without a cable makes no other wait.
+gives no address, so a port without a cable makes no other wait. A machine without saved
+settings comes up by whichever port has a cable: the network counts as up, and the services that
+need it start, once any port with a link has its address.
 
-When two ports have a lease, both have the routes of their leases, and the first one that
-got its default route keeps the lowest metric, 0. The other's is 100, so it takes over when the
-first loses its cable, or its lease ends. dhcpcd(8) prefers interfaces in the same way, by
-the carrier, the lease, and the lowest metric.
+The numbers follow the order of the PCI functions, with or without a link. Breenix once
+called the first port with a link `eth0`. On a machine whose only cable is in a later port,
+that port now has a later number, and what names `eth0` there does not find it: the stanzas of
+`/etc/network/interfaces`, the rules of the firewall, and scripts. Nothing carries
+such settings over: change the name in them, or move the cable.
+
+One function says for each packet by which port it leaves, from which address, and to which
+router: `NetConfig::way` in `interface.rs`, and `way` in `inet6.rs` for IPv6. It goes by the
+destination, the source if the packet has one, and the port if somebody names one
+(`SO_BINDTODEVICE`, the zone of a link-local address, or `dev` in a route). A route by a port
+without a link does not count while another port has one, however long its prefix or low its
+metric is. Of routes with the same prefix, the one by the port that has the source
+address goes first, and then the one with the lowest metric.
+
+When two ports have a lease, both have the routes of their leases. The first one that gets
+a default route has the metric 0, and the next one 100. A port keeps its metric while the machine
+runs, also when its lease ends and it gets another, so the other port takes over when the first
+loses its cable, and gives way when the cable is back. dhcpcd(8) prefers interfaces in the same
+way, by the carrier, the lease, and the lowest metric.
 
 Two ports in one network do no harm: each has an address of its own, answers ARP for that one
 alone, and what a program sends from it leaves by its port. When one port loses its link, what is
@@ -55,7 +72,8 @@ there, nor under `/proc/sys/net/ipv4/conf/`. ifup(8) sets them.
 and routers (RFC 8106) gave, as long as each lasts. Init copies it to
 `/run/resolv.conf` whenever it changes, at the latest within a minute, and
 `/etc/resolv.conf` is a link to that file, so getaddrinfo(3) and the commands follow
-the network.
+the network. The servers that a port without a link told of come last, since resolv.conf(5)
+counts three.
 
 The newest search domains of a router go first, and the file has at most six, in
 a line of at most 1,024 characters, because the programs that read it take no

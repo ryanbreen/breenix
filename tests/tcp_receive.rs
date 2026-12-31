@@ -207,6 +207,7 @@ pub enum TxError {
 }
 /// These checks run over IPv4. tools/tcp-host-tests has IPv6's.
 pub mod inet6 {
+    use super::interface::Link;
     use super::ipv6::{Addr, Marks};
     use super::{packet, BatchError};
 
@@ -220,16 +221,19 @@ pub mod inet6 {
     impl Fit {
         pub const CUT: Self = Self { most: u32::MAX };
     }
-    pub fn path_mtu(_: &Addr, _: Fit) -> u32 {
+    pub fn path_mtu(_: Option<&Addr>, _: &Addr, _: Option<Link>, _: Fit) -> u32 {
         unreachable!()
     }
-    pub fn hop_limit() -> u8 {
+    pub fn way(_: Option<&Addr>, _: &Addr, _: Option<Link>) -> Link {
         unreachable!()
     }
-    pub fn link_mtu(_: super::interface::Link) -> u16 {
+    pub fn here(_: Option<&Addr>, _: &Addr, _: Option<Link>) -> Option<Link> {
         unreachable!()
     }
-    pub fn is_own(_: &Addr) -> bool {
+    pub fn hop_limit(_: Link) -> u8 {
+        unreachable!()
+    }
+    pub fn link_mtu(_: Link) -> u16 {
         unreachable!()
     }
     pub fn output(_: &Addr, _: &Addr, _: u8, _: Marks, _: &[u8], _: Sender) -> Result<(), ()> {
@@ -303,27 +307,19 @@ impl Config {
     pub fn mtu_by(&self, _: interface::Link) -> u16 {
         self.mtu
     }
+    pub fn way(&self, _: [u8; 4], _: [u8; 4], _: Option<interface::Link>) -> Option<interface::Way> {
+        let link = interface::Link::Loopback;
+        Some(interface::Way { link, source: self.ip_addr, toward: interface::Toward::Here })
+    }
 }
 pub fn link_toward(_: ip::Ip, _: ip::Ip) -> interface::Link {
     interface::Link::Ethernet(0)
 }
-pub fn link_from(_: [u8; 4], _: [u8; 4]) -> Option<interface::Link> {
-    None
-}
 pub fn is_local_addr_in(config: &Config, addr: [u8; 4]) -> bool {
     addr == config.ip_addr
 }
-pub fn reaches_in(_: &Config, _: [u8; 4]) -> bool {
-    true
-}
-pub fn leaves_by_in(_: &Config, _: [u8; 4], _: Option<interface::Link>) -> bool {
-    true
-}
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst
-}
-pub fn source_ip_by(config: &Config, _: [u8; 4], _: Option<interface::Link>) -> [u8; 4] {
-    config.ip_addr
 }
 
 const LOCAL: [u8; 4] = std::net::Ipv4Addr::LOCALHOST.octets();

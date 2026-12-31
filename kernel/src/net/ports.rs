@@ -3,7 +3,7 @@
 //! is up and has a link, and what it carried. The rest of the stack names an
 //! interface, and this gives the work to the driver.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Once;
 
 use super::counters::Interface;
@@ -25,16 +25,16 @@ use crate::drivers::e1000;
 pub enum Card {
     #[cfg(target_arch = "x86_64")]
     Bcm5720(u8),
-    /// Parallels' card.
+    /// Parallels' cards.
     #[cfg(target_arch = "aarch64")]
-    VirtioPci,
+    VirtioPci(u8),
     #[cfg(target_arch = "aarch64")]
     VirtioMmio(u8),
     E1000(u8),
     #[cfg(target_arch = "x86_64")]
     VirtioPci(u8),
     #[cfg(target_arch = "x86_64")]
-    Rtl8139,
+    Rtl8139(u8),
 }
 
 struct Port {
@@ -46,6 +46,11 @@ struct Port {
     linked: AtomicBool,
     traffic: Interface,
 }
+
+/// How many ports there are, and whether one of them gathers a frame from a head and
+/// fragments: found once, and asked for each packet.
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+static GATHERS: AtomicBool = AtomicBool::new(false);
 
 static PORTS: [Port; MAX_PORTS] = [const {
     Port {
@@ -63,11 +68,10 @@ fn found() -> impl Iterator<Item = Card> {
         .map(|slot| Card::Bcm5720(slot as u8))
         .chain((0..e1000::count()).map(|unit| Card::E1000(unit as u8)))
         .chain((0..virtio::count()).map(|unit| Card::VirtioPci(unit as u8)))
-        .chain(rtl8139::is_initialized().then_some(Card::Rtl8139));
+        .chain((0..rtl8139::count()).map(|unit| Card::Rtl8139(unit as u8)));
     #[cfg(target_arch = "aarch64")]
-    let found = net_pci::is_initialized()
-        .then_some(Card::VirtioPci)
-        .into_iter()
+    let found = (0..net_pci::count())
+        .map(|unit| Card::VirtioPci(unit as u8))
         .chain((0..virtio::count()).map(|unit| Card::VirtioMmio(unit as u8)))
         .chain((0..e1000::count()).map(|unit| Card::E1000(unit as u8)));
     found
@@ -76,12 +80,16 @@ fn found() -> impl Iterator<Item = Card> {
 /// Number the ports. Called once, after the drivers have looked for them, and
 /// before anything uses an interface.
 pub(super) fn find() {
+    let mut count = 0;
     for (port, card) in PORTS.iter().zip(found()) {
         port.card.call_once(|| card);
+        count += 1;
     }
+    COUNT.store(count, Ordering::Release);
+    GATHERS.store(links().any(gathers), Ordering::Release);
     {
         let _guard = super::net_lock_guard();
-        super::INTERFACES.lock().set_ports(count());
+        super::INTERFACES.lock().set_ports(count);
     }
     for link in links() {
         let linked = driver_link_up(link);
@@ -98,7 +106,12 @@ pub(super) fn find() {
 
 /// How many ports there are. The interface table has one even without a card.
 pub fn count() -> usize {
-    PORTS.iter().take_while(|port| port.card.get().is_some()).count()
+    COUNT.load(Ordering::Acquire)
+}
+
+/// Whether any port gathers.
+pub(super) fn any_gathers() -> bool {
+    GATHERS.load(Ordering::Acquire)
 }
 
 pub fn links() -> impl Iterator<Item = Link> {
@@ -126,9 +139,9 @@ pub fn mac(link: Link) -> Option<[u8; 6]> {
         #[cfg(target_arch = "x86_64")]
         Card::VirtioPci(unit) => virtio::mac_address(unit.into()),
         #[cfg(target_arch = "x86_64")]
-        Card::Rtl8139 => rtl8139::mac_address(),
+        Card::Rtl8139(unit) => rtl8139::mac_address(unit.into()),
         #[cfg(target_arch = "aarch64")]
-        Card::VirtioPci => net_pci::mac_address(),
+        Card::VirtioPci(unit) => net_pci::mac_address(unit.into()),
         #[cfg(target_arch = "aarch64")]
         Card::VirtioMmio(unit) => virtio::mac_address(unit.into()),
         Card::E1000(unit) => e1000::mac_address(unit.into()),
@@ -160,9 +173,9 @@ pub(super) fn driver_link_up(link: Link) -> bool {
         #[cfg(target_arch = "x86_64")]
         Card::VirtioPci(unit) => virtio::link_up(unit.into()),
         #[cfg(target_arch = "x86_64")]
-        Card::Rtl8139 => true,
+        Card::Rtl8139(unit) => rtl8139::link_up(unit.into()),
         #[cfg(target_arch = "aarch64")]
-        Card::VirtioPci => true,
+        Card::VirtioPci(unit) => net_pci::link_up(unit.into()),
         #[cfg(target_arch = "aarch64")]
         Card::VirtioMmio(unit) => virtio::link_up(unit.into()),
         Card::E1000(unit) => e1000::link_up(unit.into()),
@@ -212,9 +225,9 @@ pub(super) fn transmit(link: Link, frame: &[u8]) -> Result<(), &'static str> {
         #[cfg(target_arch = "x86_64")]
         Card::VirtioPci(unit) => virtio::transmit(unit.into(), frame),
         #[cfg(target_arch = "x86_64")]
-        Card::Rtl8139 => rtl8139::transmit(frame),
+        Card::Rtl8139(unit) => rtl8139::transmit(unit.into(), frame),
         #[cfg(target_arch = "aarch64")]
-        Card::VirtioPci => net_pci::transmit(frame),
+        Card::VirtioPci(unit) => net_pci::transmit(unit.into(), frame),
         #[cfg(target_arch = "aarch64")]
         Card::VirtioMmio(unit) => virtio::transmit(unit.into(), frame),
         Card::E1000(unit) if !e1000::link_up(unit.into()) => Err("e1000 link down"),
@@ -270,7 +283,7 @@ pub(super) fn receive(link: Link, buffer: &mut [u8]) -> Option<usize> {
     match card(link)? {
         Card::Bcm5720(slot) => bcm5720::receive(slot.into(), buffer),
         Card::VirtioPci(unit) => virtio::receive(unit.into(), buffer),
-        Card::Rtl8139 => rtl8139::receive(buffer),
+        Card::Rtl8139(unit) => rtl8139::receive(unit.into(), buffer),
         Card::E1000(unit) if !e1000::can_receive(unit.into()) => None,
         Card::E1000(unit) => e1000::receive(unit.into(), buffer).ok(),
     }

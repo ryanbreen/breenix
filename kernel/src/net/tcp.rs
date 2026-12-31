@@ -1612,8 +1612,8 @@ impl TcpConnection {
     /// Take what the socket's options say of the packets of this connection,
     /// whose handshake begins.
     fn start_as(&mut self, fields: &IpFields) {
-        self.marks = fields.to(self.id.remote_ip);
-        self.mss = self.mss.min(fields.path_mss(self.id.remote_ip));
+        self.marks = fields.to(self.id.local_ip, self.id.remote_ip);
+        self.mss = self.mss.min(fields.path_mss(self.id.local_ip, self.id.remote_ip));
     }
 
     /// A connection in `state` whose first sequence number is `initial_seq`:
@@ -4196,7 +4196,9 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         update_window(&mut conn);
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
-        conn.marks = options.fields.to(conn.id.remote_ip);
+        let zone = wire::zone(conn.id.remote_ip, conn.marks.by);
+        conn.marks = options.fields.to(conn.id.local_ip, conn.id.remote_ip);
+        conn.marks.by = conn.marks.by.or(zone);
         // As with the interface's MTU, a larger one is for later connections.
         conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
         conn.signals_urgent = options.signals_urgent;
@@ -4436,7 +4438,7 @@ pub(crate) fn limit_mss(link: Link, mtu: u16) {
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.
 pub(crate) fn limit_loopback_mss(mtu: u32) {
-    limit_connections(|id| wire::loopback_mss_limit(mtu, id.remote_ip));
+    limit_connections(|id| wire::loopback_mss_limit(mtu, id.local_ip, id.remote_ip));
 }
 
 /// Go over all connections, a few per hold, for an administrator who changed the MTU.
@@ -4736,7 +4738,7 @@ fn handle_segment(
         let Some(index) = listener else {
             return (None, false);
         };
-        handle_listener_segment(tables, index, local_ip, src_ip, header, after);
+        handle_listener_segment(tables, index, ip, header, after);
         (None, true)
     });
     if let Some(notice) = notice {
@@ -4754,7 +4756,7 @@ fn handle_segment(
     }
 
     // No connection and no listener - send RST
-    send_rst(local_ip, src_ip, header);
+    send_rst(ip, header);
 }
 
 /// Handle a segment that arrived in SYN_SENT (RFC 9293 3.10.7.3).
@@ -5057,8 +5059,7 @@ fn handle_tcp_for_connection(
 fn handle_listener_segment(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: Ip,
-    src_ip: Ip,
+    ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
 ) {
@@ -5066,21 +5067,11 @@ fn handle_listener_segment(
         return;
     }
     if header.flags.ack {
-        send_tcp_packet(
-            local_ip,
-            src_ip,
-            header.dst_port,
-            header.src_port,
-            header.ack_num,
-            0,
-            TcpFlags::rst(),
-            0,
-            &[],
-        );
+        send_rst(ip, header);
         return;
     }
     if header.flags.syn {
-        handle_syn_for_listener(tables, index, local_ip, src_ip, header, after);
+        handle_syn_for_listener(tables, index, ip, header, after);
     }
 }
 
@@ -5091,11 +5082,11 @@ fn handle_listener_segment(
 fn handle_syn_for_listener(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: Ip,
-    src_ip: Ip,
+    ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
 ) {
+    let (local_ip, src_ip) = (wire::local_of(ip.dst), ip.src);
     let listener = tables.listeners.get(index);
     let id = listener.id;
     let children = &listener.children;
@@ -5121,7 +5112,8 @@ fn handle_syn_for_listener(
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
     child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
-    child.start_as(&listener.fields);
+    let by = listener.fields.by.or(wire::zone(src_ip, Some(ip.link)));
+    child.start_as(&IpFields { by, ..listener.fields });
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
@@ -5159,7 +5151,7 @@ fn handle_syn_for_listener(
 
 /// Answer a segment no connection or listener takes with a reset
 /// (RFC 9293 3.10.7.1).
-fn send_rst(src_ip: Ip, dst_ip: Ip, header: &TcpHeader) {
+fn send_rst(ip: &Arrived, header: &TcpHeader) {
     let (seq, ack, flags) = if header.flags.ack {
         (header.ack_num, 0, TcpFlags::rst())
     } else {
@@ -5167,16 +5159,13 @@ fn send_rst(src_ip: Ip, dst_ip: Ip, header: &TcpHeader) {
             header.payload_len as u32 + header.flags.syn as u32 + header.flags.fin as u32;
         (0, header.seq_num.wrapping_add(length), TcpFlags::rst_ack())
     };
-
-    send_tcp_packet(
-        src_ip,
-        dst_ip,
-        header.dst_port,
-        header.src_port,
-        seq,
-        ack,
+    send_control(
+        (wire::local_of(ip.dst), header.dst_port),
+        (ip.src, header.src_port),
+        (seq, ack),
         flags,
         0,
+        wire::zone(ip.src, Some(ip.link)),
         &[],
     );
 }
@@ -5194,18 +5183,21 @@ pub fn send_tcp_packet(
     window_size: u16,
     payload: &[u8],
 ) {
-    let seg = Segment {
-        src_ip,
-        dst_ip,
-        src_port,
-        dst_port,
-        seq: seq_num,
-        ack: ack_num,
-        flags,
-        window: window_size,
-        urgent: 0,
-        marks: super::ipv4::DEFAULT_TTL.into(),
-    };
+    send_control((src_ip, src_port), (dst_ip, dst_port), (seq_num, ack_num), flags, window_size, None, payload);
+}
+
+/// `send_tcp_packet` by the interface `by`, if there is a need for that one.
+fn send_control(
+    (src_ip, src_port): (Ip, u16),
+    (dst_ip, dst_port): (Ip, u16),
+    (seq, ack): (u32, u32),
+    flags: TcpFlags,
+    window: u16,
+    by: Option<Link>,
+    payload: &[u8],
+) {
+    let marks = super::ipv6::Marks { by, ..super::ipv4::DEFAULT_TTL.into() };
+    let seg = Segment { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, window, urgent: 0, marks };
     // A control segment that cannot be sent is recovered by the peer's
     // retransmission; there is no caller to report it to.
     transmit(&seg, &[], [payload, &[]]);

@@ -37,7 +37,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
 use super::datagram::{now, poll_bits};
@@ -132,13 +132,6 @@ struct Asked {
 
 static ASKED: IrqSpinLock<[Asked; MAX_PORTS]> =
     IrqSpinLock::new([const { Asked { promiscuous: 0, all: 0, groups: Vec::new() } }; MAX_PORTS]);
-/// `Asked::promiscuous` is not 0, for the receive path to read without its lock.
-static PROMISCUOUS: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
-
-/// Whether the port `link` receives the frames for other hosts.
-pub fn promiscuous(link: Link) -> bool {
-    link.port().is_some_and(|port| PROMISCUOUS[port].load(Ordering::Acquire))
-}
 
 /// Whether the sockets ask the port `link` for multicast groups, and for every
 /// frame.
@@ -177,7 +170,6 @@ fn ask(membership: &Membership, more: bool) -> Result<(), i32> {
         }
         _ => {}
     }
-    PROMISCUOUS[port].store(asked.promiscuous != 0, Ordering::Release);
     Ok(())
 }
 

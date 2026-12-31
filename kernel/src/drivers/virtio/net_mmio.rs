@@ -894,8 +894,8 @@ fn init_device(device: &mut VirtioMmioDevice, base: u64, slot: usize) -> Result<
     let mac = if neg.has(features::MAC) {
         core::array::from_fn(|i| device.read_config_u8(i))
     } else {
-        // A locally administered address (section 5.1.4.2).
-        [0x02, 0x42, 0x52, 0x4e, 0x58, 0x01]
+        // A locally administered address (section 5.1.4.2), another for each device.
+        [0x02, 0x42, 0x52, 0x4e, 0x58, 1 + count() as u8]
     };
     crate::serial_println!(
         "[virtio-net] MAC address: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",

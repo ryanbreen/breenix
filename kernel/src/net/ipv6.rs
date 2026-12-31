@@ -128,19 +128,21 @@ fn fold(mut sum: u64) -> u16 {
     (sum as u16).to_be()
 }
 
-/// The fields of a packet's header that its sender may choose.
+/// What the sender of a packet may choose: fields of its header, and its way out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marks {
     pub hop_limit: u8,
     /// The differentiated services codepoint and, in the low two bits, ECN's
     /// (RFC 8200 section 7).
     pub traffic_class: u8,
+    /// The interface that it leaves by, if its sender names one.
+    pub by: Option<Link>,
 }
 
 impl From<u8> for Marks {
     /// A packet of the default class with this hop limit.
     fn from(hop_limit: u8) -> Self {
-        Self { hop_limit, traffic_class: 0 }
+        Self { hop_limit, traffic_class: 0, by: None }
     }
 }
 
@@ -235,7 +237,7 @@ impl<'a> Ipv6Packet<'a> {
             return None;
         }
         let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
-        let marks = Marks { hop_limit: header[7], traffic_class: header[0] << 4 | header[1] >> 4 };
+        let marks = Marks { hop_limit: header[7], traffic_class: header[0] << 4 | header[1] >> 4, by: None };
         Some(Self { src: addr(8), dst: addr(24), marks, link, reassembled: false, bytes: data })
     }
 

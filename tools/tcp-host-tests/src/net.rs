@@ -50,6 +50,9 @@ pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 pub fn config() -> NetConfig {
     let mut table = interface::Table::new();
     table.set_static(Link::Ethernet(0), LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]).unwrap();
+    if UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed) {
+        table.set_up(&interface::name("eth0"), false).unwrap();
+    }
     table.config(|| 0)
 }
 
@@ -65,10 +68,6 @@ pub fn is_broadcast_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
     config.is_broadcast(addr)
 }
 
-pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
-    config.route(dst).is_some_and(interface::Hop::on_link)
-}
-
 /// Why IP output failed.
 pub enum TxError {
     NoBufs,
@@ -78,21 +77,9 @@ pub enum TxError {
 /// Set while the interface has no route to the peer.
 pub static UNREACHABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
-    !UNREACHABLE.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
-    device.is_none() || config.link_to(dst) == device
-}
-
 /// There is one port, and no tunnel device.
 pub fn link_toward(_: ip::Ip, _: ip::Ip) -> Link {
     Link::Ethernet(0)
-}
-
-pub fn link_from(src: [u8; 4], dst: [u8; 4]) -> Option<Link> {
-    config().link_from(src, dst)
 }
 
 pub fn net_lock_guard() -> crate::masked::Masked {
@@ -100,7 +87,7 @@ pub fn net_lock_guard() -> crate::masked::Masked {
 }
 
 /// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
-pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
+pub fn path_mtu(_src: [u8; 4], dst: [u8; 4], _by: Option<Link>, _mode: u8) -> u32 {
     if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu_by(Link::Ethernet(0)).into() }
 }
 
@@ -115,7 +102,7 @@ pub mod inet6 {
     /// How often the default hop limit was asked for, which takes the lock of
     /// neighbor discovery.
     pub static HOP_LIMITS: AtomicU32 = AtomicU32::new(0);
-    pub fn hop_limit() -> u8 {
+    pub fn hop_limit(_: Link) -> u8 {
         HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
         64
     }
@@ -159,13 +146,16 @@ pub mod inet6 {
     pub fn is_own(addr: &Addr) -> bool {
         *addr == LOCAL6
     }
+    pub fn here(_: Option<&Addr>, dst: &Addr, _: Option<Link>) -> Option<Link> {
+        if *dst == ipv6::LOOPBACK { Some(Link::Loopback) } else { link_of(dst) }
+    }
     pub fn reaches(dst: &Addr, _: Option<Link>, _on_link: bool) -> bool {
         ipv6::is_link_local(dst)
     }
     pub fn source_to(_dst: &Addr, _: Option<Link>) -> Option<Addr> {
         Some(LOCAL6)
     }
-    pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
+    pub fn path_mtu(_: Option<&Addr>, dst: &Addr, _: Option<Link>, fit: Fit) -> u32 {
         let probes = fit.mode == 3;
         let path = match *dst {
             ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
@@ -214,10 +204,6 @@ pub mod control {
     pub fn names() -> super::interface::Names {
         super::interface::Names::DEFAULT
     }
-}
-
-pub fn source_ip_by(config: &NetConfig, dst: [u8; 4], device: Option<Link>) -> [u8; 4] {
-    device.and_then(|device| config.source_by(dst, device)).unwrap_or_else(|| config.source(dst))
 }
 
 pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {

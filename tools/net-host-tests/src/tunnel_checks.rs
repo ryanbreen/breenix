@@ -206,7 +206,8 @@ fn an_address_with_another_end_brings_the_route_to_it() {
     assert_eq!(get(table, SIOCGIFBRDADDR, "tn"), [0; 4]);
     let config = table.config(|| 0);
     assert!(config.is_broadcast([10, 9, 0, 255]), "taken though not shown");
-    assert_eq!((config.link_to([10, 9, 0, 7]), config.source([10, 9, 0, 7])), (Some(link), [10, 9, 0, 1]));
+    let way = config.way([0; 4], [10, 9, 0, 7], None).unwrap();
+    assert_eq!((way.link, way.source), (link, [10, 9, 0, 1]));
     assert_eq!(config.source([8, 8, 8, 8]), [10, 0, 2, 15]);
     set(table, SIOCSIFDSTADDR, "tn", [0; 4]);
     assert_eq!(routes(table, link), []);
