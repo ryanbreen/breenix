@@ -82,10 +82,19 @@ By hand, with the port down before it joins:
 | `broadcast` | Each port | A fixed group |
 | `balance-rr` | Each port in turn, so packets of one connection can arrive out of order | A fixed group |
 
-With 802.3ad (IEEE 802.1AX), a partner that does not speak LACP leaves the bond with one port that
-carries, about three seconds after its link is up. So the machine can be set up first, and its
-switch later: once the switch speaks, both ports carry. A partner that falls silent
-is given up after 90 seconds, or after 3 with `lacp_rate fast`.
+With 802.3ad (IEEE 802.1AX), a port whose link has been up for three seconds without an agreement
+carries alone if no other does. That is so with a switch that does not speak LACP, one that speaks
+it and never agrees, and one that passes the bond's own messages from port to port. So the
+machine can be set up first, and its switch later: once the switch agrees, both ports carry. A
+partner that falls silent is given up after 90 seconds, or after 3 with `lacp_rate fast`. With
+`min_links` above 1, a bond with fewer ports that carry counts as one without a link.
+
+When another port takes over, the bond tells the switches where it is now: by an ARP request for each
+of its IPv4 addresses, a neighbor advertisement of each IPv6 one, and its multicast groups again.
+A connection whose port was cut goes on by another port, but not at once: TCP sends what had no answer
+again after a second, and then after two more. With a Linux bond at the other end,
+connections stood still for about three seconds, because the answer to the first one still went by the
+cable that was cut.
 
 The hash is `layer2`, `layer2+3`, or `layer3+4`. One connection keeps to one port in each, so it is
 never faster than that port. `layer2` sends everything to one router by the same port;
@@ -103,6 +112,25 @@ its partner says. Limits:
   `ad_select bandwidth` counts ports.
 - The change of a link is acted on when the driver tells of it. `miimon`, 100 without a word, is how
   often the BCM5720's driver looks, and what `updelay` and `downdelay` are rounded to.
+
+### On a machine that is reached over the network alone
+
+The machine comes first, and then the switch:
+
+1. Put both ports in the same network at the switch, without a group there.
+2. Write the lines above to `/etc/network/interfaces`, beside those for `lo`. The port whose
+   lease the machine is to keep is the first one in `bond-slaves`. `ifquery --list` then names
+   `bond0`, and `ifquery bond0` shows its ports.
+3. Restart. The bond has its link three seconds after its ports, and its lease about six seconds later.
+   `/proc/net/bonding/bond0` says `Number of ports: 1`.
+4. Make a group with LACP of the two ports at the switch. Within seconds the file says `Number of ports: 2`.
+
+A fixed group at the switch, one without LACP, does not work with 802.3ad: only one port takes what comes,
+and the switch sends by both. To go back, take away the group at the switch first.
+
+Several mistakes leave the machine on the network. A name that nothing describes is passed over. A port that
+cannot join stays by itself. A fixed address that cannot be set, such as `10.0.0.5/240`, is replaced
+by a lease. A fixed address that is set and is wrong for the network stays, and nothing answers there.
 
 `bonding.rs` decides which port carries, `lacp.rs` speaks with the partner, `bond_table.rs` is the
 bond in the interface table, and `bond.rs` carries it out.
