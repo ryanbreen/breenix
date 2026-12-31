@@ -1031,6 +1031,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
     assert!(dhcp::acquire(ETH0, MAC).is_none());
 }
 
+use net::ports;
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
     pub use crate::{config, control, dhcp, inet6, interface, ipv6};
@@ -1042,6 +1043,12 @@ pub mod net {
         pub static UNPLUGGED: crate::Mutex<Option<crate::interface::Link>> = crate::Mutex::new(None);
         pub fn linked(link: crate::interface::Link) -> bool {
             *UNPLUGGED.lock().unwrap() != Some(link)
+        }
+        pub struct Label(pub crate::interface::Link);
+        impl std::fmt::Display for Label {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{:?}", self.0)
+            }
         }
     }
     pub static STATIC_NAMESERVER: super::Mutex<Option<[u8; 4]>> = super::Mutex::new(None);

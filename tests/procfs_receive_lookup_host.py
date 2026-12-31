@@ -50,6 +50,7 @@ mod sysfs { pub fn lookup(_: &str) -> Option<()> { None } }
 fn lookup_pid_path(_: &str) -> Option<ProcEntry> { None }
 fn lookup_pid_relative(_: &str) -> Option<ProcEntry> { None }
 fn lookup_trace_teardown_path(_: &str) -> Option<ProcEntry> { None }
+fn lookup_bond_path(_: &str) -> Option<ProcEntry> { None }
 
 #[test]
 fn receive_counters_require_the_registered_path() {

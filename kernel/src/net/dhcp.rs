@@ -210,6 +210,14 @@ pub(crate) fn hold_static(link: Link) {
     }
 }
 
+/// Let the client of `link` run as at boot, after `hold_static`.
+pub(crate) fn resume(link: Link) {
+    if let Some(port) = port(link) {
+        port.control.store(0, Ordering::Release);
+    }
+    ask_at_once(link);
+}
+
 /// Forget the lease after `hold_static`, without telling the server: its
 /// address may still be in use by connections on other aliases' networks.
 pub(crate) fn forget_lease(link: Link) {
@@ -370,20 +378,20 @@ pub fn configuration_required(link: Link) -> bool {
 }
 
 impl Port {
-    /// The number in the port's first name.
-    fn number(self) -> usize {
-        self.link.port().unwrap_or(0)
+    /// The port's first name.
+    fn label(self) -> super::ports::Label {
+        super::ports::Label(self.link)
     }
 
     fn event(self, event: &str, lease: Lease) {
         let [a, b, c, d] = lease.ip_addr;
         log::info!(
-            "[dhcp] {event}: address={a}.{b}.{c}.{d} t1={} t2={} expires={} now={} ns port=eth{}",
+            "[dhcp] {event}: address={a}.{b}.{c}.{d} t1={} t2={} expires={} now={} ns port={}",
             lease.renew_at,
             lease.rebind_at,
             lease.expires_at,
             now(),
-            self.number()
+            self.label()
         );
     }
 
@@ -439,7 +447,7 @@ impl Port {
         if let Some(lease) = lease {
             self.event("lease acquired", lease);
         } else if !unanswered {
-            log::warn!("[dhcp] acquisition unanswered or refused; address=0.0.0.0 port=eth{}", self.number());
+            log::warn!("[dhcp] acquisition unanswered or refused; address=0.0.0.0 port={}", self.label());
         }
         lease
     }
@@ -591,9 +599,9 @@ impl Port {
                 );
             } else {
                 log::info!(
-                    "[dhcp] carrier {}; address=0.0.0.0 port=eth{}",
+                    "[dhcp] carrier {}; address=0.0.0.0 port={}",
                     if carrier { "up" } else { "down" },
-                    self.number()
+                    self.label()
                 );
             }
             if carrier && request != Request::Release as u8 {

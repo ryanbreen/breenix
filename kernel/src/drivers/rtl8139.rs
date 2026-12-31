@@ -20,7 +20,7 @@ use core::sync::atomic::Ordering;
 use spin::{Mutex, Once};
 
 use crate::drivers::pci::Device;
-use crate::net::interface::MAX_PORTS;
+use crate::net::interface::CARDS;
 use crate::net::ports;
 
 pub const VENDOR_ID: u16 = 0x10ec;
@@ -109,7 +109,7 @@ struct Unit {
     shared: Once<Shared>,
 }
 
-static UNITS: [Unit; MAX_PORTS] = [const { Unit { device: Mutex::new(None), shared: Once::new() } }; MAX_PORTS];
+static UNITS: [Unit; CARDS] = [const { Unit { device: Mutex::new(None), shared: Once::new() } }; CARDS];
 
 // Port accessors without the `nomem` option the `x86_64` crate's `Port` uses,
 // so the compiler orders them with the loads and stores of the receive ring

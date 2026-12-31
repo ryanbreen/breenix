@@ -3,7 +3,7 @@
 pub mod packet;
 
 pub mod interface {
-    pub const MAX_PORTS: usize = 4;
+    pub const CARDS: usize = 4;
 }
 
 pub mod ports {

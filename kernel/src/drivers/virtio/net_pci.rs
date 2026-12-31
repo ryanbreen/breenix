@@ -18,7 +18,7 @@
 //!          0x18 while MSI-X is on (Virtio 1.2, 4.1.4.8)
 
 use crate::drivers::pci;
-use crate::net::interface::MAX_PORTS;
+use crate::net::interface::CARDS;
 use core::ptr::{read_volatile, write_volatile};
 
 #[path = "tx_hold.rs"]
@@ -164,14 +164,14 @@ const EMPTY_RX_BUFFER: RxBuffer = RxBuffer { hdr: EMPTY_PCI_TX_BUFFER.hdr, data:
 const RX_BUFFERS: usize = 4;
 
 // The memory of each device, by its number.
-static mut PCI_RX_QUEUES: [QueueMemory; MAX_PORTS] = [EMPTY_QUEUE; MAX_PORTS];
-static mut PCI_TX_QUEUES: [QueueMemory; MAX_PORTS] = [EMPTY_QUEUE; MAX_PORTS];
-static mut PCI_RX_BUFFERS: [[RxBuffer; RX_BUFFERS]; MAX_PORTS] = [const { [EMPTY_RX_BUFFER; RX_BUFFERS] }; MAX_PORTS];
-static mut PCI_TX_BUFFERS: [[TxBuffer; PCI_TX_POOL_SIZE]; MAX_PORTS] = [[EMPTY_PCI_TX_BUFFER; PCI_TX_POOL_SIZE]; MAX_PORTS];
+static mut PCI_RX_QUEUES: [QueueMemory; CARDS] = [EMPTY_QUEUE; CARDS];
+static mut PCI_TX_QUEUES: [QueueMemory; CARDS] = [EMPTY_QUEUE; CARDS];
+static mut PCI_RX_BUFFERS: [[RxBuffer; RX_BUFFERS]; CARDS] = [const { [EMPTY_RX_BUFFER; RX_BUFFERS] }; CARDS];
+static mut PCI_TX_BUFFERS: [[TxBuffer; PCI_TX_POOL_SIZE]; CARDS] = [[EMPTY_PCI_TX_BUFFER; PCI_TX_POOL_SIZE]; CARDS];
 
 /// The entry of `unit` in one of the arrays above.
-fn of_unit<T>(array: *mut [T; MAX_PORTS], unit: usize) -> *mut T {
-    debug_assert!(unit < MAX_PORTS);
+fn of_unit<T>(array: *mut [T; CARDS], unit: usize) -> *mut T {
+    debug_assert!(unit < CARDS);
     array.cast::<T>().wrapping_add(unit)
 }
 
@@ -202,7 +202,7 @@ struct Unit {
     tx_hold: crate::irq_safe_mutex::IrqSafeMutex<tx_hold::TxHold<PCI_TX_POOL_SIZE>>,
 }
 
-static UNITS: [Unit; MAX_PORTS] = [const {
+static UNITS: [Unit; CARDS] = [const {
     Unit {
         state: Once::new(),
         irq: AtomicU32::new(0),
@@ -212,7 +212,7 @@ static UNITS: [Unit; MAX_PORTS] = [const {
         tx_last_used: AtomicU16::new(0),
         tx_hold: crate::irq_safe_mutex::IrqSafeMutex::new(tx_hold::TxHold::new()),
     }
-}; MAX_PORTS];
+}; CARDS];
 
 fn state(unit: usize) -> Option<&'static NetPciState> {
     UNITS.get(unit)?.state.get()
@@ -612,7 +612,7 @@ pub fn init() -> Result<(), &'static str> {
     let mut failed = None;
     for pci_dev in &net_devices {
         let unit = count();
-        if unit == MAX_PORTS {
+        if unit == CARDS {
             break;
         }
         if let Err(error) = init_device(unit, pci_dev) {

@@ -69,7 +69,7 @@ const _: () = assert!(TX_RING_OFFSET + nic::TX_RING * nic::DESCRIPTOR_BYTES <= P
 const UNCALIBRATED_COUNTER_HZ: u64 = 10_000_000_000;
 
 /// The functions this drives, at most.
-const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+const MAX_UNITS: usize = crate::net::interface::CARDS;
 
 /// One attached function.
 struct Unit {

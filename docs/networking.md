@@ -45,7 +45,67 @@ way, by the carrier, the lease, and the lowest metric.
 Two ports in one network do no harm: each has an address of its own, answers ARP for that one
 alone, and what a program sends from it leaves by its port. When one port loses its link, what is
 new goes by the other, which does not answer ARP for the address of the first. To have one
-address on both cables takes a bond, which Breenix does not have yet.
+address on both cables takes a bond.
+
+## A bond
+
+A bond makes one interface of several ports. It has the addresses, the DHCP client, and the
+routes, and its ports have none. Its hardware address is that of the first port that joins it, so
+DHCP gives it the address that this port had. This is the setting in `/etc/network/interfaces`, in
+the words of Debian:
+
+    auto bond0
+    iface bond0 inet dhcp
+        bond-slaves eth0 eth1
+
+init makes the bond at the start, before ifup brings it up. The mode is 802.3ad if no `bond-mode`
+names another one. The other options have the names that `ip link` has for them, with `bond-` before
+them and `-` for `_`: `bond-miimon`, `bond-updelay`, `bond-downdelay`, `bond-min-links`,
+`bond-xmit-hash-policy`, `bond-lacp-rate`, `bond-ad-select`, and `bond-primary`. A port that cannot
+join stays as it was, and when none can, there is no bond and each port asks DHCP for itself. Without
+this setting there is no bond, and nothing of it runs.
+
+By hand, with the port down before it joins:
+
+    ip link add bond0 type bond mode 802.3ad
+    ip link set eth1 down
+    ip link set eth1 master bond0
+    ip link set bond0 up
+    ip link set eth1 nomaster
+    ip link del bond0
+
+| Mode | Sends by | Needs of the switch |
+| --- | --- | --- |
+| `802.3ad` | The port that the hash of the packet names, among those that LACP agreed on | LACP, or nothing (below) |
+| `active-backup` | One port, and by another when that loses its link | Nothing |
+| `balance-xor` | The port that the hash names | A fixed group |
+| `broadcast` | Each port | A fixed group |
+| `balance-rr` | Each port in turn, so packets of one connection can arrive out of order | A fixed group |
+
+With 802.3ad (IEEE 802.1AX), a partner that does not speak LACP leaves the bond with one port that
+carries, about three seconds after its link is up. So the machine can be set up first, and its
+switch later: once the switch speaks, both ports carry. A partner that falls silent
+is given up after 90 seconds, or after 3 with `lacp_rate fast`.
+
+The hash is `layer2`, `layer2+3`, or `layer3+4`. One connection keeps to one port in each, so it is
+never faster than that port. `layer2` sends everything to one router by the same port;
+`layer3+4` spreads connections. With `layer3+4`, the packets of a datagram that is sent in parts can
+go by another port than whole ones of the same socket.
+
+`ip -d link`, `/proc/net/bonding/bond0`, and `/sys/class/net/bond0/bonding/` show the bond and what
+its partner says. Limits:
+
+- There is one bond, and only the ports of network cards join it.
+- The files in sysfs are read only. rtnetlink(7) changes the options.
+- ARP monitoring, `fail_over_mac`, the modes `balance-tlb` and `balance-alb`, and a queue of its own
+  for a port are not there, and are refused in words.
+- The cards' drivers do not say how fast a link is, so ports of different speeds count as one group, and
+  `ad_select bandwidth` counts ports.
+- The change of a link is acted on when the driver tells of it. `miimon`, 100 without a word, is how
+  often the BCM5720's driver looks, and what `updelay` and `downdelay` are rounded to.
+
+`bonding.rs` decides which port carries, `lacp.rs` speaks with the partner, `bond_table.rs` is the
+bond in the interface table, and `bond.rs` carries it out.
 
 ## Addresses
 

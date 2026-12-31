@@ -1,5 +1,6 @@
 //! The interface table: `lo`, a port of a network card each (`eth0`, `eth1`, and so
-//! on), and the tunnel devices (`tunnel_table.rs`), their IPv4 addresses, and the
+//! on), the bond of several of those (`bond_table.rs`), and the tunnel devices
+//! (`tunnel_table.rs`), their IPv4 addresses, and the
 //! IPv4 routes through them. Pure state. `net/mod.rs` holds the one table behind
 //! its lock, `netdevice` applies the netdevice(7) and route(8) requests to it,
 //! and `config_rows` prints it.
@@ -25,6 +26,8 @@ use crate::syscall::errno::{
     ESRCH,
 };
 
+#[path = "bond_table.rs"]
+mod bond_table;
 #[path = "tunnel_table.rs"]
 mod tunnel_table;
 pub use tunnel_table::*;
@@ -34,11 +37,14 @@ pub const IFNAMSIZ: usize = 16;
 pub type Name = [u8; IFNAMSIZ];
 
 /// The ports of network cards there can be.
-pub const MAX_PORTS: usize = 4;
-/// `lo`, each port's own address, and six more.
-pub const MAX_ADDRESSES: usize = 7 + MAX_PORTS;
-/// 14 set by hand or for aliases, and each port's own.
-pub const MAX_ROUTES: usize = 14 + LEASE_ROUTES * MAX_PORTS;
+pub const CARDS: usize = 4;
+/// Those, and behind the last one that there is the bond, which is a port to all that
+/// uses one.
+pub const MAX_PORTS: usize = CARDS + 1;
+/// `lo`, each card's own address, and six more. The bond has that of its ports.
+pub const MAX_ADDRESSES: usize = 7 + CARDS;
+/// 14 set by hand or for aliases, and each card's own.
+pub const MAX_ROUTES: usize = 14 + LEASE_ROUTES * CARDS;
 /// Link-layer multicast addresses a port keeps; SIOCADDMULTI past them is ENOBUFS.
 pub const MAX_MULTICAST: usize = 16;
 /// Routes a DHCP lease can bring beside its default route.
@@ -81,7 +87,8 @@ const LOCALHOST: [u8; 4] = [127, 0, 0, 1];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
     Loopback,
-    /// This port of the machine's network cards, counted from 0.
+    /// This port of the machine's network cards, counted from 0. The number behind the
+    /// last is the bond's.
     Ethernet(u8),
     /// The tunnel device with this index.
     Tunnel(u16),
@@ -124,7 +131,7 @@ pub struct Names {
 impl Names {
     pub const DEFAULT: Names = Names {
         loopback: name("lo"),
-        ethernet: [name("eth0"), name("eth1"), name("eth2"), name("eth3")],
+        ethernet: [name("eth0"), name("eth1"), name("eth2"), name("eth3"), [0; IFNAMSIZ]],
         ports: 1,
         tunnels: List::new((0, [0; IFNAMSIZ])),
     };
@@ -534,6 +541,8 @@ pub struct TunnelNow {
 struct PortNow {
     up: bool,
     linked: bool,
+    /// It belongs to the bond, which speaks for it.
+    bonded: bool,
     mtu: u16,
 }
 
@@ -563,7 +572,7 @@ impl NetConfig {
     const EMPTY: NetConfig = NetConfig {
         ip_addr: ANY,
         gateway: ANY,
-        ports: [PortNow { up: true, linked: true, mtu: MAX_MTU as u16 }; MAX_PORTS],
+        ports: [PortNow { up: true, linked: true, bonded: false, mtu: MAX_MTU as u16 }; MAX_PORTS],
         port_count: 1,
         loopback_up: true,
         loopback_mtu: LOOPBACK_MTU,
@@ -609,9 +618,10 @@ impl NetConfig {
         self.ports[..usize::from(self.port_count)].get(usize::from(port))
     }
 
-    /// The ports of the machine's cards.
-    pub fn ports(&self) -> impl Iterator<Item = Link> + Clone {
-        (0..self.port_count).map(Link::Ethernet)
+    /// The ports of the machine's cards that stand for themselves, and the bond of the
+    /// others.
+    pub fn ports(&self) -> impl Iterator<Item = Link> + Clone + '_ {
+        (0..self.port_count).filter(|port| !self.ports[usize::from(*port)].bonded).map(Link::Ethernet)
     }
 
     /// Whether what is sent by `link` can arrive: a port needs a cable for that.
@@ -871,6 +881,8 @@ struct Port {
     up: bool,
     /// The other end answers, as far as is known.
     linked: bool,
+    /// It belongs to the bond.
+    bonded: bool,
     mtu: u32,
     lease: Option<Lease>,
     /// The metric of its default routes, which it keeps from its first one on.
@@ -880,8 +892,15 @@ struct Port {
 }
 
 impl Port {
-    const NEW: Port =
-        Port { up: true, linked: true, mtu: MAX_MTU, lease: None, metric: None, multicast: List::new([0; 6]) };
+    const NEW: Port = Port {
+        up: true,
+        linked: true,
+        bonded: false,
+        mtu: MAX_MTU,
+        lease: None,
+        metric: None,
+        multicast: List::new([0; 6]),
+    };
 }
 
 pub struct Table {
@@ -898,6 +917,8 @@ pub struct Table {
     ends: u64,
     names: Names,
     tunnels: List<Tunnel, MAX_TUNNELS>,
+    /// The last of the ports is a bond.
+    has_bond: bool,
     /// The index of the tunnel device made last, or of the last port.
     last_index: u16,
 }
@@ -918,20 +939,27 @@ impl Table {
             ends: u64::MAX,
             names: Names::DEFAULT,
             tunnels: List::new(Tunnel::NONE),
-            last_index: 2,
+            has_bond: false,
+            last_index: 3,
         }
     }
 
-    /// The machine's cards have `count` ports, at most `MAX_PORTS`. It is told at boot,
+    /// The machine's cards have `count` ports, at most `CARDS`. It is told at boot,
     /// before there can be a tunnel device, whose indexes come after the ports'.
     pub fn set_ports(&mut self, count: usize) {
-        self.names.ports = count.clamp(1, MAX_PORTS) as u8;
+        self.names.ports = count.clamp(1, CARDS) as u8;
         self.last_index = self.last_index.max(self.last_port_index());
         self.refresh();
     }
 
+    /// How many ports the cards have.
+    fn cards(&self) -> u8 {
+        self.names.ports - u8::from(self.has_bond)
+    }
+
+    /// That of a bond, whether there is one or not.
     fn last_port_index(&self) -> u16 {
-        1 + u16::from(self.names.ports)
+        2 + u16::from(self.cards())
     }
 
     fn port(&self, link: Link) -> Option<&Port> {
@@ -1099,6 +1127,9 @@ impl Table {
     /// address was set, which takes it from DHCP.
     pub fn set_address(&mut self, name: &Name, ip: [u8; 4]) -> Result<bool, i32> {
         let link = self.names.of(name)?;
+        if self.is_bonded(link) && ip != [0; 4] {
+            return Err(EBUSY);
+        }
         let label = label(name);
         let own = !text(&label).contains(&b':');
         let at = self.position(name);
@@ -1162,6 +1193,10 @@ impl Table {
         let (mask, peer) = (mask.unwrap_or(ALL_ONES), peer.unwrap_or(ip));
         if ip[0] == 0 || ip[0] >= 224 || !contiguous(mask) {
             return Err(EINVAL);
+        }
+        // Its bond has the addresses.
+        if self.is_bonded(link) {
+            return Err(EBUSY);
         }
         let label = label.unwrap_or(*self.names.get(link));
         if self.names.of(&label)? != link {
@@ -1428,7 +1463,7 @@ impl Table {
     /// the port without an address, for `clear_lease` to end.
     pub fn set_lease(&mut self, link: Link, lease: Lease, reinstall: bool) -> Result<(), i32> {
         let behind = self.behind_other_ports(link);
-        let port = self.port_mut(link).ok_or(ENODEV)?;
+        let port = self.port_mut(link).filter(|port| !port.bonded).ok_or(ENODEV)?;
         if lease.gateway != ANY {
             port.metric.get_or_insert(behind);
         }
@@ -1566,9 +1601,10 @@ impl Table {
     /// ENOBUFS unless one more address, which is not a port's own, leaves a slot
     /// for that of each port: a lease can bring it at any time.
     fn room_beside_a_lease(&self) -> Result<(), i32> {
-        let ports = (0..MAX_PORTS as u8).map(Link::Ethernet);
-        let missing = ports.filter(|link| self.own_address(*link).is_none()).count();
-        if self.addresses.len() + missing >= MAX_ADDRESSES {
+        let ports = self.ports.iter().enumerate();
+        let ports = ports.filter(|(at, port)| (*at < CARDS || *at < usize::from(self.names.ports)) && !port.bonded);
+        let missing = ports.filter(|(at, _)| self.own_address(Link::Ethernet(*at as u8)).is_none()).count();
+        if self.addresses.len() + missing.min(CARDS) >= MAX_ADDRESSES {
             return Err(ENOBUFS);
         }
         Ok(())
@@ -1604,7 +1640,7 @@ impl Table {
         let aliases = self.addresses().iter().enumerate().filter(|(at, address)| {
             !address.is_ports() && address.network().is_some() && Some(*at) != replacing
         });
-        if by_hand.count() + aliases.count() + 1 > MAX_ROUTES - LEASE_ROUTES * MAX_PORTS {
+        if by_hand.count() + aliases.count() + 1 > MAX_ROUTES - LEASE_ROUTES * CARDS {
             return Err(ENOBUFS);
         }
         Ok(())
@@ -1680,7 +1716,12 @@ impl Table {
             lease.is_some_and(|lease| lease.expires_at != u64::MAX && now >= lease.expires_at)
         };
         let mut config = NetConfig {
-            ports: self.ports.map(|port| PortNow { up: port.up, linked: port.linked, mtu: port.mtu as u16 }),
+            ports: self.ports.map(|port| PortNow {
+                up: port.up,
+                linked: port.linked,
+                bonded: port.bonded,
+                mtu: port.mtu as u16,
+            }),
             port_count: self.names.ports,
             loopback_up: self.loopback_up,
             loopback_mtu: self.loopback_mtu,

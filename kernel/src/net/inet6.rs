@@ -28,7 +28,8 @@ use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
 use super::{
-    dhcp, dhcp6, ethernet, forward, igmp, mld, nd_timer, notices, parts, pmtu, ports, tcp, udp, BatchError, TxError,
+    bond, dhcp, dhcp6, ethernet, forward, igmp, mld, nd_timer, notices, parts, pmtu, ports, tcp, udp, BatchError,
+    TxError,
 };
 use crate::socket::icmp6::Watchers;
 use crate::socket::paths6;
@@ -494,6 +495,7 @@ fn refresh_port(link: Link) {
         let able = nd_timer::running()
             && config.is_up(link)
             && ports::linked(link)
+            && !ports::is_bonded(link)
             && usize::from(config.mtu_by(link)) >= ipv6::MIN_MTU;
         ports::mac(link).filter(|_| able)
     };
@@ -614,7 +616,7 @@ pub fn run_due() -> Option<u64> {
                 first.iter().for_each(|first| report_late(first));
             }
             None => {
-                let others = igmp::run_due().into_iter().chain(arp_pending::run_due());
+                let others = igmp::run_due().into_iter().chain(arp_pending::run_due()).chain(bond::run_due());
                 return next.into_iter().chain(late).chain(others).min();
             }
         }

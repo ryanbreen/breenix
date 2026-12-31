@@ -1,13 +1,16 @@
 //! The ports of the machine's network cards, of which each is an interface
 //! (`Link::Ethernet`), with or without a cable: which card each is of, whether it
 //! is up and has a link, and what it carried. The rest of the stack names an
-//! interface, and this gives the work to the driver.
+//! interface, and this gives the work to the driver, or to the bond of several ports
+//! (`bond.rs`), which is one more port behind them.
 
+use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Once;
 
+use super::bond;
 use super::counters::Interface;
-use super::interface::{Link, MAX_PORTS};
+use super::interface::{Link, CARDS, MAX_PORTS};
 use super::packet::Fragments;
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net_legacy as virtio;
@@ -35,6 +38,8 @@ pub enum Card {
     VirtioPci(u8),
     #[cfg(target_arch = "x86_64")]
     Rtl8139(u8),
+    /// None: it is the bond.
+    Bond,
 }
 
 struct Port {
@@ -44,6 +49,8 @@ struct Port {
     /// paths read them without the table's lock.
     up: AtomicBool,
     linked: AtomicBool,
+    /// It belongs to the bond.
+    bonded: AtomicBool,
     traffic: Interface,
 }
 
@@ -57,6 +64,7 @@ static PORTS: [Port; MAX_PORTS] = [const {
         card: Once::new(),
         up: AtomicBool::new(true),
         linked: AtomicBool::new(false),
+        bonded: AtomicBool::new(false),
         traffic: Interface::new(),
     }
 }; MAX_PORTS];
@@ -81,7 +89,7 @@ fn found() -> impl Iterator<Item = Card> {
 /// before anything uses an interface.
 pub(super) fn find() {
     let mut count = 0;
-    for (port, card) in PORTS.iter().zip(found()) {
+    for (port, card) in PORTS[..CARDS].iter().zip(found()) {
         port.card.call_once(|| card);
         count += 1;
     }
@@ -96,10 +104,43 @@ pub(super) fn find() {
         note_link(link, linked);
         if let (Some(card), Some([a, b, c, d, e, f])) = (card(link), mac(link)) {
             crate::serial_println!(
-                "[net] eth{} is {card:?}, {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}, {}",
-                link.port().unwrap_or(0),
+                "[net] {} is {card:?}, {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}, {}",
+                Label(link),
                 if linked { "with a link" } else { "without a link yet" },
             );
+        }
+    }
+}
+
+/// The bond is the port `link` now, down and without a link, or there is none any more.
+/// Its ports are not its own then.
+pub(super) fn set_bond(link: Link, there: bool) {
+    let Some(port) = port(link) else { return };
+    port.card.call_once(|| Card::Bond);
+    port.up.store(false, Ordering::Release);
+    port.linked.store(false, Ordering::Release);
+    COUNT.store(link.port().unwrap_or(0) + usize::from(there), Ordering::Release);
+}
+
+/// Whether the port `link` belongs to the bond, which speaks for it.
+pub fn is_bonded(link: Link) -> bool {
+    port(link).is_some_and(|port| port.bonded.load(Ordering::Acquire))
+}
+
+pub(super) fn set_bonded(link: Link, bonded: bool) {
+    if let Some(port) = port(link) {
+        port.bonded.store(bonded, Ordering::Release);
+    }
+}
+
+/// The first name of a port, as the log has it.
+pub struct Label(pub Link);
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match card(self.0) {
+            Some(Card::Bond) => f.write_str("the bond"),
+            _ => write!(f, "eth{}", self.0.port().unwrap_or(0)),
         }
     }
 }
@@ -145,6 +186,7 @@ pub fn mac(link: Link) -> Option<[u8; 6]> {
         #[cfg(target_arch = "aarch64")]
         Card::VirtioMmio(unit) => virtio::mac_address(unit.into()),
         Card::E1000(unit) => e1000::mac_address(unit.into()),
+        Card::Bond => bond::mac(),
     }
 }
 
@@ -179,6 +221,7 @@ pub(super) fn driver_link_up(link: Link) -> bool {
         #[cfg(target_arch = "aarch64")]
         Card::VirtioMmio(unit) => virtio::link_up(unit.into()),
         Card::E1000(unit) => e1000::link_up(unit.into()),
+        Card::Bond => bond::carries(),
     }
 }
 
@@ -186,8 +229,11 @@ pub(super) fn driver_link_up(link: Link) -> bool {
 fn note_link(link: Link, linked: bool) -> bool {
     let Some(port) = port(link) else { return false };
     let changed = port.linked.swap(linked, Ordering::AcqRel) != linked;
-    let _guard = super::net_lock_guard();
-    super::INTERFACES.lock().set_linked(link, linked);
+    {
+        let _guard = super::net_lock_guard();
+        super::INTERFACES.lock().set_linked(link, linked);
+    }
+    bond::look(link);
     changed
 }
 
@@ -197,8 +243,8 @@ fn note_link(link: Link, linked: bool) -> bool {
 pub fn set_linked(link: Link, linked: bool) {
     if self::linked(link) != linked && note_link(link, linked) {
         crate::serial_println!(
-            "[net] eth{}: link {}",
-            link.port().unwrap_or(0),
+            "[net] {}: link {}",
+            Label(link),
             if linked { "up" } else { "down" },
         );
         super::inet6::refresh();
@@ -232,6 +278,7 @@ pub(super) fn transmit(link: Link, frame: &[u8]) -> Result<(), &'static str> {
         Card::VirtioMmio(unit) => virtio::transmit(unit.into(), frame),
         Card::E1000(unit) if !e1000::link_up(unit.into()) => Err("e1000 link down"),
         Card::E1000(unit) => e1000::transmit(unit.into(), frame),
+        Card::Bond => bond::transmit(frame),
     }
 }
 
@@ -248,11 +295,14 @@ fn gathering(link: Link) -> Option<usize> {
 }
 
 pub(super) fn gathers(link: Link) -> bool {
-    gathering(link).is_some()
+    if card(link) == Some(Card::Bond) { bond::gathers() } else { gathering(link).is_some() }
 }
 
 /// The largest frame the port segments in one request.
 pub(super) fn tso_max_frame(link: Link) -> Option<usize> {
+    if card(link) == Some(Card::Bond) {
+        return bond::tso_max_frame();
+    }
     virtio::tso_max_frame(gathering(link)?)
 }
 
@@ -262,6 +312,9 @@ pub(super) fn transmit_fragments(
     fragments: &Fragments,
     offload: Option<TxOffload>,
 ) -> Result<(), OffloadError> {
+    if card(link) == Some(Card::Bond) {
+        return bond::transmit_fragments(head, fragments, offload);
+    }
     let unit = gathering(link).ok_or(OffloadError::Unsupported("No device gathers"))?;
     virtio::transmit_fragments(unit, head, fragments, offload)
 }
@@ -286,5 +339,7 @@ pub(super) fn receive(link: Link, buffer: &mut [u8]) -> Option<usize> {
         Card::Rtl8139(unit) => rtl8139::receive(unit.into(), buffer),
         Card::E1000(unit) if !e1000::can_receive(unit.into()) => None,
         Card::E1000(unit) => e1000::receive(unit.into(), buffer).ok(),
+        // What its ports receive is its own.
+        Card::Bond => None,
     }
 }

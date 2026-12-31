@@ -11,7 +11,8 @@ use crate::net::ipv6::{self, Addr};
 use crate::net::{from_tunnel, inet6, ndisc, GIVEN, SENT, TUNNEL};
 use std::sync::atomic::Ordering;
 
-const LINK: Link = Link::Tunnel(3);
+// 3 is kept for the bond of a machine with one port.
+const LINK: Link = Link::Tunnel(4);
 const PEER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
 const HERE4: [u8; 4] = [10, 9, 0, 1];
 const PEER4: [u8; 4] = [10, 9, 0, 2];

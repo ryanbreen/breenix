@@ -319,7 +319,7 @@ struct DeviceInfo {
 }
 
 /// The devices this drives, at most.
-const MAX_UNITS: usize = crate::net::interface::MAX_PORTS;
+const MAX_UNITS: usize = crate::net::interface::CARDS;
 
 static DEVICES: [spin::Once<DeviceInfo>; MAX_UNITS] = [const { spin::Once::new() }; MAX_UNITS];
 

@@ -87,12 +87,14 @@ mod init_network {
     use crate::played::libbreenix;
     include!("init_network.rs");
     pub fn keep(file: &Path) { keep_ipv6_secret(file).unwrap() }
-    pub fn fixed(interfaces: &str, dhcp: &str) -> Vec<String> {
-        fixed_ports(interfaces.as_bytes(), dhcp).into_iter().map(String::from).collect()
+    pub fn fixed(interfaces: &[(&str, &str)], dhcp: &str) -> Vec<String> {
+        let interfaces: Vec<_> = interfaces.iter().map(|(name, printed)| (name.to_string(), printed.to_string())).collect();
+        fixed_ports(&interfaces, dhcp).into_iter().map(String::from).collect()
+    }
+    pub fn bond_of(printed: &str) -> Option<String> {
+        bond(printed).map(|bond| format!("{}: {}; {:?}", bond.ports.join(" "), bond.options.join(" "), bond.primary))
     }
 }
-#[allow(dead_code)]
-mod netconf;
 
 use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}};
 
@@ -142,14 +144,28 @@ fn the_name_of_the_key_is_on_the_disk_before_the_kernel_has_the_key() {
 fn a_port_with_a_saved_address_has_its_dhcp_client_ended() {
     let port = |name, client, state| format!("interface: {name}\nclient: {client}\nstate: {state}\npending_request: none\n");
     let dhcp = [port("eth0", "yes", "BOUND"), port("eth1", "yes", "INIT"), port("eth2", "yes", "INIT")].join("\n");
-    let file = "auto lo eth0 eth1\niface lo inet loopback\niface eth0 inet static\n  address 192.0.2.7/24\n\
-                iface eth1 inet dhcp\niface eth2 inet static\n  address 192.0.2.8/24\n";
-    // `ifup -a` leaves out the one that is not marked.
-    assert_eq!(init_network::fixed(file, &dhcp), ["eth0"]);
+    // As ifquery(8) prints them. eth2 is not marked `auto`, so nobody asks for it.
+    let asked = [
+        ("eth0", "address: 192.0.2.7\nnetmask: 255.255.255.0\nbroadcast: 192.0.2.255\n"),
+        ("eth1", "hwaddress: random\naddress: 2001:db8::7\nnetmask: 64\n"),
+    ];
+    assert_eq!(init_network::fixed(&asked, &dhcp), ["eth0"]);
     // The boot gave this one its address, or its client has ended.
     for (client, state) in [("no", "static"), ("yes", "static")] {
-        assert!(init_network::fixed(file, &port("eth0", client, state)).is_empty());
+        assert!(init_network::fixed(&asked, &port("eth0", client, state)).is_empty());
     }
+}
+
+#[test]
+fn a_bond_in_the_file_is_what_ip_is_asked_for() {
+    let asked = |printed| init_network::bond_of(printed);
+    assert_eq!(asked("bond-slaves: eth0 eth1\n").unwrap(), "eth0 eth1: mode 802.3ad; None");
+    assert_eq!(asked("bond-mode: 4\nbond-slaves: eth0 eth1\nbond-lacp-rate: fast\nbond_xmit_hash_policy: layer3+4\n").unwrap(),
+               "eth0 eth1: mode 802.3ad lacp_rate fast xmit_hash_policy layer3+4; None");
+    assert_eq!(asked("bond-slaves: eth1 eth0\nbond-mode: active-backup\nbond-primary: eth0\naddress: 192.0.2.7\n").unwrap(),
+               "eth1 eth0: mode active-backup; Some(\"eth0\")");
+    assert_eq!(asked("bond-slaves: none\nbond-mode: 1\n"), None);
+    assert_eq!(asked("address: 192.0.2.7\n"), None);
 }
 '''
 
@@ -164,8 +180,6 @@ def init_network():
                      if not line.startswith("//!"))
     source = replaced(source, "use std::fs::{self, ", "use crate::played::files::{self as fs, ")
     source = replaced(source, '#[path = "fixed_address.rs"]\nmod fixed_address;\n', "use crate::played::fixed_address;\n")
-    source = replaced(source, '#[allow(dead_code)] // This step takes only its readers of the interfaces file.\n'
-                              '#[path = "bprefs_helper/netconf.rs"]\nmod netconf;\n', "use crate::netconf;\n")
     # It is there, and nobody can read it, like the kernel's file before it has a key.
     return replaced(source, '"/proc/sys/net/ipv6/conf/default/stable_secret"', '"/"')
 
@@ -178,7 +192,6 @@ if __name__ == "__main__":
         (crate / "src/lib.rs").write_text(HARNESS)
         (crate / "src/etc_reconcile.rs").write_text((PROGRAMS / "etc_reconcile.rs").read_text())
         (crate / "src/init_network.rs").write_text(init_network())
-        (crate / "src/netconf.rs").write_text((PROGRAMS / "bprefs_helper/netconf.rs").read_text())
         (crate / "Cargo.toml").write_text(
             '[package]\nname = "boot-files-check"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n')
         raise SystemExit(subprocess.call([sys.executable, str(ROOT / "scripts/host_safety.py"),

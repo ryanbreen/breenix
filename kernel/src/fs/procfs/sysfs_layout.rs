@@ -58,7 +58,7 @@ mod block;
 pub use block::{Attached, Device as BlockDevice, Number as BlockNumber, Storage};
 #[path = "sysfs_net.rs"]
 mod net;
-pub use net::{Interface, Net, Tunnel};
+pub use net::{Bond, Interface, Net, Tunnel};
 #[path = "sysfs_hid.rs"]
 mod hid;
 pub use hid::{Device as HidDevice, Hid};

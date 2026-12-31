@@ -11,6 +11,8 @@ extern crate alloc;
 
 pub mod arp;
 mod arp_pending;
+pub(crate) mod bond;
+pub(crate) mod bonding;
 pub(crate) use arp_pending::flush_arp_pending_packets;
 mod config_rows;
 pub mod control;
@@ -32,6 +34,7 @@ pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;
 pub mod interface;
+mod lacp;
 pub(crate) mod igmp;
 pub(crate) mod ip;
 pub(crate) mod ip_options;
@@ -230,6 +233,8 @@ fn neighbor_mac(cfg: &NetConfig, link: interface::Link, ip: &[u8; 4]) -> Option<
 pub(crate) fn link_mac(link: interface::Link) -> Option<[u8; 6]> {
     match link {
         interface::Link::Loopback => None,
+        // A port of the bond has the bond's.
+        interface::Link::Ethernet(_) if ports::is_bonded(link) => bond::mac(),
         interface::Link::Ethernet(_) => ports::mac(link),
         interface::Link::Tunnel(index) => {
             config().tunnel(index).filter(|tunnel| tunnel.kind == interface::Kind::Tap).map(|tunnel| tunnel.mac)
@@ -353,10 +358,13 @@ pub(crate) fn apply_multicast_filter() {
 
 fn apply_multicast_filter_on(link: interface::Link) {
     let wanted = || {
+        // What a port of the bond receives is for the bond's address and groups.
+        let bonded = ports::is_bonded(link);
         let _guard = net_lock_guard();
         let table = INTERFACES.lock();
         let (groups, promiscuous) = crate::socket::packet::asks(link);
-        (groups || !table.multicast(link).is_empty() || inet6::is_on(link) || igmp::on(link), promiscuous)
+        let groups = bonded || groups || !table.multicast(link).is_empty() || inet6::is_on(link) || igmp::on(link);
+        (groups, promiscuous || bonded && ports::mac(link) != bond::mac())
     };
     let (mut all, mut promiscuous) = wanted();
     loop {
@@ -1157,8 +1165,11 @@ static DHCP_POLICY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicB
 
 /// Whether the port `link` obtains its addressing from DHCP. The first does on an
 /// x86 machine that no launcher of Breenix's started, and on bridged VMware;
-/// elsewhere it has a fixed address. Every other port does.
+/// elsewhere it has a fixed address. Every other port does, but one of the bond's.
 pub fn uses_dhcp(link: interface::Link) -> bool {
+    if ports::is_bonded(link) {
+        return false;
+    }
     if link != interface::Link::FIRST {
         return link.is_port();
     }
@@ -1440,7 +1451,7 @@ fn receive_from(link: interface::Link, most: u32) -> u32 {
                 net_mmio::recycle_rx_buffers(unit);
             }
         }
-        None => {}
+        Some(ports::Card::Bond) | None => {}
     }
     taken
 }
@@ -1481,6 +1492,13 @@ fn process_packet_frames(
         return Ok(());
     };
     let bytes = first.bytes();
+    let link = if ports::is_bonded(link) {
+        tap_received_frames(link, frames);
+        let Some(link) = bond::received(link, bytes, frames.len()) else { return Ok(()) };
+        link
+    } else {
+        link
+    };
     let Some(frame) = ethernet::EthernetFrame::parse(bytes) else {
         return Ok(());
     };
@@ -1569,6 +1587,13 @@ fn process_packet(link: interface::Link, data: &[u8]) {
         return;
     }
     crate::socket::packet::tap(link, data, false, None);
+    if ports::is_bonded(link) {
+        // It is the bond's now, and goes through here once more.
+        if let Some(bond) = bond::received(link, data, data.len()) {
+            process_packet(bond, data);
+        }
+        return;
+    }
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
         // The device does not filter by group: this does.
         if !takes_frame(link, &frame.dst_mac) {
