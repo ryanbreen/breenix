@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 
 /// The reports that wait for one interface.
 pub const MOST_OUTGOING: usize = 32;
+/// How long after a report that the device did not take the next one is tried.
+pub const PAUSE_NS: u64 = 10_000_000_000;
 
 /// The open files of an interface, each with a number that none had before it, in the
 /// order of their numbers.
@@ -48,14 +50,15 @@ impl<T: Clone> Readers<T> {
 pub enum Refusal {
     /// As many wait as may.
     Full,
-    /// The device did not take one in time, and has said nothing since.
+    /// The device did not take one in time, has said nothing since, and gets no other yet.
     Silent,
 }
 
 /// The reports that wait for an interface.
 pub struct Outgoing<T> {
     waiting: VecDeque<T>,
-    silent: bool,
+    /// Until when a device that did not take one gets no other.
+    silent: Option<u64>,
 }
 
 impl<T> Outgoing<T> {
@@ -63,12 +66,12 @@ impl<T> Outgoing<T> {
     pub fn new() -> Result<Self, TryReserveError> {
         let mut waiting = VecDeque::new();
         waiting.try_reserve_exact(MOST_OUTGOING)?;
-        Ok(Self { waiting, silent: false })
+        Ok(Self { waiting, silent: None })
     }
 
-    /// Why the next one would be refused.
-    pub fn refuses(&self) -> Option<Refusal> {
-        if self.silent {
+    /// Why the next one would be refused at `now`.
+    pub fn refuses(&self, now: u64) -> Option<Refusal> {
+        if self.silent.is_some_and(|until| now < until) {
             Some(Refusal::Silent)
         } else if self.waiting.len() >= MOST_OUTGOING {
             Some(Refusal::Full)
@@ -77,10 +80,12 @@ impl<T> Outgoing<T> {
         }
     }
 
-    pub fn add(&mut self, report: T) -> Result<(), Refusal> {
-        match self.refuses() {
+    /// Of a device that was silent one is taken, and the others only after its end.
+    pub fn add(&mut self, report: T, now: u64) -> Result<(), Refusal> {
+        match self.refuses(now) {
             Some(refusal) => Err(refusal),
             None => {
+                self.silent = self.silent.map(|_| now.saturating_add(PAUSE_NS));
                 self.waiting.push_back(report);
                 Ok(())
             }
@@ -98,14 +103,14 @@ impl<T> Outgoing<T> {
     }
 
     /// The device did not take one in time. Those that wait fail too, which is the caller's,
-    /// and no more are taken until it `answered`.
-    pub fn unanswered(&mut self) {
-        self.silent = true;
+    /// and until it `answered` no more are taken but one after each pause.
+    pub fn unanswered(&mut self, now: u64) {
+        self.silent = Some(now.saturating_add(PAUSE_NS));
     }
 
-    /// The device sent something.
+    /// The device sent something, or took a report.
     pub fn answered(&mut self) {
-        self.silent = false;
+        self.silent = None;
     }
 }
 

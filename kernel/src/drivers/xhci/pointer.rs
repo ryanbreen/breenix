@@ -160,7 +160,11 @@ impl Controller {
             hid.report_length,
         );
         self.devices.insert(index, device);
-        let descriptor = descriptor.map_err(Refused::Device)?;
+        // A STALL is an answer: the device's other interfaces go on.
+        let descriptor = descriptor.map_err(|error| match error {
+            super::REFUSED => Refused::Interface(error),
+            error => Refused::Device(error),
+        })?;
         let shape = Shape::of(&descriptor);
         let layout = match Layout::parse(&descriptor) {
             Ok(layout) => Some(layout),

@@ -45,14 +45,18 @@ impl Shape {
             let globals = items.globals;
             match item {
                 Item::Global(8) => shape.numbered = true,
-                // The first usage names the collection. One of four bytes has its page.
-                Item::Local(0, value, whole) if usage.is_none() => usage = Some((value, whole)),
+                // The first usage names the collection. One of four bytes has its page. The others
+                // have the page at the collection, but some readers take the one at the usage.
+                Item::Local(0, value, whole) if usage.is_none() => usage = Some((value, whole, globals.page)),
                 Item::Main(10, value) => {
-                    let named = usage.take();
-                    let named = named.map(|(value, whole)| if whole { value } else { globals.page << 16 | value });
-                    if value & 0xff == 1 {
-                        shape.keyboard |= matches!(named, Some(KEYBOARD | KEYPAD | SYSTEM | CONSUMER));
-                        shape.mouse |= named == Some(MOUSE);
+                    let named = usage.take().filter(|_| value & 0xff == 1);
+                    let pages = named.map(|(value, whole, page)| match whole {
+                        true => [value; 2],
+                        false => [page, globals.page].map(|page| page << 16 | value),
+                    });
+                    for named in pages.into_iter().flatten() {
+                        shape.keyboard |= matches!(named, KEYBOARD | KEYPAD | SYSTEM | CONSUMER);
+                        shape.mouse |= named == MOUSE;
                     }
                 }
                 Item::Main(tag, _) => {
