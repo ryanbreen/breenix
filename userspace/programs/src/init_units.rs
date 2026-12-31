@@ -7,7 +7,7 @@
 //! init never waits for a unit. A new process does the slow parts of its start itself (`init_unit_child`). Requests
 //! that read or write files have a process of their own, which ends after `WORK_SECONDS`, and so has each look at the
 //! folders of unit files (`Look`). What a service gets of init's is nothing from which init itself takes connections,
-//! so that nobody but init decides whether a call waits. Whatever a process, a message, or a request can make init
+//! and init sees to it before each of those calls that it cannot wait. Whatever a process, a message, or a request can make init
 //! keep has a limit. The first look at the unit files begins after the table's services had their first start.
 
 use std::cell::{Cell, RefCell};
@@ -19,7 +19,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::rc::Rc;
 
-use breenix_units::load::{self, Found, Loader};
+use breenix_units::load::{self, Found, Loader, ANSWER};
 use breenix_units::manager::{Connection as Taken, Exit, Kind, Launch, Level, Machine, Manager, Mode, Table};
 use breenix_units::request::{self, Request, Task, LINE};
 use breenix_units::unit::{Address, Condition, Listen, Socket, Stream};
@@ -48,6 +48,8 @@ const WORK_SECONDS: u64 = 30;
 /// So long init waits for the first look at the unit files, and for each later one.
 const FIRST_MS: u64 = 5_000;
 const LATER_MS: u64 = 30_000;
+/// So many times one pass looks for connections. Each time it takes one from each socket.
+const ACCEPTS: usize = 16;
 /// It ends with this status when init has to read its unit files again.
 const CHANGED: i32 = 10;
 /// So long units may take to stop before a shutdown goes on without them.
@@ -297,7 +299,7 @@ impl Side {
                 helper(WORK_SECONDS);
                 let tell = only(tell.as_raw_fd());
                 // Nobody hears of it if init has given up on this look.
-                let _ = std::io::Write::write_all(&mut { tell }, &load::look(Path::new("/")).to_bytes());
+                let _ = std::io::Write::write_all(&mut { tell }, &load::answer(load::look(Path::new("/"))));
                 process::exit(0)
             }
             Ok(ForkResult::Parent(pid)) => Ok((pid.raw() as i32, reader)),
@@ -319,6 +321,8 @@ impl Side {
         let look = self.look.as_mut()?;
         let mut bytes = vec![0u8; 65_536];
         let open = loop {
+            // It keeps to this limit itself. init does not count on that.
+            if look.bytes.len() > ANSWER { break true; }
             match look.reader.read(&mut bytes) {
                 Ok(0) => break false,
                 Ok(n) => look.bytes.extend_from_slice(&bytes[..n]),
@@ -326,20 +330,21 @@ impl Side {
                 Err(why) => break why.kind() == ErrorKind::WouldBlock,
             }
         };
-        if open && now < look.until_ms { return None; }
+        let large = look.bytes.len() > ANSWER;
+        if open && !large && now < look.until_ms { return None; }
         let Look { pid, bytes, after, .. } = self.look.take()?;
         // It has not ended, so that no other process has its number.
         if open { let _ = signal::kill(pid, 9); }
-        let found = Found::from_bytes(&bytes).filter(|_| !open);
-        if found.is_none() {
-            init.notices.say(&format!("[init] the unit files could not be read{}; going on without them", if open { " in time" } else { "" }));
-        }
-        Some((found, after))
+        let found = if large { Err(format!("they are more than {ANSWER} bytes together")) }
+            else if open { Err("it took too long".into()) }
+            else { Found::from_bytes(&bytes) };
+        if let Err(why) = &found { init.notices.say(&format!("[init] the unit files could not be read: {why}; going on without them")); }
+        Some((found.ok(), after))
     }
 
     /// Whether a path is on a mounted share, which may be slow or gone.
-    fn is_shared(&self, path: &str) -> bool {
-        self.mounts().iter().any(|(point, kind)| kind == "ufs" && Path::new(path).starts_with(point))
+    fn is_shared(&self, path: impl AsRef<Path>) -> bool {
+        self.mounts().iter().any(|(point, kind)| kind == "ufs" && path.as_ref().starts_with(point))
     }
 
     fn mounts(&self) -> Rc<Vec<(String, String)>> {
@@ -563,9 +568,11 @@ impl Host<'_> {
 
     /// Connections and messages for socket units.
     fn triggers(&mut self, manager: &mut Manager) {
-        let mut all: Vec<PollFd> = manager.listening().map(|fd| PollFd { fd, events: POLLIN, revents: 0 }).collect();
-        if all.is_empty() || !matches!(io::poll(&mut all, 0), Ok(1..)) { return; }
-        for ready in all.iter().filter(|ready| ready.revents != 0) { manager.incoming(self, ready.fd); }
+        for _ in 0..ACCEPTS {
+            let mut all: Vec<PollFd> = manager.listening().map(|fd| PollFd { fd, events: POLLIN, revents: 0 }).collect();
+            if all.is_empty() || !matches!(io::poll(&mut all, 0), Ok(1..)) { return; }
+            for ready in all.iter().filter(|ready| ready.revents != 0) { manager.incoming(self, ready.fd); }
+        }
     }
 
     /// `telinit` can begin and end rescue mode too.
@@ -953,7 +960,7 @@ fn receive(socket: i32, bytes: &mut [u8]) -> Option<(usize, Option<i32>)> {
 }
 
 /// Make one socket or pipe of a socket unit.
-fn listen_on(socket: &Socket, kind: Listen, address: &Address) -> Result<OwnedFd, String> {
+fn listen_on(socket: &Socket, kind: Listen, address: &Address, is_shared: &dyn Fn(&Path) -> bool) -> Result<OwnedFd, String> {
     let owner = |name: &Option<String>, number: &dyn Fn(&str) -> Option<u32>| match name {
         None => Ok(None),
         Some(name) => number(name).map(Some).ok_or_else(|| format!("no account '{name}'")),
@@ -963,7 +970,7 @@ fn listen_on(socket: &Socket, kind: Listen, address: &Address) -> Result<OwnedFd
     let gid = owner(&socket.group, &child::group)?.or_else(|| account(socket.user.as_deref()?).map(|account| account.gid));
     let (uid, gid) = (uid.unwrap_or(0), gid.unwrap_or(0));
     let wrong = |why: std::io::Error| why.to_string();
-    let place = match address { Address::Path(path) => Some(Place::find(path, Some(socket.folder_mode)).map_err(wrong)?), _ => None };
+    let place = match address { Address::Path(path) => Some(Place::find(path, Some(socket.folder_mode), is_shared).map_err(wrong)?), _ => None };
     if let (Some(place), Listen::Fifo) = (&place, kind) { return fifo(place, socket.mode, uid, gid).map_err(wrong); }
     let kind_number = match kind { Listen::Stream => 1, Listen::Datagram => 2, Listen::Packet => 5, Listen::Fifo => return Err("a FIFO needs a path".into()) };
     let made = match address {
@@ -1159,13 +1166,11 @@ impl Machine for Host<'_> {
 
     fn listen(&mut self, _: &str, socket: &Socket) -> Result<Vec<i32>, String> {
         let mut all: Vec<OwnedFd> = Vec::new();
-        let shared = |path: &&String| self.side.is_shared(path);
-        let paths = socket.listen.iter().filter_map(|(_, address)| match address { Address::Path(path) => Some(path), _ => None });
-        if let Some(path) = paths.chain(&socket.links).find(shared) { return Err(format!("{path} is on a share, where no socket can be")); }
-        for (kind, address) in &socket.listen { all.push(listen_on(socket, *kind, address).map_err(|why| format!("{address}: {why}"))?); }
+        let shared = |path: &Path| self.side.is_shared(path);
+        for (kind, address) in &socket.listen { all.push(listen_on(socket, *kind, address, &shared).map_err(|why| format!("{address}: {why}"))?); }
         let first = socket.listen.iter().find_map(|(_, address)| match address { Address::Path(path) => Some(path), _ => None });
         for (path, link) in first.iter().flat_map(|path| socket.links.iter().map(move |link| (path, link))) {
-            let made = Place::find(link, Some(socket.folder_mode)).and_then(|place| place.link_to(path));
+            let made = Place::find(link, Some(socket.folder_mode), &|path| self.side.is_shared(path)).and_then(|place| place.link_to(path));
             if let Err(why) = made { self.log("", &format!("{link}: {why}")); }
         }
         // From here on the manager knows them by their numbers.
@@ -1173,6 +1178,10 @@ impl Machine for Host<'_> {
     }
 
     fn accept(&mut self, listening: i32) -> Option<Taken> {
+        // Whether this call waits goes by a flag of the listener, which nobody else should have changed. A connection that
+        // poll(2) has seen can also be gone again.
+        let flags = call("fcntl", &[listening as u64, 3]).ok()?;
+        call("fcntl", &[listening as u64, 4, flags | 0o4_000]).ok()?;
         let mut address = [0u8; 128];
         let mut length = 128u32;
         let descriptor = call("accept4", &[listening as u64, address.as_mut_ptr() as u64, &raw mut length as u64, 0o2_000_000]).ok()? as i32;
@@ -1195,10 +1204,19 @@ impl Machine for Host<'_> {
     }
 
     fn close(&mut self, descriptors: &[i32]) {
-        for descriptor in descriptors { let _ = call("close", &[*descriptor as u64]); }
+        for &descriptor in descriptors {
+            // A service can have asked with SO_LINGER that the last close of its connection waits for the other end.
+            let (mut linger, mut length) = ([0i32; 2], 8u32);
+            let known = call("getsockopt", &[descriptor as u64, 1, 13, linger.as_mut_ptr() as u64, &raw mut length as u64]).is_ok();
+            if known && linger[0] != 0 && linger[1] != 0 {
+                let off = [0i32; 2];
+                let _ = call("setsockopt", &[descriptor as u64, 1, 13, off.as_ptr() as u64, 8]);
+            }
+            let _ = call("close", &[descriptor as u64]);
+        }
     }
     fn unlink(&mut self, socket: &Socket) {
-        let find = |path: &str| Place::find(path, None).ok().filter(|_| !self.side.is_shared(path));
+        let find = |path: &str| Place::find(path, None, &|path| self.side.is_shared(path)).ok();
         for (_, address) in &socket.listen { if let Address::Path(path) = address { if let Some(place) = find(path) { place.remove(); } } }
         for link in &socket.links { if let Some(place) = find(link) { place.remove_link(); } }
     }

@@ -301,7 +301,9 @@ pub fn work(manager: &mut Manager, m: &mut dyn Machine, request: &Request, root:
             for (key, value) in show::manager(manager, m, version) { property(out, &key, &value)?; }
         }
         Request::Show(names) => {
-            if names.iter().any(|name| manager.is_unknown(m, name)) { manager.find(m, manager.loader.look(), names); }
+            if names.iter().any(|name| manager.is_unknown(m, name)) {
+                if let Ok(found) = manager.loader.look() { manager.find(m, found, names); }
+            }
             for (index, name) in names.iter().enumerate() {
                 if index > 0 { out.write_all(b"\n")?; }
                 match manager.have(m, name) {

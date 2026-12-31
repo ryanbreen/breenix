@@ -350,8 +350,6 @@ pub struct Unit {
     pub table: Option<Table>,
     /// More than what the files say, for the instance of a connection.
     pub(crate) description: Option<String>,
-    /// The last start was refused because there were too many.
-    pub(crate) limited: bool,
     /// Settings that the last start could not make hold.
     pub not_held: Vec<String>,
 }
@@ -591,7 +589,7 @@ impl Manager {
                 let _ = self.have(m, name);
             }
         }
-        let mut without_files = Vec::new();
+        let (mut without_files, mut other_listeners) = (Vec::new(), Vec::new());
         for (name, mut unit) in old {
             let idle = unit.active.is_down() && unit.job.is_none() && unit.result == Outcome::Success;
             if !self.units.contains_key(&name) {
@@ -609,6 +607,13 @@ impl Manager {
                 without_files.push((name.clone(), kept.deps(Dep::Triggers).cloned().collect::<Vec<_>>()));
                 new.def = Rc::new(kept);
             }
+            if let Body::Socket(socket) = &new.def.body {
+                if !unit.socket.descriptors.is_empty() && unit.socket.accept != socket.accept {
+                    // Who takes the connections of a listener is settled when it is made.
+                    unit.socket.close(m, &unit.def);
+                    other_listeners.push(name.clone());
+                }
+            }
             unit.def = new.def.clone();
             unit.links = std::mem::take(&mut new.links);
             *new = unit;
@@ -623,6 +628,12 @@ impl Manager {
             self.rearm(m, &name);
             // What a timer or a socket waits for can be another unit now, or none.
             self.ended.push_back((name, Done::Done));
+        }
+        for name in other_listeners {
+            m.log(&name, &format!("{name}: Accept= is another one now, and the socket is made anew"));
+            self.set_active(m, &name, Active::Inactive);
+            if self.job_of(&name).is_some() { continue; }
+            if let Err(why) = self.ask(m, &name, Kind::Start, Mode::Replace, None) { m.log(&name, &format!("{name}: {}", why.text)); }
         }
     }
 
@@ -948,6 +959,9 @@ impl Manager {
         for (name, planned) in plan {
             let mine = name == anchor;
             if let Some((number, _)) = self.job_of(&name) {
+                // One that only waits to see the unit up would never see it without this start.
+                let up = self.units.get(&name).is_some_and(|unit| unit.active.is_up());
+                if let Some(job) = self.jobs.get_mut(&number).filter(|job| !job.running && planned.kind == Kind::Start && !up) { job.kind = job.kind.and(Kind::Start); }
                 if let Some(asker) = asker.filter(|_| mine) {
                     if let Some(job) = self.jobs.get_mut(&number) { job.askers.push(asker); }
                     if let Some(wait) = self.waits.iter_mut().find(|wait| wait.number == asker) { wait.left += 1; }
@@ -1133,7 +1147,7 @@ impl Manager {
         }
         match job.kind {
             Kind::Verify => {
-                if active == Active::Activating { return false; }
+                if active == Active::Activating && !unit.run.lost_restart() { return false; }
                 if !active.is_up() { m.log(name, &format!("{name} is {}.", active.name())); }
                 self.finish(m, number, if active.is_up() { Done::Done } else { Done::Dependency });
             }
@@ -1170,7 +1184,8 @@ impl Manager {
                     }
                 } else {
                     self.mark(number);
-                    if active != Active::Deactivating { self.stop(m, name); }
+                    // Also one that ends on its own already: it must not start again by itself after that.
+                    self.stop(m, name);
                 }
             }
             Kind::Reload => {
@@ -1199,8 +1214,8 @@ impl Manager {
         if unit.starts_too_often(now) {
             m.log(name, &format!("{name}: Start request repeated too quickly."));
             let result = if unit.result == Outcome::Success { Outcome::StartLimit } else { unit.result };
-            if let Some(unit) = self.units.get_mut(name) { unit.limited = true; }
-            return self.fail(m, name, result);
+            self.fail(m, name, result);
+            return self.refused_too_often(m, name, number);
         }
         let stamp = (now, m.wall());
         let asserts = all_hold(m, &def.asserts);
@@ -1221,7 +1236,6 @@ impl Manager {
         if let Some(unit) = self.units.get_mut(name) {
             unit.starts.push_back(now);
             while unit.starts.len() > (def.limit_burst as usize).clamp(1, STARTS) { unit.starts.pop_front(); }
-            unit.limited = false;
             unit.not_held.clear();
             unit.invocation = invocation;
             unit.result = Outcome::Success;
@@ -1287,7 +1301,7 @@ impl Manager {
             (Kind::Start, Active::Active) => Some(Done::Done),
             (Kind::Start, Active::Inactive) => Some(Done::Done),
             (Kind::Start, Active::Failed) => Some(Done::Failed),
-            (Kind::Start, Active::Activating) if waits => Some(Done::Failed),
+            (Kind::Start, Active::Activating) if waits => Some(if unit.result == Outcome::Success { Done::Done } else { Done::Failed }),
             (Kind::Stop, Active::Inactive | Active::Failed) => Some(Done::Done),
             (Kind::Reload, Active::Active) => Some(if unit.run.reloaded() { Done::Done } else { Done::Failed }),
             (Kind::Reload, active) if active != Active::Reloading => Some(Done::Failed),
@@ -1431,7 +1445,6 @@ impl Manager {
         for name in names {
             let Some(unit) = self.units.get_mut(&name) else { continue };
             unit.starts.clear();
-            unit.limited = false;
             unit.run.restarts = 0;
             if unit.active == Active::Failed && !matches!(unit.def.body, Body::Table(_)) {
                 unit.result = Outcome::Success;
@@ -1517,7 +1530,7 @@ impl Unit {
             def: Rc::new(def), links: Deps::new(), active: Active::Inactive, result: Outcome::Success, job: None, times: Times::default(),
             invocation: String::new(), starts: VecDeque::new(), conditions: None, asserts: None, cause: Vec::new(), run: Run::default(),
             timer: TimerRun::default(), socket: SocketRun::default(), from_socket: None, table: None, description: None,
-            limited: false, not_held: Vec::new(),
+            not_held: Vec::new(),
         }
     }
 

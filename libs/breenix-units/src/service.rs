@@ -443,7 +443,9 @@ impl Manager {
         if again {
             unit.run.phase = Phase::AutoRestart;
             unit.run.restart_at = Some(at);
-            return self.set_active(m, name, Active::Activating);
+            self.set_active(m, name, Active::Activating);
+            // A start that failed before the service was up is over too, although the state is the same as before.
+            return self.settle(m, name);
         }
         unit.run.phase = if result == Outcome::Success { Phase::Dead } else { Phase::Failed };
         if result == Outcome::Success { unit.cause.clear(); }
@@ -478,6 +480,8 @@ impl Manager {
         m.log(name, &format!("Reloading {name}..."));
         if let Some(run) = self.run(name) { run.reload_result = Outcome::Success; }
         self.enter_step(m, name, Step::Reload);
+        // Another unit can hand its reload on to one that has nothing to do for it.
+        self.settle(m, name);
     }
 
     /// A process has ended. False if it is of no unit.
@@ -687,6 +691,8 @@ impl Manager {
 
     /// The next start of a service that restarts on its own.
     fn restart(&mut self, m: &mut dyn Machine, name: &str) {
+        // Somebody wants it down, and only the order of the stops holds that up.
+        if self.job_of(name).is_some_and(|(_, job)| job.kind == crate::manager::Kind::Stop) { return self.forget_restart(m, name); }
         let Some(run) = self.run(name) else { return };
         run.restart_at = None;
         run.restarts += 1;
@@ -801,7 +807,7 @@ impl Manager {
         units.into_iter().filter_map(|name| {
             let unit = self.units.get(name)?;
             let Body::Socket(socket) = &unit.def.body else { return None };
-            if socket.accept {
+            if unit.socket.accept {
                 m.log(self.name_of(name), &format!("{name}: not passed on, because init takes its connections (Accept=yes)"));
                 return None;
             }

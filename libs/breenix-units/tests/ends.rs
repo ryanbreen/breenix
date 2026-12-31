@@ -1,7 +1,11 @@
 //! Whatever units ask of each other, init finds an end: of a request, of a job, of a wait, and of the machine.
 mod world;
 
-use breenix_units::{manager::Kind, span::SECOND};
+use breenix_units::{
+    load::{answer, look, Found, ANSWER},
+    manager::Kind,
+    span::SECOND,
+};
 use world::World;
 
 const STAY: &str = "[Service]\nExecStart=/p/stay\n";
@@ -82,6 +86,56 @@ fn every_end_of_a_job_lets_its_triggers_wait_again() {
     }
 }
 
+/// As Debian 13 does it: a start that fails is over at once for whoever waits for it, and the service is tried again
+/// all the same.
+#[test]
+fn a_start_that_fails_is_over_and_the_service_starts_again() {
+    let again = "Restart=on-failure\nRestartSec=1\n";
+    let kinds = [
+        ("oneshot", "Type=oneshot\nExecStart=/p/run 1 1"), ("exec", "Type=exec\nExecStart=/p/missing"), ("notify", "Type=notify\nExecStart=/p/run 1 1"),
+        ("forking", "Type=forking\nExecStart=/p/run 1 1"), ("pre", "ExecStartPre=/p/run 1 1\nExecStart=/p/stay"), ("post", "ExecStart=/p/stay\nExecStartPost=/p/run 1 1"),
+        ("refused", "ExecStart=/p/refuse"),
+    ];
+    let mut files = Vec::new();
+    for (name, text) in kinds {
+        files.push((format!("{name}.service"), format!("[Unit]\nStartLimitBurst=3\nStartLimitIntervalSec=60\n[Service]\n{text}\n{again}")));
+        files.push((format!("{name}-w.service"), format!("[Unit]\nAfter={name}.service\nWants={name}.service\n{STAY}")));
+        files.push((format!("{name}-r.service"), format!("[Unit]\nAfter={name}.service\nRequires={name}.service\n{STAY}")));
+    }
+    files.push(("sees.service".into(), format!("[Unit]\nRequisite=oneshot.service\nAfter=oneshot.service\n{STAY}")));
+    files.push(("ends.service".into(), format!("[Unit]\nStartLimitIntervalSec=0\n[Service]\nExecStart=/p/run 5 1\nExecStopPost=/p/run 500\n{again}")));
+    let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    let mut world = World::boot("failed", &files);
+    for (name, _) in kinds {
+        let unit = format!("{name}.service");
+        let result = if name == "refused" { "resources" } else { "exit-code" };
+        assert_eq!(world.ask(&format!("start {unit}"), 10), format!("job {unit} start failed {result}\nok\n"));
+        assert_eq!(world.state(&unit), format!("activating/auto-restart {result}"));
+        world.go(1020);
+        assert_eq!((world.units.unit(&unit).unwrap().run.restarts, world.state(&unit)), (1, format!("activating/auto-restart {result}")));
+        world.go(3000);
+        assert_eq!((world.units.unit(&unit).unwrap().run.restarts, world.state(&unit)), (3, format!("failed/failed {result}")));
+        world.ask("reset-failed", 0);
+        assert_eq!(world.ask(&format!("start {name}-w.service"), 10), format!("job {name}-w.service start done success\nok\n"));
+        world.ask(&format!("stop {unit}"), 10);
+        assert_eq!(world.ask(&format!("start {name}-r.service"), 10), format!("job {name}-r.service start dependency success\nok\n"));
+        world.ask(&format!("stop {unit}"), 10);
+        world.ask("reset-failed", 0);
+    }
+    // Who only wants to see it up waits for the next try, and does not keep it from that.
+    world.ask("start oneshot.service", 10);
+    assert_eq!(world.ask("start sees.service", 500), "waits\n");
+    world.go(600);
+    assert_eq!((world.units.unit("oneshot.service").unwrap().run.restarts, world.state("sees.service")), (1, "inactive/dead success".into()));
+    // A service that somebody stops while it ends on its own stays down, and one that is to restart does so.
+    world.ask("start ends.service", 10);
+    assert_eq!(world.state("ends.service"), "deactivating/stop-post exit-code");
+    assert_eq!(world.ask("stop ends.service", 2000), "job ends.service stop done exit-code\nok\n");
+    assert_eq!(world.state("ends.service"), "failed/failed exit-code");
+    world.ask("start ends.service", 10);
+    assert_eq!(world.ask("restart ends.service", 501), "job ends.service start done success\nok\n");
+}
+
 #[test]
 fn a_restart_that_comes_to_nothing_ends() {
     let flaky = |more: &str, delay: &str| format!("[Unit]\n{more}\n[Service]\nExecStart=/p/run 10 1\nRestart=always\nRestartSec={delay}\n");
@@ -160,6 +214,57 @@ fn init_shares_no_socket_from_which_it_takes_connections() {
     assert!(world.said("a.socket: not passed on, because init takes its connections (Accept=yes)"));
 }
 
+/// Whoever has had a listener can have made it wait, so that init takes connections only from those that it never gave away.
+#[test]
+fn another_accept_makes_another_listener() {
+    let mut world = World::new("accept", &[("x.socket", "[Socket]\nListenStream=/run/x"), ("x.service", "[Service]\nExecStart=/p/run 5"), ("x@.service", STAY)]);
+    world.ask("start x.socket", 10);
+    world.units.incoming(&mut world.m, 50);
+    world.go(100);
+    assert_eq!((world.m.sockets.concat(), world.state("x.socket")), (vec![(50, "x.socket".to_string())], "active/listening success".into()));
+    world.write("x.socket", "[Socket]\nListenStream=/run/x\nAccept=yes");
+    world.m.waiting = 2;
+    world.reload();
+    assert_eq!((&world.m.closed[..], world.units.listening().count()), (&[50][..], 0));
+    world.go(10);
+    assert_eq!((world.state("x.socket"), world.m.waiting), ("active/listening success".into(), 2));
+    world.units.incoming(&mut world.m, 50);
+    world.go(10);
+    assert_eq!((world.m.waiting, world.units.connections("x.socket")), (1, 1));
+    assert!(world.said("x.socket: Accept= is another one now, and the socket is made anew"));
+}
+
+/// The limit closes a socket that asks for one start too many, and no other time than that.
+#[test]
+fn a_limit_that_was_hit_closes_a_socket_once() {
+    let mut world = World::new("limit", &[("x.socket", "[Socket]\nListenStream=7"), ("x.service", "[Unit]\nStartLimitBurst=2\n[Service]\nExecStart=/p/run 1 1")]);
+    world.ask("start x.socket", 10);
+    for _ in 0..3 {
+        assert_eq!(world.state("x.socket"), "active/listening success");
+        world.units.incoming(&mut world.m, 50);
+        world.go(10);
+    }
+    assert_eq!(world.state("x.socket"), "failed/failed service-start-limit-hit");
+    assert_eq!(world.ask("start x.socket", 10), "job x.socket start done success\nok\n");
+    world.reload();
+    world.go(10);
+    world.ask("stop x.service", 10);
+    world.ask("start x.service", 10);
+    assert_eq!((world.state("x.service"), world.state("x.socket")), ("failed/failed exit-code".into(), "active/listening success".into()));
+}
+
+#[test]
+fn a_look_has_limits() {
+    let world = World::new("limits", &[]);
+    let folder = world.root.join("etc/systemd/system/a.target.wants");
+    std::fs::create_dir_all(&folder).unwrap();
+    for n in 0..32_768 { std::os::unix::fs::symlink("../b.service", folder.join(format!("b{n}.service"))).unwrap(); }
+    assert!(look(&world.root).is_ok_and(|found| answer(Ok(found)).len() < ANSWER));
+    std::os::unix::fs::symlink("../b.service", folder.join("c.service")).unwrap();
+    let why = "there are more than 32768 units, drop-ins, and links";
+    assert_eq!(Found::from_bytes(&answer(look(&world.root))), Err(why.into()));
+}
+
 #[test]
 fn a_file_is_no_link_and_a_new_one_is_found() {
     let mut world = World::boot("default", &[("default.target", "[Unit]\nDescription=mine\nWants=new.service")]);
@@ -208,13 +313,19 @@ fn only_root_sees_the_text_of_a_closed_file() {
     assert!(!world.ask("show a.service", 0).contains("word"));
 }
 
-/// Thousands of small worlds whose units want, need, and exclude each other at random, with requests while jobs run.
+/// Thousands of small worlds whose units want, need, and exclude each other at random, with requests while jobs run,
+/// services of every type, and commands that fail at every step. `WORLDS` says how many.
 #[test]
 fn small_worlds_at_random_have_an_end() {
     const RELATIONS: [&str; 14] = [
         "Wants", "Requires", "Requisite", "BindsTo", "PartOf", "Upholds", "Conflicts", "Conflicts", "Before", "After", "OnFailure", "OnSuccess", "PropagatesStopTo", "PropagatesReloadTo",
     ];
     const RUNS: [&str; 9] = ["/p/stay", "/p/stay", "/p/run 20", "/p/run 5 1", "/p/refuse", "/p/missing", "/p/deaf", "/p/crash 3", "/p/run 0"];
+    const TYPES: [&str; 6] = ["simple", "exec", "notify", "forking\nPIDFile=/run/pid", "oneshot", "idle"];
+    // Those of the stop are marked, because they may still run when nothing starts any more.
+    const STEPS: [(&str, &str); 6] = [
+        ("ExecCondition", ""), ("ExecStartPre", ""), ("ExecStartPost", ""), ("ExecReload", ""), ("ExecStop", " stop"), ("ExecStopPost", " stop"),
+    ];
     const VERBS: [&str; 12] = [
         "start", "start", "stop", "restart", "try-restart", "reload-or-restart", "start mode=isolate", "start mode=fail", "start mode=ignore-dependencies",
         "start wait=no", "reset-failed", "cancel",
@@ -227,7 +338,8 @@ fn small_worlds_at_random_have_an_end() {
         seed ^= seed << 17;
         (seed % below as u64) as usize
     };
-    for round in 0..2000 {
+    let worlds = std::env::var("WORLDS").ok().and_then(|count| count.parse().ok()).unwrap_or(2000);
+    for round in 0..worlds {
         let mut texts = Vec::new();
         for name in names {
             let mut text = String::from("[Unit]\nAllowIsolate=yes\n");
@@ -237,8 +349,12 @@ fn small_worlds_at_random_have_an_end() {
             }
             text += &match name.split_once('.').unwrap().1 {
                 "service" => {
-                    let mut service = format!("[Service]\nExecStart={}\nTimeoutStopSec=40ms\nRestartSec={}ms\n", RUNS[random(RUNS.len())], random(3) * 10);
-                    service += ["", "Type=oneshot\n", "RemainAfterExit=yes\n", "ExecReload=/p/run 2\n", "ExecStop=/p/run 9\n"][random(5)];
+                    let kind = TYPES[random(TYPES.len())];
+                    let main = match kind { "notify" => "/p/ready 4", kind if kind.starts_with("forking") => "/p/fork 4 /run/pid", _ => "/p/run 3" };
+                    let main = if random(2) == 0 { main } else { RUNS[random(RUNS.len())] };
+                    let mut service = format!("[Service]\nType={kind}\nExecStart={main}\nTimeoutStartSec=50ms\nTimeoutStopSec=40ms\nRestartSec={}ms\n", random(3) * 10);
+                    for (key, mark) in STEPS { if random(5) == 0 { service += &format!("{key}={}{mark}\n", RUNS[random(RUNS.len())]); } }
+                    if random(4) == 0 { service += "RemainAfterExit=yes\n"; }
                     service + ["", "Restart=on-failure\n", "Restart=always\n"][random(3)]
                 }
                 "timer" => "[Timer]\nOnActiveSec=10ms\nOnUnitInactiveSec=30ms\n".into(),
@@ -265,22 +381,33 @@ fn small_worlds_at_random_have_an_end() {
             check(&world, round);
         }
         world.go(2000);
-        // A unit of a job that is over waits for nothing that does not come.
-        let restarts: Vec<u32> = world.units.units.values().map(|unit| unit.run.restarts).collect();
-        world.go(200);
-        for (unit, before) in world.units.units.values().zip(restarts) {
+        // From here on only the time goes on. A restart is tried when its pause is over, every job ends, and no unit
+        // stays on its way to somewhere.
+        let between = |world: &World| -> Vec<(String, &'static str, String, u32)> {
+            let on_its_way = world.units.units.iter().filter(|(_, unit)| !unit.active.is_down() && !unit.active.is_up());
+            on_its_way.map(|(name, unit)| (name.clone(), unit.sub(), unit.invocation.clone(), unit.run.restarts)).collect()
+        };
+        let (jobs, before) = (world.units.jobs.clone(), between(&world));
+        world.go(21);
+        let still = between(&world).into_iter().find(|now| now.1 == "auto-restart" && before.contains(now));
+        assert!(still.is_none(), "{round}: {still:?} waits for its restart: {files:?}");
+        world.go(2000);
+        let still = between(&world).into_iter().find(|now| before.contains(now));
+        assert!(still.is_none(), "{round}: {still:?} has no end: {files:?}");
+        let still = jobs.iter().find(|(number, _)| world.units.jobs.contains_key(number));
+        assert!(still.is_none(), "{round}: {still:?} has no end: {files:?}");
+        for unit in world.units.units.values() {
             let name = unit.def.name.as_str();
-            assert!(unit.job.is_some() || unit.sub() != "auto-restart" || unit.run.restarts != before, "{round}: {name} waits for its restart: {files:?}");
             let rests = |name: &str| world.units.unit(name).is_none_or(|unit| unit.active.is_down() && unit.job.is_none());
             let of = match name { "a.timer" => "a.service", "b.socket" => "b.service", _ => continue };
             assert!(unit.sub() != "running" || !rests(of), "{round}: {name} waits for {of}: {files:?}");
         }
         check(&world, round);
         world.units.stop_all(&mut world.m);
-        let runs = world.m.runs.iter().filter(|(_, _, words)| words != "/p/run 9").count();
+        let runs = world.m.runs.iter().filter(|(_, _, words)| !words.ends_with(" stop")).count();
         world.go(2000);
         assert!(world.units.all_stopped(), "{round}: {:?} {files:?}", world.units.jobs);
-        assert_eq!(world.m.runs.iter().filter(|(_, _, words)| words != "/p/run 9").count(), runs, "{round}: {files:?}");
+        assert_eq!(world.m.runs.iter().filter(|(_, _, words)| !words.ends_with(" stop")).count(), runs, "{round}: {files:?}");
     }
 }
 

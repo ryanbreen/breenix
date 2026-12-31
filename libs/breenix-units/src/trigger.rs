@@ -6,13 +6,11 @@ use bu_unit::{escape, Name};
 use crate::{
     manager::{Active, Kind, Machine, Manager, Mode, Outcome, Refusal},
     span::{INFINITY, SECOND},
-    unit::{Body, Listen, Load, Trigger},
+    unit::{Body, Definition, Dep, Listen, Load, Trigger},
 };
 
 /// A clock on the wall can be set. A timer of the calendar looks at it so often.
 const CLOCK: u64 = 30 * SECOND;
-/// The most connections that one pass takes from a socket.
-const ACCEPTS: usize = 16;
 /// The most starts by one socket that count for its limit.
 const TRIGGERS: usize = 4096;
 
@@ -63,6 +61,12 @@ impl TimerRun {
 pub struct SocketRun {
     /// Each with the way it listens.
     pub descriptors: Vec<(i32, Listen)>,
+    /// init takes the connections of these descriptors itself, and nobody else has them. Else the service gets them,
+    /// and init only sees whether something is there. That stays as it is for as long as they are open, whatever the
+    /// files say by now.
+    pub(crate) accept: bool,
+    /// The start that this socket asked for last.
+    asked: Option<u32>,
     /// The service runs, and looks at the sockets itself.
     busy: bool,
     triggers: VecDeque<u64>,
@@ -76,6 +80,12 @@ impl SocketRun {
     }
     pub(crate) fn reset(&mut self) {
         self.triggers.clear();
+    }
+    /// Close all, by the definition that they were made with.
+    pub(crate) fn close(&mut self, m: &mut dyn Machine, def: &Definition) {
+        let descriptors: Vec<i32> = std::mem::take(&mut self.descriptors).into_iter().map(|(descriptor, _)| descriptor).collect();
+        m.close(&descriptors);
+        if let Body::Socket(socket) = &def.body { if socket.remove { m.unlink(socket); } }
     }
 }
 
@@ -193,12 +203,19 @@ impl Manager {
         let Some(state) = self.units.get(triggered) else { return };
         // With a job it is not at rest yet, and the end of that is told too.
         if !state.active.is_down() || state.job.is_some() { return; }
-        let limited = state.limited;
         if unit.timer.wait == Wait::Running { return self.arm(m, name); }
         if !unit.socket.descriptors.is_empty() && unit.active == Active::Active {
-            // Whatever comes in would only ask for one more start.
-            if limited { return self.drop_socket(m, name, Some(Outcome::ServiceStartLimit)); }
             if let Some(unit) = self.units.get_mut(name) { unit.socket.busy = false; }
+        }
+    }
+
+    /// This job was one start too many. A socket that asked for it closes: what waits there would only ask for more.
+    pub(crate) fn refused_too_often(&mut self, m: &mut dyn Machine, name: &str, job: u32) {
+        let sockets: Vec<String> = self.units.get(name).into_iter().flat_map(|unit| unit.links(Dep::TriggeredBy)).cloned().collect();
+        for other in sockets {
+            if self.units.get(&other).is_some_and(|unit| !unit.socket.descriptors.is_empty() && unit.socket.asked == Some(job)) {
+                self.drop_socket(m, &other, Some(Outcome::ServiceStartLimit));
+            }
         }
     }
 
@@ -258,7 +275,7 @@ impl Manager {
         match m.listen(name, socket) {
             Ok(descriptors) => {
                 if let Some(unit) = self.units.get_mut(name) {
-                    unit.socket = SocketRun { descriptors: descriptors.into_iter().zip(socket.listen.iter().map(|(kind, _)| *kind)).collect(), ..SocketRun::default() };
+                    unit.socket = SocketRun { descriptors: descriptors.into_iter().zip(socket.listen.iter().map(|(kind, _)| *kind)).collect(), accept: socket.accept, ..SocketRun::default() };
                 }
                 self.set_active(m, name, Active::Active);
                 m.log(name, &format!("Listening on {}.", self.title_of(name)));
@@ -277,10 +294,7 @@ impl Manager {
 
     fn drop_socket(&mut self, m: &mut dyn Machine, name: &str, failed: Option<Outcome>) {
         let Some(unit) = self.units.get_mut(name) else { return };
-        let descriptors: Vec<i32> = std::mem::take(&mut unit.socket.descriptors).into_iter().map(|(descriptor, _)| descriptor).collect();
-        let def = unit.def.clone();
-        m.close(&descriptors);
-        if let Body::Socket(socket) = &def.body { if socket.remove { m.unlink(socket); } }
+        unit.socket.close(m, &unit.def);
         match failed { Some(result) => self.fail(m, name, result), None => self.set_active(m, name, Active::Inactive) }
     }
 
@@ -289,57 +303,58 @@ impl Manager {
         self.units.values().filter(|unit| !unit.socket.busy).flat_map(|unit| unit.socket.descriptors.iter().map(|(descriptor, _)| *descriptor))
     }
 
-    /// Something has come in on a listening descriptor.
+    /// Something has come in on a listening descriptor. This takes one connection, so that whoever calls it looks again
+    /// before the next one.
     pub fn incoming(&mut self, m: &mut dyn Machine, descriptor: i32) {
         if self.stopping { return; }
         let is_it = |unit: &crate::manager::Unit| !unit.socket.busy && unit.socket.descriptors.iter().any(|(known, _)| *known == descriptor);
-        let Some((name, def)) = self.units.iter().find(|(_, unit)| is_it(unit)).map(|(name, unit)| (name.clone(), unit.def.clone())) else { return };
+        let Some((name, unit)) = self.units.iter_mut().find(|(_, unit)| is_it(unit)) else { return };
+        let (name, def, run) = (name.clone(), unit.def.clone(), &mut unit.socket);
         let Body::Socket(socket) = &def.body else { return };
         let now = m.now();
-        for _ in 0..if socket.accept { ACCEPTS } else { 1 } {
-            let taken = if socket.accept {
-                match m.accept(descriptor) { Some(connection) => Some(connection), None => return }
-            } else {
-                None
-            };
-            let burst = (socket.limit_burst.unwrap_or(if socket.accept { 200 } else { 20 }) as usize).min(TRIGGERS);
-            let Some(unit) = self.units.get_mut(&name) else { return };
-            let run = &mut unit.socket;
-            run.triggers.retain(|&at| now.saturating_sub(at) < socket.limit_interval);
-            if burst > 0 && socket.limit_interval > 0 && run.triggers.len() >= burst {
-                if let Some(taken) = taken { m.close(&[taken.descriptor]); }
-                m.log(&name, &format!("{name}: Trigger limit hit, refusing further activation."));
-                return self.drop_socket(m, &name, Some(Outcome::TriggerLimit));
-            }
-            if burst > 0 { run.triggers.push_back(now); }
-            let Some(taken) = taken else {
-                run.busy = true;
-                let Some(target) = &socket.service else { return };
-                if let Err(why) = self.ask(m, target, Kind::Start, Mode::Replace, None) {
-                    m.log(&name, &format!("{name}: Failed to queue service startup job: {}", why.text));
-                    self.drop_socket(m, &name, Some(Outcome::Resources));
-                }
-                return;
-            };
-            let count = run.accepted;
-            run.accepted += 1;
-            if self.connections(&name) >= socket.connections {
-                m.log(&name, &format!("{name}: Too many incoming connections ({}), dropping connection.", socket.connections));
-                m.close(&[taken.descriptor]);
-                if let Some(unit) = self.units.get_mut(&name) { unit.socket.refused += 1; }
-                continue;
-            }
-            // Brackets of an IPv6 address are no part of a name.
-            let peer: String = taken.peer.chars().map(|c| if c.is_ascii_alphanumeric() || ":-_.".contains(c) { c.to_string() } else { escape(c.to_string().as_bytes()) }).collect();
-            let instance = Name::new(&format!("{}@{count}-{peer}.service", def.name.stem()));
-            let started = match instance {
-                Some(instance) => self.connect(m, &name, instance.as_str(), &taken.description, taken.environment, taken.descriptor),
-                None => Err(Refusal { code: "name", text: "the name of the instance is too long".into() }),
-            };
-            if let Err(why) = started {
+        let taken = if run.accept {
+            match m.accept(descriptor) { Some(connection) => Some(connection), None => return }
+        } else {
+            None
+        };
+        let burst = (socket.limit_burst.unwrap_or(if run.accept { 200 } else { 20 }) as usize).min(TRIGGERS);
+        run.triggers.retain(|&at| now.saturating_sub(at) < socket.limit_interval);
+        if burst > 0 && socket.limit_interval > 0 && run.triggers.len() >= burst {
+            if let Some(taken) = taken { m.close(&[taken.descriptor]); }
+            m.log(&name, &format!("{name}: Trigger limit hit, refusing further activation."));
+            return self.drop_socket(m, &name, Some(Outcome::TriggerLimit));
+        }
+        if burst > 0 { run.triggers.push_back(now); }
+        let Some(taken) = taken else {
+            run.busy = true;
+            let Some(target) = &socket.service else { return };
+            let result = self.ask(m, target, Kind::Start, Mode::Replace, None);
+            let job = self.unit(target).and_then(|unit| unit.job);
+            if let Some(unit) = self.units.get_mut(&name) { unit.socket.asked = job; }
+            if let Err(why) = result {
                 m.log(&name, &format!("{name}: Failed to queue service startup job: {}", why.text));
-                m.close(&[taken.descriptor]);
+                self.drop_socket(m, &name, Some(Outcome::Resources));
             }
+            return;
+        };
+        let count = run.accepted;
+        run.accepted += 1;
+        if self.connections(&name) >= socket.connections {
+            m.log(&name, &format!("{name}: Too many incoming connections ({}), dropping connection.", socket.connections));
+            m.close(&[taken.descriptor]);
+            if let Some(unit) = self.units.get_mut(&name) { unit.socket.refused += 1; }
+            return;
+        }
+        // Brackets of an IPv6 address are no part of a name.
+        let peer: String = taken.peer.chars().map(|c| if c.is_ascii_alphanumeric() || ":-_.".contains(c) { c.to_string() } else { escape(c.to_string().as_bytes()) }).collect();
+        let instance = Name::new(&format!("{}@{count}-{peer}.service", def.name.stem()));
+        let started = match instance {
+            Some(instance) => self.connect(m, &name, instance.as_str(), &taken.description, taken.environment, taken.descriptor),
+            None => Err(Refusal { code: "name", text: "the name of the instance is too long".into() }),
+        };
+        if let Err(why) = started {
+            m.log(&name, &format!("{name}: Failed to queue service startup job: {}", why.text));
+            m.close(&[taken.descriptor]);
         }
     }
 

@@ -119,6 +119,8 @@ fn each_type_is_up_at_its_own_time() {
         ("simple.service", "[Service]\nExecStart=/p/missing"),
         ("notify.service", "[Service]\nType=notify\nExecStart=/p/ready 300\nExecStartPost=/p/run 100\nExecReload=/p/run 20\nTimeoutStartSec=2"),
         ("mute.service", "[Service]\nType=notify\nExecStart=/p/stay\nTimeoutStartSec=2"),
+        ("hands-on.service", "[Unit]\nPropagatesReloadTo=plain.service\n[Service]\nExecStart=/p/stay\nExecReload=/p/run 1"),
+        ("plain.service", "[Service]\nExecStart=/p/stay"),
         ("early.service", "[Service]\nType=notify\nExecStart=/p/run 5"),
         ("fork.service", "[Service]\nType=forking\nPIDFile=/run/f.pid\nExecStart=/p/fork 50 /run/f.pid"),
         ("nofile.service", "[Service]\nType=forking\nPIDFile=/run/g.pid\nExecStart=/p/fork 50 /run/other\nTimeoutStartSec=1"),
@@ -151,6 +153,9 @@ fn each_type_is_up_at_its_own_time() {
     assert_eq!(world.state("notify.service"), "reloading/reload success");
     world.go(50);
     assert_eq!(world.state("notify.service"), "active/running success");
+    world.ask("start hands-on.service plain.service", 5);
+    assert_eq!(world.ask("reload hands-on.service", 5), "job hands-on.service reload done success\nok\n");
+    assert!(world.units.jobs.is_empty(), "{:?}", world.units.jobs);
     assert!(world.ask("start dynamic.service", 5).starts_with("refused dynamic.service bad-setting"));
     assert!(world.said("DynamicUser= is not done here"));
     assert!(world.said("cond.service skipped, unmet condition check ConditionPathExists=/nope"));
@@ -241,7 +246,10 @@ fn sockets() {
 
     world.ask("start t.socket", 10);
     world.m.waiting = 3;
-    world.units.incoming(&mut world.m, 50);
+    for left in [2, 1, 0] {
+        world.units.incoming(&mut world.m, 50);
+        assert_eq!(world.m.waiting, left);
+    }
     world.go(10);
     assert_eq!(world.state("t@0-127.0.0.1:7-127.0.0.1:9.service"), "active/running success");
     assert_eq!(world.state("t@2-127.0.0.1:7-127.0.0.1:9.service"), "none");

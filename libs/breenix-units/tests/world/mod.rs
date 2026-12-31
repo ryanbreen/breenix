@@ -7,7 +7,7 @@ use std::{
 };
 
 use breenix_units::{
-    load::{look, Found, Loader},
+    load::{answer, look, Found, Loader},
     manager::{Connection, Exit, Launch, Level, Machine, Manager, Table},
     span::{MS, SECOND},
     unit::{Condition, Socket},
@@ -246,8 +246,8 @@ impl World {
 
 /// A look at the folders as init gets it from another process.
 fn found(root: &std::path::Path) -> Found {
-    let bytes = look(root).to_bytes();
-    assert!(Found::from_bytes(&bytes[..bytes.len() - 1]).is_none());
+    let bytes = answer(look(root));
+    assert!(Found::from_bytes(&bytes[..bytes.len() - 1]).is_err());
     Found::from_bytes(&bytes).unwrap()
 }
 

@@ -15,13 +15,18 @@ makes a unit for each NAME@WORD.service.
 init reads them once when the system starts, after its first services have begun, and again when root asks it to, or asks
 for the start of a unit that no file described before. What runs goes on. A changed file counts from the next
 daemon\-reload on. Another process does the reading, for up to 5 seconds at the start of the system and 30 seconds later.
-If it takes longer, init says so in its log and goes on with what it has. A line that init does not know is passed over,
+It takes in up to 32,768 units, drop\-ins, and links, and up to 24 MiB in all. If there is more, or if it takes longer,
+init says so in its log and goes on with what it has. A line that init does not know is passed over,
 and one it cannot read makes that unit alone impossible to start. Both are in /var/log/init.log.
 .SS Jobs
 A start that needs two units which conflict is refused, with the names of both. A unit that is only wanted is left out of
-the start instead, and the log says why. RestartSec=infinity means that the service does not start again by itself. Once
-the system goes down, nothing starts any more. A time of OnCalendar that goes by while the machine sleeps counts once, when it
-wakes.
+the start instead, and the log says why.
+.PP
+A start that fails is over at once for whoever waits for it, and a unit that requires the service does not start, also
+when Restart tries the service again after its pause. Only a unit that names it in both Requisite and After waits for that
+next try. Whoever stops a service that is ending or waiting for its next start keeps it down. RestartSec=infinity means
+that the service does not start again by itself. Once the system goes down, nothing starts any more. A time of OnCalendar
+that goes by while the machine sleeps counts once, when it wakes.
 .SS The services of init's table
 Those of
 .BR services (5)
@@ -43,9 +48,14 @@ It goes to /var/log/NAME.log, as that of the other services does, and
 shows it. The services of the connections of one socket have one log together. init reads up to 16 pipes of one unit at
 once, and closes the oldest when there are more.
 .SS Sockets
-A socket with Accept=yes is init's alone. A service that names it in Sockets= does not get it, and the log says so. init
-walks to the folder of a socket, a FIFO, or a link of Symlinks= from the root, and makes nothing there if the way leads
-over a link that somebody other than root could have made, or to a share.
+A socket with Accept=yes is init's alone. A service that names it in Sockets= does not get it, and the log says so. When
+Accept is another one after a daemon\-reload, init closes the socket and makes it anew right away. As with any start of a
+socket, that fails if the address is still in use, or if the one service of a socket without Accept runs already. A socket
+also closes when a start that it asked for is one more than StartLimitBurst of its service allows, and listens again once
+it is started.
+.PP
+init walks to the folder of a socket, a FIFO, or a link of Symlinks= from the root, and makes and removes nothing there if
+the way leads over a link that somebody other than root could have made, or to a share. It opens no folder of a share.
 .SS Folders
 Each path of BindPaths, TemporaryFileSystem, InaccessiblePaths, ReadOnlyPaths, and ReadWritePaths is followed through its links
 once, inside RootDirectory if there is one. The outer folders are mounted first, so that a folder can be bound into an empty file

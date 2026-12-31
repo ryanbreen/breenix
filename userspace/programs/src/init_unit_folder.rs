@@ -3,6 +3,7 @@
 //! Such a folder can be a service's own, and a service that is broken into could put a link in its place while init is
 //! at work. So init walks to it from the root by open folders, and what it does there goes by the open folder that it
 //! found. A link on the way counts only when root owns it, in a folder where nobody else can put another in its place.
+//! No folder of a share is opened: its server can be slow or gone, and init would wait for it.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::io::{Error, ErrorKind, Result};
@@ -53,8 +54,10 @@ fn joined(way: &[(std::fs::File, OsString)]) -> PathBuf {
 }
 
 impl Place {
-    /// Where an absolute path leads to. Folders that are missing are made with this mode, if there is one.
-    pub fn find(path: &str, make: Option<u32>) -> Result<Self> {
+    /// Where an absolute path leads to. Folders that are missing are made with this mode, if there is one. `is_shared`
+    /// says whether a path without links is on a share, where the way ends.
+    pub fn find(path: &str, make: Option<u32>, is_shared: &dyn Fn(&Path) -> bool) -> Result<Self> {
+        let open_to = |path: &Path| if is_shared(path) { Err(Error::other(format!("{} is on a share, where no socket can be", path.display()))) } else { Ok(()) };
         let path = Path::new(path);
         let (Some(around), Some(name)) = (path.parent(), path.file_name()) else { return Err(Error::from_raw_os_error(22)) };
         let mut way = vec![(held(-100i64 as u64, OsStr::new("/"))?, OsString::new())];
@@ -66,6 +69,7 @@ impl Place {
                 continue;
             }
             let Some((folder, _)) = way.last() else { break };
+            open_to(&joined(&way).join(&part))?;
             let at = folder.as_raw_fd() as u64;
             let title = CString::new(part.as_bytes())?;
             let next = match (held(at, &part), make) {
@@ -98,6 +102,7 @@ impl Place {
         let mut fixed = true;
         for (folder, _) in &way { fixed &= is_roots(folder)?; }
         let whole = joined(&way).join(name);
+        open_to(&whole)?;
         let Some((folder, _)) = way.pop() else { return Err(Error::from_raw_os_error(2)) };
         Ok(Self { folder, name: CString::new(name.as_bytes())?, fixed: fixed.then_some(whole) })
     }

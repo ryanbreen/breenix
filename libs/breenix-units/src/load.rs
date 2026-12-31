@@ -30,6 +30,10 @@ const FILE: u64 = 1 << 20;
 const DROPINS: usize = 64;
 /// All files together. Those of a whole distribution are far below one of these megabytes.
 const ALL: usize = 16 << 20;
+/// The most that one look tells: so many names, drop-ins, and links in the folders `NAME.wants` and their like, and so
+/// many bytes. init reads no more bytes than these, whoever sends them.
+const ENTRIES: usize = 32_768;
+pub const ANSWER: usize = 24 << 20;
 
 /// The targets that are there without a file: the name, and what a file of it would say. A file of the same name
 /// goes before it.
@@ -156,9 +160,28 @@ fn units_below(root: &Path) -> Option<Units> {
     Units::new((root != Path::new("/")).then_some(root), Scope::System).ok()
 }
 
-/// Read all unit files of the system below `root`. This takes as long as the disk does.
-pub fn look(root: &Path) -> Found {
+/// What a look has found so far, against its limits.
+struct Count {
+    entries: usize,
+    bytes: usize,
+}
+
+impl Count {
+    fn add(&mut self, entries: usize, bytes: usize) -> Result<(), String> {
+        self.entries += entries;
+        // `to_bytes` has less than 64 bytes of its own around each of these.
+        self.bytes += bytes + 64;
+        if self.entries > ENTRIES { return Err(format!("there are more than {ENTRIES} units, drop-ins, and links")); }
+        if self.bytes > ANSWER { return Err(format!("they are more than {ANSWER} bytes together")); }
+        Ok(())
+    }
+}
+
+/// Read all unit files of the system below `root`. This takes as long as the disk does. Beyond its limits a look has no
+/// result, but the reason.
+pub fn look(root: &Path) -> Result<Found, String> {
     let mut found = Found::default();
+    let mut count = Count { entries: 0, bytes: 64 };
     // A link to one of init's own targets leads nowhere, and still says which one.
     let link = FOLDERS.iter().find_map(|folder| fs::read_link(root.join(&folder[1..]).join("default.target")).ok());
     let chosen = link.as_deref().and_then(Path::file_name).and_then(|name| TARGETS.iter().find(|(known, _)| name == *known));
@@ -168,19 +191,24 @@ pub fn look(root: &Path) -> Found {
         for entry in fs::read_dir(root.join(&folder[1..])).into_iter().flatten().flatten() {
             let Ok(name) = entry.file_name().into_string() else { continue };
             let Some((unit, dep)) = HOOKS.into_iter().find_map(|(end, dep)| Some((name.strip_suffix(end)?, dep))) else {
-                names.extend(Name::new(name.strip_suffix(".d").unwrap_or(&name)));
+                if let Some(name) = Name::new(name.strip_suffix(".d").unwrap_or(&name)) {
+                    count.add(usize::from(!names.contains(&name)), name.as_str().len())?;
+                    names.insert(name);
+                }
                 continue;
             };
             for link in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
                 // A link that leads to nothing on purpose takes one of the vendor's away.
                 let masked = fs::read_link(link.path()).is_ok_and(|to| to == Path::new("/dev/null"));
                 let name = link.file_name().into_string().ok().filter(|name| Name::new(name).is_some_and(|name| !name.is_template()));
-                if let Some(name) = name.filter(|_| !masked) { found.hooks.entry(unit.into()).or_default().push((dep, name)); }
+                let Some(name) = name.filter(|_| !masked) else { continue };
+                count.add(1, unit.len() + name.len())?;
+                found.hooks.entry(unit.into()).or_default().push((dep, name));
             }
         }
     }
     // Most machines have no unit files, and then nothing else is looked for.
-    let Some(units) = Some(names).filter(|names| !names.is_empty()).and_then(|names| Some((units_below(root)?, names))) else { return found };
+    let Some(units) = Some(names).filter(|names| !names.is_empty()).and_then(|names| Some((units_below(root)?, names))) else { return Ok(found) };
     let (units, names) = units;
     let mut size = 0;
     for name in names {
@@ -193,15 +221,18 @@ pub fn look(root: &Path) -> Found {
         let mut dropins: Vec<PathBuf> = units.dropins(&name).iter().map(|path| below(root, path)).collect();
         dropins.truncate(DROPINS);
         let own = match &file { File::There(path) => Some(path), _ => None };
+        count.add(0, match &file { File::There(path) => path.as_os_str().len(), File::Wrong(why) => why.len(), _ => 0 })?;
+        for path in &dropins { count.add(1, path.as_os_str().len())?; }
         for path in own.into_iter().chain(&dropins) {
             if found.texts.contains_key(path) { continue; }
             let text = if size > ALL { Err(format!("{}: the unit files are more than {ALL} bytes together", path.display())) } else { read(root, path) };
             size += text.as_ref().map_or(0, |text| text.bytes.len());
+            count.add(0, path.as_os_str().len() + text.as_ref().map_or_else(String::len, |text| text.bytes.len()))?;
             found.texts.insert(path.clone(), text);
         }
         found.names.insert(name.to_string(), (file, dropins));
     }
-    found
+    Ok(found)
 }
 
 /// A path of the system as this process sees it.
@@ -235,6 +266,11 @@ fn put(out: &mut Vec<u8>, word: &[u8]) {
     out.extend(word);
 }
 
+/// What a look has to tell, for the process that asked for it.
+pub fn answer(look: Result<Found, String>) -> Vec<u8> {
+    look.map_or_else(|why| { let mut out = Vec::new(); put(&mut out, b"refused"); put(&mut out, why.as_bytes()); out }, |found| found.to_bytes())
+}
+
 impl Found {
     /// The folders have a unit, or something that changes one.
     pub fn any(&self) -> bool {
@@ -242,7 +278,7 @@ impl Found {
     }
 
     /// As one process tells it to another.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         let number = |out: &mut Vec<u8>, number: u64| put(out, &number.to_le_bytes());
         if let Some(name) = &self.default { put(&mut out, b"default"); put(&mut out, name.as_bytes()); }
@@ -283,8 +319,14 @@ impl Found {
         out
     }
 
-    /// The other end of `to_bytes`. None for what is not whole.
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    /// The other end of `answer`: what was found, or why there is nothing.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut words = Words(bytes);
+        if let (Some(b"refused"), Some(why)) = (words.next(), words.text()) { return Err(why); }
+        Self::whole(bytes).ok_or_else(|| "the process that reads them ended early".into())
+    }
+
+    fn whole(bytes: &[u8]) -> Option<Self> {
         let (mut found, mut words) = (Self::default(), Words(bytes));
         loop {
             match words.next()? {
@@ -334,7 +376,7 @@ impl Loader {
     }
 
     /// The folders as they are now, for a process that may wait.
-    pub fn look(&self) -> Found {
+    pub fn look(&self) -> Result<Found, String> {
         look(&self.root)
     }
 
