@@ -19,6 +19,8 @@
 //!   (`docs/console/contract.md` section 3)
 //! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
 //! - `/dev/net/tun` - A program's end of a tunnel device (`docs/networking.md`)
+//! - `/dev/hidraw0` .. - The USB HID devices that are no keyboard and no mouse, while
+//!   they are plugged in (`docs/devices/hidraw.md`)
 //! - `/dev/sound` - Samples to play, where there is a sound device (`docs/devices/sound.md`)
 //! - `/dev/host-clipboard` - The clipboard of the host, where it shares it
 //!   (`docs/gui/shared-clipboard.md`)
@@ -100,6 +102,7 @@ impl DeviceType {
         }
         let name = match self {
             DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => "", // Named above.
+            DeviceType::HidRaw(n) => return entries::NodeName::hidraw(*n),
             DeviceType::LoopControl => "loop-control",
             DeviceType::Null => "null",
             DeviceType::Random => "random",
@@ -170,7 +173,7 @@ impl DeviceType {
             DeviceType::Kmsg => (kmsg::MODE, 0),
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
             DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
-            | DeviceType::HostClipboard => (0o600, 0),
+            | DeviceType::HostClipboard | DeviceType::HidRaw(_) => (0o600, 0),
             DeviceType::Tty0 => (0o600, TTY_GID),
             DeviceType::Vt(n) => return vt_attrs(usize::from(*n)),
             DeviceType::Seat => return seat::attrs(),
@@ -313,6 +316,19 @@ pub fn init() {
     crate::fs::vfs::mount::mount("/dev", "devfs");
 }
 
+/// A device was plugged in: it has a node until `remove`.
+pub fn add(device: DeviceType, major: u32, minor: u32) -> Result<(), i32> {
+    let mut devfs = DEVFS.lock();
+    devfs.devices.try_reserve(1).map_err(|_| crate::syscall::errno::ENOMEM)?;
+    devfs.devices.push(DeviceNode::new(device, major, minor));
+    Ok(())
+}
+
+/// The device was pulled out.
+pub fn remove(device: DeviceType) {
+    DEVFS.lock().devices.retain(|node| node.device_type != device);
+}
+
 /// Look up a device by path (without /dev/ prefix)
 pub fn lookup(name: &str) -> Option<DeviceNode> {
     let devfs = DEVFS.lock();
@@ -413,7 +429,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound
-        | DeviceType::HostClipboard | DeviceType::Tunnel => Err(-22),
+        | DeviceType::HostClipboard | DeviceType::Tunnel | DeviceType::HidRaw(_) => Err(-22),
         DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
         DeviceType::Rtc => Err(-22), // Its interrupts belong to an open description (`time::rtc_tick`).
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
@@ -450,7 +466,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => Err(crate::syscall::errno::ENXIO),
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::Sound
-        | DeviceType::HostClipboard | DeviceType::LoopControl | DeviceType::Tunnel => Err(22),
+        | DeviceType::HostClipboard | DeviceType::LoopControl | DeviceType::Tunnel | DeviceType::HidRaw(_) => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())

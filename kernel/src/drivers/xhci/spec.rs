@@ -322,6 +322,11 @@ pub fn normal_in(buffer: u64, length: u32) -> Trb {
     Trb::new(1, buffer, length, (1 << 2) | (1 << 5))
 }
 
+/// Normal TRB for an interrupt-OUT TD: interrupt on completion.
+pub fn normal_out(buffer: u64, length: u32) -> Trb {
+    Trb::new(1, buffer, length, 1 << 5)
+}
+
 // Command TRBs (6.4.3): Slot ID bits 31:24, Endpoint ID bits 20:16.
 pub fn disable_slot(slot: u8) -> Trb {
     Trb::new(10, 0, 0, (slot as u32) << 24)
@@ -373,6 +378,13 @@ pub fn interrupt_in_context(interval: u8, max_packet: u16, burst: u8, ring: u64)
         (ring >> 32) as u32,
         max_packet as u32 | (esit & 0xffff) << 16,
     ]
+}
+
+/// `interrupt_in_context` for an Interrupt OUT endpoint, EP Type 3 (table 6-9).
+pub fn interrupt_out_context(interval: u8, max_packet: u16, burst: u8, ring: u64) -> [u32; 5] {
+    let mut context = interrupt_in_context(interval, max_packet, burst, ring);
+    context[1] = context[1] & !(7 << 3) | 3 << 3;
+    context
 }
 
 pub fn packet_size(speed: u64, encoded: u8) -> Result<u16, &'static str> {
@@ -538,6 +550,11 @@ mod tests {
         assert_eq!(
             interrupt_in_context(6, 8, 0, 0x1_2345_6000),
             [0x0006_0000, 0x0008_003e, 0x2345_6001, 1, 0x0008_0008]
+        );
+        // EP Type 3 is Interrupt OUT (table 6-9). The other fields are the same.
+        assert_eq!(
+            interrupt_out_context(6, 8, 0, 0x1_2345_6000),
+            [0x0006_0000, 0x0008_001e, 0x2345_6001, 1, 0x0008_0008]
         );
         // A high-bandwidth endpoint: Max Burst and the ESIT payload follow it.
         assert_eq!(interrupt_in_context(3, 1024, 2, 0)[1] >> 8 & 0xff, 2);

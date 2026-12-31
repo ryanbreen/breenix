@@ -22,6 +22,7 @@ mod firmware;
 pub use firmware::set_rsdp as set_firmware_rsdp;
 mod platform;
 mod pointer;
+mod raw;
 #[cfg(target_arch = "aarch64")]
 pub use platform::get_irq;
 pub use pointer::describe as describe_pointers;
@@ -123,6 +124,14 @@ static CONSOLE_READY: crate::task::completion::Completion = crate::task::complet
 /// keyboard report (a switch to a terminal with other locks), so the worker
 /// sends attached keyboards their LEDs (`keyboard::sync_leds`).
 static LEDS: AtomicBool = AtomicBool::new(false);
+
+/// A thread-context request: a program wrote a report for a device (`raw`).
+static REPORTS: AtomicBool = AtomicBool::new(false);
+
+/// `drivers::hidraw` has reports for its devices.
+pub fn reports_wait() {
+    request(&REPORTS);
+}
 
 /// A thread-context request: the pointer replay control has a report for the
 /// worker (`pointer::replay`, measurement kernels only).
@@ -300,6 +309,14 @@ impl Dma {
         assert!(offset < self.bytes);
         unsafe { write_volatile((self.virt + offset) as *mut u8, value) }
         platform::clean(self.virt + offset, 1);
+    }
+    fn write(&self, offset: usize, bytes: &[u8]) {
+        assert!(offset + bytes.len() <= self.bytes);
+        for (i, byte) in bytes.iter().enumerate() {
+            // SAFETY: the range is inside the DMA buffer.
+            unsafe { write_volatile((self.virt + offset + i) as *mut u8, *byte) }
+        }
+        platform::clean(self.virt + offset, bytes.len());
     }
     /// Return the frames. Only for memory the controller no longer owns: a
     /// device's, after its Disable Slot command completed (4.6.4).
@@ -703,6 +720,8 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
     };
     let result = controller.run(scratchpads);
     if result.is_err() {
+        // Nobody serves them any more.
+        crate::drivers::hidraw::devices().iter().flatten().for_each(|device| device.pull_out());
         // Stop the failed controller; Dma retains its pages if the halt fails.
         wr(
             controller.op,
@@ -872,7 +891,7 @@ impl Controller {
         wr(self.ir, IMAN, 3);
         wr(self.op, USBCMD, RUN | INTE);
         until(self.op, USBSTS, HALTED, 0, SECOND)?;
-        log::info!("[xhci] running: scratchpads={scratchpads} context={} page=4096 MSI={vector:#x} INTx-disabled", self.contexts.stride);
+        log::info!("[xhci] running: scratchpads={scratchpads} context={} page=4096 interrupt={vector:#x}", self.contexts.stride);
         // 4.3 / 5.4.8.1: explicitly power each root port before the census.
         // PP is read-only one when per-port power switching is absent.
         for port in 1..=self.ports {
@@ -993,6 +1012,7 @@ impl Controller {
             requests
                 && (CONSOLE_START.load(Ordering::SeqCst)
                     || LEDS.load(Ordering::SeqCst)
+                    || REPORTS.load(Ordering::SeqCst)
                     || replay_requested()
                     || suite_replay::pending())
         };

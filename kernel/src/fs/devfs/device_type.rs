@@ -45,6 +45,8 @@ pub enum DeviceType {
     Rtc,
     /// /dev/net/tun - a program's end of a tunnel device (`crate::net::tunnel`)
     Tunnel,
+    /// /dev/hidraw<N> - a USB HID device's own reports (`crate::drivers::hidraw`)
+    HidRaw(u8),
     /// /dev/seat0 - the console seat, whose owner the display, the input
     /// event reader and sound admit (`seat`)
     Seat,
@@ -134,6 +136,7 @@ impl DeviceType {
             DeviceType::Sound => 55,
             DeviceType::HostClipboard => 56,
             DeviceType::Tunnel => 57,
+            DeviceType::HidRaw(n) => 60 + *n as u64,
             DeviceType::Ptmx => 7,
             DeviceType::Tty0 => 8,
             DeviceType::Vt(n) => 10 + *n as u64,

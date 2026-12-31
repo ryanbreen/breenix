@@ -1,4 +1,4 @@
-//! USB HID boot keyboard for the x86-metal console.
+//! USB HID: the boot keyboard, pointers, and what programs may read themselves.
 //!
 //! Source authority: HID 1.11 (boot protocol, class requests, Appendices B,
 //! C and F), the HID Usage Tables' Keyboard/Keypad page and USB 2.0 chapter
@@ -10,6 +10,7 @@
 
 pub mod interface;
 pub mod pointer;
+pub mod raw;
 pub mod report;
 
 /// Nonempty USB boot-keyboard reports observed by the production completion path.

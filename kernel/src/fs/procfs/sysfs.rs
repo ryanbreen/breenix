@@ -143,6 +143,25 @@ impl Facts for Live {
             });
         });
     }
+
+    fn hid_devices(&self, each: &mut dyn FnMut(&layout::HidDevice<'_>)) -> Result<(), i32> {
+        use crate::drivers::hidraw;
+        for device in hidraw::devices().iter().flatten() {
+            let about = &device.about;
+            each(&layout::HidDevice {
+                instance: device.instance,
+                major: hidraw::MAJOR,
+                minor: device.number,
+                vendor: about.vendor,
+                product: about.product,
+                name: &about.name,
+                place: &about.place().map_err(|errno| -errno)?,
+                serial: &about.serial,
+                descriptor: &about.descriptor,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The node `path` names.
@@ -173,6 +192,9 @@ pub fn list(path: &str) -> Option<Result<Vec<String>, i32>> {
 }
 
 pub fn read(node: Node) -> Result<Vec<u8>, i32> {
+    if let Some(bytes) = node.bytes(&Live) {
+        return bytes;
+    }
     let mut out = Text::default();
     node.read(&Live, &mut out)?;
     Ok(out.finish().into_bytes())

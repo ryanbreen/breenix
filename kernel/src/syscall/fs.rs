@@ -3154,6 +3154,14 @@ fn handle_devfs_open(
             Err(e) => SyscallResult::Err(e),
         };
     }
+    if let devfs::DeviceType::HidRaw(number) = device.device_type {
+        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
+        return match crate::drivers::hidraw::File::open(number, admission) {
+            Ok(object) => install_object(object, flags, namespace_node, reserved, opened),
+            Err(e) => SyscallResult::Err(e),
+        };
+    }
     if !cred.may(device.device_type.attrs(), wanted) {
         return SyscallResult::Err(13); // EACCES
     }

@@ -21,6 +21,7 @@ mod fw_cfg_names;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod pc_reset;
 pub mod hid_boot;
+pub mod hidraw;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;
 pub mod pci;

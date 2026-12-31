@@ -172,6 +172,7 @@ pub fn recv(
 mod fail_alloc;
 
 #[cfg(test)]
+#[allow(dead_code)] // The checks here damage packets, and make none.
 #[path = "../../test-support/damage.rs"]
 mod damage;
 #[cfg(test)]

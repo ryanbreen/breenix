@@ -91,6 +91,8 @@ mod completion_timing;
 use quota::{Charge, Quota, QuotaCharge};
 use staging::Staging;
 mod arch;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use arch::qemu_virt_intx;
 use arch as platform_config;
 pub mod arch_rules;
 #[path = "gk208/dma_policy.rs"]

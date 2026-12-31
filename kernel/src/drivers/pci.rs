@@ -939,6 +939,9 @@ fn probe_device(bus: u8, device: u8, function: u8) -> Option<Device> {
     // (class=0x0C, subclass=0x03). On Parallels, the BAR disable/re-enable
     // from sizing corrupts the vxHC's internal USB emulation state.
     let skip_xhci_sizing = class_code == 0x0C && subclass == 0x03;
+    // QEMU's ARM64 machine has no firmware that gave it an address (`assign_bars`).
+    #[cfg(target_arch = "aarch64")]
+    let skip_xhci_sizing = skip_xhci_sizing && !crate::platform_config::is_qemu();
     let mut bars = [Bar::empty(); 6];
     let mut bar_index = 0;
     while bar_index < 6 {

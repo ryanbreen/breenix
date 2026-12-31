@@ -1037,6 +1037,9 @@ name = "console_fatal_mark_structure"
 name = "held_console_writers_structure"
 
 [[test]]
+name = "hidraw_shape"
+
+[[test]]
 name = "timer_overruns"
 
 [[test]]

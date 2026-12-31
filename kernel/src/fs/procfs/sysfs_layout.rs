@@ -36,6 +36,7 @@
 //!   sysfs-devices-power document, a device that cannot wake the system from
 //!   a sleep state has no `power/wakeup` file; Breenix has no sleep states.
 //! - The block devices: `sysfs_block.rs`. The network interfaces: `sysfs_net.rs`.
+//!   The HID devices that programs read themselves: `sysfs_hid.rs`.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
@@ -58,6 +59,9 @@ pub use block::{Attached, Device as BlockDevice, Number as BlockNumber, Storage}
 #[path = "sysfs_net.rs"]
 mod net;
 pub use net::{Interface, Net, Tunnel};
+#[path = "sysfs_hid.rs"]
+mod hid;
+pub use hid::{Device as HidDevice, Hid};
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
@@ -153,6 +157,7 @@ pub enum Node {
     RtcFile(RtcFile),
     Storage(Storage),
     Net(Net),
+    Hid(Hid),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +228,8 @@ pub trait Facts {
     fn block_devices(&self, each: &mut dyn FnMut(&BlockDevice<'_>)) -> Result<(), i32>;
     /// Each network interface.
     fn interfaces(&self, each: &mut dyn FnMut(&Interface<'_>));
+    /// Each HID device that has a `/dev/hidrawN`.
+    fn hid_devices(&self, each: &mut dyn FnMut(&HidDevice<'_>)) -> Result<(), i32>;
 }
 
 const CPU_LISTS: [(&str, CpuList); 5] = [
@@ -328,10 +335,13 @@ impl Node {
                 | Self::Rtc
         ) || matches!(self, Self::Storage(storage) if storage.directory())
             || matches!(self, Self::Net(net) if net.directory())
+            || matches!(self, Self::Hid(hid) if hid.directory())
     }
 
     pub fn link(self) -> bool {
-        matches!(self, Self::Storage(storage) if storage.link()) || matches!(self, Self::Net(net) if net.link())
+        matches!(self, Self::Storage(storage) if storage.link())
+            || matches!(self, Self::Net(net) if net.link())
+            || matches!(self, Self::Hid(hid) if hid.link())
     }
 
     /// Where a link leads, from the directory it is in.
@@ -339,6 +349,7 @@ impl Node {
         match self {
             Self::Storage(storage) => storage.target(facts),
             Self::Net(net) => net.target(facts),
+            Self::Hid(hid) => hid.target(facts),
             _ => Err(ENOENT),
         }
     }
@@ -391,6 +402,7 @@ impl Node {
             Self::TransparentFile(file) => 0x700 + file as u64,
             Self::Storage(storage) => storage.inode(),
             Self::Net(net) => net.inode(),
+            Self::Hid(hid) => hid.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
@@ -418,6 +430,9 @@ impl Node {
             (Devices, "net") => Some(Net(net::Net::Cards)),
             (Devices, "virtual") => Some(Net(net::Net::Virtual)),
             (Net(net), _) => net.child(name, facts).map(Net),
+            (Class, "hidraw") => Some(Hid(hid::Hid::Class)),
+            (Devices, "hid") => Some(Hid(hid::Hid::Devices)),
+            (Hid(hid), _) => hid.child(name, facts).map(Hid),
             (Class, "watchdog") => Some(WatchdogClass),
             (WatchdogClass, "watchdog0") => Some(Watchdog),
             (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
@@ -477,6 +492,7 @@ impl Node {
                 push(format_args!("rtc"))?;
                 push(format_args!("block"))?;
                 push(format_args!("net"))?;
+                push(format_args!("hidraw"))?;
             }
             Node::RtcClass => {
                 if facts.rtc().is_some() {
@@ -499,9 +515,11 @@ impl Node {
                 push(format_args!("block"))?;
                 push(format_args!("net"))?;
                 push(format_args!("virtual"))?;
+                push(format_args!("hid"))?;
             }
             Node::Storage(storage) => storage.list(facts, &mut push)?,
             Node::Net(net) => net.list(facts, &mut push)?,
+            Node::Hid(hid) => hid.list(facts, &mut push)?,
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
@@ -572,6 +590,11 @@ impl Node {
         Ok(names)
     }
 
+    /// The contents of a file that is no text. The others have `read`.
+    pub fn bytes(self, facts: &dyn Facts) -> Option<Result<Vec<u8>, i32>> {
+        if let Self::Hid(hid) = self { hid.bytes(facts) } else { None }
+    }
+
     /// A file's contents; EISDIR for a directory.
     pub fn read(self, facts: &dyn Facts, out: &mut dyn Write) -> Result<(), i32> {
         let line = |out: &mut dyn Write, args: fmt::Arguments<'_>| -> Result<(), i32> {
@@ -607,6 +630,7 @@ impl Node {
             },
             Node::Storage(storage) => storage.read(facts, out),
             Node::Net(net) => net.read(facts, out),
+            Node::Hid(hid) => hid.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
             // The one clock that the time of day and the monotonic time are read from.
             Node::Clock(_) => line(out, format_args!("{CLOCK}")),

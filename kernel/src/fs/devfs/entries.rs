@@ -63,6 +63,10 @@ impl NodeName {
         Self::build(format_args!("loop{number}p{part}"))
     }
 
+    pub fn hidraw(number: u8) -> Self {
+        Self::build(format_args!("hidraw{number}"))
+    }
+
     fn build(name: core::fmt::Arguments<'_>) -> Self {
         struct Out([u8; NodeName::BUILT], usize);
         impl core::fmt::Write for Out {

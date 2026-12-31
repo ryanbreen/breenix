@@ -178,6 +178,41 @@ pub fn pointers(
     Ok(())
 }
 
+/// An interface's interrupt-OUT endpoint, which takes its output reports (HID 1.11 4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub endpoint: u8,
+    pub max_packet: u16,
+    pub extra_transactions: u8,
+    pub interval: u8,
+}
+
+/// The first interrupt-OUT endpoint of `interface` at alternate setting 0, in a
+/// configuration that `pointers` accepted. None when it has none that can be used:
+/// its output reports go by Set_Report.
+pub fn output(config: &[u8], interface: u8) -> Option<Output> {
+    let mut selected = false;
+    let mut rest = config;
+    while let Some(d) = rest.get(..usize::from(*rest.first()?)).filter(|d| d.len() >= 2) {
+        rest = &rest[d.len()..];
+        match d[1] {
+            4 if d.len() >= 9 => selected = d[2] == interface && d[3] == 0,
+            5 if selected && d.len() >= 7 && d[2] & 0x80 == 0 && d[3] & 3 == 3 => {
+                let size = u16::from_le_bytes([d[4], d[5]]);
+                let output = Output {
+                    endpoint: d[2] & 0x0f,
+                    max_packet: size & 0x7ff,
+                    extra_transactions: ((size >> 11) & 3) as u8,
+                    interval: d[6],
+                };
+                return Some(output).filter(|o| o.endpoint != 0 && o.max_packet != 0 && o.interval != 0);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Retain the first configuration unless a later one supplies a boot keyboard
 /// that the retained configuration lacks (HID 1.11 F.5).
 pub fn prefer_configuration(current: &[u8], candidate: &[u8]) -> bool {
@@ -212,9 +247,34 @@ pub const fn set_led_report(interface: u8) -> u64 {
     setup(CLASS_INTERFACE_OUT, 0x09, 0x0200, interface as u16, 1)
 }
 
+/// Set_Report(Output) of report `number`, 0 for a device without numbers, in `length`
+/// bytes (7.2.2).
+pub const fn set_output_report(interface: u8, number: u8, length: u16) -> u64 {
+    setup(CLASS_INTERFACE_OUT, 0x09, 0x0200 | number as u16, interface as u16, length)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupt_out_endpoint_is_its_own_interfaces() {
+        let mut c = composite();
+        assert_eq!((output(&c, 0), output(&c, 1)), (None, None));
+        c.extend([9, 4, 2, 0, 2, 3, 0, 0, 0]);
+        c.extend([9, 0x21, 0x10, 1, 0, 1, 0x22, 34, 0]);
+        c.extend([7, 5, 0x84, 3, 64, 0, 5]);
+        c.extend([7, 5, 0x04, 3, 64, 0, 5]);
+        let found = Output { endpoint: 4, max_packet: 64, extra_transactions: 0, interval: 5 };
+        assert_eq!((output(&c, 1), output(&c, 2)), (None, Some(found)));
+        // Cut off, or of no length: what is there is not run past.
+        c.truncate(c.len() - 1);
+        assert_eq!(output(&c, 2), None);
+        c.push(0);
+        c.push(0);
+        assert_eq!(output(&c, 3), None);
+        assert_eq!(set_output_report(2, 3, 9), 0x0009_0002_0203_0921);
+    }
 
     // A composite device: a boot keyboard at interface 0 and a boot mouse at
     // interface 1, each with an interleaved HID descriptor (F.3 ordering).

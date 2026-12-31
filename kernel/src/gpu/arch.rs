@@ -193,7 +193,7 @@ pub(super) fn retire_firmware(retired: &AtomicBool) {
 /// `virt` machine: its device tree's `interrupt-map` routes pin `p` of slot `s` to SPI
 /// `3 + (s + p - 1) mod 4`, level-high, and SPI `n` is GIC interrupt `32 + n`.
 #[cfg(target_arch = "aarch64")]
-fn qemu_virt_intx(slot: u8, pin: u8) -> u32 {
+pub(crate) fn qemu_virt_intx(slot: u8, pin: u8) -> u32 {
     32 + 3 + ((slot as u32 + pin as u32 - 1) % 4)
 }
 

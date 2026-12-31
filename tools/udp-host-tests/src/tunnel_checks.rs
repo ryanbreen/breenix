@@ -5,7 +5,6 @@
 use super::damage::{damage, Random};
 use super::inet6_checks::sealed;
 use super::tests::serial;
-use super::*;
 use crate::net::interface::{Link, IFF_NO_PI, IFF_TAP, IFF_TUN};
 use crate::net::ipv4::{internet_checksum, PROTOCOL_ICMP, PROTOCOL_TCP, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Addr};

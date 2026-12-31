@@ -66,7 +66,7 @@ fn write_vectors(fd: u64, entry: Option<&FileDescriptor>, vectors: Vec<IoVec>, l
             if object.goes_on() {
                 return transfer_result(write_memory_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
-            if object.as_any().is::<crate::net::tunnel::File>() {
+            if object.as_any().is::<crate::net::tunnel::File>() || object.as_any().is::<crate::drivers::hidraw::File>() {
                 return transfer_result(write_packet_vectors(entry, object.as_ref(), &vectors, length as usize));
             }
         }

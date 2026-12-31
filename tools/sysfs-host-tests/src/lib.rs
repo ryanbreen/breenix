@@ -12,6 +12,7 @@ mod text;
 #[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
 mod sysfs_layout;
 mod block;
+mod hid;
 mod net;
 
 use sysfs_layout::{
@@ -59,6 +60,10 @@ impl Facts for Fixture {
     }
     fn interfaces(&self, each: &mut dyn FnMut(&sysfs_layout::Interface<'_>)) {
         net::interfaces().iter().for_each(each);
+    }
+    fn hid_devices(&self, each: &mut dyn FnMut(&sysfs_layout::HidDevice<'_>)) -> Result<(), i32> {
+        hid::devices().iter().for_each(each);
+        Ok(())
     }
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize)) {
         for &(start, end, zone) in &self.ram {
@@ -149,7 +154,7 @@ fn k62_rtc_class_without_a_time_an_alarm_or_a_clock() {
 fn k63_watchdog_class_files() {
     let mut facts = machine();
     assert_eq!(list("/sys", &facts), ["devices", "kernel", "class", "block", "dev"]);
-    assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc", "block", "net"]);
+    assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc", "block", "net", "hidraw"]);
     assert_eq!(list("/sys/class/watchdog", &facts), ["watchdog0"]);
     let dir = "/sys/class/watchdog/watchdog0";
     assert_eq!(list(dir, &facts), ["identity", "state", "status", "bootstatus", "timeout", "timeleft"]);
