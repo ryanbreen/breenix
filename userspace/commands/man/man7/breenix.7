@@ -28,7 +28,9 @@ and
 .BR svc (8)
 shows, starts, stops, and restarts them.
 .BR systemctl (1)
-does the same in the words of systemd, which Breenix does not have.
+does the same in the words of systemd.
+init also runs the services, sockets, and timers of systemd's unit files in /etc/systemd/system,
+.BR units\-files (5).
 .SS Logs
 They are files in /var/log: syslog has the messages of programs, auth.log those about
 sign\-ins, kernel.log those of the kernel, and NAME.log

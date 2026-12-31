@@ -40,6 +40,10 @@ A line after the answer says "done, but not recorded" when init could not write 
 full /run for example. It tries again each second. A start that needs something else first, such as
 another service, says what it waits for. Up to 48 requests of users can wait, and as many of root.
 The next one hears that init is busy.
+.PP
+These are the services of init's own table. Those of unit files,
+.BR units\-files (5),
+are not among them.
 .SH EXIT STATUS
 status exits 0 when each named service runs or ran to completion, 3 when one does not, and 4 for an unknown name. The others exit 0 when init agrees, and 1 otherwise, also when a later request overtook this one.
 .SH FILES
@@ -56,4 +60,5 @@ sudo svc restart cron
 .SH SEE ALSO
 .BR init (8),
 .BR services (5),
+.BR units\-files (5),
 .BR systemctl (1)

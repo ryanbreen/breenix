@@ -47,6 +47,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "breenix-units"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
+ "bu-unit",
+]
+
+[[package]]
 name = "bu-accounts"
 version = "0.1.0"
 dependencies = [
@@ -59,12 +67,24 @@ name = "bu-bytes"
 version = "0.1.0"
 
 [[package]]
+name = "bu-calls"
+version = "0.1.0"
+
+[[package]]
 name = "bu-cipher"
 version = "0.1.0"
 dependencies = [
  "bu-hash",
  "bu-num",
  "bu-sys",
+]
+
+[[package]]
+name = "bu-collate"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-nls",
 ]
 
 [[package]]
@@ -108,6 +128,15 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-nls",
+]
+
+[[package]]
+name = "bu-glob"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-collate",
+ "bu-locale",
 ]
 
 [[package]]
@@ -163,6 +192,7 @@ dependencies = [
  "bu-diag",
  "bu-iolog",
  "bu-opt",
+ "bu-pam",
  "bu-shadow",
  "bu-sys",
  "bu-syslog",
@@ -211,6 +241,22 @@ name = "bu-opt"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+]
+
+[[package]]
+name = "bu-pam"
+version = "0.1.0"
+dependencies = [
+ "bu-accounts",
+ "bu-crypt",
+ "bu-diag",
+ "bu-shadow",
+ "bu-sqlite",
+ "bu-sys",
+ "bu-syslog",
+ "bu-time",
+ "bu-utmp",
+ "bu-walk",
 ]
 
 [[package]]
@@ -300,6 +346,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-unit"
+version = "0.1.0"
+dependencies = [
+ "bu-glob",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-utmp"
 version = "0.1.0"
 dependencies = [
@@ -308,6 +362,15 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-walk"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+ "bu-sys",
 ]
 
 [[package]]
@@ -458,13 +521,18 @@ dependencies = [
  "breengel",
  "breenix-logo",
  "breenix-suite",
+ "breenix-units",
  "bu-accounts",
+ "bu-calls",
  "bu-crypt",
+ "bu-glob",
  "bu-initctl",
  "bu-locale",
  "bu-login",
  "bu-shadow",
  "bu-sys",
+ "bu-time",
+ "bu-unit",
  "bu-utmp",
  "console-font",
  "libbreenix",
