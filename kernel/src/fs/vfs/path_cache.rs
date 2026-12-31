@@ -689,7 +689,7 @@ pub(crate) fn forget_closed(node: &VNode) {
 /// Let go of all files and directories that only the cache holds. Returns the pages
 /// that came free. One that goes can take its filesystem's locks and wake a thread, and
 /// an allocation can be under any of these locks, the scheduler's too. So `shrink` keeps
-/// them, and the page daemon calls this after a pass that freed nothing.
+/// them, and the page daemon calls this after a look that freed nothing.
 pub(crate) fn release_held() -> usize {
     release_closed(|_| true);
     let mut freed = 0;

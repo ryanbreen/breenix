@@ -151,8 +151,9 @@ know what its caller holds. One function waits, where the thread holds nothing: 
 the page daemon and one pass of `swapd`, at most a second, and for memory that comes
 free, as from a process that has just ended, at most 200 ms. It does so four times at
 most. A wait in which memory came free, which others can have taken, does not count
-for the first 30 seconds. After that the call gives ENOMEM. When no memory is on its
-way, with nothing to reclaim or to swap, no process that ends, and no fault that has
+for the first 30 seconds. Frames that were free when the wait began, and were not
+enough, are not such memory. After that the call gives ENOMEM. When no memory is on
+its way, with nothing to reclaim or to swap, no process that ends, and no fault that has
 just asked for one to be ended, it looks once more after 10 ms and gives ENOMEM then.
 
 It is an ordinary interruptible wait: a signal with a handler ends it, and the call
@@ -172,10 +173,11 @@ swap in a file, `proc-dev/calls-in-full-memory` finds this often. The cause is o
 
 **When memory runs out.** A fault that `swapd` could not help, or that has no swap to
 wait for, asks the kernel thread `oomd` to end a process (`memory/oom.rs`). It waits
-first for memory that is on its way: of a process that has just ended, or from
-`swapd`. Then it sends SIGKILL to the process with the most points
-(`memory/oom_score.rs`): its pages in memory, in swap, and as page tables, and
-`/proc/PID/oom_score_adj` thousandths of all memory and swap. The first process and
+first for memory that is on its way: of a process that has just ended, from `swapd`,
+or from the page daemon, until that has found no page to free and has let go of the
+files and directories that only the path cache holds. Then it sends SIGKILL to the
+process with the most points (`memory/oom_score.rs`): its pages in memory, in swap,
+and as page tables, and `/proc/PID/oom_score_adj` thousandths of all memory and swap. The first process and
 those with an adjustment of -1000 are exempt, with all that share their memory.
 `/proc/PID/oom_score` shows the number that Linux 7.0 shows for the same sizes. The
 kernel log names the process that asked and the one that was killed, and `oom_kill`

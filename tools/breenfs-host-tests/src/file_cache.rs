@@ -790,7 +790,7 @@ fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
     let wants = || [PAGES_PER_HOLD, 0];
     let mut waits = Vec::new();
     for _ in 0..2 {
-        let ran = daemon.round(wants, || false, |ready, period| waits.push((ready(), period)), |_, _| 0);
+        let ran = daemon.round(wants, || false, |ready, period| waits.push((ready(), period)), |_, _| 0, || {});
         assert_eq!(ran, Some(0), "the round's pass");
     }
     assert_eq!(waits, [(true, false), (false, true)], "the rounds' early wake conditions, and whether they wait a period");
@@ -804,9 +804,39 @@ fn the_page_daemon_waits_no_period_after_a_pass_that_freed_pages() {
     let mut daemon = PageDaemon::new();
     let mut waits = Vec::new();
     for (want, refused) in [(64, false), (0, false), (64, true), (0, true), (64, false), (0, false)] {
-        daemon.round(|| [want], || refused, |_, period| waits.push(period), |_, want| want);
+        daemon.round(|| [want], || refused, |_, period| waits.push(period), |_, want| want, || {});
     }
     assert_eq!(waits, [false, false, false, false, true, false]);
+}
+
+/// Defect: with no page to free, the frames of the path cache counted as pages that a
+/// pass had freed. Lookups on another CPU filled the cache again at once, so the daemon
+/// emptied it round after round without a rest, and said that memory was coming.
+#[test]
+fn the_page_daemon_rests_while_only_the_path_cache_gives_memory_back() {
+    const PERIOD: u64 = 200;
+    let mut daemon = PageDaemon::new();
+    let clock = std::cell::Cell::new(0);
+    let (mut looks, mut released) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let ran = daemon.round(
+            || [PAGES_PER_HOLD, PAGES_PER_HOLD],
+            || true,
+            |early, stalled| {
+                if stalled && !early() {
+                    clock.set(clock.get() + PERIOD);
+                }
+                looks.push(clock.get());
+            },
+            |_, _| 0,
+            // It holds as much again each time.
+            || released.push(clock.get()),
+        );
+        // What `page_daemon_looks` and `may_reclaim` answer from.
+        assert_eq!(ran, Some(0), "the round says that it freed pages");
+    }
+    assert_eq!(looks, [0, PERIOD, 2 * PERIOD, 3 * PERIOD]);
+    assert_eq!(released, looks);
 }
 
 /// With only zone 1 (Normal) under pressure, the daemon's pass reclaims
@@ -821,13 +851,13 @@ fn the_page_daemon_reclaims_each_pressured_zone_alone() {
     daemon.round(|| [0, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
-    });
+    }, || panic!("the passes freed pages"));
     assert_eq!(passes, [(1..2, 64)], "the passes with only Normal under pressure");
     passes.clear();
     daemon.round(|| [32, 64], || false, |_, _| {}, |zones, want| {
         passes.push((zones, want));
         want
-    });
+    }, || panic!("the passes freed pages"));
     assert_eq!(passes, [(0..1, 32), (1..2, 64)], "the passes with both zones under pressure");
 }
 

@@ -147,7 +147,7 @@ const ASKED_SOON_NS: u64 = 10_000_000;
 #[track_caller]
 fn wait_for_call(whole: bool) -> Then {
     let (Some((freed, _)), Some(call)) = (freed(), park::call()) else { return Then::Fails };
-    let kernel = &mut ForCall(freed);
+    let kernel = &mut ForCall { freed, free: super::frame_allocator::memory_stats().free_frames };
     if whole { call.dispatch_again(kernel) } else { call.go_on(kernel) }
 }
 
@@ -267,7 +267,12 @@ pub(crate) fn note_undone() {
     }
 }
 
-struct ForCall(&'static Progress);
+struct ForCall {
+    freed: &'static Progress,
+    /// The fewest frames that were free since the wait began. The first of these were
+    /// not enough, so only a frame beyond them has come free.
+    free: usize,
+}
 
 impl Memory for ForCall {
     fn now(&mut self) -> u64 {
@@ -279,7 +284,7 @@ impl Memory for ForCall {
     }
 
     fn freed(&mut self) -> u64 {
-        self.0.seq()
+        self.freed.seq()
     }
 
     fn is_coming(&mut self) -> bool {
@@ -309,21 +314,23 @@ impl Memory for ForCall {
         let until = start + if coming { SOON_NS } else { ASKED_SOON_NS };
         loop {
             let leaving = LEAVING.any();
-            match self.0.wait_past_unless_signaled(seen, until.min(now() + LOOK_NS)) {
+            match self.freed.wait_past_unless_signaled(seen, until.min(now() + LOOK_NS)) {
                 ProgressEnd::Advanced | ProgressEnd::Woken => {}
                 ProgressEnd::Interrupted(error) => return Waited::Interrupted(error),
                 ProgressEnd::Killed | ProgressEnd::NotSleepable => return Waited::Not,
                 ProgressEnd::NoMemory => park::retry_pause(),
             }
-            if self.0.seq() != seen || now() >= until {
+            if self.freed.seq() != seen || now() >= until {
                 return Waited::Slept;
             }
-            if leaving && finds_a_frame() {
+            let free = super::frame_allocator::memory_stats().free_frames;
+            if leaving && free > self.free && finds_a_frame() {
                 // For `Call::go_on`, and for others that wait. This thread may
                 // sleep, so it holds no lock that a wake takes.
                 note_freed();
                 return Waited::Slept;
             }
+            self.free = self.free.min(free);
         }
     }
 }
@@ -438,10 +445,14 @@ impl oom_score::Turn for Turn {
 
     fn is_coming(&mut self) -> bool {
         // A process that is gone can still have its frames, `swapd` can be at
-        // work, and reclaim can have pages that no list shows. These come last: a
+        // work, the page daemon can have yet to let go of what only the path cache
+        // holds, and reclaim can have pages that no list shows. These come last: a
         // page that took the last slot of swap was counted before.
         let (queued, parked) = crate::task::process_task::reclaim_queue_lengths();
-        queued + parked != 0 || super::swap::ask(1, super::swap::ANY_ZONE).is_some() || LEAVING.any()
+        queued + parked != 0
+            || super::swap::ask(1, super::swap::ANY_ZONE).is_some()
+            || super::file_map::page_daemon_looks()
+            || LEAVING.any()
     }
 
     fn came_free(&mut self) -> bool {

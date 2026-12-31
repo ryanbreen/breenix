@@ -127,9 +127,9 @@ struct Locked<'a, H: Hooks> {
     queue: &'a EventQueue,
     hooks: &'a H,
     held: Option<(MutexGuard<'a, Vec<u64>>, H::Irq)>,
-    /// The buffer that the list outgrew. It is freed after the lock's release, as
-    /// a field goes after `drop`.
-    outgrown: Vec<u64>,
+    /// The buffer that the list outgrew, or a larger one that it does not need. It is
+    /// freed after the lock's release, as a field goes after `drop`.
+    spare: Vec<u64>,
 }
 
 impl<H: Hooks> Locked<'_, H> {
@@ -176,7 +176,7 @@ impl EventQueue {
     fn lock<'a, H: Hooks>(&'a self, hooks: &'a H) -> Locked<'a, H> {
         let irq = hooks.mask_irqs();
         let list = self.waiters.lock();
-        Locked { queue: self, hooks, held: Some((list, irq)), outgrown: Vec::new() }
+        Locked { queue: self, hooks, held: Some((list, irq)), spare: Vec::new() }
     }
 
     /// Lock the list with room for `additional` more registrations, which then
@@ -189,16 +189,18 @@ impl EventQueue {
             let list = locked.list();
             let wanted = list.len().saturating_add(additional);
             if wanted <= list.capacity() {
+                locked.spare = larger;
                 return locked;
             }
             if wanted <= larger.capacity() {
                 larger.extend_from_slice(list);
-                locked.outgrown = core::mem::replace(list, larger);
+                locked.spare = core::mem::replace(list, larger);
                 return locked;
             }
             let room = wanted.max(2 * list.len()).max(4);
             drop(locked);
             if larger.try_reserve_exact(room).is_err() {
+                drop(larger);
                 return self.lock(hooks);
             }
         }
@@ -207,7 +209,7 @@ impl EventQueue {
     fn try_lock<'a, H: Hooks>(&'a self, hooks: &'a H) -> Option<Locked<'a, H>> {
         let irq = hooks.mask_irqs();
         match self.waiters.try_lock() {
-            Some(list) => Some(Locked { queue: self, hooks, held: Some((list, irq)), outgrown: Vec::new() }),
+            Some(list) => Some(Locked { queue: self, hooks, held: Some((list, irq)), spare: Vec::new() }),
             None => {
                 hooks.restore_irqs(irq);
                 None

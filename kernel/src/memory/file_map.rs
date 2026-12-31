@@ -1908,14 +1908,19 @@ pub(crate) fn wake_page_daemon() {
     PAGE_DAEMON_NUDGE.raise();
 }
 
-/// Whether the page daemon's last look freed nothing, and it has not looked again.
+/// Whether the page daemon's last look found no page to free, and it has not looked
+/// again. By then it has let go of what only the path cache held (`PageDaemon::round`).
 static PAGE_DAEMON_STALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the page daemon has yet to come to such a look.
+pub(crate) fn page_daemon_looks() -> bool {
+    PAGE_DAEMON.get().is_some() && !PAGE_DAEMON_STALLED.load(Ordering::Acquire)
+}
 
 /// Whether clean file pages, or dirty ones once they are written, can still give
 /// memory back. The daemon looks again after `DAEMON_PERIOD_NS` in any case.
 pub(crate) fn may_reclaim() -> bool {
-    PAGE_DAEMON.get().is_some()
-        && (!PAGE_DAEMON_STALLED.load(Ordering::Relaxed) || writeback_pages() != 0)
+    page_daemon_looks() || PAGE_DAEMON.get().is_some() && writeback_pages() != 0
 }
 
 /// The least time between two looks of the page daemon while its passes free
@@ -1964,9 +1969,12 @@ impl PageDaemon {
     /// then each zone under pressure in `wants()` (each zone's want, 0 for
     /// a zone not under pressure) gets a pass of its own, by its own want,
     /// through `pass(zones, want)`, which returns the pages it freed: a
-    /// page freed in another zone does not lift a zone's pressure. Returns
-    /// `None` when no zone was under pressure, and the pages freed
-    /// otherwise.
+    /// page freed in another zone does not lift a zone's pressure. When the passes
+    /// freed 0 pages, `release()` lets go of what only the path cache holds. That is
+    /// no pass that freed pages, whatever came of it: lookups fill the cache again at
+    /// once, and the daemon would empty it round after round. So it runs once in a
+    /// period at most. Returns `None` when no zone was under pressure, and the
+    /// pages that the passes freed otherwise.
     /// claim-lint:ok: `None` is the Option variant PageDaemon::round returns, checked by tools/breenfs-host-tests/src/file_cache.rs the_page_daemon_reclaims_each_pressured_zone_alone.
     pub(crate) fn round<const N: usize>(
         &mut self,
@@ -1974,12 +1982,16 @@ impl PageDaemon {
         refused: impl FnOnce() -> bool,
         wait: impl FnOnce(&dyn Fn() -> bool, bool),
         mut pass: impl FnMut(core::ops::Range<usize>, usize) -> usize,
+        release: impl FnOnce(),
     ) -> Option<usize> {
         let stalled = self.stalled;
         wait(&|| !stalled && wants().iter().any(|&want| want != 0), stalled);
         let mut freed = None;
         for (zone, want) in wants().into_iter().enumerate().filter(|&(_, want)| want != 0) {
             *freed.get_or_insert(0) += pass(zone..zone + 1, want);
+        }
+        if freed == Some(0) {
+            release();
         }
         self.stalled = freed.map_or_else(refused, |freed| freed == 0);
         freed
@@ -2018,17 +2030,20 @@ fn page_daemon() {
                 if share != 0 && super::swap::ask(share, 1 << zones.start).is_some() {
                     want = (want - share).max(PAGES_PER_HOLD);
                 }
-                let mut freed = page_daemon_pass_in(zones, want).freed;
-                if freed == 0 {
-                    freed = crate::fs::vfs::path_cache::release_held();
-                }
+                let freed = page_daemon_pass_in(zones, want).freed;
                 if freed != 0 {
                     super::oom::note_freed();
                 }
                 freed
             },
+            || {
+                if crate::fs::vfs::path_cache::release_held() != 0 {
+                    super::oom::note_freed();
+                }
+            },
         );
-        PAGE_DAEMON_STALLED.store(ran == Some(0), Ordering::Relaxed);
+        // Whoever sees this finds the frames that the round freed.
+        PAGE_DAEMON_STALLED.store(ran == Some(0), Ordering::Release);
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
             // What clean pages did not give, `swapd` looks for in the same zones.

@@ -1146,7 +1146,8 @@ section 7.3). <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-ca
 
 - **The page daemon** is one kernel thread. It parks on the zones' pressure flags (E1 5.3, set when a zone
   crosses `low`). When woken, it scans until every zone is at `high`, or until a full pass frees nothing.
-  Only after a pass that freed nothing does it wait 200 ms before it looks again. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
+  Only after a pass that freed nothing does it wait 200 ms before it looks again. Before that wait it lets
+  go of the files and directories that only the path cache holds, which does not count as a pass that freed. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
   - Each pass also checks the dirty share of the inactive tail. When dirty pages make up more than half of
     the candidates it skipped, it asks their mounts to freeze, so the next pass finds them clean.
   - From E3-13 it also harvests accessed bits for the inactive tail's mapped pages through the reverse map,
