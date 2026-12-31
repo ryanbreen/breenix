@@ -130,6 +130,7 @@ mod firewall {
 }
 /// As much of a packet as an error about it is told by.
 mod ipv4 {
+    pub const PROTOCOL_TCP: u8 = 6;
     pub struct Ipv4Packet {
         pub src_ip: [u8; 4],
     }
@@ -158,8 +159,9 @@ pub fn send_ipv4_to(_: interface::Link, mac: &[u8; 6], packet: &[u8], _foreign: 
     send_ethernet(mac, ethernet::ETHERTYPE_IPV4, packet)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum TxError {
+    NoHost,
     NoBufs,
 }
 

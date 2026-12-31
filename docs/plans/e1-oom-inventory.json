@@ -5396,6 +5396,17 @@
    "reason": "No heap allocation: Message::push copies into the message's own array, which has room for the longest message made here."
   },
   {
+   "file": "kernel/src/net/arp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the lock, and before anything is listed",
+   "functions": [
+    "entries"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the most neighbors that a link has, and extend takes no more than those."
+  },
+  {
    "file": "kernel/src/net/domain.rs",
    "owner": "E1-16",
    "error": "none",
@@ -8521,6 +8532,17 @@
    "reason": "depart reserves the packet's length, and redirect the most that an ICMPv6 error may have."
   },
   {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "before the lock, and before anything is listed",
+   "functions": [
+    "neighbors"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the most neighbors that a link has, and extend takes no more than those."
+  },
+  {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
@@ -8619,6 +8641,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the packet for a TUN device before the extend copies it."
+  },
+  {
+   "file": "kernel/src/net/neighbors.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS to the sender, or a segment that its connection sends again",
+   "rollback": "Reserve the place before the address is asked for",
+   "functions": [
+    "Neighbors::send"
+   ],
+   "status": "converted",
+   "reason": "make_room reserves one entry, or takes one out, before the push. The packet comes back to the caller without it."
   },
   {
    "file": "kernel/src/net/tunnel.rs",

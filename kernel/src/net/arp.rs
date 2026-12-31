@@ -6,15 +6,16 @@
 //! The entries are IPv6's neighbors with IPv4's addresses (`neighbors.rs`): asked for, and
 //! confirmed, in the same way, of those that RFC 1122 section 2.3.2.1 lists.
 
+use alloc::vec::Vec;
 use spin::Mutex;
 
 use super::arp_pending::{self, Waiting};
 use super::interface::{Link, MAX_PORTS, MAX_TUNNELS};
 use super::ethernet::{self, EthernetFrame, BROADCAST_MAC, ETHERTYPE_ARP};
 use super::nd_timer;
-use super::neighbors::{Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
+use super::neighbors::{Neighbor, Neighbors, Sent, State, Step, ASK_MS, REACHABLE_MS};
 use super::netdevice::{ATF_COM, ATF_PERM};
-use crate::syscall::errno::ENOBUFS;
+use crate::syscall::errno::{ENOBUFS, ENOMEM};
 
 /// ARP hardware type for Ethernet
 pub const ARP_HTYPE_ETHERNET: u16 = 1;
@@ -31,7 +32,7 @@ pub const ARP_OP_REPLY: u16 = 2;
 /// ARP packet header size for Ethernet/IPv4
 pub const ARP_PACKET_SIZE: usize = 28;
 
-/// The entries that each interface has room for.
+/// The entries that each interface has room for, beside those that are asked for.
 pub const ENTRIES: usize = 32;
 
 /// The most of them that are set to stay.
@@ -48,6 +49,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    fn of(link: Link, neighbor: &Neighbor<[u8; 4], Waiting>, now: u64) -> Self {
+        let mac = (!neighbor.is_incomplete()).then_some(neighbor.mac);
+        Self { link, ip: neighbor.addr, mac, state: neighbor.state_at(now) }
+    }
+
     /// arp(7)'s flags word: 0 while there is no hardware address.
     pub fn flags(&self) -> i32 {
         match self.state {
@@ -58,11 +64,13 @@ impl Entry {
     }
 }
 
+type OnThis = Neighbors<[u8; 4], Waiting, ENTRIES>;
+
 /// The neighbors of one interface.
 struct OnLink {
     /// None while this is no interface's.
     link: Option<Link>,
-    neighbors: Neighbors<[u8; 4], Waiting, ENTRIES>,
+    neighbors: OnThis,
 }
 
 /// By the clock of `nd_timer`'s thread.
@@ -77,7 +85,7 @@ static ARP_CACHE: Mutex<[OnLink; MAX_PORTS + MAX_TUNNELS]> =
 /// Do `f` with the neighbors of `link`. None for an interface that has none yet.
 /// Uses bottom-half exclusion on x86_64 and IRQ masking on aarch64, because the network
 /// softirq comes here too.
-fn known_on<R>(link: Link, f: impl FnOnce(&mut Neighbors<[u8; 4], Waiting, ENTRIES>) -> R) -> Option<R> {
+fn known_on<R>(link: Link, f: impl FnOnce(&mut OnThis) -> R) -> Option<R> {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
     cache.iter_mut().find(|on| on.link == Some(link)).map(|on| f(&mut on.neighbors))
@@ -85,7 +93,7 @@ fn known_on<R>(link: Link, f: impl FnOnce(&mut Neighbors<[u8; 4], Waiting, ENTRI
 
 /// `known_on`, for one that is to have neighbors. There is a place for each interface that
 /// can be, so None is for one that is not on any link.
-fn on<R>(link: Link, f: impl FnOnce(&mut Neighbors<[u8; 4], Waiting, ENTRIES>) -> R) -> Option<R> {
+fn on<R>(link: Link, f: impl FnOnce(&mut OnThis) -> R) -> Option<R> {
     let _guard = super::net_lock_guard();
     let mut cache = ARP_CACHE.lock();
     let at = cache.iter().position(|on| on.link == Some(link));
@@ -300,20 +308,19 @@ pub fn remove(link: Link, ip: &[u8; 4]) -> bool {
 
 /// The entry for `ip` on `link`.
 pub fn entry(link: Link, ip: &[u8; 4]) -> Option<Entry> {
-    entries(link).into_iter().flatten().find(|entry| entry.ip == *ip)
+    let now = now_ms();
+    known_on(link, |neighbors| neighbors.get(ip).map(|neighbor| Entry::of(link, neighbor, now)))?
 }
 
 /// The entries of `link`, in no order.
-pub fn entries(link: Link) -> [Option<Entry>; ENTRIES] {
-    let mut list = [None; ENTRIES];
+pub fn entries(link: Link) -> Result<Vec<Entry>, i32> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(OnThis::MOST).map_err(|_| ENOMEM)?;
     let now = now_ms();
     known_on(link, |neighbors| {
-        for (slot, neighbor) in list.iter_mut().zip(neighbors.iter()) {
-            let mac = (!neighbor.is_incomplete()).then_some(neighbor.mac);
-            *slot = Some(Entry { link, ip: neighbor.addr, mac, state: neighbor.state_at(now) });
-        }
+        list.extend(neighbors.iter().map(|neighbor| Entry::of(link, neighbor, now)).take(OnThis::MOST));
     });
-    list
+    Ok(list)
 }
 
 /// The hardware address for a packet to `ip`. One that nobody confirmed for a while is to
@@ -343,11 +350,11 @@ pub fn doubt(link: Link, ip: &[u8; 4]) {
 pub(super) fn send(link: Link, ip: &[u8; 4], waiting: Waiting, own: bool) -> Sent<Waiting> {
     let now = now_ms();
     let sent = on(link, |neighbors| match neighbors.send(ip, waiting, own, now) {
-        Sent::Held(older) => (Sent::Held(older), neighbors.first_question(ip, now), neighbors.next_due()),
+        sent @ Sent::Held(..) => (sent, neighbors.first_question(ip, now), neighbors.next_due()),
         sent => (sent, false, neighbors.next_due()),
     });
     // The closure took the packet, and without a place for the interface it is lost.
-    let Some((sent, ask, due)) = sent else { return Sent::Held(None) };
+    let Some((sent, ask, due)) = sent else { return Sent::Held(None, Default::default()) };
     if ask {
         let _ = request(link, ip);
         super::notices::changed();

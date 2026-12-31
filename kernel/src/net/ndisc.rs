@@ -15,7 +15,7 @@ use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
 use super::mld::{self, Listener};
-use super::neighbors::{self, Neighbors, State, Step, ASK_MS, PENDING, REACHABLE_MS};
+use super::neighbors::{self, Lack, Neighbors, State, Step, Waited, Waits, ASK_MS, REACHABLE_MS};
 use super::own6::{Addresses, Maker, Manual, Mode, Origin, Probe, FOREVER};
 pub use super::own6::{Own, Status};
 use super::router6::{self, Hop, Route, Routes, Which, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
@@ -67,8 +67,11 @@ impl From<i32> for Temporary {
     }
 }
 
-/// Neighbors remembered. A full cache gives up the one least recently sent to.
+/// Neighbors remembered, beside those that are asked for. A full cache gives up the one
+/// least recently sent to.
 pub const NEIGHBORS: usize = 32;
+/// The most that `Ndisc::neighbors` gives.
+pub const LISTED: usize = Neighbors::<Addr, Packets, NEIGHBORS>::MOST;
 /// Those of them that are set to stay. The others are left to learn in.
 const MAX_PERMANENT: usize = NEIGHBORS / 2;
 
@@ -113,6 +116,13 @@ impl Message {
     }
 }
 
+impl Waits for Packets {
+    fn bytes(&self) -> usize {
+        let quote = self.forwarded.as_ref().map_or(0, |forwarded| forwarded.quote.capacity());
+        self.iter().map(|packet| size_of_val(packet) + packet.capacity()).sum::<usize>() + quote
+    }
+}
+
 /// Something for the caller to do once it has let go of the lock.
 #[derive(Debug)]
 pub enum Action {
@@ -126,7 +136,7 @@ pub enum Action {
     /// Send a datagram that waited for `to`.
     Forward { to: [u8; 6], packets: Packets },
     /// Tell the datagrams' senders that the neighbor did not answer.
-    Unreachable([Option<Packets>; PENDING]),
+    Unreachable(Waited<Packets>),
 }
 
 /// What became of a packet given to `send`.
@@ -134,8 +144,11 @@ pub enum Action {
 pub enum Sent {
     /// It goes to this hardware address now.
     Now([u8; 6], Packets),
-    /// It waits for the neighbor's answer.
-    Held,
+    /// It waits for the neighbor's answer, in place of these that waited for another one,
+    /// which is asked for no more.
+    Held(Waited<Packets>),
+    /// It cannot wait for the answer.
+    Full(Packets, Lack),
     /// Its source is not one of the interface's addresses, or not usable any
     /// more, or its destination has no way out.
     Refused,
@@ -620,8 +633,9 @@ impl Ndisc {
         }
         match self.neighbors.send(&hop, packets, asked, now) {
             neighbors::Sent::Now(mac, packets) => Sent::Now(mac, packets),
-            // What finds no room is lost, as on a wire.
-            neighbors::Sent::Held(_) | neighbors::Sent::Refused(_) => Sent::Held,
+            // An older one for the same neighbor is lost, as on a wire.
+            neighbors::Sent::Held(_, gone) => Sent::Held(gone),
+            neighbors::Sent::Refused(packets, lack) => Sent::Full(packets, lack),
         }
     }
 
@@ -800,6 +814,7 @@ impl Ndisc {
             }
             return;
         }
+        let neighbor = self.neighbors.entry(&target, changed.unwrap_or_default());
         if let Some(mac) = changed {
             neighbor.move_to(mac);
         }

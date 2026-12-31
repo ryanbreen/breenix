@@ -24,6 +24,7 @@ use super::interface::{self, Link, Wish, MAX_PORTS, MAX_TUNNELS};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary, Trust};
+use super::neighbors::Lack;
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
@@ -676,6 +677,10 @@ fn carry_out(link: Link, action: Action) {
         }
         Action::Unreachable(waiting) => {
             for packets in waiting.iter().flatten() {
+                // Nobody is to be told of an answer that is lost.
+                if packets.forwarded.is_none() && is_answer(&packets.first) {
+                    continue;
+                }
                 if let Some(Forwarded { quote, seen }) = &packets.forwarded {
                     let ip = Ipv6Packet::parse_header(quote, link);
                     if let Some((ip, from)) = ip.and_then(|ip| Some((ip, source_to(&ip.src, answering(&ip).wish)?))) {
@@ -727,6 +732,12 @@ fn report_unreachable(link: Link, packet: &[u8]) -> Result<(), TxError> {
     let error = icmpv6::error(&own, &own, kind, 0, packet)?;
     let report = ipv6::build(&own, &own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
     super::enqueue_local_packet(report, link, Pass::default().looped())
+}
+
+/// Whether `packet`, one of this host's, answers another host.
+fn is_answer(packet: &[u8]) -> bool {
+    let next = packet.get(ipv6::NEXT_HEADER_AT).copied().unwrap_or_default();
+    super::ip::is_answer(next, packet.get(ipv6::HEADER_SIZE..).unwrap_or_default())
 }
 
 fn transmit(link: Link, to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
@@ -930,12 +941,13 @@ fn depart(packet: &[u8], most: u32, wish: Wish) -> Result<(), TxError> {
         return Err(TxError::NoRoute);
     }
     let most = (most as usize).min(link_mtu(link).into());
+    let asked = !is_answer(&now);
     let packets = if now.len() > most {
         fragment6::split(&now, most, crate::random::next_u64() as u32)?
     } else {
         Packets::one(now)
     };
-    send_on(link, &dst, packets, true)
+    send_on(link, &dst, packets, asked)
 }
 
 /// Send `packets` on by `link` to `dst` that are another host's. Their sender is
@@ -983,9 +995,27 @@ fn carry_on(link: Link, sent: Sent, due: Option<u64>) -> Result<(), TxError> {
             nd_timer::note(due);
             transmit_all(link, &mac, &packets)
         }
-        Sent::Held => {
+        Sent::Held(gone) => {
+            if gone.iter().any(Option::is_some) {
+                carry_out(link, Action::Unreachable(gone));
+            }
             pump();
             Ok(())
+        }
+        // The host that it came from hears of it, and so does TCP, whose connection goes on or
+        // gives up by that: a segment that is refused would come again at once. Any other
+        // sender hears it from its call. A connection gets over a want of memory by its timer.
+        Sent::Full(packets, lack) => {
+            let forwarded = packets.forwarded.is_some();
+            let tcp = !forwarded && packets.first.get(ipv6::NEXT_HEADER_AT) == Some(&ipv6::TCP);
+            if forwarded || tcp && lack == Lack::Room {
+                carry_out(link, Action::Unreachable([Some(packets), None, None]));
+            }
+            if tcp {
+                counters::count6(Mib::IpOutDiscards);
+                return Ok(());
+            }
+            Err(lack.into())
         }
         Sent::Refused => Err(TxError::NoRoute),
     }
@@ -1119,7 +1149,7 @@ fn route_unchanged(
     }
     let (mut packets, now) = (packets()?, now_ms());
     filter(&mut packets)?;
-    let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_));
+    let asked = !matches!(sender, Sender::Host(_) | Sender::Firewall(_)) && !super::ip::is_answer(next, message);
     // The firewall resets a connection in the name of whom it is with.
     let foreign = matches!(sender, Sender::Firewall(_));
     // An address is this host's on each of its links.
@@ -1685,11 +1715,12 @@ pub fn remove_neighbor(link: Link, addr: &Addr) -> Result<(), i32> {
 }
 
 /// The neighbors of `link`.
-pub fn neighbors(link: Link) -> [Option<ndisc::Listed>; ndisc::NEIGHBORS] {
-    let mut list = [None; ndisc::NEIGHBORS];
+pub fn neighbors(link: Link) -> Result<Vec<ndisc::Listed>, i32> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(ndisc::LISTED).map_err(|_| ENOMEM)?;
     let now = now_ms();
-    with_link(link, |nd| list.iter_mut().zip(nd.neighbors(now)).for_each(|(slot, neighbor)| *slot = Some(neighbor)));
-    list
+    with_link(link, |nd| list.extend(nd.neighbors(now).take(ndisc::LISTED)));
+    Ok(list)
 }
 
 /// The interface a packet to the unicast address `dst` leaves by, `by` if that is

@@ -1,12 +1,14 @@
 //! IPv4 packets a send accepted while their next hop was unresolved. Each one either
 //! reaches the device when the reply arrives, or is dropped and counted, or its sender hears
 //! that nobody answers; and the hop is asked for once a second, whatever is sent to it.
+//! Where there is no room to ask, its sender hears that at once.
 use super::arp::{self, ARP_OP_REPLY};
 use super::arp_checks::{receive, serial};
 use super::arp_pending::{counted_drops, enqueue_arp_pending, flush_arp_pending_packets, Forwarded};
 use super::ethernet::{BROADCAST_MAC, ETHERTYPE_ARP};
 use super::interface::Link;
-use super::{icmp, HOST_IP, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
+use super::neighbors::{ROOM, ROOM_FOR_OTHERS, WAITING_BYTES};
+use super::{icmp, TxError, HOST_IP, LOOPBACK_QUEUE_BYTES, MTU, TRANSMITTED};
 use core::sync::atomic::Ordering;
 
 const LINK: Link = Link::Ethernet(0);
@@ -211,18 +213,142 @@ fn a_waiting_packet_s_sender_is_told_when_nobody_answers() {
     assert_eq!(told(), [([10, 9, 0, 7], UNREACHABLE), (HOST_IP, UNREACHABLE)]);
 }
 
-/// Strangers whose packets are forwarded to many addresses that nobody has leave places
-/// for this host's sockets, and those for the neighbors that are there.
+/// A packet of this host's of `protocol`, whose message begins with `kind`.
+fn own(hop: [u8; 4], protocol: u8, kind: u8) -> Result<(), TxError> {
+    let mut packet = packet(HOST_IP, 40);
+    (packet[9], packet[20], packet[33]) = (protocol, kind, kind);
+    enqueue_arp_pending(LINK, hop, vec![packet], false, None)
+}
+
+const ICMP: u8 = 1;
+const TCP: u8 = 6;
+const UDP: u8 = 17;
+const RST: u8 = 4;
+const SYN: u8 = 2;
+
+/// Strangers whose packets are forwarded or answered to many addresses that nobody has leave
+/// places for this host's sockets, and for the neighbors that are there. One more of them
+/// takes the place of the one that is asked for longest, a second after that was.
 #[test]
 fn a_flood_of_unknown_addresses_leaves_room() {
     let _serial = serial();
     let _fresh = Fresh::start();
     receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP);
     arp::lookup(LINK, &HOP);
-    let refused = (100..200).filter(|&host| !forward([10, 0, 2, host], 1)).count();
-    assert_eq!(refused, 100 - arp::ENTRIES / 4);
-    let own = |host| enqueue_arp_pending(LINK, [10, 0, 2, host], vec![packet(HOST_IP, 20)], false, None);
-    assert_eq!((200..250).filter(|&host| own(host).is_ok()).count(), arp::ENTRIES / 4);
+    // Echo replies, resets, and errors are as much a stranger's doing.
+    let others = |host: u8, nth: u8| match nth % 4 {
+        0 => forward([10, 0, 3, host], host),
+        1 => own([10, 0, 3, host], ICMP, 0).is_ok(),
+        2 => own([10, 0, 3, host], TCP, RST).is_ok(),
+        _ => own([10, 0, 3, host], ICMP, 3).is_ok(),
+    };
+    for host in 0..ROOM_FOR_OTHERS as u8 {
+        assert_eq!((others(host, host), told()), (true, vec![]));
+        pass(10);
+    }
+    let first = 360;
+    assert_eq!((forward([10, 0, 3, 200], 200), told()), (false, vec![([10, 9, 0, 200], UNREACHABLE)]));
+    // An answer that is lost has nobody to tell.
+    assert_eq!((own([10, 0, 3, 201], ICMP, 0), told()), (Err(TxError::NoHost), vec![]));
+    assert_eq!(arp::entry(LINK, &[10, 0, 3, 200]), None);
+    pass(first - 1);
+    arp::run_due();
+    assert!(!forward([10, 0, 3, 200], 200));
+    told();
+    pass(1);
+    assert_eq!((forward([10, 0, 3, 200], 200), told()), (true, vec![([10, 9, 0, 0], UNREACHABLE)]));
+    assert_eq!(arp::entry(LINK, &[10, 0, 3, 0]), None);
+    assert!(!forward([10, 0, 3, 202], 1), "two took one place");
+
+    let free = ROOM - ROOM_FOR_OTHERS;
+    for host in 0..free as u8 {
+        assert_eq!(own([10, 0, 2, 40 + host], UDP, 0), Ok(()));
+    }
+    told();
+    // A connection hears it as from any router, and goes on or gives up by that.
+    assert_eq!((own([10, 0, 4, 1], UDP, 0), told()), (Err(TxError::NoHost), vec![]));
+    assert_eq!((own([10, 0, 4, 1], TCP, SYN), told()), (Ok(()), vec![(HOST_IP, UNREACHABLE)]));
+    assert_eq!(arp::entries(LINK).unwrap().len(), ROOM + 1);
     assert_eq!(arp::lookup(LINK, &HOP), Some(HOP_MAC));
     assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, [10, 0, 2, 200]), HOST_IP)), (0, 1));
+}
+
+/// Defect: with 32 places for all neighbors, half of them for those that are asked for, a
+/// program that looked for each host of a network found those among its first 16 alone, and
+/// no other program reached a new one.
+#[test]
+fn a_sweep_of_a_network_finds_each_host_that_is_there() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    let there = [7, 77, 130, 200, 254];
+    let answer = |hop: [u8; 4]| count(|| receive(ARP_OP_REPLY, ([2, 0, 0, 0, 0, hop[3]], hop), HOST_IP)).1;
+    let mut reached = 0;
+    for host in 1..=254 {
+        assert_eq!(count(|| assert_eq!(own([10, 0, 2, host], ICMP, 8), Ok(()))), (1, 0), "{host}");
+        if host == 150 {
+            // Another program goes to a new host.
+            assert_eq!(own([10, 0, 5, 9], TCP, SYN), Ok(()));
+            assert_eq!(answer([10, 0, 5, 9]), 1);
+        }
+    }
+    pass(1);
+    for host in there {
+        reached += answer([10, 0, 2, host]);
+    }
+    assert_eq!(reached, there.len());
+    // Each of the others is asked for three times, and then the program hears of each.
+    let before = sent();
+    for _ in 0..3 {
+        assert_eq!(told(), []);
+        pass(1_000);
+        arp::run_due();
+    }
+    assert_eq!((sent() - before, told().len()), (2 * (254 - there.len()), 254 - there.len()));
+    assert!(there.iter().all(|&host| arp::lookup(LINK, &[10, 0, 2, host]).is_some()));
+}
+
+/// Defect: packets from outside to eight addresses that nobody has took each place that
+/// was for others than sockets, and so for the router's own address too.
+#[test]
+fn dead_addresses_asked_for_from_outside_do_not_hide_the_router() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    for host in 1..=8 {
+        assert!(forward([10, 0, 2, host], host));
+    }
+    // An echo reply, a packet that is forwarded, and a connection all go by the router.
+    assert_eq!(own(HOP, ICMP, 0), Ok(()));
+    assert!(forward(HOP, 9));
+    assert_eq!(own(HOP, TCP, SYN), Ok(()));
+    assert_eq!(count(|| receive(ARP_OP_REPLY, (HOP_MAC, HOP), HOST_IP)), (0, 3));
+}
+
+/// All that waits has one limit, of which what is for others may take a quarter. What it
+/// held is free again once it went, was given up, or made room.
+#[test]
+fn what_waits_holds_no_more_memory_than_its_limit() {
+    let _serial = serial();
+    let _fresh = Fresh::start();
+    let long = 60_000;
+    let send = |host: u8, own: bool| {
+        let quote = packet([10, 9, 0, host], 20);
+        let forwarded = (!own).then_some(Forwarded { quote, seen: None });
+        enqueue_arp_pending(LINK, [10, 0, 2, host], vec![packet(HOST_IP, long)], !own, forwarded)
+    };
+    for _ in 0..2 {
+        let others = (1..=60).take_while(|&host| send(host, false).is_ok()).count();
+        assert_eq!(others, WAITING_BYTES / 4 / (long + 100));
+        assert_eq!(told(), [([10, 9, 0, others as u8 + 1], UNREACHABLE)]);
+        let sockets = (100..=250).take_while(|&host| send(host, true).is_ok()).count();
+        assert_eq!(others + sockets, WAITING_BYTES / (long + 100));
+        // One that answers takes its packet, and there is room for another.
+        receive(ARP_OP_REPLY, (HOP_MAC, [10, 0, 2, 100]), HOST_IP);
+        assert_eq!((send(251, true), send(252, true)), (Ok(()), Err(TxError::NoHost)));
+        for _ in 0..3 {
+            pass(1_000);
+            arp::run_due();
+        }
+        told();
+        arp::flush(LINK);
+    }
 }

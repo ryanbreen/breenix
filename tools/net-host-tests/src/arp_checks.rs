@@ -57,7 +57,7 @@ fn a_permanent_entry_outlasts_learning_eviction_and_a_lost_lease() {
     assert!(arp::lookup(Link::Ethernet(0), &[10, 0, 2, 139]).is_some(), "the last neighbor was not learned");
     assert_eq!(arp::entry(Link::Ethernet(0), &fixed).unwrap().flags(), 6);
     arp::clear(Link::FIRST);
-    assert_eq!(arp::entries(Link::FIRST).iter().flatten().count(), 1);
+    assert_eq!(arp::entries(Link::FIRST).unwrap().len(), 1);
 
     // Only a quarter of the entries may be permanent, so the rest is left to learn in.
     let set = |host: u8| arp::set(Link::Ethernet(0), &[10, 0, 2, host], &PEER_MAC, true);

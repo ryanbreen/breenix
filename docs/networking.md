@@ -477,6 +477,18 @@ one takes the place of the oldest. When nobody has answered a second after the l
 their senders hear that the host is unreachable, and the next packet begins again. TCP sends
 again by its own timer and not because an address is missing.
 
+Each interface has room for 256 addresses of either version that are asked for, beside the 32
+neighbors that answered, so a program can look for each host of a network with 254 of them at once
+while others reach new hosts. At most 64 of the 256 are for what no socket of this host began:
+packets that it forwards, and its own echo replies, ICMP errors, TCP resets, and answers to a SYN.
+When the room is full, a new address takes the place of the one that has been asked for longest, if
+that had a full second for its answer. All packets that wait, on every interface and of both
+versions, hold at most 4 MiB, and what no socket began waits only while less than 1 MiB is
+taken. A sender without a place hears at once that the host is unreachable: a program by
+EHOSTUNREACH from its call, a TCP connection by the error that a router would send, and the sender
+of a forwarded packet by ICMP, at most 10 times a second. An answer of this host's own is counted as
+dropped (`OutDiscards`), and nobody is told.
+
 One that nobody confirmed for 30 seconds is stale, and five seconds after the next packet
 to it, it is asked by unicast, up to three times, a second apart. Without an answer the entry
 goes. When TCP's timeout is over without an answer, the neighbor on the way is asked at once,
@@ -492,16 +504,22 @@ up to 40 ms, no segment more went again than with a second. The first timeout, b
 round trip is measured, is still a second.
 
 A tail loss probe (RFC 8985 section 7) goes after two round trips, and never later than the
-timeout, which begins again after it.
+timeout, which begins again after it. The next one waits until that one is settled, and a round
+trip was measured since.
 
-A peer may keep an acknowledgment for longer than that. One that covers a segment that went
-twice, and comes sooner after the second time than any round trip on the connection took, is of the
-first: nothing was lost. So is one that says that the segment came twice (RFC 2883). The
-window goes back to what it was, and the time since the first sending counts as a round trip,
-so after a few of these the timeout is long enough. Against a peer without SACK that keeps
-an acknowledgment for half a second, but answers what comes twice at once, neither shows. There the
-first two segments go twice and the window shrinks to about two segments, until the timeout,
-which doubles each time, is long enough.
+A peer may keep an acknowledgment for longer than that. How soon an answer comes proves nothing.
+Only a peer that says that exactly the segment that went again came twice (RFC 2883) shows
+that a timeout or a probe was in vain. Then the threshold of slow start is what it was, and the
+window too, once all that was on its way has arrived. Without that, a timeout is a loss: what
+is not acknowledged goes again in slow start, and the longer timeout stays until a segment that went
+once has been measured (RFC 6298 section 5). A probe is a repaired loss once something
+beyond it is acknowledged without such a report, and an acknowledgment of just the probe decides
+nothing.
+
+So a peer that keeps an acknowledgment for 40 ms costs nothing. One that keeps each for 200 ms costs
+up to two resends, one that keeps each for 500 ms two, or three with SACK on a line of 20 ms or more,
+where a probe goes in place of the first timeout, and none goes after those. Against a
+peer without SACK the window shrinks at each of these timeouts.
 
 ## What a card says of itself
 
@@ -578,6 +596,8 @@ and no socket.
 | Connections in TIME_WAIT | `/proc/sys/net/ipv4/tcp_max_tw_buckets`, 32,768 as on a Linux machine with 8 GB of memory. An administrator can change it | The connection is gone at once, and `time_wait_overflows` in `/proc/net/tcp_stats` counts it |
 | Connections that wait for accept | listen(2)'s backlog and one more, and a backlog of at most 4,096 | The SYN is dropped, and comes again |
 | Handshakes under way | 256 for each listener | The same |
+| Addresses that are asked for on an interface, of each version | 256, and 64 of them for others than sockets | The one that is asked for longest makes room after a second. Before, the sender hears that the host is unreachable |
+| Memory of the packets that wait for an address | 4 MiB, and 1 MiB for others than sockets | The sender hears that the host is unreachable |
 | Ports that the kernel chooses | 28,232, from 32768 to 60999 | EADDRNOTAVAIL. They are for all peers together, where Linux counts them for each |
 
 A port in TIME_WAIT is used again as follows:

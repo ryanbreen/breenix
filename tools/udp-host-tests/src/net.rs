@@ -1,6 +1,7 @@
 #[derive(Debug, PartialEq)]
 pub enum TxError {
     NoRoute,
+    NoHost,
     NoBufs,
     MsgSize,
     Filtered,
@@ -30,6 +31,7 @@ impl TxError {
     pub fn errno(self) -> i32 {
         match self {
             Self::NoRoute => 101,
+            Self::NoHost => 113,
             Self::NoBufs => 105,
             Self::MsgSize => 90,
             Self::Filtered => 1,

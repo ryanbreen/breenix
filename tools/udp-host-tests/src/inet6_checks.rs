@@ -521,6 +521,120 @@ fn a_full_cache_keeps_a_resolution_in_progress_and_drops_the_oldest() {
     assert_eq!(frames()[0].1[40], 135);
 }
 
+/// Host `n` of net `net`, on the link.
+fn there(net: u8, n: u8) -> Addr {
+    let mut addr = PEER;
+    addr[14..].copy_from_slice(&[net, n]);
+    addr
+}
+
+fn answer(addr: Addr) {
+    let mac = [2, 0, 0, 0, addr[14], addr[15]];
+    arrive_icmp(addr, OWN, 255, neighbor(136, 0x60, addr, &link_option(2, mac)));
+}
+
+fn questions(sent: &[([u8; 6], Vec<u8>)]) -> usize {
+    sent.iter().filter(|(_, packet)| packet[40] == 135).count()
+}
+
+/// Defect: a program that looked for 254 neighbors found those among its first 16 alone, and
+/// no other program reached a new one.
+#[test]
+fn a_sweep_finds_each_neighbor_that_is_there() {
+    let _serial = serial();
+    fresh();
+    let sk = socket();
+    let living = [7, 77, 130, 200, 254];
+    for n in 1..=254 {
+        send(&sk, &numbered(n), Some(at(there(4, n), ETH)), None).unwrap();
+    }
+    assert_eq!(questions(&frames()), 254);
+    let other = socket();
+    send(&other, &numbered(1), Some(at(there(5, 9), ETH)), None).unwrap();
+    frames();
+    for (addr, n) in living.map(|n| (there(4, n), n)).into_iter().chain([(there(5, 9), 1)]) {
+        answer(addr);
+        assert_eq!(numbers(&frames(), [2, 0, 0, 0, addr[14], addr[15]]), [n]);
+    }
+    set(&sk, IPV6_RECVERR, 1).unwrap();
+    for asked in [249, 249, 0] {
+        after(1_000);
+        assert_eq!(questions(&frames()), asked);
+    }
+    assert_eq!(sk.common.take_error(), EHOSTUNREACH);
+    assert_eq!(inet6::neighbors(Link::FIRST).unwrap().len(), 6);
+    fresh();
+}
+
+/// Strangers whose packets are forwarded or answered take 64 places at most. One more of
+/// them takes the place of the one that is asked for longest, a second after that was, and a
+/// sender without a place hears at once that the host cannot be reached.
+#[test]
+fn neighbors_asked_for_by_strangers_leave_room() {
+    use crate::net::{arp_pending::Forwarded, fragment6::Packets, neighbors, tcp, TxError};
+    let _serial = serial();
+    fresh();
+    resolve_peer();
+    let sk = socket();
+    send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
+    resolve_peer();
+    let from = |n: u8| ipv6::build(&PEER, &there(6, n), UNKNOWN, 64, &[n; 8]).unwrap();
+    let forward = |n: u8| {
+        let quote = || Some(Forwarded { quote: from(n), seen: None });
+        inet6::pass_on(Link::FIRST, &there(6, n), Packets::one(from(n)), quote)
+    };
+    // Whom `PEER` hears of as unreachable.
+    let told = || {
+        let sent = frames();
+        let told = sent.iter().filter(|(to, packet)| (*to, packet[40], packet[41]) == (PEER_MAC, 1, 3));
+        told.map(|(_, packet)| packet[48 + 39]).collect::<Vec<_>>()
+    };
+    for n in 0..neighbors::ROOM_FOR_OTHERS as u8 {
+        if n % 2 == 0 {
+            assert_eq!(forward(n), Ok(()));
+        } else {
+            arrive_icmp(there(6, n), OWN, 64, echo(128, 5, b""));
+        }
+    }
+    after(200);
+    assert_eq!(told(), []);
+    assert_eq!((forward(200), told()), (Err(TxError::NoHost), vec![200]));
+    // An answer that is lost has nobody to tell.
+    after(200);
+    arrive_icmp(there(6, 201), OWN, 64, echo(128, 5, b""));
+    assert_eq!(told(), []);
+    after(600);
+    assert_eq!((forward(202), told()), (Ok(()), vec![0]));
+    assert_eq!(forward(203), Ok(()), "the place of an echo reply");
+    assert_eq!(told(), []);
+
+    // A socket has room all the same, until each place is taken.
+    for n in 0..(neighbors::ROOM - neighbors::ROOM_FOR_OTHERS) as u8 {
+        send(&sk, &request(), Some(at(there(7, n), ETH)), None).unwrap();
+    }
+    // It takes the place of the one of anybody's that is asked for longest.
+    assert_eq!(send(&sk, &request(), Some(at(there(8, 0), ETH)), None), Ok(request().len()));
+    assert_eq!(inet6::neighbors(Link::FIRST).unwrap().len(), neighbors::ROOM + 1, "with PEER");
+    fresh();
+    // With all of them just asked for, there is no place to take.
+    for n in 0..=255 {
+        send(&sk, &request(), Some(at(there(9, n), ETH)), None).unwrap();
+    }
+    assert_eq!(send(&sk, &request(), Some(at(there(8, 0), ETH)), None), Err(EHOSTUNREACH));
+    // TCP hears it as from a router, and its connection goes on or gives up by that.
+    tcp::ERRORS.lock().unwrap().clear();
+    let syn = |flags: u8| {
+        let mut segment = vec![0; 20];
+        (segment[1], segment[3], segment[12], segment[13]) = (80, 81, 0x50, flags);
+        inet6::output(&OWN, &there(8, 0), ipv6::TCP, 64.into(), &segment, inet6::Sender::Tcp)
+    };
+    assert_eq!((syn(0x02), syn(0x04)), (Ok(()), Ok(())));
+    let errors = core::mem::take(&mut *tcp::ERRORS.lock().unwrap());
+    let errors: Vec<_> = errors.iter().map(|(id, _, errno)| (id.remote_ip, id.remote_port, *errno)).collect();
+    assert_eq!(errors, [(there(8, 0).into(), 81, EHOSTUNREACH)]);
+    fresh();
+}
+
 #[test]
 fn a_neighbor_that_never_answers_is_reported_unreachable() {
     let _serial = serial();

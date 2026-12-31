@@ -1976,6 +1976,8 @@ pub fn send_ipv4_from<'f>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxError {
     NoRoute,
+    /// The next host does not answer, or cannot be asked for now.
+    NoHost,
     NoBufs,
     MsgSize,
     /// The firewall does not let it out.
@@ -1987,6 +1989,7 @@ impl TxError {
     pub fn errno(self) -> i32 {
         match self {
             Self::NoRoute => crate::syscall::errno::ENETUNREACH,
+            Self::NoHost => crate::syscall::errno::EHOSTUNREACH,
             Self::NoBufs => 105, // ENOBUFS (Linux).
             Self::MsgSize => crate::syscall::errno::EMSGSIZE,
             Self::Filtered => crate::syscall::errno::EPERM,
@@ -1995,7 +1998,8 @@ impl TxError {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::NoRoute => "No route to host",
+            Self::NoRoute => "Network is unreachable",
+            Self::NoHost => "No route to host",
             Self::NoBufs => "No buffer space available",
             Self::MsgSize => "Message too large",
             Self::Filtered => "Operation not permitted",
@@ -2472,12 +2476,7 @@ fn send_out(
         if link_mac(link).is_none() {
             return Err(TxError::NoRoute);
         }
-        // One that is not held is lost, as on a wire (send(2)): no room in the device would
-        // help it, so TCP leaves it to its timer.
-        if arp_pending::enqueue_arp_pending(link, next_hop, packets, foreign, None).is_err() {
-            counters::count(Mib::IpOutDiscards);
-        }
-        return Ok(());
+        return arp_pending::enqueue_arp_pending(link, next_hop, packets, foreign, None);
     };
     packets.iter().try_for_each(|packet| send_ipv4_to(link, &mac, packet, foreign))
 }

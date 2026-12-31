@@ -3,16 +3,17 @@
 //! receiver.
 //!
 //! Without an answer their sender is told that the host is unreachable, be it another one
-//! (RFC 1812 section 5.2.7.1) or a socket here.
+//! (RFC 1812 section 5.2.7.1) or a socket here. It is told so at once where there is no room
+//! to ask for the hop or to keep the datagram.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::firewall::Seen;
 use super::interface::Link;
-use super::ipv4::Ipv4Packet;
-use super::neighbors::Sent;
-use super::{arp, icmp, TxError};
+use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
+use super::neighbors::{Lack, Sent, Waits};
+use super::{arp, icmp, ip, TxError};
 
 /// What the sender of a forwarded datagram is told of when it goes nowhere.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,16 +33,39 @@ pub(super) struct Waiting {
     forwarded: Option<Forwarded>,
 }
 
+impl Waits for Waiting {
+    fn bytes(&self) -> usize {
+        let quote = self.forwarded.as_ref().map_or(0, |forwarded| forwarded.quote.capacity());
+        let packets: usize = self.packets.iter().map(Vec::capacity).sum();
+        self.packets.capacity() * size_of::<Vec<u8>>() + packets + quote
+    }
+}
+
+impl Waiting {
+    /// The protocol of what it carries, and that as far as the first packet has it.
+    fn message(&self) -> Option<(u8, &[u8])> {
+        let packet = self.packets.first()?;
+        let header = usize::from(packet.first()? & 0xf) * 4;
+        Some((*packet.get(9)?, packet.get(header..)?))
+    }
+
+    /// Whether a socket of this host sent it.
+    fn is_asked(&self) -> bool {
+        self.forwarded.is_none() && !self.message().is_some_and(|(protocol, message)| ip::is_answer(protocol, message))
+    }
+}
+
 static ARP_PENDING_DROPS: AtomicU64 = AtomicU64::new(0);
 
-fn count_dropped(waiting: Option<Waiting>) {
-    let packets = waiting.map_or(0, |waiting| waiting.packets.len());
-    ARP_PENDING_DROPS.fetch_add(packets as u64, Ordering::Relaxed);
+fn count_dropped(waiting: &Waiting) {
+    ARP_PENDING_DROPS.fetch_add(waiting.packets.len() as u64, Ordering::Relaxed);
 }
 
 /// Hold the packets of one datagram until `next_hop` on `link`, which is asked for, answers.
-/// The newest take the place of the oldest. NoBufs when they are not held, because too many
-/// hosts are asked for already.
+/// The newest take the place of the oldest. Without room for them, the host that they came
+/// from hears that this one is unreachable, as TCP does, whose connection goes on or gives up
+/// by that: a segment that is refused would come again at once. Each other sender gets the
+/// error.
 pub(super) fn enqueue_arp_pending(
     link: Link,
     next_hop: [u8; 4],
@@ -49,14 +73,28 @@ pub(super) fn enqueue_arp_pending(
     foreign: bool,
     forwarded: Option<Forwarded>,
 ) -> Result<(), TxError> {
-    let own = forwarded.is_none();
-    match arp::send(link, &next_hop, Waiting { packets, foreign, forwarded }, own) {
+    let waiting = Waiting { packets, foreign, forwarded };
+    let asked = waiting.is_asked();
+    match arp::send(link, &next_hop, waiting, asked) {
         // It has answered since the caller looked.
         Sent::Now(mac, waiting) => give(link, &mac, waiting),
-        Sent::Held(older) => count_dropped(older),
-        Sent::Refused(waiting) => {
-            count_dropped(Some(waiting));
-            return Err(TxError::NoBufs);
+        Sent::Held(older, gone) => {
+            older.iter().for_each(count_dropped);
+            gone.into_iter().flatten().for_each(unreachable);
+        }
+        Sent::Refused(waiting, lack) => {
+            count_dropped(&waiting);
+            let forwarded = waiting.forwarded.is_some();
+            let tcp = !forwarded && waiting.message().is_some_and(|(protocol, _)| protocol == PROTOCOL_TCP);
+            // A connection gets over a want of memory by its timer.
+            if forwarded || tcp && lack == Lack::Room {
+                unreachable(waiting);
+            }
+            if tcp {
+                super::counters::count(super::counters::Mib::IpOutDiscards);
+                return Ok(());
+            }
+            return Err(lack.into());
         }
     }
     Ok(())
@@ -83,8 +121,12 @@ pub(crate) fn flush_arp_pending_packets(link: Link, next_hop: &[u8; 4], mac: &[u
     }
 }
 
-/// Tell the sender of what waited that its next hop did not answer.
+/// Tell the sender of `waiting` that its next hop did not answer, or cannot be asked for.
+/// What answered another host has no sender to tell.
 pub(super) fn unreachable(waiting: Waiting) {
+    if waiting.forwarded.is_none() && !waiting.is_asked() {
+        return;
+    }
     let (quote, seen) = match &waiting.forwarded {
         Some(Forwarded { quote, seen }) => (Some(quote), *seen),
         None => (waiting.packets.first(), None),

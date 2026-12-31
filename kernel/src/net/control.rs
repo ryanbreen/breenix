@@ -345,8 +345,10 @@ pub fn proc_net_route() -> Result<String, i32> {
 pub fn proc_net_arp() -> Result<String, i32> {
     let mut out = text(config_rows::ARP)?;
     let names = names();
-    for entry in names.links().flat_map(arp::entries).flatten() {
-        config_rows::arp_row(&mut out, entry.ip, entry.mac.unwrap_or_default(), entry.flags(), names.text(entry.link))?;
+    for link in names.links() {
+        for entry in arp::entries(link)? {
+            config_rows::arp_row(&mut out, entry.ip, entry.mac.unwrap_or_default(), entry.flags(), names.text(link))?;
+        }
     }
     Ok(out)
 }

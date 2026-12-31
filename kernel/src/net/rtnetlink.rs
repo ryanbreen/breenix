@@ -127,7 +127,7 @@ pub fn everything() -> Result<Vec<Row>, i32> {
     list_links(false, &mut |row| add(Row::Link(row)));
     list_addresses(0, 0, 0, &mut |row| add(Row::Address(row)));
     list_routes(0, 0, &mut |row| add(Row::Route(row)))?;
-    list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) });
+    list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) })?;
     if failed { Err(ENOBUFS) } else { Ok(rows) }
 }
 
@@ -751,14 +751,14 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
             row.write(answer, request);
             found = true;
         }
-    });
+    })?;
     if one.is_some() && !found { Err(ENOENT.into()) } else { Ok(()) }
 }
 
 /// The neighbors of `family`, 0 for each.
-fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
+fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) -> Result<(), i32> {
     for link in control::names().links().filter(|_| family != AF_INET6) {
-        let four = arp::entries(link).into_iter().flatten().map(|entry| NeighborRow {
+        let four = arp::entries(link)?.into_iter().map(|entry| NeighborRow {
             index: link.index(),
             ip: entry.ip.into(),
             mac: entry.mac,
@@ -768,7 +768,7 @@ fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
         four.for_each(&mut *each);
     }
     for link in control::names().links().filter(|link| family != AF_INET && *link != Link::Loopback) {
-        let six = inet6::neighbors(link).into_iter().flatten().map(|entry| NeighborRow {
+        let six = inet6::neighbors(link)?.into_iter().map(|entry| NeighborRow {
             index: link.index(),
             ip: entry.addr.into(),
             mac: entry.mac,
@@ -777,6 +777,7 @@ fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) {
         });
         six.for_each(&mut *each);
     }
+    Ok(())
 }
 
 fn new_neighbor(request: &Request) -> Result<(), Refusal> {
