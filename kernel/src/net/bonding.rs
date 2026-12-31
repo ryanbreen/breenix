@@ -702,8 +702,15 @@ impl Bond {
     }
 
     /// /proc/net/bonding/ of this bond, which has a link or not, with the names that `name`
-    /// gives its ports.
-    pub fn show(&self, out: &mut dyn Write, linked: bool, name: &dyn Fn(u8) -> interface::Name) -> fmt::Result {
+    /// gives its ports, and the Mb/s and full duplex that `speed` knows of a port, or of the
+    /// bond without one.
+    pub fn show(
+        &self,
+        out: &mut dyn Write,
+        linked: bool,
+        name: &dyn Fn(u8) -> interface::Name,
+        speed: &dyn Fn(Option<u8>) -> Option<(u32, bool)>,
+    ) -> fmt::Result {
         let set = &self.settings;
         let state = |up: bool| if up { "up" } else { "down" };
         let name = |port: u8| Text(name(port));
@@ -723,6 +730,7 @@ impl Bond {
             writeln!(out, "Transmit Hash Policy: {} ({})", set.hash.name(), set.hash as u8)?;
         }
         writeln!(out, "MII Status: {}", state(linked))?;
+        rate(out, speed(None))?;
         writeln!(out, "MII Polling Interval (ms): {}", set.monitor)?;
         writeln!(out, "Up Delay (ms): {}\nDown Delay (ms): {}", set.up_delay, set.down_delay)?;
         if set.mode == Mode::Lacp {
@@ -744,8 +752,8 @@ impl Bond {
         }
         for member in self.members() {
             writeln!(out, "\nSlave Interface: {}\nMII Status: {}", name(member.port), mii_name(member.mii()))?;
-            // A card's driver knows neither here.
-            writeln!(out, "Speed: Unknown\nDuplex: Unknown\nLink Failure Count: {}", member.failures)?;
+            rate(out, speed(Some(member.port)))?;
+            writeln!(out, "Link Failure Count: {}", member.failures)?;
             writeln!(out, "Permanent HW addr: {}\nSlave queue ID: 0", Hardware(member.mac))?;
             if set.mode == Mode::Lacp {
                 writeln!(out, "Aggregator ID: {}", self.group_number(member))?;
@@ -754,6 +762,13 @@ impl Bond {
             }
         }
         Ok(())
+    }
+}
+
+fn rate(out: &mut dyn Write, speed: Option<(u32, bool)>) -> fmt::Result {
+    match speed {
+        Some((mbps, full)) => writeln!(out, "Speed: {mbps} Mbps\nDuplex: {}", if full { "full" } else { "half" }),
+        None => writeln!(out, "Speed: Unknown\nDuplex: Unknown"),
     }
 }
 

@@ -187,14 +187,18 @@ pub(super) fn transmit(frame: &[u8]) -> Result<(), &'static str> {
 /// each packet goes by one of them, else the slowest. None if one is not known.
 pub(super) fn speed() -> Option<(u32, bool)> {
     let plan = plan();
-    let speeds = plan.ports().iter().map(|port| match ports::settings(Link::Ethernet(*port)) {
-        Some(Settings::Copper(phy)) => phy.speed,
-        _ => None,
-    });
+    let speeds = plan.ports().iter().map(|port| port_speed(*port));
     let add = |(sum, every): (u32, bool), (mbps, full): (u32, bool)| {
         (if plan.is_single() { sum + mbps } else { sum.min(mbps) }, every && full)
     };
     speeds.reduce(|one, other| Some(add(one?, other?)))?
+}
+
+fn port_speed(port: u8) -> Option<(u32, bool)> {
+    match ports::settings(Link::Ethernet(port)) {
+        Some(Settings::Copper(phy)) => phy.speed,
+        _ => None,
+    }
 }
 
 /// Whether the port that a connection's segments leave by has no room, `head` being such a
@@ -380,6 +384,7 @@ pub fn proc_net_bonding() -> Result<String, i32> {
     let names = control::names();
     let mut text = String::new();
     text.try_reserve(2048 + bond.members().count() * 1024).map_err(|_| ENOMEM)?;
-    bond.show(&mut text, carries(), &|port| *names.get(Link::Ethernet(port))).map_err(|_| ENOMEM)?;
+    let rate = |port: Option<u8>| port.map_or_else(speed, port_speed);
+    bond.show(&mut text, carries(), &|port| *names.get(Link::Ethernet(port)), &rate).map_err(|_| ENOMEM)?;
     Ok(text)
 }

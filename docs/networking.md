@@ -109,7 +109,8 @@ its partner says. Limits:
 - ARP monitoring, `fail_over_mac`, the modes `balance-tlb` and `balance-alb`, and a queue of its own
   for a port are not there, and are refused in words.
 - The bond does not ask how fast its ports are, so ports of different speeds count as one group, and
-  `ad_select bandwidth` counts ports. `ethtool bond0` shows the speed of the ports in use together.
+  `ad_select bandwidth` counts ports. `ethtool bond0` and `/proc/net/bonding/bond0` show the speed of the
+  ports in use together, and the file that of each port, too, where its card says it (the table below).
 - The change of a link is acted on when the driver tells of it. `miimon`, 100 without a word, is how
   often the BCM5720's driver looks, and what `updelay` and `downdelay` are rounded to.
 
