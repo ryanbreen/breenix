@@ -140,6 +140,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("wrong-password-refused", "A wrong password is refused on a numbered terminal", getty_wrong_password_refused),
         case("login-on-vt", "The per-run account logs in on a numbered terminal", getty_login_on_vt),
         case("root-login-on-vt", "Root logs in with its own password on a numbered terminal under the shipped ROOT_LOGIN no", getty_root_login_on_vt),
+        case("root-empty-password-refused", "tty6 refuses root with an empty password, and asks for root's password once there is one", getty_root_empty_password_refused),
         case("logout-reacquires", "After logout the terminal's getty is respawned and prompts again", getty_logout_reacquires),
         case("independent-sessions", "Sessions on two terminals have their own controlling terminals and process groups", getty_independent_sessions),
         case("held-screen-only-prompt", "With getty holding tty1 for 3 s, its cleared screen shows the text of /etc/issue and the login prompt alone", getty_held_screen_only_prompt),
@@ -1399,6 +1400,34 @@ fn getty_login_on_vt() -> CaseResult {
     })
 }
 
+fn getty_root_empty_password_refused() -> CaseResult {
+    measured(|| {
+        let account = LoginAccount::root()?;
+        let with_password = std::fs::read("/etc/shadow").map_err(|e| e.to_string())?;
+        std::fs::write("/etc/shadow", "root:::0:99999:7:::\n").map_err(|e| e.to_string())?;
+        let _init = start_gettys()?;
+        wait_vt(6, "Breenix login: ")?;
+        activate(6)?;
+        type_line("root")?;
+        let mut asked = false;
+        let text = loop {
+            let text = wait_vt(6, "root")?;
+            if text.contains("Login incorrect") || text.contains("VTLOGIN ") { break text; }
+            if text.contains("Password: ") && !asked {
+                asked = true;
+                type_line("")?;
+            }
+            libbreenix::time::sleep_ms(20).map_err(|e| e.to_string())?;
+        };
+        require(!text.contains("VTLOGIN "), "an empty password started a session of root")?;
+        // init looks again when the getty starts again.
+        std::fs::write("/etc/shadow", with_password).map_err(|e| e.to_string())?;
+        wait_vt(6, "Enter root password for system maintenance")?;
+        account.restore()?;
+        activate(1)
+    })
+}
+
 fn getty_root_login_on_vt() -> CaseResult {
     measured(|| {
         let defs = std::fs::read_to_string("/etc/login.defs").map_err(|e| format!("read login.defs: {e}"))?;
@@ -1406,8 +1435,6 @@ fn getty_root_login_on_vt() -> CaseResult {
         let account = LoginAccount::root()?;
         let _init = start_gettys()?;
         let proof = login_vt_as(5, "root", &account.password)?;
-        // Now that root has a password, tty6 asks for that alone.
-        wait_vt(6, "Give root password for maintenance")?;
         require(proof.split_whitespace().any(|w| w == "user=root") && proof.split_whitespace().any(|w| w == "uid=0"),
             &format!("root's session differs: {proof}"))?;
         account.restore()?;

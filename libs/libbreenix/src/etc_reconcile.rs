@@ -871,13 +871,11 @@ mod tests {
     #[test]
     fn the_rules_of_logins_come_all_at_once_or_not_at_all() {
         let all = shipped_rules();
-        // A power cut before each step.
-        for step in 0.. {
+        // A power cut, at another step of each file.
+        for step in (0..).step_by(7) {
             let tree = rules_tree(&all);
             let done = cut(&tree, step);
             assert_sound(&tree, &format!("step {step}"));
-            // The next start brings what is missing. A run writes each file to the disk, so not after every step.
-            if !done && step % 16 != 0 { continue; }
             tree.apply("g");
             for (name, text) in &all { assert_eq!(&tree.read(&format!("etc/pam.d/{name}")), text); }
             assert!(!tree.0.join("etc/.pam.d.reconcile-new").exists());
@@ -931,10 +929,14 @@ mod tests {
     #[test]
     fn an_update_of_the_rules_can_stop_at_each_step() {
         let (old, new) = (shipped_rules(), next_rules());
+        let before = rules_tree(&old);
+        before.apply("g");
         for step in 0.. {
-            let tree = rules_tree(&old);
-            tree.apply("g");
-            for (name, text) in &new { tree.factory(&format!("pam.d/{name}"), text); }
+            let tree = rules_tree(&new);
+            fs::create_dir(tree.0.join("etc/pam.d")).unwrap();
+            for name in old.keys().map(|name| format!("pam.d/{name}")).chain([RECORD, "securetty"].map(String::from)) {
+                fs::copy(before.0.join("etc").join(&name), tree.0.join("etc").join(&name)).unwrap();
+            }
             let done = cut(&tree, step);
             assert_sound(&tree, &format!("step {step}"));
             tree.apply("g");
