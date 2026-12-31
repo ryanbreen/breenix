@@ -19,7 +19,8 @@ Each open file gets every report that comes from its open on, and 256 of them ca
 A write fails with EINVAL if it is empty or has more than 4,096 bytes of a report, with EIO if the device refused it,
 and with ETIMEDOUT if the device did not take it within five seconds or its turn did not come within ten. When a device
 does not take a report in time, the others that wait for that interface fail with ETIMEDOUT as well, and so does each new
-one, until the interface sends a report or the device is plugged in again.
+one, until the interface sends a report. Ten seconds after each failure one more report is tried, and once the device
+takes it, the interface is as before.
 
 Each endpoint has one report at a time. Interfaces without an endpoint of their own share the device's control endpoint
 and take turns there. The worker that serves the USB controller does not wait for a report, so a slow device holds up no

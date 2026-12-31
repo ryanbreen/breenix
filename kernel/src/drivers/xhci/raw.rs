@@ -82,9 +82,7 @@ impl Controller {
     /// in time. What waits behind them is sent once they end.
     pub(super) fn send_reports(&mut self) {
         for index in 0..self.devices.len() {
-            if let Some((report, _)) = self.devices[index].line.overdue(now()) {
-                self.give_up_ep0(index, report);
-            }
+            self.take_back_ep0(index);
             self.send_by_ep0(index);
             for at in 0..self.devices[index].pointers.len() {
                 self.take_back(index, at);
@@ -155,6 +153,9 @@ impl Controller {
             let recovered = if event.code() == 1 { Ok(()) } else { self.reset_out(index, at, halted) };
             (report, recovered)
         };
+        if event.code() == 1 {
+            raw.took();
+        }
         transfer.finish(if event.code() == 1 { Ok(()) } else { Err(EIO) });
         if let Err(error) = recovered {
             // Nothing more goes this way for now, and the device's other endpoints go on.
@@ -177,6 +178,20 @@ impl Controller {
                     self.give_up_ep0(index, report);
                 }
             }
+        }
+    }
+
+    /// Take back the report on EP0 if its time is over. Its end can be here already, when the
+    /// worker had to wait for another device.
+    fn take_back_ep0(&mut self, index: usize) {
+        let line = &self.devices[index].line;
+        let Some(trbs) = line.trbs().filter(|_| line.due().is_some_and(|due| due <= now())) else { return };
+        let ended = |e: &Trb| e.kind() == 32 && trbs.contains(&(e.parameter & !15));
+        let at = self.completions.iter().position(ended);
+        if let Some(event) = at.and_then(|at| self.completions.remove(at)) {
+            self.report_sent(event);
+        } else if let Some(report) = self.devices[index].line.ended(trbs[0]) {
+            self.give_up_ep0(index, report);
         }
     }
 
@@ -223,6 +238,8 @@ impl Controller {
         transfer.finish(if gone { Ok(()) } else { Err(ETIMEDOUT) });
         if !gone || recovered.is_err() {
             raw.unanswered();
+        } else {
+            raw.took();
         }
     }
 

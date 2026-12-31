@@ -52,6 +52,8 @@ use core::{
 use spec::{Consumer, Contexts, Producer, Trb, Work, EVENT_TRBS, PORT_CHANGES, TRBS};
 
 const SECOND: u64 = 1_000_000_000;
+/// The error for a STALL, with which a device refuses a request.
+const REFUSED: &str = "the device refuses the descriptor";
 const USBCMD: usize = 0;
 const USBSTS: usize = 4;
 const CNR: u32 = 1 << 11;
@@ -1482,7 +1484,8 @@ impl Controller {
             first,
         )
     }
-    /// A control IN transfer of `len` bytes; the first attempt asks for
+    /// A control IN transfer of `len` bytes, which fails with `REFUSED` when the device
+    /// answers with a STALL; the first attempt asks for
     /// `first` (fault-test kernels make it one longer). `setup` gives the
     /// setup packet for a length.
     fn read_descriptor(
@@ -1535,7 +1538,7 @@ impl Controller {
                 device.slot,
                 event.code()
             );
-            return Err("command/transfer completion failed");
+            return Err(if event.code() == 6 { REFUSED } else { "command/transfer completion failed" });
         }
         if event.status & 0x00ff_ffff != 0 {
             return Err("EP0 transfer identity or length mismatch");
