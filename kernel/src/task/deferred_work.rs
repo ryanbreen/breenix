@@ -50,6 +50,11 @@ pub type DeferredHandler = fn(DeferredKind);
 /// The bits of the per-CPU word that stand for a kind.
 const EVERY_KIND: u32 = (1 << DeferredKind::ALL.len()) - 1;
 
+/// The bit of the per-CPU word that says that `NetRx` is posted for nothing but
+/// packets that this host sent to itself (`withdrawable`). It stands for no
+/// kind, and any other post of `NetRx` clears it.
+const RX_OWN: u32 = 8;
+
 /// How often one call runs the same kind. A kind that is posted once more after
 /// that comes in as fast as it is handled, so it goes on in the worker thread,
 /// which shares the CPU with the threads that the call keeps waiting.
@@ -108,6 +113,45 @@ fn handler(kind: DeferredKind) -> Option<DeferredHandler> {
 #[inline]
 pub fn post_deferred(kind: DeferredKind) {
     per_cpu::post_deferred(kind.as_nr());
+    if kind == DeferredKind::NetRx {
+        per_cpu::clear_deferred(RX_OWN);
+    }
+}
+
+/// `post`, which posts `NetRx` for packets that this host sent to itself and for
+/// nothing else, so that a sender that then delivers them all can take it back
+/// (`withdraw`).
+#[inline]
+pub(crate) fn withdrawable(post: impl FnOnce()) {
+    crate::arch_without_interrupts(|| {
+        let own = !deferred_pending(DeferredKind::NetRx) || own_packets_only();
+        post();
+        if own {
+            per_cpu::post_deferred(RX_OWN);
+        }
+    });
+}
+
+fn own_packets_only() -> bool {
+    per_cpu::deferred_pending() & (1 << RX_OWN) != 0
+}
+
+/// Take back what was posted `withdrawable` on this CPU, now that the packets
+/// have been delivered, so that `NetRx` does not run to find nothing. It stays
+/// posted when anything else wants it, and when `left` still finds work: an
+/// interrupt can bring either until the bit is clear.
+///
+/// The caller keeps itself on this CPU.
+pub(crate) fn withdraw(left: impl FnOnce() -> bool) {
+    if !deferred_pending(DeferredKind::NetRx) || !own_packets_only() {
+        return;
+    }
+    per_cpu::clear_deferred(DeferredKind::NetRx.as_nr());
+    if !own_packets_only() || left() {
+        per_cpu::post_deferred(DeferredKind::NetRx.as_nr());
+    } else {
+        per_cpu::clear_deferred(RX_OWN);
+    }
 }
 
 /// Whether `kind` is posted on this CPU and has not started yet.
@@ -160,6 +204,9 @@ impl Round {
         while let Some(kind) = self.next() {
             self.turns_left[kind as usize] -= 1;
             per_cpu::clear_deferred(kind.as_nr());
+            if kind == DeferredKind::NetRx {
+                per_cpu::clear_deferred(RX_OWN);
+            }
             #[cfg(any(feature = "testing", feature = "boot_tests"))]
             if self.in_worker && kind == DeferredKind::Probe {
                 WORKER_PROBE_DISPATCHES.increment();

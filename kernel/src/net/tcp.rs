@@ -279,6 +279,11 @@ pub fn tcp_wake_rejected() -> u64 {
     TCP_WAKE_REJECTED.load(Ordering::Relaxed)
 }
 
+/// Whether a connection has asked for its output to run again.
+pub(crate) fn output_waits() -> bool {
+    TX_RETRY.load(Ordering::SeqCst)
+}
+
 /// Run the output of each connection that asked for it, in the order in which they
 /// did. One that IP refuses goes to the end, for the next pass. Called after
 /// process_rx() completes and after each round of loopback delivery.
