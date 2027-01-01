@@ -8,7 +8,8 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 `/proc/mounts` lists it as `sysfs /sys sysfs rw 0 0` <!-- claim-lint:ok: the literal line kernel/src/fs/vfs/mount.rs mounts_text writes for a virtual mount -->. The tree is generated on demand by
 `kernel/src/fs/procfs/sysfs_layout.rs`, through procfs's open, read, and directory machinery
 (`kernel/src/fs/procfs/sysfs.rs`). stat(2) reports its own device number. Root owns every node. `/sys` is mode
-0555, the other directories 0755, the files listed as writable below 0644, and every other file 0444.
+0555, the other directories 0755, the files listed as writable below 0644, the serial numbers of the hardware 0400, and
+every other file 0444. A figure that the kernel does not know has no file, as on a Linux machine whose hardware does not say it.
 
 | Path | Contents |
 |------|----------|
@@ -18,6 +19,8 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `devices/system/cpu/kernel_max` | The highest CPU number the kernel can address |
 | `devices/system/cpu/cpuN/` | One directory for each present CPU |
 | `devices/system/cpu/cpuN/online` | `1` or `0`, for CPU 1 and up; cpu0 has no such file, as on a Linux x86-64 host |
+| `devices/system/cpu/cpuN/topology/` | `core_id`, `physical_package_id`, `cluster_id`, `die_id`, and the lists and masks of the CPUs that share each, from CPUID or from ACPI's PPTT and MPIDR_EL1. There is none for a CPU that is off line |
+| `devices/system/cpu/cpuN/cache/indexN/` | One directory for each cache: `level`, `type`, `size`, `coherency_line_size`, `number_of_sets`, `ways_of_associativity`, and who shares it, from CPUID leaf 4 or CTR_EL0 and CCSIDR_EL1. A file whose figure is not known is absent |
 | `devices/system/memory/block_size_bytes` | The block size in bare hexadecimal: `8000000` (128 MiB, a Breenix choice) |
 | `devices/system/memory/memoryN/` | One directory for each 128 MiB block holding usable RAM; N is the block's start address divided by the block size |
 | `memoryN/state`, `online` | `online` and `1` |
@@ -28,14 +31,15 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `devices/system/node/possible`, `online`, `has_cpu`, `has_memory`, `has_normal_memory` | `0`: [node 0](#one-memory-node) alone |
 | `devices/system/node/node0/` | `cpulist`, `cpumap`, `distance`, `meminfo`, a link `cpuN` for each present CPU, and `hugepages/` |
 | `kernel/mm/hugepages/hugepages-2048kB/` | See K70 |
-| `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, `alignment_offset`, and `subsystem`; a partition also has `partition` and `start`, and a disk `queue/` with `logical_block_size`, `physical_block_size`, `minimum_io_size`, `optimal_io_size`, `max_sectors_kb`, `max_hw_sectors_kb`, and `read_ahead_kb`, and `device/model` and `device/vendor` if it has names ([a disk and its partitions](../devices/partitions.md)) |
+| `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, `alignment_offset`, and `subsystem`; a partition also has `partition` and `start`, and a disk `queue/` with `logical_block_size`, `physical_block_size`, `minimum_io_size`, `optimal_io_size`, `max_sectors_kb`, `max_hw_sectors_kb`, `read_ahead_kb`, and `scheduler`, and `device/`, which tells the bus and, if the disk does, its names and its serial number ([a disk and its partitions](../devices/partitions.md)) |
 | `devices/block/loopN/loop/` | While loop device N has a file: `backing_file`, `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio` ([loop devices](../devices/loop-devices.md)) |
 | `class/block/`, `block/`, `dev/block/MAJOR:MINOR` | Links to those directories |
 | `class/net/NAME` | A link to the interface's directory: `devices/net/eth0`, or `devices/virtual/net/NAME` for `lo` and the [tunnel devices](../networking.md#tunnel-devices) |
 | `devices/net/eth0/`, `devices/virtual/net/NAME/` | `address`, `addr_len`, `broadcast`, `carrier`, `flags`, `ifindex`, `mtu`, `operstate`, `tx_queue_len`, `type`, `statistics/`, and others of an interface, all to be read only; a tunnel device also has `tun_flags`, `owner`, and `group`. `carrier` is EINVAL while the interface is down |
 | `class/hidraw/hidrawN` | A link to the node's directory in its device's, `devices/hid/BUS:VENDOR:PRODUCT.INSTANCE/hidraw/hidrawN/`, which has `dev`, `uevent`, and the links `device` and `subsystem` ([raw HID devices](../devices/hidraw.md)) |
 | `devices/hid/BUS:VENDOR:PRODUCT.INSTANCE/` | `report_descriptor`, as the device gave it, and `uevent` with HID_ID, HID_NAME, HID_PHYS, and HID_UNIQ |
-| `bus/usb/devices/`, `bus/usb/drivers/` | Links to each USB device, each of its interfaces, and those that a driver has, in `devices/usb/` ([USB devices for programs](../devices/usb.md)) |
+| `class/dmi/id/`, `devices/virtual/dmi/id/` | The names of the machine, its board, its chassis, and its firmware, from the SMBIOS table, and `modalias`. Only root reads the serial numbers and `product_uuid`. Without a table there is no such directory |
+| `bus/usb/devices/`, `bus/usb/drivers/` | Links to each USB device and root hub, each of its interfaces, and those that a driver has, in `devices/usb/` ([USB devices for programs](../devices/usb.md)) |
 | `class/watchdog/watchdog0/`, `class/rtc/rtc0/` | See `docs/devices/watchdog-and-rtc.md` |
 
 Sources: statfs(2), cpuset(7), and the rust-lang libc crate. The kernel's CPU topology, memory-hotplug, and

@@ -4226,6 +4226,37 @@ pub fn rows_and_info(
     rows_with(v6, TcpConnection::info, info::of_listener)
 }
 
+/// What /proc/net/sockstat and sockstat6 say of TCP, by the rows of its tables.
+#[derive(Default)]
+pub struct Tallies {
+    /// Those of IPv4, and of IPv6, that listen or have a peer.
+    pub in_use: [usize; 2],
+    /// Connections whose socket is closed already, and those in TIME_WAIT.
+    pub orphans: usize,
+    pub waiting: usize,
+    /// Bytes that wait for the peer or for the reader.
+    pub queued: usize,
+}
+
+pub fn tallies() -> Result<Tallies, i32> {
+    const TIME_WAIT: u8 = 6;
+    let mut tallies = Tallies::default();
+    for v6 in [false, true] {
+        for (row, _, orphaned) in rows_with(v6, |conn| conn.orphaned, |_| false)? {
+            if row.state == TIME_WAIT {
+                tallies.waiting += 1;
+                continue;
+            }
+            tallies.in_use[usize::from(v6)] += 1;
+            tallies.orphans += usize::from(orphaned == Some(true));
+            if row.state != LISTEN {
+                tallies.queued += row.tx + row.rx;
+            }
+        }
+    }
+    Ok(tallies)
+}
+
 fn rows_with<T>(
     v6: bool,
     of_connection: impl Fn(&TcpConnection) -> T,

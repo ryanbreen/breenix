@@ -16,6 +16,8 @@
 //!
 //! Units are pages. The module has no kernel dependency.
 
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
 /// The readahead cap in pages: 2 MiB of 4 KiB pages. A tuning constant, not a
 /// RAM ceiling.
 pub const CAP_PAGES: u32 = 512;
@@ -40,6 +42,42 @@ pub fn max_window(max_transfer_pages: u32, queue_depth: u32, pressure: bool) -> 
         max /= 2;
     }
     max.max(1)
+}
+
+/// The disks for which somebody chose how far their files are read ahead (BLKRASET):
+/// each disk's identity plus 1, and the pages. Few ever are, and the places stay taken.
+static CHOSEN: [(AtomicUsize, AtomicU32); 64] = [const { (AtomicUsize::new(0), AtomicU32::new(0)) }; 64];
+static ANY_CHOSEN: AtomicBool = AtomicBool::new(false);
+
+/// Read the files of `disk` ahead by `pages` at most. False if there is no place left.
+pub fn choose(disk: usize, pages: u32) -> bool {
+    let key = disk.wrapping_add(1);
+    for (place, chosen) in &CHOSEN {
+        let taken = place.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire);
+        if taken.is_ok() || taken == Err(key) {
+            chosen.store(pages, Ordering::Release);
+            ANY_CHOSEN.store(true, Ordering::Release);
+            return true;
+        }
+    }
+    false
+}
+
+/// What was chosen for `disk`.
+pub fn chosen(disk: usize) -> Option<u32> {
+    let mut places = CHOSEN.iter().take_while(|(place, _)| place.load(Ordering::Acquire) != 0);
+    places.find(|(place, _)| place.load(Ordering::Relaxed) == disk.wrapping_add(1))
+        .map(|(_, chosen)| chosen.load(Ordering::Acquire))
+}
+
+/// The largest window of a read that misses `request` pages of a file on `disk`, of the
+/// `max` that the system allows: what was asked for still comes in one piece.
+pub fn within(disk: impl FnOnce() -> Option<usize>, request: u64, max: u32) -> u32 {
+    if !ANY_CHOSEN.load(Ordering::Relaxed) {
+        return max;
+    }
+    let Some(chosen) = disk().and_then(chosen) else { return max };
+    max.min(chosen.max(clip(request.max(1), max)))
 }
 
 /// The one cap that windows pass through.

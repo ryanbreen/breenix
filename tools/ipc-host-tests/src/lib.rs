@@ -158,6 +158,8 @@ pub mod procfs_report;
 pub mod notify;
 #[path = "../../test-support/sleep_mutex.rs"]
 pub mod sleep_mutex;
+#[path = "../../../kernel/src/fs/vfs/fiemap.rs"]
+pub mod fiemap;
 pub mod fs {
     pub use crate::notify;
     pub use crate::checksums as breenfs;
@@ -233,7 +235,7 @@ pub mod fs {
         pub fn release_closed(_: u64, _: &crate::fd::FdKind) {}
     }
     pub mod vfs {
-        pub use crate::{attributes, held_names, mount_table};
+        pub use crate::{attributes, fiemap, held_names, mount_table};
         #[derive(Clone, Copy, Debug)]
         pub struct Timestamp;
         #[derive(Clone, Copy, Debug, Default)]
@@ -1799,8 +1801,11 @@ pub mod signal {
         pub struct SignalTable;
     }
 }
+#[path = "../../../kernel/src/sync/tally.rs"]
+pub mod tally;
 pub mod sync {
     pub use crate::masked::SleepLock;
+    pub use crate::tally;
     pub type SpinLock<T> = spin::Mutex<T>;
 }
 pub mod socket {

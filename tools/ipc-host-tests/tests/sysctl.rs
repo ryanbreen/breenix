@@ -12,6 +12,11 @@ mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
 mod ipc {
+    pub mod fd {
+        pub fn open_files() -> usize {
+            12
+        }
+    }
     pub mod pipe {
         use std::sync::atomic::AtomicUsize;
         pub static USER_PAGES_SOFT: AtomicUsize = AtomicUsize::new(16384);
@@ -133,9 +138,20 @@ mod fs {
         pub use crate::sysctl;
     }
     pub mod vfs {
+        pub fn inodes_held() -> usize {
+            30
+        }
         pub mod path_cache {
             pub fn forget() {
                 crate::memory::file_map::DROPS.fetch_add(10, std::sync::atomic::Ordering::Relaxed);
+            }
+            /// Seven closed files are kept.
+            pub fn closed_files() -> usize {
+                7
+            }
+            /// Nine names, of which four are of files that are in use.
+            pub fn names() -> (usize, usize) {
+                (9, 4)
             }
         }
     }

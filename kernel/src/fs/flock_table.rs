@@ -21,11 +21,39 @@ pub(crate) enum Attempt {
 
 pub(crate) struct LockTable<T> {
     holders: Vec<(Weak<T>, Mode, u64)>,
+    /// Who sleeps until the lock is free, for proc_locks(5) alone: the thread, its
+    /// process, the description, and the lock that it asks for.
+    sleepers: Vec<Sleeper<T>>,
+}
+
+pub(crate) struct Sleeper<T> {
+    pub(crate) tid: u64,
+    pub(crate) pid: u64,
+    owner: Weak<T>,
+    pub(crate) mode: Mode,
 }
 
 impl<T> LockTable<T> {
     pub(crate) const fn new() -> Self {
-        Self { holders: Vec::new() }
+        Self { holders: Vec::new(), sleepers: Vec::new() }
+    }
+
+    /// Thread `tid` of `pid` goes to sleep. Without memory it does so unlisted.
+    pub(crate) fn sleeps(&mut self, tid: u64, pid: u64, owner: &Weak<T>, mode: Mode) {
+        // One that was killed in its sleep did not come back to say so.
+        self.sleepers.retain(|one| one.tid != tid && one.owner.strong_count() != 0);
+        if self.sleepers.try_reserve(1).is_ok() {
+            self.sleepers.push(Sleeper { tid, pid, owner: owner.clone(), mode });
+        }
+    }
+
+    pub(crate) fn woke(&mut self, tid: u64) {
+        self.sleepers.retain(|one| one.tid != tid);
+    }
+
+    /// Those that still have something to wait for.
+    pub(crate) fn sleepers(&self) -> impl Iterator<Item = &Sleeper<T>> + '_ {
+        self.sleepers.iter().filter(|one| self.should_wait(&one.owner, one.mode))
     }
 
     /// Report the acquiring process, even after dup or fork (proc_locks(5)).

@@ -60,8 +60,15 @@ A disk that was made longer from outside, as a virtual one, has its new size aft
 | `BLKIOOPT` | `queue/optimal_io_size` | 0 if the disk does not say |
 | `BLKALIGNOFF` | `alignment_offset`, also of a partition | The bytes from its start to the next physical block |
 | `BLKSECTGET` | `queue/max_sectors_kb` and `queue/max_hw_sectors_kb` | The most that the driver sends in one request |
+| | `queue/rotational` | Whether it turns, by ATA word 217, and 0 for NVMe. The file is absent for a disk that does not say |
+| | `queue/scheduler` | `none`: the requests go to the disk as they come |
+| `BLKRAGET`, `BLKRASET`, `BLKFRAGET`, and `BLKFRASET` | `queue/read_ahead_kb` | How far a file system on it reads ahead, in sectors. Only an administrator sets it, and both pairs set the same |
+| `BLKBSZGET` and `BLKBSZSET` | | The block of the node, for the one that has it open: a power of two from the sector to a page |
+| `BLKGETSIZE` and `BLKGETSIZE64` | `size` | EFBIG if the sectors do not fit the number |
+| `BLKGETDISKSEQ` | `diskseq` | A number that no other disk of this start of the system has had. A loop device gets another with each file |
+| `BLKDISCARDZEROES`, `BLKGETZONESZ`, and `BLKGETNRZONES` | | 0 |
 | `BLKFLSBUF` | | Root only. Writes out what the device has, as fsync(2) does |
-| | `device/model` and `device/vendor` | The names that a SATA, NVMe, or SCSI disk gives. A virtio disk has none, and then the files are absent |
+| | `device/model`, `device/vendor`, `device/serial`, and `device/subsystem` | The names and the number that a SATA, NVMe, or SCSI disk gives, and the bus it is on. A virtio disk has no names, and its number is in `serial`. Only root reads a number. What a disk does not give is absent |
 
 ## Where Linux differs
 

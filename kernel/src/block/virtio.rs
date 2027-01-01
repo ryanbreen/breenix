@@ -139,8 +139,8 @@ impl BlockDevice for VirtioBlockWrapper {
         self.device.topology()
     }
 
-    fn names(&self) -> Option<super::topology::Names> {
-        self.device.names()
+    fn about(&self) -> Option<super::topology::About> {
+        Some(self.device.about())
     }
 
     fn write_block(&self, block_num: u64, buf: &[u8]) -> Result<(), BlockError> {
@@ -320,6 +320,10 @@ impl BlockDevice for VirtioBlockWrapper {
     fn topology(&self) -> super::topology::Topology {
         let plain = super::topology::Topology::plain(self.block_size as u32);
         block_driver::topology(self.device_index).unwrap_or(plain)
+    }
+
+    fn about(&self) -> Option<super::topology::About> {
+        block_driver::about(self.device_index)
     }
 
     fn max_write_window_bytes(&self) -> usize {

@@ -6,9 +6,11 @@ pub(super) struct Identify {
     pub physical_bytes: u32,
     pub alignment_offset: Option<u16>,
     pub flush_ext: bool,
-    serial: [u8; 20],
+    pub serial: [u8; 20],
     /// Words 27 to 46.
     pub model: [u8; 40],
+    /// Word 217: how fast it turns.
+    pub rate: u16,
 }
 
 impl Identify {
@@ -57,5 +59,6 @@ pub(super) fn parse(data: &[u8]) -> Result<Identify, &'static str> {
         flush_ext: commands & (1 << 13) != 0,
         serial: data[20..40].try_into().unwrap(),
         model: data[54..94].try_into().unwrap(),
+        rate: word(217),
     })
 }

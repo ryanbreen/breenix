@@ -7,7 +7,7 @@ use crate::syscall::{
 };
 
 pub(crate) fn handles(request: u64) -> bool {
-    (KDGKBMODE..=KDSETKEYCODE).contains(&request)
+    (KDGKBMODE..=KDSETKEYCODE).contains(&request) || (KDGKBMETA..=KDSKBLED).contains(&request)
 }
 
 fn get<T: crate::syscall::plain_data::PlainData>(arg: u64) -> Result<T, i32> {
@@ -33,21 +33,45 @@ pub(crate) fn run(
     // is private to a VT. console_ioctl(4) specifies EPERM on denial.
     if !root
         && (matches!(request, KDSKBENT | KDSKBSENT | KDSKBDIACR | KDSETKEYCODE)
-            || (request == KDSKBMODE && !own))
+            || (matches!(request, KDSKBMODE | KDSKBMETA | KDSKBLED) && !own))
     {
         return Err(EPERM);
     }
     match request {
-        KDGKBMODE => return put(arg, &i32::from(mode.load(SeqCst) as u8)),
+        KDGKBMODE => return put(arg, &((mode.load(SeqCst) & !LIFETIME & !METABIT) as i32)),
         KDSKBMODE => {
             if arg > u64::from(K_OFF) {
                 return Err(EINVAL);
             }
             mode.fetch_update(SeqCst, SeqCst, |current| {
-                (current & LIFETIME == lifetime).then_some(lifetime | arg as usize)
+                (current & LIFETIME == lifetime).then_some(current & (LIFETIME | METABIT) | arg as usize)
             })
             .map_err(|_| EIO)?;
             ACCENT[vt - 1].store(0, SeqCst);
+        }
+        KDGKBMETA => {
+            let meta = if mode.load(SeqCst) & METABIT != 0 { K_METABIT } else { K_ESCPREFIX };
+            return put(arg, &i64::from(meta));
+        }
+        KDSKBMETA => {
+            let bit = match u8::try_from(arg) {
+                Ok(K_METABIT) => METABIT,
+                Ok(K_ESCPREFIX) => 0,
+                _ => return Err(EINVAL),
+            };
+            mode.fetch_update(SeqCst, SeqCst, |current| {
+                (current & LIFETIME == lifetime).then_some(current & !METABIT | bit)
+            })
+            .map_err(|_| EIO)?;
+        }
+        KDGKBLED => return put(arg, &super::super::keys::flags(vt)),
+        KDSKBLED => {
+            if arg & !0x77 != 0 {
+                return Err(EINVAL);
+            }
+            super::super::keys::set_flags(vt, arg as u8);
+            // As for a key that turns one of them: the keyboards get their lights.
+            crate::drivers::xhci::lock_state_changed();
         }
         KDGKBENT => {
             let [table, index] = get::<[u8; 2]>(arg)?;

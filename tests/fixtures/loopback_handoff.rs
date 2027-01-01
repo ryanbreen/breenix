@@ -199,6 +199,9 @@ mod tunnel {
 }
 mod inet6 { pub fn handle_local(_: &[u8], _: super::interface::Link, _: &mut super::Pass) -> super::ipv4::Handled { unreachable!() } }
 mod time { pub fn get_ticks() -> u64 { 0 } }
+mod tracing {
+    pub mod providers { pub mod net_rx { pub fn count_local(_: usize) {} pub fn count_local_dropped() {} } }
+}
 mod socket {
     pub mod packet { pub struct Looped; impl Looped { pub fn tap(self, _: &[u8]) {} } }
     pub mod object { pub struct DeferRelease; impl DeferRelease { pub fn enter() -> Self { Self } } }

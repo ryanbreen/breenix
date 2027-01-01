@@ -285,11 +285,11 @@ fn sys_open_create(
 }
 
 /// The names in the directory `parent` have changed, perhaps by `made`, a new file or
-/// with true a new directory. It takes the attributes S and D from `parent`, and where
+/// with true a new directory. It takes the attributes S, D, and A from `parent`, and where
 /// they ask for that the change is on the disk when this returns (`synced`).
 pub(crate) fn settle_names(parent: &crate::fs::vfs::VNode, made: Option<(u64, bool)>) -> Result<(), crate::fs::errno::Errno> {
-    use crate::fs::attrs::inode_flags::{any_at_once, inherited, DIRSYNC, SYNC};
-    if !any_at_once() {
+    use crate::fs::attrs::inode_flags::{any_at_once, any_passed_on, inherited, DIRSYNC, SYNC};
+    if !any_passed_on() {
         return Ok(());
     }
     // The name is there, whatever comes of this.
@@ -301,7 +301,7 @@ pub(crate) fn settle_names(parent: &crate::fs::vfs::VNode, made: Option<(u64, bo
             fs.set_inode_flags(ino, 0, own)?;
         }
     }
-    if super::synced::at_once(&**fs, parent) & (SYNC | DIRSYNC) != 0 {
+    if any_at_once() && super::synced::at_once(&**fs, parent) & (SYNC | DIRSYNC) != 0 {
         fs.fsync(parent, false)?;
     }
     Ok(())
@@ -3963,6 +3963,10 @@ fn handle_procfs_getdents64(
         &crate::fs::procfs::PRESSURE_DIR_ENTRIES
     } else if dir_path == "/proc/driver" {
         &crate::fs::procfs::DRIVER_DIR_ENTRIES
+    } else if dir_path == "/proc/tty" {
+        &["driver"]
+    } else if dir_path == "/proc/tty/driver" {
+        &["serial"]
     } else if dir_path == "/proc/breenix" {
         &["testing", "ext2", "frames", "pci-drivers"]
     } else if dir_path == "/proc/console" || (cfg!(target_arch = "x86_64") && dir_path == "/proc/fbcon") {

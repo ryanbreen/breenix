@@ -56,7 +56,7 @@ use core::fmt::{self, Write};
 
 #[path = "sysfs_block.rs"]
 mod block;
-pub use block::{Attached, Device as BlockDevice, Number as BlockNumber, Storage};
+pub use block::{About as BlockAbout, Attached, Device as BlockDevice, Number as BlockNumber, Storage};
 #[path = "sysfs_net.rs"]
 mod net;
 pub use net::{Bond, Interface, Net, Tunnel};
@@ -65,10 +65,18 @@ mod hid;
 pub use hid::{Device as HidDevice, Hid};
 #[path = "sysfs_usb.rs"]
 mod usb;
-pub use usb::{Device as UsbDevice, Usb};
+pub use usb::{root_descriptors, Device as UsbDevice, Usb, ROOT};
 #[path = "sysfs_node.rs"]
 mod node;
 pub use node::Numa;
+#[path = "sysfs_cpu.rs"]
+mod cpu;
+#[path = "sysfs_dmi.rs"]
+mod dmi;
+pub use dmi::{Dmi, Table as DmiTable};
+#[path = "sysfs_topology.rs"]
+pub mod topology;
+pub use cpu::Cpu as Processor;
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
@@ -141,6 +149,7 @@ pub enum Node {
     CpuList(CpuList),
     CpuDir(u32),
     CpuOnline(u32),
+    Processor(Processor),
     Memory,
     BlockSize,
     Block(u64),
@@ -167,6 +176,7 @@ pub enum Node {
     Hid(Hid),
     Usb(Usb),
     Numa(Numa),
+    Dmi(Dmi),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +233,10 @@ pub trait Facts {
     fn cpus_reported(&self) -> u32;
     /// The CPUs this kernel can address.
     fn cpu_max(&self) -> u32;
+    /// The place of logical CPU `cpu`, once it has run.
+    fn place(&self, cpu: u32) -> Option<topology::Place>;
+    /// Cache `index` of every processor.
+    fn cache(&self, index: u8) -> Option<topology::Cache>;
     /// Each usable RAM range, `[start, end)` in bytes, with its zone.
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize));
     /// The text of `/proc/meminfo`.
@@ -241,6 +255,8 @@ pub trait Facts {
     fn interfaces(&self, each: &mut dyn FnMut(&Interface<'_>));
     /// Each HID device that has a `/dev/hidrawN`.
     fn hid_devices(&self, each: &mut dyn FnMut(&HidDevice<'_>)) -> Result<(), i32>;
+    /// What the firmware says of the machine.
+    fn dmi(&self) -> Option<&DmiTable>;
     /// Each device on the USB.
     fn usb_devices(&self, each: &mut dyn FnMut(&UsbDevice<'_>)) -> Result<(), i32>;
 }
@@ -351,6 +367,8 @@ impl Node {
             || matches!(self, Self::Hid(hid) if hid.directory())
             || matches!(self, Self::Usb(usb) if usb.directory())
             || matches!(self, Self::Numa(node) if node.directory())
+            || matches!(self, Self::Processor(cpu) if cpu.directory())
+            || matches!(self, Self::Dmi(dmi) if dmi.directory())
     }
 
     pub fn link(self) -> bool {
@@ -359,6 +377,7 @@ impl Node {
             || matches!(self, Self::Hid(hid) if hid.link())
             || matches!(self, Self::Usb(usb) if usb.link())
             || matches!(self, Self::Numa(node) if node.link())
+            || matches!(self, Self::Dmi(dmi) if dmi.link())
     }
 
     /// Where a link leads, from the directory it is in.
@@ -369,6 +388,7 @@ impl Node {
             Self::Hid(hid) => hid.target(facts),
             Self::Usb(usb) => usb.target(facts),
             Self::Numa(node) => node.target(),
+            Self::Dmi(dmi) => dmi.target(),
             _ => Err(ENOENT),
         }
     }
@@ -385,13 +405,14 @@ impl Node {
     }
 
     /// The mode bits, type included: `/sys` 0555, its directories 0755, the
-    /// writable files 0644 and the rest 0444. Root owns the tree.
+    /// writable files 0644, what is root's alone 0400, and the rest 0444. Root owns the tree.
     pub fn mode(self) -> u32 {
         match self {
             Self::Root => 0o040555,
             node if node.link() => 0o120777,
             node if node.directory() => 0o040755,
             node if node.writable() => 0o100644,
+            Self::Dmi(dmi) if dmi.private() => 0o100400,
             _ => 0o100444,
         }
     }
@@ -424,6 +445,8 @@ impl Node {
             Self::Hid(hid) => hid.inode(),
             Self::Usb(usb) => usb.inode(),
             Self::Numa(node) => node.inode(),
+            Self::Processor(cpu) => cpu.inode(),
+            Self::Dmi(dmi) => dmi.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
@@ -450,13 +473,19 @@ impl Node {
             (Class, "net") => Some(Net(net::Net::Class)),
             (Devices, "net") => Some(Net(net::Net::Cards)),
             (Devices, "virtual") => Some(Net(net::Net::Virtual)),
+            (Class, "dmi") => facts.dmi().map(|_| Dmi(dmi::Dmi::Class)),
+            (Net(net::Net::Virtual), "dmi") => facts.dmi().map(|_| Dmi(dmi::Dmi::Home)),
+            (Dmi(dmi), _) => dmi.child(name, facts).map(Dmi),
             (Net(net), _) => net.child(name, facts).map(Net),
             (Class, "hidraw") => Some(Hid(hid::Hid::Class)),
             (Devices, "hid") => Some(Hid(hid::Hid::Devices)),
             (Hid(hid), _) => hid.child(name, facts).map(Hid),
             (Root, "bus") => Some(Usb(usb::Usb::Buses)),
             (Devices, "usb") => Some(Usb(usb::Usb::Devices)),
-            (Usb(usb), _) => usb.child(name, facts).map(Usb),
+            (Usb(usb), _) => match usb.child(name, facts) {
+                None if usb == usb::Usb::Buses => block::bus(name, facts).map(Storage),
+                found => found.map(Usb),
+            },
             (Class, "watchdog") => Some(WatchdogClass),
             (WatchdogClass, "watchdog0") => Some(Watchdog),
             (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
@@ -486,6 +515,8 @@ impl Node {
             }
             // cpu0 has no online file: it cannot be taken offline.
             (CpuDir(cpu), "online") if cpu > 0 => Some(CpuOnline(cpu)),
+            (CpuDir(cpu), _) => cpu::Cpu::of(cpu, name, facts).map(Processor),
+            (Processor(cpu), _) => cpu.child(name, facts).map(Processor),
             (Memory, "block_size_bytes") => Some(BlockSize),
             (Memory, _) => {
                 let index = number(name.strip_prefix("memory")?)?;
@@ -519,6 +550,9 @@ impl Node {
                 push(format_args!("block"))?;
                 push(format_args!("net"))?;
                 push(format_args!("hidraw"))?;
+                if facts.dmi().is_some() {
+                    push(format_args!("dmi"))?;
+                }
             }
             Node::RtcClass => {
                 if facts.rtc().is_some() {
@@ -545,10 +579,22 @@ impl Node {
                 push(format_args!("usb"))?;
             }
             Node::Storage(storage) => storage.list(facts, &mut push)?,
-            Node::Net(net) => net.list(facts, &mut push)?,
+            Node::Net(net) => {
+                net.list(facts, &mut push)?;
+                if net == net::Net::Virtual && facts.dmi().is_some() {
+                    push(format_args!("dmi"))?;
+                }
+            }
+            Node::Dmi(dmi) => dmi.list(facts, &mut push)?,
             Node::Hid(hid) => hid.list(facts, &mut push)?,
-            Node::Usb(usb) => usb.list(facts, &mut push)?,
+            Node::Usb(usb) => {
+                usb.list(facts, &mut push)?;
+                if usb == usb::Usb::Buses {
+                    block::buses(facts, &mut |bus| push(format_args!("{bus}")))?;
+                }
+            }
             Node::Numa(node) => node.list(facts, &mut push)?,
+            Node::Processor(cpu) => cpu.list(facts, &mut push)?,
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
@@ -588,6 +634,11 @@ impl Node {
             Node::CpuDir(cpu) => {
                 if cpu > 0 {
                     push(format_args!("online"))?;
+                }
+                for name in ["topology", "cache"] {
+                    if cpu::Cpu::of(cpu, name, facts).is_some() {
+                        push(format_args!("{name}"))?;
+                    }
                 }
             }
             Node::Memory => {
@@ -667,6 +718,8 @@ impl Node {
             Node::Hid(hid) => hid.read(facts, out),
             Node::Usb(usb) => usb.read(facts, out),
             Node::Numa(node) => node.read(facts, out),
+            Node::Processor(cpu) => cpu.read(facts, out),
+            Node::Dmi(dmi) => dmi.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
             // The one clock that the time of day and the monotonic time are read from.
             Node::Clock(_) => line(out, format_args!("{CLOCK}")),

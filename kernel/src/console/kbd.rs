@@ -95,9 +95,11 @@ fn update(change: impl FnOnce(&mut Tables)) {
     ACTIVE.store(old ^ 1, SeqCst);
 }
 
-// Contract §9.3. The low byte is the mode. The remaining bits identify
-// the VT lifetime so a revoked setter cannot overwrite the login default.
+// Contract §9.3. The low byte is the mode, with METABIT where Alt sets the high bit
+// of a character. The remaining bits identify the VT lifetime so a revoked setter
+// cannot overwrite the login default.
 const LIFETIME: usize = !0xff;
+const METABIT: usize = 0x80;
 static MODE: [AtomicUsize; VT_COUNT] = [const { AtomicUsize::new(K_XLATE as usize) }; VT_COUNT];
 // 0 means no pending accent. Store the Latin-1 byte plus one.
 static ACCENT: [AtomicU16; VT_COUNT] = [const { AtomicU16::new(0) }; VT_COUNT];
@@ -347,7 +349,8 @@ pub(super) fn translate(
     if value == RELEASE {
         release(slot);
     }
-    let mode = MODE[vt - 1].load(SeqCst) as u8;
+    let mode = MODE[vt - 1].load(SeqCst);
+    let (mode, metabit) = (mode as u8 & !(METABIT as u8), mode & METABIT != 0);
     if mode == K_OFF {
         return Fixed(Action::None);
     }
@@ -425,8 +428,16 @@ pub(super) fn translate(
                 Action::None
             }
             LETTER..=0xdbff => map.character(vt, low.into(), mode == K_UNICODE),
+            META..=0xdcff if metabit => map.character(vt, u16::from(low) | 0x80, mode == K_UNICODE),
             META..=0xdcff => Action::Bytes(Bytes::of(&[0x1b, low])),
-            SPECIAL..=0xddff => keymap::action(low.into(), value, modifiers(table), false, state),
+            SPECIAL..=0xddff => match keymap::action(low.into(), value, modifiers(table), false, state) {
+                // Alt with a letter.
+                Action::Bytes(bytes) if metabit && modifiers(table).alt() => match bytes.as_slice() {
+                    &[0x1b, low] => map.character(vt, u16::from(low) | 0x80, mode == K_UNICODE),
+                    _ => Action::Bytes(bytes),
+                },
+                action => action,
+            },
             _ => map.character(vt, symbol, mode == K_UNICODE),
         })
     })

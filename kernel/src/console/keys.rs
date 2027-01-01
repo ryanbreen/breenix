@@ -122,6 +122,32 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
     }
 }
 
+/// The flags that `KDSKBLED` gives a terminal as its defaults: kept for who asks.
+static DEFAULTS: [AtomicU8; VT_COUNT] = [const { AtomicU8::new(0) }; VT_COUNT];
+
+/// `KDGKBLED` on terminal `vt` (1-based): its lock flags in ioctl_kd(2)'s bits, and its
+/// defaults in the next four.
+pub fn flags(vt: usize) -> u8 {
+    lock_flags(vt) | DEFAULTS[vt - 1].load(Ordering::Relaxed) << 4
+}
+
+/// `KDSKBLED`: both. Num Lock and Scroll Lock are those of every terminal.
+pub fn set_flags(vt: usize, flags: u8) {
+    use super::kd_ioctl::abi::{LED_CAP, LED_NUM, LED_SCR};
+    CAPS[vt - 1].store(flags & LED_CAP != 0, Ordering::Relaxed);
+    NUM.store(flags & LED_NUM != 0, Ordering::Relaxed);
+    SCROLL.store(flags & LED_SCR != 0, Ordering::Relaxed);
+    DEFAULTS[vt - 1].store(flags >> 4, Ordering::Relaxed);
+}
+
+fn lock_flags(vt: usize) -> u8 {
+    super::requests::lock_lights(
+        CAPS[vt - 1].load(Ordering::Relaxed),
+        NUM.load(Ordering::Relaxed),
+        SCROLL.load(Ordering::Relaxed),
+    )
+}
+
 /// `KDSETLED`'s lights for each terminal, in ioctl_kd(2) bits, or `FOLLOW`
 /// while they show its lock flags (the default, and after a higher bit).
 static LIGHTS: [AtomicU8; VT_COUNT] = [const { AtomicU8::new(FOLLOW) }; VT_COUNT];
@@ -130,11 +156,7 @@ const FOLLOW: u8 = 0x80;
 /// `KDGETLED` on terminal `vt` (1-based): the lights it shows, ioctl_kd(2) bits.
 pub fn lights(vt: usize) -> u8 {
     match LIGHTS[vt - 1].load(Ordering::Relaxed) {
-        FOLLOW => super::requests::lock_lights(
-            CAPS[vt - 1].load(Ordering::Relaxed),
-            NUM.load(Ordering::Relaxed),
-            SCROLL.load(Ordering::Relaxed),
-        ),
+        FOLLOW => lock_flags(vt),
         set => set,
     }
 }

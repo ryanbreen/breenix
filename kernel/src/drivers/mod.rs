@@ -31,6 +31,7 @@ pub mod usbfs;
 pub mod xhci;
 #[cfg(target_arch = "x86_64")]
 pub mod rtl8139;
+pub mod smbios;
 pub mod virtio; // Now available on both x86_64 and aarch64
 
 /// Initialize the driver subsystem

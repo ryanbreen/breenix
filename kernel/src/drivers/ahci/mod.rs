@@ -3790,8 +3790,9 @@ impl BlockDevice for AhciBlockDevice {
         crate::block::topology::Topology::ata(logical_bytes as u32, physical_bytes, alignment_offset.unwrap_or(0))
     }
 
-    fn names(&self) -> Option<crate::block::topology::Names> {
-        Some(crate::block::topology::Names::ata(&self.geometry.model))
+    fn about(&self) -> Option<crate::block::topology::About> {
+        let geometry::Identify { serial, model, rate, .. } = &self.geometry;
+        Some(crate::block::topology::About::ata(serial, model, *rate))
     }
 
     fn block_size(&self) -> usize {

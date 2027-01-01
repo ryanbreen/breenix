@@ -104,6 +104,7 @@ fn write_com1_data(bytes: &[u8]) {
             unsafe { data.write(byte) };
         }
     });
+    crate::serial_counts::CONSOLE.sent(bytes.len());
 }
 
 fn write_com1_ier(armed: bool) {
@@ -462,6 +463,7 @@ fn write_log_uart(bytes: &[u8]) {
             unsafe { data.write(byte) };
         }
     });
+    crate::serial_counts::LOG.sent(bytes.len());
 }
 
 enum Burst {
@@ -782,6 +784,25 @@ pub fn flush_log() {
             LOG_PRINTER.store(false, Ordering::Release);
         }
     });
+}
+
+/// The PC's serial lines that the kernel uses, for /proc/tty/driver/serial. A line that takes
+/// bursts has the 16550A's queues; what answers without them is not known.
+pub fn lines(use_them: impl FnOnce(&[crate::serial_counts::Line]) -> core::fmt::Result) -> core::fmt::Result {
+    use crate::serial_counts::{Line, Registers, CONSOLE, LOG};
+    use core::sync::atomic::Ordering::Relaxed;
+    let line = |port: u16, fifo: bool, irq, counts| Line {
+        number: match port { 0x2f8 => 1, 0x3e8 => 2, 0x2e8 => 3, _ => 0 },
+        chip: if fifo { "16550A" } else { "unknown" },
+        registers: Registers::Port(port),
+        irq,
+        counts,
+    };
+    let lines = [
+        line(COM1_PORT, SERIAL1_FIFO.load(Relaxed), 4, &CONSOLE),
+        line(log_port(), LOG_FIFO.load(Relaxed), 0, &LOG),
+    ];
+    use_them(if log_port() == COM1_PORT { &lines[..1] } else { &lines })
 }
 
 pub fn init() {

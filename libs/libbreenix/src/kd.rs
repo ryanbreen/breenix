@@ -13,6 +13,15 @@ pub const KDSKBDIACR: u64 = 0x4b4b;
 pub const KDGETKEYCODE: u64 = 0x4b4c;
 pub const KDSETKEYCODE: u64 = 0x4b4d;
 
+pub const KDGKBMETA: u64 = 0x4b62;
+pub const KDSKBMETA: u64 = 0x4b63;
+pub const KDGKBLED: u64 = 0x4b64;
+pub const KDSKBLED: u64 = 0x4b65;
+
+/// What Alt does to a character: it sets the high bit, or puts an escape before it.
+pub const K_METABIT: u8 = 3;
+pub const K_ESCPREFIX: u8 = 4;
+
 pub const K_RAW: u8 = 0;
 pub const K_XLATE: u8 = 1;
 pub const K_MEDIUMRAW: u8 = 2;

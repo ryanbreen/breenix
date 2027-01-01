@@ -924,6 +924,18 @@ impl FileSystem for Tmpfs {
         }
     }
 
+    fn cached(&self, node: &VNode, first: u64, last: u64) -> Result<crate::fs::vfs::CachedPages, Errno> {
+        let state = self.state.read();
+        let Body::Regular(pages) = &state.held(node)?.body else { return Err(Errno(EINVAL)) };
+        let mut at = first;
+        // The file's own pages are its only ones, so there is no disk to be behind.
+        let cached = core::iter::from_fn(|| {
+            at = pages.next(at, true).filter(|page| *page < last)? + 1;
+            Some(())
+        }).count() as u64;
+        Ok(crate::fs::vfs::CachedPages { cached, ..Default::default() })
+    }
+
     /// lseek(2) SEEK_DATA and SEEK_HOLE by the frames the file has.
     fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
         let state = self.state.read();

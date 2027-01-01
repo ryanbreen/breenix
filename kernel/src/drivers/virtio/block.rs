@@ -25,10 +25,11 @@
 //! request queue, a `Channel`; a virtio-blk disk has one to itself.
 
 use super::{blk_config, blk_wait};
-use crate::block::topology::{Names, Topology};
+use crate::block::topology::{About, Bus, Topology};
 use super::blk_queue::{
     self, request_type, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable, Request,
     RequestError, RingMemory, SubmitError, MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
+    NAME_BYTES,
 };
 use super::pci_x86::{Interrupt, Transport};
 use super::queue::{avail_entry, used_entry, VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
@@ -425,6 +426,8 @@ enum Data<'a> {
     Read(&'a mut [u8]),
     Write(&'a [u8]),
     Flush,
+    /// What the device calls itself.
+    Name(&'a mut [u8; NAME_BYTES]),
 }
 
 /// What became of one chain.
@@ -795,8 +798,8 @@ pub struct VirtioBlockDevice {
     block_bytes: usize,
     chain_bytes: usize,
     topology: Topology,
-    /// Those of a disk of a SCSI host.
-    names: Option<Names>,
+    /// Set for a disk of a SCSI host, and for another once it has been asked.
+    about: spin::Once<About>,
     flush_supported: bool,
     read_only: bool,
     writes_pending: AtomicBool,
@@ -857,7 +860,7 @@ impl VirtioBlockDevice {
             block_bytes,
             chain_bytes,
             topology: Topology::plain(block_bytes as u32),
-            names: None,
+            about: spin::Once::new(),
             flush_supported,
             read_only,
             writes_pending: AtomicBool::new(true),
@@ -876,14 +879,25 @@ impl VirtioBlockDevice {
         self.topology
     }
 
-    pub fn names(&self) -> Option<Names> {
-        self.names
+    /// What the disk says of itself. A VirtIO disk is asked for its serial number once. None
+    /// of them says whether it turns.
+    pub fn about(&self) -> About {
+        if let Some(about) = self.about.get() {
+            return *about;
+        }
+        let place = pin!(Place::new(Request::NAME));
+        let mut name = [0; NAME_BYTES];
+        let asked = self.request_gate.admit(place.as_ref()).ok().filter(|guard| self.channel.completion_ready(guard.io).is_ok());
+        let answered = asked.map(|guard| self.transfer(guard, 0, Data::Name(&mut name)).is_ok());
+        let about = About::new(Bus::Virtio, None, b"", b"", if answered == Some(true) { &name } else { b"" });
+        // A device without a name refuses, for good.
+        if answered.is_some() { *self.about.call_once(|| about) } else { about }
     }
 
     /// The disk says that these are its names.
     #[cfg(not(test))]
-    pub(super) fn set_names(&mut self, names: Names) {
-        self.names = Some(names);
+    pub(super) fn set_names(&mut self, vendor: &[u8], model: &[u8]) {
+        self.about.call_once(|| About::new(Bus::Virtio, None, vendor, model, b""));
     }
 
     /// Get disk capacity in sectors
@@ -953,6 +967,7 @@ impl VirtioBlockDevice {
             Data::Read(buffer) => (request_type::IN, buffer.len()),
             Data::Write(buffer) => (request_type::OUT, buffer.len()),
             Data::Flush => (request_type::FLUSH, 0),
+            Data::Name(buffer) => (request_type::GET_ID, buffer.len()),
         };
         let channel = &*self.channel;
         let chunk = self.chain_bytes;
@@ -1058,6 +1073,7 @@ impl VirtioBlockDevice {
             let step = channel.with_engine(|engine| {
                 let out = match &mut data {
                     Data::Read(buffer) => Some(&mut buffer[offset..offset + len]),
+                    Data::Name(buffer) => Some(&mut buffer[..]),
                     _ => None,
                 };
                 self.finish(engine, slot, kind, sector, len, out)
@@ -1069,7 +1085,7 @@ impl VirtioBlockDevice {
                     match &data {
                         Data::Read(buffer) => cache.store(sector, &buffer[offset..offset + len]),
                         Data::Write(buffer) => cache.store(sector, &buffer[offset..offset + len]),
-                        Data::Flush => {}
+                        Data::Flush | Data::Name(_) => {}
                     }
                 }
             } else {

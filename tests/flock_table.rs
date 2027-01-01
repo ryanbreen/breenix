@@ -69,6 +69,25 @@ mod flock_table {
     }
 
     #[test]
+    fn a_sleeper_is_listed_while_something_is_in_its_way() {
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        let (first_owner, second_owner) = (Arc::downgrade(&first), Arc::downgrade(&second));
+        let mut table = LockTable::new();
+        let listed = |table: &LockTable<()>| table.sleepers().map(|one| (one.tid, one.pid, one.mode)).collect::<Vec<_>>();
+
+        assert_eq!(table.try_lock(&first_owner, Mode::Shared, false, 11), Ok(Attempt::Acquired));
+        table.sleeps(220, 22, &second_owner, Mode::Exclusive);
+        table.sleeps(220, 22, &second_owner, Mode::Exclusive);
+        assert_eq!(listed(&table), [(220, 22, Mode::Exclusive)]);
+        assert!(table.unlock(first_owner.as_ptr()));
+        assert_eq!(listed(&table), []);
+        assert_eq!(table.try_lock(&first_owner, Mode::Exclusive, false, 11), Ok(Attempt::Acquired));
+        assert_eq!(listed(&table).len(), 1);
+        table.woke(220);
+        assert_eq!(listed(&table), []);
+    }
+
+    #[test]
     fn shared_holders_coexist() {
         let first = Arc::new(());
         let second = Arc::new(());

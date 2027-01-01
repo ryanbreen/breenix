@@ -57,6 +57,12 @@ mod syscall {
 mod keys;
 #[path = "../../../../kernel/src/console/requests.rs"]
 mod requests;
+#[path = "../../../../libs/libbreenix/src/console_ioctl.rs"]
+mod console_abi;
+mod kd_ioctl { pub(crate) use crate::console_abi as abi; }
+mod drivers {
+    pub mod xhci { pub fn lock_state_changed() {} }
+}
 #[path = "../../../../kernel/src/tty/keyboard_input.rs"]
 mod keyboard_input;
 #[path = "../../../../kernel/src/tty/input_source.rs"]

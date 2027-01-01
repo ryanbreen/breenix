@@ -153,12 +153,16 @@ struct RecordLock {
     range: Range,
 }
 
-/// A thread sleeping in `F_SETLKW`: its owner waits for `blocker`.
+/// A thread sleeping in `F_SETLKW`: its owner waits for `blocker`, for a lock of
+/// `kind` on `range` of the file.
 #[derive(Clone, Copy, Debug)]
 struct Blocked {
     tid: u64,
     owner: u64,
     blocker: u64,
+    key: FileKey,
+    kind: LockKind,
+    range: Range,
 }
 
 struct LockTable {
@@ -167,15 +171,19 @@ struct LockTable {
 }
 
 impl LockTable {
+    /// The place of the first lock that keeps `owner` from that one.
+    fn in_the_way(&self, key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<usize> {
+        self.locks.iter().position(|l| {
+            l.key == key
+                && l.owner != owner
+                && l.range.overlaps(&range)
+                && (l.kind == LockKind::Write || kind == LockKind::Write)
+        })
+    }
+
     fn conflict(&self, key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<Conflict> {
-        self.locks
-            .iter()
-            .find(|l| {
-                l.key == key
-                    && l.owner != owner
-                    && l.range.overlaps(&range)
-                    && (l.kind == LockKind::Write || kind == LockKind::Write)
-            })
+        self.in_the_way(key, owner, kind, range)
+            .map(|at| &self.locks[at])
             .map(|l| Conflict {
                 kind: l.kind,
                 range: l.range,
@@ -356,14 +364,19 @@ fn with_table<R>(f: impl FnOnce(&mut LockTable) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut TABLE.lock()))
 }
 
-/// proc_locks(5) reports held ranges, with inclusive ends.
-pub(super) fn snapshot() -> Result<Vec<(FileKey, Conflict)>, i32> {
+/// proc_locks(5) reports held ranges, with inclusive ends, and with the number of the
+/// lock that it waits for, a range that a sleeping caller asks for. The locks come first.
+pub(super) fn snapshot() -> Result<Vec<(FileKey, Conflict, Option<usize>)>, i32> {
     with_table(|table| {
         let mut rows = Vec::new();
-        rows.try_reserve_exact(table.locks.len()).map_err(|_| crate::syscall::errno::ENOMEM)?;
+        rows.try_reserve_exact(table.locks.len() + table.blocked.len()).map_err(|_| crate::syscall::errno::ENOMEM)?;
         rows.extend(table.locks.iter().map(|l| (l.key, Conflict {
             kind: l.kind, range: l.range, owner: l.owner,
-        })));
+        }, None)));
+        rows.extend(table.blocked.iter().filter_map(|b| {
+            let at = table.in_the_way(b.key, b.owner, b.kind, b.range)?;
+            Some((b.key, Conflict { kind: b.kind, range: b.range, owner: b.owner }, Some(at)))
+        }));
         Ok(rows)
     })
 }
@@ -428,8 +441,8 @@ pub fn set(
             if terminated(tid) {
                 return Err(errno::EINTR);
             }
-            let conflict = kind.and_then(|k| t.conflict(key, owner, k, range));
-            match conflict {
+            let asked = kind.and_then(|k| Some((k, t.conflict(key, owner, k, range)?)));
+            match asked {
                 None => {
                     let changed = t.apply(key, owner, kind, range)?;
                     if changed {
@@ -438,13 +451,16 @@ pub fn set(
                     Ok(Step::Applied(changed))
                 }
                 Some(_) if !wait => Err(errno::EAGAIN),
-                Some(c) if t.would_deadlock(owner, c.owner) => Err(errno::EDEADLK),
-                Some(c) => {
+                Some((_, c)) if t.would_deadlock(owner, c.owner) => Err(errno::EDEADLK),
+                Some((kind, c)) => {
                     t.blocked.try_reserve(1).map_err(|_| errno::ENOLCK)?;
                     t.blocked.push(Blocked {
                         tid,
                         owner,
                         blocker: c.owner,
+                        key,
+                        kind,
+                        range,
                     });
                     Ok(Step::Wait(WAITERS.begin_wait_if(
                         ThreadState::BlockedOnIO,

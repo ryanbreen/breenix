@@ -29,7 +29,7 @@ mod domain;
 pub(crate) mod forward;
 mod fragment;
 mod fragment6;
-mod parts;
+pub(crate) mod parts;
 mod reassembly;
 pub mod genetlink;
 pub mod taskstats;
@@ -881,6 +881,7 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
             note_loopback_residency(packet.queued_at_tick, source);
             delivered += 1;
         }
+        crate::tracing::providers::net_rx::count_local(delivered);
         // Dropping a delivered packet uncounts it from `LOOPBACK_IN_FLIGHT`.
         packets.drain(..delivered);
 
@@ -2161,6 +2162,7 @@ fn enqueue(
         let bytes = LOOPBACK_QUEUE_BYTES.load(Ordering::Relaxed);
         if charge > MAX_LOOPBACK_QUEUE_BYTES.saturating_sub(bytes) {
             LOOPBACK_DROPPED_FULL.fetch_add(1, Ordering::Relaxed);
+            crate::tracing::providers::net_rx::count_local_dropped();
             return Err(TxError::NoBufs);
         }
         queue.try_reserve(1).map_err(|_| TxError::NoBufs)?;

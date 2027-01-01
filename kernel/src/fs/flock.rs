@@ -129,11 +129,15 @@ impl FileLocks {
                         None,
                         || self.with_table(|table| table.should_wait(owner, mode)),
                     );
+                    let tid = crate::task::scheduler::current_thread_id();
                     match outcome {
                         PrepareOutcome::Mismatch => continue,
                         PrepareOutcome::PublishFailed => return Err(errno::EINTR),
                         PrepareOutcome::OutOfMemory => return Err(errno::ENOLCK),
                         PrepareOutcome::Queued => {}
+                    }
+                    if let Some(tid) = tid {
+                        self.with_table(|table| table.sleeps(tid, pid, owner, mode));
                     }
                     let mut signal = crate::syscall::check_signals_for_restartable_wait();
                     if signal.is_none() {
@@ -141,6 +145,9 @@ impl FileLocks {
                         signal = crate::syscall::check_signals_for_restartable_wait();
                     }
                     self.waiters.leave();
+                    if let Some(tid) = tid {
+                        self.with_table(|table| table.woke(tid));
+                    }
                     if let Some(error) = signal {
                         return Err(error);
                     }
@@ -194,9 +201,19 @@ impl Drop for FileLocks {
     }
 }
 
+/// A lock that is held, or with `waits` one that is waited for, which follows one in its
+/// way.
+pub(super) struct Row {
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) exclusive: bool,
+    pub(super) pid: u64,
+    pub(super) waits: bool,
+}
+
 /// Snapshot weak references first. Dropping the last FileLocks Arc takes
 /// FILES, so neither upgrading nor formatting belongs under that lock.
-pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
+pub(super) fn snapshot() -> Result<Vec<Row>, i32> {
     let mut files = Vec::new();
     {
         let registry = FILES.lock();
@@ -214,19 +231,29 @@ pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
             files.push((dev, ino, locks.clone()));
         }
     }
-    let mut rows = Vec::new();
+    let mut all = Vec::new();
     for (dev, ino, weak) in files {
         if let Some(file) = weak.upgrade() {
+            let mut rows = Vec::new();
             file.with_table(|table| {
-                for (mode, pid) in table.holders() {
+                let held = || table.holders().map(|(mode, pid)| (mode, pid, None));
+                // A lock that is shared keeps only an exclusive one waiting, which the
+                // first holder is in the way of then, as is the one exclusive holder.
+                let asleep = table.sleepers().map(|one| (one.mode, one.pid, Some(one.tid)));
+                for (mode, pid, tid) in held().take(1).chain(asleep).chain(held().skip(1)) {
                     rows.try_reserve(1).map_err(|_| errno::ENOMEM)?;
-                    rows.push((dev, ino, mode == Mode::Exclusive, pid));
+                    rows.push((Row { dev, ino, exclusive: mode == Mode::Exclusive, pid, waits: tid.is_some() }, tid));
                 }
                 Ok::<_, i32>(())
             })?;
+            // The queue's lock is taken before the table's (`lock`), so not in there. Who
+            // was killed in its sleep is no longer in the queue, or ends soon.
+            rows.retain(|(_, tid)| tid.is_none_or(|tid| file.waiters.contains_waiter(tid)));
+            all.try_reserve(rows.len()).map_err(|_| errno::ENOMEM)?;
+            all.extend(rows.into_iter().map(|(row, _)| row));
         }
     }
-    Ok(rows)
+    Ok(all)
 }
 
 /// Run wakes from close paths that cannot take scheduler locks.
