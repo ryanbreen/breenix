@@ -6,13 +6,13 @@
 //! or with what any user makes, can get none (`lasts`), and there are `MOST` at most.
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EINVAL, ENOMEM, ENOSPC};
-use alloc::{boxed::Box, string::String, vec::Vec};
-use spin::Mutex;
+use alloc::{boxed::Box, string::String};
+use spin::Once;
 
-const MOST: usize = 1024;
+const MOST: usize = 512;
 
-/// The pathname with the number 1, and so on.
-static PLACES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// The pathname with the number 1, and so on. They fill up from the start.
+static PLACES: [Once<Box<str>>; MOST] = [const { Once::new() }; MOST];
 
 /// Directories whose entries are made while the system runs.
 const MADE_IN: [&str; 8] = [
@@ -34,7 +34,7 @@ fn lasts(path: &str) -> bool {
 
 /// The number of `path`, if it has one.
 pub fn number(path: &[u8]) -> Option<u64> {
-    let at = PLACES.lock().iter().position(|place| place.as_bytes() == path)?;
+    let at = PLACES.iter().map_while(Once::get).position(|place| place.as_bytes() == path)?;
     Some(at as u64 + 1)
 }
 
@@ -47,19 +47,18 @@ pub fn keep(path: &str) -> Result<(u64, &'static str), Errno> {
     let mut text = String::new();
     text.try_reserve_exact(path.len()).map_err(|_| Errno(ENOMEM))?;
     text.push_str(path);
-    let mut places = PLACES.lock();
-    if let Some(at) = places.iter().position(|place| *place == path) {
-        return Ok((at as u64 + 1, places[at]));
+    let mut text = Some(text.into_boxed_str());
+    for (at, place) in PLACES.iter().enumerate() {
+        // Another caller can be first here, with this pathname or with another one.
+        let there = place.call_once(|| text.take().unwrap_or_default());
+        if **there == *path {
+            return Ok((at as u64 + 1, there));
+        }
     }
-    if places.len() == MOST {
-        return Err(Errno(ENOSPC));
-    }
-    places.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-    let text: &'static str = Box::leak(text.into_boxed_str());
-    places.push(text);
-    Ok((places.len() as u64, text))
+    Err(Errno(ENOSPC))
 }
 
 pub fn text(number: u64) -> Option<&'static str> {
-    PLACES.lock().get(usize::try_from(number.checked_sub(1)?).ok()?).copied()
+    let place = PLACES.get(usize::try_from(number.checked_sub(1)?).ok()?)?;
+    place.get().map(|text| &**text)
 }
