@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::interface::{self, Name};
 use super::mii::{self, Change, Modes, Phy, SPEEDS};
 use super::netlink::{malformed, unsupported, Answer, Attributes, Refusal, Request, To, Writer};
+use super::taskstats;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOENT, ENOMEM, EOPNOTSUPP};
 
 /// The number of the family of families, and of the one here.
@@ -24,7 +25,7 @@ const FAMILY_NAME: &[u8] = b"ethtool";
 const GROUP_NAME: &[u8] = b"monitor";
 
 /// `struct genlmsghdr`: the command, the version, and two bytes of nothing.
-const GENERIC_HEADER: usize = 4;
+pub(super) const GENERIC_HEADER: usize = 4;
 pub const GET_FAMILY: u8 = 3;
 const NEW_FAMILY: u8 = 1;
 const FAMILY_ID: u16 = 1;
@@ -433,17 +434,21 @@ pub fn features(ask: &Ask, now: &Features) -> Result<(u32, u32), Refusal> {
 // ---------------------------------------------------------------------------
 // Answers
 
-/// The controller's answer: this family, by its number or its name, or in the list of
-/// all, with the controller itself. ENOENT for another.
+/// The controller's answer: a family, by its number or its name, or the list of all, the
+/// controller itself among them. ENOENT for another.
 pub fn families(ask: &Ask, answer: &mut Answer) -> Result<(), Refusal> {
     if ask.command != GET_FAMILY {
         return Err(EOPNOTSUPP.into());
     }
     let controller = |answer: &mut Answer| family(answer, ask, CONTROLLER, b"nlctrl", 2, &[(GET_FAMILY, ONE | ALL)], None);
     let own = |answer: &mut Answer| family(answer, ask, FAMILY, FAMILY_NAME, 1, &REQUESTS, Some((GROUP_NAME, MONITOR)));
+    let figures = |answer: &mut Answer| {
+        family(answer, ask, taskstats::FAMILY, taskstats::NAME, 1, &[(taskstats::GET, ADMINISTRATOR | ONE)], None)
+    };
     if ask.request.dumps() {
         controller(answer);
         own(answer);
+        figures(answer);
         return Ok(());
     }
     let number = match ask.attributes.get(FAMILY_ID) {
@@ -454,6 +459,7 @@ pub fn families(ask: &Ask, answer: &mut Answer) -> Result<(), Refusal> {
     match (number, name) {
         (Some(CONTROLLER), _) | (None, Some(b"nlctrl")) => controller(answer),
         (Some(FAMILY), _) | (None, Some(FAMILY_NAME)) => own(answer),
+        (Some(taskstats::FAMILY), _) | (None, Some(taskstats::NAME)) => figures(answer),
         (None, None) => return Err(EINVAL.into()),
         _ => return Err(ENOENT.into()),
     }
@@ -494,7 +500,7 @@ fn family(
     });
 }
 
-fn message(answer: &mut Answer, to: impl Into<To>, kind: u16, command: u8, write: impl FnOnce(&mut Writer)) {
+pub(super) fn message(answer: &mut Answer, to: impl Into<To>, kind: u16, command: u8, write: impl FnOnce(&mut Writer)) {
     answer.message(to, kind, 0, |m| {
         m.put(&[command, 1, 0, 0]);
         write(m);

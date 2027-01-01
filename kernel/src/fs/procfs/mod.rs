@@ -2907,6 +2907,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>, pids: &PidNs) -> Result<Vec<u8>
     let mut stat = pid_stat::PidStat {
         pid: pids.number(ProcessId::new(tid.unwrap_or(pid))),
         faults: [own.minor, children.minor, own.major, children.major],
+        blkio_ns: crate::task::usage::nanos(own.delays[1][1]),
         processor: signals
             .thread
             .usage

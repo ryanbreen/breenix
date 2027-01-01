@@ -39,34 +39,36 @@ impl Span {
         Self { holds: AtomicBool::new(false), total: AtomicU64::new(0) }
     }
 
-    #[inline]
-    fn turn(&self, holds: bool) {
-        let now = crate::time::tsc::read_tsc();
-        self.total.fetch_add(if holds { now.wrapping_neg() } else { now }, Relaxed);
-    }
-
     /// Say whether it holds now.
     fn set(&self, holds: bool) {
         if self.holds.load(Relaxed) != holds && self.holds.swap(holds, AcqRel) != holds {
-            self.turn(holds);
+            self.total.fetch_add(turned(holds), Relaxed);
         }
     }
+}
 
-    /// The ticks up to now, if `holds` and the sum go together: another processor can be
-    /// between the two, and the result is then far outside of `[last, last + passed]`.
-    fn read(&self, holds: impl Fn() -> bool, (last, at): (u64, u64)) -> (u64, u64) {
-        for _ in 0..64 {
-            let held = holds();
-            let sum = self.total.load(Acquire);
-            let now = crate::time::tsc::read_tsc().max(at);
-            let ticks = if held { sum.wrapping_add(now) } else { sum };
-            if holds() == held && ticks.wrapping_sub(last) <= now - at {
-                return (ticks, now);
-            }
-            core::hint::spin_loop();
+/// What the sum of a `Span` changes by when it begins to hold, or no longer does.
+#[inline]
+fn turned(holds: bool) -> u64 {
+    let now = crate::time::tsc::read_tsc();
+    if holds { now.wrapping_neg() } else { now }
+}
+
+/// The ticks of a span up to now, and the counter's value, if `holds` and `sum` go together:
+/// another processor can be between the two, and the result is then far outside of
+/// `[last, last + passed]`.
+fn read(holds: impl Fn() -> bool, sum: impl Fn() -> u64, (last, at): (u64, u64)) -> (u64, u64) {
+    for _ in 0..64 {
+        let held = holds();
+        let sum = sum();
+        let now = crate::time::tsc::read_tsc().max(at);
+        let ticks = if held { sum.wrapping_add(now) } else { sum };
+        if holds() == held && ticks.wrapping_sub(last) <= now - at {
+            return (ticks, now);
         }
-        (last, at)
+        core::hint::spin_loop();
     }
+    (last, at)
 }
 
 /// Threads stalled for a disk, and in the upper half for memory. Every pass of the scheduler
@@ -75,17 +77,23 @@ impl Span {
 struct Waiting(AtomicU64);
 static WAITING: Waiting = Waiting(AtomicU64::new(0));
 
-static PROCESSOR: Span = Span::new();
+/// The sum of the span in which `QUEUED_CPUS` is not 0, in a part for each run queue, which the
+/// holder of its lock adds to. So a switch of threads writes no memory that processors share.
+#[repr(align(128))]
+struct Part(AtomicU64);
+static QUEUED: [Part; MAX_CPUS] = [const { Part(AtomicU64::new(0)) }; MAX_CPUS];
 /// `some` and `full` of each `Resource`.
 static STALLS: [[Span; 2]; 2] = [const { [const { Span::new() }; 2] }; 2];
 /// What the thread that a processor runs is stalled on (`ThreadUsage::stall`).
 static RUNS_STALLED: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
 
-/// The processors with a thread in their run queue were `was`, and are `is`.
+/// The processors with a thread in their run queue were `was`, and are `is`, by what the holder of
+/// run queue `cpu` published.
 #[inline]
-pub(super) fn queued(was: u64, is: u64) {
+pub(super) fn queued(cpu: usize, was: u64, is: u64) {
     if (was == 0) != (is == 0) {
-        PROCESSOR.turn(is != 0);
+        let part = &QUEUED[cpu].0;
+        part.store(part.load(Relaxed).wrapping_add(turned(is != 0)), Release);
     }
 }
 
@@ -136,12 +144,13 @@ pub(crate) struct Stall {
     counts: bool,
 }
 
-/// The delays of a thread, by their place in `ThreadUsage::delays`.
+/// The delays of a thread, by their place in `ThreadUsage::delays`. The first there is the wait for
+/// a processor.
 #[derive(Clone, Copy)]
 pub(crate) enum Delay {
-    Disk = 0,
-    SwapIn = 1,
-    Reclaim = 2,
+    Disk = 1,
+    SwapIn = 2,
+    Reclaim = 3,
 }
 
 impl Stall {
@@ -222,10 +231,14 @@ fn fold() -> [Pressure; 5] {
     core::array::from_fn(|line| {
         let last = readings.spans[line];
         let read = match line.checked_sub(1) {
-            None => PROCESSOR.read(|| QUEUED_CPUS.load(Acquire) != 0, last),
+            None => read(
+                || QUEUED_CPUS.load(Acquire) != 0,
+                || QUEUED.iter().fold(0, |sum, part| sum.wrapping_add(part.0.load(Acquire))),
+                last,
+            ),
             Some(at) => {
                 let span = &STALLS[at / 2][at % 2];
-                span.read(|| span.holds.load(Acquire), last)
+                read(|| span.holds.load(Acquire), || span.total.load(Acquire), last)
             }
         };
         readings.spans[line] = read;

@@ -3,7 +3,7 @@
 //! `linux-calls.txt` beside it is the text of Linux 7.0, for its first five parts together,
 //! on ext4: a volume of a container without Docker's filter of system calls
 //! (`--security-opt seccomp=unconfined`). `linux-calls-more.txt` is that of the parts after
-//! them (`errors` and `tcp`) in a privileged container, on any file system.
+//! them (`errors`, `locks`, `tcp`, and `taskstats`) in a privileged container, on any file system.
 //!
 //!     rustc --edition=2021 -O -C panic=abort --target aarch64-unknown-none \
 //!         -C relocation-model=static -C relro-level=off -C link-arg=-no-pie \
@@ -15,7 +15,8 @@
 //! kcmp, and mlock2), `clock` (settimeofday, clock_settime, and clock_adjtime, after it
 //! has given up root and every capability, without which it stops, so it sets no clock), `sync` (the attribute S), and `aio` (io_setup,
 //! io_submit, io_getevents, io_pgetevents, io_cancel, and io_destroy), `errors` (of
-//! symlinkat and umount2), and `tcp` (TCP_MAXSEG and TCP_INFO). `flush`, for
+//! symlinkat and umount2), `locks` (mlock and its kin), `tcp` (TCP_MAXSEG and TCP_INFO), and
+//! `taskstats` (TASKSTATS of generic netlink). `flush`, for
 //! Breenix alone, checks that the attribute S and the mount option sync flush the disk.
 //! It works in a new directory, linux-calls.d, and removes it. Where there is something of
 //! that name already, it stops and touches nothing.
@@ -1457,6 +1458,9 @@ unsafe extern "C" fn run(stack: *const u64) -> ! {
     }
     if asked("tcp") {
         net::tcp();
+    }
+    if asked("taskstats") {
+        net::delays();
     }
     for name in ["a\0", "b\0"] {
         call(UNLINKAT, [AT_FDCWD, at(name), 0]);

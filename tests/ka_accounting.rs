@@ -98,12 +98,15 @@ fn rss_and_reaped_usage() {
         output: 3,
         voluntary: 3,
         forced: 5,
+        delays: [[1, 10], [0, 0], [2, 20], [0, 0]],
     };
     u.merge(Usage {
+        delays: [[1, 1], [1, 5], [0, 0], [0, 0]],
         maxrss: 4,
         minor: 7,
         ..Usage::default()
     });
+    assert_eq!(u.delays, [[2, 11], [1, 5], [2, 20], [0, 0]]);
     assert_eq!(
         u.abi((1_234_567_890, 5000)),
         [1, 234567, 0, 5, 8, 0, 0, 0, 11, 2, 0, 1, 3, 0, 0, 0, 3, 5]

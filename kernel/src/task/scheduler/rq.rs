@@ -398,14 +398,18 @@ impl Held {
         CPU_LAST_SCHEDULE[cpu].store(last, Ordering::Relaxed);
         CURRENT[cpu].store(current, Ordering::Release);
         let bit = 1u64 << cpu;
-        let (was, is) = if len != 0 {
+        let seen = super::QUEUED_CPUS.load(Ordering::Relaxed);
+        // Only the holder of this lock changes the bit. x86_64 gets its barrier from the write.
+        let (was, is) = if cfg!(target_arch = "aarch64") && (seen & bit != 0) == (len != 0) {
+            (seen, seen)
+        } else if len != 0 {
             let was = super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
             (was, was | bit)
         } else {
             let was = super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
             (was, was & !bit)
         };
-        super::pressure::queued(was, is);
+        super::pressure::queued(cpu, was, is);
         if super::pressure::watched() {
             let runs = self.state().pending_next.or(self.state().current_thread);
             let stall = runs.and_then(|tid| self.thread(tid)).map_or(0, |thread| thread.signals.usage.stall.load(Ordering::Relaxed));

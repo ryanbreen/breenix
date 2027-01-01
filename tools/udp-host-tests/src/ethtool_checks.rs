@@ -1,10 +1,11 @@
 //! The messages of ethtool's family, against the layouts of the kernel's netlink
 //! specifications, and what they have a PHY do, against IEEE 802.3's registers.
 
-use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP};
+use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP, ERANGE};
 use crate::net::ethtool::*;
 use crate::net::mii::{self, Change, Fault, Keeper, Modes, Phy, Registers, Turn};
 use crate::net::netlink::{requests_by, Answer, Refusal};
+use crate::net::taskstats::{self, Record, Thread, Times, Whom};
 use crate::netlink_checks::{message, only, random};
 
 /// A gigabit PHY whose partner advertises 10 and 100 Mb/s, and 1000 at full duplex.
@@ -575,6 +576,31 @@ fn the_family_is_found_by_its_name_and_by_its_number() {
 }
 
 #[test]
+fn a_record_is_asked_for_by_one_number_and_has_the_headers_layout() {
+    let whom = |command, more: &[(u16, &[u8])]| {
+        let data = message(taskstats::FAMILY, 1, &[command, 1, 0, 0], more);
+        let request = requests_by(&data, Ask::reads).next().unwrap();
+        taskstats::read(&request).map_err(|refusal| refusal.errno)
+    };
+    let seven = 7u32.to_ne_bytes();
+    assert_eq!(whom(taskstats::GET, &[(1, &seven)]), Ok(Whom::Thread(7)));
+    assert_eq!(whom(taskstats::GET, &[(2, &seven)]), Ok(Whom::Process(7)));
+    assert_eq!(whom(taskstats::GET, &[(1, &seven[..3])]), Err(ERANGE));
+    assert_eq!(whom(taskstats::GET, &[]), Err(EINVAL));
+    // Who registers for the records of those that end.
+    assert_eq!(whom(taskstats::GET, &[(3, b"0-3\0")]), Err(EOPNOTSUPP));
+    assert_eq!(whom(9, &[(1, &seven)]), Err(EOPNOTSUPP));
+
+    let times = Times { delays: [[1, 2], [3, 4], [5, 6], [7, 8]], user: 9000, system: 1000, elapsed: 11000, switches: [12, 13] };
+    let thread = Thread { name: &[b'n'; 40], nice: -5, process: 14, began: 1 << 33, io: [0, 0, 0, 0, 15, 16], ..Thread::default() };
+    let record = Record { times, thread: Some(thread) }.bytes();
+    let at = |place: usize| u64::from_ne_bytes(record[place..place + 8].try_into().unwrap());
+    assert_eq!([16, 24, 32, 40, 48, 56, 312, 320].map(at), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!([144, 152, 160, 272, 280, 248, 256, 344].map(at), [11, 9, 1, 12, 13, 15, 16, 1 << 33]);
+    assert_eq!((record[0], record[9] as i8, record[368], &record[80..112]), (14, -5, 14, &[&[b'n'; 31][..], &[0]].concat()[..]));
+}
+
+#[test]
 fn cut_and_random_requests_are_read_without_harm() {
     let phy = look(&mut Card::new());
     let port = port(Some(Settings::Copper(phy)));
@@ -586,9 +612,11 @@ fn cut_and_random_requests_are_read_without_harm() {
         asks(GET_STATISTICS, 0, &[(3, &compact(4, 0xf, None))]),
         asks(GET_STRINGS, 0, &[(2, &sets)]),
         message(CONTROLLER, 1, &[GET_FAMILY, 1, 0, 0], &[(2, b"ethtool\0")]),
+        message(taskstats::FAMILY, 1, &[taskstats::GET, 1, 0, 0], &[(1, &[7, 0, 0, 0])]),
     ];
     let read = |data: &[u8]| {
         for request in requests_by(data, Ask::reads) {
+            let _ = taskstats::read(&request);
             let Ok(ask) = Ask::read(&request) else { continue };
             let mut to = Answer::new(9, 1 << 16);
             let _ = (order(&ask, &phy), features(&ask, &port.features), families(&ask, &mut to));

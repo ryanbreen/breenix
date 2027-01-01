@@ -1,9 +1,11 @@
-//! The parts of `linux-calls.rs` about TCP, over the loopback network.
+//! The parts of `linux-calls.rs` about TCP, over the loopback network, and about TASKSTATS, over
+//! generic netlink.
 use super::*;
 
 numbers! {
     SOCKET = 198, 41; BIND = 200, 49; LISTEN = 201, 50; ACCEPT4 = 242, 288; CONNECT = 203, 42;
     GETSOCKNAME = 204, 51; SETSOCKOPT = 208, 54; GETSOCKOPT = 209, 55; SHUTDOWN = 210, 48; NANOSLEEP = 101, 35;
+    SENDTO = 206, 44; SETPRIORITY = 140, 141;
 }
 
 const TCP: u64 = 6;
@@ -173,4 +175,121 @@ pub fn tcp() {
             close(fd);
         }
     }
+}
+
+/// The value of the first attribute `kind` in `data`.
+fn attribute(mut data: &[u8], kind: u16) -> &[u8] {
+    while data.len() >= 4 {
+        let length = usize::from(u16::from_ne_bytes([data[0], data[1]]));
+        if length < 4 || length > data.len() {
+            break;
+        }
+        if u16::from_ne_bytes([data[2], data[3]]) & 0x3fff == kind {
+            return &data[4..length];
+        }
+        data = &data[((length + 3) & !3).min(data.len())..];
+    }
+    &[]
+}
+
+fn word(data: &[u8], place: usize) -> i64 {
+    data.get(place..place + 4).map_or(-1, |part| u32::from_ne_bytes([part[0], part[1], part[2], part[3]]).into())
+}
+
+/// Ask generic netlink, and get what follows the header of its answer, or its error.
+fn ask(fd: u64, family: u16, command: u8, attributes: &[(u16, &[u8])]) -> Result<&'static [u8], i64> {
+    let mut message = [0u8; 128];
+    let mut length = 20;
+    for (kind, value) in attributes {
+        message[length..length + 2].copy_from_slice(&(value.len() as u16 + 4).to_ne_bytes());
+        message[length + 2..length + 4].copy_from_slice(&kind.to_ne_bytes());
+        message[length + 4..length + 4 + value.len()].copy_from_slice(value);
+        length += 4 + ((value.len() + 3) & !3);
+    }
+    message[..4].copy_from_slice(&(length as u32).to_ne_bytes());
+    message[4..6].copy_from_slice(&family.to_ne_bytes());
+    message[6] = 1;
+    message[16] = command;
+    message[17] = 1;
+    call(SENDTO, [fd, at(&message), length as u64, 0, 0, 0]);
+    let bytes = buffer();
+    let got = call(READ, [fd, at_mut(bytes), 8192]);
+    if got < 20 {
+        return Err(got);
+    }
+    // NLMSG_ERROR has the number of the error after the header.
+    if bytes[4] == 2 && bytes[5] == 0 {
+        return Err(word(bytes, 16) as i32 as i64);
+    }
+    Ok(&bytes[16..got as usize])
+}
+
+fn told(what: &str, answer: Result<&[u8], i64>) {
+    show(what, answer.map_or_else(|error| error, |_| 1));
+}
+
+/// What the kernel's documentation has in Documentation/accounting of `taskstats`.
+pub fn delays() {
+    say("-- taskstats\n");
+    const PID: u16 = 1;
+    const TGID: u16 = 2;
+    let open = || call(SOCKET, [16, 3 | O_CLOEXEC | O_NONBLOCK, 16]) as u64;
+    let fd = open();
+    let Ok(answer) = ask(fd, 16, 3, &[(2, b"TASKSTATS\0")]) else { return say("there is no such family\n") };
+    let family = attribute(&answer[4..], 1);
+    let family = u16::from_ne_bytes([family[0], family[1]]);
+    show("the family's version", word(attribute(&answer[4..], 3), 0));
+    show("its first request", word(attribute(attribute(attribute(&answer[4..], 6), 1), 1), 0));
+    // Another bit says that the kernel tells which attributes it reads.
+    show("and who may", word(attribute(attribute(attribute(&answer[4..], 6), 1), 2), 0) & 7);
+    told("the family by its number", ask(fd, 16, 3, &[(1, &family.to_ne_bytes())]));
+    told("a family that is none", ask(fd, 16, 3, &[(2, b"none\0")]));
+    let own = call(GETPID, []) as u32;
+    call(SETPRIORITY, [0, 0, 3]);
+    for (what, kind, both) in [("a thread\n", PID, 4), ("a process\n", TGID, 5)] {
+        say(what);
+        let answer = match ask(fd, family, 1, &[(kind, &own.to_ne_bytes())]) {
+            Ok(answer) => answer,
+            Err(error) => {
+                show("  none", error);
+                continue;
+            }
+        };
+        show("  the answer's command", answer[0].into());
+        let both = attribute(&answer[4..], both);
+        show("  whose", i64::from(word(attribute(both, kind), 0) == own.into()));
+        let record = attribute(both, 3);
+        show("  a version of 14 or later", i64::from(record.len() >= 432 && record[0] >= 14));
+        if record.len() < 432 {
+            continue;
+        }
+        let long = |place: usize| word(record, place) | word(record, place + 4) << 32;
+        show("  the exit code", word(record, 4));
+        show("  nice", record[9].into());
+        show("  the name is there", i64::from(&record[80..92] == b"linux-calls\0"));
+        show("  the policy", record[112].into());
+        show("  the user", word(record, 120));
+        show("  the group", word(record, 124));
+        show("  the PID is its own", i64::from(word(record, 128) == own.into()));
+        show("  the process is its own", i64::from(word(record, 368) == own.into()));
+        show("  has a parent", i64::from(word(record, 132) > 0));
+        show("  began after 2026", i64::from(word(record, 136) > 1_767_225_600 && long(344) == word(record, 136)));
+        show("  ran", i64::from(long(64) > 0 && long(72) > 0 && long(152) + long(160) > 0));
+        show("  faults", i64::from(long(168) > 0));
+        show("  the most memory", i64::from(long(200) > 0 && long(208) > 0));
+    }
+    call(SETPRIORITY, [0, 0, 0]);
+    told("a thread that is none", ask(fd, family, 1, &[(PID, &0x3fff_fff0u32.to_ne_bytes())]));
+    told("a process that is none", ask(fd, family, 1, &[(TGID, &0x3fff_fff0u32.to_ne_bytes())]));
+    told("a thread 0", ask(fd, family, 1, &[(PID, &0u32.to_ne_bytes())]));
+    told("nobody", ask(fd, family, 1, &[]));
+    told("a number cut short", ask(fd, family, 1, &[(PID, &[1, 0])]));
+    told("a request that is none", ask(fd, family, 9, &[(PID, &own.to_ne_bytes())]));
+    close(fd);
+    ended(beside(0, || {
+        call(SETRESUID, [1000, 1000, 1000]);
+        let fd = open();
+        told("the family, for a user", ask(fd, 16, 3, &[(2, b"TASKSTATS\0")]));
+        told("a user of itself", ask(fd, family, 1, &[(PID, &(call(GETPID, []) as u32).to_ne_bytes())]));
+    }));
 }

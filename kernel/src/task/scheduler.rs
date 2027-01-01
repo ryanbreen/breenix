@@ -518,7 +518,8 @@ impl Drop for SchedulerGuard {
                 .enumerate()
                 .filter(|(_, queue)| !queue.is_empty())
                 .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
-            pressure::queued(QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
+            // Every run queue's lock is held.
+            pressure::queued(0, QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
             rq::refresh(scheduler);
         }
         rq::unlock_all();
@@ -661,7 +662,8 @@ fn publish_queued_cpus(scheduler: &Scheduler) {
         .filter(|(_, queue)| !queue.is_empty())
         .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
     if QUEUED_CPUS.load(Ordering::Relaxed) != queued {
-        pressure::queued(QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
+        // Every run queue's lock is held.
+        pressure::queued(0, QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
     }
 }
 

@@ -21,6 +21,11 @@ fn now_ns() -> u64 {
     crate::time::tsc::nanoseconds_since_base().unwrap_or(0)
 }
 
+/// The nanoseconds of `ticks` of the counter.
+pub fn nanos(ticks: u64) -> u64 {
+    (u128::from(ticks) * 1_000_000_000 / u128::from(crate::time::tsc::frequency_hz().max(1))) as u64
+}
+
 /// Dispatch and privilege transitions update the local CPU. Remote
 /// reads of a thread's CPU clock leave its processor's mode unchanged.
 #[inline]
@@ -48,7 +53,7 @@ pub fn cpu_report(cpu: usize) -> CpuTicks {
 /// Only used at exit/reap and by readers. Live threads update their own
 /// cache-line-aligned row in ThreadSignals.
 #[derive(Debug, Default)]
-pub struct Totals([AtomicU64; 7], [AtomicU64; 6]);
+pub struct Totals([AtomicU64; 7], [AtomicU64; 6], [[AtomicU64; 2]; 4]);
 impl Totals {
     pub fn add(&self, u: Usage) {
         self.peak(u.maxrss);
@@ -60,6 +65,11 @@ impl Totals {
         {
             dst.fetch_add(n, Relaxed);
         }
+        for (dst, &n) in self.2.as_flattened().iter().zip(u.delays.as_flattened()) {
+            if n != 0 {
+                dst.fetch_add(n, Relaxed);
+            }
+        }
     }
     pub fn peak(&self, kb: u64) {
         self.0[0].fetch_max(kb, Relaxed);
@@ -69,6 +79,7 @@ impl Totals {
             self.0.each_ref().map(|v| v.load(Relaxed));
         Usage {
             io: self.1.each_ref().map(|n| n.load(Relaxed)),
+            delays: self.2.each_ref().map(|each| each.each_ref().map(|n| n.load(Relaxed))),
             maxrss,
             minor,
             major,
@@ -91,6 +102,7 @@ pub fn thread(s: &crate::signal::ThreadSignals) -> Usage {
         output,
         voluntary,
         forced,
+        delays: s.usage.delays.each_ref().map(|each| each.each_ref().map(|n| n.load(Relaxed))),
         maxrss: 0,
     }
 }
@@ -169,7 +181,11 @@ struct Due(AtomicU64);
 pub fn set_active(usage: &crate::signal::types::ThreadUsage, active: bool) {
     let word = usage.load.load(Relaxed);
     if (word & 1 == 1) != active {
-        let word = if crate::time::tsc::read_tsc() < DUE.0.load(Relaxed) { word ^ 1 } else { past_due(word, active) };
+        let now = crate::time::tsc::read_tsc();
+        if active {
+            usage.ready_at.store(now, Relaxed);
+        }
+        let word = if now < DUE.0.load(Relaxed) { word ^ 1 } else { past_due(word, active) };
         usage.load.store(word, Relaxed);
     }
 }

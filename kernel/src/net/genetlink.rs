@@ -1,16 +1,18 @@
-//! Generic netlink: which families there are, and the requests of the one here,
-//! `ethtool`, and SIOCETHTOOL's older calls beside it (`ethtool.rs` has their
-//! messages). The drivers say what they know through `ports.rs`.
+//! Generic netlink: which families there are, and the requests of the two here,
+//! `ethtool` and `TASKSTATS`, and SIOCETHTOOL's older calls beside the first
+//! (`ethtool.rs` and `taskstats.rs` have their messages). The drivers say what they
+//! know through `ports.rs`.
 //!
-//! Anyone may ask. A change takes the right to administer the network.
+//! Anyone may ask `ethtool`. A change, and a thread's figures, take the right to
+//! administer the network.
 
 use alloc::vec::Vec;
 
 use super::ethtool::{self, Ask, Call, Counts, Features, Port, Record};
 use super::interface::{Link, Name};
-use super::netlink::{requests_by, Answer, LinkRow, Options, Refusal};
+use super::netlink::{requests_by, Answer, LinkRow, Options, Refusal, Request};
 use super::mii::{Change, Fault, Phy};
-use super::{control, netdevice, ports, rtnetlink};
+use super::{control, netdevice, ports, rtnetlink, taskstats};
 use crate::fs::procfs::sysctl::RELEASE;
 use crate::process::privilege::{require, Operation};
 use crate::socket::netlink::{Listeners, NETLINK_GENERIC};
@@ -24,13 +26,24 @@ static CHANGES: SleepLock<()> = SleepLock::new(());
 pub fn answer(data: &[u8], port: u32, options: Options, limit: usize) -> Result<Vec<Vec<u8>>, i32> {
     let mut answer = Answer::new(port, limit);
     for request in requests_by(data, Ask::reads) {
-        let result = Ask::read(&request).and_then(|ask| carry_out(&ask, &mut answer));
+        let result = match request.kind {
+            taskstats::FAMILY => figures(&request, &mut answer),
+            _ => Ask::read(&request).and_then(|ask| carry_out(&ask, &mut answer)),
+        };
         answer.end(&request, result, options);
         if answer.failed() {
             break;
         }
     }
     answer.finish()
+}
+
+/// The figures of a thread or of a process.
+fn figures(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
+    require(Operation::NetAdmin).map_err(|_| EPERM)?;
+    let whom = taskstats::read(request)?;
+    crate::process::taskstats::with_record(whom, |record| taskstats::tell(answer, request, whom, record))?;
+    Ok(())
 }
 
 fn carry_out(ask: &Ask, answer: &mut Answer) -> Result<(), Refusal> {

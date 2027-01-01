@@ -60,6 +60,23 @@ begins it to the one that ends it, for the whole system, and not sampled (`kerne
 - **full**, for io and memory, is the part of `some` in which no processor had another thread to run. A thread of the
   kernel, such as the one that writes pages to swap, counts as one that runs.
 
+## What TASKSTATS tells
+
+The family `TASKSTATS` of generic netlink answers with version 14 of `struct taskstats` for a thread
+(`TASKSTATS_CMD_ATTR_PID`), and with the times of a whole process (`TASKSTATS_CMD_ATTR_TGID`), as the
+[documentation of accounting](https://docs.kernel.org/accounting/taskstats.html) says. It takes the right to administer
+the network. `kernel/src/process/taskstats.rs` has the figures:
+
+- **The delays** for a processor, for a disk's request, for a page from swap, and for memory to be freed, each with
+  how often and how long. They are always counted, so there is no kernel.task_delayacct to turn on. Field 42 of
+  /proc/PID/stat is the delay for a disk.
+- **The rest** of a thread's record: its times, switches, faults, peaks of memory, bytes and calls of I/O, numbers, name,
+  nice value, and exit status.
+- **Always 0:** the delays from thrashing, compaction, copies on write, and interrupts, the sums of memory over time,
+  and the program's file.
+
+Who registers for the records of threads that end gets EOPNOTSUPP.
+
 ## What Breenix does not have
 
 Each of these answers as a Linux without that option does.

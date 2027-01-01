@@ -264,8 +264,14 @@ impl Word {
     pub fn fetch_max(&self, value: u64, order: Ordering) -> u64 { self.0.fetch_max(value, order) }
 }
 
+/// The delays (`ThreadUsage`) are not under test here.
+#[derive(Default)]
+pub struct Delays { pub ready_at: AtomicU64 }
+impl Delays { fn dispatched(&self, _: u64) {} }
+
 #[derive(Default)]
 pub struct ThreadSignals {
+    pub usage: Delays,
     pub cpu_clock: AtomicU64,
     pub in_user: AtomicBool,
     kernel_mark: Word,

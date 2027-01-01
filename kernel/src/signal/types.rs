@@ -354,10 +354,25 @@ pub struct ThreadUsage {
     pub load: AtomicU64,
     /// What keeps the thread from getting further, by the bits of `scheduler::pressure::Resource`.
     pub stall: AtomicU8,
-    /// How often, and for how many ticks of the counter, by `scheduler::pressure::Delay`.
-    pub delays: [[AtomicU64; 2]; 3],
+    /// How often, and for how many ticks of the counter, it waited for a processor, and then by
+    /// `scheduler::pressure::Delay`.
+    pub delays: [[AtomicU64; 2]; 4],
+    /// The counter when the thread began to wait for a processor, or 0.
+    pub ready_at: AtomicU64,
 }
 impl ThreadUsage {
+    /// The thread runs from counter value `now` on.
+    #[inline]
+    fn dispatched(&self, now: u64) {
+        let since = self.ready_at.load(Ordering::Relaxed);
+        if since != 0 {
+            self.ready_at.store(0, Ordering::Relaxed);
+            let [count, total] = &self.delays[0];
+            count.store(count.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            total.store(total.load(Ordering::Relaxed) + now.saturating_sub(since), Ordering::Relaxed);
+        }
+    }
+
     #[inline]
     pub fn nice(&self) -> i8 {
         self.nice.load(Ordering::Relaxed)
@@ -1251,6 +1266,7 @@ impl ThreadSignals {
             }
             self.kernel_charged.store(self.kernel_ticks_at(now), Ordering::Relaxed);
             self.cpu_clock.store((now << 1) | 1, Ordering::Release);
+            self.usage.dispatched(now);
         }
         self.end_charge();
     }
@@ -1276,6 +1292,10 @@ impl ThreadSignals {
             let kernel = self.kernel_ticks_at(now).saturating_sub(charged).min(ran);
             self.kernel_charged.store(charged + kernel, Ordering::Relaxed);
             self.cpu_clock.store(if stop { 0 } else { (now << 1) | 1 }, Ordering::Release);
+            if stop {
+                // For a thread that is still ready. Another's wait begins when it is woken.
+                self.usage.ready_at.store(now, Ordering::Relaxed);
+            }
             let hz = crate::time::tsc::frequency_hz();
             // Nanoseconds as differences of whole-count conversions, so
             // rounding is not lost charge by charge.

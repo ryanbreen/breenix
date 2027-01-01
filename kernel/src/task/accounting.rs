@@ -51,6 +51,9 @@ pub struct Usage {
     pub output: u64,
     pub voluntary: u64,
     pub forced: u64,
+    /// How often a thread waited, and for how many ticks of the counter: for a processor, and then by
+    /// `scheduler::pressure::Delay`.
+    pub delays: [[u64; 2]; 4],
 }
 impl Usage {
     pub fn merge(&mut self, other: Self) {
@@ -64,6 +67,9 @@ impl Usage {
         self.output += other.output;
         self.voluntary += other.voluntary;
         self.forced += other.forced;
+        for (dst, n) in self.delays.as_flattened_mut().iter_mut().zip(other.delays.as_flattened()) {
+            *dst += n;
+        }
     }
     /// struct rusage, libc crate LP64 layout, shared with wait4(2).
     pub fn abi(self, (u, s): (u64, u64)) -> [i64; 18] {

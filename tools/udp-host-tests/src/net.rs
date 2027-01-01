@@ -370,6 +370,8 @@ pub mod genetlink {
 #[allow(dead_code)] // Only the messages are used.
 #[path = "../../../kernel/src/net/ethtool.rs"]
 pub mod ethtool;
+#[path = "../../../kernel/src/net/taskstats.rs"]
+pub mod taskstats;
 #[path = "../../../kernel/src/net/mii.rs"]
 pub mod mii;
 /// The MTU SIOCSIFMTU set.

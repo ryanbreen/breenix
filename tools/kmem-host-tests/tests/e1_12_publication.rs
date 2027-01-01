@@ -209,7 +209,10 @@ fn map_fixed_refusals_come_before_the_old_mapping_is_removed() {
     let what = "shmem map_range_with_reader";
     assert!(!shm.contains("sys_munmap("), "{what}: a refusal after publication unmaps");
     assert!(!shm.contains("sys_mlock("), "{what}: MAP_LOCKED is refused after publication");
-    before(&shm, "check_limit(", "clear_for_mapping(", what);
+    before(&shm, "clear_for_mapping(", "push_vma(", what);
+    // Its refusals are those of every mapping, the limit of what is locked among them.
+    let clear = only("kernel/src/syscall/mmap.rs", "clear_for_mapping");
+    before(&clear, "prepare_future_mapping(", "unmap_range(", "clear_for_mapping");
 }
 
 /// MADV_DONTNEED discards pages in batches. A hole, a locked page or a
