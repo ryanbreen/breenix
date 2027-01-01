@@ -86,7 +86,7 @@ pub mod fs {
             #[derive(Debug, PartialEq)]
             pub struct MountHold(pub usize);
             impl MountHold {
-                pub fn again(&self) -> Self {
+                pub fn same(&self) -> Self {
                     Self(self.0)
                 }
             }

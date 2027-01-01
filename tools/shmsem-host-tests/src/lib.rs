@@ -82,7 +82,7 @@ pub mod fs {
             /// These cases enter no directory through a mount.
             pub enum MountHold {}
             impl MountHold {
-                pub fn again(&self) -> Self {
+                pub fn same(&self) -> Self {
                     match *self {}
                 }
             }
