@@ -7,10 +7,10 @@ use crate::fs::{
     permissions::Credentials,
     vfs::{attributes::{change_metadata, timestamp_change, AttributeChange, Metadata, TimesAccess}, Timestamp},
 };
+use crate::sync::SpinLock;
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
-use spin::Mutex;
 
 /// Access, modification, and status change, as far as they are set.
 type Times = [Option<Timestamp>; 3];
@@ -23,7 +23,7 @@ struct Changed {
 }
 
 /// By inode number. There is one at most for each node that there is.
-static CHANGED: Mutex<Vec<Changed>> = Mutex::new(Vec::new());
+static CHANGED: SpinLock<Vec<Changed>> = SpinLock::new(Vec::new());
 /// Without any, an open of a device takes no lock for this.
 static ANY: AtomicBool = AtomicBool::new(false);
 

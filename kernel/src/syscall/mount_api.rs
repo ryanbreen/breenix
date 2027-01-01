@@ -348,8 +348,8 @@ impl Wanted {
         }
         if let Some(value) = value {
             option.try_reserve_exact(value.len() + 1).map_err(|_| ENOMEM as u64)?;
-            option.push(b'=');
-            option.extend_from_slice(&value);
+            super::staging::push_reserved(&mut option, b'=');
+            super::staging::append_bytes(&mut option, &value);
         }
         // One option, and no more than one.
         if option.is_empty() || option.contains(&b',') {
@@ -361,8 +361,8 @@ impl Wanted {
             return Err(EINVAL as u64);
         }
         self.options.try_reserve(option.len() + 1).map_err(|_| ENOMEM as u64)?;
-        self.options.push(b',');
-        self.options.extend_from_slice(&option);
+        super::staging::push_reserved(&mut self.options, b',');
+        super::staging::append_bytes(&mut self.options, &option);
         Ok(())
     }
 
