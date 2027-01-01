@@ -588,7 +588,7 @@ pub fn open_path(
             })
             .map_err(|_| errno::ENOMEM as u64)?;
             let entry = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
-            return slot.install(entry.on_mount(through.map(MountHold::again)), opened);
+            return slot.install(entry.on_mount(through.map(MountHold::same)), opened);
         }
         if flags & crate::syscall::fs::O_DIRECTORY != 0 {
             return Err(errno::ENOTDIR as u64);
@@ -646,7 +646,7 @@ pub fn open_path(
         if let Some(object) = truncate {
             object.resize(0)?;
         }
-        slot.install(descriptor, opened)
+        slot.install(descriptor.on_mount(through.map(MountHold::same)), opened)
     })()))
 }
 pub fn unlink_path(path: &str) -> Option<SyscallResult> {

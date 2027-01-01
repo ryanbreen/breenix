@@ -46,12 +46,15 @@ impl<'a> Stack<'a> {
             let below = path.strip_prefix(own).filter(|below| below.is_empty() || below.starts_with('/'))?;
             (!own.is_empty()).then_some((own, below))
         };
-        let shows = |id: usize| split(mounts::virtual_name(mounts::virtual_kind(id)?));
+        let shows = |id: usize| split(mounts::virtual_top(id)?);
         let shown = mount.and_then(|id| Some((shows(id)?, id, mounts::attachment(id)?)));
         let ((own, below), id, space) = match shown {
             Some((names, id, mounts::Attachment::Root(space))) => (names, id, space),
             Some((names, id, mounts::Attachment::On((on, _), _))) => {
                 (names, id, mounts::space_of(on).ok_or(ENOENT as u64)?)
+            }
+            Some((names, id, mounts::Attachment::Inside(inside))) => {
+                (names, id, mounts::space_of(inside.on).ok_or(ENOENT as u64)?)
             }
             None => {
                 let names = ["/dev", "/proc", "/sys"].into_iter().find_map(split).ok_or(ENOENT as u64)?;
@@ -165,6 +168,7 @@ impl<'a> Stack<'a> {
                     }
                     (Node::Fs(Mount(on), ino), None)
                 }
+                mounts::Attachment::Inside(inside) => return self.step_out(inside, root, view),
             },
         };
         // What is mounted on that directory since is where `..` leads, as a name would.
@@ -178,6 +182,25 @@ impl<'a> Stack<'a> {
             self.frames.clear();
         } else {
             self.frames[0] = Frame { name: Cow::Borrowed(&[]), node, pin };
+        }
+        Ok(())
+    }
+
+    /// Step to the directory above the entry of a virtual filesystem that the walk's first
+    /// directory is mounted on.
+    fn step_out(&mut self, inside: mounts::Inside, root: &Self, view: &mounts::NamespaceView) -> Result<(), u64> {
+        let at_root = super::namespace_walk::virtual_mount(&root.frames) == Some(inside.on)
+            && super::virtual_text(&root.frames)?.as_deref() == Some(inside.path.as_bytes());
+        if at_root {
+            return Ok(());
+        }
+        let above = inside.path.rsplit_once('/').map_or("", |(above, _)| above);
+        *self = Self::of_virtual(Some(inside.on), above)?;
+        let here = mounts::Here::new(view, Some(self.space));
+        if let Some(entered) = crossing(view, || here.enter_inside(inside.on, above.as_bytes()))? {
+            if let Some(last) = self.frames.last_mut() {
+                last.node = entered_node(entered);
+            }
         }
         Ok(())
     }

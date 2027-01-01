@@ -239,9 +239,10 @@ impl crate::fs::vfs::held_names::HeldName {
     /// `long` is the answer for a pathname that is too long, unless its last name will do.
     fn pathname(&self, shown: bool, long: Result<(), u64>) -> Result<Vec<u8>, u64> {
         let (parent, name) = self.place()?;
+        let mounted = || !name.contains(&b'/') && mount::root_inode(self.mount) == Some(self.ino);
         let mut tries = 0;
         let path = loop {
-            if parent == 0 {
+            if parent == 0 && !mounted() {
                 break Err(ENOENT as u64);
             }
             match namei::file_path(self.mount, parent, &name, shown) {

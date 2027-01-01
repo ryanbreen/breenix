@@ -70,7 +70,10 @@ pub(super) fn crossing(
 /// The frame where `stack` enters a virtual filesystem, the mount entered, and
 /// the pathname that filesystem's entries are looked up by.
 pub(super) fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
-    stack.iter().enumerate().find_map(|(at, frame)| match frame.node {
+    // The last one: an entry of such a filesystem can be a mount of its own, and of another
+    // filesystem too.
+    let mut inside = stack.iter().enumerate().rev().take_while(|(_, frame)| matches!(frame.node, Node::Virtual(_)));
+    inside.find_map(|(at, frame)| match frame.node {
         Node::Virtual(Some((mount, name))) if !name.is_empty() => Some((at, mount, name)),
         _ => None,
     })
@@ -179,6 +182,10 @@ pub(super) fn climb(
                 (Some(mounts::Attachment::On((on, ino), name)), _) => {
                     names.push(&name)?;
                     (node, pin) = (Node::Fs(Mount(on), ino), None);
+                }
+                (Some(mounts::Attachment::Inside(inside)), _) => {
+                    names.push(&inside.below_top().as_bytes()[1..])?;
+                    (node, pin) = (Node::Virtual(Some((inside.on, inside.top))), None);
                 }
                 (None, node) => {
                     if let Node::Virtual(Some((_, own))) = node {
@@ -312,8 +319,13 @@ pub(super) fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
         if node == root {
             return Ok(true);
         }
+        let attached = |id: usize| match mounts::attachment(id) {
+            Some(mounts::Attachment::On((on, ino), _)) => Some(Node::Fs(Mount(on), ino)),
+            Some(mounts::Attachment::Inside(inside)) => Some(Node::Virtual(Some((inside.on, inside.top)))),
+            _ => None,
+        };
         let above = match node {
-            Node::User(mount, ufs_abi::payload::ROOT) => mounts::covered_parent(mount as usize),
+            Node::User(mount, ufs_abi::payload::ROOT) => attached(mount as usize),
             Node::User(mount, directory) => {
                 let _on = mounts::pin(mount as usize)?;
                 let (parent, _) = crate::fs::ufs::path::parent(mount, directory).map_err(|errno| Errno(errno as i32))?;
@@ -323,10 +335,7 @@ pub(super) fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
                 }
                 continue;
             }
-            Node::Fs(mount, ino) if ino == mount.root_inode() => match mounts::attachment(mount.0) {
-                Some(mounts::Attachment::On(parent, _)) => Some(parent),
-                _ => None,
-            },
+            Node::Fs(mount, ino) if ino == mount.root_inode() => attached(mount.0),
             Node::Fs(mount, ino) => {
                 let held = mounts::filesystem(mount.0)?.open(ino)?;
                 let parent = match crate::fs::vfs::names::removed_from(&held)? {
@@ -334,16 +343,13 @@ pub(super) fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
                     None => held.filesystem.parent(ino)?,
                 };
                 // The top of a filesystem, for a directory that is outside its bind mount.
-                (parent != ino).then_some((mount.0, parent))
+                (parent != ino).then_some(Node::Fs(mount, parent))
             }
-            Node::Virtual(Some((id, _))) => match mounts::attachment(id) {
-                Some(mounts::Attachment::On(parent, _)) => Some(parent),
-                _ => None,
-            },
+            Node::Virtual(Some((id, _))) => attached(id),
             Node::Virtual(None) | Node::Object(_) => None,
         };
-        let Some((mount, ino)) = above else { return Ok(false) };
-        node = Node::Fs(Mount(mount), ino);
+        let Some(above) = above else { return Ok(false) };
+        node = above;
         if round.closes(node) {
             return Ok(false);
         }

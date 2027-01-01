@@ -21,6 +21,10 @@ use std::sync::Arc;
 mod root_and_mount_lookups;
 #[path = "ending_mounts.rs"]
 mod ending_mounts;
+#[path = "file_mounts.rs"]
+mod file_mounts;
+#[path = "deep_paths.rs"]
+mod deep_paths;
 
 const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
@@ -914,7 +918,7 @@ fn devpts_is_bound_from_its_directory() {
     let bound = caller.walk(b"/a/pts").unwrap();
     assert_eq!(bound.virtual_path(), Some("/dev/pts"));
     let id = bound.entered.unwrap();
-    assert_eq!((registry::virtual_kind(id), registry::flags_on(id)), (Some("devpts"), Some(nosuid)));
+    assert_eq!((registry::virtual_top(id), registry::flags_on(id)), (Some("/dev/pts"), Some(nosuid)));
     // A terminal there is looked up by the name that devpts has for it, and `..` leads up.
     assert_eq!(caller.chdir(b"/a/pts").unwrap(), b"/a/pts");
     assert_eq!(caller.walk(b"0").unwrap().virtual_path(), Some("/dev/pts/0"));

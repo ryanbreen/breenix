@@ -223,6 +223,9 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         };
     }
     if let Some(object) = shared_memory(&resolved) {
+        if let Err(errno) = resolved.may_change_virtual() {
+            return SyscallResult::Err(errno);
+        }
         return super::fs::tell_at(in_memory(&object, change), &resolved, event(change));
     }
     match resolved.target {
@@ -325,6 +328,7 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
         && matches!(entry.kind, FdKind::Ipc(_))
     {
         let result = match super::fs::memory_file(&entry) {
+            Some(_) if entry.mount_flags().read_only => SyscallResult::Err(EROFS as u64),
             Some(file) => in_memory(file.object(), change),
             None => SyscallResult::Err(EOPNOTSUPP as u64),
         };

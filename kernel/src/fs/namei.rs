@@ -228,6 +228,22 @@ impl<P: AsRef<[u8]>> Resolved<P> {
         }
     }
 
+    /// Whether the target is an entry of a virtual filesystem, and no directory.
+    pub(crate) fn is_virtual_file(&self) -> bool {
+        self.target == Target::Virtual
+            && core::str::from_utf8(self.name.as_ref()).ok().and_then(virtual_entry) == Some(false)
+    }
+
+    /// EROFS for a change of what the virtual target names where the filesystem is mounted
+    /// read-only (mount(2), MS_RDONLY).
+    pub(crate) fn may_change_virtual(&self) -> Result<(), u64> {
+        match &self.held {
+            Some(fd) if fd.mount_flags().read_only => Err(crate::syscall::errno::EROFS as u64),
+            None => self.virtual_mount.map_or(Ok(()), |mount| Ok(mounts::may_write(mount)?)),
+            _ => Ok(()),
+        }
+    }
+
     /// `mount_flags` for an exec in mount namespace `space`. A program is run
     /// without its set-ID bits when the mount it is reached through is not one
     /// of that namespace's, as if that mount were nosuid: whoever arranged those
@@ -1247,7 +1263,14 @@ fn walk_in(
                     continue;
                 }
                 match core::str::from_utf8(&joined).ok().and_then(virtual_entry) {
-                    Some(is_dir) => top_is_dir = is_dir,
+                    Some(is_dir) => {
+                        top_is_dir = is_dir;
+                        let on = virtual_mount(&stack.frames).ok_or(ENOENT as u64)?;
+                        let mounted = crossing(view, || here.enter_inside(on, &joined))?;
+                        if let (Some(entered), Some(last)) = (mounted, stack.frames.last_mut()) {
+                            last.node = entered_node(entered);
+                        }
+                    }
                     None if is_final => {
                         virtual_absent = true;
                         top_is_dir = false;
@@ -1335,7 +1358,8 @@ fn walk_in(
                 let ino = inode.ino;
                 if inode.kind == NodeKind::Directory || here.covers_files() {
                     if let Some(entered) = crossing(view, || here.enter((mount.0, ino)))? {
-                        top_is_dir = !matches!(entered, mounts::Entered::Object(_));
+                        // A file is mounted on a file only.
+                        top_is_dir = inode.kind == NodeKind::Directory;
                         stack.push(name, entered_node(entered), None)?;
                         continue;
                     }
@@ -2046,12 +2070,17 @@ fn shown_path(dir: &WorkingDir) -> Result<(Vec<u8>, bool), u64> {
     Stack::of(dir, space, mounts::space_of)?.show_names()?.path(&root.show_names()?)
 }
 
-/// The pathname of the file that directory `parent` of mount `mount` has as `name`, from the
-/// calling process's root directory if it is below that, or else, or without `shown`, whole.
+/// The pathname of the file that directory `parent` of mount `mount` has as `name`, or with 0
+/// for `parent` of the file that the mount shows, from the calling process's root directory if it
+/// is below that, or else, or without `shown`, whole.
 pub(crate) fn file_path(mount: usize, parent: u64, name: &[u8], shown: bool) -> Result<Vec<u8>, u64> {
     let root = if shown { callers_root()?.0.frames.pop().map(|frame| frame.node) } else { None };
     let mut names = Names::default();
-    names.push(name)?;
-    climb(Node::Fs(Mount(mount), parent), None, root, &mut names)?;
+    let mut from = Mount(mount).root_inode();
+    if parent != 0 {
+        names.push(name)?;
+        from = parent;
+    }
+    climb(Node::Fs(Mount(mount), from), None, root, &mut names)?;
     names.path()
 }
