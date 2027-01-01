@@ -86,6 +86,8 @@ else.
 | The user and the group of a file (`File`): both need a number in the caller's namespace | CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, and CAP_FSETID for a change of mode. CAP_FOWNER needs a number for the user alone (`FileOwner`) |
 | The owner of a process's user namespace | kill(2) and its relatives (CAP_KILL); inspection and ptrace(2) (CAP_SYS_PTRACE), and over the namespace that its program was started in too; prlimit(2) of another process (CAP_SYS_RESOURCE); and the nice value and the I/O priority of another user's process (CAP_SYS_NICE) |
 | The owner of the mount namespace | mount(2), umount2(2), and pivot_root(2) |
+| The user namespace of who made a tree of mounts that has no place, or a context of fsopen(2) | mount_setattr(2) and a copy of the tree; FSCONFIG_CMD_CREATE |
+| The user namespace of who made a filesystem | A change of its own options (`MS_REMOUNT` without `MS_BIND`, and FSCONFIG_CMD_RECONFIGURE), by whatever mount it is reached. That of a disk, and of `/dev` and `/sys`, is the first one's, and that of a `/proc` is its PID namespace's owner's |
 | The owner of the UTS namespace | sethostname(2), setdomainname(2), and `/proc/sys/kernel/hostname` and `domainname` |
 | The owner of the IPC namespace | System V objects past their mode, their change, and their removal (CAP_IPC_OWNER and CAP_SYS_ADMIN) |
 | The owner of the PID namespace | set_tid in clone3(2), and `/proc/sys/kernel/ns_last_pid`; reboot(2) in a created one, which ends it; a mount of its `/proc`; and another process in SCM_CREDENTIALS |
@@ -110,12 +112,19 @@ the operations of the system, and an operation that says nothing there is the fi
   si_uid, System V objects, message queues, `/proc`, and `/proc/net`. chown(2) and the setuid(2) family are EINVAL for a number
   that the map has none for.
 - **A set-user-ID or set-group-ID program** gives its identity only when both its user and its group have a number in the
-  caller's namespace. Breenix reads no file capabilities, so none counts under a map either.
+  caller's namespace. The capabilities of a file count there when they are for
+  each namespace, or for this one or one above it (capabilities(7), "Namespaced file capabilities"). What user 0 of a
+  created namespace sets on a file that it owns is for that namespace, and another reads it with EOVERFLOW.
 - **The limit of processes** (RLIMIT_NPROC) counts a user's processes in each user namespace for itself. Everything in a created one
   also counts above it for the user who made it, against the limit that the maker had then (observed).
 - **Mounts.** With a mount namespace that a created user namespace owns, a tmpfs, a bind, and, for the owner of the PID
   namespace, a `proc` can be mounted. The mounts that came with it cannot be unmounted, moved, or uncovered one by one, and keep the flags they
-  had. A disk cannot be mounted.
+  had. A disk cannot be mounted. Where the only `/proc` that is seen was left read-only, a new one is read-only too, and
+  stays so.
+- **What is given by a descriptor** belongs to who made it, and not to who has it. Of a tree that open_tree(2) or fsmount(2)
+  made in a more privileged user namespace a process can read and write the files, and it can give the tree a place. There the tree
+  has what the mounts that come with a new namespace have: its flags stay, its mounts stay together, and a shared one is a slave. The
+  filesystem that a context makes has the IDs, and a `/proc` the processes, of who opened the context.
 
 ## PID namespaces
 
@@ -148,8 +157,9 @@ the user one the caller needs CAP_SYS_ADMIN (EPERM), which a user namespace that
 unsupported kind is EINVAL before that. A refusal changes nothing.
 
 - **Mount.** The new namespace starts with a copy of each mount, with an ID and flags of its own, that shows the same
-  filesystem. The caller's root and working directories move to the copies. Each mount is private, so no mount or
-  unmount on one side is seen on the other. `CLONE_NEWNS` implies `CLONE_FS` in unshare, and with `CLONE_FS` it is
+  filesystem. The caller's root and working directories move to the copies. A mount that is private, as each is that
+  nobody has changed, has nothing to do with its copy: no mount or unmount on one side is seen on the other. That of a
+  shared one is its peer. In a mount namespace of another user namespace it is a slave. `CLONE_NEWNS` implies `CLONE_FS` in unshare, and with `CLONE_FS` it is
   EINVAL in clone.
 - **UTS.** The host and domain names start as a copy.
 - **IPC.** The System V queues, sets, and segments and the POSIX queue names start empty. `CLONE_NEWIPC` implies
@@ -160,10 +170,35 @@ unsupported kind is EINVAL before that. A refusal changes nothing.
   `CLONE_VM`, `CLONE_SIGHAND`, and `CLONE_THREAD`, which change nothing there.
 
 mount(2) takes `MS_SHARED`, `MS_PRIVATE`, `MS_SLAVE`, and `MS_UNBINDABLE`, with or without `MS_REC`, on any mount, and
-`/proc/<pid>/mountinfo` shows the type. An unbindable mount is EINVAL to bind and is left out of a recursive bind. What
-is mounted on a shared mount is shared, a mount on a shared one cannot be moved, and pivot_root(2) refuses a shared parent.
-**Mounts do not spread.** On Linux a bind or a namespace's copy of a shared mount is its peer, and what is mounted on one
-appears on the other. Here each gets a peer group of its own, and its own `shared:` number, so nothing appears elsewhere.
+`/proc/<pid>/mountinfo` shows the type: `shared:N` and `master:N` with the number of the peer group, and `unbindable`. An
+unbindable mount is EINVAL to bind and is left out of a recursive bind. What is mounted on a shared mount is shared, a
+mount on a shared one cannot be moved, and pivot_root(2) refuses a shared parent.
+
+**Mounts spread as mount_namespaces(7) says.** What is mounted on a shared mount, moved there, or unmounted from it
+appears on its peers and their slaves, and goes there, in each namespace. A bind shows a part of the filesystem, and gets
+only what is mounted in that part. Every mount here is private until somebody makes it shared, and the system's own
+programs share none. When a mount is detached with what is below it, a mount that somebody put on one of the copies goes up
+to where the first of those was.
+
+**The most mounts** of a namespace are in `/proc/sys/fs/mount-max`, which root can set: 16,384, where Linux has 100,000. Every call
+that would make more, what spreads to others included, is ENOSPC and makes none. A new namespace's copy and a move are not
+asked, and a tree without a place counts when it gets one.
+
+**Mounts by descriptor.** fsopen(2), fspick(2), fsconfig(2), and fsmount(2) make and change a filesystem, open_tree(2)
+copies a mount or a tree of them, move_mount(2) gives one its place, and mount_setattr(2) changes the flags and the type of
+one mount or, all or nothing, of a whole tree. A mount without a place goes with its last descriptor and the files that
+are open on it. What they do not have, each EINVAL: ID-mapped mounts, `MOUNT_ATTR_NOSYMFOLLOW`, `MOUNT_ATTR_STRICTATIME`,
+`MOVE_MOUNT_SET_GROUP`, and `MOVE_MOUNT_BENEATH`. Five more differ from Linux:
+
+- The descriptor of fsopen and of fspick has no messages to read (ENODATA).
+- After FSCONFIG_CMD_RECONFIGURE the filesystem is still read-only or not as it was told, for the next one. Linux forgets it.
+- Once the mount that fspick was given is unmounted, FSCONFIG_CMD_RECONFIGURE is EINVAL.
+- The options of one context are at most a page in all (EINVAL), as those of mount(2) are.
+- Linux lets whoever has the descriptor of a tree change its flags, unmount what is in it, and share mounts with who made it.
+  Here that takes rights over its maker's user namespace (EPERM for the flags).
+
+`MS_NOATIME` and `MS_NODIRATIME`, and the attributes of the same names, are flags of one mount, on every filesystem.
+A remount that says nothing of access times leaves them as they are.
 
 ## Mounts of another namespace
 
@@ -256,4 +291,6 @@ namespace is made, uname(2) and the IPC calls look nothing up.
 The rules have host tests in `tools/process-needs-host-tests`, and the mount table, the walk, and the binds of
 namespace files in `tools/vfs-host-tests`. The guest cases are the users suite's `ns-links`, `ns-ioctls`, `ns-setns`,
 `ns-setns-caller`, `ns-unshare`, `ns-uts`, `ns-ipc`, `ns-mounts`, `ns-pivot-root`, `ns-lifetime`, `ns-users`, and `ns-processes`, selected
-together as `--suite users --case namespace-needs`.
+together as `--suite users --case namespace-needs`, which also runs `proc-dev/mount-calls` (mounts by descriptor),
+`proc-dev/mount-handed` (a descriptor that another user namespace is given), and `proc-dev/mount-spread` (what is mounted on a shared
+mount).

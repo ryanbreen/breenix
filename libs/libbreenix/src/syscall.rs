@@ -220,8 +220,8 @@ pub mod nr {
     pub const FBMMAP: u64 = 412;
     pub const GET_MOUSE_POS: u64 = 413;
     // Display takeover (Breenix-specific)
-    pub const TAKE_OVER_DISPLAY: u64 = 431;
-    pub const GIVE_BACK_DISPLAY: u64 = 432;
+    pub const TAKE_OVER_DISPLAY: u64 = 502;
+    pub const GIVE_BACK_DISPLAY: u64 = 503;
     // Resource limits and system info
     pub const GETRLIMIT: u64 = 97;
     pub const GETRUSAGE: u64 = 98;
@@ -467,8 +467,8 @@ pub mod nr {
     // 410–412 are retired on ARM64 under B42.
     pub const GET_MOUSE_POS: u64 = 413;
     // Display takeover (Breenix-specific)
-    pub const TAKE_OVER_DISPLAY: u64 = 431;
-    pub const GIVE_BACK_DISPLAY: u64 = 432;
+    pub const TAKE_OVER_DISPLAY: u64 = 502;
+    pub const GIVE_BACK_DISPLAY: u64 = 503;
     // Resource limits and system info (ARM64 has no getrlimit; use prlimit64)
     pub const PRLIMIT64: u64 = 261;
     pub const UNAME: u64 = 160;

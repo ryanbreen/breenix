@@ -31,6 +31,9 @@ static METADATA: SpinLock<Metadata> = SpinLock::new((Kuid::ROOT, Kgid::ROOT, 0o6
 /// Raised by each change of owner, before the revocation runs.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// The generation of a right that the seat did not give.
+const BY_MODE: u64 = u64::MAX;
+
 /// What the seat granted a caller when it took a right.
 #[derive(Clone, Copy, Debug)]
 pub struct Admission {
@@ -42,7 +45,7 @@ impl Admission {
     /// Whether the right is still the caller's: root's stays root's, and the
     /// seat owner's lasts until the seat changes hands.
     pub fn holds(&self) -> bool {
-        self.root || GENERATION.load(Ordering::SeqCst) == self.generation
+        self.root || self.generation == BY_MODE || GENERATION.load(Ordering::SeqCst) == self.generation
     }
 
     /// Whether root granted it.
@@ -71,6 +74,15 @@ pub fn admit(cred: &Credentials) -> Option<Admission> {
     } else {
         None
     }
+}
+
+/// Who may open a device of the seat for `wanted`. Once root has given its node another owner or mode, these say it, as
+/// for any device, and an assignment of the seat takes nothing back.
+pub fn admit_to(device: super::DeviceType, cred: &Credentials, wanted: u32) -> Option<Admission> {
+    if super::changed::owner(device).is_none() {
+        return admit(cred);
+    }
+    cred.may(device.attrs(), wanted).then(|| Admission { root: allowed(cred, Operation::Administer), generation: BY_MODE })
 }
 
 /// `admit` for the calling process's effective credentials.

@@ -185,6 +185,12 @@ mod task {
         }
     }
     pub mod scheduler {
+        pub mod pressure {
+            /// The time that the kernel waits for a disk, which nobody counts here.
+            pub enum Delay { Disk }
+            pub struct Stall;
+            impl Stall { pub fn new(_:Delay)->Self { Self } }
+        }
         pub struct Scheduler { pub thread:super::thread::Thread }
         impl Scheduler {
             pub fn new()->Self { Self { thread:super::thread::Thread::new() } }

@@ -106,8 +106,8 @@ fn named_mount_errors_leave_no_claim_and_default_data_still_works() {
     // Keep the disk source separate from filesystem-specific mount data.
     let mount = include_str!("../../../kernel/src/fs/breenfs/mount.rs");
     assert!(mount.contains("entry.source = source;"));
-    let dispatch = include_str!("../../../kernel/src/fs/ufs/mod.rs");
-    assert!(dispatch.contains("mount::mount(source, target, flags, &words, data, &cred)"));
+    let dispatch = include_str!("../../../kernel/src/fs/vfs/new_mount.rs");
+    assert!(dispatch.contains("breenfs::mount::mount(source, onto, flags, words, data.as_deref(), cred)"));
 }
 
 #[test]

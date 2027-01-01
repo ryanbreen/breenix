@@ -59,7 +59,7 @@ What a disk still refuses then is given up, with a line in the log that names th
   of power e2fsck(8) corrects their counts, and no data that was synced is lost.
 - A new file has its blocks in extents where the disk has that feature, up to 2^32 blocks. A file with blocks in the older
   form stays in it.
-- A new file has no attributes but its access control lists. A change that fails, for example because the disk is full, is
+- A new file has no attributes but the access control lists that its folder gives it. A change that fails, for example because the disk is full, is
   taken back whole: the link count, the times with their fractions, and the blocks are what they were. write(2) returns
   the number of bytes that are in the file. On a full disk a write into room that fallocate(2) reserved can need one block
   more, for the tree of extents, and is then ENOSPC.
@@ -108,12 +108,17 @@ What a disk still refuses then is given up, with a line in the log that names th
   a loss of power at that moment, which e2fsck(8) corrects.
 - Not mounted (EINVAL): `encrypt`, `casefold`, compression, a journal on another disk, `bigalloc`, blocks of more than
   4096 bytes, and 2^32 blocks or more.
-- getfattr(1) shows the attributes of `user`, `trusted`, and `security`. None can be set (EOPNOTSUPP).
-- Access control lists that a disk came with are applied and shown (acl(5), getfacl(1)). One that is damaged, or that
-  does not go with the mode, gives nobody but root and the owner a right, and reading it is EIO. What is made in a folder
-  with a default list gets its access list from it, and a folder the default list too, in a block of its own (ENOSPC on a
-  full disk). chmod(1) changes the owner's entry, the mask, and the entry for others, and leaves the named entries as they
-  are. A block that several files share is copied first. No list is set or removed otherwise: setfacl(1) gives EOPNOTSUPP.
+- Attributes of `user`, `trusted`, and `security`, and access control lists, are read, set, and removed on a disk with
+  the feature `ext_attr`, which mke2fs gives each. On one without it, setting one is EOPNOTSUPP, where Linux turns the
+  feature on. They are in the room behind the inode, or in one block of their own with what does not fit there: together
+  they are ENOSPC when they need more. A block that several files share is copied first. A loss of power between any two
+  writes leaves the attributes as they were or as they became.
+- Access control lists are applied (acl(5), getfacl(1)). One that is damaged, or that does not go with the mode, gives
+  nobody but root and the owner a right, and reading it is EIO. What is made in a folder with a default list gets its
+  access list from it, and a folder the default list too, in a block of its own (ENOSPC on a full disk). chmod(1) changes
+  the owner's entry, the mask, and the entry for others, and leaves the named entries as they are.
+- The attribute `security.capability` gives a program its capabilities, as [capabilities.md](../users/capabilities.md)
+  says.
 - Attributes with a length, an offset, or a name that cannot be, or with values that overlap, are damage, and never the
   absence of a list: the file is treated as one with a damaged list, chmod(1) of it is EIO, and the log has one line for
   the volume. An inode without the mark that attributes begin with has none there, which is what e2fsck(8) says too.

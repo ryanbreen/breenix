@@ -8,6 +8,7 @@
 //! has its USER_OBJ, MASK and OTHER replaced from the mode when it is read.
 use super::*;
 use crate::fs::attrs::posix_acl::{self, Acl};
+use crate::fs::vfs::acl as vfs_acl;
 
 /// What one ACL edit stores: an attribute's new value or its removal.
 enum Stored {
@@ -58,65 +59,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         self.edit_acls(ino, |state, inode, attrs| {
             xattr::check(&op, attrs.attrs, None, cred)?;
-            if attrs.kind == NodeKind::Symlink {
-                return Err(Errno(EOPNOTSUPP));
-            }
-            if default && attrs.kind != NodeKind::Directory {
-                return Err(Errno(EINVAL));
-            }
+            let change = vfs_acl::change(default, parsed.as_ref(), mode, attrs.attrs, cred, || {
+                let result = state.files.files.xattr_value::<ops::Error>(ino, posix_acl::ACCESS_NAME);
+                Ok(decode(state.observed(result)?)?.ok_or(Errno(EIO))?.group_obj())
+            })?;
             let bit = if default { DEFAULT } else { ACCESS };
-            let present = inode.acl & bit != 0;
-            match (mode, value.is_some()) {
-                (XattrSet::Create, true) if present => return Err(Errno(EEXIST)),
-                (XattrSet::Replace, true) if !present => return Err(Errno(ENODATA)),
-                (_, false) if !present => return Err(Errno(ENODATA)),
-                _ => (),
-            }
-            let mut plan = Plan { mode: inode.mode, acl: inode.acl, access: Stored::Keep, default: Stored::Keep };
-            let removal = if present { Stored::Delete } else { Stored::Keep };
-            match (&parsed, default) {
-                // acl(5): an empty default ACL removes the default ACL.
-                (Some(None), true) | (None, true) => {
-                    plan.default = removal;
-                    plan.acl &= !DEFAULT;
-                }
-                (Some(Some(acl)), true) => {
-                    plan.default = Stored::Store(acl.encode().map_err(Errno)?);
-                    plan.acl |= DEFAULT;
-                }
-                // An access ACL must have its three base entries.
-                (Some(None), false) => return Err(Errno(EINVAL)),
-                (Some(Some(acl)), false) => {
-                    plan.mode = with_bits(inode.mode, acl.mode_bits());
-                    if acl.is_minimal() {
-                        plan.access = removal;
-                        plan.acl &= !ACCESS;
-                    } else {
-                        plan.access = Stored::Store(acl.encode().map_err(Errno)?);
-                        plan.acl |= ACCESS;
-                    }
-                }
-                // Removing the access ACL leaves the base entries. The group
-                // keeps what it had, ACL_GROUP_OBJ within the mask (now the
-                // group bits), as after Linux's setfacl(1) -b. A user or group
-                // that a named entry refused more falls to the base entries,
-                // as there: the owner removed that entry.
-                (None, false) => {
-                    let result = state.files.files.xattr_value::<ops::Error>(ino, posix_acl::ACCESS_NAME);
-                    let stored = decode(state.observed(result)?)?.ok_or(Errno(EIO))?;
-                    plan.mode = inode.mode & (!0o070 | stored.group_obj() << 3);
-                    plan.access = Stored::Delete;
-                    plan.acl &= !ACCESS;
-                }
-            }
-            // As chmod(2) does: a caller without CAP_FSETID and not in the file's
-            // group cannot leave it set-group-ID.
-            if let Some(cred) = cred {
-                if plan.mode != inode.mode && !cred.keeps_set_group(InodeAttrs::new(inode.mode, inode.uid, inode.gid)) {
-                    plan.mode &= !0o2000;
-                }
-            }
-            Ok(plan)
+            let (stored, acl) = match change.stored {
+                vfs_acl::Stored::Keep => (Stored::Keep, inode.acl),
+                vfs_acl::Stored::Store(acl) => (Stored::Store(acl.encode().map_err(Errno)?), inode.acl | bit),
+                vfs_acl::Stored::Delete => (Stored::Delete, inode.acl & !bit),
+            };
+            let mode = inode.mode & !0o7777 | change.mode & 0o7777;
+            let (access, default) = if default { (Stored::Keep, stored) } else { (stored, Stored::Keep) };
+            Ok(Plan { mode, acl, access, default })
         })?;
         Ok(0)
     }

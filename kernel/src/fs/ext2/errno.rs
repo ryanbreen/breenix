@@ -207,6 +207,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No space for directory data"
         | "No space for extended attributes"
         | "No space in directory" => ENOSPC,
+        "No such kind of extended attribute" => EOPNOTSUPP,
         "Not a directory" | "Not a directory in path" | "Parent is not a directory" => ENOTDIR,
         "Directory not empty" => ENOTEMPTY,
         "Cannot create hard link to directory" => EPERM,

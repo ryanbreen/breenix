@@ -9,12 +9,14 @@
 use crate::console::vt::VT_COUNT;
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
-/// 0 stands for a terminal that nobody has used since the boot.
+/// `UNUSED` stands for a terminal that nobody has used since the boot.
 pub struct Times {
     read: AtomicI64,
     written: AtomicI64,
     changed: AtomicI64,
 }
+
+const UNUSED: i64 = i64::MIN;
 
 /// What stat(2) shows: st_atime, st_mtime, and st_ctime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +66,7 @@ pub fn since_boot() -> Shown {
 
 impl Times {
     const fn unused() -> Self {
-        Self { read: AtomicI64::new(0), written: AtomicI64::new(0), changed: AtomicI64::new(0) }
+        Self { read: AtomicI64::new(UNUSED), written: AtomicI64::new(UNUSED), changed: AtomicI64::new(UNUSED) }
     }
 
     /// A terminal that begins now.
@@ -94,10 +96,20 @@ impl Times {
         stamp(&self.changed);
     }
 
+    /// utimensat(2), with the seconds of each time that it sets.
+    pub fn set(&self, read: Option<i64>, written: Option<i64>) {
+        for (time, second) in [(&self.read, read), (&self.written, written)] {
+            if let Some(second) = second {
+                time.store(second, Relaxed);
+            }
+        }
+        self.was_changed();
+    }
+
     pub fn shown(&self) -> Shown {
         let boot = since_boot();
         let or_boot = |time: &AtomicI64, boot| match time.load(Relaxed) {
-            0 => boot,
+            UNUSED => boot,
             time => time,
         };
         Shown {

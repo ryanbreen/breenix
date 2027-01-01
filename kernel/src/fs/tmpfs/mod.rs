@@ -10,15 +10,17 @@
 //! incarnation number tells its uses apart.
 //!
 //! Limits of this implementation: frames are not swapped, huge= and mpol=
-//! are refused, there are no extended attributes, and stores through a
-//! mapping of a hole are kept even when they take the filesystem past size=,
-//! since they cannot fail once the store has happened.
+//! are refused, and stores through a mapping of a hole are kept even when they
+//! take the filesystem past size=, since they cannot fail once the store has
+//! happened.
 use crate::fs::{
-    attrs::{InodeAttrs, Kgid, Kuid, MountFlags},
+    attrs::{posix_acl::Acl, InodeAttrs, Kgid, Kuid, MountFlags},
     errno::Errno,
+    permissions::Credentials,
     vfs::{
         falloc,
         mount_request::{tmpfs_options, TmpfsOptions},
+        Xattr,
         DirEnt, DirName, FileSize, FileSystem, LinkCheck, MappingIo, NewNode, NodeAttrs, NodeKind, NodeTimes,
         Remove, RenameCheck, RenameMode, SetAttr, StatFs, Timestamp, VNode, WriteBytes, WriteError, WriteReq,
         WriteResult,
@@ -34,10 +36,12 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+mod attributes;
 mod dir;
 mod pages;
 mod service;
 
+use attributes::Attributes;
 use dir::Dir;
 use pages::{Pages, PAGE};
 
@@ -114,6 +118,7 @@ struct Node {
     rdev: u64,
     times: NodeTimes,
     body: Body,
+    attributes: Attributes,
     size: Arc<FileSize>,
     live: Arc<Live>,
     /// The mapped pages of this incarnation, from its first open on.
@@ -130,6 +135,8 @@ struct State {
     next_incarnation: u64,
     used_pages: u64,
     used_inodes: u64,
+    /// What the attributes of all files take, which counts as inodes too.
+    attribute_bytes: u64,
     /// 0 for no limit, when physical memory, `ram` pages, is the limit.
     max_pages: u64,
     max_inodes: u64,
@@ -238,7 +245,7 @@ impl Node {
         NodeAttrs {
             ino,
             kind: self.kind,
-            attrs: InodeAttrs::of(kind | self.mode, self.uid, self.gid),
+            attrs: InodeAttrs::of(kind | self.mode, self.uid, self.gid).with_acl(self.attributes.acl),
             nlink: self.nlink,
             size: self.size(),
             blocks: pages * (PAGE / 512),
@@ -305,7 +312,7 @@ impl State {
 
     /// A new inode with no name. `add_name` or `release` follows.
     fn create(&mut self, kind: NodeKind, attrs: InodeAttrs, rdev: u64, body: Body) -> Result<u64, Errno> {
-        if self.max_inodes != 0 && self.used_inodes >= self.max_inodes {
+        if self.max_inodes != 0 && self.inodes() >= self.max_inodes {
             return Err(Errno(ENOSPC));
         }
         let size = match &body {
@@ -323,6 +330,7 @@ impl State {
             rdev,
             times: NodeTimes { atime: now, mtime: now, ctime: now, btime: Some(now) },
             body,
+            attributes: Attributes::default(),
             size: Arc::try_new(FileSize::new(size)).map_err(no_memory)?,
             live: Arc::try_new(Live {
                 opens: AtomicUsize::new(0),
@@ -389,6 +397,7 @@ impl State {
             if let Body::Regular(pages) = &node.body {
                 self.used_pages -= pages.count();
             }
+            self.attribute_bytes -= node.attributes.cost();
             self.used_inodes -= 1;
             self.free.push(ino);
         }
@@ -464,6 +473,7 @@ impl Tmpfs {
             next_incarnation: 1,
             used_pages: 0,
             used_inodes: 0,
+            attribute_bytes: 0,
             // The defaults are half of physical memory and half its pages.
             max_pages: options.pages.unwrap_or(ram / 2),
             max_inodes: options.inodes.unwrap_or(ram / 2),
@@ -636,7 +646,7 @@ impl FileSystem for Tmpfs {
         let state = self.change();
         let limit = |max: u64, used: u64| if max == 0 { state.ram.max(used) } else { max };
         let blocks = limit(state.max_pages, state.used_pages);
-        let inodes = limit(state.max_inodes, state.used_inodes);
+        let inodes = limit(state.max_inodes, state.inodes());
         let free_blocks = blocks.saturating_sub(state.used_pages);
         Ok(StatFs {
             magic: MAGIC,
@@ -645,7 +655,7 @@ impl FileSystem for Tmpfs {
             free_blocks,
             available_blocks: free_blocks,
             inodes,
-            free_inodes: inodes.saturating_sub(state.used_inodes),
+            free_inodes: inodes.saturating_sub(state.inodes()),
             max_name_len: NAME_MAX as u64,
             flags: MountFlags { read_only: self.read_only.load(Ordering::Acquire), ..MountFlags::default() },
         })
@@ -675,7 +685,7 @@ impl FileSystem for Tmpfs {
         let options = tmpfs_options(data, ram_pages())?;
         let mut state = self.change();
         let refuses = |limit: Option<u64>, used: u64| limit.is_some_and(|limit| limit != 0 && limit < used);
-        if refuses(options.pages, state.used_pages) || refuses(options.inodes, state.used_inodes) {
+        if refuses(options.pages, state.used_pages) || refuses(options.inodes, state.inodes()) {
             return Err(Errno(EINVAL));
         }
         state.max_pages = options.pages.unwrap_or(state.max_pages);
@@ -1171,6 +1181,18 @@ impl FileSystem for Tmpfs {
     fn request_eviction(&self) {
         self.work.mappings.store(true, Ordering::Release);
         service::request();
+    }
+
+    fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        self.attribute(ino, op, cred)
+    }
+
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, Acl)>, Errno> {
+        self.list(ino, default)
+    }
+
+    fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
+        self.inherit(dir, ino, bits)
     }
 }
 

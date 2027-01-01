@@ -249,6 +249,25 @@ impl Attributes {
     }
 }
 
+impl Ext2Fs {
+    /// Give back a block of attributes that no inode on the disk names any more. If
+    /// that cannot be done, the block stays out of use until e2fsck(8) finds it.
+    pub(super) fn release_attributes(&mut self, block: u32) {
+        let mut attributes = Attributes::new(block);
+        let done = attributes.give_back(self).is_ok() && persist_counts(self).is_ok();
+        if done {
+            if attributes.release.is_some() {
+                let_go(self.device.as_ref(), false, &[block]);
+            }
+        } else if self.device.is_journaled() {
+            // A part of a step would reach the disk.
+            self.fail_writes();
+        } else {
+            log::warn!("ext2: block {} of extended attributes could not be given back; check the disk with e2fsck", block);
+        }
+    }
+}
+
 /// What gives back no block of a file says why.
 pub(super) const NAMED_TWICE: &str = "Block map names a block twice";
 

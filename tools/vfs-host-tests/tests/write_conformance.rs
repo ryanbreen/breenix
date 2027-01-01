@@ -638,7 +638,7 @@ fn kf_xattr_limits_and_atomic_replacement() {
     let set = |name: &[u8], value: &[u8]| fs.xattr_as(ino, Xattr::Set {
         name, value, mode: XattrSet::Upsert,
     }, Some(&root));
-    assert_eq!(set(&[b'x'; 256], &[]), Err(Errno(E2BIG)));
+    assert_eq!(set(&[b'x'; 256], &[]), Err(Errno(ERANGE)));
     assert_eq!(set(&name, &vec![0; 65537]), Err(Errno(E2BIG)));
     assert_eq!(set(&name, &value), Ok(0));
     fs.sync().unwrap();

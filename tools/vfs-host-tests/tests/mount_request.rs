@@ -6,32 +6,35 @@ use crate::{
     syscall_errno::EINVAL,
     vfs::{
         mount_request::{parse, tmpfs_options, Operation, TmpfsOptions},
-        mount_table::Propagation,
+        mount_table::{Kind, Propagation},
         mountinfo::{device_numbers, push_line, Line},
     },
 };
 
-const NONE: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
+const NONE: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false, noatime: false, nodiratime: false };
 
 #[test]
 fn flags_select_one_operation_in_the_order_mount_2_gives() {
-    let all = MountFlags { read_only: true, nosuid: true, nodev: true, noexec: true };
+    let all = MountFlags { read_only: true, nosuid: true, nodev: true, noexec: true, ..NONE };
     for (word, operation, flags) in [
         (0, Operation::New, NONE),
         (15, Operation::New, all),
         // MS_REMOUNT, then with MS_BIND for the per-mount flags alone.
-        (32 | 1, Operation::Remount { mount_only: false }, MountFlags { read_only: true, ..NONE }),
-        (32 | 4096 | 2, Operation::Remount { mount_only: true }, MountFlags { nosuid: true, ..NONE }),
+        (32 | 1, Operation::Remount { mount_only: false, times: false }, MountFlags { read_only: true, ..NONE }),
+        (32 | 1024, Operation::Remount { mount_only: false, times: true }, MountFlags { noatime: true, ..NONE }),
+        (32 | 1 << 21, Operation::Remount { mount_only: false, times: true }, NONE),
+        (1024 | 2048, Operation::New, MountFlags { noatime: true, nodiratime: true, ..NONE }),
+        (32 | 4096 | 2, Operation::Remount { mount_only: true, times: false }, MountFlags { nosuid: true, ..NONE }),
         // A bind and a move ignore the other bits.
         (4096 | 1, Operation::Bind { below: false }, MountFlags { read_only: true, ..NONE }),
-        (4096 | 8192 | 1024, Operation::Bind { below: false }, NONE),
+        (4096 | 8192 | 1024, Operation::Bind { below: false }, MountFlags { noatime: true, ..NONE }),
         (4096 | 16384, Operation::Bind { below: true }, NONE),
-        (8192 | 1024 | 16384, Operation::Move, NONE),
+        (8192 | 128 | 16384, Operation::Move, NONE),
         // MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE, and MS_SHARED, with and without MS_REC.
-        (1 << 17, Operation::Propagation { to: Some(Propagation::Unbindable), below: false }, NONE),
-        (1 << 18 | 16384, Operation::Propagation { to: Some(Propagation::Private), below: true }, NONE),
-        (1 << 19 | 16384, Operation::Propagation { to: None, below: true }, NONE),
-        (1 << 20 | 0x8000, Operation::Propagation { to: Some(Propagation::Shared(0)), below: false }, NONE),
+        (1 << 17, Operation::Propagation { to: Kind::Unbindable, below: false }, NONE),
+        (1 << 18 | 16384, Operation::Propagation { to: Kind::Private, below: true }, NONE),
+        (1 << 19 | 16384, Operation::Propagation { to: Kind::Slave, below: true }, NONE),
+        (1 << 20 | 0x8000, Operation::Propagation { to: Kind::Shared, below: false }, NONE),
         // MS_MGC_VAL in the top 16 bits is ignored; so is MS_SILENT.
         (0xc0ed_0000 | 4, Operation::New, MountFlags { nodev: true, ..NONE }),
         (0x8000 | (1 << 21), Operation::New, NONE),
@@ -43,9 +46,9 @@ fn flags_select_one_operation_in_the_order_mount_2_gives() {
 
 #[test]
 fn a_flag_this_kernel_does_not_enforce_is_refused() {
-    // MS_SYNCHRONOUS, MS_NOATIME, MS_REC alone, two propagation types at once, one with
+    // MS_SYNCHRONOUS, MS_STRICTATIME, MS_REC alone, two propagation types at once, one with
     // MS_RDONLY, and a bit mount(2) does not name.
-    for word in [16, 1024, 16384, 3 << 18, 1 << 20 | 1, 32 | 1024, 1 << 40] {
+    for word in [16, 1 << 24, 16384, 3 << 18, 1 << 20 | 1, 32 | 1 << 24, 1 << 40] {
         assert_eq!(parse(word).err(), Some(Errno(EINVAL)), "{word:#x}");
     }
 }
@@ -88,8 +91,8 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
         device: (98, 0),
         root: b"/mnt1",
         point: b"/a b\\c\td\ne",
-        options: "rw,nosuid",
-        propagation: Propagation::Unbindable,
+        flags: MountFlags { nosuid: true, noatime: true, nodiratime: true, ..NONE },
+        propagation: Propagation { unbindable: true, ..Propagation::default() },
         kind: "tmpfs",
         source: b"",
         super_options: "rw,size=64k",
@@ -101,8 +104,8 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
         device: (0, 5),
         root: b"/",
         point: b"/",
-        options: "ro",
-        propagation: Propagation::Shared(3),
+        flags: MountFlags { read_only: true, ..NONE },
+        propagation: Propagation { peers: 3, master: 2, unbindable: false },
         kind: "breenfs",
         source: b"my disk",
         super_options: "ro",
@@ -110,8 +113,8 @@ fn a_mountinfo_line_has_the_documented_fields_and_escapes() {
     .unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid unbindable - tmpfs tmpfs rw,size=64k\n\
-         1 1 0:5 / / ro shared:3 - breenfs my\\040disk ro\n"
+        "36 35 98:0 /mnt1 /a\\040b\\134c\\011d\\012e rw,nosuid,noatime,nodiratime unbindable - tmpfs tmpfs rw,size=64k\n\
+         1 1 0:5 / / ro shared:3 master:2 - breenfs my\\040disk ro\n"
     );
 }
 

@@ -15,7 +15,7 @@
 //! they get here (`process::user_ns`).
 
 use crate::fs::attrs::{Kgid, Kuid};
-use crate::process::capability::{self as cap, Capabilities, Exec};
+use crate::process::capability::{self as cap, Capabilities, Exec, FileCapabilities};
 use crate::process::user_ns::{holds_over, Holder, Over, UserNs};
 use crate::syscall::errno::{EINVAL, EPERM};
 use alloc::sync::Arc;
@@ -54,6 +54,8 @@ pub struct ProcessCredentials {
     /// Effective IDs changed at or since exec. Only a plain exec resets
     /// this protection (PR_SET_DUMPABLE(2const), ptrace(2)).
     pub inspection_blocked: bool,
+    /// The program's file gave its user capabilities (`secure`).
+    pub gained: bool,
     /// PR_SET_NO_NEW_PRIVS(2const): an exec confers no identity. It is the
     /// thread's own, and no call clears it: fork, clone, spawn, and exec
     /// carry it with these credentials, and a sibling's change of IDs
@@ -77,6 +79,9 @@ pub struct ExecIdentity {
     /// Who executes it may not read it, so its process is not dumpable: its
     /// memory would show the file. The file's owner says whose secret that is.
     pub unreadable: Option<(Kuid, Kgid)>,
+    /// Its own capabilities, which are not withheld with the IDs: then they give nothing
+    /// that the caller lacks.
+    pub capabilities: Option<FileCapabilities>,
 }
 
 impl ExecIdentity {
@@ -92,13 +97,13 @@ impl ExecIdentity {
         Self {
             uid: (mode & 0o4000 != 0).then_some(attrs.uid),
             gid: (mode & 0o2010 == 0o2010).then_some(attrs.gid),
-            unreadable: None,
+            ..Self::default()
         }
     }
 
-    /// Whether the file confers any identity.
+    /// Whether the file confers any identity, or has capabilities.
     pub fn any(&self) -> bool {
-        self.uid.is_some() || self.gid.is_some()
+        self.uid.is_some() || self.gid.is_some() || self.capabilities.is_some()
     }
 }
 
@@ -125,6 +130,7 @@ impl ProcessCredentials {
             user_ns: UserNs::FIRST,
             image_ns: UserNs::FIRST,
             inspection_blocked: false,
+            gained: false,
             no_new_privs: false,
             capabilities: Capabilities::ROOT,
         })
@@ -315,9 +321,9 @@ impl ProcessCredentials {
     /// - The saved IDs are then copied from the effective ones, set-ID or not.
     ///   The real IDs and the supplementary groups stay (POSIX.1-2024 exec,
     ///   execve(2)).
-    /// - Inspection is blocked when an effective ID changed, or when the caller
-    ///   may not read the file, and open again after any other exec
-    ///   (PR_SET_DUMPABLE(2const)).
+    /// - Inspection is blocked when an effective ID changed, when the caller
+    ///   may not read the file, or when the file gave capabilities that the caller
+    ///   lacked, and open again after any other exec (PR_SET_DUMPABLE(2const)).
     /// - The user namespace stays. A program that the caller may not read is the
     ///   secret of the nearest one above that has its file's owner, whose
     ///   CAP_SYS_PTRACE then opens it.
@@ -327,7 +333,8 @@ impl ProcessCredentials {
     pub fn after_exec(&self, image: ExecIdentity, shared_fs: bool) -> Self {
         let confined = self.no_new_privs || shared_fs;
         let unreadable = image.unreadable;
-        let image = if confined { ExecIdentity::default() } else { image };
+        let file = image.capabilities;
+        let image = if confined { ExecIdentity { capabilities: file, ..ExecIdentity::default() } } else { image };
         let mut image_ns = &self.user_ns;
         if let Some((user, group)) = unreadable {
             while !image_ns.has_user(user) || !image_ns.has_group(group) {
@@ -336,6 +343,15 @@ impl ProcessCredentials {
         }
         let euid = image.uid.unwrap_or(self.euid);
         let egid = image.gid.unwrap_or(self.egid);
+        let real_root = self.user_ns.is_root(self.uid);
+        let capabilities = self.capabilities.after_exec(Exec {
+            real_root,
+            effective_root: self.user_ns.is_root(euid),
+            set_id: image.any(),
+            confined,
+            file,
+        });
+        let more = file.is_some() && capabilities.permitted() & !self.capabilities.permitted() != 0;
         Self {
             euid,
             suid: euid,
@@ -343,22 +359,19 @@ impl ProcessCredentials {
             sgid: egid,
             fsuid: euid,
             fsgid: egid,
-            inspection_blocked: unreadable.is_some() || (euid, egid) != (self.euid, self.egid),
-            capabilities: self.capabilities.after_exec(Exec {
-                real_root: self.user_ns.is_root(self.uid),
-                effective_root: self.user_ns.is_root(euid),
-                set_id: image.any(),
-                confined,
-            }),
+            inspection_blocked: unreadable.is_some() || (euid, egid) != (self.euid, self.egid) || more,
+            gained: !real_root && file.is_some_and(|own| own.effective || capabilities.permitted() != 0),
+            capabilities,
             image_ns: image_ns.clone(),
             ..self.clone()
         }
     }
 
     /// Whether a program running with these credentials must start in secure
-    /// mode (AT_SECURE): its effective identity is not its real one.
+    /// mode (AT_SECURE): its effective identity is not its real one, or its file gave it
+    /// capabilities and its user is not user 0.
     pub fn secure(&self) -> bool {
-        self.euid != self.uid || self.egid != self.gid
+        self.euid != self.uid || self.egid != self.gid || self.gained
     }
 
     /// prctl(2)'s "dumpable": false once the effective IDs changed, or the
@@ -592,7 +605,7 @@ mod tests {
                         [old.gid, old.egid, old.sgid] = groups.map(g);
                         old.groups = Arc::new(alloc::vec![g(8), g(9)]);
                         (old.no_new_privs, old.inspection_blocked) = (no_new_privs, blocked);
-                        let new = old.after_exec(ExecIdentity { uid: uid.map(u), gid: gid.map(g), unreadable: None }, shared_fs);
+                        let new = old.after_exec(ExecIdentity { uid: uid.map(u), gid: gid.map(g), ..Default::default() }, shared_fs);
 
                         let withheld = no_new_privs || shared_fs;
                         let [new_users, new_groups] =

@@ -237,6 +237,18 @@ impl PtyPair {
         Ok(())
     }
 
+    /// utimensat(2) on the slave's node.
+    pub fn set_slave_times(
+        &self, atime: Option<crate::fs::vfs::Timestamp>, mtime: Option<crate::fs::vfs::Timestamp>,
+        cred: &crate::fs::permissions::Credentials, access: crate::fs::vfs::attributes::TimesAccess,
+    ) -> Result<(), u64> {
+        let (uid, gid, mode) = self.slave_owner();
+        let attrs = crate::fs::attrs::InodeAttrs::of(0o020000 | mode, uid, gid);
+        crate::fs::vfs::attributes::timestamp_change(attrs, atime, mtime, cred, access)?;
+        self.times.set(atime.map(|time| time.sec), mtime.map(|time| time.sec));
+        Ok(())
+    }
+
     /// The pair's termios (the line discipline's copy).
     pub fn termios_snapshot(&self) -> Termios {
         *self.ldisc.lock().termios()

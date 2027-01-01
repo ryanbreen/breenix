@@ -392,12 +392,14 @@ impl Ext2Inode {
 
 /// What becomes of the bytes behind an inode's first 128 when it is written.
 #[derive(Clone, Copy)]
-pub(crate) enum Behind {
+pub(crate) enum Behind<'a> {
     /// They stay, but for the finer half of a time whose seconds are others.
     Stays,
     /// They stay, but the ctime is set, and so may the two others be, perhaps
     /// to the seconds that they had.
     Times { mtime: bool, atime: bool },
+    /// The ctime is set, and the last of them are these: the attributes.
+    Attributes(&'a [u8]),
     /// None stays: a new file takes the inode and inherits nothing.
     Goes,
 }
@@ -610,10 +612,16 @@ impl Ext2Inode {
             }
             Behind::Stays => [false; 3],
             Behind::Times { mtime, atime } => [true, mtime, atime],
+            Behind::Attributes(_) => [true, false, false],
         };
-        let &mut [low, high, ..] = extra else { return false };
-        let Some(fields) = extra.get_mut(..usize::from(u16::from_le_bytes([low, high]))) else { return false };
         let mut changed = false;
+        if let Behind::Attributes(area) = behind {
+            let start = extra.len() - area.len();
+            changed = extra[start..] != *area;
+            extra[start..].copy_from_slice(area);
+        }
+        let &mut [low, high, ..] = extra else { return changed };
+        let Some(fields) = extra.get_mut(..usize::from(u16::from_le_bytes([low, high]))) else { return changed };
         for ((at, was, now), set) in [
             (4, was.i_ctime, self.i_ctime), (8, was.i_mtime, self.i_mtime), (12, was.i_atime, self.i_atime),
         ].into_iter().zip(set) {

@@ -3118,7 +3118,8 @@
     "mount",
     "register",
     "register_cutover",
-    "register_volatile_mounts"
+    "register_volatile_mounts",
+    "spot"
    ]
   },
   {
@@ -3138,13 +3139,18 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "Entry::new",
+    "MountTable::attach",
     "MountTable::claim",
     "MountTable::copy_space",
+    "MountTable::detach",
     "MountTable::insert",
     "MountTable::insert_beside",
     "MountTable::insert_tree",
     "MountTable::pivot",
+    "MountTable::set_attributes",
+    "MountTable::settle_in",
     "MountTable::split",
+    "MountTable::take",
     "copy_bytes"
    ]
   },
@@ -9069,6 +9075,71 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the descriptor before the extend copies it."
+  },
+  {
+   "file": "kernel/src/fs/devfs/changed.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "update"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/tmpfs/attributes.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "State::store",
+    "Tmpfs::read_attribute"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_ops.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "entry::At::named"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/new_mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "mount"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/spread.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "MountTable::insert_spreading",
+    "MountTable::name_on",
+    "MountTable::spread",
+    "MountTable::take_copies",
+    "Places::add",
+    "joined",
+    "push"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/ext2/edit_xattr.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any disk change",
+   "functions": [
+    "Edit::others",
+    "Ext2Fs::change_attribute",
+    "Ext2Fs::write_attributes"
+   ],
+   "status": "converted",
+   "reason": "The list of attributes reserves each entry before its push, and the buffer and the list of writes reserve all that they can hold."
   }
  ]
 }

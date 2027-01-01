@@ -933,6 +933,9 @@ pub(crate) fn write_entered_file(
         limit: size_limit,
         clear_setid: unprivileged,
     };
+    if bytes.len() != 0 {
+        crate::fs::vfs::capability::end(&file.open.node)?;
+    }
     // The backend chooses append EOF under inode write exclusion, including
     // when another open description writes to the same inode.
     match write_with_memory(file.open.fs.as_ref(), &file.open.node, req, bytes) {
@@ -2160,8 +2163,8 @@ pub(crate) fn sys_execv_with_frame(
             if let Some(ref manager) = *manager_guard {
                 if let Some((pid, row)) = manager.find_process_by_thread(current_thread_id) {
                     match manager.credentials_after_exec(pid, image_identity) {
-                        Some(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
-                        None => return SyscallResult::Err(3), // ESRCH
+                        Ok(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
+                        Err(errno) => return SyscallResult::Err(errno as u64),
                     }
                 } else {
                     log::error!(
@@ -2365,8 +2368,8 @@ pub(crate) fn sys_execv_with_frame(
             if let Some(ref manager) = *manager_guard {
                 if let Some((pid, row)) = manager.find_process_by_thread(current_thread_id) {
                     match manager.credentials_after_exec(pid, image_identity) {
-                        Some(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
-                        None => return SyscallResult::Err(3), // ESRCH
+                        Ok(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
+                        Err(errno) => return SyscallResult::Err(errno as u64),
                     }
                 } else {
                     log::error!(
@@ -4487,6 +4490,9 @@ pub(super) fn write_positional_file(
         limit: size_limit,
         clear_setid: unprivileged,
     };
+    if length != 0 {
+        crate::fs::vfs::capability::end(node)?;
+    }
     match write_with_memory(fs, node, req, taken.bytes()) {
         Ok(written) => {
             crate::memory::oom::note_changed();

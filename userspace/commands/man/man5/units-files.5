@@ -56,37 +56,46 @@ it is started.
 .PP
 init walks to the folder of a socket, a FIFO, or a link of Symlinks= from the root, and makes and removes nothing there if
 the way leads over a link that somebody other than root could have made, or to a share. It opens no folder of a share.
-.SS Folders
-Each path of BindPaths, TemporaryFileSystem, InaccessiblePaths, ReadOnlyPaths, and ReadWritePaths is followed through its links
+.SS Folders and files
+Each path of BindPaths, BindReadOnlyPaths, InaccessiblePaths, ReadOnlyPaths, and ReadWritePaths can be a folder or a file, and
+one of TemporaryFileSystem is a folder. It is followed through its links
 once, inside RootDirectory if there is one. The outer folders are mounted first, so that a folder can be bound into an empty file
-system. Of two rules, the one for the closest folder holds, and for one folder the stricter one. What the unit says of a
-folder goes before what ProtectSystem, ProtectHome, and PrivateTmp say of it. The program does not run if two settings
-want different things in one place, or if a folder would be inside one that the unit must not see.
+system. A file or a folder that is missing where something is bound is made, and stays there, empty. Of two rules, the one for the
+closest folder holds, and for one folder the stricter one. What the unit says of a
+folder goes before what ProtectSystem, ProtectHome, PrivateTmp, and the settings for the kernel say of it. The program does not run
+if two settings want different things in one place, or if a folder would be inside one that the unit must not see.
+.PP
+A file that a unit must not see is an empty one there, which nobody can write.
+.SS The kernel
+ProtectKernelTunables makes /proc/sys and /sys read\-only, and what the manual names of other systems is not here.
+ProtectKernelLogs takes /dev/kmsg, syslog(2), and CAP_SYSLOG away. There are no control groups here, so ProtectControlGroups
+has nothing to protect: "yes" and "strict" hold, and "private" is in NotInForce.
+.PP
+A kernel from before January 2027 binds no files, and has no read\-only parts of /dev, /proc, and /sys. init asks it once at its
+start. On such a kernel a unit starts without what needs them, its log says so, and "show" has the setting in NotInForce. Only a
+file in BindPaths or BindReadOnlyPaths keeps the program from running there.
 .PP
 A condition about a file on a share does not hold if the share gives no answer for 2 seconds, nor for the next 30 seconds.
 .SS Not in force
 init does not act as if these held. A unit that has one starts without it, init says so once in its log, and "show" has it
 in NotInForce:
 .IP \(bu 2
-PrivateDevices, PrivateNetwork, PrivateUsers, PrivatePIDs, ProtectKernelTunables, ProtectKernelLogs,
-ProtectControlGroups, ProtectProc, ProcSubset, DeviceAllow, DevicePolicy, and the settings for IP addresses
+PrivateDevices, PrivateNetwork, PrivateUsers, PrivatePIDs, ProtectProc, ProcSubset, DeviceAllow, DevicePolicy, and the
+settings for IP addresses
 .IP \(bu 2
 all limits for a whole unit: MemoryMax, TasksMax, CPUQuota, and the others of systemd.resource\-control(5)
 .IP \(bu 2
 a line of SystemCallFilter with a group, such as @system\-service. When it allows calls, no such line holds.
 .IP \(bu 2
-ReadOnlyPaths, ReadWritePaths, and InaccessiblePaths for a path that is a file. Those that are folders hold, also in /dev,
-/proc, and /sys, and a folder around those three makes them read\-only with it. A mounted share cannot be read\-only, and
-a unit that would need that does not start.
-.IP \(bu 2
 SyslogIdentifier when it is not the name of the unit, credentials, PAMName, and RequiresMountsFor. All local disks are there
 before the first unit starts.
 .PP
 What does hold: ProtectSystem, ProtectHome, PrivateTmp, PrivateIPC, ProtectHostname, ProtectClock,
-ProtectKernelModules, NoNewPrivileges, CapabilityBoundingSet, AmbientCapabilities, RestrictAddressFamilies,
+ProtectKernelModules, ProtectKernelTunables, ProtectKernelLogs, ProtectControlGroups, NoNewPrivileges, CapabilityBoundingSet, AmbientCapabilities, RestrictAddressFamilies,
 RestrictNamespaces, RestrictRealtime, RestrictSUIDSGID, LockPersonality, MemoryDenyWriteExecute,
-SystemCallArchitectures, SystemCallFilter with names of calls, BindPaths and TemporaryFileSystem for folders, the Limit settings,
-User, Group, and RootDirectory. When the kernel refuses one of them, the program does not run.
+SystemCallArchitectures, SystemCallFilter with names of calls, ReadOnlyPaths, ReadWritePaths, InaccessiblePaths, BindPaths,
+BindReadOnlyPaths, TemporaryFileSystem, the Limit settings, User, Group, and RootDirectory. When the kernel refuses one of them,
+the program does not run. A mounted share cannot be read\-only, so a unit that would need that does not start.
 .PP
 A unit with DynamicUser=yes or RootImage does not start.
 .SS Not there

@@ -3,8 +3,7 @@
 //! `_IOWR('X', 120, int)` from the published header) on the BreenFS scratch
 //! volume, and not on /, and POSIX ACLs (acl(5)) in system.posix_acl_access
 //! and system.posix_acl_default on that volume, in the layout the published
-//! header gives. tmpfs and ext2 do not freeze, and tmpfs keeps no ACL:
-//! EOPNOTSUPP. The ACL cases use
+//! header gives, and on a tmpfs. tmpfs and ext2 do not freeze: EOPNOTSUPP. The ACL cases use
 //! the scratch volume so the test root carries no ACL. Errno numbers
 //! are the rust-lang libc crate's Linux values.
 use super::archive_metadata::USER;
@@ -215,30 +214,26 @@ impl Drop for Tmpfs {
     }
 }
 
-/// tmpfs and ext2 do not freeze, and tmpfs keeps no POSIX ACLs: EOPNOTSUPP (the
-/// documented stubs). ext2 shows the ACLs of its disk, and says ENODATA of a
-/// file without one, as Linux does. The ext2 mount is the one a BreenFS-root
-/// boot carries.
-pub(super) fn unsupported() -> CaseResult {
+/// tmpfs and ext2 do not freeze (EOPNOTSUPP). Both say ENODATA of a file without an
+/// ACL, as Linux does, and a tmpfs keeps ACLs as BreenFS does. The ext2 mount is the
+/// one a BreenFS-root boot carries.
+pub(super) fn other_filesystems() -> CaseResult {
     let at = format!("/tmp/fsfreeze-tmpfs-{}", std::process::id());
     io(fs::create_dir(&at))?;
     let tmpfs = Tmpfs(at.clone());
     unsafe { sysfs::mount("scratch", &at, "tmpfs", 0, std::ptr::null()) }.map_err(|e| e.to_string())?;
-    let file = format!("{at}/file");
-    io(fs::write(&file, b"t"))?;
     let mounts = io(fs::read_to_string("/proc/mounts"))?;
     let ext2 = mounts.lines().map(|line| line.split_whitespace().collect::<Vec<_>>())
         .find(|row| row.len() == 6 && row[2] == "ext2").map(|row| row[1].to_string())
         .ok_or("no ext2 mount in this boot")?;
-    let minimal = acl(&[(USER_OBJ, 6, UNDEFINED), (GROUP_OBJ, 4, UNDEFINED), (OTHER, 4, UNDEFINED)]);
-    for (name, path, none) in [("tmpfs", at.as_str(), EOPNOTSUPP), ("ext2", ext2.as_str(), ENODATA)] {
+    for (name, path) in [("tmpfs", at.as_str()), ("ext2", ext2.as_str())] {
         let dir = io(File::open(path))?;
         refused(&format!("FIFREEZE on {name}"), ioctl(dir.as_raw_fd(), FIFREEZE), EOPNOTSUPP)?;
         refused(&format!("FITHAW on {name}"), ioctl(dir.as_raw_fd(), FITHAW), EOPNOTSUPP)?;
-        refused(&format!("getxattr {ACCESS} on {name}"), getxattr(path, ACCESS)?.err().map_or(0, |e| -e), none)?;
+        refused(&format!("getxattr {ACCESS} on {name}"), getxattr(path, ACCESS)?.err().map_or(0, |e| -e), ENODATA)?;
     }
-    refused("setxattr of an access ACL on tmpfs", setxattr(&file, ACCESS, &minimal, true)?, EOPNOTSUPP)?;
-    refused("setxattr of a default ACL on tmpfs", setxattr(&at, DEFAULT, &minimal, true)?, EOPNOTSUPP)?;
+    access_list(&at)?;
+    default_list(&at)?;
     drop(tmpfs);
     Ok(())
 }
@@ -248,57 +243,58 @@ pub(super) fn unsupported() -> CaseResult {
 /// an ACL; a directory's entries decide search and entry edits; a minimal
 /// ACL leaves only the mode.
 pub(super) fn acl_access() -> CaseResult {
-    on_scratch(|scratch| {
-        let work = text(&scratch.work)?;
-        chmod(&work, 0o755)?;
-        let file = format!("{work}/shared");
-        io(fs::write(&file, b"secret"))?;
-        chmod(&file, 0o640)?;
-        as_user(|| check(errno_of(File::open(&file)) == -EACCES, "the mode alone refuses another user"))?;
+    on_scratch(|scratch| access_list(&text(&scratch.work)?))
+}
 
-        let entries = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 4, USER as u32), (GROUP_OBJ, 4, UNDEFINED),
-            (MASK, 4, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        ok("setxattr of an access ACL", setxattr(&file, ACCESS, &entries, true)?)?;
-        check(mode(&file)? == 0o640, "the mask is the group class")?;
-        check(getxattr(&file, ACCESS)? == Ok(entries.clone()), "getxattr returns the ACL")?;
-        as_user(|| {
-            let mut read = String::new();
-            io(io(File::open(&file))?.read_to_string(&mut read))?;
-            check(read == "secret", "the named user reads")?;
-            check(errno_of(OpenOptions::new().write(true).open(&file)) == -EACCES, "the named user may not write")?;
-            check(access(&file, R_OK)? == 0 && access(&file, W_OK)? == -EACCES, "access(2) follows the ACL")?;
-            refused("setxattr of an ACL by a user who is not the owner", setxattr(&file, ACCESS, &entries, true)?, EPERM)
-        })?;
+fn access_list(work: &str) -> CaseResult {
+    chmod(work, 0o755)?;
+    let file = format!("{work}/shared");
+    io(fs::write(&file, b"secret"))?;
+    chmod(&file, 0o640)?;
+    as_user(|| check(errno_of(File::open(&file)) == -EACCES, "the mode alone refuses another user"))?;
 
-        // chmod(2) sets the mask: group bits 0 deny the named user.
-        chmod(&file, 0o600)?;
-        let masked = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 4, USER as u32), (GROUP_OBJ, 4, UNDEFINED),
-            (MASK, 0, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        check(getxattr(&file, ACCESS)? == Ok(masked), "chmod sets the mask entry")?;
-        as_user(|| check(errno_of(File::open(&file)) == -EACCES, "a zero mask refuses the named user"))?;
+    let entries = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 4, USER as u32), (GROUP_OBJ, 4, UNDEFINED),
+        (MASK, 4, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    ok("setxattr of an access ACL", setxattr(&file, ACCESS, &entries, true)?)?;
+    check(mode(&file)? == 0o640, "the mask is the group class")?;
+    check(getxattr(&file, ACCESS)? == Ok(entries.clone()), "getxattr returns the ACL")?;
+    as_user(|| {
+        let mut read = String::new();
+        io(io(File::open(&file))?.read_to_string(&mut read))?;
+        check(read == "secret", "the named user reads")?;
+        check(errno_of(OpenOptions::new().write(true).open(&file)) == -EACCES, "the named user may not write")?;
+        check(access(&file, R_OK)? == 0 && access(&file, W_OK)? == -EACCES, "access(2) follows the ACL")?;
+        refused("setxattr of an ACL by a user who is not the owner", setxattr(&file, ACCESS, &entries, true)?, EPERM)
+    })?;
 
-        // A directory's ACL decides search and entry edits.
-        let dir = format!("{work}/team");
-        io(fs::create_dir(&dir))?;
-        chmod(&dir, 0o700)?;
-        let rwx = acl(&[(USER_OBJ, 7, UNDEFINED), (NAMED_USER, 7, USER as u32), (GROUP_OBJ, 0, UNDEFINED),
-            (MASK, 7, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        ok("setxattr of a directory's ACL", setxattr(&dir, ACCESS, &rwx, true)?)?;
-        check(mode(&dir)? == 0o770, "the directory's mask is its group class")?;
-        let inside = format!("{dir}/by-user");
-        as_user(|| {
-            io(io(File::create(&inside))?.write_all(b"u"))?;
-            check(io(fs::metadata(&inside))?.uid() == USER as u32, "the named user created a file")?;
-            io(fs::rename(&inside, format!("{dir}/renamed")))?;
-            Ok(io(fs::remove_file(format!("{dir}/renamed")))?)
-        })?;
+    // chmod(2) sets the mask: group bits 0 deny the named user.
+    chmod(&file, 0o600)?;
+    let masked = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 4, USER as u32), (GROUP_OBJ, 4, UNDEFINED),
+        (MASK, 0, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    check(getxattr(&file, ACCESS)? == Ok(masked), "chmod sets the mask entry")?;
+    as_user(|| check(errno_of(File::open(&file)) == -EACCES, "a zero mask refuses the named user"))?;
 
-        // A minimal ACL is the mode alone.
-        let minimal = acl(&[(USER_OBJ, 6, UNDEFINED), (GROUP_OBJ, 4, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        ok("setxattr of a minimal ACL", setxattr(&file, ACCESS, &minimal, true)?)?;
-        check(mode(&file)? == 0o640, "a minimal ACL sets the mode")?;
-        check(getxattr(&file, ACCESS)? == Err(ENODATA), "a minimal ACL leaves no attribute")
-    })
+    // A directory's ACL decides search and entry edits.
+    let dir = format!("{work}/team");
+    io(fs::create_dir(&dir))?;
+    chmod(&dir, 0o700)?;
+    let rwx = acl(&[(USER_OBJ, 7, UNDEFINED), (NAMED_USER, 7, USER as u32), (GROUP_OBJ, 0, UNDEFINED),
+        (MASK, 7, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    ok("setxattr of a directory's ACL", setxattr(&dir, ACCESS, &rwx, true)?)?;
+    check(mode(&dir)? == 0o770, "the directory's mask is its group class")?;
+    let inside = format!("{dir}/by-user");
+    as_user(|| {
+        io(io(File::create(&inside))?.write_all(b"u"))?;
+        check(io(fs::metadata(&inside))?.uid() == USER as u32, "the named user created a file")?;
+        io(fs::rename(&inside, format!("{dir}/renamed")))?;
+        Ok(io(fs::remove_file(format!("{dir}/renamed")))?)
+    })?;
+
+    // A minimal ACL is the mode alone.
+    let minimal = acl(&[(USER_OBJ, 6, UNDEFINED), (GROUP_OBJ, 4, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    ok("setxattr of a minimal ACL", setxattr(&file, ACCESS, &minimal, true)?)?;
+    check(mode(&file)? == 0o640, "a minimal ACL sets the mode")?;
+    check(getxattr(&file, ACCESS)? == Err(ENODATA), "a minimal ACL leaves no attribute")
 }
 
 /// acl(5) "OBJECT CREATION AND DEFAULT ACLs": a new file and directory
@@ -306,38 +302,39 @@ pub(super) fn acl_access() -> CaseResult {
 /// umask is not applied; a default ACL needs a directory, and a symlink
 /// keeps no ACL.
 pub(super) fn acl_default() -> CaseResult {
-    on_scratch(|scratch| {
-        let work = text(&scratch.work)?;
-        chmod(&work, 0o755)?;
-        let dir = format!("{work}/inherit");
-        io(fs::create_dir(&dir))?;
-        chmod(&dir, 0o755)?;
-        let default = acl(&[(USER_OBJ, 7, UNDEFINED), (NAMED_USER, 6, USER as u32), (GROUP_OBJ, 5, UNDEFINED),
-            (MASK, 7, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        ok("setxattr of a default ACL", setxattr(&dir, DEFAULT, &default, true)?)?;
-        check(mode(&dir)? == 0o755, "a default ACL leaves the directory's mode")?;
+    on_scratch(|scratch| default_list(&text(&scratch.work)?))
+}
 
-        let previous = unsafe { raw::syscall1(nr::UMASK, 0o022) };
-        let file = format!("{dir}/notes");
-        let sub = format!("{dir}/sub");
-        let made = (|| -> CaseResult {
-            io(OpenOptions::new().write(true).create_new(true).mode(0o666).open(&file))?;
-            Ok(io(fs::DirBuilder::new().mode(0o777).create(&sub))?)
-        })();
-        unsafe { raw::syscall1(nr::UMASK, previous) };
-        made?;
-        check(mode(&file)? == 0o660, &format!("the file's mode comes from the ACL, not the umask: {:o}", mode(&file)?))?;
-        let inherited = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 6, USER as u32), (GROUP_OBJ, 5, UNDEFINED),
-            (MASK, 6, UNDEFINED), (OTHER, 0, UNDEFINED)]);
-        check(getxattr(&file, ACCESS)? == Ok(inherited), "the file inherits the default ACL")?;
-        check(getxattr(&file, DEFAULT)? == Err(ENODATA), "a file has no default ACL")?;
-        check(mode(&sub)? == 0o770, "the directory's mode comes from the ACL")?;
-        check(getxattr(&sub, DEFAULT)? == Ok(default.clone()), "a directory inherits the default ACL")?;
-        as_user(|| Ok(io(io(OpenOptions::new().write(true).open(&file))?.write_all(b"from the named user"))?))?;
+fn default_list(work: &str) -> CaseResult {
+    chmod(work, 0o755)?;
+    let dir = format!("{work}/inherit");
+    io(fs::create_dir(&dir))?;
+    chmod(&dir, 0o755)?;
+    let default = acl(&[(USER_OBJ, 7, UNDEFINED), (NAMED_USER, 6, USER as u32), (GROUP_OBJ, 5, UNDEFINED),
+        (MASK, 7, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    ok("setxattr of a default ACL", setxattr(&dir, DEFAULT, &default, true)?)?;
+    check(mode(&dir)? == 0o755, "a default ACL leaves the directory's mode")?;
 
-        refused("a default ACL on a file", setxattr(&file, DEFAULT, &default, true)?, EINVAL)?;
-        let link = format!("{dir}/link");
-        io(symlink("notes", &link))?;
-        refused("an ACL on a symlink", setxattr(&link, ACCESS, &default, false)?, EOPNOTSUPP)
-    })
+    let previous = unsafe { raw::syscall1(nr::UMASK, 0o022) };
+    let file = format!("{dir}/notes");
+    let sub = format!("{dir}/sub");
+    let made = (|| -> CaseResult {
+        io(OpenOptions::new().write(true).create_new(true).mode(0o666).open(&file))?;
+        Ok(io(fs::DirBuilder::new().mode(0o777).create(&sub))?)
+    })();
+    unsafe { raw::syscall1(nr::UMASK, previous) };
+    made?;
+    check(mode(&file)? == 0o660, &format!("the file's mode comes from the ACL, not the umask: {:o}", mode(&file)?))?;
+    let inherited = acl(&[(USER_OBJ, 6, UNDEFINED), (NAMED_USER, 6, USER as u32), (GROUP_OBJ, 5, UNDEFINED),
+        (MASK, 6, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    check(getxattr(&file, ACCESS)? == Ok(inherited), "the file inherits the default ACL")?;
+    check(getxattr(&file, DEFAULT)? == Err(ENODATA), "a file has no default ACL")?;
+    check(mode(&sub)? == 0o770, "the directory's mode comes from the ACL")?;
+    check(getxattr(&sub, DEFAULT)? == Ok(default.clone()), "a directory inherits the default ACL")?;
+    as_user(|| Ok(io(io(OpenOptions::new().write(true).open(&file))?.write_all(b"from the named user"))?))?;
+
+    refused("a default ACL on a file", setxattr(&file, DEFAULT, &default, true)?, EINVAL)?;
+    let link = format!("{dir}/link");
+    io(symlink("notes", &link))?;
+    refused("an ACL on a symlink", setxattr(&link, ACCESS, &default, false)?, EOPNOTSUPP)
 }

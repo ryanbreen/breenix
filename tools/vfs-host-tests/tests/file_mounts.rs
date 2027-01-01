@@ -13,7 +13,7 @@ fn bind(tree: &Tree, from: &[u8], to: Place) -> Result<(), Errno> {
     let root = tree.fs.root()?;
     let node = tree.fs.open(tree.fs.lookup(root, from)?)?;
     let name = HeldName::new(tree.root, node.mount, node.ino, root, from)?;
-    mount_ops::bind_file(tree.root, node, name, to)
+    mount_ops::bind_file(tree.root, node, name, to).map(drop)
 }
 
 fn info() -> String {
@@ -53,7 +53,7 @@ fn a_file_is_bound_onto_a_file() {
         let entry = native_namei::resolve_rename("/covered").unwrap();
         assert!(entry.is_mount_point() && entry.entry_dir().is_none());
         drop(entry);
-        mount_ops::remount(id, true, RO, b"").unwrap();
+        mount_ops::remount(id, true, RO, b"", &Credentials::kernel()).unwrap();
         assert_eq!((registry::may_write(id), registry::may_write(tree.root)), (Err(Errno(EROFS)), Ok(())));
         let line = |root: &str| format!(" {root} /covered ro - {} ", tree.fs.kind().unwrap());
         assert!(info().contains(&line("/source")), "{}", info());
@@ -65,7 +65,7 @@ fn a_file_is_bound_onto_a_file() {
         // One more goes on top, and has the same name.
         let top = (id, source);
         let claim = registry::pin(id).unwrap();
-        let place = Place { path: b"/covered".to_vec(), cover: top, parent: top, custody: Arc::new(()), claim: None, on: Some(claim) };
+        let place = Place { path: b"/covered".to_vec(), cover: Some(top), parent: Some(top), custody: Some(Arc::new(())), claim: None, on: Some(claim) };
         bind(&tree, b"other", place).unwrap();
         let upper = registry::topmost(id, source);
         assert_eq!(found(&caller, b"/covered"), Ok((upper, other)));
@@ -107,21 +107,20 @@ fn a_virtual_filesystem_is_mounted_read_only() {
     let caller = Caller::new();
     let may_change = |path: &[u8]| caller.walk(path).unwrap().may_change();
     for mount_only in [true, false] {
-        mount_ops::remount(inner, mount_only, RO, b"").unwrap();
+        mount_ops::remount(inner, mount_only, RO, b"", &Credentials::kernel()).unwrap();
         assert_eq!((may_change(b"/a/proc/1/status"), may_change(b"/proc/1/status")), (Err(EROFS as u64), Ok(())));
         assert!(info().contains(" / /a/proc ro - proc proc rw\n"), "{}", info());
-        mount_ops::remount(inner, mount_only, RW, b"").unwrap();
+        mount_ops::remount(inner, mount_only, RW, b"", &Credentials::kernel()).unwrap();
         assert_eq!(may_change(b"/a/proc/1/status"), Ok(()));
     }
-    assert_eq!(mount_ops::remount(inner, false, RO, b"hidepid=2"), Err(Errno(EINVAL)));
-    mount_ops::remount(inner, true, RO, b"").unwrap();
+    assert_eq!(mount_ops::remount(inner, false, RO, b"hidepid=2", &Credentials::kernel()), Err(Errno(EINVAL)));
+    mount_ops::remount(inner, true, RO, b"", &Credentials::kernel()).unwrap();
     registry::set_flags(proc, RO).unwrap();
-    let (space, _held) = registry::copy_space(registry::INITIAL, true).unwrap();
-    assert!(registry::shows_proc(space, false) && !registry::shows_proc(space, true));
-    assert!(registry::shows_proc(registry::INITIAL, true));
+    let (space, _held) = registry::copy_space(registry::INITIAL, &lesser()).unwrap();
+    assert_eq!((registry::shows_proc(space), registry::shows_proc(registry::INITIAL)), (Some(true), Some(false)));
     let copied = registry::list_mounts().into_iter().find(|(id, path, ..)| path == "/a/proc" && *id != inner).unwrap().0;
-    assert_eq!(mount_ops::remount(copied, true, RW, b""), Err(Errno(EPERM)));
-    mount_ops::remount(copied, true, MountFlags { nosuid: true, ..RO }, b"").unwrap();
+    assert_eq!(mount_ops::remount(copied, true, RW, b"", &Credentials::kernel()), Err(Errno(EPERM)));
+    mount_ops::remount(copied, true, MountFlags { nosuid: true, ..RO }, b"", &Credentials::kernel()).unwrap();
     registry::set_flags(proc, RW).unwrap();
     registry::detach_space(space);
     registry::unmount(proc, true).unwrap();
@@ -138,7 +137,7 @@ fn the_boots_devpts_has_its_own_flags() {
     let caller = Caller::new();
     let may_change = |path: &[u8]| caller.walk(path).unwrap().may_change();
     assert_eq!(caller.walk(b"/dev/pts").unwrap().entered, Some(pts));
-    mount_ops::remount(pts, true, RO, b"").unwrap();
+    mount_ops::remount(pts, true, RO, b"", &Credentials::kernel()).unwrap();
     for (path, answer) in [(&b"/dev/pts"[..], Err(EROFS as u64)), (b"/dev/pts/0", Err(EROFS as u64)), (b"/dev/null", Ok(())), (b"/dev/pts/../null", Ok(())), (b"/dev", Ok(()))] {
         assert_eq!(may_change(path), answer, "{path:?}");
     }
@@ -151,7 +150,7 @@ fn the_boots_devpts_has_its_own_flags() {
     let copied = mount_ops::info(copy.space, b"/").unwrap();
     assert!(String::from_utf8(copied).unwrap().contains(" / /dev/pts ro - devpts "));
     drop(copy);
-    mount_ops::remount(pts, true, RW, b"").unwrap();
+    mount_ops::remount(pts, true, RW, b"", &Credentials::kernel()).unwrap();
     assert_eq!(may_change(b"/dev/pts/0"), Ok(()));
     registry::unmount(pts, true).unwrap();
     registry::unmount(dev, true).unwrap();
@@ -161,7 +160,7 @@ fn the_boots_devpts_has_its_own_flags() {
 fn inside(on: usize, path: &str) -> Place {
     let key = (on, places::keep(path).unwrap().0);
     let named = [registry::mount_point(on).unwrap().unwrap(), path.strip_prefix("/proc").unwrap().as_bytes().to_vec()].concat();
-    Place { path: named, cover: key, parent: key, custody: Arc::new(()), claim: None, on: Some(registry::pin(on).unwrap()) }
+    Place { path: named, cover: Some(key), parent: Some(key), custody: Some(Arc::new(())), claim: None, on: Some(registry::pin(on).unwrap()) }
 }
 
 // `mount --bind /proc/sys /proc/sys`, and read-only, as a service manager does it for
@@ -175,7 +174,7 @@ fn a_part_of_a_virtual_filesystem_is_mounted() {
     let may_change = |path: &[u8]| walked(path).may_change();
     mount_ops::bind_virtual(inner, "/proc/sys", false, inside(inner, "/proc/sys"), false).unwrap();
     let sys = walked(b"/a/proc/sys").entered.unwrap();
-    mount_ops::remount(sys, true, RO, b"").unwrap();
+    mount_ops::remount(sys, true, RO, b"", &Credentials::kernel()).unwrap();
     for path in [&b"/a/proc/sys"[..], b"/a/proc/sys/kernel", b"/a/proc/sys/kernel/shmmax", b"/a/proc/1/../sys/kernel/.."] {
         assert_eq!((walked(path).virtual_mount, may_change(path)), (Some(sys), Err(EROFS as u64)), "{path:?}");
     }
@@ -216,9 +215,9 @@ fn a_part_of_a_virtual_filesystem_is_mounted() {
     }
     assert_eq!((walked(b"/a/proc/sys").virtual_mount, may_change(b"/a/proc/sys")), (Some(inner), Ok(())));
     registry::unmount(inner, true).unwrap();
-    assert!(registry::shows_proc(registry::INITIAL, true));
+    assert_eq!(registry::shows_proc(registry::INITIAL), Some(false));
     mount_ops::bind_virtual(proc, "/proc/sys", false, inside(proc, "/proc/sys"), false).unwrap();
-    assert!(!registry::shows_proc(registry::INITIAL, true));
+    assert_eq!(registry::shows_proc(registry::INITIAL), None);
     unmount(walked(b"/proc/sys").entered.unwrap(), 0).unwrap();
     // An entry that is a file, on a file of the disk.
     mount_ops::bind_virtual(proc, "/proc/sys/kernel/shmmax", true, tree.at_root(b"source"), false).unwrap();

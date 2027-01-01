@@ -96,6 +96,7 @@ mod own_process;
 use own_process::in_own_process;
 mod stopped;
 mod repairs;
+mod attributes;
 mod durability;
 mod power_cut;
 mod read_requests;

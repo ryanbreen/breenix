@@ -546,14 +546,15 @@ impl OpenFileDescription {
     }
 
     /// Whether a read stamps the file's access time: not with O_NOATIME
-    /// (open(2)), and not through a read-only mount (mount(2), MS_RDONLY).
-    /// A directory's mount is known to its descriptor.
+    /// (open(2)), and not through a mount with MS_RDONLY or MS_NOATIME
+    /// (mount(2)). A directory's mount is known to its descriptor.
     pub(crate) fn updates_atime(&self) -> bool {
         self.stamps_atime(self.mount.get().map(|held| held.flags()))
     }
 
     fn stamps_atime(&self, mount: Option<crate::fs::attrs::MountFlags>) -> bool {
-        self.status_flags() & crate::syscall::fs::O_NOATIME == 0 && !mount.is_some_and(|flags| flags.read_only)
+        self.status_flags() & crate::syscall::fs::O_NOATIME == 0
+            && !mount.is_some_and(|flags| flags.read_only || flags.noatime)
     }
 }
 
@@ -827,7 +828,9 @@ impl FileDescriptor {
     }
 
     pub(crate) fn updates_atime(&self) -> bool {
-        self.description.stamps_atime(Some(self.mount_flags()))
+        let mount = self.mount_flags();
+        let left = mount.nodiratime && matches!(self.kind, FdKind::Directory(_));
+        !left && self.description.stamps_atime(Some(mount))
     }
 
     /// Attach the namespace VNode without changing driver operations.

@@ -354,7 +354,7 @@ fn rename(fs: &mut Ext2Fs, from: &str, name: &str, to: &str, new: &str) -> bool 
 
 /// A disk with a file that has blocks, pointers, and a block of attributes, and
 /// two files that share such a block.
-fn attributes(folder: &std::path::Path) -> Vec<u8> {
+pub fn attributes(folder: &std::path::Path) -> Vec<u8> {
     let (tree, image) = (folder.join("tree"), folder.join("image"));
     std::fs::create_dir_all(&tree).unwrap();
     for (name, size) in [("own", 20 * 1024), ("one", 0), ("two", 0)] {

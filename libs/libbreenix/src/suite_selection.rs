@@ -90,6 +90,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         return Some(&[
             "proc-dev/ns-links", "proc-dev/ns-ioctls", "proc-dev/ns-setns", "proc-dev/ns-setns-caller",
             "proc-dev/ns-unshare", "proc-dev/ns-uts", "proc-dev/ns-ipc", "proc-dev/ns-mounts",
+            "proc-dev/mount-calls", "proc-dev/mount-spread",
             "proc-dev/ns-pivot-root", "proc-dev/ns-lifetime", "proc-dev/ns-users", "proc-dev/ns-processes",
         ]);
     }

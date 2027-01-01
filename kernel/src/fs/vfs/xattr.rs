@@ -2,7 +2,7 @@
 //! view used to read or edit the attribute, including after admission waits.
 use super::Xattr;
 use crate::fs::{attrs::{posix_acl, InodeAttrs}, errno::Errno, permissions::Credentials};
-use crate::process::{capability::SYS_ADMIN, user_ns::Over};
+use crate::process::{capability::{SETFCAP, SYS_ADMIN}, user_ns::Over};
 use crate::syscall::errno::{E2BIG, EACCES, EINVAL, EOPNOTSUPP, EPERM, ERANGE};
 
 // xattr(7) VFS limits, excluding the terminating NUL of an individual name.
@@ -59,7 +59,7 @@ pub fn check(
         Xattr::Set { name, .. } | Xattr::Remove { name } => (name, true),
     };
     if name.len() > NAME_MAX {
-        return Err(Errno(E2BIG));
+        return Err(Errno(ERANGE));
     }
     if name.is_empty() || name.contains(&0) {
         return Err(Errno(EINVAL));
@@ -94,6 +94,12 @@ pub fn check(
             }
         }
         b"trusted" if !cred.has(SYS_ADMIN, Over::First) => return Err(Errno(if write { EPERM } else { ENODATA })),
+        // capabilities(7), CAP_SETFCAP.
+        b"security" if name == super::capability::NAME => {
+            if write && !cred.has_over(SETFCAP, attrs) {
+                return Err(Errno(EPERM));
+            }
+        }
         b"security" if write && !cred.has(SYS_ADMIN, Over::First) => return Err(Errno(EPERM)),
         b"trusted" | b"security" => {}
         _ => return Err(Errno(EOPNOTSUPP)),

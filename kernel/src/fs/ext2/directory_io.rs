@@ -39,6 +39,13 @@ pub(super) enum Write<'a> {
         old: Ext2Inode,
         new: Ext2Inode,
     },
+    /// An inode, and the attributes behind it, which are the last of its bytes.
+    Attributes {
+        ino: u32,
+        old: Ext2Inode,
+        new: Ext2Inode,
+        area: &'a [u8],
+    },
     /// An inode that a new file takes, and what it held.
     New {
         ino: u32,
@@ -163,6 +170,9 @@ impl Ext2Fs {
                 file::write_ext2_block_as(self.device.as_ref(), Role::Data, *block, size, new).map_err(|_| ())
             }
             Write::Inode { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Stays, Some(held)).map_err(|_| ()),
+            Write::Attributes { ino, new, area, .. } => {
+                self.write_inode_as(*ino, new, Behind::Attributes(area), Some(held)).map_err(|_| ())
+            }
             Write::New { ino, new, .. } => self.write_inode_as(*ino, new, Behind::Goes, Some(held)).map_err(|_| ()),
             Write::Counts { superblock, groups } => self.write_counts(superblock, groups, &self.block_groups),
         }
@@ -185,7 +195,7 @@ impl Ext2Fs {
         match write {
             Write::Block { block, old, seed, .. } => self.write_planned(Role::Alone, *block, old, *seed),
             Write::Fresh { .. } => Ok(()),
-            Write::Inode { ino, old, .. } | Write::New { ino, old, .. } => {
+            Write::Inode { ino, old, .. } | Write::New { ino, old, .. } | Write::Attributes { ino, old, .. } => {
                 let raw = held.next().ok_or(())?;
                 Ext2Inode::restore(self.device.as_ref(), *ino, &self.superblock, &self.block_groups, raw, old).map_err(|_| ())
             }
@@ -207,7 +217,7 @@ impl Ext2Fs {
 
 impl Write<'_> {
     fn is_inode(&self) -> bool {
-        matches!(self, Write::Inode { .. } | Write::New { .. })
+        matches!(self, Write::Inode { .. } | Write::New { .. } | Write::Attributes { .. })
     }
 }
 

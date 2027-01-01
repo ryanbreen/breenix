@@ -36,8 +36,9 @@ pub const UMOUNT_NOFOLLOW: u64 = 8;
 
 /// umount2(2) of mount `id`.
 pub fn unmount(id: usize, flags: u64) -> Result<(), Errno> {
+    // One that goes along can be left to the thread too (`MountTable::take`).
+    kernel::ready()?;
     if flags & MNT_DETACH != 0 {
-        kernel::ready()?;
         registry::detach(id)?;
         kernel::clear(id);
         return Ok(());
@@ -176,11 +177,12 @@ pub fn end_idle() -> Option<u64> {
     let mut after = 0;
     while let Some(id) = registry::idle(after, kernel::now()) {
         after = id;
-        // Another caller can have taken it since.
         match registry::take_idle(id) {
             Ok(taken @ Taken::Ending { .. }) => kernel::apart(id, taken),
             Ok(taken) => end_detached(id, taken),
-            Err(_) => {}
+            // Another caller took it since, or the kernel uses it, and the end of that is told.
+            Err(Errno(EAGAIN)) => {}
+            Err(_) => registry::put_off(id, kernel::now()),
         }
     }
     registry::next_idle()

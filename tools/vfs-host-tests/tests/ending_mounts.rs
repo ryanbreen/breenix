@@ -167,6 +167,39 @@ fn a_detached_filesystem_ends_in_a_thread_of_its_own() {
     assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
 }
 
+/// A mount on a slave goes with the one that is in the same place on its master, and can be another
+/// filesystem's last: that one ends with all its data written.
+#[test]
+fn a_filesystem_that_goes_along_with_another_mount_is_written() {
+    let tree = Tree::new();
+    let master = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(master);
+    let top = node.ino;
+    directory(fs.as_ref(), top, b"x");
+    registry::set_propagation(master, false, Kind::Shared).unwrap();
+    let slave = mount_ops::bind(master, node, tree.at_root(b"b"), false).unwrap();
+    registry::set_propagation(slave, false, Kind::Slave).unwrap();
+    let place = |on, path: &[u8]| tree.place(on, top, b"x", path);
+    let scratch = || b"scratch".to_vec();
+    let first = mount_ops::new_tmpfs(place(master, b"/a/x"), scratch(), RW, b"", &Credentials::kernel()).unwrap();
+    unmount(at(b"/b/x"), 0).unwrap();
+    let id = registry::allocate_id().unwrap();
+    let (disk_fs, disk) = unwritten(id);
+    let Place { path, cover, parent, custody, claim, .. } = place(slave, b"/b/x");
+    let root = disk_fs.root().unwrap();
+    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(disk_fs), root, cover, parent).unwrap();
+    entry.custody = custody;
+    registry::register(entry).unwrap();
+    drop(claim);
+    let user = registry::pin(id).unwrap();
+    assert_eq!(unmount(first, 0), Err(Errno(EBUSY)));
+    drop(user);
+    assert_eq!(unmount(first, 0), Ok(()));
+    assert_eq!(registry::space_of(first), None);
+    assert_eq!((unmount::end_idle(), unmount::kernel::APART.take(), registry::space_of(id)), (None, vec![id], None));
+    assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
+}
+
 /// Defect: a filesystem was stopped by the number of its first mount, and one whose first
 /// mount went at that moment, while a bind of it stayed, was passed over with what it had not
 /// written. Here that mount goes before each of the steps of a shutdown in turn.
@@ -205,15 +238,15 @@ fn nothing_is_put_on_a_mount_that_is_ending() {
     let other = tree.tmpfs(b"b", RW, b"");
     let (_, node) = root_of(other);
     let on = registry::root_inode(id).map(|ino| (id, ino)).unwrap();
-    let place = move || Place { path: b"/a".to_vec(), cover: on, parent: on, custody: Arc::new(()), claim: None, on: None };
+    let place = move || Place { path: b"/a".to_vec(), cover: Some(on), parent: Some(on), custody: Some(Arc::new(())), claim: None, on: None };
     *gate.0.lock().unwrap() = 1;
     let ending = std::thread::spawn(move || unmount(id, 0));
     until_it_ends(&gate, id);
     let (tell, said) = channel();
     let putting = std::thread::spawn(move || {
         tell.send(mount_ops::move_mount(other, place())).unwrap();
-        tell.send(mount_ops::bind(other, node, place(), false)).unwrap();
-        tell.send(mount_ops::new_tmpfs(place(), b"t".to_vec(), RW, b"", &Credentials::kernel())).unwrap();
+        tell.send(mount_ops::bind(other, node, place(), false).map(drop)).unwrap();
+        tell.send(mount_ops::new_tmpfs(place(), b"t".to_vec(), RW, b"", &Credentials::kernel()).map(drop)).unwrap();
     });
     let answers = [(); 3].map(|()| said.recv_timeout(LONG));
     go(&gate, 0);
@@ -330,7 +363,7 @@ fn a_mount_that_has_gone_does_not_use_its_filesystem() {
         std::thread::spawn(move || tell.send(unmount(id, 0)));
         assert_eq!(said.lock().unwrap().recv_timeout(LONG), Ok(Ok(())));
     };
-    let place = Place { custody: Arc::new(Then(Box::new(last))), ..tree.at_root(b"b") };
+    let place = Place { custody: Some(Arc::new(Then(Box::new(last)))), ..tree.at_root(b"b") };
     mount_ops::bind(id, node, place, false).unwrap();
     assert_eq!(unmount(at(b"/b"), 0), Ok(()));
     assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
@@ -642,7 +675,12 @@ fn a_shutdown_without_a_thread() {
         let early = early.clone();
         move |step| {
             if step == "shutdown" {
-                let beside = is_over(&asked);
+                let beside = asked.lock().unwrap().recv_timeout(LONG).is_ok();
+                // That one and `/` have all the time they need: only this one's is over.
+                let since = std::time::Instant::now();
+                while unmount::kernel::ENDED.load(SeqCst) < 2 && since.elapsed() < LONG {
+                    std::thread::yield_now();
+                }
                 early.store(!beside || std::thread::current().id() == coordinator, SeqCst);
                 unmount::kernel::CLOCK.fetch_add(60_000_000_000, SeqCst);
                 let _ = gate.lock().unwrap().recv_timeout(LONG);
@@ -652,7 +690,7 @@ fn a_shutdown_without_a_thread() {
     }));
     let (fs, disk) = unwritten(beside);
     on_name(&tree, b"b", beside, Told::new(fs, false, move |step| {
-        if step == "shutdown" { tell.send(unmount::kernel::ENDED.load(SeqCst)).unwrap() }
+        if step == "shutdown" { tell.send(()).unwrap() }
         Ok(())
     }));
     unmount::kernel::NO_THREADS.store(1, SeqCst);

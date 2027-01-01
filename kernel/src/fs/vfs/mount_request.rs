@@ -2,7 +2,7 @@
 //!
 //! The flag names and what each selects are mount(2)'s; their values are the
 //! Linux system call ABI's, which the `mount` command already passes.
-use crate::fs::{attrs::{inode_flags, MountFlags}, errno::Errno, vfs::mount_table::Propagation};
+use crate::fs::{attrs::{inode_flags, MountFlags}, errno::Errno, vfs::mount_table::Kind};
 use crate::syscall::errno::{EINVAL, ENOMEM};
 use alloc::vec::Vec;
 
@@ -25,7 +25,7 @@ const MS_SILENT: u64 = 0x8000;
 /// mount(2): the access-time policy this kernel already applies. Accepted
 /// and ignored.
 const MS_RELATIME: u64 = 1 << 21;
-/// mount(2): how mounts and unmounts spread (`Propagation`).
+/// mount(2): how mounts and unmounts spread (`Kind`).
 const MS_UNBINDABLE: u64 = 1 << 17;
 const MS_PRIVATE: u64 = 1 << 18;
 const MS_SLAVE: u64 = 1 << 19;
@@ -38,12 +38,14 @@ const MS_REC: u64 = 0x4000;
 /// specified".
 const MS_MGC_VAL: u64 = 0xc0ed_0000;
 
-const PER_MOUNT: u64 = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
+/// mount(2): MS_NOATIME and MS_NODIRATIME.
+const MS_NOATIME: u64 = 0x400;
+const MS_NODIRATIME: u64 = 0x800;
 
-/// mount(2): MS_SYNCHRONOUS, MS_DIRSYNC, MS_NOATIME, MS_NODIRATIME, and
-/// MS_LAZYTIME, with their names in mount(8).
-const DISK: [(u64, &[u8]); 5] =
-    [(16, b",sync"), (128, b",dirsync"), (1024, b",noatime"), (2048, b",nodiratime"), (1 << 25, b",lazytime")];
+const PER_MOUNT: u64 = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME;
+
+/// mount(2): MS_SYNCHRONOUS, MS_DIRSYNC, and MS_LAZYTIME, with their names in mount(8).
+const DISK: [(u64, &[u8]); 3] = [(16, b",sync"), (128, b",dirsync"), (1 << 25, b",lazytime")];
 
 /// The flags that only a filesystem on a disk takes, and the word without them.
 /// A bind and a move ignore them.
@@ -248,15 +250,27 @@ impl FatOptions {
     }
 }
 
+/// The propagation type that is asked for by one of its four flags.
+pub fn propagation(flag: u64) -> Option<Kind> {
+    match flag {
+        MS_SHARED => Some(Kind::Shared),
+        MS_PRIVATE => Some(Kind::Private),
+        MS_SLAVE => Some(Kind::Slave),
+        MS_UNBINDABLE => Some(Kind::Unbindable),
+        _ => None,
+    }
+}
+
 /// The one operation a call asks for (mount(2), DESCRIPTION).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     New,
-    /// MS_REMOUNT; with MS_BIND, `mount_only`: the per-mount flags alone.
-    Remount { mount_only: bool },
-    /// MS_SHARED, MS_PRIVATE, MS_UNBINDABLE, or, without a type, MS_SLAVE; with `below`
-    /// for the mounts on that one too (MS_REC).
-    Propagation { to: Option<Propagation>, below: bool },
+    /// MS_REMOUNT; with MS_BIND, `mount_only`: the per-mount flags alone. `times`: the word has
+    /// an access-time flag.
+    Remount { mount_only: bool, times: bool },
+    /// MS_SHARED, MS_PRIVATE, MS_UNBINDABLE, or MS_SLAVE; with `below` for the mounts on that
+    /// one too (MS_REC).
+    Propagation { to: Kind, below: bool },
     /// With `below`, the mounts below the directory too (MS_REC).
     Bind { below: bool },
     Move,
@@ -279,6 +293,8 @@ pub fn parse(word: u64) -> Result<Request, Errno> {
         nosuid: word & MS_NOSUID != 0,
         nodev: word & MS_NODEV != 0,
         noexec: word & MS_NOEXEC != 0,
+        noatime: word & MS_NOATIME != 0,
+        nodiratime: word & MS_NODIRATIME != 0,
     };
     if word >> 32 != 0 {
         return Err(Errno(EINVAL));
@@ -286,16 +302,13 @@ pub fn parse(word: u64) -> Result<Request, Errno> {
     let operation = if word & PROPAGATION != 0 {
         // "The only other flags that can be specified while changing the
         // propagation type are MS_REC and MS_SILENT."
-        let to = match word & !(MS_REC | MS_SILENT) {
-            MS_SHARED => Some(Propagation::Shared(0)),
-            MS_PRIVATE => Some(Propagation::Private),
-            MS_UNBINDABLE => Some(Propagation::Unbindable),
-            MS_SLAVE => None,
-            _ => return Err(Errno(EINVAL)),
-        };
+        let to = propagation(word & !(MS_REC | MS_SILENT)).ok_or(Errno(EINVAL))?;
         return Ok(Request { operation: Operation::Propagation { to, below: word & MS_REC != 0 }, flags });
     } else if word & MS_REMOUNT != 0 {
-        Operation::Remount { mount_only: word & MS_BIND != 0 }
+        Operation::Remount {
+            mount_only: word & MS_BIND != 0,
+            times: word & (MS_NOATIME | MS_NODIRATIME | MS_RELATIME) != 0,
+        }
     } else if word & MS_BIND != 0 {
         return Ok(Request { operation: Operation::Bind { below: word & MS_REC != 0 }, flags });
     } else if word & MS_MOVE != 0 {

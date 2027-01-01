@@ -1,14 +1,14 @@
 //! Extended attributes as ext2 and ext4 keep them (Linux kernel documentation,
 //! "ext4 Data Structures and Algorithms", "Extended Attributes"): behind an
-//! inode of more than 128 bytes, and in a block of their own. Only access
-//! control lists are written (`acl`).
+//! inode of more than 128 bytes, and in a block of their own. `edit_xattr`
+//! changes them.
 
 use super::{ext4::{long, sum, word}, file::read_ext2_block, Ext2Fs, Ext2Inode, Ext2Superblock};
 use crate::block::BlockDevice;
 use crate::fs::attrs::posix_acl;
 use alloc::vec::Vec;
 
-const MAGIC: u32 = 0xea02_0000;
+pub(super) const MAGIC: u32 = 0xea02_0000;
 /// The header of a block of attributes.
 pub(super) const HEADER: usize = 32;
 /// xattr(7): "The VFS-imposed limits on xattr attributes are … 64 kB".
@@ -16,6 +16,7 @@ const LONGEST: usize = 64 * 1024;
 
 pub(super) const DAMAGED: &str = "Corrupt extended attributes";
 pub(super) const NO_MEMORY: &str = "No memory for extended attributes";
+pub(super) const NO_ROOM: &str = "No space for extended attributes";
 
 /// What the names of an index begin with, which for the access control lists
 /// is all of the name.
@@ -28,6 +29,15 @@ fn prefix(index: u8) -> Option<&'static [u8]> {
         6 => Some(b"security."),
         _ => None,
     }
+}
+
+/// The index of attribute `name`, and its name as the disk has it: without what
+/// the index stands for.
+pub(super) fn place(name: &[u8]) -> Option<(u8, &[u8])> {
+    (1..=6).find_map(|index| {
+        let rest = name.strip_prefix(prefix(index)?)?;
+        (rest.is_empty() == matches!(index, 2 | 3)).then_some((index, rest))
+    })
 }
 
 pub(super) struct Entry<'a> {
@@ -48,7 +58,7 @@ impl Entry<'_> {
     }
 
     /// Where the value is, if it is here and not empty.
-    fn value(&self) -> Option<core::ops::Range<usize>> {
+    pub(super) fn value(&self) -> Option<core::ops::Range<usize>> {
         (self.inode == 0 && self.size != 0).then(|| self.start..self.start.saturating_add(self.size))
     }
 
@@ -109,34 +119,71 @@ pub(super) fn entries(bytes: &[u8], first: usize, inodes: bool) -> Result<impl I
     if end + 4 > values { Err(DAMAGED) } else { Ok(walk(bytes, first).flatten()) }
 }
 
-/// The hash in a block's entry whose name is empty, by its value: what blocks
-/// that Linux wrote have, and e2fsck(8) asks for.
-pub(super) fn hash(value: &[u8]) -> u32 {
-    value.chunks_exact(4).fold(0u32, |hash, word| hash.rotate_left(16) ^ long(word, 0))
+/// The hash in a block's entry, by its name and its value: what e2fsck(8) asks
+/// for. The published description of the format does not say how it is made; it is
+/// measured from blocks that debugfs(8) wrote, one change of a name or a value at a
+/// time.
+pub(super) fn hash(name: &[u8], value: &[u8]) -> u32 {
+    let hash = name.iter().fold(0u32, |hash, byte| hash.rotate_left(5) ^ u32::from(*byte));
+    value.chunks(4).fold(hash, |hash, part| {
+        let mut word = [0; 4];
+        word[..part.len()].copy_from_slice(part);
+        hash.rotate_left(16) ^ u32::from_le_bytes(word)
+    })
 }
 
-/// Make `block` one of the attributes `lists`, each an index with an empty name
-/// and its value, in the order of their indexes. Values are whole words.
-pub(super) fn fill<'a>(block: &mut [u8], lists: impl Iterator<Item = (u8, &'a [u8])>) -> Result<(), &'static str> {
-    block.fill(0);
-    let mut word = |at: usize, value: u32| block[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    word(0, MAGIC);
+/// One attribute that `fill` lays down.
+#[derive(Clone, Copy)]
+pub(super) struct Item<'a> {
+    pub index: u8,
+    pub name: &'a [u8],
+    pub value: &'a [u8],
+}
+
+/// Lay `items` down in `bytes`: their entries from `first` on, and their values from
+/// the end. Values count from the start of `bytes`. Returns whether there is room for
+/// all of them.
+pub(super) fn fill<'a>(bytes: &mut [u8], first: usize, items: impl Iterator<Item = Item<'a>>, hashed: bool) -> bool {
+    bytes[first..].fill(0);
+    let (mut at, mut end) = (first, bytes.len());
+    for Item { index, name, value } in items {
+        // Four zeros end the entries.
+        let next = at + (16 + name.len()).next_multiple_of(4);
+        let Some(start) = end.checked_sub(value.len().next_multiple_of(4)).filter(|start| *start >= next + 4) else { return false };
+        bytes[at] = name.len() as u8;
+        bytes[at + 1] = index;
+        if !value.is_empty() {
+            end = start;
+            bytes[at + 2..at + 4].copy_from_slice(&(start as u16).to_le_bytes());
+        }
+        bytes[at + 8..at + 12].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        if hashed {
+            bytes[at + 12..at + 16].copy_from_slice(&hash(name, value).to_le_bytes());
+        }
+        bytes[at + 16..at + 16 + name.len()].copy_from_slice(name);
+        bytes[start..start + value.len()].copy_from_slice(value);
+        at = next;
+    }
+    true
+}
+
+/// Make `block` one of `items`, which are in the order of `Item::order`.
+pub(super) fn fill_block<'a>(block: &mut [u8], items: impl Iterator<Item = Item<'a>>) -> bool {
+    block[..HEADER].fill(0);
     // One inode has it, and it is one block. Without a hash of the whole block
     // no other inode comes to share it.
-    word(4, 1);
-    word(8, 1);
-    let (mut at, mut end) = (HEADER, block.len());
-    for (index, value) in lists {
-        // Four zeros end the entries.
-        end = end.checked_sub(value.len()).filter(|start| *start >= at + 16 + 4).ok_or("No space for extended attributes")?;
-        block[at + 1] = index;
-        block[at + 2..at + 4].copy_from_slice(&(end as u16).to_le_bytes());
-        block[at + 8..at + 12].copy_from_slice(&(value.len() as u32).to_le_bytes());
-        block[at + 12..at + 16].copy_from_slice(&hash(value).to_le_bytes());
-        block[end..end + value.len()].copy_from_slice(value);
-        at += 16;
+    for (at, value) in [(0, MAGIC), (4, 1), (8, 1)] {
+        block[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    Ok(())
+    fill(block, HEADER, items, true)
+}
+
+impl Item<'_> {
+    /// A block has its entries in this order (Linux kernel documentation, ext4,
+    /// "Extended Attributes": "sorted by e_name_index, e_name_len, and finally e_name").
+    pub(super) fn order(&self) -> (u8, usize, &[u8]) {
+        (self.index, self.name.len(), self.name)
+    }
 }
 
 /// Where the attributes behind an inode of `raw` bytes start: values count from
@@ -150,6 +197,14 @@ pub(super) fn behind(raw: &[u8]) -> Result<Option<usize>, &'static str> {
         return Err(DAMAGED);
     }
     Ok((start + 4 <= raw.len() && long(raw, start) == MAGIC).then_some(start + 4))
+}
+
+/// Where attributes behind an inode of `raw` bytes can be, from the word that says
+/// that there are some. None where the inode has no fields behind its first 128
+/// bytes, as then nobody says where they would end.
+pub(super) fn area(raw: &[u8]) -> Option<usize> {
+    let fields = word(raw.get(..130)?, 128) as usize;
+    (fields != 0 && 128 + fields + 4 < raw.len()).then_some(128 + fields)
 }
 
 /// Say in the log that inode `ino` has damaged attributes, once for a volume:

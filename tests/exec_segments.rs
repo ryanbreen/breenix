@@ -63,7 +63,9 @@ mod syscall {
 mod process {
     pub mod credentials {
         #[derive(Default)]
-        pub struct ExecIdentity;
+        pub struct ExecIdentity {
+            pub capabilities: Option<()>,
+        }
     }
 }
 mod fs {
@@ -85,7 +87,7 @@ mod fs {
                 _: Option<&super::vfs::acl::Acl>,
                 _: MountFlags,
             ) -> Result<ExecIdentity, i32> {
-                Ok(ExecIdentity)
+                Ok(ExecIdentity::default())
             }
             pub fn may_acl(
                 &self,
@@ -111,8 +113,16 @@ mod fs {
                 None
             }
         }
-        #[derive(Default)]
-        pub struct MountFlags;
+        /// No file here has capabilities.
+        pub mod capability {
+            pub fn of(_: &super::VNode, _: &crate::fs::permissions::Credentials) -> Option<()> {
+                None
+            }
+        }
+        #[derive(Clone, Copy, Default)]
+        pub struct MountFlags {
+            pub nosuid: bool,
+        }
         #[derive(Clone, Copy)]
         pub struct InodeAttrs {
             pub mode: u16,

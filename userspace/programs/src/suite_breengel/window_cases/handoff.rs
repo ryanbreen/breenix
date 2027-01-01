@@ -17,7 +17,7 @@ pub(crate) fn snapshot_lifetime(check_aliases: bool) -> CaseResult {
     let _release = Release;
     // The suite stage is already the display owner. TAKE is idempotent for that owner.
     // SAFETY: TAKE has no arguments.
-    want_ok(unsafe { raw::syscall0(431) as i64 }, "18", "gpu-display: B13 fixture display ownership")?;
+    want_ok(unsafe { raw::syscall0(libbreenix::syscall::nr::TAKE_OVER_DISPLAY) as i64 }, "18", "gpu-display: B13 fixture display ownership")?;
     let w = W::new(16, 16, 2)?;
     want_ok(w.register(b"B13"), "17.1", "REGISTER")?;
     w.frame(11).cite("17.3")?;
@@ -133,7 +133,7 @@ pub(crate) fn descriptor_faults() -> CaseResult {
     impl Drop for Release {fn drop(&mut self){call_at(18,0,0);}}
     let _release=Release;
     // SAFETY: TAKE has no arguments and is idempotent for a current owner.
-    want_ok(unsafe {raw::syscall0(431) as i64},"18","gpu-display: descriptor fixture ownership")?;
+    want_ok(unsafe {raw::syscall0(libbreenix::syscall::nr::TAKE_OVER_DISPLAY) as i64},"18","gpu-display: descriptor fixture ownership")?;
     let before=counter("composites").cite("18")?;
     want_errno(call_at(19,unmapped(),112),EFAULT,"17.5","gpu-display: B13 unmapped 112-byte COMPOSITE")?;
     let page=Pages::filled(1,0,false,|b|b.fill(0)).cite("17.5")?;
@@ -245,7 +245,7 @@ fn alias_security() -> CaseResult {
         let mut go=[0u8;1]; if io::read(input,&mut go).ok()!=Some(1) { return 1; }
         let result=probe();
         // SAFETY: release this child's explicitly delegated custody.
-        let released=unsafe{raw::syscall0(432) as i64};
+        let released=unsafe{raw::syscall0(libbreenix::syscall::nr::GIVE_BACK_DISPLAY) as i64};
         let answer=if result.is_ok() && released==0 { "ok\n".into() } else { format!("gpu-display: delegated alias probe {result:?}, release {released}\n") };
         let _=io::write(output,answer.as_bytes()); 0
     };
