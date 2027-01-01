@@ -82,7 +82,6 @@ pub struct UdpState {
     /// The peer's `Way::zone`.
     zone: Option<Link>,
     source: Option<Ip>,
-    autobound: bool,
     /// Its port is one that was free, and no program named it.
     chosen: bool,
     /// Its binding's number (`Binding`), while it has one.
@@ -101,7 +100,6 @@ impl UdpState {
             peer: None,
             zone: None,
             source: None,
-            autobound: false,
             chosen: false,
             number: 0,
             group: None,
@@ -230,12 +228,11 @@ impl UdpSock {
                 registry.add(Binding { bound, port, number, reuse, group, owner: owner.clone() })?;
                 state.local = Some((bound, port));
                 if !automatic {
-                    // `abort` can have left one.
+                    // `disconnect` can have left one.
                     state.source = None;
                 }
                 state.number = number;
                 state.group = group;
-                state.autobound = automatic;
                 state.chosen = chosen_here;
                 Ok(port)
             })
@@ -252,26 +249,23 @@ impl UdpSock {
         }
         chosen
     }
-    /// Forget the peer, and a port that came with it.
+    /// Forget the peer, and the port unless a program named it: as on Linux, one that
+    /// bind(2) found for port 0 goes like one that came with the peer. The address that it
+    /// was bound to is then what the next port is bound with. One hold for all of it:
+    /// another thread can bind the socket right after.
     fn disconnect(&self) {
-        self.forget_peer(|s| s.autobound);
-    }
-    /// Forget the peer, and the port if it `leaves`. The address that it was bound to is
-    /// then what the next port is bound with. One hold for all of it: another thread
-    /// can bind the socket right after.
-    fn forget_peer(&self, leaves: impl FnOnce(&UdpState) -> bool) {
         with_registry(|registry| {
             with_locked_masked(self, |s| {
-                (s.peer, s.source) = (None, None);
-                if !leaves(s) {
-                    return;
-                }
-                if let Some((bound, port)) = s.local.take() {
+                s.peer = None;
+                // Without a port it has the address that stayed the last time.
+                let Some((bound, port)) = s.local else { return };
+                s.source = None;
+                if s.chosen {
                     registry.remove(port, s.number);
+                    s.local = None;
                     s.source = Some(bound.addr).filter(|addr| !addr.is_any());
+                    s.cork = None;
                 }
-                s.autobound = false;
-                s.cork = None;
             });
         });
     }
@@ -280,7 +274,7 @@ impl UdpSock {
     /// the kernel chose is gone, but not the address. One that its program named stays,
     /// and datagrams still come to it.
     pub(crate) fn abort(&self, sk: &Socket) {
-        self.forget_peer(|s| s.chosen);
+        self.disconnect();
         sk.common.set_error(ECONNABORTED);
         sk.common.notify();
     }
@@ -843,7 +837,6 @@ impl ProtoOps for UdpSock {
                 if let Some((_, port)) = s.local.take() {
                     registry.remove(port, s.number);
                 }
-                s.autobound = false;
                 s.peer = None;
                 s.source = None;
                 s.cork = None;
