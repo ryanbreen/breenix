@@ -9373,8 +9373,22 @@ pub fn schedule() -> Option<(u64, u64)> {
     #[cfg(target_arch = "x86_64")]
     {
         whole_scheduler_housekeeping(current_cpu_id_raw());
-        if let Some(local) = without_interrupts(|| rq::local().map(|mut local| rq::schedule(&mut local))) {
-            return local;
+        let passed = without_interrupts(|| {
+            let mut local = rq::local()?;
+            // A signal timer that expired above asked for this pass, and a
+            // switch answers it. Left set, the request would take the CPU
+            // from the thread it woke at that thread's next system call, for
+            // a whole quantum of another one.
+            let asked = crate::per_cpu::resched_wanted();
+            crate::per_cpu::set_resched_wanted(false);
+            let switch = rq::schedule(&mut local);
+            if asked && switch.is_none() {
+                crate::per_cpu::set_resched_wanted(true);
+            }
+            Some(switch)
+        });
+        if let Some(passed) = passed {
+            return passed;
         }
     }
     // Check if interrupts are already disabled (i.e., we're in interrupt context)
