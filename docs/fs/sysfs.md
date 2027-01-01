@@ -25,6 +25,8 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `memoryN/phys_device` | `0` |
 | `memoryN/removable` | `0`: the guide says a kernel reports 1 only when it can take memory offline |
 | `memoryN/valid_zones` | `DMA32` or `Normal`, or `none` when the block's RAM is in both zones <!-- claim-lint:ok: tools/sysfs-host-tests/src/lib.rs k69_a_block_in_two_zones_reports_none --> |
+| `devices/system/node/possible`, `online`, `has_cpu`, `has_memory`, `has_normal_memory` | `0`: [node 0](#one-memory-node) alone |
+| `devices/system/node/node0/` | `cpulist`, `cpumap`, `distance`, `meminfo`, a link `cpuN` for each present CPU, and `hugepages/` |
 | `kernel/mm/hugepages/hugepages-2048kB/` | See K70 |
 | `devices/block/DISK/`, `devices/block/DISK/PARTITION/` | One directory for each disk and partition of `/proc/partitions`, with `dev`, `size` (sectors of 512 bytes), `ro`, `stat`, `alignment_offset`, and `subsystem`; a partition also has `partition` and `start`, and a disk `queue/` with `logical_block_size`, `physical_block_size`, `minimum_io_size`, `optimal_io_size`, `max_sectors_kb`, `max_hw_sectors_kb`, and `read_ahead_kb`, and `device/model` and `device/vendor` if it has names ([a disk and its partitions](../devices/partitions.md)) |
 | `devices/block/loopN/loop/` | While loop device N has a file: `backing_file`, `offset`, `sizelimit`, `autoclear`, `partscan`, and `dio` ([loop devices](../devices/loop-devices.md)) |
@@ -51,6 +53,20 @@ of this wave. So:
 - chcpu(8) and chmem(8) therefore report an error for each change they ask for. lsmem(1) reads the tree.
 - Opening a 0444 file for writing fails with EROFS, as Breenix's other constant procfs files do.
 
+## One memory node
+
+Breenix allocates memory without regard to where a CPU is, so it has one node, 0, with every CPU and all memory.
+`kernel/src/fs/procfs/sysfs_node.rs` has its files, by the
+[stable ABI document](https://docs.kernel.org/admin-guide/abi-stable.html):
+
+- `cpulist` and `cpumap` name the online CPUs in cpuset(7)'s two formats.
+- `distance` is `10`, which ACPI's System Locality Information Table gives for a node and itself.
+- `meminfo` has the lines of `/proc/meminfo`, each after `Node 0`, and `MemUsed`, without those on swap, on the limit of
+  commitments, and on the range for vmalloc.
+- `hugepages/hugepages-2048kB/` has `nr_hugepages`, `free_hugepages`, and `surplus_hugepages`, each `0`.
+
+There is no `numastat`, `vmstat`, `compact`, or `reclaim`, and no `accessN` or `memory_side_cache`.
+
 ## Huge pages (K70)
 
 Breenix has no huge-page pool; only the kernel's own mappings use large pages. The interfaces report that:
@@ -64,7 +80,7 @@ Breenix has no huge-page pool; only the kernel's own mappings use large pages. T
 
 **Stubs:**
 
-- A write to `nr_hugepages`, `nr_hugepages_mempolicy`, or `nr_overcommit_hugepages` fails with **EOPNOTSUPP**:
+- A write to `nr_hugepages` there or of the node, `nr_hugepages_mempolicy`, or `nr_overcommit_hugepages` fails with **EOPNOTSUPP**:
   pool creation is not supported.
 - mmap(2) with `MAP_HUGETLB` (0x40000) fails with **ENOMEM**, mmap(2)'s "No memory is available", as on a kernel
   whose pool is empty. A length of 0 is still EINVAL, and without `MAP_ANONYMOUS` the descriptor is checked first,
@@ -98,5 +114,5 @@ the `profile` cargo feature (`kernel/src/profile/`) is separate and unchanged.
   unique inodes; `src/net.rs` has the network interfaces and their files, `src/hid.rs` the HID devices, and
   `src/usb.rs` the USB devices.
 - `tools/vfs-host-tests` (`statfs_reports_distinct_nonzero_mount_ids`): `/sys` reports `SYSFS_MAGIC`.
-- Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
+- Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-node`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
   `--case report-needs`. Each write they make is refused, so the cases leave CPU, memory, and pool state as they found it.

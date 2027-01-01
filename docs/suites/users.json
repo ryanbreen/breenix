@@ -461,6 +461,10 @@
           "title": "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)"
         },
         {
+          "id": "sysfs-node",
+          "title": "The one memory node has every processor that is online, by a list and by links, and the memory of /proc/meminfo"
+        },
+        {
           "id": "sysfs-block",
           "title": "Each disk and partition of /proc/partitions has its folder in /sys, reached through /sys/class/block and /sys/dev/block, and BLKRAGET and BLKBSZGET answer"
         },

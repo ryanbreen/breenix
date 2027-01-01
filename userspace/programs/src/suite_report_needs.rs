@@ -240,6 +240,22 @@ pub(super) fn sysfs_memory() -> CaseResult {
     })
 }
 
+/// https://docs.kernel.org/admin-guide/abi-stable.html (sysfs-devices-node)
+pub(super) fn sysfs_node() -> CaseResult {
+    const NODE: &str = "/sys/devices/system/node/node0";
+    let online = read(&format!("{CPU}/online"))?;
+    want(read(&format!("{NODE}/cpulist"))? == online, "node0/cpulist is not the list of processors online")?;
+    want(read(&format!("{NODE}/distance"))? == "10\n", "node0/distance is not 10")?;
+    for cpu in cpu_list(&online)? {
+        let found = std::fs::canonicalize(format!("{NODE}/cpu{cpu}")).map_err(|e| format!("node0/cpu{cpu}: {e}"))?;
+        want(found == std::path::Path::new(&format!("{CPU}/cpu{cpu}")), format!("node0/cpu{cpu} leads to {found:?}"))?;
+    }
+    let text = read(&format!("{NODE}/meminfo"))?;
+    let of = |name: &str| meminfo_kb(&text, &format!("Node 0 {name}"));
+    let (total, free, used) = (of("MemTotal")?, of("MemFree")?, of("MemUsed")?);
+    want(total == meminfo_kb(&read("/proc/meminfo")?, "MemTotal")? && free > 0 && free + used == total, text)
+}
+
 /// The rows of /proc/partitions and the folders of /sys/class/block name the
 /// same devices, with the same numbers and sizes, and each device's
 /// read-ahead and block size answer (sysfs(5) and ioctl_blk requests of

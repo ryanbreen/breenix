@@ -85,8 +85,7 @@ Each of these answers as a Linux without that option does.
 - **Project numbers.** Every file is in project 0, and FS_IOC_FSSETXATTR fails with ENOTTY.
 - **Triggers of /proc/pressure.** The files are read-only (mode 444), so a program cannot write a threshold to one
   and wait for it with poll(2).
-- **Huge pages.** The pool is empty ([sysfs](../fs/sysfs.md#huge-pages-k70)), so nothing shows a count for each NUMA
-  node either.
+- **Huge pages.** The pool is empty ([sysfs](../fs/sysfs.md#huge-pages-k70)), and so is that of the one memory node.
 - **The attribute A (FS_NOATIME_FL).** BreenFS stores the attributes i, a, and d, and refuses others with EOPNOTSUPP.
 - **A count of inodes on BreenFS.** statfs(2) shows 0 of 0, as for other file systems that have no limit, since
   BreenFS makes an inode whenever there is room for one.

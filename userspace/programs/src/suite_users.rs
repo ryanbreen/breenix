@@ -163,6 +163,7 @@ static SUITE: Suite = suite(
             case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
             case("pressure", "While two threads for each processor spin for a second, /proc/pressure/cpu counts at least half of it, and cpu, io, and memory have the lines that the documentation of PSI gives", suite_report_needs::pressure),
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("sysfs-node", "The one memory node has every processor that is online, by a list and by links, and the memory of /proc/meminfo", suite_report_needs::sysfs_node),
             case("sysfs-block", "Each disk and partition of /proc/partitions has its folder in /sys, reached through /sys/class/block and /sys/dev/block, and BLKRAGET and BLKBSZGET answer", suite_report_needs::sysfs_block),
             case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
             case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
