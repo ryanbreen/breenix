@@ -187,6 +187,16 @@ impl MountHold {
         self.writer
     }
 
+    /// Another hold on the same mount, which counts as a writer if this one does. The mount
+    /// does not become read-only meanwhile, since this one is there.
+    pub fn same(&self) -> Self {
+        let on = self.on.clone();
+        if let Some(state) = on.mount().filter(|_| self.writer) {
+            state.writers.fetch_add(1, Ordering::AcqRel);
+        }
+        MountHold { on, writer: self.writer }
+    }
+
     /// Another hold on the same mount, not counted as a writer.
     pub fn again(&self) -> Self {
         Self::reading(self.on.clone())
@@ -218,6 +228,12 @@ pub enum Propagation {
     Unbindable,
 }
 
+/// The file that a mount shows, and holds.
+pub trait OneFile: Send + Sync {
+    /// Its pathname in its filesystem, as proc_pid_mountinfo(5) has it as the mount's root.
+    fn path(&self) -> Result<Vec<u8>, Errno>;
+}
+
 /// The table's hold on a mount.
 enum Held {
     /// The mount has a name, which counts as one user.
@@ -243,6 +259,10 @@ pub struct Entry<B> {
     pub bind: Option<InodeKey>,
     /// Made by mount(2)'s MS_BIND.
     pub subtree: bool,
+    /// The one file that it shows. It is on a file then, and otherwise on a directory.
+    pub file: Option<Arc<dyn OneFile>>,
+    /// It shows a part of a filesystem, and a rename may have taken a directory out of it.
+    pub strays: bool,
     /// It shows the staged root volume of a filesystem that other mounts show too, which
     /// ends with the last mount of its own.
     pub staged: bool,
@@ -299,6 +319,8 @@ impl<B> Entry<B> {
             parent,
             bind: None,
             subtree: false,
+            file: None,
+            strays: false,
             staged: false,
             source: Vec::new(),
             generation: Vec::new(),
@@ -434,6 +456,8 @@ impl<B> Entry<B> {
             parent: self.parent,
             bind: Some(self.bind.unwrap_or((self.id, self.root))),
             subtree: self.subtree,
+            file: self.file.clone(),
+            strays: self.strays,
             staged: self.staged,
             source: copy_bytes(&self.source)?,
             generation: copy_bytes(&self.generation)?,
@@ -951,6 +975,12 @@ impl<B> MountTable<B> {
 
     pub fn iter(&self) -> impl Iterator<Item = &Entry<B>> {
         self.entries.iter()
+    }
+    /// Set `strays` of each mount that is `chosen`.
+    pub fn let_stray(&mut self, chosen: impl Fn(&Entry<B>) -> bool) {
+        for entry in &mut self.entries {
+            entry.strays |= chosen(entry);
+        }
     }
     pub fn get(&self, id: usize) -> Option<&Entry<B>> {
         self.entries.iter().find(|m| m.id == id)

@@ -7,7 +7,7 @@ mod fs {
                 pub ino: u64,
             }
             impl HeldName {
-                pub fn shown(&self) -> Result<Vec<u8>, u64> {
+                pub fn listed(&self) -> Result<Vec<u8>, u64> {
                     Ok(b"/file\x80\n\xff (deleted)".to_vec())
                 }
             }

@@ -519,7 +519,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     mounts.try_reserve(1).map_err(|_| ENOMEM as u64)?;
     let id = crate::fs::vfs::mount::allocate_id().map_err(|e| e.0 as u64)? as u64;
     let mut table_entry = crate::fs::vfs::mount::MountPoint::new(
-        id as usize, copy_bytes(&point.path)?, "ufs", flags,
+        id as usize, point.mount_path()?, "ufs", flags,
         crate::fs::vfs::mount::Backend::User(id), ufs_abi::payload::ROOT,
         Some(cover), Some(parent)).map_err(|e| e.0 as u64)?;
     table_entry.space = cred.space;

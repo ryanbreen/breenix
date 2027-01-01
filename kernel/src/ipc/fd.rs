@@ -446,7 +446,7 @@ impl core::fmt::Debug for FdKind {
 }
 
 /// A device node's inode and the hold on the mount it was opened through.
-pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::vfs::mount_table::MountHold);
+pub type MountedNode = (Option<Arc<crate::fs::vfs::VNode>>, crate::fs::vfs::mount_table::MountHold);
 
 /// Contract 4.1 counts descriptions, including references in a rights
 /// message or a running syscall. Only the last release decrements the count.
@@ -810,6 +810,13 @@ impl FileDescriptor {
         }
     }
 
+    /// EROFS for a change of the mode, the owner, the times, or the attributes of what this holds
+    /// where it was opened through a mount that is read-only now. The change of what a
+    /// pathname leads to asks `Resolved::may_change`.
+    pub(crate) fn may_change(&self) -> Result<(), u64> {
+        if self.mount_flags().read_only { Err(crate::syscall::errno::EROFS as u64) } else { Ok(()) }
+    }
+
     pub(crate) fn updates_atime(&self) -> bool {
         self.description.stamps_atime(Some(self.mount_flags()))
     }
@@ -817,7 +824,7 @@ impl FileDescriptor {
     /// Attach the namespace VNode without changing driver operations.
     pub fn with_inode(mut self, inode: Option<MountedNode>) -> Self {
         let Some((handle, held)) = inode else { return self };
-        self.namespace_node = Some(handle);
+        self.namespace_node = handle;
         self.on_mount(Some(held))
     }
 

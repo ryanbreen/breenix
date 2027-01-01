@@ -3151,21 +3151,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let (_, bucket) = self.bucket(to_dir, to)?;
         let dest = bucket.iter().find(|r| r.name == to)
             .map(|r| self.namespace_ino(to_dir, r.ino)).transpose()?;
-        if kind == 2 {
-            let mut ancestor = to_dir;
-            let mut seen = BTreeSet::new();
-            loop {
-                if ancestor == ino {
-                    return Err(Error::EINVAL);
-                }
-                if ancestor == (2 | self.tag(to_dir)) {
-                    break;
-                }
-                if !seen.insert(ancestor) {
-                    return Err(Error::EIO);
-                }
-                ancestor = self.directory(ancestor)?.parent;
-            }
+        // In the directory that it is in already, it does not come to be beneath itself.
+        if kind == 2 && from_dir != to_dir {
+            self.not_beneath(ino, to_dir)?;
         }
         if dest == Some(ino) {
             return Ok(());

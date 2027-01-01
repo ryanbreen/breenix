@@ -40,10 +40,9 @@ impl Drop for Executable {
 
 #[cfg(not(test))]
 impl Executable {
-    /// The file `node`, which `path`, a physical absolute pathname, found in
-    /// mount `mount`.
-    pub fn new(mount: usize, node: Arc<VNode>, path: &[u8]) -> Result<Arc<Self>, Errno> {
-        Self::held(HeldName::new(mount, node.ino, path, 0)?, node, mount::hold(mount, false)?)
+    /// The file `node`, which the directory `parent` of mount `mount` has as `name`.
+    pub fn new(mount: usize, node: Arc<VNode>, parent: u64, name: &[u8]) -> Result<Arc<Self>, Errno> {
+        Self::held(HeldName::new(mount, node.mount, node.ino, parent, name)?, node, mount::hold(mount, false)?)
     }
 
     fn held(name: Arc<HeldName>, node: Arc<VNode>, mount: MountHold) -> Result<Arc<Self>, Errno> {
@@ -60,7 +59,7 @@ impl Executable {
     fn resolved(found: &Resolved<Vec<u8>>, node: &Arc<VNode>) -> Result<Arc<Self>, Errno> {
         let opened = found.held.as_ref().and_then(crate::syscall::fs::regular_file).and_then(|(_, name)| name.cloned());
         let Some(name) = opened else {
-            return Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), &found.path);
+            return Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), found.parent, found.final_name());
         };
         let mount = match found.held.as_ref().and_then(|held| held.mount()) {
             Some(mount) => mount.again(),
@@ -73,7 +72,7 @@ impl Executable {
     /// "memfd:" and its name.
     pub fn path(&self) -> Result<Vec<u8>, Errno> {
         match &self.0 {
-            Held::File { name, .. } => name.text(),
+            Held::File { name, .. } => name.whole(),
             Held::Memory(memfd) => {
                 let mut text = Vec::new();
                 text.try_reserve_exact(6 + memfd.name().len()).map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
@@ -89,6 +88,14 @@ impl Executable {
         match &self.0 {
             Held::File { name, .. } => name.shown(),
             Held::Memory(memfd) => crate::fs::procfs::memfd_link(memfd.name()),
+        }
+    }
+
+    /// `shown` for a list, which shows what it can of a pathname that is too long.
+    pub(crate) fn listed(&self) -> Result<Vec<u8>, u64> {
+        match &self.0 {
+            Held::File { name, .. } => name.listed(),
+            Held::Memory(_) => self.shown(),
         }
     }
 
@@ -282,7 +289,7 @@ fn with_image<T>(
     image_kind(attrs.kind)?;
     // The profiler names the program and interpreter images exec maps.
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-    crate::profile::note_name(node.mount, node.ino, &resolved.path);
+    crate::profile::note_name(node.mount, node.ino, &resolved.name);
     // Retain mutation exclusion, then block new mmap bindings on this VNode.
     // Existing bindings retain their authority, checked before copying below.
     // The page-map lock is not held across I/O.

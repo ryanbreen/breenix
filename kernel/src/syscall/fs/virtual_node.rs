@@ -91,6 +91,36 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
     Ok((st, SyntheticNode::Named))
 }
 
+/// Whether `path` is a regular file, which a writer keeps its mount writable by.
+pub(super) fn is_regular(path: &str) -> bool {
+    stat(path).is_ok_and(|stat| stat.st_mode & super::S_IFMT == S_IFREG)
+}
+
+/// What a mount with the flags `on` refuses whoever opens `path` (mount(2)): with MS_RDONLY
+/// writing to a regular file, and making one, and with MS_NODEV a device. A device of a
+/// read-only mount is written elsewhere.
+pub(super) fn may_open_on(path: &str, flags: u32, on: crate::fs::attrs::MountFlags) -> Result<(), u64> {
+    use crate::syscall::errno::{EACCES, EROFS};
+    /// Without O_DIRECTORY, which is a part of it.
+    const O_TMPFILE: u32 = 0x40_0000;
+    if !on.read_only && !on.nodev {
+        return Ok(());
+    }
+    let writes = flags & 3 != super::O_RDONLY || flags & super::O_TRUNC != 0;
+    let refused = match stat(path).map(|stat| stat.st_mode & super::S_IFMT) {
+        Ok(S_IFREG) => on.read_only && writes,
+        Ok(S_IFDIR) => on.read_only && flags & O_TMPFILE != 0,
+        Ok(super::S_IFCHR | super::S_IFBLK) => return if on.nodev { Err(EACCES as u64) } else { Ok(()) },
+        // Files are made in these two directories alone.
+        Err(_) => {
+            on.read_only && flags & super::O_CREAT != 0
+                && (shmem::is_shm_path(path) || mqueue::dev::virtual_entry(path).is_some())
+        }
+        Ok(_) => false,
+    };
+    if refused { Err(EROFS as u64) } else { Ok(()) }
+}
+
 pub(super) fn proc_mode(path: &str) -> u32 {
     match path {
         "/proc/console/check" | "/proc/fbcon/check" | "/proc/kmsg" => 0o400,

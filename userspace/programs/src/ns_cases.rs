@@ -18,6 +18,10 @@ pub enum Who {
 
 #[cfg(target_arch = "aarch64")]
 pub mod nr {
+    pub const SETXATTR: u64 = 5;
+    pub const FSETXATTR: u64 = 7;
+    pub const REMOVEXATTR: u64 = 14;
+    pub const FREMOVEXATTR: u64 = 16;
     pub const DUP3: u64 = 24;
     pub const FCNTL: u64 = 25;
     pub const IOCTL: u64 = 29;
@@ -29,8 +33,10 @@ pub mod nr {
     pub const PIVOT_ROOT: u64 = 41;
     pub const FCHDIR: u64 = 50;
     pub const CHROOT: u64 = 51;
+    pub const FCHMOD: u64 = 52;
     pub const FCHMODAT: u64 = 53;
     pub const FCHOWNAT: u64 = 54;
+    pub const FCHOWN: u64 = 55;
     pub const OPENAT: u64 = 56;
     pub const CLOSE: u64 = 57;
     pub const PIPE2: u64 = 59;
@@ -40,6 +46,7 @@ pub mod nr {
     pub const PWRITE: u64 = 68;
     pub const PPOLL: u64 = 73;
     pub const READLINKAT: u64 = 78;
+    pub const UTIMENSAT: u64 = 88;
     pub const EXIT_GROUP: u64 = 94;
     pub const WAITID: u64 = 95;
     pub const UNSHARE: u64 = 97;
@@ -142,6 +149,8 @@ pub mod nr {
     pub const MSGSND: u64 = 69;
     pub const MSGCTL: u64 = 71;
     pub const FCNTL: u64 = 72;
+    pub const FCHMOD: u64 = 91;
+    pub const FCHOWN: u64 = 93;
     pub const PTRACE: u64 = 101;
     pub const SETUID: u64 = 105;
     pub const SETGID: u64 = 106;
@@ -177,6 +186,10 @@ pub mod nr {
     pub const REBOOT: u64 = 169;
     pub const SETHOSTNAME: u64 = 170;
     pub const GETTID: u64 = 186;
+    pub const SETXATTR: u64 = 188;
+    pub const FSETXATTR: u64 = 190;
+    pub const REMOVEXATTR: u64 = 197;
+    pub const FREMOVEXATTR: u64 = 199;
     pub const TKILL: u64 = 200;
     pub const SCHED_GETAFFINITY: u64 = 204;
     pub const EXIT_GROUP: u64 = 231;
@@ -191,6 +204,7 @@ pub mod nr {
     pub const PPOLL: u64 = 271;
     pub const FCHMODAT: u64 = 268;
     pub const UNSHARE: u64 = 272;
+    pub const UTIMENSAT: u64 = 280;
     pub const DUP3: u64 = 292;
     pub const PIPE2: u64 = 293;
     pub const PRLIMIT64: u64 = 302;
@@ -200,6 +214,7 @@ pub mod nr {
 pub const PIDFD_SEND_SIGNAL: u64 = 424;
 pub const PIDFD_OPEN: u64 = 434;
 pub const CLONE3: u64 = 435;
+pub const FCHMODAT2: u64 = 452;
 
 pub const CLONE_VM: u64 = 0x100;
 pub const CLONE_FS: u64 = 0x200;
