@@ -1133,9 +1133,11 @@ Without the serial console, the commit in `/proc/version` tells the two apart. T
 is, and its receipt with the SSH timings is `live-flash.json` under the persistent boot record. It also publishes the
 token as `committed` on BreenFS, which a manager before this one waits for.
 
-To leave a kernel that starts and does not work, flash again over SSH. If it does not answer, choose the previous
-kernel in the menu over the serial console or for one start with `metal-run boot --persistent --entry previous`, or
-use the network recovery below.
+To leave a kernel that starts and does not work, flash again over SSH. If it does not answer, end the
+session with `metal-run stop ID` and start the previous kernel once with `metal-run boot --persistent --entry
+previous`, or use the network recovery below. Then flash from there. While a session of the lab holds the machine,
+do not choose the previous kernel in the manager's menu: once the ext2 rescue is retired, the session's driver takes
+a kernel that it did not ask for as a failed start, and powers the machine off.
 
 Installing the paired manager requires an approved, powered-off network installer boot with
 `metal-run install-persistent --kernel-only --recovery --replace-manager`. Confirm the network
