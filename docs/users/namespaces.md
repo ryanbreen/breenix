@@ -276,4 +276,5 @@ namespace is made, uname(2) and the IPC calls look nothing up.
 The rules have host tests in `tools/process-needs-host-tests`, and the mount table, the walk, and the binds of
 namespace files in `tools/vfs-host-tests`. The guest cases are the users suite's `ns-links`, `ns-ioctls`, `ns-setns`,
 `ns-setns-caller`, `ns-unshare`, `ns-uts`, `ns-ipc`, `ns-mounts`, `ns-pivot-root`, `ns-lifetime`, `ns-users`, and `ns-processes`, selected
-together as `--suite users --case namespace-needs`.
+together as `--suite users --case namespace-needs`, which also runs `proc-dev/mount-calls` (mounts by descriptor) and
+`proc-dev/mount-spread` (what is mounted on a shared mount).
