@@ -105,7 +105,7 @@ fn a_virtual_filesystem_is_mounted_read_only() {
     let tree = Tree::new();
     let (proc, _, inner) = two_procs(&tree);
     let caller = Caller::new();
-    let may_change = |path: &[u8]| caller.walk(path).unwrap().may_change_virtual();
+    let may_change = |path: &[u8]| caller.walk(path).unwrap().may_change();
     for mount_only in [true, false] {
         mount_ops::remount(inner, mount_only, RO, b"").unwrap();
         assert_eq!((may_change(b"/a/proc/1/status"), may_change(b"/proc/1/status")), (Err(EROFS as u64), Ok(())));
@@ -127,6 +127,36 @@ fn a_virtual_filesystem_is_mounted_read_only() {
     registry::unmount(proc, true).unwrap();
 }
 
+/// Defect: the boot's /dev/pts was read-only in mountinfo alone. A walk stayed on /dev, and so
+/// its terminals, and a bind of it, had the flags of /dev.
+#[test]
+fn the_boots_devpts_has_its_own_flags() {
+    let tree = Tree::new();
+    directory(tree.fs.as_ref(), tree.fs.root().unwrap(), b"dev");
+    let dev = registry::mount("/dev", "devfs");
+    let pts = registry::mount("/dev/pts", "devpts");
+    let caller = Caller::new();
+    let may_change = |path: &[u8]| caller.walk(path).unwrap().may_change();
+    assert_eq!(caller.walk(b"/dev/pts").unwrap().entered, Some(pts));
+    mount_ops::remount(pts, true, RO, b"").unwrap();
+    for (path, answer) in [(&b"/dev/pts"[..], Err(EROFS as u64)), (b"/dev/pts/0", Err(EROFS as u64)), (b"/dev/null", Ok(())), (b"/dev/pts/../null", Ok(())), (b"/dev", Ok(()))] {
+        assert_eq!(may_change(path), answer, "{path:?}");
+    }
+    assert_eq!((caller.chdir(b"/dev/pts"), caller.chdir(b"..")), (Ok("/dev/pts".into()), Ok("/dev".into())));
+    caller.chdir(b"/").unwrap();
+    mount_ops::bind_virtual(dev, "/dev", false, tree.at_root(b"b"), true).unwrap();
+    assert_eq!((may_change(b"/b/pts/0"), may_change(b"/b/null")), (Err(EROFS as u64), Ok(())));
+    registry::detach(at(b"/b")).unwrap();
+    let copy = Copy::new();
+    let copied = mount_ops::info(copy.space, b"/").unwrap();
+    assert!(String::from_utf8(copied).unwrap().contains(" / /dev/pts ro - devpts "));
+    drop(copy);
+    mount_ops::remount(pts, true, RW, b"").unwrap();
+    assert_eq!(may_change(b"/dev/pts/0"), Ok(()));
+    registry::unmount(pts, true).unwrap();
+    registry::unmount(dev, true).unwrap();
+}
+
 /// The place of the entry `path` of the virtual filesystem that is mounted as `on`.
 fn inside(on: usize, path: &str) -> Place {
     let key = (on, places::keep(path).unwrap().0);
@@ -142,7 +172,7 @@ fn a_part_of_a_virtual_filesystem_is_mounted() {
     let (proc, _, inner) = two_procs(&tree);
     let caller = Caller::new();
     let walked = |path: &[u8]| caller.walk(path).unwrap();
-    let may_change = |path: &[u8]| walked(path).may_change_virtual();
+    let may_change = |path: &[u8]| walked(path).may_change();
     mount_ops::bind_virtual(inner, "/proc/sys", false, inside(inner, "/proc/sys"), false).unwrap();
     let sys = walked(b"/a/proc/sys").entered.unwrap();
     mount_ops::remount(sys, true, RO, b"").unwrap();

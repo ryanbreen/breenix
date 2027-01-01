@@ -287,8 +287,13 @@ impl Inside {
     }
 }
 
-/// The entry of a virtual filesystem that `entry` covers, if it does.
+/// The entry of a virtual filesystem that `entry` covers, if it does. The boot's devpts has
+/// the name `pts` in its devfs.
 fn inside(table: &MountTable<Backend>, entry: &MountPoint) -> Option<Inside> {
+    if at_name(entry) {
+        let on = table.get(entry.parent?.0).filter(|on| matches!(on.backend, Backend::Virtual(_)))?;
+        return Some(Inside { on: on.id, top: top_name(on), path: virtual_name(entry.kind) });
+    }
     let (on, number) = entry.cover?;
     let covered = table.get(on).filter(|covered| matches!(covered.backend, Backend::Virtual(_)) && covered.root != number)?;
     Some(Inside { on, top: top_name(covered), path: places::text(number)? })
@@ -878,6 +883,12 @@ impl<'v> Here<'v> {
 
     /// `enter` for the entry that a virtual filesystem mounted as `on` looks up by `path`.
     pub fn enter_inside(&self, on: usize, path: &[u8]) -> Option<Entered> {
+        // A devfs without a devpts of its own looks the terminals up itself.
+        if path == b"/dev/pts" {
+            if let Some(devpts) = self.virtual_cover((on, 0), b"pts") {
+                return Some(devpts);
+            }
+        }
         if INSIDE.load(Ordering::Acquire) == 0 {
             return None;
         }
@@ -915,18 +926,6 @@ pub fn namespace_view(space: usize, walks: bool) -> NamespaceView {
     #[cfg(test)]
     acquisition_test::viewed();
     view
-}
-
-/// The boot's mount of devpts that namespace `space` has in the devfs mounted as `on`. No walk
-/// enters it: that devfs looks the terminals up as well.
-#[cfg(not(test))]
-pub fn devpts_in(space: usize, on: usize) -> Option<usize> {
-    let table = mount_table();
-    let is = |entry: &&MountPoint| {
-        entry.space == space && entry.kind == "devpts" && entry.cover.is_none() && entry.parent.is_some_and(|parent| parent.0 == on)
-    };
-    let id = table.iter().find(is)?.id;
-    Some(id)
 }
 
 pub fn is_mount_root(id: usize, ino: u64) -> bool {
@@ -1343,7 +1342,7 @@ static INSIDE: AtomicUsize = AtomicUsize::new(0);
 fn changed(table: &MountTable<Backend>) {
     let read_only = table.iter().filter(|entry| entry.flags().read_only).count();
     READ_ONLY.store(read_only, Ordering::Release);
-    INSIDE.store(table.iter().filter(|entry| inside(table, entry).is_some()).count(), Ordering::Release);
+    INSIDE.store(table.iter().filter(|entry| !at_name(entry) && inside(table, entry).is_some()).count(), Ordering::Release);
     path_cache::topology_changed();
 }
 

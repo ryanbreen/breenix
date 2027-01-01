@@ -88,6 +88,7 @@ pub mod procfs {
     pub struct HeldFd(pub u64);
     impl HeldFd {
         pub fn mount_flags(&self) -> crate::attrs::MountFlags { Default::default() }
+        pub fn may_change(&self) -> Result<(), u64> { Ok(()) }
         pub fn mount(&self) -> Option<&crate::mount_table::MountHold> { None }
     }
     pub static HELD_NODE: std::sync::Mutex<Option<std::sync::Arc<crate::vfs::VNode>>> =

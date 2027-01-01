@@ -629,7 +629,8 @@ fn open_from(
                 if fd.mount_flags().nodev {
                     return SyscallResult::Err(EACCES as u64);
                 }
-                return handle_devfs_open(device, flags, None, None, opened);
+                let on = fd.mount().map(|held| (None, held.again()));
+                return handle_devfs_open(device, flags, on, None, opened);
             }
             let slot = match ReservedSlot::take() {
                 Ok(slot) => slot,
@@ -800,7 +801,7 @@ fn open_from(
             };
             // Keep the VNode for live fstat without opening a FIFO or device.
             let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named, name };
-            return install_path(file, flags, hold.map(|held| (node, held)), None, opened);
+            return install_path(file, flags, hold.map(|held| (Some(node), held)), None, opened);
         }
         if let Err(errno) = open_directory::check_kind(attrs.kind, flags) { return SyscallResult::Err(errno); }
         if is_reg && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0) {
@@ -829,7 +830,7 @@ fn open_from(
             if attrs.kind != NodeKind::CharDevice { return SyscallResult::Err(6); }
             return match crate::fs::devfs::lookup_by_rdev(attrs.rdev) {
                 Some(device) => handle_devfs_open(&device.device_type.name(), flags,
-                    resolved.handle().cloned().zip(hold), reserved, opened),
+                    hold.map(|held| (resolved.handle().cloned(), held)), reserved, opened),
                 None => SyscallResult::Err(6),
             };
         }
@@ -879,10 +880,10 @@ fn open_from(
     }
 }
 
-/// Open the entry a virtual filesystem looks up as `path`. A directory's new
-/// description has the mount `through` it was entered by before a descriptor
-/// shows it: that places it for fchdir and openat, and without it there is no
-/// `..`.
+/// Open the entry a virtual filesystem looks up as `path`. Its new description has
+/// the mount `through` it was entered by before a descriptor shows it: that places
+/// a directory for fchdir and openat, which has no `..` without it, and a change of
+/// what is open asks it (`FileDescriptor::may_change`).
 fn open_virtual(
     path: &str, flags: u32, mode: u32, through: Option<&MountHold>, opened: &mut Acted,
 ) -> SyscallResult {
@@ -896,10 +897,11 @@ fn open_virtual(
     if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode, through, opened) {
         return result;
     }
+    let on = || through.map(|held| (None, held.same()));
     // The nodes use the same read-only, per-open snapshot and directory machinery
     // as procfs, also under /dev/bus. A USB device's is a device.
     match crate::fs::procfs::bus::lookup(path) {
-        Some(crate::fs::procfs::bus::Node::Descriptors(address)) => return open_usb(address, flags, opened),
+        Some(crate::fs::procfs::bus::Node::Descriptors(address)) => return open_usb(address, flags, on(), opened),
         Some(_) => return handle_procfs_open(path, flags, through, opened),
         None => {}
     }
@@ -918,7 +920,7 @@ fn open_virtual(
         if direct && crate::fs::devfs::disks::lookup(device_name).is_none() {
             return SyscallResult::Err(super::errno::EINVAL as u64);
         }
-        return handle_devfs_open(device_name, flags, None, None, opened);
+        return handle_devfs_open(device_name, flags, on(), None, opened);
     }
     if direct {
         return SyscallResult::Err(super::errno::EINVAL as u64);
@@ -928,7 +930,9 @@ fn open_virtual(
 
 /// Open a USB device's node (`drivers::usbfs`) for root, and one that is a reader for
 /// smart cards for the seat's owner too.
-fn open_usb(address: u8, flags: u32, opened: &mut Acted) -> SyscallResult {
+fn open_usb(
+    address: u8, flags: u32, on: Option<crate::ipc::fd::MountedNode>, opened: &mut Acted,
+) -> SyscallResult {
     if flags & O_DIRECTORY != 0 {
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
     }
@@ -938,7 +942,7 @@ fn open_usb(address: u8, flags: u32, opened: &mut Acted) -> SyscallResult {
     };
     let Some(admission) = admission else { return SyscallResult::Err(super::errno::EACCES as u64) };
     match crate::drivers::usbfs::File::open(address, admission, flags & 3 != O_RDONLY) {
-        Ok(object) => install_object(object, flags, None, None, opened),
+        Ok(object) => install_object(object, flags, on, None, opened),
         Err(errno) => SyscallResult::Err(errno as u64),
     }
 }
@@ -1921,7 +1925,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         crate::memory::oom::only_once();
     }
     if resolved.target == Target::Virtual && !resolved.is_absent() && resolved.entered.is_none() {
-        if let Err(errno) = resolved.may_change_virtual() {
+        if let Err(errno) = resolved.may_change() {
             return SyscallResult::Err(errno);
         }
     }
@@ -2094,7 +2098,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         return SyscallResult::Err(EINVAL as u64);
     }
     if shm(&old) && shm(&new) {
-        if let Err(errno) = old.may_change_virtual().and_then(|()| new.may_change_virtual()) {
+        if let Err(errno) = old.may_change().and_then(|()| new.may_change()) {
             return SyscallResult::Err(errno);
         }
     }
@@ -2411,7 +2415,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     };
 
     if new.target == Target::Virtual && old.target == Target::Virtual {
-        if let Err(errno) = new.may_change_virtual() {
+        if let Err(errno) = new.may_change() {
             return SyscallResult::Err(errno);
         }
     }
@@ -2839,7 +2843,7 @@ fn access_resolved(
                     Err(errno) => return SyscallResult::Err(errno),
                 };
                 if mode & 2 != 0 && matches!(stat.st_mode & S_IFMT, S_IFREG | S_IFDIR) {
-                    if let Err(errno) = resolved.may_change_virtual() {
+                    if let Err(errno) = resolved.may_change() {
                         return SyscallResult::Err(errno);
                     }
                 }
@@ -2865,7 +2869,7 @@ fn access_resolved(
                     SyscallResult::Err(EACCES as u64)
                 };
             }
-            let refused = || resolved.may_change_virtual().is_err_and(|_| {
+            let refused = || resolved.may_change().is_err_and(|_| {
                 let kind = virtual_node::stat(resolved.virtual_path().unwrap_or("")).map(|stat| stat.st_mode & S_IFMT);
                 matches!(kind, Ok(S_IFREG | S_IFDIR))
             });
@@ -3200,7 +3204,7 @@ fn handle_devfs_open(
     // Check for /dev/pts/* paths - route to devptsfs
     if device_name.starts_with("pts/") {
         let pty_name = &device_name[4..]; // Remove "pts/" prefix
-        return handle_devpts_open(pty_name, flags, reserved, opened);
+        return handle_devpts_open(pty_name, flags, namespace_node, reserved, opened);
     }
 
     // Look up the device in static devfs
@@ -3442,7 +3446,8 @@ fn fill_pty_slave_stat(stat: &mut Stat, pair: &crate::tty::pty::PtyPair) {
 /// # Returns
 /// File descriptor on success, negative errno on failure
 fn handle_devpts_open(
-    pty_name: &str, flags: u32, reserved: Option<ReservedSlot>, opened: &mut Acted,
+    pty_name: &str, flags: u32, namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
+    opened: &mut Acted,
 ) -> SyscallResult {
     use super::errno::ENOENT;
     use crate::fs::devptsfs;
@@ -3503,7 +3508,7 @@ fn handle_devpts_open(
             return SyscallResult::Err(e as u64);
         }
     };
-    let entry = prepared.finish(FdKind::PtySlave(pair.clone()));
+    let entry = prepared.finish(FdKind::PtySlave(pair.clone())).with_inode(namespace_node);
     opened.on(&entry);
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
@@ -4928,7 +4933,7 @@ pub fn sys_linkat(
                 Err(e) => return e,
             };
             if new.target == crate::fs::namei::Target::Virtual {
-                if let Err(errno) = new.may_change_virtual() {
+                if let Err(errno) = new.may_change() {
                     return SyscallResult::Err(errno);
                 }
             }
@@ -5080,17 +5085,17 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         object.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
     };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
-        if let Some((entry, file)) = entry.as_ref().ok().and_then(|entry| Some((entry, memory_file(entry)?))) {
-            return notify::after(entry, in_memory(file.object()), event);
-        }
-        let inode = entry.and_then(|entry| super::metadata::entry_inode(&entry).map(|inode| (entry, inode)));
-        match inode {
-            Ok((entry, (fs, node))) => {
-                let result = update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access);
-                notify::after(&entry, result, event)
-            }
-            Err(errno) => SyscallResult::Err(errno),
-        }
+        use super::metadata::Timed;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        let result = match super::metadata::timed(&entry) {
+            Ok(Timed::Memory(object)) => in_memory(object),
+            Ok(Timed::Inode((fs, node))) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        notify::after(&entry, result, event)
     };
 
     // Determine the target inode
@@ -5123,6 +5128,16 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         Ok(resolved) => resolved,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // proc_pid_fd(5): the link leads to the open object itself.
+    if let (crate::fs::namei::Target::Virtual, Some(held)) = (resolved.target, resolved.held.as_ref()) {
+        return by_descriptor(held.try_snapshot().map_err(|errno| errno as u64));
+    }
+    if resolved.is_absent() {
+        return SyscallResult::Err(super::errno::ENOENT as u64);
+    }
+    if let Err(errno) = resolved.may_change() {
+        return SyscallResult::Err(errno);
+    }
     if let crate::fs::namei::Target::User { mount, node, .. } = resolved.target {
         let times = match user_times { Ok(times) => times, Err(e) => return SyscallResult::Err(e) };
         let result = ufs_status(crate::fs::ufs::path::utimens(mount, node, times, access == TimesAccess::Owner, &cred));
@@ -5131,10 +5146,9 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
     if let Some(object) = super::metadata::shared_memory(&resolved) {
         return tell_at(in_memory(&object), &resolved, event);
     }
-    let crate::fs::namei::Target::Inode { mount, .. } = resolved.target else {
+    if resolved.mount().is_none() {
         return SyscallResult::Err(super::errno::ENOENT as u64);
-    };
-    if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
+    }
     match crate::fs::vfs::names::target(&resolved) {
         Ok((fs, node)) => {
             let result = update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access);
@@ -5752,7 +5766,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
             return SyscallResult::Err(super::errno::EISDIR as u64)
         }
         Target::Virtual if held_memory(&resolved).is_some() => {
-            let cut = resolved.may_change_virtual().and_then(|()| current_file_credentials())
+            let cut = resolved.may_change().and_then(|()| current_file_credentials())
                 .and_then(|cred| held_memory(&resolved).map_or(Ok(()), |file| file.truncate_by_name(length as u64, &cred)));
             return tell_at(ufs_status(cut), &resolved, IN_MODIFY);
         }
@@ -5763,7 +5777,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
                 error => return error,
             };
             let _ = super::pipe::sys_close(fd);
-            return match resolved.may_change_virtual() {
+            return match resolved.may_change() {
                 Err(errno) => SyscallResult::Err(errno),
                 Ok(()) => SyscallResult::Err(EINVAL as u64),
             };

@@ -27,6 +27,7 @@ pub const CASES: &[Case] = &[
     ("exec", Root, exec),
     ("exec-of-user", User, exec_of_user),
     ("mounts", Both, mounts),
+    ("read-only-metadata", Root, read_only_metadata),
     ("sandbox", Both, sandbox),
     ("nested", Both, nested),
     ("depth", Both, depth),
@@ -1156,6 +1157,191 @@ fn mounts() {
         say!("/tmp is a mount {}", of_tmp.lines().any(|line| line.split(' ').nth(4) == Some("/tmp")));
         0
     });
+}
+
+/// Every call that changes the mode, the owner, the times, an extended attribute, or the flags of something, in every
+/// way of naming it: what each says that is not EROFS. `early` is a descriptor from before the mount became read-only.
+fn not_read_only(path: &str, early: Option<i64>, flags: u64) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt;
+    const O_PATH: u64 = 0o1000_0000;
+    const EMPTY: u64 = 0x1000;
+    let mode = std::fs::metadata(path).map_or(0o644, |data| data.mode() & 0o7777).into();
+    let (times, name) = ([1u64, 0, 1, 0], c("user.test"));
+    let (times, name) = (times.as_ptr() as u64, name.as_ptr() as u64);
+    let mut others = Vec::new();
+    let mut tell = |way: &str, answers: &[(&str, i64)]| {
+        others.extend(answers.iter().filter(|(_, got)| *got != -30).map(|(call, got)| format!("{way} {call} {}", r(*got))));
+    };
+    let by_path = |path: &str| {
+        let path = c(path);
+        let path = path.as_ptr() as u64;
+        [
+            ("chmod", sc(nr::FCHMODAT, &[AT_FDCWD, path, mode])),
+            ("chown", sc(nr::FCHOWNAT, &[AT_FDCWD, path, 0, 0, 0])),
+            ("touch", sc(nr::UTIMENSAT, &[AT_FDCWD, path, 0, 0])),
+            ("times", sc(nr::UTIMENSAT, &[AT_FDCWD, path, times, 0])),
+            ("setxattr", sc(nr::SETXATTR, &[path, name, name, 1, 0])),
+            ("removexattr", sc(nr::REMOVEXATTR, &[path, name])),
+        ]
+    };
+    let by_handle = |fd: u64| {
+        let empty = c("");
+        let empty = empty.as_ptr() as u64;
+        [
+            ("chmod", sc(FCHMODAT2, &[fd, empty, mode, EMPTY])),
+            ("chown", sc(nr::FCHOWNAT, &[fd, empty, 0, 0, EMPTY])),
+            ("touch", sc(nr::UTIMENSAT, &[fd, empty, 0, EMPTY])),
+            ("times", sc(nr::UTIMENSAT, &[fd, empty, times, EMPTY])),
+        ]
+    };
+    let by_descriptor = |fd: u64| {
+        let mut flags = 0u64;
+        sc(nr::IOCTL, &[fd, 0x8008_6601, &raw mut flags as u64]); // FS_IOC_GETFLAGS
+        [
+            ("fchmod", sc(nr::FCHMOD, &[fd, mode])),
+            ("fchown", sc(nr::FCHOWN, &[fd, 0, 0])),
+            ("touch", sc(nr::UTIMENSAT, &[fd, 0, 0, 0])),
+            ("times", sc(nr::UTIMENSAT, &[fd, 0, times, 0])),
+            ("fsetxattr", sc(nr::FSETXATTR, &[fd, name, name, 1, 0])),
+            ("fremovexattr", sc(nr::FREMOVEXATTR, &[fd, name])),
+            ("flags", sc(nr::IOCTL, &[fd, 0x4008_6602, &raw const flags as u64])), // FS_IOC_SETFLAGS
+        ]
+    };
+    tell("path", &by_path(path));
+    let handle = open(path, O_PATH);
+    tell("O_PATH", &by_handle(handle as u64));
+    tell("its link", &by_path(&format!("/proc/self/fd/{handle}")));
+    close(handle);
+    let late = open(path, flags);
+    tell("descriptor", &[("open", late.min(0))].map(|(call, got)| (call, if got == 0 { -30 } else { got })));
+    for (way, fd) in [("descriptor", late), ("earlier", early.unwrap_or(-1))] {
+        if fd >= 0 {
+            tell(way, &by_descriptor(fd as u64));
+            tell(way, &by_handle(fd as u64));
+            tell(&format!("{way}'s link"), &by_path(&format!("/proc/self/fd/{fd}")));
+        }
+    }
+    close(late);
+    if std::path::Path::new(path).is_dir() && std::env::set_current_dir(path).is_ok() {
+        tell("working directory", &by_path("."));
+        tell("working directory", &by_handle(AT_FDCWD));
+        std::env::set_current_dir("/").unwrap();
+    }
+    others
+}
+
+/// Mode, owner, times, attributes, and flags of what the kernel's own filesystems show, through read-only mounts of
+/// them. Writing to a device stays allowed.
+fn read_only_metadata() {
+    const RDWR: u64 = O_RDWR | 0o400; // O_NOCTTY
+    const READ_ONLY: u64 = 0x1021; // MS_REMOUNT, MS_BIND, and MS_RDONLY
+    const SHM: &str = "/dev/shm/ns-metadata";
+    let say_all = |what: &str, others: Vec<String>| {
+        say!("{what}: {}", if others.is_empty() { "EROFS".into() } else { others.join(", ") });
+    };
+    std::fs::write(SHM, "x").unwrap();
+    // A terminal of its own, which is also /dev/tty.
+    let terminal = || {
+        sc(nr::SETSID, &[]);
+        let master = open("/dev/ptmx", RDWR);
+        let (mut number, unlock) = (0u32, 0u32);
+        sc(nr::IOCTL, &[master as u64, 0x4004_5431, &raw const unlock as u64]); // TIOCSPTLCK
+        sc(nr::IOCTL, &[master as u64, 0x8004_5430, &raw mut number as u64]); // TIOCGPTN
+        let path = format!("/dev/pts/{number}");
+        say!("a terminal {}", ok(open(&path, O_RDWR)));
+        (master, path)
+    };
+    let own_mounts = || say!("unshare {}, private {}", r(unshare(NEWNS)), mount("", "/", "", 0x4_4000, ""));
+    let pid = child(|| {
+        own_mounts();
+        let (master, tty) = terminal();
+        let all = [
+            ("/dev", "/dev", 0),
+            ("a device", "/dev/null", RDWR),
+            ("the terminal", &*tty, RDWR),
+            ("/dev/tty", "/dev/tty", RDWR),
+            ("/dev/ptmx", "/dev/ptmx", RDWR),
+            ("/dev/pts", "/dev/pts", 0),
+            ("/dev/shm", "/dev/shm", 0),
+            ("a file there", SHM, 0),
+            ("/proc", "/proc", 0),
+            ("a file of /proc", "/proc/version", 0),
+            ("a process", "/proc/self", 0),
+            ("its file", "/proc/self/status", 0),
+            ("/proc/sys", "/proc/sys/kernel", 0),
+            ("a setting", "/proc/sys/kernel/hostname", 0),
+            ("/sys", "/sys", 0),
+            ("a directory of it", "/sys/devices/system/cpu", 0),
+            ("a file of it", "/sys/devices/system/cpu/online", 0),
+        ];
+        let early = all.map(|(_, path, flags)| open(path, flags));
+        let mut failed = Vec::new();
+        for line in read("/proc/self/mountinfo").lines() {
+            let at = line.split(' ').nth(4).unwrap();
+            if ["/dev", "/proc", "/sys"].iter().any(|top| at.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))) {
+                let done = mount("", at, "", READ_ONLY, "");
+                if done != "0" {
+                    failed.push(format!("{at} {done}"));
+                }
+            }
+        }
+        say!("not read-only {failed:?}");
+        for ((what, path, flags), early) in all.into_iter().zip(early) {
+            say_all(what, not_read_only(path, (early >= 0).then_some(early), flags));
+        }
+        say_all("the master's side", {
+            let fd = master as u64;
+            let answers = [sc(nr::FCHMOD, &[fd, 0o666]), sc(nr::FCHOWN, &[fd, 0, 0]), sc(nr::UTIMENSAT, &[fd, 0, 0, 0])];
+            answers.into_iter().filter(|got| *got != -30).map(r).collect()
+        });
+        // The other devices, by name. Few are opened, since opening one can already do something.
+        let mut others = Vec::new();
+        for entry in std::fs::read_dir("/dev").unwrap().flatten() {
+            let (name, kind) = (entry.file_name().into_string().unwrap(), entry.file_type().unwrap());
+            if kind.is_dir() || kind.is_symlink() {
+                continue;
+            }
+            let opened = ["console", "tty", "vcs", "seat", "zero", "full", "random", "urandom"];
+            let path = format!("/dev/{name}");
+            let answers = if opened.iter().any(|start| name.starts_with(start)) {
+                not_read_only(&path, None, 0o4400) // O_NONBLOCK and O_NOCTTY
+            } else {
+                not_read_only(&path, None, 0o1000_0000).into_iter().filter(|other| !other.starts_with("descriptor ")).collect()
+            };
+            others.extend(answers.into_iter().filter(|other| !other.starts_with("descriptor open")).map(|other| format!("{name} {other}")));
+        }
+        say_all("the other devices", others);
+        say!("write to a device {}, to the terminal {}", write("/dev/null", "x"), write(&tty, "x"));
+        say!("write to the file {}, a new one {}", write(SHM, "x"), r(open("/dev/shm/ns-new", O_CREAT | O_WRONLY)));
+        0
+    });
+    say!("{}", wait(pid));
+    // One of them alone.
+    let pid = child(|| {
+        own_mounts();
+        let (_master, tty) = terminal();
+        // Whether the mount refuses a change. Breenix keeps no times of a device, and says ENOENT where Linux sets them.
+        let touch = |path: &str| {
+            let refused = sc(nr::UTIMENSAT, &[AT_FDCWD, c(path).as_ptr() as u64, 0, 0]) == -30;
+            if refused { "read-only" } else { "not read-only" }
+        };
+        say!("/dev/pts read-only {}", mount("", "/dev/pts", "", READ_ONLY, ""));
+        say_all("the terminal", not_read_only(&tty, None, RDWR));
+        say!("/dev/pts {}, a device {}, /dev {}", touch("/dev/pts"), touch("/dev/null"), touch("/dev"));
+        say!("tmpfs {}", mount("none", "/tmp", "tmpfs", 0, ""));
+        std::fs::create_dir("/tmp/dev").unwrap();
+        say!("a bind of /dev {}", mount("/dev", "/tmp/dev", "", 0x5000, ""));
+        say!("there: the terminal {}, a device {}", touch(&format!("/tmp{tty}")), touch("/tmp/dev/null"));
+        say!("/dev/pts writable {}", mount("", "/dev/pts", "", 0x1020, ""));
+        say!("the terminal {}, and there {}", touch(&tty), touch(&format!("/tmp{tty}")));
+        say!("a bind of a device {}", mount("/dev/null", "/dev/null", "", 0x1000, ""));
+        say!("read-only {}", mount("", "/dev/null", "", READ_ONLY, ""));
+        say_all("that device", not_read_only("/dev/null", None, RDWR));
+        say!("another device {}, write {}", touch("/dev/zero"), write("/dev/null", "x"));
+        0
+    });
+    say!("{}", wait(pid));
+    std::fs::remove_file(SHM).unwrap();
 }
 
 /// A root directory of its own for a process: the mounts of the machine again, read-only and seen

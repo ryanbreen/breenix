@@ -268,8 +268,8 @@ pub fn bind_virtual(from: usize, path: &str, file: bool, place: Place, recursive
     Ok(())
 }
 
-/// Mount devpts, the directory `pts` of the devfs that is mounted as `from`, at `place` as
-/// well, with the flags of that mount.
+/// Mount devpts at `place` as the directory `pts` of the devfs that is mounted as `from`, which
+/// has no mount of it there, with the flags of that devfs.
 pub fn bind_devpts(from: usize, place: Place) -> Result<(), Errno> {
     let (_, flags, kept, _, pids, _) = registry::virtual_source(from)?;
     let mut source = Vec::new();
@@ -655,11 +655,7 @@ mod entry {
             }
             Operation::Remount { mount_only } => {
                 let point = named(target)?;
-                let devfs = point.virtual_mount.filter(|_| point.entered.is_none() && point.virtual_path() == Some("/dev/pts"));
-                let id = match devfs.and_then(|on| registry::devpts_in(cred.space, on)) {
-                    Some(devpts) => devpts,
-                    None => mounted_at(&point, cred)?,
-                };
+                let id = mounted_at(&point, cred)?;
                 if mount_only && !words.is_empty() {
                     return Err(EINVAL as u64);
                 }

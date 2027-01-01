@@ -234,14 +234,18 @@ impl<P: AsRef<[u8]>> Resolved<P> {
             && core::str::from_utf8(self.name.as_ref()).ok().and_then(virtual_entry) == Some(false)
     }
 
-    /// EROFS for a change of what the virtual target names where the filesystem is mounted
-    /// read-only (mount(2), MS_RDONLY).
-    pub(crate) fn may_change_virtual(&self) -> Result<(), u64> {
-        match &self.held {
-            Some(fd) if fd.mount_flags().read_only => Err(crate::syscall::errno::EROFS as u64),
-            None => self.virtual_mount.map_or(Ok(()), |mount| Ok(mounts::may_write(mount)?)),
-            _ => Ok(()),
+    /// EROFS for a change of the target, or of its mode, owner, times, or attributes, where the
+    /// walk reached it through a read-only mount (mount(2), MS_RDONLY), or a followed
+    /// `/proc/<pid>/fd` link's file was opened through one (`FileDescriptor::may_change`).
+    pub(crate) fn may_change(&self) -> Result<(), u64> {
+        if let Some(fd) = &self.held {
+            return fd.may_change();
         }
+        let through = match self.target {
+            Target::User { mount, .. } => Some(mount as usize),
+            _ => self.virtual_mount.or(self.mount().map(|mount| mount.0)),
+        };
+        through.map_or(Ok(()), |mount| Ok(mounts::may_write(mount)?))
     }
 
     /// `mount_flags` for an exec in mount namespace `space`. A program is run
