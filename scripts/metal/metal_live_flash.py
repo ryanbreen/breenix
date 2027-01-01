@@ -193,12 +193,18 @@ def site(m):
 
 
 def prepare(m, inputs_id, token, commit, lease_id, acknowledged, running='', paired=False):
-    """Record and assemble a flash. `running` is the commit that the running kernel says of itself, or nothing."""
+    """Record and assemble a flash. `running` is the commit that the running kernel says of itself. Without it, the
+    session's driver knows which kernel the manager started."""
     import metal_image
     import metal_persist
     context = site(m)
     if context['lease'] != lease_id:
         raise ValueError('the persistent lease changed while building')
+    session = m.read_json(m.boot_dir(lease_id) / 'run.json') or {}
+    running = running or session.get('bootedCommit')
+    if not running:
+        raise ValueError('neither SSH nor the record of the session says which kernel runs, so the flash could give up '
+                         'the good one. Nothing was written')
     if not BUILD_ID.fullmatch(inputs_id) or not COMMIT.fullmatch(commit):
         raise ValueError('invalid flash build identity')
     state = record_path(m, token)
@@ -210,7 +216,6 @@ def prepare(m, inputs_id, token, commit, lease_id, acknowledged, running='', pai
             or build.get('writablePersistentRoot') is not True):
         raise ValueError('live flash requires a production kernel with writable persistent root support')
     current = context['current']
-    session = m.read_json(m.boot_dir(lease_id) / 'run.json') or {}
     if acknowledged and session.get('entry') == 'trial' and session.get('liveFlash') == acknowledged:
         current = candidate(m, acknowledged, session['bootedCommit'])
     previous = metal_persist.slot_userland(current)
@@ -338,7 +343,13 @@ def running_kernel(guest):
 
 
 def running_commit(guest):
-    return (running_kernel(guest) or (None, None))[1] or ''
+    """The commit that the running kernel says of itself, or '' when three questions bring no answer."""
+    for pause in (0, 2, 4):
+        time.sleep(pause)
+        running = running_kernel(guest)
+        if running and running[1]:
+            return running[1]
+    return ''
 
 
 def what_came_up(guest, read_serial, token, commit, previous_boot):
@@ -365,8 +376,9 @@ def what_came_up(guest, read_serial, token, commit, previous_boot):
                 result = 'new' if running[1] == commit else 'old', running[1], running[0]
             if result:
                 why = f' (the boot manager: {choice[3]})' if choice and choice[3] else ''
-                print(f'[metal-run] {result[0]} kernel up: {result[1]}, {now - restarted:.0f} s after the restart{why}',
-                      flush=True)
+                asked = f'. Asked for: {commit}' if result[0] == 'old' else ''
+                print(f'[metal-run] {result[0]} kernel up: {result[1]}, {now - restarted:.0f} s after the restart'
+                      f'{why}{asked}', flush=True)
                 return result
         if choice and chosen_at is None:
             chosen_at = now

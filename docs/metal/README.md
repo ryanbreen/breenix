@@ -506,6 +506,29 @@ The reaper runs each 15 s, independently of the drivers:
 | A persistent session's lease | No attempt ceiling; the reaper ends it like any lease only when its driver's heartbeat stops |
 | A quarantined lease | Retries ForceOff each 60 s, adds a second power-off path from the fourth retry, and lifts the quarantine when a read shows the power Off |
 
+**When the lab powers the machine off.** The kernel that starts is never a reason during a persistent session: not one
+that somebody chose in the manager's menu, and not one that the manager started because another did not load. The
+session goes on, and its `console.log` says `ANOTHER KERNEL STARTS`, which slot and commit came up, and which were
+asked for (`otherKernel` in `run.json`). These are all the places that send ForceOff:
+
+| Who | When | Why |
+|---|---|---|
+| The driver, in a persistent session | `metal-run stop`; `poweroff` in Breenix, after its clean shutdown receipt | Somebody asked for it |
+| | The kernel panicked or printed another fatal line, 5 s later | The kernel is dead, and nothing more goes to the disk |
+| | No manager start within the POST budget after power-on, no bootable device, or a panic of the manager itself | No kernel starts, and there is no menu to choose from |
+| | An error in the driver itself | Nobody watches the machine from then on |
+| The driver, in any other boot (a test, an install, an export, a migration, `--run`, or `--verify`) | At its end, whatever the result | The machine was on for that boot alone. One that waited for another kernel ends with both names as its error |
+| | At once, when such a boot would start a kernel that it must not: a slot's kernel in place of the test image, another one than the read-only rescue, or the wrong slot of a migration | That kernel writes to the disk that the boot is to leave alone |
+| | `--power-cut-after` and the other power-cut tests | The cut is the test |
+| The driver, before a boot | The machine is on without a lease | It must start from off. Operations on the disk refuse instead |
+| The machine service | The lease's driver is gone, or a bounded boot is past its ceiling (the reaper, above) | Nobody watches it |
+| | On without a lease for 120 s, or under a lease that has not powered it | The same |
+| | At the service's start, when the machine is on | The same. `metal-deploy --restart` refuses while a lease is held |
+| | A quarantined lease, each 60 s | An earlier power-off did not read Off |
+| `metal-setup apply` | Before and after the restart that applies BIOS settings | The firmware takes them at power-on |
+
+A restart that does not come back to SSH within 600 s is no reason either: the session says so and goes on.
+
 **When power-off fails** (the driver's, the reaper's or reconciliation's), the lease is quarantined: new boots are
 refused (exit 75), and the machine may still be on. The agent that owns the stream reports it. While the container
 itself is down, the machine stays as it is until the container returns and reconciliation powers it off first;
@@ -862,7 +885,8 @@ PREVIOUS, because CURRENT is bad, the flash says so with one more line in its ma
 slot's note>`. PREVIOUS then stays, and the bad kernel gives way. So several bad flashes in a row leave the kernel
 that they were made from. Without that line (CURRENT runs, the running kernel is in neither slot, or the record is
 an older one) the old CURRENT becomes PREVIOUS. `disk.json` follows the same rule, and the line goes only to a
-manager that it records with manifest version 3.
+manager that it records with manifest version 3. The slot record on the ESP keeps the manifest without that line, so
+an earlier manager, which the firmware still offers, reads the record too.
 
 Version 1 manifests name a kernel alone. Version 2 also
 requires the named BreenFS root to exist with flags 0 and the candidate's `ramdisk` to name that same userland.
@@ -1122,8 +1146,8 @@ SHA-256, reads back the copy on the ESP, and makes it CURRENT before launching i
 
 - `new kernel up: <commit>`, when init's boot ID on the serial console and over strict SSH are the same, and
   `/proc/1/exe` is `/sbin/init`. The command ends with 0.
-- `old kernel up: <commit>`, with what the manager said: a refused or stale flash, or, with an older manager, that the
-  lab did not answer.
+- `old kernel up: <commit>`, with the commit that was asked for and what the manager said: a refused or stale flash,
+  or, with an older manager, that the lab did not answer. The command ends with 1.
 - `no answer by SSH`, with the kernel that the manager chose, or that the serial console shows no choice within
   150 s.
 - `the serial console says that the boot manager started <commit>, and the running kernel says that it is <commit>`,
@@ -1133,11 +1157,15 @@ Without the serial console, the commit in `/proc/version` tells the two apart. T
 is, and its receipt with the SSH timings is `live-flash.json` under the persistent boot record. It also publishes the
 token as `committed` on BreenFS, which a manager before this one waits for.
 
-To leave a kernel that starts and does not work, flash again over SSH. If it does not answer, end the
-session with `metal-run stop ID` and start the previous kernel once with `metal-run boot --persistent --entry
-previous`, or use the network recovery below. Then flash from there. While a session of the lab holds the machine,
-do not choose the previous kernel in the manager's menu: once the ext2 rescue is retired, the session's driver takes
-a kernel that it did not ask for as a failed start, and powers the machine off.
+A flash needs to know which kernel runs, because that one stays as PREVIOUS. It asks over SSH up to three times, and
+then takes what the session's driver recorded at the last start. When neither says it, the flash is refused before
+anything is written.
+
+To leave a kernel that starts and does not work, flash again over SSH. If it does not answer, restart the machine and
+choose **Breenix (previous kernel)** in the manager's menu, at the machine or on its serial console. A session of
+the lab goes on with it. Without a hand at the menu, end the session with `metal-run stop ID` and start the previous
+kernel once with `metal-run boot --persistent --entry previous`, or use the network recovery below. Then flash from
+there.
 
 Installing the paired manager requires an approved, powered-off network installer boot with
 `metal-run install-persistent --kernel-only --recovery --replace-manager`. Confirm the network

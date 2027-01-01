@@ -201,12 +201,12 @@ class PairedFlashTest(unittest.TestCase):
         m = SimpleNamespace(STATE=Path('/state'), locked=lambda _: contextlib.nullcontext(),
                             read_json=lambda path: state.get(path.stem),
                             write_json=lambda path, value: state.update({path.stem: value}))
-        def flashed(digit, commit, running, version=3, entry='current'):
+        def flashed(digit, commit, running, version=3, entry='current', answers=True):
             # prepare's own part, with the slots of disk.json as they are.
             token, slots = digit * 32, state['disk']['slots']
             state['run'] = dict(entry=entry, bootedCommit=running)
             context = dict(lease=self.current, manifestVersion=version, **slots)
-            build = self.prepared(context, state['run'], token, commit, running)
+            build = self.prepared(context, state['run'], token, commit, running if answers else '')
             state[token] = {key: value for key, value in build.items() if key not in ('image', 'baseNoteSha256')}
             lines = self.flash['manifest'](token, build, 1).splitlines()
             self.flash['promoted'](m, token, commit)
@@ -221,11 +221,26 @@ class PairedFlashTest(unittest.TestCase):
             # N flashed once more: both slots have its commit, and the serial console says which of them runs.
             self.assertEqual(flashed('4', 'a' * 40, 'a' * 40, entry='previous'), (named, good))
             self.assertEqual(flashed('5', 'e' * 40, 'a' * 40, entry='previous'), (named, good))
-            # CURRENT runs, a kernel of neither slot runs, nothing is known, or the manager is an older one.
-            for digit, running, version in [('6', 'e' * 40, 3), ('7', '7' * 40, 3), ('8', '', 3), ('a', None, 2)]:
+            # SSH does not say which kernel runs: the record of the session does.
+            self.assertEqual(flashed('8', '8' * 40, 'a' * 40, entry='previous', answers=False), (named, good))
+            # Neither says it: no flash, and nothing is written.
+            before = json.dumps(state['disk'])
+            with self.assertRaisesRegex(ValueError, 'which kernel runs.*Nothing was written'):
+                flashed('9', '9' * 40, '', answers=False)
+            self.assertEqual((json.dumps(state['disk']), '9' * 32 in state), (before, False))
+            # CURRENT runs, a kernel of neither slot runs, or the manager is an older one.
+            for digit, running, version in [('6', '8' * 40, 3), ('7', '7' * 40, 3), ('a', None, 2)]:
                 slots = dict(state['disk']['slots'])
                 running = slots['previous']['commit'] if running is None else running
                 self.assertEqual(flashed(digit, digit * 40, running, version), ([], slots['current']))
+
+    def test_a_lost_answer_about_the_running_kernel_is_asked_for_again(self):
+        answers = [b'', b'1-2-3\n', b'1-2-3\nBreenix version 1 commit=' + b'a' * 40 + b'\n']
+        for given, expected in [(answers, 'a' * 40), ([b''] * 3, '')]:
+            guest = Mock(side_effect=[subprocess.CompletedProcess([], 0, answer, b'') for answer in given])
+            with self.subTest(expected=expected), patch('time.sleep'):
+                self.assertEqual(self.flash['running_commit'](guest), expected)
+            self.assertEqual(guest.call_count, 3)
 
     def prepared(self, context, session, token, commit, running):
         import metal_image
@@ -275,7 +290,7 @@ class PairedFlashTest(unittest.TestCase):
                 for name, value in bindings.items():
                     mocks.enter_context(patch.object(module, name, value))
             build = self.flash['prepare'](Service(Path(root)), self.trial, self.token,
-                                          self.commit, self.current, '', paired=True)
+                                          self.commit, self.current, '', 'c' * 40, paired=True)
             self.assertEqual(metal_persist.slot_image.call_args.args[4], self.trial)
             self.assertTrue(metal_persist.slot_image.call_args.kwargs['writable_root'])
             self.assertEqual(build['previousRoot'], 'gen-' + self.current)

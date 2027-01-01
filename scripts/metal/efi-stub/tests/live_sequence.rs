@@ -451,7 +451,52 @@ fn bad_flashes_in_a_row_never_push_out_the_kernel_that_they_were_made_from() {
     for running in [None, Some(BASE), Some(b"a test boot".as_slice())] {
         let volume = Volume::new(imported(), None);
         let armed = flash_of(TOKEN, CANDIDATE, BASE, running);
-        assert_new(run(&volume, Some(&armed), CANDIDATE).unwrap(), &volume, &armed);
+        let kept = flash_of(TOKEN, CANDIDATE, BASE, None);
+        assert_new(run(&volume, Some(&armed), CANDIDATE).unwrap(), &volume, &kept);
+    }
+}
+
+/// The lines after the first that the manager before this one takes in the manifest of a slot record: what each may
+/// hold, and how long it may be. A record with any other manifest is a broken one to it.
+const EARLIER_LINES: [(&str, std::ops::RangeInclusive<usize>); 6] = [
+    ("0123456789abcdef", 32..=32),
+    ("0123456789abcdef", 40..=40),
+    ("0123456789", 1..=9),
+    ("0123456789abcdef", 64..=64),
+    ("0123456789abcdef", 64..=64),
+    ("gen-0123456789TZmetal", 26..=26),
+];
+
+fn earlier_manager_takes(manifest: &[u8]) -> bool {
+    let Some(text) = std::str::from_utf8(manifest).unwrap().strip_suffix('\n') else { return false };
+    let lines: Vec<&str> = text.split('\n').collect();
+    let table = match lines[0] {
+        "BREENIX-FLASH 1" => &EARLIER_LINES[..5],
+        "BREENIX-FLASH 2" => &EARLIER_LINES[..],
+        _ => return false,
+    };
+    lines.len() == 1 + table.len()
+        && lines[1..].iter().zip(table).all(|(line, (signs, length))| {
+            length.contains(&line.len()) && line.chars().all(|sign| signs.contains(sign))
+        })
+}
+
+#[test]
+fn an_earlier_manager_reads_the_record_of_a_flash_that_names_the_running_kernel() {
+    let pair = host_manifest(sha256(CANDIDATE), CANDIDATE.len(), Some(b"older note"));
+    for armed in [flash_of(TOKEN, CANDIDATE, BASE, Some(b"older note")), pair] {
+        assert!(!earlier_manager_takes(&armed));
+        let mut volume = Volume::new(imported(), None);
+        volume.root_flags = Some(0);
+        volume.intent = INTENT;
+        assert!(matches!(run(&volume, Some(&armed), CANDIDATE), Ok(Outcome::New(..))));
+        // PREVIOUS stayed, so the line did its work.
+        assert_eq!(startup(&volume), Ok((sha256(CANDIDATE), Some(sha256(PREVIOUS)))));
+        let newest = Records::read(&volume).latest().unwrap().attempt().to_vec();
+        assert!(earlier_manager_takes(&newest));
+        let on_disk = RECORD_PATHS.map(|name| volume.snapshot()[name].clone());
+        assert!(on_disk.iter().any(|record| record[26..].starts_with(&newest)));
+        assert!(on_disk.iter().all(|record| !record.windows(8).any(|part| part == b"running ")));
     }
 }
 

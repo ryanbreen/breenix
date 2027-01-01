@@ -116,7 +116,7 @@ pub fn begin<S: Store>(store: &S, rollback: bool) -> Result<(), S::Error> {
 
 use core::cell::Cell;
 
-use crate::live_flash::{Manifest, MANIFEST_MAX, MAX_IMAGE};
+use crate::live_flash::{for_record, Manifest, MANIFEST_MAX, MAX_IMAGE};
 use crate::sha256::sha256;
 use crate::uefi::{Status, ACCESS_DENIED, BAD_BUFFER_SIZE, NOT_FOUND, VOLUME_CORRUPTED};
 
@@ -392,8 +392,9 @@ impl Record {
         let mut bytes = [0; RECORD_SIZE];
         bytes[..16].copy_from_slice(MAGIC);
         bytes[16..24].copy_from_slice(&self.sequence.to_le_bytes());
-        bytes[24..26].copy_from_slice(&(self.attempt_len as u16).to_le_bytes());
-        bytes[26..26 + MANIFEST_MAX].copy_from_slice(&self.attempt);
+        let attempt = for_record(self.attempt());
+        bytes[24..26].copy_from_slice(&(attempt.len() as u16).to_le_bytes());
+        bytes[26..26 + attempt.len()].copy_from_slice(attempt);
         let at = 26 + MANIFEST_MAX;
         for (index, image) in [self.current, self.previous, self.trial]
             .into_iter()

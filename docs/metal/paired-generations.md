@@ -453,7 +453,8 @@ Any mismatch is `live flash refused` and the manager boots CURRENT. Version 1 ma
 today's behavior.
 
 **Manager version 3** also takes a last line in either form, `running <digest>`, which names PREVIOUS by the SHA-256
-of its slot note when the flash was made while PREVIOUS ran (README, "Slot actions").
+of its slot note when the flash was made while PREVIOUS ran (README, "Slot actions"). The slot record (5.1) keeps the
+manifest without it, as every earlier manager reads it.
 
 **Size.** A version 1 manifest is at most 230 bytes: the 16-byte header, a 33-byte token line, a 41-byte commit
 line, a size line of at most 10 bytes (`MAX_IMAGE` is 536,870,912, nine digits), and two 65-byte digest lines. The

@@ -39,6 +39,15 @@ pub fn token(text: &[u8]) -> Option<Token> {
     bytes.iter().all(|&b| hex(b).is_some()).then_some(bytes)
 }
 
+/// A manifest as a slot record keeps it. Its `running` line has no use once the slots are written, and an earlier
+/// manager, which the firmware still offers, takes a record with that line for a broken one.
+pub fn for_record(text: &[u8]) -> &[u8] {
+    match text.windows(9).position(|part| part == b"\nrunning ") {
+        Some(end) => &text[..=end],
+        None => text,
+    }
+}
+
 impl Manifest {
     pub fn parse(text: &[u8]) -> Option<Self> {
         if text.len() > MANIFEST_MAX { return None; }
