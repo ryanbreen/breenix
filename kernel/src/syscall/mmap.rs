@@ -475,7 +475,7 @@ fn map_lazy_private(
         let space = &mut address_space.change_current();
         let prot = prot.implied(!source.noexec && crate::memory::address_space::read_implies_exec());
         mark(6);
-        if space.tables.memory_locks.of_new(flags).is_some() {
+        if space.tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)).is_some() {
             has_future_locks = true;
             return Err(Errno(EAGAIN));
         }

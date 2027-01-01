@@ -115,7 +115,7 @@ pub(crate) fn prepare_future_mapping(
     flags: MmapFlags,
     bytes: u64,
 ) -> Result<(), u64> {
-    if tables.memory_locks.of_new(flags).is_some() {
+    if tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)).is_some() {
         check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes).map_err(|errno| {
             if errno == EPERM as u64 && flags.contains(MmapFlags::LOCKED) { errno } else { EAGAIN as u64 }
         })?;
@@ -129,7 +129,7 @@ pub(crate) fn prepare_future_mapping(
 pub(crate) fn record_mapping(
     tables: &mut crate::memory::address_space::Tables, flags: MmapFlags, start: u64, end: u64,
 ) -> bool {
-    let Some(on_fault) = tables.memory_locks.of_new(flags) else { return false };
+    let Some(on_fault) = tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)) else { return false };
     tables.memory_locks.insert_reserved_as(start, end, on_fault).expect("reserved memory lock interval");
     !on_fault
 }

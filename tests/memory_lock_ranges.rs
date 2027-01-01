@@ -36,6 +36,15 @@ fn unlock_middle_preserves_both_sides_and_empty_ranges() {
     assert_eq!(locks.ranges, [(4096, 20480, false)]);
 }
 
+/// mmap(2), mlockall(2): MAP_LOCKED is present at once, whatever MCL_ONFAULT says.
+#[test]
+fn a_new_mapping_is_locked_as_it_asks_or_as_all_are() {
+    let mut locks = MemoryLocks::default();
+    assert_eq!([locks.of_new(false), locks.of_new(true)], [None, Some(false)]);
+    (locks.future, locks.onfault) = (true, true);
+    assert_eq!([locks.of_new(false), locks.of_new(true)], [Some(true), Some(false)]);
+}
+
 /// mremap(2): the locks go with the pages, and what a smaller size leaves out
 /// loses its.
 #[test]
