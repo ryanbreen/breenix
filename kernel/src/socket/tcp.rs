@@ -989,7 +989,7 @@ fn peer(sk: &Socket, conn: &ConnectionId, by: Option<Link>) -> SockAddr {
 /// to send from while it has none.
 fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.family == AF_INET6 {
-        return addr6::way(&crate::net::config(), sk, to, local, &Asked::default());
+        return addr6::way(sk, to, local, &Asked::default());
     }
     let mut wish = sk.common.with_opts(|o| o.wish());
     // 0.0.0.0 is on no link.

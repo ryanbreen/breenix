@@ -21,7 +21,7 @@ use super::opts::{
 };
 use crate::net::icmp::Cause;
 use crate::net::inet6;
-use crate::net::interface::{Link, NetConfig, Wish};
+use crate::net::interface::{Link, Wish};
 use crate::net::ip::Ip;
 use crate::net::ip_options::Options;
 use crate::net::ipv4::{is_multicast, Fields, Ipv4Packet};
@@ -133,8 +133,7 @@ impl core::ops::Deref for Arrival {
 
 impl Arrival {
     pub fn of(ip: &Ipv4Packet) -> Self {
-        let config = crate::net::config();
-        let to_many = is_multicast(ip.dst_ip) || crate::net::is_broadcast_addr_in(&config, ip.dst_ip);
+        let to_many = is_multicast(ip.dst_ip) || crate::net::with_config(|cfg| cfg.is_broadcast(ip.dst_ip));
         let options = ip.options().unwrap_or(Options::NONE);
         let note = Note {
             link: ip.link,
@@ -143,7 +142,7 @@ impl Arrival {
             local: match ip.link {
                 _ if !to_many => ip.dst_ip,
                 Link::Loopback => [127, 0, 0, 1],
-                link => config.speaks_as(link),
+                link => crate::net::with_config(|cfg| cfg.speaks_as(link)),
             },
             ttl: ip.ttl,
             traffic_class: ip.tos,
@@ -712,7 +711,6 @@ impl Sending {
 /// names an address this host does not have, and EINVAL when a loopback
 /// address would leave the host.
 pub fn source_for(
-    config: &NetConfig,
     sk: &Socket,
     dst: [u8; 4],
     local: [u8; 4],
@@ -724,32 +722,35 @@ pub fn source_for(
     let group = is_multicast(dst);
     let named = info.and_then(|info| info.link);
     let wish = wish(sk, dst, named, flags);
-    // A socket bound to an address of many hosts sends from its own.
-    let own = local != ANY && !is_multicast(local) && !crate::net::is_broadcast_addr_in(config, local);
-    let asked = info.and_then(|info| info.source).or(own.then_some(local));
-    let way = config.way(asked.unwrap_or(ANY), dst, wish);
-    if wish.near && way.is_none() {
-        return Err(ENETUNREACH);
-    }
-    if crate::net::is_broadcast_addr_in(config, dst) && !sk.common.broadcast() {
-        return Err(EACCES);
-    }
-    // Without a way that somebody named, output says that there is none.
-    if named.is_some() && named != wish.by || way.is_none() && (group || wish.by.is_some()) {
-        return Err(ENETUNREACH);
-    }
-    let set = way.filter(|_| group).and_then(|way| {
-        let set = sk.common.with_opts(|o| o.multicast_if4);
-        set.filter(|(at, addr)| *at == way.link && *addr != ANY).map(|(_, addr)| addr)
-    });
-    let known = |source| crate::net::is_local_addr_in(config, source);
-    if info.and_then(|info| info.source).is_some_and(|source| !known(source)) {
-        return Err(ENETUNREACH);
-    }
-    let source = asked.or(set).unwrap_or_else(|| way.map_or(config.ip_addr, |way| way.source));
-    if source[0] == 127 && !crate::net::is_local_addr_in(config, dst) && !group {
-        return Err(EINVAL);
-    }
+    let set = if group { sk.common.with_opts(|o| o.multicast_if4) } else { None };
+    let broadcasts = sk.common.broadcast();
+    let given = info.and_then(|info| info.source);
+    let source = crate::net::with_config(|config| {
+        // A socket bound to an address of many hosts sends from its own.
+        let own = local != ANY && !is_multicast(local) && !config.is_broadcast(local);
+        let asked = given.or(own.then_some(local));
+        let way = config.way(asked.unwrap_or(ANY), dst, wish);
+        if wish.near && way.is_none() {
+            return Err(ENETUNREACH);
+        }
+        if !broadcasts && config.is_broadcast(dst) {
+            return Err(EACCES);
+        }
+        // Without a way that somebody named, output says that there is none.
+        if named.is_some() && named != wish.by || way.is_none() && (group || wish.by.is_some()) {
+            return Err(ENETUNREACH);
+        }
+        let set = way.and_then(|way| set.filter(|(at, addr)| *at == way.link && *addr != ANY));
+        if given.is_some_and(|source| !config.is_local(source)) {
+            return Err(ENETUNREACH);
+        }
+        let first = || way.map_or(config.ip_addr, |way| way.source);
+        let source = asked.or(set.map(|(_, addr)| addr)).unwrap_or_else(first);
+        if source[0] == 127 && !config.is_local(dst) && !group {
+            return Err(EINVAL);
+        }
+        Ok(source)
+    })?;
     Ok((source, wish))
 }
 

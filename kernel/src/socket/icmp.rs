@@ -550,13 +550,13 @@ impl ProtoOps for IcmpSock {
             }),
             SockAddr::Inet { addr, port } => {
                 let dst = destination(*addr);
-                let config = crate::net::config();
                 // `source_for` finds one to a group its interface.
-                if !is_multicast(dst) && config.way(ANY, dst, wish(sk, dst, None, 0)).is_none() {
+                let wish = wish(sk, dst, None, 0);
+                if !is_multicast(dst) && crate::net::with_config(|config| config.way(ANY, dst, wish)).is_none() {
                     return Err(ENETUNREACH);
                 }
                 let local = self.with_state(|s| s.local);
-                let (source, _) = source_for(&config, sk, dst, local, 0, None)?;
+                let (source, _) = source_for(sk, dst, local, 0, None)?;
                 self.identify(sk)?;
                 self.with_state(|s| {
                     s.peer = Some((dst, *port));
@@ -593,9 +593,8 @@ impl ProtoOps for IcmpSock {
             Some(addr) => destination(host(addr)?),
             None => peer.ok_or(EDESTADDRREQ)?.0,
         };
-        let config = crate::net::config();
         let info: Option<&PktInfo> = msg.info.as_ref();
-        let (src, wish) = source_for(&config, sk, dst, local, msg.flags, info)?;
+        let (src, wish) = source_for(sk, dst, local, msg.flags, info)?;
         self.identify(sk)?;
         let request;
         let message = if self.raw {

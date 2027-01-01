@@ -12,7 +12,7 @@ use super::datagram::{scope_of, source_for as source_for_v4, wish_by};
 use super::object::Socket;
 use super::opts::MULTICAST_HOPS_DEFAULT;
 use crate::net::inet6;
-use crate::net::interface::{Link, NetConfig, Wish};
+use crate::net::interface::{Link, Wish};
 use crate::net::ip::Ip;
 use crate::net::ipv4::is_multicast;
 use crate::net::ipv6::{self, Addr, Marks, LOOPBACK, UNSPECIFIED};
@@ -123,7 +123,6 @@ pub struct Asked<'a> {
 /// host by its IPv4-mapped address, unless it is IPV6_V6ONLY or bound to an
 /// IPv6 address (ENETUNREACH).
 pub fn way(
-    config: &NetConfig,
     sk: &Socket,
     to: &Name,
     local: Ip,
@@ -150,7 +149,7 @@ pub fn way(
         }
     }
     let from = from.ok_or(ENETUNREACH)?;
-    let (src, wish) = source_for_v4(config, sk, v4, from, asked.flags, over.as_ref())?;
+    let (src, wish) = source_for_v4(sk, v4, from, asked.flags, over.as_ref())?;
     Ok(Way { src: src.into(), dst, wish })
 }
 

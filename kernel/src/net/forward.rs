@@ -19,7 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::{inet6, NetConfig, Toward, TxError, Way, Wish};
+use super::{inet6, with_config, Toward, TxError, Way, Wish};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -161,11 +161,11 @@ fn quote(came: &[u8], most: usize, pass: &Pass) -> Option<Forwarded> {
 
 /// Send `ip` on, whose header is right and whose source is another host's.
 /// Returns what became of it, to be counted.
-pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut Journey) -> Mib {
+pub fn forward4(ip: &Ipv4Packet, pass: &mut Pass, journey: &mut Journey) -> Mib {
     let came = journey.came(ip.bytes);
     let tell = |packet: &[u8], kind: (u8, u8), word: u32, seen: Option<Seen>| {
         if let Some(packet) = Ipv4Packet::parse(packet) {
-            icmp::tell(&packet, cfg.source(packet.src_ip), kind, word, seen, false);
+            icmp::tell(&packet, with_config(|cfg| cfg.source(packet.src_ip)), kind, word, seen, false);
         }
     };
     let (from, to) = (ip.src_ip, ip.dst_ip);
@@ -182,7 +182,8 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         }
     };
     let wish = Wish { came: Some((ip.link, from)), ..Wish::default() };
-    let Some(way @ Way { link, source, toward: Toward::Next(next_hop), .. }) = cfg.way([0; 4], to, wish) else {
+    let way = with_config(|cfg| cfg.way([0; 4], to, wish).map(|way| (way, cfg.mtu_of(&way))));
+    let Some((Way { link, source, toward: Toward::Next(next_hop), .. }, mtu)) = way else {
         tell(came, (ICMP_DEST_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;
     };
@@ -191,7 +192,6 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         return Mib::IpInHdrErrors;
     }
     // One that came in fragments may leave in as many.
-    let mtu = cfg.mtu_of(&way);
     let most = pass.joined.map_or(mtu, |longest| longest.min(mtu));
     if pass.joined.is_none() && ip.bytes.len() > usize::from(most) && ip.flags_fragment & DONT_FRAGMENT != 0 {
         tell(came, (ICMP_DEST_UNREACHABLE, FRAGMENTATION_NEEDED), most.into(), pass.answer());
@@ -201,7 +201,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     now[8] -= 1;
     let header = &mut now[..ip.header.len()];
     if let Some(options) = &options {
-        let options = options.arrived(source, |addr| cfg.is_local(addr), super::since_midnight());
+        let options = options.arrived(source, super::is_local_addr, super::since_midnight());
         header[IPV4_HEADER_MIN_SIZE..].copy_from_slice(options.bytes());
     }
     seal(header);
@@ -214,10 +214,10 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
     }
     // The sender can reach the next hop itself when both are on one link (RFC 1812
     // section 5.2.7.2, and RFC 1620). With a translated packet that would not do.
-    let near = |addr| cfg.way([0; 4], addr, Some(link)).is_some_and(|way| way.is_near(addr));
+    let near = |addr| with_config(|cfg| cfg.way([0; 4], addr, Some(link))).is_some_and(|way| way.is_near(addr));
     if options.is_none()
         && ip.link == link
-        && !cfg.points(link)
+        && !with_config(|cfg| cfg.points(link))
         && now[12..20] == came[12..20]
         && near(from)
         && from != next_hop

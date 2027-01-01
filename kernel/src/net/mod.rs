@@ -2355,15 +2355,16 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
 /// interface's, its route's, and the learned estimate. PROBE and DONT ignore the
 /// estimate, and PROBE the route's.
 pub fn path_mtu(src: [u8; 4], dst: [u8; 4], wish: Wish, mode: u8) -> u32 {
-    let cfg = config();
-    let way = cfg.way(src, dst, wish);
-    let link = way.map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
-    if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
-        return cfg.looped_mtu().into();
-    }
-    let by_route = way.filter(|_| mode != pmtu::PROBE).map(|way| cfg.mtu_of(&way));
-    let link = u32::from(by_route.unwrap_or_else(|| cfg.mtu_by(link)));
-    if matches!(mode, pmtu::WANT | pmtu::DO) {
+    let (here, link) = with_config(|cfg| {
+        let way = cfg.way(src, dst, wish);
+        let link = way.map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
+        if cfg.is_local(dst) || link == interface::Link::Loopback {
+            return (true, cfg.looped_mtu().into());
+        }
+        let by_route = way.filter(|_| mode != pmtu::PROBE).map(|way| cfg.mtu_of(&way));
+        (false, u32::from(by_route.unwrap_or_else(|| cfg.mtu_by(link))))
+    });
+    if !here && matches!(mode, pmtu::WANT | pmtu::DO) {
         learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into()))
     } else {
         link

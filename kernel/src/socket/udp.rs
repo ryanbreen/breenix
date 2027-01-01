@@ -22,7 +22,7 @@ use crate::net::counters::{self, Mib};
 use crate::net::flow::{self, Flow};
 use crate::net::icmp::Cause;
 use crate::net::inet6::{self, Sender};
-use crate::net::interface::{Link, NetConfig};
+use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv4::{is_multicast, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Marks};
@@ -628,14 +628,13 @@ impl ProtoOps for UdpSock {
         Ok(())
     }
     fn connect(&self, sk: &Arc<Socket>, addr: &SockAddr, _nonblock: bool) -> Result<(), i32> {
-        let config = crate::net::config();
         match addr {
             SockAddr::Unspec | SockAddr::UnspecInet { .. } => self.disconnect(),
             _ => {
                 let name = Name::of(sk, addr)?;
                 let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
                 let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
-                let way = connect_way(&config, sk, &name, local)?;
+                let way = connect_way(sk, &name, local)?;
                 self.ensure_bound(sk)?;
                 crate::socket::udp::with_locked_masked(self, |s| {
                     s.peer = Some((way.dst, name.port));
@@ -653,7 +652,7 @@ impl ProtoOps for UdpSock {
         }
         // Resolve the peer, route and any existing cork in one state hold so
         // concurrent send/connect calls cannot append using a stale destination.
-        let plan = |s: &mut UdpState, config: &NetConfig| {
+        let plan = |s: &mut UdpState| {
             let to = if let Some(cork) = &s.cork {
                 Name::kept(cork.header.way.dst, cork.header.dst_port, cork.header.way.zone())
             } else if let Some(dest) = &msg.dest {
@@ -669,7 +668,7 @@ impl ProtoOps for UdpSock {
             let asked =
                 Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
             let wildcard = Ip::any(sk.family == AF_INET6);
-            let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
+            let way = way_from(sk, &to, s.local, s.source, wildcard, &asked)?;
             let header = Header {
                 way,
                 src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
@@ -722,10 +721,7 @@ impl ProtoOps for UdpSock {
             if let Err(error) = self.ensure_bound(sk) {
                 return Some(Err(error));
             }
-            let config = crate::net::config();
-            crate::socket::udp::with_locked_masked(self, |s| {
-                (!s.flushing_cork).then(|| plan(s, &config))
-            })
+            crate::socket::udp::with_locked_masked(self, |s| (!s.flushing_cork).then(|| plan(s)))
         };
         // The wait returns ENOMEM when registering this sender is refused, which
         // a send reports as ENOBUFS like its other refused allocations.
@@ -849,24 +845,26 @@ impl ProtoOps for UdpSock {
 }
 
 /// The way connect(2) gives a socket at `local`.
-fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Result<Way, i32> {
+fn connect_way(sk: &Socket, name: &Name, local: Ip) -> Result<Way, i32> {
     if let Some(v4) = name.addr.as_v4() {
-        if crate::net::is_broadcast_addr_in(config, v4) && !sk.common.broadcast() {
+        if !sk.common.broadcast() && crate::net::is_broadcast_addr(v4) {
             return Err(EACCES);
         }
         // `way` finds one to a group its interface.
-        let leads = || config.way([0; 4], v4, wish(sk, v4, None, 0)).is_some();
+        let leads = || {
+            let wish = wish(sk, v4, None, 0);
+            crate::net::with_config(|config| config.way([0; 4], v4, wish)).is_some()
+        };
         if !name.addr.is_any() && !is_multicast(v4) && !leads() {
             return Err(ENETUNREACH);
         }
     }
-    way(config, sk, name, local, &Asked::default())
+    way(sk, name, local, &Asked::default())
 }
 
 /// The way of a send by a socket bound to `local` that connect(2) gave
 /// `source`.
 fn way_from(
-    config: &NetConfig,
     sk: &Socket,
     to: &Name,
     local: Option<(Bound, u16)>,
@@ -876,11 +874,11 @@ fn way_from(
 ) -> Result<Way, i32> {
     let bound = local.map_or(wildcard, |(bound, _)| bound.addr);
     if !bound.is_any() {
-        return way(config, sk, to, bound, asked);
+        return way(sk, to, bound, asked);
     }
     // A connected IPv6 socket may still send to a host of the other version.
     let source = source.filter(|source| source.is_v4() == to.addr.is_v4());
-    way(config, sk, to, source.unwrap_or(bound), asked)
+    way(sk, to, source.unwrap_or(bound), asked)
 }
 
 /// Give a datagram to IP.
