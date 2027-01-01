@@ -2799,12 +2799,14 @@ fn request_resched_x86(cpu: usize) {
 
 /// x86_64: `request_resched_x86` for a thread just queued on `cpu` under its
 /// run-queue lock (`rq::kick_queued`, `rq::spawn`): an awake idle `cpu`, or one
-/// that has taken the thread already, is not sent the interrupt. That is decided
-/// once this CPU holds no lock: until `cpu`'s is released, which may be one of
-/// them, its published queue is the one from before the thread
-/// (`work_waits_on`). The request is posted then too: posted now, it would end
-/// the watch of an awake idle `cpu`, which would wait for that lock, asleep for
-/// senders, and be sent the interrupt after all.
+/// that has taken the thread already, is not sent the interrupt.
+///
+/// An awake idle `cpu` is asked at once, also under a lock: the request itself
+/// makes it come for the thread (`resched_elided_x86`), and once it sees the
+/// published queue it is no longer awake for senders. Everything else is decided,
+/// and asked for, once this CPU holds no lock: until `cpu`'s is released, which
+/// may be one of them, its published queue is the one from before the thread
+/// (`work_waits_on`).
 #[cfg(target_arch = "x86_64")]
 pub(super) fn request_resched_queued_x86(cpu: usize) {
     let me = current_cpu_id_raw();
@@ -2812,6 +2814,12 @@ pub(super) fn request_resched_queued_x86(cpu: usize) {
         return;
     }
     if me < MAX_CPUS && resched_ipi_deferred(me) {
+        if IDLE_AWAKE[cpu].load(Ordering::Relaxed) && rq::idle_published(cpu) {
+            RESCHED_REQUESTED[cpu].store(true, Ordering::Release);
+            if resched_elided_x86(cpu) {
+                return;
+            }
+        }
         DEFERRED_RESCHED[me].fetch_or(1 << (MAX_CPUS + cpu), Ordering::Relaxed);
         return;
     }

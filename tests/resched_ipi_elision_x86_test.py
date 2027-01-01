@@ -22,7 +22,7 @@ the thread on, whose new length is not published yet, or its own. The harness's
 interrupt publishes the CPU leaving idle through
 `publish_idle`; `rq::idle_published` reads the modeled idle flag. Every run
 must end with the woken thread run, or with an interrupt pending at its CPU.
-Seven seeded defects must each be caught, and the x86-64 idle loop and the
+Eight seeded defects must each be caught, and the x86-64 idle loop and the
 inbox kick must keep the order this model assumes.
 
 A second, single-threaded case compiles the idle loop's log drain
@@ -135,6 +135,10 @@ MUTANTS = [
     ("the sender decides while it holds the lock that the thread was queued under",
      "    if me < MAX_CPUS && resched_ipi_deferred(me) {",
      "    if false && me < MAX_CPUS && resched_ipi_deferred(me) {",
+     "a_wake_asked_for_under_a_lock_is_never_lost"),
+    ("the sender leaves a wake to an awake idle CPU, under the lock, without a request",
+     "            RESCHED_REQUESTED[cpu].store(true, Ordering::Release);\n            if resched_elided_x86(cpu) {",
+     "            if resched_elided_x86(cpu) {",
      "a_wake_asked_for_under_a_lock_is_never_lost"),
     ("the sender elides a request that is not elidable",
      "    if elidable && resched_elided_x86(target) {",
