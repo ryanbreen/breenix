@@ -57,7 +57,7 @@ impl Facts for Fixture {
     }
     /// Two packages of two processors, each a core.
     fn place(&self, cpu: u32) -> Option<Place> {
-        self.online.contains(&cpu).then_some(Place { package: cpu / 2, core: cpu % 2, hardware: cpu })
+        self.online.contains(&cpu).then_some(Place { package: cpu / 2, core: cpu % 2, cluster: cpu & !1, hardware: cpu })
     }
     fn cache(&self, index: u8) -> Option<Cache> {
         let shape = Shape { line: 64, partitions: 1, ways: 8, sets: 64 };
@@ -325,7 +325,9 @@ fn a_processor_tells_its_group_and_its_caches() {
         ("cpu1/topology/physical_package_id", "0\n"),
         ("cpu3/topology/physical_package_id", "1\n"),
         ("cpu3/topology/core_id", "1\n"),
-        ("cpu1/topology/cluster_id", "-1\n"),
+        ("cpu1/topology/cluster_id", "0\n"),
+        ("cpu1/topology/cluster_cpus_list", "0-1\n"),
+        ("cpu3/topology/cluster_id", "2\n"),
         ("cpu1/topology/package_cpus", "3\n"),
         ("cpu1/topology/core_siblings_list", "0-1\n"),
         ("cpu3/topology/core_cpus", "8\n"),

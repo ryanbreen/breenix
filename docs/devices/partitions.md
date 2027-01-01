@@ -68,7 +68,7 @@ A disk that was made longer from outside, as a virtual one, has its new size aft
 | `BLKGETDISKSEQ` | `diskseq` | A number that no other disk of this start of the system has had. A loop device gets another with each file |
 | `BLKDISCARDZEROES`, `BLKGETZONESZ`, and `BLKGETNRZONES` | | 0 |
 | `BLKFLSBUF` | | Root only. Writes out what the device has, as fsync(2) does |
-| | `serial`, `device/model`, `device/vendor`, and `device/subsystem` | The number and the names that a disk gives, and the bus it is on. Only root reads the number (mode 0400). What a disk does not give is absent: a virtio disk has no names |
+| | `serial`, `device/model`, `device/vendor`, `device/rev`, and `device/subsystem` | The number and the names that a disk gives, the revision of its firmware, and the bus it is on. The vendor of an ATA disk is `ATA`, as on Linux. Only root reads the number (mode 0400). What a disk does not give is absent: a virtio disk has no names |
 
 ## Where Linux differs
 

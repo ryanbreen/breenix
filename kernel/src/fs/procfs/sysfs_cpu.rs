@@ -4,8 +4,8 @@
 //! Sources (interface facts): the kernel's cputopology administration guide and its ABI document
 //! sysfs-devices-system-cpu for the names and what they mean; cpuset(7) for the lists and the masks;
 //! and black-box reads of an ARM64 Linux without a description of its caches, which has the level and
-//! the type of each and nothing of its size. `sysfs_topology` finds the facts. What they do not tell
-//! has no file.
+//! the type of each and nothing of its size, and of an Intel one for the clusters. `sysfs_topology`
+//! finds the facts. What they do not tell has no file.
 use super::topology::{Cache, Kind, Place};
 use super::{cpu_list, present, Facts, EISDIR, ENOENT, ENOMEM, ENOTDIR};
 use core::fmt::{self, Write};
@@ -179,19 +179,17 @@ impl Cpu {
                 let with = |same: fn(&Place, &Place) -> bool| move |other| facts.place(other).is_some_and(|other| same(&own, &other));
                 let package = with(|own, other| own.package == other.package);
                 let core = with(|own, other| (own.package, own.core) == (other.package, other.core));
+                let cluster = with(|own, other| (own.package, own.cluster) == (other.package, other.cluster));
                 let written = match file {
                     TopologyFile::Package => writeln!(out, "{}", own.package),
                     TopologyFile::Core => writeln!(out, "{}", own.core),
-                    // No hardware that Breenix reads tells of clusters, and then a core is one.
-                    TopologyFile::Cluster => writeln!(out, "-1"),
+                    TopologyFile::Cluster => writeln!(out, "{}", own.cluster),
                     TopologyFile::PackageMap | TopologyFile::SiblingsMap => return group(out, facts, false, package),
                     TopologyFile::PackageList | TopologyFile::SiblingsList => return group(out, facts, true, package),
-                    TopologyFile::ClusterMap | TopologyFile::CoreMap | TopologyFile::ThreadsMap => {
-                        return group(out, facts, false, core)
-                    }
-                    TopologyFile::ClusterList | TopologyFile::CoreList | TopologyFile::ThreadsList => {
-                        return group(out, facts, true, core)
-                    }
+                    TopologyFile::ClusterMap => return group(out, facts, false, cluster),
+                    TopologyFile::ClusterList => return group(out, facts, true, cluster),
+                    TopologyFile::CoreMap | TopologyFile::ThreadsMap => return group(out, facts, false, core),
+                    TopologyFile::CoreList | TopologyFile::ThreadsList => return group(out, facts, true, core),
                 };
                 written.map_err(|_| ENOMEM)
             }

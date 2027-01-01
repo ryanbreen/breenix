@@ -2155,7 +2155,7 @@ fn generate_cpuinfo() -> Result<String, i32> {
             let mut output = Text::default();
             for cpu in 0..online {
                 use core::fmt::Write;
-                let place = places[cpu].unwrap_or(sysfs::Place { package: 0, core: cpu as u32, hardware: 0 });
+                let place = places[cpu].unwrap_or(sysfs::Place { package: 0, core: cpu as u32, cluster: 0, hardware: 0 });
                 let package = || places.iter().flatten().filter(|other| other.package == place.package);
                 let first = |other: &&sysfs::Place| {
                     places.iter().flatten().find(|one| (one.package, one.core) == (other.package, other.core)) == Some(*other)

@@ -78,6 +78,7 @@ pub struct About {
     pub turns: Option<bool>,
     vendor: [u8; 8],
     model: [u8; 40],
+    revision: [u8; 8],
     serial: [u8; 20],
 }
 
@@ -85,15 +86,16 @@ impl About {
     pub fn new(bus: Bus, turns: Option<bool>, vendor: &[u8], model: &[u8], serial: &[u8]) -> Self {
         // A VirtIO disk ends a short serial number with a NUL, and what follows is no text.
         let serial = serial.split(|&byte| byte == 0).next().unwrap_or(b"");
-        Self { bus, turns, vendor: text(vendor), model: text(model), serial: text(serial) }
+        Self { bus, turns, vendor: text(vendor), model: text(model), revision: [b' '; 8], serial: text(serial) }
     }
 
-    /// As ATA gives them (ACS-3, IDENTIFY DEVICE words 10 to 19, 27 to 46, and 217): the first
-    /// of two characters is the upper byte of a word. Word 217 is 1 for a disk that does not
-    /// turn, and from 0x401 to 0xfffe the turns in a minute of one that does.
-    pub fn ata(serial: &[u8; 20], model: &[u8; 40], rate: u16) -> Self {
-        let (mut serial, mut model) = (*serial, *model);
-        for pair in serial.chunks_exact_mut(2).chain(model.chunks_exact_mut(2)) {
+    /// As ATA gives them (ACS-3, IDENTIFY DEVICE words 10 to 19, 23 to 26, 27 to 46, and 217):
+    /// the first of two characters is the upper byte of a word. Word 217 is 1 for a disk that
+    /// does not turn, and from 0x401 to 0xfffe the turns in a minute of one that does. ATA has
+    /// no vendor of a disk, and Linux names "ATA" for it.
+    pub fn ata(serial: &[u8; 20], revision: &[u8; 8], model: &[u8; 40], rate: u16) -> Self {
+        let (mut serial, mut revision, mut model) = (*serial, *revision, *model);
+        for pair in [&mut serial[..], &mut revision, &mut model].into_iter().flat_map(|name| name.chunks_exact_mut(2)) {
             pair.swap(0, 1);
         }
         let turns = match rate {
@@ -101,7 +103,7 @@ impl About {
             0x401..=0xfffe => Some(true),
             _ => None,
         };
-        Self::new(Bus::Ata, turns, b"", &model, &serial)
+        Self { revision: text(&revision), ..Self::new(Bus::Ata, turns, b"ATA", &model, &serial) }
     }
 
     pub fn vendor(&self) -> &str {
@@ -110,6 +112,11 @@ impl About {
 
     pub fn model(&self) -> &str {
         shown(&self.model)
+    }
+
+    /// Of its firmware
+    pub fn revision(&self) -> &str {
+        shown(&self.revision)
     }
 
     pub fn serial(&self) -> &str {
@@ -164,9 +171,10 @@ mod tests {
     fn a_name_is_the_text_that_the_disk_gives() {
         let mut words = [b' '; 40];
         words[..10].copy_from_slice(b"aFtsD si k");
-        let disk = About::ata(b"2143                ", &words, 1);
-        assert_eq!((disk.model(), disk.serial(), disk.turns), ("Fast Disk", "1234", Some(false)));
-        assert_eq!([0, 2, 0x401, 7200, 0xffff].map(|rate| About::ata(&[b' '; 20], &words, rate).turns),
+        let disk = About::ata(b"2143                ", b"CX1VLD76", &words, 1);
+        assert_eq!((disk.vendor(), disk.model(), disk.revision()), ("ATA", "Fast Disk", "XCV1DL67"));
+        assert_eq!((disk.serial(), disk.turns), ("1234", Some(false)));
+        assert_eq!([0, 2, 0x401, 7200, 0xffff].map(|rate| About::ata(&[b' '; 20], &[b' '; 8], &words, rate).turns),
             [None, None, Some(true), Some(true), None]);
         let disk = About::new(Bus::Virtio, None, b"Acme\0\xff  ", b"  Disk 1 ", b"backup\0left over");
         assert_eq!((disk.vendor(), disk.model(), disk.serial()), ("Acme", "Disk 1", "backup"));

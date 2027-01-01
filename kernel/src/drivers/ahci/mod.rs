@@ -3791,8 +3791,8 @@ impl BlockDevice for AhciBlockDevice {
     }
 
     fn about(&self) -> Option<crate::block::topology::About> {
-        let geometry::Identify { serial, model, rate, .. } = &self.geometry;
-        Some(crate::block::topology::About::ata(serial, model, *rate))
+        let geometry::Identify { serial, revision, model, rate, .. } = &self.geometry;
+        Some(crate::block::topology::About::ata(serial, revision, model, *rate))
     }
 
     fn block_size(&self) -> usize {

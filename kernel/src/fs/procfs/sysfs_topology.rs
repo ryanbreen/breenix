@@ -12,6 +12,10 @@ pub struct Place {
     pub package: u32,
     /// The core in its package
     pub core: u32,
+    /// Its cluster: on x86 the processors that share a second-level cache, by the least number
+    /// that the hardware can have for one, and on Arm, where nothing tells of clusters, the package.
+    /// An Intel server and an ARM64 virtual machine without clusters have the same on Linux.
+    pub cluster: u32,
     /// The number by which the hardware knows it, whose upper bits are those of its groups
     pub hardware: u32,
 }
@@ -76,7 +80,7 @@ pub fn arm_cache(clidr: u64, index: u8) -> Option<Cache> {
 /// MT bit, those of one group are the threads of one core. Nothing tells of more packages than one.
 #[cfg(any(test, target_arch = "aarch64"))]
 pub fn arm_place(cpu: u32, threads: bool) -> Place {
-    Place { package: 0, core: if threads { 0 } else { cpu }, hardware: cpu }
+    Place { package: 0, core: if threads { 0 } else { cpu }, cluster: 0, hardware: cpu }
 }
 
 /// CPUID's EAX, EBX, ECX, and EDX for a leaf and a subleaf.
@@ -130,7 +134,15 @@ fn x86_shifts(cpuid: Cpuid<'_>) -> (u32, u32) {
 #[cfg(any(test, target_arch = "x86_64"))]
 pub fn x86_place(apic: u32, cpuid: Cpuid<'_>) -> Place {
     let (threads, package) = x86_shifts(cpuid);
-    Place { package: apic >> package, core: (apic & ((1 << package) - 1)) >> threads, hardware: apic }
+    let mut caches = (0..8).map_while(|index| x86_cache(index, cpuid));
+    // Without such a cache a core is one.
+    let cluster = caches.find(|cache| cache.level == 2).and_then(|cache| cache.shared).unwrap_or(threads);
+    Place {
+        package: apic >> package,
+        core: (apic & ((1 << package) - 1)) >> threads,
+        cluster: apic & !((1 << cluster) - 1),
+        hardware: apic,
+    }
 }
 
 /// Cache `index` of an x86 processor: leaf 4, or the same table of an AMD processor.
@@ -193,14 +205,16 @@ mod tests {
             (0xb, 2) => [0, 0, 2, 0],
             (4, 0) => [1 << 14 | 1 << 5 | 1, 7 << 22 | 63, 63, 0],
             (4, 1) => [15 << 14 | 3 << 5 | 3, 11 << 22 | 63, 16383, 0],
+            // At level 2 four numbers share a cache.
+            (4, 2) => [3 << 14 | 2 << 5 | 3, 7 << 22 | 63, 1023, 0],
             _ => [0; 4],
         };
-        assert_eq!(x86_place(0x1b, &newer), Place { package: 1, core: 5, hardware: 0x1b });
+        assert_eq!(x86_place(0x1b, &newer), Place { package: 1, core: 5, cluster: 0x18, hardware: 0x1b });
         let first = x86_cache(0, &newer).unwrap();
         assert_eq!((first.level, first.kind, first.shared, first.shape.unwrap().bytes()), (1, Kind::Data, Some(1), 32 << 10));
         let last = x86_cache(1, &newer).unwrap();
         assert_eq!((last.level, last.shared, last.shape.unwrap().bytes()), (3, Some(4), 12 << 20));
-        assert_eq!(x86_cache(2, &newer), None);
+        assert_eq!(x86_cache(3, &newer), None);
         // Without the leaf: eight processors in a package, of four cores.
         let older = |leaf, _| match leaf {
             0 => [4, 0, 0, 0],
@@ -208,9 +222,9 @@ mod tests {
             4 => [3 << 26 | 1, 0, 0, 0],
             _ => [0; 4],
         };
-        assert_eq!(x86_place(7, &older), Place { package: 0, core: 3, hardware: 7 });
+        assert_eq!(x86_place(7, &older), Place { package: 0, core: 3, cluster: 6, hardware: 7 });
         // A processor that says nothing is one core of one package.
-        assert_eq!(x86_place(2, &|_, _| [0; 4]), Place { package: 2, core: 0, hardware: 2 });
+        assert_eq!(x86_place(2, &|_, _| [0; 4]), Place { package: 2, core: 0, cluster: 2, hardware: 2 });
         assert_eq!(x86_cache(0, &|_, _| [0; 4]), None);
     }
 }

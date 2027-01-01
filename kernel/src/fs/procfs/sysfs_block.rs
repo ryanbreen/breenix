@@ -12,9 +12,10 @@
 //! which any user can read there, while the ioctls are root's.
 //!
 //! A disk says only what its driver is told (`block::topology`): `rotational` is there
-//! for one that tells whether it turns, and `serial`, `device/model`, and `device/vendor`
-//! for one that has them. `device/subsystem` is the bus it is on, with a directory of its
-//! disks in `/sys/bus`. `scheduler` is `none`, as on Linux for a disk whose requests go to
+//! for one that tells whether it turns, and `serial`, `device/model`, `device/vendor`, and
+//! `device/rev` for one that has them, whole, where Linux has 16 characters of an ATA
+//! disk's model and the last 4 of its revision. `device/subsystem` is the bus it is on,
+//! with a directory of its disks in `/sys/bus`. `scheduler` is `none`, as on Linux for a disk whose requests go to
 //! the driver in the order in which they come.
 //! `alignment_offset` counts to the next physical block, as on Linux 7.0 for
 //! partitions of a disk with larger ones.
@@ -74,6 +75,7 @@ pub struct About<'a> {
     pub turns: Option<bool>,
     pub vendor: &'a str,
     pub model: &'a str,
+    pub revision: &'a str,
     pub serial: &'a str,
 }
 
@@ -161,15 +163,22 @@ impl QueueFile {
 pub enum NameFile {
     Model,
     Vendor,
+    Revision,
 }
 
-const NAME_FILES: [(&str, NameFile); 2] = [("model", NameFile::Model), ("vendor", NameFile::Vendor)];
+const NAME_FILES: [(&str, NameFile); 3] =
+    [("model", NameFile::Model), ("vendor", NameFile::Vendor), ("rev", NameFile::Revision)];
 
 impl NameFile {
     /// The name, unless the disk does not give it.
     fn of<'a>(self, device: &Device<'a>) -> Option<&'a str> {
         let about = device.about?;
-        Some(if self == Self::Model { about.model } else { about.vendor }).filter(|name| !name.is_empty())
+        let name = match self {
+            Self::Model => about.model,
+            Self::Vendor => about.vendor,
+            Self::Revision => about.revision,
+        };
+        Some(name).filter(|name| !name.is_empty())
     }
 }
 
@@ -347,8 +356,8 @@ impl Storage {
             Self::Link(index, number) => of(number, 49 + index as u64),
             Self::Names(number) => of(number, 52),
             Self::NameFile(number, file) => of(number, 53 + file as u64),
-            Self::Attachment(number) => of(number, 55),
-            Self::BusLink(_, number) => of(number, 56),
+            Self::Attachment(number) => of(number, 56),
+            Self::BusLink(_, number) => of(number, 57),
             Self::Bus(bus) => on(bus),
             Self::BusDevices(bus) => on(bus) + 1,
         }

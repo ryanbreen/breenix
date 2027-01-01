@@ -7,6 +7,8 @@ pub(super) struct Identify {
     pub alignment_offset: Option<u16>,
     pub flush_ext: bool,
     pub serial: [u8; 20],
+    /// Words 23 to 26: of its firmware.
+    pub revision: [u8; 8],
     /// Words 27 to 46.
     pub model: [u8; 40],
     /// Word 217: how fast it turns.
@@ -58,6 +60,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Identify, &'static str> {
         alignment_offset,
         flush_ext: commands & (1 << 13) != 0,
         serial: data[20..40].try_into().unwrap(),
+        revision: data[46..54].try_into().unwrap(),
         model: data[54..94].try_into().unwrap(),
         rate: word(217),
     })

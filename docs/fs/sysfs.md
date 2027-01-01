@@ -19,7 +19,7 @@ every other file 0444. A figure that the kernel does not know has no file, as on
 | `devices/system/cpu/kernel_max` | The highest CPU number the kernel can address |
 | `devices/system/cpu/cpuN/` | One directory for each present CPU |
 | `devices/system/cpu/cpuN/online` | `1` or `0`, for CPU 1 and up; cpu0 has no such file, as on a Linux x86-64 host |
-| `devices/system/cpu/cpuN/topology/` | `core_id`, `physical_package_id`, `cluster_id`, `die_id`, and the lists and masks of the CPUs that share each, from CPUID or from ACPI's PPTT and MPIDR_EL1. There is none for a CPU that is off line |
+| `devices/system/cpu/cpuN/topology/` | `core_id`, `physical_package_id`, `cluster_id`, and the lists and masks of the CPUs that share each, from CPUID or from MPIDR_EL1. A cluster is, as on Linux, the CPUs that share a second-level cache on x86-64, and the package on ARM64. There is none for a CPU that is off line |
 | `devices/system/cpu/cpuN/cache/indexN/` | One directory for each cache: `level`, `type`, `size`, `coherency_line_size`, `number_of_sets`, `ways_of_associativity`, and who shares it, from CPUID leaf 4 or CTR_EL0 and CCSIDR_EL1. A file whose figure is not known is absent |
 | `devices/system/memory/block_size_bytes` | The block size in bare hexadecimal: `8000000` (128 MiB, a Breenix choice) |
 | `devices/system/memory/memoryN/` | One directory for each 128 MiB block holding usable RAM; N is the block's start address divided by the block size |

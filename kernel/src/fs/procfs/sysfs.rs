@@ -148,6 +148,7 @@ impl Facts for Live {
                     turns: about.turns,
                     vendor: about.vendor(),
                     model: about.model(),
+                    revision: about.revision(),
                     serial: about.serial(),
                 }),
                 sequence: listed.sequence,

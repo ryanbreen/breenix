@@ -27,6 +27,7 @@ pub fn devices(each: &mut dyn FnMut(&BlockDevice<'_>)) {
             turns: Some(true),
             vendor: "",
             model: "Fast Disk 1",
+            revision: "1.07",
             serial: "S-7",
         }),
         sequence: u64::from(number.major),
@@ -108,8 +109,9 @@ fn a_device_has_the_files_that_are_true_of_it() {
     // What the disk does not say has no file.
     assert!(!list("/sys/devices/block/loop3/queue", &facts).contains(&"rotational".into()));
     assert_eq!([read(&format!("{disk}/serial"), &facts), read(&format!("{disk}/diskseq"), &facts)], ["S-7", "8\n"]);
-    assert_eq!(list(&format!("{disk}/device"), &facts), ["subsystem", "model"]);
+    assert_eq!(list(&format!("{disk}/device"), &facts), ["subsystem", "model", "rev"]);
     assert_eq!(read(&format!("{disk}/device/model"), &facts), "Fast Disk 1\n");
+    assert_eq!(read(&format!("{disk}/device/rev"), &facts), "1.07\n");
     let attached = "/sys/devices/block/loop3/loop";
     let names = list(attached, &facts);
     assert_eq!(names, ["backing_file", "offset", "sizelimit", "autoclear", "partscan", "dio"]);
