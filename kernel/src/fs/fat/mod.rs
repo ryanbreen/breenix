@@ -1377,7 +1377,7 @@ impl FileSystem for Fat {
                 return Ok(());
             }
             let directory = |attrs: NodeAttrs| attrs.kind == NodeKind::Directory;
-            if directory(source_attrs) && state.within(to_dir, source) {
+            if directory(source_attrs) && from_dir != to_dir && state.within(to_dir, source) {
                 return Err(Errno(EINVAL));
             }
             state.moved.try_reserve(2).map_err(no_memory)?;
@@ -1387,7 +1387,7 @@ impl FileSystem for Fat {
             }
             match (victim, victim_attrs) {
                 (Some(victim), Some(attrs)) if mode == RenameMode::Exchange => {
-                    if directory(attrs) && state.within(from_dir, victim) {
+                    if directory(attrs) && from_dir != to_dir && state.within(from_dir, victim) {
                         return Err(Errno(EINVAL));
                     }
                     state.exchange(source, victim)?;
@@ -1745,9 +1745,14 @@ impl Fat {
         let node = state.node(ino)?;
         if let Some(map) = node.map.as_ref().filter(|_| node.is_directory() && node.is_held()) {
             let parent = state.node(dir)?;
-            parent.live.opens.fetch_add(1, Ordering::SeqCst);
-            let hold = Arc::try_new(Handle { live: parent.live.clone(), counts: true }).ok();
-            if let Some(from) = hold.and_then(|hold| RemovedFrom::new(dir, parent.incarnation, name, Some(hold))) {
+            let hold: Option<Arc<dyn core::any::Any + Send + Sync>> =
+                if parent.map.as_ref().is_none_or(|above| map.keeps_above(above)) {
+                    parent.live.opens.fetch_add(1, Ordering::SeqCst);
+                    Arc::try_new(Handle { live: parent.live.clone(), counts: true }).ok().map(|hold| hold as _)
+                } else {
+                    None
+                };
+            if let Some(from) = RemovedFrom::new(dir, parent.incarnation, name, hold) {
                 map.set_removed(from);
             }
         }

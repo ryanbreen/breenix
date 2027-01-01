@@ -60,7 +60,7 @@ pub mod namei {
         Absent { mount: Mount },
     }
     pub struct Resolved<P> {
-        pub path: P,
+        pub name: P,
         pub target: Target,
         pub virtual_absent: bool,
     }
@@ -157,7 +157,7 @@ mod dispatch {
         let mut fsids = Vec::new();
         for (path, id, target, magic) in &mounts {
             let resolved = Resolved {
-                path: path.as_bytes().to_vec(),
+                name: path.as_bytes().to_vec(),
                 target: *target,
                 virtual_absent: false,
             };

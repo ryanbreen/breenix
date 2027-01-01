@@ -16,7 +16,7 @@ use crate::fs::namei;
 use crate::fs::native_namei as namei;
 use crate::fs::tmpfs::Tmpfs;
 use crate::fs::vfs::{
-    device_number, held_names,
+    device_number,
     mount_request::tmpfs_options,
     mount_table::{below, InodeKey, MountPin},
     mountinfo::{device_numbers, out_of_memory, push_line, Line, Text},
@@ -45,7 +45,8 @@ pub fn claim_cover<P: AsRef<[u8]>>(point: &namei::Resolved<P>) -> Result<(InodeK
 
 /// A directory that something is about to be mounted on.
 pub struct Place {
-    /// Its physical absolute pathname.
+    /// Its physical absolute pathname, or its name alone where that is too long
+    /// (`namei::Resolved::mount_path`).
     pub path: Vec<u8>,
     pub cover: InodeKey,
     pub parent: InodeKey,
@@ -163,7 +164,8 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place, recursive: bool) -> Res
     entry.subtree = true;
     entry.staged = source.staged;
     entry.custody = Some(Arc::try_new((place.custody, held)).map_err(out_of_memory)?);
-    registry::register_tree(entry, from, &below)?;
+    // A directory that a rename takes out of it from now on is told of (`leaves_part`).
+    namei::between_renames(|| registry::register_tree(entry, from, &below))?;
     drop((place.claim, place.on, shown));
     Ok(())
 }
@@ -256,17 +258,8 @@ pub fn bind_object(object: Arc<dyn registry::Pinned>, device: u64, place: Place)
 
 /// Move mount `id` to `place` (mount(2), MS_MOVE).
 pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
-    let mut to = Vec::new();
-    to.try_reserve_exact(place.path.len()).map_err(out_of_memory)?;
-    to.extend_from_slice(&place.path);
-    let from = registry::mount_point(id)?;
     registry::relocate(id, place.path, place.cover, place.parent, Some(place.custody))?;
     drop((place.claim, place.on));
-    // The names proc_pid_fd(5) shows for files open below it. They are
-    // pathnames of the initial namespace.
-    if let (Some(from), Some(registry::INITIAL)) = (from, registry::space_of(id)) {
-        held_names::renamed(id, 0, true, &from, &to, 0);
-    }
     Ok(())
 }
 
@@ -324,7 +317,12 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 device = device_number(row.storage, row.root);
                 // Only the name of another directory is on the disk.
                 if !row.whole {
-                    (root, _) = names::path_from(fs.root()?, &fs.open(row.root)?)?;
+                    let node = fs.open(row.root)?;
+                    root = match names::path_from(fs.root()?, &node) {
+                        Ok((path, _)) => path,
+                        Err(Errno(ENAMETOOLONG)) => names::unreachable(&names::parent_name(&node)?.1)?,
+                        Err(error) => return Err(error),
+                    };
                 }
                 read_only = fs.failure().is_some() || fs.shows_read_only()?;
                 core::fmt::Write::write_str(&mut options, crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()))
@@ -393,14 +391,16 @@ mod entry {
         let (cover, claim) = claim_cover(&point)?;
         drop(point.take_use());
         onto(cover.0, cred)?;
-        let mut parent_path = raw;
-        parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
-        parent_path.extend_from_slice(b"/..");
-        let parent = resolve_at(AT_FDCWD, &parent_path, true, cred)?;
-        let Target::Inode { mount: parent_mount, ino: parent_ino, .. } = parent.target else {
-            return Err(EBUSY as u64);
-        };
-        Ok((point, cover, (parent_mount.0, parent_ino), claim))
+        let parent = above(&point, cred)?.ok_or(EBUSY as u64)?;
+        Ok((point, cover, parent, claim))
+    }
+
+    /// The directory above the directory `point`, if it is the kernel's.
+    fn above(point: &namei::Resolved<Vec<u8>>, cred: &Credentials) -> Result<Option<InodeKey>, u64> {
+        match namei::resolve_from(b"..", true, Some(namei::working_dir(point)?), cred)?.target {
+            Target::Inode { mount, ino, .. } => Ok(Some((mount.0, ino))),
+            _ => Ok(None),
+        }
     }
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {
@@ -439,9 +439,7 @@ mod entry {
         parent: InodeKey,
         claim: Option<registry::Claim>,
     ) -> Result<Place, u64> {
-        let mut path = Vec::new();
-        path.try_reserve_exact(point.path.len()).map_err(|_| ENOMEM as u64)?;
-        path.extend_from_slice(&point.path);
+        let path = point.mount_path()?;
         let on = if claim.is_none() { Some(registry::pin(cover.0)?) } else { None };
         // Which this place has now, and the new mount does not keep.
         drop(point.take_use());
@@ -462,17 +460,11 @@ mod entry {
             _ => return Err(EINVAL as u64),
         };
         onto(mount, cred)?;
-        // The directory that holds the file, by the pathname given, or by the
-        // file's own when that one is a link to it.
-        let named = |path: &[u8]| {
-            let entry = namei::resolve_rename_from(path, None, cred)?;
-            let same = matches!(entry.target, Target::Inode { mount: at, ino: found, .. } if (at.0, found) == (mount, ino));
-            Ok::<_, u64>(entry.entry_dir().filter(|_| same).map(|dir| (mount, dir.ino)))
-        };
-        let parent = match named(&raw)? {
-            Some(parent) => parent,
-            None => named(&point.path)?.ok_or(EINVAL as u64)?,
-        };
+        // The directory that the walk found the file in.
+        if point.parent == 0 {
+            return Err(EINVAL as u64);
+        }
+        let parent = (mount, point.parent);
         let claim = registry::mounting(mount, ino)?;
         placed(point, (mount, ino), parent, Some(claim))
     }
@@ -605,13 +597,7 @@ mod entry {
             ((mount.0, ino), (mount.0, ino), None)
         } else {
             let (cover, claim) = claim_cover(&old)?;
-            let mut above = userptr::copy_path_bytes_from_user(put_old)?;
-            above.try_reserve(3).map_err(|_| ENOMEM as u64)?;
-            above.extend_from_slice(b"/..");
-            let Target::Inode { mount, ino, .. } = resolve_at(AT_FDCWD, &above, true, cred)?.target else {
-                return Err(EINVAL as u64);
-            };
-            (cover, (mount.0, ino), Some(claim))
+            (cover, above(&old, cred)?.ok_or(EINVAL as u64)?, Some(claim))
         };
         let mut place = placed(old, cover, parent, claim)?;
         if cover == parent {

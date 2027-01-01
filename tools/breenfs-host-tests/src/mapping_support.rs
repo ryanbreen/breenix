@@ -42,6 +42,7 @@ struct MapShared {
     last_change: AtomicU64,
     wb_err: AtomicU64,
     removed: spin::Once<Box<RemovedFrom>>,
+    kept_by: AtomicU32,
 }
 struct MapInner {
     mapped_size: u64,
@@ -422,6 +423,7 @@ impl MapState {
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
                 removed: spin::Once::new(),
+                kept_by: AtomicU32::new(0),
                 wb_err: AtomicU64::new(0),
             }).map_err(|_| Errno(crate::syscall_errno::ENOMEM))?;
         // As production `MapState::new` does: the pages' descriptors name the

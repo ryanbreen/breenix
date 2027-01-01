@@ -144,6 +144,9 @@ use fs::vfs::{SetAttr, Timestamp};
 pub mod attributes;
 #[path = "../../../kernel/src/fs/vfs/held_names.rs"]
 pub mod held_names;
+pub mod names {
+    pub const PATH_MAX: usize = 4096;
+}
 // The production mount state an open description holds (`FileDescriptor::mount`);
 // the table's lookups have their own tests in vfs-host-tests.
 #[allow(dead_code)]

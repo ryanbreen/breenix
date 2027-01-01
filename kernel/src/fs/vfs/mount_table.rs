@@ -243,6 +243,8 @@ pub struct Entry<B> {
     pub bind: Option<InodeKey>,
     /// Made by mount(2)'s MS_BIND.
     pub subtree: bool,
+    /// It shows a part of a filesystem, and a rename may have taken a directory out of it.
+    pub strays: bool,
     /// It shows the staged root volume of a filesystem that other mounts show too, which
     /// ends with the last mount of its own.
     pub staged: bool,
@@ -299,6 +301,7 @@ impl<B> Entry<B> {
             parent,
             bind: None,
             subtree: false,
+            strays: false,
             staged: false,
             source: Vec::new(),
             generation: Vec::new(),
@@ -434,6 +437,7 @@ impl<B> Entry<B> {
             parent: self.parent,
             bind: Some(self.bind.unwrap_or((self.id, self.root))),
             subtree: self.subtree,
+            strays: self.strays,
             staged: self.staged,
             source: copy_bytes(&self.source)?,
             generation: copy_bytes(&self.generation)?,
@@ -951,6 +955,12 @@ impl<B> MountTable<B> {
 
     pub fn iter(&self) -> impl Iterator<Item = &Entry<B>> {
         self.entries.iter()
+    }
+    /// Set `strays` of each mount that is `chosen`.
+    pub fn let_stray(&mut self, chosen: impl Fn(&Entry<B>) -> bool) {
+        for entry in &mut self.entries {
+            entry.strays |= chosen(entry);
+        }
     }
     pub fn get(&self, id: usize) -> Option<&Entry<B>> {
         self.entries.iter().find(|m| m.id == id)

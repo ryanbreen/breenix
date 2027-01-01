@@ -86,14 +86,14 @@ fn a_chroot_slows_no_other_process_and_shares_no_answer() {
         assert_eq!(cached(b"/a/d/leaf", &own()), Some(inside.0), "a chroot elsewhere slowed this process");
         assert_eq!((cached(b"/d/leaf", &own()), cached(b"/leaf", &own())), (Some(outside.0), Some(outside.1)));
         assert_eq!(cost(), before, "a chroot elsewhere made this process's open longer");
-        assert_eq!(resolve_from(b"/a/d/leaf", true, None, &own()).unwrap().path, b"/a/d/leaf");
+        assert_eq!(resolve_from(b"/a/d/leaf", true, None, &own()).unwrap().whole_path().unwrap(), b"/a/d/leaf");
         let free = become_process(jailed.share());
         // The one in /a.
         assert_eq!((cached(b"/d/leaf", &own()), cached(b"/leaf", &own())), (Some(inside.0), Some(inside.1)));
         assert_eq!(cached(b"/a/d/leaf", &own()), None);
         assert_eq!(stat(b"/a/d/leaf", &own()), Err(ENOENT as u64));
         let found = resolve_from(b"/d/leaf", true, None, &own()).unwrap();
-        assert_eq!(found.path, b"/a/d/leaf", "the pathname from the root of the mount tree");
+        assert_eq!(found.whole_path().unwrap(), b"/a/d/leaf", "the pathname from the root of the mount tree");
         assert_eq!(opened(b"/d/leaf", &own()), Ok((tree.root, inside.0)));
         become_process(free);
     }
@@ -367,7 +367,7 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
         assert_eq!(cached(path, &own()), Some(ino), "{name}: no fast lookup through this mount");
         let ((found, shown), reads) = registry::acquisition_test::count(|| {
             let found = resolve_from(path, true, None, &own()).unwrap();
-            (found.mount().unwrap().0, found.path)
+            (found.mount().unwrap().0, found.whole_path().unwrap())
         });
         // One question, and the use of a mount other than the root's.
         assert_eq!((found, shown.as_slice(), reads), (mount, path, 1 + u64::from(mount != tree.root)), "{name}");

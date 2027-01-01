@@ -354,7 +354,7 @@ fn open_name(
     r: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>,
     ino: u64,
 ) -> Result<Option<alloc::sync::Arc<HeldName>>, crate::fs::errno::Errno> {
-    r.mount().map(|mount| HeldName::new(mount.0, ino, &r.path, r.parent)).transpose()
+    r.mount().zip(r.device()).map(|(mount, device)| HeldName::new(mount.0, device, ino, r.parent, r.final_name())).transpose()
 }
 
 /// The regular file `path` names, open to read and write, for swapon(2) and
@@ -678,7 +678,7 @@ fn open_from(
                 return SyscallResult::Err(errno);
             }
             if flags & O_PATH != 0 {
-                let Ok(path) = String::from_utf8(resolved.path) else {
+                let Ok(path) = String::from_utf8(resolved.name) else {
                     return SyscallResult::Err(ENOENT as u64);
                 };
                 return match PathFile::lookup(path) {
@@ -717,7 +717,7 @@ fn open_from(
                 Err(errno) => return SyscallResult::Err(errno),
             };
             if node == 0 && resolved.trailing_slash { return SyscallResult::Err(ENOENT as u64); }
-            let name = resolved.path.rsplit(|b| *b == b'/').find(|n| !n.is_empty()).unwrap_or(&[]);
+            let name = resolved.final_name();
             let prepared = match FileDescriptor::prepare_open(flags) {
                 Ok(entry) => entry,
                 Err(errno) => return SyscallResult::Err(errno),
@@ -830,7 +830,7 @@ fn open_from(
             crate::profile::note_name(node.mount, node.ino, &raw);
         }
         let name = match resolved.mount().filter(|_| is_reg) {
-            Some(mount) => match HeldName::owned(mount.0, node.ino, resolved.path, resolved.parent) {
+            Some(mount) => match HeldName::owned(mount.0, node.mount, node.ino, resolved.parent, resolved.name) {
                 Ok(name) => Some(name),
                 Err(e) => return SyscallResult::Err(e.into()),
             },
@@ -1998,10 +1998,14 @@ fn remove_entry(
         };
         match removed.and_then(|()| settle_names(&parent, None)) {
             Err(Errno(super::errno::EAGAIN)) => continue,
-            Ok(()) if notify::wanted(notify::ANY) => {
-                if let Some(mount) = resolved.mount() {
-                    held_names::removed(mount.0, victim.ino, &resolved.path);
+            Ok(()) if directory || notify::wanted(notify::ANY) => {
+                if directory {
+                    held_names::folder_removed(parent.mount, victim.ino, parent.ino, resolved.final_name());
                 }
+                if !notify::wanted(notify::ANY) {
+                    return Ok(());
+                }
+                held_names::removed(parent.mount, victim.ino, parent.ino, resolved.final_name());
                 if let Some(watched) = watched {
                     watched.lost_name(directory);
                 }
@@ -2075,7 +2079,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     ) {
         return result;
     }
-    log::debug!("sys_rename: old={}, new={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
+    log::debug!("sys_rename: old={}, new={}", String::from_utf8_lossy(&old.name), String::from_utf8_lossy(&new.name));
 
     for operand in [&old, &new] {
         match operand.final_part {
@@ -2148,6 +2152,11 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
             let moved: Option<((u64, bool), Option<(u64, bool)>)> = moved.get();
             moved.is_some_and(|((_, directory), other)| directory || other.is_some_and(|(_, directory)| directory))
         };
+        // Whether a directory can go from one to the other, as the walks found the two.
+        let folder = |name: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>| {
+            matches!(name.target, Target::Inode { file_type: NodeKind::Directory, .. })
+        };
+        let crosses = core::cell::Cell::new(old_dir.ino != new_dir.ino && (folder(&old) || exchange && folder(&new)));
         let edit = || crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
                 super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs), acls.of(&parent)?)
@@ -2178,6 +2187,11 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 if slash {
                     return Err(Errno(super::errno::ENOTDIR));
                 }
+                // Another entry has taken the name since. `renaming` is told of it first.
+                if old_dir.ino != new_dir.ino && !crosses.get() && (!not_dir(&source) || exchange && victim.as_ref().is_some_and(|v| !not_dir(v))) {
+                    crosses.set(true);
+                    return Err(Errno(super::errno::EAGAIN));
+                }
                 let same = victim.is_some_and(|v| v.ino == source.ino);
                 if let Some(victim) = victim.filter(|_| !same && !exchange) {
                     crate::fs::vfs::swap_files::may_unlink(old_dir.mount, victim.ino)?;
@@ -2187,7 +2201,12 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 taken.set(victim.filter(|_| !exchange).map(|v| (v.ino, v.kind == NodeKind::Directory)));
                 Ok(())
             }));
-        crate::fs::namei::renaming(edit, moves)?;
+        let known = crosses.get();
+        let between = || crosses.get().then(|| [&*old_dir, &*new_dir]);
+        match crate::fs::namei::renaming(between(), edit, moves) {
+            Err(Errno(super::errno::EAGAIN)) if known != crosses.get() => crate::fs::namei::renaming(between(), edit, moves)?,
+            renamed => renamed?,
+        }
         settle_names(&old_dir, None)?;
         if new_dir.ino != old_dir.ino {
             settle_names(&new_dir, None)?;
@@ -2201,19 +2220,28 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
             let sides = [&old_dir, &new_dir].map(|dir| notify::Key::inode(device, dir.ino));
             let from = notify::Side(sides[0], old.final_name());
             let to = notify::Side(sides[1], new.final_name());
+            let names = [(old_dir.ino, old.final_name()), (new_dir.ino, new.final_name())];
+            let renamed = |(ino, directory): (u64, bool), from, to| {
+                if !directory {
+                    held_names::renamed(device, ino, from, to);
+                }
+            };
             match moved.get() {
                 Some((source, Some(other))) => {
-                    held_names::exchanged(mount.0, source, other, &old.path, &new.path, [old_dir.ino, new_dir.ino]);
+                    renamed(source, names[0], names[1]);
+                    renamed(other, names[1], names[0]);
                     if told {
                         notify::renamed(&from, &to, notify::Key::inode(device, source.0), source.1, || {});
                         notify::renamed(&to, &from, notify::Key::inode(device, other.0), other.1, || {});
                     }
                 }
                 Some(((ino, directory), None)) => {
-                    if let (true, Some((victim, _))) = (told, taken.get()) {
-                        held_names::removed(mount.0, victim, &new.path);
+                    match taken.get() {
+                        Some((victim, true)) => held_names::folder_removed(device, victim, names[1].0, names[1].1),
+                        Some((victim, false)) if told => held_names::removed(device, victim, names[1].0, names[1].1),
+                        _ => {}
                     }
-                    held_names::renamed(mount.0, ino, directory, &old.path, &new.path, new_dir.ino);
+                    renamed((ino, directory), names[0], names[1]);
                     if told {
                         // The file whose name was taken is let go after the move is told.
                         notify::renamed(&from, &to, notify::Key::inode(device, ino), directory, || {
@@ -2268,7 +2296,7 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_RMD_RESOLVE);
 
-    log::debug!("sys_rmdir: path={}", String::from_utf8_lossy(&resolved.path));
+    log::debug!("sys_rmdir: path={}", String::from_utf8_lossy(&resolved.name));
 
     match resolved.final_part {
         FinalPart::SelfDir => return SyscallResult::Err(EINVAL as u64),
@@ -2306,7 +2334,7 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
         Ok(()) => {
             log::debug!(
                 "sys_rmdir: successfully removed directory {}",
-                String::from_utf8_lossy(&resolved.path)
+                String::from_utf8_lossy(&resolved.name)
             );
             drop(resolved);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -2359,7 +2387,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     if let Some(result) = crate::ipc::shmem::link_path(old.virtual_path().unwrap_or(""), new.virtual_path().unwrap_or("")) {
         return result;
     }
-    log::debug!("sys_link: oldpath={}, newpath={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
+    log::debug!("sys_link: oldpath={}, newpath={}", String::from_utf8_lossy(&old.name), String::from_utf8_lossy(&new.name));
 
     let mount = match old.target {
         Target::Absent { .. } | Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
@@ -2415,16 +2443,16 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
             }
             log::debug!(
                 "sys_link: successfully created hard link {} -> {}",
-                String::from_utf8_lossy(&new.path),
-                String::from_utf8_lossy(&old.path)
+                String::from_utf8_lossy(&new.name),
+                String::from_utf8_lossy(&old.name)
             );
             SyscallResult::Ok(0)
         }
         Err(e) => {
             log::debug!(
                 "sys_link: {} -> {} failed: errno={}",
-                String::from_utf8_lossy(&new.path),
-                String::from_utf8_lossy(&old.path),
+                String::from_utf8_lossy(&new.name),
+                String::from_utf8_lossy(&old.name),
                 e.0
             );
             SyscallResult::Err(e.into())
@@ -2587,7 +2615,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     log::debug!(
         "sys_symlink: target={}, linkpath={}",
         String::from_utf8_lossy(&target_str),
-        String::from_utf8_lossy(&link.path)
+        String::from_utf8_lossy(&link.name)
     );
 
     if link.final_part != FinalPart::Name {
@@ -2629,7 +2657,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
             tell_created(&link, false);
             log::debug!(
                 "sys_symlink: successfully created symlink {} -> {}",
-                String::from_utf8_lossy(&link.path),
+                String::from_utf8_lossy(&link.name),
                 String::from_utf8_lossy(&target_str)
             );
             SyscallResult::Ok(0)
@@ -2637,7 +2665,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         Err(e) => {
             log::debug!(
                 "sys_symlink: {} -> {} failed: errno={}",
-                String::from_utf8_lossy(&link.path),
+                String::from_utf8_lossy(&link.name),
                 String::from_utf8_lossy(&target_str),
                 e.0
             );
@@ -2719,11 +2747,11 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
     }
     let resolved = super::metadata::resolve_at(dirfd, path, false, &current_file_credentials()?)?;
     match resolved.target {
-        Target::Virtual if resolved.path.starts_with(b"/dev/") => {
+        Target::Virtual if resolved.name.starts_with(b"/dev/") => {
             crate::fs::devfs::links::target(resolved.virtual_path().unwrap_or(""))
                 .unwrap_or(Err(EINVAL as u64))
         }
-        Target::Virtual if resolved.path.starts_with(b"/proc/") || resolved.path.starts_with(b"/sys/") => {
+        Target::Virtual if resolved.name.starts_with(b"/proc/") || resolved.name.starts_with(b"/sys/") => {
             crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""), resolved.virtual_mount)
         }
         Target::Inode { mount, ino, file_type: NodeKind::Symlink } => {
@@ -5221,8 +5249,8 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
         Target::Absent { .. } => Err(super::errno::ENOENT as u64),
         Target::Virtual if resolved.virtual_absent => Err(super::errno::ENOENT as u64),
         Target::Virtual => mounted_virtual_statfs(
-            core::str::from_utf8(&resolved.path).map_err(|_| super::errno::ENOENT as u64)?,
-            virtual_magic(&resolved.path),
+            core::str::from_utf8(&resolved.name).map_err(|_| super::errno::ENOENT as u64)?,
+            virtual_magic(&resolved.name),
         ),
     }
 }

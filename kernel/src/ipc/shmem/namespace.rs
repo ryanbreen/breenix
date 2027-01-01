@@ -41,13 +41,12 @@ fn component(path: &str) -> Option<Result<&str, u64>> {
         Ok(name)
     })
 }
-/// The mount and the folder that a name of /dev/shm has in `held_names`, where a
-/// path is the name alone.
+/// The filesystem and the folder that a name of /dev/shm has in `held_names`.
 const NAMES: usize = usize::MAX;
 const FOLDER: u64 = 0x1000;
 
 fn held_name(object: &ShmObject, name: &str) -> Result<Arc<HeldName>, u64> {
-    HeldName::new(NAMES, object.ino(), name.as_bytes(), FOLDER).map_err(u64::from)
+    HeldName::new(NAMES, NAMES, object.ino(), FOLDER, name.as_bytes()).map_err(u64::from)
 }
 fn device() -> u64 {
     crate::fs::vfs::mount::find_mount("/dev")
@@ -672,7 +671,7 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
                 return Err(errno::EPERM as u64);
             }
             object.unlink();
-            held_names::removed(NAMES, object.ino(), name.as_bytes());
+            held_names::removed(NAMES, object.ino(), FOLDER, name.as_bytes());
             names.remove(index).object
         };
         if notify::wanted(notify::ANY) {
@@ -975,10 +974,10 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
             let object = names[from].object.clone();
             let over = target.map(|to| {
                 names[to].object.unlink();
-                held_names::removed(NAMES, names[to].object.ino(), new.as_bytes());
+                held_names::removed(NAMES, names[to].object.ino(), FOLDER, new.as_bytes());
                 names.remove(to).object
             });
-            held_names::renamed(NAMES, object.ino(), false, old.as_bytes(), new.as_bytes(), FOLDER);
+            held_names::renamed(NAMES, object.ino(), (FOLDER, old.as_bytes()), (FOLDER, new.as_bytes()));
             (object, over)
         };
         if notify::wanted(notify::ANY) {

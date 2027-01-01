@@ -396,7 +396,8 @@ fn explicit_covers(path: &str) -> Result<(Option<InodeKey>, Option<InodeKey>), E
         return Ok((None, None));
     }
     let point = resolve(path, false).map_err(|error| Errno(error as i32))?;
-    if point.path != path || point.is_mount_point() {
+    let whole = point.whole_path().map_err(|error| Errno(error as i32))?;
+    if whole != path.as_bytes() || point.is_mount_point() {
         return Err(Errno(EBUSY));
     }
     working_dir(&point).map_err(|error| Errno(error as i32))?;

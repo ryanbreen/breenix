@@ -279,6 +279,19 @@ pub fn attachment(id: usize) -> Option<Attachment> {
     Some(Attachment::On(entry.parent?, entry.name().to_vec()))
 }
 
+/// Whether mount `id`, or one that it is stacked on, covers the directory `on`.
+pub fn covers(id: usize, on: InodeKey) -> bool {
+    let table = mount_table();
+    let mut entry = table.get(id);
+    while let Some(at) = entry {
+        if at.cover == Some(on) {
+            return true;
+        }
+        entry = table.stacked_on(at);
+    }
+    false
+}
+
 /// The root directory of mount namespace `space`.
 pub fn root_of(space: usize) -> Option<InodeKey> {
     mount_table().root(space).map(|entry| (entry.id, entry.root))
@@ -663,6 +676,11 @@ impl NamespaceView {
         self.space
     }
 
+    /// The mount namespace that shows mount `id`.
+    pub fn space_of(&self, id: usize) -> Option<usize> {
+        if !self.live && id == self.mount { Some(self.space) } else { space_of(id) }
+    }
+
     /// The namespace root's mount and root inode (`usize::MAX` and 0 with no
     /// `/` entry): copied, or for the live view read as `root_of` reads them.
     pub fn root(&self) -> (usize, u64) {
@@ -728,11 +746,6 @@ impl NamespaceView {
     pub fn virtual_parent(&self, ino: u64) -> bool {
         !self.complete
             || self.virtuals[..self.virtual_count].iter().any(|((_, at), ..)| *at == ino)
-    }
-
-    /// As `covered_parent(id)`, from the live table.
-    pub fn covered_parent(&self, id: usize) -> Option<InodeKey> {
-        covered_parent(id)
     }
 
     /// The table has changed since the copy (a lock-free load). The live view
@@ -1179,6 +1192,62 @@ pub fn pin_root(id: usize) -> Result<(MountPin, u64), Errno> {
     Ok((entry.pin()?, entry.root))
 }
 
+/// The root directory of a mount, as a step up from a directory on it asks.
+pub struct Top {
+    pub ino: u64,
+    /// A rename may have taken a directory out of what the mount shows (`leaves_part`).
+    pub strays: bool,
+    _on: MountPin,
+}
+
+pub fn top_of(id: usize) -> Result<Top, Errno> {
+    let table = mount_table();
+    let entry = table.get(id).ok_or(Errno(ENOENT))?;
+    Ok(Top { ino: entry.root, strays: entry.strays, _on: entry.pin()? })
+}
+
+/// Whether a mount shows a part only of the filesystem whose files have the `VNode::mount`
+/// `storage` and whose root directory is `top`.
+fn part_of(storage: usize, top: u64) -> impl Fn(&MountPoint) -> bool {
+    move |entry| entry.storage() == storage && entry.root != top && matches!(entry.backend, Backend::Fs(_))
+}
+
+/// Whether a mount shows a part only of the filesystem of `node`.
+pub fn shows_part(node: &crate::fs::vfs::VNode) -> bool {
+    node.filesystem.root().is_ok_and(|top| mount_table().iter().any(part_of(node.mount, top)))
+}
+
+/// A rename is about to take a directory of `fs`, whose files have the `VNode::mount` `storage`,
+/// from the first of `between` to the second, or back. Note the mounts that show one of them
+/// alone: a process can still be in a directory that has left what the mount shows, and `..`
+/// must not lead it on from there. No rename and no such mount is made meanwhile.
+pub fn leaves_part(fs: &dyn FileSystem, storage: usize, between: [u64; 2]) {
+    let Ok(top) = fs.root() else { return };
+    let part = part_of(storage, top);
+    let mut parts = Vec::new();
+    let listed = {
+        let table = mount_table();
+        let shown = || table.iter().filter(|entry| part(entry) && !entry.strays);
+        parts.try_reserve_exact(shown().count()).is_ok_and(|()| {
+            parts.extend(shown().map(|entry| (entry.root, [false; 2])));
+            true
+        })
+    };
+    let climbed = listed && between.iter().enumerate().all(|(side, directory)| {
+        crate::fs::vfs::names::each_above(fs, *directory, |above| {
+            for (_, within) in parts.iter_mut().filter(|(root, _)| *root == above) {
+                within[side] = true;
+            }
+            true
+        }).is_ok()
+    });
+    // What cannot be told apart is taken for a part that the directory leaves.
+    let leaves = |root: u64| {
+        !climbed || parts.iter().any(|(part, [from, to])| *part == root && from != to)
+    };
+    mount_table().let_stray(|entry| part(entry) && leaves(entry.root));
+}
+
 /// How many entries are read-only. The mutation paths take the table's lock
 /// only when there is one.
 static READ_ONLY: AtomicUsize = AtomicUsize::new(0);
@@ -1222,9 +1291,10 @@ pub fn filesystem_writers(id: usize) -> usize {
 /// directory and keep the name they were registered with; in a copy of the
 /// namespace, where pivot_root(2) can move the root below them, that is a name
 /// in the directory that holds it. The answer is empty for a mount that has
-/// gone, or that a rename put out of reach of a pathname.
+/// gone, or that a rename put out of reach of a pathname, and ENAMETOOLONG for
+/// a pathname longer than PATH_MAX.
 pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
-    use crate::syscall::errno::{ENOENT, ENOMEM};
+    use crate::syscall::errno::{ENAMETOOLONG, ENOENT, ENOMEM};
     let mut path: Vec<u8> = Vec::new();
     let mut at = id;
     loop {
@@ -1262,6 +1332,9 @@ pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
             }
         } else if above == b"/" && !path.is_empty() {
             above.clear();
+        }
+        if above.len() + path.len() >= crate::fs::vfs::names::PATH_MAX {
+            return Err(Errno(ENAMETOOLONG));
         }
         above.try_reserve(path.len()).map_err(|_| Errno(ENOMEM))?;
         above.extend_from_slice(&path);
@@ -1355,7 +1428,8 @@ pub struct InfoRow {
 }
 
 /// `f` for each mount of namespace `space`, one after another until one fails, with what
-/// `mount_point` says of it and its filesystem. A mount that is being unmounted, or that goes
+/// `mount_point` says of it, or its last name for a pathname that is too long
+/// (`names::unreachable`), and its filesystem. A mount that is being unmounted, or that goes
 /// meanwhile, is passed over. As with `each_filesystem`, only the filesystem that `f` has is in
 /// use, and none while a name is looked up: what one of them waits for keeps no other from
 /// ending.
@@ -1364,7 +1438,13 @@ pub fn each_mount(
     mut f: impl FnMut(InfoRow, Result<Option<Vec<u8>>, Errno>, Option<&InUse>) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     for row in info_rows(space)? {
-        let point = mount_point(row.id);
+        let point = match mount_point(row.id) {
+            Err(Errno(crate::syscall::errno::ENAMETOOLONG)) => {
+                let name = row.path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+                crate::fs::vfs::names::unreachable(name).map(Some)
+            }
+            point => point,
+        };
         let fs = if row.native { filesystem(row.id).ok() } else { None };
         if row.native && fs.is_none() {
             continue;

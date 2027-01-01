@@ -39,7 +39,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
         _ => Words::Ext(DiskWords::parse(&options, flags.read_only)?),
     };
     let (point, cover, parent, _covering) = cover(raw, cred)?;
-    let path = copy_bytes(&point.path)?;
+    let path = point.mount_path()?;
     let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
     let id = registry::allocate_id()?;
     let entry = |fs: Arc<dyn FileSystem>, root, read_only| {
