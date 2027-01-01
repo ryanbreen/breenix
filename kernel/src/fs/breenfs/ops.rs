@@ -52,6 +52,15 @@ pub fn xattr_edits_for(old: usize, new: usize) -> u64 {
 /// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
 /// `reserve_data`), so a batch's plan fits the room one unit reserves.
 pub(super) const TRIM_BATCH: usize = 16;
+/// The batches the worker's service step tries, largest first: a file of very
+/// many extents goes in large ones while the space lasts, and near the floor
+/// a batch is what a shrink's first one is.
+#[cfg(any(test, target_os = "none", target_os = "breenix"))]
+pub(super) const SERVICE_BATCHES: [usize; 4] = [1000, 250, 60, TRIM_BATCH];
+/// The most items a file may hold for one commit to delete it whole. A larger
+/// one goes in service steps, on any volume, so a commit holds no list that
+/// grows with a file.
+const LARGE_ORPHAN: usize = 8192;
 /// What a commit needs to set ro_compat TRIM (review C2) and the incompat
 /// bits stored inodes need (INODE_FLAGS, POSIX_ACL): whether a trim is
 /// pending in the trees this view indexes, and whether one was pending at
@@ -77,13 +86,16 @@ pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// (DEV-261(3)). On a volume holding more than one ROOT neither kind is
 /// reclaimed until a publication prices its whole deletion and that fits
 /// (DEV-266(2)). One map holds the three former sets, so opening or closing
-/// an orphan flips a flag without allocating (DEV-88(1)).
+/// an orphan flips a flag without allocating (DEV-88(1)). `large`: found to
+/// hold more than LARGE_ORPHAN items, so service steps delete it on any
+/// volume and no commit takes it whole.
 #[derive(Clone, Copy, Debug, Default)]
 struct Orphan {
     work: bool,
     unvalidated: bool,
     service: bool,
     deferred: bool,
+    large: bool,
 }
 /// The most items one `reclaim_run` batch deletes, which bounds the run's
 /// key and extent lists.
@@ -102,6 +114,9 @@ struct OrphanRun {
     keys: Vec<Key>,
     /// The data references of their EXTENT items.
     extents: Vec<(u64, u64)>,
+    /// The items and references of the orphan under examination.
+    next_keys: Vec<Key>,
+    next_extents: Vec<(u64, u64)>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -223,6 +238,9 @@ const EXTENT_MAPS: usize = 64;
 const TABLE_BYTES: usize = EXTENT_MAPS * core::mem::size_of::<ExtentMap>();
 const _: () = assert!(TABLE_BYTES < EXTENT_MAP_BYTES);
 const CRC_ENTRY: usize = core::mem::size_of::<(u64, Vec<u32>)>();
+/// The EXTENT changes after which an oversized file's extents are counted
+/// again, a count of some 26,000 items.
+const RECOUNT_CHANGES: usize = 4096;
 
 // Host tests refuse the extent-map cache's own allocations one at a time
 // (tools/breenfs-host-tests/src/extent_runs.rs); a scope marks them.
@@ -261,7 +279,11 @@ struct ExtentMap {
     ino: u64,
     // Sorted by offset and non-overlapping; empty when `oversized`.
     extents: Vec<Mapped>,
+    // The file holds more extents than the budget. Its reads look each part
+    // up in the tree (`read_seek`).
     oversized: bool,
+    // The EXTENT changes since `oversized` was found.
+    changes: usize,
     // REF checksums by extent start, sorted by start.
     crcs: Vec<(u64, Vec<u32>)>,
     bytes: usize,
@@ -275,6 +297,16 @@ impl ExtentMaps {
         if let Some(at) = self.maps.iter().position(|map| map.ino == ino) {
             self.bytes -= self.maps.swap_remove(at).bytes;
         }
+    }
+    /// An EXTENT item of `ino` changed. A map is out of date with it. The
+    /// record that a file is oversized stays for a while, so that reads
+    /// between the writes of such a file do not count its extents each time.
+    fn changed(&mut self, ino: u64) {
+        if let Some(map) = self.maps.iter_mut().find(|map| map.ino == ino && map.oversized) {
+            map.changes += 1;
+            if map.changes < RECOUNT_CHANGES { return; }
+        }
+        self.invalidate(ino);
     }
     /// Evict least recently used maps until a new map holding `bytes` fits,
     /// both in the budget and in the table, and reserve the table.
@@ -1051,7 +1083,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
         {
-            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true, ..Orphan::default() })
                 .map_err(|_| Error::ENOMEM)?;
         }
         let mut trims = OrderedMap::new();
@@ -1118,7 +1150,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for (record, _) in orphans {
                 if record.offset >= STAGING_TREE { return Err(Error::EIO); }
                 let ino = record.offset | tag;
-                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true, ..Orphan::default() })
                     .map_err(|_| Error::ENOMEM)?;
             }
             read_trims(&self.txn.view(), root, tag, &mut self.trims)
@@ -1266,7 +1298,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
 
     fn apply(&mut self, ino: u64, key: Key, value: Option<&[u8]>) -> Result<(), Error> {
         if key.item_type == format::EXTENT {
-            self.extent_maps.get_mut().invalidate(ino);
+            self.extent_maps.get_mut().changed(ino);
         }
         let (txn, root) = self.tree_mut(ino);
         match value {
@@ -1330,7 +1362,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                         orphan.deferred |= open;
                     }
                     None => {
-                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: false, deferred: open })
+                        self.orphans.put(ino, Orphan { work: !open, deferred: open, ..Orphan::default() })
                             .map_err(|_| Error::ENOMEM)?;
                     }
                 }
@@ -1904,6 +1936,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn poisoned(&self) -> bool {
         self.txn.poisoned()
     }
+    /// Leave the transaction as an edit that failed after its first change does.
+    #[cfg(test)]
+    pub fn end_midway(&mut self) { self.txn.poison(); }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.
     pub fn snapshot(&mut self, name: &[u8], read_only: bool) -> Result<u64, Error> {
@@ -2122,9 +2157,62 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         paths.shared |= self.may_share_nodes(self.tree_id(ino));
         Ok(paths)
     }
-    /// Read the nodes that `reservation_paths` counts, leaves included.
-    pub fn read_paths(&self, ino: u64) -> Result<(), Error> {
-        Ok(self.txn.read_paths(self.tree(ino).root, ino ^ self.tag(ino))?)
+    /// The key ranges that a batch of at most `items` changes reaches in
+    /// `ino`: its INODE item, and its EXTENT items from the one that covers
+    /// `start` to one past the batch. An `orphan`'s batch may also take the
+    /// items after its last extent, so its range goes on through them. With
+    /// them, how many of `items` there are.
+    fn batch_ranges(&self, ino: u64, start: u64, items: usize, orphan: bool)
+        -> Result<([(Key, Key); 2], usize), Error> {
+        let block = BLOCK_SIZE as u64;
+        let inode = self.inode_key(ino, format::INODE, 0);
+        let lower = self.inode_key(ino, format::EXTENT, start.saturating_sub(255 * block));
+        let mut upper = self.inode_key(ino, if orphan { u8::MAX } else { format::EXTENT }, u64::MAX);
+        let mut found = 0;
+        self.visit(ino, lower, upper, &mut |k, bytes| {
+            preemption_point();
+            if k.item_type == format::EXTENT
+                && k.offset + u64::from(Extent::decode(bytes)?.num_blocks) * block <= start
+            {
+                return Ok(true);
+            }
+            found += 1;
+            if found <= items + 1 { return Ok(true); }
+            upper = k;
+            Ok(false)
+        })?;
+        Ok(([(inode, inode), (lower, upper)], found.min(items)))
+    }
+    /// Read the nodes that `batch_paths` counts for a trim from `start`,
+    /// leaves and their neighbors included.
+    pub fn read_batch(&self, ino: u64, start: u64) -> Result<(), Error> {
+        for (lower, upper) in self.batch_ranges(ino, start, TRIM_BATCH, false)?.0 {
+            btree::read_range_nodes(&self.txn.view(), self.tree(ino).root, lower, upper)?;
+        }
+        Ok(())
+    }
+    /// The COW paths of one batch of at most `items` changes to `ino`'s
+    /// EXTENT items from `start` on, its INODE item included, and how many
+    /// changes there are to make. What the rest of the file holds does not
+    /// count.
+    pub(super) fn batch_paths(&self, ino: u64, start: u64, items: usize, orphan: bool)
+        -> Result<(txn::ReservationPaths, usize), Error> {
+        let mut nodes = 0;
+        let (ranges, found) = self.batch_ranges(ino, start, items, orphan)?;
+        for (lower, upper) in ranges {
+            btree::range_nodes(&self.txn.view(), self.tree(ino).root, lower, upper, self.txn.generation(),
+                &mut |_| { nodes += 1; true })?;
+        }
+        Ok((self.reservation_paths_with(ino, Some(nodes))?, found))
+    }
+    /// `batch_paths` with the paths of the ORPHAN and TRIM items.
+    pub(super) fn trim_paths(&self, ino: u64, start: u64, items: usize, orphan: bool)
+        -> Result<(txn::ReservationPaths, usize), Error> {
+        let (mut paths, found) = self.batch_paths(ino, start, items, orphan)?;
+        paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.checked_add(
+            self.txn.reservation_paths(self.tree(ino).root, ORPHAN_OBJECT, None)?.uncopied_fs_nodes,
+        ).ok_or(Error::ENOSPC)?;
+        Ok((paths, found))
     }
     fn tree_id(&self, ino: u64) -> u64 {
         match self.tag(ino) {
@@ -3215,7 +3303,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // walk each leaf once rather than once per item (DEV-319(3)).
         let mut run = OrphanRun::default();
         let mut cursor = 0;
-        while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
+        while let Some((&ino, &Orphan { work, service, deferred, large, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             if !work { continue; }
@@ -3226,7 +3314,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // either kind only once this publication has priced its whole
             // deletion and that fit, so cleanup cannot fail the commit
             // (DEV-266(2)).
-            if service || deferred { continue; }
+            if service || deferred || large { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let check = crate::profile::Step::enter(crate::profile::CK_OR_CHECK);
@@ -3241,36 +3329,37 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if self.open_inodes.contains(&ino) {
                 if let Some(orphan) = self.orphans.get_mut(&ino) {
-                    *orphan = Orphan { work: false, unvalidated: false, service: false, deferred: true };
+                    *orphan = Orphan { deferred: true, ..Orphan::default() };
                 }
                 continue;
             }
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             drop(check);
-            let items = {
+            let whole = {
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _step = crate::profile::Step::enter(crate::profile::CK_OR_ITEMS);
-                self.range(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX))?
+                self.orphan_items(ino, &mut run.next_keys, &mut run.next_extents)?
             };
+            if !whole {
+                // Too many for one commit: the service's steps delete it.
+                if let Some(orphan) = self.orphans.get_mut(&ino) { orphan.large = true; }
+                continue;
+            }
             // The inode's items, as delete_inode deletes them, its ORPHAN
             // record and a trim still pending on the file, as set_trim
             // deletes it.
             let trim = self.trims.contains_key(&ino);
             let tag = self.tag(ino);
-            let more = items.len() + 1 + usize::from(trim);
+            let more = run.next_keys.len() + 1 + usize::from(trim);
             if !run.inos.is_empty() && (run.tag != tag || run.keys.len() + more > ORPHAN_BATCH) {
                 self.reclaim_run(&mut run)?;
             }
             run.tag = tag;
             run.keys.try_reserve(more).map_err(|_| Error::ENOMEM)?;
             run.inos.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-            for (item, value) in items {
-                if item.item_type == format::EXTENT {
-                    run.extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                    run.extents.push(txn::extent_ref(&value)?);
-                }
-                run.keys.push(item);
-            }
+            run.extents.try_reserve(run.next_extents.len()).map_err(|_| Error::ENOMEM)?;
+            run.keys.append(&mut run.next_keys);
+            run.extents.append(&mut run.next_extents);
             run.keys.push(k);
             if trim {
                 run.keys.push(key(ORPHAN_OBJECT, format::TRIM, ino ^ tag));
@@ -3281,6 +3370,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.reclaim_run(&mut run)?;
         }
         Ok(())
+    }
+    /// List an orphan's items and the data references of its EXTENT items.
+    /// Returns false, with part of them listed, once there are more than
+    /// LARGE_ORPHAN.
+    fn orphan_items(&self, ino: u64, keys: &mut Vec<Key>, extents: &mut Vec<(u64, u64)>) -> Result<bool, Error> {
+        keys.clear();
+        extents.clear();
+        self.visit(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX), &mut |item, value| {
+            preemption_point();
+            if item.item_type == format::EXTENT {
+                extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                extents.push(txn::extent_ref(value)?);
+            }
+            keys.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            keys.push(item);
+            Ok(keys.len() <= LARGE_ORPHAN)
+        })?;
+        Ok(keys.len() <= LARGE_ORPHAN)
     }
     /// Delete a run of one tree's checked orphans (`reclaim_orphans`): their
     /// items in key order as one batch, then their Files records. The run is
@@ -3426,6 +3533,35 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(extents)
     }
+    /// How many of `pages`, page numbers in increasing order, no EXTENT item
+    /// maps. It holds no list of the file's extents, and looks the next page
+    /// up again where a long stretch of extents lies before it.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn unmapped(&self, ino: u64, pages: impl Iterator<Item = u64>) -> Result<u64, Error> {
+        const STRETCH: u64 = 512;
+        let block = BLOCK_SIZE as u64;
+        let mut pages = pages.peekable();
+        let mut unmapped = 0;
+        while let Some(&first) = pages.peek() {
+            let mut ended = true;
+            self.visit(ino, self.inode_key(ino, format::EXTENT, first.saturating_sub(255) * block),
+                self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
+                    preemption_point();
+                    let start = k.offset / block;
+                    let end = start + u64::from(Extent::decode(bytes)?.num_blocks);
+                    while let Some(page) = pages.next_if(|&page| page < end) {
+                        unmapped += u64::from(page < start);
+                    }
+                    ended = pages.peek().is_some_and(|&page| page <= end + STRETCH);
+                    Ok(ended)
+                })?;
+            if ended {
+                // No extent is left: nothing maps the other pages.
+                return Ok(unmapped + pages.count() as u64);
+            }
+        }
+        Ok(unmapped)
+    }
     /// The EXTENT items that map a block of `[start, end)`, in file order,
     /// without visiting the file's other items (review M4). A data REF covers
     /// at most 256 blocks (design 2.4), so an item that reaches `start`
@@ -3550,14 +3686,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if refused {
             return Ok(false);
         }
-        self.decode_extents(ino, &mut extents)?;
-        if extents.len() != wanted {
-            return Err(ReadError::Metadata(Error::EIO));
+        if !oversized {
+            self.decode_extents(ino, &mut extents)?;
+            if extents.len() != wanted {
+                return Err(ReadError::Metadata(Error::EIO));
+            }
         }
         let bytes = extents.capacity() * item;
         // make_room reserved the table and left a free slot: no allocation.
         maps.maps.push(ExtentMap {
-            ino, extents, oversized, crcs: Vec::new(), bytes, used: maps.clock,
+            ino, extents, oversized, changes: 0, crcs: Vec::new(), bytes, used: maps.clock,
         });
         maps.bytes += bytes;
         Ok(!oversized)
@@ -3605,6 +3743,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         )?;
         let upper = self.inode_key(ino, format::EXTENT, runs.end() - 1);
         let mut last = 0;
+        // Neighboring extents are often pieces of one data run.
+        let mut checksums: Option<(u64, Vec<u32>)> = None;
         btree::visit_range(&view, root, start, upper, &mut |key, bytes| {
             preemption_point();
             let m = Mapped::new(key, Extent::decode(bytes).map_err(Error::from)?)?;
@@ -3615,7 +3755,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if let Some(bytes) = self.data.get(&m.extent.phys_start) {
                 runs.private(m, bytes)?;
             } else if runs.wanted(&m).is_some() {
-                runs.push(m, &self.data_crcs(m.extent)?)?;
+                let run = m.extent.phys_start;
+                let crcs = match checksums.take() {
+                    Some((start, crcs)) if start == run => crcs,
+                    _ => self.data_crcs(m.extent)?,
+                };
+                runs.push(m, &crcs)?;
+                checksums = Some((run, crcs));
             }
             Ok(true)
         })
@@ -4093,7 +4239,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn trim(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
         self.staged_whole(|files| {
             files.require_writable()?;
-            files.trim_batch(ino, size).map(|(nblocks, _)| nblocks)
+            files.trim_batch(ino, size, TRIM_BATCH).map(|(nblocks, _)| nblocks)
         })
     }
     /// Plan the first trim and any mapped tail COW without reading file
@@ -4119,15 +4265,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// The next batch of `ino`'s pending trim, with the inode's nblocks
     /// (DEV-97(3)). Returns whether the trim is still pending after it.
     pub fn trim_step(&mut self, ino: u64) -> Result<bool, Error> {
-        self.staged_whole(|files| {
-            files.require_writable()?;
-            let Some(&end) = files.trims.get(&ino) else { return Ok(false) };
-            let mut inode = files.stored_inode(ino)?;
-            let (nblocks, more) = files.trim_batch(ino, end)?;
-            inode.nblocks = nblocks;
-            files.put_inode(ino, inode)?;
-            Ok(more)
-        })
+        self.staged_whole(|files| files.trim_edits(ino, TRIM_BATCH))
+    }
+    fn trim_edits(&mut self, ino: u64, items: usize) -> Result<bool, Error> {
+        self.require_writable()?;
+        let Some(&end) = self.trims.get(&ino) else { return Ok(false) };
+        let mut inode = self.stored_inode(ino)?;
+        let (nblocks, more) = self.trim_batch(ino, end, items)?;
+        inode.nblocks = nblocks;
+        self.put_inode(ino, inode)?;
+        Ok(more)
     }
     /// Whether a file's trim is pending (DEV-97(3)).
     pub fn has_trims(&self) -> bool { !self.trims.is_empty() }
@@ -4157,7 +4304,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if !self.bounded_recovery() { return Ok(owed); }
         for (&ino, orphan) in self.orphans.iter() {
             preemption_point();
-            if !(orphan.work && (orphan.service || orphan.deferred)) { continue; }
+            if !(orphan.work && (orphan.service || orphan.deferred || orphan.large)) { continue; }
             owed.try_reserve(1).map_err(|_| Error::ENOMEM)?;
             owed.push(ino);
         }
@@ -4191,17 +4338,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether `ino` is still one of `owed_orphans`: one map lookup.
     pub fn owes_orphan(&self, ino: u64) -> bool {
         self.bounded_recovery()
-            && self.orphans.get(&ino).is_some_and(|orphan| orphan.work && (orphan.service || orphan.deferred))
+            && self.orphans.get(&ino)
+                .is_some_and(|orphan| orphan.work && (orphan.service || orphan.deferred || orphan.large))
     }
     /// The EXTENT and XATTR items `ino` holds: what its deletion removes, as
-    /// the service's batches count them.
+    /// the service's batches count them. The count ends one past
+    /// LARGE_ORPHAN.
     fn deletion_items(&self, ino: u64) -> Result<u64, Error> {
         let mut items = 0u64;
         for kind in [format::EXTENT, format::XATTR] {
             self.visit(ino, self.inode_key(ino, kind, 0), self.inode_key(ino, kind, u64::MAX), &mut |_, _| {
                 preemption_point();
                 items += 1;
-                Ok(true)
+                Ok(items <= LARGE_ORPHAN as u64)
             })?;
         }
         Ok(items)
@@ -4212,7 +4361,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// service would own on one ROOT, since that service runs only there
     /// (DEV-266(2)).
     fn awaits_pricing(&self, orphan: &Orphan) -> bool {
-        orphan.work && (orphan.deferred || (orphan.service && !self.bounded_recovery()))
+        orphan.work && !orphan.large && (orphan.deferred || (orphan.service && !self.bounded_recovery()))
     }
     /// Whether a writable view holds a closed orphan that waits to be priced.
     pub fn prices_deferred_orphans(&self) -> bool {
@@ -4222,13 +4371,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// XATTR items the inode holds, inode), fewest first: the order in which
     /// pricing takes them into one commit. The items are what the deletion
     /// removes, as the service's batches count them; data blocks leave XATTR
-    /// items out (#3572 review).
-    pub fn deferred_orphans_by_items(&self) -> Result<Vec<(u64, u64)>, Error> {
+    /// items out (#3572 review). One of more than LARGE_ORPHAN items is not
+    /// among them: it goes to the service's steps.
+    pub fn deferred_orphans_by_items(&mut self) -> Result<Vec<(u64, u64)>, Error> {
         let mut order = Vec::new();
-        for (&ino, orphan) in self.orphans.iter() {
+        let mut cursor = 0;
+        while let Some((&ino, &orphan)) = self.orphans.range(cursor..).next() {
+            cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
-            if !self.awaits_pricing(orphan) { continue; }
+            if !self.awaits_pricing(&orphan) { continue; }
             let items = self.deletion_items(ino)?;
+            if items > LARGE_ORPHAN as u64 {
+                if let Some(orphan) = self.orphans.get_mut(&ino) { orphan.large = true; }
+                continue;
+            }
             order.try_reserve(1).map_err(|_| Error::ENOMEM)?;
             order.push((items, ino));
         }
@@ -4258,10 +4414,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
         }
     }
-    /// The first closed orphan the bounded service still owes.
+    /// The first closed orphan the bounded service still owes. On a volume
+    /// holding more than one ROOT it owes only those too large for one commit.
     pub fn next_recovered_orphan(&self) -> Option<u64> {
-        if !self.bounded_recovery() { return None; }
-        self.orphans.iter().find(|(_, orphan)| orphan.work && orphan.service).map(|(&ino, _)| ino)
+        if !self.writable { return None; }
+        let bounded = self.bounded_recovery();
+        self.orphans.iter().find(|(_, orphan)| orphan.work && (orphan.large || (bounded && orphan.service)))
+            .map(|(&ino, _)| ino)
     }
     /// The file of the next publication's service step: a pending trim
     /// first, then an orphan the service owns.
@@ -4272,25 +4431,30 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// publication: one with work whose deletion a release or this
     /// publication's pricing has covered.
     pub fn reclaims_orphans(&self) -> bool {
-        self.orphans.iter().any(|(_, orphan)| orphan.work && !(orphan.service || orphan.deferred))
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(orphan.service || orphan.deferred || orphan.large))
     }
-    /// The COW paths of the next publication's service step: its file's
-    /// items and its TRIM item under the orphan object.
-    pub fn next_trim_paths(&self) -> Result<Option<txn::ReservationPaths>, Error> {
-        self.next_service().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
+    /// The COW paths of the next publication's service step, a batch of
+    /// `items`: the items it reaches in its file, and the file's TRIM item
+    /// under the orphan object; and how many of `items` there are.
+    pub(super) fn next_trim_paths(&self, items: usize) -> Result<Option<(txn::ReservationPaths, usize)>, Error> {
+        self.next_service().map(|ino| {
+            let trim = self.pending_trim(ino);
+            self.trim_paths(ino, trim.unwrap_or(0), items, trim.is_none())
+        }).transpose()
     }
     /// One bounded step of an orphan the service owns (DEV-251(1)): the
     /// orphan is checked as `reclaim_orphans` checks it, then loses at most
-    /// TRIM_BATCH extent items or, once those are gone, TRIM_BATCH xattr
-    /// buckets (DEV-226). A step that finds at most TRIM_BATCH extent and
+    /// `limit` extent items or, once those are gone, `limit` xattr
+    /// buckets (DEV-226). A step that finds at most `limit` extent and
     /// xattr items left removes the inode with them and the ORPHAN record,
-    /// as main's reclaim does: those items, INLINE, TRIM, INODE and ORPHAN
-    /// are the 20 paths R prices for one step. A step records no TRIM item,
+    /// as main's reclaim does: with TRIM_BATCH items, those, INLINE, TRIM,
+    /// INODE, and ORPHAN are the 20 paths R prices for one step. A larger
+    /// batch runs only where the ledger grants it. A step records no TRIM item,
     /// so its cut keeps F7 (#3542 review; checked by recovery_space.rs
     /// `bounded_orphan_service_cuts_check_and_bound_xattr_removal`, and the
     /// one-step reclaim of a small orphan by ops.rs
     /// `namespace_replacement_and_orphan_recovery`).
-    fn recovered_orphan_step(&mut self, ino: u64) -> Result<(), Error> {
+    fn recovered_orphan_step(&mut self, ino: u64, limit: usize) -> Result<(), Error> {
         self.whole(|files| {
             files.require_writable()?;
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ files.tag(ino));
@@ -4302,13 +4466,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if inode.nlink != 0 || inode_kind(inode.mode)? == 2 {
                 return Err(Error::EIO);
             }
-            if !files.fits_one_batch(ino)? {
-                let (nblocks, _, removed) = files.extent_batch(ino, 0)?;
+            if !files.fits_one_batch(ino, limit)? {
+                let (nblocks, _, removed) = files.extent_batch(ino, 0, limit)?;
                 if removed != 0 {
                     inode.nblocks = nblocks;
                     return files.put_inode(ino, inode);
                 }
-                files.xattr_batch(ino)?;
+                files.xattr_batch(ino, limit)?;
                 return Ok(());
             }
             files.set_trim(ino, None)?;
@@ -4318,29 +4482,29 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Ok(())
         })
     }
-    /// Whether `ino` has at most TRIM_BATCH EXTENT and XATTR items together.
-    fn fits_one_batch(&self, ino: u64) -> Result<bool, Error> {
+    /// Whether `ino` has at most `limit` EXTENT and XATTR items together.
+    fn fits_one_batch(&self, ino: u64, limit: usize) -> Result<bool, Error> {
         let mut count = 0;
         for kind in [format::EXTENT, format::XATTR] {
             self.visit(ino, self.inode_key(ino, kind, 0), self.inode_key(ino, kind, u64::MAX), &mut |_, _| {
                 preemption_point();
                 count += 1;
-                Ok(count <= TRIM_BATCH)
+                Ok(count <= limit)
             })?;
-            if count > TRIM_BATCH { return Ok(false); }
+            if count > limit { return Ok(false); }
         }
         Ok(true)
     }
-    /// Remove at most TRIM_BATCH of `ino`'s XATTR buckets, in key order.
+    /// Remove at most `limit` of `ino`'s XATTR buckets, in key order.
     /// Returns how many went.
-    fn xattr_batch(&mut self, ino: u64) -> Result<usize, Error> {
+    fn xattr_batch(&mut self, ino: u64, limit: usize) -> Result<usize, Error> {
         let mut batch = Vec::new();
-        batch.try_reserve_exact(TRIM_BATCH).map_err(|_| Error::ENOMEM)?;
+        batch.try_reserve_exact(limit).map_err(|_| Error::ENOMEM)?;
         self.visit(ino, self.inode_key(ino, format::XATTR, 0),
             self.inode_key(ino, format::XATTR, u64::MAX), &mut |k, _| {
                 preemption_point();
                 batch.push(k);
-                Ok(batch.len() < TRIM_BATCH)
+                Ok(batch.len() < limit)
             })?;
         for &k in &batch {
             preemption_point();
@@ -4352,28 +4516,28 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// `size` if extents remain past the batch, and goes once a batch
     /// reaches the last one. Returns the nblocks after the batch and whether
     /// extents remain.
-    fn trim_batch(&mut self, ino: u64, size: u64) -> Result<(u64, bool), Error> {
+    fn trim_batch(&mut self, ino: u64, size: u64, limit: usize) -> Result<(u64, bool), Error> {
         // Room for the index entry the TRIM item may add, before any change.
         if !self.trims.contains_key(&ino) {
             self.trims.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
         }
-        let (nblocks, more, _) = self.extent_batch(ino, size)?;
+        let (nblocks, more, _) = self.extent_batch(ino, size, limit)?;
         self.set_trim(ino, more.then_some(size))?;
         Ok((nblocks, more))
     }
-    /// At most TRIM_BATCH of `ino`'s EXTENT items at or past `size` rounded
+    /// At most `limit` of `ino`'s EXTENT items at or past `size` rounded
     /// up to a block change, in key order. The item that crosses that offset
     /// keeps its head, under its key and reference; the others go. Returns
     /// the nblocks after the batch, whether extents remain past it, and how
     /// many items it changed.
-    fn extent_batch(&mut self, ino: u64, size: u64) -> Result<(u64, bool, usize), Error> {
+    fn extent_batch(&mut self, ino: u64, size: u64, limit: usize) -> Result<(u64, bool, usize), Error> {
         let block = BLOCK_SIZE as u64;
         let start = size.div_ceil(block) * block;
         // A data REF covers at most 256 blocks (design 2.4), so an item that
         // crosses `start` begins less than 256 blocks before it.
         let lower = start.saturating_sub(255 * block);
         let mut batch = Vec::new();
-        batch.try_reserve_exact(TRIM_BATCH + 1).map_err(|_| Error::ENOMEM)?;
+        batch.try_reserve_exact(limit + 1).map_err(|_| Error::ENOMEM)?;
         self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
             self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
                 preemption_point();
@@ -4381,10 +4545,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 if k.offset + u64::from(extent.num_blocks) * block > start {
                     batch.push((k, extent));
                 }
-                Ok(batch.len() <= TRIM_BATCH)
+                Ok(batch.len() <= limit)
             })?;
-        let more = batch.len() > TRIM_BATCH;
-        batch.truncate(TRIM_BATCH);
+        let more = batch.len() > limit;
+        batch.truncate(limit);
         let changed = batch.len();
         let mut nblocks = self.stored_inode(ino)?.nblocks;
         for (k, e) in batch {
@@ -4636,11 +4800,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan.service = false;
             orphan.deferred = false;
         }
+        let owed = self.orphans.len();
         match self.prepare_commit_trimming(u64::MAX, None) {
             Ok(_) => {}
             Err(Error::ENOSPC) => return Ok(None),
+            Err(Error::ENOMEM) => return Err(Error::ENOMEM),
             Err(_) => return Err(Error::EIO),
         }
+        // A file too large for one commit stays recorded for the writer.
+        if self.orphans.len() == owed { return Ok(None); }
         Ok(Some(committer.commit_prepared_files(device, self)?))
     }
     pub(super) fn begin_preparation(&self) {
@@ -4666,6 +4834,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// grants the batch's blocks.
     pub fn prepare_commit_trimming(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>)
         -> Result<&mut Transaction<'a, S>, Error> {
+        self.prepare_commit_serving(reuse_bound, trimmed, TRIM_BATCH)
+    }
+    /// `prepare_commit_trimming` with a service step of at most `items`.
+    pub(super) fn prepare_commit_serving(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>, items: usize)
+        -> Result<&mut Transaction<'a, S>, Error> {
         preemption_point();
         self.require_writable()?;
         self.begin_preparation();
@@ -4673,8 +4846,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if let Some(trimmed) = trimmed {
             *trimmed = self.next_service();
             match *trimmed {
-                Some(ino) if self.trims.contains_key(&ino) => { self.trim_step(ino)?; }
-                Some(ino) => self.recovered_orphan_step(ino)?,
+                // A refusal drops this view, so a large batch needs no plan,
+                // whose room adds up over its edits.
+                Some(ino) if self.trims.contains_key(&ino) => { self.whole(|files| files.trim_edits(ino, items))?; }
+                Some(ino) => self.recovered_orphan_step(ino, items)?,
                 None => {}
             }
         }

@@ -503,7 +503,8 @@ wait-and-retry across a publication.
   extents (`TRIM_BATCH`), then at most 16 xattr buckets per step. The
   inode and ORPHAN record go in the step that finds at most 16 extent and
   xattr items left, with those items (`ops.rs`,
-  `recovered_orphan_step`; corrected after the #3542 review above, which
+  `recovered_orphan_step`; since January 2027 a step takes up to 1000
+  items where the ledger grants them, `SERVICE_BATCHES`; corrected after the #3542 review above, which
   found the earlier TRIM-to-0 step broke F7). Volumes with more than one ROOT keep
   main's reclaim at mount.
 - **Below R.** The evaluator certifies a non-decreasing schedule as before,
@@ -835,7 +836,7 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 | Create, write, CreateRoot and `f_bavail` on one ROOT | `b - G - charged` | min(main, 4(U - H) - s); no per-block unit charge on metadata grants |
 | Unlink, rmdir, truncate-shrink and remove-xattr on one ROOT | admitted against `b - charged` | main's estimate against R; when R refuses and no grants are retained, a settled private trial admits it if the post-image covers R; otherwise main's pressure path publishes and retries; below R, ENOSPC with the name, links and contents kept |
 | Commit-time TRIM and DEAD reap | block-only release grant | admitted against R; below H an unedited fence keeps the ROOT record |
-| Orphans found at a single-ROOT writable mount | reclaimed whole at mount | one bounded service step per publication, at most 16 extents, admitted against R in the trim slot (DEV-251(1)) |
+| Orphans found at a single-ROOT writable mount | reclaimed whole at mount | one bounded service step per publication, 16 extents, or up to 1000 where R allows, admitted against R in the trim slot (DEV-251(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
 | Writable mount or recovery of a single-ROOT cut | main's orphan loop | at U >= R, writable from the selection walk's FREE count with no evaluation; below R, writable only after a certified non-decreasing schedule reaches R within 2 s (steps of 4,096 extents halving to 1), otherwise EIO at `recovery-space` before any write |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |

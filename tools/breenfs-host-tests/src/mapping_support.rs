@@ -352,7 +352,7 @@ std::thread_local! {
 pub fn live_host_frames() -> isize {
     LIVE_FRAMES.with(core::cell::Cell::get)
 }
-fn host_frame_scope<T>(scope: HostFrameScope, run: impl FnOnce() -> T) -> T {
+pub fn host_frame_scope<T>(scope: HostFrameScope, run: impl FnOnce() -> T) -> T {
     let previous = FRAME_SCOPE.with(|slot| slot.replace(scope));
     let result = run();
     FRAME_SCOPE.with(|slot| slot.set(previous));

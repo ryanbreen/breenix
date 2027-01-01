@@ -573,7 +573,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let (free, quarantine) = space::open(&base, space_root)?;
         let state = SpaceState {
             dead: DeadNodes { addresses: space::stream_dead(&base, space_root)? },
-            space_nodes: btree::reservation_nodes(&base, space_root, None, 0)?,
+            space_nodes: btree::tree_nodes(&base, space_root)?,
             free,
             quarantine,
             data_goal: 0,
@@ -615,7 +615,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 let (free, quarantine) = space::open(base.get(), space_root)?;
                 SpaceState {
                     dead: DeadNodes { addresses: space::dead_nodes(base.get(), space_root)? },
-                    space_nodes: btree::reservation_nodes(base.get(), space_root, None, 0)?,
+                    space_nodes: btree::tree_nodes(base.get(), space_root)?,
                     free,
                     quarantine,
                     data_goal: 0,
@@ -837,12 +837,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             shared: self.dead_pending(),
         })
     }
-    /// Read each node that can hold `ino`'s keys, leaves included, which
-    /// `reservation_paths` only counts.
-    pub(super) fn read_paths(&self, root: BlockPtr, ino: u64) -> Result<(), Error> {
-        btree::reservation_nodes(&self.view(), root, Some(ino), self.generation)?;
-        Ok(())
-    }
+
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
     }

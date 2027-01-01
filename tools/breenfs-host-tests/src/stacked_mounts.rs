@@ -261,31 +261,27 @@ fn a_file_in_the_overlay_that_backs_a_device_is_refused_too() {
     assert_eq!(written.map(|written| written.bytes), Some(100), "the file was not in the overlay");
 }
 
-/// A stop waits a limited time, and the file's filesystem can be frozen for
-/// longer. On a disk of its own a mount gives its changes up then. On a loop
-/// device it keeps them and stays, so the next stop finds them.
+/// A stop waits a limited time, and a disk can be slow, or the filesystem of a
+/// loop device's file frozen, for longer. The mount keeps its changes and
+/// stays, so the next stop finds them (docs/fs/breenfs-read-only.md).
 #[test]
-fn a_loop_mount_outlives_a_stop_that_ran_out_of_time() {
-    let (_, _, plain) = mounted(0xaa, 3_640_010, false);
-    let node = create(&plain);
-    write(&plain, &node, 0, &[4; 100]);
-    drop(node);
-    assert!(plain.shutdown("plain", 0).is_err() && plain.failure().is_some());
-
-    let (device, cache, fs) = mounted(0xab, 3_640_011, true);
-    let node = create(&fs);
-    write(&fs, &node, 0, &[4; 100]);
-    assert_eq!(fs.shutdown("stacked", 0), Err(Errno(EBUSY)));
-    assert_eq!(fs.failure(), None);
-    write(&fs, &node, 100, &[5; 100]);
-    drop(node);
-    fs.shutdown("stacked", u64::MAX).unwrap();
-    drop(fs);
-    let fs = BreenFs::mount_writable(device, cache, 3_640_012, 1).unwrap();
-    let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
-    let mut read = [0; 200];
-    assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(200));
-    assert_eq!(read[..], [[4; 100], [5; 100]].concat());
+fn a_mount_outlives_a_stop_that_ran_out_of_time() {
+    for (tag, id, stacked, late) in [(0xaa, 3_640_010, false, ETIMEDOUT), (0xab, 3_641_100, true, EBUSY)] {
+        let (device, cache, fs) = mounted(tag, id, stacked);
+        let node = create(&fs);
+        write(&fs, &node, 0, &[4; 100]);
+        assert_eq!(fs.shutdown("late", 0), Err(Errno(late)));
+        assert_eq!(fs.failure(), None);
+        write(&fs, &node, 100, &[5; 100]);
+        drop(node);
+        fs.shutdown("in time", u64::MAX).unwrap();
+        drop(fs);
+        let fs = BreenFs::mount_writable(device, cache, id + 1, 1).unwrap();
+        let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
+        let mut read = [0; 200];
+        assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(200));
+        assert_eq!(read[..], [[4; 100], [5; 100]].concat());
+    }
 }
 
 /// The commit worker's pass over the mappings can meet the closed admission of

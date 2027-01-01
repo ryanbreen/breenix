@@ -807,6 +807,34 @@ pub struct PublicationError {
     pub block_error: BlockError,
 }
 
+impl PublicationError {
+    /// Whether the publication can be made again from its start: a request was
+    /// refused before the device took it, and no superblock was written yet.
+    pub(super) fn runs_again(&self) -> bool {
+        matches!(self.step, PublicationStep::DataWrite | PublicationStep::DataFlush) && btree::ReadCause::from(self.block_error).refused()
+    }
+}
+
+/// How often a refused superblock write is made again. One ring can hold the
+/// new superblock by then, so the publication cannot start over.
+const SUPERBLOCK_TRIES: usize = 64;
+
+/// Make a superblock write, or the flush after it, again while it is refused
+/// before the device takes it.
+fn superblock_request<W: Wait>(
+    cache: &BufferCache<W>, device: &dyn BlockDevice, mut request: impl FnMut() -> Result<(), BlockError>,
+) -> Result<(), BlockError> {
+    for _ in 0..SUPERBLOCK_TRIES {
+        match request() {
+            Err(error) if btree::ReadCause::from(error).refused() => {}
+            result => return result,
+        }
+        preemption_point();
+        let _ = cache.relieve_publication_pressure(device);
+    }
+    request()
+}
+
 impl PreparedCommit {
     #[cfg(test)]
     pub(super) fn adoption_fixture(generation: u64, nodes: impl IntoIterator<Item = (BlockPtr, Vec<u8>)>) -> Arc<Self> {
@@ -1076,20 +1104,23 @@ impl PreparedCommit {
             let start = addr * (BLOCK_SIZE / sector) as u64;
             if checkpoint {
                 if whole_slot {
-                    return cache.write_uncached(device, start, bytes).map_err(at(SuperblockWrite));
+                    return superblock_request(cache, device, || cache.write_uncached(device, start, bytes))
+                        .map_err(at(SuperblockWrite));
                 }
                 for (i, bytes) in bytes.chunks_exact(sector).enumerate() {
-                    cache.write_uncached(device, start + i as u64, bytes).map_err(at(SuperblockWrite))?;
+                    superblock_request(cache, device, || cache.write_uncached(device, start + i as u64, bytes))
+                        .map_err(at(SuperblockWrite))?;
                 }
                 return Ok(());
             }
             if whole_slot {
-                return cache.write_through_blocks(device, start, bytes).map_err(at(SuperblockWrite));
+                return superblock_request(cache, device, || cache.write_through_blocks(device, start, bytes))
+                    .map_err(at(SuperblockWrite));
             }
             for (i, bytes) in bytes.chunks_exact(sector).enumerate() {
                 preemption_point();
-                cache
-                    .write(device, WriteGroup::WriteThrough, start + i as u64, bytes)
+                superblock_request(cache, device,
+                    || cache.write(device, WriteGroup::WriteThrough, start + i as u64, bytes))
                     .map_err(at(SuperblockWrite))?;
             }
             Ok(())
@@ -1098,7 +1129,7 @@ impl PreparedCommit {
         drop(sb_step);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _flush = crate::profile::Step::enter(crate::profile::CK_SB_FLUSH);
-        cache.flush(device).map_err(at(SuperblockFlush))
+        superblock_request(cache, device, || cache.flush(device)).map_err(at(SuperblockFlush))
     }
     fn superblocks<E>(
         &self,
@@ -1402,7 +1433,7 @@ pub fn write_run(device: &dyn BlockDevice, addr: u64, bytes: &[u8]) -> Result<()
     let chunk = (device.max_single_write_bytes() / BLOCK_SIZE * BLOCK_SIZE).max(BLOCK_SIZE);
     for (i, run) in bytes.chunks(chunk).enumerate() {
         let first = start + (i * chunk / sector) as u64;
-        device.write_blocks(first, run.len() / sector, run).map_err(|_| Error::EIO)?;
+        device.write_blocks(first, run.len() / sector, run).map_err(Error::BlockRead)?;
     }
     Ok(())
 }

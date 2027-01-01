@@ -168,7 +168,7 @@ impl BlockRequestGate {
                 return Ok((entry, io));
             }
             match ended {
-                Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::NoMemory) => return Err(crate::block::read_failure::NO_WAITER_ERROR),
                 Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
                 Ok(_) => {}
                 Err(_) => return Err(NOT_SLEEPABLE_ERROR),
@@ -684,7 +684,7 @@ impl Channel {
                 // Once a prefix completed, retry the remaining reads if
                 // their waiter could not be allocated.
                 Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
-                Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::NoMemory) => return Err(crate::block::read_failure::NO_WAITER_ERROR),
                 Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
                 Ok(_) => return Ok(()),
                 Err(_) => return Err(NOT_SLEEPABLE_ERROR),

@@ -1782,7 +1782,7 @@ fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
     use super::dirty_heap_bound::refuse_allocation;
     let block = BLOCK_SIZE as u64;
     let image = {
-        let (disk, fs) = mount(fragmented_image(), true, 2_415_156_209);
+        let (disk, fs) = mount(fragmented_image_of(5000, 4096), true, 2_415_156_209);
         let node = open(&fs, b"frag");
         assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
         // The writable clone "draft" carries the pending trim too.
@@ -1791,8 +1791,8 @@ fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
         assert!(fs.getattr(node.ino).unwrap().blocks > BLOCK_SECTORS, "no trim pending at the crash");
         disk.image()
     };
-    // A trim batch's list: TRIM_BATCH + 1 (Key, Extent) entries.
-    let batch = core::mem::size_of::<(format::Key, format::Extent)>() * (ops::TRIM_BATCH + 1);
+    // A trim batch's list: one (Key, Extent) entry more than the batch.
+    let batch = core::mem::size_of::<(format::Key, format::Extent)>() * (ops::SERVICE_BATCHES[0] + 1);
     let (mounted, _) = refuse_allocation(batch, 1, || {
         let disk = Arc::new(Disk(HostMutex::new(image.clone())));
         BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 2_415_156_210, 1)

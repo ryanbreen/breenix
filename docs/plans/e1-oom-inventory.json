@@ -1525,6 +1525,7 @@
     "Files::mapping",
     "Files::metadata_reservation_paths",
     "Files::next_generation",
+    "Files::orphan_items",
     "Files::own_items",
     "Files::prepare_commit",
     "Files::put_inode",
@@ -1601,10 +1602,12 @@
    "file": "kernel/src/fs/breenfs/ops.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM from the batch list's try_reserve_exact and the trim index's reserve_inserts, before the first change; the TRIM item's insert and delete are Files edits, staged or the transaction's own fallible ones",
-   "rollback": "the transaction is unchanged: the batch list holds at most TRIM_BATCH + 1 entries in its reserved room, and the index entry a TRIM item adds is inserted into room reserved before the first change",
+   "rollback": "the transaction is unchanged: the batch list holds at most one entry more than the batch in its reserved room, and the index entry a TRIM item adds is inserted into room reserved before the first change. A batch of more than TRIM_BATCH items edits only a commit's private copy, which a refusal drops",
    "functions": [
+    "Files::extent_batch",
+    "Files::set_trim",
     "Files::trim_batch",
-    "Files::set_trim"
+    "Files::xattr_batch"
    ],
    "status": "converted",
    "reason": "E1-15b review M3 (DEV-97(3)): a trim runs in bounded batches, each its own unit."
