@@ -681,14 +681,7 @@ fn an_attempt_that_nobody_answered_is_made_again_at_once_when_asked_for() {
 #[test]
 fn a_lease_comes_beside_an_address_that_was_added() {
     let _guard = setup();
-    let request = interface::AddressRequest {
-        link: ETH0,
-        ip: BY_HAND,
-        mask: Some([255, 255, 255, 0]),
-        peer: None,
-        broadcast: None,
-        label: None,
-    };
+    let request = interface::AddressRequest::new(ETH0, BY_HAND, Some([255, 255, 255, 0]));
     dhcp::request(ETH0, dhcp::Request::Release);
     dhcp::maintain(ETH0, MAC, true);
     PEER.lock().unwrap().silent = true;

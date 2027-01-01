@@ -22,7 +22,7 @@ use super::ethernet::{self, EthernetFrame};
 use super::firewall::Pass;
 use super::interface::{self, information, written, Asker, Kind, Link, Name, Tunnel, INFORMATION, MAX_TUNNELS};
 use super::ipv4::{self, Handled, Ipv4Packet};
-use super::{arp, inet6, link_layer, netdevice};
+use super::{arp, inet6, link_layer, netdevice, proxies};
 use crate::fs::attrs::Kgid;
 use crate::fs::permissions::Credentials;
 use crate::ipc::object::{Deliver, IpcFile};
@@ -279,6 +279,7 @@ pub(super) fn remove(link: Link) -> Result<(), i32> {
 /// The device is gone: so are its neighbors and its IPv6.
 fn forget(link: Link) {
     arp::flush(link);
+    proxies::forget(link);
     inet6::refresh();
 }
 

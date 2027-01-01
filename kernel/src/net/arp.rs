@@ -234,8 +234,10 @@ pub fn handle_arp(link: Link, eth_frame: &EthernetFrame, arp: &ArpPacket) {
         super::flush_arp_pending_packets(link, &arp.sender_ip, &arp.sender_mac);
     }
 
-    // Check if this ARP is for us
-    if !config.answers_for(link, arp.target_ip) {
+    // Check if this ARP is for us, or for a host that this one answers for.
+    if !config.answers_for(link, arp.target_ip)
+        && !(arp.operation == ARP_OP_REQUEST && super::proxies::answers4(&config, link, arp.sender_ip, arp.target_ip))
+    {
         return;
     }
 

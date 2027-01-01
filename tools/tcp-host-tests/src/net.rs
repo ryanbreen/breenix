@@ -95,6 +95,14 @@ pub fn path_mtu(_src: [u8; 4], dst: [u8; 4], _: Wish, _mode: u8) -> u32 {
     if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu_by(Link::Ethernet(0)).into() }
 }
 
+/// The MTU that the routes say.
+pub static ROUTE_MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(u16::MAX);
+
+/// The longest packet of a way to another host.
+pub fn mtu_toward(_: ip::Ip, _: ip::Ip, _: Wish) -> u16 {
+    config().mtu_by(Link::Ethernet(0)).min(ROUTE_MTU.load(core::sync::atomic::Ordering::Relaxed))
+}
+
 /// IPv6 output to the harness's peer, from one link-local address. The
 /// kernel's own is checked in tools/udp-host-tests.
 pub mod inet6 {
@@ -110,9 +118,7 @@ pub mod inet6 {
         HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
         64
     }
-    pub fn link_mtu(_: super::interface::Link) -> u16 {
-        super::config().mtu_by(Link::Ethernet(0))
-    }
+
     pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
     /// The fields of the last segment that left.
     pub static MARKS: std::sync::Mutex<Option<Marks>> = std::sync::Mutex::new(None);

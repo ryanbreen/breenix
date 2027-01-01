@@ -68,6 +68,9 @@ pub mod fs {
         use super::errno::Errno;
         use std::sync::Arc;
 
+        pub fn device_number(mount: usize, _ino: u64) -> u64 {
+            mount as u64 + 0x800
+        }
         pub struct VNode {
             pub mount: usize,
             pub ino: u64,

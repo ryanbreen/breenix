@@ -245,6 +245,10 @@
           "title": "accept on a socket that is not listening fails with EINVAL"
         },
         {
+          "id": "accept-stopped",
+          "title": "A waiting accept fails with EINVAL once another process stops the listening"
+        },
+        {
           "id": "bind-eaddrinuse",
           "title": "bind to a listening socket's address fails with EADDRINUSE"
         },
@@ -353,6 +357,14 @@
         {
           "id": "connect-not-listening",
           "title": "connect to a bound socket that is not listening fails with ECONNREFUSED"
+        },
+        {
+          "id": "accept-stopped",
+          "title": "A waiting accept fails with EINVAL once another process shuts the listener"
+        },
+        {
+          "id": "lists-unread",
+          "title": "Lists of sockets that nobody reads keep no other list from its end"
         },
         {
           "id": "connect-stale",

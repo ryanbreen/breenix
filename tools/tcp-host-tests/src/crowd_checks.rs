@@ -471,3 +471,35 @@ fn the_last_free_port_is_found_at_once() {
     tcp_bind_port([127, 0, 0, 1], elsewhere, false).unwrap();
     assert_eq!(tcp_bind_ephemeral(here, false), Ok(elsewhere));
 }
+
+/// A list is made in parts, while others end, wait, and begin between two of them. What
+/// stays is in it, what came since is not, and it has an end.
+#[test]
+fn a_list_in_parts_has_all_that_stay() {
+    let _clock = harness::lock(1000);
+    let net = nets()[0];
+    let _fixture = Fixture::new();
+    let ports: Vec<u16> = (100..300).collect();
+    ports.iter().for_each(|port| _ = net.listen(*port));
+    let stays: Vec<_> = (0..300).map(|n| net.open(20_000 + 2 * n)).collect();
+    let mut goes: Vec<_> = (0..300).map(|n| net.open(20_001 + 2 * n)).collect();
+    let (list, mut place, mut found, mut new) = (List::new(false, false), Some(List::START), Vec::new(), 30_000);
+    let mut parts = 0;
+    while let Some(at) = place {
+        let (some, next) = list.part(at).unwrap();
+        found.extend(some.into_iter().map(|(_, (row, ..))| row.local.1));
+        for turn in 0..40 {
+            if let Some(conn) = goes.pop() {
+                if turn % 2 == 0 { net.wait(conn) } else { net.end(conn) }
+            }
+            net.open(new);
+            new += 1;
+        }
+        (place, parts) = (next, parts + 1);
+        assert!(parts < 60, "it goes on for as long as others begin");
+    }
+    for port in ports.iter().copied().chain(stays.iter().map(|(id, ..)| id.local_port)) {
+        assert!(found.contains(&port), "{port}");
+    }
+    assert!(found.iter().all(|port| *port < 30_000));
+}

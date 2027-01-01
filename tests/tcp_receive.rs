@@ -239,9 +239,6 @@ pub mod inet6 {
     pub fn hop_limit(_: Link) -> u8 {
         unreachable!()
     }
-    pub fn link_mtu(_: Link) -> u16 {
-        unreachable!()
-    }
     pub fn output(_: &Addr, _: &Addr, _: u8, _: Marks, _: &[u8], _: Sender) -> Result<(), ()> {
         unreachable!()
     }
@@ -326,11 +323,14 @@ impl Config {
     }
     pub fn way(&self, _: [u8; 4], _: [u8; 4], _: interface::Wish) -> Option<interface::Way> {
         let link = interface::Link::Loopback;
-        Some(interface::Way { link, source: self.ip_addr, toward: interface::Toward::Here })
+        Some(interface::Way { link, source: self.ip_addr, toward: interface::Toward::Here, mtu: 0, table: 0 })
     }
 }
 pub fn link_toward(_: ip::Ip, _: ip::Ip, _: interface::Wish) -> interface::Link {
     interface::Link::Ethernet(0)
+}
+pub fn mtu_toward(_: ip::Ip, _: ip::Ip, _: interface::Wish) -> u16 {
+    with_config(|config| config.mtu_by(interface::Link::Ethernet(0)))
 }
 pub fn local_ip_of_inbound(_: &Config, dst: [u8; 4]) -> [u8; 4] {
     dst

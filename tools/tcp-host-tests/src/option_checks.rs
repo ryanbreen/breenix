@@ -357,6 +357,43 @@ fn an_interrupted_connect_owes_its_outcome_to_the_same_call_only() {
     }
 }
 
+/// Defect: a thread in accept slept on after its socket had stopped listening. As on Linux
+/// accept is EINVAL then, and the error that SOCK_DESTROY leaves is SO_ERROR's.
+#[test]
+fn accept_ends_with_the_listening() {
+    const SO_ERROR: i32 = 4;
+    fn of(sk: &Socket) -> &TcpSock {
+        let SocketProto::Tcp(sock) = &sk.proto else { panic!() };
+        sock
+    }
+    type Stop = fn(&Arc<Socket>);
+    let stops: [(u16, Stop, i32); 5] = [
+        (56270, |sk| of(sk).abort_listening(sk), 103),
+        (56271, |sk| sk.ops().connect(sk, &SockAddr::Unspec, false).unwrap(), 0),
+        (56272, |sk| sk.ops().shutdown(sk, 0).unwrap(), 0),
+        (56273, |sk| sk.ops().shutdown(sk, 2).unwrap(), 0),
+        // It listens again, and who waited for the former one does not wait for this.
+        (56274, |sk| {
+            sk.ops().connect(sk, &SockAddr::Unspec, false).unwrap();
+            sk.ops().listen(sk, 5).unwrap();
+        }, 0),
+    ];
+    let _clock = harness::lock(1000);
+    for (port, stop, left) in stops {
+        let sk = socket();
+        sk.ops().bind(&sk, &local(port)).unwrap();
+        sk.ops().listen(&sk, 5).unwrap();
+        let (other, before) = (sk.clone(), sk.common.edges());
+        // One that listens sends nothing, and a shutdown for that changes nothing.
+        sk.ops().shutdown(&sk, 1).unwrap();
+        assert_eq!(sk.ops().accept(&sk, true).err(), Some(crate::errno::EAGAIN));
+        wait::on_wait(move || stop(&other));
+        assert_eq!(sk.ops().accept(&sk, false).err(), Some(EINVAL), "{port}");
+        assert!(sk.common.edges().0 > before.0, "{port}: who sleeps hears of it");
+        assert_eq!(get(&sk, SOL_SOCKET, SO_ERROR), left, "{port}");
+    }
+}
+
 /// Another thread disconnects the socket, and connects it to the same peer
 /// again, while a connect waits: the signal that then ends that wait leaves
 /// nothing owed on the new connection.
