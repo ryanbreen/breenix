@@ -3,6 +3,9 @@
 //! have no place until move_mount(2) gives them one (`mount_table::Entry::loose`). Flags and numbers
 //! are the Linux system call ABI's.
 //!
+//! What is given by a descriptor belongs to who made it, and not to who holds it: rights over a
+//! tree and a context are asked for over the user namespace of its maker.
+//!
 //! Not here, and EINVAL: an ID-mapped mount, MOUNT_ATTR_NOSYMFOLLOW, MOUNT_ATTR_STRICTATIME,
 //! MOVE_MOUNT_SET_GROUP, and MOVE_MOUNT_BENEATH.
 use super::at_path::AT_FDCWD;
@@ -22,7 +25,12 @@ use crate::ipc::fd::status_flags::{O_CLOEXEC, O_RDWR};
 use crate::ipc::fd_flags::O_PATH;
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
-use crate::process::privilege::{require, Operation};
+use crate::process::{
+    capability::SYS_ADMIN,
+    pid_ns::PidNs,
+    privilege::{require, Operation},
+    user_ns::Over,
+};
 use alloc::{sync::Arc, vec::Vec};
 
 /// The same on both architectures.
@@ -88,7 +96,7 @@ pub fn sys_open_tree(dirfd: i32, path: u64, flags: u32) -> SyscallResult {
             };
         }
         let id = mount_ops::clone_tree(&at.resolve(&cred)?, &Onto::Nowhere, flags & AT_RECURSIVE != 0, &cred)?;
-        super::fs::open_mount(registry::let_loose(id)?, cloexec)
+        super::fs::open_mount(registry::let_loose(id, &cred.user_ns)?, cloexec)
     })())
 }
 
@@ -197,7 +205,14 @@ struct Wanted {
     /// As mount(2)'s data, each after a comma.
     options: Vec<u8>,
     stage: Stage,
+    /// Who opened it, and the PID namespace then. The filesystem is theirs, whoever has it made,
+    /// and the IDs in its options are those of their user namespace.
+    maker: Credentials,
+    pids: PidNs,
 }
+
+/// The most bytes of options that a context has, as mount(2)'s data.
+const MOST_OPTIONS: usize = PAGE as usize;
 
 impl core::fmt::Debug for Context {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -230,8 +245,11 @@ impl IpcFile for Context {
     }
 }
 
-fn context(kind: &'static str, read_only: bool, options: Vec<u8>, stage: Stage, cloexec: bool) -> Result<u64, u64> {
-    let wanted = Wanted { kind, source: None, read_only, options, stage };
+fn context(
+    kind: &'static str, read_only: bool, options: Vec<u8>, stage: Stage, maker: Credentials, cloexec: bool,
+) -> Result<u64, u64> {
+    let pids = crate::task::thread::current_pid_ns();
+    let wanted = Wanted { kind, source: None, read_only, options, stage, maker, pids };
     let context = Arc::try_new(Context(SleepMutex::new(wanted))).map_err(|_| ENOMEM as u64)?;
     let cloexec = if cloexec { O_CLOEXEC } else { 0 };
     super::pidfd::install(context, O_RDWR | cloexec).map(|fd| fd as u64).map_err(|errno| errno as u64)
@@ -246,7 +264,7 @@ pub fn sys_fsopen(name: u64, flags: u32) -> SyscallResult {
         }
         let name = super::userptr::copy_path_bytes_from_user(name)?;
         let kind = new_mount::kind(&name).ok_or(ENODEV as u64)?;
-        context(kind, false, Vec::new(), Stage::Asked, flags != 0)
+        context(kind, false, Vec::new(), Stage::Asked, Credentials::current(false)?, flags != 0)
     })())
 }
 
@@ -265,9 +283,10 @@ pub fn sys_fspick(dirfd: i32, path: u64, flags: u32) -> SyscallResult {
         let cred = Credentials::current(false)?;
         let at = At::named(dirfd, path, flags & FSPICK_SYMLINK_NOFOLLOW == 0, flags & FSPICK_EMPTY_PATH != 0)?;
         let id = at.mount(&cred)?;
-        mount_ops::may_change(id, &cred)?;
+        // Whoever can name it can ask, and only CMD_RECONFIGURE changes it.
+        mount_ops::in_reach(id, &cred)?;
         let (kind, read_only, options) = mount_ops::filesystem_as_is(id)?;
-        context(kind, read_only, options, Stage::Picked(id), flags & FSPICK_CLOEXEC != 0)
+        context(kind, read_only, options, Stage::Picked(id), cred, flags & FSPICK_CLOEXEC != 0)
     })())
 }
 
@@ -310,16 +329,18 @@ pub fn sys_fsconfig(fd: i32, command: u32, key: u64, value: u64, aux: i32) -> Sy
             (CMD_CREATE | CMD_CREATE_EXCL, Stage::Picked(_)) => return Err(EBUSY as u64),
             (CMD_RECONFIGURE, &Stage::Picked(id)) => {
                 require(Operation::Mount)?;
-                mount_ops::may_change(id, &cred)?;
                 wanted.stage = Stage::Over;
-                mount_ops::change_filesystem(id, wanted.read_only, &wanted.options, || Ok(()))?;
+                mount_ops::change_filesystem(id, wanted.read_only, &wanted.options, &cred, || Ok(()))?;
                 (wanted.kind, wanted.read_only, wanted.options) = mount_ops::filesystem_as_is(id)?;
                 wanted.stage = Stage::Picked(id);
             }
-            (SET_FLAG | SET_STRING, _) => wanted.set(key, value, &cred)?,
+            (SET_FLAG | SET_STRING, _) => wanted.set(key, value)?,
             (CMD_CREATE | CMD_CREATE_EXCL, Stage::Asked) => {
                 require(Operation::Mount)?;
-                let made = wanted.make(command == CMD_CREATE_EXCL, &cred);
+                if !cred.has(SYS_ADMIN, Over::Owner(&wanted.maker.user_ns)) {
+                    return Err(EPERM as u64);
+                }
+                let made = wanted.make(command == CMD_CREATE_EXCL);
                 wanted.stage = Stage::Over;
                 wanted.stage = Stage::Made(made?);
             }
@@ -331,7 +352,7 @@ pub fn sys_fsconfig(fd: i32, command: u32, key: u64, value: u64, aux: i32) -> Sy
 }
 
 impl Wanted {
-    fn set(&mut self, mut option: Vec<u8>, value: Option<Vec<u8>>, cred: &Credentials) -> Result<(), u64> {
+    fn set(&mut self, mut option: Vec<u8>, value: Option<Vec<u8>>) -> Result<(), u64> {
         match (&option[..], &value) {
             (b"source", Some(_)) => {
                 if self.source.is_some() {
@@ -356,8 +377,11 @@ impl Wanted {
             return Err(EINVAL as u64);
         }
         if matches!(self.stage, Stage::Asked) || new_mount::kind(self.kind.as_bytes()).is_some() {
-            new_mount::check(self.kind, &option, self.read_only, cred)?;
+            new_mount::check(self.kind, &option, self.read_only, &self.maker)?;
         } else {
+            return Err(EINVAL as u64);
+        }
+        if self.options.len() + 1 + option.len() > MOST_OPTIONS {
             return Err(EINVAL as u64);
         }
         self.options.try_reserve(option.len() + 1).map_err(|_| ENOMEM as u64)?;
@@ -367,13 +391,13 @@ impl Wanted {
     }
 
     /// Mount it nowhere. With `new`, EBUSY for a filesystem that is mounted already.
-    fn make(&mut self, new: bool, cred: &Credentials) -> Result<MountPin, u64> {
+    fn make(&mut self, new: bool) -> Result<MountPin, u64> {
         let flags = MountFlags { read_only: self.read_only, ..MountFlags::default() };
         let (source, options) = (self.source.take(), core::mem::take(&mut self.options));
         // BreenFS has no others than those that mount(2) has flags for.
         let (words, data) = if self.kind == "breenfs" { (options, None) } else { (Vec::new(), Some(options)) };
-        let id = new_mount::mount(self.kind, source, &Onto::Nowhere, flags, &words, data, cred)?;
-        let pin = registry::let_loose(id)?;
+        let id = new_mount::mount(self.kind, source, &Onto::Nowhere, flags, &words, data, &self.maker, self.pids.clone())?;
+        let pin = registry::let_loose(id, &self.maker.user_ns)?;
         if new && !registry::is_first(id) {
             return Err(EBUSY as u64);
         }
@@ -397,6 +421,7 @@ pub fn sys_fsmount(fd: i32, flags: u32, attr: u32) -> SyscallResult {
             Stage::Made(pin) => pin.clone(),
             Stage::Picked(_) | Stage::Over => return Err(EBUSY as u64),
         };
+        mount_ops::keep_proc(pin.id(), attr, &Credentials::current(false)?)?;
         registry::set_flags(pin.id(), attr)?;
         let fd = super::fs::open_mount(pin, if flags != 0 { O_CLOEXEC } else { 0 })?;
         wanted.stage = Stage::Over;

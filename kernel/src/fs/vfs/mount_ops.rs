@@ -31,7 +31,7 @@ use crate::fs::vfs::places;
 use crate::statfs_support::places;
 use crate::fs::errno::Errno;
 use crate::fs::permissions::{Credentials, Kgid, Kuid};
-use crate::process::pid_ns::PidNs;
+use crate::process::{capability::SYS_ADMIN, pid_ns::PidNs, user_ns::Over};
 use crate::syscall::errno::*;
 use alloc::{sync::Arc, vec::Vec};
 
@@ -105,6 +105,7 @@ pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8], 
         place.parent,
     )?;
     entry.space = space;
+    entry.owned_by(own.clone());
     entry.source = source;
     entry.custody = place.custody;
     registry::register(entry)?;
@@ -236,7 +237,7 @@ fn bind_node(from: usize, node: Arc<VNode>, name: Option<Arc<HeldName>>, place: 
     )?;
     entry.space = space;
     entry.device_id = source.device_id;
-    entry.kept = source.kept;
+    (entry.kept, entry.realm) = (source.kept, Some(source.realm));
     entry.propagation = source.propagation;
     entry.source = source.source;
     entry.bind = Some((source.storage, root));
@@ -266,17 +267,18 @@ impl OneFile for VirtualFile {
 pub fn bind_virtual(from: usize, path: &str, file: bool, place: Place, recursive: bool) -> Result<usize, Errno> {
     let top = registry::virtual_top(from).ok_or(Errno(ENOENT))?;
     let below = below_bind(from, None, path.strip_prefix(top).ok_or(Errno(EINVAL))?, recursive)?;
-    let (kind, flags, kept, source, pids, propagation) = registry::virtual_source(from)?;
-    let (mut entry, claim) = virtual_mount(place, kind, flags, source, pids)?;
-    if path != registry::virtual_name(kind) {
+    let from_there = registry::virtual_source(from)?;
+    let (mut entry, claim) = virtual_mount(place, from_there.kind, from_there.flags, from_there.source, from_there.pids)?;
+    if path != registry::virtual_name(from_there.kind) {
         let (number, text) = places::keep(path)?;
         entry.root = number;
         if file {
             entry.file = Some(Arc::try_new(VirtualFile(text)).map_err(out_of_memory)?);
         }
     }
-    entry.kept = kept;
-    entry.propagation = propagation;
+    (entry.kept, entry.realm) = (from_there.kept, Some(from_there.realm));
+    entry.owned_by(from_there.owner);
+    entry.propagation = from_there.propagation;
     let id = entry.id;
     registry::register_tree(entry, from, &below)?;
     drop(claim);
@@ -286,12 +288,13 @@ pub fn bind_virtual(from: usize, path: &str, file: bool, place: Place, recursive
 /// Mount devpts at `place` as the directory `pts` of the devfs that is mounted as `from`, which
 /// has no mount of it there, with the flags of that devfs.
 pub fn bind_devpts(from: usize, place: Place) -> Result<usize, Errno> {
-    let (_, flags, kept, _, pids, _) = registry::virtual_source(from)?;
+    let from_there = registry::virtual_source(from)?;
     let mut source = Vec::new();
     source.try_reserve_exact(6).map_err(out_of_memory)?;
     source.extend_from_slice(b"devpts");
-    let (mut entry, claim) = virtual_mount(place, "devpts", flags, source, pids)?;
-    entry.kept = kept;
+    let (mut entry, claim) = virtual_mount(place, "devpts", from_there.flags, source, from_there.pids)?;
+    (entry.kept, entry.realm) = (from_there.kept, Some(from_there.realm));
+    entry.owned_by(from_there.owner);
     let id = entry.id;
     registry::register(entry)?;
     drop(claim);
@@ -299,11 +302,15 @@ pub fn bind_devpts(from: usize, place: Place) -> Result<usize, Errno> {
 }
 
 /// Mount the virtual filesystem `kind` at `place` as well. Its entries are the
-/// ones the boot's mount of it shows, and a `/proc` shows the processes of `pids`.
+/// ones the boot's mount of it shows, and a `/proc` shows the processes of `pids`, and is
+/// their namespace's owner's. The flags `kept` stay.
 pub fn new_virtual(
-    place: Place, kind: &'static str, flags: MountFlags, source: Vec<u8>, pids: PidNs,
+    place: Place, kind: &'static str, flags: MountFlags, kept: Option<MountFlags>, source: Vec<u8>, pids: PidNs,
 ) -> Result<usize, Errno> {
-    let (entry, claim) = virtual_mount(place, kind, flags, source, pids)?;
+    let owner = pids.owner();
+    let (mut entry, claim) = virtual_mount(place, kind, flags, source, pids)?;
+    entry.owned_by(owner);
+    entry.kept = kept;
     let id = entry.id;
     registry::register(entry)?;
     drop(claim);
@@ -386,7 +393,7 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
 /// Change mount `id` (mount(2), MS_REMOUNT): its flags alone, or with
 /// `mount_only` false its filesystem's read-only state and options as well.
 /// A refusal leaves the mount as it was.
-pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8]) -> Result<(), Errno> {
+pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8], cred: &Credentials) -> Result<(), Errno> {
     if mount_only {
         // A `ufs` mount keeps its flags: its daemon would go on changing files.
         if registry::virtual_top(id).is_none() {
@@ -394,21 +401,24 @@ pub fn remount(id: usize, mount_only: bool, flags: MountFlags, data: &[u8]) -> R
         }
         return registry::set_flags(id, flags);
     }
-    change_filesystem(id, flags.read_only, data, || registry::set_flags(id, flags))
+    change_filesystem(id, flags.read_only, data, cred, || registry::set_flags(id, flags))
 }
 
 /// Change the read-only state and the options of the filesystem that mount `id` shows, and then
 /// do `also`: without an error from that, or not at all. A virtual filesystem has neither: each
 /// of its mounts is read-only or not for itself.
+///
+/// EPERM without CAP_SYS_ADMIN over the user namespace that made the filesystem. Which mount
+/// shows it, and how that came to the caller, says nothing about it.
 pub fn change_filesystem(
-    id: usize, read_only: bool, data: &[u8], also: impl FnOnce() -> Result<(), Errno>,
+    id: usize, read_only: bool, data: &[u8], cred: &Credentials, also: impl FnOnce() -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let is_virtual = registry::virtual_top(id).is_some();
     if is_virtual && !data.is_empty() {
         return Err(Errno(EINVAL));
     }
     let fs = if is_virtual { None } else { Some(registry::filesystem(id).map_err(|_| Errno(EINVAL))?) };
-    if registry::inherited(id).0 {
+    if !cred.has(SYS_ADMIN, Over::Owner(&registry::owner_of(id).ok_or(Errno(EINVAL))?)) {
         return Err(Errno(EPERM));
     }
     let Some(fs) = fs else { return also() };
@@ -519,7 +529,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
 }
 
 #[cfg(not(test))]
-pub use entry::{call, clone_tree, cover, cover_on, may_change, move_to, pivot_root, procfs, unmount_at, At, Onto};
+pub use entry::{call, clone_tree, cover, cover_on, in_reach, keep_proc, may_change, move_to, pivot_root, procfs, unmount_at, At, Onto};
 
 /// The system calls' pathnames, credentials, and user memory.
 #[cfg(not(test))]
@@ -529,7 +539,6 @@ mod entry {
         namei::Target,
         vfs::mount_request::{Operation, Request},
     };
-    use crate::process::user_ns::Over;
     use crate::syscall::{
         at_path::AT_FDCWD,
         fs::{regular_file, shows_root},
@@ -612,13 +621,26 @@ mod entry {
         if registry::space_of(id) == Some(cred.space) { Ok(()) } else { Err(EINVAL as u64) }
     }
 
-    /// EINVAL unless mount `id` is the caller's to copy and to change: in its mount namespace, or
-    /// of a tree without a place, of which the caller has a descriptor.
-    pub fn may_change(id: usize, cred: &Credentials) -> Result<(), u64> {
+    /// EINVAL unless mount `id` is in the caller's mount namespace, or of a tree without a place,
+    /// of which the caller has a descriptor.
+    pub fn in_reach(id: usize, cred: &Credentials) -> Result<(), u64> {
         match registry::space_of(id) {
             Some(space) if space == cred.space || registry::is_loose(space) => Ok(()),
             _ => Err(EINVAL as u64),
         }
+    }
+
+    /// `in_reach`, and EPERM unless the mount is the caller's to change: a descriptor of a tree
+    /// gives nobody rights over it.
+    pub fn may_change(id: usize, cred: &Credentials) -> Result<(), u64> {
+        in_reach(id, cred)?;
+        let realm = registry::realm_of(id).ok_or(EINVAL as u64)?;
+        if cred.has(SYS_ADMIN, Over::Owner(&realm)) { Ok(()) } else { Err(EPERM as u64) }
+    }
+
+    /// `may_change` for a copy of the mount, which is EINVAL either way.
+    fn may_copy(id: usize, cred: &Credentials) -> Result<(), u64> {
+        may_change(id, cred).map_err(|_| EINVAL as u64)
     }
 
     /// `own`, for a place to mount on: ENOENT if an unmount took the mount `id` its name.
@@ -788,22 +810,49 @@ mod entry {
         if data == 0 { Ok(Vec::new()) } else { userptr::copy_path_bytes_from_user(data) }
     }
 
-    /// mount(2) of a `proc` filesystem, which shows the processes of the caller's PID
-    /// namespace: EPERM without CAP_SYS_ADMIN over it (user_namespaces(7)), and, in a
-    /// mount namespace that is not the first user namespace's, where no `/proc` is
-    /// seen that whoever made it left there. An option (hidepid=, gid=, subset=) would
-    /// ask for what procfs does not do: EINVAL.
-    pub fn procfs(onto: &Onto<'_>, source: Vec<u8>, flags: MountFlags, data: &[u8], cred: &Credentials) -> Result<usize, u64> {
+    /// A new `proc` filesystem, which shows the processes of `pids`: EPERM without CAP_SYS_ADMIN
+    /// over that PID namespace (user_namespaces(7)), and where `kept_proc` has it. One that has no
+    /// place yet is asked that when it gets a descriptor (`keep_proc`). An option (hidepid=, gid=,
+    /// subset=) would ask for what procfs does not do: EINVAL.
+    pub fn procfs(
+        onto: &Onto<'_>, source: Vec<u8>, flags: MountFlags, data: &[u8], cred: &Credentials, pids: PidNs,
+    ) -> Result<usize, u64> {
         if !data.is_empty() {
             return Err(EINVAL as u64);
         }
-        let pids = crate::task::thread::current_pid_ns();
-        if !cred.has(crate::process::capability::SYS_ADMIN, Over::Owner(&pids.owner()))
-            || !crate::process::namespaces::space_owner().is_first() && !registry::shows_proc(cred.space, !flags.read_only)
-        {
+        if !cred.has(SYS_ADMIN, Over::Owner(&pids.owner())) {
             return Err(EPERM as u64);
         }
-        Ok(new_virtual(onto.place(false, cred)?, "proc", flags, source, pids)?)
+        let kept = match onto {
+            Onto::At(_) => kept_proc(flags, cred)?,
+            Onto::Nowhere => None,
+        };
+        Ok(new_virtual(onto.place(false, cred)?, "proc", flags, kept, source, pids)?)
+    }
+
+    /// The flags that stay on a new `/proc` with `flags`. In a mount namespace that is not the
+    /// first user namespace's it is EPERM where no `/proc` is seen that whoever made it left
+    /// there, and for a writable one where that was left read-only, which the new one stays too.
+    fn kept_proc(flags: MountFlags, cred: &Credentials) -> Result<Option<MountFlags>, u64> {
+        if crate::process::namespaces::space_owner().is_first() {
+            return Ok(None);
+        }
+        match registry::shows_proc(cred.space) {
+            Some(false) => Ok(None),
+            Some(true) if flags.read_only => Ok(Some(MountFlags { read_only: true, ..MountFlags::default() }.with_times_of(flags))),
+            _ => Err(EPERM as u64),
+        }
+    }
+
+    /// `kept_proc` for the mount `id`, which has no place, and which the caller gives `flags`.
+    /// Nothing for another filesystem.
+    pub fn keep_proc(id: usize, flags: MountFlags, cred: &Credentials) -> Result<(), u64> {
+        if registry::kind_of(id) == Some("proc") {
+            if let Some(kept) = kept_proc(flags, cred)? {
+                registry::keep(id, kept);
+            }
+        }
+        Ok(())
     }
 
     /// Mount what `from` is at `onto` as well, with the mounts `below` it (mount(2), MS_BIND; and
@@ -813,7 +862,7 @@ mod entry {
             return Ok(bind_object(object?, NamespaceFile::DEVICE, onto.place(true, cred)?)?);
         }
         if let (Some(path), Some(shown)) = (from.virtual_path(), from.virtual_mount.filter(|_| !from.is_absent())) {
-            may_change(shown, cred)?;
+            may_copy(shown, cred)?;
             let file = from.is_virtual_file();
             let place = onto.place(file, cred)?;
             if path == "/dev/pts" && from.entered.is_none() {
@@ -824,7 +873,7 @@ mod entry {
         let Target::Inode { mount, file_type, .. } = from.target else {
             return Err(if from.is_absent() { ENOENT } else { EINVAL } as u64);
         };
-        may_change(mount.0, cred)?;
+        may_copy(mount.0, cred)?;
         let (_, node) = names::target(from)?;
         if file_type == NodeKind::Directory {
             return Ok(bind(mount.0, node, onto.place(false, cred)?, below)?);
@@ -859,7 +908,7 @@ mod entry {
                 // access-time flag (mount(2), MS_REMOUNT).
                 let has = registry::flags_on(id).ok_or(EINVAL as u64)?;
                 let flags = if times { request.flags } else { request.flags.with_times_of(has) };
-                Ok(remount(id, mount_only, flags, &data)?)
+                Ok(remount(id, mount_only, flags, &data, cred)?)
             }
             Operation::Bind { below } => {
                 let from = named(source)?;
@@ -932,7 +981,7 @@ mod entry {
         drop(point);
         let id = registry::topmost(id, registry::root_inode(id).ok_or(EINVAL as u64)?);
         // It came with the mount that it is on, and covers what that one has there.
-        if registry::inherited(id).1 {
+        if registry::is_tied(id) {
             return Err(EINVAL as u64);
         }
         // The root of a namespace has nothing to leave.

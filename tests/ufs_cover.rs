@@ -12,6 +12,17 @@ pub mod fs {
 pub mod syscall {
     pub use crate::syscall_errno as errno;
 }
+pub mod process {
+    pub mod user_ns {
+        /// There is the first one alone.
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct UserNs;
+        impl UserNs {
+            pub const FIRST: Self = Self;
+            pub fn is_within(&self, _: &Self) -> bool { true }
+        }
+    }
+}
 #[path = "../kernel/src/fs/vfs/mount_table.rs"]
 pub mod mount_table;
 use mount_table::{Entry, MountTable};

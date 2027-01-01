@@ -1,11 +1,13 @@
 //! Mount identity and traversal, independent of the kernel's locking and backends.
 use crate::fs::{attrs::MountFlags, errno::Errno};
+use crate::process::user_ns::UserNs;
 use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOSPC, EPERM};
 use alloc::{sync::{Arc, Weak}, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 #[path = "spread.rs"]
 mod spread;
+use spread::MOST;
 pub use spread::{Kind, Places, Propagation, Spot};
 
 pub type InodeKey = (usize, u64);
@@ -58,6 +60,8 @@ struct Filesystem {
     unused: fn(),
     /// A caller got the error of a filesystem that has stopped for good.
     told: AtomicBool,
+    /// The user namespace of who made it, which its own options belong to.
+    owner: UserNs,
 }
 
 /// Somebody was told that a filesystem is in use, and is woken when it is not.
@@ -224,6 +228,7 @@ impl Drop for MountHold {
 /// namespace, with a number of its own (`MountTable::copy_space`).
 pub const INITIAL: usize = 0;
 
+static FIRST: UserNs = UserNs::FIRST;
 
 /// The file that a mount shows, and holds.
 pub trait OneFile: Send + Sync {
@@ -271,16 +276,16 @@ pub struct Entry<B> {
     pub source: Vec<u8>,
     /// The root volume of a boot that chose one, as /proc/mounts names it.
     pub generation: Vec<u8>,
-    /// For a mount that came with the copy of a more privileged namespace, whose user
-    /// namespace is another: the flags it had, which stay
-    /// (mount_namespaces(7), "Restrictions on mount namespaces").
+    /// For a mount that came from a more privileged user namespace (`Entry::lessen`): the
+    /// flags it had, which stay (mount_namespaces(7), "Restrictions on mount namespaces").
     pub kept: Option<MountFlags>,
     /// Such a mount below the root, which "may not be separated" from what it is on:
     /// it would show what it covers.
     pub tied: bool,
-    /// Its namespace is as privileged as those with the same number here. What spreads to
-    /// another is `kept` there, and `tied` below its first mount.
-    pub realm: usize,
+    /// Who has rights over the mount: the user namespace that owns the mount namespace it is
+    /// in, and for a tree without a place the one of who made that (`MountTable::let_loose`).
+    /// None for a new mount, which gets that one of its place (`Entry::comes_to`).
+    pub realm: Option<UserNs>,
     /// The first mount of a tree that has no place (open_tree(2), fsmount(2)), and that is a
     /// namespace of its own until move_mount(2) puts it in one. It is detached, so that it ends
     /// with its last user, and the others of the tree with it (`MountTable::let_loose`).
@@ -288,6 +293,9 @@ pub struct Entry<B> {
     pub propagation: Propagation,
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
+    /// The custody of a mount that was on this one and took another place as this one went
+    /// (`MountTable::uncover`), for release in the same way.
+    former: Option<Arc<dyn Send + Sync>>,
     state: Held,
     filesystem: Arc<Filesystem>,
     /// The filesystem ends now, with this mount (`MountTable::take`). A copy that was made
@@ -314,7 +322,13 @@ impl<B> Entry<B> {
         parent: Option<InodeKey>,
     ) -> Result<Self, Errno> {
         let state = MountState::new(id, flags, || {});
-        let filesystem = Filesystem { number: id, uses: AtomicUsize::new(0), unused: || {}, told: AtomicBool::new(false) };
+        let filesystem = Filesystem {
+            number: id,
+            uses: AtomicUsize::new(0),
+            unused: || {},
+            told: AtomicBool::new(false),
+            owner: UserNs::FIRST,
+        };
         Ok(Self {
             id,
             space: INITIAL,
@@ -334,10 +348,11 @@ impl<B> Entry<B> {
             generation: Vec::new(),
             kept: None,
             tied: false,
-            realm: INITIAL,
+            realm: None,
             loose: false,
             propagation: Propagation::default(),
             custody: None,
+            former: None,
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
             filesystem: Arc::try_new(filesystem).map_err(|_| Errno(ENOMEM))?,
             ending: None,
@@ -433,6 +448,43 @@ impl<B> Entry<B> {
         self.filesystem.number
     }
 
+    /// The user namespace that made its filesystem.
+    pub fn owner(&self) -> &UserNs {
+        &self.filesystem.owner
+    }
+
+    /// The filesystem of this mount, which is new, belongs to `owner`.
+    pub fn owned_by(&mut self, owner: UserNs) {
+        if let Some(filesystem) = Arc::get_mut(&mut self.filesystem) {
+            filesystem.owner = owner;
+        }
+    }
+
+    /// `Entry::realm`, which is the first one's for a mount of the boot.
+    pub fn realm(&self) -> &UserNs {
+        self.realm.as_ref().unwrap_or(&FIRST)
+    }
+
+    /// The mount is for a less privileged user namespace now: its flags stay, what it is on
+    /// stays hidden unless it is the `first` of what comes, and what is done there does not
+    /// come back. Call `left_group` for one that is in the table.
+    fn lessen(&mut self, first: bool) {
+        self.kept = Some(self.flags());
+        self.tied |= !first;
+        if self.propagation.peers != 0 {
+            self.propagation = Propagation { master: self.propagation.peers, ..Propagation::default() };
+        }
+    }
+
+    /// THE RULE for a mount that gets a place, by whatever call and whoever makes that: it is
+    /// `lessen`ed where `realm` has no rights over it.
+    fn comes_to(&mut self, realm: &UserNs, first: bool) {
+        if self.realm.as_ref().is_some_and(|own| !own.is_within(realm)) {
+            self.lessen(first);
+        }
+        self.realm = Some(realm.clone());
+    }
+
     /// Show the filesystem of `other`, which is in the table, by a `storage` of its own.
     pub fn join(&mut self, other: &Entry<B>) {
         self.filesystem = other.filesystem.clone();
@@ -473,10 +525,11 @@ impl<B> Entry<B> {
             generation: copy_bytes(&self.generation)?,
             kept: self.kept,
             tied: self.tied,
-            realm: self.realm,
+            realm: self.realm.clone(),
             loose: false,
             propagation: self.propagation,
             custody: self.custody.clone(),
+            former: None,
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
             filesystem: self.filesystem.clone(),
             ending: self.ending,
@@ -538,6 +591,8 @@ pub struct MountTable<B> {
     stopping: bool,
     last: fn(),
     unused: fn(),
+    /// The most mounts of one namespace (`/proc/sys/fs/mount-max`).
+    pub most: usize,
 }
 
 impl<B> MountTable<B> {
@@ -556,6 +611,7 @@ impl<B> MountTable<B> {
             stopping: false,
             last,
             unused,
+            most: MOST,
         }
     }
 
@@ -573,6 +629,13 @@ impl<B> MountTable<B> {
         Ok(id)
     }
 
+    /// ENOSPC unless namespace `space` can have `more` mounts. What makes one asks first,
+    /// whatever call that is for. A tree without a place is a namespace of its own here too.
+    fn has_room(&self, space: usize, more: usize) -> Result<(), Errno> {
+        let there = self.entries.iter().filter(|m| m.space == space).count();
+        if more > self.most.saturating_sub(there) { Err(Errno(ENOSPC)) } else { Ok(()) }
+    }
+
     /// Add a mount, in the namespace of the directory it covers. ENOENT when
     /// that directory's mount was unmounted meanwhile, or is being unmounted.
     pub fn insert(&mut self, mut entry: Entry<B>) -> Result<(), Errno> {
@@ -588,18 +651,22 @@ impl<B> MountTable<B> {
             filesystem.unused = self.unused;
         }
         if let Some((on, _)) = entry.cover {
-            (entry.space, entry.realm) = match self.get(on) {
+            match self.get(on) {
                 Some(covering) if !covering.takes_mounts() => return Err(Errno(ENOENT)),
-                Some(covering) => (covering.space, covering.realm),
+                Some(covering) => {
+                    entry.space = covering.space;
+                    entry.comes_to(covering.realm(), true);
+                }
                 None if entry.space != INITIAL => return Err(Errno(ENOENT)),
-                None => (INITIAL, INITIAL),
-            };
+                None => {}
+            }
         }
         if self.entries.iter().any(|m| m.id == entry.id)
             || self.taken(entry.space, &entry.path, entry.cover, entry.parent)
         {
             return Err(Errno(EBUSY));
         }
+        self.has_room(entry.space, 1)?;
         self.entries.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         self.next_id = self.next_id.max(entry.id.checked_add(1).ok_or(Errno(ENOSPC))?);
         let storage = entry.storage();
@@ -687,7 +754,8 @@ impl<B> MountTable<B> {
 
     /// Copy namespace `from` as a new one (mount_namespaces(7), CLONE_NEWNS):
     /// every mount again, with an id and flags of its own, on the copy of the
-    /// mount it was on. With `less` the copies are kept as they are (`Entry::kept`).
+    /// mount it was on. The user namespace `owner` owns the new one, and where that is another
+    /// than the first one's the copies are `lessen`ed.
     /// The copy of a mount whose filesystem ends now ends with it, so nobody waits here.
     /// `share` gives a copy its backend, or none for a mount
     /// the copy leaves out. Returns the new namespace, and each mount with
@@ -695,7 +763,7 @@ impl<B> MountTable<B> {
     pub fn copy_space(
         &mut self,
         from: usize,
-        less: bool,
+        owner: &UserNs,
         share: impl Fn(&Entry<B>) -> Option<B>,
     ) -> Result<(usize, Vec<(usize, usize)>), Errno> {
         let space = self.allocate_id()?;
@@ -711,15 +779,10 @@ impl<B> MountTable<B> {
             ids.push((entry.id, next_id));
             let mut copy = entry.again(next_id, space, backend)?;
             copy.propagation.unbindable = false;
-            if less {
-                copy.kept = Some(entry.flags());
-                copy.tied |= !entry.is_space_root();
-                copy.realm = space;
-                // What is done there does not come back.
-                if copy.propagation.peers != 0 {
-                    copy.propagation = Propagation { master: copy.propagation.peers, ..Propagation::default() };
-                }
+            if entry.realm() != owner {
+                copy.lessen(entry.is_space_root());
             }
+            copy.realm = Some(owner.clone());
             copies.push(copy);
             next_id = next_id.checked_add(1).ok_or(Errno(ENOSPC))?;
         }
@@ -762,6 +825,7 @@ impl<B> MountTable<B> {
         let mut copies: Vec<Entry<B>> = Vec::new();
         copies.try_reserve_exact(count).map_err(|_| Errno(ENOMEM))?;
         let mut next_id = self.next_id.max(top.id.checked_add(1).ok_or(Errno(ENOSPC))?);
+        self.has_room(top.space, 1)?;
         loop {
             let before = ids.len();
             for entry in &self.entries {
@@ -809,6 +873,7 @@ impl<B> MountTable<B> {
                 }
                 ids.push((entry.id, Some(next_id)));
                 copies.push(copy);
+                self.has_room(top.space, copies.len() + 1)?;
                 next_id = next_id.checked_add(1).ok_or(Errno(ENOSPC))?;
             }
             if ids.len() == before {
@@ -823,9 +888,13 @@ impl<B> MountTable<B> {
         made.extend(copies.iter().map(|copy| copy.id));
         self.insert(top)?;
         let shared = self.get(id).is_some_and(|top| self.on_shared(top));
-        let (space, realm) = self.get(id).map_or((INITIAL, INITIAL), |entry| (entry.space, entry.realm));
+        let (space, realm) = self.get(id).map_or((INITIAL, None), |entry| (entry.space, entry.realm.clone()));
         for copy in &mut copies {
-            (copy.space, copy.realm) = (space, realm);
+            copy.space = space;
+            // None has no place yet, and is for `let_loose`.
+            if let Some(realm) = &realm {
+                copy.comes_to(realm, false);
+            }
         }
         self.next_id = next_id;
         let first = self.entries.len();
@@ -839,9 +908,13 @@ impl<B> MountTable<B> {
     }
 
     /// Mount `id`, which was made without a place and is no process's yet, ends with its last
-    /// user from now on. That is the caller, by what this returns.
-    pub fn let_loose(&mut self, id: usize) -> Result<MountPin, Errno> {
+    /// user from now on. That is the caller, by what this returns. The user namespace `maker`
+    /// alone has rights over the tree until it gets a place, whoever is given the descriptor.
+    pub fn let_loose(&mut self, id: usize, maker: &UserNs) -> Result<MountPin, Errno> {
         let pin = self.pin(id)?;
+        for entry in self.entries.iter_mut().filter(|entry| entry.space == id) {
+            entry.realm = Some(maker.clone());
+        }
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.loose = true;
         if let Held::Named(state) = &entry.state {
@@ -870,29 +943,40 @@ impl<B> MountTable<B> {
     }
 
     /// Put the tree of the loose mount `id` at `to` (move_mount(2)), and copies on each mount that
-    /// gets them. The caller has a use of it. An error changes nothing.
+    /// gets them. Each of its mounts `comes_to` the namespace there. The caller has a use of it.
+    /// An error changes nothing.
     pub fn attach(&mut self, id: usize, to: PutOld, places: &Places, share: impl Fn(&Entry<B>) -> Option<B>) -> Result<(), Errno> {
         let tree = self.get(id).filter(|entry| entry.loose).ok_or(Errno(EINVAL))?;
         let state = tree.state().ok_or(Errno(EINVAL))?;
         let on = self.get(to.cover.0).filter(|on| on.takes_mounts()).ok_or(Errno(ENOENT))?;
-        let (space, realm) = (on.space, on.realm);
+        let (space, realm) = (on.space, on.realm().clone());
         if self.taken(space, &to.path, Some(to.cover), Some(to.parent)) {
             return Err(Errno(EBUSY));
         }
+        self.has_room(space, self.entries.iter().filter(|m| m.space == id).count())?;
+        let mut before = Vec::new();
+        before.try_reserve_exact(self.entries.len()).map_err(|_| Errno(ENOMEM))?;
+        before.extend(self.entries.iter().map(|m| (m.space, m.kept, m.tied, m.realm.clone(), m.propagation)));
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.loose = false;
         state.detached.store(false, Ordering::Release);
         entry.state = Held::Named(state);
         (entry.path, entry.cover, entry.parent, entry.custody) = (to.path, Some(to.cover), Some(to.parent), to.custody);
-        let was = entry.realm;
-        for m in self.entries.iter_mut().filter(|m| m.space == id) {
-            (m.space, m.realm) = (space, realm);
+        for at in 0..self.entries.len() {
+            let m = &mut self.entries[at];
+            if m.space == id {
+                let was = m.propagation;
+                m.space = space;
+                m.comes_to(&realm, m.id == id);
+                if m.propagation != was {
+                    self.left_group(was);
+                }
+            }
         }
         let spread = self.settle_in(id, places, false, share);
         if spread.is_err() {
-            let tree = self.detached_by(id).unwrap_or_default();
-            for m in self.entries.iter_mut().filter(|m| tree.contains(&m.id)) {
-                (m.space, m.realm) = (id, was);
+            for (m, was) in self.entries.iter_mut().zip(before) {
+                (m.space, m.kept, m.tied, m.realm, m.propagation) = was;
             }
             let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
             entry.leave();
@@ -1016,7 +1100,9 @@ impl<B> MountTable<B> {
     /// The covered directory of a detached mount and the table's reference to it, for release
     /// with the table unlocked. None once they are all released.
     pub fn let_go(&mut self) -> Option<(Option<Arc<MountState>>, Option<Arc<dyn Send + Sync>>)> {
-        let held = |m: &&mut Entry<B>| m.is_detached() && (m.custody.is_some() || matches!(m.state, Held::Named(_)));
+        let held = |m: &&mut Entry<B>| {
+            m.is_detached() && (m.custody.is_some() || m.former.is_some() || matches!(m.state, Held::Named(_)))
+        };
         let entry = self.entries.iter_mut().find(held)?;
         let own = match &entry.state {
             Held::Named(state) => {
@@ -1028,7 +1114,7 @@ impl<B> MountTable<B> {
             }
             Held::Detached(_) => None,
         };
-        Some((own, entry.custody.take()))
+        Some((own, entry.custody.take().or_else(|| entry.former.take())))
     }
 
     /// The detached mounts that nobody uses any more and whose filesystem does not end

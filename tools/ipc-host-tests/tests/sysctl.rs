@@ -134,6 +134,12 @@ mod fs {
         pub use crate::sysctl;
     }
     pub mod vfs {
+        pub mod mount {
+            pub static MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(16384);
+            pub fn set_most(most: usize) {
+                MOST.store(most, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         pub mod path_cache {
             pub fn forget() {
                 crate::memory::file_map::DROPS.fetch_add(10, std::sync::atomic::Ordering::Relaxed);
@@ -357,7 +363,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             "drop_caches", "flush", "forwarding", "forwarding", "forwarding", "forwarding", "forwarding", "forwarding",
             "forwarding", "forwarding", "hostname", "ip_forward", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
             "max_queued_events", "max_user_instances", "max_user_namespaces", "max_user_watches", "max_uts_namespaces",
-            "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
+            "mount-max", "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
             "proxy_ndp", "proxy_ndp", "proxy_ndp", "proxy_ndp",
             "send_redirects", "send_redirects", "send_redirects", "send_redirects", "stable_secret",
             "swappiness", "tcp_max_tw_buckets", "use_tempaddr", "use_tempaddr", "use_tempaddr"
@@ -372,6 +378,20 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             .count(),
         0
     );
+}
+
+/// What Linux 6.12 took and refused.
+#[test]
+fn the_most_mounts_are_one_or_more() {
+    let most = || fs::vfs::mount::MOST.load(std::sync::atomic::Ordering::Relaxed);
+    ROOT.set(false);
+    assert_eq!((Sys::MountMax.write(0, b"9"), most()), (Err(errno::EPERM as u64), 16384));
+    ROOT.set(true);
+    for text in ["0", "-1", "", "x"] {
+        assert_eq!(Sys::MountMax.write(0, text.as_bytes()), Err(errno::EINVAL as u64), "{text:?}");
+    }
+    Sys::MountMax.write(0, b"300\n").unwrap();
+    assert_eq!(most(), 300);
 }
 
 /// admin-guide/sysctl/vm: the ranges that Linux takes.

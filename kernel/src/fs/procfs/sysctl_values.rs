@@ -77,6 +77,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
             ))
         }
         // proc_sys_fs(5), socket(7), tcp(7), listen(2).
+        Sys::MountMax => line!(crate::fs::vfs::mount::most()),
         Sys::NrOpen => line!(crate::ipc::fd::MAX_FDS),
         // pipe(7): the F_SETPIPE_SZ ceiling for an unprivileged caller.
         Sys::PipeMaxSize => line!(crate::ipc::pipe::PIPE_MAX_SIZE),

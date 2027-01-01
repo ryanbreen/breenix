@@ -260,7 +260,7 @@ fn the_link_to_the_own_root_leads_no_further() {
     let leaf = furnish(jail.as_ref(), top);
     directory(jail.as_ref(), top, b"proc");
     let place = tree.place(id, top, b"proc", b"/a/proc");
-    mount_ops::new_virtual(place, "proc", RW, b"proc".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
+    mount_ops::new_virtual(place, "proc", RW, None, b"proc".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let caller = Caller::new();
     warm(b"/a/d/leaf", &own());
     warm(b"/top", &own());
@@ -341,7 +341,7 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
         (tree.root, RW),
     ];
     for (id, flags) in flags {
-        mount_ops::remount(id, true, flags, b"").unwrap();
+        mount_ops::remount(id, true, flags, b"", &Credentials::kernel()).unwrap();
     }
     // A tmpfs covers the folder in the root mount, and in no other.
     mount_ops::new_tmpfs(tree.place(tree.root, sub, b"deep", b"/a/sub/deep"), b"t".to_vec(), RW, b"", &Credentials::kernel()).unwrap();
@@ -440,7 +440,7 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     let low = filled(b"low");
     tmpfs(on(low));
     let high = filled(b"high");
-    mount_ops::new_virtual(on(high), "proc", RW, b"p".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
+    mount_ops::new_virtual(on(high), "proc", RW, None, b"p".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let proc = resolve_from(b"/a", true, None, &own()).unwrap().entered.unwrap();
     assert_eq!(registry::virtual_top(proc), Some("/proc"));
     // getcwd(2) names the one directory that all three are on, once.

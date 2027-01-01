@@ -3080,6 +3080,7 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "Entry::new",
+    "MountTable::attach",
     "MountTable::claim",
     "MountTable::copy_space",
     "MountTable::insert",

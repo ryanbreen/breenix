@@ -8,7 +8,7 @@ pub use super::mount_table::{PutOld, INITIAL};
 pub use super::unmount::wait_ended;
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
-use crate::process::pid_ns::PidNs;
+use crate::process::{pid_ns::PidNs, user_ns::UserNs};
 use crate::syscall::errno::{EINVAL, EIO, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -234,9 +234,9 @@ pub fn register_beside(entry: MountPoint) -> Result<(), Errno> {
 }
 
 /// A use of mount `id`, which was just made without a place (`MountTable::let_loose`).
-pub fn let_loose(id: usize) -> Result<MountPin, Errno> {
+pub fn let_loose(id: usize, maker: &UserNs) -> Result<MountPin, Errno> {
     let mut table = mount_table();
-    let pin = table.let_loose(id)?;
+    let pin = table.let_loose(id, maker)?;
     let_go(table);
     Ok(pin)
 }
@@ -244,6 +244,26 @@ pub fn let_loose(id: usize) -> Result<MountPin, Errno> {
 /// Whether mount `id` is the first one of a tree without a place.
 pub fn is_loose(id: usize) -> bool {
     mount_table().get(id).is_some_and(|entry| entry.loose)
+}
+
+/// The user namespace that has rights over mount `id` (`Entry::realm`).
+pub fn realm_of(id: usize) -> Option<UserNs> {
+    Some(mount_table().get(id)?.realm().clone())
+}
+
+/// The user namespace that made the filesystem that mount `id` shows, and that its options
+/// belong to.
+pub fn owner_of(id: usize) -> Option<UserNs> {
+    Some(mount_table().get(id)?.owner().clone())
+}
+
+/// The most mounts that a namespace can have (`/proc/sys/fs/mount-max`).
+pub fn most() -> usize {
+    mount_table().most
+}
+
+pub fn set_most(most: usize) {
+    mount_table().most = most;
 }
 
 /// Whether mount `id` is the one that its filesystem was made as.
@@ -476,12 +496,12 @@ pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
 /// Copy mount namespace `from` for a process that leaves it: the new
 /// namespace, and each mount with its copy, held for the process's directories. A
 /// bind of a mount namespace's file stays behind, so no namespace can hold itself.
-/// With `less` the copy is less privileged than `from` (`Entry::kept`).
-pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
+/// The user namespace `owner` owns the copy.
+pub fn copy_space(from: usize, owner: &UserNs) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
     let mut held = Vec::new();
     let mut table = mount_table();
     held.try_reserve_exact(table.iter().filter(|entry| entry.space == from).count()).map_err(out_of_memory)?;
-    let (space, copies) = table.copy_space(from, less, share)?;
+    let (space, copies) = table.copy_space(from, owner, share)?;
     changed(&table);
     // One on a mount that was left out has no copy.
     held.extend(copies.into_iter().filter_map(|(id, copy)| Some((id, table.pin(copy).ok()?))));
@@ -1575,6 +1595,7 @@ pub struct BindSource {
     pub kind: &'static str,
     pub flags: MountFlags,
     pub kept: Option<MountFlags>,
+    pub realm: UserNs,
     pub propagation: Propagation,
     pub source: Vec<u8>,
     pub device_id: u64,
@@ -1601,6 +1622,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
         kind: entry.kind,
         flags: entry.flags(),
         kept: entry.kept,
+        realm: entry.realm().clone(),
         propagation: entry.propagation,
         source,
         device_id: entry.device_id,
@@ -1888,9 +1910,19 @@ pub fn is_clearing(id: usize) -> bool {
     mount_table().is_clearing(id)
 }
 
-/// What a bind of the virtual filesystem mounted as `id` copies: its kind, its flags,
-/// those of them that stay, its source, and its processes.
-pub fn virtual_source(id: usize) -> Result<(&'static str, MountFlags, Option<MountFlags>, Vec<u8>, PidNs, Propagation), Errno> {
+/// What a bind of a virtual filesystem's mount copies.
+pub struct VirtualSource {
+    pub kind: &'static str,
+    pub flags: MountFlags,
+    pub kept: Option<MountFlags>,
+    pub realm: UserNs,
+    pub owner: UserNs,
+    pub source: Vec<u8>,
+    pub pids: PidNs,
+    pub propagation: Propagation,
+}
+
+pub fn virtual_source(id: usize) -> Result<VirtualSource, Errno> {
     let table = mount_table();
     let entry = table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?;
     let Backend::Virtual(pids) = &entry.backend else { return Err(Errno(crate::syscall::errno::EINVAL)) };
@@ -1900,7 +1932,16 @@ pub fn virtual_source(id: usize) -> Result<(&'static str, MountFlags, Option<Mou
     let mut source = Vec::new();
     source.try_reserve_exact(entry.source.len()).map_err(out_of_memory)?;
     source.extend_from_slice(&entry.source);
-    Ok((entry.kind, entry.flags(), entry.kept, source, pids.clone(), entry.propagation))
+    Ok(VirtualSource {
+        kind: entry.kind,
+        flags: entry.flags(),
+        kept: entry.kept,
+        realm: entry.realm().clone(),
+        owner: entry.owner().clone(),
+        source,
+        pids: pids.clone(),
+        propagation: entry.propagation,
+    })
 }
 
 /// The pathname by which the virtual filesystem mounted as `id` looks up the root of the mount.
@@ -1919,17 +1960,24 @@ pub fn pids_of(id: usize) -> Option<PidNs> {
 }
 
 /// Whether a `/proc` is to be seen in mount namespace `space` that whoever made it left whole,
-/// and, for one that is to be `writable`, did not leave read-only.
-pub fn shows_proc(space: usize, writable: bool) -> bool {
+/// and if so whether each of them was left read-only, which another one has to be then.
+pub fn shows_proc(space: usize) -> Option<bool> {
     let table = mount_table();
-    let mut own = table.iter().filter(|entry| entry.space == space && entry.kind == "proc" && entry.root == 0);
-    own.any(|entry| !table.covered(entry.id) && !(writable && entry.kept.is_some_and(|kept| kept.read_only)))
+    let own = table.iter().filter(|entry| entry.space == space && entry.kind == "proc" && entry.root == 0);
+    own.filter(|entry| !table.covered(entry.id)).map(|entry| entry.kept.is_some_and(|kept| kept.read_only)).min()
 }
 
-/// Whether mount `id` came with the copy of a more privileged mount namespace: the
-/// filesystem is not the copy's to change, and with the second it stays where it is.
-pub fn inherited(id: usize) -> (bool, bool) {
-    mount_table().get(id).map_or((false, false), |entry| (entry.kept.is_some(), entry.tied))
+/// Give the mount `id` of a `/proc`, which is new, the flags `kept`, which stay.
+#[cfg(not(test))]
+pub fn keep(id: usize, kept: MountFlags) {
+    if let Some(entry) = mount_table().get_mut(id) {
+        entry.kept = Some(kept);
+    }
+}
+
+/// Whether mount `id` has to stay on the one that it came with (`Entry::tied`).
+pub fn is_tied(id: usize) -> bool {
+    mount_table().get(id).is_some_and(|entry| entry.tied)
 }
 
 /// Whether mount `id` is a daemon's.

@@ -424,9 +424,7 @@ impl Fresh {
         }
         if kinds & Kind::Mnt.flag() != 0 {
             let (room, charge) = (Room::reserve()?, charge(Kind::Mnt)?);
-            // "Less privileged" than the one it is a copy of (mount_namespaces(7)).
-            let less = owner != own.space_owner();
-            let (space, copies) = mount::copy_space(own.space, less)?;
+            let (space, copies) = mount::copy_space(own.space, &owner)?;
             let namespace = MountNamespace { space, inode: inode(), owner: owner.clone(), room, _charge: charge };
             let namespace = Arc::try_new(namespace).map_err(oom)?;
             (fresh.mnt, fresh.copies) = (Some(Namespace::Mnt(namespace)), copies);

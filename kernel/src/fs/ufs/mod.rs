@@ -463,7 +463,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         let text = |at: u64| if at == 0 { Ok(None) } else { userptr::copy_path_bytes_from_user(at).map(Some) };
         let (data, source) = (text(data)?, text(source)?);
         let onto = mount_ops::At::of(target)?;
-        return new_mount::mount(kind, source, &mount_ops::Onto::At(&onto), flags, &words, data, &cred).map(|_| ());
+        return new_mount::mount(kind, source, &mount_ops::Onto::At(&onto), flags, &words, data, &cred, crate::task::thread::current_pid_ns()).map(|_| ());
     }
     // mount(2): "filesystemtype not configured in the kernel".
     if &fstype[..] != b"ufs" {

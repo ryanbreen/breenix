@@ -1,16 +1,19 @@
 //! Mounts by descriptor (fsopen(2), fspick(2), fsconfig(2), fsmount(2), open_tree(2), move_mount(2),
 //! and mount_setattr(2)) and the spreading of mounts (mount_namespaces(7), "SHARED SUBTREES"), for
-//! the users suite. Linux gives each of these answers. Numbers and constants are the rust-lang libc
+//! the users suite. Linux gives each of these answers, but where `handed` says so. Numbers and constants are the rust-lang libc
 //! crate's.
 use super::suite_mount::{mount, umount};
 use super::{as_account, close, cpath, mkdir, ok, refused, rmdir, sc, want, Checked, Dir, O_RDWR};
 use breenix_suite::suite::CaseResult;
 
+const EPERM: i64 = 1;
 const EBUSY: i64 = 16;
 const ENODEV: i64 = 19;
 const EINVAL: i64 = 22;
 const EROFS: i64 = 30;
 const NEWNS: u64 = 0x2_0000;
+const NEWUSER: u64 = 0x1000_0000;
+const MS_REMOUNT: u64 = 0x20;
 const MS_BIND: u64 = 0x1000;
 const MS_REC: u64 = 0x4000;
 const MS_PRIVATE: u64 = 1 << 18;
@@ -18,6 +21,9 @@ const MS_SLAVE: u64 = 1 << 19;
 const MS_SHARED: u64 = 1 << 20;
 const AT_FDCWD: i64 = -100;
 
+const MNT_DETACH: u32 = 2;
+
+const AT_EMPTY_PATH: u64 = 0x1000;
 const AT_RECURSIVE: u64 = 0x8000;
 const OPEN_TREE_CLONE: u64 = 1;
 const MOVE_MOUNT_F_EMPTY_PATH: u64 = 4;
@@ -53,9 +59,13 @@ fn place(tree: i64, path: &str) -> i64 {
 }
 
 fn set_attributes(path: &str, flags: u64, set: u64, clear: u64, propagation: u64) -> i64 {
+    set_attributes_at(AT_FDCWD, path, flags, set, clear, propagation)
+}
+
+fn set_attributes_at(at: i64, path: &str, flags: u64, set: u64, clear: u64, propagation: u64) -> i64 {
     let words = [set, clear, propagation, 0];
     let path = cpath(path);
-    sc(442, &[AT_FDCWD as u64, path.as_ptr() as u64, flags, words.as_ptr() as u64, 32])
+    sc(442, &[at as u64, path.as_ptr() as u64, flags, words.as_ptr() as u64, 32])
 }
 
 /// The options of the mount at `path` alone, by the last line that has it, or none.
@@ -151,6 +161,65 @@ pub(super) fn by_descriptor() -> CaseResult {
     })
 }
 
+/// A process of a less privileged user namespace is given the descriptors. Linux trusts it with the
+/// flags and the mounts of the tree, and Breenix does not.
+pub(super) fn handed() -> CaseResult {
+    apart("mount-handed", &["a", "b", "c"], |path| {
+        let [a, b, c] = ["a", "b", "c"].map(path);
+        let inside = |top: &str| format!("{top}/in");
+        ok("a mount", mount("a", &a, "tmpfs", NOSUID, ""))?;
+        ok("mkdir", mkdir(&inside(&a), 0o755))?;
+        ok("a mount below", mount("in", &inside(&a), "tmpfs", 0, ""))?;
+        ok("made shared", mount("none", &a, "", MS_REC | MS_SHARED, ""))?;
+        let tree = ok("open_tree", open_tree(&a, OPEN_TREE_CLONE | AT_RECURSIVE))?;
+        let context = ok("fsopen", fsopen("tmpfs"))?;
+        let other = |name: &str, case: &dyn Fn() -> Checked| {
+            as_account(None, || {
+                ok("unshare", sc(UNSHARE, &[NEWUSER | NEWNS]))?;
+                case()
+            })
+            .map_err(|e| format!("{name}: {e:?}"))
+        };
+        other("the descriptors of another namespace", &|| {
+            for (set, clear, propagation) in [(RDONLY, 0, 0), (0, NOSUID, 0), (0, 0, MS_PRIVATE)] {
+                let changed = set_attributes_at(tree, "", AT_EMPTY_PATH | AT_RECURSIVE, set, clear, propagation);
+                refused("a change of the tree", changed, EPERM)?;
+            }
+            refused("the filesystem of the context", fsconfig(context, CMD_CREATE, "", ""), EPERM)?;
+            ok("the place of the tree", place(tree, &b))?;
+            has(&b, "rw,nosuid")?;
+            refused("without nosuid", set_attributes(&b, 0, 0, NOSUID, 0), EPERM)?;
+            refused("unmounting what came with it", umount(&inside(&b), 0), EINVAL)?;
+            refused("a bind without that", mount(&b, &c, "", MS_BIND, ""), EINVAL)?;
+            // The filesystem is its maker's too, and one that is made here is not.
+            refused("a remount", mount("none", &b, "", MS_REMOUNT | RDONLY | NOSUID, ""), EPERM)?;
+            let picked = ok("fspick", fspick(&b))?;
+            ok("read-only", fsconfig(picked, SET_FLAG, "ro", ""))?;
+            refused("the change", fsconfig(picked, CMD_RECONFIGURE, "", ""), EPERM)?;
+            ok("one of its own", mount("c", &c, "tmpfs", 0, ""))?;
+            ok("a remount of that", mount("none", &c, "", MS_REMOUNT | RDONLY, ""))?;
+            // What is mounted here does not come back.
+            ok("a mount on the tree", mount("x", &inside(&b), "tmpfs", 0, "")).map(|_| ())
+        })?;
+        has(&a, "rw,nosuid")?;
+        ok("a file", super::open(&format!("{a}/file"), O_RDWR | 0o100, 0o644)).map(close)?;
+        ok("unmounting below", umount(&inside(&a), 0))?;
+        want(options(&inside(&a))?.is_none(), "something else was mounted there")?;
+        // The maker goes on with what is its own, with options of one page in all.
+        ok("the filesystem", fsconfig(context, CMD_CREATE, "", ""))?;
+        close(context);
+        let context = ok("fsopen", fsopen("tmpfs"))?;
+        for _ in 0..4096 / ",size=64k".len() {
+            ok("an option", fsconfig(context, SET_STRING, "size", "64k"))?;
+        }
+        refused("one more", fsconfig(context, SET_STRING, "size", "64k"), EINVAL)?;
+        ok("the filesystem", fsconfig(context, CMD_CREATE, "", ""))?;
+        close(context);
+        close(tree);
+        Ok(())
+    })
+}
+
 pub(super) fn spreading() -> CaseResult {
     apart("mount-spread", &["a", "a/x", "b", "c", "d"], |path| {
         let [a, b, c, d] = ["a", "b", "c", "d"].map(path);
@@ -197,6 +266,21 @@ pub(super) fn spreading() -> CaseResult {
         })
         .map_err(|e| format!("in another namespace: {e:?}"))?;
         there(&ax, false)?;
+
+        // What is on a copy of a mount below one that is detached goes up to where the copy of
+        // that one was.
+        let below = |top: &str| format!("{top}/y");
+        on(&ax)?;
+        ok("mkdir", mkdir(&below(&ax), 0o755))?;
+        on(&below(&ax))?;
+        ok("made private", mount("none", &below(&bx), "", MS_PRIVATE, ""))?;
+        ok("one on the copy", mount("top", &below(&bx), "tmpfs", 0, ""))?;
+        ok("detaching the tree", umount(&ax, MNT_DETACH))?;
+        for (at, wanted) in [(&ax, false), (&bx, true), (&cx, false)] {
+            there(at, wanted)?;
+        }
+        ok("unmounting it there", umount(&bx, 0))?;
+        there(&bx, false)?;
         refused("moving a mount that is on a shared one", {
             on(&ax)?;
             mount(&ax, &d, "", 0x2000, "")

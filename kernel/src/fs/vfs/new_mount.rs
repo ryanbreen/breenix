@@ -7,7 +7,7 @@ use super::{
     MountFlags,
 };
 use crate::fs::{breenfs, errno::Errno, permissions::Credentials, tmpfs::ram_pages};
-use crate::process::privilege::{require, Operation};
+use crate::process::{pid_ns::PidNs, privilege::{require, Operation}};
 use crate::syscall::errno::*;
 use alloc::vec::Vec;
 
@@ -32,9 +32,10 @@ pub fn check(kind: &'static str, option: &[u8], read_only: bool, cred: &Credenti
 ///
 /// What a user namespace's own capability mounts, the caller has checked. The others take the first
 /// one's: a filesystem that reads a disk (user_namespaces(7), "Restrictions").
+/// `cred` and `pids` are of who asked for the filesystem, which for a context is who opened it.
 pub fn mount(
     kind: &'static str, source: Option<Vec<u8>>, onto: &Onto<'_>, flags: MountFlags, words: &[u8],
-    data: Option<Vec<u8>>, cred: &Credentials,
+    data: Option<Vec<u8>>, cred: &Credentials, pids: PidNs,
 ) -> Result<usize, u64> {
     if matches!(kind, "tmpfs" | "proc") {
         if !words.is_empty() {
@@ -43,7 +44,7 @@ pub fn mount(
         let (source, data) = (source.unwrap_or_default(), data.unwrap_or_default());
         return match kind {
             "tmpfs" => Ok(new_tmpfs(onto.place(false, cred)?, source, flags, &data, cred)?),
-            _ => procfs(onto, source, flags, &data, cred),
+            _ => procfs(onto, source, flags, &data, cred, pids),
         };
     }
     require(Operation::Administer)?;

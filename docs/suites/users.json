@@ -533,6 +533,10 @@
           "title": "fsopen, fspick, fsconfig, and fsmount make and change a filesystem by descriptor, open_tree copies a tree of mounts, move_mount gives it a place, and mount_setattr changes all of a tree or nothing, with the answers of Linux"
         },
         {
+          "id": "mount-handed",
+          "title": "A tree of mounts, a filesystem, and a context stay their maker's when a process of a less privileged user namespace has the descriptor: it can change none of them (EPERM), and the tree keeps its flags and its mounts together where it puts it"
+        },
+        {
           "id": "mount-spread",
           "title": "A mount or an unmount on a shared mount reaches its peers, their slaves, and the peers in other namespaces, and never a private mount or the master of a slave"
         },

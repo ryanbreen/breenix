@@ -49,9 +49,9 @@ impl Places {
     }
 }
 
-/// The most mounts at once, in all namespaces: one more is ENOSPC. What spreads can double with
-/// each call.
-const MOST: usize = 16_384;
+/// `MountTable::most` at the boot. What spreads can double with each call, and each walk of the
+/// table has the lock.
+pub(super) const MOST: usize = 16_384;
 
 fn push<T>(list: &mut Vec<T>, item: T) -> Result<(), Errno> {
     list.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
@@ -223,7 +223,6 @@ impl<B> MountTable<B> {
             return Ok(());
         }
         let first = self.get(on).map_or(0, |m| m.propagation.peers);
-        let realm = self.get(on).map_or(0, |m| m.realm);
         let tree = self.tree(top)?;
         // For each peer group among the receivers the groups of the copies there, in the order of
         // `tree`, and for a new one the group whose slave it is.
@@ -264,6 +263,7 @@ impl<B> MountTable<B> {
             let Some(spot) = places.of(receiver.root).ok_or(Errno(EAGAIN))? else { continue };
             // The copies for this receiver, in the order of `tree`.
             let from = copies.len();
+            let earlier = copies.iter().filter(|copy| copy.space == receiver.space).count();
             let mut made: Vec<Option<usize>> = Vec::new();
             made.try_reserve_exact(tree.len()).map_err(|_| Errno(ENOMEM))?;
             for (n, mount) in tree.iter().enumerate() {
@@ -279,15 +279,11 @@ impl<B> MountTable<B> {
                     made.push(None);
                     continue;
                 };
-                if self.entries.len() + copies.len() >= MOST {
-                    return Err(Errno(ENOSPC));
-                }
+                self.has_room(receiver.space, earlier + copies.len() - from + 1)?;
                 let mut copy = entry.again(next_id, receiver.space, backend)?;
                 copy.subtree = true;
-                (copy.realm, copy.tied) = (receiver.realm, n != 0 && (entry.tied || receiver.realm != realm));
-                if receiver.realm != realm {
-                    copy.kept = Some(entry.flags());
-                }
+                copy.tied &= n != 0;
+                copy.comes_to(receiver.realm(), n == 0);
                 copy.propagation = Propagation {
                     peers: if peers == 0 { 0 } else { of(&groups, peers, n) },
                     master: if peers == first { entry.propagation.master } else { of(&groups, master, n) },
@@ -392,19 +388,29 @@ impl<B> MountTable<B> {
         self.stacked_on(entry).is_some()
     }
 
-    /// Mount `id` goes: one on its root that is not in `going` is in its place from now on.
+    /// Mount `id` goes with the others in `going`, which are still in the table: one on its root
+    /// that stays is from now on where the lowest of those is that `id` is on, which is on a
+    /// mount that stays. What came there before it is below it.
     fn uncover(&mut self, id: usize, going: &[usize]) {
         let stays = self.on_it(id).find(|m| !going.contains(&m.id) && self.is_stacked(m)).map(|m| m.id);
         let Some(stays) = stays else { return };
-        let Some(gone) = self.get_mut(id) else { return };
-        let (cover, parent, custody) = (gone.cover, gone.parent, gone.custody.take());
-        if let Some(stays) = self.get_mut(stays) {
-            (stays.cover, stays.parent) = (cover, parent);
-            let custody = core::mem::replace(&mut stays.custody, custody);
-            // For release outside the lock, with the mount that goes.
-            if let Some(gone) = self.get_mut(id) {
-                gone.custody = custody;
-            }
+        let Some(lowest) = self.above(id).take_while(|on| going.contains(on)).last().and_then(|on| self.get(on)) else { return };
+        let (Some(mut cover), mut parent, custody) = (lowest.cover, lowest.parent, lowest.custody.clone()) else { return };
+        // Without memory for it the old text stays, which names nothing that `mount_point` does.
+        let path = copy_bytes(&lowest.path).ok();
+        while let Some(there) = self.entries.iter().find(|m| m.cover == Some(cover) && m.id != stays && !going.contains(&m.id)) {
+            cover = (there.id, there.root);
+            parent = Some(cover);
+        }
+        let Some(stays) = self.get_mut(stays) else { return };
+        (stays.cover, stays.parent) = (Some(cover), parent);
+        if let Some(path) = path {
+            stays.path = path;
+        }
+        // For release outside the lock, with the mount that goes.
+        let former = core::mem::replace(&mut stays.custody, custody);
+        if let Some(gone) = self.get_mut(id) {
+            gone.former = former;
         }
     }
 
@@ -418,6 +424,8 @@ impl<B> MountTable<B> {
         }
         for id in copies {
             self.uncover(*id, copies);
+        }
+        for id in copies {
             if let Some(at) = self.entries.iter().position(|m| m.id == *id) {
                 taken.push(self.taken_out(at));
             }
@@ -429,6 +437,8 @@ impl<B> MountTable<B> {
     pub(super) fn detach_copies(&mut self, copies: &[usize], with: usize) {
         for id in copies {
             self.uncover(*id, copies);
+        }
+        for id in copies {
             if let Some(at) = self.entries.iter().position(|m| m.id == *id) {
                 self.entries[at].detached_with = with;
                 self.lose(at);
