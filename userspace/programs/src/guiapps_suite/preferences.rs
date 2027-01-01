@@ -791,7 +791,7 @@ pub fn network_settings() -> CaseResult {
     }
     let out = Command::new("/sbin/init").arg("network-settings").stdin(Stdio::null()).output().map_err(|e| format!("init: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    for line in ["[init] network settings: /bin/hostname -F /etc/hostname: ok", "[init] network settings: /usr/sbin/ifup -a --no-loopback: ok"] {
+    for line in ["[init] network settings: /bin/hostname -b -F /etc/hostname: ok", "[init] network settings: /usr/sbin/ifup -a --no-loopback: ok"] {
         if !out.status.success() || !said.lines().any(|l| l == line) {
             return Err(format!("init network-settings: {} {said:?} {}", out.status, String::from_utf8_lossy(&out.stderr)).into());
         }

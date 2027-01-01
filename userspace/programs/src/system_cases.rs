@@ -161,6 +161,13 @@ pub fn ioprio() -> CaseResult {
         want_eq("set by TID", set(PROCESS, tid, raw), 0)?;
         want_eq("raw readback", get(PROCESS, 0), raw as i64)?;
     }
+    // Linux 6.12: no class has no level, and bits above the sixteenth say nothing.
+    for (raw, kept) in [(8, 8), (1 << 16, 0)] {
+        want_eq("set of other bits", set(PROCESS, 0, raw), 0)?;
+        want_eq("other bits read back", get(PROCESS, 0), kept as i64)?;
+    }
+    want_err("a level of no class", set(PROCESS, 0, 1), EINVAL)?;
+    want_eq("set for the child", set(PROCESS, 0, BE + 16), 0)?;
     let args = super::cargs(&super::strings(&["processes-exec", "ioprio"]));
     let path = super::cpath(super::HELPER);
     let spawned = libbreenix::process::spawnv(path.as_bytes_with_nul(), args.ptrs.as_ptr())?;

@@ -155,8 +155,8 @@ fn ping(sock: &Fd, to: [u8; 16], scope: i32, link: i32) -> Result<(), String> {
 }
 
 pub(super) fn loopback() -> CaseResult {
-    // icmp(7)'s range decides here too: by default nobody may, root included.
-    refused("root's ICMPv6 socket", sc(nr::SOCKET, &[AF_INET6, SOCK_DGRAM, ICMPV6]), EACCES)?;
+    // icmp(7)'s range decides here too: with the kernel's default nobody may, root included.
+    with_ping_groups(1, 0, || Ok(refused("root's ICMPv6 socket", sc(nr::SOCKET, &[AF_INET6, SOCK_DGRAM, ICMPV6]), EACCES)?))?;
     with_ping_groups(UA, UA, || {
         as_user(B, || refused("a user of no such group", sc(nr::SOCKET, &[AF_INET6, SOCK_DGRAM, ICMPV6]), EACCES))?;
         as_user(A, || {
