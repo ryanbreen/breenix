@@ -329,12 +329,8 @@ impl IpcFile for InputFile {
         } else {
             crate::fs::devfs::DeviceType::Uinput
         };
-        st.st_dev = 0xffff0002;
-        st.st_ino = device.inode();
-        st.st_rdev =
-            crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
-        st.st_mode = crate::syscall::fs::S_IFCHR | 0o600;
-        st.st_nlink = 1;
+        let rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
+        crate::syscall::fs::fill_device_stat(st, device, rdev);
         st.st_blksize = 32;
     }
     fn poll_events(&self) -> i16 {

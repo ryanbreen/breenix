@@ -280,7 +280,7 @@ fn nested() -> CaseResult {
     let d = u32_at(&modes()?, 24);
     if d == 4 {
         let kid = spawn(|_| {
-            let ret = unsafe { libbreenix::syscall::raw::syscall0(431) } as i64;
+            let ret = unsafe { libbreenix::syscall::raw::syscall0(libbreenix::syscall::nr::TAKE_OVER_DISPLAY) } as i64;
             if ret == -EBUSY {
                 Ok(())
             } else {

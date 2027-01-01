@@ -2,7 +2,7 @@
 //! (docs/devices/loop-devices.md). Each one is root's alone.
 
 use crate::block::loop_abi::*;
-use super::disks;
+use super::{disks, DeviceType};
 use crate::block::{loop_file::File, loops};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::*;
@@ -20,7 +20,7 @@ pub fn control(request: u64, arg: u64) -> Result<u64, u64> {
             root()?;
             match request {
                 LOOP_CTL_ADD => loops::add(arg as i64),
-                LOOP_CTL_REMOVE => loops::remove(arg as i64),
+                LOOP_CTL_REMOVE => loops::remove(arg as i64).inspect(|_| forget(arg as u8, true)),
                 _ => loops::get_free(),
             }
         }
@@ -61,7 +61,7 @@ fn change(number: u8, request: u64, arg: u64, own: usize) -> Result<(), u64> {
             let config: Config = userptr::copy_from_user(arg as *const Config)?;
             return attach(number, config.fd as i32, |writable| Settings::configured(&config, writable));
         }
-        LOOP_CLR_FD => loops::detach(number),
+        LOOP_CLR_FD => loops::detach(number).inspect(|()| forget(number, false)),
         LOOP_SET_STATUS64 => {
             let info: Info64 = userptr::copy_from_user(arg as *const Info64)?;
             loops::set_status(number, &info, own)
@@ -78,6 +78,13 @@ fn change(number: u8, request: u64, arg: u64, own: usize) -> Result<(), u64> {
         _ => Err(ENOTTY),
     };
     done.map_err(|errno| errno as u64)
+}
+
+/// The nodes of a loop device's partitions went, and with `whole` its own.
+fn forget(number: u8, whole: bool) {
+    super::changed::forget(|ino| {
+        ino >> 8 == DeviceType::LoopPartition(number, 0).inode() >> 8 || whole && ino == DeviceType::Loop(number).inode()
+    });
 }
 
 fn attach(number: u8, fd: i32, settings: impl FnOnce(bool) -> Result<Settings, i32>) -> Result<(), u64> {

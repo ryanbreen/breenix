@@ -214,7 +214,7 @@ pub struct Protection {
     pub private_tmp: bool,
     pub system: System,
     pub home: Home,
-    /// Folders, each with whether it may be missing.
+    /// Folders and files, each with whether it may be missing.
     pub read_only: Vec<(String, bool)>,
     pub read_write: Vec<(String, bool)>,
     pub inaccessible: Vec<(String, bool)>,
@@ -240,6 +240,10 @@ pub struct Protection {
     pub set_user_id: bool,
     pub clock: bool,
     pub modules: bool,
+    /// What can be set of the kernel in /proc and /sys.
+    pub tunables: bool,
+    pub kernel_log: bool,
+    pub control_groups: bool,
 }
 
 /// How a program is started.
@@ -643,7 +647,7 @@ RootImage RootImageOptions RootImagePolicy MountImagePolicy ExtensionImagePolicy
 MountAPIVFS BindLogSockets MountImages ExtensionImages ExtensionDirectories SetLoginEnvironment PAMName SecureBits AppArmorProfile \
 SELinuxContext SmackProcessLabel KeyringMode TimerSlackNSec Personality CoredumpFilter LimitsPolicy CPUSchedulingResetOnFork NUMAPolicy \
 NUMAMask IOSchedulingClass IOSchedulingPriority ExecPaths NoExecPaths ExecSearchPath PrivateTmpEx PrivateDevices PrivateNetwork \
-NetworkNamespacePath IPCNamespacePath MemoryKSM PrivatePIDs PrivateUsers ProtectKernelTunables ProtectKernelLogs ProtectControlGroups \
+NetworkNamespacePath IPCNamespacePath MemoryKSM PrivatePIDs PrivateUsers \
 PrivateMounts MountFlags ProtectProc ProcSubset RemoveIPC SystemCallLog SyslogFacility SyslogLevel SyslogLevelPrefix LogLevelMax \
 LogExtraFields LogRateLimitIntervalSec LogRateLimitBurst LogFilterPatterns LogNamespace TTYReset TTYVHangup TTYVTDisallocate TTYRows \
 TTYColumns ImportCredential LoadCredential LoadCredentialEncrypted SetCredential SetCredentialEncrypted UtmpIdentifier UtmpMode \
@@ -1201,6 +1205,12 @@ impl Exec {
             "ProtectHostname" => return guard(&mut protection.hostname),
             "ProtectClock" => return guard(&mut protection.clock),
             "ProtectKernelModules" => return guard(&mut protection.modules),
+            "ProtectKernelTunables" => return guard(&mut protection.tunables),
+            "ProtectKernelLogs" => return guard(&mut protection.kernel_log),
+            // Without namespaces for control groups these two are what the manual page makes of them.
+            "ProtectControlGroups" if value == "strict" => { protection.control_groups = true; Some(()) }
+            "ProtectControlGroups" if value == "private" => { protection.control_groups = false; return Set::NotInForce; }
+            "ProtectControlGroups" => return guard(&mut protection.control_groups),
             "RestrictRealtime" => return guard(&mut protection.realtime),
             "RestrictSUIDSGID" => return guard(&mut protection.set_user_id),
             "LockPersonality" => return guard(&mut protection.personality),

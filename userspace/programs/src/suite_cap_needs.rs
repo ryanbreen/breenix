@@ -327,6 +327,47 @@ pub(super) fn cap_changes() -> CaseResult {
     })
 }
 
+/// A cat whose file has CAP_NET_BIND_SERVICE and CAP_NET_ADMIN, run by a user. The kernel
+/// reads them after each change, and a write of a byte or a chown, by root too, ends them.
+pub(super) fn cap_file() -> CaseResult {
+    const NAME: &core::ffi::CStr = c"security.capability";
+    const ENODATA: i64 = 61;
+    let dir = Dir::new("cap-file", 0o755, 0, 0)?;
+    let program = dir.path("cat");
+    std::fs::copy("/bin/cat", &program).map_err(|e| CaseError::from(format!("{program}: {e}")))?;
+    ok("chmod", super::chmod(&program, 0o755))?;
+    let path = std::ffi::CString::new(program.as_str()).map_err(|e| CaseError::from(e.to_string()))?;
+    let set = |effective: u8| {
+        let value: [u8; 20] = core::array::from_fn(|at| match at { 0 => effective, 3 => 2, 5 => 0x14, _ => 0 });
+        sc(nr::SETXATTR, &[path.as_ptr() as u64, NAME.as_ptr() as u64, value.as_ptr() as u64, 20, 0])
+    };
+    let length = || sc(nr::GETXATTR, &[path.as_ptr() as u64, NAME.as_ptr() as u64, 0, 0]);
+    let runs = |permitted: &str, effective: &str| as_account(Some(A), || {
+        let status = run_after_exec(&program, "/proc/self/status")?;
+        shows(&status, "CapPrm", permitted)?;
+        shows(&status, "CapEff", effective)
+    });
+    const NO: &str = "0000000000000000";
+    const NET: &str = "0000000000001400";
+    runs(NO, NO)?;
+    ok("setting the capabilities", set(1))?;
+    want(length() == 20, format!("they read as {} bytes", length()))?;
+    runs(NET, NET)?;
+    ok("without the effective bit", set(0))?;
+    runs(NET, NO)?;
+    as_account(Some(A), || refused("a user's setxattr", set(1), EPERM))?;
+    let file = std::fs::OpenOptions::new().write(true).open(&program).map_err(|e| CaseError::from(e.to_string()))?;
+    std::os::unix::fs::FileExt::write_at(&file, b"\x7f", 0).map_err(|e| CaseError::from(e.to_string()))?;
+    drop(file);
+    refused("the capabilities after a write", length(), ENODATA)?;
+    runs(NO, NO)?;
+    ok("setting them again", set(1))?;
+    runs(NET, NET)?;
+    ok("chown to the same user", chown(&program, 0, 0))?;
+    refused("the capabilities after a chown", length(), ENODATA)?;
+    runs(NO, NO)
+}
+
 /// A user keeps a capability over the change of user ID with
 /// PR_SET_KEEPCAPS and over an exec with the ambient set, has that one and no other,
 /// and loses it with the ambient set or in a set-ID exec.

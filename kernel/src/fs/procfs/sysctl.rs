@@ -70,6 +70,7 @@ catalog! {
     MqueueQueues => "/fs/mqueue/queues_max",
     MqueueMsgDefault => "/fs/mqueue/msg_default",
     MqueueSizeDefault => "/fs/mqueue/msgsize_default",
+    MountMax => "/fs/mount-max",
     NrOpen => "/fs/nr_open",
     PipeMaxSize => "/fs/pipe-max-size",
     PipeUserPagesSoft => "/fs/pipe-user-pages-soft",
@@ -316,6 +317,7 @@ impl Sys {
                 | Self::AutoconfAll
                 | Self::AutoconfEthernet
                 | Self::CtrlAltDel
+                | Self::MountMax
                 | Self::PipeUserPagesSoft
                 | Self::PipeUserPagesHard
                 | Self::RouteFlush
@@ -553,6 +555,16 @@ impl Sys {
                     .and_then(|text| text.trim_ascii().parse().ok())
                     .ok_or(EINVAL as u64)?;
                 crate::syscall::reboot::set_ctrl_alt_del_restarts(value > 0);
+                Ok(())
+            }
+            Self::MountMax => {
+                // admin-guide/sysctl/fs: the most mounts of one mount namespace.
+                require(Operation::Administer)?;
+                match whole(position, bytes)? {
+                    None => {}
+                    Some(0) => return Err(EINVAL as u64),
+                    Some(most) => crate::fs::vfs::mount::set_most(most as usize),
+                }
                 Ok(())
             }
             Self::PipeUserPagesSoft | Self::PipeUserPagesHard => {

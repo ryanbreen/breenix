@@ -13,7 +13,7 @@ pub mod path;
 pub mod table;
 
 use crate::fs::attrs::MountFlags;
-use crate::fs::vfs::{disk_mount, mount_ops, mount_request, mount_table::copy_bytes};
+use crate::fs::vfs::{mount_ops, mount_request, mount_table::copy_bytes, new_mount};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::process::privilege::{require, Operation};
@@ -346,10 +346,9 @@ impl IpcFile for Endpoint {
         self.disconnect();
     }
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
-        st.st_dev = 0xffff0002;
-        st.st_ino = crate::fs::devfs::DeviceType::Ufs.inode();
-        st.st_mode = 0o020600;
-        st.st_nlink = 1;
+        let device = crate::fs::devfs::DeviceType::Ufs;
+        let rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
+        crate::syscall::fs::fill_device_stat(st, device, rdev);
         st.st_blksize = ufs_abi::MAX_MESSAGE as _;
     }
     fn statfs_magic(&self) -> u64 {
@@ -460,29 +459,19 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     }
     let fstype = userptr::copy_path_bytes_from_user(fstype)?;
     let flags = request.flags;
-    // What a user namespace's own capability mounts, and what takes the first one's: a
-    // filesystem that reads a disk, or a daemon's (user_namespaces(7), "Restrictions").
-    match &fstype[..] {
-        b"tmpfs" if disk == 0 => return mount_ops::tmpfs(source, target, flags, data, &cred),
-        b"proc" if disk == 0 => return mount_ops::procfs(source, target, flags, data, &cred),
-        b"tmpfs" | b"proc" => return Err(EINVAL as u64),
-        b"breenfs" | b"ufs" => require(Operation::Administer)?,
-        kind if disk_mount::kind(kind).is_some() => require(Operation::Administer)?,
-        _ => {}
+    if let Some(kind) = new_mount::kind(&fstype) {
+        let text = |at: u64| if at == 0 { Ok(None) } else { userptr::copy_path_bytes_from_user(at).map(Some) };
+        let (data, source) = (text(data)?, text(source)?);
+        let onto = mount_ops::At::of(target)?;
+        return new_mount::mount(kind, source, &mount_ops::Onto::At(&onto), flags, &words, data, &cred, crate::task::thread::current_pid_ns()).map(|_| ());
     }
-    if let Some(kind) = disk_mount::kind(&fstype) {
-        return disk_mount::mount(kind, source, target, flags, &words, data, &cred);
+    // mount(2): "filesystemtype not configured in the kernel".
+    if &fstype[..] != b"ufs" {
+        return Err(if disk != 0 { EINVAL } else { ENODEV } as u64);
     }
-    if &fstype[..] == b"breenfs" {
-        return crate::fs::breenfs::mount::mount(source, target, flags, &words, data, &cred);
-    }
+    require(Operation::Administer)?;
     if disk != 0 {
         return Err(EINVAL as u64);
-    }
-    match &fstype[..] {
-        b"ufs" => {}
-        // mount(2): "filesystemtype not configured in the kernel".
-        _ => return Err(ENODEV as u64),
     }
     // Validate the flags before touching the filesystem-specific pointer. A
     // mount can be read-only, and has no other option.

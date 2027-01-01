@@ -87,6 +87,7 @@ mod iovec_range;
 pub mod metadata;
 pub mod namespace;
 pub mod namespace_rules;
+mod mount_api;
 pub(crate) mod at_path;
 pub(crate) mod held_open;
 mod open_directory;
@@ -463,8 +464,8 @@ impl SyscallNumber {
             411 => Some(Self::FbDraw),
             412 => Some(Self::FbMmap),
             413 => Some(Self::GetMousePos),
-            431 => Some(Self::TakeOverDisplay),
-            432 => Some(Self::GiveBackDisplay),
+            502 => Some(Self::TakeOverDisplay),
+            503 => Some(Self::GiveBackDisplay),
             // Process spawning (Breenix-specific)
             440 => Some(Self::Spawn),
             500 => Some(Self::CowStats),
@@ -620,8 +621,8 @@ impl SyscallNumber {
             403 => Some(Self::Ptsname),
             // Graphics syscalls (Breenix-specific)
             413 => Some(Self::GetMousePos),
-            431 => Some(Self::TakeOverDisplay),
-            432 => Some(Self::GiveBackDisplay),
+            502 => Some(Self::TakeOverDisplay),
+            503 => Some(Self::GiveBackDisplay),
             // Process spawning (Breenix-specific)
             440 => Some(Self::Spawn),
             500 => Some(Self::CowStats),
@@ -1484,6 +1485,13 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         SETNS_SYSCALL_NUMBER => namespace::sys_setns(a[0] as i32, a[1] as u32),
         UNSHARE_SYSCALL_NUMBER => namespace::sys_unshare(a[0]),
         PIVOT_ROOT_SYSCALL_NUMBER => namespace::sys_pivot_root(a[0], a[1]),
+        mount_api::OPEN_TREE => mount_api::sys_open_tree(a[0] as i32, a[1], a[2] as u32),
+        mount_api::MOVE_MOUNT => mount_api::sys_move_mount(a[0] as i32, a[1], a[2] as i32, a[3], a[4] as u32),
+        mount_api::FSOPEN => mount_api::sys_fsopen(a[0], a[1] as u32),
+        mount_api::FSCONFIG => mount_api::sys_fsconfig(a[0] as i32, a[1] as u32, a[2], a[3], a[4] as i32),
+        mount_api::FSMOUNT => mount_api::sys_fsmount(a[0] as i32, a[1] as u32, a[2] as u32),
+        mount_api::FSPICK => mount_api::sys_fspick(a[0] as i32, a[1], a[2] as u32),
+        mount_api::MOUNT_SETATTR => mount_api::sys_mount_setattr(a[0] as i32, a[1], a[2] as u32, a[3], a[4]),
         ACCT_SYSCALL_NUMBER => crate::process::acct::sys_acct(a[0]),
         ADJTIMEX_SYSCALL_NUMBER => clocks::sys_adjtimex(a[0]),
         #[cfg(target_arch = "aarch64")]

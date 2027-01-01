@@ -1,6 +1,6 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, MountHold, MountPin, MountTable, OneFile, Propagation},
+    mount_table::{self, copy_bytes, Claimed, Entry, InodeKey, Kind, MountHold, MountPin, MountTable, OneFile, Places, Propagation, Spot},
     mountinfo::{out_of_memory, Text},
     places, FileSystem,
 };
@@ -8,7 +8,7 @@ pub use super::mount_table::{PutOld, INITIAL};
 pub use super::unmount::wait_ended;
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::{errno::Errno, ufs};
-use crate::process::pid_ns::PidNs;
+use crate::process::{pid_ns::PidNs, user_ns::UserNs};
 use crate::syscall::errno::{EINVAL, EIO, ENOENT, ENOMEM};
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -142,6 +142,8 @@ pub const HOME_FLAGS: MountFlags = MountFlags {
     nosuid: true,
     nodev: true,
     noexec: false,
+    noatime: false,
+    nodiratime: false,
 };
 
 /// st_dev of the files in devfs, /dev/shm and /dev/mqueue among them, in
@@ -159,9 +161,125 @@ pub fn allocate_id() -> Result<usize, Errno> {
     mount_table().allocate_id()
 }
 pub fn register(entry: MountPoint) -> Result<(), Errno> {
-    let mut table = mount_table();
-    table.insert(entry)?;
+    let (mut table, places) = in_place(&entry)?;
+    table.insert_spreading(entry, &places, share)?;
     attach_virtual_parents(&mut table);
+    changed(&table);
+    Ok(())
+}
+
+/// The table, locked, and where each mount that gets what is mounted where `entry` is has that
+/// place: nothing unless it is on a shared mount that has a peer or a slave with another root
+/// directory.
+fn in_place(entry: &MountPoint) -> Result<(spin::MutexGuard<'static, MountTable<Backend>>, Places), Errno> {
+    in_place_of(entry.cover, entry.parent, entry.name())
+}
+
+fn in_place_of(
+    cover: Option<InodeKey>, parent: Option<InodeKey>, name: &[u8],
+) -> Result<(spin::MutexGuard<'static, MountTable<Backend>>, Places), Errno> {
+    let mut places = Places::default();
+    loop {
+        let table = mount_table();
+        let Some(cover) = cover else { return Ok((table, places)) };
+        let Some(root) = table.unknown(cover.0, &places)? else { return Ok((table, places)) };
+        drop(table);
+        places.add(root, spot(cover, parent, name, root)?)?;
+    }
+}
+
+/// Where a mount with the root directory `root` has what the mount of the same filesystem that
+/// `cover` is in shows as `cover`, in the directory `parent` by the name `name`.
+fn spot(cover: InodeKey, parent: Option<InodeKey>, name: &[u8], root: u64) -> Result<Option<Spot>, Errno> {
+    if cover.1 == root {
+        return Ok(Some(Spot { parent: root, name: Vec::new() }));
+    }
+    if let Some(kind) = mount_table().get(cover.0).filter(|on| matches!(on.backend, Backend::Virtual(_))).map(|on| on.kind) {
+        let text = |number| if number == 0 { Some(virtual_name(kind)) } else { places::text(number) };
+        let (Some(path), Some(top)) = (text(cover.1), text(root)) else { return Ok(None) };
+        let name = path.strip_prefix(top).filter(|name| name.starts_with('/'));
+        return name.map(|name| Ok(Spot { parent: cover.1, name: copy_bytes(name.as_bytes())? })).transpose();
+    }
+    let fs = filesystem(cover.0)?;
+    let (directory, name) = match parent {
+        Some(parent) if parent != cover => (parent.1, copy_bytes(name)?),
+        // On the root of that mount, which is a directory or a file elsewhere.
+        _ => match one_file(cover.0) {
+            Some(file) => file.place()?,
+            None => {
+                let node = fs.open(cover.1)?;
+                let (parent, name) = crate::fs::vfs::names::parent_name(&node)?;
+                (parent.ino, name)
+            }
+        },
+    };
+    let mut path = match fs.open(directory).and_then(|node| crate::fs::vfs::names::path_from(root, &node)) {
+        Ok((path, true)) => path,
+        Ok((_, false)) | Err(Errno(ENOENT)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    path.try_reserve_exact(name.len() + 1).map_err(out_of_memory)?;
+    path.push(b'/');
+    path.extend_from_slice(&name);
+    Ok(Some(Spot { parent: directory, name: path }))
+}
+
+/// `register` for one more mount of a filesystem that is mounted (`MountTable::insert_beside`).
+pub fn register_beside(entry: MountPoint) -> Result<(), Errno> {
+    let (mut table, places) = in_place(&entry)?;
+    table.goes_on(&entry)?;
+    table.insert_spreading(entry, &places, share)?;
+    changed(&table);
+    Ok(())
+}
+
+/// A use of mount `id`, which was just made without a place (`MountTable::let_loose`).
+pub fn let_loose(id: usize, maker: &UserNs) -> Result<MountPin, Errno> {
+    let mut table = mount_table();
+    let pin = table.let_loose(id, maker)?;
+    let_go(table);
+    Ok(pin)
+}
+
+/// Whether mount `id` is the first one of a tree without a place.
+pub fn is_loose(id: usize) -> bool {
+    mount_table().get(id).is_some_and(|entry| entry.loose)
+}
+
+/// The user namespace that has rights over mount `id` (`Entry::realm`).
+pub fn realm_of(id: usize) -> Option<UserNs> {
+    Some(mount_table().get(id)?.realm().clone())
+}
+
+/// The user namespace that made the filesystem that mount `id` shows, and that its options
+/// belong to.
+pub fn owner_of(id: usize) -> Option<UserNs> {
+    Some(mount_table().get(id)?.owner().clone())
+}
+
+/// The most mounts that a namespace can have (`/proc/sys/fs/mount-max`).
+pub fn most() -> usize {
+    mount_table().most
+}
+
+pub fn set_most(most: usize) {
+    mount_table().most = most;
+}
+
+/// Whether mount `id` is the one that its filesystem was made as.
+pub fn is_first(id: usize) -> bool {
+    mount_table().get(id).is_some_and(|entry| !matches!(entry.backend, Backend::Virtual(_)) && entry.filesystem() == id)
+}
+
+/// The one file that mount `id` shows, if it does not show a directory.
+pub fn one_file(id: usize) -> Option<Arc<dyn OneFile>> {
+    mount_table().get(id)?.file.clone()
+}
+
+/// Put the tree of the loose mount `id` in its place (`MountTable::attach`).
+pub fn attach(id: usize, to: PutOld) -> Result<(), Errno> {
+    let (mut table, places) = in_place_of(Some(to.cover), Some(to.parent), to.name())?;
+    table.attach(id, to, &places, share)?;
     changed(&table);
     Ok(())
 }
@@ -378,12 +496,12 @@ pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
 /// Copy mount namespace `from` for a process that leaves it: the new
 /// namespace, and each mount with its copy, held for the process's directories. A
 /// bind of a mount namespace's file stays behind, so no namespace can hold itself.
-/// With `less` the copy is less privileged than `from` (`Entry::kept`).
-pub fn copy_space(from: usize, less: bool) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
+/// The user namespace `owner` owns the copy.
+pub fn copy_space(from: usize, owner: &UserNs) -> Result<(usize, Vec<(usize, MountPin)>), Errno> {
     let mut held = Vec::new();
     let mut table = mount_table();
     held.try_reserve_exact(table.iter().filter(|entry| entry.space == from).count()).map_err(out_of_memory)?;
-    let (space, copies) = table.copy_space(from, less, share)?;
+    let (space, copies) = table.copy_space(from, owner, share)?;
     changed(&table);
     // One on a mount that was left out has no copy.
     held.extend(copies.into_iter().filter_map(|(id, copy)| Some((id, table.pin(copy).ok()?))));
@@ -404,8 +522,8 @@ fn share(entry: &MountPoint) -> Option<Backend> {
 /// Register the bind `entry` with a copy of the mounts below what it binds
 /// (`MountTable::insert_tree`).
 pub fn register_tree(entry: MountPoint, from: usize, chosen: &[(usize, Vec<u8>)]) -> Result<(), Errno> {
-    let mut table = mount_table();
-    table.insert_tree(entry, from, chosen, share)?;
+    let (mut table, places) = in_place(&entry)?;
+    table.insert_tree(entry, from, chosen, &places, share)?;
     changed(&table);
     Ok(())
 }
@@ -479,8 +597,19 @@ pub fn pivot(new: usize, old: PutOld) -> Result<(), Errno> {
 }
 
 /// Give mount `id` a propagation type (`MountTable::set_propagation`).
-pub fn set_propagation(id: usize, below: bool, to: Option<Propagation>) -> Result<(), Errno> {
+pub fn set_propagation(id: usize, below: bool, to: Kind) -> Result<(), Errno> {
     mount_table().set_propagation(id, below, to)
+}
+
+/// `MountTable::set_attributes`. EINVAL for a daemon's mount, which keeps its flags.
+pub fn set_attributes(id: usize, below: bool, change: (MountFlags, MountFlags), to: Option<Kind>) -> Result<(), Errno> {
+    let mut table = mount_table();
+    if change != Default::default() && table.get(id).is_some_and(|entry| matches!(entry.backend, Backend::User(_))) {
+        return Err(Errno(EINVAL));
+    }
+    table.set_attributes(id, below, change, to)?;
+    changed(&table);
+    Ok(())
 }
 
 /// Virtual filesystems retain their boot registration order and ids.
@@ -1143,6 +1272,11 @@ pub fn bind_home_if_unmounted() {
     changed(&table);
 }
 
+/// The type of the filesystem that mount `id` shows.
+pub fn kind_of(id: usize) -> Option<&'static str> {
+    Some(mount_table().get(id)?.kind)
+}
+
 pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
     Some(mount_table().get(mount)?.flags())
 }
@@ -1442,8 +1576,9 @@ pub fn relocate(
     custody: Option<Arc<dyn Send + Sync>>,
 ) -> Result<(), Errno> {
     let released = {
-        let mut table = mount_table();
-        let released = table.relocate(id, path, cover, parent, custody)?;
+        let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+        let (mut table, places) = in_place_of(Some(cover), Some(parent), name)?;
+        let released = table.relocate(id, path, cover, parent, custody, &places, share)?;
         changed(&table);
         released
     };
@@ -1460,6 +1595,7 @@ pub struct BindSource {
     pub kind: &'static str,
     pub flags: MountFlags,
     pub kept: Option<MountFlags>,
+    pub realm: UserNs,
     pub propagation: Propagation,
     pub source: Vec<u8>,
     pub device_id: u64,
@@ -1474,7 +1610,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
     if !matches!(entry.backend, Backend::Fs(_)) {
         return Err(Errno(EINVAL));
     }
-    if entry.propagation == Propagation::Unbindable {
+    if entry.propagation.unbindable {
         return Err(Errno(EINVAL));
     }
     let mut source = Vec::new();
@@ -1486,6 +1622,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
         kind: entry.kind,
         flags: entry.flags(),
         kept: entry.kept,
+        realm: entry.realm().clone(),
         propagation: entry.propagation,
         source,
         device_id: entry.device_id,
@@ -1643,17 +1780,25 @@ pub fn take_idle(id: usize) -> Result<Taken, Errno> {
 }
 
 fn taken(mut table: spin::MutexGuard<'static, MountTable<Backend>>, id: usize) -> Result<Taken, Errno> {
-    let taken = table.take(id, ends)?;
-    match taken {
-        mount_table::Taken::Gone(entry) => Ok(gone(table, entry)),
+    let (taken, copies) = table.take(id, ends)?;
+    let left = match taken {
+        mount_table::Taken::Gone(entry) => gone(table, entry),
         mount_table::Taken::Ending => {
             changed(&table);
-            match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
-                Some((Backend::Fs(fs), staged)) => Ok(Taken::Ending { fs: fs.clone(), staged }),
-                _ => Ok(Taken::Nothing),
-            }
+            let left = match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
+                Some((Backend::Fs(fs), staged)) => Taken::Ending { fs: fs.clone(), staged },
+                _ => Taken::Nothing,
+            };
+            drop(table);
+            left
         }
+    };
+    for copy in copies {
+        let shown = mount_table().iter().any(|entry| entry.storage() == copy.storage());
+        released(copy, shown);
     }
+    release_detached();
+    Ok(left)
 }
 
 /// Take daemon's mount `id` away whoever uses it (umount2(2), MNT_FORCE), unless another mount
@@ -1730,6 +1875,10 @@ pub fn detach_space(space: usize) {
 fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
     changed(&table);
     drop(table);
+    release_detached();
+}
+
+fn release_detached() {
     loop {
         let held = mount_table().let_go();
         if held.is_none() {
@@ -1740,9 +1889,19 @@ fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
     }
 }
 
+/// `MountTable::put_off`.
+pub fn put_off(id: usize, now: u64) {
+    mount_table().put_off(id, now);
+}
+
 /// `MountTable::idle`.
 pub fn idle(after: usize, now: u64) -> Option<usize> {
-    mount_table().idle(after, now)
+    let mut table = mount_table();
+    if table.dissolve() {
+        let_go(table);
+        table = mount_table();
+    }
+    table.idle(after, now)
 }
 
 /// `MountTable::next_idle`.
@@ -1756,19 +1915,38 @@ pub fn is_clearing(id: usize) -> bool {
     mount_table().is_clearing(id)
 }
 
-/// What a bind of the virtual filesystem mounted as `id` copies: its kind, its flags,
-/// those of them that stay, its source, and its processes.
-pub fn virtual_source(id: usize) -> Result<(&'static str, MountFlags, Option<MountFlags>, Vec<u8>, PidNs, Propagation), Errno> {
+/// What a bind of a virtual filesystem's mount copies.
+pub struct VirtualSource {
+    pub kind: &'static str,
+    pub flags: MountFlags,
+    pub kept: Option<MountFlags>,
+    pub realm: UserNs,
+    pub owner: UserNs,
+    pub source: Vec<u8>,
+    pub pids: PidNs,
+    pub propagation: Propagation,
+}
+
+pub fn virtual_source(id: usize) -> Result<VirtualSource, Errno> {
     let table = mount_table();
     let entry = table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?;
     let Backend::Virtual(pids) = &entry.backend else { return Err(Errno(crate::syscall::errno::EINVAL)) };
-    if entry.propagation == Propagation::Unbindable {
+    if entry.propagation.unbindable {
         return Err(Errno(crate::syscall::errno::EINVAL));
     }
     let mut source = Vec::new();
     source.try_reserve_exact(entry.source.len()).map_err(out_of_memory)?;
     source.extend_from_slice(&entry.source);
-    Ok((entry.kind, entry.flags(), entry.kept, source, pids.clone(), entry.propagation))
+    Ok(VirtualSource {
+        kind: entry.kind,
+        flags: entry.flags(),
+        kept: entry.kept,
+        realm: entry.realm().clone(),
+        owner: entry.owner().clone(),
+        source,
+        pids: pids.clone(),
+        propagation: entry.propagation,
+    })
 }
 
 /// The pathname by which the virtual filesystem mounted as `id` looks up the root of the mount.
@@ -1787,17 +1965,24 @@ pub fn pids_of(id: usize) -> Option<PidNs> {
 }
 
 /// Whether a `/proc` is to be seen in mount namespace `space` that whoever made it left whole,
-/// and, for one that is to be `writable`, did not leave read-only.
-pub fn shows_proc(space: usize, writable: bool) -> bool {
+/// and if so whether each of them was left read-only, which another one has to be then.
+pub fn shows_proc(space: usize) -> Option<bool> {
     let table = mount_table();
-    let mut own = table.iter().filter(|entry| entry.space == space && entry.kind == "proc" && entry.root == 0);
-    own.any(|entry| !table.covered(entry.id) && !(writable && entry.kept.is_some_and(|kept| kept.read_only)))
+    let own = table.iter().filter(|entry| entry.space == space && entry.kind == "proc" && entry.root == 0);
+    own.filter(|entry| !table.covered(entry.id)).map(|entry| entry.kept.is_some_and(|kept| kept.read_only)).min()
 }
 
-/// Whether mount `id` came with the copy of a more privileged mount namespace: the
-/// filesystem is not the copy's to change, and with the second it stays where it is.
-pub fn inherited(id: usize) -> (bool, bool) {
-    mount_table().get(id).map_or((false, false), |entry| (entry.kept.is_some(), entry.tied))
+/// Give the mount `id` of a `/proc`, which is new, the flags `kept`, which stay.
+#[cfg(not(test))]
+pub fn keep(id: usize, kept: MountFlags) {
+    if let Some(entry) = mount_table().get_mut(id) {
+        entry.kept = Some(kept);
+    }
+}
+
+/// Whether mount `id` has to stay on the one that it came with (`Entry::tied`).
+pub fn is_tied(id: usize) -> bool {
+    mount_table().get(id).is_some_and(|entry| entry.tied)
 }
 
 /// Whether mount `id` is a daemon's.
@@ -1820,20 +2005,30 @@ fn removed(table: spin::MutexGuard<'static, MountTable<Backend>>, removed: Mount
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
     drop(table);
-    if let Backend::Fs(fs) = &removed.backend {
-        if let Some(cache) = fs.pathname_cache(removed.root) {
-            if shown { cache.forget_anchor(removed.root) } else { cache.detach(storage) }
-        }
-    }
-    // inotify(7): its last mount went, and the watches in it with it.
-    if !shown {
-        let user = matches!(removed.backend, Backend::User(_));
-        crate::fs::notify::unmounted((!user).then_some(storage), user.then_some(storage as u64));
-    }
-    // The covered directory's custody goes outside the table lock.
-    drop(removed);
+    released(removed, shown);
     !shown
 }
+
+/// `removed` is out of the table, which is not locked. Whether another mount is `shown` of what
+/// it showed.
+fn released(removed: MountPoint, shown: bool) {
+    forget(&removed, shown);
+    // inotify(7): its last mount went, and the watches in it with it.
+    if !shown {
+        let (user, storage) = (matches!(removed.backend, Backend::User(_)), removed.storage());
+        crate::fs::notify::unmounted((!user).then_some(storage), user.then_some(storage as u64));
+    }
+    // The covered directory's custody goes here, outside the table lock.
+}
+
+/// The pathname cache has nothing of mount `removed`, or when no other is `shown` of its
+/// filesystem.
+fn forget(removed: &MountPoint, shown: bool) {
+    let Backend::Fs(fs) = &removed.backend else { return };
+    let Some(cache) = fs.pathname_cache(removed.root) else { return };
+    if shown { cache.forget_anchor(removed.root) } else { cache.detach(removed.storage()) }
+}
+
 pub fn covered_directory(id: usize) -> Option<InodeKey> {
     mount_table().get(id)?.cover
 }
@@ -1877,7 +2072,7 @@ pub fn mounts_text(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
         // Those of the filesystem stand after "rw" or "ro", and those of the mount follow.
         let sync = fs.map_or("", |fs| crate::fs::attrs::inode_flags::mount_options(fs.sync_flags()));
         let (access, others) = flags.options().split_at(2);
-        write!(out, " {} {access}{sync}{others}", row.kind)
+        write!(out, " {} {access}{sync}{others}{}", row.kind, flags.time_options())
             .and_then(|()| super::mount_table::append_failure_options(&mut out, failure))
             .and_then(|()| out.write_str(" 0 0\n"))
             .map_err(out_of_memory)

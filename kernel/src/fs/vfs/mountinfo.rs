@@ -1,5 +1,5 @@
 //! One line of `/proc/<pid>/mountinfo`, as proc_pid_mountinfo(5) lays it out.
-use crate::fs::{errno::Errno, vfs::mount_table::Propagation};
+use crate::fs::{attrs::MountFlags, errno::Errno, vfs::mount_table::Propagation};
 use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 
@@ -16,7 +16,7 @@ pub struct Line<'a> {
     /// (5) the mount point relative to the process's root directory.
     pub point: &'a [u8],
     /// (6) per-mount options.
-    pub options: &'a str,
+    pub flags: MountFlags,
     /// (7) what the optional fields say.
     pub propagation: Propagation,
     /// (9) filesystem type.
@@ -40,14 +40,17 @@ pub fn push_line(out: &mut Vec<u8>, line: &Line<'_>) -> Result<(), Errno> {
     text(out, b" ")?;
     escaped(out, line.point)?;
     text(out, b" ")?;
-    text(out, line.options.as_bytes())?;
-    match line.propagation {
-        Propagation::Private => {}
-        Propagation::Shared(group) => {
-            text(out, b" shared:")?;
+    text(out, line.flags.options().as_bytes())?;
+    text(out, line.flags.time_options().as_bytes())?;
+    let Propagation { peers, master, unbindable } = line.propagation;
+    for (name, group) in [(&b" shared:"[..], peers), (b" master:", master)] {
+        if group != 0 {
+            text(out, name)?;
             number(out, group.into())?;
         }
-        Propagation::Unbindable => text(out, b" unbindable")?,
+    }
+    if unbindable {
+        text(out, b" unbindable")?;
     }
     // (8) a single hyphen ends the optional fields.
     text(out, b" - ")?;

@@ -40,6 +40,7 @@
 //!     sys_read/sys_write dispatch to device handlers
 //! ```
 
+pub mod changed;
 pub mod entries;
 #[cfg(target_arch = "aarch64")]
 pub mod host_clipboard;
@@ -155,14 +156,19 @@ impl DeviceType {
         terminal.map_or_else(times::since_boot, times::Times::shown)
     }
 
-    /// The node's type, permission bits, owner and group, which open, stat
-    /// and access checks read (`docs/users/design.md`, section 2). The
+    /// The node's type, permission bits, owner, and group, which open, stat,
+    /// and access checks read.
+    pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
+        changed::with_owner(self.first_attrs(), changed::owner(*self))
+    }
+
+    /// Those that the node has until chmod(2) or chown(2) (`docs/users/design.md`, section 2). The
     /// data sinks and sources, the controlling terminal and the multiplexor
     /// are for everyone, and so is `/dev/net/tun`, whose requests ask who it is; the console and the screens are root's; a virtual
     /// terminal is root's and writable by the tty group until a login gives it
     /// to an account; `/dev/tty0` stays root's, because its descriptor follows
     /// the foreground to other accounts' terminals; the clock is read-only.
-    pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
+    fn first_attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
             DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) | DeviceType::LoopPartition(..) => return disks::attrs(),
             DeviceType::LoopControl => (0o600, 0),
@@ -327,6 +333,7 @@ pub fn add(device: DeviceType, major: u32, minor: u32) -> Result<(), i32> {
 /// The device was pulled out.
 pub fn remove(device: DeviceType) {
     DEVFS.lock().devices.retain(|node| node.device_type != device);
+    changed::forget(|ino| ino == device.inode());
 }
 
 /// Look up a device by path (without /dev/ prefix)

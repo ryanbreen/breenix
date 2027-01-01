@@ -85,13 +85,8 @@ impl crate::ipc::object::IpcFile for VcsFile {
 
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
         let device = self.device();
-        st.st_dev = 0xffff0002;
-        st.st_ino = device.inode();
-        st.st_mode = crate::syscall::fs::S_IFCHR | 0o600;
-        st.st_uid = crate::fs::attrs::Kuid::ROOT;
-        st.st_gid = crate::fs::attrs::Kgid::ROOT;
-        st.st_nlink = 1;
-        st.st_rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
+        let rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
+        crate::syscall::fs::fill_device_stat(st, device, rdev);
     }
 
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {

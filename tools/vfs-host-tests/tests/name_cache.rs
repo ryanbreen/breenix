@@ -2373,7 +2373,7 @@ fn held_directory_open_retains_the_bind_mount_across_renames() {
     let ancestor = root.dir(source, b"ancestor");
     let parent = root.dir(ancestor, b"parent");
     let child = root.dir(parent, b"child");
-    let flags = MountFlags { read_only: true, nosuid: true, nodev: true, noexec: true };
+    let flags = MountFlags { read_only: true, nosuid: true, nodev: true, noexec: true, ..MountFlags::default() };
     let bound = root.bind(b"/alias", source, alias, root.root, flags);
     let cred = Credentials::kernel();
     let start = working_dir(&walk(b"/alias/ancestor/parent", &cred).unwrap()).unwrap();

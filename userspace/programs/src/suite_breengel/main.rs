@@ -339,8 +339,8 @@ const SYS_FB_DRAW: u64 = 411;
 const SYS_FB_MMAP: u64 = 412;
 const SYS_WINDOW: u64 = 414;
 const SYS_TEST_CONTROL: u64 = 415;
-const SYS_TAKE_OVER_DISPLAY: u64 = 431;
-const SYS_GIVE_BACK_DISPLAY: u64 = 432;
+const SYS_TAKE_OVER_DISPLAY: u64 = libbreenix::syscall::nr::TAKE_OVER_DISPLAY;
+const SYS_GIVE_BACK_DISPLAY: u64 = libbreenix::syscall::nr::GIVE_BACK_DISPLAY;
 
 /// `window(VERSION)` (contract section 17.1): 2 when the interface exists.
 fn window_version() -> i64 {

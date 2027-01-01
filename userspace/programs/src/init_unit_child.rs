@@ -26,8 +26,8 @@ use super::view::{View, What};
 
 /// Where a program without a `/` in its name is looked for, and the first `PATH` of each.
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-/// The empty folder that stands in the place of one that a unit must not see. init makes it.
-pub const NOTHING: &str = "/run/breenix/nothing";
+/// The empty folder and the empty file that stand in the place of what a unit must not see. init makes them.
+pub const NOTHING: [&str; 2] = ["/run/breenix/nothing", "/run/breenix/nothing-file"];
 /// Descriptors of init's go above this number until the program's own are in place.
 const HIGH: u64 = 64;
 
@@ -100,12 +100,45 @@ pub struct Given<'a> {
     pub logs: [Option<OwnedFd>; 2],
     /// The path for `$NOTIFY_SOCKET`.
     pub notify: &'a str,
+    /// What `has_binds` said when init started.
+    pub binds: bool,
 }
+
+/// Have what stands in the place of something hidden. Whoever needs it says that it is missing.
+pub fn make_nothing() {
+    let none = std::fs::Permissions::from_mode(0);
+    let [folder, file] = NOTHING;
+    if std::fs::DirBuilder::new().mode(0).create(folder).is_ok() { let _ = std::fs::set_permissions(folder, none.clone()); }
+    if std::fs::OpenOptions::new().write(true).create_new(true).mode(0).open(file).is_ok() { let _ = std::fs::set_permissions(file, none); }
+}
+
+/// Whether this kernel binds files, and parts of /dev, /proc, and /sys, and makes them read-only. It got both at one
+/// time. Tried in a process with mounts of its own.
+pub fn has_binds() -> bool {
+    let pid = match process::fork() {
+        Ok(process::ForkResult::Parent(pid)) => pid.raw() as i32,
+        Ok(process::ForkResult::Child) => {
+            let own = call("unshare", &[NEW_MOUNTS]).and_then(|_| mount("none", "/", "", MS_REC | MS_PRIVATE, ""));
+            let refused = own.is_ok() && mount("/dev/null", NOTHING[1], "", MS_BIND, "").is_err_and(|why| matches!(why.raw_os_error(), Some(ENOTDIR | EINVAL | EOPNOTSUPP)));
+            process::exit(refused.into())
+        }
+        // Without an answer each unit finds out itself.
+        Err(_) => return true,
+    };
+    let mut status = 0;
+    while matches!(process::waitpid(pid, &mut status, 0), Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR))) {}
+    status == 0
+}
+
+const NEW_MOUNTS: u64 = 0x2_0000;
+pub const ENOTDIR: i32 = 20;
+pub const EINVAL: i32 = 22;
+const EOPNOTSUPP: i32 = 95;
 
 /// Everything from the fork to the program. Only the program's end or a failure ends the process.
 pub fn run(launch: &Launch, given: Given) -> ! {
     let tell = keep(given.tell.as_raw_fd()).unwrap_or(given.tell.as_raw_fd());
-    let child = Child { launch, exec: launch.exec, tell };
+    let child = Child { launch, exec: launch.exec, tell, binds: given.binds };
     let Wrong(status, why) = child.go(given.logs, given.notify);
     child.tell('F', &why);
     process::exit(status)
@@ -120,6 +153,7 @@ struct Child<'a> {
     launch: &'a Launch<'a>,
     exec: &'a Exec,
     tell: i32,
+    binds: bool,
 }
 
 impl Child<'_> {
@@ -362,6 +396,7 @@ impl Child<'_> {
         let mut stays = has.bounding.unwrap_or(u64::MAX);
         if has.clock { stays &= !(1 << 25 | 1 << 35); }
         if has.modules { stays &= !(1 << 16); }
+        if has.kernel_log { stays &= !(1 << 34); }
         for bit in (0..breenix_units::unit::CAPABILITIES.len() as u64).filter(|bit| stays & 1 << bit == 0) {
             match call("prctl", &[24, bit]) {
                 // The kernel has no such capability to give.
@@ -376,14 +411,14 @@ impl Child<'_> {
 
     /// Have mounts and other names of the process's own, and what the unit must not see or change out of its way.
     fn confine(&self, root: Option<&str>, has: &Protection, folders: &[Vec<String>; 5]) -> Result<(), Wrong> {
-        let (new_mounts, new_names, new_ipc) = (0x2_0000, 0x400_0000, 0x800_0000);
+        let (new_names, new_ipc) = (0x400_0000, 0x800_0000);
         if has.hostname { call("unshare", &[new_names]).or_exit(226, "ProtectHostname=")?; }
         if has.private_ipc { call("unshare", &[new_ipc]).or_exit(226, "PrivateIPC=")?; }
-        let mounts = has.private_tmp || has.system != System::No || has.home != Home::No || has.modules
+        let mounts = has.private_tmp || has.system != System::No || has.home != Home::No || has.modules || has.tunables || has.kernel_log || has.control_groups
             || !(has.read_only.is_empty() && has.read_write.is_empty() && has.inaccessible.is_empty() && has.binds.is_empty() && has.empty.is_empty())
             || root.is_some() && folders.iter().any(|folders| !folders.is_empty());
         if mounts {
-            call("unshare", &[new_mounts]).or_exit(226, "a view of the files")?;
+            call("unshare", &[NEW_MOUNTS]).or_exit(226, "a view of the files")?;
             mount("none", "/", "", MS_REC | MS_PRIVATE, "").or_exit(226, "a view of the files")?;
             self.view(root.unwrap_or("/"), has, folders)?;
         }
@@ -399,7 +434,7 @@ impl Child<'_> {
     /// others say of folders that the unit does not name.
     fn view(&self, root: &str, has: &Protection, folders: &[Vec<String>; 5]) -> Result<(), Wrong> {
         let wrong = |why: String| Wrong(226, why);
-        let mut view = View::new(root).map_err(wrong)?;
+        let mut view = View::new(root, self.binds).map_err(wrong)?;
         for (from, to, optional, read_only) in &has.binds {
             let Some(source) = view.source("BindPaths=", from, *optional).map_err(wrong)? else { continue };
             view.set(&format!("BindPaths={from}"), to, source, *read_only, false).map_err(wrong)?;
@@ -426,6 +461,14 @@ impl Child<'_> {
             view.add("ProtectHome=", home, what, read_only, true).map_err(wrong)?;
         }
         if has.modules { for path in ["/usr/lib/modules", "/lib/modules"] { view.add("ProtectKernelModules=", path, What::Nothing, true, true).map_err(wrong)?; } }
+        if has.tunables {
+            for path in ["/proc/sys", "/sys", "/proc/sysrq-trigger", "/proc/latency_stats", "/proc/acpi", "/proc/timer_stats", "/proc/fs", "/proc/irq"] {
+                view.add("ProtectKernelTunables=", path, What::Same, true, true).map_err(wrong)?;
+            }
+            for path in ["/proc/kallsyms", "/proc/kcore"] { view.add("ProtectKernelTunables=", path, What::Nothing, true, true).map_err(wrong)?; }
+        }
+        if has.kernel_log { for path in ["/dev/kmsg", "/proc/kmsg"] { view.add("ProtectKernelLogs=", path, What::Nothing, true, true).map_err(wrong)?; } }
+        if has.control_groups { view.add("ProtectControlGroups=", "/sys/fs/cgroup", What::Same, true, true).map_err(wrong)?; }
         let system: &[&str] = match has.system {
             System::No => &[],
             System::Yes => &["/usr", "/bin", "/sbin", "/lib", "/boot", "/efi"],
@@ -493,6 +536,7 @@ impl Child<'_> {
         if has.clock { for name in ["settimeofday", "clock_settime", "adjtimex", "clock_adjtime"] { on(name, &[NO]); } }
         if has.modules { for name in ["init_module", "finit_module", "delete_module"] { on(name, &[NO]); } }
         if has.hostname { for name in ["sethostname", "setdomainname"] { on(name, &[NO]); } }
+        if has.kernel_log { on("syslog", &[NO]); }
         let action = has.call_error.map_or(KILL, refuse);
         let mut end = ALLOW;
         if let Some((allowed, names)) = &has.calls {

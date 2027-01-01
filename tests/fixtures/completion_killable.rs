@@ -185,8 +185,8 @@ mod task {
         }
     }
     pub mod scheduler {
-        /// What /proc/pressure counts has no part in these checks.
         pub mod pressure {
+            /// The time that the kernel waits for a disk, which nobody counts here.
             pub enum Delay { Disk }
             pub struct Stall;
             impl Stall { pub fn new(_:Delay)->Self { Self } }

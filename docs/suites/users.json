@@ -529,6 +529,18 @@
           "title": "A new mount namespace starts as a copy; a mount or an unmount on one side is not seen on the other, nor in the other's /proc/<pid>/mounts and mountinfo, and /proc/<pid>/root leads into it"
         },
         {
+          "id": "mount-calls",
+          "title": "fsopen, fspick, fsconfig, and fsmount make and change a filesystem by descriptor, open_tree copies a tree of mounts, move_mount gives it a place, and mount_setattr changes all of a tree or nothing, with the answers of Linux"
+        },
+        {
+          "id": "mount-handed",
+          "title": "A tree of mounts, a filesystem, and a context stay their maker's when a process of a less privileged user namespace has the descriptor: it can change none of them (EPERM), and the tree keeps its flags and its mounts together where it puts it"
+        },
+        {
+          "id": "mount-spread",
+          "title": "A mount or an unmount on a shared mount reaches its peers, their slaves, and the peers in other namespaces, and never a private mount or the master of a slave"
+        },
+        {
           "id": "ns-pivot-root",
           "title": "pivot_root puts a mount at / and the old root below it or, given `. .`, on top of it, for the one namespace; the old root can be detached, and the restrictions of the page are EINVAL, EBUSY, ENOTDIR, and ENOENT"
         },
@@ -613,6 +625,10 @@
           "title": "A user keeps one capability over a change of user ID with PR_SET_KEEPCAPS and over an exec with the ambient set, has no other, and loses it in a set-ID exec or with the ambient set"
         },
         {
+          "id": "cap-file",
+          "title": "A program gets the capabilities of its file, which only CAP_SETFCAP sets, and which a write or a change of the owner takes away"
+        },
+        {
           "id": "seccomp-errno",
           "title": "A seccomp filter matches a call's number, architecture, address, and arguments, a refused call returns the filter's errno without running, the strictest of several filters decides, and PR_GET_SECCOMP and /proc/<pid>/status report them"
         },
@@ -667,6 +683,10 @@
         {
           "id": "vcs-user-eacces",
           "title": "The console and the screen devices are root's 0600 nodes a user cannot open (EACCES)"
+        },
+        {
+          "id": "dev-owner",
+          "title": "chmod, chown, and utimensat of a node of /dev set its mode, owner, and times, by path and by descriptor, as its owner or root, and the mode decides who opens it"
         },
         {
           "id": "tcp-low-port-eacces",

@@ -33,6 +33,7 @@ mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
+mod suite_mount_calls;
 mod suite_namespace_needs;
 mod suite_own_namespaces;
 mod suite_loop_needs;
@@ -180,6 +181,9 @@ static SUITE: Suite = suite(
             case("ns-uts", "A host name set in a new UTS namespace is seen there, by uname and by /proc/sys/kernel/hostname, and nowhere else, and setns moves a process between the two", suite_namespace_needs::own_uts),
             case("ns-ipc", "A System V queue, semaphore set, and segment and a POSIX queue are found only in the IPC namespace they were made in (ENOENT)", suite_namespace_needs::own_ipc),
             case("ns-mounts", "A new mount namespace starts as a copy; a mount or an unmount on one side is not seen on the other, nor in the other's /proc/<pid>/mounts and mountinfo, and /proc/<pid>/root leads into it", suite_namespace_needs::own_mounts),
+            case("mount-calls", "fsopen, fspick, fsconfig, and fsmount make and change a filesystem by descriptor, open_tree copies a tree of mounts, move_mount gives it a place, and mount_setattr changes all of a tree or nothing, with the answers of Linux", suite_mount_calls::by_descriptor),
+            case("mount-handed", "A tree of mounts, a filesystem, and a context stay their maker's when a process of a less privileged user namespace has the descriptor: it can change none of them (EPERM), and the tree keeps its flags and its mounts together where it puts it", suite_mount_calls::handed),
+            case("mount-spread", "A mount or an unmount on a shared mount reaches its peers, their slaves, and the peers in other namespaces, and never a private mount or the master of a slave", suite_mount_calls::spreading),
             case("ns-pivot-root", "pivot_root puts a mount at / and the old root below it or, given `. .`, on top of it, for the one namespace; the old root can be detached, and the restrictions of the page are EINVAL, EBUSY, ENOTDIR, and ENOENT", suite_namespace_needs::pivots),
             case("ns-lifetime", "An open namespace file or a bind mount of one keeps a namespace after its processes; its mounts go with the last holder, and killing processes that are making namespaces leaves none behind", suite_namespace_needs::lifetimes),
             case("ns-users", "A user namespace answers as Linux does, as root and as a user: its maps and who may write them, the IDs that files, sockets, signals, and programs show, what its capabilities count over, its mounts, its depth and limit, setns, and ioctl_ns", suite_own_namespaces::users),
@@ -201,6 +205,7 @@ static SUITE: Suite = suite(
             case("cap-refusals", "Additions to the capability sets, bounding-set drops, and securebits that capabilities(7) refuses fail for root and for a user (EPERM, EINVAL), and a refusal changes nothing", suite_cap_needs::cap_refusals),
             case("cap-changes", "Root without a capability is refused what it covers (EPERM), makes a permitted one effective again, cannot take back one it gave up, and gets no dropped one from an exec", suite_cap_needs::cap_changes),
             case("cap-ambient", "A user keeps one capability over a change of user ID with PR_SET_KEEPCAPS and over an exec with the ambient set, has no other, and loses it in a set-ID exec or with the ambient set", suite_cap_needs::cap_ambient),
+            case("cap-file", "A program gets the capabilities of its file, which only CAP_SETFCAP sets, and which a write or a change of the owner takes away", suite_cap_needs::cap_file),
             case("seccomp-errno", "A seccomp filter matches a call's number, architecture, address, and arguments, a refused call returns the filter's errno without running, the strictest of several filters decides, and PR_GET_SECCOMP and /proc/<pid>/status report them", suite_seccomp::errno),
             case("seccomp-kill", "SECCOMP_RET_KILL_PROCESS ends the process by SIGSYS from any thread, SECCOMP_RET_KILL_THREAD ends one thread, or the process with its last, and an action the kernel lacks ends the process", suite_seccomp::kill),
             case("seccomp-inherit", "Fork, a new thread, spawn, and exec carry a thread's seccomp filters, and they do not reach its sibling threads", suite_seccomp::inherit),
@@ -215,6 +220,7 @@ static SUITE: Suite = suite(
             case("kmsg-user-eacces", "/proc/kmsg is root's alone (EACCES)", kmsg_user),
             case("trace-user-eacces", "/proc/trace is root's alone (EACCES)", trace_user),
             case("vcs-user-eacces", "The console and the screen devices are root's 0600 nodes a user cannot open (EACCES)", vcs_user),
+            case("dev-owner", "chmod, chown, and utimensat of a node of /dev set its mode, owner, and times, by path and by descriptor, as its owner or root, and the mode decides who opens it", dev_owner),
             case("tcp-low-port-eacces", "A user cannot bind a TCP port below 1024 (EACCES); root can", tcp_low_port),
             case("home-nodev-device-eacces", "A device node under /home, mounted nodev, opens no device (EACCES), and only root may make one", home_nodev_device),
             case("window-other-eperm", "A user cannot list, read, map or exchange input with another user's window (EPERM)", window_other),
@@ -474,6 +480,7 @@ mod nr {
     pub const READLINKAT: u64 = 267;
     pub const FCHMODAT: u64 = 268;
     pub const UTIMENSAT: u64 = 280;
+    pub const FCHMOD: u64 = 91;
 }
 #[cfg(target_arch = "aarch64")]
 mod nr {
@@ -517,6 +524,7 @@ mod nr {
     pub const READLINKAT: u64 = 78;
     pub const FCHMODAT: u64 = 53;
     pub const UTIMENSAT: u64 = 88;
+    pub const FCHMOD: u64 = 52;
 }
 /// Suite-mode test controls, the same number on both architectures.
 const TEST_CONTROL: u64 = 415;
@@ -1791,6 +1799,47 @@ fn trace_user() -> CaseResult {
         }
         Ok(())
     })
+}
+
+/// The device that no other case opens by its mode, put back as it was.
+fn dev_owner() -> CaseResult {
+    const FULL: &str = "/dev/full";
+    const TIMES: [i64; 4] = [1_000_000_001, 123_456_789, 1_000_000_002, 987_654_321];
+    let set = |path: &str| -> Result<(), String> {
+        ok("utimensat", utimens(path, Some(TIMES)))?;
+        let st = stat(path)?;
+        let got = [st.st_atime, st.st_atime_nsec, st.st_mtime, st.st_mtime_nsec];
+        want(got == TIMES, format!("the times are {got:?}"))
+    };
+    let changed = || -> CaseResult {
+        ok("chmod", chmod(FULL, 0o600))?;
+        as_user(A, || {
+            refused("open of a 0600 node", try_open(FULL, O_RDWR), EACCES)?;
+            refused("a user's chmod", chmod(FULL, 0o666), EPERM)?;
+            refused("a user's chown", chown(FULL, UA, UA), EPERM)?;
+            refused("a user's utimensat", utimens(FULL, Some(TIMES)), EPERM)?;
+            refused("a user's utimensat to now", utimens(FULL, None), EACCES)
+        })?;
+        ok("chown", chown(FULL, UA, UB))?;
+        let st = stat(FULL)?;
+        check((st.st_mode, st.st_uid, st.st_gid) == (0o020600, UA, UB), &format!("mode {:o}, owner {}:{}", st.st_mode, st.st_uid, st.st_gid))?;
+        as_user(A, || {
+            let fd = ok("the owner's open", open(FULL, O_RDWR, 0))?;
+            ok("fchmod", sc(nr::FCHMOD, &[fd as u64, 0o640]))?;
+            want(mode_of(FULL)? == 0o020640, "fchmod did not change the node")?;
+            close(fd);
+            set(FULL)
+        })?;
+        as_user(B, || {
+            ok("open for reading by the group", try_open(FULL, O_RDONLY))?;
+            refused("open for writing by the group", try_open(FULL, O_RDWR), EACCES)
+        })
+    };
+    let result = changed();
+    ok("chown back", chown(FULL, 0, 0))?;
+    ok("chmod back", chmod(FULL, 0o666))?;
+    ok("utimensat to now", utimens(FULL, None))?;
+    result
 }
 
 fn vcs_user() -> CaseResult {

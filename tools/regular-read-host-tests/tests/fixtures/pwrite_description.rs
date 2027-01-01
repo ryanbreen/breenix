@@ -116,6 +116,10 @@ mod fs {
         #[path = WRITE_BYTES_PATH]
         mod write_bytes;
         pub use write_bytes::{WriteBytes, WriteSource};
+        /// No file here has capabilities.
+        pub mod capability {
+            pub fn end(_: &super::VNode) -> Result<(), crate::fs::errno::Errno> { Ok(()) }
+        }
         pub mod file {
             pub struct OpenFile {
                 pub fs: std::sync::Arc<dyn super::FileSystem>,

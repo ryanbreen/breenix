@@ -86,12 +86,33 @@ pub struct MountFlags {
     pub nodev: bool,
     /// The mount refuses exec.
     pub noexec: bool,
+    /// A read through the mount leaves the access time as it is.
+    pub noatime: bool,
+    /// As `noatime`, for directories alone.
+    pub nodiratime: bool,
 }
 
 impl MountFlags {
-    /// statvfs `f_flag` bits (`ST_RDONLY`, `ST_NOSUID`, `ST_NODEV`, `ST_NOEXEC`).
+    /// statvfs `f_flag` bits (`ST_RDONLY`, `ST_NOSUID`, `ST_NODEV`, `ST_NOEXEC`, `ST_NOATIME`,
+    /// `ST_NODIRATIME`).
     pub const fn statvfs_bits(&self) -> u64 {
         (self.read_only as u64) | (self.nosuid as u64) << 1 | (self.nodev as u64) << 2 | (self.noexec as u64) << 3
+            | (self.noatime as u64) << 10 | (self.nodiratime as u64) << 11
+    }
+
+    /// These flags with the access-time flags of `other`.
+    pub const fn with_times_of(self, other: MountFlags) -> Self {
+        Self { noatime: other.noatime, nodiratime: other.nodiratime, ..self }
+    }
+
+    /// What `/proc/mounts` shows after `options`.
+    pub const fn time_options(&self) -> &'static str {
+        match (self.noatime, self.nodiratime) {
+            (false, false) => "",
+            (false, true) => ",nodiratime",
+            (true, false) => ",noatime",
+            (true, true) => ",noatime,nodiratime",
+        }
     }
 
     /// The option list `/proc/mounts` shows, `rw` or `ro` first.

@@ -1269,8 +1269,8 @@ The compositor's keyboard state, once version 1's ops 26 (modifiers) and 31
   static scene restores every pixel it covered; hidden, no cursor pixel appears; content committed under a
   stationary cursor is shown with the cursor redrawn above it. Shapes 0 to 4 are the arrow and the four
   resize shapes.
-- **Display ownership** is a stack: `take_over_display` (431) pushes the caller as owner, `give_back_display`
-  (432) pops it, and `GIVE_DISPLAY(pid)` hands it to another process, which becomes owner above the giver. <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
+- **Display ownership** is a stack: `take_over_display` (502) pushes the caller as owner, `give_back_display`
+  (503) pops it, and `GIVE_DISPLAY(pid)` hands it to another process, which becomes owner above the giver. <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   When an owner dies the display returns to the process that gave it, never to the runner, and the previous
   owner's frame is restored exactly. Direct take-over, and the first mode set while no one owns the
   display, require uid 0 or the seat's owner; assigning the seat again pops every display owner that is

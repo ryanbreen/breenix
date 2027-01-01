@@ -680,8 +680,8 @@ fn only_an_outside_sharer_withholds_a_set_id_identity() {
     for pid in [10, 11] {
         m.processes.live_row_mut(&ProcessId(pid)).unwrap().cred.setuid(Kuid::stored(5)).unwrap();
     }
-    let gained = Some([5, 7, 7, 0, 8, 8]);
-    let kept = Some([5, 5, 5, 0, 0, 0]);
+    let gained = Ok([5, 7, 7, 0, 8, 8]);
+    let kept = Ok([5, 5, 5, 0, 0, 0]);
     for pid in [10, 11] {
         assert_eq!(ids(&m, pid, set_id), gained, "its own threads are no outside sharers");
     }
@@ -718,8 +718,8 @@ fn only_an_outside_sharer_withholds_a_set_id_identity() {
     m.processes.live_row_mut(&ProcessId(10)).unwrap().cwd = SharedDirs(None);
     assert_eq!(ids(&m, 10, set_id), gained);
     m.processes.live_row_mut(&ProcessId(10)).unwrap().tombstone = true;
-    assert_eq!(ids(&m, 10, set_id), None);
-    assert_eq!(ids(&m, 99, set_id), None);
+    assert_eq!(ids(&m, 10, set_id), Err(crate::syscall::errno::ESRCH));
+    assert_eq!(ids(&m, 99, set_id), Err(crate::syscall::errno::ESRCH));
     assert_eq!(m.exec_credentials_hold(ProcessId(99), &alone, true), None);
 }
 /// PR_SET_PDEATHSIG(2const): the signal comes when the thread that made the child

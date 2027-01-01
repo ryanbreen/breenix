@@ -238,6 +238,10 @@ mod fs {
         // by inode.
         pub mod held_names { pub struct HeldName; }
         pub mod attributes { pub struct AttributeChange; }
+        // No file here has capabilities.
+        pub mod capability {
+            pub fn end(_: &super::VNode) -> Result<(), crate::fs::errno::Errno> { Ok(()) }
+        }
         pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
             if start >= size {
                 return Err(super::errno::Errno(6)); // ENXIO

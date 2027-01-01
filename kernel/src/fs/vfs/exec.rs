@@ -350,13 +350,17 @@ pub(crate) fn read_image<T>(
     // Shared write authority (even currently read-only) or dirty cache pages
     // can alter the copied bytes without a filesystem mutation. They confer
     // no set-ID identity, matching the former exclusive exec read.
-    if node.map.may_change_exec_image() {
+    let changing = node.map.may_change_exec_image();
+    if changing {
         execution.mode &= !0o6000;
     }
-    let identity = cred.may_exec_acl(execution, acl.as_ref(), flags).map_err(|errno| {
+    let mut identity = cred.may_exec_acl(execution, acl.as_ref(), flags).map_err(|errno| {
         trace(b'$');
         Errno(errno)
     })?;
+    if !changing && !flags.nosuid {
+        identity.capabilities = crate::fs::vfs::capability::of(node, cred);
+    }
     trace(b'6');
     let mut read = |mut offset: u64, bytes: &mut [u8]| {
         for mut chunk in bytes.chunks_mut(64 * 1024) {

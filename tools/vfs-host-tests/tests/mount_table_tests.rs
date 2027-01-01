@@ -1,12 +1,19 @@
 use crate::{
     adapter::Ext2Adapter,
-    attrs::{InodeAttrs, MountFlags},
+    attrs::{InodeAttrs, Kgid, Kuid, MountFlags},
     errno::Errno,
     host_mounts::Fixture,
-    mount_table::{Claimed, Entry, MountTable, Propagation, PutOld, Taken, INITIAL},
-    syscall_errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT},
+    mount_table::{Claimed, Entry, Kind, MountPin, MountTable, Places, Propagation, PutOld, Spot, Taken, INITIAL},
+    process::user_ns::UserNs,
+    syscall_errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT, ENOSPC, EPERM},
     vfs::{FileSystem, NewNode, RenameMode},
 };
+use std::sync::Arc;
+
+/// A user namespace below the first one.
+pub fn lesser() -> UserNs {
+    UserNs::new(&UserNs::FIRST, (Kuid::ROOT, Kgid::ROOT), false, u64::MAX, 9, None).unwrap()
+}
 
 fn add(
     table: &mut MountTable<()>,
@@ -320,7 +327,7 @@ fn a_move_takes_the_mounts_below_it_along() {
     let outer = add(&mut table, b"/mnt/a", flags, 1, Some((root, 10)), Some((root, 9)));
     let inner = add(&mut table, b"/mnt/a/sub/b", flags, 1, Some((outer, 5)), Some((outer, 4)));
     let beside = add(&mut table, b"/mnt/ab", flags, 1, Some((root, 11)), Some((root, 9)));
-    table.relocate(outer, b"/srv".to_vec(), (root, 20), (root, 2), None).unwrap();
+    table.relocate(outer, b"/srv".to_vec(), (root, 20), (root, 2), None, &Places::default(), |_| Some(())).unwrap();
     assert_eq!(table.get(outer).unwrap().path, b"/srv");
     assert_eq!(table.enter((root, 11)), Some((beside, 1)));
     assert_eq!(table.enter((root, 20)), Some((outer, 1)));
@@ -338,7 +345,7 @@ fn a_refused_move_changes_nothing() {
     let inner = add(&mut table, b"/a/b", flags, 1, Some((outer, 5)), Some((outer, 1)));
     let other = add(&mut table, b"/c", flags, 1, Some((root, 12)), Some((root, 2)));
     let mut refuse = |id, path: &[u8], cover, errno| {
-        let error = table.relocate(id, path.to_vec(), cover, (root, 2), None).err();
+        let error = table.relocate(id, path.to_vec(), cover, (root, 2), None, &Places::default(), |_| Some(())).err();
         assert_eq!(error, Some(Errno(errno)));
     };
     // mount(2): "source was not a mount, or was '/'".
@@ -370,7 +377,7 @@ fn the_table_gives_back_the_room_of_ended_namespaces() {
     let mut table = MountTable::new();
     let mounts = small_tree(&mut table);
     for _ in 0..40 {
-        table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+        table.copy_space(INITIAL, &UserNs::FIRST, |_| Some(())).unwrap();
     }
     assert!(table.room() >= 164);
     let copies: Vec<_> = table.iter().map(|entry| entry.id).filter(|id| !mounts.contains(id)).collect();
@@ -388,7 +395,7 @@ fn the_table_gives_back_the_room_of_ended_namespaces() {
 fn a_copied_namespace_has_the_same_tree_and_changes_alone() {
     let mut table = MountTable::new();
     let [root, outer, inner, bind] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, &UserNs::FIRST, |_| Some(())).unwrap();
     assert_ne!(space, INITIAL);
     let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
     let ids: Vec<_> = table.iter().map(|entry| entry.id).collect();
@@ -429,7 +436,7 @@ fn a_copy_leaves_out_what_its_maker_does() {
     let mut table = MountTable::new();
     let [root, outer, inner, bind] = small_tree(&mut table);
     let before = table.iter().count();
-    let (space, _) = table.copy_space(INITIAL, false, |entry| (entry.id != outer).then_some(())).unwrap();
+    let (space, _) = table.copy_space(INITIAL, &UserNs::FIRST, |entry| (entry.id != outer).then_some(())).unwrap();
     // And what is on that mount, which would have nowhere to be.
     let kept: Vec<_> = table.iter().filter(|m| m.space == space).map(|m| m.path.clone()).collect();
     assert_eq!(kept, [b"/".to_vec(), b"/b".to_vec()]);
@@ -441,12 +448,13 @@ fn a_copy_leaves_out_what_its_maker_does() {
 // new one and a copy get, and the calls that a type refuses.
 #[test]
 fn a_mount_keeps_its_propagation_type_and_what_that_refuses() {
-    use Propagation::{Private, Unbindable};
-    let shared = |table: &MountTable<()>, id| matches!(table.get(id).unwrap().propagation, Propagation::Shared(_));
+    let private = Propagation::default();
+    let unbindable = Propagation { unbindable: true, ..private };
+    let shared = |table: &MountTable<()>, id| table.get(id).unwrap().propagation.peers != 0;
     let mut table = MountTable::new();
     let [root, outer, inner, bind] = small_tree(&mut table);
     let all = [root, outer, inner, bind];
-    table.set_propagation(outer, true, Some(Propagation::Shared(0))).unwrap();
+    table.set_propagation(outer, true, Kind::Shared).unwrap();
     assert_eq!(all.map(|id| shared(&table, id)), [false, true, true, false]);
     let of = |table: &MountTable<()>, id: usize| table.get(id).unwrap().propagation;
     assert_ne!(of(&table, outer), of(&table, inner), "each is a peer group of its own");
@@ -454,32 +462,233 @@ fn a_mount_keeps_its_propagation_type_and_what_that_refuses() {
     let new = on(&mut table, outer, 40);
     assert!(shared(&table, new), "what is mounted on a shared mount is shared");
     // Nothing moves from a shared mount, and nothing unbindable onto one.
-    let go = |table: &mut MountTable<()>, id, to| table.relocate(id, b"/y".to_vec(), to, (to.0, 1), None).map(|_| ());
+    let go = |table: &mut MountTable<()>, id, to| {
+        table.relocate(id, b"/y".to_vec(), to, (to.0, 1), None, &Places::default(), |_| Some(())).map(|_| ())
+    };
     assert_eq!(go(&mut table, inner, (root, 41)), Err(Errno(EINVAL)));
-    table.set_propagation(bind, false, Some(Unbindable)).unwrap();
+    table.set_propagation(bind, false, Kind::Unbindable).unwrap();
     assert_eq!(go(&mut table, bind, (outer, 41)), Err(Errno(EINVAL)));
-    table.set_propagation(bind, false, None).unwrap();
-    assert_eq!(of(&table, bind), Unbindable, "MS_SLAVE changes a shared mount only");
-    table.set_propagation(bind, false, Some(Private)).unwrap();
+    table.set_propagation(bind, false, Kind::Slave).unwrap();
+    assert_eq!(of(&table, bind), unbindable, "MS_SLAVE changes a shared mount only");
+    table.set_propagation(bind, false, Kind::Private).unwrap();
     go(&mut table, bind, (outer, 41)).unwrap();
     assert!(shared(&table, bind));
-    // A namespace's copy has the types, and a less privileged one's is no peer.
-    table.set_propagation(inner, false, Some(Unbindable)).unwrap();
+    // A namespace's copy is a peer, and a less privileged one's is a slave.
+    table.set_propagation(inner, false, Kind::Unbindable).unwrap();
+    let low = lesser();
     for (less, copied) in [(false, true), (true, false)] {
-        let (space, copies) = table.copy_space(INITIAL, less, |_| Some(())).unwrap();
+        let (space, copies) = table.copy_space(INITIAL, if less { &low } else { &UserNs::FIRST }, |_| Some(())).unwrap();
         let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
         assert_eq!([outer, inner, root].map(|id| shared(&table, copy(id))), [copied, false, false]);
-        assert_eq!(of(&table, copy(inner)), Unbindable);
+        let peers = of(&table, outer).peers;
+        assert_eq!(of(&table, copy(outer)), if less { Propagation { master: peers, ..private } } else { Propagation { peers, ..private } });
+        assert_eq!(of(&table, copy(inner)), private);
         // "The parent mount of new_root" may not be shared.
         let old = PutOld { path: b"/o".to_vec(), cover: (copy(outer), 50), parent: (copy(outer), 1), custody: None };
-        table.set_propagation(copy(root), false, Some(Propagation::Shared(0))).unwrap();
+        table.set_propagation(copy(root), false, Kind::Shared).unwrap();
         assert_eq!(table.pivot(copy(outer), old).err(), Some(Errno(EINVAL)));
         table.detach_space(space);
         ended(&mut table);
         assert!(table.iter().all(|entry| entry.space == INITIAL));
     }
-    table.set_propagation(outer, true, None).unwrap();
-    assert_eq!([outer, inner, new].map(|id| of(&table, id)), [Private, Unbindable, Private]);
+    table.set_propagation(outer, true, Kind::Slave).unwrap();
+    assert_eq!([outer, inner, new].map(|id| of(&table, id)), [private, unbindable, private]);
+}
+
+// mount_namespaces(7), "SHARED SUBTREES": a mount on a shared mount is on its peers and their
+// slaves too, and an unmount takes it there, unless something is mounted on it.
+#[test]
+fn a_mount_spreads_to_peers_and_slaves_and_back() {
+    let mut table = MountTable::new();
+    let [root, outer, ..] = small_tree(&mut table);
+    table.set_propagation(outer, false, Kind::Shared).unwrap();
+    let low = lesser();
+    let [peer, slave] = [false, true].map(|less| {
+        let (_, copies) = table.copy_space(INITIAL, if less { &low } else { &UserNs::FIRST }, |_| Some(())).unwrap();
+        copies.iter().find(|(from, _)| *from == outer).unwrap().1
+    });
+    let new = table.allocate_id().unwrap();
+    let on = |id: usize| (Some((id, 40)), Some((id, 1)));
+    let entry = || Entry::new(new, b"/a/x".to_vec(), "fixture", MountFlags::default(), (), 7, on(outer).0, on(outer).1).unwrap();
+    // Without the place on the others nothing is mounted.
+    let before = table.iter().count();
+    assert_eq!(table.insert_spreading(entry(), &Places::default(), |_| Some(())), Err(Errno(EAGAIN)));
+    assert_eq!(table.iter().count(), before);
+    let mut places = Places::default();
+    assert_eq!(table.unknown(outer, &places), Ok(Some(1)));
+    places.add(1, Some(Spot { parent: 1, name: b"/x".to_vec() })).unwrap();
+    assert_eq!(table.unknown(outer, &places), Ok(None));
+    table.insert_spreading(entry(), &places, |_| Some(())).unwrap();
+    let there = |table: &MountTable<()>, id: usize| table.enter((id, 40)).map(|(id, _)| id);
+    let (at_peer, at_slave) = (there(&table, peer).unwrap(), there(&table, slave).unwrap());
+    let of = |table: &MountTable<()>, id: usize| table.get(id).unwrap().propagation;
+    let peers = of(&table, new).peers;
+    assert_eq!((of(&table, at_peer).peers, of(&table, at_slave).master), (peers, peers));
+    assert_eq!(table.get(at_slave).unwrap().path, b"/a/x");
+    assert!(table.get(at_slave).unwrap().kept.is_some() && table.get(at_peer).unwrap().kept.is_none());
+    // Something on the slave's copy alone keeps that.
+    add(&mut table, b"/a/x/y", MountFlags::default(), 1, Some((at_slave, 41)), Some((at_slave, 1)));
+    assert_eq!(table.copies_of(new, &[new], |_| false), Ok(vec![at_peer]));
+    let user = table.pin(at_peer).unwrap();
+    assert_eq!(table.take(new, |_| Ok(false)).err(), Some(Errno(EBUSY)));
+    assert_eq!(there(&table, peer), Some(at_peer));
+    drop(user);
+    let (taken, copies) = table.take(new, |_| Ok(false)).unwrap();
+    assert!(matches!(taken, Taken::Gone(entry) if entry.id == new));
+    assert_eq!(copies.iter().map(|copy| copy.id).collect::<Vec<_>>(), [at_peer]);
+    assert_eq!((there(&table, peer), there(&table, slave)), (None, Some(at_slave)));
+    let _ = root;
+}
+
+/// Mount something at `dir` of mount `on`, and wherever that spreads, with what `bound` shows or a
+/// filesystem of its own.
+fn mount_on(table: &mut MountTable<()>, (on, dir): (usize, u64), bound: Option<usize>) -> usize {
+    let id = table.allocate_id().unwrap();
+    let mut entry = Entry::new(id, b"/x".to_vec(), "fixture", MountFlags::default(), (), 1, Some((on, dir)), Some((on, 1))).unwrap();
+    if let Some(bound) = bound {
+        (entry.bind, entry.propagation) = (Some((bound, 1)), table.get(bound).unwrap().propagation);
+    }
+    let mut places = Places::default();
+    while let Some(root) = table.unknown(on, &places).unwrap() {
+        let name = if dir == root { Vec::new() } else { b"/x".to_vec() };
+        places.add(root, Some(Spot { parent: 1, name })).unwrap();
+    }
+    table.insert_spreading(entry, &places, |_| Some(())).unwrap();
+    id
+}
+
+// umount2(2), MNT_DETACH: a mount on the root of one that goes along keeps a path, also where the
+// tree that is unmounted is on such a one itself.
+#[test]
+fn what_is_on_a_mount_that_goes_along_keeps_its_path() {
+    let mut table = MountTable::new();
+    let root = add(&mut table, b"/", MountFlags::default(), 1, None, None);
+    let on = |table: &MountTable<()>, key| table.enter(key).unwrap().0;
+    let shown = mount_on(&mut table, (root, 10), None);
+    table.set_propagation(shown, false, Kind::Shared).unwrap();
+    let moved = mount_on(&mut table, (root, 11), None);
+    let peer = mount_on(&mut table, (moved, 5), Some(shown));
+    let first = mount_on(&mut table, (peer, 6), None);
+    let copy = on(&table, (shown, 6));
+    table.set_propagation(copy, false, Kind::Slave).unwrap();
+    mount_on(&mut table, (first, 7), None);
+    let stays = (on(&table, (copy, 7)), 1);
+    let stays = mount_on(&mut table, stays, None);
+    table.relocate(moved, b"/x".to_vec(), (copy, 1), (copy, 1), None, &Places::default(), |_| Some(())).unwrap();
+    table.detach(moved).unwrap();
+    assert_eq!(table.enter((shown, 6)), Some((stays, 1)));
+    assert_eq!(ended(&mut table).len(), 6);
+    assert_eq!(table.next_idle(), None);
+    for id in [stays, shown] {
+        assert!(matches!(table.take(id, |_| Ok(false)), Ok((Taken::Gone(_), _))));
+    }
+    assert_eq!(table.iter().count(), 1);
+}
+
+// The same where one that stays is being unmounted: what came on top of it has the place then.
+#[test]
+fn what_comes_on_a_mount_that_ends_gets_its_place() {
+    let mut table = MountTable::new();
+    let root = add(&mut table, b"/", MountFlags::default(), 1, None, None);
+    let on = |table: &MountTable<()>, key| table.enter(key).unwrap().0;
+    let shown = mount_on(&mut table, (root, 10), None);
+    table.set_propagation(shown, false, Kind::Shared).unwrap();
+    let peer = mount_on(&mut table, (root, 11), Some(shown));
+    let first = mount_on(&mut table, (peer, 6), None);
+    let copy = on(&table, (shown, 6));
+    table.set_propagation(copy, false, Kind::Slave).unwrap();
+    mount_on(&mut table, (first, 7), None);
+    let below = on(&table, (copy, 7));
+    let stays = mount_on(&mut table, (below, 1), None);
+    let ends = mount_on(&mut table, (copy, 1), None);
+    assert!(matches!(table.take(ends, |_| Ok(true)), Ok((Taken::Ending, _))));
+    table.detach(first).unwrap();
+    assert_eq!((table.enter((shown, 6)), table.enter((ends, 1))), (Some((ends, 1)), Some((stays, 1))));
+    assert_eq!(table.finish(ends).unwrap().unwrap().id, ends);
+    assert_eq!(table.enter((shown, 6)), Some((stays, 1)));
+}
+
+// mount_namespaces(7): what came with a more privileged namespace "may not be separated" from what
+// it is on, for who has that open neither when it loses its name.
+#[test]
+fn a_tied_mount_stays_on_what_is_in_use() {
+    let mut table = MountTable::new();
+    let [root, outer, inner, bind] = small_tree(&mut table);
+    for (owner, tied) in [(lesser(), true), (UserNs::FIRST, false)] {
+        let (space, copies) = table.copy_space(INITIAL, &owner, |_| Some(())).unwrap();
+        let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
+        let user = table.pin(copy(root)).unwrap();
+        table.detach_space(space);
+        let stays = |id| tied.then_some((copy(id), 1));
+        let ends = ended(&mut table);
+        assert_eq!((table.enter((copy(root), 10)), table.enter((copy(outer), 5))), (stays(outer), stays(inner)));
+        assert!(!table.get(copy(outer)).is_some_and(Entry::takes_mounts));
+        drop(user);
+        assert_eq!(table.dissolve(), tied);
+        let more = ended(&mut table);
+        assert_eq!((ends.len(), more.len()), if tied { (0, 4) } else { (3, 1) });
+        let _ = bind;
+    }
+}
+
+// open_tree(2) and move_mount(2): a tree without a place ends with its last user, and one that
+// has got a place does not.
+#[test]
+fn a_tree_without_a_place_ends_with_its_user_or_gets_a_place() {
+    let mut table = MountTable::new();
+    let root = add(&mut table, b"/", MountFlags::default(), 2, None, None);
+    let tree = |table: &mut MountTable<()>| {
+        let id = table.allocate_id().unwrap();
+        let mut entry = Entry::new(id, b"/".to_vec(), "fixture", MountFlags::default(), (), 1, None, None).unwrap();
+        entry.space = id;
+        table.insert(entry).unwrap();
+        let below = add(table, b"/x", MountFlags::default(), 1, Some((id, 5)), Some((id, 1)));
+        let last = add(table, b"/x/y", MountFlags::default(), 1, Some((below, 6)), Some((below, 1)));
+        (id, below, table.let_loose(id, &UserNs::FIRST).unwrap(), last)
+    };
+    let (first, second) = (tree(&mut table), tree(&mut table));
+    assert_eq!(ended(&mut table), []);
+    let to = || PutOld { path: b"/to".to_vec(), cover: (root, 10), parent: (root, 2), custody: None };
+    table.attach(first.0, to(), &Places::default(), |_| Some(())).unwrap();
+    assert_eq!(table.attach(second.0, to(), &Places::default(), |_| Some(())), Err(Errno(EBUSY)));
+    drop((first.2, second.2));
+    assert!(table.dissolve());
+    assert_eq!(ended(&mut table), [second.0, second.1, second.3]);
+    assert_eq!((table.enter((root, 10)), table.enter((first.0, 5))), (Some((first.0, 1)), Some((first.1, 1))));
+    assert!(table.get(first.1).unwrap().space == INITIAL && !table.get(first.0).unwrap().loose);
+    // Who uses a mount of the tree keeps what is on that.
+    let third = tree(&mut table);
+    let user = table.pin(third.1).unwrap();
+    drop(third.2);
+    assert!(table.dissolve());
+    assert_eq!(ended(&mut table), [third.0]);
+    assert_eq!(table.enter((third.1, 6)), Some((third.3, 1)));
+    drop(user);
+    assert!(table.dissolve());
+    assert_eq!(ended(&mut table), [third.1, third.3]);
+}
+
+// mount_setattr(2): with AT_RECURSIVE every mount below changes, or none does.
+#[test]
+fn attributes_change_for_a_whole_tree_or_not_at_all() {
+    let mut table = MountTable::new();
+    let [_, outer, inner, bind] = small_tree(&mut table);
+    let read_only = MountFlags { read_only: true, ..MountFlags::default() };
+    let nosuid = MountFlags { nosuid: true, ..MountFlags::default() };
+    let none = MountFlags::default();
+    let writer = table.hold(inner, true).unwrap();
+    assert_eq!(table.set_attributes(outer, true, (read_only, none), None), Err(Errno(EBUSY)));
+    assert!([outer, inner].iter().all(|id| table.get(*id).unwrap().flags() == none));
+    drop(writer);
+    table.set_attributes(outer, true, (nosuid, none), None).unwrap();
+    table.set_attributes(outer, true, (read_only, nosuid), Some(Kind::Shared)).unwrap();
+    assert!([outer, inner].iter().all(|id| table.get(*id).unwrap().flags() == read_only));
+    assert!([outer, inner].iter().all(|id| table.get(*id).unwrap().propagation.peers != 0));
+    assert_eq!(table.get(bind).unwrap().flags(), none);
+    // What came with a more privileged namespace stays.
+    table.get_mut(inner).unwrap().kept = Some(read_only);
+    assert_eq!(table.set_attributes(outer, true, (none, read_only), None), Err(Errno(EPERM)));
+    assert!([outer, inner].iter().all(|id| table.get(*id).unwrap().flags() == read_only));
 }
 
 // pivot_root(2): the restrictions under "ERRORS" and "NOTES", and the result.
@@ -487,7 +696,7 @@ fn a_mount_keeps_its_propagation_type_and_what_that_refuses() {
 fn a_pivot_changes_the_root_of_one_namespace() {
     let mut table = MountTable::new();
     let [root, outer, inner, _] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, &UserNs::FIRST, |_| Some(())).unwrap();
     let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
     let (was, new, below) = (copy(root), copy(outer), copy(inner));
     let old = |cover: (usize, u64)| PutOld { path: b"/old".to_vec(), cover, parent: (cover.0, 1), custody: None };
@@ -499,6 +708,11 @@ fn a_pivot_changes_the_root_of_one_namespace() {
     refused(&mut table, new, (was, 30), EBUSY); // put_old is on the current root
     refused(&mut table, below, (new, 30), EINVAL); // put_old is not below new_root
     refused(&mut table, new, (new, 5), EBUSY); // something is mounted there
+    // One that hides something from the caller stays on that.
+    table.get_mut(new).unwrap().tied = true;
+    refused(&mut table, new, (new, 30), EINVAL);
+    refused(&mut table, new, (new, 1), EINVAL);
+    table.get_mut(new).unwrap().tied = false;
     table.pivot(new, old((new, 30))).unwrap();
     assert_eq!(table.root(space).unwrap().id, new);
     assert_eq!(table.enter((new, 30)), Some((was, 2)));
@@ -522,7 +736,7 @@ fn a_mount_keeps_its_place_while_its_filesystem_ends() {
     let mut table = MountTable::new();
     let root = add(&mut table, b"/", MountFlags::default(), 2, None, None);
     let id = add(&mut table, b"/a", MountFlags::default(), 1, Some((root, 10)), Some((root, 2)));
-    let take = |table: &mut MountTable<()>| table.take(id, |_| Ok(true)).map(|taken| matches!(taken, Taken::Ending));
+    let take = |table: &mut MountTable<()>| table.take(id, |_| Ok(true)).map(|(taken, _)| matches!(taken, Taken::Ending));
     let mount_there = |table: &mut MountTable<()>| {
         let new = table.allocate_id().unwrap();
         let entry = Entry::new(new, b"/a".to_vec(), "fixture", MountFlags::default(), (), 1, Some((root, 10)), Some((root, 2))).unwrap();
@@ -535,8 +749,10 @@ fn a_mount_keeps_its_place_while_its_filesystem_ends() {
     assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), Some(Errno(ENOENT))));
     assert!(table.is_ending(id));
     assert_eq!((take(&mut table), mount_there(&mut table)), (Err(Errno(EAGAIN)), Err(Errno(EBUSY))));
-    assert_eq!(table.relocate(id, b"/b".to_vec(), (root, 11), (root, 2), None).err(), Some(Errno(EBUSY)));
+    let moved = table.relocate(id, b"/b".to_vec(), (root, 11), (root, 2), None, &Places::default(), |_| Some(()));
+    assert_eq!(moved.err(), Some(Errno(EBUSY)));
     assert_eq!(table.put_back(id, 0), None);
+    table.put_off(id, 0);
     assert!(!table.is_ending(id));
     assert_eq!((table.enter((root, 10)), table.pin(id).err()), (Some((id, 1)), None));
     // Detached while it ends, it is not put back where it was, and is asked again.
@@ -558,6 +774,9 @@ fn a_mount_keeps_its_place_while_its_filesystem_ends() {
         assert_eq!((table.idle(0, now), take(&mut table)), (Some(id), Ok(true)));
     }
     table.put_back(id, now);
+    // So is one that could not be taken.
+    table.put_off(id, now);
+    assert_eq!(table.next_idle(), Some(now + 60 * SECOND));
     assert_eq!(ended(&mut table), [id]);
 }
 
@@ -566,7 +785,7 @@ fn ended(table: &mut MountTable<()>) -> Vec<usize> {
     while table.let_go().is_some() {}
     let mut ids = Vec::new();
     while let Some(id) = table.idle(0, u64::MAX) {
-        if let Taken::Ending = table.take(id, |_| Ok(true)).unwrap() {
+        if let Taken::Ending = table.take(id, |_| Ok(true)).unwrap().0 {
             while table.finish(id).unwrap().is_some() {}
         }
         ids.push(id);
@@ -580,7 +799,7 @@ fn ended(table: &mut MountTable<()>) -> Vec<usize> {
 fn a_detached_mount_ends_with_its_last_user() {
     let mut table = MountTable::new();
     let [root, ..] = small_tree(&mut table);
-    let (space, copies) = table.copy_space(INITIAL, false, |_| Some(())).unwrap();
+    let (space, copies) = table.copy_space(INITIAL, &UserNs::FIRST, |_| Some(())).unwrap();
     let [first, outer, inner, bind] = [0, 1, 2, 3].map(|at| copies[at].1);
     let user = table.pin(inner).unwrap();
     table.detach(outer).unwrap();
@@ -608,4 +827,183 @@ fn a_detached_mount_ends_with_its_last_user() {
         Some((outer, 9)), Some((outer, 1))).unwrap();
     late.space = space;
     assert_eq!(table.insert(late), Err(Errno(ENOENT)));
+}
+
+/// A tree without a place that `maker` made: its first mount, in the peer group `peers`, one on
+/// that, and a use of it. Both are `flags`.
+fn loose_tree(table: &mut MountTable<()>, maker: &UserNs, flags: MountFlags, peers: u32) -> (usize, usize, MountPin) {
+    let id = table.allocate_id().unwrap();
+    let mut entry = Entry::new(id, b"/".to_vec(), "fixture", flags, (), 1, None, None).unwrap();
+    (entry.space, entry.propagation.peers) = (id, peers);
+    table.insert(entry).unwrap();
+    let below = add(table, b"/x", flags, 1, Some((id, 5)), Some((id, 1)));
+    (id, below, table.let_loose(id, maker).unwrap())
+}
+
+// mount_namespaces(7), "Restrictions on mount namespaces", for a tree that gets a place in a less
+// privileged namespace: what a copy of the namespace has, by who made the tree, and not by who
+// has it.
+#[test]
+fn a_tree_of_another_user_namespace_is_lessened_at_its_place() {
+    let low = lesser();
+    let flags = MountFlags { nosuid: true, ..MountFlags::default() };
+    let to = |on: usize, at: u64| PutOld { path: b"/to".to_vec(), cover: (on, at), parent: (on, 2), custody: None };
+    for (maker, goes_low, less) in [(&UserNs::FIRST, true, true), (&low, true, false), (&low, false, false), (&UserNs::FIRST, false, false)] {
+        let mut table = MountTable::new();
+        let [root, outer, ..] = small_tree(&mut table);
+        table.set_propagation(outer, false, Kind::Shared).unwrap();
+        let peers = table.get(outer).unwrap().propagation.peers;
+        let (_, copies) = table.copy_space(INITIAL, &low, |_| Some(())).unwrap();
+        let on = if goes_low { copies[0].1 } else { root };
+        let (id, below, _user) = loose_tree(&mut table, maker, flags, peers);
+        assert_eq!([id, below].map(|id| table.get(id).unwrap().realm() == maker), [true; 2]);
+        // A refusal leaves it as it was: the place is on a shared mount with a peer elsewhere.
+        table.set_propagation(on, false, Kind::Shared).unwrap();
+        let peer = table.allocate_id().unwrap();
+        let mut entry = Entry::new(peer, b"/p".to_vec(), "fixture", flags, (), 3, Some((root, 60)), Some((root, 2))).unwrap();
+        entry.propagation = table.get(on).unwrap().propagation;
+        table.insert(entry).unwrap();
+        assert_eq!(table.attach(id, to(on, 20), &Places::default(), |_| Some(())), Err(Errno(EAGAIN)));
+        let of = |table: &MountTable<()>, id: usize| {
+            let entry = table.get(id).unwrap();
+            (entry.kept, entry.tied, entry.propagation)
+        };
+        let first = Propagation { peers, ..Propagation::default() };
+        let (_, _, second) = of(&table, below);
+        assert_eq!((of(&table, id), of(&table, below)), ((None, false, first), (None, false, second)));
+        assert_ne!(second.peers, 0, "it is on a shared one");
+        assert!(table.get(id).unwrap().loose && table.get(below).unwrap().space == id && table.get(below).unwrap().realm() == maker);
+        table.remove(peer, false).unwrap();
+        table.set_propagation(on, false, Kind::Private).unwrap();
+
+        table.attach(id, to(on, 20), &Places::default(), |_| Some(())).unwrap();
+        let kept = less.then_some(flags);
+        let slave = Propagation { master: peers, ..Propagation::default() };
+        assert_eq!(of(&table, id), (kept, false, if less { slave } else { first }));
+        // That group has no other member.
+        assert_eq!(of(&table, below), (kept, less, if less { Propagation::default() } else { second }));
+        let refused = if less { Err(Errno(EPERM)) } else { Ok(()) };
+        for id in [id, below] {
+            assert_eq!(table.get(id).unwrap().realm(), if goes_low { &low } else { &UserNs::FIRST });
+            assert_eq!(table.set_flags(id, MountFlags::default()), refused);
+            table.set_flags(id, MountFlags { read_only: true, ..flags }).unwrap();
+        }
+        table.set_propagation(id, false, Kind::Private).unwrap();
+        let moved = table.relocate(below, b"/y".to_vec(), (on, 21), (on, 2), None, &Places::default(), |_| Some(()));
+        assert_eq!(moved.err(), less.then_some(Errno(EINVAL)), "it would show what it covers");
+    }
+}
+
+// Linux 6.12: what is stacked on the copies that umount2(2) with MNT_DETACH takes along goes up to
+// the mount that they were on, one on the other, and each is there after the one on it.
+#[test]
+fn what_is_on_the_copies_that_go_gets_the_place_of_the_first() {
+    let mut table = MountTable::new();
+    let flags = MountFlags::default();
+    let [root, outer, ..] = small_tree(&mut table);
+    table.set_propagation(outer, false, Kind::Shared).unwrap();
+    let peer = table.allocate_id().unwrap();
+    let mut entry = Entry::new(peer, b"/p".to_vec(), "fixture", flags, (), 1, Some((root, 12)), Some((root, 2))).unwrap();
+    entry.propagation = table.get(outer).unwrap().propagation;
+    table.insert(entry).unwrap();
+    let mut places = Places::default();
+    places.add(1, Some(Spot { parent: 1, name: b"/x".to_vec() })).unwrap();
+    places.add(7, Some(Spot { parent: 7, name: b"/y".to_vec() })).unwrap();
+    let mut mount = |table: &mut MountTable<()>, path: &[u8], on: usize, at: u64| {
+        let id = table.allocate_id().unwrap();
+        let parent = table.get(on).unwrap().root;
+        let entry = Entry::new(id, path.to_vec(), "fixture", flags, (), 7, Some((on, at)), Some((on, parent))).unwrap();
+        table.insert_spreading(entry, &places, |_| Some(())).unwrap();
+        id
+    };
+    let there = |table: &MountTable<()>, key| table.enter(key).map(|(id, _)| id);
+    let x = mount(&mut table, b"/a/x", outer, 40);
+    let copy = there(&table, (peer, 40)).unwrap();
+    // Two mounts on the first one, and something on the copy of each and on the first copy.
+    let (_, _) = (mount(&mut table, b"/a/x/y", x, 41), mount(&mut table, b"/a/x/z", x, 42));
+    let copies = [41, 42].map(|at| there(&table, (copy, at)).unwrap());
+    let mut stays = Vec::new();
+    for on in [copies[0], copies[1], copy] {
+        // So that what is mounted there is there alone.
+        let was = table.get(on).unwrap().propagation;
+        table.get_mut(on).unwrap().propagation = Propagation::default();
+        stays.push(mount(&mut table, b"/p/x/y", on, 7));
+        table.get_mut(on).unwrap().propagation = was;
+    }
+    let deep = add(&mut table, b"/p/x/y/deep", flags, 1, Some((stays[0], 43)), Some((stays[0], 7)));
+    let custody: Vec<Arc<dyn Send + Sync>> = (0..4).map(|n| Arc::new(n) as _).collect();
+    for (id, held) in [copy, stays[0], stays[1], stays[2]].into_iter().zip(&custody) {
+        table.get_mut(id).unwrap().custody = Some(held.clone());
+    }
+    table.detach(x).unwrap();
+    assert!(custody[1..].iter().all(|held| Arc::strong_count(held) == 2), "the caller releases each, unlocked");
+    while table.let_go().is_some() {}
+    assert_eq!(custody.iter().map(Arc::strong_count).collect::<Vec<_>>(), [4, 1, 1, 1]);
+    // All are in the one place, and one goes after the other.
+    assert_eq!(there(&table, (stays[0], 43)), Some(deep));
+    table.remove(deep, false).unwrap();
+    let mut found = Vec::new();
+    loop {
+        let top = table.topmost((peer, 40));
+        if top == peer {
+            break;
+        }
+        assert_eq!(table.get(top).unwrap().path, b"/p/x");
+        found.push(top);
+        table.remove(top, false).unwrap();
+    }
+    found.sort();
+    assert_eq!(found, stays);
+    let mut gone = ended(&mut table);
+    gone.sort();
+    assert_eq!(gone.len(), 6, "the three and their copies");
+}
+
+// What Linux 6.12 said with /proc/sys/fs/mount-max at the number that is there: every call that
+// makes a mount is refused, whole, and a copy of the namespace, a move, and a tree without a
+// place are not.
+#[test]
+fn a_namespace_has_no_more_mounts_than_the_limit() {
+    let none = Places::default();
+    let mut table = MountTable::new();
+    let [root, outer, inner, bind] = small_tree(&mut table);
+    let count = |table: &MountTable<()>, space: usize| table.iter().filter(|m| m.space == space).count();
+    table.most = 5;
+    let new = |table: &mut MountTable<()>, at: u64| {
+        let id = table.allocate_id().unwrap();
+        Entry::new(id, b"/n".to_vec(), "fixture", MountFlags::default(), (), 1, Some((root, at)), Some((root, 2))).unwrap()
+    };
+    // Room for one, and the bind of a mount with another on it makes two.
+    let entry = new(&mut table, 70);
+    let chosen = [(inner, b"/in".to_vec())];
+    assert_eq!(table.insert_tree(entry, outer, &chosen, &none, |_| Some(())), Err(Errno(ENOSPC)));
+    assert_eq!(count(&table, INITIAL), 4);
+    // So does one on a shared mount that has a peer.
+    table.set_propagation(bind, false, Kind::Shared).unwrap();
+    let peer = table.get(bind).unwrap().propagation;
+    table.get_mut(outer).unwrap().propagation = peer;
+    let mut places = Places::default();
+    places.add(1, Some(Spot { parent: 1, name: b"/s".to_vec() })).unwrap();
+    let shared = |table: &mut MountTable<()>| {
+        let id = table.allocate_id().unwrap();
+        let entry = Entry::new(id, b"/b/s".to_vec(), "fixture", MountFlags::default(), (), 1, Some((bind, 71)), Some((bind, 1))).unwrap();
+        table.insert_spreading(entry, &places, |_| Some(()))
+    };
+    assert_eq!((shared(&mut table), count(&table, INITIAL)), (Err(Errno(ENOSPC)), 4));
+    // A tree of two gets no place, and stays what it is.
+    let (id, below, user) = loose_tree(&mut table, &UserNs::FIRST, MountFlags::default(), 0);
+    let to = || PutOld { path: b"/to".to_vec(), cover: (root, 72), parent: (root, 2), custody: None };
+    assert_eq!(table.attach(id, to(), &none, |_| Some(())), Err(Errno(ENOSPC)));
+    assert!(table.get(id).unwrap().loose && table.get(below).unwrap().space == id);
+    table.most = 6;
+    table.attach(id, to(), &none, |_| Some(())).unwrap();
+    drop(user);
+    let entry = new(&mut table, 73);
+    assert_eq!(table.insert(entry), Err(Errno(ENOSPC)));
+    // At the limit.
+    table.relocate(id, b"/o".to_vec(), (root, 74), (root, 2), None, &none, |_| Some(())).unwrap();
+    table.most = 3;
+    let (space, _) = table.copy_space(INITIAL, &UserNs::FIRST, |_| Some(())).unwrap();
+    assert_eq!(count(&table, space), 6);
+    let (_, _, _user) = loose_tree(&mut table, &UserNs::FIRST, MountFlags::default(), 0);
 }

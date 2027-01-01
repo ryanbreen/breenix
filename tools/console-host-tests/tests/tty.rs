@@ -468,11 +468,14 @@ struct SetAttr {
     atime: Option<Timestamp>,
     mtime: Option<Timestamp>,
 }
-struct Timestamp;
+#[derive(Clone, Copy)]
+struct Timestamp {
+    sec: i64,
+}
 mod fs {
     pub(crate) use crate::{attrs, fs_errno as errno};
     pub mod vfs {
-        pub(crate) use crate::attributes;
+        pub(crate) use crate::{attributes, Timestamp};
     }
     pub mod permissions {
         use crate::attrs::{InodeAttrs, Kgid, Kuid};

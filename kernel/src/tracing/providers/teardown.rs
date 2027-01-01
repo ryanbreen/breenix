@@ -3021,7 +3021,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         let argv: [&[u8]; 1] = [b"corrupt_exec\0"];
         let with_argv = manager
             .credentials_after_exec(parent_pid, Default::default())
-            .ok_or("Process not found")
+            .map_err(|_| "Process not found")
             .and_then(|cred| {
                 crate::process::manager::ProcessManager::prepare_exec_image(
                     parent_pid,
@@ -3731,7 +3731,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             let argv: [&[u8]; 1] = [b"exec_detach_oracle\0"];
             let cred = manager
                 .credentials_after_exec(pid, Default::default())
-                .ok_or("Process not found")?;
+                .map_err(|_| "Process not found")?;
             let prepared = crate::process::manager::ProcessManager::prepare_exec_image(
                 pid,
                 elf,

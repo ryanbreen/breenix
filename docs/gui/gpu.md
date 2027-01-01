@@ -814,7 +814,7 @@ rests on host-side evidence that the gate checks, recorded with every run:
   A minimal scanout bind arrives in G2 (section 1.11), so runs are watchable from then; modes,
   flipping and the ownership stack arrive in G7.
 <!-- claim-lint:ok: Normative display-ownership requirements, ruling R7 and ruling F25; not measured results. -->
-- **Ownership.** The display ownership stack (`take_over_display` 431, `give_back_display` 432, §18) keeps
+- **Ownership.** The display ownership stack (`take_over_display` 502, `give_back_display` 503, §18) keeps
   each owner's last presented target; giving the display back presents the previous owner's target again,
   exactly. Whenever no process owns the display, the screen is the kernel's: the console effort's screen
   console (`docs/console/contract.md`), its six virtual terminals with the grid sized for the kernel mode

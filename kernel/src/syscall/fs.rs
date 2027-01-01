@@ -169,6 +169,17 @@ pub(crate) fn fill_device_stat(stat: &mut Stat, device: crate::fs::devfs::Device
     stat.st_gid = attrs.gid;
     stat.st_nlink = 1;
     stat.st_rdev = rdev;
+    if let Some([accessed, modified, changed]) = crate::fs::devfs::changed::times(device) {
+        for (time, sec, nsec) in [
+            (accessed, &mut stat.st_atime, &mut stat.st_atime_nsec),
+            (modified, &mut stat.st_mtime, &mut stat.st_mtime_nsec),
+            (changed, &mut stat.st_ctime, &mut stat.st_ctime_nsec),
+        ] {
+            if let Some(time) = time {
+                (*sec, *nsec) = (time.sec, i64::from(time.nsec));
+            }
+        }
+    }
 }
 
 /// What a node that is on no disk starts from, by its name and by a descriptor
@@ -266,6 +277,7 @@ fn sys_open_create(
             inherit.set(bits);
             Ok(InodeAttrs::of(mode.into(), cred.euid, gid))
         }, &mut |node| {
+            node.size.capabilities.made();
             entry = Some((node.ino, prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?));
             Ok(())
         })
@@ -862,6 +874,9 @@ fn open_from(
         piece(crate::profile::WORK_OD_PREPARE);
         if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
             before_change(file.open.fs.as_ref());
+            if let Err(error) = crate::fs::vfs::capability::end(&file.open.node) {
+                return SyscallResult::Err(error.into());
+            }
             if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, cred.clears_set_id(), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
@@ -983,6 +998,15 @@ impl crate::ipc::object::IpcFile for PathFile {
     }
 }
 
+/// `fill_stat` of an open object, and of a name that is held by O_PATH.
+pub(crate) fn named_stat(object: &dyn crate::ipc::object::IpcFile, stat: &mut Stat) {
+    match object.as_any().downcast_ref::<PathFile>().map(PathFile::current_stat) {
+        Some(Ok(now)) => *stat = now,
+        Some(Err(_)) => {}
+        None => object.fill_stat(stat),
+    }
+}
+
 /// The inode and the name of the regular file `fd` is open on, with O_PATH
 /// (<fcntl.h>'s O_EXEC) too. Its link in /proc/<pid>/fd leads to them.
 pub(crate) fn regular_file(
@@ -995,6 +1019,103 @@ pub(crate) fn regular_file(
             Some((fd.namespace_node.as_ref()?, Some(name)))
         }
         _ => None,
+    }
+}
+
+/// The mount whose root `fd` is open on.
+pub(crate) fn shows_root(fd: &crate::ipc::fd::FileDescriptor) -> Option<usize> {
+    use crate::fs::vfs::mount as registry;
+    if let FdKind::Directory(directory) = &fd.kind {
+        let (mount, ino) = {
+            let directory = directory.lock();
+            (directory.namespace_mount, directory.open.node.ino)
+        };
+        return (registry::root_inode(mount) == Some(ino)).then_some(mount);
+    }
+    let id = fd.mount()?.id();
+    if let Some(top) = registry::virtual_top(id) {
+        let held = PathOnly::held(&fd.kind).unwrap_or(fd);
+        let path = match &held.kind {
+            FdKind::Ipc(object) => object.as_any().downcast_ref::<PathFile>().map(|file| file.path.as_str()),
+            _ => None,
+        };
+        return (path.or_else(|| held.kind.virtual_directory()) == Some(top)).then_some(id);
+    }
+    if registry::object(id).is_some() {
+        return Some(id);
+    }
+    let node = regular_file(fd).map(|(node, _)| node).or(fd.namespace_node.as_ref())?;
+    (registry::root_inode(id) == Some(node.ino)).then_some(id)
+}
+
+/// A descriptor for O_PATH of what `fd` is open on.
+pub(super) fn reopen_path_only(fd: i32, cloexec: u32, cred: &FileCredentials) -> Result<u64, u64> {
+    let entry = reopen_held(super::metadata::descriptor_entry(fd)?, O_PATH | cloexec, cred)?;
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+/// A descriptor for O_PATH of the directory `at`.
+pub(super) fn open_directory_path(
+    at: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>, cloexec: u32,
+) -> Result<u64, u64> {
+    use crate::fs::vfs::{file::OpenFile, mount as registry, names};
+    let flags = O_PATH | cloexec;
+    let entry = match at.virtual_path() {
+        Some(path) => {
+            let file = PathFile::lookup(super::exec::copy_string(path)?)?;
+            let file = alloc::sync::Arc::try_new(file).map_err(|_| super::errno::ENOMEM as u64)?;
+            let hold = at.virtual_mount.and_then(|mount| registry::hold(mount, false).ok());
+            crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(hold)
+        }
+        None => {
+            let (fs, node) = names::target(at)?;
+            prepare_open_descriptor(OpenFile::new(fs, node), None, at.mount().map(|mount| mount.0), flags, None)?
+        }
+    };
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+/// A descriptor for O_PATH of what the mount `on` shows.
+pub(super) fn open_mount(on: crate::fs::vfs::mount_table::MountPin, cloexec: u32) -> Result<u64, u64> {
+    use super::errno::{EINVAL, ENOENT, ENOMEM};
+    use crate::fs::vfs::{file::OpenFile, mount as registry, NodeKind};
+    let (id, flags) = (on.id(), O_PATH | cloexec);
+    let hold = MountHold::reading(on);
+    let of = |file: PathFile| {
+        let file = alloc::sync::Arc::try_new(file).map_err(|_| ENOMEM as u64)?;
+        crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags)
+    };
+    let entry = if let Some(object) = registry::object(id) {
+        let file = object.as_any().downcast_ref::<NamespaceFile>().ok_or(EINVAL as u64)?;
+        let file = NamespaceFile::opened(file.0.clone(), O_RDONLY)?.on_mount(Some(hold));
+        held_open::path_only(file, flags)?
+    } else if let Some(top) = registry::virtual_top(id) {
+        of(PathFile::lookup(super::exec::copy_string(top)?)?)?.on_mount(Some(hold))
+    } else {
+        let fs = registry::filesystem(id)?;
+        let node = fs.open(registry::root_inode(id).ok_or(ENOENT as u64)?)?;
+        let kind = node.filesystem.getattr(node.ino)?.kind;
+        if kind == NodeKind::Directory {
+            prepare_open_descriptor(OpenFile::new(node.filesystem.clone(), node), None, Some(id), flags, None)?
+        } else {
+            let name = match registry::one_file(id).filter(|_| kind == NodeKind::Regular) {
+                Some(file) => {
+                    let (parent, name) = file.place()?;
+                    Some(HeldName::new(id, node.mount, node.ino, parent, &name)?)
+                }
+                None => None,
+            };
+            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named, name };
+            of(file)?.with_inode(Some((Some(node), hold)))
+        }
+    };
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+fn installed(result: SyscallResult) -> Result<u64, u64> {
+    match result {
+        SyscallResult::Ok(fd) => Ok(fd),
+        SyscallResult::Err(errno) => Err(errno),
     }
 }
 
@@ -1067,6 +1188,7 @@ fn reopen_held(
         )?;
         if flags & O_TRUNC != 0 {
             before_change(fs.as_ref());
+            crate::fs::vfs::capability::end(node)?;
             FileSystem::resize(fs.as_ref(), node, 0, cred.clears_set_id(), &|_| Ok(()))?;
             crate::memory::oom::only_once();
             settle_size(fs.as_ref(), node)?;
@@ -3232,14 +3354,14 @@ fn handle_devfs_open(
     // The input event reader admits root, as its root 0600 node does, and the
     // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
     if device.device_type == devfs::DeviceType::InputEvents {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         return open_input(false, Some(admission), flags, namespace_node, reserved, opened);
     }
     // Sound and the host's clipboard are the seat's too. An assignment since the
     // admission ends their use as one after the open does.
     #[cfg(target_arch = "aarch64")]
     if matches!(device.device_type, devfs::DeviceType::Sound | devfs::DeviceType::HostClipboard) {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
         crate::memory::oom::only_once();
         let made = if device.device_type == devfs::DeviceType::Sound {
@@ -3253,7 +3375,7 @@ fn handle_devfs_open(
         };
     }
     if let devfs::DeviceType::HidRaw(number) = device.device_type {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
         return match crate::drivers::hidraw::File::open(number, admission) {
             Ok(object) => install_object(object, flags, namespace_node, reserved, opened),
@@ -5088,6 +5210,9 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
     let in_memory = |object: &crate::ipc::shmem::ShmObject| {
         object.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
     };
+    let in_dev = |node: &super::metadata::DevNode| {
+        node.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
+    };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
         use super::metadata::Timed;
         let entry = match entry {
@@ -5096,6 +5221,7 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         };
         let result = match super::metadata::timed(&entry) {
             Ok(Timed::Memory(object)) => in_memory(object),
+            Ok(Timed::Node(node)) => in_dev(&node),
             Ok(Timed::Inode((fs, node))) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => return SyscallResult::Err(errno),
         };
@@ -5150,8 +5276,12 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
     if let Some(object) = super::metadata::shared_memory(&resolved) {
         return tell_at(in_memory(&object), &resolved, event);
     }
+    if let Some(node) = super::metadata::DevNode::at(&resolved) {
+        return tell_at(in_dev(&node), &resolved, event);
+    }
     if resolved.mount().is_none() {
-        return SyscallResult::Err(super::errno::ENOENT as u64);
+        let errno = if resolved.is_absent() { super::errno::ENOENT } else { super::errno::EOPNOTSUPP };
+        return SyscallResult::Err(errno as u64);
     }
     match crate::fs::vfs::names::target(&resolved) {
         Ok((fs, node)) => {
@@ -5676,7 +5806,8 @@ fn allocate(entry: &crate::ipc::fd::FileDescriptor, mode: u32, offset: i64, len:
         Ok(_) => {}
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    let filled = file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id());
+    let filled = crate::fs::vfs::capability::end(&file.open.node)
+        .and_then(|()| file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id()));
     match filled.and_then(|()| settle_size(&*file.open.fs, &file.open.node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -5725,7 +5856,9 @@ fn resize(entry: &crate::ipc::fd::FileDescriptor, length: i64) -> SyscallResult 
         return SyscallResult::Err(super::errno::EFBIG as u64);
     }
     let fixed = |attrs: crate::fs::vfs::NodeAttrs| crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
-    let resized = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed);
+    let resized = fixed(attrs)
+        .and_then(|()| crate::fs::vfs::capability::end(&node))
+        .and_then(|()| crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed));
     match resized.and_then(|()| settle_size(&*fs, &node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -5827,8 +5960,11 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         }
         Ok(())
     };
-    let result = crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
-        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, cred.clears_set_id(), &|attrs| check(attrs, acls))
+    let fixed = crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
+    let result = fixed.and_then(|()| crate::fs::vfs::capability::end(&node)).and_then(|()| {
+        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
+            crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, cred.clears_set_id(), &|attrs| check(attrs, acls))
+        })
     });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }

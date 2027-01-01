@@ -129,6 +129,8 @@ mod ext2_flags;
 mod ext2_live_inodes;
 #[path = "../tests/mount_table_tests.rs"]
 mod mount_table_tests;
+#[path = "../tests/mount_order.rs"]
+mod mount_order;
 #[path = "../tests/mount_request.rs"]
 mod mount_request;
 #[path = "../../../kernel/src/fs/tmpfs/mod.rs"]

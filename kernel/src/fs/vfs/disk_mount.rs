@@ -3,15 +3,15 @@
 
 use super::{
     mount as registry,
-    mount_ops::cover,
+    mount_ops::{cover_on, Onto},
     mount_request::{DiskWords, FatOptions},
     mount_table::copy_bytes,
     unmount, FileSystem, MountFlags,
 };
 use crate::block::{claims::{look_or_claim, Claim, Found}, loops, mount_device::MountDevice, write_behind::Stopped};
 use crate::fs::{devfs::disks, errno::Errno, fat::Fat, permissions::Credentials, FORMATS};
-use crate::syscall::{errno::*, userptr};
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use crate::syscall::errno::*;
+use alloc::{boxed::Box, sync::Arc};
 
 /// A type of mount(2) that is mounted here, as /proc/mounts names it.
 pub fn kind(fstype: &[u8]) -> Option<&'static str> {
@@ -24,31 +24,34 @@ enum Words {
     Fat(FatOptions),
 }
 
-/// `words` are the options that mount(2) has flags for (`disk_words`), `data`
-/// the others.
-pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, words: &[u8], data: u64, cred: &Credentials) -> Result<(), u64> {
-    let mut options = if data == 0 { Vec::new() } else { userptr::copy_path_bytes_from_user(data)? };
-    options.try_reserve(words.len()).map_err(|_| ENOMEM as u64)?;
-    options.extend_from_slice(words);
-    let source = userptr::copy_path_bytes_from_user(source)?;
-    let raw = userptr::copy_path_bytes_from_user(target)?;
-    let node = disks::at_path(&source)?.ok_or(ENOTBLK as u64)?;
+/// EINVAL for `options` that are not for a filesystem of `kind`.
+pub fn check(kind: &'static str, options: &[u8], read_only: bool, cred: &Credentials) -> Result<(), Errno> {
+    parse(kind, options, read_only, cred).map(|_| ())
+}
+
+fn parse(kind: &'static str, options: &[u8], read_only: bool, cred: &Credentials) -> Result<Words, Errno> {
+    Ok(match kind {
+        "vfat" => Words::Fat(FatOptions::parse(options, FatOptions::of(cred.euid.number(), cred.egid.number(), cred.umask))?),
+        _ => Words::Ext(DiskWords::parse(options, read_only)?),
+    })
+}
+
+/// Mount the disk `source` with `options`, which those that mount(2) has flags for are among.
+/// The number of the mount.
+pub fn mount(kind: &'static str, source: &[u8], onto: &Onto<'_>, flags: MountFlags, options: &[u8], cred: &Credentials) -> Result<usize, u64> {
+    let node = disks::at_path(source)?.ok_or(ENOTBLK as u64)?;
     // Refused before anything is touched.
-    let words = match kind {
-        "vfat" => Words::Fat(FatOptions::parse(&options, FatOptions::of(cred.euid.number(), cred.egid.number(), cred.umask))?),
-        _ => Words::Ext(DiskWords::parse(&options, flags.read_only)?),
-    };
-    let (point, cover, parent, _covering) = cover(raw, cred)?;
-    let path = point.mount_path()?;
-    let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
+    let words = parse(kind, options, flags.read_only, cred)?;
+    let place = cover_on(onto, cred)?;
     let id = registry::allocate_id()?;
+    let space = place.space(id)?;
     let entry = |fs: Arc<dyn FileSystem>, root, read_only| {
         let flags = MountFlags { read_only, ..flags };
         let fs = registry::Backend::Fs(fs);
-        let mut entry = registry::MountPoint::new(id, copy_bytes(&path)?, kind, flags, fs, root, Some(cover), Some(parent))?;
-        entry.space = cred.space;
-        entry.source = copy_bytes(&source)?;
-        entry.custody = Some(custody.clone());
+        let mut entry = registry::MountPoint::new(id, copy_bytes(&place.path)?, kind, flags, fs, root, place.cover, place.parent)?;
+        entry.space = space;
+        entry.source = copy_bytes(source)?;
+        entry.custody = place.custody.clone();
         Ok(entry)
     };
 
@@ -62,7 +65,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
             // is mounted again after that.
             Ok(Found::Mounted(shown)) if unmount::wait_ended(shown)? => continue,
             Ok(Found::Mounted(shown)) => match join(kind, shown, flags, &entry) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(id),
                 Err(errno) => (Some(shown), errno),
             },
             Ok(Found::Claimed(claimed)) => break claimed,
@@ -98,7 +101,7 @@ pub fn mount(kind: &'static str, source: u64, target: u64, flags: MountFlags, wo
             }
         }
     }
-    Ok(())
+    Ok(id)
 }
 
 /// One filesystem has one writer. A second mount shows the first's, `shown`, in
@@ -118,5 +121,5 @@ fn join(
     entry.device_id = from.device_id;
     entry.bind = Some((from.storage, root));
     entry.subtree = true;
-    Ok(registry::register_with(|table| table.insert_beside(entry))?)
+    Ok(registry::register_beside(entry)?)
 }

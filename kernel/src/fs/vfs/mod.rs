@@ -46,11 +46,14 @@ pub use boot::*;
 #[derive(Clone, Copy)]
 pub enum Report { Allocation, State }
 
+pub mod capability;
 #[cfg(not(test))]
 pub mod exec;
 pub mod file;
 #[cfg(not(test))]
 pub mod disk_mount;
+#[cfg(not(test))]
+pub mod new_mount;
 pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;
@@ -123,16 +126,18 @@ pub const fn device_number(mount: usize, ino: u64) -> u64 {
 
 /// The size of an inode as its filesystem has published it. The file's cache comes
 /// to it a moment later (`Sizing`), and a fault on a page between the two sizes
-/// sleeps until then. Only a `Sizing` changes it.
+/// sleeps until then. Only a `Sizing` changes it. What is known of the file's
+/// capabilities is with it, since the opens of a file share this.
 pub struct FileSize {
     published: AtomicU64,
     /// The changes under way, one inside another.
     changes: AtomicU32,
+    pub capabilities: capability::Known,
 }
 
 impl FileSize {
     pub fn new(size: u64) -> Self {
-        Self { published: AtomicU64::new(size), changes: AtomicU32::new(0) }
+        Self { published: AtomicU64::new(size), changes: AtomicU32::new(0), capabilities: capability::Known::new() }
     }
 
     pub fn load(&self, order: Ordering) -> u64 {

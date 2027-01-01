@@ -3,6 +3,7 @@
 use super::{errno::*, SyscallResult};
 use crate::fs::{namei, notify::rules::IN_ATTRIB, permissions::Credentials};
 use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}, mount_table::MountPin};
+use crate::fs::devfs::DeviceType;
 use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
 use super::at_path::AT_FDCWD;
@@ -160,7 +161,8 @@ pub(crate) fn resolve_create_at(fd: i32, path: &[u8], cred: &Credentials) -> Res
     namei::resolve_create_from(path, start, cred)
 }
 
-fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> SyscallResult {
+fn update(fs: &dyn FileSystem, node: &vfs::VNode, change: Change, cred: &Credentials) -> SyscallResult {
+    let ino = node.ino;
     // Bound metadata contention so the syscall returns to signal delivery.
     for _ in 0..16 {
         let attrs = match fs.getattr(ino) {
@@ -175,6 +177,11 @@ fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> 
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),
         };
+        if matches!(change, Change::Owner(..)) {
+            if let Err(error) = vfs::capability::end(node) {
+                return SyscallResult::Err(error.into());
+            }
+        }
         match fs.setattr(ino, request) {
             Err(error) if error.0 == EAGAIN => continue,
             Ok(()) => return SyscallResult::Ok(0),
@@ -231,12 +238,69 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     if let Some(object) = shared_memory(&resolved) {
         return super::fs::tell_at(in_memory(&object, change), &resolved, event(change));
     }
+    if let Some(node) = DevNode::at(&resolved) {
+        return super::fs::tell_at(node.change(change, &cred), &resolved, event(change));
+    }
     if resolved.mount().is_none() {
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
     match vfs::names::target(&resolved) {
-        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
+        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), &node, change, &cred), &resolved, event(change)),
         Err(error) => SyscallResult::Err(error.into()),
+    }
+}
+
+/// A node of /dev, which keeps an owner, a mode, and times.
+pub(crate) enum DevNode {
+    Device(DeviceType),
+    Slave(Arc<crate::tty::pty::PtyPair>),
+}
+
+impl DevNode {
+    /// The one that a walk ended at.
+    pub(crate) fn at(resolved: &namei::Resolved<alloc::vec::Vec<u8>>) -> Option<Self> {
+        Self::named(resolved.virtual_path()?)
+    }
+
+    fn named(path: &str) -> Option<Self> {
+        let name = path.strip_prefix("/dev/")?;
+        match name.strip_prefix("pts/") {
+            Some(number) => crate::fs::devptsfs::lookup(number).and_then(crate::tty::pty::get).map(Self::Slave),
+            None => crate::fs::devfs::lookup(name).map(|node| Self::Device(node.device_type)),
+        }
+    }
+
+    /// The one that a descriptor is open on. What is open keeps its number in what fstat(2) says.
+    fn of(entry: &FileDescriptor) -> Option<Self> {
+        match &entry.kind {
+            FdKind::Device(device) => Some(Self::Device(*device)),
+            FdKind::StdIo(_) => Some(Self::Device(DeviceType::Console)),
+            FdKind::PtySlave(pair) => Some(Self::Slave(pair.clone())),
+            FdKind::Ipc(object) => {
+                let mut stat = super::fs::Stat::zeroed();
+                super::fs::named_stat(object.as_ref(), &mut stat);
+                let is_device = matches!(stat.st_mode & 0o170000, 0o020000 | 0o060000);
+                let node = crate::fs::devfs::lookup_by_inode(stat.st_ino).filter(|_| is_device && stat.st_dev == vfs::mount::DEVFS_DEVICE)?;
+                Some(Self::Device(node.device_type))
+            }
+            _ => None,
+        }
+    }
+
+    fn change(&self, change: Change, cred: &Credentials) -> SyscallResult {
+        match self {
+            Self::Device(device) => crate::fs::devfs::changed::change(*device, change, cred),
+            Self::Slave(pair) => pair.change_slave_metadata(change, cred),
+        }.map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
+    }
+
+    pub(crate) fn set_times(
+        &self, atime: Option<vfs::Timestamp>, mtime: Option<vfs::Timestamp>, cred: &Credentials, access: vfs::attributes::TimesAccess,
+    ) -> Result<(), u64> {
+        match self {
+            Self::Device(device) => crate::fs::devfs::changed::set_times(*device, atime, mtime, cred, access),
+            Self::Slave(pair) => pair.set_slave_times(atime, mtime, cred, access),
+        }
     }
 }
 
@@ -282,6 +346,7 @@ pub(crate) fn cwd_inode(cred: &Credentials) -> Result<(Inode, Option<MountPin>),
 /// What a change of an open file's times is made to.
 pub(crate) enum Timed<'a> {
     Memory(&'a crate::ipc::shmem::ShmObject),
+    Node(DevNode),
     Inode(Inode),
 }
 
@@ -289,7 +354,12 @@ pub(crate) fn timed(entry: &FileDescriptor) -> Result<Timed<'_>, u64> {
     entry.may_change()?;
     match super::fs::memory_file(entry) {
         Some(file) => Ok(Timed::Memory(file.object())),
-        None => entry_inode(entry).map(Timed::Inode),
+        // A node on a disk keeps its own.
+        None => match DevNode::of(entry).filter(|_| entry.namespace_node.is_none()) {
+            Some(_) if entry.terminal_revoked() => Err(EIO as u64),
+            Some(node) => Ok(Timed::Node(node)),
+            None => entry_inode(entry).map(Timed::Inode),
+        },
     }
 }
 
@@ -318,7 +388,7 @@ fn by_cwd(change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     match cwd_inode(&cred) {
-        Ok(((fs, node), _on)) => update(fs.as_ref(), node.ino, change, &cred),
+        Ok(((fs, node), _on)) => update(fs.as_ref(), &node, change, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -344,7 +414,11 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
         let result = match super::fs::memory_file(&entry) {
             _ if entry.may_change().is_err() => SyscallResult::Err(EROFS as u64),
             Some(file) => in_memory(file.object(), change),
-            None => SyscallResult::Err(EOPNOTSUPP as u64),
+            None => match (DevNode::of(&entry), Credentials::current(false)) {
+                (Some(node), Ok(cred)) => node.change(change, &cred),
+                (None, _) => SyscallResult::Err(EOPNOTSUPP as u64),
+                (_, Err(errno)) => SyscallResult::Err(errno),
+            },
         };
         return crate::fs::notify::after(&entry, result, event(change));
     }
@@ -365,7 +439,7 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
     }
     if let Some(handle) = &entry.namespace_node {
         return match vfs::names::held(handle) {
-            Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+            Ok((fs, node)) => update(fs.as_ref(), &node, change, &cred),
             Err(error) => SyscallResult::Err(error.into()),
         };
     }
@@ -374,30 +448,26 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
             Ok(()) => SyscallResult::Ok(0),
             Err(error) => SyscallResult::Err(error.into()),
         },
-        FdKind::PtySlave(pair) => {
-            match pair.change_slave_metadata(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
-        }
-        FdKind::Device(crate::fs::devfs::DeviceType::Vt(n)) => {
-            match crate::fs::devfs::change_vt_metadata(*n, change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
-        }
-        FdKind::Device(crate::fs::devfs::DeviceType::Seat) => {
-            match crate::fs::devfs::seat::change_metadata(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(error) => SyscallResult::Err(error) }
-        }
-        FdKind::Ipc(object) => {
-            match object.change(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
-        }
+        FdKind::PtySlave(_) | FdKind::Device(_) | FdKind::StdIo(_) => match DevNode::of(entry) {
+            Some(node) => node.change(change, &cred),
+            None => SyscallResult::Err(EOPNOTSUPP as u64),
+        },
+        FdKind::Ipc(object) => match DevNode::of(entry) {
+            Some(node) => node.change(change, &cred),
+            None => object.change(change, &cred).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0)),
+        },
         FdKind::RegularFile(file) => {
-            update(file.open.fs.as_ref(), file.open.node.ino, change, &cred)
+            update(file.open.fs.as_ref(), &file.open.node, change, &cred)
         }
         FdKind::Directory(dir) => {
             let dir = dir.lock();
             let (fs, node) = (dir.open.fs.clone(), dir.open.node.clone());
             drop(dir);
-            update(fs.as_ref(), node.ino, change, &cred)
+            update(fs.as_ref(), &node, change, &cred)
         }
         FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
             match fifo(entry) {
-                Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+                Ok((fs, node)) => update(fs.as_ref(), &node, change, &cred),
                 Err(errno) => SyscallResult::Err(errno),
             }
         }

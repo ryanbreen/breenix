@@ -26,13 +26,32 @@ A capability past the last one, 40, is EINVAL.
   user IDs to leave 0 empties the permitted, effective, and ambient sets, an effective user ID that leaves 0 empties the
   effective set, and one that becomes 0 fills it from the permitted set. `SECBIT_KEEP_CAPS` and `SECBIT_NO_SETUID_FIXUP`
   change that as the page says. Each thread of the process gets the new IDs and applies the rule to its own sets.
-- **An exec** follows "Transformation of capabilities during execve()". A file has no capabilities of its own:
-  Breenix does not read the `security.capability` attribute. A program that starts with real or effective user ID 0 counts as
+- **An exec** follows "Transformation of capabilities during execve()", with the capabilities of the program's file
+  (below). A program that starts with real or effective user ID 0 counts as
   one with each capability, within the bounding set, unless `SECBIT_NOROOT` is on. In a created user namespace that is user
-  ID 0 there. The exec of a set-ID program
+  ID 0 there. The exec of a set-ID program, or of one with capabilities of its own,
   empties the ambient set.
 - **Under no_new_privs**, and in an exec that shares its directories with another process, the new permitted set has
   nothing that the caller's lacks. A caller of user ID 0 that gave up a capability does not get it back so.
+
+## The capabilities of a file
+
+The attribute `security.capability` of a program holds them (capabilities(7), "File capabilities"), on BreenFS, ext2, ext3,
+ext4, and tmpfs. `kernel/src/fs/vfs/capability.rs` reads it, and where the manual pages leave something open it does what
+a Debian 13 guest answered.
+
+- **Set and removed** with CAP_SETFCAP over the file, in version 2 or 3. Another form is EINVAL, version 1 among them.
+- **For a user namespace.** What user 0 of a created user namespace sets is for that one and those below it, in version
+  3 with that user's ID, and reads there as version 2. In others it gives nothing.
+- **At an exec** the program gets what the formula says. A program whose effective bit is set must get each one, or execve(2)
+  is EPERM, for root and under no_new_privs too. For root the file's own count for nothing else, unless `SECBIT_NOROOT` is
+  on. A program that is set-user-ID root and has its own gives another user those alone.
+- **AT_SECURE** is 1 for a user other than 0 when the file's effective bit is set or the program got any, and a process that
+  got one that its caller lacked is not dumpable.
+- **Ignored** on a mount with `nosuid`, and while a shared writable mapping of the file exists.
+- **Taken away**, whoever does it, by a write of a byte or more, a truncation even to the same size, fallocate(2), and
+  chown(2) even to the same owner. A shared writable mapping does it too, when it is made, where Linux keeps them: a store
+  through a mapping cannot be seen. chmod(2), a rename, a new link, and new times leave them.
 
 A process with user ID 0 and full sets, such as each login of root, may do what it could before. One that gave up a
 capability may not do what that capability covers, and a user that kept one may.
@@ -75,7 +94,7 @@ credentials carries it:
 - **fork, clone, and spawn** copy the parent thread's credentials.
 - **exec** keeps it. `ProcessCredentials::after_exec` decides the identity of each exec on both architectures, and
   under no_new_privs it ignores the image's set-user-ID and set-group-ID bits. The program runs with the
-  caller's own IDs, and AT_SECURE is what those IDs give.
+  caller's own IDs, and with those of its file's capabilities that the caller has. AT_SECURE is what these give.
 - **setuid and the other ID calls** change each thread of the process, and leave each thread's own no_new_privs as
   it was (`ProcessCredentials::adopt`).
 
