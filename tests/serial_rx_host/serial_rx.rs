@@ -29,6 +29,10 @@ mod input {
     }
 }
 
+#[path = "../../kernel/src/serial_counts.rs"]
+#[allow(dead_code)] // The host asks for no report of the lines.
+mod serial_counts;
+
 #[path = "../../kernel/src/serial/rx.rs"]
 mod rx;
 
