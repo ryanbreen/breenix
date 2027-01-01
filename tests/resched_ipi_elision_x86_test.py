@@ -18,12 +18,13 @@ until a fence, a sequentially consistent store or a read-modify-write drains
 it, under a deterministic scheduler that explores every interleaving and
 drain order with up to two preemptions. The harness's waker calls the x86-64
 request, with no lock held, or while it holds the lock of the queue that it put
-the thread on, whose new length is not published yet, or its own. The harness's
-interrupt publishes the CPU leaving idle through
-`publish_idle`; `rq::idle_published` reads the modeled idle flag. Every run
-must end with the woken thread run, or with an interrupt pending at its CPU.
-Eight seeded defects must each be caught, and the x86-64 idle loop and the
-inbox kick must keep the order this model assumes.
+the thread on, whose new length is not published yet, or its own. Under the same
+lock it may also ask for an interrupt alone, to a CPU that runs another thread and
+reschedules only for a posted request. The harness's interrupt publishes the CPU
+leaving idle through `publish_idle`; `rq::idle_published` reads the modeled idle
+flag. Every run must end with the woken thread run, or with an interrupt pending
+at its CPU. Nine seeded defects must each be caught, and the x86-64 idle loop and
+the inbox kick must keep the order this model assumes.
 
 A second, single-threaded case compiles the idle loop's log drain
 (`serial::drain_log_while` with the predicate the idle loop passes) against
@@ -64,6 +65,12 @@ fn request_queued(target: usize) { request_resched_queued_x86(target); }
 fn send_deferred() { send_deferred_resched_ipis(); }
 fn leave_idle(cpu: usize) { publish_idle(cpu, false); }
 fn kick_owed(_: usize) { unreachable!("ARM64 alone owes a pass"); }
+fn interrupt_alone(target: usize) { send_reschedule_vector_x86(target); }
+
+#[test]
+fn an_interrupt_alone_does_not_discard_a_wake_asked_for_under_the_same_lock() {
+    eprintln!("queued, a lock held, busy, interrupted too: {} schedules", explore(BUSY_WAKE, 0));
+}
 
 /// The waker holds run-queue locks alone.
 static DEFER_SECTIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -140,6 +147,10 @@ MUTANTS = [
      "            RESCHED_REQUESTED[cpu].store(true, Ordering::Release);\n            if resched_elided_x86(cpu) {",
      "            if resched_elided_x86(cpu) {",
      "a_wake_asked_for_under_a_lock_is_never_lost"),
+    ("an interrupt alone discards the request for the same CPU",
+     "            if queued && work_waits_on(target) {",
+     "            if false && queued && work_waits_on(target) {",
+     "an_interrupt_alone_does_not_discard_a_wake_asked_for_under_the_same_lock"),
     ("the sender elides a request that is not elidable",
      "    if elidable && resched_elided_x86(target) {",
      "    if (elidable || true) && resched_elided_x86(target) {",

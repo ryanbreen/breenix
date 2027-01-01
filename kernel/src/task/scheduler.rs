@@ -460,7 +460,8 @@ static SCHEDULER_HELD: [core::sync::atomic::AtomicU32; MAX_CPUS] =
 /// section holds, which it interrupts once it has released all of them
 /// (`send_deferred_resched_ipis`): bit `cpu` to send `cpu` the interrupt, bit
 /// `MAX_CPUS + cpu` to make the request then, and to decide whether its interrupt
-/// can be saved (`request_resched_queued_x86`).
+/// can be saved (`request_resched_queued_x86`). The interrupt alone does not make
+/// a busy `cpu` reschedule, so the first bit does not answer the second.
 ///
 /// An APIC write is a VM exit, and on the x86 gate one took up to 38 ms. Made
 /// under the scheduler lock, every other CPU's scheduling entry, the idle pass
@@ -580,9 +581,14 @@ pub fn send_deferred_resched_ipis() {
     }
     let deferred = DEFERRED_RESCHED[me].swap(0, Ordering::Relaxed);
     for target in 0..MAX_CPUS {
+        let queued = deferred & 1 << (MAX_CPUS + target) != 0;
         if deferred & 1 << target != 0 {
+            // One interrupt serves both, with the request posted before it.
+            if queued && work_waits_on(target) {
+                RESCHED_REQUESTED[target].store(true, Ordering::Release);
+            }
             send_vector_x86(target, crate::interrupts::RESCHEDULE_VECTOR);
-        } else if deferred & 1 << (MAX_CPUS + target) != 0 {
+        } else if queued {
             deliver_resched_ipi_x86(target, true);
         }
     }

@@ -306,6 +306,9 @@ const OTHER_WAKE: usize = 2;
 /// Queued like the first, with a pass owed to the idle CPU (`kick_owed`).
 const OWED_WAKE: usize = 3;
 const HELD_WAKE: usize = 4;
+/// `HELD_WAKE` to a CPU that runs another thread, with an interrupt alone asked
+/// for under the same lock (`interrupt_alone`).
+const BUSY_WAKE: usize = 5;
 static WAKE_KIND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(QUEUED_WAKE);
 
 /// The idle loop's gate (`idle_gate_state`): a posted request or queued work, as
@@ -382,7 +385,7 @@ fn waker() {
             queue_thread(|| {});
             request_queued(IDLE);
         }
-        HELD_WAKE => {
+        kind @ (HELD_WAKE | BUSY_WAKE) => {
             // `kick_queued` while the waker's pass still holds the lock that the
             // thread was queued under, or after `place` released that one and the
             // waker holds its own queue's.
@@ -390,6 +393,7 @@ fn waker() {
             SCHEDULER_HELD[WAKER].fetch_add(1, Ordering::Relaxed);
             queue_thread(|| if !released { request_queued(IDLE) });
             if released { request_queued(IDLE); }
+            if kind == BUSY_WAKE { interrupt_alone(IDLE); }
             SCHEDULER_HELD[WAKER].fetch_sub(1, Ordering::Relaxed);
             send_deferred();
         }
@@ -448,9 +452,21 @@ fn idle_cpu() {
     }
 }
 
+/// The woken thread's CPU, when it runs another thread: an interrupt's return goes
+/// through the scheduler only if a request is posted.
+fn busy_cpu() {
+    loop {
+        // The other thread runs until an interrupt is pending, which is then taken.
+        step(|state, t| if !state.sgi_pending { state.status[t] = Status::Wfi; });
+        step(|state, _| { assert!(state.sgi_pending); state.sgi_pending = false; });
+        if RESCHED_REQUESTED[IDLE].load(Ordering::Acquire) && pass() { return; }
+    }
+}
+
 fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Option<String>) {
     SCHEDULER_HELD[WAKER].store(0, Ordering::Relaxed);
     forget_deferred();
+    let busy = WAKE_KIND.load(Ordering::Relaxed) == BUSY_WAKE;
     {
         let mut guard = lock();
         let mut state = State {
@@ -461,7 +477,7 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
             sgi_pending: false,
             queued: false,
             ran: false,
-            busy: false,
+            busy,
             irq_left: irqs,
             trail,
             position: 0,
@@ -470,12 +486,12 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
             log: Vec::new(),
         };
         // The idle CPU has selected its idle thread, whose loop is awake.
-        CPU_IS_IDLE[IDLE].init(&mut state, true);
-        IDLE_AWAKE[IDLE].init(&mut state, true);
+        CPU_IS_IDLE[IDLE].init(&mut state, !busy);
+        IDLE_AWAKE[IDLE].init(&mut state, !busy);
         state.running = decide(&mut state, 2);
         *guard = Some(state);
     }
-    let roles: [fn(); 2] = [waker, idle_cpu];
+    let roles: [fn(); 2] = [waker, if busy { busy_cpu } else { idle_cpu }];
     let handles: Vec<_> = roles.iter().enumerate().map(|(t, &role)| {
         std::thread::spawn(move || {
             ME.with(|m| *m.borrow_mut() = t);
@@ -501,7 +517,7 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
     let state = lock().take().unwrap();
     let failure = (!state.ran && !state.sgi_pending).then(|| format!(
         "lost wake: the woken thread did not run and no SGI is pending ({}); schedule {:?}",
-        if state.busy { "its CPU switched to another thread" } else { "its CPU waits in WFI" },
+        if state.busy { "its CPU runs another thread" } else { "its CPU waits in WFI" },
         state.log));
     let mut trail = state.trail;
     trail.truncate(state.position);
@@ -566,6 +582,7 @@ fn deliver(target: usize, elidable: bool) { deliver_resched_sgi(target, elidable
 fn request_queued(target: usize) { request_resched_queued_arm64(target); }
 fn send_deferred() { send_deferred_sgis(WAKER); }
 fn leave_idle(cpu: usize) { set_cpu_idle(cpu, false); }
+fn interrupt_alone(_: usize) { unreachable!("x86-64 alone answers two requests with one interrupt"); }
 
 /// `rq::kick_owed`, once the idle CPU has found the lock held.
 fn kick_owed(cpu: usize) {
