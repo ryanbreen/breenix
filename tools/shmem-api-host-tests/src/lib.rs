@@ -46,6 +46,9 @@ pub mod fs_errno;
 #[path = "../../../kernel/src/fs/vfs/held_names.rs"]
 #[allow(dead_code)]
 pub mod held_names;
+pub mod names {
+    pub const PATH_MAX: usize = 4096;
+}
 #[path = "../../test-support/sleep_mutex.rs"]
 pub mod sleep_mutex;
 #[path = "../../../kernel/src/fs/vfs/attributes.rs"]
@@ -83,7 +86,7 @@ pub mod fs {
             #[derive(Debug, PartialEq)]
             pub struct MountHold(pub usize);
             impl MountHold {
-                pub fn again(&self) -> Self {
+                pub fn same(&self) -> Self {
                     Self(self.0)
                 }
             }

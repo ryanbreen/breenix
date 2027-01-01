@@ -44,6 +44,10 @@ current mounts.
 Two paths to one directory are one entry: a trailing slash, repeated slashes, and
 symbolic links do not matter.
 
+Directories can be as deep as the server takes them. The protocol sends whole
+paths, so a server that has a limit for them refuses what is longer, also where
+a program goes down with openat(2), which a disk of our own has no limit for.
+
 A share on which the account may change nothing is mounted read-only: `mount`
 lists it as `ro`, and a change fails with EROFS. The server says so when the
 daemon connects (MS-SMB2 2.2.10, MaximalAccess). An account that may only add

@@ -121,6 +121,10 @@ struct State {
     options: FatOptions,
     /// By inode number.
     nodes: Vec<Box<Node>>,
+    /// How many of them are removed.
+    removed: usize,
+    /// How many the last `evict` left.
+    stayed: usize,
     /// The places of entries whose files have another number, and that.
     moved: Vec<(u64, u64)>,
     clock: u64,
@@ -484,6 +488,7 @@ impl State {
         let node = self.node_mut(ino)?;
         (node.removed, node.at) = (true, 0);
         let parent = node.parent;
+        self.removed += 1;
         self.node_mut(parent)?.children -= 1;
         if self.node(ino)?.is_held() { Ok(()) } else { self.free(ino) }
     }
@@ -503,6 +508,7 @@ impl State {
             Err(Errno(ENOMEM)) => Ok(()),
             done => {
                 self.nodes.remove(at);
+                self.removed -= 1;
                 done
             }
         }
@@ -510,6 +516,9 @@ impl State {
 
     /// Free the removed files that nobody has open any more.
     fn reap(&mut self) -> Result<(), Errno> {
+        if self.removed == 0 {
+            return Ok(());
+        }
         let mut at = 0;
         while let Some(at_removed) = self.nodes[at..].iter().position(|node| node.removed && !node.is_held()) {
             at += at_removed;
@@ -520,9 +529,11 @@ impl State {
         Ok(())
     }
 
-    /// Forget nodes that were not used for a while.
+    /// Forget nodes that were not used for a while. The directories above one that is in use
+    /// stay, so it looks at them all only after `KEEP` more have come.
     fn evict(&mut self) {
-        if self.nodes.len() < KEEP * 2 {
+        self.stayed = self.stayed.min(self.nodes.len());
+        if self.nodes.len() < KEEP * 2 || self.nodes.len() < self.stayed + KEEP {
             return;
         }
         let old = self.clock.saturating_sub(KEEP as u64);
@@ -546,6 +557,7 @@ impl State {
                 self.nodes[parent].children -= 1;
             }
         }
+        self.stayed = self.nodes.len();
     }
 
     /// Everything that is only in memory goes to the device.
@@ -687,6 +699,8 @@ impl Fat {
             volume,
             options,
             nodes: Vec::new(),
+            removed: 0,
+            stayed: 0,
             moved: Vec::new(),
             clock: 0,
             incarnation: 0,
@@ -1377,7 +1391,7 @@ impl FileSystem for Fat {
                 return Ok(());
             }
             let directory = |attrs: NodeAttrs| attrs.kind == NodeKind::Directory;
-            if directory(source_attrs) && state.within(to_dir, source) {
+            if directory(source_attrs) && from_dir != to_dir && state.within(to_dir, source) {
                 return Err(Errno(EINVAL));
             }
             state.moved.try_reserve(2).map_err(no_memory)?;
@@ -1387,7 +1401,7 @@ impl FileSystem for Fat {
             }
             match (victim, victim_attrs) {
                 (Some(victim), Some(attrs)) if mode == RenameMode::Exchange => {
-                    if directory(attrs) && state.within(from_dir, victim) {
+                    if directory(attrs) && from_dir != to_dir && state.within(from_dir, victim) {
                         return Err(Errno(EINVAL));
                     }
                     state.exchange(source, victim)?;
@@ -1745,9 +1759,14 @@ impl Fat {
         let node = state.node(ino)?;
         if let Some(map) = node.map.as_ref().filter(|_| node.is_directory() && node.is_held()) {
             let parent = state.node(dir)?;
-            parent.live.opens.fetch_add(1, Ordering::SeqCst);
-            let hold = Arc::try_new(Handle { live: parent.live.clone(), counts: true }).ok();
-            if let Some(from) = hold.and_then(|hold| RemovedFrom::new(dir, parent.incarnation, name, Some(hold))) {
+            let hold: Option<Arc<dyn core::any::Any + Send + Sync>> =
+                if parent.map.as_ref().is_none_or(|above| map.keeps_above(above)) {
+                    parent.live.opens.fetch_add(1, Ordering::SeqCst);
+                    Arc::try_new(Handle { live: parent.live.clone(), counts: true }).ok().map(|hold| hold as _)
+                } else {
+                    None
+                };
+            if let Some(from) = RemovedFrom::new(dir, parent.incarnation, name, hold) {
                 map.set_removed(from);
             }
         }

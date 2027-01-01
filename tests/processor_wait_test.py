@@ -197,10 +197,12 @@ class ProcessorWait(unittest.TestCase):
     def test_who_makes_a_thread_ready_by_hand_says_so(self):
         """Each store of `Ready` beside `set_ready` is followed by `await_processor`."""
         for path in (SCHEDULER, RUN_QUEUES, CONTEXT_SWITCH):
-            stores = read(path).split('thread.state = ThreadState::Ready;')[1:]
+            source = read(path)
+            stores = list(re.finditer(r'(\w+)\.state = (?:\w+::)*ThreadState::Ready;', source))
             self.assertTrue(stores, path)
-            for after in stores:
-                self.assertIn('thread.await_processor();', after[:300], path)
+            for store in stores:
+                line = source.count('\n', 0, store.start()) + 1
+                self.assertIn(f'{store[1]}.await_processor();', source[store.end():store.end() + 300], f'{path}:{line}')
 
 
 if __name__ == '__main__':

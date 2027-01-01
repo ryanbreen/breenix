@@ -18,6 +18,7 @@ time kinds have the initial namespace alone.
 | `/proc/sys/kernel/ns_last_pid` | Real | The number given last in the caller's PID namespace |
 | setns(2) by namespace file or pidfd | Real | Below |
 | A bind mount of a namespace file | Real | The mount keeps the namespace |
+| A bind mount of one file, and of `/dev`, `/proc`, `/sys`, or an entry inside them, read-only or not | Real | Below |
 | pivot_root(2) | Real, in a created mount namespace | EINVAL in the initial one |
 | `/proc/<pid>/mounts`, `mountinfo`, `root`, and `cwd` | Real | Those of the process's mount namespace |
 
@@ -225,10 +226,17 @@ chroot is not confined on Breenix, as on Linux (chroot(2)), and nobody can make 
 while `CLONE_FS` was shared. setns(2) says it fails, and passing would move the sharer's root too, so Breenix
 returns EINVAL.
 
-**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. A bind of a file is EINVAL, other than of a namespace's, and so is one of any other directory in `/dev`, `/proc`, or
-`/sys`, such as `/dev/shm`. Another mount goes on top of
-one that is there, as on Linux, but EBUSY for a disk, and on a `ufs` mount. `MS_REMOUNT` of a mount of `/proc`, `/sys`,
-`/dev`, or `/dev/pts` is EINVAL, so none of them can become read-only. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
+**Binds of files and of entries of `/dev`, `/proc`, and `/sys`.** A file is bound onto a file, and a directory onto a
+directory. `MS_REMOUNT | MS_BIND | MS_RDONLY` makes that one mount read-only: what would change something there is EROFS,
+while a device of a read-only `/dev` is still written. It is EBUSY while a
+file of the mount is open for writing. `/proc/sys` can so be read-only in a `/proc` that is not. What comes and goes
+has no lasting place to bind, and is EINVAL: the directories of processes in `/proc`, what is inside `/dev/fd`, `/dev/mqueue`,
+`/dev/pts`, `/dev/shm`, and `/proc/net/bonding`, and the directories of network interfaces in `/sys`. At most 512
+different entries can be bound until the next restart, and one more is ENOSPC.
+
+**Other differences.** A bind with `MS_REC` over a `ufs` mount is EINVAL. Another mount goes on top of
+one that is there, as on Linux, but EBUSY for a disk, and on a `ufs` mount. A path of more than 4,095 bytes is
+`(unreachable)/` and the last name in `mountinfo` and `/proc/<pid>/maps`, where Linux shows it whole. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
 mounted it. A signal's `si_uid` is the true user of the sender by the receiver's namespace, where Linux 7.0 gives
 the number that the sender's own namespace has. Following `/proc/<pid>/exe` is ENOENT for a process in another mount namespace, and for a program outside
 the caller's root. The per-user limit on message queue bytes counts a user's queues in every IPC namespace.

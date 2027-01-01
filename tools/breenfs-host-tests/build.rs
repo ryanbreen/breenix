@@ -212,6 +212,7 @@ fn main() {
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const PAGES_PER_HOLD",
+        "const KEPT_ABOVE",
         "pub(crate) const CLUSTER_PAGES",
         "pub(crate) const AROUND_PAGES",
         "pub(crate) struct WriteOpen(", "pub(crate) struct DiskFile(", "static DISK_FILES", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
@@ -259,6 +260,7 @@ fn main() {
         "    pub(crate) fn cached_frame(",
         "    pub(crate) fn note_change(",
         "    pub(crate) fn last_change(",
+        "    pub(crate) fn keeps_above(",
         "    pub(crate) fn set_removed(",
         "    pub(crate) fn removed(",
         "    pub(crate) fn wb_err_seq(",

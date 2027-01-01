@@ -1,12 +1,9 @@
 //! Mount crossings and directory ancestry for pathname resolution.
-use super::*;
-use crate::fs::errno::Errno;
+use super::{path_bytes::Names, *};
+use crate::fs::{errno::Errno, vfs::names::Loop};
 use crate::process::ProcessId;
 use crate::sync::SleepRwLock;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
-
-/// The inode number of a directory that is no more. No filesystem has it.
-pub(super) const GONE: u64 = u64::MAX;
 
 /// Where a walk stands: it uses one mount at a time.
 #[derive(Default)]
@@ -70,14 +67,13 @@ pub(super) fn crossing(
         }
     }
 }
-pub(super) fn top(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Node {
-    stack.last().map_or_else(|| namespace_root(here), |frame| frame.node)
-}
-
 /// The frame where `stack` enters a virtual filesystem, the mount entered, and
 /// the pathname that filesystem's entries are looked up by.
-fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
-    stack.iter().enumerate().find_map(|(at, frame)| match frame.node {
+pub(super) fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
+    // The last one: an entry of such a filesystem can be a mount of its own, and of another
+    // filesystem too.
+    let mut inside = stack.iter().enumerate().rev().take_while(|(_, frame)| matches!(frame.node, Node::Virtual(_)));
+    inside.find_map(|(at, frame)| match frame.node {
         Node::Virtual(Some((mount, name))) if !name.is_empty() => Some((at, mount, name)),
         _ => None,
     })
@@ -132,20 +128,16 @@ pub(super) fn show_names(stack: &mut [Frame<'_>]) -> Result<(), u64> {
     Ok(())
 }
 
-/// The pathname of `stack`: below a virtual filesystem's mount, the one its
-/// entries are looked up by, wherever it is mounted.
-pub(super) fn virtual_text(stack: &[Frame<'_>]) -> Result<Vec<u8>, u64> {
-    let Some((at, _, name)) = entry(stack) else { return join(stack) };
-    let mut path = path_bytes::copy_bytes(name.as_bytes())?;
-    if at + 1 < stack.len() {
-        let rest = join(&stack[at + 1..])?;
-        path.try_reserve(rest.len()).map_err(|_| 12u64)?;
-        path.extend_from_slice(&rest);
+/// The pathname that a virtual filesystem looks up the last entry of `stack` by,
+/// wherever it is mounted. None for a stack that is in no such filesystem.
+pub(super) fn virtual_text(stack: &[Frame<'_>]) -> Result<Option<Vec<u8>>, u64> {
+    let Some((at, _, own)) = entry(stack) else { return Ok(None) };
+    let mut names = Names::default();
+    for frame in stack[at + 1..].iter().rev() {
+        names.push(&frame.name)?;
     }
-    if path.len() >= PATH_MAX {
-        return Err(ENAMETOOLONG as u64);
-    }
-    Ok(path)
+    names.push(&own.as_bytes()[1..])?;
+    names.path().map(Some)
 }
 
 pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
@@ -158,69 +150,79 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
     }
 }
 
-/// Walk `..` entries from directory `ino` up to its filesystem's root,
-/// naming each pinned directory by its parent's current entry. A concurrent
-/// rename that removes that entry returns ENOENT. A removed directory is
-/// still below the one it was removed from, which it keeps when that one goes
-/// as well, or below `GONE` where memory was too short to keep it. The mounts
-/// lead on to the root of the mount namespace, returned with the frames.
-pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Frame<'a>>, usize), u64> {
-    let mut frames = Vec::<Frame<'a>>::new();
-    let (_on, root) = mounts::pin_root(mount.0)?;
-    let mut length = 0usize;
-    while node.ino != root {
+/// Put the names of the directories from the top of the mount namespace down to `node` before
+/// `names`, or from the directory `root` if that is on the way. Each is named by its parent's
+/// current entry. A concurrent rename that removes that entry is ENOENT, and so is a directory
+/// that was removed after the one it was in. A removed directory is still below the one it was
+/// removed from. The answer is None at `root`, and otherwise the namespace whose top was reached,
+/// or `usize::MAX` for the top of a mount that is in none.
+pub(super) fn climb(
+    mut node: Node, mut pin: Option<Arc<VNode>>, root: Option<Node>, names: &mut Names,
+) -> Result<Option<usize>, u64> {
+    let mut stands: Option<(Mount, MountPin, u64)> = None;
+    while Some(node) != root {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
-        let (parent, name) = match crate::fs::vfs::names::removed_from(&node) {
-            Ok(Some(place)) => place,
-            Ok(None) => crate::fs::vfs::names::parent_name(&node)?,
-            Err(Errno(ENOENT)) => {
-                frames.try_reserve(2).map_err(|_| 12u64)?;
-                frames.push(Frame { name: Cow::Borrowed(b"."), node: Node::Fs(mount, node.ino), pin: Some(node) });
-                frames.push(Frame { name: Cow::Borrowed(b".."), node: Node::Fs(mount, GONE), pin: None });
-                node = crate::fs::vfs::mount::filesystem(mount.0)?.open(root)?;
-                break;
+        if let Node::Fs(mount, _) = node {
+            if stands.as_ref().is_none_or(|(on, ..)| *on != mount) {
+                let (on, top) = mounts::pin_root(mount.0)?;
+                stands = Some((mount, on, top));
             }
-            Err(errno) => return Err(errno.into()),
-        };
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        lap.skip();
-        length = length.saturating_add(name.len() + 1);
-        if length >= PATH_MAX {
-            return Err(ENAMETOOLONG as u64);
         }
-        frames.try_reserve(1).map_err(|_| 12u64)?;
-        frames.push(Frame {
-            name: Cow::Owned(name),
-            node: Node::Fs(mount, node.ino),
-            pin: Some(node),
-        });
-        node = parent;
+        let attached = match node {
+            Node::Fs(mount, ino) => stands.as_ref().is_some_and(|(.., top)| *top == ino).then_some(mount.0),
+            Node::User(mount, ino) => (ino == ufs_abi::payload::ROOT).then_some(mount as usize),
+            Node::Virtual(Some((id, _))) | Node::Object(id) => Some(id),
+            // Its name is its stack's to give.
+            Node::Virtual(None) => return Err(ENOENT as u64),
+        };
+        if let Some(id) = attached {
+            match (mounts::attachment(id), node) {
+                (Some(mounts::Attachment::Root(space)), _) => return Ok(Some(space)),
+                (Some(mounts::Attachment::On((on, ino), name)), _) => {
+                    names.push(&name)?;
+                    (node, pin) = (Node::Fs(Mount(on), ino), None);
+                }
+                (Some(mounts::Attachment::Inside(inside)), _) => {
+                    names.push(&inside.below_top().as_bytes()[1..])?;
+                    (node, pin) = (Node::Virtual(Some((inside.on, inside.top))), None);
+                }
+                (None, node) => {
+                    if let Node::Virtual(Some((_, own))) = node {
+                        names.push(&own.as_bytes()[1..])?;
+                    }
+                    return Ok(Some(usize::MAX));
+                }
+            }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_ANC_ATTACH);
+            continue;
+        }
+        match node {
+            Node::User(mount, ino) => {
+                let _on = mounts::pin(mount as usize)?;
+                let (parent, name) = crate::fs::ufs::path::parent(mount, ino)?;
+                names.push(&name)?;
+                node = Node::User(mount, parent);
+            }
+            Node::Fs(mount, ino) => {
+                let held = match pin.take() {
+                    Some(held) => held,
+                    None => mounts::filesystem(mount.0)?.open(ino)?,
+                };
+                let (parent, name) = match crate::fs::vfs::names::removed_from(&held)? {
+                    Some(place) => place,
+                    None => crate::fs::vfs::names::parent_name(&held)?,
+                };
+                names.push(&name)?;
+                (node, pin) = (Node::Fs(mount, parent.ino), Some(parent));
+            }
+            Node::Virtual(_) | Node::Object(_) => {}
+        }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_ANC_FRAME);
     }
-    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-    let mut lap = crate::profile::Lap::start();
-    let ((native, parent), name) = match mounts::attachment(mount.0).ok_or(ENOENT as u64)? {
-        mounts::Attachment::Root(space) => {
-            frames.reverse();
-            return Ok((frames, space));
-        }
-        mounts::Attachment::On(parent, name) => (parent, name),
-    };
-    let covered = mounts::filesystem(native)?.open(parent)?;
-    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-    lap.lap(crate::profile::WORK_ANC_ATTACH);
-    let (mut prefix, space) = ancestry(Mount(native), covered)?;
-    prefix.try_reserve(1).map_err(|_| 12u64)?;
-    prefix.push(Frame {
-        name: Cow::Owned(name),
-        node: Node::Fs(mount, root),
-        pin: Some(node),
-    });
-    prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-    prefix.extend(frames.into_iter().rev());
-    Ok((prefix, space))
+    Ok(None)
 }
 
 /// Renames that are under way, and how many have moved a directory.
@@ -233,10 +235,27 @@ fn renames() -> &'static SleepRwLock<()> {
 }
 
 /// `rename`, which edits names, and `moves`, whether a directory may have got another
-/// place by it. The caller has no filesystem locked.
-pub(crate) fn renaming<T>(rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool) -> T {
-    let _shared = renames().read();
+/// place by it. `between` are the two directories, if it can take a directory from one to the
+/// other. The caller has no filesystem locked.
+pub(crate) fn renaming<T>(
+    between: Option<[&VNode; 2]>, rename: impl FnOnce() -> T, moves: impl FnOnce() -> bool,
+) -> T {
+    let shared = renames().read();
+    let Some([from, to]) = between.filter(|[from, _]| mounts::shows_part(from)) else {
+        return renaming_served(rename, moves);
+    };
+    drop(shared);
+    // No other directory moves between the look at where the two are and the rename.
+    let _alone = renames().write();
+    mounts::leaves_part(from.filesystem.as_ref(), from.mount, [from.ino, to.ino]);
     renaming_served(rename, moves)
+}
+
+/// Run `make`, which makes a mount of a part of a filesystem, while nothing is renamed: a
+/// rename finds the mount, or came before it (`mounts::leaves_part`).
+pub(crate) fn between_renames<T>(make: impl FnOnce() -> T) -> T {
+    let _alone = renames().write();
+    make()
 }
 
 /// `renaming` by a daemon, which no walk waits for: it may be renaming files itself.
@@ -258,15 +277,15 @@ pub(super) fn places() -> Places {
     (RENAMING.load(SeqCst) == 0).then(|| (MOVED.load(SeqCst), path_cache::topology()))
 }
 
-/// The end of a walk that may not leave the last directory of `root` (openat2(2)'s
-/// RESOLVE_BENEATH and RESOLVE_IN_ROOT), in the last directory of `stack`. While `since`
+/// The end of a walk that may not leave `root`, if that is not the top of everything
+/// (openat2(2)'s RESOLVE_BENEATH and RESOLVE_IN_ROOT), in the last directory of `stack`. While `since`
 /// still holds, each directory is where the walk found it. After a rename it is looked at
 /// again, from the end up. One that is outside by now is EXDEV, as on Linux, or EAGAIN when
 /// the walk took a `..` (`stepped_up`), and so is one that renames leave no time to look at.
 /// Without a `..` Linux never says EAGAIN: after a few looks, renames wait for that walk.
-pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bool, since: Places) -> Result<(), u64> {
+pub(super) fn stay_below(root: Option<Node>, stack: &[Frame<'_>], stepped_up: bool, since: Places) -> Result<(), u64> {
     use crate::syscall::errno::EAGAIN;
-    let Some(root) = root.last().map(|frame| frame.node) else { return Ok(()) };
+    let Some(root) = root else { return Ok(()) };
     let last = stack.iter().rev().map(|frame| frame.node).find(|node| matches!(node, Node::Fs(..) | Node::User(..)));
     let (Some(last), Node::Fs(..) | Node::User(..)) = (last, root) else { return Ok(()) };
     let mut since = since;
@@ -293,24 +312,30 @@ pub(super) fn stay_below(root: &[Frame<'_>], stack: &[Frame<'_>], stepped_up: bo
 }
 
 /// Whether the directory `node` is `root` or is below it.
-fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
+pub(super) fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
     // Parents that form a loop, as damage can leave them, have no top.
-    for _ in 0..PATH_MAX {
+    let mut round = Loop::new(node);
+    loop {
         if node == root {
             return Ok(true);
         }
+        let attached = |id: usize| match mounts::attachment(id) {
+            Some(mounts::Attachment::On((on, ino), _)) => Some(Node::Fs(Mount(on), ino)),
+            Some(mounts::Attachment::Inside(inside)) => Some(Node::Virtual(Some((inside.on, inside.top)))),
+            _ => None,
+        };
         let above = match node {
-            Node::User(mount, ufs_abi::payload::ROOT) => mounts::covered_parent(mount as usize),
+            Node::User(mount, ufs_abi::payload::ROOT) => attached(mount as usize),
             Node::User(mount, directory) => {
                 let _on = mounts::pin(mount as usize)?;
                 let (parent, _) = crate::fs::ufs::path::parent(mount, directory).map_err(|errno| Errno(errno as i32))?;
                 node = Node::User(mount, parent);
+                if round.closes(node) {
+                    return Ok(false);
+                }
                 continue;
             }
-            Node::Fs(mount, ino) if ino == mount.root_inode() => match mounts::attachment(mount.0) {
-                Some(mounts::Attachment::On(parent, _)) => Some(parent),
-                _ => None,
-            },
+            Node::Fs(mount, ino) if ino == mount.root_inode() => attached(mount.0),
             Node::Fs(mount, ino) => {
                 let held = mounts::filesystem(mount.0)?.open(ino)?;
                 let parent = match crate::fs::vfs::names::removed_from(&held)? {
@@ -318,12 +343,15 @@ fn is_below(root: Node, mut node: Node) -> Result<bool, Errno> {
                     None => held.filesystem.parent(ino)?,
                 };
                 // The top of a filesystem, for a directory that is outside its bind mount.
-                (parent != ino).then_some((mount.0, parent))
+                (parent != ino).then_some(Node::Fs(mount, parent))
             }
-            Node::Virtual(_) | Node::Object(_) => None,
+            Node::Virtual(Some((id, _))) => attached(id),
+            Node::Virtual(None) | Node::Object(_) => None,
         };
-        let Some((mount, ino)) = above else { return Ok(false) };
-        node = Node::Fs(Mount(mount), ino);
+        let Some(above) = above else { return Ok(false) };
+        node = above;
+        if round.closes(node) {
+            return Ok(false);
+        }
     }
-    Ok(false)
 }
