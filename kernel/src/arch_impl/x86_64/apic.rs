@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use x86_64::registers::model_specific::Msr;
 mod wakeup;
 mod clockevent;
-pub use wakeup::request_wakeup;
+pub use wakeup::{idle_is_regular, idle_wait, request_wakeup, wake_scheduler};
 
 pub const SPURIOUS_VECTOR: u8 = 0xff;
 const MASKED: u32 = 1 << 16;

@@ -114,7 +114,7 @@ static PASS_STARTED: AtomicU64 = AtomicU64::new(0);
 const PASS_TAKEOVER_NS: u64 = 2_000_000;
 
 /// Give `timers`, which count `account`, a slot, arm one of them with `change`,
-/// and ask for a pass at the next tick, which publishes the group's next check.
+/// and ask for a pass by the time of the group's next check.
 /// None without memory for a slot. Nothing has changed then, so nothing has to
 /// be undone, which could cancel what another thread of the process armed.
 ///
@@ -125,7 +125,7 @@ const PASS_TAKEOVER_NS: u64 = 2_000_000;
 /// The count and the check are sequentially consistent with the pass's two
 /// reads of the count and its publication of the check, so a pass that
 /// missed this timer either reads the raised count after publishing, or
-/// publishes before this check is cleared.
+/// publishes before this check is asked for.
 pub(super) fn arm<T>(
     timers: &Arc<IntervalTimers>,
     account: &Arc<CpuAccount>,
@@ -142,8 +142,35 @@ pub(super) fn arm<T>(
     };
     let changed = slotted.then(change);
     timers.arming.fetch_sub(1, Ordering::Release);
-    request_check();
+    let now = crate::signal::monotonic_nanos();
+    let tick = now.saturating_add(super::TICK_NS);
+    let next = next_check(timers, tick).max(1);
+    REGISTRATIONS.fetch_add(1, Ordering::SeqCst);
+    // 0 asks for a pass at the next tick.
+    let _ = super::SIGNAL_TIMERS_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |asked| {
+        (next < if asked == 0 { tick } else { asked }).then_some(next)
+    });
+    arm_check();
     changed
+}
+
+/// When the group's timers are to be looked at next, no later than at `tick` while one
+/// of them counts CPU time.
+fn next_check(timers: &IntervalTimers, tick: u64) -> u64 {
+    let real = timers.real.deadline_micros().map_or(u64::MAX, |micros| micros.saturating_mul(1000));
+    let counts = timers.virtual_timer.is_active() || timers.prof.is_active();
+    real.min(if counts { tick } else { u64::MAX })
+        .min(timers.posix.next_check_ns(&crate::signal::timers::Now::read(0)))
+}
+
+/// Set this CPU's timer for the next check, if that is near and no other CPU's is.
+fn arm_check() {
+    crate::arch_without_interrupts(|| {
+        let cpu = super::current_cpu_id_raw();
+        if cpu < super::MAX_CPUS {
+            super::arm_own_deadline(cpu);
+        }
+    });
 }
 
 /// List the timers of a process that calls exec, which has nothing to return an
@@ -242,7 +269,7 @@ pub(super) fn expire() {
     }
     release_retired();
     crate::signal::timers::retry_job_control();
-    let tick = now.saturating_add(crate::time::timer::MS_PER_TICK * 1_000_000);
+    let tick = now.saturating_add(super::TICK_NS);
     let (complete, next) = {
         let pin = rq::Pin::new();
         let mut pass = Pass {
@@ -275,6 +302,9 @@ pub(super) fn expire() {
         if complete && REGISTRATIONS.load(Ordering::SeqCst) != ROUND_REGISTRATIONS.load(Ordering::SeqCst) {
             super::SIGNAL_TIMERS_NEXT.store(0, Ordering::SeqCst);
         }
+        // Whoever had the same check before may have given it up since.
+        super::SIGNAL_TIMERS_ARMED.store(u64::MAX, Ordering::Relaxed);
+        arm_check();
     }
     // Another CPU took over from a pass that was stopped for long: what the
     // two published may mix, so ask for a round that begins after both.
@@ -416,13 +446,7 @@ impl<'a> Pass<'a> {
             recipients.tell();
             self.work += recipients.work;
         }
-        if let Some(real) = timers.real.deadline_micros() {
-            self.next = self.next.min(real.saturating_mul(1000));
-        }
-        if timers.virtual_timer.is_active() || timers.prof.is_active() {
-            self.next = self.next.min(self.tick);
-        }
-        self.next = self.next.min(timers.posix.next_check_ns(&crate::signal::timers::Now::read(0)));
+        self.next = self.next.min(next_check(timers, self.tick));
     }
 
     /// A thread of the group that has not terminated: the one it knows, else

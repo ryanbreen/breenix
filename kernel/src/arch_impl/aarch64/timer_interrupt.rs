@@ -508,27 +508,38 @@ pub fn request_wakeup(deadline_ns: u64) -> bool {
         // SAFETY: this CPU owns the slot and local IRQs are masked.
         let fine = unsafe { &mut *FINE_DEADLINES[cpu].0.get() };
         if !fine.insert(deadline_ns) { return false; }
-        let delta = deadline_ns.saturating_sub(crate::signal::monotonic_nanos()).max(1);
-        let ticks = (u128::from(delta) * u128::from(frequency)).div_ceil(1_000_000_000)
-            .min(u128::from(u64::MAX)) as u64;
-        let (ctl, compare, now): (u64, u64, u64);
-        if crate::platform_config::use_physical_timer() {
-            unsafe {
-                core::arch::asm!("mrs {}, cntp_ctl_el0", out(reg) ctl, options(nomem, nostack));
-                core::arch::asm!("mrs {}, cntp_cval_el0", out(reg) compare, options(nomem, nostack));
-                core::arch::asm!("mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
-            }
-        } else {
-            unsafe {
-                core::arch::asm!("mrs {}, cntv_ctl_el0", out(reg) ctl, options(nomem, nostack));
-                core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) compare, options(nomem, nostack));
-                core::arch::asm!("mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack));
-            }
-        }
-        let remaining = compare.wrapping_sub(now) as i64;
-        if ctl & 3 != 1 || remaining <= 0 || remaining as u64 > ticks { arm_timer(ticks.max(1)); }
+        advance(deadline_ns);
         true
     })
+}
+
+/// Advance the local compare to `deadline_ns`, the scheduler's earliest deadline on
+/// this CPU, if that is sooner (`TimerOps::wake_scheduler`).
+pub fn wake_scheduler(deadline_ns: u64) {
+    if TIMER_INITIALIZED.load(Ordering::Acquire) {
+        crate::arch_without_interrupts(|| advance(deadline_ns));
+    }
+}
+
+/// Have this CPU's timer, with interrupts masked, interrupt by `deadline_ns`.
+fn advance(deadline_ns: u64) {
+    let ticks = counts_in(deadline_ns.saturating_sub(crate::signal::monotonic_nanos()).max(1));
+    let (ctl, compare, now): (u64, u64, u64);
+    if crate::platform_config::use_physical_timer() {
+        unsafe {
+            core::arch::asm!("mrs {}, cntp_ctl_el0", out(reg) ctl, options(nomem, nostack));
+            core::arch::asm!("mrs {}, cntp_cval_el0", out(reg) compare, options(nomem, nostack));
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
+        }
+    } else {
+        unsafe {
+            core::arch::asm!("mrs {}, cntv_ctl_el0", out(reg) ctl, options(nomem, nostack));
+            core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) compare, options(nomem, nostack));
+            core::arch::asm!("mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack));
+        }
+    }
+    let remaining = compare.wrapping_sub(now) as i64;
+    if ctl & 3 != 1 || remaining <= 0 || remaining as u64 > ticks { arm_timer(ticks.max(1)); }
 }
 fn fine_interval(ticks: u64, delivery: bool) -> u64 {
     // While the profiler samples, an arm is at most its sampling interval.

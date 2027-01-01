@@ -382,8 +382,10 @@ impl Held {
         crate::profile::calltrace::record(crate::profile::calltrace::WAKE, tid as u32, self.cpu as u64);
     }
 
-    /// Publish the summaries placement reads, before the lock is released.
-    fn publish(&mut self) {
+    /// Publish the summaries placement reads, before the lock is released. Returns
+    /// whether the CPU's timer may have to be set for the earliest deadline: it is
+    /// another one, or the CPU leaves idle, whose own wait set the timer.
+    fn publish(&mut self) -> bool {
         let cpu = self.cpu;
         #[cfg(target_arch = "aarch64")]
         {
@@ -427,7 +429,10 @@ impl Held {
             let stall = runs.and_then(|tid| self.thread(tid)).map_or(0, |thread| thread.signals.usage.stall.load(Ordering::Relaxed));
             super::pressure::runs(cpu, stall, was_idle != idle || was != is);
         }
-        publish_next_check(cpu, self.heap().peek().map_or(u64::MAX, |entry| entry.0 .0));
+        let deadline = self.heap().peek().map_or(u64::MAX, |entry| entry.0 .0);
+        let arm = deadline != u64::MAX && (next_deadline(cpu) != deadline || was_idle && !idle);
+        publish_next_check(cpu, deadline);
+        arm
     }
 }
 
@@ -443,7 +448,7 @@ fn has_peer_work(queue: &VecDeque<u64>, state: &CpuSchedulerState) -> bool {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.publish();
+        let arm = self.publish();
         RQ_LOCKS[self.cpu].unlock();
         let me = super::current_cpu_id_raw();
         #[cfg(target_arch = "aarch64")]
@@ -457,6 +462,10 @@ impl Drop for Held {
         super::send_deferred_resched_ipis();
         #[cfg(target_arch = "aarch64")]
         super::send_deferred_sgis(me);
+        // Another CPU only takes deadlines out, and this one's timer then asks again.
+        if arm && me == self.cpu {
+            super::arm_own_deadline(me);
+        }
     }
 }
 
@@ -536,17 +545,14 @@ static NEXT_CHECK: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; 
 
 /// The heap minimum published by the queue owner. A tick's claim cannot hide
 /// a due timer from a peer already running a dispatch pass.
-#[cfg(target_arch = "aarch64")]
 static NEXT_DEADLINE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
 
-/// The earliest deadline in `cpu`'s heap, for its timer while it waits idle.
-#[cfg(target_arch = "aarch64")]
+/// The earliest deadline in `cpu`'s heap, for its timer.
 pub(super) fn next_deadline(cpu: usize) -> u64 {
     NEXT_DEADLINE[cpu].load(Ordering::Acquire)
 }
 
 fn publish_next_check(cpu: usize, deadline: u64) {
-    #[cfg(target_arch = "aarch64")]
     NEXT_DEADLINE[cpu].store(deadline, Ordering::Release);
     NEXT_CHECK[cpu].store(deadline, Ordering::Release);
 }
@@ -1075,7 +1081,9 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64, work: 
         let Some(&Reverse((wake_time, tid))) = held.heap().peek() else {
             break;
         };
-        if wake_time > now || *work == 0 {
+        // The CPU's timer is set for what is left at the top, so an entry that
+        // times out nothing any more goes now.
+        if *work == 0 || wake_time > now && timer_entry_live(held, wake_time, tid) {
             break;
         }
         held.heap().pop();
@@ -1168,7 +1176,7 @@ const WAKE_WORK: usize = 8;
 /// Expire this CPU's due deadlines, and those of every other CPU whose lock
 /// is free now: a sleep is woken by the first pass on any CPU after its
 /// deadline, as with one heap, and a stopped vCPU's sleepers run on a CPU
-/// that is running. On ARM64 the published heap minimum excludes peers
+/// that is running. The published heap minimum excludes peers
 /// with only future deadlines. Recheck under the lock because another pass
 /// can advance the heap between the summary read and lock acquisition.
 pub(super) fn expire_timers(local: &mut Held) {
@@ -1179,15 +1187,7 @@ pub(super) fn expire_timers(local: &mut Held) {
         if cpu == local.cpu {
             continue;
         }
-        #[cfg(target_arch = "x86_64")]
-        let deadline = NEXT_CHECK[cpu].load(Ordering::Acquire);
-        #[cfg(target_arch = "aarch64")]
-        let deadline = NEXT_DEADLINE[cpu].load(Ordering::Acquire);
-        if deadline == u64::MAX {
-            continue;
-        }
-        #[cfg(target_arch = "aarch64")]
-        if deadline > now {
+        if next_deadline(cpu) > now {
             continue;
         }
         if let Some(mut remote) = try_remote(cpu) {

@@ -30,7 +30,13 @@ poll; its return's pass runs the woken thread if it sees it and otherwise leaves
 idle for another thread. In one more case the woken thread waits in a halt as its
 CPU's current thread, and its wake only makes it ready (`mark_ready_and_place`).
 Every run must end with the woken thread run, or with an SGI pending at its CPU.
-Nine seeded defects must each be caught, and the idle loop must keep the order this
+
+In two more cases what is to come is the check of the interval and POSIX timers, and
+a CPU's own timer interrupts it: a system call arms a timer, or a pass publishes the
+next check, while the other CPU looks for what to set its timer for and halts
+(`own_deadline`). Every run must end with the check set on a CPU.
+
+Eleven seeded defects must each be caught, and the idle loop must keep the order this
 model assumes.
 """
 
@@ -42,6 +48,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SCHEDULER = ROOT / "kernel/src/task/scheduler.rs"
 RQ = ROOT / "kernel/src/task/scheduler/rq.rs"
+TIMERS = ROOT / "kernel/src/task/scheduler/timer_groups.rs"
 SWITCH = ROOT / "kernel/src/arch_impl/aarch64/context_switch.rs"
 
 HARNESS = r"""
@@ -227,6 +234,38 @@ impl AtomicBool {
     }
 }
 
+/// A word that CPUs share, modeled as `AtomicBool` is. It holds 0 until `init`.
+pub struct Shared(u8);
+
+impl Shared {
+    pub const fn new(_: u64) -> Self { Shared(0) }
+    fn addr(&self) -> usize { self as *const Self as usize }
+    pub fn load(&self, _: Ordering) -> u64 {
+        let addr = self.addr();
+        step(|state, t| {
+            let buffered = state.buffers[t].iter().rev().find(|&&(a, _)| a == addr).map(|&(_, v)| v);
+            buffered.or_else(|| state.memory.get(&addr).copied()).unwrap_or(0)
+        })
+    }
+    pub fn store(&self, value: u64, _: Ordering) {
+        let addr = self.addr();
+        step(|state, t| state.buffers[t].push_back((addr, value)))
+    }
+    pub fn swap(&self, value: u64, o: Ordering) -> u64 { self.fetch_update(o, o, |_| Some(value)).unwrap() }
+    pub fn fetch_update(&self, _: Ordering, _: Ordering, f: impl FnOnce(u64) -> Option<u64>) -> Result<u64, u64> {
+        let addr = self.addr();
+        step(|state, t| {
+            drain_all(state, t);
+            let old = state.memory.get(&addr).copied().unwrap_or(0);
+            match f(old) {
+                Some(new) => { state.memory.insert(addr, new); Ok(old) }
+                None => Err(old),
+            }
+        })
+    }
+    fn init(&self, state: &mut State, value: u64) { state.memory.insert(self.addr(), value); }
+}
+
 /// Counters, and words that only the waker's CPU uses: no scheduling points.
 pub struct AtomicU64(std::sync::atomic::AtomicU64);
 impl AtomicU64 {
@@ -316,6 +355,22 @@ const BUSY_WAKE: usize = 5;
 /// (`arch_halt_while_blocked`): `State::queued` stands for its Ready state.
 const HALTED_WAKE: usize = 6;
 static ENQUEUE_DEFERRED: AtomicU64 = AtomicU64::new(0);
+/// The waker's system call arms a timer that expires at `CHECK`, or its pass
+/// publishes that check again, which the other CPU had claimed and then given up.
+const ARMED_TIMER: usize = 7;
+const PUBLISHED_CHECK: usize = 8;
+const CHECK: u64 = 301_000;
+static REGISTRATIONS: AtomicU64 = AtomicU64::new(0);
+mod signal { pub fn monotonic_nanos() -> u64 { 1_000 } }
+mod time { pub mod timer { pub const MS_PER_TICK: u64 = 5; } }
+/// No thread sleeps on either CPU.
+fn next_deadline(_: usize) -> u64 { u64::MAX }
+/// This CPU's timer is set: at `CHECK` its interrupt has a pass expire the timer.
+fn wake_scheduler(deadline: u64) {
+    assert_eq!(deadline, CHECK);
+    step(|state, _| state.ran = true);
+}
+fn arm_check() { arm_own_deadline(me()); }
 static WAKE_KIND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(QUEUED_WAKE);
 
 /// The idle loop's gate (`idle_gate_state`): a posted request or queued work, as
@@ -414,6 +469,8 @@ fn waker() {
             queue_thread(|| {});
             kick_owed(IDLE);
         }
+        ARMED_TIMER => timer_armed(CHECK, 1_000 + TICK_NS),
+        PUBLISHED_CHECK => check_published(CHECK),
         HALTED_WAKE => {
             SCHEDULER_HELD[WAKER].fetch_add(1, Ordering::Relaxed);
             rq_lock();
@@ -492,10 +549,18 @@ fn halted_cpu() {
     }
 }
 
+/// The other CPU while the waker asks for a check: it may look for what to set its timer
+/// for, and then does nothing before its next tick.
+fn timer_cpu() {
+    if WAKE_KIND.load(Ordering::Relaxed) == ARMED_TIMER { arm_before_halt(IDLE); }
+}
+
 fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Option<String>) {
     SCHEDULER_HELD[WAKER].store(0, Ordering::Relaxed);
     forget_deferred();
     let halted = WAKE_KIND.load(Ordering::Relaxed) == HALTED_WAKE;
+    let timer = WAKE_KIND.load(Ordering::Relaxed) >= ARMED_TIMER;
+    let given_up = WAKE_KIND.load(Ordering::Relaxed) == PUBLISHED_CHECK;
     let busy = halted || WAKE_KIND.load(Ordering::Relaxed) == BUSY_WAKE;
     {
         let mut guard = lock();
@@ -518,10 +583,13 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
         // The idle CPU has selected its idle thread, whose loop is awake.
         CPU_IS_IDLE[IDLE].init(&mut state, !busy);
         IDLE_AWAKE[IDLE].init(&mut state, !busy);
+        SIGNAL_TIMERS_NEXT.init(&mut state, if given_up { 0 } else { u64::MAX });
+        SIGNAL_TIMERS_ARMED.init(&mut state, if given_up { CHECK } else { u64::MAX });
+        for here in &SIGNAL_TIMERS_ARMED_HERE { here.init(&mut state, u64::MAX); }
         state.running = decide(&mut state, 2);
         *guard = Some(state);
     }
-    let roles: [fn(); 2] = [waker, if halted { halted_cpu } else if busy { busy_cpu } else { idle_cpu }];
+    let roles: [fn(); 2] = [waker, if timer { timer_cpu } else if halted { halted_cpu } else if busy { busy_cpu } else { idle_cpu }];
     let handles: Vec<_> = roles.iter().enumerate().map(|(t, &role)| {
         std::thread::spawn(move || {
             ME.with(|m| *m.borrow_mut() = t);
@@ -547,7 +615,8 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
     let state = lock().take().unwrap();
     let failure = (!state.ran && !state.sgi_pending).then(|| format!(
         "lost wake: the woken thread did not run and no SGI is pending ({}); schedule {:?}",
-        if halted { "it waits in a halt as its CPU's current thread" }
+        if timer { "no CPU's timer is set for the check" }
+        else if halted { "it waits in a halt as its CPU's current thread" }
         else if state.busy { "its CPU runs another thread" } else { "its CPU waits in WFI" },
         state.log));
     let mut trail = state.trail;
@@ -605,6 +674,16 @@ fn a_wake_of_a_thread_that_halts_as_current_is_never_lost() {
 }
 
 #[test]
+fn an_armed_timer_has_its_check_on_a_cpu() {
+    eprintln!("timer armed: {} schedules", explore(ARMED_TIMER, 0));
+}
+
+#[test]
+fn a_published_check_is_on_a_cpu() {
+    eprintln!("check published: {} schedules", explore(PUBLISHED_CHECK, 0));
+}
+
+#[test]
 fn another_wake_survives_the_cpu_leaving_idle() {
     eprintln!("other, leaves idle: {} schedules", explore(OTHER_WAKE, 1));
 }
@@ -618,6 +697,8 @@ fn deliver(target: usize, elidable: bool) { deliver_resched_sgi(target, elidable
 fn request_queued(target: usize) { request_resched_queued_arm64(target); }
 fn send_deferred() { send_deferred_sgis(WAKER); }
 fn leave_idle(cpu: usize) { set_cpu_idle(cpu, false); }
+/// A CPU that runs a thread, at its tick. An idle one sets its timer for every check.
+fn arm_before_halt(cpu: usize) { arm_own_deadline(cpu); }
 /// Sent once no lock is held, as `send_deferred_sgis` sends it.
 fn send_reschedule(cpu: usize) { DEFERRED_SGIS[WAKER].fetch_or(1 << cpu, Ordering::Relaxed); }
 fn interrupt_alone(_: usize) { unreachable!("x86-64 alone answers two requests with one interrupt"); }
@@ -646,6 +727,16 @@ HALTED_MUTANT = (
     "        if held_cpu != current_cpu_id_raw() {",
     "        if false && held_cpu != current_cpu_id_raw() {",
     "a_wake_of_a_thread_that_halts_as_current_is_never_lost")
+TIMER_MUTANTS = [
+    ("the system call that arms a timer leaves its check to a CPU that has halted",
+     "    arm_check();\n}\nfn check_published",
+     "}\nfn check_published",
+     "an_armed_timer_has_its_check_on_a_cpu"),
+    ("a pass leaves the check to the CPU that had claimed it before",
+     "        SIGNAL_TIMERS_ARMED.store(u64::MAX, Ordering::Relaxed);\n",
+     "",
+     "a_published_check_is_on_a_cpu"),
+]
 
 MUTANTS = [
     ("the sender reads the idle loop's state without a fence",
@@ -681,7 +772,7 @@ MUTANTS = [
      "    let again",
      "an_owed_pass_is_never_lost"),
     HALTED_MUTANT,
-]
+] + TIMER_MUTANTS
 
 
 def wake_current():
@@ -691,6 +782,29 @@ def wake_current():
     arm = source[start:source.index("    } else if held.queue()", start)]
     arm = arm.replace("super::", "").replace("    if current_here {\n", "", 1)
     return f"fn wake_current(held_cpu: usize) {{\n{arm}}}\n"
+
+
+def timer_checks(*functions):
+    """`own_deadline` and what sets a CPU's timer by it, with the ends of the timer system
+    call and of the timer pass, which ask for the check."""
+    source = SCHEDULER.read_text()
+    text = ""
+    for head in ["const SIGNAL_CHECK_NS:", "const TICK_NS:", "static SIGNAL_TIMERS_NEXT:",
+                 "static SIGNAL_TIMERS_ARMED:", "static SIGNAL_TIMERS_ARMED_HERE:"]:
+        at = source.index(head)
+        text += source[at:source.index(";\n", at) + 2].replace("AtomicU64", "Shared")
+    for head in ["fn own_deadline(", "fn arm_own_deadline(", *functions]:
+        at = source.index(head)
+        text += source[at:source.index("\n}\n", at) + 3]
+    timers = TIMERS.read_text()
+    at = timers.index("    REGISTRATIONS.fetch_add(", timers.index("pub(super) fn arm<T>("))
+    text += "fn timer_armed(next: u64, tick: u64) {\n" + timers[at:timers.index("    changed\n", at)] + "}\n"
+    end = timers.index("        arm_check();\n", timers.index("pub(super) fn expire() {"))
+    at = timers.rindex("        // Whoever", 0, end)
+    text += ("fn check_published(next: u64) {\n    SIGNAL_TIMERS_NEXT.store(next, Ordering::SeqCst);\n"
+             + timers[at:end] + "        arm_check();\n}\n")
+    return (text.replace("super::", "").replace("rq::", "").replace("crate::arch_impl::x86_64::", "")
+            .replace("<crate::arch_impl::current::Timer as crate::arch_impl::TimerOps>::", ""))
 
 
 def extract(source):
@@ -734,7 +848,7 @@ def main():
     if not idle_loop_order():
         print("FAIL: idle_loop_arm64 no longer marks itself awake, polls, marks itself asleep, rechecks masked, waits and wakes, in that order")
         failed = True
-    section = extract(SCHEDULER.read_text()) + wake_current() + ARM64
+    section = extract(SCHEDULER.read_text()) + wake_current() + timer_checks() + ARM64
     with tempfile.TemporaryDirectory(prefix="resched-sgi-") as tmp:
         binary = build(HARNESS + section, tmp, "model")
         if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:

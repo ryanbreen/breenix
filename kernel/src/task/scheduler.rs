@@ -73,6 +73,65 @@ static SIGNAL_TIMERS_NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
 /// (`timer_groups::expire`, which clears this).
 static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The check that one CPU's timer is set for (`own_deadline`), and for each CPU the
+/// last one that its own was.
+static SIGNAL_TIMERS_ARMED: AtomicU64 = AtomicU64::new(u64::MAX);
+static SIGNAL_TIMERS_ARMED_HERE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
+
+/// How soon the interval and POSIX timers are looked at again: programs choose how
+/// often their timers expire, and a look takes the whole table.
+const SIGNAL_CHECK_NS: u64 = 50_000;
+const TICK_NS: u64 = crate::time::timer::MS_PER_TICK * 1_000_000;
+
+/// What `cpu`, this one, shall be interrupted for after `after`: the earliest deadline
+/// of the threads that sleep here, and the interval and POSIX timers' check if it is
+/// before `until`. One CPU is, which claims it here.
+fn own_deadline(cpu: usize, now: u64, after: u64, until: u64) -> u64 {
+    let sleep = Some(rq::next_deadline(cpu)).filter(|&at| at > after).unwrap_or(u64::MAX);
+    let signal = SIGNAL_TIMERS_NEXT.load(Ordering::Acquire);
+    // 0 asks for a look at the next tick.
+    if signal <= after || signal >= until {
+        return sleep;
+    }
+    let here = &SIGNAL_TIMERS_ARMED_HERE[cpu];
+    if here.load(Ordering::Relaxed) != signal {
+        if SIGNAL_TIMERS_ARMED.load(Ordering::Relaxed) == signal
+            || SIGNAL_TIMERS_ARMED.swap(signal, Ordering::Relaxed) == signal
+        {
+            return sleep;
+        }
+        here.store(signal, Ordering::Relaxed);
+    }
+    sleep.min(signal.max(now.saturating_add(SIGNAL_CHECK_NS)))
+}
+
+/// Set `cpu`'s timer, this CPU's, for a deadline before its next tick, which finds the
+/// others. Interrupts are masked.
+fn arm_own_deadline(cpu: usize) {
+    let now = crate::signal::monotonic_nanos();
+    let until = now.saturating_add(TICK_NS);
+    let deadline = own_deadline(cpu, now, 0, until);
+    if deadline < until {
+        <crate::arch_impl::current::Timer as crate::arch_impl::TimerOps>::wake_scheduler(deadline);
+    }
+}
+
+/// x86_64: this CPU halts next in its idle loop, with interrupts masked. Its tick comes at
+/// the earliest deadline if that is near, rather than after it.
+#[cfg(target_arch = "x86_64")]
+pub fn arm_idle_wait_x86(cpu: usize) {
+    use crate::arch_impl::x86_64::apic;
+    if cpu >= MAX_CPUS {
+        return;
+    }
+    let now = crate::signal::monotonic_nanos();
+    let until = now.saturating_add(2 * TICK_NS);
+    let deadline = own_deadline(cpu, now, 0, until);
+    if deadline < until || !apic::idle_is_regular() {
+        apic::idle_wait(deadline);
+    }
+}
+
 /// Whether a sleep or signal timer needs a scheduling pass on this CPU,
 /// without locking or walking any queue in interrupt context.
 ///
@@ -81,11 +140,19 @@ static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// next tick lets another CPU claim it. Every busy CPU used to reschedule on
 /// the same due timer, so each expiring entry preempted the computing thread
 /// on every busy CPU at once.
+///
+/// A later deadline before the next tick gets an interrupt of its own.
 #[inline]
 pub fn timer_deadline_due() -> bool {
     let now = crate::signal::monotonic_nanos();
-    let retry = now.saturating_add(crate::time::timer::MS_PER_TICK * 1_000_000);
+    let retry = now.saturating_add(TICK_NS);
     let cpu = current_cpu_id_raw();
+    if cpu < MAX_CPUS {
+        let next = own_deadline(cpu, now, now, retry);
+        if next < retry {
+            <crate::arch_impl::current::Timer as crate::arch_impl::TimerOps>::wake_scheduler(next);
+        }
+    }
     if cpu < MAX_CPUS && rq::claim_due(cpu, now, retry) {
         return true;
     }
