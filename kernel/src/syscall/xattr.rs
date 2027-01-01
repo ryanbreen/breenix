@@ -6,8 +6,9 @@ use super::{
 use crate::fs::{
     namei::Target,
     permissions::Credentials,
-    vfs::{self, mount_table::MountPin, VNode, Xattr, XattrSet},
+    vfs::{self, capability, mount_table::MountPin, VNode, Xattr, XattrSet},
 };
+use crate::process::capability::FileCapabilities;
 use crate::fs::notify::{self, rules::IN_ATTRIB};
 use crate::ipc::{fd::FileDescriptor, FdKind};
 use alloc::sync::Arc;
@@ -139,7 +140,15 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
             let flags = node.filesystem.getattr(node.ino)?.flags;
             crate::fs::attrs::inode_flags::may_change(flags).map_err(|error| error as u64)?;
         }
-        let result = node.filesystem.xattr_as(node.ino, op, Some(&cred))?;
+        let capabilities = match op {
+            Xattr::Set { name, .. } | Xattr::Remove { name } if name == capability::NAME => Some(&node.size.capabilities),
+            _ => None,
+        };
+        let changed = || capabilities.map(capability::Known::changes);
+        changed();
+        let result = node.filesystem.xattr_as(node.ino, op, Some(&cred));
+        changed();
+        let result = result?;
         if changes {
             match &object {
                 Object::File(_, _, Some(Named::Path(place)), _) => place.tell(IN_ATTRIB),
@@ -175,11 +184,28 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
         if let Some(value) = acl_there(&name, &bytes, &cred, true)? {
             bytes = value;
         }
+        let mut file = [0; FileCapabilities::LONGEST];
+        if name == capability::NAME {
+            let length = capability::stored(&bytes, &cred, &mut file)?;
+            return apply(Xattr::Set { name: &name, value: &file[..length], mode });
+        }
         return apply(Xattr::Set {
             name: &name,
             value: &bytes,
             mode,
         });
+    }
+    if !list && name == capability::NAME {
+        let (mut raw, mut file) = ([0; FileCapabilities::LONGEST], [0; FileCapabilities::LONGEST]);
+        let length = apply(Xattr::Get { name: &name, value: &mut raw })?;
+        let length = capability::read_as(&raw[..length], &cred, &mut file)?;
+        if size != 0 {
+            if (size as usize) < length {
+                return Err(ERANGE as u64);
+            }
+            userptr::write_user_bytes(ptr, file.as_ptr(), length)?;
+        }
+        return Ok(length);
     }
     let n = if list {
         apply(Xattr::List { names: &mut bytes })?

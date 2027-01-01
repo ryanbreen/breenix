@@ -164,6 +164,39 @@ fn a_list_follows_the_mode_and_a_new_file_inherits_the_default_one() {
     assert_eq!(small.getattr(below).unwrap().attrs.acl, 0);
 }
 
+/// The opens of a file share what they know of its capabilities, which a change of its
+/// contents through one of them ends for all.
+#[test]
+fn a_change_of_a_file_ends_its_capabilities() {
+    use crate::{permissions::Credentials, process::capability::FileCapabilities, vfs::capability};
+    let fs = mounted(64, 64);
+    let (node, user) = (file(&fs, b"f"), Credentials::user(1000, 1000));
+    let same = fs.open(node.ino).unwrap();
+    assert_eq!(capability::of(&same, &user), None);
+    let file = FileCapabilities { permitted: 0x1400, inheritable: 0, effective: true, root: 0 };
+    let mut value = [0; FileCapabilities::LONGEST];
+    let length = file.encode(&mut value);
+    let give = || {
+        node.size.capabilities.changes();
+        set(&fs, node.ino, capability::NAME, &value[..length]).unwrap();
+        node.size.capabilities.changes();
+    };
+    give();
+    assert_eq!(capability::of(&same, &user), Some(file));
+    capability::end(&same).unwrap();
+    assert_eq!((capability::of(&node, &user), get(&fs, node.ino, capability::NAME)), (None, Err(Errno(61))));
+    give();
+    assert_eq!(capability::of(&node, &user), Some(file));
+    // Those of the root of another namespace are for that one.
+    value[3] = 3;
+    value[20] = 7;
+    set(&fs, node.ino, capability::NAME, &value).unwrap();
+    assert_eq!(capability::of(&node, &user), None);
+    // CAP_SETFCAP sets them, which the owner of the file has not.
+    let owner = Credentials::user(3, 4);
+    assert_eq!(fs.xattr_as(node.ino, Xattr::Remove { name: capability::NAME }, Some(&owner)), Err(Errno(EPERM)));
+}
+
 #[test]
 fn bytes_holes_and_truncation_read_as_posix_says() {
     let fs = mounted(64, 16);

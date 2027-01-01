@@ -266,6 +266,7 @@ fn sys_open_create(
             inherit.set(bits);
             Ok(InodeAttrs::of(mode.into(), cred.euid, gid))
         }, &mut |node| {
+            node.size.capabilities.made();
             entry = Some((node.ino, prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?));
             Ok(())
         })
@@ -862,6 +863,9 @@ fn open_from(
         piece(crate::profile::WORK_OD_PREPARE);
         if let (FdKind::RegularFile(file), true) = (&entry.kind, flags & O_TRUNC != 0) {
             before_change(file.open.fs.as_ref());
+            if let Err(error) = crate::fs::vfs::capability::end(&file.open.node) {
+                return SyscallResult::Err(error.into());
+            }
             if let Err(error) = FileSystem::resize(file.open.fs.as_ref(), &file.open.node, 0, cred.clears_set_id(), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
@@ -1067,6 +1071,7 @@ fn reopen_held(
         )?;
         if flags & O_TRUNC != 0 {
             before_change(fs.as_ref());
+            crate::fs::vfs::capability::end(node)?;
             FileSystem::resize(fs.as_ref(), node, 0, cred.clears_set_id(), &|_| Ok(()))?;
             crate::memory::oom::only_once();
             settle_size(fs.as_ref(), node)?;
@@ -5672,7 +5677,8 @@ fn allocate(entry: &crate::ipc::fd::FileDescriptor, mode: u32, offset: i64, len:
         Ok(_) => {}
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    let filled = file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id());
+    let filled = crate::fs::vfs::capability::end(&file.open.node)
+        .and_then(|()| file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, cred.clears_set_id()));
     match filled.and_then(|()| settle_size(&*file.open.fs, &file.open.node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -5721,7 +5727,9 @@ fn resize(entry: &crate::ipc::fd::FileDescriptor, length: i64) -> SyscallResult 
         return SyscallResult::Err(super::errno::EFBIG as u64);
     }
     let fixed = |attrs: crate::fs::vfs::NodeAttrs| crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
-    let resized = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed);
+    let resized = fixed(attrs)
+        .and_then(|()| crate::fs::vfs::capability::end(&node))
+        .and_then(|()| crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed));
     match resized.and_then(|()| settle_size(&*fs, &node)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -5823,8 +5831,11 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         }
         Ok(())
     };
-    let result = crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
-        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, cred.clears_set_id(), &|attrs| check(attrs, acls))
+    let fixed = crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
+    let result = fixed.and_then(|()| crate::fs::vfs::capability::end(&node)).and_then(|()| {
+        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
+            crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, cred.clears_set_id(), &|attrs| check(attrs, acls))
+        })
     });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }

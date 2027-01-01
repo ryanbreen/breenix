@@ -9,9 +9,8 @@
 //! user ID. User ID 0 has its privileges since a change to it, or an exec with it,
 //! fills the sets (`after_ids`, `after_exec`).
 //!
-//! A file has no capabilities of its own: Breenix does not read
-//! `security.capability`, so F(permitted), F(inheritable), and the file's effective bit
-//! are what "Capabilities and execution of programs by root" makes them.
+//! A program file may have capabilities of its own (`FileCapabilities`), which
+//! `fs::vfs::capability` reads at an exec and takes away when the file changes.
 //!
 //! Sources: capabilities(7) for the sets and their rules; capget(2) for the
 //! versions, both structures, and the errors; prctl(2) and its PR_SET_NO_NEW_PRIVS,
@@ -20,9 +19,10 @@
 //! pages (2const) for the requests; and the rust-lang libc crate (0.2.192,
 //! `linux_like/linux_l4re_shared.rs`) for their numbers. The capabilities'
 //! numbers and the securebits' are interface facts from the published ABI
-//! headers <linux/capability.h> and <linux/securebits.h>. What the pages leave open
-//! (extra arguments, bits past the last capability) follows what Linux 7.0
-//! answered to a probe written from the pages.
+//! headers <linux/capability.h> and <linux/securebits.h>, and so is the layout of a
+//! file's. What the pages leave open (extra arguments, bits past the last capability,
+//! when a file's capabilities count for root) follows what Linux answered to probes
+//! written from the pages.
 
 use crate::syscall::errno::{EINVAL, EPERM};
 
@@ -151,6 +151,61 @@ pub struct Exec {
     pub set_id: bool,
     /// The exec may give nothing that the caller lacks (no_new_privs).
     pub confined: bool,
+    pub file: Option<FileCapabilities>,
+}
+
+/// The capabilities of a program file, its attribute `security.capability`
+/// (capabilities(7), "File capabilities").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileCapabilities {
+    pub permitted: u64,
+    pub inheritable: u64,
+    /// The program starts with them in its effective set.
+    pub effective: bool,
+    /// User 0 of the user namespace that they are for, as the first one numbers it.
+    pub root: u32,
+}
+
+/// VFS_CAP_REVISION_2 and _3, and VFS_CAP_FLAGS_EFFECTIVE.
+const REVISION_2: u32 = 0x0200_0000;
+const REVISION_3: u32 = 0x0300_0000;
+const EFFECTIVE: u32 = 1;
+
+impl FileCapabilities {
+    /// The bytes of the longer form, version 3.
+    pub const LONGEST: usize = 24;
+    const SHORTER: usize = 20;
+
+    /// The attribute's value as it is set, read, and stored: a word with the version and
+    /// the flag, the low halves of the permitted and the inheritable set, their high
+    /// halves, and in version 3 the user ID. None for another form, version 1 among them.
+    pub fn parse(value: &[u8]) -> Option<Self> {
+        let word = |at: usize| value.get(4 * at..4 * at + 4)?.try_into().ok().map(u32::from_le_bytes);
+        let root = match (word(0)? & !EFFECTIVE, value.len()) {
+            (REVISION_2, Self::SHORTER) => 0,
+            (REVISION_3, Self::LONGEST) => word(5)?,
+            _ => return None,
+        };
+        let set = |low: usize| Some(u64::from(word(low + 2)?) << 32 | u64::from(word(low)?));
+        Some(Self { permitted: set(1)?, inheritable: set(2)?, effective: word(0)? & EFFECTIVE != 0, root })
+    }
+
+    /// The value, and its length: version 2 for user 0 and version 3 for another.
+    pub fn encode(&self, out: &mut [u8; Self::LONGEST]) -> usize {
+        let version = if self.root == 0 { REVISION_2 } else { REVISION_3 };
+        let words = [
+            version | if self.effective { EFFECTIVE } else { 0 },
+            self.permitted as u32,
+            self.inheritable as u32,
+            (self.permitted >> 32) as u32,
+            (self.inheritable >> 32) as u32,
+            self.root,
+        ];
+        for (out, word) in out.chunks_exact_mut(4).zip(words) {
+            out.copy_from_slice(&word.to_le_bytes());
+        }
+        if self.root == 0 { Self::SHORTER } else { Self::LONGEST }
+    }
 }
 
 /// A thread's capability sets and securebits. `effective` is in `permitted`, and
@@ -240,15 +295,19 @@ impl Capabilities {
     /// The sets of the program that an exec starts ("Transformation of capabilities
     /// during execve()" and "Capabilities and execution of programs by root").
     ///
+    /// A program of root counts as one with each capability, whatever its own are. But a
+    /// program that is set-user-ID root and has its own gives another user those alone.
+    ///
     /// `confined` keeps the promise of no_new_privs, that the exec gives nothing that the
     /// caller could not do without it. A caller of user ID 0 that gave up a
     /// capability would else have it back from the notional file sets.
     pub fn after_exec(self, exec: Exec) -> Self {
-        let by_root = self.securebits & NOROOT == 0;
-        let file = if by_root && (exec.real_root || exec.effective_root) { ALL } else { 0 };
-        let file_effective = by_root && exec.effective_root;
-        let ambient = if exec.set_id { 0 } else { self.ambient };
-        let mut permitted = self.inheritable & file | file & self.bounding | ambient;
+        let own_alone = exec.file.is_some() && !exec.real_root;
+        let by_root = self.securebits & NOROOT == 0 && (exec.real_root || exec.effective_root) && !own_alone;
+        let file = if by_root { (ALL, ALL) } else { exec.file.map_or((0, 0), |own| (own.permitted, own.inheritable)) };
+        let file_effective = by_root && exec.effective_root || exec.file.is_some_and(|own| own.effective);
+        let ambient = if exec.set_id || exec.file.is_some() { 0 } else { self.ambient };
+        let mut permitted = self.from_file(file.0, file.1) | ambient;
         if exec.confined {
             permitted &= self.permitted;
         }
@@ -259,6 +318,19 @@ impl Capabilities {
             securebits: self.securebits & !KEEP_CAPS,
             ..self
         }
+    }
+
+    /// What a file with these sets gives a caller with the sets that `self` has.
+    fn from_file(&self, permitted: u64, inheritable: u64) -> u64 {
+        (self.inheritable & inheritable | permitted & self.bounding) & ALL
+    }
+
+    /// Whether an exec of a program with the capabilities `file` may begin: a program
+    /// whose effective bit is set does not look which ones it got, so it must get each
+    /// ("Safety checking for capability-dumb binaries"). Linux asks this of root too, and
+    /// under no_new_privs.
+    pub fn may_exec(&self, file: Option<FileCapabilities>) -> bool {
+        file.is_none_or(|own| !own.effective || own.permitted & ALL & !self.from_file(own.permitted, own.inheritable) == 0)
     }
 
     /// capset(2) to `new`, whose bits past the last capability count for nothing

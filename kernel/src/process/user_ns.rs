@@ -361,6 +361,11 @@ impl UserNs {
         if self.is_first() { user == Kuid::ROOT } else { self.uid_of(user) == Some(0) }
     }
 
+    /// Whether `user` is user 0 of this namespace or of one above it.
+    pub fn is_root_from_above(&self, user: Kuid) -> bool {
+        core::iter::successors(Some(self), |ns| ns.parent()).any(|ns| ns.is_root(user)) || user == Kuid::ROOT
+    }
+
     /// Its user and group 0, or the first namespace's where it has none.
     pub fn root(&self) -> (Kuid, Kgid) {
         (self.user(0).unwrap_or(Kuid::ROOT), self.group(0).unwrap_or(Kgid::ROOT))

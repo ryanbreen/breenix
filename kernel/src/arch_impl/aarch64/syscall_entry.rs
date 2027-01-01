@@ -1623,8 +1623,8 @@ fn sys_exec_aarch64(
         if let Some(ref manager) = *manager_guard {
             if let Some((pid, row)) = manager.find_process_by_thread(current_thread_id) {
                 match manager.credentials_after_exec(pid, image_identity) {
-                    Some(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
-                    None => return (-3_i64) as u64, // -ESRCH
+                    Ok(cred) => (pid, cred, row.thread_group_id.unwrap_or(pid.as_u64())),
+                    Err(errno) => return -i64::from(errno) as u64,
                 }
             } else {
                 log::error!(

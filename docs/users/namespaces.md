@@ -110,7 +110,9 @@ the operations of the system, and an operation that says nothing there is the fi
   si_uid, System V objects, message queues, `/proc`, and `/proc/net`. chown(2) and the setuid(2) family are EINVAL for a number
   that the map has none for.
 - **A set-user-ID or set-group-ID program** gives its identity only when both its user and its group have a number in the
-  caller's namespace. Breenix reads no file capabilities, so none counts under a map either.
+  caller's namespace. The capabilities of a file count there when they are for
+  each namespace, or for this one or one above it (capabilities(7), "Namespaced file capabilities"). What user 0 of a
+  created namespace sets on a file that it owns is for that namespace, and another reads it with EOVERFLOW.
 - **The limit of processes** (RLIMIT_NPROC) counts a user's processes in each user namespace for itself. Everything in a created one
   also counts above it for the user who made it, against the limit that the maker had then (observed).
 - **Mounts.** With a mount namespace that a created user namespace owns, a tmpfs, a bind, and, for the owner of the PID

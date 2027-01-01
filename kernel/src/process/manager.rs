@@ -577,7 +577,7 @@ impl ProcessManager {
     /// caller's identity; committing that answer is what an exec a moment
     /// earlier gave. A missing row gives no answer (ESRCH to the caller).
     fn exec_credentials_hold(&self, pid: ProcessId, prepared: &PreparedExecImage, past_kill: bool) -> Option<bool> {
-        if self.credentials_after_exec(pid, prepared.image)? == prepared.cred {
+        if self.credentials_after_exec(pid, prepared.image).ok()? == prepared.cred {
             return Some(true);
         }
         Some(past_kill && self.processes.live_row(&pid)?.cred.after_exec(prepared.image, true) == prepared.cred)
@@ -3042,8 +3042,9 @@ impl ProcessManager {
     }
 
     /// The credentials process `pid` has after it executes an image that
-    /// confers `image` (`ProcessCredentials::after_exec`), or None without a
-    /// live row. The other threads of its own process end before the image
+    /// confers `image` (`ProcessCredentials::after_exec`): ESRCH without a
+    /// live row, and EPERM for a program that would lack capabilities of its file
+    /// (`Capabilities::may_exec`). The other threads of its own process end before the image
     /// runs, so only another process counts as sharing its file-system context
     /// (CLONE_FS). That is looked for only when there is an identity to
     /// withhold.
@@ -3051,8 +3052,11 @@ impl ProcessManager {
         &self,
         pid: ProcessId,
         image: super::credentials::ExecIdentity,
-    ) -> Option<super::credentials::ProcessCredentials> {
-        let caller = self.processes.live_row(&pid)?;
+    ) -> Result<super::credentials::ProcessCredentials, i32> {
+        let caller = self.processes.live_row(&pid).ok_or(crate::syscall::errno::ESRCH)?;
+        if !caller.cred.capabilities.may_exec(image.capabilities) {
+            return Err(crate::syscall::errno::EPERM);
+        }
         let group = caller.thread_group_id.unwrap_or(pid.as_u64());
         let shared_fs = image.any()
             && self.iter_processes().any(|(other, row)| {
@@ -3063,7 +3067,7 @@ impl ProcessManager {
         // Nor does it get rights that its tracer lacked when it attached: it
         // could be made to use them (execve(2)).
         let traced = caller.trace.as_ref().is_some_and(|trace| !trace.gone && !trace.tracer.capable);
-        Some(caller.cred.after_exec(image, shared_fs || traced))
+        Ok(caller.cred.after_exec(image, shared_fs || traced))
     }
 
     /// Whether another live row, a thread or a process, shares `pid`'s root

@@ -11,7 +11,7 @@ use crate::{
     host_mounts::mount_adapter,
     permissions::Credentials,
     syscall_errno::*,
-    vfs::{acl::may, FileSystem, NewNode, SetAttr, Timestamp, Xattr},
+    vfs::{acl::may, FileSystem, NewNode, SetAttr, Timestamp, Xattr, XattrSet},
 };
 use std::{
     process::Command,
@@ -205,6 +205,50 @@ fn a_list_is_shown_and_goes_with_the_mode() {
     let wrong = find(fs, b"wrong");
     chmod(fs, wrong, 0o660).unwrap();
     assert_eq!(access(fs, wrong), Acl::parse(&mixed(6)).unwrap().unwrap());
+}
+
+/// setxattr(2) and removexattr(2) of an attribute and of a list, by who may and who may
+/// not. What each leaves passes e2fsck.
+#[test]
+fn attributes_and_lists_are_set_and_removed() {
+    let owner = "set_inode_field f uid 3\nset_inode_field f gid 4\nset_inode_field f mode 0102770\n";
+    let disk = Image::new(image("set", "256", &[("empty", Vec::new())], &format!("write empty f\nmkdir d\n{owner}")));
+    let fs = &*mount(&disk);
+    let (file, folder) = (find(fs, b"f"), find(fs, b"d"));
+    let (root, user, other) = (Credentials::kernel(), Credentials::user(3, 9), Credentials::user(1000, 9));
+    let set = |cred: &Credentials, ino, name: &[u8], value: &[u8], mode| fs.xattr_as(ino, Xattr::Set { name, value, mode }, Some(cred));
+    let remove = |cred: &Credentials, ino, name: &[u8]| fs.xattr_as(ino, Xattr::Remove { name }, Some(cred));
+    let get = |cred: &Credentials, name: &[u8]| {
+        let mut value = [0; 64];
+        fs.xattr_as(file, Xattr::Get { name, value: &mut value }, Some(cred)).map(|length| value[..length].to_vec())
+    };
+    use XattrSet::{Create, Replace, Upsert};
+    assert_eq!(set(&user, file, b"user.a", b"one", Replace), Err(Errno(61)));
+    assert_eq!(set(&user, file, b"user.a", b"one", Create), Ok(0));
+    assert_eq!(set(&user, file, b"user.a", b"two", Create), Err(Errno(EEXIST)));
+    assert_eq!((set(&other, file, b"user.b", b"", Upsert), get(&other, b"user.a")), (Err(Errno(EACCES)), Err(Errno(EACCES))));
+    // The list lets user 1000 read, and the owner, who is not in the group, loses the
+    // set-group-ID bit.
+    assert_eq!(set(&other, file, posix_acl::ACCESS_NAME, &mixed(6), Upsert), Err(Errno(EPERM)));
+    assert_eq!(set(&user, file, posix_acl::ACCESS_NAME, &mixed(6), Upsert), Ok(0));
+    assert_eq!((mode_of(fs, file), get(&other, b"user.a")), (0o660, Ok(b"one".to_vec())));
+    assert_eq!(get(&other, posix_acl::ACCESS_NAME), Ok(mixed(6)));
+    assert_eq!(remove(&user, file, posix_acl::ACCESS_NAME), Ok(0));
+    assert_eq!((mode_of(fs, file), fs.posix_acl(file, false)), (0o600, Ok(None)));
+    assert_eq!(remove(&user, file, posix_acl::ACCESS_NAME), Ok(0));
+    assert_eq!(set(&user, file, posix_acl::DEFAULT_NAME, &mixed(6), Upsert), Err(Errno(EINVAL)));
+    assert_eq!(set(&root, folder, posix_acl::DEFAULT_NAME, &mixed(6), Upsert), Ok(0));
+    assert_eq!(fs.getattr(folder).unwrap().attrs.acl, posix_acl::DEFAULT);
+    assert_eq!(remove(&user, file, b"user.a"), Ok(0));
+    assert_eq!((remove(&user, file, b"user.a"), get(&user, b"user.a")), (Err(Errno(61)), Err(Errno(61))));
+    fs.sync().unwrap();
+    check("set-after", &disk);
+
+    let files = [("image", vec![0; 4 << 20])];
+    let without = Image::new(e2fsprogs("without", &files, &[("mke2fs", &["-q", "-t", "ext2", "-O", "^ext_attr", "image"])]));
+    let fs = mount(&without);
+    let op = Xattr::Set { name: b"user.a", value: b"1", mode: Upsert };
+    assert_eq!(fs.xattr_as(2, op, Some(&root)), Err(Errno(EOPNOTSUPP)));
 }
 
 fn mode_of(fs: &dyn FileSystem, ino: u64) -> u32 {

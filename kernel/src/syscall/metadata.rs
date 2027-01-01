@@ -160,7 +160,8 @@ pub(crate) fn resolve_create_at(fd: i32, path: &[u8], cred: &Credentials) -> Res
     namei::resolve_create_from(path, start, cred)
 }
 
-fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> SyscallResult {
+fn update(fs: &dyn FileSystem, node: &vfs::VNode, change: Change, cred: &Credentials) -> SyscallResult {
+    let ino = node.ino;
     // Bound metadata contention so the syscall returns to signal delivery.
     for _ in 0..16 {
         let attrs = match fs.getattr(ino) {
@@ -175,6 +176,11 @@ fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> 
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),
         };
+        if matches!(change, Change::Owner(..)) {
+            if let Err(error) = vfs::capability::end(node) {
+                return SyscallResult::Err(error.into());
+            }
+        }
         match fs.setattr(ino, request) {
             Err(error) if error.0 == EAGAIN => continue,
             Ok(()) => return SyscallResult::Ok(0),
@@ -235,7 +241,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
     match vfs::names::target(&resolved) {
-        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
+        Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), &node, change, &cred), &resolved, event(change)),
         Err(error) => SyscallResult::Err(error.into()),
     }
 }
@@ -318,7 +324,7 @@ fn by_cwd(change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     match cwd_inode(&cred) {
-        Ok(((fs, node), _on)) => update(fs.as_ref(), node.ino, change, &cred),
+        Ok(((fs, node), _on)) => update(fs.as_ref(), &node, change, &cred),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
@@ -365,7 +371,7 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
     }
     if let Some(handle) = &entry.namespace_node {
         return match vfs::names::held(handle) {
-            Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+            Ok((fs, node)) => update(fs.as_ref(), &node, change, &cred),
             Err(error) => SyscallResult::Err(error.into()),
         };
     }
@@ -387,17 +393,17 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
             match object.change(change, &cred) { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
         }
         FdKind::RegularFile(file) => {
-            update(file.open.fs.as_ref(), file.open.node.ino, change, &cred)
+            update(file.open.fs.as_ref(), &file.open.node, change, &cred)
         }
         FdKind::Directory(dir) => {
             let dir = dir.lock();
             let (fs, node) = (dir.open.fs.clone(), dir.open.node.clone());
             drop(dir);
-            update(fs.as_ref(), node.ino, change, &cred)
+            update(fs.as_ref(), &node, change, &cred)
         }
         FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
             match fifo(entry) {
-                Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+                Ok((fs, node)) => update(fs.as_ref(), &node, change, &cred),
                 Err(errno) => SyscallResult::Err(errno),
             }
         }

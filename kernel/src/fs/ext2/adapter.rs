@@ -1393,7 +1393,6 @@ impl FileSystem for Ext2Adapter {
         Ok(())
     }
 
-    #[cfg(not(test))]
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
         self.attribute(ino, op, cred)
     }
