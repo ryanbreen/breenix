@@ -16,7 +16,8 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use spin::Mutex;
+
+use crate::sync::SpinLock;
 
 use super::super::ip::Ip;
 use super::super::ipv4::PROTOCOL_TCP;
@@ -180,7 +181,7 @@ struct Unsigned {
 /// device without room, and its connection sends it later.
 const MOST_UNSIGNED: usize = if cfg!(test) { 8 } else { 64 };
 /// Its lock is taken inside of the TCP table's.
-static UNSIGNED: Mutex<VecDeque<Unsigned>> = Mutex::new(VecDeque::new());
+static UNSIGNED: SpinLock<VecDeque<Unsigned>> = SpinLock::new(VecDeque::new());
 /// How many there are.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 /// Whether someone sends them. One at a time does, so that they leave in order.

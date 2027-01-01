@@ -7,10 +7,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::counters::{self, Mib};
 use super::firewall::Seen;
-use super::ip::Ip;
 use super::ip_options::Options;
 use super::ipv4::{self, Fields, Handled, Ipv4Packet, PROTOCOL_ICMP};
-use super::{ipv6, pmtu, TxError};
+use super::{pmtu, TxError};
 use crate::socket::icmp::Watchers;
 
 #[path = "icmp/quote.rs"]
