@@ -143,12 +143,15 @@ fn map(node: &VNode, arg: u64) -> Result<u64, i32> {
         // One run more than the array takes shows whether the last one ends the file.
         let room = if count == 0 { BATCH } else { (count - mapped).min(BATCH) };
         let limit = room + 1;
+        let (one, more);
         let runs = if header.flags & FIEMAP_FLAG_XATTR != 0 {
-            fs.attribute_extent(node).map_err(|e| e.0)?.into_iter().filter(|run| run.logical + run.length > at).collect()
+            one = fs.attribute_extent(node).map_err(|e| e.0)?.filter(|run| run.logical + run.length > at);
+            one.as_slice()
         } else {
-            fs.map_extents(node, at, limit).map_err(|e| e.0)?.1
+            more = fs.map_extents(node, at, limit).map_err(|e| e.0)?.1;
+            &more[..]
         };
-        let (found, extents) = fiemap::answer(&runs, limit, end, if count == 0 { 0 } else { room as u32 });
+        let (found, extents) = fiemap::answer(runs, limit, end, if count == 0 { 0 } else { room as u32 });
         for (index, extent) in extents.enumerate() {
             let at = array + (mapped + index) as u64 * size;
             super::userptr::copy_to_user(at as *mut FiemapExtent, &extent).map_err(fault)?;

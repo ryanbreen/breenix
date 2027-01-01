@@ -25,6 +25,7 @@
 //! unlocking (other than splitting a lock in two) and every release on close
 //! or exit always succeed.
 
+use super::lock_rows::{in_parts, Numbered};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -147,48 +148,62 @@ pub struct Conflict {
 
 #[derive(Clone, Copy, Debug)]
 struct RecordLock {
+    number: u64,
     key: FileKey,
     owner: u64,
     kind: LockKind,
     range: Range,
 }
 
-/// A thread sleeping in `F_SETLKW`: its owner waits for `blocker`, for a lock of
-/// `kind` on `range` of the file.
+/// A thread sleeping in `F_SETLKW`: its owner waits for `blocker`, which has the lock
+/// numbered `lock`, for a lock of `kind` on `range` of the file.
 #[derive(Clone, Copy, Debug)]
 struct Blocked {
+    number: u64,
     tid: u64,
     owner: u64,
     blocker: u64,
+    lock: u64,
     key: FileKey,
     kind: LockKind,
     range: Range,
 }
 
+impl Numbered for RecordLock {
+    fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+impl Numbered for Blocked {
+    fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+/// Both lists are in the order of their numbers, so a reader can go on in them after it
+/// let the table go.
 struct LockTable {
     locks: Vec<RecordLock>,
     blocked: Vec<Blocked>,
+    /// The number of the next entry of either.
+    next: u64,
 }
 
 impl LockTable {
-    /// The place of the first lock that keeps `owner` from that one.
-    fn in_the_way(&self, key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<usize> {
-        self.locks.iter().position(|l| {
+    fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// The first lock that keeps `owner` from that one.
+    fn conflict(&self, key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<&RecordLock> {
+        self.locks.iter().find(|l| {
             l.key == key
                 && l.owner != owner
                 && l.range.overlaps(&range)
                 && (l.kind == LockKind::Write || kind == LockKind::Write)
         })
-    }
-
-    fn conflict(&self, key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<Conflict> {
-        self.in_the_way(key, owner, kind, range)
-            .map(|at| &self.locks[at])
-            .map(|l| Conflict {
-                kind: l.kind,
-                range: l.range,
-                owner: l.owner,
-            })
     }
 
     /// Replace `owner`'s locks over `range` with `kind` (`None` unlocks).
@@ -237,13 +252,14 @@ impl LockTable {
         // A touching lock is a remnant or an untouched lock that ends just
         // below the range or starts just above it.
         let mut new = kind.map(|kind| RecordLock {
+            number: 0,
             key,
             owner,
             kind,
             range,
         });
-        let mut absorbed_below: Option<Range> = None;
-        let mut absorbed_above: Option<Range> = None;
+        let mut absorbed_below: Option<u64> = None;
+        let mut absorbed_above: Option<u64> = None;
         if let Some(n) = new.as_mut() {
             match below {
                 Some(b) if b.kind == n.kind => {
@@ -256,7 +272,7 @@ impl LockTable {
                         mine(l) && l.kind == n.kind && l.range.end == range.start - 1
                     }) {
                         n.range.start = l.range.start;
-                        absorbed_below = Some(l.range);
+                        absorbed_below = Some(l.number);
                     }
                 }
                 None => {}
@@ -272,7 +288,7 @@ impl LockTable {
                         mine(l) && l.kind == n.kind && l.range.start == range.end + 1
                     }) {
                         n.range.end = l.range.end;
-                        absorbed_above = Some(l.range);
+                        absorbed_above = Some(l.number);
                     }
                 }
                 None => {}
@@ -300,13 +316,23 @@ impl LockTable {
             self.locks.retain(|l| {
                 !(mine(l)
                     && (l.range.overlaps(&range)
-                        || Some(l.range) == absorbed_below
-                        || Some(l.range) == absorbed_above))
+                        || Some(l.number) == absorbed_below
+                        || Some(l.number) == absorbed_above))
             });
         }
-        self.locks.extend(below);
-        self.locks.extend(above);
-        self.locks.extend(new);
+        for mut lock in [below, above, new].into_iter().flatten() {
+            lock.number = self.number();
+            self.locks.push(lock);
+        }
+        // `new` came last. Who waited for a lock that is a part of it now waits for it.
+        if absorbed_below.or(absorbed_above).is_some() {
+            let grown = self.next - 1;
+            for waiter in &mut self.blocked {
+                if [absorbed_below, absorbed_above].contains(&Some(waiter.lock)) {
+                    waiter.lock = grown;
+                }
+            }
+        }
         Ok(removed > 0)
     }
 
@@ -317,7 +343,7 @@ impl LockTable {
     ///
     /// Several threads of an owner can each wait for someone else, so an owner
     /// can lead to more than one other and the search has to follow them all.
-    /// It allocates nothing: it reorders `blocked`, whose order means nothing.
+    /// It allocates nothing: it reorders `blocked`, and puts that in order again.
     /// The entries before `found` belong to owners reached so far, and those
     /// before `followed` have had their own blocker looked up. Each entry is
     /// moved forward and followed at most once, so the search ends, circles in
@@ -326,9 +352,9 @@ impl LockTable {
         let mut found = 0;
         let mut followed = 0;
         let mut reached = blocker;
-        loop {
+        let circle = loop {
             if reached == owner {
-                return true;
+                break true;
             }
             for at in found..self.blocked.len() {
                 if self.blocked[at].owner == reached {
@@ -337,11 +363,15 @@ impl LockTable {
                 }
             }
             if followed == found {
-                return false;
+                break false;
             }
             reached = self.blocked[followed].blocker;
             followed += 1;
+        };
+        if found > 0 {
+            self.blocked.sort_unstable_by_key(|waiter| waiter.number);
         }
+        circle
     }
 
     /// The table changed in a way that may unblock a waiter. Every waiter is
@@ -355,6 +385,7 @@ impl LockTable {
 static TABLE: spin::Mutex<LockTable> = spin::Mutex::new(LockTable {
     locks: Vec::new(),
     blocked: Vec::new(),
+    next: 0,
 });
 
 /// Threads sleeping in `F_SETLKW`. Every release wakes them all; each re-checks.
@@ -364,21 +395,26 @@ fn with_table<R>(f: impl FnOnce(&mut LockTable) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut TABLE.lock()))
 }
 
-/// proc_locks(5) reports held ranges, with inclusive ends, and with the number of the
-/// lock that it waits for, a range that a sleeping caller asks for. The locks come first.
-pub(super) fn snapshot() -> Result<Vec<(FileKey, Conflict, Option<usize>)>, i32> {
-    with_table(|table| {
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(table.locks.len() + table.blocked.len()).map_err(|_| crate::syscall::errno::ENOMEM)?;
-        rows.extend(table.locks.iter().map(|l| (l.key, Conflict {
-            kind: l.kind, range: l.range, owner: l.owner,
-        }, None)));
-        rows.extend(table.blocked.iter().filter_map(|b| {
-            let at = table.in_the_way(b.key, b.owner, b.kind, b.range)?;
-            Some((b.key, Conflict { kind: b.kind, range: b.range, owner: b.owner }, Some(at)))
-        }));
-        Ok(rows)
-    })
+/// proc_locks(5): each held range, with an inclusive end, and behind it, marked, the
+/// ranges that sleeping callers ask for and that it is in the way of. The table is only
+/// copied under its lock. The sleepers are first, so the lock of each that still sleeps
+/// is among those copied after them.
+pub(super) fn snapshot() -> Result<Vec<(FileKey, Conflict, bool)>, i32> {
+    let mut asleep = in_parts(|part| with_table(|t| part(&t.blocked, t.next)), |waiter: &Blocked| Some(*waiter))?;
+    let held = in_parts(|part| with_table(|t| part(&t.locks, t.next)), |lock: &RecordLock| Some(*lock))?;
+    asleep.sort_unstable_by_key(|waiter| (waiter.lock, waiter.number));
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(held.len() + asleep.len()).map_err(|_| errno::ENOMEM)?;
+    let mut asleep = asleep.into_iter().peekable();
+    for l in held {
+        rows.push((l.key, Conflict { kind: l.kind, range: l.range, owner: l.owner }, false));
+        while let Some(b) = asleep.next_if(|waiter| waiter.lock <= l.number) {
+            if b.lock == l.number {
+                rows.push((b.key, Conflict { kind: b.kind, range: b.range, owner: b.owner }, true));
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Wake `F_SETLKW` sleepers after the table changed. A caller holding the
@@ -407,7 +443,13 @@ fn terminated(tid: u64) -> bool {
 /// `F_GETLK`: the first lock of another owner that would block `kind` over
 /// `range`, if any.
 pub fn get(key: FileKey, owner: u64, kind: LockKind, range: Range) -> Option<Conflict> {
-    with_table(|t| t.conflict(key, owner, kind, range))
+    with_table(|t| {
+        t.conflict(key, owner, kind, range).map(|l| Conflict {
+            kind: l.kind,
+            range: l.range,
+            owner: l.owner,
+        })
+    })
 }
 
 /// What one pass over the table decided for `set`.
@@ -441,7 +483,7 @@ pub fn set(
             if terminated(tid) {
                 return Err(errno::EINTR);
             }
-            let asked = kind.and_then(|k| Some((k, t.conflict(key, owner, k, range)?)));
+            let asked = kind.and_then(|k| Some((k, *t.conflict(key, owner, k, range)?)));
             match asked {
                 None => {
                     let changed = t.apply(key, owner, kind, range)?;
@@ -454,10 +496,13 @@ pub fn set(
                 Some((_, c)) if t.would_deadlock(owner, c.owner) => Err(errno::EDEADLK),
                 Some((kind, c)) => {
                     t.blocked.try_reserve(1).map_err(|_| errno::ENOLCK)?;
+                    let number = t.number();
                     t.blocked.push(Blocked {
+                        number,
                         tid,
                         owner,
                         blocker: c.owner,
+                        lock: c.number,
                         key,
                         kind,
                         range,

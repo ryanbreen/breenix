@@ -57,23 +57,25 @@ pub(super) fn check() {
     assert_eq!(run(1, KDSKBMODE, 256, true, false), Err(22));
     // The meta mode goes by itself beside the mode, and the flags with their defaults.
     let meta = || {
-        let mut meta = 0i64;
-        run(2, KDGKBMETA, &mut meta as *mut i64 as u64, false, false).map(|_| (meta, 2))
+        // An int, and behind it what has to stay.
+        let mut meta = [0i32, 2];
+        run(2, KDGKBMETA, meta.as_mut_ptr() as u64, false, false).map(|_| meta.into())
     };
     assert_eq!(meta(), Ok((4, 2)));
     assert_eq!(run(2, KDSKBMETA, 3, false, false), Err(1));
     assert_eq!(run(2, KDSKBMETA, 5, true, false), Err(22));
-    assert_eq!(run(2, KDSKBMETA, 3, false, true), Ok(0));
+    assert_eq!(run(2, KDSKBMETA, 1 << 32 | 3, false, true), Ok(0));
     assert_eq!(meta(), Ok((3, 2)));
     assert_eq!(run(2, KDSKBMODE, K_RAW.into(), true, false), Ok(0));
     assert_eq!(meta(), Ok((3, 2)));
-    assert_eq!(run(2, KDSKBMODE, K_UNICODE.into(), true, false), Ok(0));
+    assert_eq!(run(2, KDSKBMODE, K_XLATE.into(), true, false), Ok(0));
     assert_eq!(run(2, KDSKBMETA, 4, true, false), Ok(0));
-    let mut flags = 0u8;
+    let mut flags = [0u8, 7];
     assert_eq!(run(2, KDSKBLED, 0x80, true, false), Err(22));
+    assert_eq!(run(2, KDSKBLED, 1 << 32 | 1, true, false), Err(22));
     assert_eq!(run(2, KDSKBLED, 0x62, true, false), Ok(0));
-    assert_eq!(run(2, KDGKBLED, &mut flags as *mut u8 as u64, false, false), Ok(0));
-    assert_eq!(flags, 0x62);
+    assert_eq!(run(2, KDGKBLED, flags.as_mut_ptr() as u64, false, false), Ok(0));
+    assert_eq!(flags, [0x62, 7]);
     assert_eq!(run(2, KDSKBLED, 0, true, false), Ok(0));
     assert_eq!(run(1, KDGKBENT, 0, false, false), Err(14));
     assert_eq!(run(1, KDSKBMODE, K_RAW.into(), false, true), Ok(0));

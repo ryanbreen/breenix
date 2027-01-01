@@ -427,12 +427,25 @@ fn k69_lookup_edges_and_inodes() {
     assert_eq!(Node::Cpu.read(&facts, &mut out), Err(-21));
     assert_eq!(lookup("/sys/devices/system/cpu/online", &facts).unwrap().list(&facts), Err(-20));
     let mut seen = std::collections::BTreeSet::new();
+    let mut private = std::collections::BTreeSet::new();
     let mut walk = vec![String::from("/sys")];
     while let Some(path) = walk.pop() {
         let node = lookup(&path, &facts).unwrap();
         assert!(seen.insert(node.inode()), "{path} repeats inode {}", node.inode());
+        if node.mode() & 0o444 != 0o444 {
+            assert_eq!(node.mode(), 0o100400, "{path}");
+            private.insert(path.trim_start_matches("/sys/devices/").to_string());
+        }
         if node.directory() {
             walk.extend(node.list(&facts).unwrap().into_iter().map(|name| format!("{path}/{name}")));
         }
     }
+    // Everybody reads all the others.
+    let root_alone = [
+        "block/disk0/serial",
+        "virtual/dmi/id/chassis_serial",
+        "virtual/dmi/id/product_serial",
+        "virtual/dmi/id/product_uuid",
+    ];
+    assert!(private.iter().eq(root_alone.iter()), "{private:?}");
 }

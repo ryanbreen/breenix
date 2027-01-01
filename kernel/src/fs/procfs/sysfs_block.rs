@@ -301,6 +301,11 @@ impl Index {
 }
 
 impl Storage {
+    /// For root alone: the serial number.
+    pub fn private(self) -> bool {
+        matches!(self, Self::File(_, File::Serial))
+    }
+
     pub fn directory(self) -> bool {
         matches!(
             self,

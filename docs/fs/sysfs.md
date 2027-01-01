@@ -8,7 +8,7 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 `/proc/mounts` lists it as `sysfs /sys sysfs rw 0 0` <!-- claim-lint:ok: the literal line kernel/src/fs/vfs/mount.rs mounts_text writes for a virtual mount -->. The tree is generated on demand by
 `kernel/src/fs/procfs/sysfs_layout.rs`, through procfs's open, read, and directory machinery
 (`kernel/src/fs/procfs/sysfs.rs`). stat(2) reports its own device number. Root owns every node. `/sys` is mode
-0555, the other directories 0755, the files listed as writable below 0644, the serial numbers of the hardware 0400, and
+0555, the other directories 0755, the files listed as writable below 0644, the serial numbers of a disk and of the machine 0400, and
 every other file 0444. A figure that the kernel does not know has no file, as on a Linux machine whose hardware does not say it.
 
 | Path | Contents |

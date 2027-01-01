@@ -2252,31 +2252,23 @@ fn generate_locks(pids: &PidNs) -> Result<String, i32> {
     use crate::fs::{flock, locks};
     let mut out = Text::default();
     let mut id = 0;
-    let records = locks::snapshot().map_err(oom)?;
-    let held = records.iter().take_while(|(_, _, behind)| behind.is_none()).count();
-    let (held, asleep) = records.split_at(held);
-    let record = |out: &mut Text, id, waits, (key, row, _): &(locks::FileKey, locks::Conflict, Option<usize>)| {
-        let Some(owner) = pids.shows(ProcessId::new(row.owner)) else { return Ok(false) };
-        reports::lock(out, id, waits, "POSIX", row.kind == locks::LockKind::Write, owner,
-            crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end)
-            .map(|()| true).map_err(oom)
-    };
-    for (at, lock) in held.iter().enumerate() {
-        if record(&mut out, id + 1, false, lock)? {
-            id += 1;
-            for sleeper in asleep.iter().filter(|(_, _, behind)| *behind == Some(at)) {
-                record(&mut out, id, true, sleeper)?;
-            }
-        }
-    }
     let mut shown = false;
-    for lock in flock::snapshot().map_err(oom)? {
-        let pid = pids.shows(ProcessId::new(lock.pid));
-        if !lock.waits {
+    // The pid to show for a row, and the number of its lock, or of the one before it that it waits for.
+    let mut place = |pid, waits: bool| {
+        let pid = pids.shows(ProcessId::new(pid));
+        if !waits {
             shown = pid.is_some();
             id += usize::from(shown);
         }
-        let Some(pid) = pid.filter(|_| shown) else { continue };
+        pid.filter(|_| shown).map(|pid| (pid, id))
+    };
+    for (key, row, waits) in locks::snapshot().map_err(oom)? {
+        let Some((pid, id)) = place(row.owner, waits) else { continue };
+        reports::lock(&mut out, id, waits, "POSIX", row.kind == locks::LockKind::Write, pid,
+            crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
+    }
+    for lock in flock::snapshot().map_err(oom)? {
+        let Some((pid, id)) = place(lock.pid, lock.waits) else { continue };
         reports::lock(&mut out, id, lock.waits, "FLOCK", lock.exclusive, pid, lock.dev, lock.ino, 0, locks::OFFSET_MAX).map_err(oom)?;
     }
     Ok(out.finish())

@@ -51,10 +51,11 @@ pub(crate) fn run(
         }
         KDGKBMETA => {
             let meta = if mode.load(SeqCst) & METABIT != 0 { K_METABIT } else { K_ESCPREFIX };
-            return put(arg, &i64::from(meta));
+            return put(arg, &i32::from(meta));
         }
         KDSKBMETA => {
-            let bit = match u8::try_from(arg) {
+            // An int: what is above it in `arg` does not count, as on Linux.
+            let bit = match u8::try_from(arg as u32) {
                 Ok(K_METABIT) => METABIT,
                 Ok(K_ESCPREFIX) => 0,
                 _ => return Err(EINVAL),

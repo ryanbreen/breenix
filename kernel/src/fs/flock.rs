@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
-use super::flock_table::{Attempt, LockTable, Mode};
+use super::flock_table::{listing, Attempt, LockTable, Mode};
 use crate::ipc::fd::{FdKind, FileDescriptor, OpenFileDescription};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::{errno, SyscallResult};
@@ -144,6 +144,8 @@ impl FileLocks {
                         schedule_current_wait();
                         signal = crate::syscall::check_signals_for_restartable_wait();
                     }
+                    // Every sleep ends here, that of a killed thread too: it dies when it
+                    // leaves the system call (`KillCustody::enter_syscall_as`).
                     self.waiters.leave();
                     if let Some(tid) = tid {
                         self.with_table(|table| table.woke(tid));
@@ -234,23 +236,15 @@ pub(super) fn snapshot() -> Result<Vec<Row>, i32> {
     let mut all = Vec::new();
     for (dev, ino, weak) in files {
         if let Some(file) = weak.upgrade() {
-            let mut rows = Vec::new();
-            file.with_table(|table| {
-                let held = || table.holders().map(|(mode, pid)| (mode, pid, None));
-                // A lock that is shared keeps only an exclusive one waiting, which the
-                // first holder is in the way of then, as is the one exclusive holder.
-                let asleep = table.sleepers().map(|one| (one.mode, one.pid, Some(one.tid)));
-                for (mode, pid, tid) in held().take(1).chain(asleep).chain(held().skip(1)) {
-                    rows.try_reserve(1).map_err(|_| errno::ENOMEM)?;
-                    rows.push((Row { dev, ino, exclusive: mode == Mode::Exclusive, pid, waits: tid.is_some() }, tid));
-                }
-                Ok::<_, i32>(())
-            })?;
-            // The queue's lock is taken before the table's (`lock`), so not in there. Who
-            // was killed in its sleep is no longer in the queue, or ends soon.
-            rows.retain(|(_, tid)| tid.is_none_or(|tid| file.waiters.contains_waiter(tid)));
-            all.try_reserve(rows.len()).map_err(|_| errno::ENOMEM)?;
-            all.extend(rows.into_iter().map(|(row, _)| row));
+            let (held, asleep) = listing(|part| file.with_table(|table| part(table)))?;
+            all.try_reserve(held.len() + asleep.len()).map_err(|_| errno::ENOMEM)?;
+            // A lock that is shared keeps only an exclusive one waiting, which the first
+            // holder is in the way of then, as is the one exclusive holder.
+            let held = || held.iter().map(|one| (one, false));
+            let asleep = asleep.iter().map(|one| (one, true));
+            all.extend(held().take(1).chain(asleep).chain(held().skip(1)).map(|(one, waits)| {
+                Row { dev, ino, exclusive: one.mode == Mode::Exclusive, pid: one.pid, waits }
+            }));
         }
     }
     Ok(all)

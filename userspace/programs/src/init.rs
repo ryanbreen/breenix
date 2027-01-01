@@ -950,9 +950,22 @@ fn run_fork_smoke() {
 /// installation also makes its /etc/machine-id.
 fn reconcile_machine_state() {
     use std::os::unix::fs::MetadataExt;
-    match init_machine_id::keep("/etc/machine-id".as_ref(), "/proc/sys/kernel/random/uuid".as_ref()) {
-        Ok(false) => {}
-        Ok(true) => print!("[init] first start: /etc/machine-id made\n"),
+    use init_machine_id::Number;
+    let number = init_machine_id::keep(
+        "/etc/machine-id".as_ref(),
+        "/proc/sys/kernel/random/uuid".as_ref(),
+        "/run/machine-id".as_ref(),
+        |from, to| {
+            let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+            // SAFETY: a bind mount has no data.
+            let bound = unsafe { libbreenix::fs::mount(&from, &to, "none", libbreenix::fs::MS_BIND, std::ptr::null()) };
+            bound.map_err(|libbreenix::error::Error::Os(errno)| std::io::Error::from_raw_os_error(errno as i32))
+        },
+    );
+    match number {
+        Ok(Number::Known) => {}
+        Ok(Number::Made) => print!("[init] first start: /etc/machine-id made\n"),
+        Ok(Number::ForThisStart) => print!("[init] /etc/machine-id cannot be written: it has a number for this start\n"),
         Err(error) => print!("[init] /etc/machine-id: {}\n", error),
     }
     use libbreenix::ssh::machine_state;

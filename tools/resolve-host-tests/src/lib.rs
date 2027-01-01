@@ -25,6 +25,7 @@ mod init_resolv;
 
 #[path = "../../../userspace/programs/src/init_machine_id.rs"]
 mod init_machine_id;
+use init_machine_id::Number;
 
 /// An installation gets its number once, and only where it has none.
 #[test]
@@ -35,21 +36,50 @@ fn a_machine_keeps_its_number() {
     let (file, source) = (dir.join("machine-id"), dir.join("uuid"));
     let mut keep = |says: &str| {
         write(&source, says).unwrap();
-        init_machine_id::keep(&file, &source)
+        init_machine_id::keep(&file, &source, &dir.join("run"), |_, _| panic!("the file can be written"))
     };
     assert!(keep("no number\n").is_err());
-    assert!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap());
+    assert_eq!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap(), Number::Made);
     let number = "0123456789ab4def8123456789abcdef\n";
     assert_eq!(read_to_string(&file).unwrap(), number);
-    assert!(!keep("11111111-1111-4111-8111-111111111111\n").unwrap());
+    assert_eq!(keep("11111111-1111-4111-8111-111111111111\n").unwrap(), Number::Known);
     assert_eq!(read_to_string(&file).unwrap(), number);
     for none in ["", "uninitialized\n"] {
         std::fs::remove_file(&file).unwrap();
         write(&file, none).unwrap();
-        assert!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap());
+        assert_eq!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap(), Number::Made);
         assert_eq!(read_to_string(&file).unwrap(), number);
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Where /etc cannot be written, an empty file gets a number for this start, and a missing one none.
+#[test]
+fn a_machine_that_cannot_keep_a_number_has_one_for_this_start() {
+    use std::{fs::{create_dir_all, read_to_string, remove_dir_all, remove_file, set_permissions, write, Permissions}, os::unix::fs::PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("init-machine-id-start-{}", std::process::id()));
+    let (etc, run, source) = (dir.join("etc"), dir.join("run"), dir.join("uuid"));
+    create_dir_all(&etc).unwrap();
+    create_dir_all(&run).unwrap();
+    write(&source, "01234567-89ab-4def-8123-456789abcdef\n").unwrap();
+    let (file, start) = (etc.join("machine-id"), run.join("machine-id"));
+    write(&file, "").unwrap();
+    let writable = |mode| set_permissions(&etc, Permissions::from_mode(mode)).unwrap();
+    writable(0o555);
+    let mut bound = None;
+    let number = init_machine_id::keep(&file, &source, &start, |from, to| {
+        bound = Some((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    });
+    assert_eq!(number.unwrap(), Number::ForThisStart);
+    assert_eq!(bound, Some((start.clone(), file.clone())));
+    assert_eq!(read_to_string(&start).unwrap(), "0123456789ab4def8123456789abcdef\n");
+    writable(0o755);
+    remove_file(&file).unwrap();
+    writable(0o555);
+    assert!(init_machine_id::keep(&file, &source, &start, |_, _| panic!("nothing to bind to")).is_err());
+    writable(0o755);
+    remove_dir_all(&dir).unwrap();
 }
 
 /// Init's file says what the network says. What somebody writes there stays until that changes.

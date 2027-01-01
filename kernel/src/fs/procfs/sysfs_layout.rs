@@ -413,6 +413,7 @@ impl Node {
             node if node.directory() => 0o040755,
             node if node.writable() => 0o100644,
             Self::Dmi(dmi) if dmi.private() => 0o100400,
+            Self::Storage(storage) if storage.private() => 0o100400,
             _ => 0o100444,
         }
     }

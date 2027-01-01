@@ -36,7 +36,9 @@ those of the commands, `guskit` those of Gus Kit, and `bcrypt-pbkdf` and `yescry
 each of those programs.
 
 Init makes `/etc/machine-id` (machine-id(5)) at the first start, and keeps it from then on. An image has none, so
-each machine made of it gets a number of its own.
+each machine made of it gets a number of its own. Where `/etc` cannot be written and the file is there and empty,
+init makes a number for this start alone in `/run/machine-id` and binds that over the file. Where there is no
+file either, the machine has no number: an image with a read-only `/etc` needs the empty file.
 
 `/usr/libexec/yescrypt-hash` computes the yescrypt hashes (`$y$`) of passwords for the commands that
 check them. They run it only by that path, and only while nobody but root can change it or a directory above it.

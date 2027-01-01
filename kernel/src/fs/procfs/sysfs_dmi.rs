@@ -229,8 +229,8 @@ impl Dmi {
             Self::Id => {
                 push(format_args!("subsystem"))?;
                 let table = facts.dmi().ok_or(ENOENT)?;
-                let files = FILES.iter().enumerate().filter(|(at, _)| table.has(*at as u8));
-                files.map(|(_, (name, ..))| push(format_args!("{name}"))).collect()
+                let mut files = FILES.iter().enumerate().filter(|(at, _)| table.has(*at as u8));
+                files.try_for_each(|(_, (name, ..))| push(format_args!("{name}")))
             }
             _ => Err(ENOTDIR),
         }
