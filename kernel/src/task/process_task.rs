@@ -2004,16 +2004,11 @@ fn reclaim_daemon() {
             }
         } else {
             // Until a receipt is queued, a release is left to a pass, or the next
-            // load sample is due. The sample does not wait for the tick, which
-            // other threads wait for.
+            // load sample is due.
             let work = || reclaim_work_queued() || reclaim_drain::release_waits();
             let _ = crate::task::park::wait(
                 &RECLAIM_IDLE,
-                || {
-                    let queued = work();
-                    if !queued { crate::time::wakeup::arm(sample_at); }
-                    queued
-                },
+                work,
                 Some(sample_at),
                 crate::task::park::WaitMode::Uninterruptible,
             );
@@ -2021,8 +2016,7 @@ fn reclaim_daemon() {
             RECLAIM_DAEMON_IDLE_NS
         };
         let pass_at = crate::signal::monotonic_nanos().saturating_add(pause);
-        // The sample does not wait for the tick, which other threads wait for.
-        sleep_until(pass_at.min(sample_at), sample_at < pass_at);
+        sleep_until(pass_at.min(sample_at));
     }
 }
 
@@ -2162,24 +2156,18 @@ fn reclaim_work_queued() -> bool {
 /// immediately rather than retaining it in HLT until the next timer tick.
 #[cfg(feature = "boot_tests")]
 pub(super) fn reclaim_daemon_sleep(interval_ns: u64) {
-    sleep_until(crate::signal::monotonic_nanos().saturating_add(interval_ns), false);
+    sleep_until(crate::signal::monotonic_nanos().saturating_add(interval_ns));
 }
 
-/// `reclaim_daemon_sleep`, up to a monotonic time: with `fine`, by an interrupt at that time
-/// and not at the tick after it.
-fn sleep_until(wake_at: u64, fine: bool) {
+/// `reclaim_daemon_sleep`, up to a monotonic time.
+fn sleep_until(wake_at: u64) {
     use crate::task::thread::ThreadState;
 
     let Some(tid) = scheduler::current_thread_id() else {
         crate::arch_halt_with_interrupts();
         return;
     };
-    scheduler::with_current(|sched| {
-        sched.block_current_for_timer(wake_at);
-        if fine {
-            crate::time::wakeup::arm(wake_at);
-        }
-    });
+    scheduler::with_current(|sched| sched.block_current_for_timer(wake_at));
     scheduler::yield_current();
     loop {
         crate::arch_halt_while_blocked();

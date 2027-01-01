@@ -1795,9 +1795,7 @@ pub(crate) fn abandon_syscall_return() -> ! {
     });
     crate::task::scheduler::set_resched_wanted();
     crate::per_cpu::preemption_release();
-    loop {
-        crate::arch_halt_with_interrupts();
-    }
+    crate::arch_halt_terminated()
 }
 
 /// The exit status a death by `sig`'s default action reports, or None when
@@ -2112,9 +2110,7 @@ fn exit_on_syscall_return(exit_code: i32) -> ! {
     });
     crate::task::scheduler::set_resched_wanted();
     crate::per_cpu::preemption_release();
-    loop {
-        crate::arch_halt_with_interrupts();
-    }
+    crate::arch_halt_terminated()
 }
 
 /// Notify parent process when a child process is terminated by signal

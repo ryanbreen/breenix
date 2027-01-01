@@ -35,6 +35,10 @@ impl TimerOps for X86Timer {
     fn request_wakeup(deadline_ns: u64) -> bool {
         super::apic::request_wakeup(deadline_ns)
     }
+
+    fn wake_scheduler(deadline_ns: u64) {
+        super::apic::wake_scheduler(deadline_ns);
+    }
     #[inline(always)]
     fn read_timestamp() -> u64 {
         rdtsc()

@@ -309,11 +309,10 @@ pub fn kthread_park_if(should_park: impl FnOnce() -> bool) {
             break;
         }
 
-        // Set resched_wanted so context switch happens
-        scheduler::yield_current();
-
-        // HLT/WFI waits for the next interrupt (timer) which will perform the actual context switch
-        arch_halt();
+        // Give the CPU to what is queued on it now. A plain halt kept it
+        // until the next interrupt, and an unpark that came just before that
+        // halt waited for the tick as well.
+        crate::arch_halt_while_blocked();
     }
 }
 
@@ -442,12 +441,7 @@ pub fn kthread_exit(code: i32) -> ! {
         crate::tracing::providers::teardown::record_kthread_exit_stage_for_test(handle.inner.tid);
     });
 
-    loop {
-        unsafe {
-            arch_enable_interrupts();
-        }
-        arch_halt();
-    }
+    crate::arch_halt_terminated()
 }
 
 /// A balanced exit holds no PREEMPT level and returns at once. A held one is a
