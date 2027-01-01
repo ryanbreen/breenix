@@ -614,6 +614,40 @@ pub fn arch_halt_with_interrupts() {
     });
 }
 
+/// The end of a thread that runs no more. It is marked terminated, and it
+/// waits, preemptible, for the scheduler to switch away for good.
+///
+/// On x86 it enters the reschedule gate for that. It only halted, which kept
+/// the CPU from the threads queued on it until the next interrupt: the next
+/// tick, up to 5 ms, so a parent on the CPU of a child that a signal ended
+/// waited as long for its status.
+pub(crate) fn arch_halt_terminated() -> ! {
+    loop {
+        #[cfg(target_arch = "x86_64")]
+        if task::park::may_switch_now() {
+            // SAFETY: the halt below unmasks interrupts.
+            unsafe { arch_disable_interrupts() };
+            enter_reschedule_gate();
+        }
+        arch_halt_with_interrupts();
+    }
+}
+
+/// Switch away from the current thread as the tick's return would. It comes
+/// back once the thread is dispatched again, or at once if the switch was
+/// declined because the process manager is busy on another CPU. Interrupts
+/// are as they were. The caller holds no preemption level.
+#[cfg(target_arch = "x86_64")]
+fn enter_reschedule_gate() {
+    task::scheduler::set_resched_wanted();
+    // SAFETY: the reschedule vector's gate is the reschedule entry, which
+    // saves the 15 general-purpose registers and restores them; a software
+    // interrupt enters it from here as the tick would from the halt.
+    unsafe {
+        core::arch::asm!("int {vector}", vector = const interrupts::RESCHEDULE_VECTOR);
+    }
+}
+
 /// Park a waiting thread until its wake: return at once if the current thread
 /// has left its blocked state. Preemptible callers schedule out; other
 /// callers halt until the next interrupt.
@@ -700,18 +734,9 @@ pub fn arch_halt_while_blocked() {
     #[cfg(target_arch = "x86_64")]
     {
         if wait_state.1 && task::park::may_switch_now() {
-            task::scheduler::set_resched_wanted();
-            // SAFETY: the reschedule vector's gate is the reschedule entry,
-            // which saves the 15 general-purpose registers and restores them;
-            // a software interrupt enters it from here as the tick would from
-            // the halt. The thread resumes after it, with interrupts as they
-            // were, masked: once it is dispatched again after its wake, or at
-            // once if the switch was declined because the process manager is
-            // busy on another CPU. Only a waiter still blocked halts here, as before, and the
-            // tick that ends that halt switches it out.
-            unsafe {
-                core::arch::asm!("int {vector}", vector = const interrupts::RESCHEDULE_VECTOR);
-            }
+            // Only a waiter still blocked after it halts here, and the tick
+            // that ends that halt switches it out.
+            enter_reschedule_gate();
             let blocked = task::scheduler::with_current(|scheduler| {
                 scheduler
                     .current_thread_mut()

@@ -88,7 +88,7 @@ fn step() {
 }
 
 fn without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
-fn arch_halt() {
+fn arch_halt_while_blocked() {
     if !BLOCKED.get() { return; }
     // It sleeps until it is woken, and the waker comes once.
     drain();
@@ -114,7 +114,6 @@ mod scheduler {
     pub fn with_scheduler(f: impl FnOnce(&mut Scheduler)) { f(&mut Scheduler); }
     #[allow(dead_code)]
     pub fn unblock_thread(_: u64) -> bool { BLOCKED.set(false); true }
-    pub fn yield_current() {}
     pub fn set_resched_wanted() {}
 }
 

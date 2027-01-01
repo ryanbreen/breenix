@@ -144,7 +144,7 @@ fn compares_depth(after: &str) -> bool {
     })
 }
 
-const SLEEP_CALLS: [&str; 9] = [
+const SLEEP_CALLS: [&str; 10] = [
     "begin_wait(",
     "begin_wait_if(",
     "schedule_current_wait(",
@@ -153,6 +153,7 @@ const SLEEP_CALLS: [&str; 9] = [
     "halt_blocked_current(",
     "arch_halt_while_blocked(",
     "arch_halt_with_interrupts(",
+    "arch_halt_terminated(",
     "schedule_from_kernel(",
 ];
 

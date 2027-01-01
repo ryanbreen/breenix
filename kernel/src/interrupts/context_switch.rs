@@ -1525,6 +1525,7 @@ pub fn idle_loop() -> ! {
                 core::arch::asm!("int {vector}", vector = const super::RESCHEDULE_VECTOR);
             }
         }
+        crate::task::scheduler::arm_idle_wait_x86(cpu);
         // Leave the user root this CPU last ran on before halting. A halted
         // CPU that still has it loaded is a target of every flush and release
         // of that address space, and a halted vCPU answers only once its host

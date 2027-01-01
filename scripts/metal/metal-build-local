@@ -36,6 +36,13 @@ def git(repo, *arguments):
     return run(['git', '-C', str(repo), *arguments], capture_output=True, text=True).stdout.strip()
 
 
+def linked(repo, commit, folder):
+    """What the symbolic links in a folder of a commit lead to: the EFI stub shares files with the kernel and the libraries."""
+    entries = [line.split('\t') for line in git(repo, 'ls-tree', '-r', commit, folder).splitlines()]
+    return [os.path.normpath(Path(name).parent / git(repo, 'cat-file', 'blob', entry.split()[2]))
+            for entry, name in entries if entry.startswith('120000 ')]
+
+
 def load_build(path):
     loader = importlib.machinery.SourceFileLoader('metal_build', str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -184,12 +191,8 @@ def build(args, repo, checkout, cache):
     tools = tmp / 'tools'
     tools.mkdir()
     try:
-        # Include the sources and the font table that the EFI stub shares, so its symlinks resolve within the tools snapshot.
         archive = subprocess.Popen(['git', '-C', str(repo), 'archive', tools_commit, 'scripts',
-                                    'libs/libbreenix/src/crypto/sha256.rs', 'kernel/src/fs/breenfs/crc32c.rs',
-                                    'kernel/src/random/siphash.rs',
-                                    'libs/console-font/src/tables/ascii-20-regular.bin'],
-                                   stdout=subprocess.PIPE)
+                                    *linked(repo, tools_commit, 'scripts/metal/efi-stub')], stdout=subprocess.PIPE)
         extracted = subprocess.run(['tar', '-C', str(tools), '-xf', '-'], stdin=archive.stdout)
         archive.stdout.close()
         if archive.wait() or extracted.returncode:
