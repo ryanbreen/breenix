@@ -458,7 +458,10 @@ static SCHEDULER_HELD: [core::sync::atomic::AtomicU32; MAX_CPUS] =
 /// scheduler lock, PROCESS_MANAGER taken with interrupts masked
 /// (`process::defers_resched_ipis`) or a lock a `with_resched_ipis_deferred`
 /// section holds, which it interrupts once it has released all of them
-/// (`send_deferred_resched_ipis`).
+/// (`send_deferred_resched_ipis`): bit `cpu` to send `cpu` the interrupt, bit
+/// `MAX_CPUS + cpu` to make the request then, and to decide whether its interrupt
+/// can be saved (`request_resched_queued_x86`). The interrupt alone does not make
+/// a busy `cpu` reschedule, so the first bit does not answer the second.
 ///
 /// An APIC write is a VM exit, and on the x86 gate one took up to 38 ms. Made
 /// under the scheduler lock, every other CPU's scheduling entry, the idle pass
@@ -576,9 +579,18 @@ pub fn send_deferred_resched_ipis() {
     if me >= MAX_CPUS || resched_ipi_deferred(me) {
         return;
     }
-    let targets = DEFERRED_RESCHED[me].swap(0, Ordering::Relaxed);
-    for target in (0..MAX_CPUS).filter(|&target| targets & (1 << target) != 0) {
-        send_vector_x86(target, crate::interrupts::RESCHEDULE_VECTOR);
+    let deferred = DEFERRED_RESCHED[me].swap(0, Ordering::Relaxed);
+    for target in 0..MAX_CPUS {
+        let queued = deferred & 1 << (MAX_CPUS + target) != 0;
+        if deferred & 1 << target != 0 {
+            // One interrupt serves both, with the request posted before it.
+            if queued && work_waits_on(target) {
+                RESCHED_REQUESTED[target].store(true, Ordering::Release);
+            }
+            send_vector_x86(target, crate::interrupts::RESCHEDULE_VECTOR);
+        } else if queued {
+            deliver_resched_ipi_x86(target, true);
+        }
     }
 }
 
@@ -764,7 +776,8 @@ const IDLE_POLL_NS: u64 = 50_000;
 /// path read. An `elidable` request is about a thread just queued on `target`
 /// under `target`'s run-queue lock (`rq::kick_queued`), or an entry just
 /// published to `target`'s wake inbox (`kick_wake_inbox`); its SGI is sent
-/// unless `target` is idle and awake. Other requests are sent.
+/// unless `target` is idle and awake. Other requests are sent. An elidable
+/// request for a thread that `target` has taken already is not made.
 ///
 /// While `target` stays idle, the elision is a store-buffer pair with
 /// `idle_mark_asleep`. Here: post, fence, read `IDLE_AWAKE`. There: clear
@@ -780,6 +793,10 @@ const IDLE_POLL_NS: u64 = 50_000;
 /// inbox (`note_cpu_left_idle`).
 #[cfg(target_arch = "aarch64")]
 fn deliver_resched_sgi(target: usize, elidable: bool) {
+    if elidable && !work_waits_on(target) {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     post_resched_arm64(target);
     if elidable {
         core::sync::atomic::fence(Ordering::SeqCst);
@@ -827,6 +844,20 @@ fn note_cpu_left_idle(cpu: usize) {
             cpu as u8,
         );
     }
+}
+
+/// aarch64: post a request to `target`, and say whether its idle loop takes it
+/// without an SGI: `deliver_resched_sgi`'s elision, for an idle CPU that came for
+/// its run queue's lock, found it held, and goes round to try again.
+#[cfg(target_arch = "aarch64")]
+fn idle_looks_again(target: usize) -> bool {
+    post_resched_arm64(target);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    let again = IDLE_AWAKE[target].load(Ordering::Relaxed) && is_cpu_idle(target);
+    if again {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+    }
+    again
 }
 
 /// The idle loop on `cpu`, with interrupts masked, is about to check the gate
@@ -2773,11 +2804,29 @@ fn request_resched_x86(cpu: usize) {
 }
 
 /// x86_64: `request_resched_x86` for a thread just queued on `cpu` under its
-/// run-queue lock (`rq::kick_queued`, `rq::spawn`): an awake idle `cpu` is
-/// not sent the interrupt.
+/// run-queue lock (`rq::kick_queued`, `rq::spawn`): an awake idle `cpu`, or one
+/// that has taken the thread already, is not sent the interrupt.
+///
+/// An awake idle `cpu` is asked at once, also under a lock: the request itself
+/// makes it come for the thread (`resched_elided_x86`), and once it sees the
+/// published queue it is no longer awake for senders. Everything else is decided,
+/// and asked for, once this CPU holds no lock: until `cpu`'s is released, which
+/// may be one of them, its published queue is the one from before the thread
+/// (`work_waits_on`).
 #[cfg(target_arch = "x86_64")]
 pub(super) fn request_resched_queued_x86(cpu: usize) {
-    if cpu >= MAX_CPUS || cpu == current_cpu_id_raw() {
+    let me = current_cpu_id_raw();
+    if cpu >= MAX_CPUS || cpu == me {
+        return;
+    }
+    if me < MAX_CPUS && resched_ipi_deferred(me) {
+        if IDLE_AWAKE[cpu].load(Ordering::Relaxed) && rq::idle_published(cpu) {
+            RESCHED_REQUESTED[cpu].store(true, Ordering::Release);
+            if resched_elided_x86(cpu) {
+                return;
+            }
+        }
+        DEFERRED_RESCHED[me].fetch_or(1 << (MAX_CPUS + cpu), Ordering::Relaxed);
         return;
     }
     deliver_resched_ipi_x86(cpu, true);
@@ -2786,10 +2835,15 @@ pub(super) fn request_resched_queued_x86(cpu: usize) {
 /// x86_64: ask `target` to run a scheduling pass. The request is posted in
 /// `RESCHED_REQUESTED`, which the interrupt return path and the idle loop's
 /// gate read. An `elidable` request is about a thread just queued on `target`
-/// under `target`'s run-queue lock; its interrupt is sent unless `target` is
-/// idle and awake (`resched_elided_x86`). Other requests are sent.
+/// under `target`'s run-queue lock, which this CPU has released since; its
+/// interrupt is sent unless `target` is idle and awake (`resched_elided_x86`),
+/// or has taken the thread (`work_waits_on`). Other requests are sent.
 #[cfg(target_arch = "x86_64")]
 fn deliver_resched_ipi_x86(target: usize, elidable: bool) {
+    if elidable && !work_waits_on(target) {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     RESCHED_REQUESTED[target].store(true, Ordering::Release);
     if elidable && resched_elided_x86(target) {
         return;
@@ -4322,7 +4376,7 @@ impl Scheduler {
         }
         self.observe_watched_exit_kicks();
 
-        if crate::net::loopback_queue_has_work() {
+        if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {
             let pump_tid = crate::net::loopback_pump_tid();
             if pump_tid != 0 && self.unblock(pump_tid) == UnblockOutcome::Transitioned {
                 crate::net::record_loopback_pump_rearm_from_sched();
@@ -10924,10 +10978,12 @@ fn request_resched_arm64(cpu: usize) {
 
 /// `request_resched_arm64` for a thread just queued on `cpu` under its
 /// run-queue lock (`rq::kick_queued`): an awake idle `cpu` is not sent the SGI.
+/// The request is posted with it, once no lock is held: `cpu` may look out for
+/// work, and would come for a lock that this CPU has yet to release.
 #[cfg(target_arch = "aarch64")]
 pub(super) fn request_resched_queued_arm64(cpu: usize) {
-    post_resched_arm64(cpu);
     if cpu == current_cpu_id_raw() {
+        post_resched_arm64(cpu);
         set_resched_wanted();
     } else if cpu < online_cpus() {
         send_elidable_resched_outside_scheduler_lock(cpu);
@@ -11157,6 +11213,18 @@ fn drain_wake_inbox(cpu: usize, apply: impl FnMut(u64, u64)) {
 /// Whether `cpu`'s wake inbox holds entries (`note_cpu_left_idle`).
 fn wake_inbox_pending(cpu: usize) -> bool {
     WAKE_INBOXES.get(cpu).is_some_and(WakeInbox::has_work)
+}
+
+/// Whether a thread waits on `target`'s queue, as of its lock's last release, or
+/// a wake in its inbox. A caller that has just put one there and reads neither
+/// knows that it has been taken: a CPU that looks out for work is quicker than
+/// the request for it, which would only interrupt the thread it now runs.
+///
+/// Not for a CPU that still holds `target`'s lock: the queue it put the thread on
+/// is not published yet. Both callers run once every scheduler lock is released
+/// (`DEFERRED_SGIS`, x86_64 `DEFERRED_RESCHED`).
+fn work_waits_on(target: usize) -> bool {
+    rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0 || wake_inbox_pending(target)
 }
 
 fn wake_inbox_pending_here() -> bool {

@@ -1,7 +1,8 @@
 //! The UEFI interfaces the metal applications call, declared from the UEFI 2.10 specification: the system table
 //! (section 4.3), boot services (4.4, 7), runtime services (4.5, 8), device paths (10), console input (12.3),
 //! simple text output (12.4), graphics output (12.9), Block I/O (13.9), the simple file system and file protocols
-//! (13.4, 13.5), load file (13.1), DHCPv4 (29.2) and HTTP (29.6). Services the applications do not call are kept as
+//! (13.4, 13.5), load file (13.1), the managed network (25.1) with the simple network's mode (24.1), DHCPv4 (29.2)
+//! and HTTP (29.6). Services the applications do not call are kept as
 //! placeholders so the fields after them stay where the specification puts them.
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -92,6 +93,8 @@ pub const VIRTUAL_DISK: Guid = Guid(0x77ab_535a, 0x45fc, 0x624b, [0x55, 0x60, 0x
 pub const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 pub const GLOBAL_VARIABLE: Guid = Guid(0x8be4_df61, 0x93ca, 0x11d2, [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c]);
 pub const SIMPLE_NETWORK: Guid = Guid(0xa198_32b9, 0xac25, 0x11d3, [0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
+pub const MANAGED_NETWORK_SERVICE_BINDING: Guid = Guid(0xf36f_f770, 0xa7e1, 0x42cf, [0x9e, 0xd2, 0x56, 0xf0, 0xf2, 0x71, 0xf4, 0x4c]);
+pub const MANAGED_NETWORK: Guid = Guid(0x7ab3_3a91, 0xace5, 0x4326, [0xb5, 0x72, 0xe7, 0xee, 0x33, 0xd3, 0x9f, 0x16]);
 pub const DHCP4_SERVICE_BINDING: Guid = Guid(0x9d9a_39d8, 0xbd42, 0x4a73, [0xa4, 0xd5, 0x8e, 0xe9, 0x4b, 0xe1, 0x13, 0x80]);
 pub const DHCP4: Guid = Guid(0x8a21_9718, 0x4ef5, 0x4761, [0x91, 0xc8, 0xc0, 0xf0, 0x4b, 0xda, 0x9e, 0x56]);
 pub const HTTP_SERVICE_BINDING: Guid = Guid(0xbdc8_e6af, 0xd9bc, 0x4379, [0xa7, 0x2a, 0xe0, 0xc4, 0xe7, 0x5d, 0xae, 0x1c]);
@@ -139,7 +142,7 @@ pub struct BootServices {
     pub create_event: unsafe extern "efiapi" fn(u32, usize, Option<EventNotify>, *mut c_void, *mut Event) -> Status,
     pub set_timer: unsafe extern "efiapi" fn(Event, u32, u64) -> Status,
     pub wait_for_event: unsafe extern "efiapi" fn(usize, *const Event, *mut usize) -> Status,
-    pub signal_event: usize,
+    pub signal_event: unsafe extern "efiapi" fn(Event) -> Status,
     pub close_event: unsafe extern "efiapi" fn(Event) -> Status,
     pub check_event: unsafe extern "efiapi" fn(Event) -> Status,
     pub install_protocol_interface: unsafe extern "efiapi" fn(*mut Handle, *const Guid, u32, *mut c_void) -> Status,
@@ -331,6 +334,93 @@ pub struct GraphicsOutput {
 pub struct ServiceBinding {
     pub create_child: unsafe extern "efiapi" fn(*mut ServiceBinding, *mut Handle) -> Status,
     pub destroy_child: unsafe extern "efiapi" fn(*mut ServiceBinding, Handle) -> Status,
+}
+
+/// `EFI_MANAGED_NETWORK_CONFIG_DATA`: the queues' timeouts in 100 ns, the Ethernet type to take, and what else.
+#[repr(C)]
+pub struct NetworkConfig {
+    pub received_queue_timeout: u32,
+    pub transmit_queue_timeout: u32,
+    pub protocol_type_filter: u16,
+    pub unicast: u8,
+    pub multicast: u8,
+    pub broadcast: u8,
+    pub promiscuous: u8,
+    pub flush_queues_on_reset: u8,
+    pub receive_timestamps: u8,
+    pub disable_background_polling: u8,
+}
+
+/// `EFI_SIMPLE_NETWORK_MODE`.
+#[repr(C)]
+pub struct NetworkMode {
+    pub numbers: [u32; 10],
+    pub multicast_filter: [[u8; 32]; 16],
+    pub current_address: [u8; 32],
+    pub broadcast_address: [u8; 32],
+    pub permanent_address: [u8; 32],
+    pub if_type: u8,
+    pub mac_address_changeable: u8,
+    pub multiple_tx_supported: u8,
+    pub media_present_supported: u8,
+    pub media_present: u8,
+}
+
+/// `EFI_MANAGED_NETWORK_COMPLETION_TOKEN`; `packet` is the received or the transmitted data.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NetworkToken {
+    pub event: Event,
+    pub status: Status,
+    pub packet: *mut c_void,
+}
+
+#[repr(C)]
+pub struct NetworkReceiveData {
+    pub timestamp: [u32; 4],
+    pub recycle_event: Event,
+    pub packet_length: u32,
+    pub header_length: u32,
+    pub address_length: u32,
+    pub data_length: u32,
+    pub broadcast: u8,
+    pub multicast: u8,
+    pub promiscuous: u8,
+    pub protocol: u16,
+    pub destination: *mut c_void,
+    pub source: *mut c_void,
+    pub media_header: *mut c_void,
+    pub packet_data: *mut c_void,
+}
+
+/// `EFI_MANAGED_NETWORK_TRANSMIT_DATA` with its one fragment.
+#[repr(C)]
+pub struct NetworkTransmitData {
+    pub destination: *mut c_void,
+    pub source: *mut c_void,
+    pub protocol: u16,
+    pub data_length: u32,
+    pub header_length: u16,
+    pub fragment_count: u16,
+    pub fragment: NetworkFragment,
+}
+
+#[repr(C)]
+pub struct NetworkFragment {
+    pub length: u32,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct ManagedNetwork {
+    pub get_mode_data: unsafe extern "efiapi" fn(*mut ManagedNetwork, *mut NetworkConfig, *mut NetworkMode) -> Status,
+    pub configure: unsafe extern "efiapi" fn(*mut ManagedNetwork, *const NetworkConfig) -> Status,
+    pub mcast_ip_to_mac: usize,
+    pub groups: unsafe extern "efiapi" fn(*mut ManagedNetwork, u8, *const [u8; 32]) -> Status,
+    pub transmit: unsafe extern "efiapi" fn(*mut ManagedNetwork, *mut NetworkToken) -> Status,
+    pub receive: unsafe extern "efiapi" fn(*mut ManagedNetwork, *mut NetworkToken) -> Status,
+    pub cancel: unsafe extern "efiapi" fn(*mut ManagedNetwork, *mut NetworkToken) -> Status,
+    pub poll: unsafe extern "efiapi" fn(*mut ManagedNetwork) -> Status,
 }
 
 #[repr(C)]

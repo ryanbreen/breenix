@@ -4,6 +4,7 @@ use core::ptr::{null, null_mut};
 
 use metal_efi::breenfs_files::{self, Reader, BLOCK, NODE};
 use metal_efi::files::{self, Root};
+use metal_efi::live_flash::Manifest;
 use metal_efi::live_sequence::{self, Media, Outcome};
 use metal_efi::say;
 use metal_efi::slot_store::{Esp, ImagePages};
@@ -48,12 +49,26 @@ unsafe fn system_disk(boot: &BootServices, root: &Root) -> Result<*mut BlockIo, 
     files::block_io(boot, found.ok_or(NOT_FOUND)?)
 }
 
-pub unsafe fn reconcile(boot: &BootServices, image: Handle, root: &Root, records: &mut Records) {
-    if let Err(status) = process(boot, image, root, records, false) {
-        say!("live flash refused ({:#x})", status);
+/// Say which flash is CURRENT. It needs no system partition.
+pub unsafe fn settle(boot: &BootServices, image: Handle, root: &Root, records: &mut Records) {
+    let settled = files::own_device(boot, image).and_then(|device| {
+        let esp = Esp::new(root, boot, device);
+        let settled = live_sequence::settle(&esp, records)?;
+        slots::collect(&esp, records);
+        Ok(settled)
+    });
+    match settled {
+        Ok(Some(m)) => promoted(&m),
+        Ok(None) => {}
+        Err(status) => say!("live flash refused ({:#x})", status),
     }
 }
 
+fn promoted(m: &Manifest) {
+    say!("live flash: promoted {} {}", ascii(&m.token), ascii(&m.commit));
+}
+
+/// Start a staged kernel that was not started yet. Returns only when there is none to start.
 pub unsafe fn start(
     boot: &BootServices,
     runtime: &RuntimeServices,
@@ -61,10 +76,10 @@ pub unsafe fn start(
     root: &Root,
     records: &mut Records,
 ) {
-    match process(boot, image, root, records, true) {
-        Ok(Some(mut trial)) => {
+    match take(boot, image, root, records) {
+        Ok(Some(mut new)) => {
             (boot.set_watchdog_timer)(300, 0, 0, null());
-            let status = trial.mount(boot).map_or_else(
+            let status = new.mount(boot).map_or_else(
                 |status| status,
                 |volume| metal_efi::bootdisk::start_bootloader(boot, image, volume, "kernel slot"),
             );
@@ -76,13 +91,12 @@ pub unsafe fn start(
     }
 }
 
-unsafe fn process<'boot>(
+unsafe fn take<'boot>(
     boot: &'boot BootServices,
     image: Handle,
     root: &Root,
     records: &mut Records,
-    try_new: bool,
-) -> Result<Option<TrialImage<'boot>>, Status> {
+) -> Result<Option<StagedImage<'boot>>, Status> {
     let io = match system_disk(boot, root) {
         Ok(io) => io,
         Err(NOT_FOUND) => return Ok(None),
@@ -126,39 +140,29 @@ unsafe fn process<'boot>(
     let fs = Reader::open(total, &mut scratch.0, memory, &mut read).map_err(refused)?;
     let mut media = FirmwareMedia { boot, fs };
     let esp = Esp::new(root, boot, files::own_device(boot, image)?);
-    let outcome = live_sequence::process(&esp, records, &mut media, try_new)?;
+    let outcome = live_sequence::take(&esp, records, &mut media)?;
     slots::collect(&esp, records);
-    match outcome {
-        Outcome::Trial(m, pages) => {
+    Ok(match outcome {
+        Outcome::New(m, pages) => {
+            // The lab takes the pair: what was tried, and that it is CURRENT.
             say!("live flash: trial {} {}", ascii(&m.token), ascii(&m.commit));
-            Ok(Some(pages))
-        }
-        Outcome::Promoted(m) => {
-            say!(
-                "live flash: promoted {} {}",
-                ascii(&m.token),
-                ascii(&m.commit)
-            );
-            Ok(None)
-        }
-        Outcome::Rollback(token) => {
-            say!("live flash: rollback {}", ascii(&token));
-            Ok(None)
+            promoted(&m);
+            Some(pages)
         }
         Outcome::StaleBase(token) => {
             say!("live flash: stale base for {}", ascii(&token));
-            Ok(None)
+            None
         }
-        Outcome::Current => Ok(None),
-    }
+        Outcome::Current => None,
+    })
 }
 
-struct TrialImage<'boot> {
+struct StagedImage<'boot> {
     pages: ImagePages<'boot>,
     volume: Option<*const u8>,
 }
 
-impl TrialImage<'_> {
+impl StagedImage<'_> {
     unsafe fn mount(&mut self, boot: &BootServices) -> Result<*const u8, Status> {
         if let Some(volume) = self.volume {
             return Ok(volume);
@@ -169,7 +173,7 @@ impl TrialImage<'_> {
     }
 }
 
-impl AsRef<[u8]> for TrialImage<'_> {
+impl AsRef<[u8]> for StagedImage<'_> {
     fn as_ref(&self) -> &[u8] {
         self.pages.as_ref()
     }
@@ -183,7 +187,7 @@ struct FirmwareMedia<'boot, 'fs, Read> {
 impl<'boot, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Media
     for FirmwareMedia<'boot, '_, Read>
 {
-    type Image = TrialImage<'boot>;
+    type Image = StagedImage<'boot>;
 
     fn read_record(&mut self, name: &[u8], bytes: &mut [u8]) -> Result<Option<usize>, Status> {
         let Ok(file) = self.fs.file(name) else {
@@ -210,7 +214,7 @@ impl<'boot, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Media
         self.fs
             .read_file(file, pages.page_bytes())
             .map_err(|_| VOLUME_CORRUPTED)?;
-        Ok(TrialImage {
+        Ok(StagedImage {
             pages,
             volume: None,
         })

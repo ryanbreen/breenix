@@ -14,6 +14,7 @@ pub struct Manifest {
     pub digest: [u8; 32],
     base: [u8; 32],
     root: Option<[u8; 26]>,
+    running: Option<[u8; 32]>,
 }
 
 fn hex(byte: u8) -> Option<u8> {
@@ -36,6 +37,15 @@ pub fn decode_hex<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
 pub fn token(text: &[u8]) -> Option<Token> {
     let bytes: Token = text.try_into().ok()?;
     bytes.iter().all(|&b| hex(b).is_some()).then_some(bytes)
+}
+
+/// A manifest as a slot record keeps it. Its `running` line has no use once the slots are written, and an earlier
+/// manager, which the firmware still offers, takes a record with that line for a broken one.
+pub fn for_record(text: &[u8]) -> &[u8] {
+    match text.windows(9).position(|part| part == b"\nrunning ") {
+        Some(end) => &text[..=end],
+        None => text,
+    }
 }
 
 impl Manifest {
@@ -69,8 +79,12 @@ impl Manifest {
         } else {
             None
         };
+        let running = match lines.next() {
+            Some(line) => Some(decode_hex(line.strip_prefix(b"running ")?)?),
+            None => None,
+        };
         if lines.next().is_some() { return None; }
-        Some(Self { token, commit, size, digest, base, root })
+        Some(Self { token, commit, size, digest, base, root, running })
     }
 
     pub fn root(&self) -> Option<&[u8]> {
@@ -81,20 +95,13 @@ impl Manifest {
         sha256(note) == self.base
     }
 
+    /// Whether the flash says that it was made while the slot with this note ran. One that says nothing was made
+    /// while CURRENT ran, or its tool could not tell.
+    pub fn names_running(&self, note: &[u8]) -> bool {
+        self.running == Some(sha256(note))
+    }
+
     pub fn verifies(&self, image: &[u8]) -> bool {
         image.len() == self.size && sha256(image) == self.digest
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Action { Current, Try, Promote }
-
-pub fn choose(pending: Option<Token>, attempted: Option<Token>, acknowledged: Option<Token>, retained: bool) -> Action {
-    if retained && attempted.is_some() && attempted == acknowledged {
-        Action::Promote
-    } else if pending.is_some() && pending != attempted {
-        Action::Try
-    } else {
-        Action::Current
     }
 }

@@ -160,6 +160,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
             .replace("#[cfg(feature = \"boot_tests\")]", "")
             .replace("super::post_resched_arm64", "post_resched_arm64")
             .replace("super::request_resched_arm64", "request_resched_arm64")
+            .replace("super::idle_looks_again", "idle_looks_again")
             .replace("super::retain_cpu_affine_test_thread", "retain_cpu_affine_test_thread")
             .replace("super::wake_inbox_advertised", "wake_inbox_advertised")
             .replace("super::ENQUEUE_OFFLINE_RECLAIMED", "ENQUEUE_OFFLINE_RECLAIMED"),

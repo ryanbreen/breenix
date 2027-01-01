@@ -8,8 +8,9 @@ publish = false
 autotests = false
 
 [package.metadata.breenix]
-# The paired manager supports version-2 live manifests and the matching delivery stub verifies its digest.
-manager-manifest-version = 2
+# What a live manifest may say to this manager: 2 is a root beside the kernel, 3 also the slot that ran. The
+# matching delivery stub verifies the manager's digest.
+manager-manifest-version = 3
 
 # The UEFI declarations and the pieces both applications use (docs/metal/README.md, "Delivery" and "Boot manager
 # and persistent install").

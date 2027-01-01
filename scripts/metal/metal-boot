@@ -274,7 +274,7 @@ STUB_FAILED_LINE = 'metal-stub: FAILED'
 MANAGER_STARTED = 'breenix-manager: started: '
 MANAGER_ANSWER = re.compile(r'breenix-manager: lab answered: (.*)')
 MANAGER_PERSISTENT_COUNTDOWN = re.compile(r'breenix-manager: menu: Starting (?:Breenix|the previous kernel|the ext2 rescue) in [0-9]+ s;')
-MANAGER_PERSISTENT_START = re.compile(r'breenix-manager: (?:installed configuration unavailable;|booting (?:current|previous|rescue) )')
+MANAGER_PERSISTENT_START = re.compile(r'breenix-manager: (?:installed configuration unavailable;|booting (?:current|previous|rescue) |live flash: trial )')
 MANAGER_PROBE_DONE = 'breenix-manager: probe complete'
 MANAGER_PANIC = 'breenix-manager: panic: '
 NO_BOOTABLE = 'no bootable device'
@@ -1216,16 +1216,16 @@ class Driver:
             installed = disk.get('liveManager') or {}
             if the_layout['version'] != 3 or not current.get('writableRoot') or slots.get('next'):
                 raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a writable format-3 CURRENT and empty NEXT')
-            if manager_build.get('manifestVersion') != 2 or manager_build.get('sourceCommit') != self.args.commit:
-                raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a version-2 manager built from the requested commit')
+            if manager_build.get('manifestVersion') not in (2, 3) or manager_build.get('sourceCommit') != self.args.commit:
+                raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a version-2 or version-3 manager built from the requested commit')
             installed_version = installed.get('manifestVersion', 1)
-            if installed_version == 2 and installed.get('sourceCommit') == self.args.commit:
+            if installed_version in (2, 3) and installed.get('sourceCommit') == self.args.commit:
                 raise Finish(m.EXIT_CANCELLED, 'the paired live manager from this commit is already installed')
-            if installed_version not in (1, 2) or (installed_version == 1 and manager_build['sha256'] == installed.get('sha256')):
+            if installed_version not in (1, 2, 3) or (installed_version == 1 and manager_build['sha256'] == installed.get('sha256')):
                 raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a different, supported manager build')
             config, request = metal_persist.manager_replacement_request(
                 scratch, the_layout, generation, manager, manager_build['sha256'])
-            self.persist = {'managerReplacement': True, 'sha256': manager_build['sha256'], 'manifestVersion': 2,
+            self.persist = {'managerReplacement': True, 'sha256': manager_build['sha256'], 'manifestVersion': manager_build['manifestVersion'],
                             'sourceCommit': manager_build['sourceCommit'], 'userland': generation}
             m.write_json(self.dir / 'persist.json', self.persist)
             return {'persist.cfg': config, 'persist.dat': request.data}, extracted
@@ -2274,25 +2274,37 @@ class Driver:
             return
         entry, commit = found.groups()
         requested = getattr(self.args, 'entry', None) or 'current'
+        slots = metal_persist.read_disk().get('slots', {})
+        slot = slots.get(entry) or {}
         if getattr(self.args, 'upgrade_parent', None):
             action = self.args.slot_action
             receipt = f'breenix-manager: slot {action}: current {commit}, previous '
             if (entry != requested or commit != self.args.commit
                     or not any(line.startswith(receipt) for line in self.slot_confirmations)):
                 raise Finish(m.EXIT_SHORT, 'the manager did not confirm the requested slot action and kernel')
-        if entry != requested and ('rescue' in (entry, requested) or getattr(self.args, 'ext2_reclaimed', None)):
+        if requested == 'rescue' != entry:
+            # The read-only rescue was asked for, and a kernel that writes to the disk starts.
             raise BootManagerAbort(line, observed_at)
-        slot = metal_persist.read_disk().get('slots', {}).get(entry, {})
         if self.migration_phase in ('rescue', 'return'):
             expected = 'previous' if self.migration_phase == 'rescue' else 'current'
             kind = 'rescue' if self.migration_phase == 'rescue' else 'cutover'
             if entry != expected or slot.get('migration') != kind or commit != slot.get('commit'):
                 raise BootManagerAbort(line, observed_at)
-        if slot.get('commit') != commit:
-            raise Finish(m.EXIT_SHORT, "the booted slot has no matching commit and definition")
+            requested = expected
+        wanted = (slots.get(requested) or {}).get('commit') or self.args.commit
+        other = entry != requested or commit != wanted
+        if other and not session(self.args):
+            raise Finish(m.EXIT_SHORT, f'asked for the {requested} slot, {wanted}, and the {entry} slot came up, {commit}')
         self.select_slot_definition(commit)
         run = m.read_json(self.dir / 'run.json', {})
         run.update(entry=entry, bootedCommit=commit)
+        run.pop('otherKernel', None)
+        if other:
+            # The operator chose it in the menu, or the one that was asked for did not load. Either way it runs now.
+            run['otherKernel'] = dict(entry=entry, commit=commit, askedEntry=requested, askedCommit=wanted)
+            self.event('other-kernel', observed_at=observed_at, **run['otherKernel'])
+            self.phase(f'ANOTHER KERNEL STARTS: the {entry} slot, {commit}. Asked for: the {requested} slot, {wanted}. '
+                       'The session goes on')
         m.write_json(self.dir / 'run.json', run)
         # A lab-selected previous entry is one-shot within this lease too.
         m.update_lease(self.id, entry='current')
@@ -2303,20 +2315,34 @@ class Driver:
 
     def select_slot_definition(self, commit):
         kept = m.STATE / 'persistent' / commit / 'definition'
-        if not kept.is_dir():
+        if not kept.is_dir() and not session(self.args):
             raise Finish(m.EXIT_SHORT, "the booted slot has no matching commit and definition")
         if self.args.commit != commit:
             # This line precedes the bootloader and kernel; use the selected kernel's contracts from here on.
-            shutil.rmtree(self.dir / 'definition')
-            shutil.copytree(kept, self.dir / 'definition')
+            shutil.rmtree(self.dir / 'definition', ignore_errors=True)
             self.args.commit = commit
             m.write_text(self.dir / 'commit', commit + '\n')
-            self.load_definition()
-            # The manager printed its own stages before this line; the reloaded lists count them.
-            for seen in self.stage_lines:
-                self.match_stages(seen)
+            if kept.is_dir():
+                shutil.copytree(kept, self.dir / 'definition')
+                self.load_definition()
+                # The manager printed its own stages before this line; the reloaded lists count them.
+                for seen in self.stage_lines:
+                    self.match_stages(seen)
+            else:
+                # Without a definition nothing scores this kernel by the contract of another.
+                self.event('slot-definition-missing', commit=commit)
         self.stage_lines.clear()
         self.buffer_stages = False
+
+    def record_flash(self, change, token, commit, observed_at):
+        """Bring disk.json up to what the manager says of a flash. A session goes on when the two do not fit."""
+        try:
+            change(m, token, commit)
+        except (KeyError, TypeError, ValueError) as error:
+            if not (persistent(self.args) and session(self.args)):
+                raise
+            self.event('slot-record-differs', observed_at=observed_at, commit=commit, why=str(error))
+            self.phase(f"The flashed kernel {commit} does not fit the lab's record of the slots. The session goes on")
 
     def match_stages(self, line):
         for stages in self.required_stages:
@@ -2418,13 +2444,14 @@ class Driver:
         if found := re.fullmatch(r'breenix-manager: live flash: (trial|promoted) ([0-9a-f]{32}) ([0-9a-f]{40})', line):
             operation, token, commit = found.groups()
             if operation == 'promoted':
-                metal_live_flash.promoted(m, token, commit)
+                self.record_flash(metal_live_flash.promoted, token, commit, observed_at)
                 self.event('live-flash-promoted', observed_at=observed_at, token=token, commit=commit)
             elif persistent(self.args) and session(self.args):
-                metal_live_flash.trial(m, token, commit)
+                self.record_flash(metal_live_flash.trial, token, commit, observed_at)
                 self.select_slot_definition(commit)
                 run = m.read_json(self.dir / 'run.json', {})
                 run.update(entry='trial', bootedCommit=commit, liveFlash=token)
+                run.pop('otherKernel', None)
                 m.write_json(self.dir / 'run.json', run)
                 self.seen.update(('manager-slot', 'live-flash-trial'))
                 self.event('live-flash-trial', observed_at=observed_at, token=token, commit=commit)
@@ -2814,13 +2841,16 @@ class Driver:
         deadline after that, a check boot its mode deadline."""
         active = metal_live_flash.pending_pair(m, self.id) if session(self.args) else None
         if active:
-            # The deploy host owns the trial deadline and asks this lease to
-            # reset it. Keep the driver around until that decision, bounded by
-            # the attempt's age. The lease ceiling below still applies.
+            # The deploy host says what came of it. Keep the driver around until
+            # then, bounded by the attempt's age. The lease ceiling below still applies.
             if self.lease_ceiling is None or m.now() < self.lease_ceiling:
                 return
         if self.requested_reset_at is not None and m.now() - self.requested_reset_at > 600:
-            raise Finish(m.EXIT_HUNG, 'requested reboot did not return to SSH', hung=True)
+            # Only a session gets here. Somebody can be in the menu, or the kernel can be a bad one: both are theirs.
+            self.requested_reset_at = None
+            self.seen.discard('live-flash-reset')
+            self.event('requested-reboot-overdue')
+            self.phase('No SSH service 600 s after the restart. The machine stays on, and the session goes on')
         if getattr(self.args, 'upgrade_parent', None) or self.migration_phase in metal_migration.VERIFY_PHASES:
             self.maybe_complete(m.now(), self.since_power())
             if self.t0 is not None and self.since_power() >= 600:
@@ -3039,8 +3069,6 @@ class Driver:
             self.checkpoint()
             self.check_power_cut_deadline()
             self.pump_serial()
-            if persistent(self.args) and session(self.args):
-                self.paired_reset()
             self.pump_http()
             self.pump_bmc()
             if m.now() - last_console_check >= 1:
@@ -3055,32 +3083,6 @@ class Driver:
                 self.phase_name = 'download'
             self.check_deadlines()
             time.sleep(0.25)
-
-    def paired_reset(self):
-        path = self.dir / 'paired-reset.json'
-        request = m.read_json(path)
-        if not request:
-            return
-        path.unlink()
-        token = request.get('token', '')
-        if (not metal_live_flash.TOKEN.fullmatch(token)
-                or not metal_live_flash.pending_pair(m, self.id, token)
-                or not 0 <= m.now() - request.get('requestedAt', 0) <= 120):
-            return
-        self.event('paired-reset-requested', token=token)
-        if not self.power_off(hung=True):
-            raise Finish(m.EXIT_INCOMPLETE, 'paired rollback could not power off the persistent lease')
-        self.kernel_started = None
-        self.manager_started = None
-        self.shutdown_action = None
-        self.fatal_at = None
-        self.power_seen_on = False
-        self.clean_mounts.clear()
-        self.seen.difference_update(('bootloader', 'manager-slot', 'live-flash-trial', 'live-flash-reset'))
-        with self.bmc_lock:
-            self.bmc_events = []
-        self.power_on()
-        self.requested_reset_at = m.now()
 
     def check_power_cut_deadline(self):
         if self.power_cut is not None and (seconds := self.power_cut['afterSeconds']) is not None:
@@ -3641,9 +3643,6 @@ def main():
                        help='a test payload served with this type instead of its form\'s own')
         p.add_argument('--serve-as', choices=('boot.iso', 'boot.efi'),
                        help='answer the fixed URI with a redirect to this name beside it, and serve the file there')
-    p = sub.add_parser('paired-reset')
-    p.add_argument('id')
-    p.add_argument('token')
     p = sub.add_parser('stop')
     p.add_argument('id')
     p = sub.add_parser('inputs-ready')
@@ -3772,13 +3771,6 @@ def main():
         if not args.id or not re.fullmatch(r'\d{8}T\d{6}Z-metal', args.id):
             parser.error('run needs --id in the form YYYYMMDDTHHMMSSZ-metal')
         return Driver(args).run()
-    if args.command == 'paired-reset':
-        try:
-            metal_live_flash.request_reset(m, args.id, args.token)
-            return 0
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 1
     if args.command == 'stop':
         directory = m.boot_dir(args.id)
         if not directory.is_dir() or (directory / 'ended').exists():

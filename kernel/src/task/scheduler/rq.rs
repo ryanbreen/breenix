@@ -209,6 +209,12 @@ pub(super) fn owner(tid: u64) -> Option<usize> {
 /// threads it has to run (its queue, plus the thread it runs unless that is
 /// its idle thread), whether it runs its idle thread, and the tick it last
 /// entered the scheduler at. Placement reads them without locks.
+///
+/// A reader can find the values from before a thread that the lock's holder,
+/// this CPU included, has just queued. Placement then chooses less well, and a
+/// CPU that looks for work finds none, which costs no wake: the CPU with the
+/// thread is asked to run it. Whoever decides not to ask, because the queue is
+/// empty, must have released the lock first (`work_waits_on`).
 pub(super) static CPU_LOAD: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 pub(super) static CPU_IDLE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 pub(super) static CPU_LAST_SCHEDULE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -459,7 +465,7 @@ static DISPATCH_OWED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }
 
 #[cfg(target_arch = "aarch64")]
 fn kick_owed(cpu: usize) {
-    if DISPATCH_OWED[cpu].load(Ordering::SeqCst) {
+    if DISPATCH_OWED[cpu].load(Ordering::SeqCst) && !super::idle_looks_again(cpu) {
         request_resched(cpu);
     }
 }
@@ -942,12 +948,6 @@ fn wake_target(source: &mut Held, tid: u64) -> Target {
             return Target::Hold(pin.cpu);
         }
         PINNED_HOLD_PEN_MIGRATED.fetch_add(1, Ordering::Relaxed);
-    }
-    // The loopback pump is for a packet that this CPU has just queued, and mostly delivers
-    // itself before the pump runs: here it takes a turn after that, and elsewhere another CPU
-    // would be woken to find nothing.
-    if tid == crate::net::loopback_pump_tid() {
-        return Target::Cpu(me, false);
     }
     Target::Cpu(least_loaded(me), false)
 }
@@ -1774,7 +1774,7 @@ pub(super) fn schedule(local: &mut Held) -> Option<(u64, u64)> {
     local.state().last_schedule_ticks = now;
     reclaim_stalled(local);
     apply_isr_wakeups(local);
-    if crate::net::loopback_queue_has_work() {
+    if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {
         let pump = crate::net::loopback_pump_tid();
         if pump != 0 {
             match wake(local, pump, Wake::Generic) {

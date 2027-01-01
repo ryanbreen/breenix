@@ -194,6 +194,68 @@ class PairedFlashTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'supported BreenFS incompatibility mask'):
                         self.prepare_paired(mask)
 
+    def test_the_kernel_that_ran_stays_previous_on_the_host_too(self):
+        import metal_persist
+        good = dict(commit='a' * 40, installedBy='0' * 32, userland=self.current)
+        state = {'disk': {'slots': {'current': good, 'previous': dict(commit='f' * 40, installedBy='9' * 32)}}}
+        m = SimpleNamespace(STATE=Path('/state'), locked=lambda _: contextlib.nullcontext(),
+                            read_json=lambda path: state.get(path.stem),
+                            write_json=lambda path, value: state.update({path.stem: value}))
+        def flashed(digit, commit, running, version=3, entry='current', answers=True):
+            # prepare's own part, with the slots of disk.json as they are.
+            token, slots = digit * 32, state['disk']['slots']
+            state['run'] = dict(entry=entry, bootedCommit=running)
+            context = dict(lease=self.current, manifestVersion=version, **slots)
+            build = self.prepared(context, state['run'], token, commit, running if answers else '')
+            state[token] = {key: value for key, value in build.items() if key not in ('image', 'baseNoteSha256')}
+            lines = self.flash['manifest'](token, build, 1).splitlines()
+            self.flash['promoted'](m, token, commit)
+            self.assertEqual(state['disk']['slots']['current']['installedBy'], token)
+            return lines[6:], state['disk']['slots']['previous']
+        named = [b'running ' + hashlib.sha256(metal_persist.slot_note('a' * 40, '0' * 32).encode()).hexdigest().encode()]
+        with patch.object(metal_persist, 'read_disk', lambda: state['disk']):
+            # N runs and each flash after it is bad: N stays, at the second and the third time too.
+            self.assertEqual(flashed('1', 'b' * 40, 'a' * 40), ([], good))
+            self.assertEqual(flashed('2', 'c' * 40, 'a' * 40, entry='previous'), (named, good))
+            self.assertEqual(flashed('3', 'd' * 40, 'a' * 40, entry='previous'), (named, good))
+            # N flashed once more: both slots have its commit, and the serial console says which of them runs.
+            self.assertEqual(flashed('4', 'a' * 40, 'a' * 40, entry='previous'), (named, good))
+            self.assertEqual(flashed('5', 'e' * 40, 'a' * 40, entry='previous'), (named, good))
+            # SSH does not say which kernel runs: the record of the session does.
+            self.assertEqual(flashed('8', '8' * 40, 'a' * 40, entry='previous', answers=False), (named, good))
+            # Neither says it: no flash, and nothing is written.
+            before = json.dumps(state['disk'])
+            with self.assertRaisesRegex(ValueError, 'which kernel runs.*Nothing was written'):
+                flashed('9', '9' * 40, '', answers=False)
+            self.assertEqual((json.dumps(state['disk']), '9' * 32 in state), (before, False))
+            # CURRENT runs, a kernel of neither slot runs, or the manager is an older one.
+            for digit, running, version in [('6', '8' * 40, 3), ('7', '7' * 40, 3), ('a', None, 2)]:
+                slots = dict(state['disk']['slots'])
+                running = slots['previous']['commit'] if running is None else running
+                self.assertEqual(flashed(digit, digit * 40, running, version), ([], slots['current']))
+
+    def test_a_lost_answer_about_the_running_kernel_is_asked_for_again(self):
+        answers = [b'', b'1-2-3\n', b'1-2-3\nBreenix version 1 commit=' + b'a' * 40 + b'\n']
+        for given, expected in [(answers, 'a' * 40), ([b''] * 3, '')]:
+            guest = Mock(side_effect=[subprocess.CompletedProcess([], 0, answer, b'') for answer in given])
+            with self.subTest(expected=expected), patch('time.sleep'):
+                self.assertEqual(self.flash['running_commit'](guest), expected)
+            self.assertEqual(guest.call_count, 3)
+
+    def prepared(self, context, session, token, commit, running):
+        import metal_image
+        import metal_persist
+        build = dict(profile='production', commit=commit, writablePersistentRoot=True)
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as mocks:
+            m = SimpleNamespace(STATE=Path(root), boot_dir=lambda id: Path(root) / 'boots' / id,
+                                read_json=lambda path: build if path.name == 'build.json' else session,
+                                write_json=lambda path, value: None)
+            mocks.enter_context(patch.dict(self.flash['prepare'].__globals__, site=lambda m: context))
+            mocks.enter_context(patch.object(metal_image, 'extract_esp', Mock(return_value={})))
+            mocks.enter_context(patch.multiple(metal_persist, layout=Mock(), slot_image=Mock(), store_definition=Mock(),
+                                               file_facts=Mock(return_value={'size': 99, 'sha256': '3' * 64})))
+            return self.flash['prepare'](m, self.trial, token, commit, context['lease'], '', running)
+
     def prepare_paired(self, mask):
         globals_ = self.flash['prepare'].__globals__
         import metal_image
@@ -228,7 +290,7 @@ class PairedFlashTest(unittest.TestCase):
                 for name, value in bindings.items():
                     mocks.enter_context(patch.object(module, name, value))
             build = self.flash['prepare'](Service(Path(root)), self.trial, self.token,
-                                          self.commit, self.current, '', paired=True)
+                                          self.commit, self.current, '', 'c' * 40, paired=True)
             self.assertEqual(metal_persist.slot_image.call_args.args[4], self.trial)
             self.assertTrue(metal_persist.slot_image.call_args.kwargs['writable_root'])
             self.assertEqual(build['previousRoot'], 'gen-' + self.current)
@@ -269,47 +331,56 @@ class PairedFlashTest(unittest.TestCase):
                 self.assertEqual(durable['manifest'], manifest)
             self.assertEqual(durable['committed'], (self.token + '\n').encode() if cut >= 5 else b'old-token\n')
 
-    def test_reset_request_is_bound_to_an_unacknowledged_persistent_lease(self):
-        class Service:
-            def __init__(self, root, lease):
-                self.STATE = root
-                self.lease = lease
+    def test_it_says_which_kernel_came_up_or_that_none_answers(self):
+        flash = self.flash['what_came_up'].__globals__
+        base, token = 'c' * 40, self.token
+        start = 'breenix-manager: started: test\n'
+        silent = 'breenix-manager: lab answered: nothing (DHCP gave no address)\n'
+        new = f'breenix-manager: live flash: trial {token} {self.commit}\n' \
+              f'breenix-manager: live flash: promoted {token} {self.commit}\n'
+        again = f'breenix-manager: live flash: promoted {token} {self.commit}\n' \
+                f'breenix-manager: booting current {self.commit}\n'
+        old = f'breenix-manager: booting current {base}\n'
+        refused = 'breenix-manager: live flash refused (0x800000000000000a); booting CURRENT\n'
+        init = '[init] log boot-id=4-5-6\n'
+        version = lambda commit: f'Breenix version 1 (kernel) (rustc) #1 commit={commit}\n'
+        up = lambda commit: '4-5-6\n' + version(commit)
+        for name, serial, ssh, outcome, said in [
+                ('new', start + new + init, up(self.commit), ('new', self.commit, '4-5-6'), 'new kernel up'),
+                ('new without the lab', start + silent + new + init, up(self.commit), ('new', self.commit, '4-5-6'), 'nothing'),
+                ('its second start', start + new + start + again + init, up(self.commit), ('new', self.commit, '4-5-6'), ''),
+                ('old, an older manager', start + silent + old + init, up(base), ('old', base, '4-5-6'), 'DHCP gave no address'),
+                ('old, refused', start + refused + old + init, up(base), ('old', base, '4-5-6'), 'refused (0x8'),
+                ('a stale new line', start + new + start + old + init, up(base), ('old', base, '4-5-6'), ''),
+                ('new, no serial', '', up(self.commit), ('new', self.commit, '4-5-6'), ''),
+                ('old, no serial', '', up(base), ('old', base, '4-5-6'), ''),
+                ('another kernel than the serial says', start + new + init, up(base), None,
+                 f'started {self.commit}, and the running kernel says that it is {base}'),
+                ('another, and no start of init on the serial', start + new, up(base), None,
+                 f'started {self.commit}, and the running kernel says that it is {base}'),
+                ('new, and no start of init on the serial', start + new, up(self.commit),
+                 ('new', self.commit, '4-5-6'), 'new kernel up'),
+                ('not restarted', '', '1-2-3\n' + version(base), None, 'shows no choice'),
+                ('new and silent', start + new + init, '', None, 'chose the new kernel'),
+                ('old and silent', start + refused + old, '', None, 'chose the old kernel, ' + base + ' (live flash refused'),
+                ('off', '', '', None, 'shows no choice')]:
+            clock = iter(range(0, 10_000, 2))
+            guest = lambda script, **_: subprocess.CompletedProcess([], 0, ssh.encode(), b'')
+            output = io.StringIO()
+            with self.subTest(name), contextlib.redirect_stdout(output), \
+                    patch('time.monotonic', lambda: next(clock)), patch('time.sleep'):
+                wait = lambda: self.flash['what_came_up'](guest, lambda: serial, token, self.commit, '1-2-3')
+                if outcome:
+                    self.assertEqual(wait(), outcome)
+                    self.assertIn(said, output.getvalue())
+                else:
+                    with self.assertRaisesRegex(ValueError, 'no answer by SSH|the serial console says') as error:
+                        wait()
+                    self.assertNotIn('kernel up', output.getvalue())
+                    self.assertIn(said, str(error.exception))
+                    self.assertLessEqual(next(clock), (flash['UP'] if serial else flash['CHOICE']) + 10)
 
-            def locked(self, name):
-                return contextlib.nullcontext()
-
-            def read_lease(self):
-                return self.lease
-
-            def read_json(self, path):
-                return json.loads(path.read_text()) if path.is_file() else None
-
-            def write_json(self, path, value):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(value))
-
-            def boot_dir(self, id):
-                return self.STATE / 'boots' / id
-
-            def now(self):
-                return 100
-
-        with tempfile.TemporaryDirectory() as root:
-            service = Service(Path(root), dict(id=self.current, state='powered', kind='persistent'))
-            record = self.flash['record_path'](service, self.token)
-            entry = dict(lease=self.current, paired=True, status='trial', armedAt=10)
-            service.write_json(record, entry)
-            request = self.flash['request_reset']
-            with self.assertRaises(ValueError):
-                request(service, self.previous, self.token)
-            request(service, self.current, self.token)
-            self.assertEqual(service.read_json(service.boot_dir(self.current) / 'paired-reset.json')['token'],
-                             self.token)
-            service.write_json(record, dict(entry, status='acknowledged'))
-            with self.assertRaises(ValueError):
-                request(service, self.current, self.token)
-
-    def test_a_failed_check_rolls_back_and_a_silent_trial_is_left_running(self):
+    def test_a_pair_that_fails_its_check_or_is_silent_stays_as_it_is(self):
         flash = self.flash['run_paired'].__globals__
         current = 'gen-' + self.current
         prior_commit = 'c' * 40
@@ -318,16 +389,15 @@ class PairedFlashTest(unittest.TestCase):
         context = dict(lease=self.current, retainedRoots=[current], manifestVersion=2)
         trial_serial = (f'breenix-manager: started: test\n'
                         f'breenix-manager: live flash: trial {self.token} {self.commit}\n'
+                        f'breenix-manager: live flash: promoted {self.token} {self.commit}\n'
                         '[init] log boot-id=4-5-6\n')
         rollback_serial = (f'breenix-manager: started: test\n'
                            f'breenix-manager: live flash: rollback {self.token}\n'
                            f'breenix-manager: booting current {prior_commit}\n'
                            '[init] log boot-id=7-8-9\n')
-        # answers: SSH answers from a wrong root, so the host reboots it back to CURRENT.
-        # silent: SSH never answers, so the machine is left as it is, with no reset and no receipt.
-        # unaided: the candidate did not start and the manager returned to CURRENT itself.
-        cases = [('answers', ['guarded-reboot'], True), ('silent', [], False), ('unaided', [], True)]
-        for mode, steps, receipted in cases:
+        # answers: SSH answers from a wrong root. silent: SSH never answers. Neither restarts the machine.
+        # unaided: an older manager went back to the kernel before the flash by itself.
+        for mode, receipted in [('answers', False), ('silent', False), ('unaided', True)]:
             events = []
             phase = 'current'
             serial = ''
@@ -346,21 +416,17 @@ class PairedFlashTest(unittest.TestCase):
                         serial = trial_serial
                         events.append('initial-reboot')
                     else:
-                        self.assertIn('= 4-5-6', script)
-                        phase = 'rollback'
-                        serial += rollback_serial
-                        events.append('guarded-reboot')
-                return subprocess.CompletedProcess([], 0, b'', b'')
+                        self.fail('a second restart')
+                answer = b''
+                if script.endswith('/proc/version') and not (phase == 'trial' and mode == 'silent'):
+                    answer = {'current': b'1-2-3\n', 'trial': b'4-5-6\n'}.get(phase, b'7-8-9\n')
+                return subprocess.CompletedProcess([], 0, answer, b'')
 
             guest.install_uploader = lambda data: None
 
             def facts(_):
                 nonlocal observed_ssh, phase, serial
                 if phase == 'post':
-                    # The machine is in POST: this attempt gets no answer.
-                    phase = 'rollback'
-                    return None
-                if phase == 'rollback':
                     observed_ssh = True
                     return '7-8-9', current, 'rw'
                 if phase == 'trial':
@@ -377,10 +443,6 @@ class PairedFlashTest(unittest.TestCase):
                         value = json.dumps(context if command == 'site' else build).encode()
                     elif command == 'installer':
                         value = b'tool'
-                    elif command == 'paired-reset':
-                        events.append('lease-reset')
-                        phase = 'rollback'
-                        serial += rollback_serial
                 elif words[0] == 'stat':
                     value = b'0'
                 elif words[0] == 'test':
@@ -411,10 +473,9 @@ class PairedFlashTest(unittest.TestCase):
                     'tempfile_image': lambda *args: contextlib.nullcontext(None),
                     # The toolchain carry has its own test below.
                     'box_toolchain': lambda *args: None,
-                    'DEADLINE': 20,
                 }
                 mocks.enter_context(patch.dict(flash, patched))
-                for key, value in [('monotonic', Mock(side_effect=range(100))),
+                for key, value in [('monotonic', Mock(side_effect=range(1000))),
                                    ('time', Mock(side_effect=range(1000, 1100))),
                                    ('strftime', Mock(return_value=self.trial.removesuffix('-metal'))),
                                    ('sleep', Mock())]:
@@ -422,7 +483,7 @@ class PairedFlashTest(unittest.TestCase):
                 mocks.enter_context(patch('secrets.token_hex', return_value=self.token))
                 mocks.enter_context(patch('pathlib.Path.home', return_value=Path(root)))
                 self.assertEqual(self.flash['run_paired'](runner, args), 1)
-                self.assertEqual(events, ['initial-reboot', *steps, *(['receipt'] if receipted else [])])
+                self.assertEqual(events, ['initial-reboot', *(['receipt'] if receipted else [])])
                 self.assertNotIn('committed', [call.args[1] for call in writer.call_args_list])
                 for receipt in receipts:
                     self.assertEqual(receipt['tool'], hashlib.sha256(b'tool').hexdigest())
@@ -430,26 +491,6 @@ class PairedFlashTest(unittest.TestCase):
                     self.assertEqual(receipt['reclaimed'], ['gen-' + self.previous])
                     # remote-upgrade reclamation compares what each deploy kept.
                     self.assertEqual(receipt['retainedRoots'], [current])
-
-    def test_forced_rollback_waits_for_both_halves_of_the_old_pair(self):
-        rollback = (
-            'breenix-manager: started: test\n'
-            f'breenix-manager: live flash: rollback {self.token}\n'
-            f'breenix-manager: booting current {self.commit}\n'
-            '[init] log boot-id=7-8-9\n'
-        )
-        facts = Mock(side_effect=[('7-8-9', 'gen-' + self.trial, 'rw'),
-                                  ('7-8-9', 'gen-' + self.current, 'rw')])
-        read_serial = Mock(side_effect=['', rollback, rollback])
-        reboot = Mock()
-        reset = Mock()
-        with patch('time.monotonic', side_effect=range(30)), patch('time.sleep'):
-            self.assertEqual(self.flash['force_rollback'](
-                self.token, '1-2-3', '4-5-6', self.commit, 'gen-' + self.current,
-                read_serial, facts, reboot, reset), '7-8-9')
-        self.assertEqual(facts.call_count, 2)
-        reboot.assert_called_once_with('4-5-6')
-        reset.assert_not_called()
 
 
 class FlashPathTest(unittest.TestCase):

@@ -8,6 +8,8 @@ pub mod com1 {
 macro_rules! say {
     ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
 }
+#[path = "../../scripts/metal/efi-stub/src/answer.rs"]
+pub mod answer;
 #[path = "../../scripts/metal/efi-stub/src/bootdisk.rs"]
 pub mod bootdisk;
 #[path = "../../scripts/metal/efi-stub/src/breenfs_files.rs"]

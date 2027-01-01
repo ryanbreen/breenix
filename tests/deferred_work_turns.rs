@@ -37,6 +37,10 @@ impl<T> Once<T> {
     }
 }
 
+fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 mod per_cpu {
     use super::{arch_impl::context_count::DEFERRED_RUNNING, COUNT, POSTED, SeqCst};
     #[cfg(target_arch = "x86_64")]
@@ -141,7 +145,7 @@ mod task {
     pub mod deferred_work;
 }
 
-use task::deferred_work::{post_deferred, run_deferred, set_deferred_handler, start_deferred_workers, DeferredKind, TURNS};
+use task::deferred_work::{post_deferred, run_deferred, set_deferred_handler, start_deferred_workers, withdraw, withdrawable, DeferredKind, TURNS};
 
 /// The kinds in the order in which they ran.
 static RAN: Mutex<Vec<DeferredKind>> = Mutex::new(Vec::new());
@@ -235,6 +239,38 @@ fn a_post_just_after_the_last_run_is_not_left() {
     post_deferred(DeferredKind::Timer);
     assert!(run_deferred());
     assert_eq!(*RAN.lock().unwrap(), [DeferredKind::Timer, DeferredKind::UsbWake]);
+    assert_eq!(POSTED.load(SeqCst), 0);
+}
+
+/// A sender takes back the run for the packets that it delivered itself, and no other.
+#[test]
+fn a_run_is_taken_back_only_when_nothing_else_wants_it() {
+    let _alone = start();
+    let (own, device) = (|| withdrawable(|| post_deferred(DeferredKind::NetRx)), || post_deferred(DeferredKind::NetRx));
+    let runs = |left: fn() -> bool| {
+        withdraw(left);
+        RAN.lock().unwrap().clear();
+        run_deferred();
+        ran(DeferredKind::NetRx)
+    };
+    own();
+    assert_eq!(runs(|| false), 0);
+    own();
+    assert_eq!(runs(|| true), 1, "packets are left");
+    device();
+    own();
+    assert_eq!(runs(|| false), 1, "the card's packets came first");
+    own();
+    device();
+    assert_eq!(runs(|| false), 1, "the card's packets came after");
+    own();
+    let interrupted = || {
+        post_deferred(DeferredKind::NetRx);
+        false
+    };
+    assert_eq!(runs(interrupted), 1, "the card's packets came while the run was taken back");
+    own();
+    assert_eq!(runs(|| false), 0, "a run leaves no mark behind");
     assert_eq!(POSTED.load(SeqCst), 0);
 }
 

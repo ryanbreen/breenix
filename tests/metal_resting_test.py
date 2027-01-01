@@ -227,19 +227,44 @@ class OneShotTest(unittest.TestCase):
         driver.on_slot_boot('breenix-manager: booting current ' + current, 2)
         self.assertEqual(m.read_json(driver.dir / 'run.json')['bootedCommit'], current)
 
-    def test_explicit_current_still_rejects_previous_on_reboot(self):
+    def test_a_kernel_that_the_session_did_not_ask_for_never_ends_it(self):
         driver = self.driver
         driver.args.payload = 'persistent'
         driver.args.entry = 'current'
         driver.args.ext2_reclaimed = True
-        driver.args.commit = commit = 'a' * 40
-        metal_persist.update_disk(slots={'current': {'commit': commit}, 'previous': {'commit': commit}})
-        (m.STATE / 'persistent' / commit / 'definition').mkdir(parents=True)
+        current, previous, unknown = 'a' * 40, 'b' * 40, 'c' * 40
+        driver.args.commit = current
+        metal_persist.update_disk(slots={'current': {'commit': current}, 'previous': {'commit': previous}})
+        for commit in (current, previous):
+            (m.STATE / 'persistent' / commit / 'definition').mkdir(parents=True)
         m.write_json(m.STATE / m.LEASE, dict(id=driver.id, kind='persistent', entry='current'))
-        driver.on_slot_boot('breenix-manager: booting current ' + commit, 1)
-        with self.assertRaises(existing.boot.BootManagerAbort):
-            driver.on_slot_boot('breenix-manager: booting previous ' + commit, 2)
-
+        start = lambda slot, commit: driver.on_manager_line(f'breenix-manager: booting {slot} {commit}', 1, 1)
+        run = lambda: m.read_json(driver.dir / 'run.json')
+        start('current', current)
+        self.assertNotIn('otherKernel', run())
+        # The menu, a slot that the lab's record does not know, and a kernel without a kept definition.
+        for slot, commit in (('previous', previous), ('current', unknown), ('previous', unknown), ('rescue', unknown)):
+            with self.subTest(slot=slot, commit=commit):
+                start(slot, commit)
+                self.assertEqual((run()['entry'], run()['bootedCommit']), (slot, commit))
+                self.assertEqual(run()['otherKernel'], dict(entry=slot, commit=commit, askedEntry='current',
+                                                            askedCommit=current))
+                said = driver.phase.call_args.args[0]
+                self.assertIn(f'the {slot} slot, {commit}. Asked for: the current slot, {current}', said)
+                self.assertIn('manager-slot', driver.seen)
+        # A flash of which the lab has no record.
+        for stage in ('trial', 'promoted'):
+            driver.on_manager_line(f'breenix-manager: live flash: {stage} {"1" * 32} {unknown}', 1, 1)
+        self.assertEqual(run()['entry'], 'trial')
+        start('current', current)
+        self.assertNotIn('otherKernel', run())
+        self.assertEqual(driver.args.commit, current)
+        # A check boot waits for one kernel, and ends with both names as its error.
+        driver.args.verify = True
+        with self.assertRaisesRegex(existing.boot.Finish, f'current slot, {current}, and the previous slot came up, '
+                                                          f'{previous}') as ended:
+            start('previous', previous)
+        self.assertNotIsInstance(ended.exception, existing.boot.BootManagerAbort)
 
 
 class InitialSSHTest(unittest.TestCase):

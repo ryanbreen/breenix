@@ -211,8 +211,8 @@ def inner(args):
         source_commit = git('rev-parse', 'HEAD', cwd=clone)
         package = tomllib.loads(manifest.read_text()).get('package', {}) if manifest.is_file() else {}
         version = package.get('metadata', {}).get('breenix', {}).get('manager-manifest-version')
-        if source_commit != args.sha or version != 2:
-            print('[metal-build] the requested commit must declare a version-2 replacement manager', flush=True)
+        if source_commit != args.sha or version not in (2, 3):
+            print('[metal-build] the requested commit must declare a version-2 or version-3 replacement manager', flush=True)
             return 1
         manager_provenance = {'sourceCommit': source_commit, 'manifestVersion': version}
     require_legacy(clone, out, tmp, clone / 'testdata/ext2.img', clone / 'userspace/programs',

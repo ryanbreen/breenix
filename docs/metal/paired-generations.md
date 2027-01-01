@@ -35,7 +35,7 @@ state, one new ioctl and one new mount source.
 | Booting a named root | intent line `userland <id>` (intent.rs:94) → `prepare_mounts` gives it to the writable BreenFS `/` (vfs/boot.rs:105) → `mount_cutover` mounts `gen-<id>` with `mount_persistent_cached` (vfs/boot.rs:167, vfs.rs:1745) | Present. One writer serves the booted root and the default tree (root 1). The shared binds `/etc /var /opt /srv /tmp /run` come from `/.breenix-shared` and `/root` from the default tree. `/proc/mounts` shows `/` with source `gen-<id>`. |
 | Reading a non-booted root on the live writer | `GenerationView` (vfs.rs:4463), `Files::with_read_root` (ops.rs:817) | Present, read-only: its mutation entry points return `EROFS`. |
 | Pairing kernel and root | The slot image's `ramdisk` intent names `userland <id>` (`metal_persist.slot_image`, metal_persist.py:252). The installer's header states the rule: no independently mutable pointer can pair a kernel with the wrong userland (persistent_install.rs:1-3). | Present. CURRENT, PREVIOUS, NEXT and TRY each carry their root's name inside the image, and the image's SHA-256 seals it. |
-| One-reboot kernel flash | `metal_live_flash.py`; the manager's `live_sequence::process` (live_sequence.rs); records in `/root/.breenix-flash` on the default tree, read by the manager's BreenFS reader (`breenfs_files.rs`) | Present (#3247). It reuses CURRENT's userland ID (metal_live_flash.py:100), so both slots name the same root. |
+| One-reboot kernel flash | `metal_live_flash.py`; the manager's `live_sequence::take` (live_sequence.rs); records in `/root/.breenix-flash` on the default tree, read by the manager's BreenFS reader (`breenfs_files.rs`) | Present (#3247). It reuses CURRENT's userland ID (metal_live_flash.py:100), so both slots name the same root. |
 | Generation install from a clone | `Upgrade::install` (persistent_install/breenfs.rs:70) | Present, but only on the netbooted install path. A test root holds the new tree, `/migrate/system` is the only writer, and the installer remounts that volume with `root=` (breenfs.rs:244). It clones CURRENT, moves the old tree aside inside the clone, copies `bin sbin usr`, carries local changes (`local.rs`), then renames `<id>.new` to `gen-<id>`. Its copy list is `bin sbin usr`, without `/lib`. |
 | Local-change detection | `.breenix-image` baseline (`local::record`, local.rs:91), `LocalFiles::inspect` and `apply` | Present. If the new image owns a path that was changed on the box, the new image takes the live path and the on-box version is kept under `.breenix-carried/<previous>/` with set-ID bits cleared (local.rs:218-268). |
 | Devbox toolchain | `/opt/breenix/rust/<id>/` and `/opt/breenix/rust/CURRENT` (scripts/devbox/README.md); runtime in `/lib` | `/opt` is shared state. A root rollback therefore leaves `CURRENT` naming the new toolchain. |
@@ -70,10 +70,9 @@ state, one new ioctl and one new mount source.
     `metal_live_flash.promoted`), so they describe the ESP as the manager last reported it;
   - the root of each live-flash attempt whose promotion or rollback the host has not yet read from the serial.
 
-  An acknowledged trial is not assumed to promote. `live_sequence::promote` returns without promoting when the
-  base note no longer matches, when a foreign `NEXT` is staged, or when `TRY.IMG` is missing, and `process` then
-  reports `Outcome::Current` with the old slots in place. So while a committed trial runs unpromoted, the retained
-  set holds the trial, the physical CURRENT and the physical PREVIOUS: three roots, not two.
+  A flash is not assumed to be taken. `live_sequence::take` leaves the slots as they are when the base note no longer
+  matches or a foreign `NEXT` is staged. So until the host reads what became of it, the retained set holds the new
+  root, the physical CURRENT, and the physical PREVIOUS: three roots, not two.
 
 ## 3. Kernel and BreenFS additions (PR A)
 
@@ -453,6 +452,10 @@ name, `gen-<id>`. Before writing the trial image, a manager that reads version 2
 Any mismatch is `live flash refused` and the manager boots CURRENT. Version 1 manifests (kernel-only flashes) keep
 today's behavior.
 
+**Manager version 3** also takes a last line in either form, `running <digest>`, which names PREVIOUS by the SHA-256
+of its slot note when the flash was made while PREVIOUS ran (README, "Slot actions"). The slot record (5.1) keeps the
+manifest without it, as every earlier manager reads it.
+
 **Size.** A version 1 manifest is at most 230 bytes: the 16-byte header, a 33-byte token line, a 41-byte commit
 line, a size line of at most 10 bytes (`MAX_IMAGE` is 536,870,912, nine digits), and two 65-byte digest lines. The
 root line adds 27 bytes (`gen-` plus the 22-character ID plus a newline), so version 2 is 256 bytes for an image
@@ -462,13 +465,13 @@ for both sizes. It reads `LIVE.ID` into 256 bytes, which cannot hold the 257-byt
 buffers, and the record's attempt field (5.1), from one constant `MANIFEST_MAX = 512`, and each read fails rather
 than truncating when a file is longer than its buffer. The host writes version 2 only when the installed manager supports it (`disk.json` records the
 manager commit that `--replace-manager` installed). Until then, the root is named only through the image's intent.
-A missing root then costs one failed trial, ended by the 600 s deadline, instead of a refusal before the trial.
+A missing root then costs one failed start instead of a refusal before it.
 
 The host publishes `kernel.img` with `bput`, then the manifest, which arms the attempt. Then it reboots once
 (#3247's sequence, metal_live_flash.py:236-243). The reboot command carries the pending-key check as its guard,
 beside the boot-ID guard (`test` that `/var/lib/accounts/pending/` is empty `&& sudo -n /sbin/reboot`), so a key
-staged after publish stops the reboot, and the host runs `paired abort`. The manager writes the immutable trial image, publishes the slot record (5.1), and boots the trial.
-The trial kernel mounts `gen-<id>` read-write with the default tree, the shared binds and `/home`, exactly as a
+staged after publish stops the reboot, and the host runs `paired abort`. The manager writes the immutable image, publishes the slot record that makes it CURRENT (5.1), and boots it.
+The new kernel mounts `gen-<id>` read-write with the default tree, the shared binds, and `/home`, exactly as a
 persistent boot does today.
 
 ### 4.8 The installer that runs
@@ -489,35 +492,29 @@ as a static program for the box's architecture:
 
 The tool needs only the kernel's existing syscalls and the BreenFS ioctls of PR A, so it runs on the running and
 the trial kernel alike. If it cannot run on the trial (an ABI the trial kernel refuses), the cold verify fails,
-`committed` is not written, and the pair rolls back (section 5). The payload's own `/sbin/persistent-install` is
+`committed` is not written, and the deploy fails (section 5). The payload's own `/sbin/persistent-install` is
 installed as payload, like any other file, and the deploy does not run it. A tool directory that no retained
 deploy record names is removed by `paired reclaim`.
 
-## 5. Try once, commit, roll back
+## 5. Start, check, and the way back
 
-**Commit.** After the reboot, the host's existing check (PID 1 is `/sbin/init`, a new boot ID,
-metal_live_flash.py:246-263) gains three conditions:
+**Start.** The manager makes the pair CURRENT in the one record write that also notes the attempt, and then starts it.
+It waits for no receipt, and the old CURRENT, still naming the old root, is PREVIOUS from then on. A reset or a power
+cut later starts the same pair again. No older pair is started by itself.
+
+**Check.** After the reboot, the host's existing check (PID 1 is `/sbin/init`, a new boot ID)
+gains three conditions:
 - `/proc/mounts` shows `/` as source `gen-<id>`, `rw`;
 - `/usr/share/factory/generation` reads `<id>`;
 - `sudo -n <tool> paired verify <id> --booted`, run with the staged tool (4.8), returns the inventory digest. This is the cold readback after a reboot.
 
 Only then does the host publish `committed` (the token) with `bput` to `/root/.breenix-flash`. That boot stays up
-as the persistent session. The manager's next startup promotes the trial to CURRENT, and the old CURRENT, still
-naming the old root, becomes PREVIOUS. `live-flash.json` gains `root`, `previousRoot`, `inventorySha256`,
+as the persistent session. `etc-reconcile` waits for the receipt (below), and so does a manager before this one, which
+kept the pair as a trial until then. `live-flash.json` gains `root`, `previousRoot`, `inventorySha256`,
 `carried` (the on-box changes moved aside), `deletedOnBox` (managed paths deleted on the box) and `onBox` (the on-box paths kept).
 
-**Rollback.** If a reset, a power cut, or a loader that returns ends the trial before `committed` is durable, the
-next boot finds an unacknowledged attempt, and the manager boots CURRENT, which names the old root
-(`Outcome::Rollback`, live_sequence.rs). The failed generation stays as a reclaimable root.
-
-A trial that does not answer SSH within 600 s is left as it is. The deploy fails and says so, and CURRENT boots at
-the next reset. A trial that answers SSH but fails the commit check takes `force_rollback`:
-`sudo -n /sbin/reboot` under the boot-ID guard the flash already uses, or a reset of the persistent lease through
-metal-boot's own power control if no new manager start appears on the serial within 120 s. The host then waits for
-the manager's `live flash: rollback <token>` and `booting current <commit>` lines and SSH on the old pair, and
-writes the receipt `result=rolled-back`. If that also fails, the tool reports the box as needing the recovery
-route and stops.
-
+A pair that answers SSH and fails the check stays up, and so does one that does not answer. The deploy says which, and
+fails. One flashes again, or goes back by hand: the previous pair is in the boot menu, and
 `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS, both kernel and root, as it does today.
 
 **What rollback restores, and what it does not.**
@@ -529,7 +526,7 @@ route and stops.
   `/etc/ssh/sshd_config`: sshd reads no stage, and with that file the sshd of CURRENT lets nobody in whom it kept
   out before. It stages
   the factory files the trial would install, replace or put beside a local edit under `/run/breenix/etc`, and the
-  trial's init reads its service table from there. Init's boot work empties `/run` on a persistent root, in this
+  trial's init reads its service table from there. Here a trial is a pair without its receipt. Init's boot work empties `/run` on a persistent root, in this
   pair and in CURRENT at 4c321710 alike, so a rollback at any moment finds `/etc` as CURRENT left it, but for that file.
   <!-- claim-lint:ok: clear_volatile in libs/libbreenix/src/etc_reconcile.rs prepare(), present at 4c321710 too; test a_trial_keeps_its_etc_changes_private_until_its_pair_commits -->
   The trial is the boot of the root that `/root/.breenix-flash/manifest`
@@ -565,7 +562,7 @@ rename by deleting a name.
   their directory entries are in different sectors. A record holds a magic line, a sequence number, the attempt
   manifest (up to `MANIFEST_MAX` bytes, section 4.7), and for CURRENT, PREVIOUS and a trial each: the image name,
   size, SHA-256 and note bytes. A SHA-256 over the rest ends it. A record whose digest does not match is ignored.
-- **Each of the four transitions is one record write.** Try, promote, commit and rollback each build the next state, write it
+- **Each transition is one record write.** Taking a flash, settling an older manager's trial, commit, and rollback each build the next state, write it
   into the record that does not hold the newest valid sequence (with sequence + 1), and flush. A cut leaves the
   old record valid, or the new one valid, or the new one torn and ignored. The attempt record (`LIVE.ID` today)
   is the record's attempt field, so it changes in the same write.
@@ -573,8 +570,8 @@ rename by deleting a name.
   record names, including imported CURRENT, PREVIOUS and TRY files and their legacy notes. A cut during
   deletion leaves a stray file for the next startup. Before allocating another image, cleanup releases the
   bytes of unpublished images and keeps only the highest unpublished name as an empty file so its sequence
-  is skipped. That name retires when the records pass it. A trial after promotion can need four slot images
-  while the older record still provides the pre-trial PREVIOUS.
+  is skipped. That name retires when the records pass it. A flash after another can need four slot images
+  while the older record still provides the PREVIOUS before it.
 - **Startup returns to firmware only after the named images fail.** The manager reads both records and uses the
   newest valid one. It checks that record's CURRENT against its recorded size and SHA-256. If verification fails
   or the loader returns, it checks and tries PREVIOUS, then the older record's two images.
@@ -589,13 +586,12 @@ PR C also ships manifest version 2 (section 4.7), because both reach the box onl
 
 | Test | Where | Checks | Red on the old code because |
 |---|---|---|---|
-| T-C1 power cut at each ESP write | `scripts/metal/efi-stub/tests/live_sequence.rs`, with a fixture whose overwrite can stop after any 512-byte sector and whose rename leaves both names or neither | For try, promote, commit, rollback and the import, a cut after each device write. The next startup boots a pair whose image verifies, and the pair is the old one or the new one. | The fixture's torn rename makes `recover` fail, and startup returns to firmware |
+| T-C1 power cut at each ESP write | `scripts/metal/efi-stub/tests/live_sequence.rs`, with a fixture whose overwrite can stop after any 512-byte sector and whose rename leaves both names or neither | For a flash, an older manager's trial, commit, rollback, and the import, a cut after each device write. The next startup boots a pair whose image verifies, and the pair is the old one or the new one. | The fixture's torn rename makes `recover` fail, and startup returns to firmware |
 | T-C2 failed import | same file | Both names, or neither, for CURRENT→PREVIOUS: startup boots a verified image without writing the ESP. | `main.rs:317-320` returns to firmware |
 
 ## 6. CURRENT, PREVIOUS and reclamation
 
-At rest, the system volume holds the default tree, `gen-<current>` and `gen-<previous>`. While a committed trial
-runs unpromoted, it also holds the trial's root. During a deploy, it also holds one draft or one published but
+At rest, the system volume holds the default tree, `gen-<current>`, and `gen-<previous>`. During a deploy, it also holds one draft or one published but
 unselected `gen-<id>`. Retention is the retained set from section 2, so a root leaves it only after the manager has
 reported a promotion that drops it from both physical slots.
 Reclamation runs at the start of each deploy (4.1), and as `paired reclaim` on its own:
@@ -625,15 +621,14 @@ same `/home`.
 | 4 | Upload or apply into the draft | A partial `<id>.new`, which no slot names. The running root and shared state are as committed. | CURRENT pair | Deletes the draft and starts again |
 | 5 | Publish rename | `<id>.new` or `gen-<id>` | CURRENT pair (no attempt is armed) | Reclaims it if it is no longer wanted |
 | 6 | `kernel.img` or manifest publication | The old manifest or no manifest. `bput`'s rename is the commit point, and the manifest is written after the image. | CURRENT pair, with no attempt | Arms again |
-| 7 | Manager writing the trial image and the record that names it (5.1) | Before the record write is durable, the older record is newest and no attempt is recorded. After, the attempt is used. A torn record is ignored. | Before: the manager retries the trial. After: rollback to the CURRENT pair. | n/a |
-| 8 | Trial session, before `committed` is durable | The new generation holds whatever the trial wrote | Rollback to the CURRENT pair | Reclaims the failed generation |
-| 9 | `committed` publication | Present or absent, by rename | Present: the manager promotes the pair. Absent: rollback. | n/a |
-| 10 | Manager promotion | With PR C's manager: one record write, so the old or the promoted record is newest. With today's manager: `SLOT.TXN` resumes the renames, but a torn rename fails recovery and returns to firmware (5.1). | PR C: the old or the promoted pair. Today: the netbooted recovery route. | n/a |
+| 7 | Manager writing the new image and the record that makes it CURRENT (5.1) | Before the record write is durable, the older record is newest and no attempt is recorded. After, the new pair is CURRENT. A torn record is ignored. | Before: the manager takes the flash again. After: the new pair. | n/a |
+| 8 | The first session, before `committed` is durable | The new generation holds whatever that session wrote | The new pair, whose changes to `/etc` stay private | Starts from the new pair |
+| 9 | `committed` publication | Present or absent, by rename | The new pair. Present: its init writes its changes into `/etc`. | n/a |
+| 10 | An older manager's trial becomes CURRENT | With PR C's manager: one record write, so the old or the promoted record is newest. With today's manager: `SLOT.TXN` resumes the renames, but a torn rename fails recovery and returns to firmware (5.1). | PR C: the old or the promoted pair. Today: the netbooted recovery route. | n/a |
 | 11 | Any BreenFS commit on the way | Commit G is either durable or absent, and G−1 is intact (format 2.5) | As above | As above |
 
 With PR C's manager, each row above leaves the box booting a complete pair whose kernel and root were committed
-together. Only rows 7 to 10 can change which pair that is, and the manager's record and the `committed` receipt
-decide it. With today's manager, rows 7 and 10 can also leave a torn rename, which needs the recovery route.
+together. Only rows 7 and 10 can change which pair that is, and the manager's record decides it. With today's manager, rows 7 and 10 can also leave a torn rename, which needs the recovery route.
 
 ## 9. Implementation plan: three PRs
 
@@ -702,7 +697,7 @@ Scope: sections 4, 5 (apart from 5.1) and 6.
 | Test | Where | Checks | Red on the old code because |
 |---|---|---|---|
 | T-B1 apply over a fixture clone | `tests/persistent_install/` host test, beside `tests/metal_replace_usr_host.rs` | A fixture clone with a baseline, an inventory and objects. After apply and verify: the payload rows equal the inventory; a pet file at an unmanaged path is kept; a locally changed managed file is moved to `.breenix-carried/<prev>/` with set-ID cleared; a dropped, unchanged managed file is removed; a multi-call hard-link group across `/bin` and `/sbin`, a symlink and set-ID `su` are exact; a symlink whose target the clone lacks is rebuilt from its object; two independent rows with one SHA-256 end as two inodes; a group whose members match on their own but are two inodes in the clone, and a group one of whose members is linked to a pet path, are each rebuilt as one inode with the group's link count; `paired have` reports neither group as satisfied; mount points are untouched; a rerun after a cut at each file is idempotent. Path safety (4.0): with a pet symlink at `usr/lib` pointing outside the tree, at `usr/lib/breenix/rust-current`, and at `opt/breenix/rust`, the conversion and apply refuse, and the symlinks' targets (a fixture file standing in for one in `/home`) are byte-for-byte unchanged. Toolchain: the conversion leaves a fixture PREVIOUS root, which lacked the file, with `usr/lib/breenix/rust-current` naming the old ID before shared `CURRENT` becomes a symlink, and a read-only retained root refuses it; verify fails when the draft's `/lib/libc.so` differs from the selected version's `runtime` entry. Deletions and baselines: a managed file deleted on the box and still in the inventory is restored and listed in `deletedOnBox`; with no baseline, a pet edit to a payload file is carried; a baseline with an unknown header refuses before the clone. Epoch custody: begin, apply and publish run in sequence, and publish compares the E1 that begin recorded after apply has removed `.breenix-incoming` and the unmount has run; a recorded boot ID that differs from the fixture's refuses publish. | The check commit's stub routes `apply` to today's only in-place path, `replace_usr`, which leaves `/bin`, `/sbin` and `/lib` unchanged |
-| T-B3 host flow | `tests/metal_live_flash_test.py` | `prepare --paired`: the slot intent names the new generation; the manifest carries the root line only for a version-2 manager. The retained set keeps the physical PREVIOUS's root when an acknowledged trial is not promoted (a stale base or a foreign NEXT), and drops a root only after a `promoted` line removes it from both physical slots. The commit check needs `/` to be `gen-<new>` `rw` plus the verify digest. A rollback receipt needs the old commit and `gen-<old>`. Pending keys: begin and publish refuse while `var/lib/accounts/pending/` holds a file, and the reboot command's guard does too. A fixture trial that does not answer SSH is left as it is; one that answers but fails the commit check gets the guarded reboot, and the host reads the rollback lines and SSH on the old pair before it returns; neither writes `committed`. Staging order: the tool and the inventory are published, and `paired protocol` answers, before `paired begin`; the eight box subcommands and the cold verify invoke the staged tool path, not `/sbin/persistent-install`. | Today's `prepare` names CURRENT's userland (metal_live_flash.py:100) |
+| T-B3 host flow | `tests/metal_live_flash_test.py` | `prepare --paired`: the slot intent names the new generation; the manifest carries the root line only for a version-2 manager. The retained set keeps the physical PREVIOUS's root when a flash is not taken (a stale base or a foreign NEXT), and drops a root only after a `promoted` line removes it from both physical slots. The commit check needs `/` to be `gen-<new>` `rw` plus the verify digest. A rollback receipt needs the old commit and `gen-<old>`. Pending keys: begin and publish refuse while `var/lib/accounts/pending/` holds a file, and the reboot command's guard does too. A pair that does not answer SSH, or answers and fails the check, is left as it is, with no second restart; neither writes `committed`. Staging order: the tool and the inventory are published, and `paired protocol` answers, before `paired begin`; the eight box subcommands and the cold verify invoke the staged tool path, not `/sbin/persistent-install`. | Today's `prepare` names CURRENT's userland (metal_live_flash.py:100) |
 
 **The live run on the R240** is the only box activity. It goes through the one-reboot path, under the
 persistent lease, with no netboot and no suites. Steps:

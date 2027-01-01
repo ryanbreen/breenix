@@ -116,7 +116,7 @@ pub fn begin<S: Store>(store: &S, rollback: bool) -> Result<(), S::Error> {
 
 use core::cell::Cell;
 
-use crate::live_flash::{Manifest, MANIFEST_MAX, MAX_IMAGE};
+use crate::live_flash::{for_record, Manifest, MANIFEST_MAX, MAX_IMAGE};
 use crate::sha256::sha256;
 use crate::uefi::{Status, ACCESS_DENIED, BAD_BUFFER_SIZE, NOT_FOUND, VOLUME_CORRUPTED};
 
@@ -369,8 +369,15 @@ impl Record {
         .then_some(manifest)
     }
 
+    /// The trial becomes CURRENT. PREVIOUS is the kernel that ran when the trial was flashed: the one that was
+    /// CURRENT, unless the flash names PREVIOUS, which then stays. So bad flashes in a row never push out the
+    /// kernel that they were made from.
     pub fn promote_trial(&mut self) {
-        self.previous = self.current;
+        let stays = self.live_trial().zip(self.previous)
+            .is_some_and(|(flash, previous)| flash.names_running(previous.note()));
+        if !stays {
+            self.previous = self.current;
+        }
         self.current = self.trial.take();
     }
 
@@ -385,8 +392,9 @@ impl Record {
         let mut bytes = [0; RECORD_SIZE];
         bytes[..16].copy_from_slice(MAGIC);
         bytes[16..24].copy_from_slice(&self.sequence.to_le_bytes());
-        bytes[24..26].copy_from_slice(&(self.attempt_len as u16).to_le_bytes());
-        bytes[26..26 + MANIFEST_MAX].copy_from_slice(&self.attempt);
+        let attempt = for_record(self.attempt());
+        bytes[24..26].copy_from_slice(&(attempt.len() as u16).to_le_bytes());
+        bytes[26..26 + attempt.len()].copy_from_slice(attempt);
         let at = 26 + MANIFEST_MAX;
         for (index, image) in [self.current, self.previous, self.trial]
             .into_iter()

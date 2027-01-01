@@ -218,7 +218,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                         crate::task::thread::syscall_return_braked(class);
                         drop(custody);
                         deliver_on_syscall_return(frame);
-                        Aarch64PerCpu::preemption_release();
+                        crate::per_cpu::preemption_release();
                         return;
                     }
                     crate::syscall::SyscallResult::Err(errno) => (-(errno as i64)) as u64,
@@ -314,8 +314,9 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     // Trace: about to return from syscall handler to assembly (will ERET)
     super::trace::trace_exec(b'D');
 
-    // Decrement preempt count on syscall exit
-    Aarch64PerCpu::preemption_release();
+    // Decrement preempt count on syscall exit, and run the deferred work that
+    // the call posted: no interrupt may come for it (`net::sender_delivers`).
+    crate::per_cpu::preemption_release();
 }
 
 /// Show the call in `frame` to the tracer of `thread`, the calling thread, and
@@ -349,7 +350,7 @@ fn admitted_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64E
     trace_exit(value as i64);
     frame.set_return_value(value);
     deliver_on_syscall_return(frame);
-    Aarch64PerCpu::preemption_release();
+    crate::per_cpu::preemption_release();
     None
 }
 
