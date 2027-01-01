@@ -346,7 +346,7 @@ class ManagerReplacementTest(existing.StateTest):
                 with self.assertRaises(boot.Finish):
                     driver.prepare_install(inputs, dict(manager=dict(
                         sha256=revised_digest, manifestVersion=2, **unpinned)))
-            revised = dict(manager=dict(sha256=revised_digest, manifestVersion=2, sourceCommit=args.commit))
+            revised = dict(manager=dict(sha256=revised_digest, manifestVersion=3, sourceCommit=args.commit))
             files, _ = driver.prepare_install(inputs, revised)
             self.assertIn(r'esp-file \EFI\BREENIX\PAIR-' + revised_digest.upper() + '.EFI ',
                           files['persist.cfg'].read_text())
@@ -360,7 +360,7 @@ class ManagerReplacementTest(existing.StateTest):
             self.assertEqual(completed.exception.status, m.EXIT_DONE)
             self.assertEqual(persist.read_disk()['slots'], slots)
             self.assertEqual(persist.read_disk()['liveManager'],
-                             dict(boot=args.id, sha256=revised_digest, manifestVersion=2, sourceCommit=args.commit))
+                             dict(boot=args.id, sha256=revised_digest, manifestVersion=3, sourceCommit=args.commit))
 
 
 if __name__ == '__main__':

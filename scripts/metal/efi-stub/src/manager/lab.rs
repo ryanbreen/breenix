@@ -2,15 +2,18 @@
 //!
 //! The manager asks over the network port the firmware's HTTP boot uses (the port in the device path the install's
 //! stub was loaded from): DHCP through the DHCPv4 protocol (UEFI 2.10 section 29.2) for a station address, then an
-//! HTTP `GET` of the lab's query URL (29.6). The test path starts the firmware's HTTP boot: either `LoadImage` of the
+//! HTTP `GET` of the lab's query URL (29.6). On a port that is in a switch's group the manager fetches the boot image
+//! itself (`fetch`), because the firmware does not speak LACP. Else the test path starts the firmware's HTTP boot: either `LoadImage` of the
 //! port's HTTP boot path with `BootPolicy` set, as a boot manager loads a load-file device (sections 3.1.2 and 24.7),
 //! or `BootNext` set to the firmware's HTTP boot option and a reset, whichever `MANAGER.CFG` names; the firmware
 //! fetches the boot URL itself either way.
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 
+pub use metal_efi::answer::{parse_answer, Answer, Entry, SlotAction};
 use metal_efi::http;
 use metal_efi::say;
+use metal_efi::slot_store::ImagePages;
 use metal_efi::uefi::*;
 
 use crate::clock::Clock;
@@ -20,98 +23,18 @@ use crate::slots::TestPath;
 const DHCP_DISCOVER_TIMEOUTS: [u32; 3] = [2, 3, 4];
 const DHCP_REQUEST_TIMEOUTS: [u32; 2] = [2, 2];
 const HTTP_TIMEOUT_MS: u32 = 4000;
-pub const ID_MAX: usize = 40;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Entry {
-    Current,
-    Previous,
-    Rescue,
-}
-
-impl Entry {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Current => "current",
-            Self::Previous => "previous",
-            Self::Rescue => "rescue",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SlotAction {
-    None,
-    Commit,
-    Rollback,
-}
-
-/// A boot id from the lab, printable ASCII only.
-#[derive(Clone, Copy)]
-pub struct BootId {
-    pub bytes: [u8; ID_MAX],
-    pub len: usize,
-}
-
-impl BootId {
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("?")
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Answer {
-    Test(BootId),
-    Persistent(BootId, Entry, SlotAction),
-    Busy(BootId),
-    None(&'static str),
-}
-
-/// A rescue answer selects the read-only slot without a commit or rollback.
-pub fn parse_answer(body: &[u8]) -> Answer {
-    let Ok(text) = core::str::from_utf8(body) else { return Answer::None("the answer is not text") };
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.contains('\n') {
-        return Answer::None("the answer has more than one line");
-    }
-    let mut words = line.split(' ');
-    let kind = words.next().unwrap_or("");
-    let Some(id) = words.next().and_then(boot_id) else { return Answer::None("the answer names no boot") };
-    let rest: [Option<&str>; 3] = [words.next(), words.next(), words.next()];
-    match (kind, rest) {
-        ("test", [None, None, None]) => Answer::Test(id),
-        ("busy", [None, None, None]) => Answer::Busy(id),
-        ("persistent", [entry, action, None]) => {
-            let entry = match entry {
-                None | Some("current") => Entry::Current,
-                Some("previous") => Entry::Previous,
-                Some("rescue") if action.is_none() => Entry::Rescue,
-                Some(_) => return Answer::None("the answer names an unknown entry"),
-            };
-            let action = match action {
-                None => SlotAction::None,
-                Some("commit") => SlotAction::Commit,
-                Some("rollback") => SlotAction::Rollback,
-                Some(_) => return Answer::None("the answer names an unknown slot action"),
-            };
-            Answer::Persistent(id, entry, action)
-        }
-        _ => Answer::None("the answer is not one the manager knows"),
-    }
-}
-
-fn boot_id(word: &str) -> Option<BootId> {
-    if word.is_empty() || word.len() > ID_MAX || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
-    }
-    let mut bytes = [0u8; ID_MAX];
-    bytes[..word.len()].copy_from_slice(word.as_bytes());
-    Some(BootId { bytes, len: word.len() })
-}
+/// The time for the whole fetch of a boot image, its address included. The watchdog, which restarts the machine
+/// and so has the lab asked again, is armed for 300 s.
+const FETCH_MS: u64 = 120_000;
+/// More than any boot image.
+const BOOT_IMAGE_MAX: usize = 1 << 30;
 
 /// The handle carrying `binding` on the network port `port` (a whole device path) names, connecting the port's
 /// drivers first when the firmware has not.
-unsafe fn port_handle(boot: &BootServices, port: &[u8], binding: &Guid) -> Result<Handle, Status> {
+///
+/// # Safety
+/// `boot` must be this firmware's boot services.
+pub unsafe fn port_handle(boot: &BootServices, port: &[u8], binding: &Guid) -> Result<Handle, Status> {
     if !is_whole_path(port) {
         return Err(INVALID_PARAMETER);
     }
@@ -220,34 +143,40 @@ unsafe fn http_boot_address(boot: &BootServices, image: Handle) -> Option<http::
     })
 }
 
-/// Asks the lab whether a test boot is pending. `port` is the HTTP boot port's device path; `url` the query URL
-/// (`http://host[:port]/path`, not printed: it is a site value). In probe mode the address may come from this
-/// image's own HTTP boot when DHCP is refused.
+/// A station address for `port`, the HTTP boot port's device path. In probe mode the address may come from this
+/// image's own HTTP boot when DHCP is refused. An error says what the manager then has to say of the lab.
 ///
 /// # Safety
-/// `port` must be a device path; `image` this application's handle.
-pub unsafe fn ask(boot: &BootServices, image: Handle, port_path: &[u8], url: &[u8], clock: &Clock, probe: bool) -> Answer {
-    let port = match port_handle(boot, port_path, &DHCP4_SERVICE_BINDING) {
-        Ok(port) => port,
-        Err(status) => {
-            say!("the network port has no DHCP service ({:#x})", status);
-            return Answer::None("the network port has no DHCP service");
-        }
-    };
-    let access = match dhcp(boot, port, clock) {
-        Ok(access) => access,
+/// `image` must be this application's handle.
+pub unsafe fn station(
+    boot: &BootServices,
+    image: Handle,
+    port: &[u8],
+    clock: &Clock,
+    probe: bool,
+) -> Result<http::Access, &'static str> {
+    let port = port_handle(boot, port, &DHCP4_SERVICE_BINDING).map_err(|status| {
+        say!("the network port has no DHCP service ({:#x})", status);
+        "the network port has no DHCP service"
+    })?;
+    match dhcp(boot, port, clock) {
+        Ok(access) => Ok(access),
         Err(status) => {
             say!("dhcp: no address ({:#x})", status);
-            match (probe, http_boot_address(boot, image)) {
-                (true, Some(access)) => {
-                    say!("probe: asking with the address of this image's HTTP boot");
-                    access
-                }
-                _ => return Answer::None("DHCP gave no address"),
-            }
+            let access = http_boot_address(boot, image).filter(|_| probe).ok_or("DHCP gave no address")?;
+            say!("probe: asking with the address of this image's HTTP boot");
+            Ok(access)
         }
-    };
-    let nic = match port_handle(boot, port_path, &HTTP_SERVICE_BINDING) {
+    }
+}
+
+/// Asks the lab whether a test boot is pending. `url` is the query URL (`http://host[:port]/path`, not printed: it is
+/// a site value).
+///
+/// # Safety
+/// `boot` must be this firmware's boot services.
+pub unsafe fn ask(boot: &BootServices, port: &[u8], url: &[u8], access: http::Access, clock: &Clock) -> Answer {
+    let nic = match port_handle(boot, port, &HTTP_SERVICE_BINDING) {
         Ok(nic) => nic,
         Err(status) => {
             say!("the network port has no HTTP service ({:#x})", status);
@@ -262,14 +191,7 @@ pub unsafe fn ask(boot: &BootServices, image: Handle, port_path: &[u8], url: &[u
             return Answer::None("HTTP could not be configured");
         }
     };
-    let Ok(text) = core::str::from_utf8(url) else { return Answer::None("the query URL is not text") };
-    let wide = Wide::<512>::new(text);
-    let mut host = [0u8; 256];
-    if http::host_header(url, &mut host).is_err() {
-        return Answer::None("the query URL has no host");
-    }
-    let mut headers = [http::Header { name: b"Host\0".as_ptr(), value: host.as_ptr() }];
-    if let Err(status) = client.request(http::GET, wide.as_ptr(), &mut headers) {
+    if let Err(status) = get(&client, url) {
         say!("lab: the request failed ({:#x})", status);
         return Answer::None("the lab did not take the request");
     }
@@ -286,6 +208,79 @@ pub unsafe fn ask(boot: &BootServices, image: Handle, port_path: &[u8], url: &[u
         return Answer::None("the lab answered with an error status");
     }
     parse_answer(&body[..len])
+}
+
+unsafe fn get(client: &http::Client<'_>, url: &[u8]) -> Result<(), Status> {
+    let wide = Wide::<512>::new(core::str::from_utf8(url).map_err(|_| INVALID_PARAMETER)?);
+    let mut host = [0u8; 256];
+    http::host_header(url, &mut host)?;
+    let mut headers = [http::Header { name: b"Host\0".as_ptr(), value: host.as_ptr() }];
+    client.request(http::GET, wide.as_ptr(), &mut headers)
+}
+
+/// The test boot on a port in a switch's group: the manager fetches the boot image and starts it, with a device path
+/// that names the port, its address, and the boot URL, as the firmware's own HTTP boot gives an image. Returns only
+/// when the image did not come in time, could not be started, or returned.
+///
+/// # Safety
+/// `port` must be the HTTP boot port's whole device path; `image` this application's handle.
+pub unsafe fn fetch(boot: &BootServices, image: Handle, port: &[u8], access: Option<http::Access>, clock: &Clock) -> Status {
+    let result = (|| {
+        let started = clock.ms();
+        let access = match access {
+            Some(access) => access,
+            None => station(boot, image, port, clock, false).map_err(|_| NOT_READY)?,
+        };
+        let url = &node_of(port, node::MESSAGING, node::URI).ok_or(NOT_FOUND)?[4..];
+        let nic = port_handle(boot, port, &HTTP_SERVICE_BINDING)?;
+        let client = http::Client::new(boot, nic, access, HTTP_TIMEOUT_MS)?;
+        get(&client, url)?;
+        let (code, _, length) = client.first_response(&mut [])?;
+        let length = length.filter(|length| (1..=BOOT_IMAGE_MAX).contains(length));
+        let (http::STATUS_200_OK, Some(length)) = (code, length) else {
+            say!("test loop: the lab gives no boot image (status code {})", code);
+            return Err(LOAD_ERROR);
+        };
+        let mut pages = ImagePages::allocate(boot, length)?;
+        http::fill(&mut pages.page_bytes()[..length], started + FETCH_MS, || clock.ms(), |piece| client.more(piece))?;
+        drop(client);
+        say!("test loop: {} bytes of boot image in {} ms", length, clock.ms() - started);
+
+        // The started image finds its port, its address, and the lab by this path, and the path outlives this frame.
+        let mut path = null_mut();
+        ok((boot.allocate_pool)(LOADER_DATA, port.len(), &mut path))?;
+        let bytes = core::slice::from_raw_parts_mut(path.cast::<u8>(), port.len());
+        bytes.copy_from_slice(port);
+        set_address(bytes, &access);
+        let mut device = null_mut();
+        let mut child = null_mut();
+        ok((boot.install_protocol_interface)(&mut device, &DEVICE_PATH, 0, path))?;
+        ok((boot.load_image)(0, image, path.cast(), pages.as_ref().as_ptr().cast(), length, &mut child))?;
+        drop(pages);
+        let mut loaded = null_mut();
+        ok((boot.handle_protocol)(child, &LOADED_IMAGE, &mut loaded))?;
+        (*loaded.cast::<LoadedImage>()).device_handle = device;
+        say!("starting the image the manager fetched");
+        ok((boot.start_image)(child, null_mut(), null_mut()))
+    })();
+    say!("the test loop's image did not start, or returned ({:#x})", result.err().unwrap_or(SUCCESS));
+    result.err().unwrap_or(LOAD_ERROR)
+}
+
+/// Write the station's address and subnet into the IPv4 node of `path` (section 10.3.4).
+fn set_address(path: &mut [u8], access: &http::Access) {
+    let mut at = 0;
+    while let Some(&[kind, subtype, low, high]) = path.get(at..at + 4) {
+        let length = u16::from_le_bytes([low, high]) as usize;
+        if kind == node::MESSAGING && subtype == node::IPV4 && length >= 27 {
+            path[at + 4..at + 8].copy_from_slice(&access.address);
+            path[at + 23..at + 27].copy_from_slice(&access.subnet);
+        }
+        if length < 4 {
+            return;
+        }
+        at += length;
+    }
 }
 
 /// The node of `path` of `kind` and `subtype`, with its header.
