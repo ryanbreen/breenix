@@ -89,7 +89,7 @@ use super::socket_rows::{Inet, LISTEN};
 use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use ports::{Holder, PortRoom, Ports};
 use queues::{Deadlines, Link as Place, Queue, NEVER};
-use signature::{Key, Keys, Signature, Signed};
+use signature::{Key, Keys, Signature};
 use stream::Stream;
 use time_wait::{TimeWait, Waiting};
 pub use wire::{Arrived, IpFields};
@@ -550,6 +550,17 @@ fn sequence_acceptable(seq: u32, len: u32, next: u32, window: u32, mss: u16) -> 
         (_, 0) => false,
         _ => seq.wrapping_sub(next) < window || (seq_lt(seq, next) && next.wrapping_sub(seq) < len),
     }
+}
+
+/// Whether `header` has a sequence number that no peer sends which is still in this connection:
+/// beyond the `window` from `next` on and one segment more, or from before the largest window
+/// that a scale of `shift` offers. What is between the two gets an answer: data that came, and
+/// whose acknowledgment was lost, and a probe of the window or of the connection. So does a SYN,
+/// of a peer that lost the connection (RFC 5961 section 4).
+fn is_far(header: &TcpHeader, next: u32, window: u32, shift: u8, mss: u16) -> bool {
+    let before = u32::from(u16::MAX) << shift;
+    let from = next.wrapping_sub(before);
+    !header.flags.syn && header.seq_num.wrapping_sub(from) > before + window + u32::from(mss)
 }
 
 /// Whether a segment with `len` bytes of data ends with the peer's FIN that this end has
@@ -1019,12 +1030,13 @@ fn checksum_fragments(seed: u16, chunks: impl Iterator<Item = impl AsRef<[u8]>>)
     !(sum as u16)
 }
 
-/// Hand `seg`, which has no data, to IP output, signed if there is a `key` for the peer.
-/// False when it was not sent: no memory for it, or IP output refused it.
+/// Hand `seg`, which has no data, to IP output. With a `key` for the peer it is signed first,
+/// once the TCP table, which the caller then holds, is free. False when it was not sent: no
+/// memory for it, or IP output refused it.
 fn transmit(seg: &Segment, options: &[u8], key: Option<&Arc<Key>>) -> bool {
     let sent = match key {
         None => output_segment(seg, options),
-        Some(key) => output_segment(seg, Signed::new(key, seg, options, &[]).options()),
+        Some(key) => signature::queue(key, seg, options, 0, |_| ()),
     };
     if sent {
         counters::count(Mib::TcpSegmentsSent);
@@ -1670,9 +1682,21 @@ impl TcpConnection {
         sent
     }
 
-    /// How much data of a segment that `mss` bytes would fit in is left beside a signature.
-    fn beside_signature(&self, mss: u16) -> u16 {
-        mss.saturating_sub(signature::room(self.key.as_ref()) as u16).max(1)
+    /// As `is_far`, of a connection that knows its peer's numbers.
+    fn is_far(&self, header: &TcpHeader) -> bool {
+        // The peer's FIN can be just beyond the window.
+        let window = (self.recv_right.wrapping_sub(self.recv_next) as i32).max(0) as u32;
+        self.state != TcpState::SynSent && is_far(header, self.recv_next, window, self.recv_shift(false), self.recv_mss)
+    }
+
+    /// The bytes of options in each segment with data: a signature, and no other.
+    fn options_beside_data(&self) -> u16 {
+        signature::room(self.key.as_ref()) as u16
+    }
+
+    /// How much data of a segment that `mss` bytes would fit in is left beside its options.
+    fn beside_options(&self, mss: u16) -> u16 {
+        mss.saturating_sub(self.options_beside_data()).max(1)
     }
 
     /// Send no more than `mss` bytes in a segment from now on.
@@ -2229,7 +2253,8 @@ impl TcpConnection {
             return Err(BatchError::Refused);
         }
         if let Some(key) = &self.key {
-            return self.output_signed(key, seg, offset, len);
+            let sent = signature::queue(key, seg, &[], len, |data| self.tx_buffer.copy_to(offset, data));
+            return sent.then_some(()).ok_or(BatchError::Refused);
         }
         if let Some(fragments) = self.tx_buffer.gather(offset, len) {
             let mut head = Head::new();
@@ -2266,19 +2291,6 @@ impl TcpConnection {
         wire::send(seg.src_ip, seg.dst_ip, seg.marks, &packet)
             .then_some(())
             .ok_or(BatchError::Refused)
-    }
-
-    #[inline(never)]
-    fn output_signed(&self, key: &Key, seg: &Segment, offset: usize, len: usize) -> Result<(), super::BatchError> {
-        use super::BatchError::Refused;
-        let at = TCP_HEADER_MIN_SIZE + signature::room(self.key.as_ref());
-        let mut packet = super::packet::try_packet_buffer(at + len).map_err(|_| Refused)?;
-        let (header, data) = packet.split_at_mut(at);
-        self.tx_buffer.copy_to(offset, data);
-        write_segment_header(seg, Signed::new(key, seg, &[], data).options(), header);
-        let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, &packet);
-        packet[16..18].copy_from_slice(&checksum.to_be_bytes());
-        wire::send(seg.src_ip, seg.dst_ip, seg.marks, &packet).then_some(()).ok_or(Refused)
     }
 
     /// Note that sequence space up to `send_next` has been sent: time it if it is
@@ -2817,7 +2829,7 @@ impl TcpConnection {
         self.take_peer_window(header);
         // What the path takes (`start_as`, `limit_mss`), and now the peer.
         let peer = header.mss_option.unwrap_or_else(|| wire::default_mss(self.id.remote_ip));
-        self.mss = self.beside_signature(self.mss.min(peer));
+        self.mss = self.beside_options(self.mss.min(peer));
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
@@ -3893,6 +3905,7 @@ impl ConnTable {
             key: conn.key.clone(),
             ack: conn.segment(conn.ack_seq(), TcpFlags::ack()),
             window: conn.advertised_space() as u32,
+            shift: conn.recv_shift(false),
             mss: conn.recv_mss,
             v6_socket: conn.v6_socket,
             claim: conn.held,
@@ -4046,10 +4059,15 @@ impl super::tcp_ident::Pool for KernelPool {
 }
 
 fn with_tcp<R>(f: impl FnOnce(&mut TcpTables) -> R) -> R {
-    let _guard = super::net_lock_guard();
+    let guard = super::net_lock_guard();
     let mut tables = TCP_CONNECTIONS.lock();
     let result = f(&mut tables);
+    let signs = signature::take_added();
     drop(tables);
+    drop(guard);
+    if signs {
+        signature::send_waiting();
+    }
     result
 }
 
@@ -4413,7 +4431,7 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         conn.marks = fields.to(conn.id.local_ip, conn.id.remote_ip);
         // As with the interface's MTU, a larger one is for later connections.
         let most = options.fields.most_mss(conn.id.remote_ip);
-        conn.mss = conn.mss.min(conn.beside_signature(most));
+        conn.mss = conn.mss.min(conn.beside_options(most));
         conn.signals_urgent = options.signals_urgent;
         if options.oobinline != conn.oobinline {
             conn.oobinline = options.oobinline;
@@ -4456,7 +4474,7 @@ pub fn tcp_set_keys(conn_id: &ConnectionId, keys: Option<&Arc<Keys>>) {
         let old = core::mem::replace(&mut conn.key, key);
         // Before the peer's SYN, `take_peer_syn` still has to see to it.
         if old.is_none() && conn.key.is_some() && conn.state != TcpState::SynSent {
-            let mss = conn.beside_signature(conn.mss);
+            let mss = conn.beside_options(conn.mss);
             conn.cut_to(mss);
         }
         old
@@ -4656,13 +4674,10 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         };
         let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
         let outstanding = conn.tx_buffer.len().min(sent);
-        // The segment that did not fit had its signature beside the data.
-        let whole = conn.mss.saturating_add(signature::room(conn.key.as_ref()) as u16);
-        let Some(mss) = quote.smaller_mss(whole, conn.send_unack, outstanding) else {
+        let Some(mss) = quote.smaller_mss(conn.options_beside_data(), conn.mss, conn.send_unack, outstanding) else {
             return false;
         };
 
-        let mss = conn.beside_signature(mss);
         conn.resegment(mss);
         true
     })
@@ -4686,7 +4701,7 @@ fn limit_connections(limit: impl Fn(&ConnectionId, Wish) -> Option<u16>) {
             let part = swept(end, connections.established.len());
             for at in part.clone().rev() {
                 let mut conn = connections.hold(at);
-                let limit = limit(&conn.id, conn.marks.wish).map(|limit| conn.beside_signature(limit));
+                let limit = limit(&conn.id, conn.marks.wish).map(|limit| conn.beside_options(limit));
                 if let Some(mss) = limit.filter(|limit| conn.mss > *limit) {
                     conn.cut_to(mss);
                 }
@@ -4908,6 +4923,7 @@ fn handle_segment(
     segments: u32,
     defer: impl FnOnce(ConnectionId) -> bool,
 ) {
+    let mut defer = Some(defer);
     if !payload.is_empty() {
         RX_UNITS.fetch_add(1, Ordering::Relaxed);
     }
@@ -4920,25 +4936,26 @@ fn handle_segment(
         remote_port: header.src_port,
     };
 
-    // A connection takes the segment if one matches it, else a listener.
-    let (notice, listener_found) = with_tcp(|tables| {
+    // A connection takes the segment if one matches it, else a listener. An error is the key
+    // that its signature has to be worked out with, if that is not the one `proven`.
+    let mut take = |proven: Option<&Arc<Key>>| with_tcp(|tables| {
         let conns = &mut tables.conns;
         if let Some(index) = conns.position(&conn_id) {
             let conn = conns.established.get(index);
             if !conn.expired(now_ms()) {
-                if signature::refuses(conn.key.as_ref(), ip, header, payload) {
-                    return (None, true);
+                if !signature::check(conn.key.as_ref(), header, proven, || conn.is_far(header))? {
+                    return Ok((None, true));
                 }
                 // While accept is behind, what would bring it one more is dropped,
                 // as tcp(7) has it without tcp_abort_on_overflow: the peer sends its
                 // data again, and its acknowledgment when our SYN+ACK comes again.
                 if conn.accept_is_behind() && conn.would_be_acceptable(header, !payload.is_empty()) {
                     RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
-                    return (None, true);
+                    return Ok((None, true));
                 }
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
-                    return (None, true);
+                    return Ok((None, true));
                 }
                 // Only a segment beyond a gap has a use for the others that have one.
                 let (count, largest) = if payload.is_empty() || header.seq_num == conn.recv_next {
@@ -4951,7 +4968,8 @@ fn handle_segment(
                 handle_tcp_for_connection(conn, header, payload, segments, others);
                 // A connection leaving the table owes its notice now.
                 let expired = conn.expired(now_ms());
-                let notice = if !expired && conn.notify_pending != 0 && defer(conn_id) {
+                let deferred = !expired && conn.notify_pending != 0 && defer.take().is_some_and(|defer| defer(conn_id));
+                let notice = if deferred {
                     None
                 } else {
                     take_notice(conn)
@@ -4960,7 +4978,7 @@ fn handle_segment(
                     conns.settle(largest);
                 }
                 conns.settle(index);
-                return (notice, true);
+                return Ok((notice, true));
             }
             conns.remove_at(index);
         }
@@ -4971,28 +4989,43 @@ fn handle_segment(
         if let Some(at) = waiting {
             let old = conns.waiting.table.get(at);
             if !old.claim.takes_from(link) {
-                return (None, true);
+                return Ok((None, true));
             }
             if listener.is_none() || !old.may_begin_again(header) {
-                if signature::refuses(old.key.as_ref(), ip, header, payload) {
-                    return (None, true);
+                if !signature::check(old.key.as_ref(), header, proven, || old.is_far(header))? {
+                    return Ok((None, true));
                 }
                 if let Some(gone) = conns.waiting.answer(at, header, payload.len(), now_ms()) {
                     conns.release(&gone.id(), &gone.claim);
                 }
-                return (None, true);
+                return Ok((None, true));
             }
             after = Some(old.ack.seq);
         }
         let Some(index) = listener else {
-            return (None, false);
+            return Ok((None, false));
         };
         let key = Keys::find(tables.listeners.get(index).keys.as_ref(), src_ip);
-        if !signature::refuses(key.as_ref(), ip, header, payload) {
+        if signature::check(key.as_ref(), header, proven, || false)? {
             handle_listener_segment(tables, index, ip, header, after, key);
         }
-        (None, true)
+        Ok((None, true))
     });
+    // The key can change while nothing is held, so the second look is for the same one. If it
+    // did, all of it is done over, once.
+    let mut proven: Option<Arc<Key>> = None;
+    let mut tries = 0..2;
+    let (notice, listener_found) = loop {
+        let key: Arc<Key> = match take(proven.as_ref()) {
+            Ok(taken) => break taken,
+            Err(key) => key,
+        };
+        if tries.next().is_none() || !signature::is_right(&key, ip, header, payload) {
+            signature::REFUSED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        proven = Some(key);
+    };
     if let Some(notice) = notice {
         notice.deliver();
     }
@@ -5386,8 +5419,7 @@ fn handle_syn_for_listener(
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(child.recv_mss, child.recv_shift, child.sack_permitted, &mut stack);
-    let signed = child.key.as_deref().map(|key| Signed::new(key, &seg, options, &[]));
-    let Some(syn_ack) = try_build_segment(&seg, signed.as_ref().map_or(options, Signed::options)) else {
+    let Some(syn_ack) = try_build_segment(&seg, options) else {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     };
@@ -5399,7 +5431,11 @@ fn handle_syn_for_listener(
         return;
     }
 
-    if !wire::send_syn_ack(local_ip, src_ip, seg.marks, &syn_ack) {
+    let sent = match &child.key {
+        Some(key) => signature::queue(key, &seg, options, 0, |_| ()),
+        None => wire::send_syn_ack(local_ip, src_ip, seg.marks, &syn_ack),
+    };
+    if !sent {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -5548,7 +5584,11 @@ fn connect(
     // Send SYN. One lost here is sent again by the retransmission timer.
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(recv_mss, Some(shift), true, &mut stack);
-    transmit(&syn, options, key.as_ref());
+    if key.is_some() {
+        with_tcp(|_| transmit(&syn, options, key.as_ref()));
+    } else {
+        transmit(&syn, options, None);
+    }
 
     Ok(conn_id)
 }

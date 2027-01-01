@@ -346,11 +346,11 @@ fn tcp_fragmentation_needed_quote_reduces_the_matching_segment_size() {
     assert_eq!(quote.dst, config().gateway.map(|byte| byte ^ 0x80).into());
     assert_eq!((quote.src_port, quote.dst_port), (49152, 443));
     // The sequence range wraps through zero. This quote is for outstanding data.
-    assert_eq!(quote.smaller_mss(1460, u32::MAX - 3, 1466), Some(1396));
-    assert_eq!(quote.smaller_mss(1460, 3, 2000), None);
-    assert_eq!(quote.smaller_mss(1460, 2, 0), None);
-    assert_eq!(quote.smaller_mss(1460, 0, 2), None);
-    assert_eq!(quote.smaller_mss(1396, 2, 1460), None);
+    assert_eq!(quote.smaller_mss(0, 1460, u32::MAX - 3, 1466), Some(1396));
+    assert_eq!(quote.smaller_mss(0, 1460, 3, 2000), None);
+    assert_eq!(quote.smaller_mss(0, 1460, 2, 0), None);
+    assert_eq!(quote.smaller_mss(0, 1460, 0, 2), None);
+    assert_eq!(quote.smaller_mss(0, 1396, 2, 1460), None);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn tcp_fragmentation_needed_clamps_to_the_path_mtu_floor() {
     for (mtu, expected_mss) in [(68, 512), (551, 512), (552, 512), (553, 513)] {
         let quote = deliver_tcp_mtu_quote(mtu, 4, 0x4000, 28).expect("valid short TCP quote");
         assert_eq!(
-            quote.smaller_mss(1460, 2, 1460),
+            quote.smaller_mss(0, 1460, 2, 1460),
             Some(expected_mss),
             "reported MTU {mtu}"
         );

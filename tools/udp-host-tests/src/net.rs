@@ -239,7 +239,7 @@ pub mod tcp {
         CONNECTION
             .lock()
             .unwrap()
-            .is_some_and(|(mss, unacked, outstanding)| quote.smaller_mss(mss, unacked, outstanding).is_some())
+            .is_some_and(|(mss, unacked, outstanding)| quote.smaller_mss(0, mss, unacked, outstanding).is_some())
     }
 }
 #[path = "../../../kernel/src/net/dhcp6.rs"]

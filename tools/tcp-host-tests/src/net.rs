@@ -325,31 +325,6 @@ pub mod ipv4 {
     }
 }
 
-pub mod icmp {
-    /// What the datagram sockets' error queue keeps. No ICMP runs here.
-    #[derive(Clone, Copy)]
-    pub struct Cause {
-        pub kind: u8,
-        pub code: u8,
-        pub errno: i32,
-        pub hard: bool,
-        pub mtu: u32,
-    }
-
-    /// TCP's view of an ICMP fragmentation-needed report. These checks send no such report.
-    pub struct TcpMtuQuote {
-        pub src: super::ip::Ip,
-        pub dst: super::ip::Ip,
-        pub src_port: u16,
-        pub dst_port: u16,
-    }
-
-    impl TcpMtuQuote {
-        #[allow(dead_code)] // called only by tcp::handle_path_mtu
-        pub(crate) fn smaller_mss(&self, _mss: u16, _first_unacked: u32, _outstanding: usize) -> Option<u16> {
-            None
-        }
-    }
-}
+pub mod icmp;
 
 pub use virtio_net_host_tests::net::packet;

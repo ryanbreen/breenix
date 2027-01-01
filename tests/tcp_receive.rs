@@ -357,7 +357,7 @@ pub mod icmp {
         pub dst_port: u16,
     }
     impl TcpMtuQuote {
-        pub(crate) fn smaller_mss(&self, _: u16, _: u32, _: usize) -> Option<u16> {
+        pub(crate) fn smaller_mss(&self, _: u16, _: u16, _: u32, _: usize) -> Option<u16> {
             None
         }
     }

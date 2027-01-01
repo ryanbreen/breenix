@@ -7,15 +7,24 @@
 //!
 //! RFC 6691 has an end offer the segment size that its link takes without regard for
 //! options. So the sender of signed segments has less data in each (`room`).
+//!
+//! A digest takes longer than all else that is done with a segment, so no lock is held for it,
+//! and interrupts are as the caller has them. What came is looked up, worked out, and looked up
+//! again (`check`), and what goes out stands in a queue until the table is free (`queue`).
 
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use spin::Mutex;
 
 use super::super::ip::Ip;
 use super::super::ipv4::PROTOCOL_TCP;
+use super::super::ipv6::Marks;
+use super::super::{net_lock_guard, packet};
 use super::{
-    write_segment_header, Arrived, Inbound, Segment, TcpHeader, TCP_HEADER_MIN_SIZE, TCP_OPT_END, TCP_OPT_NOP,
+    tcp_checksum, wire, write_segment_header, Arrived, Inbound, Segment, TcpHeader, TCP_HEADER_MIN_SIZE, TCP_OPT_END,
+    TCP_OPT_NOP, TX_RETRY,
 };
 use crate::syscall::errno::{ENOENT, ENOMEM};
 
@@ -28,6 +37,8 @@ const DIGEST: usize = 16;
 /// The option, after two of no operation, which align what follows. It comes first, as
 /// other options can end the list.
 const OPTION: usize = 4 + DIGEST;
+/// Where a segment sent from here has its digest.
+const AT: core::ops::Range<usize> = TCP_HEADER_MIN_SIZE + 4..TCP_HEADER_MIN_SIZE + OPTION;
 /// The most options a header has.
 const OPTIONS: usize = 40;
 /// The longest key (TCP_MD5SIG_MAXKEYLEN).
@@ -114,15 +125,11 @@ impl Key {
     }
 
     /// RFC 2385 section 2.0: the pseudo-header, the header without its options and with a
-    /// checksum of 0, the data, and the key.
-    fn digest(&self, src: Ip, dst: Ip, header: &[u8], data: &[&[u8]], len: usize) -> [u8; DIGEST] {
-        let mut digest = self.begin(src, dst, header, len);
-        data.iter().for_each(|piece| digest.update(piece));
-        self.end(digest)
-    }
-
+    /// checksum of 0, and then, by `end`, the data and the key.
     /// `len` is that of the header with its options, and of the data.
     fn begin(&self, src: Ip, dst: Ip, header: &[u8], len: usize) -> md5::Md5 {
+        #[cfg(test)]
+        probe::hashing();
         let mut digest = md5::Md5::new();
         if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
             let [hi, lo] = (len as u16).to_be_bytes();
@@ -142,7 +149,14 @@ impl Key {
         digest
     }
 
-    fn end(&self, mut digest: md5::Md5) -> [u8; DIGEST] {
+    /// That of a whole segment.
+    fn signature(&self, src: Ip, dst: Ip, segment: &[u8]) -> [u8; DIGEST] {
+        let data = &segment[usize::from(segment[12] >> 4) * 4..];
+        self.end(self.begin(src, dst, segment, segment.len()), data)
+    }
+
+    fn end(&self, mut digest: md5::Md5, data: &[u8]) -> [u8; DIGEST] {
+        digest.update(data);
         digest.update(&self.bytes[..usize::from(self.len)]);
         digest.finalize()
     }
@@ -153,42 +167,118 @@ pub fn room(key: Option<&Arc<Key>>) -> usize {
     if key.is_some() { OPTION } else { 0 }
 }
 
-/// The options of a segment with a signature.
-pub struct Signed {
-    bytes: [u8; OPTIONS],
-    len: usize,
+/// A segment to be signed and sent. Its signature and its checksum are 0.
+struct Unsigned {
+    key: Arc<Key>,
+    src: Ip,
+    dst: Ip,
+    marks: Marks,
+    packet: Vec<u8>,
 }
 
-impl Signed {
-    /// `options`, at most 20 bytes, and the signature of `seg`, which is sent with `data`.
-    #[inline(never)]
-    pub(super) fn new(key: &Key, seg: &Segment, options: &[u8], data: &[u8]) -> Self {
-        let len = options.len() + OPTION;
-        let mut bytes = [0; OPTIONS];
-        bytes[..4].copy_from_slice(&[TCP_OPT_NOP, TCP_OPT_NOP, KIND, 2 + DIGEST as u8]);
-        bytes[OPTION..len].copy_from_slice(options);
-        let mut header = [0; TCP_HEADER_MIN_SIZE + OPTIONS];
-        let header = &mut header[..TCP_HEADER_MIN_SIZE + len];
-        write_segment_header(seg, &bytes[..len], header);
-        let digest = key.digest(seg.src_ip, seg.dst_ip, header, &[data], header.len() + data.len());
-        bytes[4..OPTION].copy_from_slice(&digest);
-        Self { bytes, len }
-    }
+/// What stands in the queue at most, for all connections: the next one is refused, as by a
+/// device without room, and its connection sends it later.
+const MOST_UNSIGNED: usize = if cfg!(test) { 8 } else { 64 };
+/// Its lock is taken inside of the TCP table's.
+static UNSIGNED: Mutex<VecDeque<Unsigned>> = Mutex::new(VecDeque::new());
+/// How many there are.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+/// Whether someone sends them. One at a time does, so that they leave in order.
+static SENDING: AtomicBool = AtomicBool::new(false);
+/// The holder of the TCP table queued one.
+static ADDED: AtomicBool = AtomicBool::new(false);
 
-    pub fn options(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
-
-/// Whether to drop a segment for an end that has `key` for the peer, or none.
-#[inline]
-pub(super) fn refuses(key: Option<&Arc<Key>>, ip: &Arrived, header: &TcpHeader, payload: &Inbound<'_>) -> bool {
-    (key.is_some() || header.signature.is_some()) && !is_right(key, ip, header, payload)
-}
-
+/// Have `seg` signed and sent once the TCP table, which the caller holds, is free. It has
+/// `options`, of at most 20 bytes, and `len` bytes of data, which `fill` writes. False when
+/// there is no room for it.
 #[inline(never)]
-fn is_right(key: Option<&Arc<Key>>, ip: &Arrived, header: &TcpHeader, payload: &Inbound<'_>) -> bool {
-    let right = key.zip(header.signature.as_ref()).is_some_and(|(key, signature)| {
+pub(super) fn queue(key: &Arc<Key>, seg: &Segment, options: &[u8], len: usize, fill: impl FnOnce(&mut [u8])) -> bool {
+    let end = OPTION + options.len();
+    let mut bytes = [0; OPTIONS];
+    bytes[..4].copy_from_slice(&[TCP_OPT_NOP, TCP_OPT_NOP, KIND, 2 + DIGEST as u8]);
+    bytes[OPTION..end].copy_from_slice(options);
+    let at = TCP_HEADER_MIN_SIZE + end;
+    let Ok(mut packet) = packet::try_packet_buffer(at + len) else { return false };
+    let (header, data) = packet.split_at_mut(at);
+    write_segment_header(seg, &bytes[..end], header);
+    fill(data);
+    let unsigned = Unsigned { key: key.clone(), src: seg.src_ip, dst: seg.dst_ip, marks: seg.marks, packet };
+    let _guard = net_lock_guard();
+    let mut waiting = UNSIGNED.lock();
+    if waiting.len() >= MOST_UNSIGNED || waiting.try_reserve(1).is_err() {
+        TX_RETRY.store(true, Ordering::SeqCst);
+        return false;
+    }
+    waiting.push_back(unsigned);
+    WAITING.store(waiting.len(), Ordering::SeqCst);
+    ADDED.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Whether the holder of the TCP table queued anything, and has to `send_waiting`.
+#[inline]
+pub(super) fn take_added() -> bool {
+    ADDED.load(Ordering::Relaxed) && ADDED.swap(false, Ordering::Relaxed)
+}
+
+/// Sign and send what stands in the queue, unless someone does. Without the TCP table's lock.
+/// Who queued something comes here, and so no one who only asked TCP for something.
+#[cold]
+pub(super) fn send_waiting() {
+    // Who sends looks once more after he has said that he does not, for one that came since.
+    while WAITING.load(Ordering::SeqCst) != 0 && !SENDING.swap(true, Ordering::SeqCst) {
+        while let Some(next) = next_waiting() {
+            next.send();
+        }
+        SENDING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn next_waiting() -> Option<Unsigned> {
+    let _guard = net_lock_guard();
+    let mut waiting = UNSIGNED.lock();
+    let next = waiting.pop_front();
+    WAITING.store(waiting.len(), Ordering::SeqCst);
+    next
+}
+
+impl Unsigned {
+    /// One that IP refuses is lost, as on the way, and comes again.
+    fn send(mut self) {
+        let (src, dst) = (self.src, self.dst);
+        let digest = self.key.signature(src, dst, &self.packet);
+        self.packet[AT].copy_from_slice(&digest);
+        let checksum = tcp_checksum(src, dst, &self.packet);
+        self.packet[16..18].copy_from_slice(&checksum.to_be_bytes());
+        wire::send(src, dst, self.marks, &self.packet);
+    }
+}
+
+/// Whether a segment is let in by an end that has `key` for the peer, or none. An error has the
+/// key to work its signature out with (`is_right`), after which that is the one `proven`, if
+/// the end still has it. No signature is worked out for one that is `far` from the window.
+#[inline]
+pub(super) fn check(
+    key: Option<&Arc<Key>>,
+    header: &TcpHeader,
+    proven: Option<&Arc<Key>>,
+    far: impl FnOnce() -> bool,
+) -> Result<bool, Arc<Key>> {
+    match (key, &header.signature) {
+        (None, None) => Ok(true),
+        (Some(key), Some(_)) if proven.is_some_and(|proven| Arc::ptr_eq(proven, key)) => Ok(true),
+        (Some(key), Some(_)) if !far() => Err(key.clone()),
+        _ => {
+            REFUSED.fetch_add(1, Ordering::Relaxed);
+            Ok(false)
+        }
+    }
+}
+
+/// Whether a segment's signature is the one that `key` gives. Without the TCP table's lock.
+#[inline(never)]
+pub(super) fn is_right(key: &Key, ip: &Arrived, header: &TcpHeader, payload: &Inbound<'_>) -> bool {
+    header.signature.as_ref().is_some_and(|signature| {
         let mut bytes = [0; TCP_HEADER_MIN_SIZE];
         bytes[..2].copy_from_slice(&header.src_port.to_be_bytes());
         bytes[2..4].copy_from_slice(&header.dst_port.to_be_bytes());
@@ -201,13 +291,9 @@ fn is_right(key: Option<&Arc<Key>>, ip: &Arrived, header: &TcpHeader, payload: &
         let mut digest = key.begin(ip.src, ip.dst, &bytes, len);
         payload.each(|piece| digest.update(piece));
         // Every byte is looked at, so that the time tells nothing of the first wrong one.
-        let differs = key.end(digest).iter().zip(&signature.digest).fold(0, |all, (a, b)| all | (a ^ b));
+        let differs = key.end(digest, &[]).iter().zip(&signature.digest).fold(0, |all, (a, b)| all | (a ^ b));
         core::hint::black_box(differs) == 0
-    });
-    if !right {
-        REFUSED.fetch_add(1, Ordering::Relaxed);
-    }
-    right
+    })
 }
 
 /// The keys of a socket, which do not change: a change makes other ones.
@@ -246,6 +332,30 @@ impl Keys {
     pub fn find(keys: Option<&Arc<Self>>, peer: Ip) -> Option<Arc<Key>> {
         let covering = keys?.0.iter().filter(|key| key.covers(peer));
         covering.max_by_key(|key| key.prefix).cloned()
+    }
+}
+
+/// What a host test sees of each digest: no table is held for it.
+#[cfg(test)]
+pub(crate) mod probe {
+    use super::*;
+
+    std::thread_local! {
+        /// How many there were, and what is done during each.
+        pub static HASHES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        pub static MEANWHILE: core::cell::RefCell<Option<std::boxed::Box<dyn FnMut()>>> = const { core::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn hashing() {
+        assert!(!super::super::TCP_CONNECTIONS.is_locked() && !UNSIGNED.is_locked());
+        HASHES.set(HASHES.get() + 1);
+        MEANWHILE.with_borrow_mut(|meanwhile| meanwhile.iter_mut().for_each(|meanwhile| meanwhile()));
+    }
+
+    /// Sign a segment that a check changed.
+    pub fn sign(key: &Key, src: Ip, dst: Ip, segment: &mut [u8]) {
+        let digest = key.signature(src, dst, segment);
+        segment[AT].copy_from_slice(&digest);
     }
 }
 
