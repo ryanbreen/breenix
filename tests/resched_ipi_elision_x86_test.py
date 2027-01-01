@@ -23,7 +23,7 @@ lock it may also ask for an interrupt alone, to a CPU that runs another thread a
 reschedules only for a posted request. The harness's interrupt publishes the CPU
 leaving idle through `publish_idle`; `rq::idle_published` reads the modeled idle
 flag. Every run must end with the woken thread run, or with an interrupt pending
-at its CPU. Nine seeded defects must each be caught, and the x86-64 idle loop and
+at its CPU. Ten seeded defects must each be caught, and the x86-64 idle loop and
 the inbox kick must keep the order this model assumes.
 
 A second, single-threaded case compiles the idle loop's log drain
@@ -65,6 +65,7 @@ fn request_queued(target: usize) { request_resched_queued_x86(target); }
 fn send_deferred() { send_deferred_resched_ipis(); }
 fn leave_idle(cpu: usize) { publish_idle(cpu, false); }
 fn kick_owed(_: usize) { unreachable!("ARM64 alone owes a pass"); }
+fn send_reschedule(cpu: usize) { send_reschedule_vector_x86(cpu); }
 fn interrupt_alone(target: usize) { send_reschedule_vector_x86(target); }
 
 #[test]
@@ -155,6 +156,7 @@ MUTANTS = [
      "    if elidable && resched_elided_x86(target) {",
      "    if (elidable || true) && resched_elided_x86(target) {",
      "another_wake_survives_the_cpu_leaving_idle"),
+    arm64_test().HALTED_MUTANT,
 ]
 
 
@@ -182,7 +184,7 @@ def extract():
             .replace("rq::idle_published(", "is_cpu_idle(")
             .replace("core::sync::atomic::fence(", "model_fence(")
             .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "PUBLISHED[target].load(Ordering::Relaxed)"))
-    return text
+    return text + arm64_test().wake_current()
 
 
 def harness():

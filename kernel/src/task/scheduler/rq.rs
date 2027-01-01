@@ -2326,8 +2326,14 @@ fn mark_ready_and_place(
     thread.set_ready();
     site.fetch_add(1, Ordering::Relaxed);
     record_ready_site(tid, ready_site);
+    let held_cpu = held.cpu;
     if current_here {
         ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
+        // It may wait in a halt as that CPU's current thread
+        // (`arch_halt_while_blocked`), which only an interrupt ends.
+        if held_cpu != super::current_cpu_id_raw() {
+            send_reschedule(held_cpu);
+        }
     } else if held.queue().contains(&tid) {
         ENQUEUE_ALREADY_QUEUED_OK.fetch_add(1, Ordering::Relaxed);
     } else if !idle {

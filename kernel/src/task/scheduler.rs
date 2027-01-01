@@ -6404,8 +6404,8 @@ impl Scheduler {
 
                 // SMP safety: Don't add to ready_queue if thread is current on any CPU
                 // (same rationale as unblock() - prevents double-scheduling)
-                let is_current_on_any_cpu =
-                    (0..MAX_CPUS).any(|cpu| self.cpu_state[cpu].current_thread == Some(thread_id));
+                let current_on = (0..MAX_CPUS).find(|&cpu| self.cpu_state[cpu].current_thread == Some(thread_id));
+                let is_current_on_any_cpu = current_on.is_some();
 
                 #[cfg(target_arch = "aarch64")]
                 let is_in_deferred = self.is_in_deferred_requeue(thread_id);
@@ -6431,6 +6431,10 @@ impl Scheduler {
                     }
                 } else if is_current_on_any_cpu || is_in_deferred {
                     ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
+                    // It may wait in a halt as that CPU's current thread.
+                    if let Some(cpu) = current_on {
+                        self.wake_cpu_for_current_thread(cpu);
+                    }
                 } else if already_queued {
                     ENQUEUE_ALREADY_QUEUED_OK.fetch_add(1, Ordering::Relaxed);
                 }

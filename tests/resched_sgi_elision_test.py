@@ -27,9 +27,11 @@ asleep and check for work with interrupts masked, wait for an interrupt, and tak
 it. Work or an interrupt leads to a scheduling pass, which runs the woken thread
 if it is there; else the loop goes round. An interrupt may also arrive during the
 poll; its return's pass runs the woken thread if it sees it and otherwise leaves
-idle for another thread. Every run must end with the woken thread run, or with an
-SGI pending at its CPU. Eight seeded defects must each be caught, and the idle
-loop must keep the order this model assumes.
+idle for another thread. In one more case the woken thread waits in a halt as its
+CPU's current thread, and its wake only makes it ready (`mark_ready_and_place`).
+Every run must end with the woken thread run, or with an SGI pending at its CPU.
+Nine seeded defects must each be caught, and the idle loop must keep the order this
+model assumes.
 """
 
 import os
@@ -39,6 +41,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEDULER = ROOT / "kernel/src/task/scheduler.rs"
+RQ = ROOT / "kernel/src/task/scheduler/rq.rs"
 SWITCH = ROOT / "kernel/src/arch_impl/aarch64/context_switch.rs"
 
 HARNESS = r"""
@@ -309,6 +312,10 @@ const HELD_WAKE: usize = 4;
 /// `HELD_WAKE` to a CPU that runs another thread, with an interrupt alone asked
 /// for under the same lock (`interrupt_alone`).
 const BUSY_WAKE: usize = 5;
+/// The woken thread is its CPU's current thread, which waits in a halt
+/// (`arch_halt_while_blocked`): `State::queued` stands for its Ready state.
+const HALTED_WAKE: usize = 6;
+static ENQUEUE_DEFERRED: AtomicU64 = AtomicU64::new(0);
 static WAKE_KIND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(QUEUED_WAKE);
 
 /// The idle loop's gate (`idle_gate_state`): a posted request or queued work, as
@@ -407,6 +414,15 @@ fn waker() {
             queue_thread(|| {});
             kick_owed(IDLE);
         }
+        HALTED_WAKE => {
+            SCHEDULER_HELD[WAKER].fetch_add(1, Ordering::Relaxed);
+            rq_lock();
+            alone(|state| state.queued = true);
+            wake_current(IDLE);
+            rq_unlock();
+            SCHEDULER_HELD[WAKER].fetch_sub(1, Ordering::Relaxed);
+            send_deferred();
+        }
         _ => {
             OTHER[IDLE].store(true, Ordering::Release);
             deliver(IDLE, false);
@@ -463,10 +479,24 @@ fn busy_cpu() {
     }
 }
 
+/// The woken thread, blocked as its CPU's current thread: with interrupts masked it
+/// reads its state under the lock, and halts while it is blocked.
+fn halted_cpu() {
+    loop {
+        rq_lock();
+        let ready = alone(|state| state.queued);
+        rq_unlock();
+        if ready { alone(|state| state.ran = true); return; }
+        step(|state, t| if !state.sgi_pending { state.status[t] = Status::Wfi; });
+        step(|state, _| { assert!(state.sgi_pending); state.sgi_pending = false; });
+    }
+}
+
 fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Option<String>) {
     SCHEDULER_HELD[WAKER].store(0, Ordering::Relaxed);
     forget_deferred();
-    let busy = WAKE_KIND.load(Ordering::Relaxed) == BUSY_WAKE;
+    let halted = WAKE_KIND.load(Ordering::Relaxed) == HALTED_WAKE;
+    let busy = halted || WAKE_KIND.load(Ordering::Relaxed) == BUSY_WAKE;
     {
         let mut guard = lock();
         let mut state = State {
@@ -491,7 +521,7 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
         state.running = decide(&mut state, 2);
         *guard = Some(state);
     }
-    let roles: [fn(); 2] = [waker, if busy { busy_cpu } else { idle_cpu }];
+    let roles: [fn(); 2] = [waker, if halted { halted_cpu } else if busy { busy_cpu } else { idle_cpu }];
     let handles: Vec<_> = roles.iter().enumerate().map(|(t, &role)| {
         std::thread::spawn(move || {
             ME.with(|m| *m.borrow_mut() = t);
@@ -517,7 +547,8 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
     let state = lock().take().unwrap();
     let failure = (!state.ran && !state.sgi_pending).then(|| format!(
         "lost wake: the woken thread did not run and no SGI is pending ({}); schedule {:?}",
-        if state.busy { "its CPU runs another thread" } else { "its CPU waits in WFI" },
+        if halted { "it waits in a halt as its CPU's current thread" }
+        else if state.busy { "its CPU runs another thread" } else { "its CPU waits in WFI" },
         state.log));
     let mut trail = state.trail;
     trail.truncate(state.position);
@@ -569,6 +600,11 @@ fn an_inbox_wake_survives_the_cpu_leaving_idle() {
 }
 
 #[test]
+fn a_wake_of_a_thread_that_halts_as_current_is_never_lost() {
+    eprintln!("halted as current: {} schedules", explore(HALTED_WAKE, 0));
+}
+
+#[test]
 fn another_wake_survives_the_cpu_leaving_idle() {
     eprintln!("other, leaves idle: {} schedules", explore(OTHER_WAKE, 1));
 }
@@ -582,6 +618,8 @@ fn deliver(target: usize, elidable: bool) { deliver_resched_sgi(target, elidable
 fn request_queued(target: usize) { request_resched_queued_arm64(target); }
 fn send_deferred() { send_deferred_sgis(WAKER); }
 fn leave_idle(cpu: usize) { set_cpu_idle(cpu, false); }
+/// Sent once no lock is held, as `send_deferred_sgis` sends it.
+fn send_reschedule(cpu: usize) { DEFERRED_SGIS[WAKER].fetch_or(1 << cpu, Ordering::Relaxed); }
 fn interrupt_alone(_: usize) { unreachable!("x86-64 alone answers two requests with one interrupt"); }
 
 /// `rq::kick_owed`, once the idle CPU has found the lock held.
@@ -602,6 +640,12 @@ EXTRA_FNS = ["fn post_resched_arm64(cpu: usize) {", "pub fn is_cpu_idle(cpu_id: 
              "fn set_cpu_idle(cpu_id: usize, idle: bool) {", "fn work_waits_on(target: usize) -> bool {",
              "fn request_resched_queued_arm64(cpu: usize) {", "fn send_deferred_sgis(cpu: usize) {",
              "fn send_elidable_resched_outside_scheduler_lock(target: usize) {"]
+
+HALTED_MUTANT = (
+    "the wake of a thread that halts as another CPU's current thread sends nothing",
+    "        if held_cpu != current_cpu_id_raw() {",
+    "        if false && held_cpu != current_cpu_id_raw() {",
+    "a_wake_of_a_thread_that_halts_as_current_is_never_lost")
 
 MUTANTS = [
     ("the sender reads the idle loop's state without a fence",
@@ -636,7 +680,17 @@ MUTANTS = [
      "    model_fence(Ordering::SeqCst);\n    let again",
      "    let again",
      "an_owed_pass_is_never_lost"),
+    HALTED_MUTANT,
 ]
+
+
+def wake_current():
+    """`mark_ready_and_place`'s arm for a thread that is its CPU's current one."""
+    source = RQ.read_text()
+    start = source.index("    if current_here {", source.index("fn mark_ready_and_place("))
+    arm = source[start:source.index("    } else if held.queue()", start)]
+    arm = arm.replace("super::", "").replace("    if current_here {\n", "", 1)
+    return f"fn wake_current(held_cpu: usize) {{\n{arm}}}\n"
 
 
 def extract(source):
@@ -680,7 +734,7 @@ def main():
     if not idle_loop_order():
         print("FAIL: idle_loop_arm64 no longer marks itself awake, polls, marks itself asleep, rechecks masked, waits and wakes, in that order")
         failed = True
-    section = extract(SCHEDULER.read_text()) + ARM64
+    section = extract(SCHEDULER.read_text()) + wake_current() + ARM64
     with tempfile.TemporaryDirectory(prefix="resched-sgi-") as tmp:
         binary = build(HARNESS + section, tmp, "model")
         if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:
