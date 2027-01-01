@@ -604,6 +604,8 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual((d.dir / 'definition/identity').read_text(), b)
         self.assertEqual(m.read_json(d.dir / 'run.json')['bootedCommit'], b)
         self.assertIn('manager-slot', d.seen)
+        # A check boot still refuses a slot that holds another commit than the record says.
+        d.args.verify = True
         with self.assertRaises(boot.Finish):
             d.on_slot_boot(f'breenix-manager: booting current {b}', 2)
 

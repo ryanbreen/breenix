@@ -76,6 +76,17 @@ class ShutdownTest(sessions.existing.StateTest):
         d.on_line('sshd: listening on 0.0.0.0:22', observed_at=122)
         self.assertIsNone(d.requested_reset_at)
 
+    def test_a_restart_that_takes_long_leaves_the_session_and_the_machine_on(self):
+        d = self.driver
+        d.args.mode, d.args.payload = 'persistent', 'persistent'
+        d.manager_started, d.requested_reset_at = 100, 100
+        d.event = Mock()
+        with patch.object(m, 'now', return_value=701):
+            d.check_deadlines()
+            d.check_deadlines()
+        d.event.assert_called_once_with('requested-reboot-overdue')
+        self.assertIsNone(d.requested_reset_at)
+
     def test_receipt_is_scoped_to_the_kernel_boot(self):
         d = self.driver
         first = d.shutdown_token
